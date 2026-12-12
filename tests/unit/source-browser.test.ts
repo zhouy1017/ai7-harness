@@ -17,6 +17,7 @@ const OTHER_BOOK = 'b0000000-0000-4000-8000-000000000002';
 const RESULT = 'c0000000-0000-4000-8000-000000000001';
 const EVIDENCE = 'd0000000-0000-4000-8000-000000000001';
 const CARD = 'src_0123456789abcdef0123';
+const PAGE = { bookId: BOOK, runRecordId: RESULT, reportDigest: 'a1'.repeat(32), step: 1, source: 2 };
 const ADDRESS = 'https://museum.example.org/zenghouyi/zunpan?utm_source=x';
 
 type FakeWindow = { bookId: string | null; route: { kind: string; bookId?: string | null }; routeGeneration: number };
@@ -53,6 +54,7 @@ describe('在浏览器中打开', () => {
   it.each([
     ['a source card', { bookId: BOOK, resultId: RESULT, cardId: CARD }],
     ['a retained source', { bookId: BOOK, evidenceId: EVIDENCE }],
+    ['a page of a sealed Run Report', PAGE],
   ])('hands the recorded address of %s to the opener exactly once and answers its host', async (_name, input) => {
     const { call, opener, open } = register();
     await expect(open(input)).resolves.toEqual({ ok: true, result: { host: 'museum.example.org' } });
@@ -70,6 +72,21 @@ describe('在浏览器中打开', () => {
       expect(answer.error.message).not.toContain(address);
       expect(opener).not.toHaveBeenCalled();
     });
+
+  // Issue #1771: the main process reads the address of a model-listed page again by itself.
+  it.each(['http://museum.example.org/', 'https://127.0.0.1/', 'https://[::1]/', 'https://nas.local/', 'https://localhost/', 'https://museum.example.org:8443/'])(
+    'refuses a model-listed page whose recorded address is not a secure public one (%s)', async (address) => {
+      const { opener, open } = register({ answer: { sourceKind: 'web', address } });
+      await expect(open(PAGE)).resolves.toMatchObject({ ok: false, error: { code: 'AI7_SOURCE_ADDRESS_REFUSED' } });
+      expect(opener).not.toHaveBeenCalled();
+    });
+
+  it('keeps two pages of one report apart while both are in flight', async () => {
+    const { call, opener, open } = register();
+    await Promise.all([open(PAGE), open({ ...PAGE, source: 3 }), open({ ...PAGE })]);
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(opener).toHaveBeenCalledTimes(2);
+  });
 
   it('refuses an in-Book source, which has no address', async () => {
     const { opener, open } = register({ answer: { sourceKind: 'in-book', address: null } });
@@ -149,6 +166,7 @@ describe('在浏览器中打开', () => {
     { bookId: BOOK, resultId: RESULT, cardId: CARD, evidenceId: EVIDENCE },
     { bookId: BOOK, evidenceId: EVIDENCE, address: ADDRESS },
     { bookId: 'book', evidenceId: EVIDENCE }, { bookId: BOOK, evidenceId: 'latest' },
+    { ...PAGE, address: ADDRESS }, { ...PAGE, reportDigest: 'latest' }, { ...PAGE, step: -1 }, { ...PAGE, evidenceId: EVIDENCE },
     { bookId: BOOK, resultId: RESULT, cardId: 'src_XYZ' }, { bookId: BOOK, resultId: RESULT, cardId: `${CARD}0` },
   ])('refuses a request that names no single source identity: %j', async (input) => {
     const { call, opener, open } = register();

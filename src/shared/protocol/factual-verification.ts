@@ -1,3 +1,4 @@
+import type { NativeWebPageIdentity } from '../native-source-link.js';
 import type { SalvagedModelResult } from './analysis.js';
 import type { ReviewCategoryUpdateProjection, ReviewCategoryUpdateControlsProjection } from './review-runs.js';
 import {
@@ -549,11 +550,13 @@ export interface InspectEvidenceWorkspaceInput {
 
 /**
  * 在浏览器中打开 (Issue #1641): a source named by its identity, never by an address — a source card of one factual
- * verification result, or one retained row of 来源与证据. The service answers what it recorded for it, refusing another Book's.
+ * verification result, one retained row of 来源与证据, or one page a sealed Run Report lists (Issue #1771). The service answers
+ * what it recorded for it, refusing another Book's.
  */
 export type SourceIdentityInput =
   | { bookId: string; resultId: string; cardId: string }
-  | { bookId: string; evidenceId: string };
+  | { bookId: string; evidenceId: string }
+  | NativeWebPageIdentity;
 
 /** The recorded address of one source and its kind; an in-Book source has none. */
 export type SourceAddressProjection =
