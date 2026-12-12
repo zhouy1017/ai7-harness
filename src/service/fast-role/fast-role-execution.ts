@@ -1,6 +1,6 @@
 import { supportsEditorialMemoryPolicy } from '../../shared/protocol.js';
 import { bindEditorialMemory, editorialMemoryDigest } from '../learning/memory-facade.js';
-import type { EditorialMemorySnapshot } from '../learning/editorial-memory.js';
+import { type EditorialMemorySnapshot, fitEditorialMemory } from '../learning/editorial-memory.js';
 import { randomUUID } from 'node:crypto';
 import { sha256Hex } from '../analysis/canonical.js';
 import { DEVELOPER_LIVE_TRANSMITTABLE_SOURCE_DIGESTS, type ModelRequestGovernor, type ModelRequestProducer } from '../analysis/execution.js';
@@ -64,6 +64,9 @@ export { FastRoleError };
  * outcome-unknown as `transmitOnce` defines it. Outside one — actual business — the request reaches the transport itself.
  */
 export type FastRoleKindId = typeof FINDING_TASK | keyof typeof FLASH_TASK_REGISTRY | typeof EDITORIAL_POLISH_KIND | typeof CONFLICT_REGENERATE_KIND;
+
+/** The task's memory now; given a snapshot, that one itself while every line it carries may still be used. */
+export type MemoryRead = (frozen?: EditorialMemorySnapshot | null) => EditorialMemorySnapshot | null;
 
 /**
  * Another frozen contract on a kind's own route (Issue #1412): 就选中部分让 AI 修改 sends the editor's selected words under the
@@ -231,6 +234,8 @@ export interface FastRoleBindingFacts {
   readonly policyRuleId: string | null;
   /** The fixture that answered it, on the local route; `null` under developer-live. */
   readonly fixtureSha256: string | null;
+  /** The exact memory versions the request carried (ADR 0109 §3). */
+  readonly memoryVersionIds?: readonly string[];
   readonly provenance?: FastRoleProvenance | undefined;
 }
 
@@ -319,18 +324,18 @@ export class UnderlyingFlashService {
     return receivedCompleteAnswer && result.state === 'fallback' ? { ...result, formattingParseFailure: true } : result;
   }
 
-  ask(kindId: Exclude<FastRoleKindId, keyof typeof STRUCTURED_FLASH_TASKS>, message: string, step: string, readMemory?: () => EditorialMemorySnapshot | null, contract?: FastRoleContractVariant): Promise<FastRoleAnswer> {
+  ask(kindId: Exclude<FastRoleKindId, keyof typeof STRUCTURED_FLASH_TASKS>, message: string, step: string, readMemory?: MemoryRead, contract?: FastRoleContractVariant): Promise<FastRoleAnswer> {
     return this.#ask(kindId, message, step, readMemory, contract);
   }
 
-  async #ask(kindId: FastRoleKindId, message: string, step: string, readMemory?: () => EditorialMemorySnapshot | null, contract?: FastRoleContractVariant): Promise<FastRoleAnswer> {
+  async #ask(kindId: FastRoleKindId, message: string, step: string, readMemory?: MemoryRead, contract?: FastRoleContractVariant): Promise<FastRoleAnswer> {
     this.requireReady(kindId);
     if (kindId === CONNECTION_TEST_KIND && message !== CONNECTION_TEST_POLICY.message) throw new FastRoleError('MODEL_CONNECTION_TEST_INVALID', '连接测试只接受固定的公开合成消息。');
     const live = this.#deps.live;
     // Pin the admitted binding when the request enters the queue. The send checks that it is still current.
     const route = live?.routes[kindId] ?? null;
     if (kindId === FINDING_TASK && (!this.#deps.findingBeforeSend || route?.modelRole !== 'Main Editorial Role' ||
-        route.operationalScope !== 'ordinary-production' || route.providerProcessingVersion !== 'v37')) {
+        route.operationalScope !== 'ordinary-production' || !['v37', 'v38', 'v39'].includes(route.providerProcessingVersion))) {
       throw new FastRoleError('REVIEW_MODEL_UNAVAILABLE', '原审阅使用的模型目前不可用。');
     }
     const credentialReference = live?.credentialReference ?? '';
@@ -367,16 +372,17 @@ export class UnderlyingFlashService {
 
   async #run(kind: FastRoleKindDefinition, message: string, step: string, producer: ModelRequestProducer | null, signal: AbortSignal,
     { route, credentialReference, credentialGeneration }: { route: AdmittedFastRoleRoute | null; credentialReference: string; credentialGeneration: string | null | undefined },
-    readMemory?: () => EditorialMemorySnapshot | null): Promise<FastRoleAnswer> {
+    readMemory?: MemoryRead): Promise<FastRoleAnswer> {
     const live = this.#deps.live;
     const recording = live !== null && !isOrdinaryProductionRuntime(live.runtime) && live.runtime.launch.recordingProvider !== undefined;
     if (recording && (SYNTHETIC_FLASH_RECORDING_KINDS as readonly string[]).includes(kind.kindId) && !isSyntheticRecordingInput(kind.kindId, message)) {
       throw new FastRoleError('RECORDING_SOURCE_NOT_ADMITTED', '录制任务只接受固定公开测试材料。');
     }
-    const memory = supportsEditorialMemoryPolicy(route?.providerProcessingVersion) && kind.kindId !== CONNECTION_TEST_KIND ? readMemory?.() ?? null : null;
+    const memory = supportsEditorialMemoryPolicy(route?.providerProcessingVersion) && kind.kindId !== CONNECTION_TEST_KIND
+      ? fitEditorialMemory(readMemory?.() ?? null, route?.modelProfile.context.tokens, kind.systemPrompt, Buffer.byteLength(message, 'utf8')) : null;
     const isCurrent = (): boolean => route === null || live === null ||
       ((live.current?.(credentialReference, route) ?? true) &&
-       (memory === null || editorialMemoryDigest(kind.promptContractDigest, readMemory?.()) === editorialMemoryDigest(kind.promptContractDigest, memory)) &&
+       (memory === null || editorialMemoryDigest(kind.promptContractDigest, readMemory?.(memory)) === editorialMemoryDigest(kind.promptContractDigest, memory)) &&
        (live.credentialGeneration === undefined || (credentialGeneration !== null && live.credentialGeneration() === credentialGeneration)));
     const executionRoute: ExecutionRoute = route === null ? LOCAL_DETERMINISTIC_ROUTE : route.profile.route as ExecutionRoute;
     const model = route === null ? LOCAL_DETERMINISTIC_MODEL : route.modelProfile.model;
@@ -410,7 +416,7 @@ export class UnderlyingFlashService {
           : { operationalScope: 'developer-live', providerProcessingVersion: route.providerProcessingVersion as DeveloperLiveProviderProcessingVersion, liveTransmissionAllowed: true, authorizedLiveTransmissionCount: 'bounded-by-run' },
       // The one message this request may send.
       admittedUserMessages: new Set([message]),
-      ...((route?.providerProcessingVersion === 'v36' || route?.providerProcessingVersion === 'v37' || recording) && Object.hasOwn(FLASH_TASK_REGISTRY, kind.kindId)
+      ...((['v36', 'v37', 'v38', 'v39'].includes(route?.providerProcessingVersion ?? '') || recording) && Object.hasOwn(FLASH_TASK_REGISTRY, kind.kindId)
         ? { structuredTaskMessageDigest: sha256Hex(message) } : {}),
       ...(memory === null ? {} : { contractCategories: new Set<OutboundDataCategory>(['house-review-preference-excerpt']) }),
       ...(route === null ? {} : { ruleOutboundCategories: route.outboundDataCategories }),
@@ -470,7 +476,7 @@ export class UnderlyingFlashService {
             if (kind.kindId === FINDING_TASK) this.#deps.findingBeforeSend!();
             return nativeFetch(url, init);
           };
-          const bounded = route.providerProcessingVersion === 'v36' || route?.providerProcessingVersion === 'v37' || recording ? kind.budget : undefined;
+          const bounded = ['v36', 'v37', 'v38', 'v39'].includes(route.providerProcessingVersion) || recording ? kind.budget : undefined;
           const limit = bounded ? Math.min(bounded.maxOutputTokens, route.profile.maxOutputTokens ?? Infinity) : undefined;
           const profile = limit !== undefined ? { ...route.profile, maxOutputTokens: limit, taskOutputTokenLimit: limit }
             : kind.kindId === CONNECTION_TEST_KIND ? { ...route.profile, maxOutputTokens: CONNECTION_TEST_POLICY.maxOutputTokens } : route.profile;
@@ -577,6 +583,7 @@ export class UnderlyingFlashService {
             operationalScope: route === null ? 'development-ci' : route.operationalScope,
             policyRuleId: route?.ruleId ?? null,
             fixtureSha256: route === null ? this.#deps.fixture!.sha256 : null,
+            ...(memory === null ? {} : { memoryVersionIds: [...new Set(memory.lines.map((line) => line.versionId))] }),
             ...(route === null ? {} : { provenance: provenance(failureCode) }),
           },
         };

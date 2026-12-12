@@ -217,7 +217,7 @@ export async function finishScopedEdit(owner: FastRoleExecutionOwner, store: Sco
   const settle = (state: ScopedAiEditProjection['state'], label: string, extra: Partial<ScopedAiEditProjection> = {}): ScopedAiEditProjection =>
     scopedEditProjection(prepared, state, label, extra);
   const answer = await owner.ask(EDITORIAL_POLISH_KIND, buildScopedEditMessage(prepared.message), 'scoped-edit',
-    () => store.editorialMemory?.(...fastRoleMemoryContext(prepared.bookId)) ?? null,
+    (frozen) => store.editorialMemory?.(...fastRoleMemoryContext(prepared.bookId), frozen) ?? null,
     { label: SCOPED_EDIT_LABEL, systemPrompt: SCOPED_EDIT_PROMPT_CONTRACT.systemPrompt, promptContractDigest: SCOPED_EDIT_PROMPT_CONTRACT_DIGEST });
   if (answer.kind === 'failed') return settle('failed', answer.message.replaceAll('润色这段', SCOPED_EDIT_LABEL), { outcomeUnknown: answer.outcomeUnknown });
   const reading = readScopedEditAnswer(answer.text, prepared.message);
@@ -237,7 +237,7 @@ export async function finishScopedEdit(owner: FastRoleExecutionOwner, store: Sco
  * — created together, or none if any target's words moved — and each is applied as its own Effect.
  */
 export function applyScopedChanges(store: ScopedEditStore, prepared: PreparedScopedEdit, changes: ReadonlyArray<{ id: string; text: string }>,
-  binding: Pick<FastRoleBindingFacts, 'route' | 'model' | 'reasoningEffort'>, withheldCount: number, droppedCount: number): ScopedAiEditProjection {
+  binding: Pick<FastRoleBindingFacts, 'route' | 'model' | 'reasoningEffort' | 'memoryVersionIds'>, withheldCount: number, droppedCount: number): ScopedAiEditProjection {
   const settle = (state: ScopedAiEditProjection['state'], label: string, extra: Partial<ScopedAiEditProjection> = {}): ScopedAiEditProjection =>
     scopedEditProjection(prepared, state, label, { droppedCount, ...extra });
   const changed = changes.map((change) => ({ change, target: prepared.targets.find((item) => item.id === change.id)! }));
@@ -262,7 +262,8 @@ export function applyScopedChanges(store: ScopedEditStore, prepared: PreparedSco
       rationale: prepared.message.instruction,
       atomicGroupId: null,
       source: { kind: 'ai7', origin: 'task', label: SCOPED_EDIT_LABEL, taskId: prepared.requestId },
-      sourceModelBinding: { route: binding.route, model: binding.model, ...(binding.reasoningEffort === undefined ? {} : { reasoningEffort: binding.reasoningEffort }) },
+      sourceModelBinding: { route: binding.route, model: binding.model, ...(binding.reasoningEffort === undefined ? {} : { reasoningEffort: binding.reasoningEffort }),
+        ...(binding.memoryVersionIds === undefined ? {} : { memoryVersionIds: binding.memoryVersionIds }) },
       basis: [{ label: SCOPED_EDIT_LABEL, blockId: target.blockId, fromGrapheme: target.fromGrapheme, toGrapheme: target.toGrapheme, quote }],
     };
   });

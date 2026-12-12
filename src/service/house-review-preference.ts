@@ -1,9 +1,9 @@
+import { checkedPacket, pendingSynthesis, publishSynthesis, startSynthesis } from './learning/synthesis.js';
 import { learningCurationRule } from './analysis/live-kind-admission.js';
 import { learningTidying } from './fast-role/flash-task-contract.js';
 import { isSyntheticLearningRecording } from './fast-role/recording-inputs.js';
 import { appendOnly } from './append-only.js';
 import { one } from './store-operation-support.js';
-import { dialogueMemoryContext } from './learning/editorial-memory.js';
 import { decisionResolvesConflict } from './proposal-conflicts.js';
 import type { BaselineAnalysisResultSetRevisionProjection, LearningMaterialsProjection, LearningAuditInput, LearningAuditProjection, LearningAuditBookProjection } from '../shared/protocol.js';
 import { MAX_LEARNING_MATERIALS_PAGE, MAX_LEARNING_AUDIT_PAGE, LEARNING_MATERIAL_KEY_PATTERN } from '../shared/protocol.js';
@@ -13,7 +13,7 @@ import type { EditorialMemoryFacade } from './learning/memory-facade.js';
 import { reviewCategoryDisplayLabel } from '../shared/review-synthesis-wording.js';
 import { SupervisionDirectives, governedMemoryItems, preferenceItems } from './learning/supervision-directives.js';
 import { composeEditorialMemoryBlock, type EditorialMemorySnapshot } from './learning/editorial-memory.js';
-import { EDITORIAL_MEMORY_LIBRARY_LINES, EDITORIAL_MEMORY_LIBRARY_GRAPHEMES, type EditorialMemoryContext, selectPreferenceLines, type PreferenceLineCandidate } from './learning/retrieval.js';
+import { EDITORIAL_MEMORY_REQUEST_LINES, type EditorialMemoryContext, type PreferenceChoice, preferenceEligible, selectPreferenceLines, type PreferenceLineCandidate } from './learning/retrieval.js';
 import { EditorialLearningLedger, LearningReads, validateEditorialMemorySourceShape } from './learning/ledger.js';
 import { REVIEW_CATEGORY_SELECTED_PREFERENCE_PROMPT_SCHEMA } from './review/review-category-contract.js';
 import type { ReferencedRuleVersion, InspectEditorialLearningInput, EditorialLearningProjection, LearningCurationBudget, EnabledLearningEnvelope, LearningCurationBundle, LearningReasonAskInput, LearningReasonAskProjection, ChangeEditorialLearningInput, CreateEditorialMemoryInput, DeactivateEditorialMemoryInput, ReviewPreferenceLifecycleInput } from '../shared/protocol/learning.js';
@@ -115,10 +115,6 @@ export interface HousePreferenceSource {
 function valid(condition: unknown): asserts condition {
   if (!condition) throw new LearningEligibilityError('HOUSE_REVIEW_PREFERENCE_INVALID', '本社审阅偏好记录与摘要不一致。');
 }
-function memoryLimit(): never {
-  throw new LearningEligibilityError('GLOBAL_AGENT_MEMORY_LIMIT', '本社审阅偏好最多 64 条，合计最多 6,000 字；请先合并或停用已有条目。');
-}
-
 /** Local lineage identity is not necessarily a human eligibility decision. */
 export function preferenceSourceIdentity(source: HouseReviewPreferenceSource): string {
   return source.kind === 'editorial-memory' ? source.sourceKey : source.eligibilityDecisionId;
@@ -204,23 +200,14 @@ export function preferenceLines(sources: readonly HousePreferenceSource[], names
     const key = source.eligibility === 'house' ? `0/${source.categoryId}` : `1/${source.bookId}/${source.categoryId}`;
     groups.set(key, [...(groups.get(key) ?? []), source]);
   }
-  // Library capacity is distinct from the smaller per-request recall budget.
-  let remaining = EDITORIAL_MEMORY_LIBRARY_GRAPHEMES;
   const lines: HouseReviewPreferenceVersion['lines'][number][] = [];
   for (const [, group] of [...groups].sort(([a], [b]) => a.localeCompare(b, 'en'))) {
-    if (lines.length === EDITORIAL_MEMORY_LIBRARY_LINES || remaining === 0) break;
     const source = group[0]!;
     let phrase = [...new Set(group.map((entry) => entry.reason).filter((reason): reason is string => reason !== null))].join('；');
     for (const name of stripped) phrase = phrase.split(name).join('');
     phrase = phrase.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/gu, ' ').trim();
     if (!phrase) continue;
-    let text = '';
-    for (const grapheme of graphemesOf(phrase).slice(0, Math.min(remaining, 1_200))) {
-      if (text.length + grapheme.length > 2_048) break;
-      text += grapheme;
-    }
-    remaining -= graphemesOf(text).length;
-    lines.push({ text, categoryId: source.categoryId, bookId: source.eligibility === 'house' ? null : source.bookId,
+    lines.push({ text: phrase, categoryId: source.categoryId, bookId: source.eligibility === 'house' ? null : source.bookId,
       sources: group.map(({ bookId, bookTitle, materialDigest, decisionId, eligibilityDecisionId, attribution, quality: metric }) => ({ bookId, bookTitle, materialDigest, decisionId, eligibilityDecisionId, attribution, qualityLineageDigest: metric.lineageDigest })) });
   }
   return lines;
@@ -281,11 +268,10 @@ export class HouseReviewPreferenceLedger {
       valid(sha256Hex(String(row.canonical_json)) === row.sha256);
       const record = JSON.parse(String(row.canonical_json)) as HouseReviewPreferenceVersion;
       valid((record.schema === 'ai7.house-review-preference/1' || record.schema === 'ai7.house-review-preference/2') && record.ordinal === ++ordinal && record.versionId === row.version_id && record.ordinal === row.ordinal && record.operationalScope === scope && record.supersedes === previous &&
-        record.materialSetDigest === row.material_set_digest && record.recordedAt === row.recorded_at && Array.isArray(record.lines) && record.lines.length <= EDITORIAL_MEMORY_LIBRARY_LINES &&
-        record.lines.every((line) => typeof line.text === 'string' && line.text.length <= 2_048) &&
-        record.lines.reduce((sum, line) => sum + graphemesOf(line.text).length, 0) <= EDITORIAL_MEMORY_LIBRARY_GRAPHEMES &&
+        record.materialSetDigest === row.material_set_digest && record.recordedAt === row.recorded_at && Array.isArray(record.lines) &&
+        record.lines.every((line) => typeof line.text === 'string') &&
         // Governance (Issue #1083): the derived lines it was replayed over, their material set and the directive it read up to.
-        (record.governance === undefined || Array.isArray(record.governance.baseLines) && record.governance.baseLines.length <= EDITORIAL_MEMORY_LIBRARY_LINES &&
+        (record.governance === undefined || Array.isArray(record.governance.baseLines) &&
           DIGEST_PATTERN.test(record.governance.baseMaterialSetDigest) && UUID_PATTERN.test(record.governance.headDirectiveId)));
       // A /2 record already proved in this read, by its exact digest, is not walked again.
       if (record.schema === 'ai7.house-review-preference/2' && !this.#reads!.publications.has(String(row.sha256))) {
@@ -323,63 +309,27 @@ export class HouseReviewPreferenceLedger {
     return lines;
   }
 
-  /**
-   * `strict` is the editor's admission of text: `true` for a legacy directive, under its existing rule, or `'memory'` for an
-   * accepted memory owner's accept, correction or merge. Either is held to the capacity that surviving explicit legacy lines and
-   * every still-active memory reserve; derived lines never block it and still yield as a rebuild leaves them out.
-   */
-  #publication(scope: TrustedOperationalScope, baseLines: HouseReviewPreferenceVersion['lines'], baseDigest: string, names: Iterable<string>, strict: boolean | 'memory' = false): {
+  /** The scope's governed legacy lines and accepted memories as one publication; the library has no capacity of its own (ADR 0109 §3). */
+  #publication(scope: TrustedOperationalScope, baseLines: HouseReviewPreferenceVersion['lines'], baseDigest: string, names: Iterable<string>): {
     schema: HouseReviewPreferenceVersion['schema']; materialSetDigest: string; lines: HouseReviewPreferenceVersion['lines']; governance?: NonNullable<HouseReviewPreferenceVersion['governance']>; legacyBasis?: HouseReviewPreferenceVersion['legacyBasis'];
   } {
     const people = [...names];
-    const governed = this.#governed(scope, baseLines, people, strict === true);
-    if (strict !== false) this.#reserve(scope, baseLines);
+    const governed = this.#governed(scope, baseLines, people);
     const memoryLines = this.#memoryLines(scope, people);
     const previous = this.history(scope).at(-1);
     if (memoryLines.length === 0 && previous?.schema !== 'ai7.house-review-preference/2') return {
-      schema: 'ai7.house-review-preference/1', materialSetDigest: baseDigest, ...this.#govern(scope, baseLines, baseDigest, people, strict === true),
+      schema: 'ai7.house-review-preference/1', materialSetDigest: baseDigest, ...this.#govern(scope, baseLines, baseDigest, people),
     };
     const entries = governed?.entries ?? baseLines.map((line) => ({ derived: true, itemId: line.owner?.itemId ?? `preference:${line.bookId ?? 'house'}:${line.categoryId}`,
       revisionId: 'base', line }));
     const legacy = entries.map((entry) => ({ ...entry, line: { ...entry.line, lineId: `legacy:${entry.itemId}`,
       owner: { kind: 'legacy-preference' as const, itemId: entry.itemId },
       sources: entry.line.sources.map((source) => { valid(source.kind !== 'editorial-memory'); return { ...source, kind: 'review-decision' as const, feedbackKey: feedbackKeyOf(this.db, source) }; }) } }));
-    const over = () => legacy.length + memoryLines.length > EDITORIAL_MEMORY_LIBRARY_LINES ||
-      [...legacy.map((entry) => entry.line), ...memoryLines].reduce((total, line) => total + graphemesOf(line.text).length, 0) > EDITORIAL_MEMORY_LIBRARY_GRAPHEMES;
-    while (over()) { const last = legacy.findLastIndex((entry) => entry.derived); if (last < 0) memoryLimit(); legacy.splice(last, 1); }
     const lines = [...legacy.map((entry) => entry.line), ...memoryLines];
     return { schema: 'ai7.house-review-preference/2', lines, legacyBasis: { lines: baseLines, materialSetDigest: baseDigest },
       materialSetDigest: sha256Hex(canonicalJson({ baseDigest, lines })),
       ...(governed === null ? {} : { governance: { baseLines, baseMaterialSetDigest: baseDigest, headDirectiveId: governed.headDirectiveId } }),
     };
-  }
-
-  /**
-   * Refuse an admission whose post-action reserved set no longer fits: each surviving explicit legacy line and each still-active
-   * memory owner holds one line and its words before any name is taken out, so neither a restoration nor a later name change can
-   * make an accepted line overflow. The unredacted words are only counted here, never sent.
-   */
-  #reserve(scope: TrustedOperationalScope, baseLines: HouseReviewPreferenceVersion['lines']): void {
-    const memories = this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'global_editorial_memory_items'").get() ? this.#learning().activeTitles(scope) : [];
-    const reserved = [...this.#reservedLegacy(scope, baseLines), ...memories];
-    if (reserved.length > EDITORIAL_MEMORY_LIBRARY_LINES ||
-      reserved.reduce((total, text) => total + graphemesOf(text.trim()).length, 0) > EDITORIAL_MEMORY_LIBRARY_GRAPHEMES) memoryLimit();
-  }
-
-  /**
-   * Each still-active explicit legacy owner's words, once (Brief revision 9): the existing directive replay over every legacy owner a
-   * recorded publication of this scope carried, and the post-action base, so a correction whose derived source is reversibly
-   * excluded keeps its place. Corrections replace their own words, a merge consumes its parents and a freeze or deactivation
-   * releases them. Recorded presence is local capacity evidence only, never a current source or a line that may be sent.
-   */
-  #reservedLegacy(scope: TrustedOperationalScope, baseLines: HouseReviewPreferenceVersion['lines']): string[] {
-    const directives = this.#legacyDirectives(scope);
-    if (directives.length === 0) return [];
-    const owners = new Map<string, ReturnType<typeof preferenceItems>[number]>();
-    for (const lines of [...this.history(scope).map((version) => version.legacyBasis?.lines ?? version.governance?.baseLines ?? version.lines), baseLines]) {
-      for (const item of preferenceItems({ lines, versionId: 'base' })) owners.set(item.itemId, item);
-    }
-    return governedMemoryItems([...owners.values()], directives).filter((item) => item.state === 'active' && item.revisionId !== 'base').map((item) => item.text);
   }
 
   /** The scope's directives over legacy owners only: one naming a real memory item is that owner's own, never replayed here. */
@@ -398,9 +348,8 @@ export class HouseReviewPreferenceLedger {
         ...(record.governance === undefined ? [] : ['governance'])]) &&
       ['development-ci', 'developer-live', 'ordinary-production'].includes(record.operationalScope) &&
       DIGEST_PATTERN.test(record.materialSetDigest) && Number.isFinite(Date.parse(record.recordedAt)) && Array.isArray(record.lines) &&
-      record.lines.length <= EDITORIAL_MEMORY_LIBRARY_LINES && record.lines.every((line) => isRecord(line) && typeof line.text === 'string' && line.text.isWellFormed() &&
-        line.text.length > 0 && line.text.length <= 2_048 && Array.isArray(line.sources)) &&
-      record.lines.reduce((sum, line) => sum + graphemesOf(line.text).length, 0) <= EDITORIAL_MEMORY_LIBRARY_GRAPHEMES &&
+      record.lines.every((line) => isRecord(line) && typeof line.text === 'string' && line.text.isWellFormed() &&
+        line.text.length > 0 && Array.isArray(line.sources)) &&
       record.legacyBasis !== undefined && Array.isArray(record.legacyBasis.lines) && DIGEST_PATTERN.test(record.legacyBasis.materialSetDigest) &&
       record.legacyBasis.lines.every((line) => line.owner?.kind !== 'editorial-memory' && line.sources.every((source: HouseReviewPreferenceSource) => source.kind !== 'editorial-memory')) &&
       record.materialSetDigest === sha256Hex(canonicalJson({ baseDigest: record.legacyBasis.materialSetDigest, lines: record.lines })) &&
@@ -492,7 +441,6 @@ export class HouseReviewPreferenceLedger {
       ...(governance.governance === undefined ? {} : { governance: governance.governance }),
     };
     const canonical = canonicalRecord(record);
-    valid(Buffer.byteLength(canonical.json, 'utf8') <= MAX_FRAME_BYTES / 2);
     this.db.prepare('INSERT INTO house_review_preference_versions VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
       record.versionId, scope, record.ordinal, record.supersedes, record.materialSetDigest, record.recordedAt, canonical.json, canonical.digest);
     return record;
@@ -500,12 +448,11 @@ export class HouseReviewPreferenceLedger {
 
   /**
    * The lines explicit governance (Issue #1083) makes of `baseLines`: every directive replayed over them, each line without the
-   * names the house holds. An editor's own line never yields to a derived one; a rebuild never fails for governance, so derived
-   * lines past the block's bound are left out, from the last. Only the editor's action that adds text (`strict`) is refused.
+   * names the house holds.
    */
-  #govern(scope: TrustedOperationalScope, baseLines: HouseReviewPreferenceVersion['lines'], materialSetDigest: string, names: Iterable<string>, strict = false):
+  #govern(scope: TrustedOperationalScope, baseLines: HouseReviewPreferenceVersion['lines'], materialSetDigest: string, names: Iterable<string>):
     { lines: HouseReviewPreferenceVersion['lines']; governance?: NonNullable<HouseReviewPreferenceVersion['governance']> } {
-    const governed = this.#governed(scope, baseLines, names, strict);
+    const governed = this.#governed(scope, baseLines, names);
     return governed === null ? { lines: baseLines } : { lines: governed.entries.map((entry) => entry.line),
       governance: { baseLines, baseMaterialSetDigest: materialSetDigest, headDirectiveId: governed.headDirectiveId } };
   }
@@ -514,7 +461,7 @@ export class HouseReviewPreferenceLedger {
    * `#govern`'s lines with the revision that set each one's words (`base` for a derived line) and every directive's instant;
    * `null` where no directive governs the scope.
    */
-  #governed(scope: TrustedOperationalScope, baseLines: HouseReviewPreferenceVersion['lines'], names: Iterable<string>, strict = false): {
+  #governed(scope: TrustedOperationalScope, baseLines: HouseReviewPreferenceVersion['lines'], names: Iterable<string>): {
     entries: Array<{ derived: boolean; itemId: string; revisionId: string; line: HouseReviewPreferenceVersion['lines'][number] }>;
     headDirectiveId: string; directiveAt: ReadonlyMap<string, string>;
   } | null {
@@ -538,18 +485,6 @@ export class HouseReviewPreferenceLedger {
     const entries = governed.map((item) => ({ derived: item.revisionId === 'base', itemId: item.itemId, revisionId: item.revisionId,
       line: { text: withoutNames(item.text, stripped), categoryId: item.categoryId, bookId: item.bookId, sources: sourcesOf(item.itemId) } }))
       .filter((entry) => entry.line.text.length > 0);
-    const over = (): boolean => entries.length > EDITORIAL_MEMORY_LIBRARY_LINES ||
-      entries.reduce((sum, entry) => sum + graphemesOf(entry.line.text).length, 0) > EDITORIAL_MEMORY_LIBRARY_GRAPHEMES;
-    // 重新启用 is strict only when it brings an editor's own words back (Issue #1655).
-    const addsText = head.operation === 'create' || head.operation === 'merge' || head.operation === 'correct' || head.operation === 'reactivate' ||
-      head.operation === 'supervise' && head.effect === 'correct';
-    const limit = (): never => { throw new LearningEligibilityError('GLOBAL_AGENT_MEMORY_LIMIT', '本社审阅偏好最多 64 条，合计最多 6,000 字；请先合并或停用已有条目。'); };
-    if (strict && addsText && over()) limit();
-    while (over()) {
-      const last = entries.findLastIndex((entry) => entry.derived);
-      if (last < 0) limit();
-      entries.splice(last, 1);
-    }
     return { entries, headDirectiveId: head.directiveId, directiveAt: new Map(directives.map((directive) => [directive.directiveId, directive.recordedAt])) };
   }
 
@@ -591,17 +526,17 @@ export class HouseReviewPreferenceLedger {
 
   /**
    * Append a preference version after an explicit governance action or a change of the house's people, preserving its derived
-   * source lineage; `strict` for the editor's own action, refused when the text it adds cannot fit.
+   * source lineage.
    */
-  refreshGovernance(scope: TrustedOperationalScope, names: Iterable<string> = [], strict: boolean | 'memory' = false): void {
-    this.#read(() => this.#refreshGovernance(scope, names, strict));
+  refreshGovernance(scope: TrustedOperationalScope, names: Iterable<string> = []): void {
+    this.#read(() => this.#refreshGovernance(scope, names));
   }
 
-  #refreshGovernance(scope: TrustedOperationalScope, names: Iterable<string>, strict: boolean | 'memory'): void {
+  #refreshGovernance(scope: TrustedOperationalScope, names: Iterable<string>): void {
     const prior = this.history(scope).at(-1);
     const baseLines = prior?.legacyBasis?.lines ?? prior?.governance?.baseLines ?? prior?.lines ?? [];
     const materialSetDigest = prior?.legacyBasis?.materialSetDigest ?? prior?.governance?.baseMaterialSetDigest ?? prior?.materialSetDigest ?? sha256Hex(canonicalJson([]));
-    const governed = this.#publication(scope, baseLines.filter((line) => line.owner?.kind !== 'editorial-memory'), materialSetDigest, names, strict);
+    const governed = this.#publication(scope, baseLines.filter((line) => line.owner?.kind !== 'editorial-memory'), materialSetDigest, names);
     if (prior?.materialSetDigest === governed.materialSetDigest && canonicalJson(prior.lines) === canonicalJson(governed.lines) &&
       prior.governance?.headDirectiveId === governed.governance?.headDirectiveId) return;
     if (prior === undefined && governed.lines.length === 0) return;
@@ -614,7 +549,6 @@ export class HouseReviewPreferenceLedger {
       ...(governed.legacyBasis === undefined ? {} : { legacyBasis: governed.legacyBasis }),
     };
     const canonical = canonicalRecord(record);
-    valid(Buffer.byteLength(canonical.json, 'utf8') <= MAX_FRAME_BYTES / 2);
     this.db.prepare('INSERT INTO house_review_preference_versions VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
       record.versionId, scope, record.ordinal, record.supersedes, record.materialSetDigest, record.recordedAt, canonical.json, canonical.digest);
   }
@@ -653,27 +587,31 @@ export class HouseReviewPreferenceLedger {
       return canonicalJson(now.map((line) => line.text)) !== canonicalJson(preference.lines);
     }
     const { lines, at } = this.#dated(version.operationalScope, version.governance?.baseLines ?? version.lines, names());
-    const now = selectPreferenceLines(preferenceCandidates(version, lines, at, controls?.excludedBooks), { bookId: String(task.book_id), categoryId,
-      ...(preference.editorialMemory === undefined ? {} : { taskKind: consumingKind }) }, preference.editorialMemory === undefined ? { lines: 5, graphemes: 200 } : undefined);
-    return canonicalJson(now.map((line) => line.text)) !== canonicalJson(preference.lines);
+    const now = preferenceCandidates(version, lines, at, controls?.excludedBooks), context = { bookId: String(task.book_id), categoryId };
+    // A pin of the joint selection stands while each line it carries does: a rule added elsewhere stops no prepared Run.
+    if (preference.editorialMemory !== undefined) return !preference.lines.every((text, index) => now.some((line) => line.text === text &&
+      line.categoryId === preference.editorialMemory!.categories[index] && preferenceEligible(line, { ...context, taskKind: consumingKind })));
+    return canonicalJson(selectPreferenceLines(now, context, { lines: 5, graphemes: 200 }).map((line) => line.text)) !== canonicalJson(preference.lines);
   }
 
   /**
    * What one category's Run of one Book may read of the current version: house lines and that Book's own, of that category only.
    * The consumption guard (Issue #912; LAUD-007): no block is composed from lines a withdrawn material supports — the rebuild
    * that follows every 停止今后使用 makes such a version current only in a scope not rebuilt since, and there it reads as none.
+   * `choose` picks this category's lines from everything eligible for it; the house version pins its own, whatever else is chosen.
    */
-  use(scope: TrustedOperationalScope, bookId: string, categoryId: string, names: Iterable<string> = []): HouseReviewPreferenceUse | null {
-    return this.#read(() => this.#use(scope, bookId, categoryId, names));
+  use(scope: TrustedOperationalScope, bookId: string, categoryId: string, names: Iterable<string> = [],
+    choose: PreferenceChoice = selectPreferenceLines): HouseReviewPreferenceUse | null {
+    return this.#read(() => this.#use(scope, bookId, categoryId, names, choose));
   }
 
-  #use(scope: TrustedOperationalScope, bookId: string, categoryId: string, names: Iterable<string>): HouseReviewPreferenceUse | null {
+  #use(scope: TrustedOperationalScope, bookId: string, categoryId: string, names: Iterable<string>, choose: PreferenceChoice): HouseReviewPreferenceUse | null {
     const current = this.history(scope).at(-1);
     if (current === undefined) return null;
     const candidates = this.#candidates(scope, { bookId, categoryId }, names);
     const unified = scope !== 'developer-live';
-    const selected = selectPreferenceLines(candidates, { bookId, categoryId, ...(unified ? { taskKind: `editorial-review/${categoryId}` } : {}) },
-      unified ? undefined : { lines: 5, graphemes: 200 });
+    const selected = unified ? choose(candidates, { bookId, categoryId, taskKind: `editorial-review/${categoryId}` })
+      : selectPreferenceLines(candidates, { bookId, categoryId }, { lines: 5, graphemes: 200 });
     const lines = selected.map((line) => current.lines[line.lineIndex]!);
     if (lines.length === 0) return null;
     if (lines.some((line) => !this.#lineCurrent(line))) return null;
@@ -703,9 +641,9 @@ export class HouseReviewPreferenceLedger {
     });
   }
 
-  /** Current governed rules only; the caller freezes this value into its existing task/attempt record. */
-  memory(scope: TrustedOperationalScope, context: EditorialMemoryContext, names: Iterable<string> = []): EditorialMemorySnapshot | null {
-    return this.#read(() => composeEditorialMemoryBlock(this.#candidates(scope, context, names), context));
+  /** Every governed line as a candidate of one request; the caller selects and freezes what it carries. */
+  candidates(scope: TrustedOperationalScope, context: EditorialMemoryContext, names: Iterable<string> = []): PreferenceLineCandidate[] {
+    return this.#read(() => this.#candidates(scope, context, names));
   }
 
   pin(reviewRunId: string, taskIntentId: string, planDigest: string, preference: HouseReviewPreferenceUse): void {
@@ -714,7 +652,6 @@ export class HouseReviewPreferenceLedger {
     const record = canonicalRecord(version.schema === 'ai7.house-review-preference/2'
       ? { schema: 'ai7.review-run-preference-pin/2', reviewRunId, taskIntentId, planDigest, preference, snapshot: version }
       : { schema: 'ai7.review-run-preference-pin/1', reviewRunId, taskIntentId, planDigest, preference });
-    valid(Buffer.byteLength(record.json, 'utf8') <= MAX_FRAME_BYTES);
     const prior = this.db.prepare('SELECT sha256 FROM review_run_preference_pins WHERE review_run_id = ? AND task_intent_id = ?').get(reviewRunId, taskIntentId);
     if (prior !== undefined) { valid(prior.sha256 === record.digest); return; }
     this.db.prepare('INSERT INTO review_run_preference_pins VALUES (?, ?, ?, ?, ?, ?)').run(reviewRunId, taskIntentId, preference.versionId, planDigest, record.json, record.digest);
@@ -739,7 +676,7 @@ export class HouseReviewPreferenceLedger {
       valid(Object.keys(record).sort().join(',') === ['schema', 'reviewRunId', 'taskIntentId', 'planDigest', 'preference', 'snapshot'].sort().join(',') &&
         Object.keys(record.preference).sort().join(',') === ['versionId', 'ordinal', 'materialSetDigest', 'sourceCount', 'lines', 'selection', ...(record.preference.editorialMemory === undefined ? [] : ['editorialMemory'])].sort().join(',') &&
         isRecord(record.preference.selection) && Object.keys(record.preference.selection).join(',') === 'lineIndexes' &&
-        Array.isArray(record.preference.selection.lineIndexes) && record.preference.selection.lineIndexes.length >= 1 && record.preference.selection.lineIndexes.length <= (record.preference.editorialMemory === undefined ? 5 : 15) &&
+        Array.isArray(record.preference.selection.lineIndexes) && record.preference.selection.lineIndexes.length >= 1 && record.preference.selection.lineIndexes.length <= (record.preference.editorialMemory === undefined ? 5 : EDITORIAL_MEMORY_REQUEST_LINES) &&
         new Set(record.preference.selection.lineIndexes).size === record.preference.selection.lineIndexes.length && Array.isArray(record.snapshot.lines));
       const lines = record.preference.selection.lineIndexes.map((index) => {
         valid(Number.isSafeInteger(index) && index >= 0 && index < record.snapshot!.lines.length); return record.snapshot!.lines[index]!;
@@ -878,7 +815,7 @@ function learningControlsOf(db: DatabaseSync): ReturnType<EditorialLearningLedge
   return db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'editorial_learning_controls'").get() ? new EditorialLearningLedger(db).controls() : null;
 }
 
-/** One version's lines as Top-5 candidates (Issue #1109): a line an excluded Book supports is inactive. */
+/** One version's lines as candidates (Issue #1109): a line an excluded Book supports is inactive. */
 function preferenceCandidates(version: HouseReviewPreferenceVersion, lines: HouseReviewPreferenceVersion['lines'], at: ReadonlyArray<string | null>,
   excludedBooks: ReadonlySet<string> | undefined): PreferenceLineCandidate[] {
   return lines.map((line, lineIndex) => ({ text: line.text, categoryId: line.categoryId, bookId: line.bookId, lineIndex,
@@ -961,9 +898,9 @@ export function liveHouseReviewPreferenceContract(definition: object): Preferenc
 export function houseReviewPreferenceKindDefinition(base: AnalysisKindDefinition, preference: HouseReviewPreferenceUse | null, admitted: boolean): AnalysisKindDefinition {
   if (!admitted || preference === null || preference.lines.length === 0) return base;
   valid(base.kind.startsWith('editorial-review/'));
-  valid(preference.lines.length <= (preference.editorialMemory === undefined ? 12 : 15) &&
-    preference.lines.reduce((sum, line) => sum + graphemesOf(line).length, 0) <= (preference.editorialMemory === undefined ? 200 : 1_200));
-  valid(preference.selection === undefined || preference.lines.length <= (preference.editorialMemory === undefined ? 5 : 15) &&
+  valid(preference.editorialMemory !== undefined ? preference.lines.length <= EDITORIAL_MEMORY_REQUEST_LINES
+    : preference.lines.length <= 12 && preference.lines.reduce((sum, line) => sum + graphemesOf(line).length, 0) <= 200);
+  valid(preference.selection === undefined || (preference.editorialMemory !== undefined || preference.lines.length <= 5) &&
     preference.selection.lineIndexes.length === preference.lines.length &&
     new Set(preference.selection.lineIndexes).size === preference.lines.length);
   const referencedRuleVersions: ReferencedRuleVersion[] = referencedRules(preference);
@@ -1042,9 +979,18 @@ export function inspectHouseReviewPreference(host: LearningSupervisionStoreHost)
     const operationalScope = host.baselineAnalysis.launch.operationalScope;
     const history = host.memoryFacade().history(operationalScope);
     // Its disclosure states the basis 学习准入 decisions now record (Issue #1082); the record, lineage and use are unchanged.
-    return { operationalScope, current: history.at(-1) ?? null,
+    const latest = history.at(-1) ?? null;
+    return { operationalScope, current: latest === null ? null : framedPreference(latest),
       history: history.map(({ versionId, ordinal, recordedAt, sourceCount }) => ({ versionId, ordinal, recordedAt, sourceCount })), basis: LOCAL_LEARNING_POLICY_BASIS.text };
   });
+}
+
+/** The library has no word limit, so a version too long for one answer keeps every rule and leaves its repeated lineage out. */
+function framedPreference(version: HouseReviewPreferenceVersion): HouseReviewPreferenceVersion {
+  if (Buffer.byteLength(JSON.stringify(version), 'utf8') <= MAX_FRAME_BYTES / 2) return version;
+  const bare = (lines: HouseReviewPreferenceVersion['lines']) => lines.map((line) => ({ ...line, sources: [] }));
+  return { ...version, lines: bare(version.lines), ...(version.legacyBasis === undefined ? {} : { legacyBasis: { ...version.legacyBasis, lines: bare(version.legacyBasis.lines) } }),
+    ...(version.governance === undefined ? {} : { governance: { ...version.governance, baseLines: version.legacyBasis === undefined ? bare(version.governance.baseLines) : [] } }) };
 }
 
 export function rebuildHouseReviewPreference(host: LearningSupervisionStoreHost): HouseReviewPreferenceProjection {
@@ -1533,7 +1479,7 @@ export interface EditorialLearningStoreHost {
   replacementFrozen(): boolean;
   inspectEditorialLearning(input: InspectEditorialLearningInput): EditorialLearningProjection;
   dialogueTask(dialogueId: string): { bookId: string; origin?: string } | null | undefined;
-  editorialMemory(bookId: string | null, taskKind: string): EditorialMemorySnapshot | null;
+  editorialMemory(bookId: string | null, taskKind: string, frozen?: EditorialMemorySnapshot | null): EditorialMemorySnapshot | null;
   transaction<T>(db: DatabaseSync, operation: () => T): T;
 }
 
@@ -1604,7 +1550,7 @@ export function curationEnvelope(host: EditorialLearningStoreHost, budget: Learn
   const flash = launch.learningBinding ? launch.learningBinding('underlying-flash') : launch.live;
   const recording = launch.operationalScope === 'developer-live' && launch.liveForKind !== undefined;
   if (live === null || flash === null || identity === null ||
-      (!recording && (live.scope !== 'ordinary-production' || flash.scope !== 'ordinary-production' || !['v36', 'v37'].includes(identity.providerProcessingVersion))) ||
+      (!recording && (live.scope !== 'ordinary-production' || flash.scope !== 'ordinary-production' || !['v36', 'v37', 'v38', 'v39'].includes(identity.providerProcessingVersion))) ||
       learningCurationRule(policy, live) === null || learningCurationRule(policy, flash, 'learning-sample-tidying') === null) return null;
   const pin = (role: typeof live): EnabledLearningEnvelope['binding'] => ({ route: role.route, model: role.model, endpoint: role.endpoint,
     credentialSlot: role.credentialSlot, credentialReference: role.credentialReference,
@@ -1634,11 +1580,12 @@ function pendingCuration(host: EditorialLearningStoreHost) {
 }
 
 export function pendingLearningControl(host: EditorialLearningStoreHost) {
-  return host.learningCall(() => pendingCuration(host)?.current ?? null);
+  return host.learningCall(() => pendingSynthesis(host) ?? pendingCuration(host)?.current ?? null);
 }
 
 export function nextLearningCuration(host: EditorialLearningStoreHost, checkedEntryId?: string): CurationRun | null {
   return host.learningCall(() => host.transaction(host.authority, () => {
+    if (host.memoryFacade().backgroundGrant()) return startSynthesis(host, checkedEntryId);
     const pending = pendingCuration(host);
     if (!pending || checkedEntryId !== undefined && pending.current.entryId !== checkedEntryId) return null;
     return host.baselineAnalysis.startCuration(pending.bundle, pending.current);
@@ -1647,6 +1594,7 @@ export function nextLearningCuration(host: EditorialLearningStoreHost, checkedEn
 
 export function learningCurationCurrent(host: EditorialLearningStoreHost, run: CurationRun): boolean {
   try {
+    if (run.bundle.schema === 'ai7.learning-synthesis/2') return !!checkedPacket(host, run);
     const current = host.memoryFacade().curationEnvelope();
     return !host.replacementFrozen() && current?.entryId === run.controlEntryId &&
       storeCanonicalJson(curationEnvelope(host, run.envelope.budget)) === storeCanonicalJson(run.envelope) &&
@@ -1657,6 +1605,14 @@ export function learningCurationCurrent(host: EditorialLearningStoreHost, run: C
 export function publishLearningCuration(host: EditorialLearningStoreHost, run: CurationRun, text: string, retainedIds: readonly string[], evidence: { usage: import('./provider/classification.js').UsageFacts | null; transmitted: boolean }): number {
   return host.learningCall(() => host.transaction(host.authority, () => {
     requireStore(learningCurationCurrent(host, run), 'LEARNING_SOURCE_CHANGED', '学习整理来源或范围已经变化；结果未发布。');
+    if (run.bundle.schema === 'ai7.learning-synthesis/2') {
+      requireStore(evidence.transmitted && evidence.usage !== null &&
+        Object.values(evidence.usage).reduce((n, value) => n + value, 0) <= run.envelope.budget.perPassTokens,
+        'LEARNING_RESULT_INVALID', '无法核实后台学习用量。');
+      const proposals = publishSynthesis(host, run, text, retainedIds);
+      host.baselineAnalysis.settleCuration(run, 'completed', { ...evidence, proposals, reason: '后台归纳和证据核验完成。' });
+      return proposals;
+    }
     const proposals = parseCurationResult(text, run.bundle.examples.filter(example => retainedIds.includes(example.exampleId)));
     requireStore(proposals !== null, 'LEARNING_RESULT_INVALID', '学习整理结果未满足约定；没有发布候选。');
     host.memoryFacade().proposeCuration(run.bundle, proposals, run);
@@ -1976,13 +1932,4 @@ export function preferenceGovernanceGuard(host: LearningSupervisionStoreHost, ru
   }
 }
 
-export function dialogueEditorialMemory(host: EditorialLearningStoreHost, dialogueId: string): import('./learning/editorial-memory.js').EditorialMemorySnapshot | null {
-  const task = host.dialogueTask(dialogueId);
-  return host.editorialMemory(...dialogueMemoryContext(task == null ? null : { bookId: task.bookId, workspace: task.origin === 'agent-workspace' }));
-}
-
-export function editorialMemory(host: EditorialLearningStoreHost, bookId: string | null, taskKind: string): import('./learning/editorial-memory.js').EditorialMemorySnapshot | null {
-  const launch = host.baselineAnalysis.launch;
-  return host.memoryFacade().request({ operationalScope: launch.operationalScope,
-    providerProcessingVersion: launch.policy?.selectedPolicyIdentity?.providerProcessingVersion, bookId, taskKind });
-}
+export { dialogueEditorialMemory, editorialMemory, reviewPreference } from './learning/governed-memory.js';

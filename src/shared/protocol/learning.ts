@@ -104,7 +104,7 @@ export interface LearningSynthesisEvent extends LearningEventVersionReference {
 
 export type BackgroundLearningMemoryState = 'active' | 'held' | 'conflict' | 'inactive' | 'frozen' | 'retired';
 export type BackgroundLearningMemoryBasis =
-  | { readonly kind: 'explicit-instruction'; readonly event: LearningEventVersionReference }
+  | { readonly kind: 'explicit-instruction'; readonly event: LearningEventVersionReference; readonly intent?: LearningExplicitIntent }
   | { readonly kind: 'behaviour'; readonly independentEvents: number; readonly eligibleBooks: number }
   | { readonly kind: 'editor-action'; readonly actionId: string }
   | { readonly kind: 'pending' | 'conflict' | 'withdrawal'; readonly reason: string };

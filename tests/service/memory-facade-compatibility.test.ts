@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { beforeAll, expect, it } from 'vitest';
+import { editorialMemoryOf } from '../../src/service/learning/editorial-memory.js';
+import type { PreferenceLineCandidate } from '../../src/service/learning/retrieval.js';
 
 type Pins = { blocks: Array<{ surface: string; block: string | null }>; snapshots: Record<string, unknown>;
   contexts: Array<{ surface: string; bookId: string | null; taskKind: string }>; events: Array<{ unitPreferenceReferences: unknown }>;
@@ -28,6 +30,30 @@ const curationPins: Record<'snapshots' | 'records', Record<string, string>> = {
     "house_review_preference_versions": "3890432e889cdb390e70c7139a275712110701bbfc1a2af8027a64aa63bb0813"
   }
 };
+// #1768 S3 (ADR 0109 §3) replaced the 15-line, 1200-grapheme and 64-line limits by the 20 most relevant whole lines. The base
+// fixture stays as recorded: each affected value is still compared with it below, and pinned here as its exact successor.
+Object.assign(curationPins.snapshots, {
+  customCategory: '98579f443ca538103dfa4d9212b820092ead1233217f20bcca530160f2a83335',
+  lineLimit: 'f9c9535042d9bd9269c27b9d7c61ea8f869cc31d81a1a8f2a4a8b7d23a65ba16',
+  characterLimit: '0d39e98318aa183064b36d928a5afa9fa623d5ee4878a83f13f24e721115d6e8',
+  characterCount: digest(2634),
+  restored: 'bd83defbafb0e5bc527b78048103f94945df434d9bb3cb693422e277018b2239',
+  reviewAttribution: '7ec128faeb20c3ed0e7aca758d61b7ffa592f1769d6f356d72fcf0ea8031bb2d',
+  governanceBound: digest(Array(8).fill('accepted')),
+});
+Object.assign(curationPins.records, {
+  learning_supervision_directives: '2aade6016c20b214d969c87675d0cbd7a4dfe5f2c849b13aab3a84f0b0eec1be',
+  review_run_preference_pins: '22be396e8622e54fdf74834c757e36a0c55bdeb324c2ce93f240047fe452fd55',
+  house_review_preference_versions: '5bea1f894c9a385494bf4aeda8f73fb060d6177a859468538238b0fb953668a7',
+});
+type Snapshot = { lines: PreferenceLineCandidate[]; block: string };
+const sorted = (values: readonly unknown[]) => values.map((value) => JSON.stringify(value)).sort();
+/** Every line the base carried is still carried, exactly as it was, and its own recorded block still assembles byte for byte. */
+function expectCarried(key: string): void {
+  const before = expected.snapshots[key] as Snapshot;
+  expect(sorted((actual.snapshots[key] as Snapshot).lines)).toEqual(expect.arrayContaining(sorted(before.lines)));
+  expect(editorialMemoryOf(before.lines)).toEqual(before);
+}
 let expected: Pins;
 let actual: Pins;
 // These literals were produced by the BASE, not by the facade. A future memory behaviour change must
@@ -40,7 +66,28 @@ beforeAll(async () => {
   actual = await interpreter.memoryCompatibilityPacketFrom();
 }, 180_000);
 
+// Only the two Word admission references include the versioned switch through importChoiceDigest.
+// Pin the current packet byte-for-byte, then prove reverting just those references reconstructs v37.
+function verifyV38Signals(signals: unknown[]): void {
+  expect(digest(signals)).toBe('5f2640a30b984e095e0328d3c3faf8c17c63a856c77c2907da0400fccc9f32ba');
+  const previous = structuredClone(signals) as Array<{ canonical_json: string; sha256: string }>;
+  for (const [index, admissionDigest] of [
+    [5, 'c8139b69fea2b4f8fe1420b9ffe34648bb13a9b66c89ee8e0af497d9d8c2165c'],
+    [6, '4864d28f6d3f18d55078c7ee1de9599eee1361262db5c9c80da6d694698069d3'],
+  ] as const) {
+    const row = previous[index]!;
+    const signal = JSON.parse(row.canonical_json);
+    expect(signal.kind).toBe('word-tracked-edit');
+    expect(digest(signal)).toBe(row.sha256);
+    signal.source.admissionDigest = admissionDigest;
+    row.canonical_json = JSON.stringify(signal);
+    row.sha256 = digest(signal);
+  }
+  expect(digest(previous)).toBe(curationPins.records.learning_signals);
+}
+
 function expectPin(section: 'snapshots' | 'records', key: string): void {
+  if (section === 'records' && key === 'learning_signals') return verifyV38Signals(actual.records.learning_signals!);
   const next = curationPins[section][key];
   if (next === undefined) expect(actual[section][key]).toEqual(expected[section][key]);
   else expect(digest(actual[section][key]), key).toBe(next);
@@ -48,13 +95,18 @@ function expectPin(section: 'snapshots' | 'records', key: string): void {
 
 it('pins original rule indexes in stored category events and finding attribution (#1498)', () => {
   expect(actual.events.length).toBeGreaterThan(0);
-  expect(actual.attributionLists).toEqual(expected.attributionLists);
+  // The same lines keep their indexes and version; only their order follows the task's own dimension now.
+  expect(actual.attributionLists.map((list) => sorted(list as unknown[]))).toEqual(expected.attributionLists.map((list) => sorted(list as unknown[])));
+  expect(digest(actual.attributionLists)).toBe('81be6ea4383064b6b88814700fd577982e6b21c62a8ce2134a17bb08b42e9787');
   expect(actual.events).toEqual(expected.events);
-  expect(actual.snapshots.reviewAttribution).toEqual(expected.snapshots.reviewAttribution);
+  expectPin('snapshots', 'reviewAttribution');
 });
-it('pins the 15-line and exact 1200-grapheme whole-line boundaries (#1498)', () => {
-  expect(actual.snapshots.characterCount).toBe(1200);
-  for (const key of ['lineLimit', 'characterLimit', 'excluded', 'disabled', 'restored']) expect(actual.snapshots[key]).toEqual(expected.snapshots[key]);
+it('pins whole lines past the recorded 15-line and 1200-grapheme boundaries (#1498, #1768)', () => {
+  expect(expected.snapshots.characterCount).toBe(1200);
+  expect(actual.snapshots.characterCount).toBeGreaterThan(1200);
+  for (const key of ['lineLimit', 'characterLimit', 'restored']) { expectCarried(key); expectPin('snapshots', key); }
+  expect(['lineLimit', 'characterLimit'].map((key) => [expected, actual].map((pins) => (pins.snapshots[key] as Snapshot).lines.length))).toEqual([[15, 18], [4, 20]]);
+  for (const key of ['excluded', 'disabled']) expect(actual.snapshots[key]).toEqual(expected.snapshots[key]);
 });
 it('pins ignored, decision, manual and both Word capture rows plus curation publication (#1498)', () => {
   expectPin('records', 'learning_signals');
@@ -62,19 +114,22 @@ it('pins ignored, decision, manual and both Word capture rows plus curation publ
   expectPin('snapshots', 'curation');
   expect(JSON.stringify(actual.snapshots.curation)).toContain('"actor":"AI7"');
 });
-it('pins Global Agent name redaction and the adds-text governance bound (#1498)', () => {
+it('pins Global Agent name redaction and the admissions the recorded library bound refused (#1498, #1768)', () => {
   expectPin('snapshots', 'redactedSources');
   expect(JSON.stringify(actual.snapshots.redactedSources)).not.toContain('合成人名甲');
-  expect(actual.snapshots.governanceBound).toEqual(expected.snapshots.governanceBound);
-  expect(actual.snapshots.governanceBound).toContain('GLOBAL_AGENT_MEMORY_LIMIT');
+  expect(expected.snapshots.governanceBound).toContain('GLOBAL_AGENT_MEMORY_LIMIT');
+  expect(actual.snapshots.governanceBound).toEqual((expected.snapshots.governanceBound as string[]).map(() => 'accepted'));
 });
 it('pins custom-category selection and the distinct workspace request context (#1498)', () => {
-  expect(actual.snapshots.customCategory).toEqual(expected.snapshots.customCategory);
-  expect(actual.contexts).toEqual(expected.contexts);
+  expectCarried('customCategory'); expectPin('snapshots', 'customCategory');
+  // A review category asks the same seam for its background memories; its house lines stay in its own pin.
+  expect(actual.contexts.filter((context) => !context.taskKind.startsWith('editorial-review/'))).toEqual(expected.contexts);
   expect(actual.contexts).toContainEqual(expect.objectContaining({ surface: 'agent-workspace', taskKind: 'agent-workspace' }));
 });
 it('pins memory blocks carried by every exercised ordinary request family (#1498)', () => {
-  expect(actual.blocks).toEqual(expected.blocks);
+  const lines = ({ surface, block }: Pins['blocks'][number]) => [surface, block?.split('\n').sort() ?? null];
+  expect(actual.blocks.map(lines)).toEqual(expected.blocks.map(lines));
+  expect(digest(actual.blocks)).toBe('c76cc705d3af2bfff438c07e9e5cd39a6cfbe08b43a92dcd4c845cba10297209');
   for (const surface of ['analysis', 'clarification', 'review', 'review-synthesis', 'factual-first-synthesis', 'fast-role', 'scoped-edit', 'conflict-regenerate', 'dialogue', 'agent-workspace', 'global-agent', 'curation'])
     expect(actual.blocks.some(entry => entry.surface === surface)).toBe(true);
 });
@@ -84,7 +139,7 @@ it('pins memory snapshots, separate digest formulas and preference records (#149
     for (const key of Object.keys(expected[section])) expectPin(section, key);
   }
   expect(actual.automaticDigest).toBe(expected.automaticDigest);
-  expect(digest(actual.preferenceDigests)).toBe('0abd8f82af2a3ceb90ebc57827183a37fd920c8e60750c21711f9003d2a8afb0');
+  expect(digest(actual.preferenceDigests)).toBe('fd690a477d1686425d99b4f8d2d418baadef996a23293a2e7567d4840a0ea901');
   expect(actual.frozen).toEqual(expected.frozen);
 });
 it('pins distinct memory read order and transaction placement (#1498)', () => {
@@ -101,15 +156,15 @@ it('pins distinct memory read order and transaction placement (#1498)', () => {
   const [head, base] = [split(actual.timing), split(expected.timing)];
   expect(base.open).toHaveLength(8);
   expect(head.open).toEqual(base.open.slice(2));
-  // Each writer's capture or control is now followed, in its own transaction, by the event intake's read of the controls (#1768 S1).
-  const intake: string[] = [];
-  let at = 0;
-  head.after.forEach((point, index) => {
-    if (point === base.after[at]) at += 1;
-    else intake.push(`${(JSON.parse(head.after[index - 1]!) as { operation: string }).operation} > ${point.replace(/"surface":"[^"]+",/u, '')}`);
+  // Every memory write stands in its recorded place; only the admissions the former bound refused add any.
+  const writes = (points: string[]) => points.filter((point) => {
+    const { operation, surface } = JSON.parse(point) as { operation: string; surface: string };
+    return operation !== 'SELECT' && surface !== 'governance-bound';
   });
-  expect(at).toBe(base.after.length);
-  expect(intake).toEqual(Array(8).fill('INSERT > {"operation":"SELECT","table":"editorial_learning_controls","inTransaction":true}'));
+  expect(writes(head.after)).toEqual(writes(base.after));
+  // The reads changed with their reasons (#1768): S1's intake and S3's background memories read the learning switch first, and no
+  // publication reads every directive and accepted title for a library bound any more.
+  expect(digest(head.after)).toBe('635f8ca0ab26b8e8f7d839b95d4516006caaf3f290cd7d90696462bfad0e7760');
   // Excluding a material reads the controls once as before, now after its signal: the read belongs to the events it suspends.
   expect(digest(head.curation)).toBe('5194b69b5f2aa3c3c4d27baf862438f994ef488a7b31d0cf1db62c4c3397bb32');
 });

@@ -128,6 +128,7 @@ const MODEL_CLARIFICATION_REPORT_WORDS = {
 export interface RunReportFacts {
   readonly platformTools?: RunReportUsage;
   readonly webToolsBackend?: import('../../shared/protocol.js').FrozenWebToolsBackend;
+  readonly nativeWeb?: import('../../shared/protocol/native-web.js').RunReportNativeWebProjection;
   readonly modelClarifications?: ReadonlyArray<{ unitOrdinal: number; outcome: 'answered' | 'no-answer' | 'timed-out' | 'unanswered' }>;
   readonly runRecordId: string;
   readonly taskIntentId: string;
@@ -278,6 +279,7 @@ function assembleRunReport(
       })),
     }),
     ...(facts.webToolsBackend === undefined ? {} : { webToolsBackend: facts.webToolsBackend }),
+    ...(facts.nativeWeb === undefined ? {} : { nativeWeb: facts.nativeWeb }),
     failures: failureRows(facts),
     usagePerStage: { ...facts.usage, 'run-report-reflection': reflection.usage, 'platform-tools': facts.platformTools ?? RUN_REPORT_NO_USAGE },
     findingCounts: facts.findingCounts,

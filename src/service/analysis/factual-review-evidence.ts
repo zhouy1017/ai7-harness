@@ -252,7 +252,8 @@ export interface UnitResearchSource {
   readonly title: string | null;
   /** The excerpt the search returned with it, when the backend returned one. */
   readonly snippet: string | null;
-  readonly via: 'search' | 'fetch';
+  /** `cited`: the provider says the model's own search or reading used this page (ADR 0110); AI7 still keeps the page itself. */
+  readonly via: 'search' | 'fetch' | 'cited';
   readonly capturedAt?: string;
   readonly snapshotDigest?: string;
 }
@@ -337,7 +338,7 @@ export function evidenceCitations(findings: ReadonlyArray<UnitResearchFinding>, 
   }
   for (const source of sources) {
     const url = addressKey(source.url);
-    if (source.via !== 'fetch' || named.has(url)) continue;
+    if (source.via === 'search' || named.has(url)) continue;
     named.add(url);
     citations.push({ findingId: null, queryClass: 'uncited', url, claim: null, claimPieces: [] });
   }
@@ -506,7 +507,7 @@ export interface RetainedUnit {
 /** The immutable claim rounds are the source of a unit's complete retention aggregate. */
 export function mergeClaimEvidenceUnits(retained: ReadonlyArray<RetainedUnit>): RetainedUnit {
   return { state: retained.some((entry) => entry.state === 'incomplete') ? 'incomplete' : 'completed',
-    searchCalls: retained.reduce((sum, entry) => sum + entry.searchCalls, 0), retentionFetches: 0,
+    searchCalls: retained.reduce((sum, entry) => sum + entry.searchCalls, 0), retentionFetches: retained.reduce((sum, entry) => sum + entry.retentionFetches, 0),
     failedRetrievals: retained.reduce((sum, entry) => sum + entry.failedRetrievals, 0),
     findings: retained.flatMap((entry) => entry.findings), evidence: retained.flatMap((entry) => entry.evidence) };
 }
@@ -531,6 +532,25 @@ export function retainedPageOf(snapshot: ResearchSnapshot): RetainedPage | null 
   const text = html ? htmlToMarkdown(decoded.text, snapshot.url) : decoded.text;
   if (text.trim().length === 0) return null;
   return { url: snapshot.url, capturedAt: snapshot.retrievedAt, text, pageSha256: snapshot.responseDigest, snapshotDigest: researchSnapshotDigest(snapshot) };
+}
+
+/** AI7's own opening of one cited page, through the session's ticket and cache. Each page it keeps also joins `pages`. */
+export function retainedPageFetch(session: { retain(url: string): Promise<ResearchSnapshot | { readonly failed: string }> }, pages?: Map<string, RetainedPage>): RetentionFetch {
+  return async (url) => {
+    const got = await session.retain(url);
+    if ('failed' in got) return got;
+    const page = retainedPageOf(got);
+    if (page === null) return { failed: '取回的页面没有可读的正文。' };
+    pages?.set(page.url, page).set(url, page);
+    return page;
+  };
+}
+
+/** Every source one unit's tools brought back: search results, pages the model fetched, and what its own web tools used (ADR 0110). */
+export function unitSourcesOf(captures: { readonly searches: ReadonlyArray<ResearchSnapshot>; readonly fetches: ReadonlyArray<ResearchSnapshot>;
+  readonly nativeSources: ReadonlyArray<{ readonly url: string; readonly title: string; readonly used: boolean }> }): UnitResearchSource[] {
+  return [...captures.searches.flatMap(searchHitsOf), ...captures.fetches.map((snapshot) => ({ url: snapshot.url, title: null, snippet: null, via: 'fetch' as const })),
+    ...captures.nativeSources.map((source) => ({ url: source.url, title: source.title === '' ? null : source.title, snippet: null, via: source.used ? 'cited' as const : 'search' as const }))];
 }
 
 /** The results one search answer named, as the model read them: address, title and excerpt where the answer carried them. */

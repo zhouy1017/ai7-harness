@@ -91,6 +91,16 @@
       "backgroundOrigin": false,
       "matchingActiveDefaultExecutionRuleAllowed": true,
       "webSearchToolAllowed": true,
+      "nativeWeb": {
+        "taskKinds": [
+          "editorial-review/factual-review",
+          "editorial-review/academic-integrity",
+          "factual-review"
+        ],
+        "search": true,
+        "read": true,
+        "continuations": 4
+      },
       "platformTools": 0,
       "localTools": 0,
       "sourceTranslationAllowed": true,
@@ -263,6 +273,14 @@
       "backgroundOrigin": false,
       "matchingActiveDefaultExecutionRuleAllowed": false,
       "webSearchToolAllowed": true,
+      "nativeWeb": {
+        "taskKinds": [
+          "writing"
+        ],
+        "search": true,
+        "read": true,
+        "continuations": 4
+      },
       "platformTools": 0,
       "localTools": 0,
       "sourceTranslationAllowed": false,
@@ -297,6 +315,14 @@
       "backgroundOrigin": false,
       "matchingActiveDefaultExecutionRuleAllowed": false,
       "webSearchToolAllowed": true,
+      "nativeWeb": {
+        "taskKinds": [
+          "evaluation"
+        ],
+        "search": true,
+        "read": true,
+        "continuations": 4
+      },
       "platformTools": 0,
       "localTools": 0,
       "sourceTranslationAllowed": false,
@@ -591,6 +617,14 @@
       "backgroundOrigin": true,
       "matchingActiveDefaultExecutionRuleAllowed": false,
       "webSearchToolAllowed": true,
+      "nativeWeb": {
+        "taskKinds": [
+          "factual-recheck"
+        ],
+        "search": true,
+        "read": true,
+        "continuations": 4
+      },
       "platformTools": 0,
       "localTools": 1,
       "sourceTranslationAllowed": false,

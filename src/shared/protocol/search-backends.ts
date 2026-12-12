@@ -36,6 +36,17 @@ export interface SearchBackendCandidateProjection {
 }
 
 /**
+ * Where one plan's search and page reading come from (ADR 0110, Issue #1771), frozen apart. `model-native` is the selected
+ * model's own ability, `configured-backend` the saved service `webToolsBackend` names, `this-computer` AI7's own page reading.
+ * `originalPages` says who keeps a cited page's text: never the provider. Absent in every plan older than policy v39.
+ */
+export interface FrozenWebAccess {
+  readonly search: { readonly source: 'not-permitted' | 'model-native' | 'configured-backend' | 'setup-required' };
+  readonly read: { readonly source: 'not-permitted' | 'model-native' | 'this-computer' };
+  readonly originalPages: 'this-computer' | 'none';
+}
+
+/**
  * The 备用来源 a Plan froze beside `webToolsBackend` under Provider Processing v32 (Issue #1226; ADR 0094 §2): the one fallback
  * the Run's search binding may send the same canonical query to after the default failed twice on an admitted class.
  */

@@ -159,7 +159,7 @@ export function readLearningEventProcessing(db: DatabaseSync, eventKey: string, 
 }
 
 /** What the current switch, Book exclusion and Learning Eligibility decisions say about these exact materials. */
-function admissionOf(db: DatabaseSync, bookId: string, materials: LearningEventObservation['materials'],
+export function admissionOf(db: DatabaseSync, bookId: string, materials: LearningEventObservation['materials'],
   controls = new EditorialLearningLedger(db).wordImportControlPins(bookId)):
   { admission: LearningEventVersion['admission'] } | { reason: 'disabled' | 'book-excluded' | 'material-excluded' | 'material-deferred' } {
   if (!controls.global.enabled) return { reason: 'disabled' };
@@ -321,7 +321,8 @@ function reevaluateEvent(db: DatabaseSync, { event, version }: { event: Learning
   controls?: ReturnType<EditorialLearningLedger['wordImportControlPins']>): void {
   const latest = readLearningEventProcessing(db, event.eventKey, version.version)!;
   // The pass in flight rechecks its own sources, and settling it comes back here.
-  if (latest.state === 'processing') return;
+  if (latest.state === 'processing' || latest.state === 'outcome-unknown' ||
+    (latest.state === 'held' && latest.synthesisRunId !== null) || hasUnknownOutcome(db, event.eventKey)) return;
   const suspended = latest.state === 'withdrawn' || latest.state === 'held';
   const standing = admissionOf(db, event.bookId, version.materials, controls);
   if ('reason' in standing) {

@@ -1396,7 +1396,7 @@ export class EditorialLearningLedger {
       'applicability', 'editorialDimension', 'title', 'confidence', 'state', 'actor', 'actionId', 'action', 'signalIds', 'positiveExamples',
       'negativeExamples', 'sources', 'parentVersions', 'supervisionDirectiveRefs', ...(version.curation === undefined ? [] : ['curation'])].sort().join(',') &&
       UUID_PATTERN.test(version.actionId) && reviewCategoryEntry(version.editorialDimension) !== null &&
-      typeof version.title === 'string' && version.title.trim().length > 0 && version.title.length <= 160 && version.title.isWellFormed() &&
+      typeof version.title === 'string' && version.title.trim().length > 0 && version.title.isWellFormed() &&
       !/[\r\n\p{Cc}\p{Zl}\p{Zp}]/u.test(version.title) &&
       ['development-ci', 'developer-live', 'ordinary-production'].includes(version.operationalScope) &&
       ['create', 'accept', 'merge', 'correct', 'deactivate', 'freeze', 'reactivate', 'retire'].includes(version.action) &&
@@ -1529,7 +1529,7 @@ export class EditorialLearningLedger {
   #createMemory(input: Extract<CreateEditorialMemoryInput, { schema: string }>, scope: TrustedOperationalScope): void {
     requireLearning(input.schema === 'ai7.global-editorial-memory/2' && UUID_PATTERN.test(input.actionId) &&
       Array.isArray(input.signalIds) && input.signalIds.length >= 1 && input.signalIds.length <= 10 && new Set(input.signalIds).size === input.signalIds.length &&
-      input.signalIds.every((id) => UUID_PATTERN.test(id)) && input.title.trim().length > 0 && input.title.length <= 160 && input.title.isWellFormed() &&
+      input.signalIds.every((id) => UUID_PATTERN.test(id)) && input.title.trim().length > 0 && input.title.isWellFormed() &&
       reviewCategoryEntry(input.editorialDimension) !== null && Number.isFinite(input.confidence) && input.confidence >= 0 && input.confidence <= 1);
     const previous = this.db.prepare('SELECT item_id FROM global_editorial_memory_items WHERE client_memory_id = ?').get(input.actionId);
     if (previous) {
@@ -1711,7 +1711,7 @@ export class EditorialLearningLedger {
         (version.actor === 'editor' || version.schema === 'ai7.global-editorial-memory/2' && version.actor === 'AI7') && (version.schema === 'ai7.global-editorial-memory/2'
           ? ['proposed', 'active', 'inactive', 'frozen', 'retired'].includes(version.state)
           : version.schema === 'ai7.global-editorial-memory/1' && ['active', 'inactive', 'retired'].includes(version.activation)) &&
-        typeof version.title === 'string' && version.title.trim().length > 0 && version.title.length <= 160 &&
+        typeof version.title === 'string' && version.title.trim().length > 0 && (version.schema === 'ai7.global-editorial-memory/2' || version.title.length <= 160) &&
         typeof version.editorialDimension === 'string' && version.editorialDimension.trim().length > 0 && version.editorialDimension.length <= 80 &&
         Number.isFinite(version.confidence) && version.confidence >= 0 && version.confidence <= 1 && Number.isFinite(Date.parse(version.recordedAt)));
       versions.push(version);
@@ -1831,21 +1831,6 @@ export class EditorialLearningLedger {
       itemOffset = page.nextItemOffset;
     }
     return revisions;
-  }
-
-  /**
-   * The immutable titles of every still-active /2 owner of one scope, whatever their sources, controls or names allow now: an
-   * accepted memory keeps its place in the house's bounded block through a reversible suppression (Issue #1128 revision 7).
-   */
-  activeTitles(scope: TrustedOperationalScope): string[] { return this.#read(() => this.#activeTitles(scope)); }
-
-  #activeTitles(scope: TrustedOperationalScope): string[] {
-    const titles: string[] = [];
-    for (const row of this.db.prepare('SELECT item_id FROM global_editorial_memory_items ORDER BY item_id').iterate()) {
-      const current = this.version(String(row.item_id));
-      if (current.schema === 'ai7.global-editorial-memory/2' && current.operationalScope === scope && current.state === 'active') titles.push(current.title);
-    }
-    return titles;
   }
 
   candidateMemoryCount(bookId: string, materialKey: string): number { return this.#read(() => this.#candidateMemoryCount(bookId, materialKey)); }

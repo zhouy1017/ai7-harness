@@ -13,7 +13,7 @@ export const CURATION_CONTRACT = {
     '遵守 context 中编辑的监督方向和冻结范围；监督方向不是新的证据或支持票。',
     '只能提出待编辑接受的本社审阅偏好和编辑记忆，不得启用或修改稿件。没有可靠模式时返回空 proposals。',
     '只返回 JSON：{"proposals":[{"title":"简明通用偏好","editorialDimension":"审阅类别标识","confidence":0.5,"exampleIds":["e1"]}]}。',
-    '最多三项，每项标题不超过160字符；exampleIds 必须引用实际样例，不要复制姓名、稿件原句或内部备注到通用偏好。',
+    '最多三项；exampleIds 必须引用实际样例，不要复制姓名、稿件原句或内部备注到通用偏好。',
   ].join('\n'),
 } as const;
 export const CURATION_CONTRACT_DIGEST = sha256Hex(canonicalJson(CURATION_CONTRACT));
@@ -28,9 +28,18 @@ export interface CuratedPreference {
   confidence: number;
   exampleIds: string[];
 }
+export type CurationEnvelope = EnabledLearningEnvelope | {
+  schema: 'ai7.learning-execution/2'; grant: import('../../shared/protocol/learning.js').BackgroundLearningGrant;
+  binding: EnabledLearningEnvelope['binding']; tidying: NonNullable<EnabledLearningEnvelope['tidying']>;
+  contractDigest: string; budget: LearningCurationBudget;
+};
+export type CurationBundle = LearningCurationBundle | {
+  schema: 'ai7.learning-synthesis/2'; bookId: string; state: 'ready'; digest: string;
+  emittedText: string; events: readonly import('../../shared/protocol/learning.js').LearningEventVersionReference[];
+};
 export interface CurationRun {
   taskIntentId: string; runRecordId: string; authorizationId: string;
-  controlEntryId: string; envelope: EnabledLearningEnvelope; bundle: LearningCurationBundle;
+  controlEntryId: string; envelope: CurationEnvelope; bundle: CurationBundle;
   planDigest: string; compositionDigest: string;
 }
 

@@ -5,7 +5,8 @@ import type { DevelopmentValidationIntent } from '../../shared/protocol.js';
 import type { CredentialBroker } from './credential-broker.js';
 import type { PlatformToolCallItem, PlatformToolCallResult } from './live-transmission.js';
 import type { ResearchSnapshot } from './research-snapshot-cache.js';
-import { isRecord, sha256Hex } from '../analysis/canonical.js';
+import { canonicalJson, isRecord, sha256Hex } from '../analysis/canonical.js';
+import { nativeAbilityState, type NativeWebReading } from './native-web.js';
 import type { HarnessTurnOutcome, PlatformToolDispatch, PlatformToolExecution, PlatformToolOwner } from '../harness/primary-agent-harness.js';
 import { AI7_FAILURE_CODES } from './classification.js';
 import {
@@ -173,6 +174,9 @@ export class PlatformToolSession implements PlatformToolOwner {
   /** What the unit in flight's tools brought back, kept for the External Evidence Retention Procedure (Issue #425, S70). */
   #unitCaptures: Array<{ readonly tool: PlatformToolName; readonly snapshot: ResearchSnapshot }> = [];
   #unitSearches = 0;
+  /** What the model's own web tools found for the unit in flight (ADR 0110): pages to keep, never their text. */
+  #unitNative: Array<{ readonly url: string; readonly title: string; readonly used: boolean }> = [];
+  #unitNativeSearch: 'none' | 'answered' | 'failed' = 'none';
   /** Each search answer of this attempt by its digest, so a unit that reuses one keeps the snapshot it read. */
   readonly #searchSnapshots = new Map<string, ResearchSnapshot>();
   /** Share both successful pages and failures with retention: a failed model fetch is never retried by the procedure. */
@@ -255,7 +259,8 @@ export class PlatformToolSession implements PlatformToolOwner {
    * `AI7_PLATFORM_TOOL_BREAKER_TRIPPED`, and the execution owner settles the unit through `unitEnd` instead of retrying.
    */
   get unitDisclosure(): '联网核查已完成' | '联网核查未完成' | null {
-    if (this.#breaker.state === 'tripped') return '联网核查未完成';
+    if (this.#breaker.state === 'tripped' || this.#unitNativeSearch === 'failed') return '联网核查未完成';
+    if (this.#unitNativeSearch === 'answered') return '联网核查已完成';
     return this.#unitSearchQuery !== null || this.#unitSearchRefused
       ? this.#unitSearchHasResult ? '联网核查已完成' : '联网核查未完成' : null;
   }
@@ -285,6 +290,8 @@ export class PlatformToolSession implements PlatformToolOwner {
     this.#unit = {};
     this.#unitCaptures = [];
     this.#unitSearches = 0;
+    this.#unitNative = [];
+    this.#unitNativeSearch = 'none';
     this.#breaker.startUnit();
     this.#localBreaker.startUnit();
     this.#unitLocalCalls = 0;
@@ -298,12 +305,49 @@ export class PlatformToolSession implements PlatformToolOwner {
    * Research Snapshots they were answered from, and how many of its searches answered. Read when the unit settles, before
    * `startUnit` begins the next one.
    */
-  get unitCaptures(): { readonly searches: ReadonlyArray<ResearchSnapshot>; readonly fetches: ReadonlyArray<ResearchSnapshot>; readonly searchCalls: number } {
+  get unitCaptures(): { readonly searches: ReadonlyArray<ResearchSnapshot>; readonly fetches: ReadonlyArray<ResearchSnapshot>; readonly searchCalls: number;
+    readonly nativeSources: ReadonlyArray<{ readonly url: string; readonly title: string; readonly used: boolean }> } {
     return {
       searches: this.#unitCaptures.filter((entry) => entry.tool === 'websearch').map((entry) => entry.snapshot),
       fetches: this.#unitCaptures.filter((entry) => entry.tool === 'webfetch').map((entry) => entry.snapshot),
       searchCalls: this.#unitSearches,
+      nativeSources: this.#unitNative,
     };
+  }
+
+  /** Whether the editor has ruled this page out; neither the model's reading nor AI7's own opens it again. */
+  sourceExcluded(url: string): boolean {
+    return this.#sourceExcluded(url) || this.#claimAccounting?.sourceExcluded(url) === true;
+  }
+
+  /** A request that carried the model's own web tools brought no readable answer: what they found is unknown. */
+  noteNativeWebUnanswered(): void {
+    if (this.#unitNativeSearch === 'none') this.#unitNativeSearch = 'failed';
+  }
+
+  /**
+   * Take in one answer of the model's own web tools (ADR 0110 §4): its pages become citations AI7 may open and keep, its
+   * searches count beside every other service's, and the unit's disclosure follows its outcome. `fresh` is false when a retry
+   * reads the same answer again, which ran nothing and is charged nothing.
+   */
+  noteNativeWeb(reading: NativeWebReading, fresh: boolean): void {
+    const used = new Set([...reading.citations.map((citation) => citation.source.url),
+      ...reading.calls.filter((call) => call.ability === 'read' && call.outcome.state === 'succeeded').map((call) => call.address)]);
+    for (const source of reading.sources) {
+      if (source.kind !== 'page' || source.url === null) continue;
+      this.cite(source.url);
+      this.#unitNative.push({ url: source.url, title: source.title, used: used.has(source.url) });
+    }
+    const searches = reading.calls.filter((call) => call.ability === 'search' && call.action === 'search');
+    const state = nativeAbilityState(reading, 'search');
+    if (state === 'worked' || state === 'partly-failed') this.#unitNativeSearch = 'answered';
+    else if (state !== 'not-used' && this.#unitNativeSearch === 'none') this.#unitNativeSearch = 'failed';
+    this.#unitSearches += searches.length;
+    if (!fresh) return;
+    const { route } = reading.provenance;
+    if (searches.length > 0) this.usage.searchCalls[route] = (this.usage.searchCalls[route] ?? 0) + searches.length;
+    // The provider ran these already; each still spends one of the claim's searches, so a later round stays within its limit.
+    for (const [index, call] of searches.entries()) this.#claimAccounting?.reserveSearch(sha256Hex(canonicalJson({ native: route, request: reading.provenance.requestDigest, index, id: call.id })));
   }
 
   /**
