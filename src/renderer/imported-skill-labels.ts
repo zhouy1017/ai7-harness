@@ -66,10 +66,17 @@ export const IMPORTED_SKILL_RULE_INACTIVE = '没有生效的规则：每个更�
 
 export const IMPORTED_SKILL_HISTORY_HEADING = '版本历史';
 export const IMPORTED_SKILL_HISTORY_NOT_RESTORED = '回到此版本只把它设为当前版本；不改写历史，也不恢复它之前的启用，需要时请重新启用。';
-export function importedSkillHistoryLine(entry: ImportedSkillHistoryEntry): string {
-  const origin = entry.origin === 'rule' ? '由更新规则采纳' : entry.origin === 'adopt' ? '由你采纳' : '导入';
+/** How a version was made, in the history's own words: the act that made it, never where the Skill came from. */
+const IMPORTED_SKILL_HISTORY_ORIGINS: Readonly<Record<ImportedSkillHistoryEntry['origin'], string>> = {
+  import: '导入', draft: '从草稿保存', adopt: '由你采纳', rule: '由更新规则采纳',
+};
+/** A version by its number alone, for where its history row is not at hand: how it was made is then left unsaid, never guessed. */
+export function importedSkillRevisionLine(revision: Pick<ImportedSkillHistoryEntry, 'ordinal' | 'sourceRevision' | 'stateLabel'>): string {
   // The stored lifecycle word (待验证, 已安装…) is the import record's own and says nothing of use: the developer layer's alone.
-  return `第 ${entry.ordinal} 版${technicalWords(` · 来源 ${entry.sourceRevision} · ${entry.stateLabel}`)} · ${origin}${entry.current ? ' · 当前' : ''}`;
+  return `第 ${revision.ordinal} 版${technicalWords(` · 来源 ${revision.sourceRevision} · ${revision.stateLabel}`)}`;
+}
+export function importedSkillHistoryLine(entry: ImportedSkillHistoryEntry): string {
+  return `${importedSkillRevisionLine(entry)} · ${IMPORTED_SKILL_HISTORY_ORIGINS[entry.origin]}${entry.current ? ' · 当前' : ''}`;
 }
 
 // The update card's own words: actions, headings, the status line each act answers, and the sentences built from a candidate.

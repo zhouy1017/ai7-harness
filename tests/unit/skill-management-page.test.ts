@@ -6,9 +6,10 @@ import {
   SKILL_CREATE_INCOMPLETE, SKILL_DRAFT_STATUS, SKILL_EXPORT_RESULTS, SKILL_MERGE_CLOSED, SKILL_MERGE_UNRESOLVED, SKILL_RETIRE_CHANGED, SKILL_VIEW_EMPTY, skillRetiredLine,
 } from '../../src/renderer/skill-management-labels.js';
 import { collectTechnicalDisclosures, setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
+import { IMPORTED_SKILL_UPDATE_RULE_CONFIRMATION } from '../../src/service/imported-skill-schema.js';
 import { acquireSkillFiles } from '../../src/service/imported-skills.js';
 import type { SkillDetail, SkillDraftView, SkillLibraryActions, SkillLibraryCommand, SkillUseMode } from '../../src/shared/protocol/skill-library.js';
-import type { RepositoryFiles } from '../support/fake-github.js';
+import { FIRST, type RepositoryFiles } from '../support/fake-github.js';
 import { installMiniDom, miniDocument, type MiniElement } from '../support/mini-dom.js';
 import { openSkillLibraryBridge, serveSkillLibrary, type SkillLibraryBridge } from '../support/skill-library-bridge.js';
 import { expectNoTechnicalText } from '../support/technical-layer-scan.js';
@@ -71,6 +72,7 @@ function page(focusSkillId: string | null = null) {
     listBooks: async () => ({ items: [{ bookId: bridge.bookId, title: '合成图书' }], nextCursor: null }),
     inspectImportedSkills: async ({ revisionId, before }: { revisionId: string | null; before: string | null }) => plain(bridge.updates.inspect(revisionId, before)),
     inspectImportedSkillUpdate: async ({ candidateId }: { candidateId: string }) => plain(bridge.updates.inspectCandidate(candidateId)),
+    rollbackImportedSkill: async ({ skillId, revisionId }: { skillId: string; revisionId: string }) => plain(bridge.updates.rollback(skillId, revisionId)),
   };
   const setStatus = (text: string): void => { statuses.push(text); };
   const errorMessage = (error: unknown, fallback: string): string => typeof (error as { message?: unknown })?.message === 'string' ? (error as { message: string }).message : fallback;
@@ -99,6 +101,12 @@ async function collection(label: string): Promise<void> {
   await settled();
 }
 const entries = (): string[] => all('.skill-library-entry strong').map((name) => name.textContent);
+/** Where each Skill listed says it came from. */
+const origins = (): string[] => all('.skill-library-entry').map((entry) => entry.querySelector('small')!.textContent);
+/** Where the Skill on show says it came from, up to when it was added. */
+const source = (): string => all('[data-skill-detail] p').map((line) => line.textContent).find((line) => line.startsWith('来源：'))!.split(' · 添加于 ')[0]!;
+/** 版本历史 of the Skill on show, newest first. */
+const versions = (): string[] => all('[data-skill-revision] span').map((line) => line.textContent);
 /** 新建技能 typed as an editor would, up to the draft it makes. */
 async function typed(name: string, description = '核对引文格式时使用。', body = '逐条核对引文。'): Promise<void> {
   await press(act('create'));
@@ -281,6 +289,84 @@ describe('知识库 › 技能库, a draft and its saving (#1772 K5)', () => {
     await press(draft('save'));
     expect([root.querySelector('[data-skill-draft-panel]'), statuses.at(-1)]).toEqual([null, SKILL_DRAFT_STATUS.gone]);
     expect(await bridge.skillLibrary<'read'>({ action: 'read', skillId, path: 'style.md' })).toMatchObject({ text: '体例一' });
+  });
+});
+
+describe('知识库 › 技能库, the name typed and how each version was made (#1772 K5)', () => {
+  it.each([String.raw`作者的 'style' "体例" \ 核对`, String.raw`it's "a\nb" \\ c`])(
+    'shows the name as it was typed from the draft to the Skill saved and opened again: %s', async (name) => {
+      await page().load();
+      await typed(name);
+      expect(one('[data-skill-draft-panel] h4').textContent).toBe(name);
+      await press(draft('review'));
+      await press(draft('save'));
+      const skillId = one('[data-skill-detail]').dataset['skillOwner']!;
+      expect([one('[data-skill-detail] h4').textContent, entries()]).toEqual([name, [name]]);
+
+      // After a restart, on a page opened anew: the list, the Skill, and an edit of it begun and saved as it is.
+      bridge.restart();
+      root.replaceChildren();
+      await page(skillId).load();
+      await settled();
+      expect([one('[data-skill-detail] h4').textContent, entries(), origins(), source()]).toEqual([name, [name], ['本地创建'], '来源：本地创建']);
+      await press(act('edit'));
+      expect(one('[data-skill-draft-panel] h4').textContent).toBe(name);
+      expect(words('[data-skill-draft-panel]')).toContain(`编辑「${name}」的草稿`);
+      await press(draft('review'));
+      await press(draft('save'));
+      expect([one('[data-skill-detail] h4').textContent, entries()]).toEqual([name, [name]]);
+      expect(versions()).toEqual(['第 2 版 · 从草稿保存 · 当前', '第 1 版 · 从草稿保存']);
+    });
+
+  it('says a version of a GitHub Skill was saved from a draft without changing where the Skill came from, also after going back', async () => {
+    const { skillId, revisionId } = await kept('checks/proofread', 'automatic');
+    await page(skillId).load();
+    await settled();
+    const github = `来源：GitHub · synthetic/skills / checks/proofread（提交 ${FIRST.slice(0, 7)}）`;
+    expect([source(), versions()]).toEqual([github, ['第 1 版 · 导入 · 当前']]);
+    await press(act('edit'));
+    await revise('style.md', 'Local.');
+    await press(draft('review'));
+    await press(draft('save'));
+    const edited = one('[data-skill-detail]').dataset['skillDetail']!;
+    expect([source(), origins(), versions()]).toEqual([github, ['GitHub · synthetic/skills / checks/proofread'], ['第 2 版 · 从草稿保存 · 当前', '第 1 版 · 导入']]);
+    await press(`[data-skill-revision="${revisionId}"] ${act('inspect-revision')}`);
+    expect(words('[data-skill-revision-view] h4')).toBe('第 1 版 · 导入');
+
+    await press(`[data-skill-revision="${revisionId}"] ${act('rollback')}`);
+    expect(one('[data-skill-detail]').dataset).toMatchObject({ skillDetail: revisionId, skillOrigin: 'github' });
+    expect([source(), versions()]).toEqual([github, ['第 2 版 · 从草稿保存', '第 1 版 · 导入 · 当前']]);
+    // An editor reads no record identity and no place on this machine in any of it.
+    collectTechnicalDisclosures(root as unknown as HTMLElement);
+    for (const hidden of [skillId, revisionId, edited, 'ai7-local', FIRST]) expect(root.textContent).not.toContain(hidden);
+    expectNoTechnicalText(one('.skill-versions'));
+  });
+
+  it('tells an import, a rule’s adoption, the editor’s adoption and a saved draft apart in one history, and going back rewrites none', async () => {
+    const pkg = (body: string) => acquireSkillFiles({ source: 'synthetic-folder/ruled', files: [{ path: 'SKILL.md', bytes: Buffer.from(skill('ruled', 'Synthetic ruled.', body)) }] });
+    const { skillId } = bridge.skills.keep(pkg('一。'));
+    bridge.updates.createRule(skillId, IMPORTED_SKILL_UPDATE_RULE_CONFIRMATION);
+    bridge.updates.keep(skillId, pkg('二。'), randomUUID());
+    bridge.updates.revokeRule(skillId);
+    bridge.updates.keep(skillId, pkg('三。'), randomUUID());
+    await page(skillId).load();
+    await settled();
+    expect(versions()).toEqual(['第 2 版 · 由更新规则采纳 · 当前', '第 1 版 · 导入']);
+    await press(`[data-skill-candidate-status="open"] ${act('open-candidate')}`);
+    await press(act('adopt'));
+    await press(act('edit'));
+    await revise('SKILL.md', skill('ruled', 'Synthetic ruled.', '四。'));
+    await press(draft('review'));
+    await press(draft('save'));
+    // Kept from a folder of this machine: said once, in the service's own word, and never as the act that made a version.
+    expect([origins(), source()]).toEqual([['本机导入'], '来源：本机导入']);
+    expect(versions()).toEqual(['第 4 版 · 从草稿保存 · 当前', '第 3 版 · 由你采纳', '第 2 版 · 由更新规则采纳', '第 1 版 · 导入']);
+
+    const ruled = all('[data-skill-revision]')[2]!.dataset['skillRevision']!;
+    await press(`[data-skill-revision="${ruled}"] ${act('rollback')}`);
+    expect(versions()).toEqual(['第 4 版 · 从草稿保存', '第 3 版 · 由你采纳', '第 2 版 · 由更新规则采纳 · 当前', '第 1 版 · 导入']);
+    expect([origins(), source(), one('[data-skill-detail]').dataset['skillDetail']]).toEqual([['本机导入'], '来源：本机导入', ruled]);
+    expect(root.textContent).not.toContain('synthetic-folder');
   });
 });
 

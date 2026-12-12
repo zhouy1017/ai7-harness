@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { composeSkillText } from '../../src/renderer/skill-drafts.js';
 import type { LaunchBinding } from '../../src/service/analysis/baseline-analysis-types.js';
 import { acquireSkillFiles } from '../../src/service/imported-skills.js';
 import { SkillAuthoring } from '../../src/service/skill-authoring.js';
@@ -388,6 +389,24 @@ describe('local management through the typed bridge (#1772 K5)', () => {
     expect(await call<'list'>({ action: 'list', collection: 'local' })).toMatchObject({ counts: { all: 1, local: 1, pending: 0, external: 0, 'built-in': 0 },
       skills: [{ collection: 'local', createdAt: expect.any(String), revisionCreatedAt: expect.any(String) }] });
   });
+
+  it.each([String.raw`作者的 'style' "体例" \ 核对`, String.raw`it's "a\nb" \\ c`, String.raw`'\"`, String.raw`"it's\\"`, `it's "x" # 1`, '"x"', String.raw`a\"b`, String.raw`a\'b`])(
+    'keeps the name the editor typed from the draft to the tasks: %s', async (name) => {
+      const draft = await call<'draft-start'>({ action: 'draft-start', entries: [{ path: 'SKILL.md', text: composeSkillText({ name, description: name, body: '逐句核对。' }) }] });
+      expect(draft).toMatchObject({ name, description: name });
+      const saved = await call<'draft-confirm'>({ action: 'draft-confirm', ...await review(draft, ALL) });
+      if (saved.status !== 'confirmed') throw Error(saved.message);
+      bridge.restart(true);
+      const { skillId, revisionId } = saved;
+      expect(await call<'inspect'>({ action: 'inspect', skillId })).toMatchObject({ name, description: name });
+      expect((await call<'list'>({ action: 'list', query: name })).skills).toEqual([expect.objectContaining({ skillId, name })]);
+      expect((await call<'task-options'>({ action: 'task-options', bookId, task: { kind: 'baseline-analysis' } })).skills).toEqual([expect.objectContaining({ skillId, name })]);
+      // Opened again as a draft and saved unchanged, it is read once more from the same text and gathers no escapes.
+      const again = await call<'draft-start'>({ action: 'draft-start', source: { kind: 'edit', revisionId } });
+      expect(again).toMatchObject({ name, entries: draft.entries });
+      expect(await call<'draft-confirm'>({ action: 'draft-confirm', ...await review(again) })).toMatchObject({ status: 'confirmed', ordinal: 2 });
+      expect(await call<'inspect'>({ action: 'inspect', skillId })).toMatchObject({ name });
+    });
 
   it('says of a learned draft only where it came from and whether it can still be saved, and takes none of that as input', async () => {
     const author = new SkillAuthoring(bridge.db, () => undefined);

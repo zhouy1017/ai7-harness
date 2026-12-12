@@ -4,9 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { composeSkillText } from '../../src/renderer/skill-drafts.js';
 import { createBaselineSchema } from '../../src/service/baseline-schema.js';
 import { ImportedSkillExecution } from '../../src/service/imported-skill-execution.js';
 import { acquireSkillFiles, ImportedSkillError } from '../../src/service/imported-skills.js';
+import { IMPORTED_SKILL_UPDATE_RULE_CONFIRMATION } from '../../src/service/imported-skill-schema.js';
+import { skillIdentity } from '../../src/service/imported-skill-updates.js';
 import { SkillAuthoring, type SkillDraftKey } from '../../src/service/skill-authoring.js';
 
 const entries = (body = 'Check style.') => [
@@ -186,4 +189,67 @@ it('rejects missing core resources at confirmation and unsafe text at admission'
   expect(() => save(draft)).toThrow();
   expect(() => author.start({ entries: entries('\0') })).toThrow();
   expect(() => author.start({ entries: entries('a'.repeat(100000)) })).toThrow();
+});
+
+/** How every version of a Skill was made, newest first, and the one it is on. */
+const made = (skillId: string) => author.skills.history(skillId).map(({ ordinal, origin, current }) => `${ordinal} ${origin}${current ? ' current' : ''}`);
+const revisionRows = () => db.prepare('SELECT * FROM imported_skill_revisions ORDER BY revision_id').all();
+
+it('says each version was made by a draft, an import, an adoption or a rule, whatever its files claim and wherever the Skill came from', () => {
+  // A package that names the fields of a draft in its own text is still an import.
+  const claim = acquireSkillFiles({ source: 'synthetic-claim', files: [{ path: 'SKILL.md',
+    bytes: Buffer.from(`---\nname: claim\ndescription: Synthetic.\ndraftId: ${randomUUID()}\ndraftVersion: 1\nreviewDigest: ${'a'.repeat(64)}\n---\nText.`) }] });
+  expect(made(author.skills.keep(claim).skillId)).toEqual(['1 import current']);
+
+  const base = author.skills.keep(external());
+  const { skillId } = base;
+  const { revision: edited } = save(author.start({ source: { kind: 'edit', revisionId: base.revisionId }, entries: entries('Local') }));
+  expect(made(skillId)).toEqual(['2 draft current', '1 import']);
+  expect(author.skills.snapshot(edited.snapshotId).origin).toMatchObject({ kind: 'github', repository: 'synthetic/example' });
+  const { candidate } = author.updates.keep(skillId, external('New upstream'), randomUUID());
+  author.resolveUpdate(candidate!.candidateId, author.compareUpdate(candidate!.candidateId).reviewDigest, candidate!.acceptItems, [{ path: 'style.md', choice: 'upstream' }]);
+  expect(made(skillId)).toEqual(['3 adopt current', '2 draft', '1 import']);
+  const plain = (body: string) => acquireSkillFiles({ source: 'synthetic-ruled', files: entries(body).map(({ path, text }) => ({ path, bytes: Buffer.from(text) })) });
+  const ruled = author.skills.keep(plain('Ruled one')).skillId;
+  author.updates.createRule(ruled, IMPORTED_SKILL_UPDATE_RULE_CONFIRMATION);
+  author.updates.keep(ruled, plain('Ruled two'), randomUUID());
+  expect(made(ruled)).toEqual(['2 rule current', '1 import']);
+
+  const copied = save(author.start({ source: { kind: 'copy', revisionId: base.revisionId } })).revision;
+  const created = save(author.start({ entries: entries('New') })).revision;
+  const learned = save(author.start({ entries: entries('Learned'), memories: [{ memoryId: randomUUID(), version: 2 }] })).revision;
+  for (const revision of [copied, created, learned]) expect(made(revision.skillId)).toEqual(['1 draft current']);
+
+  // Returning to a version says nothing new about how any of them was made, and rewrites none.
+  const kept = revisionRows();
+  author.updates.rollback(skillId, edited.revisionId);
+  expect(made(skillId)).toEqual(['3 adopt', '2 draft current', '1 import']);
+  author.updates.rollback(skillId, base.revisionId);
+  db.close();
+  open();
+  expect(made(skillId)).toEqual(['3 adopt', '2 draft', '1 import current']);
+  const history = author.skills.history(skillId);
+  expect(history.map(({ selectedReason }) => selectedReason)).toEqual([null, null, 'rollback']);
+  expect(Object.keys(history[1]!).sort()).toEqual(['createdAt', 'current', 'ordinal', 'origin', 'previousRevisionId', 'revisionId', 'selectedReason', 'sourceRevision', 'state', 'stateLabel']);
+  expect(revisionRows()).toEqual(kept);
+});
+
+it('reads the escapes of a quoted name when a draft is saved, and leaves a kept package, its identity and its updates as they were', () => {
+  const typed = `作者的 'style' "体例" \\ 核对`;
+  const text = (body: string) => composeSkillText({ name: typed, description: 'Synthetic check.', body });
+  const pkg = (body: string) => acquireSkillFiles({ source: 'synthetic-quoted', files: [{ path: 'SKILL.md', bytes: Buffer.from(text(body)) }] });
+  const base = author.skills.keep(pkg('One.'));
+  const identity = skillIdentity(base.files, base.snapshotSha256);
+  const kept = revisionRows();
+  const draft = author.start({ source: { kind: 'edit', revisionId: base.revisionId }, entries: [{ path: 'SKILL.md', text: text('One, edited.') }] });
+  expect(author.preview(draft, grant).compatibility.name).toBe(typed);
+  const { revision } = save(draft);
+  expect(revision.name).toBe(typed);
+  expect(author.exportEntries(revision.revisionId)).toEqual([{ path: 'SKILL.md', text: text('One, edited.') }]);
+  expect(revisionRows().filter(({ revision_id }) => revision_id === base.revisionId)).toEqual(kept);
+  expect(author.skills.revision(base.revisionId)).toEqual({ ...base, previewDigest: expect.any(String) });
+  expect(skillIdentity(revision.files, revision.snapshotSha256)).toBe(identity);
+  const { candidate } = author.updates.keep(base.skillId, pkg('Two.'), randomUUID());
+  expect(candidate!.authorityChanges).toEqual([]);
+  expect(candidate!.conflicts).toEqual(['SKILL.md']);
 });

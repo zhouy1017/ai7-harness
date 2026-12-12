@@ -21,8 +21,9 @@ export const SKILL_MODE_NOTES: Readonly<Record<SkillUseMode, string>> = {
 };
 export const SKILL_MANUAL_ONLY_NOTE = '作者要求这个技能只在你指定时使用，不能设为自动使用。';
 
+/** Where a Skill came from. One of this machine is said in the service's own plain word for it (本地创建, 本机导入), as it is. */
 export function skillOriginLine(origin: SkillOriginView): string {
-  return origin.kind === 'github' ? `GitHub · ${origin.label}` : `本机导入 · ${origin.label}`;
+  return origin.kind === 'github' ? `GitHub · ${origin.label}` : origin.label;
 }
 /** A commit as an editor reads it: its first seven characters; the whole of it stays in the technical details. */
 export const shortCommit = (commit: string): string => commit.slice(0, 7);

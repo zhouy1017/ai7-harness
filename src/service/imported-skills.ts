@@ -231,6 +231,12 @@ export function recordOf(row: Row): Record<string, unknown> {
   requireSkill(isRecord(record), 'IMPORTED_SKILL_RECORD_INVALID', 'Skill 记录无效。');
   return record;
 }
+/** How a revision was made, by what its own record says the service did: an adoption, the confirmation of a draft, else an import. */
+function madeBy(record: Readonly<Record<string, unknown>>): ImportedSkillHistoryEntry['origin'] {
+  if (record.adoptedBy === 'rule') return 'rule';
+  if (record.adoptedBy === 'editor') return 'adopt';
+  return typeof record.draftId === 'string' && typeof record.draftVersion === 'number' && typeof record.reviewDigest === 'string' ? 'draft' : 'import';
+}
 export function filesOf(value: unknown, expected: string): ImportedSkillFile[] {
   requireSkill(Array.isArray(value) && value.length > 0 && value.length <= MAX_SKILL_FILES, 'IMPORTED_SKILL_RECORD_INVALID', 'Skill 文件清单无效。');
   let bytes = 0;
@@ -589,13 +595,11 @@ export class ImportedSkills {
       ORDER BY ordinal DESC`).all(skillId, current, skillId) as Row[];
     return rows.map((row) => {
       const revision = this.revision(String(row.revision_id));
-      const origin = this.db.prepare('SELECT canonical_json FROM imported_skill_revisions WHERE revision_id = ?').get(revision.revisionId);
-      const provenance = parseCanonicalJson(String(origin?.canonical_json));
-      const adoptedBy = isRecord(provenance) && (provenance.adoptedBy === 'editor' || provenance.adoptedBy === 'rule') ? provenance.adoptedBy : null;
+      const record = recordOf(this.db.prepare('SELECT * FROM imported_skill_revisions WHERE revision_id = ?').get(revision.revisionId) as Row);
       return {
         revisionId: revision.revisionId, ordinal: revision.ordinal, state: revision.state, stateLabel: revision.stateLabel, sourceRevision: revision.sourceRevision,
         previousRevisionId: revision.previousRevisionId, createdAt: revision.createdAt, current: revision.revisionId === current,
-        origin: adoptedBy === null ? 'import' : adoptedBy === 'rule' ? 'rule' : 'adopt',
+        origin: madeBy(record),
         selectedReason: revision.revisionId === current && selected !== undefined ? String(selected.reason) as ImportedSkillSelectionReason : null,
       };
     });
