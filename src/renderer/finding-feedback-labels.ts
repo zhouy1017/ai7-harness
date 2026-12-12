@@ -17,7 +17,13 @@ export const FEEDBACK_STALE = '原文已变：不能再发送反馈，也不能�
 export const FEEDBACK_SETTLED = '这条发现已处理，下面的反馈记录只供查看。';
 export const feedbackAdoptedLine = (version: string): string => `已采纳${version}。不能再应用其他版本，记录保留。`;
 /** The adoption stands in the record after its Apply was undone: the card is pending again, and this region stays closed to more. */
-export const FEEDBACK_ADOPTION_UNDONE = '这次应用后来已撤销。这条发现不再接收反馈，也不能从这里再次应用。';
+/**
+ * The Apply was undone on the manuscript and the card is pending again, but the adoption is the finding's one and stays: 原建议
+ * can be applied again by the card's own 接受并应用; an adopted 修正 cannot, and that button is refused for it as well.
+ */
+export const FEEDBACK_ORIGINAL_UNDONE = '这次应用后来已撤销。这条发现不再接收反馈；要再次应用原建议，请用卡片上的「接受并应用」。';
+export const feedbackRevisionUndone = (version: string): string =>
+  `对${version}的这次应用后来已撤销。这条发现不再接收反馈，也不能再次应用；卡片上的「接受并应用」同样会被拒绝。`;
 
 export const FEEDBACK_HISTORY_NAME = '反馈记录';
 /** Said to a screen reader on the record: it is one Tab stop however long it is. */

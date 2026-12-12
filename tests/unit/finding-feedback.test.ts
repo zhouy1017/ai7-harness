@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { comparedWords, createFindingFeedback, type FeedbackFinding, type FindingFeedback } from '../../src/renderer/finding-feedback.js';
 import {
-  FEEDBACK_ADOPTION_UNDONE, FEEDBACK_ANNOTATION_ONLY, FEEDBACK_BUSY_ELSEWHERE, FEEDBACK_ENTRY, FEEDBACK_ENTRY_SETTLED, FEEDBACK_REMEMBER, FEEDBACK_REMEMBERED,
-  FEEDBACK_SETTLED, FEEDBACK_STALE, FEEDBACK_UNCONFIRMED, FEEDBACK_UNKNOWN, FEEDBACK_WAITING, feedbackAdoptedLine, feedbackApplyLabel,
+  FEEDBACK_ANNOTATION_ONLY, FEEDBACK_BUSY_ELSEWHERE, FEEDBACK_ENTRY, FEEDBACK_ENTRY_SETTLED, FEEDBACK_ORIGINAL_UNDONE, FEEDBACK_REMEMBER, FEEDBACK_REMEMBERED,
+  FEEDBACK_SETTLED, FEEDBACK_STALE, FEEDBACK_UNCONFIRMED, FEEDBACK_UNKNOWN, FEEDBACK_WAITING, feedbackAdoptedLine, feedbackApplyLabel, feedbackRevisionUndone,
 } from '../../src/renderer/finding-feedback-labels.js';
 import type { FindingDialogueOperations, FindingDialogueRendererApi, ReviewFindingAdoption, ReviewFindingDialogueProjection,
   ReviewFindingDialogueTurn, ReviewFindingFeedbackTarget, ReviewFindingRevision } from '../../src/shared/protocol/finding-dialogue.js';
@@ -298,7 +298,7 @@ it('compares a 修正 with 原建议, returns to any version, and applies exactl
   // The Apply undone on the manuscript: the card is pending again, the adoption still stands, and the region says so.
   card.redraw(SUGGESTION);
   await flush();
-  expect(card.one('adoption-undone').textContent).toBe(FEEDBACK_ADOPTION_UNDONE);
+  expect(card.one('adoption-undone').textContent).toBe(feedbackRevisionUndone('修正 1'));
   expect(card.all('apply')).toEqual([]);
   expect(card.article.querySelector('.finding-feedback-composer')!.hidden).toBe(true);
   expect(backend.calls.adopt).toHaveLength(1);
@@ -537,4 +537,18 @@ it('opens again on the record as it now reads: an earlier refusal is not said tw
   expect(card.one('field').value).toBe('示例追问');
   // Opening is a read: the refused send is not made again.
   expect(backend.calls.followUp).toHaveLength(1);
+});
+
+it('says an undone Apply of 原建议 can be made again from the card, and offers neither feedback nor Apply itself', async () => {
+  const backend = service();
+  backend.seed(1);
+  // The card's own 接受并应用 was pressed and then undone: the card is pending again, and the adoption stands.
+  backend.record.adoption = { ...ID, revisionId: null, effectId: 'effect-0', recordedAt: '2026-12-13T00:00:02.000Z' };
+  const card = mount(backend);
+  await card.open();
+  expect(card.one('adopted').textContent).toBe(feedbackAdoptedLine('原建议'));
+  expect(card.one('adoption-undone').textContent).toBe(FEEDBACK_ORIGINAL_UNDONE);
+  expect(card.all('apply')).toEqual([]);
+  expect(card.all('resend')).toEqual([]);
+  expect(card.article.querySelector('.finding-feedback-composer')!.hidden).toBe(true);
 });
