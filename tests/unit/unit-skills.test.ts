@@ -36,8 +36,8 @@ function session() {
     }).join('');
     return { suffix, digest: sha256Hex(suffix), usage: entries.map(({ pin }) => ({ pin, files: [] })) };
   }
-  const open = (maxTotalTokens: number, legacy = false) => unitSkillSession(use, {
-    choices, scope: 'ordinary-production', candidates: [optional], selected, digest: compose(selected).digest, ...(legacy ? {} : { discoveryVersion: 1 }),
+  const open = (maxTotalTokens: number, legacy = false, scope: 'ordinary-production' | 'development-ci' = 'ordinary-production') => unitSkillSession(use, {
+    choices, scope, candidates: [optional], selected, digest: compose(selected).digest, ...(legacy ? {} : { discoveryVersion: 1 }),
   }, { bookId, runRecordId: taskId, runBudgetCeiling: { kind: 'tokens', maxTotalTokens } }, compose(selected), compose, 4, 'imported-skill-reference');
   return { db, use, optional, open };
 }
@@ -68,5 +68,16 @@ it('keeps unversioned Runs on literal name matching without new files and rechec
     expect(current.current(1)).toBe(false);
     expect(current.message(2, 'citations')).toBe('citationsrequired');
     expect(old.current(2)).toBe(false);
+  } finally { db.close(); }
+});
+
+it('retains admitted deterministic resources without claiming ordinary transport entry', () => {
+  const { db, open } = session();
+  try {
+    const fixture = open(64, false, 'development-ci');
+    const message = fixture.message(1, 'citations');
+    fixture.sent(1, 'request', 'payload', message);
+    expect(fixture.receipt(1, null)).toEqual({});
+    expect(fixture.receipt(1, 'payload')).toEqual({ skillUsage: fixture.usageFor(1) });
   } finally { db.close(); }
 });

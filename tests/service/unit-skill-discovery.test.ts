@@ -7,6 +7,8 @@ import { driveLaunchedLedgerRun, ModelRequestGovernor } from '../../src/service/
 import { readTaskSkillUsage } from '../../src/service/analysis/unit-skills.js';
 import { ImportedSkillExecution } from '../../src/service/imported-skill-execution.js';
 import { acquireSkillFiles, ImportedSkills } from '../../src/service/imported-skills.js';
+import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
+import { withTaskSkillUsage } from '../../src/service/task-skill-usage.js';
 import { EditorialStore } from '../../src/service/store.js';
 import { BASELINE_ANALYSIS_TASK_GOAL } from '../../src/shared/protocol.js';
 import { capturedOrdinaryExecution } from '../support/captured-ordinary-transport.js';
@@ -47,7 +49,7 @@ async function syntheticRun(retry = false) {
   const launch = (excludedSkillIds: string[] = [], requestedSkillIds: string[] = []) => store.launchBaselineAnalysis({
     bookId, clientCommandId: randomUUID(), goal: BASELINE_ANALYSIS_TASK_GOAL, update: null, skills: { requestedSkillIds, excludedSkillIds },
   }, capture.policy);
-  return { db, bookId, use, capture, install, launch, async dispose() {
+  return { store, db, bookId, use, capture, install, launch, async dispose() {
     await capture.owner.dispose(); governor.close(); await governor.whenIdle(); db.close(); store.close(); await roots.dispose();
   } };
 }
@@ -112,5 +114,37 @@ it('keeps the version and resources on the same unit across a safe retry', async
     expect(usage[0]).toMatchObject(chosen);
     expect(usage[1]).toMatchObject({ ...chosen, files: usage[0]!.files, unitMessageDigest: usage[0]!.unitMessageDigest });
     expect(usage[1]!.requestId).not.toBe(usage[0]!.requestId);
+    run.use.withdraw(chosen.skillId);
+    const plan = { bookId: run.bookId, ref: launch.taskIntentId, kind: 'baseline-analysis' } as const;
+    const work = run.store.inspectTaskPlan(plan).work!;
+    expect(work.finished?.skillUsage).toEqual({ truncated: false, entries: [
+      { name: 'bibliography', version: 1, runOrdinal: 1, categoryLabel: null, files: ['SKILL.md', 'footnotes.md'] },
+    ] });
+    const summary = run.store.inspectTaskOverview(() => null, 2, () => null, false).groups.flatMap(group => group.items)
+      .find(item => item.target.kind === 'analysis' && item.target.taskIntentId === launch.taskIntentId)!.work!;
+    expect(summary.finished?.skillUsage).toBeUndefined();
+    expect(withTaskSkillUsage(run.db, { ...plan, bookId: randomUUID() }, summary)).toBe(summary);
   } finally { await run.dispose(); }
 }, 30000);
+
+it('groups ended review usage within each category and omits unproven requests', async () => {
+  const run = await syntheticRun();
+  const driver = new ReviewRunDriver(run.store.reviewRunDriveSteps, run.capture.owner);
+  try {
+    const { skillId } = run.install('bibliography', 'Validate citations', 'MethodMarker', 'manual');
+    const { reviewRunId } = run.store.launchReviewRun({ bookId: run.bookId, clientCommandId: randomUUID(),
+      categoryIds: ['typos-and-usage', 'style-and-format'], scope: { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null },
+      skills: { requestedSkillIds: [skillId], excludedSkillIds: [] },
+    }, run.capture.policy).projection.run!;
+    const read = () => run.store.inspectTaskPlan({ kind: 'review-run', bookId: run.bookId, ref: reviewRunId }).work?.finished?.skillUsage;
+    expect(read()).toBeUndefined();
+    await driver.drive(reviewRunId);
+    await run.capture.owner.whenIdle();
+    run.capture.assertMatched();
+    run.use.withdraw(skillId);
+    const expected = { name: 'bibliography', version: 1, runOrdinal: 1, files: ['SKILL.md'] };
+    expect(read()).toEqual({ truncated: false, entries: [
+      { ...expected, categoryLabel: '错别字与规范用语' }, { ...expected, categoryLabel: '体例与格式' },
+    ] });
+  } finally { await driver.dispose(); await run.dispose(); }
+});
