@@ -256,6 +256,10 @@ export type GitHubSkillInstallation =
  * written. Only one of them runs at a time (`busy`).
  */
 export interface SkillLibraryActions extends SkillManagementActions {
+  export: {
+    input: { readonly skillId: string; readonly revisionId: string; readonly reviewDigest: string };
+    output: { readonly status: 'saved' | 'cancelled' };
+  };
   list: { input: { readonly collection?: SkillCollection; readonly filter?: SkillLibraryFilter; readonly query?: string; readonly bookId?: string; readonly before?: string }; output: SkillLibraryPage };
   inspect: { input: { readonly skillId: string }; output: SkillDetail };
   /** One text file of the current version, for reading only. */
@@ -292,7 +296,7 @@ export interface SkillLibraryWorking { readonly status: 'working'; readonly work
 export interface SkillLibraryServiceOperations {
   skillLibrary: {
     input: SkillLibraryCommand | { readonly action: 'github-wait'; readonly workId: string };
-    output: SkillLibraryActions[SkillLibraryAction]['output'] | SkillLibraryWorking;
+    output: SkillLibraryActions[Exclude<SkillLibraryAction, 'export'>]['output'] | SkillLibraryWorking | { readonly archiveBase64: string };
   };
 }
 

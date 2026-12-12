@@ -6,8 +6,10 @@ import { BASELINE_ANALYSIS_KIND, reviewCategoryKindId, type ImportedSkillRevisio
 import type { LaunchBinding } from '../analysis/baseline-analysis-types.js';
 import { previewTaskSkills, TASK_SKILL_LIMIT, taskSkillsPermitted, WHOLE_BOOK_TYPOS_TAKES_NONE, type PlannedSkillTask } from '../analysis/task-skills.js';
 import { ImportedSkillExecution, type SkillUsePreview } from '../imported-skill-execution.js';
+import { zipSync } from 'fflate';
+import { SkillAuthoring } from '../skill-authoring.js';
 import { manageSkill } from './management.js';
-import { CURRENT_SKILL_SQL, ImportedSkills, requireSkill } from '../imported-skills.js';
+import { CURRENT_SKILL_SQL, ImportedSkills, MAX_ARCHIVE_BYTES, requireSkill } from '../imported-skills.js';
 import type { GitHubSkillReader } from '../skill-github/index.js';
 import { GitHubSkillInstallations, type GitHubSkillDiscovery, type GitHubStep } from './github.js';
 import { compatibilityView, gitHubProblem, needsReview, originView, usable, useLabel, verdictLabel } from './views.js';
@@ -60,6 +62,7 @@ export class SkillLibrary {
     return this.#host.call((): Output => {
       switch (command.action) {
         case 'list': return this.#list(command);
+        case 'export': return this.#export(command);
         case 'inspect': return this.#detail(command.skillId);
         case 'read': return this.#read(command.skillId, command.path);
         case 'opt-in': this.#use().optIn(command); return this.#detail(command.skillId);
@@ -149,6 +152,24 @@ export class SkillLibrary {
     const available = this.#github !== null;
     const counts = libraryCounts(this.#host.authority);
     return { counts, skills, nextBefore: more ? last : null, github: { available, message: available ? null : gitHubProblem('unavailable').message } };
+  }
+
+  #export({ skillId, revisionId, reviewDigest }: SkillLibraryActions['export']['input']) {
+    const shown = this.#use().preview(skillId);
+    requireSkill(shown.revisionId === revisionId && shown.reviewDigest === reviewDigest,
+      'SKILL_EXPORT_STALE', '技能版本或权限已变更，请重新查看。');
+    const entries = new SkillAuthoring(this.#host.authority).exportEntries(revisionId);
+    // Strip only the enclosing package directory. Never move a sibling into the Skill or silently lose a notice.
+    const instruction = entries.find(({ path }) => path === 'SKILL.md' || path.endsWith('/SKILL.md'))!;
+    const prefix = instruction.path.slice(0, -'SKILL.md'.length);
+    const withheld = new Set(shown.compatibility.omissions.filter(item => item.code === 'file-withheld').map(item => item.subject));
+    const members = entries.map(({ path, text }) => {
+      requireSkill(path.startsWith(prefix) && !withheld.has(path), 'SKILL_EXPORT_INVALID', '包中有无法安全导出的文件，请先整理技能资料。');
+      return [path.slice(prefix.length), Buffer.from(text)] as const;
+    });
+    const archive = zipSync(Object.fromEntries(members));
+    requireSkill(archive.length <= MAX_ARCHIVE_BYTES, 'SKILL_SIZE_INVALID', '技能压缩包过大。');
+    return { archiveBase64: Buffer.from(archive).toString('base64') };
   }
 
   #detail(skillId: string): SkillDetail {

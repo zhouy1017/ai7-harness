@@ -41,6 +41,7 @@ export const skillLibraryInput = z.discriminatedUnion('action', [
   z.object({ action: z.literal('retire-preview'), skillId: uuid }).strict(),
   z.object({ action: z.literal('retire-confirm'), skillId: uuid, reviewDigest: digest }).strict(),
   z.object({ action: z.literal('list'), collection: z.enum(['all', 'built-in', 'local', 'external']).optional(), filter: z.enum(['all', 'in-use', 'not-in-use', 'needs-review', 'unusable']).optional(), query: text(200).optional(), bookId: uuid.optional(), before: uuid.optional() }).strict(),
+  z.object({ action: z.literal('export'), skillId: uuid, revisionId: uuid, reviewDigest: digest }).strict(),
   z.object({ action: z.literal('inspect'), skillId: uuid }).strict(),
   z.object({ action: z.literal('read'), skillId: uuid, path }).strict(),
   z.object({ action: z.literal('opt-in'), skillId: uuid, revisionId: uuid, reviewDigest: digest, mode, scope, acceptedOmissions }).strict(),
