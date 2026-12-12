@@ -69,7 +69,7 @@ function method(pair: readonly Memory[], label: string) {
     `例外：${m.exceptions.length ? m.exceptions.join('、') : '没有列明的例外，边界不清时留给编辑判断'}。`,
     `仅在条件满足且不属于例外时检查：${m.rule}`,
   ].join('\n'));
-  return [`## 全社经验 · ${label}`, '先定位与审阅目标有关的段落。逐项判断，跳过不适用的检查。', ...checks,
+  return [`## 本社审阅经验 · ${label}`, '先定位与审阅目标有关的段落。逐项判断，跳过不适用的检查。', ...checks,
     '## 复核与交付', '对照上下文复核原意。合并重复建议，逐处说明依据与修改理由。遇到冲突时保留原文并注明疑点。'].join('\n\n');
 }
 
