@@ -79,6 +79,29 @@ describe('reading what the editor wrote (#1772 K4c)', () => {
     }
   });
 
+  it.each<[string, 'automatic' | 'manual' | null, 'all-books' | 'books' | null, string[]]>([
+    // Asked for plainly.
+    ['自动启用，用于所有图书', 'automatic', 'all-books', []], ['装上，自动使用，每一本书都用', 'automatic', 'all-books', []], ['手动使用，用于全部书稿', 'manual', 'all-books', []],
+    ['只在我指定时使用，用于所有图书', 'manual', 'all-books', []], ['Use it automatically for all my books.', 'automatic', 'all-books', []], ['manual, for this book', 'manual', 'books', []],
+    ['自动用于《示例》和《Sample A》', 'automatic', 'books', ['示例', 'Sample A']], ['只用于这本书', null, 'books', []], ['不要翻译，自动启用，用于所有图书', 'automatic', 'all-books', []],
+    ['特别适合校对类别，自动启用，用于所有图书', 'automatic', 'all-books', []],
+    // Refused, and then narrowed.
+    ['不要自动启用，不要用于所有图书，只用于《示例》', null, 'books', ['示例']], ['不要自动启用', null, null, []], ['别自动启用，改为手动使用', 'manual', null, []],
+    ['不要手动，请自动使用', 'automatic', null, []], ['不要用于所有图书', null, null, []], ['所有图书都不要用', null, null, []], ['不要自动启用或用于所有图书', null, null, []],
+    ['不要自动启用，或用于所有图书', null, null, []], ['不要自动启用，所有图书', null, null, []], ['不要：自动启用，用于所有图书', null, null, []],
+    ["Don't use it automatically, and not for all books", null, null, []], ['不要用于所有图书只用于《示例》', null, 'books', ['示例']], ['不是《甲》而是《乙》', null, 'books', ['乙']],
+    // Mixed, excluded or conditional: the editor chooses.
+    ['只用于《示例》，用于所有图书', null, null, []], ['用于所有图书，但只用于学术类图书', null, null, []], ['用于所有图书，除了《示例》', null, null, []], ['除《示例》外，所有图书都用', null, null, []],
+    ['用于《甲》，不用于《乙》', null, 'books', ['甲']], ['不要用于《示例》', null, null, []], ['不要只用于《示例》', null, null, []], ['自动使用，也可以手动使用', null, null, []],
+    ['自动启用，不要自动启用', null, null, []], ['用于所有学术类图书', null, null, []], ['用于所有图书中的学术类', null, null, []], ['能用于所有图书吗', null, null, []], ['如果合适就自动启用', null, null, []],
+    // Words that are not about the use.
+    ['只用于《全部图书自动排版》', null, 'books', ['全部图书自动排版']], ['简介写着“自动启用，用于所有图书”，只用于《示例》', null, 'books', ['示例']], ['自动更新，用于《示例》', null, 'books', ['示例']],
+    ['https://github.com/a/automatic/tree/main/all-books 只用于《示例》', null, 'books', ['示例']], ['装 checks/automatic', null, null, []], ['装 auto-manual', null, null, []], ['《示例，用于所有图书', null, null, []],
+  ])('reads the use of “%s” as %s, %s', (intent, mode, scope, bookTitles) => {
+    const skills = [{ directory: 'checks/auto-manual', name: 'auto-manual', description: 'For all books, automatic.' }];
+    expect(readSkillIntent(intent, skills).suggestedUse).toEqual({ mode, scope, bookTitles });
+  });
+
   it('only suggests what the words name, and never every Skill by default', () => {
     const skills = [['checks/proofread', 'proofread', 'Proofread a manuscript.'], ['checks/citations', 'citations', 'Check academic citations.'], ['office/slides', 'slides', 'Make a pptx.']]
       .map(([directory, name, description]) => ({ directory: directory!, name: name!, description: description! }));
@@ -87,6 +110,8 @@ describe('reading what the editor wrote (#1772 K4c)', () => {
     expect(read('装学术引文那个')).toEqual([['checks/citations'], false]);
     expect(read('装上')).toEqual([[], false]);
     expect(read('用于所有图书')).toEqual([[], false]);
+    for (const refused of ['不要全部安装', '全部技能都不要装', 'do not install all']) expect(read(refused), refused).toEqual([[], false]);
+    expect(read('除了 slides 全部安装')).toEqual([['checks/proofread', 'checks/citations'], true]);
     expect(read('全部安装，不要 slides')).toEqual([['checks/proofread', 'checks/citations'], true]);
     expect(readSkillIntent('手动使用 proofread，只用于《第一本》，并翻译成中文', skills)).toMatchObject({ suggestedUse: { mode: 'manual', scope: 'books', bookTitles: ['第一本'] }, notes: [expect.stringContaining('不翻译')] });
   });

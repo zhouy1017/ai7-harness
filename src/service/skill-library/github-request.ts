@@ -1,4 +1,5 @@
 import type { GitHubSkillAddress, GitHubSkillsFound } from '../../shared/protocol/skill-library.js';
+import { readSuggestedUse } from './suggested-use.js';
 
 /**
  * Issue #1772 (K4c): what the editor wrote, read with fixed rules and no model. The address comes out of it as one exact GitHub address;
@@ -77,18 +78,13 @@ const ENGLISH = new Set(['skill', 'skills', 'install', 'github', 'http', 'https'
 /** What the words say of the Skills an address offers. `directories` are the ones they point at, each with the words that did. */
 export function readSkillIntent(intent: string, skills: ReadonlyArray<{ readonly directory: string; readonly name: string; readonly description: string }>): SkillIntent {
   const words = intent.replace(WEB, ' ').toLowerCase();
-  const titles = [...words.matchAll(/《([^《》]{1,120})》/gu)].map((match) => match[1]!.trim());
-  const suggestedUse: SuggestedUse = {
-    mode: /手动|只在我|指定时|manual/u.test(words) ? 'manual' : /自动|automatic/u.test(words) ? 'automatic' : null,
-    scope: /(?:所有|全部|每一?本)的?(?:图书|书稿|书|稿件)|all (?:my )?books/u.test(words) ? 'all-books' : titles.length > 0 || /这本书|本书|这部书稿/u.test(words) ? 'books' : null,
-    bookTitles: [...new Set(titles)].slice(0, 20),
-  };
+  const declared = skills.map((skill) => ({ ...skill, names: [...new Set([skill.name, skill.directory.split('/').pop() ?? ''].map((value) => value.trim().toLowerCase()).filter((value) => value.length > 1))] }));
+  const suggestedUse = readSuggestedUse(intent.replace(WEB, ' '), declared.flatMap(({ names }) => names));
   const notes = /(?:翻译|译)(?:成|为|一下)|translate (?:it|them|the)|改写|改成|改一下|适配|本地化|rewrite|adapt/u.test(words)
     ? ['安装时保留原文，不翻译也不改写。装好后才能另外改写。'] : [];
   const result = (found: ReadonlyMap<string, readonly string[]>, question: string | null): SkillIntent => ({ directories: found, question, suggestedUse, notes });
   if (skills.length === 1) return result(new Map([[skills[0]!.directory, []]]), null);
 
-  const declared = skills.map((skill) => ({ ...skill, names: [...new Set([skill.name, skill.directory.split('/').pop() ?? ''].map((value) => value.trim().toLowerCase()).filter((value) => value.length > 1))] }));
   const literal = new Map<string, string[]>();
   const refused = new Set<string>();
   for (const { directory, names } of declared) for (const name of names) {
@@ -98,7 +94,8 @@ export function readSkillIntent(intent: string, skills: ReadonlyArray<{ readonly
     else literal.set(directory, [...(literal.get(directory) ?? []), name]);
   }
   // 所有图书 is a scope and never a choice of every Skill.
-  const everything = /(?:全部|所有|都|每个)(?:的)?(?:安?装|都?要|技能|skills?)|(?:技能|skills?)(?:全部|都)|\ball (?:of them|the skills|skills)\b|install all/u.test(words);
+  const offered = /(?:全部|所有|都|每个)(?:的)?(?:安?装|都?要|技能|skills?)|(?:技能|skills?)(?:全部|都)|\ball (?:of them|the skills|skills)\b|install all/u.exec(words);
+  const everything = offered !== null && !/(?:不|别|勿|没|not|n['’]t|never)[^，。；,;]{0,6}$/u.test(words.slice(0, offered.index)) && !/^[^，。；,;]{0,4}(?:不|别|勿)/u.test(words.slice(offered.index + offered[0].length));
   if (everything && literal.size === 0) return result(new Map(skills.filter(({ directory }) => !refused.has(directory)).map(({ directory }) => [directory, ['全部']])), null);
   if (literal.size > 0) return result(literal, null);
 
