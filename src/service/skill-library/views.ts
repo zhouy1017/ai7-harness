@@ -36,7 +36,7 @@ export function originView(origin: SkillOrigin | null, authored: boolean): Skill
 export function learningView(memories: readonly { readonly version: number }[], holds: () => boolean): SkillDraftLearning | null {
   if (memories.length === 0) return null;
   const eligible = holds();
-  return { origin: '后台学习 · 全社经验', count: memories.length, versions: memories.map(({ version }) => version), eligible,
+  return { origin: '后台学习 · 本社审阅经验', count: memories.length, versions: memories.map(({ version }) => version), eligible,
     message: eligible ? null : '这份草稿所依据的经验或学习授权已经变化，不能再保存为技能。可以放弃这份草稿。' };
 }
 

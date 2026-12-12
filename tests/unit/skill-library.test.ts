@@ -385,7 +385,7 @@ describe('local management through the typed bridge (#1772 K5)', () => {
   it('says of a learned draft only where it came from and whether it can still be saved, and takes none of that as input', async () => {
     const author = new SkillAuthoring(bridge.db, () => undefined);
     const memories = [{ memoryId: randomUUID(), version: 3 }, { memoryId: randomUUID(), version: 1 }];
-    const learned = { origin: '后台学习 · 全社经验', count: 2, versions: [3, 1], eligible: true, message: null };
+    const learned = { origin: '后台学习 · 本社审阅经验', count: 2, versions: [3, 1], eligible: true, message: null };
     const draft = author.start({ entries, memories });
     bridge.requireMemories = () => undefined;
     const first = await call<'draft-view'>({ action: 'draft-view', ...key(draft) });

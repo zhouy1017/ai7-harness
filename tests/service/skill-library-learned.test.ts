@@ -87,7 +87,7 @@ function review(draft: SkillDraftSummary, grant: typeof USE | null = null) {
 
 it('shows a learned draft with a plain origin, and saves it only as the editor reviewed and allowed it', () => {
   const { draft } = learnDraft();
-  expect(draft).toMatchObject({ source: null, learned: { origin: '后台学习 · 全社经验', count: 2, versions: [1, 1], eligible: true, message: null } });
+  expect(draft).toMatchObject({ source: null, learned: { origin: '后台学习 · 本社审阅经验', count: 2, versions: [1, 1], eligible: true, message: null } });
   const shown = review(draft, USE);
   const { memories } = new SkillAuthoring(db()).inspect(draft);
   for (const hidden of [...memories.map(({ memoryId }) => memoryId), book.bookId, '经验样书', '以后全社', '合成改写']) expect(JSON.stringify([draft, shown])).not.toContain(hidden);
