@@ -77,6 +77,15 @@ export interface WebAccessChoice {
    */
   readonly originalPages: 'this-computer' | 'none';
   readonly searchWithRead: WebCombination | null;
+  /** The editor's switch this plan was started with; absent in every other plan. */
+  readonly switched?: Omit<NativeWebSwitchChoice, 'kind'>;
+}
+
+/** 改用 after a failure (ADR 0110 §3): the Run whose own search or reading failed, its task kind, and what goes elsewhere in the new plan. */
+export interface NativeWebSwitchChoice {
+  readonly runRecordId: string;
+  readonly kind: string;
+  readonly abilities: ReadonlyArray<NativeWebAbility>;
 }
 
 const usable = (row: SearchBackendConnectionProjection): boolean => row.credentialOperationState === 'ready' && row.credentialReference !== null;

@@ -2567,7 +2567,7 @@ export class EditorialStore {
   }
 
   #launchLedgerTask(kind: Exclude<import('./task-launch-snapshots.js').LaunchTaskKind, 'review-run' | 'scoped-ai-edit'>,
-    input: import('../shared/protocol.js').LedgerTaskExecutionLaunchInput & { bookId: string }, launchPolicy: LaunchPolicyProjection,
+    input: import('../shared/protocol.js').LedgerTaskExecutionLaunchInput & { bookId: string } & import('./task-launch-snapshots.js').SwitchedLaunch, launchPolicy: LaunchPolicyProjection,
     create: (context: import('./task-plan-creation.js').TaskLaunchContext, policy: LaunchPolicyProjection) => ReturnType<BaselineAnalysisStore['launchTask']>,
     startWhen: 'now' | 'when-online' = 'now', preview?: import('./task-plan-creation.js').TaskLaunchContext['preview']) {
     if (preview !== undefined) {
@@ -2575,7 +2575,7 @@ export class EditorialStore {
       const choice = this.#launchChoice('main-editorial', input.executionConfig ?? {}, input.rememberedChoice);
       const policy = choice.binding !== null && this.#baselineAnalysis.launch.operationalScope === 'ordinary-production'
         ? resolveSourceCheckoutLaunchPolicySync(this.#codeRoot, 'ordinary-production', choice.binding) : launchPolicy;
-      this.#analysisCall(() => create({ snapshotId: randomUUID(), execution: this.#baselineAnalysis.withExecutionChoice(choice.binding, policy).launch, preview, previewAfterCancellation: input.relaunchOf?.cancelsFirst === true,
+      this.#analysisCall(() => create({ snapshotId: randomUUID(), execution: this.#baselineAnalysis.withExecutionChoice(choice.binding, policy, input.nativeWebSwitch).launch, preview, previewAfterCancellation: input.relaunchOf?.cancelsFirst === true,
         ...(input.planEdits === undefined ? {} : { planEdits: input.planEdits }) }, policy));
       throw new StoreError('TASK_PREVIEW_FAILED', '这次计划暂时无法读取。');
     }
@@ -2587,7 +2587,7 @@ export class EditorialStore {
           requireTaskRelaunchSource(this.#taskRelaunchHost(), input.bookId, input.relaunchOf, kind);
           const policy = choice.binding !== null && this.#baselineAnalysis.launch.operationalScope === 'ordinary-production'
             ? resolveSourceCheckoutLaunchPolicySync(this.#codeRoot, 'ordinary-production', choice.binding) : launchPolicy;
-          execution = this.#baselineAnalysis.withExecutionChoice(choice.binding, policy).launch;
+          execution = this.#baselineAnalysis.withExecutionChoice(choice.binding, policy, input.nativeWebSwitch).launch;
           const projection = create({ snapshotId, execution, startWhen: input.startWhen === 'idle' ? 'idle' : input.startWhen === 'when-online' ? 'when-online' : startWhen,
             ...(input.planEdits === undefined ? {} : { planEdits: input.planEdits }) }, policy);
           requireStore(projection.run !== null && projection.checkpoint !== null, 'TASK_LAUNCH_FAILED', '这次任务未能启动。');
@@ -2653,9 +2653,9 @@ export class EditorialStore {
       request => this.#taskWork.previewRead(reviewOperations.previewReviewRun(this.#reviewOperationsHost, request, policy, this.#evaluationBookTitle(input.bookId)), 'review-run'), this.#taskWork);
   }
 
-  scopedAiEditLaunchChoice(input: import('../shared/protocol/scoped-edit.js').StartScopedAiEditInput) {
-    return this.#launchChoice('foreground-flash', input.executionConfig ?? {}, input.rememberedChoice);
-  }
+  scopedAiEditLaunchChoice(input: import('../shared/protocol/scoped-edit.js').StartScopedAiEditInput) { return this.#launchChoice('foreground-flash', input.executionConfig ?? {}, input.rememberedChoice); }
+
+  nativeWebSwitchHost(policy: LaunchPolicyProjection): import('./native-web-switch.js').NativeWebSwitchHost { return { authority: this.#authority, plan: (input) => this.inspectTaskPlan(input), preview: (input) => this.previewTaskLaunch(input, policy) }; }
 
   launchReviewRun(input: import('../shared/protocol.js').ServiceOperationMap['launchReviewRun']['input'], launchPolicy: LaunchPolicyProjection,
     startWhen: 'now' | 'when-online' = 'now'): { projection: ReviewWorkspaceProjection; repeated: boolean } {

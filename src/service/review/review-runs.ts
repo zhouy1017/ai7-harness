@@ -1397,7 +1397,7 @@ export class ReviewRunStore {
     options: ReviewLaunchOptions = {}): { reviewRunId: string; manuscript: unknown } {
     requireReview(options.evidenceAssuranceLevel === undefined || input.categoryIds.includes('factual-review'),
       'REVIEW_ASSURANCE_INVALID', '只有事实核查任务可以选择证据保证级别。');
-    const execution = this.#ledgers.baseline().withExecutionChoice(binding, input.launchPolicy).launch;
+    const execution = this.#ledgers.baseline().withExecutionChoice(binding, input.launchPolicy, options.nativeWebSwitch).launch;
     const modelBacked = this.requiresModel(input.bookId, input.categoryIds);
     const waitingForNetwork = options.startWhen === 'when-online' && modelBacked;
     if (modelBacked) this.#ledgers.baseline().forkForLaunch(execution).checkpointAtLaunch(input.bookId);
@@ -1439,7 +1439,7 @@ export class ReviewRunStore {
     options: ReviewLaunchOptions, bookTitle: string, afterCancellation = false): import('../../shared/runtime-execution-config.js').TaskLaunchPreviewProjection {
     requireReview(options.evidenceAssuranceLevel === undefined || input.categoryIds.includes('factual-review'),
       'REVIEW_ASSURANCE_INVALID', '只有事实核查任务可以选择证据保证级别。');
-    const execution = this.#ledgers.baseline().withExecutionChoice(binding, input.launchPolicy).launch;
+    const execution = this.#ledgers.baseline().withExecutionChoice(binding, input.launchPolicy, options.nativeWebSwitch).launch;
     const work = this.#buildWork(input, execution, true);
     requireReview(!('done' in work), 'REVIEW_PLAN_UNAVAILABLE', '审阅未能启动。');
     const projections = new Map<string, { projection: AnalysisProjection; components: Readonly<Record<string, unknown>> }>();
