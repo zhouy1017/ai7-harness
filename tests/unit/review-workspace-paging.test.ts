@@ -941,3 +941,99 @@ describe('the control under a resting pointer stays where it stands when the car
     });
   });
 });
+
+// #1770: a passage whose adopted 修正 was undone keeps that adoption, so the service says 原建议 can no longer be applied
+// (`originalApplyBlockedByRevision`). The card and the category's batch follow that fact, whether or not 反馈 was ever opened.
+describe('原建议 locked by an adopted 修正 that was undone (#1770)', () => {
+  const LOCKED_REASON = '这处文字采纳过一个修正，原建议不能再应用。';
+  const category = { categoryId: 'typos-and-usage', label: '错别字与用法', position: 1, output: 'change-suggestion', riskPointsOnly: false, batchApply: true,
+    basis: { categoryId: 'typos-and-usage', executor: 'review-category-contract', searchEngine: false, guidelineDocuments: [], procedure: { title: '审阅', version: '1' } },
+    state: 'settled', stateLabel: '已完成', detail: null, taskIntentId: '44444444-4444-4444-8444-444444444444', planEnvelopeDigest: DIGEST, modeLabel: null, plan: null, progress: null,
+    findingsCount: 3, excludedCount: 0 };
+  const suggestion = (name: string, ordinal: number, extra: Record<string, unknown> = {}) => ({ findingId: `f-${name}`, categoryId: 'typos-and-usage', categoryLabel: '错别字与用法',
+    ordinal, severity: 'must', severityLabel: '必须处理', output: 'change-suggestion', riskPoint: false, status: 'pending', statusLabel: '待处理', statusDetail: '公开合成状态',
+    blockId: `blk_${String(ordinal).repeat(24)}`, fromGrapheme: 0, toGrapheme: 6, blockPosition: ordinal, chapterBlockId: null, chapterTitle: null, quote: '公开合成文字', note: '公开合成问题',
+    replacement: '公开合成替换', clauseRefs: [], stateLine: null, markId: `m-${name}`, markStatus: 'open', anchorState: 'exact', ignoreReason: null, historicalMarker: null, ...extra });
+  const free = () => suggestion('free', 1);
+  const locked = (name = 'locked', ordinal = 2) => suggestion(name, ordinal, { originalApplyBlockedByRevision: true });
+  // Its words changed: left for the editor one by one, as before.
+  const manual = () => suggestion('manual', 3, { anchorState: 'anchor-changed' });
+  const open = async (findings: ReadonlyArray<ReturnType<typeof suggestion>>) => {
+    const state = PAGED();
+    state.full = { ...state.full, run: { ...state.full.run!, state: 'settled', stateLabel: '已完成', categories: [category], findings, findingsTotal: findings.length } } as unknown as ReviewWorkspaceProjection;
+    const view = mount(state); await flush();
+    const applyBatch = vi.fn(async (_input: { markIds: string[] }) => ({ application: { effectId: 'effect-1' } }));
+    const applyOne = vi.fn(async () => ({ card: { status: 'applied', suggestion: null } }));
+    const decide = vi.fn(async () => ({ card: { status: 'resolved', suggestion: null } }));
+    Object.assign(view.api, { applyChangeSuggestionBatch: applyBatch, applyChangeSuggestion: applyOne, recordChangeSuggestionDecision: decide });
+    const article = (name: string): MiniElement => view.root.querySelector(`article[data-finding-id="f-${name}"]`)!;
+    const action = (name: string, which: string): MiniElement | null => article(name).querySelector(`[data-review-action="${which}"]`);
+    const strip = (): MiniElement | null => view.root.querySelector('section.review-batch-strip');
+    const said = (): string[] => view.status.mock.calls.map((call) => String(call[0]));
+    return { view, applyBatch, applyOne, decide, article, action, strip, said };
+  };
+
+  it('draws 接受并应用 unavailable with its reason, ignores the A key, and keeps 回到原文 and 拒绝', async () => {
+    const page = await open([free(), locked()]);
+    const apply = page.action('locked', 'accept-apply')!;
+    expect(apply.disabled).toBe(true);
+    expect(apply.textContent).toBe(`接受并应用 · ${LOCKED_REASON}`);
+    expect(page.action('locked', 'go-to-text')!.disabled).toBe(false);
+    expect(page.action('locked', 'reject')!.disabled).toBe(false);
+    // 反馈 was never opened: the card alone decides.
+    expect(page.article('locked').querySelector('[data-finding-feedback="region"]')!.hidden).toBe(true);
+    page.article('locked').dispatchEvent({ type: 'keydown', key: 'a' }); await flush();
+    expect(page.applyOne).not.toHaveBeenCalled();
+    expect(page.applyBatch).not.toHaveBeenCalled();
+    expect(page.view.unexpected).not.toHaveBeenCalled();
+    // The same key on a suggestion that is not locked applies it, as ever.
+    expect(page.action('free', 'accept-apply')!.disabled).toBe(false);
+    expect(page.action('free', 'accept-apply')!.textContent).toBe('接受并应用');
+    page.article('free').dispatchEvent({ type: 'keydown', key: 'a' }); await flush();
+    expect(page.applyOne).toHaveBeenCalledTimes(1);
+    expect(page.applyOne.mock.calls[0]).toEqual([expect.objectContaining({ markId: 'm-free', interaction: 'accept-and-apply' })]);
+    // 拒绝 stays the locked finding's own decision.
+    page.article('locked').dispatchEvent({ type: 'keydown', key: 'r' }); await flush();
+    expect(page.decide).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes a mixed batch without the locked suggestion and counts it apart from the ones left for the editor', async () => {
+    const page = await open([free(), locked(), manual()]);
+    page.view.root.querySelector('[data-review-action="batch-prepare"]')!.click(); await flush();
+    expect(page.applyBatch).toHaveBeenCalledTimes(1);
+    expect(page.applyBatch.mock.calls[0]![0].markIds).toEqual(['m-free']);
+    const result = '已把 1 条修改建议写入稿件。另有 1 条需要逐条确认，不在其中；请在稿件上逐条处理。另有 1 条所在的文字采纳过修正，原建议不能再应用，不在其中。';
+    expect(page.said()).toContain(result);
+    expect(page.strip()!.dataset['reviewBatchState']).toBe('applied');
+    expect(page.strip()!.querySelector('.review-batch-scope')!.textContent).toBe(result);
+  });
+
+  it('offers no 确认应用 when every suggestion is locked, and does not say they were handled', async () => {
+    const page = await open([locked('locked', 1), locked('second', 2)]);
+    page.view.root.querySelector('[data-review-action="batch-prepare"]')!.click(); await flush();
+    const nothing = '没有可以一起应用的修改建议。有 2 条所在的文字采纳过修正，原建议不能再应用。';
+    expect(page.strip()!.dataset['reviewBatchState']).toBe('empty');
+    expect(page.strip()!.dataset['reviewBatchCount']).toBe('0');
+    expect(page.strip()!.querySelector('.review-batch-scope')!.textContent).toBe(nothing);
+    expect(page.strip()!.querySelector('[data-review-action="batch-confirm"]')).toBeNull();
+    expect(page.said()).toContain(nothing);
+    expect(page.said().join('')).not.toContain('已经都处理过了');
+    expect(page.applyBatch).not.toHaveBeenCalled();
+    // With one more left for the editor, both are said, each in its own sentence.
+    const mixed = await open([locked('locked', 1), manual()]);
+    mixed.view.root.querySelector('[data-review-action="batch-prepare"]')!.click(); await flush();
+    expect(mixed.strip()!.querySelector('.review-batch-scope')!.textContent)
+      .toBe('没有可以一起应用的修改建议。有 1 条所在的文字采纳过修正，原建议不能再应用。另有 1 条需要逐条确认，不在其中；请在稿件上逐条处理。');
+    expect(mixed.applyBatch).not.toHaveBeenCalled();
+  });
+
+  it('leaves a category with no locked suggestion reading exactly as before', async () => {
+    const page = await open([manual()]);
+    page.view.root.querySelector('[data-review-action="batch-prepare"]')!.click(); await flush();
+    expect(page.strip()!.querySelector('.review-batch-scope')!.textContent).toBe('没有可以一起应用的修改建议：本类待处理、原文未变的修改建议已经都处理过了。');
+    const plain = await open([free(), manual()]);
+    plain.view.root.querySelector('[data-review-action="batch-prepare"]')!.click(); await flush();
+    expect(plain.applyBatch.mock.calls[0]![0].markIds).toEqual(['m-free']);
+    expect(plain.strip()!.querySelector('.review-batch-scope')!.textContent).toBe('已把 1 条修改建议写入稿件。另有 1 条需要逐条确认，不在其中；请在稿件上逐条处理。');
+  });
+});

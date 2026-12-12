@@ -24,7 +24,7 @@ import { recordedReviewBasisWords, reviewBasisWords } from './review-basis.js';
 import { reviewExcludedHeading, reviewConsequenceEstimate, reviewReadFailedLine, reviewPartMoreName,
   REVIEW_STATISTICS_TOTALS_WHOLE, REVIEW_PART_MORE, REVIEW_PART_REREAD, REVIEW_PAGE_FAILED, REVIEW_REREAD } from './review-labels.js';
 import { learningReasonAskCard } from './analysis-feedback.js';
-import { createFindingFeedback } from './finding-feedback.js';
+import { createFindingFeedback, feedbackBatchLockedLine, feedbackBatchNothingLocked, originalApplyBlock } from './finding-feedback.js';
 import { appendTaskPlanPage, retainTaskPlanPages } from './analysis-paging.js';
 import { TASK_PAGE_FAILED, TASK_SELECTED_CHAPTER_NOT_LOADED, taskPageMore } from './analysis-paging-labels.js';
 import { LEARNING_AUDIT_KIND_LABELS } from './learning-audit-labels.js';
@@ -320,7 +320,7 @@ interface BatchItem {
 interface BatchStrip {
   readonly categoryId: string;
   readonly items: ReadonlyArray<BatchItem>;
-  readonly excluded: number;
+  readonly excluded: number; readonly locked: number; readonly nothing: string;
   readonly capped: boolean;
   /** 批量采纳机械修正 alone: how many of the listed suggestions rest on a table of each strength (ADR 0106 §7). */
   readonly strengths: ReadonlyArray<{ readonly label: string; readonly count: number }>;
@@ -504,7 +504,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
   /** Whether 历史 is open: as the fold on screen shows it, or as last kept while none is drawn. */
   const historyShown = (): boolean => card?.querySelector<HTMLDetailsElement>('details.review-history-fold')?.open ?? historyOpen;
   const ui: { ignore: IgnoreForm | null; convert: ConvertForm | null; batch: BatchStrip | null; capabilityFindingId: string | null;
-    applied?: { categoryId: string; count: number; skipped: number } | null; } = {
+    applied?: { categoryId: string; count: number; skipped: number; locked?: number } | null; } = {
     ignore: null,
     convert: null,
     batch: null,
@@ -2081,9 +2081,9 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     if (finding.status === 'pending') {
       const standing = finding.markId !== null && finding.markStatus === 'open';
       if (finding.output === 'change-suggestion') {
-        add(standing && finding.anchorState === 'exact'
+        add(standing && finding.anchorState === 'exact' && originalApplyBlock(finding) === null
           ? actionButton('accept-apply', 'primary', () => void acceptApply(run, finding))
-          : unavailableAction('accept-apply', REVIEW_CANNOT_APPLY));
+          : unavailableAction('accept-apply', originalApplyBlock(finding) ?? REVIEW_CANNOT_APPLY));
         if (standing) add(actionButton('reject', 'secondary', () => void rejectFinding(run, finding)));
       } else if (standing) {
         add(actionButton('mark-handled', 'secondary', () => void markHandled(run, finding)));
@@ -2201,7 +2201,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     node.dataset['reviewCategory'] = applied.categoryId;
     node.dataset['reviewBatchState'] = 'applied';
     node.setAttribute('role', 'status');
-    node.append(el('p', 'review-batch-scope', `${reviewBatchAppliedLine(applied.count, false)}${applied.skipped > 0 ? reviewBatchExcludedLine(applied.skipped) : ''}`));
+    node.append(el('p', 'review-batch-scope', `${reviewBatchAppliedLine(applied.count, false)}${applied.skipped > 0 ? reviewBatchExcludedLine(applied.skipped) : ''}${feedbackBatchLockedLine(applied.locked ?? 0)}`));
     const row = el('div', 'button-row');
     const undo = actionButton('batch-undo', 'secondary', () => void undoBatch(run));
     const close = actionButton('batch-cancel', 'quiet', () => { ui.applied = null; batchDismissed = true; if (projection !== null) renderCard(projection); }, REVIEW_BATCH_DONE);
@@ -2223,13 +2223,13 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const row = el('div', 'button-row');
     const cancel = actionButton('batch-cancel', 'quiet', () => closeBatch(strip.categoryId));
     if (strip.items.length === 0) {
-      const nothing = el('p', 'review-batch-scope', REVIEW_BATCH_NOTHING);
+      const nothing = el('p', 'review-batch-scope', strip.nothing);
       nothing.id = scopeId;
       node.append(nothing);
     } else {
       // Whole sentences, one after another: what will be written (and of which strength), that it is all or none, what is left out.
       const scopeParts = [reviewBatchScopeLine(strip.items.length, strip.strengths), REVIEW_BATCH_ALL_OR_NONE];
-      if (strip.excluded > 0) scopeParts.push(reviewBatchExcludedLine(strip.excluded));
+      scopeParts.push(strip.excluded > 0 ? reviewBatchExcludedLine(strip.excluded) : '', feedbackBatchLockedLine(strip.locked));
       if (strip.capped) scopeParts.push(reviewBatchCappedLine(MAX_BATCH_APPLY_SUGGESTIONS));
       const scope = el('p', 'review-batch-scope', scopeParts.join(''));
       scope.id = scopeId;
@@ -2822,13 +2822,13 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         if (!opened.findingsTruncated || opened.findings.length === 0) break;
         after = opened.findings.at(-1)!.ordinal;
       }
-      const suggestions = pending.filter((finding) => finding.status === 'pending' && finding.output === 'change-suggestion');
-      const standing = standingBatchSuggestions(suggestions, mechanical);
+      const suggestions = pending.filter((finding) => finding.status === 'pending' && finding.output === 'change-suggestion'), free = suggestions.filter((finding) => originalApplyBlock(finding) === null);
+      const standing = standingBatchSuggestions(free, mechanical), locked = suggestions.length - free.length, excluded = free.length - standing.length;
       const listed = standing.slice(0, MAX_BATCH_APPLY_SUGGESTIONS);
       ui.batch = {
         categoryId: category.categoryId,
         items: listed.map((finding) => ({ findingId: finding.findingId, markId: finding.markId!, blockId: finding.blockId, quote: finding.quote, replacement: finding.replacement! })),
-        excluded: suggestions.length - standing.length,
+        excluded, locked, nothing: feedbackBatchNothingLocked(locked, excluded > 0 ? reviewBatchExcludedLine(excluded) : '') ?? REVIEW_BATCH_NOTHING,
         capped: standing.length > listed.length,
         strengths,
         problem: null,
@@ -2836,7 +2836,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         capability: false,
         unknown: false,
       };
-      options.setStatus(listed.length === 0 ? REVIEW_BATCH_NOTHING : reviewBatchReadyLine(listed.length), 'success');
+      options.setStatus(listed.length === 0 ? ui.batch.nothing : reviewBatchReadyLine(listed.length), 'success');
       pendingFocus = { findingId: null, field: 'batch' };
     });
     // 接受并应用全部 applies in the same step (Issue #1410 item 5): what was left out is counted in the result, and
@@ -2897,8 +2897,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       );
       if (applied.acknowledged || applied.outcome?.state === 'committed') {
         ui.batch = null;
-        ui.applied = { categoryId: strip.categoryId, count: strip.items.length, skipped: strip.excluded };
-        options.setStatus(`${reviewBatchAppliedLine(strip.items.length, !applied.acknowledged)}${strip.excluded > 0 ? reviewBatchExcludedLine(strip.excluded) : ''}`, 'success');
+        ui.applied = { categoryId: strip.categoryId, count: strip.items.length, skipped: strip.excluded, locked: strip.locked };
+        options.setStatus(`${reviewBatchAppliedLine(strip.items.length, !applied.acknowledged)}${strip.excluded > 0 ? reviewBatchExcludedLine(strip.excluded) : ''}${feedbackBatchLockedLine(strip.locked)}`, 'success');
         // The Apply is finished. Read its decisions in bounded pages; optional asks never hold the batch or its next action.
         void (async () => {
           const remaining = new Set(strip.items.map((item) => item.markId));
@@ -2937,7 +2937,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
   function closeBatch(categoryId: string): void {
     const strip = ui.batch;
     ui.batch = null;
-    if (strip !== null) hideToast(serviceWords(strip.items.length === 0 ? REVIEW_BATCH_NOTHING : reviewBatchReadyLine(strip.items.length)));
+    if (strip !== null) hideToast(serviceWords(strip.items.length === 0 ? strip.nothing : reviewBatchReadyLine(strip.items.length)));
     if (projection !== null) renderCard(projection);
     card?.querySelector<HTMLElement>(`section.review-group[data-review-category="${categoryId}"] [data-review-action="batch-prepare"]`)?.focus();
   }

@@ -1232,6 +1232,69 @@ describe('comments command parity and refresh continuity', () => {
     ui.pane.querySelector<HTMLButtonElement>('[data-mark-action="reject"]')!.click(); await paint();
     expect(ui.decide.mock.calls[0]?.[0]).toMatchObject({ markId: card.markId, disposition: 'rejected' });
   });
+  // #1770: the passage adopted a 修正 that was later undone, so the service says 原建议 can no longer be applied there
+  // (`originalApplyBlockedByRevision`, on the card and on the anchor). Each Apply of 原建议 says why instead of offering a refusal.
+  describe('原建议 on a passage that adopted a 修正 (#1770)', () => {
+    const REASON = '这处文字采纳过一个修正，原建议不能再应用。';
+    const held = { ...suggestion, originalApplyBlockedByRevision: true } as EditorialMarkCardProjection;
+    const heldAnchor = (value: EditorialMarkCardProjection = held) => ({ ...anchor(value), originalApplyBlockedByRevision: true }) as EditorialMarkAnchorProjection;
+    const reasonOf = (control: HTMLElement): string | null => control.parentElement!.querySelector('small')?.textContent ?? null;
+    const markMenu = (ui: ReturnType<typeof mount>): HTMLElement => {
+      vi.stubGlobal('Element', MiniElement); vi.stubGlobal('Node', MiniElement);
+      const words = document.createElement('span'); words.dataset['markId'] = 'comment'; ui.block.append(words);
+      (words as unknown as MiniElement).dispatchEvent({ type: 'contextmenu', bubbles: true });
+      return document.querySelector<HTMLElement>('[data-mark-menu="mark"]')!;
+    };
+    it('draws 接受并应用 and 修改后接受 unavailable with the reason, ignores the A key, and still rejects', async () => {
+      const ui = mount(held); await paint(); await ui.open(); await paint();
+      const node = ui.pane.querySelector<HTMLElement>('[data-comment-card="comment"]')!;
+      const reads = ui.get.mock.calls.length;
+      for (const action of ['accept-and-apply', 'accept-with-edit']) {
+        const control = node.querySelector<HTMLButtonElement>(`[data-mark-action="${action}"]`)!;
+        expect([action, control.disabled, reasonOf(control)]).toEqual([action, true, REASON]);
+        control.click();
+      }
+      node.focus(); (node as unknown as MiniElement).dispatchEvent({ type: 'keydown', key: 'a' }); await paint();
+      expect(ui.apply).not.toHaveBeenCalled(); expect(ui.write).not.toHaveBeenCalled(); expect(ui.decide).not.toHaveBeenCalled();
+      // The reason came with the card: nothing more was read for it.
+      expect(ui.get.mock.calls.length).toBe(reads);
+      expect(node.querySelector<HTMLButtonElement>('[data-mark-action="reject"]')!.disabled).toBe(false);
+      (node as unknown as MiniElement).dispatchEvent({ type: 'keydown', key: 'r' }); await paint();
+      expect(ui.decide.mock.calls[0]?.[0]).toMatchObject({ markId: 'comment', disposition: 'rejected' });
+      expect(ui.apply).not.toHaveBeenCalled();
+    });
+    it('holds 应用到稿件 of a decision recorded before the passage was blocked, and keeps 撤回', async () => {
+      const decided = { ...held, suggestion: { ...held.suggestion!, decision: { decisionId: 'decision', disposition: 'accepted', reason: null, reasonState: 'none', feedbackEntries: [] } } } as unknown as EditorialMarkCardProjection;
+      const ui = mount(decided); await paint(); await ui.open(); await paint();
+      const node = ui.pane.querySelector<HTMLElement>('[data-comment-card="comment"]')!;
+      const recorded = node.querySelector<HTMLButtonElement>('[data-mark-action="apply-recorded"]')!;
+      expect([recorded.disabled, reasonOf(recorded)]).toEqual([true, REASON]);
+      recorded.click(); await paint();
+      expect(ui.apply).not.toHaveBeenCalled();
+      expect(node.querySelector('[data-mark-action="withdraw"]')).not.toBeNull();
+      expect(node.querySelector('[data-mark-decision]')!.textContent).toBe('已接受 · 尚未写入稿件');
+    });
+    it('says the same in the mark menu, which reads the anchor alone', async () => {
+      const ui = mount(held); await paint();
+      ui.setPage({ marks: [heldAnchor()] }); await paint();
+      const reads = ui.get.mock.calls.length;
+      const item = markMenu(ui).querySelector<HTMLButtonElement>('[data-mark-action="accept-and-apply"]')!;
+      expect([item.disabled, item.querySelector('small')?.textContent]).toEqual([true, REASON]);
+      item.click(); await paint();
+      expect(ui.apply).not.toHaveBeenCalled();
+      expect(ui.get.mock.calls.length).toBe(reads);
+      expect(document.querySelector('[data-mark-menu="mark"] [data-mark-action="open-card"]')).not.toBeNull();
+    });
+    it('leaves a suggestion without the fact, on the card and in the menu, exactly as it was', async () => {
+      const ui = mount(suggestion); await paint(); await ui.open(); await paint();
+      const node = ui.pane.querySelector<HTMLElement>('[data-comment-card="comment"]')!;
+      expect(['accept-and-apply', 'accept-with-edit'].map((action) => node.querySelector<HTMLButtonElement>(`[data-mark-action="${action}"]`)!.disabled)).toEqual([false, false]);
+      const item = markMenu(ui).querySelector<HTMLButtonElement>('[data-mark-action="accept-and-apply"]')!;
+      expect(item.disabled).toBe(false);
+      item.click(); await paint();
+      expect(ui.apply.mock.calls[0]?.[0]).toMatchObject({ markId: 'comment', interaction: 'accept-and-apply' });
+    });
+  });
   it('reports a failed inline command, retains the draft and allows the same guarded action to succeed later', async () => {
     const ui = mount(); await paint();
     ui.pane.querySelector<HTMLButtonElement>('[data-mark-action="reply"]')!.click();

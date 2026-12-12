@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { comparedWords, createFindingFeedback, type FeedbackFinding, type FindingFeedback } from '../../src/renderer/finding-feedback.js';
 import {
-  FEEDBACK_ANNOTATION_ONLY, FEEDBACK_BUSY_ELSEWHERE, FEEDBACK_ENTRY, FEEDBACK_ENTRY_SETTLED, FEEDBACK_ORIGINAL_UNDONE, FEEDBACK_REMEMBER, FEEDBACK_REMEMBERED,
+  FEEDBACK_ANNOTATION_ONLY, FEEDBACK_BUSY_ELSEWHERE, FEEDBACK_ENTRY, FEEDBACK_ENTRY_SETTLED, FEEDBACK_ORIGINAL_APPLY_BLOCKED, FEEDBACK_ORIGINAL_UNDONE,
+  FEEDBACK_PASSAGE_BLOCKED, FEEDBACK_REMEMBER, FEEDBACK_REMEMBERED, originalApplyBlock,
   FEEDBACK_SETTLED, FEEDBACK_STALE, FEEDBACK_UNCONFIRMED, FEEDBACK_UNKNOWN, FEEDBACK_WAITING, feedbackAdoptedLine, feedbackApplyLabel, feedbackRevisionUndone,
 } from '../../src/renderer/finding-feedback-labels.js';
 import type { FindingDialogueOperations, FindingDialogueRendererApi, ReviewFindingAdoption, ReviewFindingDialogueProjection,
@@ -551,4 +552,49 @@ it('says an undone Apply of 原建议 can be made again from the card, and offer
   expect(card.all('apply')).toEqual([]);
   expect(card.all('resend')).toEqual([]);
   expect(card.article.querySelector('.finding-feedback-composer')!.hidden).toBe(true);
+});
+
+// The service's fact (`originalApplyBlockedByRevision`): the passage adopted a 修正 once, so nothing more is sent or applied from this
+// finding — also when the finding is a later one on the same mark, with a record but no adoption of its own.
+const BLOCKED = { ...SUGGESTION, originalApplyBlockedByRevision: true } as FeedbackFinding;
+
+it('reads the fact by its name alone, on whichever projection carries it', () => {
+  expect(originalApplyBlock(BLOCKED)).toBe(FEEDBACK_ORIGINAL_APPLY_BLOCKED);
+  expect(originalApplyBlock(SUGGESTION)).toBeNull();
+  expect(originalApplyBlock({ originalApplyBlockedByRevision: false })).toBeNull();
+  expect(originalApplyBlock({ originalApplyBlockedByRevision: 'true' })).toBeNull();
+});
+
+it('takes no new feedback and offers no Apply on a blocked passage with no adoption of its own, and keeps the record to read', async () => {
+  const backend = service();
+  backend.seed(2, (index) => index === 0 ? { kind: 'explanation', answer: '示例回复一' } : { kind: 'revision', answer: '示例回复二', observation: '可保留。', replacement: '示例替换乙' });
+  const card = mount(backend, BLOCKED);
+  // Before it is ever opened the entry already names a record, not an invitation.
+  expect(card.one('toggle').textContent).toBe(FEEDBACK_ENTRY_SETTLED);
+  await card.open();
+  expect(card.one('passage-blocked').textContent).toBe(FEEDBACK_PASSAGE_BLOCKED);
+  expect(card.all('adopted')).toEqual([]);
+  expect(card.all('settled')).toEqual([]);
+  expect(card.turns().length).toBe(2);
+  expect(card.version('revision-1')).not.toBeNull();
+  expect(card.all('apply')).toEqual([]);
+  expect(card.all('resend')).toEqual([]);
+  expect(card.article.querySelector('.finding-feedback-composer')!.hidden).toBe(true);
+  // A press that reaches the field anyway sends nothing.
+  await card.say('示例追问');
+  expect(backend.calls.followUp).toEqual([]);
+  expect(backend.calls.adopt).toEqual([]);
+  expectNoTechnicalText(card.one('region'));
+});
+
+it('does not point at the card\'s 接受并应用 for an undone 原建议 once the passage is blocked', async () => {
+  const backend = service();
+  backend.seed(1);
+  backend.record.adoption = { ...ID, revisionId: null, effectId: 'effect-0', recordedAt: '2026-12-13T00:00:02.000Z' };
+  const card = mount(backend, BLOCKED);
+  await card.open();
+  expect(card.one('adopted').textContent).toBe(feedbackAdoptedLine('原建议'));
+  expect(card.one('adoption-undone').textContent).toBe(FEEDBACK_PASSAGE_BLOCKED);
+  expect(card.all('passage-blocked')).toEqual([]);
+  expect(card.all('apply')).toEqual([]);
 });

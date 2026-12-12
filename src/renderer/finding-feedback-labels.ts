@@ -22,8 +22,35 @@ export const feedbackAdoptedLine = (version: string): string => `已采纳${vers
  * can be applied again by the card's own 接受并应用; an adopted 修正 cannot, and that button is refused for it as well.
  */
 export const FEEDBACK_ORIGINAL_UNDONE = '这次应用后来已撤销。这条发现不再接收反馈；要再次应用原建议，请用卡片上的「接受并应用」。';
-export const feedbackRevisionUndone = (version: string): string =>
-  `对${version}的这次应用后来已撤销。这条发现不再接收反馈，也不能再次应用；卡片上的「接受并应用」同样会被拒绝。`;
+export const feedbackRevisionUndone = (version: string): string => `对${version}的这次应用后来已撤销。这条发现不再接收反馈，也不能再次应用。`;
+
+/**
+ * A passage whose adopted 修正 was undone keeps that adoption, so 原建议 can no longer be applied there (#1770) — nor can a later
+ * finding on the same mark, which has no adoption of its own. 接受并应用 says why instead of offering a press that would be
+ * refused, and a batch leaves such suggestions out by name.
+ */
+export const FEEDBACK_ORIGINAL_APPLY_BLOCKED = '这处文字采纳过一个修正，原建议不能再应用。';
+/**
+ * Why 原建议 can no longer be applied, or `null` when it can: the service's own fact (`originalApplyBlockedByRevision`) on a review
+ * finding, a manuscript mark's card or anchor, or a 修改建议工作区 item, read by its name wherever one of them offers an Apply.
+ */
+export function originalApplyBlock(subject: object): string | null {
+  return (subject as { originalApplyBlockedByRevision?: unknown }).originalApplyBlockedByRevision === true ? FEEDBACK_ORIGINAL_APPLY_BLOCKED : null;
+}
+/** In 修改建议工作区 one 处理 covers a whole group, so one such member holds the group's 拟采纳; 拟拒绝 and 暂不决定 stay. */
+export const FEEDBACK_GROUP_APPLY_BLOCKED = '这一组里有一处文字采纳过一个修正，原建议不能再应用，所以这一组不能拟采纳。';
+/** After 应用已采纳修改: how many accepted items were left unwritten for this reason. Nothing when there is none. */
+export const feedbackProposalLockedLine = (locked: number): string => locked > 0 ? `有 ${locked} 项已采纳的修改没有写入：所在的文字或同组的修改采纳过修正，原建议不能再应用。` : '';
+/** The same fact inside 反馈 when the finding has no adoption of its own to name: nothing more is sent or applied from here. */
+export const FEEDBACK_PASSAGE_BLOCKED = '这处文字采纳过一个修正。这条发现不再接收反馈，也不能再应用。';
+/** Beside what a batch writes, or wrote: how many it left out because 原建议 can no longer be applied. Nothing when there is none. */
+export const feedbackBatchLockedLine = (locked: number): string => locked > 0 ? `另有 ${locked} 条所在的文字采纳过修正，原建议不能再应用，不在其中。` : '';
+/**
+ * A batch with nothing to write while some suggestions are locked: said as it is, never as "all handled". `leftOut` is the
+ * workspace's own sentence for the suggestions that wait for the editor one by one. `null` when none is locked.
+ */
+export const feedbackBatchNothingLocked = (locked: number, leftOut: string): string | null =>
+  locked > 0 ? `没有可以一起应用的修改建议。有 ${locked} 条所在的文字采纳过修正，原建议不能再应用。${leftOut}` : null;
 
 export const FEEDBACK_HISTORY_NAME = '反馈记录';
 /** Said to a screen reader on the record: it is one Tab stop however long it is. */

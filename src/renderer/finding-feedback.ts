@@ -5,14 +5,14 @@ import { computeInlineRevisionDiff } from '../shared/inline-revision-diff.js';
 import { graphemesOf } from '../shared/mark-anchor.js';
 import type { StatusSetter } from './notifications.js';
 import {
-  FEEDBACK_ADOPTED_MARK, FEEDBACK_ANNOTATION_ONLY, FEEDBACK_ANSWER, FEEDBACK_ANSWERED, FEEDBACK_APPLY_FAILED, FEEDBACK_APPLY_STALE, FEEDBACK_BUSY_ELSEWHERE,
+  FEEDBACK_ADOPTED_MARK, FEEDBACK_ANNOTATION_ONLY, FEEDBACK_PASSAGE_BLOCKED, FEEDBACK_ANSWER, FEEDBACK_ANSWERED, FEEDBACK_APPLY_FAILED, FEEDBACK_APPLY_STALE, FEEDBACK_BUSY_ELSEWHERE,
   FEEDBACK_CLOSE, FEEDBACK_COMPOSER_HINT, FEEDBACK_COMPOSER_LABEL, FEEDBACK_CURRENT, FEEDBACK_EMPTY, FEEDBACK_EMPTY_SETTLED, FEEDBACK_ENTRY,
   FEEDBACK_ENTRY_SETTLED, FEEDBACK_HEADING, FEEDBACK_HISTORY_KEYS, FEEDBACK_HISTORY_NAME, FEEDBACK_LOAD_FAILED, FEEDBACK_LOADING, FEEDBACK_NOT_APPLICABLE,
   FEEDBACK_OBSERVATION, FEEDBACK_ORIGINAL, FEEDBACK_ORIGINAL_IN_USE, FEEDBACK_ORIGINAL_UNDONE, FEEDBACK_QUESTION, FEEDBACK_REMEMBER, FEEDBACK_REMEMBER_FAILED,
   FEEDBACK_REMEMBER_INELIGIBLE, FEEDBACK_REMEMBERED, FEEDBACK_REPLACEMENT, FEEDBACK_REPLACEMENT_DELETE, FEEDBACK_REPLACEMENT_NONE,
   FEEDBACK_REREAD, FEEDBACK_RESEND, FEEDBACK_SEND, FEEDBACK_SEND_FAILED, FEEDBACK_SETTLED, FEEDBACK_STALE, FEEDBACK_UNCONFIRMED,
   FEEDBACK_UNKNOWN, FEEDBACK_VERSIONS_HEADING, FEEDBACK_VERSIONS_NAME, FEEDBACK_WAITING, feedbackAboutLine, feedbackAdoptedLine,
-  feedbackAppliedLine, feedbackApplyLabel, feedbackRevisedLine, feedbackRevisedNotice, feedbackRevisionName, feedbackRevisionUndone,
+  feedbackAppliedLine, feedbackApplyLabel, feedbackRevisedLine, feedbackRevisedNotice, feedbackRevisionName, feedbackRevisionUndone, originalApplyBlock,
 } from './finding-feedback-labels.js';
 
 /**
@@ -102,6 +102,8 @@ function button(className: string, label: string, key: string, press: () => void
   return control;
 }
 
+export { feedbackBatchLockedLine, feedbackBatchNothingLocked, originalApplyBlock } from './finding-feedback-labels.js';
+
 /** Both sides of a comparison, each as its words in order with what the other side lacks marked. */
 export function comparedWords(before: string, after: string): { before: Array<[string, boolean]>; after: Array<[string, boolean]> } {
   const a = graphemesOf(before), b = graphemesOf(after);
@@ -162,7 +164,8 @@ export function createFindingFeedback(options: FindingFeedbackOptions): FindingF
     return adoption ? adoption.revisionId : entry.revisions.at(-1)?.revisionId ?? null;
   };
 
-  const open = (entry: Entry): boolean => entry.facts !== null && !entry.facts.stale && entry.facts.pending && entry.finding.status === 'pending';
+  const open = (entry: Entry): boolean => entry.facts !== null && !entry.facts.stale && entry.facts.pending && entry.finding.status === 'pending'
+    && originalApplyBlock(entry.finding) === null;
 
   const identity = (entry: Entry): { reviewRunId: string; findingId: string } => ({ reviewRunId: entry.reviewRunId, findingId: entry.finding.findingId });
 
@@ -514,9 +517,12 @@ export function createFindingFeedback(options: FindingFeedbackOptions): FindingF
       if (facts.adoption !== null) {
         nodes.push(note(feedbackAdoptedLine(versionName(entry, facts.adoption.revisionId)), 'adopted'));
         // Pending again with its adoption standing: that Apply was undone. Which version it was decides what the card can still do.
-        if (entry.finding.status === 'pending' && !entry.applying) nodes.push(note(facts.adoption.revisionId === null ? FEEDBACK_ORIGINAL_UNDONE
-          : feedbackRevisionUndone(versionName(entry, facts.adoption.revisionId)), 'adoption-undone', true));
+        if (entry.finding.status === 'pending' && !entry.applying) nodes.push(note(facts.adoption.revisionId !== null
+          ? feedbackRevisionUndone(versionName(entry, facts.adoption.revisionId))
+          : originalApplyBlock(entry.finding) === null ? FEEDBACK_ORIGINAL_UNDONE : FEEDBACK_PASSAGE_BLOCKED, 'adoption-undone', true));
       }
+      // A later finding on a passage that adopted a 修正 has no adoption of its own, and still nothing more to send or apply.
+      else if (entry.finding.status === 'pending' && originalApplyBlock(entry.finding) !== null) nodes.push(note(FEEDBACK_PASSAGE_BLOCKED, 'passage-blocked', true));
       else if (!facts.stale && !open(entry)) nodes.push(note(FEEDBACK_SETTLED, 'settled'));
       const compared = versions(entry);
       if (compared !== null) nodes.push(compared);
@@ -687,7 +693,7 @@ export function createFindingFeedback(options: FindingFeedbackOptions): FindingF
       const current = entry;
       const statusChanged = current.finding.status !== finding.status;
       current.finding = finding;
-      const entryButton = el('button', 'quiet finding-feedback-toggle', finding.status === 'pending' ? FEEDBACK_ENTRY : FEEDBACK_ENTRY_SETTLED);
+      const entryButton = el('button', 'quiet finding-feedback-toggle', finding.status === 'pending' && originalApplyBlock(finding) === null ? FEEDBACK_ENTRY : FEEDBACK_ENTRY_SETTLED);
       entryButton.type = 'button';
       entryButton.dataset['findingFeedback'] = 'toggle';
       entryButton.dataset['reviewField'] = 'feedback-toggle';
