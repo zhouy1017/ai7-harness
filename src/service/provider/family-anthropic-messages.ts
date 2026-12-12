@@ -2,6 +2,7 @@ import { canonicalJson, isRecord } from '../analysis/canonical.js';
 import type { DeepSeekTransportResponse, DialogueStreamEvent, ProviderRouteProfile } from './deepseek-adapter.js';
 import { strictFunctionTools, systemPromptOf } from './family-payload.js';
 import { effectiveModelReasoningEffort, type ProviderModelProfile } from './model-profile.js';
+import { nativeCount, nativeErrorCode, nativeSearchOutcome, nativeSource, nativeStrings, type NativeWebCall, type NativeWebCitation, type NativeWebWire } from './native-web.js';
 import { assistantToolCalls, familyReplayItems, messageText, toolResultOf, type AssembledModelPayload } from './payload.js';
 import { sseFrames, streamFailure } from './stream-frames.js';
 
@@ -14,8 +15,9 @@ import { sseFrames, streamFailure } from './stream-frames.js';
  * declaration or the request refuses: a cap the assembler invented would be a bound nobody authorized.
  * Selected effort uses output_config.effort with adaptive thinking; signed/redacted blocks replay unchanged
  * (official effort and thinking-tool-workflows guides, read 2026-11-14). Structured output remains unsupported.
+ * `nativeWeb` holds Claude's own search and page reading (official server tools guides, read 2026-12-12).
  */
-export function anthropicMessagesBody(profile: ProviderRouteProfile, model: ProviderModelProfile, payload: AssembledModelPayload): string {
+export function anthropicMessagesBody(profile: ProviderRouteProfile, model: ProviderModelProfile, payload: AssembledModelPayload, nativeWeb: ReadonlyArray<Readonly<Record<string, unknown>>> = []): string {
   if (model.capabilities.structuredOutput !== 'none') throw new Error('PROVIDER_STRUCTURED_OUTPUT_UNSUPPORTED');
   const effort = effectiveModelReasoningEffort(model, payload.reasoningEffort);
   if (profile.maxOutputTokens === null) throw new Error('PROVIDER_MAX_OUTPUT_TOKENS_ABSENT');
@@ -30,7 +32,7 @@ export function anthropicMessagesBody(profile: ProviderRouteProfile, model: Prov
     max_tokens: profile.maxOutputTokens,
     ...(system === null ? {} : { system }),
     messages: anthropicMessagesConversation(payload, names),
-    ...(tools.length > 0 ? { tools } : {}),
+    ...(tools.length + nativeWeb.length > 0 ? { tools: [...tools, ...nativeWeb] } : {}),
   });
 }
 
@@ -110,12 +112,58 @@ function anthropicMessagesConversation(payload: AssembledModelPayload, offeredNa
   return messages;
 }
 
-/** Keep the complete thinking/signature and redacted blocks; only a rejected tool call is omitted. */
+/** The blocks Claude's own web tools add to a turn. They travel back unchanged, a call still waiting for its result included. */
+export const MESSAGES_NATIVE_WEB_BLOCKS: ReadonlyArray<string> = ['server_tool_use', 'web_search_tool_result', 'web_fetch_tool_result'];
+
+/** Keep the complete thinking/signature, redacted and native web blocks; only a rejected tool call is omitted. */
 export function messagesReplayItems(body: unknown, callIds: ReadonlySet<string>): Record<string, unknown>[] | null {
   if (!isRecord(body) || !Array.isArray(body.content)) return null;
-  if (!body.content.some((block) => isRecord(block) && (block.type === 'thinking' || block.type === 'redacted_thinking'))) return null;
-  return body.content.filter(isRecord).filter((block) => ['text', 'thinking', 'redacted_thinking'].includes(String(block.type)) ||
+  if (!body.content.some((block) => isRecord(block) && (block.type === 'thinking' || block.type === 'redacted_thinking' || MESSAGES_NATIVE_WEB_BLOCKS.includes(String(block.type))))) return null;
+  return body.content.filter(isRecord).filter((block) => ['text', 'thinking', 'redacted_thinking', ...MESSAGES_NATIVE_WEB_BLOCKS].includes(String(block.type)) ||
     block.type === 'tool_use' && typeof block.id === 'string' && callIds.has(block.id));
+}
+
+/**
+ * Read Claude's own web tools. A failure is an error object inside an HTTP 200, and an empty list is a search that found
+ * nothing. A call beside one of AI7's functions waits without a result until those results return; its result then opens the
+ * next response, so a result without its call keeps the id alone. A paused turn continues with the whole content unchanged.
+ */
+export function messagesNativeWeb(body: Record<string, unknown>): NativeWebWire {
+  const calls = new Map<string, NativeWebCall>();
+  const citations: NativeWebCitation[] = [];
+  let text = '';
+  const content = (Array.isArray(body.content) ? body.content : []).filter(isRecord);
+  const called = (read: boolean) => read ? { ability: 'read', action: 'read' } as const : { ability: 'search', action: 'search' } as const;
+  for (const block of content) {
+    if (block.type === 'server_tool_use' && typeof block.id === 'string' && (block.name === 'web_search' || block.name === 'web_fetch')) {
+      const input = isRecord(block.input) ? block.input : {};
+      calls.set(block.id, { id: block.id, ...called(block.name === 'web_fetch'), queries: nativeStrings([input.query]),
+        address: nativeSource(input.url, '')?.url ?? null, outcome: { state: 'pending' } });
+    } else if ((block.type === 'web_search_tool_result' || block.type === 'web_fetch_tool_result') && typeof block.tool_use_id === 'string') {
+      const read = block.type === 'web_fetch_tool_result';
+      const result = isRecord(block.content) ? block.content : {};
+      const page = read && result.type === 'web_fetch_result' ? nativeSource(result.url, isRecord(result.content) ? result.content.title : '') : null;
+      const call = calls.get(block.tool_use_id) ?? { id: block.tool_use_id, ...called(read), queries: [], address: page?.url ?? null };
+      calls.set(block.tool_use_id, { ...call, outcome: page !== null ? { state: 'succeeded', sources: [page] }
+        : !read && Array.isArray(block.content) ? nativeSearchOutcome(block.content) : { state: 'failed', code: nativeErrorCode(result.error_code) } });
+    } else if (block.type === 'text' && typeof block.text === 'string') {
+      const end = text.length + block.text.length;
+      for (const note of (Array.isArray(block.citations) ? block.citations : []).filter(isRecord)) {
+        const source = note.type === 'web_search_result_location' ? nativeSource(note.url, note.title) : null;
+        if (source !== null) citations.push({ source, answer: end > text.length ? { start: text.length, end } : null });
+      }
+      text += block.text;
+    }
+  }
+  const listed = [...calls.values()];
+  const ran = (ability: NativeWebCall['ability']) => listed.filter((call) => call.ability === ability && call.outcome.state !== 'pending').length;
+  const reported = isRecord(body.usage) && isRecord(body.usage.server_tool_use) ? body.usage.server_tool_use : null;
+  const paused = body.stop_reason === 'pause_turn';
+  return { calls: listed, citations, text,
+    turn: paused ? 'paused' : body.stop_reason === 'tool_use' && listed.some((call) => call.outcome.state === 'pending') ? 'awaiting-functions' : 'complete',
+    ...(paused ? { continuation: content } : {}),
+    usage: reported === null ? { searches: ran('search'), reads: ran('read'), basis: 'counted-calls' }
+      : { searches: nativeCount(reported.web_search_requests) ?? 0, reads: nativeCount(reported.web_fetch_requests) ?? 0, basis: 'provider-reported' } };
 }
 
 /** The HTTP status an Anthropic error type stands for, so an in-stream failure classifies as the same refusal would. */

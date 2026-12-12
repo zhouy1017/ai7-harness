@@ -2,6 +2,7 @@ import { canonicalJson, isRecord } from '../analysis/canonical.js';
 import type { DeepSeekTransportResponse, DialogueStreamEvent, ProviderRouteProfile } from './deepseek-adapter.js';
 import { conversationMessages, functionToolOf, systemPromptOf } from './family-payload.js';
 import { effectiveModelReasoningEffort, type ProviderModelProfile } from './model-profile.js';
+import { codePointRange, nativeCount, nativeSearchOutcome, nativeSource, nativeStrings, type NativeWebCall, type NativeWebCitation, type NativeWebWire } from './native-web.js';
 import { assistantToolCalls, familyReplayItems, messageText, toolResultOf, type AssembledModelPayload } from './payload.js';
 import { sseFrames, streamFailure } from './stream-frames.js';
 
@@ -19,23 +20,27 @@ import { sseFrames, streamFailure } from './stream-frames.js';
  * Selected effort uses `reasoning.effort` (#1453, official reasoning guide read 2026-11-14).
  * Native output items, including encrypted reasoning and message phase, stay in adapter-private replay state.
  * Structured output remains unsupported on this family.
+ * `nativeWeb` holds OpenAI's own web search (official web search guide, read 2026-12-12). Its sources come back only when
+ * `include` asks for them.
  */
-export function openaiResponsesBody(profile: ProviderRouteProfile, model: ProviderModelProfile, payload: AssembledModelPayload): string {
+export function openaiResponsesBody(profile: ProviderRouteProfile, model: ProviderModelProfile, payload: AssembledModelPayload, nativeWeb: ReadonlyArray<Readonly<Record<string, unknown>>> = []): string {
   if (model.capabilities.structuredOutput !== 'none') throw new Error('PROVIDER_STRUCTURED_OUTPUT_UNSUPPORTED');
   const effort = effectiveModelReasoningEffort(model, payload.reasoningEffort);
   const tools = payload.tools ?? [];
   const toolCalling = model.capabilities.toolCalling === 'function';
   if (tools.length > 0 && !toolCalling) throw new Error('PROVIDER_TOOL_CALLING_UNSUPPORTED');
   const instructions = systemPromptOf(payload);
+  const include = [...(profile.statelessReasoning === true ? ['reasoning.encrypted_content'] : []), ...(nativeWeb.length > 0 ? ['web_search_call.action.sources'] : [])];
   return canonicalJson({
     model: model.model,
     ...(effort === null ? {} : { reasoning: { effort } }),
-    ...(profile.statelessReasoning === true ? { store: false, include: ['reasoning.encrypted_content'] } : {}),
+    ...(profile.statelessReasoning === true ? { store: false } : {}),
+    ...(include.length > 0 ? { include } : {}),
     ...(instructions === null ? {} : { instructions }),
     input: toolCalling ? openaiResponsesConversation(payload) : conversationMessages(payload),
     ...(profile.maxOutputTokens === null ? {} : { max_output_tokens: profile.maxOutputTokens }),
     // Responses defaults can tighten the existing schemas; retain their non-strict semantics explicitly.
-    ...(tools.length > 0 ? { tools: tools.map((tool) => ({ type: 'function', ...functionToolOf(tool), strict: false })) } : {}),
+    ...(tools.length + nativeWeb.length > 0 ? { tools: [...tools.map((tool) => ({ type: 'function', ...functionToolOf(tool), strict: false })), ...nativeWeb] } : {}),
   });
 }
 
@@ -75,9 +80,42 @@ function openaiResponsesConversation(payload: AssembledModelPayload): Array<Reco
 /** Stateless Responses replays complete output items, including encrypted reasoning and message phase, in native order. */
 export function responsesReplayItems(body: unknown, callIds: ReadonlySet<string>): Record<string, unknown>[] | null {
   if (!isRecord(body) || !Array.isArray(body.output)) return null;
-  if (!body.output.some((item) => isRecord(item) && (item.type === 'reasoning' || item.phase !== undefined))) return null;
-  return body.output.filter(isRecord).filter((item) => item.type === 'reasoning' || item.type === 'message' && item.role === 'assistant' ||
+  if (!body.output.some((item) => isRecord(item) && (item.type === 'reasoning' || item.type === 'web_search_call' || item.phase !== undefined))) return null;
+  return body.output.filter(isRecord).filter((item) => item.type === 'reasoning' || item.type === 'web_search_call' || item.type === 'message' && item.role === 'assistant' ||
     item.type === 'function_call' && typeof item.call_id === 'string' && callIds.has(item.call_id));
+}
+
+/**
+ * Read OpenAI's own web search: one `web_search_call` item per action, its `status` the action's outcome, and the answer's
+ * `url_citation` annotations. Opening a page and finding text in one are part of the search and are not billed as one.
+ */
+export function responsesNativeWeb(body: Record<string, unknown>): NativeWebWire {
+  const calls: NativeWebCall[] = [];
+  const citations: NativeWebCitation[] = [];
+  let text = '';
+  for (const item of (Array.isArray(body.output) ? body.output : []).filter(isRecord)) {
+    if (item.type === 'web_search_call') {
+      const action = isRecord(item.action) ? item.action : {};
+      const kind = action.type === 'open_page' ? 'open-page' : action.type === 'find_in_page' ? 'find-in-page' : 'search';
+      const page = nativeSource(action.url, '');
+      calls.push({ id: typeof item.id === 'string' ? item.id : null, ability: 'search', action: kind,
+        queries: Array.isArray(action.queries) ? nativeStrings(action.queries) : nativeStrings([action.query]), address: page?.url ?? null,
+        outcome: item.status !== 'completed' ? { state: 'failed', code: item.status === 'failed' ? 'failed' : 'unfinished' }
+          : kind === 'search' ? nativeSearchOutcome(action.sources) : { state: 'succeeded', sources: page === null ? [] : [page] } });
+    }
+    if (item.type !== 'message' || !Array.isArray(item.content)) continue;
+    for (const part of item.content.filter(isRecord)) {
+      if ((part.type !== 'output_text' && part.type !== 'text') || typeof part.text !== 'string') continue;
+      for (const note of (Array.isArray(part.annotations) ? part.annotations : []).filter(isRecord)) {
+        const source = note.type === 'url_citation' ? nativeSource(note.url, note.title) : null;
+        if (source !== null) citations.push({ source, answer: codePointRange(part.text, note.start_index, note.end_index, text.length) });
+      }
+      text += part.text;
+    }
+  }
+  const billed = isRecord(body.tool_usage) && isRecord(body.tool_usage.web_search) ? nativeCount(body.tool_usage.web_search.num_requests) : null;
+  return { calls, citations, text, usage: billed !== null ? { searches: billed, reads: null, basis: 'provider-reported' }
+    : { searches: calls.filter((call) => call.action === 'search').length, reads: null, basis: 'counted-calls' } };
 }
 
 /** The HTTP status a Responses error code stands for, so an in-stream failure classifies as the same refusal would. */

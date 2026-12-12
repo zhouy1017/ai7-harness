@@ -4034,7 +4034,7 @@ export const GENERATED_FAMILY_DISPOSITIONS: Readonly<Record<RequestShape, Family
     structuredOutput: 'supported',
     reasoningControl: 'supported',
     reasoningContinuation: 'supported',
-    providerTools: 'unsupported',
+    providerTools: 'supported',
   },
   'anthropic-messages': {
     text: 'supported',
@@ -4047,7 +4047,7 @@ export const GENERATED_FAMILY_DISPOSITIONS: Readonly<Record<RequestShape, Family
     structuredOutput: 'unsupported',
     reasoningControl: 'supported',
     reasoningContinuation: 'supported',
-    providerTools: 'unsupported',
+    providerTools: 'supported',
   },
   'openai-responses': {
     text: 'supported',
@@ -4060,7 +4060,7 @@ export const GENERATED_FAMILY_DISPOSITIONS: Readonly<Record<RequestShape, Family
     structuredOutput: 'unsupported',
     reasoningControl: 'supported',
     reasoningContinuation: 'supported',
-    providerTools: 'unsupported',
+    providerTools: 'supported',
   },
   'google-generate-content': {
     text: 'supported',
@@ -4073,7 +4073,7 @@ export const GENERATED_FAMILY_DISPOSITIONS: Readonly<Record<RequestShape, Family
     structuredOutput: 'unsupported',
     reasoningControl: 'supported',
     reasoningContinuation: 'supported',
-    providerTools: 'unsupported',
+    providerTools: 'supported',
   },
 };
 

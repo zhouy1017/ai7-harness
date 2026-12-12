@@ -57,14 +57,17 @@ function refusal(model: ProviderModelProfile, reason: ProviderPreflightRefusal['
 
 /**
  * Refuse a request whose demand this model is not `supported` for: a text answer always, a stream when the step streams,
- * function tools when it offers any. `null` when every demanded aspect is supported.
+ * function tools when it offers any, the provider's own web tools when it carries any. `null` when every demanded aspect
+ * is supported.
  */
-export function providerPreflight(model: ProviderModelProfile, demand: { readonly stream: boolean; readonly functionTools: boolean }): ProviderPreflightRefusal | null {
+export function providerPreflight(model: ProviderModelProfile, demand: { readonly stream: boolean; readonly functionTools: boolean; readonly nativeWeb?: boolean }): ProviderPreflightRefusal | null {
   const aspects: ModelAspect[] = ['text', ...(demand.stream ? ['stream' as const] : []), ...(demand.functionTools ? ['functionTools' as const] : [])];
   for (const aspect of aspects) {
     const disposition = modelDisposition(model, aspect);
     if (disposition !== 'supported') return refusal(model, `${disposition}:${aspect}`);
   }
+  const native = GENERATED_FAMILY_DISPOSITIONS[model.capabilities.requestShape].providerTools;
+  if (demand.nativeWeb === true && native !== 'supported') return refusal(model, `${native}:providerTools`);
   return null;
 }
 
