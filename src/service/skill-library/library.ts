@@ -4,7 +4,7 @@ import type {
 } from '../../shared/protocol/skill-library.js';
 import { BASELINE_ANALYSIS_KIND, reviewCategoryKindId, type ImportedSkillRevisionProjection } from '../../shared/protocol.js';
 import type { LaunchBinding } from '../analysis/baseline-analysis-types.js';
-import { previewTaskSkills, TASK_SKILL_LIMIT, taskSkillsPermitted, type PlannedSkillTask } from '../analysis/task-skills.js';
+import { previewLaunchSkills, TASK_SKILL_LIMIT, taskSkillsPermitted, type PlannedSkillTask } from '../analysis/task-skills.js';
 import { ImportedSkillExecution, type SkillUsePreview } from '../imported-skill-execution.js';
 import { zipSync } from 'fflate';
 import { fixedArchiveTime } from '../../shared/archive-time.js';
@@ -225,8 +225,8 @@ export class SkillLibrary {
     return { available: true, message, skills: skills.slice(0, 64), limit: TASK_SKILL_LIMIT };
   }
 
-  /** The `skills` of a launch preview (`previewTaskLaunch`), over the plan it shows. */
-  previewTask(bookId: string, planned: readonly PlannedSkillTask[], launch: LaunchBinding, choices: TaskSkillChoices): TaskSkillsPreview {
-    return previewTaskSkills(this.#host.authority, bookId, planned, launch, choices);
+  /** The `skills` of a launch preview (`previewTaskLaunch`), over the plan it shows; nothing when no one names any. */
+  previewTask(bookId: string, planned: readonly PlannedSkillTask[], launch: LaunchBinding, choices: TaskSkillChoices | undefined): TaskSkillsPreview | undefined {
+    return previewLaunchSkills(this.#host.authority, bookId, planned, launch, choices);
   }
 }

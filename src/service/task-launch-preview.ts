@@ -14,8 +14,10 @@ export function previewTaskLaunch(store: EditorialStore, input: TaskLaunchPrevie
       const plan = describe === undefined ? baselineAnalysisPlan({ projection: projection as BaselineAnalysisProjection, bookTitle: title(input.bookId), blocks })
         : describe(projection, blocks, title(input.bookId));
       const shown = work.previewRead(launchPreviewProjection(withLedgerRunControls(plan, projection as BaselineAnalysisProjection, blocks), projection.coverageManifest!.units.length), ledger.definition.kind);
-      throw new TaskLaunchPreview(skills === undefined ? shown : { ...shown, skills: store.skillLibrary.previewTask(input.bookId, [{ categoryId: null, kind: ledger.definition.kind,
-        goal: projection.taskIntent!.goal, envelope: components['plan-envelope'], provider: components['provider-resolution-plan'], background: 'startWhen' in input.launch.input && input.launch.input.startWhen === 'idle' }], ledger.launch, skills) });
+      // Read without a choice too: the procedure this plan pins may name Skills, and the start checks them either way.
+      const used = store.skillLibrary.previewTask(input.bookId, [{ categoryId: null, kind: ledger.definition.kind, procedure: projection.planEnvelope!.procedure,
+        goal: projection.taskIntent!.goal, envelope: components['plan-envelope'], provider: components['provider-resolution-plan'], background: 'startWhen' in input.launch.input && input.launch.input.startWhen === 'idle' }], ledger.launch, skills);
+      throw new TaskLaunchPreview(used === undefined ? shown : { ...shown, skills: used });
     }, 'relaunchOf' in input.launch.input && input.launch.input.relaunchOf?.cancelsFirst === true);
   const launch = input.launch;
   try {

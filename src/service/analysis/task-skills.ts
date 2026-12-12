@@ -1,5 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { LaunchPolicyProjection, OutboundDataCategoryId, TaskSkillChoices, TaskSkillsPreview } from '../../shared/protocol.js';
+import type { LaunchPolicyProjection, OutboundDataCategoryId, TaskProcedureSkill, TaskSkillChoices, TaskSkillsPreview } from '../../shared/protocol.js';
+import type { ProcedureDefinitionPin, ProcedureSkillReference } from '../../shared/protocol/procedures.js';
+import { planProcedureSkills, resolveProcedureForKind } from '../procedures/composite.js';
+import { kindTakesSkills, MAX_TASK_SKILLS } from '../procedures/skill-references.js';
 import { ImportedSkillExecution, type SkillPin, type SkillTaskAuthority } from '../imported-skill-execution.js';
 import { ImportedSkillError, ImportedSkills, recordOf, requireSkill } from '../imported-skills.js';
 import { AnalysisError, canonicalJson, isRecord, sha256Hex } from './canonical.js';
@@ -14,15 +17,16 @@ export type EditorSkillChoices = TaskSkillChoices & { readonly unitSkillPlanDige
 const NONE: EditorSkillChoices = { requestedSkillIds: [], excludedSkillIds: [] };
 const CATEGORY = 'imported-skill-reference';
 const LIMIT = 8192;
-const MAX_SKILLS = 4;
+const MAX_SKILLS = MAX_TASK_SKILLS;
 export const TASK_SKILL_LIMIT = { characters: LIMIT, skills: MAX_SKILLS } as const;
 type TaskFacts = SkillTaskAuthority & { readonly kind: string; readonly goal: string };
-interface Selection { readonly pin: SkillPin; readonly references: readonly string[] }
+/** `fromProcedure`: the task's procedure names it, so it is as required as one the editor named and is never dropped for room. */
+interface Selection { readonly pin: SkillPin; readonly references: readonly string[]; readonly fromProcedure?: true }
 interface FrozenSkills { readonly candidates: readonly SkillPin[]; readonly scope: LaunchBinding['operationalScope']; readonly choices: EditorSkillChoices; readonly selected: readonly Selection[]; readonly digest: string }
 
 /** Whether tasks of a kind may be given imported Skills at all under one launch policy. */
 export function taskSkillsPermitted(kind: string, scope: LaunchPolicyProjection['operationalScope'], policy?: LaunchPolicyProjection): boolean {
-  if (kind !== 'baseline-manuscript-analysis' && !kind.startsWith('editorial-review/')) return false;
+  if (!kindTakesSkills(kind)) return false;
   if (scope === 'development-ci') return true; // local deterministic adapter only
   if (scope !== 'ordinary-production' || policy?.operationalScope !== scope) return false;
   const rule = liveKindRule(policy, kind);
@@ -113,7 +117,7 @@ function compose(use: ImportedSkillExecution, selections: readonly Selection[]) 
     const excerpts = [];
     for (const path of references) {
       const reference = use.loadReference(pin, path, { maxCharacters: LIMIT });
-      if (!reference.ok) throw new ImportedSkillError(reference.code, reference.message);
+      if (!reference.ok) throw new ImportedSkillError(reference.code, reference.message.includes(path) ? reference.message : `${path}：${reference.message}`);
       files.push(reference.file);
       excerpts.push({ path, text: reference.text });
     }
@@ -140,56 +144,106 @@ function requestedOf(choices: EditorSkillChoices): ReadonlySet<string> {
   return requested;
 }
 
+const withoutExcluded = (named: readonly ProcedureSkillReference[], choices: EditorSkillChoices): readonly ProcedureSkillReference[] =>
+  named.filter((entry) => !choices.excludedSkillIds.includes(entry.skillId));
+const notTaken = (named: readonly ProcedureSkillReference[]): string => `工序引用的技能${named.map(({ name }) => `《${name}》`).join('、')}不能用于这次任务：` +
+  '空闲时处理、按默认规则开始的任务，以及当前模型设置不支持的任务都不使用技能。请立即开始，或选择本次不使用这些技能。';
+
 export function freezeTaskSkills(db: DatabaseSync, taskId: string, launch: LaunchBinding, choices = NONE): { importedSkills?: FrozenSkills } {
   const requested = requestedOf(choices);
-  if (!requested.size && !db.prepare("SELECT 1 FROM imported_skill_execution_events WHERE mode='automatic' LIMIT 1").get()) return {};
+  // The Run's own frozen plan says what its procedure names: no caller has to bring it, and none can leave it out.
+  const run = db.prepare('SELECT t.kind, a.plan_envelope_sha256 AS digest FROM analysis_run_records r JOIN analysis_task_intents t USING(task_intent_id) ' +
+    'JOIN analysis_run_authorizations a USING(authorization_id,task_intent_id) WHERE r.run_record_id=?').get(taskId);
+  const named = run === undefined ? [] : withoutExcluded(planProcedureSkills(db, String(run.digest), String(run.kind)), choices);
+  if (!requested.size && !named.length && !db.prepare("SELECT 1 FROM imported_skill_execution_events WHERE mode='automatic' LIMIT 1").get()) return {};
   const task = resolve(db, taskId, choices, launch, true);
   if (!task || !taskSkillsPermitted(task.kind, launch.operationalScope, launch.policy)) {
     requireSkill(!requested.size, 'SKILL_TASK_NOT_AUTHORIZED', '本次任务不能使用技能。');
+    requireSkill(!named.length, 'SKILL_TASK_NOT_AUTHORIZED', notTaken(named));
     return {};
   }
-  const { candidates, selected, composed } = selectTaskSkills(db, task, () => resolve(db, taskId, choices, launch, true), choices);
+  const { candidates, selected, composed } = selectTaskSkills(db, task, () => resolve(db, taskId, choices, launch, true), choices, named);
   return selected.length || candidates.length ? { importedSkills: { candidates, scope: launch.operationalScope, choices, selected, digest: composed.digest } } : {};
 }
 
-/** The one selection, for a Run being authorized and for a plan being shown: what the editor named, then what matches by itself, within one budget. */
-function selectTaskSkills(db: DatabaseSync, task: TaskFacts, live: () => TaskFacts | null, choices: EditorSkillChoices) {
+/**
+ * The one selection, for a Run being authorized and for a plan being shown: what the editor named, then what the procedure names, then what
+ * matches by itself, each once and within one budget. The first two are required: one that cannot be used refuses the task.
+ */
+function selectTaskSkills(db: DatabaseSync, task: TaskFacts, live: () => TaskFacts | null, choices: EditorSkillChoices, named: readonly ProcedureSkillReference[]) {
   const { taskId } = task;
   const requested = requestedOf(choices);
   const use = new ImportedSkillExecution(db, new ImportedSkills(db), (id) => id === taskId ? live() : null);
   const selected: Selection[] = [];
+  const fromProcedure = new Map(named.map((entry) => [entry.skillId, entry] as const));
+  const required = new Set([...requested, ...fromProcedure.keys()]);
+  requireSkill(required.size <= MAX_SKILLS, 'SKILL_SELECTION_INVALID', `本次指定的和工序引用的技能共 ${required.size} 个，一项任务最多使用 ${MAX_SKILLS} 个；请减少指定的技能，或选择本次不使用其中几个。`);
   const query = task.kind + ' ' + task.goal;
   const ranked = rankedSkills(use, taskId, query);
   const automatic = ranked.filter((entry) => entry.score > 0);
-  for (const skillId of new Set([...requested, ...automatic.map((entry) => entry.skillId)])) {
+  for (const skillId of new Set([...required, ...automatic.map((entry) => entry.skillId)])) {
+    const bound = fromProcedure.get(skillId);
     if (selected.length >= MAX_SKILLS) break;
     const result = use.pin(taskId, skillId);
     if (!result.ok) {
-      requireSkill(!requested.has(skillId), result.code, result.message);
+      if (required.has(skillId)) throw attributed(new ImportedSkillError(result.code, result.message), bound);
       continue;
     }
-    const references = [...new Set((choices.references ?? []).filter((item) => item.skillId === skillId).map((item) => item.path))];
-    if (!requested.has(skillId)) {
+    const references = [...new Set([...(choices.references ?? []).filter((item) => item.skillId === skillId).map((item) => item.path), ...(bound?.references ?? [])])];
+    if (!required.has(skillId)) {
       const keywords = terms(query);
       const { compatibility } = use.preview(skillId);
       references.push(...compatibility.references.filter(({ path }) => keywords.some((word) => path.toLowerCase().includes(word)))
         .slice(0, 3).map(({ path }) => path));
     }
-    const candidate = { pin: result.pin, references };
+    const candidate: Selection = { pin: result.pin, references, ...(bound === undefined ? {} : { fromProcedure: true }) };
     try { compose(use, [...selected, candidate]); }
     catch (error) {
-      if (!requested.has(skillId) && error instanceof ImportedSkillError && error.code === 'SKILL_TEXT_TOO_LONG') continue;
-      throw error;
+      if (!required.has(skillId) && error instanceof ImportedSkillError && error.code === 'SKILL_TEXT_TOO_LONG') continue;
+      throw attributed(error, bound);
     }
     selected.push(candidate);
   }
   // Pin a small reserve of eligible summaries for issues first encountered in a later unit.
-  const candidates = selected.length === MAX_SKILLS ? [] : ranked.filter((entry) => !entry.score && !requested.has(entry.skillId)).map(({ pin }) => pin);
+  const candidates = selected.length === MAX_SKILLS ? [] : ranked.filter((entry) => !entry.score && !required.has(entry.skillId)).map(({ pin }) => pin);
   return { use, candidates, selected, composed: compose(use, selected) };
 }
 
-/** One part of a launch as its frozen or previewed plan states it. */
-export interface PlannedSkillTask { readonly categoryId: string | null; readonly kind: string; readonly goal: string; readonly envelope: unknown; readonly provider?: unknown; readonly background: boolean }
+/** A refusal of a Skill the procedure names says which one, as the editor did not choose it for this task. */
+function attributed(error: unknown, bound: ProcedureSkillReference | undefined): unknown {
+  return bound !== undefined && error instanceof ImportedSkillError ? new ImportedSkillError(error.code, `工序引用的技能《${bound.name}》：${error.message}`) : error;
+}
+
+/** One part of a launch as its frozen or previewed plan states it; `procedure` is the version that plan pins. */
+export interface PlannedSkillTask {
+  readonly categoryId: string | null; readonly kind: string; readonly goal: string; readonly envelope: unknown; readonly provider?: unknown; readonly background: boolean;
+  readonly procedure?: ProcedureDefinitionPin | null | undefined;
+}
+const namedBy = (db: DatabaseSync, { procedure, kind }: PlannedSkillTask): readonly ProcedureSkillReference[] =>
+  procedure == null ? [] : resolveProcedureForKind(db, procedure, kind).document.skills ?? [];
+
+/** Each Skill the procedure names by itself: how it stands now, whatever the others do to the launch. */
+function procedureSkills(db: DatabaseSync, named: readonly ProcedureSkillReference[], choices: EditorSkillChoices, task: TaskFacts | null): readonly TaskProcedureSkill[] {
+  const use = new ImportedSkillExecution(db, new ImportedSkills(db), () => task);
+  return named.map(({ skillId, name, revisionId, references = [] }): TaskProcedureSkill => {
+    const shown = { skillId, name, updated: false, code: null, message: null };
+    if (choices.excludedSkillIds.includes(skillId)) return { ...shown, state: 'excluded' };
+    if (task === null) return { ...shown, state: 'unusable', code: 'SKILL_TASK_NOT_AUTHORIZED', message: '这次任务不使用技能。' };
+    const pinned = use.pin(task.taskId, skillId);
+    if (!pinned.ok) return { ...shown, state: 'unusable', code: pinned.code, message: pinned.message };
+    const updated = pinned.pin.revisionId !== revisionId;
+    try { compose(use, [{ pin: pinned.pin, references }]); } catch (error) {
+      if (!(error instanceof ImportedSkillError)) throw error;
+      return { ...shown, updated, state: 'unusable', code: error.code, message: error.message };
+    }
+    return { ...shown, updated, state: 'usable' };
+  });
+}
+
+/** The Skills of a launch as they would be chosen when it starts; nothing when the editor chose none and no procedure names any. */
+export function previewLaunchSkills(db: DatabaseSync, bookId: string, planned: readonly PlannedSkillTask[], launch: LaunchBinding, choices: EditorSkillChoices | undefined): TaskSkillsPreview | undefined {
+  return choices === undefined && planned.every((part) => namedBy(db, part).length === 0) ? undefined : previewTaskSkills(db, bookId, planned, launch, choices ?? NONE);
+}
 
 /** Whether this part may be given Skills: its kind, its launch, its plan, and that it starts in the foreground. */
 export function plannedTaskTakesSkills({ kind, envelope, background }: Omit<PlannedSkillTask, 'categoryId' | 'goal'>, launch: LaunchBinding): boolean {
@@ -198,7 +252,8 @@ export function plannedTaskTakesSkills({ kind, envelope, background }: Omit<Plan
 
 /**
  * What the editor's choice comes to for every part of one launch, before anything of it is sent. A part that takes no Skills simply
- * goes without; a requested Skill no part can take, and one that some part cannot use, is the launch's problem.
+ * goes without; a requested Skill no part can take, and one that some part cannot use, is the launch's problem. So is one a part's own
+ * procedure names and that part cannot use, unless the editor turned it off for this task.
  */
 export function previewTaskSkills(db: DatabaseSync, bookId: string, planned: readonly PlannedSkillTask[], launch: LaunchBinding, choices: EditorSkillChoices): TaskSkillsPreview {
   const tasks: TaskSkillsPreview['tasks'][number][] = [];
@@ -213,15 +268,21 @@ export function previewTaskSkills(db: DatabaseSync, bookId: string, planned: rea
     '本次任务不能使用技能。'));
   for (const part of planned) {
     const { categoryId, kind, goal, envelope } = part;
-    if (!plannedTaskTakesSkills(part, launch)) { tasks.push({ categoryId, usable: false, selected: [], characters: 0 }); continue; }
+    const all = namedBy(db, part), named = withoutExcluded(all, choices);
+    const stated = (task: TaskFacts | null) => all.length === 0 ? {} : { procedureSkills: procedureSkills(db, all, choices, task) };
+    if (!plannedTaskTakesSkills(part, launch)) {
+      attempt(() => requireSkill(named.length === 0, 'SKILL_TASK_NOT_AUTHORIZED', notTaken(named)));
+      tasks.push({ categoryId, usable: false, selected: [], characters: 0, ...stated(null) });
+      continue;
+    }
+    const task: TaskFacts = { taskId: 'planned', bookId, kind, goal, tools: webToolsOf(envelope as Record<string, unknown>, part.provider), requestedSkillIds: choices.requestedSkillIds, excludedSkillIds: choices.excludedSkillIds };
     let shown: TaskSkillsPreview['tasks'][number] = { categoryId, usable: true, selected: [], characters: 0 };
     attempt(() => {
-      const task: TaskFacts = { taskId: 'planned', bookId, kind, goal, tools: webToolsOf(envelope as Record<string, unknown>, part.provider), requestedSkillIds: choices.requestedSkillIds, excludedSkillIds: choices.excludedSkillIds };
-      const { use, selected, composed } = selectTaskSkills(db, task, () => task, choices);
+      const { use, selected, composed } = selectTaskSkills(db, task, () => task, choices, named);
       shown = { categoryId, usable: true, characters: composed.suffix.length, selected: selected.map(({ pin, references }) => ({
         skillId: pin.skillId, name: use.skills.revision(pin.revisionId).name, requested: choices.requestedSkillIds.includes(pin.skillId), references })) };
     });
-    tasks.push(shown);
+    tasks.push({ ...shown, ...stated(task) });
   }
   return { problem, tasks, limit: TASK_SKILL_LIMIT };
 }
