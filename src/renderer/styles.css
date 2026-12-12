@@ -2573,6 +2573,16 @@ input, select, textarea { color: var(--text); background-color: var(--surface); 
 .task-skill-list > li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(9rem, auto); align-items: center; gap: .35rem .75rem; padding: .5rem .65rem; border: 1px solid var(--boundary); border-radius: 9px; }
 .task-skill-references { display: flex; flex-wrap: wrap; grid-column: 1 / -1; gap: .3rem .9rem; }
 .task-skill-preview > p, .review-skill-plan > p { margin: .3rem 0 0; }
+/* 工序引用的技能 (Issue #1772, K6): beside a task's own Skills, and 引用的技能 on the 工序 form, cards and earlier versions. Tokens only. */
+.task-procedure-skills { display: grid; gap: .4rem; padding-top: .5rem; border-top: 1px solid var(--boundary); }
+.task-procedure-skills > p { margin: 0; }
+.procedure-skills { display: grid; gap: .4rem; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.procedure-skills > h5, .procedure-skills > p { margin: 0; }
+.procedure-skills small { color: var(--text-subdued); font-size: .84rem; }
+.task-procedure-skills .task-skill-words .attention-note, .procedure-skills .attention-note { margin-top: 0; padding: .3rem .5rem; color: var(--status-attention); }
+.procedure-editor > .procedure-skills { flex: 1 1 100%; }
+.procedure-editor .task-skill-references label { display: flex; flex: 0 1 auto; align-items: center; gap: .45rem; font-weight: 400; }
+.procedure-skills-add { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem .75rem; }
 /* Managing what is kept (Issue #1772, K5): a draft, the three texts of an update and a deletion reflow inside the page like the rest of it. */
 .skill-draft, .skill-retire, .skill-export, .skill-merge-texts, .skill-draft-file-edit { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .skill-library-draft:empty, .skill-retire-slot:empty, .skill-export-slot:empty { display: none; }

@@ -16,10 +16,13 @@ import type { RuntimeExecutionConfig } from '../shared/runtime-execution-config.
  * Issue #1772 (K6): a new 分析 or 审阅 started here offers the Skills this Book has enabled now, exactly as a fresh start does (the
  * shared launch bar for 分析, the same field below for 审阅). Nothing of the stopped Task's own choice is read or carried: each Skill
  * follows its current setting unless the editor names or turns it off for this one new Task. The plan preview and the start send the
- * same choice, and a start that names Skills asks the plan before it sends the cancellation the recipe needs. Where that plan can be
- * read only after the cancellation, the start cancels nothing: it raises the same 取消任务 step with the reason, and waits for it.
+ * same choice. The 工序 of the new Task may name Skills too, whatever the editor chose, so every start of a 分析 or a 审阅 asks the plan
+ * before it sends the cancellation the recipe needs. Where that plan can be read only after the cancellation and Skills are in question,
+ * the start cancels nothing: it raises the same 取消任务 step with the reason, and waits for it.
  */
 export const RELAUNCH_PREVIEW_CANCEL_REQUIRED = 'TASK_RELAUNCH_PREVIEW_CANCEL_REQUIRED';
+/** The same refusal for a recipe whose 工序 names Skills: they can be checked only once the source Task is cancelled. */
+export const RELAUNCH_SKILLS_PREVIEW_CANCEL_REQUIRED = 'TASK_RELAUNCH_SKILLS_PREVIEW_CANCEL_REQUIRED';
 export const RELAUNCH_STALE = 'TASK_RELAUNCH_STALE';
 export const TASK_RELAUNCH_START = '开始';
 export const TASK_RELAUNCH_KEPT_HEADING = '重新开始后';
@@ -111,17 +114,22 @@ export function mountRelaunch(options: MountRelaunchOptions): Relaunch {
   };
   const stale = (error: unknown): void => { if (!disposed && options.errorCode(error) === RELAUNCH_STALE) options.onStale(options.errorMessage(error, '这项任务已经变化，请重新打开任务后再开始。')); };
   /**
-   * Before the recipe's cancellation is sent for a start that names Skills: the plan is asked what this exact request comes to. A
-   * choice the service refuses, a source that moved or a plan that cannot be read stops here, with the stopped Task as it was. A
-   * recipe that carries finished work is previewed only after its cancellation: the Skills cannot be checked while the Task runs,
-   * so this start stops too and raises the 取消任务 step with that reason. Only that step, pressed by the editor, cancels and reads
-   * the plan; a start pressed after it answers for the Skills itself.
+   * Before the recipe's cancellation is sent for a 分析 or a 审阅: the plan is asked what this exact request comes to, also when the
+   * editor chose no Skill, because the 工序 of the new Task may name some. A Skill the service refuses, a source that moved or a plan
+   * that cannot be read stops here, with the stopped Task as it was. A recipe that carries finished work is previewed only after its
+   * cancellation. When Skills are in question there (the editor chose among them, or the service says the 工序 names some) they
+   * cannot be checked while the Task runs, so this start stops too and raises the 取消任务 step with that reason. Only that step,
+   * pressed by the editor, cancels and reads the plan; a start pressed after it answers for the Skills itself. With no choice and no
+   * Skill named, nothing is in question and 开始 cancels and starts in the recipe's own order (#1680). Other kinds take no Skills.
    */
   const skillsProceed = async (launch: TaskLaunchPreviewInput['launch']): Promise<void> => {
-    if (relaunch.cancelsFirst === null || cancelAccepted || !('skills' in launch.input) || launch.input.skills === undefined) return;
+    if (relaunch.cancelsFirst === null || cancelAccepted || (launch.operation !== 'launchBaselineAnalysis' && launch.operation !== 'launchReviewRun')) return;
+    const chosen = 'skills' in launch.input && launch.input.skills !== undefined;
     let shown: Awaited<ReturnType<RelaunchApi['previewTaskLaunch']>>;
     try { shown = await api.previewTaskLaunch({ launch }); } catch (error) {
-      if (options.errorCode(error) !== RELAUNCH_PREVIEW_CANCEL_REQUIRED) throw error;
+      const code = options.errorCode(error);
+      if (code === RELAUNCH_PREVIEW_CANCEL_REQUIRED && !chosen) return;
+      if (code !== RELAUNCH_PREVIEW_CANCEL_REQUIRED && code !== RELAUNCH_SKILLS_PREVIEW_CANCEL_REQUIRED) throw error;
       if (!disposed) { firstWhy.textContent = TASK_RELAUNCH_SKILLS_CANCEL_FIRST; first.hidden = false; }
       throw new Error(TASK_RELAUNCH_SKILLS_HELD);
     }
@@ -145,8 +153,10 @@ export function mountRelaunch(options: MountRelaunchOptions): Relaunch {
 
   const preview = async (input: Omit<TaskLaunchPreviewInput, 'bookId'>): Promise<Awaited<ReturnType<RelaunchApi['previewTaskLaunch']>>> => {
     try { return await api.previewTaskLaunch(input); } catch (error) {
-      if (!disposed && options.errorCode(error) === RELAUNCH_PREVIEW_CANCEL_REQUIRED && relaunch.cancelsFirst !== null && !cancelled) {
-        firstWhy.textContent = options.errorMessage(error, '先取消这项任务，才能查看重新开始后的计划。');
+      const code = options.errorCode(error);
+      if (!disposed && (code === RELAUNCH_PREVIEW_CANCEL_REQUIRED || code === RELAUNCH_SKILLS_PREVIEW_CANCEL_REQUIRED) && relaunch.cancelsFirst !== null && !cancelled) {
+        // 先看计划 raises the same step: with the service's own reason, or told that Skills wait on it and may still not be usable.
+        firstWhy.textContent = code === RELAUNCH_SKILLS_PREVIEW_CANCEL_REQUIRED ? TASK_RELAUNCH_SKILLS_CANCEL_FIRST : options.errorMessage(error, '先取消这项任务，才能查看重新开始后的计划。');
         first.hidden = false;
       }
       stale(error);

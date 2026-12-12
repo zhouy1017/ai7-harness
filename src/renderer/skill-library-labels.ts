@@ -140,6 +140,8 @@ export function taskSkillReferenceLabel(reference: TaskSkillOption['references']
 /**
  * What the choice comes to under the plan on show; a problem is said as a problem and never as a list of Skills in use. `category`
  * names a part of the task the editor chose; a part they did not choose (a review's closing summary) has no name and is left unsaid.
+ * Why each Skill is used is said once, the editor's own word first: 你指定, then 工序引用 for one the part's 工序 names (K6), else 自动.
+ * A Skill of the 工序 turned off for this task is named as not used, never left out unsaid.
  */
 export function taskSkillPreviewLines(preview: TaskSkillsPreview, category: (categoryId: string) => string | null): string[] {
   if (preview.problem !== null) return [`技能：现在不能这样开始 · ${preview.problem.message}`];
@@ -147,9 +149,13 @@ export function taskSkillPreviewLines(preview: TaskSkillsPreview, category: (cat
     const label = task.categoryId === null ? '' : category(task.categoryId);
     if (label === null) return [];
     const name = label === '' ? '' : `${label}：`;
-    if (!task.usable) return [`技能：${name}这项任务不能使用技能。`];
-    if (task.selected.length === 0) return [`技能：${name}本次不会使用技能。`];
-    const used = task.selected.map((skill) => `${skill.name}${skill.requested ? '（你指定）' : '（自动）'}${skill.references.length === 0 ? '' : `，含参考文件 ${skill.references.join('、')}`}`);
-    return [`技能：${name}${used.join('；')}，共 ${task.characters} 字。`];
+    const referred = task.procedureSkills ?? [];
+    const off = referred.filter((skill) => skill.state === 'excluded').map((skill) => skill.name);
+    const skipped = off.length === 0 ? '' : `工序引用的${off.join('、')}本次不用。`;
+    if (!task.usable) return [`技能：${name}这项任务不能使用技能。${skipped}`];
+    if (task.selected.length === 0) return [`技能：${name}本次不会使用技能。${skipped}`];
+    const why = (skill: (typeof task.selected)[number]): string => skill.requested ? '（你指定）' : referred.some((item) => item.skillId === skill.skillId) ? '（工序引用）' : '（自动）';
+    const used = task.selected.map((skill) => `${skill.name}${why(skill)}${skill.references.length === 0 ? '' : `，含参考文件 ${skill.references.join('、')}`}`);
+    return [`技能：${name}${used.join('；')}，共 ${task.characters} 字。${skipped}`];
   });
 }

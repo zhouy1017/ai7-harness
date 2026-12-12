@@ -151,7 +151,9 @@ describe('重新开始… with the Skills of one task (#1772 K6)', () => {
     await vi.waitFor(() => expect(refused.calls.openRun).toHaveBeenCalledOnce());
     expect(Object.keys(refused.api.launchBaselineAnalysis.mock.calls[0]![0])).not.toContain('skills');
     expect(refused.api.cancelBaselineAnalysisRun).toHaveBeenCalledOnce();
-    expect(refused.api.previewTaskLaunch).not.toHaveBeenCalled();
+    // The plan is asked once before that cancellation all the same: the 工序 of the new Task may name Skills the editor did not choose.
+    expect(refused.api.previewTaskLaunch).toHaveBeenCalledOnce();
+    expect(refused.api.previewTaskLaunch.mock.invocationCallOrder[0]!).toBeLessThan(refused.api.cancelBaselineAnalysisRun.mock.invocationCallOrder[0]!);
 
     const other = mount(analysisRecipe(false, 'launchCustomAnalysis'));
     await vi.waitFor(() => expect(other.one('[data-task-drawer-control="launch"]').disabled).toBe(false));
@@ -293,13 +295,14 @@ describe('重新开始… with the Skills of one task (#1772 K6)', () => {
     await new Promise((resolve) => { setImmediate(resolve); });
     expect([closed.api.launchBaselineAnalysis.mock.calls, closed.calls.openRun.mock.calls, closed.api.previewTaskLaunch.mock.calls.length]).toEqual([[], [], 1]);
 
-    // No Skill is enabled for this Book: nothing about Skills is asked, and 开始 cancels and starts in the recipe's own order (#1680).
+    // No Skill is enabled for this Book and the plan, asked once, names none: 开始 cancels and starts in the recipe's own order (#1680).
     await bridge.skillLibrary<'withdraw'>({ action: 'withdraw', skillId: automatic.skillId });
     const plain = mount(analysisRecipe(true), { previewTaskLaunch: carriedPreview(() => plain.api.cancelBaselineAnalysisRun) });
     await plain.ready('none');
     plain.start();
     await vi.waitFor(() => expect(plain.calls.openRun).toHaveBeenCalledOnce());
-    expect(plain.api.previewTaskLaunch).not.toHaveBeenCalled();
+    expect(plain.api.previewTaskLaunch).toHaveBeenCalledOnce();
+    expect(plain.api.previewTaskLaunch.mock.invocationCallOrder[0]!).toBeLessThan(plain.api.cancelBaselineAnalysisRun.mock.invocationCallOrder[0]!);
     expect(plain.api.cancelBaselineAnalysisRun.mock.invocationCallOrder[0]!).toBeLessThan(plain.api.launchBaselineAnalysis.mock.invocationCallOrder[0]!);
     expect(Object.keys(plain.api.launchBaselineAnalysis.mock.calls[0]![0])).not.toContain('skills');
     expect(plain.one('[data-task-relaunch-cancel-first]').hidden).toBe(true);
