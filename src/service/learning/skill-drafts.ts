@@ -59,7 +59,7 @@ export function requireCurrentSkillMemories(host: Host, draft: SkillDraft): void
   const [a, b] = pair;
   requireSkill(entryId && pair.length === 2 && a && b && related(a, b) &&
     eligible(host, a, entryId) && eligible(host, b, entryId),
-  'SKILL_DRAFT_STALE', '学习授权或经验来源已变化，请重新查看。');
+  'SKILL_DRAFT_STALE', '学习授权或经验来源已变化，这份草稿暂时不能保存。你可以保留或放弃草稿。');
 }
 
 function method(pair: readonly Memory[], label: string) {
