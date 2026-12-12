@@ -1,3 +1,4 @@
+import { exerciseGitHubInstall } from './j13-skill-install.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { pointerClick } from './dispatch-chooser.mjs';
 import { launchReviewFromSheet } from './launch-review-sheet.mjs';
@@ -2298,6 +2299,17 @@ async function main() {
     manager = await launch(); renderer = await waitForRenderer(manager, 'skill-restart-window');
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true'`, 'skill-restart-ready');
     await assertRenderer(renderer, `(async () => { const shown=await window.ai7.skillLibrary({action:'inspect',skillId:${JSON.stringify(importedSkillOwner)}}); const read=await window.ai7.inspectImportedSkills({revisionId:${JSON.stringify(importedSkillId)},before:null}); return shown.use.state==='active' && shown.use.scope.bookIds[0]===${JSON.stringify(member)} && shown.revisionId===${JSON.stringify(importedSkillId)} && read.revision.enabledBooks.length===0 && read.revision.files[0].path==='SKILL.md'; })()`, 'skill-restart-keeps-snapshot');
+
+    await exerciseGitHubInstall({
+      openSkillLibrary, waitFor, requireJourney, press, member, targetBook,
+      restart: async fixture => {
+        await closeBrowser();
+        manager = await launch(fixture);
+        renderer = await waitForRenderer(manager, 'github-window');
+        await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, 'github-ready');
+        return renderer;
+      },
+    });
 
     at('exemplar-catalogue-ordinary');
     await closeBrowser();
