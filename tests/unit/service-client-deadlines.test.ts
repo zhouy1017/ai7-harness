@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import { ServiceRequestLoop } from '../../src/service/service-request-loop.js';
+import { ModelRequestGovernor } from '../../src/service/analysis/execution.js';
+import type { ServiceResponse } from '../../src/shared/protocol.js';
 import { EventEmitter } from 'node:events';
 import { resolve } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
@@ -21,6 +25,7 @@ const readiness: ServiceReadiness = {
 class Peer extends EventEmitter {
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
+  readonly input = new PassThrough();
   readonly requests: Array<{ id: string; op: string }> = [];
   exitCode: number | null = null;
   signalCode: string | null = null;
@@ -28,6 +33,7 @@ class Peer extends EventEmitter {
     const request = JSON.parse(frame.subarray(4).toString('utf8')) as { id: string; op: string };
     this.requests.push(request);
     if (request.op === 'ready') queueMicrotask(() => this.reply(request, readiness));
+    else this.input.write(frame);
     done();
   } });
   readonly kill = vi.fn(() => { this.exitCode = 1; this.emit('exit', 1, null); return true; });
@@ -72,6 +78,64 @@ describe('serial service request execution deadlines', () => {
     await vi.runAllTimersAsync();
     expect(await stalled).toBe('SERVICE_TIMEOUT');
     expect(peer.kill).toHaveBeenCalled();
+  });
+
+  const question = { reviewRunId: randomUUID(), findingId: 'fnd_' + 'a'.repeat(24),
+    clientCommandId: randomUUID(), question: '合成问题', basedOnRevisionId: null };
+
+  it('lets journal and inspection pass a slow finding and rejects a competing send', async () => {
+    const answer = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const governor = new ModelRequestGovernor();
+    const loop = new ServiceRequestLoop({
+      input: peer.input, output: peer.stdout, requestGovernor: governor,
+      probe: async () => { throw Error(); }, probeCompleted: async () => {}, onFatal: () => peer.kill(),
+      failure: id => ({ id, ok: false, error: { code: 'BUSY', message: 'busy' } }),
+      dispatch: async ({ id, op }) => {
+        events.push(op);
+        if (op === 'followUpReviewFinding') await answer.promise;
+        return { id, op, ok: true, result: op } as unknown as ServiceResponse;
+      },
+    });
+    const running = loop.run();
+    try {
+      const slow = outcome(client.call('followUpReviewFinding', question));
+      const duplicate = outcome(client.call('followUpReviewFinding', question));
+      const blockId = 'blk_' + 'a'.repeat(24);
+      const save = outcome(client.call('flushJournalEdit', { clientEditId: randomUUID(), manuscriptId: randomUUID(),
+        branchId: randomUUID(), baseRevisionId: randomUUID(), blockId, windowStartBlockId: blockId,
+        baseBlockDigest: 'a'.repeat(64), expectedJournalSequence: 1, fromGrapheme: 0, toGrapheme: 0, insertText: '合成' }));
+      const read = outcome(client.call('inspectReviewFindingDialogue', question));
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(events).toEqual(['followUpReviewFinding', 'flushJournalEdit', 'inspectReviewFindingDialogue']);
+      expect(await Promise.all([duplicate, save, read])).toEqual(['BUSY', 'flushJournalEdit', 'inspectReviewFindingDialogue']);
+      answer.resolve();
+      expect(await slow).toBe('followUpReviewFinding');
+      expect(peer.kill).not.toHaveBeenCalled();
+    } finally { answer.resolve(); peer.input.end(); await running; governor.close(); }
+  });
+
+  it('keeps independent deadlines for finding and ordinary calls', async () => {
+    const finding = outcome(client.call('followUpReviewFinding', question));
+    await vi.advanceTimersByTimeAsync(31_000);
+    const read = outcome(client.call('inspectReviewFindingDialogue', question));
+    await vi.advanceTimersByTimeAsync(30_001);
+    expect(await read).toBe('SERVICE_TIMEOUT');
+    expect(await finding).toBe('SERVICE_PROTOCOL_FAILED');
+  });
+
+  it('bounds a stalled finding', async () => {
+    const pending = outcome(client.call('followUpReviewFinding', question));
+    await vi.runAllTimersAsync();
+    expect(await pending).toBe('SERVICE_TIMEOUT');
+    expect(peer.kill).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a wrong operation even on the detached finding id', async () => {
+    const pending = outcome(client.call('followUpReviewFinding', question));
+    peer.reply({ ...peer.requests[0]!, op: 'inspectReviewFindingDialogue' }, {});
+    expect(await pending).toBe('SERVICE_RESPONSE_INVALID');
+    expect(peer.kill).toHaveBeenCalledOnce();
   });
 
   function closeMarkers(): string[] {

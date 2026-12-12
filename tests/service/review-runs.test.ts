@@ -3113,8 +3113,24 @@ it('answers only on request, retains versions and guards the original Apply afte
     expect(learnedCard(card)!.originals.filter(r => r.kind === 'finding-turn')).toHaveLength(4);
     expect(learnedCard(card)?.explicitIntent).toEqual({ kind: 'button', target });
     expect(workingText(session, book).get(finding.blockId) === original.get(finding.blockId)).toBe(true);
+    const delayed = Promise.withResolvers<void>();
+    const pending = { ...first, clientCommandId: randomUUID() };
+    const late = session.store.findingDialogue.follow(pending, async (...args) => {
+      const answer = await send(...args);
+      await delayed.promise;
+      return answer;
+    });
+    expect(session.store.findingDialogue.inspect(card).turns.at(-1)?.outcome).toBe('outcome-unknown');
     const command = { ...card, revisionId, clientCommandId: randomUUID() };
     const adoption = session.store.findingDialogue.adopt(command);
+    const adoptedVersion = learnedCard(card)!.version;
+    delayed.resolve();
+    const stale = await late;
+    expect(stale.turns).toMatchObject([{ outcome: 'outcome-unknown', answer: null }]);
+    expect(stale.revisions).toEqual([]);
+    expect(learnedCard(card)!.version).toBe(adoptedVersion);
+    await session.store.findingDialogue.follow(pending, send);
+    expect(questions).toHaveLength(5);
     expect(session.store.findingDialogue.adopt(command)).toEqual(adoption);
     expect(learnedCard(card)?.finalDecision?.kind).toBe('accepted-with-edit');
     expect(workingText(session, book).get(finding.blockId)?.includes('合成修正')).toBe(true);

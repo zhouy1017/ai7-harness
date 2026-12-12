@@ -90,6 +90,7 @@ export function requestTimeoutMs(operation: ServiceOperation, input?: unknown): 
   // probe's post-grant model deadline; ordinary/startup/shutdown watchdogs remain independent.
   if (operation === 'testModelServiceConnection') return null;
   if (operation === 'ready') return STARTUP_READY_TIMEOUT_MS;
+  if (operation === 'followUpReviewFinding') return LONG_REQUEST_TIMEOUT_MS;
   const long =
     operation === 'stageSelectedManuscript' || operation === 'commitNewBookImport' || operation === 'commitSourceImport' ||
     operation === 'commitManuscriptReimport' || operation === 'commitReplacement' || operation === 'commitReplacementRevisions' ||
@@ -214,6 +215,10 @@ function readinessIsExact(value: ServiceReadiness): boolean {
     value.harness.renderedPrompt === '' &&
     value.harness.renderedRuntimeContext === ''
   );
+}
+
+function detached(operation: ServiceOperation): boolean {
+  return operation === 'testModelServiceConnection' || operation === 'followUpReviewFinding';
 }
 
 export class ServiceClient {
@@ -416,11 +421,15 @@ export class ServiceClient {
     });
   }
 
-  /** Ordinary operations remain FIFO; the one detached model probe owns no ordinary deadline. */
+  /** Each finding has a finite watchdog. Only the FIFO head consumes ordinary time. */
   #armFirstDeadline(): void {
-    const first = [...this.#pending.entries()].find(([, pending]) => pending.operation !== 'testModelServiceConnection');
-    if (first === undefined) return;
-    const [id, pending] = first;
+    for (const [id, pending] of this.#pending) {
+      this.#armDeadline(id, pending);
+      if (!detached(pending.operation)) break;
+    }
+  }
+
+  #armDeadline(id: string, pending: PendingRequest): void {
     if (pending.timeout !== undefined || pending.timeoutMs === null) return;
     pending.timeout = setTimeout(() => {
       this.#pending.delete(id);
@@ -492,8 +501,8 @@ export class ServiceClient {
       }
       const pending = this.#pending.get(response.id);
       // Failure frames carry no trusted operation tag: only the pending entry selects this exception.
-      const firstOrdinary = [...this.#pending.entries()].find(([, entry]) => entry.operation !== 'testModelServiceConnection');
-      if (!pending || pending.operation !== 'testModelServiceConnection' && firstOrdinary?.[0] !== response.id) {
+      const firstOrdinary = [...this.#pending.entries()].find(([, entry]) => !detached(entry.operation));
+      if (!pending || !detached(pending.operation) && firstOrdinary?.[0] !== response.id) {
         this.#fault();
         return;
       }

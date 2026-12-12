@@ -1,3 +1,5 @@
+import type { FindingExecution } from './review/finding-operations.js';
+import { StoreError } from './store-records.js';
 import { randomUUID } from 'node:crypto';
 import type { Writable } from 'node:stream';
 import { MAX_FRAME_BYTES, type FastModelSelectionInput, type ModelConnectionTestStatus, type ServiceFailureResponse, type ServiceRequest, type ServiceResponse } from '../shared/protocol.js';
@@ -10,7 +12,7 @@ export interface ServiceRequestLoopOptions {
   readonly input: AsyncIterable<Uint8Array>;
   readonly output: Writable;
   readonly requestGovernor: ModelRequestGovernor;
-  readonly dispatch: (request: Exclude<ServiceRequest, { op: 'testModelServiceConnection' }>) => Promise<ServiceResponse>;
+  readonly dispatch: (request: Exclude<ServiceRequest, { op: 'testModelServiceConnection' }>, finding?: FindingExecution) => Promise<ServiceResponse>;
   readonly probe: (input: FastModelSelectionInput, execution: ModelConnectionTestExecution) => Promise<ModelConnectionTestStatus>;
   readonly probeCompleted: () => Promise<void>;
   /** The ordinary lane's own admission gate, applied in order before a probe registers; throws to refuse it. */
@@ -59,12 +61,14 @@ async function* readFrames(input: AsyncIterable<Uint8Array>): AsyncGenerator<Uin
 }
 
 /**
- * One detached connection probe, one serial ordinary effect lane and one complete-frame writer.
+ * One detached connection probe, one finding, one serial ordinary effect lane and one complete-frame writer.
  * The read loop still awaits each ordinary response; the probe stays owned through its final write.
  */
 export class ServiceRequestLoop {
   readonly #options: ServiceRequestLoopOptions;
   #probe: ActiveProbe | null = null;
+  #finding: { cancellation: AbortController; done: Promise<void> } | null = null;
+  #pendingEffects = 0;
   #effects = Promise.resolve();
   #writes = Promise.resolve();
   #closing = false;
@@ -76,9 +80,12 @@ export class ServiceRequestLoop {
   /** Whether a probe is registered: from its ordered start through its final response write. */
   get probing(): boolean { return this.#probe !== null; }
 
+  get detached(): boolean { return this.probing || this.#finding !== null; }
+
   close(): void {
     this.#closing = true;
     this.#probe?.cancellation.abort();
+    this.#finding?.cancellation.abort();
   }
 
   #fatal(error: unknown): void {
@@ -89,7 +96,13 @@ export class ServiceRequestLoop {
   }
 
   #effect<Result>(operation: () => Result | Promise<Result>): Promise<Result> {
-    const result = this.#effects.then(operation, operation);
+    this.#pendingEffects++;
+    const result = this.#effects.then(async () => {
+      try {
+        const result = operation();
+        return result instanceof Promise ? await result : result;
+      } finally { this.#pendingEffects--; }
+    });
     this.#effects = result.then(() => undefined, () => undefined);
     return result;
   }
@@ -177,6 +190,41 @@ export class ServiceRequestLoop {
     if (refusal !== null) await this.#write(refusal);
   }
 
+  async #startFinding(request: Extract<ServiceRequest, { op: 'followUpReviewFinding' }>): Promise<void> {
+    await this.#effect(() => {
+      const busy = () => new StoreError('REVIEW_DIALOGUE_BUSY', '请等待上一条操作完成。');
+      if (this.#finding || this.#closing) return this.#write(this.#options.failure(request.id, busy()));
+      const cancellation = new AbortController();
+      const { signal } = cancellation;
+      const check = () => {
+        signal.throwIfAborted();
+        this.#requireOpenStore();
+        this.#options.admitProbe?.();
+      };
+      // Dispatch performs synchronous admission here. Only the model wait escapes this effect.
+      const response = this.#options.dispatch(request, {
+        signal,
+        beforeSend: () => {
+          // The native send hook is synchronous. Never interleave a marker with a suspended effect.
+          if (this.#finding && this.#pendingEffects > 0) throw busy();
+          check();
+        },
+        settle: operation => this.#effect(() => { check(); return operation(); }),
+      });
+      const stopped = new Promise<null>(resolve => signal.addEventListener('abort', () => resolve(null), { once: true }));
+      const done = Promise.race([response, stopped]).then(async result => {
+        if (this.#failure) return;
+        if (!result) {
+          const interrupted = new StoreError('REVIEW_DIALOGUE_INTERRUPTED', '追问已中断，请核对对话记录。');
+          return this.#write(this.#options.failure(request.id, interrupted));
+        }
+        await this.#write(result);
+        await this.#effect(() => this.#options.afterResponse?.(request, result));
+      }).catch((error: unknown) => this.#fatal(error)).finally(() => { this.#finding = null; });
+      this.#finding = { cancellation, done };
+    });
+  }
+
   async run(): Promise<void> {
     const writerFailure = (error: Error): void => this.#fatal(error);
     this.#options.output.on('error', writerFailure);
@@ -189,11 +237,12 @@ export class ServiceRequestLoop {
           await this.#write(this.#options.failure(error instanceof ProtocolError ? error.requestId : 'invalid', error));
           continue;
         }
+        if (request.op === 'followUpReviewFinding') { await this.#startFinding(request); continue; }
         if (request.op === 'testModelServiceConnection') { await this.#startProbe(request); continue; }
         if (request.op === 'shutdown') {
           this.close();
           // Completion can re-enter the effect lane; never await it while holding that lane.
-          await this.#probe?.done;
+          await Promise.all([this.#probe?.done, this.#finding?.done]);
         }
         const response = await this.#effect(() => this.#options.dispatch(request));
         await this.#write(response);
@@ -204,7 +253,7 @@ export class ServiceRequestLoop {
       this.#fatal(error);
     } finally {
       this.close();
-      await this.#probe?.done;
+      await Promise.all([this.#probe?.done, this.#finding?.done]);
       await this.#effects;
       await this.#writes;
       this.#disposed = true;
