@@ -472,6 +472,8 @@ export interface NativeWebNotices {
   unverifiedFindings(runRecordId: string | undefined): ReadonlySet<string>;
   /** Whether the Run left anything 未能联网核实, as far as this opening has read it. */
   unverified(runRecordId: string | undefined): boolean;
+  /** Whether this opening already asked for the Run's record, so that telling it again asks nothing. */
+  asked(runRecordId: string): boolean;
   forget(): void;
 }
 
@@ -490,6 +492,7 @@ export function createNativeWebNotices(options: NativeWebNoticesOptions): Native
     },
     unverifiedFindings: (runRecordId) => runRecordId === undefined ? none : nativeUnverifiedFindings(reads, runRecordId),
     unverified: (runRecordId) => runRecordId !== undefined && reads.get(runRecordId)?.unverified === true,
+    asked: (runRecordId) => reads.has(runRecordId),
     forget: () => reads.clear(),
   };
 }
