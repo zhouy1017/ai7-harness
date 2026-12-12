@@ -5,7 +5,7 @@ import type { ApplyChangeSuggestionInput, FindingDialogueOperations, ReviewFindi
 import { canonicalJson } from '../analysis/canonical.js';
 import { transact } from '../manuscript/bounded-kernel.js';
 import { requireStore, StoreError, UUID_PATTERN } from '../store-records.js';
-import { appendFindingTurn, findingHistory, readReviewFindingAdoption, readReviewFindingRevision } from './finding-dialogue.js';
+import { appendFindingTurn, findingHistory, marksHeldByRevision, readReviewFindingAdoption, readReviewFindingRevision } from './finding-dialogue.js';
 import { findingContext, unavailable, type FindingContext } from './finding-context.js';
 import { findingMaterial } from './finding-material.js';
 import { parseFindingAnswer, validField } from './finding-contract.js';
@@ -13,9 +13,14 @@ import type { FastRoleAnswer } from '../fast-role/fast-role-execution.js';
 import type { ConfiguredProviderBinding } from '../launch-policy.js';
 
 type Input<T extends keyof FindingDialogueOperations> = FindingDialogueOperations[T]['input'];
-export type FindingSend = (binding: ConfiguredProviderBinding, message: string, beforeSend: () => void) => Promise<FastRoleAnswer>;
+export interface FindingExecution {
+  readonly signal: AbortSignal;
+  beforeSend(): void;
+  settle<T>(operation: () => T): Promise<T>;
+}
+export type FindingSend = (binding: ConfiguredProviderBinding, message: string, beforeSend: (current?: () => boolean) => void, signal?: AbortSignal) => Promise<FastRoleAnswer>;
 type Apply = (input: ApplyChangeSuggestionInput, revision?: ReviewFindingRevision) => void;
-const active = new Set<string>();
+const flights = new WeakMap<DatabaseSync, Set<string>>();
 
 function requireOpen(card: FindingContext) {
   requireStore(!card.stale, 'REVIEW_FINDING_STALE', '原文已变，请重新审阅。');
@@ -31,6 +36,11 @@ export class FindingOperations {
     return findingContext(this.db, input);
   }
 
+  /** No version of this finding can be adopted any more: it has its own adoption, or a finding sharing its mark adopted a correction. */
+  private adopted({ finding, source: { markId } }: FindingContext): boolean {
+    return readReviewFindingAdoption(this.db, finding) !== null || markId !== null && marksHeldByRevision(this.db, [markId]).has(markId);
+  }
+
   inspect(input: Input<'inspectReviewFindingDialogue'>): ReviewFindingDialogueProjection {
     const card = this.card(input);
     const history = findingHistory(this.db, card.finding);
@@ -41,11 +51,12 @@ export class FindingOperations {
     const { rememberedTarget, rememberUnavailable } = findingMaterial(this.db, card);
     const adoption = readReviewFindingAdoption(this.db, card.finding);
     return { finding: card.finding, turns, revisions: history.revisions.filter(r => page.has(r.turnId)), adoption,
-      rememberedTarget, rememberUnavailable, stale: card.stale, pending: card.pending && !adoption,
+      rememberedTarget, rememberUnavailable, stale: card.stale, pending: card.pending && !this.adopted(card),
       nextTurnOrdinal: after + turns.length < history.turns.length ? after + turns.length : null };
   }
 
-  async follow(input: Input<'followUpReviewFinding'>, send: FindingSend) {
+  async follow(input: Input<'followUpReviewFinding'>, send: FindingSend, execution?: FindingExecution) {
+    execution?.signal.throwIfAborted();
     const card = this.card(input);
     const { finding, frozen, source } = card;
     const { clientCommandId, basedOnRevisionId, question } = input;
@@ -58,7 +69,7 @@ export class FindingOperations {
       return this.inspect({ ...finding, afterTurnOrdinal: prior.ordinal - 1 });
     }
     requireOpen(card);
-    requireStore(!readReviewFindingAdoption(this.db, finding), 'REVIEW_FINDING_ALREADY_ADOPTED', '已采纳一个版本。');
+    requireStore(!this.adopted(card), 'REVIEW_FINDING_ALREADY_ADOPTED', '已采纳一个版本。');
     requireStore(frozen && frozen.scope === 'ordinary-production', 'REVIEW_MODEL_UNAVAILABLE', unavailable);
     const base = basedOnRevisionId === null ? null : readReviewFindingRevision(this.db, finding, basedOnRevisionId);
     requireStore(basedOnRevisionId === null || base, 'REVIEW_REVISION_INVALID', '找不到所选版本。');
@@ -69,39 +80,68 @@ export class FindingOperations {
       basedOnRevisionId, question });
     requireStore(Buffer.byteLength(message) <= 128 * 1024, 'REVIEW_DIALOGUE_TOO_LONG', '对话超过可发送的长度，本次没有发送。');
     const key = canonicalJson(finding);
+    const active = flights.get(this.db) ?? new Set<string>();
+    flights.set(this.db, active);
     requireStore(!active.has(key), 'REVIEW_DIALOGUE_BUSY', '请等待上一条回复。');
     active.add(key);
+    // Release this flight at cancellation even when transport ignores abort. Its eventual
+    // finally must not delete the next flight on the same card.
+    const release = () => active.delete(key);
+    execution?.signal.addEventListener('abort', release, { once: true });
     const common = { ...finding, clientCommandId, basedOnRevisionId, question, binding: frozen.binding, ordinal: history.turns.length + 1 };
-    let marked = false;
+    let marker: string | undefined;
     try {
-      const beforeSend = () => {
-        requireStore(!marked, 'REVIEW_DUPLICATE_SEND', '不会自动重发。');
-        requireOpen(this.card(finding));
-        appendFindingTurn(this.db, { ...common, turnId: randomUUID(), recordedAt: new Date().toISOString(),
-          outcome: 'outcome-unknown', answer: null }, history.nextRecord, null, true);
-        marked = true;
+      let current = () => true;
+      const fresh = () => {
+        const now = this.card(finding);
+        return now.pending && !now.stale && now.bookId === card.bookId && now.branchId === card.branchId &&
+          now.digest === card.digest && now.frozen?.binding.bindingDigest === frozen.binding.bindingDigest &&
+          !this.adopted(now) && current();
       };
-      const result = await send(frozen.connection, message, beforeSend);
-      const facts = result.kind === 'answered' ? result.binding.provenance : result.provenance;
-      if (!marked) throw new StoreError('REVIEW_MODEL_UNAVAILABLE', unavailable);
-      const parsed = result.kind === 'answered' && result.binding.route === frozen.binding.route && result.binding.model === frozen.binding.model &&
-        !facts?.failureCode ? parseFindingAnswer(result.text) : null;
-      const turnId = randomUUID();
-      const recordedAt = new Date().toISOString();
-      const change = parsed?.revision;
-      const revision = change && (change.observation !== (base ? base.observation : source.note) ||
-          change.replacement !== (base ? base.replacement : source.replacement)) ? {
-        ...finding, ...change, turnId, recordedAt, previousRevisionId: basedOnRevisionId, revisionId: randomUUID(),
-        ordinal: history.revisions.length + 1 } : null;
-      const turn: ReviewFindingDialogueTurn = { ...common, turnId, recordedAt, usage: facts?.usage ?? null,
-        ...(parsed ? { outcome: revision ? 'revision' : 'explanation', answer: parsed.answer } as const
-          : { outcome: 'outcome-unknown', answer: null } as const) };
-      transact(this.db, () => {
-        appendFindingTurn(this.db, turn, history.nextRecord + 1, revision);
-        findingMaterial(this.db, card).record();
-      });
-      return this.inspect({ ...finding, afterTurnOrdinal: history.turns.length });
-    } finally { active.delete(key); }
+      const beforeSend = (stillCurrent?: () => boolean) => {
+        execution?.signal.throwIfAborted();
+        execution?.beforeSend();
+        if (stillCurrent) current = stillCurrent;
+        requireStore(!marker, 'REVIEW_DUPLICATE_SEND', '不会自动重发。');
+        requireStore(!this.db.isTransaction && fresh() && findingHistory(this.db, finding).nextRecord === history.nextRecord,
+          'REVIEW_FINDING_STALE', '审阅发现或模型设置已变化，未发送。');
+        const turnId = randomUUID();
+        appendFindingTurn(this.db, { ...common, turnId, recordedAt: new Date().toISOString(),
+          outcome: 'outcome-unknown', answer: null }, history.nextRecord, null, true);
+        marker = turnId;
+      };
+      const result = await send(frozen.connection, message, beforeSend, execution?.signal);
+      execution?.signal.throwIfAborted();
+      const settle = () => {
+        const facts = result.kind === 'answered' ? result.binding.provenance : result.provenance;
+        if (!marker) throw new StoreError('REVIEW_MODEL_UNAVAILABLE', unavailable);
+        const latest = findingHistory(this.db, finding);
+        requireStore(latest.nextRecord === history.nextRecord + 1 && latest.turns.at(-1)?.turnId === marker,
+          'REVIEW_COMMAND_CONFLICT', '对话记录已变化，请重新查看。');
+        const valid = fresh();
+        const parsed = valid && result.kind === 'answered' && result.binding.route === frozen.binding.route && result.binding.model === frozen.binding.model &&
+          !facts?.failureCode ? parseFindingAnswer(result.text) : null;
+        const turnId = randomUUID();
+        const recordedAt = new Date().toISOString();
+        const change = parsed?.revision;
+        const revision = change && (change.observation !== (base ? base.observation : source.note) ||
+            change.replacement !== (base ? base.replacement : source.replacement)) ? {
+          ...finding, ...change, turnId, recordedAt, previousRevisionId: basedOnRevisionId, revisionId: randomUUID(),
+          ordinal: history.revisions.length + 1 } : null;
+        const turn: ReviewFindingDialogueTurn = { ...common, turnId, recordedAt, usage: facts?.usage ?? null,
+          ...(parsed ? { outcome: revision ? 'revision' : 'explanation', answer: parsed.answer } as const
+            : { outcome: 'outcome-unknown', answer: null } as const) };
+        transact(this.db, () => {
+          appendFindingTurn(this.db, turn, history.nextRecord + 1, revision);
+          if (valid) findingMaterial(this.db, card).record();
+        });
+        return this.inspect({ ...finding, afterTurnOrdinal: history.turns.length });
+      };
+      return execution ? await execution.settle(settle) : settle();
+    } finally {
+      execution?.signal.removeEventListener('abort', release);
+      if (!execution?.signal.aborted) release();
+    }
   }
 
   remember(input: Input<'rememberReviewFindingFeedback'>) {
@@ -126,6 +166,7 @@ export class FindingOperations {
       return prior;
     }
     requireOpen(card);
+    requireStore(!this.adopted(card), 'REVIEW_FINDING_ALREADY_ADOPTED', '已采纳一个版本。');
     const revision = revisionId === null ? undefined : readReviewFindingRevision(this.db, card.finding, revisionId);
     requireStore(card.source.markId && card.source.replacement !== null && (revisionId === null || revision?.replacement != null),
       'REVIEW_REVISION_INVALID', '这个版本没有可直接应用的修改建议。');

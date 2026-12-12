@@ -12,6 +12,7 @@ import { technicalDisclosure, technicalLayerVisible, technicalWords } from './te
 import { modelEffortWords } from './model-effort-labels.js';
 import { readProposalWorkspace } from './proposal-workspace.js';
 import { readFindingSources } from './research-evidence-labels.js';
+import { originalApplyBlock } from './finding-feedback-labels.js';
 import { findingEvidenceList } from './research-evidence.js';
 import type { ApplyReceiptProjection, ProposalWorkspaceProjection } from '../shared/protocol.js';
 import { MAX_DIALOGUE_QUESTION_CHARACTERS, SERIES_KNOWLEDGE_CLASSES, SERIES_KNOWLEDGE_CLASS_LABELS } from '../shared/protocol.js';
@@ -2527,14 +2528,14 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
         }
       } else if (decision === null) {
         disposition.append(
-          exact
+          exact && originalApplyBlock(card) === null
             ? cardAction('accept-and-apply', '接受并应用', 'primary', (input) => triaged(input, writeManuscript(card.markId, (clientEffectId) => api.applyChangeSuggestion({
                 ...binding(), markId: card.markId, clientEffectId, interaction: 'accept-and-apply', editedText: null, reason: null,
               }), '已接受这条修改建议。', null, !inline)))
-            : disabledAction('accept-and-apply', '接受并应用', '原文已变，无法应用这条修改建议。'),
+            : disabledAction('accept-and-apply', '接受并应用', exact ? originalApplyBlock(card)! : '原文已变，无法应用这条修改建议。'),
           ...resolveConflict(),
           cardAction('reject', '拒绝', 'secondary', (input) => triaged(input, decide(card, 'rejected', null, null, !inline))),
-          exact
+          exact && originalApplyBlock(card) === null
             ? cardAction('accept-with-edit', '修改后接受', 'secondary', () => showCard(card, (cancel) => ({
                 id: 'accept-with-edit',
                 title: '修改后接受',
@@ -2553,7 +2554,7 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
                 }), '已按你改定的文字应用。', null),
                 cancel,
               })))
-            : disabledAction('accept-with-edit', '修改后接受', '原文已变，无法接受这条修改建议。'),
+            : disabledAction('accept-with-edit', '修改后接受', exact ? originalApplyBlock(card)! : '原文已变，无法接受这条修改建议。'),
         );
         yours.append(disposition, ...safeMerge());
         more.append(inserts ? disabledAction('convert-annotation', CONVERT_LABELS.annotation, INSERTION_CONVERT_REASON) : convertOrExplain('annotation'));
@@ -2564,11 +2565,11 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
           : decision.disposition === 'deferred' ? '已记录 · 暂不决定' : '已接受 · 尚未写入稿件');
         recorded.dataset['markDecision'] = decision.disposition;
         if (decision.disposition === 'accepted-with-edit' || decision.disposition === 'accepted') {
-          disposition.append(exact
+          disposition.append(exact && originalApplyBlock(card) === null
             ? cardAction('apply-recorded', '应用到稿件', 'primary', () => void writeManuscript(card.markId, (clientEffectId) => api.applyChangeSuggestion({
                 ...binding(), markId: card.markId, clientEffectId, interaction: 'apply-recorded-decision', editedText: null, reason: null,
               }), '已按你改定的文字应用。', decision.decisionId, !inline))
-            : disabledAction('apply-recorded', '应用到稿件', '原文已变，无法应用这条修改建议。'), ...resolveConflict());
+            : disabledAction('apply-recorded', '应用到稿件', exact ? originalApplyBlock(card)! : '原文已变，无法应用这条修改建议。'), ...resolveConflict());
         }
         // 保留当前稿件 resolved a conflict with this rejection; that resolution is final (Issue #57).
         if (card.conflict?.outcome !== 'keep-current') {
@@ -3458,16 +3459,15 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
           // The menu's undo is the card's one click (Issue #1410 item 7); the service refuses it when the words changed again.
           ? { action: 'reverse-revision', label: REVERSE_REVISION_LABEL, run: () => void writeManuscript(mark.markId,
               (clientEffectId) => api.reverseAppliedChangeSuggestion({ ...binding(), markId: mark.markId, clientEffectId }), REVERSE_REVISION_DONE) }
-          : mark.disposition === null && exact
+          : mark.disposition === null && exact && originalApplyBlock(mark) === null
             ? {
-                action: 'accept-and-apply',
-                label: '接受并应用',
-                // The menu's 接受并应用 is the card's own decision, and asks why once as the card's does (Issue #61 review).
+                action: 'accept-and-apply', label: '接受并应用', // The card's own decision; asks why once as the card's does (Issue #61 review).
                 run: () => void writeManuscript(mark.markId, (clientEffectId) => api.applyChangeSuggestion({
                   ...binding(), markId: mark.markId, clientEffectId, interaction: 'accept-and-apply', editedText: null, reason: null,
                 }), '已接受这条修改建议。', null),
               }
-            : { action: 'accept-and-apply', label: '接受并应用', disabledReason: exact ? '这条修改建议已经处理过' : '原文已变，无法应用' },
+            : { action: 'accept-and-apply', label: '接受并应用', disabledReason: !exact ? '原文已变，无法应用' : originalApplyBlock(mark) ?? '这条修改建议已经处理过',
+                ...(exact && originalApplyBlock(mark) !== null ? { hint: originalApplyBlock(mark)! } : {}) },
         ...((mark.conflict === 'unresolved' || mark.conflict === 'deferred') && options.openConflict !== undefined
           ? [{ action: 'resolve-conflict', label: RESOLVE_CONFLICT_LABEL, run: () => options.openConflict!(mark.markId) }]
           : []),

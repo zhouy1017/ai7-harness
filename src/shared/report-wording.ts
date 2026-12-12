@@ -13,11 +13,10 @@ export const REVIEW_REPORT_HEADING = '审阅报告';
 export const REVIEW_REPORT_NO_MUST_ITEMS = '没有必须处理的事项。';
 export const REVIEW_REPORT_OVERVIEW_COLUMNS = ['类别', '状态', '发现'] as const;
 
-/** The findings page confirms a count, never hundreds of repeated quotation lines. */
-export function bookFindingsBatchSentence(count: number, filtered: boolean): string | null {
-  return count === 0 ? null : filtered
-    ? `将把当前筛选下的 ${count} 条修改建议写入稿件。`
-    : `将把所列 ${count} 条修改建议写入稿件。`;
+/** The findings page confirms a count, never hundreds of repeated quotation lines, and says which rows it leaves out and why. */
+export function bookFindingsBatchSentence(count: number, filtered: boolean, held = 0): string | null {
+  return count === 0 ? null : `将把${filtered ? '当前筛选下的' : '所列'} ${count} 条修改建议写入稿件。`
+    + (held === 0 ? '' : `另有 ${held} 条已采纳过修正，不能再应用原建议，不在其中。`);
 }
 
 /**

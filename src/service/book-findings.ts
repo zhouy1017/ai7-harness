@@ -173,7 +173,8 @@ export class BookFindingsReader {
       bookId, version, unchanged: false, total: matching.length, offset: whole ? 0 : offset,
       next: whole || offset + BOOK_FINDINGS_PAGE_SIZE >= matching.length ? null : offset + BOOK_FINDINGS_PAGE_SIZE,
       pageSize: BOOK_FINDINGS_PAGE_SIZE, groups: book.groups, items: whole ? matching : matching.slice(offset, offset + BOOK_FINDINGS_PAGE_SIZE),
-      batch: { count, sentence: bookFindingsBatchSentence(count, Boolean(filters.category || filters.severity || filters.status)) },
+      batch: { count, sentence: bookFindingsBatchSentence(count, Boolean(filters.category || filters.severity || filters.status),
+        matching.filter((item) => item.originalApplyBlockedByRevision).length) },
     };
     // Compare all of the displayed list, never just its first forty rows or the database-wide token.
     const digest = digestOf([matching, answer.groups, answer.total, answer.batch]);

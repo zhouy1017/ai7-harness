@@ -143,9 +143,9 @@ function requireNothingRunning(
 ): void {
   // A dialogue answering writes its outcome when it settles (Issue #52, S17a), so it holds a replacement back as a Run does;
   // so does a 润色这段 or 重新生成建议 request in flight, which writes its marks or draft when its answer arrives (Issue #842).
-  // A detached connection probe writes its result when it settles, as it did when it ran inside dispatch.
+  // Connection probes and finding replies can still write after their model owners finish.
   const blocked = replacementBlockedBy({
-    runsIdle: analysisExecution.idle && !dialogues.answering && !fastRole.owner.busy && fastRole.connectionTesting?.() !== true,
+    runsIdle: analysisExecution.idle && !dialogues.answering && !fastRole.owner.busy && fastRole.detachedWork?.() !== true,
     reviewRunsDriving: reviewRuns.driving, jobsBusy: jobs.busy,
     exportRunning: store.databaseExportRunning(), backgroundBusy: background.busy, indexing: store.materialIndexing(),
   });
@@ -157,8 +157,7 @@ interface FastRoleContext {
   readonly sendFinding: import('./review/finding-operations.js').FindingSend;
   readonly owner: FastRoleExecutionOwner;
   readonly requests: FastRoleRequests;
-  /** Whether the request loop's one temporary connection-test owner is registered (Issue #1131). */
-  readonly connectionTesting?: () => boolean;
+  readonly detachedWork?: () => boolean;
 }
 
 /** New plans and turns resolve a current default, while starts and resumes of frozen plans keep their original effort. */
@@ -195,6 +194,7 @@ async function dispatch(
   modelServiceChanged: () => Promise<LaunchPolicyProjection> = async () => launchPolicy,
   probeBackend: (input: Extract<ServiceRequest, { op: 'probeSearchBackend' }>['input']) => Promise<import('../shared/protocol.js').SearchBackendProbeProjection> = async () => { throw new Error('SEARCH_PROBE_UNAVAILABLE'); },
   refreshModels: (route: import('../shared/protocol.js').ModelServiceRouteId) => Promise<import('../shared/protocol.js').ModelDiscoveryResult> = async () => ({ status: 'failure', code: 'MODEL_DISCOVERY_UNAVAILABLE', reason: '模型列表暂不可用' }),
+  findingExecution?: import('./review/finding-operations.js').FindingExecution,
 ): Promise<ServiceSuccessResponse> {
   // Wait before even the ordinary preflight reads can meet an idle checkpoint's lock.
   if (request.op === 'flushJournalEdit') await store.waitForJournalCheckpoint();
@@ -216,7 +216,7 @@ async function dispatch(
     case 'inspectReviewFindingDialogue':
       return { id: request.id, ok: true, op: request.op, result: store.findingDialogue.inspect(request.input) };
     case 'followUpReviewFinding':
-      return { id: request.id, ok: true, op: request.op, result: await store.findingDialogue.follow(request.input, fastRole.sendFinding) };
+      return { id: request.id, ok: true, op: request.op, result: await store.findingDialogue.follow(request.input, fastRole.sendFinding, findingExecution) };
     case 'rememberReviewFindingFeedback':
       return { id: request.id, ok: true, op: request.op, result: store.findingDialogue.remember(request.input) };
     case 'adoptReviewFindingRevision':
@@ -2550,17 +2550,18 @@ async function run(): Promise<void> {
             () => productionState.fast?.reasoningEffort)
           : null,
     });
-    fastRole = { owner: fastRoleOwner, sendFinding: async (binding, message, beforeSend) => {
-      const current = () => openedStore.getModelServiceConnections().find(c => c.credentialReference === binding.credentialReference &&
+    fastRole = { owner: fastRoleOwner, sendFinding: async (binding, message, beforeSend, signal) => {
+      const current = () => signal?.aborted || openedStore.replacementFrozen() ? undefined : openedStore.getModelServiceConnections().find(c => c.credentialReference === binding.credentialReference &&
         c.credentialOperationState === 'ready' && c.binding.providerId === modelServiceChannelOf(binding.route) && c.binding.credentialSlot === binding.credentialSlot);
-      if (!production || !current()) throw new StoreErrorClass('REVIEW_MODEL_UNAVAILABLE', '原审阅使用的模型目前不可用，请检查模型服务设置。');
+      const generation = current()?.credentialUpdatedAt; if (!production || !generation) throw new StoreErrorClass('REVIEW_MODEL_UNAVAILABLE', '原审阅使用的模型目前不可用，请检查模型服务设置。');
       const policy = resolveSourceCheckoutLaunchPolicySync(codeRoot, 'ordinary-production', binding, null);
       const owner = fastRoleOwner.fork(productionFastRoleRoutes(production, () => policy, () => binding.credentialReference,
         createKeyringSecretResolver(), (_, route) => !!current() && route.profile.route === binding.route &&
           route.profile.endpoint === binding.endpoint && route.modelProfile.model === binding.model,
-        () => current()?.credentialUpdatedAt ?? null, () => binding.reasoningEffort), beforeSend);
+        () => current()?.credentialUpdatedAt ?? null, () => binding.reasoningEffort), () => beforeSend(() => current()?.credentialUpdatedAt === generation));
+      const stop = () => owner.dispose(); signal?.addEventListener('abort', stop, { once: true });
       try { return await owner.ask('review-finding-dialogue', message, 'review-finding-dialogue'); }
-      finally { owner.dispose(); }
+      finally { signal?.removeEventListener('abort', stop); owner.dispose(); }
     }, requests: new FastRoleRequestsClass(fastRoleOwner, store, () => new Date(), binding => {
       if (production === null || binding === null) return fastRoleOwner;
       const policy = resolveSourceCheckoutLaunchPolicySync(codeRoot, 'ordinary-production', null, binding);
@@ -2568,7 +2569,7 @@ async function run(): Promise<void> {
       return fastRoleOwner.fork(productionFastRoleRoutes(production, () => policy, () => binding.credentialReference, createKeyringSecretResolver(),
         () => unchanged(), () => openedStore.getModelServiceConnections().find(connection => connection.credentialReference === binding.credentialReference)?.credentialUpdatedAt ?? null,
         () => binding.reasoningEffort));
-    }), connectionTesting: () => requestLoop?.probing === true };
+    }), detachedWork: () => requestLoop?.detached === true };
     // Agent 工作区 (Issue #90, slice 13a): its rounds run on the dialogue's owner and are held in this service's memory only.
     agentWorkspace = new AgentWorkspaceClass(store, dialogues);
     // 生成来源译文 (Issue #892): the same owner, under the rule the selected policy names for the kind — none, under every
@@ -2692,7 +2693,6 @@ async function run(): Promise<void> {
     });
     background.start();
     reachServiceStartup('serving');
-    // Only the guarded connection probe may wait outside the ordinary effect lane.
     const serving = { store, harness, jobs, analysisExecution, reviewRuns, dialogues, fastRole, agentWorkspace, background };
     requestLoop = new ServiceRequestLoop({
       input: process.stdin, output: process.stdout, requestGovernor,
@@ -2709,14 +2709,14 @@ async function run(): Promise<void> {
       admitProbe: () => {
         if (serving.store.replacementWaiting()) throw new StoreErrorClass('DATABASE_REPLACEMENT_WAITING', REPLACEMENT_WAITING_MESSAGE);
       },
-      dispatch: async (request) => {
+      dispatch: async (request, findingExecution) => {
         if (request.op === 'shutdown') await prepareCleanShutdown(serving.store, stopOwners);
         let response: ServiceResponse;
         try {
           response = await dispatch(serving.store, serving.harness, serving.jobs, serving.analysisExecution, serving.reviewRuns,
             serving.dialogues, serving.fastRole, serving.agentWorkspace, request, importControl, launchPolicy, connectivity,
             serving.background, modelServiceChanged, probeBackend,
-            (route) => refreshModelServiceModels(openedStore, production, route, createKeyringSecretResolver()));
+            (route) => refreshModelServiceModels(openedStore, production, route, createKeyringSecretResolver()), findingExecution);
         } catch (error) {
           if (error instanceof StoreFatalError) throw error;
           response = failureResponse(request.id, error, StoreError);

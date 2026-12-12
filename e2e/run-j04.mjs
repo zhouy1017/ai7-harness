@@ -1,5 +1,6 @@
 import { chooseImportTarget } from './import-page.mjs';
 import { checkRetainedFindingSources } from './retained-finding-sources.mjs';
+import { findingFeedbackJourney } from './finding-feedback.mjs';
 import { pressReachable } from './task-card-reach.mjs';
 import { findingsTextReturnsToFindings } from './return-places.mjs';
 import { capturePointerFailure, chooseDispatch, frozenModelWords, pointerClick, EFFORT_UNKNOWN_SENTENCE } from './dispatch-chooser.mjs';
@@ -3576,6 +3577,32 @@ async function main() {
       bookReportTables.length === 2 && bookReportTables[0].includes('w:fill="DCE6F1"') && bookReportTables[0].includes('>合计</w:t>') &&
       bookReportXml.match(/w:fill="F7F7F7"/gu)?.length === 1 && bookReportXml.includes('<w:color w:val="2E86C1"/>') && bookReportTables[1].match(/<w:tr>/gu)?.length === 4,
     'docx-report-file-reads-as-the-published-report', { bytes: bookReportXml.length, tables: bookReportTables.length });
+
+    // #1770 C2: 审阅卡片的反馈 on the overlap Book's own synthetic words (e2e/finding-feedback.mjs says what is real and what is seeded).
+    const feedback = findingFeedbackJourney({ requireJourney, waitFor, assertRenderer, pressTab, page: () => renderer,
+      close: async () => { await closeOwnedBrowser(); cancellation.throwIfRequested(); }, launch: async () => { await launchForCleanup(); },
+      openReview: openReviewDestination, action: reviewAction },
+    { dataRoot, runRoot, codeRoot: ROOT, bookId: overlapBook.bookId, authoredPassage: 'Ａ　Ｂ', textWith: (passage) => `开头👩‍💻${passage}结尾` });
+    at('finding-feedback-review');
+    await feedback.review();
+    at('finding-feedback-refused-send');
+    await feedback.refusedSend();
+    at('finding-feedback-seed');
+    await feedback.seed();
+    at('finding-feedback-history');
+    await feedback.history();
+    at('finding-feedback-remember');
+    await feedback.remember();
+    at('finding-feedback-restart');
+    await feedback.restart();
+    at('finding-feedback-themes');
+    await feedback.themes();
+    at('finding-feedback-stale');
+    await feedback.stale();
+    at('finding-feedback-apply');
+    await feedback.apply();
+    at('finding-feedback-undone');
+    await feedback.undone();
 
     // ---- 事实核查 at its Evidence Assurance Levels (Issue #901; FACT, EVID, EASSURE, FREV, CORR) ----
     // Synchronized delta with Issue #901: a fresh, unedited sample1 Book on the provider-free `sample1-factual-verified` fixture,

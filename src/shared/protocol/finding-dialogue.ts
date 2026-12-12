@@ -76,3 +76,13 @@ export interface FindingDialogueOperations {
 export const FINDING_DIALOGUE_OPERATIONS = [
   'inspectReviewFindingDialogue', 'followUpReviewFinding', 'adoptReviewFindingRevision', 'rememberReviewFindingFeedback',
 ] as const satisfies readonly (keyof FindingDialogueOperations)[];
+
+/** The card's four members (#1770 C2): the operations exactly as typed; the main process holds each to the window's Book. */
+export type FindingDialogueRendererApi = {
+  [K in keyof FindingDialogueOperations]: (input: FindingDialogueOperations[K]['input']) => Promise<FindingDialogueOperations[K]['output']>;
+};
+
+export const FINDING_DIALOGUE_CHANNELS = {
+  inspectReviewFindingDialogue: 'ai7:review-finding:inspect', followUpReviewFinding: 'ai7:review-finding:follow-up',
+  adoptReviewFindingRevision: 'ai7:review-finding:adopt', rememberReviewFindingFeedback: 'ai7:review-finding:remember',
+} as const satisfies Record<keyof FindingDialogueOperations, string>;
