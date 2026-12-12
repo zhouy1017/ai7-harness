@@ -26,7 +26,7 @@ import {
  * workspace's serialized actions, so a pending reply holds no other card and no save; applying is, so the manuscript is written by
  * one action at a time.
  */
-export type FeedbackFinding = Pick<ReviewFindingProjection, 'findingId' | 'output' | 'status' | 'note' | 'replacement' | 'markId' | 'markStatus'>;
+export type FeedbackFinding = Pick<ReviewFindingProjection, 'findingId' | 'output' | 'status' | 'note' | 'replacement' | 'markId' | 'markStatus' | 'originalApplyBlockedByRevision'>;
 
 export interface FindingFeedbackOptions {
   readonly api: FindingDialogueRendererApi;

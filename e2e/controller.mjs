@@ -1198,6 +1198,7 @@ export const JOURNEY_LOCATIONS = Object.freeze({
     'finding-feedback-themes',
     'finding-feedback-stale',
     'finding-feedback-apply',
+    'finding-feedback-undone',
     // Issue #901: 事实核查 at its levels on a fresh sample1 Book — the selector, the Evidence Workspace, a review decision, a
     // Correction Proposal that keeps 证据核查未完成.
     'factual-level-plan',

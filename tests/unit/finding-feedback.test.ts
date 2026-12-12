@@ -556,13 +556,12 @@ it('says an undone Apply of 原建议 can be made again from the card, and offer
 
 // The service's fact (`originalApplyBlockedByRevision`): the passage adopted a 修正 once, so nothing more is sent or applied from this
 // finding — also when the finding is a later one on the same mark, with a record but no adoption of its own.
-const BLOCKED = { ...SUGGESTION, originalApplyBlockedByRevision: true } as FeedbackFinding;
+const BLOCKED: FeedbackFinding = { ...SUGGESTION, originalApplyBlockedByRevision: true };
 
-it('reads the fact by its name alone, on whichever projection carries it', () => {
+it('reads the fact wherever a projection carries it, and nothing where it is absent', () => {
   expect(originalApplyBlock(BLOCKED)).toBe(FEEDBACK_ORIGINAL_APPLY_BLOCKED);
   expect(originalApplyBlock(SUGGESTION)).toBeNull();
-  expect(originalApplyBlock({ originalApplyBlockedByRevision: false })).toBeNull();
-  expect(originalApplyBlock({ originalApplyBlockedByRevision: 'true' })).toBeNull();
+  expect(originalApplyBlock({})).toBeNull();
 });
 
 it('takes no new feedback and offers no Apply on a blocked passage with no adoption of its own, and keeps the record to read', async () => {

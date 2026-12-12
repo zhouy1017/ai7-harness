@@ -1236,8 +1236,8 @@ describe('comments command parity and refresh continuity', () => {
   // (`originalApplyBlockedByRevision`, on the card and on the anchor). Each Apply of 原建议 says why instead of offering a refusal.
   describe('原建议 on a passage that adopted a 修正 (#1770)', () => {
     const REASON = '这处文字采纳过一个修正，原建议不能再应用。';
-    const held = { ...suggestion, originalApplyBlockedByRevision: true } as EditorialMarkCardProjection;
-    const heldAnchor = (value: EditorialMarkCardProjection = held) => ({ ...anchor(value), originalApplyBlockedByRevision: true }) as EditorialMarkAnchorProjection;
+    const held: EditorialMarkCardProjection = { ...suggestion, originalApplyBlockedByRevision: true };
+    const heldAnchor = (value: EditorialMarkCardProjection = held): EditorialMarkAnchorProjection => ({ ...anchor(value), originalApplyBlockedByRevision: true });
     const reasonOf = (control: HTMLElement): string | null => control.parentElement!.querySelector('small')?.textContent ?? null;
     const markMenu = (ui: ReturnType<typeof mount>): HTMLElement => {
       vi.stubGlobal('Element', MiniElement); vi.stubGlobal('Node', MiniElement);

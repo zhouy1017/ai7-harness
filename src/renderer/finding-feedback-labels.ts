@@ -31,11 +31,11 @@ export const feedbackRevisionUndone = (version: string): string => `对${version
  */
 export const FEEDBACK_ORIGINAL_APPLY_BLOCKED = '这处文字采纳过一个修正，原建议不能再应用。';
 /**
- * Why 原建议 can no longer be applied, or `null` when it can: the service's own fact (`originalApplyBlockedByRevision`) on a review
- * finding, a manuscript mark's card or anchor, or a 修改建议工作区 item, read by its name wherever one of them offers an Apply.
+ * Why 原建议 can no longer be applied, or `null` when it can: the service's own fact (`originalApplyBlockedByRevision`, #1770 C1c) on
+ * a review finding, a manuscript mark's card or anchor, or a 修改建议工作区 item, read wherever one of them offers an Apply.
  */
-export function originalApplyBlock(subject: object): string | null {
-  return (subject as { originalApplyBlockedByRevision?: unknown }).originalApplyBlockedByRevision === true ? FEEDBACK_ORIGINAL_APPLY_BLOCKED : null;
+export function originalApplyBlock(subject: { readonly originalApplyBlockedByRevision?: true }): string | null {
+  return subject.originalApplyBlockedByRevision === true ? FEEDBACK_ORIGINAL_APPLY_BLOCKED : null;
 }
 /** In 修改建议工作区 one 处理 covers a whole group, so one such member holds the group's 拟采纳; 拟拒绝 and 暂不决定 stay. */
 export const FEEDBACK_GROUP_APPLY_BLOCKED = '这一组里有一处文字采纳过一个修正，原建议不能再应用，所以这一组不能拟采纳。';

@@ -144,8 +144,9 @@ export function findingFeedbackJourney(io, context) {
     for (let after = 0; after !== null;) { facts = await inspect(after); turns.push(...facts.turns); revisions.push(...facts.revisions); after = facts.nextTurnOrdinal; }
     return { ...facts, turns, revisions };
   };
-  const blockText = () => page().evaluate(`window.ai7.getManuscriptWindowAt(${JSON.stringify({ manuscriptId: manuscript.manuscriptId, branchId: manuscript.branchId,
-    target: { kind: 'block', blockId: finding.blockId } })}).then((read) => read.blocks.find((block) => block.blockId === ${JSON.stringify(finding.blockId)})?.text ?? null)`);
+  const blockTextRead = () => `window.ai7.getManuscriptWindowAt(${JSON.stringify({ manuscriptId: manuscript.manuscriptId, branchId: manuscript.branchId,
+    target: { kind: 'block', blockId: finding.blockId } })}).then((read) => read.blocks.find((block) => block.blockId === ${JSON.stringify(finding.blockId)})?.text ?? null)`;
+  const blockText = () => page().evaluate(blockTextRead());
   /** One key as a keyboard sends it; `text` is what the key types, which is also what presses a focused button. */
   const key = async (name, code, { modifiers = 0, text } = {}) => {
     const event = { key: name, code: name, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, modifiers };
@@ -549,6 +550,118 @@ export function findingFeedbackJourney(io, context) {
       requireJourney(reading.chips.map((chip) => chip.pressed).join() === 'false,false,true' && reading.apply === null && reading.added.includes('丁戊'), 'feedback-applied-others-readable');
       await press(part('close'), 'feedback-applied-close');
       requireJourney(!(await read()).open, 'feedback-applied-closed');
+    },
+
+    /**
+     * The adopted 修正 undone for real, by 撤销本次修改 on the manuscript. Its adoption stands, so the service marks the passage
+     * (#1770 C1c) and nothing that would apply 原建议 is offered: on the mark's card, in its menu, on the review card, by its A
+     * key, in the category's batch or in 反馈. Rejecting, the record and the way back to the text stay.
+     */
+    async undone() {
+      const BLOCKED = '这处文字采纳过一个修正，原建议不能再应用。';
+      const markCard = `.editorial-mark-card[data-mark-card="${finding.markId}"]`;
+      const markWords = `[data-testid="manuscript-editor"] [data-mark-id="${finding.markId}"]`;
+      const facts = () => page().evaluate(`(async () => { const work=${JSON.stringify(manuscript)}, id=${JSON.stringify(identity)}, markId=${JSON.stringify(finding.markId)}, blockId=${JSON.stringify(finding.blockId)};
+        const run=(await window.ai7.inspectReviewWorkspace({ reviewRunId: id.reviewRunId })).run;
+        const found=run?.reviewRunId===id.reviewRunId ? run.findings.find((entry)=>entry.findingId===id.findingId) : null;
+        const card=await window.ai7.getEditorialMarkCard({manuscriptId:work.manuscriptId,branchId:work.branchId,markId});
+        const anchor=(await window.ai7.getManuscriptWindowAt({manuscriptId:work.manuscriptId,branchId:work.branchId,target:{kind:'block',blockId}})).marks.find((mark)=>mark.markId===markId);
+        return { status: found?.status ?? null, held: [found, card, anchor].map((entry)=>entry?.originalApplyBlockedByRevision===true).join() }; })()`);
+      // While the 修正 stands applied there is nothing to apply, and nothing is marked.
+      const standing = await facts();
+      requireJourney(standing.status === 'handled' && standing.held === 'false,false,false' && await blockText() === textWith('乙'), 'feedback-undone-not-before', standing);
+      // The real undo: the handled card leads to its place, and 撤销本次修改 on the mark's card writes the original back.
+      await io.action(page(), `${card()} [data-review-action="go-to-text"]`, 'feedback-undone-go-to-text');
+      await waitFor(page(), `document.querySelector(${JSON.stringify(`${markCard} [data-mark-action="reverse-revision"]`)})?.disabled===false`, 'feedback-undone-reversal-available');
+      await io.action(page(), `${markCard} [data-mark-action="reverse-revision"]`, 'feedback-undone-reversal-press');
+      await waitFor(page(), `${blockTextRead()}.then((text) => text === ${JSON.stringify(textWith(authoredPassage))})`, 'feedback-undone-original-back');
+      await waitFor(page(), `document.querySelector(${JSON.stringify(`${markCard} [data-mark-state]`)})?.textContent==='待处理' && document.querySelector(${JSON.stringify(markWords)})?.dataset.markStatus==='open'`, 'feedback-undone-renderer-settled');
+      // The service's own fact, on the finding, the mark's card and its place in the window; the one adoption and the record stand.
+      const undone = await facts();
+      const record = await inspectAll();
+      requireJourney(undone.status === 'pending' && undone.held === 'true,true,true' && record.adoption?.revisionId === revisionIds[0] && record.pending === false &&
+        record.turns.length === TURNS && record.revisions.length === revisionIds.length, 'feedback-undone-fact-in-record', { ...undone, turns: record.turns.length });
+      // The mark's card: every Apply it draws is unavailable and says why; the decision that needs no Apply stays.
+      await waitFor(page(), `Array.from(document.querySelectorAll(${JSON.stringify(`${markCard} [data-mark-action]`)})).some((control) => ['accept-and-apply','apply-recorded'].includes(control.dataset.markAction))`, 'feedback-undone-mark-card-drawn');
+      const rail = await page().evaluate(`(() => { const card=document.querySelector(${JSON.stringify(markCard)});
+        const state=(action)=>{ const control=card.querySelector('[data-mark-action="'+action+'"]'); return control instanceof HTMLButtonElement ? { disabled: control.disabled, why: document.getElementById(control.getAttribute('aria-describedby') ?? '')?.textContent ?? null } : null; };
+        const applies=['accept-and-apply','accept-with-edit','apply-recorded'].map(state).filter((entry)=>entry!==null);
+        const pane=card.closest('[data-comment-card]');
+        return { applies: applies.length, held: applies.filter((entry)=>entry.disabled && entry.why===${JSON.stringify(BLOCKED)}).length, reject: state('reject')?.disabled ?? state('withdraw')?.disabled ?? null, pane: pane instanceof HTMLElement && pane.getClientRects().length > 0 }; })()`);
+      requireJourney(rail.applies > 0 && rail.held === rail.applies && rail.reject === false, 'feedback-undone-mark-card-says-why', rail);
+      // Where the card stands in the 批注栏, its A key presses that same unavailable button and writes nothing.
+      if (rail.pane) {
+        // The key is sent only with the card itself holding focus, never into the text.
+        requireJourney(await page().evaluate(`(() => { const pane=document.querySelector(${JSON.stringify(markCard)}).closest('[data-comment-card]'); pane.focus({ preventScroll: true }); return document.activeElement===pane; })()`),
+          'feedback-undone-mark-card-focused');
+        await key('a', 65, { text: 'a' });
+        await settle();
+        requireJourney((await facts()).status === 'pending' && await blockText() === textWith(authoredPassage), 'feedback-undone-mark-card-key-writes-nothing');
+      }
+      // The mark's menu reads the mark's place in the window alone: a real left press puts the caret in the words, a real right press opens it.
+      await pressEscape(page());
+      await page().evaluate(`document.querySelector(${JSON.stringify(markWords)})?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })`);
+      const point = await page().evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => { const node=document.querySelector(${JSON.stringify(markWords)}); const rect=node?.getClientRects()[0]; if(!rect) return resolve(null);
+        const x=rect.left+Math.min(rect.width/2,8), y=rect.top+rect.height/2; resolve(x>=0 && y>=0 && x<=innerWidth && y<=innerHeight && node.contains(document.elementFromPoint(x,y)) ? { x, y } : null); })))`);
+      requireJourney(point !== null, 'feedback-undone-mark-under-pointer');
+      await page().send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point, button: 'none', buttons: 0 });
+      await page().send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', buttons: 1, clickCount: 1 });
+      await page().send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', buttons: 0, clickCount: 1 });
+      await settle();
+      await pressEscape(page());
+      await page().send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'right', buttons: 2, clickCount: 1 });
+      await page().send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'right', buttons: 0, clickCount: 1 });
+      await waitFor(page(), `document.querySelector('.editorial-mark-menu-layer [data-mark-menu]')?.dataset.markMenu==='mark'`, 'feedback-undone-mark-menu');
+      const menu = await page().evaluate(`(() => { const item=(action)=>document.querySelector('.editorial-mark-menu-layer [data-mark-menu] [data-mark-action="'+action+'"]'); const apply=item('accept-and-apply');
+        return { apply: apply instanceof HTMLButtonElement ? apply.disabled : null, why: apply?.querySelector('small')?.textContent ?? null, openCard: item('open-card')?.disabled ?? null }; })()`);
+      requireJourney(menu.apply === true && menu.why === BLOCKED && menu.openCard === false, 'feedback-undone-mark-menu-says-why', { apply: menu.apply, openCard: menu.openCard });
+      await pressEscape(page());
+      await waitFor(page(), `document.querySelector('.editorial-mark-menu-layer [data-mark-menu]')===null`, 'feedback-undone-mark-menu-closed');
+      requireJourney(await blockText() === textWith(authoredPassage), 'feedback-undone-manuscript-unwritten');
+      // The review card: pending again, 接受并应用 unavailable with the reason, and the rest of the card as it was.
+      await io.openReview(page(), 'feedback-undone-review');
+      await waitFor(page(), `document.querySelector(${JSON.stringify(card())})?.dataset.status==='pending'`, 'feedback-undone-card-pending');
+      await closeDrawer('feedback-undone');
+      const shown = await page().evaluate(`(() => { const card=document.querySelector(${JSON.stringify(card())}); const control=(action)=>card.querySelector('[data-review-action="'+action+'"]'); const apply=control('accept-apply');
+        return { apply: apply instanceof HTMLButtonElement ? apply.disabled : null, why: document.getElementById(apply?.getAttribute('aria-describedby') ?? '')?.textContent ?? null,
+          goTo: control('go-to-text')?.disabled ?? null, reject: control('reject')?.disabled ?? null, toggle: card.querySelector('[data-finding-feedback="toggle"]')?.textContent ?? null }; })()`);
+      requireJourney(shown.apply === true && shown.why === BLOCKED && shown.goTo === false && shown.reject === false && shown.toggle === '反馈记录', 'feedback-undone-review-card-says-why',
+        { apply: shown.apply, goTo: shown.goTo, reject: shown.reject });
+      // Its A key, with 反馈 never opened since: nothing is written and nothing is decided.
+      requireJourney(await page().evaluate(`(() => { const card=document.querySelector(${JSON.stringify(card())}); card.focus({ preventScroll: true }); return document.activeElement===card; })()`),
+        'feedback-undone-review-card-focused');
+      await key('a', 65, { text: 'a' });
+      await settle();
+      const keyed = await facts();
+      requireJourney(keyed.status === 'pending' && keyed.held === 'true,true,true' && await blockText() === textWith(authoredPassage) &&
+        (await inspect()).adoption?.revisionId === revisionIds[0], 'feedback-undone-key-writes-nothing', keyed);
+      // 接受并应用全部 has nothing it may write: no confirm, the held suggestion counted by name, and no claim that all were handled.
+      const group = 'section.review-group[data-review-category="typos-and-usage"]';
+      await io.action(page(), `${group} [data-review-action="batch-prepare"]`, 'feedback-undone-batch-prepare');
+      await waitFor(page(), `document.querySelector('section.review-batch-strip')?.dataset.reviewBatchState==='empty'`, 'feedback-undone-batch-empty');
+      const strip = await page().evaluate(`(() => { const strip=document.querySelector('section.review-batch-strip');
+        return { count: strip.dataset.reviewBatchCount, scope: strip.querySelector('.review-batch-scope')?.textContent ?? null, confirm: strip.querySelector('[data-review-action="batch-confirm"]')!==null }; })()`);
+      requireJourney(strip.count === '0' && strip.confirm === false && strip.scope === '没有可以一起应用的修改建议。有 1 条所在的文字采纳过修正，原建议不能再应用。' &&
+        await blockText() === textWith(authoredPassage), 'feedback-undone-batch-offers-nothing', { count: strip.count, confirm: strip.confirm });
+      await press('section.review-batch-strip [data-review-action="batch-cancel"]', 'feedback-undone-batch-cancel');
+      await waitFor(page(), `document.querySelector('section.review-batch-strip')===null`, 'feedback-undone-batch-closed');
+      // 反馈记录: the record to read, which version was applied and undone, and neither a send nor an Apply.
+      await openRegion('feedback-undone-record');
+      const region = await read();
+      requireJourney(region.status === 'pending' && !region.composer && region.apply === null && region.resend === 0 && region.turns.length === TURNS &&
+        region.notes.includes('adopted') && region.notes.includes('adoption-undone') && region.noteText.includes('对修正 1 的这次应用后来已撤销。这条发现不再接收反馈，也不能再次应用。') &&
+        region.chips.map((chip) => chip.text).join() === '原建议,修正 1 · 已采纳,修正 2' && !region.technical, 'feedback-undone-record-only', { notes: region.notes.length, chips: region.chips.length });
+      // Asked directly, the service refuses 原建议, the other 修正 and a new follow-up, and the manuscript is as the undo left it.
+      const direct = await page().evaluate(`(async () => { const id=${JSON.stringify(identity)}; const said=[];
+        for (const revisionId of ${JSON.stringify([null, revisionIds[1]])}) {
+          try { await window.ai7.adoptReviewFindingRevision({ ...id, clientCommandId: crypto.randomUUID(), revisionId }); said.push('accepted'); } catch { said.push('refused'); } }
+        try { await window.ai7.followUpReviewFinding({ ...id, clientCommandId: crypto.randomUUID(), question: ${JSON.stringify(QUESTION)}, basedOnRevisionId: null }); said.push('accepted'); } catch { said.push('refused'); }
+        return said.join(); })()`);
+      const after = await inspectAll();
+      requireJourney(direct === 'refused,refused,refused' && after.adoption?.revisionId === revisionIds[0] && after.turns.length === TURNS &&
+        await blockText() === textWith(authoredPassage), 'feedback-undone-service-refuses');
+      await press(part('close'), 'feedback-undone-close');
+      requireJourney(!(await read()).open, 'feedback-undone-closed');
     },
   };
 }

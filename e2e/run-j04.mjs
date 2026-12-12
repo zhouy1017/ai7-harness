@@ -3581,7 +3581,7 @@ async function main() {
     // #1770 C2: 审阅卡片的反馈 on the overlap Book's own synthetic words (e2e/finding-feedback.mjs says what is real and what is seeded).
     const feedback = findingFeedbackJourney({ requireJourney, waitFor, assertRenderer, pressTab, page: () => renderer,
       close: async () => { await closeOwnedBrowser(); cancellation.throwIfRequested(); }, launch: async () => { await launchForCleanup(); },
-      openReview: openReviewDestination },
+      openReview: openReviewDestination, action: reviewAction },
     { dataRoot, runRoot, codeRoot: ROOT, bookId: overlapBook.bookId, authoredPassage: 'Ａ　Ｂ', textWith: (passage) => `开头👩‍💻${passage}结尾` });
     at('finding-feedback-review');
     await feedback.review();
@@ -3601,6 +3601,8 @@ async function main() {
     await feedback.stale();
     at('finding-feedback-apply');
     await feedback.apply();
+    at('finding-feedback-undone');
+    await feedback.undone();
 
     // ---- 事实核查 at its Evidence Assurance Levels (Issue #901; FACT, EVID, EASSURE, FREV, CORR) ----
     // Synchronized delta with Issue #901: a fresh, unedited sample1 Book on the provider-free `sample1-factual-verified` fixture,

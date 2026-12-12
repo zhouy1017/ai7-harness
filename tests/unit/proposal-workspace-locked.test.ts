@@ -9,11 +9,11 @@ import { installMiniDom, miniDocument, MiniElement } from '../support/mini-dom.j
 const ONE = '这处文字采纳过一个修正，原建议不能再应用。';
 const GROUP = '这一组里有一处文字采纳过一个修正，原建议不能再应用，所以这一组不能拟采纳。';
 
-const item = (name: string, extra: Partial<ProposalNavigatorItem> & { originalApplyBlockedByRevision?: true } = {}): ProposalNavigatorItem => ({
+const item = (name: string, extra: Partial<ProposalNavigatorItem> = {}): ProposalNavigatorItem => ({
   markId: `m-${name}`, itemId: `i-${name}`, blockId: `b-${name}`, position: 1, fromGrapheme: 0, toGrapheme: 2, chapterBlockId: null, chapter: '示例章',
   changeType: 'replace', baseRevisionId: 'revision', stale: false, anchorState: 'exact', conflict: false, loaded: true, otherVersion: false, atomicGroupId: null,
   atomicReason: null, draft: null, draftOrdinal: 0, decisionId: null, disposition: null, appliedRevisionId: null, ...extra,
-} as ProposalNavigatorItem);
+});
 const held = (name: string, extra: Partial<ProposalNavigatorItem> = {}): ProposalNavigatorItem => item(name, { ...extra, originalApplyBlockedByRevision: true });
 const accepted = { decisionId: 'decision', disposition: 'accepted' } as const;
 const decided = (items: ProposalNavigatorItem[]): Pick<ProposalWorkspaceProjection, 'items' | 'decision'> => ({
