@@ -1,4 +1,4 @@
-import type { SkillHandoff, SkillRequestRoute } from '../../shared/protocol/skill-writing.js';
+import type { SkillHandoff, SkillRequestRoute } from './protocol/skill-writing.js';
 
 /**
  * Issue #1772 (K5d): what the editor's words about a Skill ask for, read with fixed rules and no model. Everything that already has a

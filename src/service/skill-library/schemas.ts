@@ -24,7 +24,17 @@ const entries = z.array(z.object({
 }).strict()).min(1).max(32);
 const source = z.object({ kind: z.enum(['copy', 'edit']), revisionId: uuid }).strict();
 
+const existing = z.union([source, z.object({ kind: z.literal('draft'), ...key }).strict()]);
+const request = z.discriminatedUnion('task', [
+  z.object({ task: z.literal('write'), target: z.union([existing, z.object({ kind: z.literal('new') }).strict()]),
+    intent: text(4000), output: text(1000).optional(), constraints: z.array(text(500)).max(12).optional(),
+    answers: z.object({ intent: text(4000), question: text(500) }).strict().optional() }).strict(),
+  z.object({ task: z.literal('translate'), target: existing, paths: z.array(path).min(1).max(32).optional(), intent: text(4000).optional() }).strict(),
+]);
 export const skillLibraryInput = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('writing-preview'), request }).strict(),
+  z.object({ action: z.literal('writing'), workId: uuid, request, reviewDigest: digest }).strict(),
+  z.object({ action: z.literal('translate-labels'), workId: uuid, items: z.array(z.object({ previewId: uuid, reviewDigest: digest }).strict()).min(1).max(24) }).strict(),
   z.object({ action: z.literal('draft-list'), query: text(200).optional() }).strict(),
   z.object({ action: z.literal('draft-start'), source: source.optional(), entries: entries.optional() }).strict()
     .refine(input => (input.source === undefined) !== (input.entries === undefined)),

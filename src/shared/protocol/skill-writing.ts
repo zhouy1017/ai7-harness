@@ -7,8 +7,6 @@
  *   address: `drafted` is followed by the existing `draft-preview` and `draft-confirm`, with the use the editor chooses there.
  * - Skill text and everything a model wrote (`question`, `reason`, `unfinished`, `nameZh`, `descriptionZh`) is shown as text, never as
  *   markup or a link. `message` and `notes` are AI7's own sentences, which may name a file or a field of the Skill.
- *
- * Types only: no operation of the renderer or the service carries them yet.
  */
 import type { ImportedSkillUpdateFileReport } from './knowledge-base.js';
 import type { GitHubSkillPreviewView, SkillCompatibilityView, SkillDraftKey, SkillDraftView, SkillReviewRequired } from './skill-library.js';
