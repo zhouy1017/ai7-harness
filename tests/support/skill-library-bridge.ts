@@ -19,9 +19,11 @@ import { FakeGitHub, type RepositoryFiles } from './fake-github.js';
  * records and the installation are the shipped ones, and both directions pass through JSON as they do between the processes. GitHub is
  * `FakeGitHub`, held in memory: no socket is opened and nothing in the product knows of it.
  */
-export async function serveSkillLibrary(library: () => SkillLibrary, requireAuthority: () => void = () => undefined): Promise<SkillLibraryRendererApi['skillLibrary']> {
+export async function serveSkillLibrary(library: () => SkillLibrary, requireAuthority: () => void = () => undefined,
+  showSaveDialog?: () => Promise<{ canceled: boolean; filePath: string }>,
+): Promise<SkillLibraryRendererApi['skillLibrary']> {
   const handlers = new Map<string, (event: unknown, command: unknown) => Promise<unknown>>();
-  vi.doMock('electron', () => ({ ipcMain: { handle: (channel: string, handler: (event: unknown, command: unknown) => Promise<unknown>) => handlers.set(channel, handler) } }));
+  vi.doMock('electron', () => ({ dialog: { showSaveDialog }, ipcMain: { handle: (channel: string, handler: (event: unknown, command: unknown) => Promise<unknown>) => handlers.set(channel, handler) } }));
   // Main asks again every 200 ms; a test is asked again as soon as the stand-in has answered.
   vi.doMock('node:timers/promises', () => ({ setTimeout: () => new Promise<void>((resolve) => { setImmediate(resolve); }) }));
   vi.resetModules();
