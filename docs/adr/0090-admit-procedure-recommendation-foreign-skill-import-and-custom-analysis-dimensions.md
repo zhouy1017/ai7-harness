@@ -121,3 +121,14 @@ These are obligations for the implementing slices, not claims of delivered runti
 The Owner's fourth decision in #1767 supersedes the earlier deferral of text execution. A foreground baseline analysis or editorial review can use an imported Skill as untrusted reference text. A separate grant covers the exact selection, revision and assessment, including the immutable GitHub origin and every accepted omission. An earlier enabled state grants nothing. Core gaps block use. A Run freezes its choices and pins at authorization and checks them again before dispatch. Withdrawal blocks further use. Unit spans identify admitted resources by digest.
 
 The ordinary recipe must admit `imported-skill-reference` for this task and its existing recipient. The reference supplies no editor instruction, procedure authority, tool, network access or new data scope. The editor's directions and system rules prevail. No imported scripts, MCP or plugin code run. Local deterministic tests use the same loader. Developer-live, background and learning tasks remain excluded.
+
+### Installation from GitHub
+
+The Owner's decision in #1767 also supersedes this ADR's deferral of a network fetch, for public GitHub repositories only. Nothing else in the rejected "network fetch or a catalog" alternative is admitted: there is no catalog, search, recommendation or background check.
+
+- **The editor starts it.** AI7 reads GitHub only for an address the editor gave or for 检查更新 on a Skill they chose. A model may help find and show a Skill through the same service. It cannot confirm an installation, a use mode, a scope or an accepted omission.
+- **What leaves the machine.** Each read is anonymous, to the fixed GitHub API host, admitted for that one request. It carries the address and no credential, manuscript content or words of the editor. The provider-free launch of development checks and CI has no reader.
+- **What is confirmed.** The editor sees the repository, directory, exact commit, files, license, compatibility verdict and every gap. A commit named directly may exist only in a fork, and the preview says so. On confirmation AI7 reads everything again. If the commit, bytes, gaps, library standing or opt-in differ, it writes nothing and shows fresh previews.
+- **All or nothing.** Installing several Skills and opting in to them is one local transaction. Cancellation, a failed read or a refused confirmation leaves no record.
+- **No permission travels.** A new version of a kept Skill waits as an update. Installing again restores no withdrawn opt-in. Identical bytes are kept once, whatever their source.
+- **Limits of a task.** A task that hands its units to child sessions takes no Skill. In ordinary production that is the stock whole-book review of 错别字与规范用语. The launch preview says so, and a launch that asks for a Skill there is refused.

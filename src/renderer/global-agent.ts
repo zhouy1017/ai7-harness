@@ -1,5 +1,6 @@
 import { technicalWords, technicalDisclosure, technicalLayerVisible } from './technical-layer.js';
-import { MODEL_SERVICE_SETUP_REQUIRED_REASON, type GlobalAgentDialogueProjection, type GlobalAgentProcedure, type GlobalAgentProjection, type GlobalAgentRendererApi, type GlobalAgentScopeInput, type GlobalMemoryItem, type GlobalAgentSourceCandidate, type PrepareGlobalAgentTurnInput, type RecordLearningSupervisionInput } from '../shared/protocol.js';
+import { mountSkillInstall, readSkillInstallWish, type SkillInstallCard } from './skill-install.js';
+import { MODEL_SERVICE_SETUP_REQUIRED_REASON, type RendererApi, type GlobalAgentDialogueProjection, type GlobalAgentProcedure, type GlobalAgentProjection, type GlobalAgentRendererApi, type GlobalAgentScopeInput, type GlobalMemoryItem, type GlobalAgentSourceCandidate, type PrepareGlobalAgentTurnInput, type RecordLearningSupervisionInput } from '../shared/protocol.js';
 import { globalAgentAnswerStatus, shellDestinationLabel } from './shell-labels.js';
 import { serviceGoalWords } from './service-wording.js';
 import { visibleQualityLearningTabs } from './quality-learning-labels.js';
@@ -60,6 +61,8 @@ export function mountGlobalAgent(options: {
   /** 去设置 › 模型服务: the key and the model are set there. */
   readonly openModelService: () => void;
   readonly dialogueId?: string;
+  /** 安装技能 (Issue #1772): the card 知识库 › 技能库 has, over the same service; `open` shows an installed Skill there. Absent: no such entry. */
+  readonly skills?: { readonly api: Pick<RendererApi, 'skillLibrary' | 'listBooks'>; readonly open: (skillId: string) => void };
 }): HTMLElement {
   const root = el('section');
   root.className = 'panel global-agent';
@@ -349,9 +352,13 @@ export function mountGlobalAgent(options: {
   // Issue #1553: "what will be sent" and the habits summary are developer-layer disclosures; sending stays one action.
   questionActions.append(ask, ...(technicalLayerVisible ? [previewButton, habits] : []));
   questionForm.append(field(technicalWords('关于审阅偏好与学习方向的问题', '就审阅偏好提的问题'), question), questionActions, disclosure);
+  /** Set where the page offers 安装技能: takes a sentence that asks to install a Skill from GitHub before any question is prepared. */
+  let installWish: ((text: string) => boolean) | null = null;
   questionForm.addEventListener('submit', (event) => {
     event.preventDefault();
-    if (!ask.disabled) void sendTurn(askInput());
+    if (ask.disabled) return;
+    if (installWish?.(question.value) === true) return;
+    void sendTurn(askInput());
   });
   const audit = el('button', '学习回溯 · 停止今后使用');
   audit.type = 'button';
@@ -394,6 +401,51 @@ export function mountGlobalAgent(options: {
     references.append(referencesSummary, body);
     main.append(references);
     updateReferencesSummary();
+  }
+  // 安装技能 (Issue #1772): the address and the wish are read by the service's fixed rules, never by the model of this dialogue, and
+  // nothing is kept or enabled before the editor confirms the exact preview. The card is mounted when the fold is first opened.
+  if (options.skills !== undefined) {
+    const { api: skillApi, open } = options.skills;
+    const fold = el('details'); fold.className = 'global-agent-fold'; fold.dataset['globalAgentFold'] = 'skill-install';
+    const body = el('div'); body.className = 'global-agent-fold-body';
+    fold.append(el('summary', '安装技能'), body);
+    let card: SkillInstallCard | null = null;
+    const installCard = (): SkillInstallCard => {
+      if (card !== null) return card;
+      const mounted = card = mountSkillInstall({ root: body, api: skillApi, setStatus: options.setStatus, errorMessage: options.errorMessage, open });
+      void skillApi.skillLibrary({ action: 'list' }).then((page) => { if (root.isConnected) mounted.available(page.github); }).catch(() => undefined);
+      return mounted;
+    };
+    fold.addEventListener('toggle', () => { if (fold.open) installCard(); });
+    // A sentence in the composer that plainly asks to install a Skill from a GitHub address goes to the same card, already written
+    // there: only that sentence, never the Books, preferences or earlier turns of this dialogue, and before any question is
+    // prepared for a model. One that may be a question instead is asked about first; nothing is read or sent until the editor says.
+    const wishQuestion = el('div'); wishQuestion.className = 'global-agent-install-question attention-note'; wishQuestion.hidden = true;
+    wishQuestion.dataset['globalAgentInstallQuestion'] = ''; wishQuestion.setAttribute('role', 'alert');
+    const closeWishQuestion = (): void => { wishQuestion.hidden = true; wishQuestion.replaceChildren(); };
+    const toCard = (text: string): void => {
+      closeWishQuestion();
+      if (!installCard().request(text)) { fold.open = true; options.setStatus('上一次安装还没有处理完。请先在「安装技能」里完成或取消。', 'error'); return; }
+      fold.open = true; question.value = ''; invalidatePreview();
+      options.setStatus('已转到「安装技能」。先预览，确认后才会保存。');
+    };
+    installWish = (text): boolean => {
+      const wish = readSkillInstallWish(text);
+      if (wish === null) return false;
+      if (wish === 'install') { toCard(text); return true; }
+      const choice = (label: string, key: string, run: () => void): HTMLButtonElement => {
+        const node = el('button', label); node.type = 'button'; node.className = 'btn secondary'; node.dataset['globalAgentInstallChoice'] = key;
+        node.addEventListener('click', run); return node;
+      };
+      const actions = el('div'); actions.className = 'global-agent-actions';
+      actions.append(choice('安装技能', 'install', () => toCard(text)), choice('作为问题发送', 'ask', () => { closeWishQuestion(); if (!ask.disabled) void sendTurn(askInput()); }));
+      wishQuestion.replaceChildren(el('p', '这句话里有 GitHub 地址。你是想安装那里的技能，还是只想问问题？选择之前不会读取 GitHub，也不会发送问题。'), actions);
+      wishQuestion.hidden = false;
+      actions.querySelector<HTMLElement>('button')?.focus();
+      return true;
+    };
+    question.addEventListener('input', closeWishQuestion);
+    main.append(fold, wishQuestion);
   }
   main.append(questionForm);
   const side = el('aside'); side.className = 'global-agent-side';

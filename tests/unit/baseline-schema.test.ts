@@ -165,14 +165,14 @@ describe('storage baseline', () => {
     }
   });
 
-  it.each([117, 118] as const)('rolls back interrupted DDL from %i and retries to the exact fresh shape', revision => {
+  it.each([117, 118, 119] as const)('rolls back interrupted DDL from %i and retries to the exact fresh shape', revision => {
     const db = baseline(revision);
     const fresh = baseline();
     try {
       const before = dump(db);
       const exec = db.exec.bind(db);
       const fault = vi.spyOn(db, 'exec').mockImplementation(sql => {
-        if (sql.includes('CREATE TRIGGER imported_skill_execution_events_transition')) throw new Error('interrupted');
+        if (sql.includes('CREATE TRIGGER imported_skill_retired_grant')) throw new Error('interrupted');
         exec(sql);
       });
       expect(() => upgradeBaselineSchema(db, revision)).toThrow('interrupted');

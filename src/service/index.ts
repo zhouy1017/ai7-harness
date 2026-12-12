@@ -6,6 +6,7 @@ import { driveLaunchedLedgerRun } from './analysis/execution.js';
 import { prepareQuickTask } from './quick-tasks.js';
 import { controlOverviewTasks } from './task-overview.js';
 import { SEARCH_BACKENDS } from './provider/search-backends.js';
+import { createGitHubSkillReader } from './skill-github/reader.js';
 import { refreshModelServiceModels } from './provider/model-discovery.js';
 import { PROVIDER_ROUTE_PROFILES, providerModelsEndpoint } from './provider/deepseek-adapter.js';
 import { modelServiceChannelOf, type ProxyProbeResult } from '../shared/protocol.js';
@@ -846,6 +847,8 @@ async function dispatch(
       return { id: request.id, ok: true, op: request.op, result: store.inspectExemplars(request.input.after) };
     case 'admitReadersReportExemplar':
       return { id: request.id, ok: true, op: request.op, result: store.admitReadersReportExemplar(request.input) };
+    case 'skillLibrary':
+      return { id: request.id, ok: true, op: request.op, result: store.skillLibrary.run(request.input) };
     case 'procedureLibrary':
       return { id: request.id, ok: true, op: request.op, result: store.procedureLibrary(request.input) };
     case 'inspectKnowledgeProcedures':
@@ -2278,6 +2281,7 @@ async function run(): Promise<void> {
     ownersStopped ??= (async () => {
       if (preflightTimer !== undefined) clearInterval(preflightTimer);
       if (backupTimer !== undefined) clearInterval(backupTimer);
+      store?.skillLibrary.stop();
       const backupsStopped = store?.stopScheduledBackups();
       // A database export under way stops as 取消导出 stops it, and leaves no package it was writing (Issue #434 review).
       const exportsStopped = store?.stopDatabaseExports();
@@ -2580,6 +2584,8 @@ async function run(): Promise<void> {
         (reference, route) => { const now = underlyingFlash(); return now?.credentialReference === reference && now.route === route.profile.route && now.model === route.modelProfile.model; },
         () => openedStore.getModelServiceConnections().find(entry => entry.credentialReference === underlyingFlash()?.credentialReference)?.credentialUpdatedAt ?? null,
         () => openedStore.getConfiguredModelRoleBinding('underlying-flash')?.reasoningEffort));
+    // Reading GitHub is the editor's own act (Issue #1772); a launch that may not open a host for one request cannot do it at all.
+    if (launchForm.trustedOperationalScope !== 'development-ci') store.skillLibrary.connect(createGitHubSkillReader({ fetch: proxyAwareFetch(nativeFetch, () => openedStore.getModelServiceProxy()), admitHost: admitTicketHost }));
     if (production !== null || recording) store.useStandardTableFormatter({
       model: () => { const selected = underlyingFlash(); return selected && underlyingOwner.refusal('standards-table-formatting') === null ? selected.route + ' / ' + selected.model : null; },
       format: paragraphs => underlyingOwner.execute(standardsTable, paragraphs, 'standard-table-preview'),

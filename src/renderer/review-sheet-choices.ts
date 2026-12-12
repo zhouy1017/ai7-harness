@@ -39,6 +39,10 @@ export interface SheetState {
   choiceTicket?: number;
   launchPending?: boolean;
   clientCommandId?: string;
+  /** The Skills of this one review (Issue #1772): the choices, the categories they were read for, and what the plan on show says of them. */
+  skills?: import('./components/task-skill-choices.js').TaskSkillChoicesField;
+  skillsFor?: string;
+  skillLines?: { readonly lines: readonly string[]; readonly problem: boolean };
   dismissed: boolean;
   localOptions: LocalCheckOptions;
   houseWordListWanted: boolean;
