@@ -5,7 +5,7 @@ import type { ApplyChangeSuggestionInput, FindingDialogueOperations, ReviewFindi
 import { canonicalJson } from '../analysis/canonical.js';
 import { transact } from '../manuscript/bounded-kernel.js';
 import { requireStore, StoreError, UUID_PATTERN } from '../store-records.js';
-import { appendFindingTurn, findingHistory, readReviewFindingAdoption, readReviewFindingRevision } from './finding-dialogue.js';
+import { appendFindingTurn, findingHistory, marksHeldByRevision, readReviewFindingAdoption, readReviewFindingRevision } from './finding-dialogue.js';
 import { findingContext, unavailable, type FindingContext } from './finding-context.js';
 import { findingMaterial } from './finding-material.js';
 import { parseFindingAnswer, validField } from './finding-contract.js';
@@ -36,6 +36,11 @@ export class FindingOperations {
     return findingContext(this.db, input);
   }
 
+  /** No version of this finding can be adopted any more: it has its own adoption, or a finding sharing its mark adopted a correction. */
+  private adopted({ finding, source: { markId } }: FindingContext): boolean {
+    return readReviewFindingAdoption(this.db, finding) !== null || markId !== null && marksHeldByRevision(this.db, [markId]).has(markId);
+  }
+
   inspect(input: Input<'inspectReviewFindingDialogue'>): ReviewFindingDialogueProjection {
     const card = this.card(input);
     const history = findingHistory(this.db, card.finding);
@@ -46,7 +51,7 @@ export class FindingOperations {
     const { rememberedTarget, rememberUnavailable } = findingMaterial(this.db, card);
     const adoption = readReviewFindingAdoption(this.db, card.finding);
     return { finding: card.finding, turns, revisions: history.revisions.filter(r => page.has(r.turnId)), adoption,
-      rememberedTarget, rememberUnavailable, stale: card.stale, pending: card.pending && !adoption,
+      rememberedTarget, rememberUnavailable, stale: card.stale, pending: card.pending && !this.adopted(card),
       nextTurnOrdinal: after + turns.length < history.turns.length ? after + turns.length : null };
   }
 
@@ -64,7 +69,7 @@ export class FindingOperations {
       return this.inspect({ ...finding, afterTurnOrdinal: prior.ordinal - 1 });
     }
     requireOpen(card);
-    requireStore(!readReviewFindingAdoption(this.db, finding), 'REVIEW_FINDING_ALREADY_ADOPTED', '已采纳一个版本。');
+    requireStore(!this.adopted(card), 'REVIEW_FINDING_ALREADY_ADOPTED', '已采纳一个版本。');
     requireStore(frozen && frozen.scope === 'ordinary-production', 'REVIEW_MODEL_UNAVAILABLE', unavailable);
     const base = basedOnRevisionId === null ? null : readReviewFindingRevision(this.db, finding, basedOnRevisionId);
     requireStore(basedOnRevisionId === null || base, 'REVIEW_REVISION_INVALID', '找不到所选版本。');
@@ -91,7 +96,7 @@ export class FindingOperations {
         const now = this.card(finding);
         return now.pending && !now.stale && now.bookId === card.bookId && now.branchId === card.branchId &&
           now.digest === card.digest && now.frozen?.binding.bindingDigest === frozen.binding.bindingDigest &&
-          !readReviewFindingAdoption(this.db, finding) && current();
+          !this.adopted(now) && current();
       };
       const beforeSend = (stillCurrent?: () => boolean) => {
         execution?.signal.throwIfAborted();
@@ -161,6 +166,7 @@ export class FindingOperations {
       return prior;
     }
     requireOpen(card);
+    requireStore(!this.adopted(card), 'REVIEW_FINDING_ALREADY_ADOPTED', '已采纳一个版本。');
     const revision = revisionId === null ? undefined : readReviewFindingRevision(this.db, card.finding, revisionId);
     requireStore(card.source.markId && card.source.replacement !== null && (revisionId === null || revision?.replacement != null),
       'REVIEW_REVISION_INVALID', '这个版本没有可直接应用的修改建议。');

@@ -650,6 +650,8 @@ export interface ReviewFindingProjection {
   markId: string | null;
   markStatus: 'open' | 'resolved' | 'applied' | 'removed' | 'converted' | null;
   anchorState: 'exact' | 'drifted' | 'detached' | 'anchor-changed';
+  /** Why an open 修改建议 takes no ordinary Apply: a correction was adopted on its mark or one it was converted from, then undone. */
+  originalApplyBlockedByRevision?: true;
   ignoreReason: string | null;
   /**
    * `此结果使用的材料后来被排除` when the finding's category read Series material later excluded (Issue #64, S29b; SER-026):

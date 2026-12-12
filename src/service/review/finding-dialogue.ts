@@ -4,6 +4,7 @@ import type {
   ReviewFindingAdoption, ReviewFindingDialogueTurn, ReviewFindingIdentity, ReviewFindingRevision,
 } from '../../shared/protocol/finding-dialogue.js';
 import { appendOnly } from '../append-only.js';
+import { schemaHas } from '../statement-cache.js';
 
 export const FINDING_DIALOGUE_SCHEMA_SQL = {
   review_finding_dialogue_turns: `CREATE TABLE review_finding_dialogue_turns (
@@ -76,6 +77,21 @@ export function readReviewFindingAdoption(db: DatabaseSync, finding: ReviewFindi
     WHERE review_run_id = ? AND finding_id = ?`).get(finding.reviewRunId, finding.findingId);
   return row === undefined ? null : { ...finding, revisionId: row.revision_id as string | null,
     effectId: String(row.effect_id), recordedAt: String(row.recorded_at) };
+}
+
+/**
+ * Of these marks, the ones whose ordinary Apply `commitFindingAdoption` would refuse: some finding on the mark, or on a mark it was
+ * converted from, adopted a correction. One bounded read for any number of marks, so every surface can say it before the press.
+ * The few corrections ever made drive it; only an adopted one reaches the finding and its mark.
+ */
+export function marksHeldByRevision(db: DatabaseSync, markIds: readonly string[]): ReadonlySet<string> {
+  if (markIds.length === 0 || !schemaHas(db, 'review_finding_adoptions')) return new Set();
+  return new Set(db.prepare(`WITH RECURSIVE lineage(root, mark_id) AS (
+      SELECT value, value FROM json_each(?) UNION SELECT l.root, m.converted_from_mark_id
+      FROM lineage l JOIN editorial_marks m ON m.mark_id = l.mark_id WHERE m.converted_from_mark_id IS NOT NULL)
+    SELECT DISTINCT root FROM lineage WHERE mark_id IN (SELECT f.mark_id FROM review_finding_revisions r
+      CROSS JOIN review_finding_adoptions a USING(review_run_id, finding_id) CROSS JOIN review_findings f USING(review_run_id, finding_id)
+      WHERE a.revision_id = r.revision_id AND f.mark_id IS NOT NULL)`).all(JSON.stringify(markIds)).map(row => String(row.root)));
 }
 
 /** Call beside the governed Apply receipt in the same transaction, for the original or a correction. */

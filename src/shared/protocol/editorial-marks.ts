@@ -76,6 +76,8 @@ export interface EditorialMarkAnchorProjection {
   insertedText: string | null;
   /** Where a 修改建议's Three-way Proposal Conflict stands (Issue #57); `null` for a mark that has none. */
   conflict: ProposalConflictState | null;
+  /** As on `ReviewFindingProjection`: this open 修改建议 takes no ordinary Apply. */
+  originalApplyBlockedByRevision?: true;
 }
 
 /** One basis a mark or a suggestion rests on: a labelled place in the manuscript, quoted exactly. */
@@ -120,6 +122,8 @@ export interface EditorialMarkCardProjection {
   categoryLabel: string;
   kind: EditorialMarkKind;
   status: EditorialMarkStatus;
+  /** As on `ReviewFindingProjection`: this open 修改建议 takes no ordinary Apply. */
+  originalApplyBlockedByRevision?: true;
   anchorState: 'exact' | 'drifted' | 'detached';
   highlightColor: PersonalHighlightColor | null;
   blockId: string;
@@ -427,6 +431,8 @@ export interface ProposalNavigatorItem {
   decisionId: string | null;
   disposition: ProposalItemDisposition | null;
   appliedRevisionId: string | null;
+  /** As on `ReviewFindingProjection`: an accepted draft on this item reads as none, and it takes no new one. */
+  originalApplyBlockedByRevision?: true;
 }
 
 export interface ProposalDecisionProjection {
