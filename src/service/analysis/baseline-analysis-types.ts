@@ -46,6 +46,7 @@ import type { OrdinaryProductionAllowedBinding } from '../launch-policy.js';
 import type { AnalysisReductionResult } from './kind-definition.js';
 import type { CrossUnitOutcome } from './reducers.js';
 import type { AssuranceSampleDraw } from './assurance-sampling-contract.js';
+import type { WebAccessChoice } from '../provider/web-access.js';
 import { CARRIED_STAGES, MODEL_SERVICE_SETUP_REQUIRED } from './run-state.js';
 
 export type SqlRow = Record<string, SQLOutputValue>;
@@ -399,6 +400,8 @@ export interface ExecutionPlanFacts {
   readonly selectedPolicyIdentity?: SelectedPolicyIdentity;
   readonly localFixtureProfile?: LocalFixtureProfile;
   readonly localFixtureRuntime?: LocalFixtureRuntimeContext;
+  /** Where search and page reading come from (ADR 0110, policy v39); absent in every earlier plan. */
+  readonly webAccess?: WebAccessChoice;
   readonly webToolsBackend?: FrozenWebToolsBackend; readonly webToolsFallback?: FrozenWebToolsFallback;
   readonly searchCredentialReference?: string;
   readonly bookId: string;

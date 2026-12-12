@@ -1550,7 +1550,7 @@ export function curationEnvelope(host: EditorialLearningStoreHost, budget: Learn
   const flash = launch.learningBinding ? launch.learningBinding('underlying-flash') : launch.live;
   const recording = launch.operationalScope === 'developer-live' && launch.liveForKind !== undefined;
   if (live === null || flash === null || identity === null ||
-      (!recording && (live.scope !== 'ordinary-production' || flash.scope !== 'ordinary-production' || !['v36', 'v37', 'v38'].includes(identity.providerProcessingVersion))) ||
+      (!recording && (live.scope !== 'ordinary-production' || flash.scope !== 'ordinary-production' || !['v36', 'v37', 'v38', 'v39'].includes(identity.providerProcessingVersion))) ||
       learningCurationRule(policy, live) === null || learningCurationRule(policy, flash, 'learning-sample-tidying') === null) return null;
   const pin = (role: typeof live): EnabledLearningEnvelope['binding'] => ({ route: role.route, model: role.model, endpoint: role.endpoint,
     credentialSlot: role.credentialSlot, credentialReference: role.credentialReference,

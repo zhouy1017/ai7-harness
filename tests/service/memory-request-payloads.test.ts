@@ -23,7 +23,7 @@ import { AUTHORED_POLISH_ANSWER, polishSelectionOf } from '../support/fast-role.
 import { SCOPED_EDIT_AUTHORED_ANSWER, SCOPED_EDIT_JOURNEY_INSTRUCTION, scopedEditJourneyInput } from '../support/scoped-edit.js';
 import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
 
-// 编辑记忆 S3 (#1768, ADR 0109 §3) over the real store, v38 policy, owners and gates: each assertion reads the body handed to the
+// 编辑记忆 S3 (#1768, ADR 0109 §3) over the real store, v39 policy, owners and gates: each assertion reads the body handed to the
 // synthetic transport. The rules are synthetic, the Book is the admitted sample1, and nothing reaches a provider.
 
 type Rule = Partial<Pick<BackgroundLearningMemoryVersion, 'conditions' | 'exceptions' | 'editorialDimension' | 'scope'>>;
@@ -58,7 +58,7 @@ async function transport(_url: string, init: { body: string }): Promise<Response
 /** The memory lines of one captured request, as its system instruction carries them. */
 const memoryLines = (body: string) => (JSON.parse(body) as { messages: Array<{ content: string }> }).messages[0]!.content.split('\n').filter((line) => line.startsWith('- ['));
 
-/** The v38 launch with both learning roles on the first route; `fast` gives 润色 another channel and model. */
+/** The v39 launch with both learning roles on the first route; `fast` gives 润色 another channel and model. */
 function bindLaunch(fast?: { route: 'deepseek-open-platform'; model: string }): void {
   const connection = store.getModelServiceRouteConnection(allowed.route) ?? store.saveModelServiceConnection('合成记忆请求连接', null, 'ready', allowed.route);
   store.selectModelServiceRoute(allowed.route);
@@ -115,7 +115,7 @@ beforeEach(async () => {
   store.flushJournalEdit({ clientEditId: randomUUID(), manuscriptId: book.manuscriptId, branchId: book.branchId, baseRevisionId: view.revisionId, blockId: view.blocks[0]!.blockId,
     windowStartBlockId: view.blocks[0]!.blockId, baseBlockDigest: view.blocks[0]!.digest, expectedJournalSequence: view.journalSequence, fromGrapheme: 0, toGrapheme: 0, insertText: '校' });
   const signal = store.inspectEditorialLearning({ signalOffset: 0, itemOffset: 0 }).signals.find(({ kind }) => kind === 'manual-edit-journal')!;
-  synthesisRunId = new BackgroundLearning(host(), ['v38']).start(({ entryId }) => host().baselineAnalysis.startCuration(
+  synthesisRunId = new BackgroundLearning(host(), ['v39']).start(({ entryId }) => host().baselineAnalysis.startCuration(
     store.prepareLearningCuration(book.bookId, [signal.signalId]), { entryId, envelope: curationEnvelope(host(), budget)! }).runRecordId, Date.now() + 25 * 3_600_000)!;
   store.backgroundLearning.recover();
 });

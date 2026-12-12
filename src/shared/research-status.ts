@@ -44,7 +44,7 @@ export function researchDecisionLine(
 }
 
 /** Tool execution is disclosed separately from whether a finding is supported by retained evidence. */
-export function researchStatusLine(report: Pick<RunReportProjection, 'webToolsBackend' | 'usagePerStage' | 'classification' | 'failures'>): string {
+export function researchStatusLine(report: Pick<RunReportProjection, 'webToolsBackend' | 'usagePerStage' | 'classification' | 'failures' | 'nativeWeb'>): string {
   const backend = report.webToolsBackend;
   if (backend === undefined) return '未联网核查';
   const usage = report.usagePerStage['platform-tools'];
@@ -61,6 +61,11 @@ export function researchStatusLine(report: Pick<RunReportProjection, 'webToolsBa
       ((usage.refusedSearchCalls ?? 0) > 0 ? '检索调用被拒绝' : '运行未完成');
     return `联网核查未完成${suffix} · ${reason}`;
   }
+  // The model's own search (ADR 0110): what the provider reported decides, so a failed search never reads as a finished check.
+  const own = report.nativeWeb?.search.source === 'model-native' ? report.nativeWeb.search.state : null;
+  if (own === 'failed' || own === 'unfinished') return `联网核查未完成${suffix} · 模型自带的联网搜索没有成功`;
+  if (own === 'partly-failed') return `联网核查未完成${suffix} · 检索 ${calls} 次 · 部分搜索没有成功`;
+  if (own === 'no-results') return `联网核查已完成${suffix} · 检索 ${calls} 次 · 没有找到结果`;
   if (calls === 0) return `未联网核查${suffix} · 本次运行未执行检索`;
   return `联网核查已完成${suffix} · 检索 ${calls} 次 · 事实结论仍需核对来源`;
 }

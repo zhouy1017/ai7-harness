@@ -40,9 +40,9 @@ export function learningCurationRule(policy: LaunchPolicyProjection | undefined,
   const rule = rules.length === 1 ? rules[0]! : null;
   const envelope = rule?.enabledLearningEnvelope;
   return envelope?.disableStopsLaterDispatchAndUse === true && envelope.missingStaleRevokedOrExceededResult === 'refuse' &&
-    envelope.extraPerPassClickRequired === false && rule !== null && (policy.providerProcessing.version !== 'v38' ||
-      policy.selectedPolicyIdentity?.providerProcessingVersion === 'v38' && rule.backgroundOrigin === true &&
-      rule.webSearchToolAllowed === false && rule.platformTools == null && rule.materialReferencesAllowed === false &&
+    envelope.extraPerPassClickRequired === false && rule !== null && ((policy.providerProcessing.version !== 'v38' && policy.providerProcessing.version !== 'v39') ||
+      policy.selectedPolicyIdentity?.providerProcessingVersion === policy.providerProcessing.version && rule.backgroundOrigin === true &&
+      rule.webSearchToolAllowed === false && rule.platformTools == null && rule.nativeWeb === undefined && rule.materialReferencesAllowed === false &&
       rule.outboundDataCategories.every(category => (kind === 'learning-curation'
         ? ['public-or-synthetic','editorial-learning-example','house-review-preference-excerpt'] : ['qualified-learning-example-bundle']).includes(category)) &&
       policy.providerProcessing.authorizedLiveTransmissionCount === 'bounded-by-run' &&
