@@ -417,7 +417,7 @@ export class ImportedSkills {
    * Where kept content goes: the Skill an identical snapshot already belongs to — exact content is one snapshot, of one Skill —
    * else the Skill first kept from this source, else a new one; and the working revision already holding it, if any.
    */
-  #placement(acquired: AcquiredSkillPackage): Placement {
+  #placement(acquired: Pick<AcquiredSkillPackage, 'sourcePath' | 'contentSha256'>): Placement {
     const existing = this.db.prepare('SELECT * FROM imported_skill_snapshots WHERE content_sha256 = ?').get(acquired.contentSha256) as Row | undefined;
     const sourceKey = sourceKeyOf(acquired.sourcePath);
     const identity = this.db.prepare('SELECT * FROM imported_skills WHERE source_key = ?').get(sourceKey) as Row | undefined;
@@ -439,7 +439,7 @@ export class ImportedSkills {
   }
 
   /** A read: what keeping this package would meet, by its source and its exact bytes and never by the version its manifest claims. */
-  standing(acquired: AcquiredSkillPackage): SkillStanding {
+  standing(acquired: Pick<AcquiredSkillPackage, 'sourcePath' | 'contentSha256'>): SkillStanding {
     const { existing, identity, skillId } = this.#placement(acquired);
     if (skillId === null) return { relation: 'new', skillId, revisionId: null, selectionSequence: 0, recorded: null };
     const current = this.currentRevisionId(skillId);

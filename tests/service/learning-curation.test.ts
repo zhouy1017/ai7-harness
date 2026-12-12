@@ -267,11 +267,13 @@ describe('enabled learning curation through real Task/Run, DSH and final gate', 
   });
 });
 
-describe('a learning authorization given under the earlier policy (v38)', () => {
-  /** The last v38 service records the editor's authorization and one edit; this version then opens the same store. */
+describe.each([
+  ['v38', 'abe106ba3788e99ac83d9058776dceb640f5be49'],
+  ['v39', '8c53298114851800f94f094a0d16cf11841ce8b1'],
+] as const)('a learning authorization given under the earlier policy (%s)', (version, revision) => {
   async function authorizedEarlier(authorize: () => void): Promise<void> {
     await owner.dispose(); store.markCleanShutdown(); store.close();
-    const earlier = await legacyFixtureService(roots.dataRoot, roots.codeRoot, 'abe106ba3788e99ac83d9058776dceb640f5be49');
+    const earlier = await legacyFixtureService(roots.dataRoot, roots.codeRoot, revision);
     store = await earlier.EditorialStore.open(roots.dataRoot, earlier.checkout) as unknown as EditorialStore;
     bind((_root, ...args) => earlier.resolveSourceCheckoutLaunchPolicySync(earlier.checkout, ...args));
     authorize(); edit();
@@ -286,10 +288,10 @@ describe('a learning authorization given under the earlier policy (v38)', () => 
     await run();
     expect(sent).toEqual([]);
     const { curation } = inspect();
-    expect(curation).toMatchObject({ available: true, envelope: { policy: { providerProcessingVersion: 'v38' } }, passesUsed: 0, reservedTokens: 0 });
+    expect(curation).toMatchObject({ available: true, envelope: { policy: { providerProcessingVersion: version } }, passesUsed: 0, reservedTokens: 0 });
     expect(curation!.offerDigest).toMatch(/^[0-9a-f]{64}$/);
     enable(); await run();
-    expect(inspect().curation).toMatchObject({ envelope: { policy: { providerProcessingVersion: 'v39' } }, passesUsed: 1 });
+    expect(inspect().curation).toMatchObject({ envelope: { policy: { providerProcessingVersion: 'v40' } }, passesUsed: 1 });
     expect(sent).toHaveLength(2);
     const prompt = sent[1]!.messages.filter((entry) => entry.role === 'system').map((entry) => entry.content).join('\n');
     expect(prompt).not.toMatch(/标题不超过|160/);

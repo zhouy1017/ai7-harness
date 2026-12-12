@@ -2584,7 +2584,7 @@ async function run(): Promise<void> {
         (reference, route) => { const now = underlyingFlash(); return now?.credentialReference === reference && now.route === route.profile.route && now.model === route.modelProfile.model; },
         () => openedStore.getModelServiceConnections().find(entry => entry.credentialReference === underlyingFlash()?.credentialReference)?.credentialUpdatedAt ?? null,
         () => openedStore.getConfiguredModelRoleBinding('underlying-flash')?.reasoningEffort));
-    // Reading GitHub is the editor's own act (Issue #1772); a launch that may not open a host for one request cannot do it at all.
+    store.skillLibrary.connectModel(fastRoleOwner);
     if (launchForm.trustedOperationalScope !== 'development-ci') store.skillLibrary.connect(createGitHubSkillReader({ fetch: proxyAwareFetch(nativeFetch, () => openedStore.getModelServiceProxy()), admitHost: admitTicketHost }));
     if (production !== null || recording) store.useStandardTableFormatter({
       model: () => { const selected = underlyingFlash(); return selected && underlyingOwner.refusal('standards-table-formatting') === null ? selected.route + ' / ' + selected.model : null; },

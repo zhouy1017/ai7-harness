@@ -910,6 +910,48 @@
       }
     },
     {
+      "ruleId": "ordinary-production-skill-writing",
+      "taskKinds": [
+        "skill-writing"
+      ],
+      "modelRole": "Fast Interaction Role",
+      "outboundDataCategories": [
+        "editor-selected-skill-text"
+      ],
+      "crossUnitSynthesisAllowed": false,
+      "materialReferencesAllowed": false,
+      "editorialDeliverablesAllowed": false,
+      "clarificationQuestionAllowed": false,
+      "clarificationTimeoutHours": null,
+      "backgroundOrigin": false,
+      "matchingActiveDefaultExecutionRuleAllowed": false,
+      "webSearchToolAllowed": false,
+      "platformTools": null,
+      "localTools": 1,
+      "sourceTranslationAllowed": false
+    },
+    {
+      "ruleId": "ordinary-production-skill-label-translation",
+      "taskKinds": [
+        "skill-label-translation"
+      ],
+      "modelRole": "Fast Interaction Role",
+      "outboundDataCategories": [
+        "github-skill-labels"
+      ],
+      "crossUnitSynthesisAllowed": false,
+      "materialReferencesAllowed": false,
+      "editorialDeliverablesAllowed": false,
+      "clarificationQuestionAllowed": false,
+      "clarificationTimeoutHours": null,
+      "backgroundOrigin": false,
+      "matchingActiveDefaultExecutionRuleAllowed": false,
+      "webSearchToolAllowed": false,
+      "platformTools": null,
+      "localTools": 1,
+      "sourceTranslationAllowed": false
+    },
+    {
       "ruleId": "ordinary-production-model-connection-test",
       "taskKinds": [
         "model-connection-test"

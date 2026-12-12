@@ -1,6 +1,6 @@
 import type { SkillCompatibilityView } from '../../shared/protocol/skill-library.js';
 import type { SkillWritingDisclosure, SkillWritingRequest, SkillWritingResult } from '../../shared/protocol/skill-writing.js';
-import { sha256Hex } from '../analysis/canonical.js';
+import { canonicalJson, sha256Hex } from '../analysis/canonical.js';
 import { assessSkillText, HIDDEN } from '../imported-skill-compatibility.js';
 import { ImportedSkillError, requireSkill } from '../imported-skills.js';
 import { reconcileFiles } from '../imported-skill-updates.js';
@@ -97,7 +97,7 @@ export class SkillWriting {
   #read(target: SkillWritingRequest['target']): { readonly entries: readonly SkillTextEntry[] | null; readonly leftOut: readonly string[]; readonly selection: number | null } {
     const { skills } = this.author;
     if (target.kind === 'new') return { entries: null, leftOut: [], selection: null };
-    this.#requireOwnWords(target);
+    this.requireOwnWords(target);
     if (target.kind === 'draft') return { entries: entriesOf(this.author.open(target).draft.files), leftOut: [], selection: null };
     const { skillId, revisionId, workingFiles } = skills.revision(target.revisionId);
     skills.requireLive(skillId);
@@ -112,7 +112,7 @@ export class SkillWriting {
    * made from one. A learning grant is no authority for it, and this owner has none to take; only an explicit one for exactly this
    * request could lift the refusal.
    */
-  #requireOwnWords(target: Exclude<SkillWritingRequest['target'], { readonly kind: 'new' }>): void {
+  requireOwnWords(target: Exclude<SkillWritingRequest['target'], { readonly kind: 'new' }>): void {
     const { author } = this;
     const seen = new Set<string>();
     const drafts = target.kind === 'draft' ? [author.open(target).draft] : [];
@@ -143,6 +143,12 @@ export class SkillWriting {
     if (!readsAsChinese(base.body) || !readsAsChinese(description)) foreign.unshift(base.skillPath);
     requireSkill(foreign.length > 0, 'SKILL_ALREADY_CHINESE', '这个技能的文字已经是中文。');
     return new Set(foreign);
+  }
+
+  reviewDigest(prepared: PreparedSkillWriting, recipient: string): string {
+    const { request, selection } = this.#pending.get(prepared)!;
+    const { messageDigest, disclosure, promptContractDigest, budget } = prepared;
+    return sha256Hex(canonicalJson({ recipient, request, selection, messageDigest, disclosure, promptContractDigest, budget }));
   }
 
   /** Forget a request that will not be sent. */
@@ -189,7 +195,7 @@ export class SkillWriting {
     const change = request.task === 'translate' ? 'translate' : 'revise';
     return author.skills.transaction(() => {
       if (target.kind === 'new') return author.start({ entries });
-      this.#requireOwnWords(target);
+      this.requireOwnWords(target);
       if (target.kind === 'draft') {
         author.open(target);
         return author.revise(target, change, entries);
