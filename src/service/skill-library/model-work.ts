@@ -8,7 +8,8 @@ import type { SkillWriting, SkillModelAnswer } from './writing.js';
 
 type Command = SkillLibraryCommand<'writing' | 'translate-labels'>;
 type Result = SkillLibraryActions[Command['action']]['output'];
-type Pending = { id: string; controller: AbortController; settle?: () => Result };
+type Pending = { id: string; end: (timeout: boolean) => void; settle?: () => Result };
+type Ended = Extract<Result, { status: 'cancelled' | 'not-answered' }>;
 const moved = (): Result => ({ status: 'review-required', message: '技能、要求或模型服务有变化，请重新查看后确认。' });
 const unavailable = (): Result => ({ status: 'not-answered', outcomeUnknown: false, message: '模型服务不可用，可以手动编辑或安装。' });
 
@@ -16,18 +17,24 @@ const unavailable = (): Result => ({ status: 'not-answered', outcomeUnknown: fal
 export class SkillModelWork {
   owner?: FastRoleExecutionOwner;
   #work: Pending | undefined;
-  readonly #used = new Set<string>();
+  // Recent work IDs reject duplicate submissions. Keep no packets, drafts or model text after collection or expiry.
+  readonly #recent = new Map<string, Ended | null>();
 
-  has(id: string): boolean { return this.#used.has(id); }
-  stop(): void { this.#work?.controller.abort(); this.#work = undefined; }
+  has(id: string): boolean { return this.#recent.has(id); }
+  stop(): void { this.#work?.end(false); }
   cancel(id: string) {
     if (this.#work?.id !== id) return undefined;
-    this.#work.controller.abort();
+    this.#work.end(false);
     return { cancelled: true };
   }
   wait(id: string): Result | SkillLibraryWorking | undefined {
     const work = this.#work;
-    if (!work || work.id !== id) return this.has(id) ? { status: 'cancelled', message: '请求已结束。' } : undefined;
+    if (!work || work.id !== id) {
+      const ended = this.#recent.get(id);
+      if (ended === undefined) return undefined;
+      this.#recent.set(id, null);
+      return ended ?? { status: 'cancelled', message: '请求已结束。' };
+    }
     if (!work.settle) return { status: 'working', workId: id };
     this.#work = undefined;
     return work.settle();
@@ -44,7 +51,6 @@ export class SkillModelWork {
 
   start(writing: SkillWriting, github: GitHubSkillInstallations | null, command: Command): Result | SkillLibraryWorking {
     const { workId } = command;
-    if (this.#work?.controller.signal.aborted) this.#work = undefined;
     requireSkill(!this.#work && !this.has(workId), 'SKILL_WORK_BUSY', '请等待上次请求结束，并使用新的请求编号。');
     const label = (id: string) => github?.currentLabel(id, revisionId => writing.requireOwnWords({ kind: 'edit', revisionId }));
     const labels = (input: SkillLibraryCommand<'translate-labels'>) => prepareSkillLabels(input.items.map(item => {
@@ -74,21 +80,38 @@ export class SkillModelWork {
         return labels(command)?.messageDigest === packet.messageDigest;
       } catch { return false; }
     };
-    const work: Pending = { id: workId, controller: new AbortController() };
-    const { signal } = work.controller;
-    this.#work = work;
-    this.#used.add(workId);
-    signal.addEventListener('abort', release, { once: true });
-    const deadline = setTimeout(() => work.controller.abort(), 5 * 60_000);
-    deadline.unref();
+    const controller = new AbortController();
+    const { signal } = controller;
     let sent = false;
-    const collect = (answer: SkillModelAnswer, usage: FastRoleProvenance['usage']) => {
+    let usage: FastRoleProvenance['usage'] = null;
+    let uncertain = false;
+    const work: Pending = { id: workId, end: timeout => {
+      if (this.#work !== work) return;
+      this.#work = undefined;
       clearTimeout(deadline);
-      signal.removeEventListener('abort', release);
-      if (!sent || signal.aborted) release();
+      const outcomeUnknown = sent && (!work.settle || uncertain);
+      const note = outcomeUnknown ? '请求可能已计入用量，不会自动重发。' : '';
+      this.#recent.set(workId, timeout
+        ? { status: 'not-answered', usage, outcomeUnknown, message: '请求超时，没有改动任何内容。' + note }
+        : { status: 'cancelled', usage, outcomeUnknown, message: '已取消，没有改动任何内容。' + note });
+      delete work.settle;
+      release();
+      controller.abort();
+    } };
+    this.#work = work;
+    this.#recent.set(workId, null);
+    if (this.#recent.size > 128) this.#recent.delete(this.#recent.keys().next().value!);
+    // The deadline covers collection too. Main may disappear while the answer is waiting.
+    const deadline = setTimeout(() => work.end(true), 5 * 60_000);
+    deadline.unref();
+    const collect = (answer: SkillModelAnswer, reported: FastRoleProvenance['usage']) => {
+      if (this.#work !== work) return;
+      usage = reported;
+      uncertain = answer.kind === 'failed' && answer.outcomeUnknown;
+      if (!sent) release();
       work.settle = () => {
+        clearTimeout(deadline);
         try {
-          if (signal.aborted) return { status: 'cancelled', usage, message: sent ? '已取消，请求可能已计入用量。' : '已取消。' };
           if ('disclosure' in packet && (!sent || answer.kind === 'answered') && !current()) return { ...moved(), usage };
           if (!sent) return { ...unavailable(), usage };
           if ('disclosure' in packet) return { ...writing.settle(packet, answer, signal), usage };

@@ -514,6 +514,12 @@ export class UnderlyingFlashService {
               const check = skillSend;
               skillSend = undefined;
               try { check(); } catch (error) { throw modelRequestNotSent(init, error); }
+              // Let the harness close the permit even when the transport ignores abort. A late response has no consumer.
+              const stopped = Promise.withResolvers<never>();
+              const abort = () => stopped.reject(signal.reason);
+              signal.addEventListener('abort', abort, { once: true });
+              try { return await Promise.race([nativeFetch(url, init), stopped.promise]); }
+              finally { signal.removeEventListener('abort', abort); }
             }
             if (kind.kindId === FINDING_TASK) this.#deps.findingBeforeSend!();
             return nativeFetch(url, init);

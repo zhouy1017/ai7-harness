@@ -76,7 +76,7 @@ export type SkillWritingResult =
   | { readonly status: 'blocked'; readonly reason: string }
   /** The draft, the Skill or its current version moved on while the answer was on its way. */
   | SkillReviewRequired
-  | { readonly status: 'cancelled'; readonly message: string }
+  | { readonly status: 'cancelled'; readonly outcomeUnknown?: boolean; readonly message: string }
   /** `outcomeUnknown`: the request may have been sent and counted. Only the editor can ask again. */
   | { readonly status: 'not-answered'; readonly outcomeUnknown: boolean; readonly message: string }
   | { readonly status: 'unusable-answer'; readonly message: string };
