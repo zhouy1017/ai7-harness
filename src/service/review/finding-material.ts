@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { LearningEventObservation, LearningOriginalReference } from '../../shared/protocol.js';
 import { canonicalRecord } from '../analysis/canonical.js';
-import { DecisionFeedbackLedger } from '../decision-feedback.js';
+import { decisionReferences } from '../learning/material-sources.js';
 import { LearningEligibilityLedger } from '../learning-eligibility.js';
 import { EditorialLearningLedger } from '../learning/ledger.js';
 import { readLearningMaterialEvent, recordLearningMaterialEvent } from '../learning/material-events.js';
@@ -12,22 +12,13 @@ function reference(kind: LearningOriginalReference['kind'], id: string, value: u
   return { kind, id, sha256: canonicalRecord(value).digest };
 }
 
-function decisionOf(db: DatabaseSync, card: FindingContext): LearningEventObservation['finalDecision'] {
-  const ignored = db.prepare(`SELECT disposition_id,sha256 FROM review_finding_dispositions
-    WHERE review_run_id=? AND finding_id=? ORDER BY ordinal DESC LIMIT 1`).get(card.finding.reviewRunId, card.finding.findingId);
-  if (ignored) {
-    const decision = { kind: 'review-disposition', id: String(ignored.disposition_id), sha256: String(ignored.sha256) } as const;
-    return { kind: 'ignored', decision, reason: decision };
-  }
-  const row = db.prepare(`SELECT d.*,r.reason,r.reason_source FROM proposal_change_items i JOIN proposal_item_decisions d USING(item_id)
-    LEFT JOIN proposal_decision_reasons r USING(decision_id) WHERE i.mark_id=? ORDER BY d.ordinal DESC LIMIT 1`).get(card.source.markId);
-  if (!row || !(row.disposition === 'accepted' || row.disposition === 'accepted-with-edit' || row.disposition === 'rejected')) return null;
-  const id = String(row.decision_id);
-  const standing = new DecisionFeedbackLedger(db).standing(id, typeof row.reason === 'string'
-    ? { reason: row.reason, source: row.reason_source as 'reason-field' | 'suggested' | 'free-text' } : null);
-  const feedback = db.prepare('SELECT feedback_id FROM proposal_decision_feedback WHERE decision_id=? ORDER BY ordinal DESC LIMIT 1').get(id);
-  return { kind: row.disposition, decision: reference('proposal-decision', id, row),
-    reason: standing.reason === null ? null : reference('decision-feedback', String(feedback?.feedback_id ?? id), standing.reason) };
+// Restate only an admitted decision. Later card actions must never recover a reversed Apply,
+// a decision made with collection off or a keep-current conflict from the raw proposal rows.
+function decisionOf(db: DatabaseSync, learning: EditorialLearningLedger, prior: LearningEventObservation['finalDecision']) {
+  if (!prior || prior.kind === 'ignored') return prior;
+  const id = prior.decision.id;
+  const refs = learning.decisionMaterial(id) && decisionReferences(db, id);
+  return refs ? { kind: prior.kind, ...refs } : null;
 }
 
 export function findingMaterial(db: DatabaseSync, card: FindingContext) {
@@ -35,7 +26,8 @@ export function findingMaterial(db: DatabaseSync, card: FindingContext) {
   const key = canonicalRecord(identity).digest;
   const prior = readLearningMaterialEvent(db, key)?.version;
   const rememberedTarget = prior?.explicitIntent?.kind === 'button' ? prior.explicitIntent.target : null;
-  const controls = new EditorialLearningLedger(db).wordImportControlPins(card.bookId);
+  const learning = new EditorialLearningLedger(db);
+  const controls = learning.wordImportControlPins(card.bookId);
   const materials = prior?.materials ?? [{ materialKey: 'review-finding:' + card.finding.reviewRunId + '/' + card.finding.findingId,
     materialDigest: card.digest }];
   const eligibility = new LearningEligibilityLedger(db);
@@ -64,7 +56,7 @@ export function findingMaterial(db: DatabaseSync, card: FindingContext) {
     if (adoption) originals.push(reference('apply-effect', adoption.effectId, adoption));
     return recordLearningMaterialEvent(db, { identity, bookId: card.bookId, businessTaskId: card.frozen.taskId,
       operationalScope: card.frozen.scope, editorialDimension: card.source.categoryId, recordedAt: new Date().toISOString(),
-      materials, originals, finalDecision: decisionOf(db, card),
+      materials, originals, finalDecision: decisionOf(db, learning, prior?.finalDecision ?? null),
       explicitIntent: target ? { kind: 'button', target } : prior?.explicitIntent ?? null }).state;
   } };
 }

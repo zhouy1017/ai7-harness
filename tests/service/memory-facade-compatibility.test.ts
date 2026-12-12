@@ -100,6 +100,15 @@ it('pins distinct memory read order and transaction placement (#1498)', () => {
   const [head, base] = [split(actual.timing), split(expected.timing)];
   expect(base.open).toHaveLength(8);
   expect(head.open).toEqual(base.open.slice(2));
-  expect(head.after).toEqual(base.after);
-  expect(digest(head.curation)).toBe('96392aa298a8b8339bb876a2cd9a2be5f3c714db8b63314b3b692036e253588c');
+  // Each writer's capture or control is now followed, in its own transaction, by the event intake's read of the controls (#1768 S1).
+  const intake: string[] = [];
+  let at = 0;
+  head.after.forEach((point, index) => {
+    if (point === base.after[at]) at += 1;
+    else intake.push(`${(JSON.parse(head.after[index - 1]!) as { operation: string }).operation} > ${point.replace(/"surface":"[^"]+",/u, '')}`);
+  });
+  expect(at).toBe(base.after.length);
+  expect(intake).toEqual(Array(8).fill('INSERT > {"operation":"SELECT","table":"editorial_learning_controls","inTransaction":true}'));
+  // Excluding a material reads the controls once as before, now after its signal: the read belongs to the events it suspends.
+  expect(digest(head.curation)).toBe('5194b69b5f2aa3c3c4d27baf862438f994ef488a7b31d0cf1db62c4c3397bb32');
 });

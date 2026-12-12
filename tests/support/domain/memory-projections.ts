@@ -23,6 +23,11 @@ export const MEMORY_SOURCE_PROJECTION_SQL = {
   kind TEXT NOT NULL,
   PRIMARY KEY (task_intent_id)
 ) STRICT`,
+  analysis_run_records: `CREATE TABLE analysis_run_records (
+  run_record_id TEXT NOT NULL,
+  task_intent_id TEXT NOT NULL,
+  PRIMARY KEY (run_record_id)
+) STRICT`,
   editorial_marks: `CREATE TABLE editorial_marks (
   mark_id TEXT NOT NULL,
   book_id TEXT NOT NULL,
@@ -35,6 +40,7 @@ export const MEMORY_SOURCE_PROJECTION_SQL = {
   source_label TEXT,
   from_grapheme INTEGER NOT NULL,
   to_grapheme INTEGER NOT NULL,
+  converted_from_mark_id TEXT,
   PRIMARY KEY (mark_id),
   UNIQUE (branch_id, block_id, mark_id)
 ) STRICT`,

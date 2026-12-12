@@ -595,6 +595,7 @@ export class ProposalConflictStore {
           ? this.#marks.rejectForConflict({ manuscriptId: read.manuscriptId, branchId: read.branchId }, read.markId, KEEP_CURRENT_REASON, createdAt)
           : null;
         this.#appendOutcome(read, 'keep-current', { decisionId, newMarkId: null, draftId: null }, createdAt);
+        if (decisionId !== null) this.#marks.captureConflictRejection(decisionId);
         return { markId: read.markId, outcome: 'keep-current', newMarkId: null, blockId: read.blockId, recordedAt: createdAt };
       }
       requireConflict(!targetDeleted(read), 'PROPOSAL_CONFLICT_TARGET_DELETED', '原文已被删去，不能在原处生成新版本；可选「保留当前稿件」或「暂不处理」。');

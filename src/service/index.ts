@@ -213,7 +213,7 @@ async function dispatch(
     case 'adoptReviewFindingRevision':
       return { id: request.id, ok: true, op: request.op, result: store.findingDialogue.adopt(request.input) };
   }
-  if (isLearningFoundationOperation(request.op)) {
+  if (request.op !== 'inspectLearningQueue' && request.op !== 'authorizeBackgroundLearning' && isLearningFoundationOperation(request.op)) {
     throw new StoreErrorClass(LEARNING_OPERATION_UNAVAILABLE, '此操作暂不可用。');
   }
   const role = taskEffortRole(request.op);
@@ -957,6 +957,10 @@ async function dispatch(
       return { id: request.id, ok: true, op: request.op, result: await store.inspectWordTrackedEditSample(request.input) };
     case 'recordLearningReasonAsk':
       return { id: request.id, ok: true, op: request.op, result: store.recordLearningReasonAsk(request.input, request.input.frequency) };
+    case 'inspectLearningQueue':
+      return { id: request.id, ok: true, op: request.op, result: store.backgroundLearning.inspect() };
+    case 'authorizeBackgroundLearning':
+      return { id: request.id, ok: true, op: request.op, result: store.backgroundLearning.authorize(request.input) };
     case 'changeEditorialLearning':
       return { id: request.id, ok: true, op: request.op, result: store.changeEditorialLearning(request.input) };
     case 'createEditorialMemory':
@@ -2454,6 +2458,11 @@ async function run(): Promise<void> {
     // finished by the owner, sending nothing.
     const reconciled = store.reconcileStoppedBaselineAnalysisRuns();
     store.baselineAnalysisLedger.reconcileCuration();
+    try {
+      store.backgroundLearning.recover();
+    } catch {
+      // The pass stays in flight in the queue, so no other starts; 学习设置 reports the damaged record.
+    }
     for (const runRecordId of reconciled.cancelling) {
       try {
         analysisExecution.cancelRun(runRecordId, store.baselineAnalysisLedger);

@@ -457,7 +457,7 @@ export function recordReviewFindingDisposition(host: ReviewOperationsHost,
   return host.reviewCall(() => {
     host.transaction(host.authority, () => {
       host.reviewRuns.ignoreFinding(bookId, reviewRunId, findingId, reason);
-      host.memoryFacade().captureIgnoredFinding(bookId, reviewRunId, findingId);
+      host.memoryFacade().captureIgnoredFinding(bookId, reviewRunId, findingId, host.baselineAnalysis.launch.operationalScope);
     });
     return host.reviewRuns.workspace(bookId, reviewRunId, progress);
   });
