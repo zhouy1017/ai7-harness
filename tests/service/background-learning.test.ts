@@ -4,6 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { ORDINARY_PRODUCTION_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
 import { curationEnvelope } from '../../src/service/house-review-preference.js';
+import { assess, evidenceFor } from '../../src/service/learning/governance.js';
+import { resolveObservation } from '../../src/service/learning/synthesis-sources.js';
 import { BackgroundLearning } from '../../src/service/learning/background-operations.js';
 import { readLearningEventProcessing, readLearningMaterialEvent } from '../../src/service/learning/material-events.js';
 import { EditorialStore } from '../../src/service/store.js';
@@ -59,13 +61,13 @@ function edit(text: string, index = 0, at = 0): void {
     blockId: blocks[index]!.blockId, windowStartBlockId: blocks[0]!.blockId, baseBlockDigest: blocks[index]!.digest,
     expectedJournalSequence: journalSequence, fromGrapheme: at, toGrapheme: at, insertText: text });
 }
-function suggest(): string {
+function suggest(proposedText = '合成改写'): string {
   const { revisionId, blocks, journalSequence } = view();
   const block = blocks.find((entry) => entry.kind === 'paragraph' && graphemesOf(entry.text).length > 8)!;
   const clientMarkId = randomUUID();
   store.createEditorialMark({ manuscriptId: book.manuscriptId, branchId: book.branchId, windowStartBlockId: blocks[0]!.blockId, clientMarkId, baseRevisionId: revisionId,
     expectedJournalSequence: journalSequence, blockId: block.blockId, baseBlockDigest: block.digest, fromGrapheme: 0, toGrapheme: 2,
-    selectedText: graphemesOf(block.text).slice(0, 2).join(''), kind: 'change-suggestion', highlightColor: null, body: '', proposedText: '合成改写', rationale: '合成理由' });
+    selectedText: graphemesOf(block.text).slice(0, 2).join(''), kind: 'change-suggestion', highlightColor: null, body: '', proposedText, rationale: '合成理由' });
   return committed((db) => String(db.prepare('SELECT mark_id FROM editorial_marks ORDER BY rowid DESC LIMIT 1').get()!.mark_id));
 }
 const decide = (markId: string, disposition: 'accepted-with-edit' | 'rejected' | 'withdrawn', reason: string | null = null) => store.recordChangeSuggestionDecision({
@@ -178,4 +180,34 @@ it('asks again when the model changes and starts nothing while learning or the B
   expect(start(24)).toBeNull();
   change({ kind: 'switch', enabled: true });
   expect(queue()).toMatchObject({ state: 'awaiting-authorization' });
+});
+
+it('rechecks editor-only limits on admitted decisions across two Books without relying on model intent', async () => {
+  authorize();
+  const { host } = store.backgroundLearning;
+  const { authority: db } = host;
+  const rule = { editorialDimension: 'typos-and-usage', scope: { kind: 'house' as const }, rule: '统一标点', conditions: [], exceptions: [] };
+  let ordinal = 0;
+  const observe = (reason: string) => {
+    decide(suggest('只限本书的合成建议' + ++ordinal), 'accepted-with-edit', reason);
+    const eventKey = String(db.prepare('SELECT event_key FROM learning_material_events ORDER BY rowid DESC LIMIT 1').get()!.event_key);
+    const material = store.inspectLearningMaterial(book.bookId, readLearningMaterialEvent(db, eventKey)!.version.materials[0]!.materialKey);
+    store.decideLearningMaterial({ bookId: book.bookId, materialKey: material.materialKey, materialDigest: material.digest,
+      expectedDecisions: material.decisions, choice: 'house', note: null });
+    const { version } = readLearningMaterialEvent(db, eventKey)!;
+    expect(version.admission.scope).toBe('house');
+    return { eventKey, version: version.version, weight: 'supporting' as const };
+  };
+  const refs = [observe('改正标点'), observe('统一格式'), observe('合成理由')];
+  book = await importSample1Book(store, roots.codeRoot, '自动学习第二本');
+  refs.push(observe('统一标点'));
+  const check = () => assess(rule.scope, evidenceFor(host, rule, refs, 'new'));
+  for (const reason of ['只限本书，不要用于所有书','这次只改这本书，不要跨书使用','以后全社统一检查错别字。只限本书，不要跨书使用']) {
+    const limited = observe(reason);
+    refs.push(limited);
+    expect(resolveObservation(host, limited, book.bookId).house).toBe(false);
+    expect(check()).toMatchObject({ state: 'held', basis: { independentEvents: 4, eligibleBooks: 2 } });
+  }
+  refs.push(observe('普通修改'));
+  expect(check()).toMatchObject({ state: 'active', basis: { independentEvents: 5, eligibleBooks: 2 } });
 });

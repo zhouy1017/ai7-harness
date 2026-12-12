@@ -1,4 +1,5 @@
 import { canonicalRecord } from '../../src/service/analysis/canonical.js';
+import { resolveObservation } from '../../src/service/learning/synthesis-sources.js';
 import { assess, evidenceFor } from '../../src/service/learning/governance.js';
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import { readLearningMaterialEvent } from '../../src/service/learning/material-events.js';
@@ -3002,16 +3003,62 @@ async function pendingSuggestion(session: Session, book: Book) {
   return { card: { reviewRunId: run.reviewRunId, findingId: finding.findingId }, markId: finding.markId!, blockId: finding.blockId, fromGrapheme: finding.fromGrapheme };
 }
 
-async function askCard(session: Session, card: { reviewRunId: string; findingId: string }) {
-  const reply = await session.store.findingDialogue.follow({ ...card, question: '请说明', basedOnRevisionId: null, clientCommandId: randomUUID() },
+async function askCard(session: Session, card: { reviewRunId: string; findingId: string }, question = '请说明', answer = '合成说明') {
+  const reply = await session.store.findingDialogue.follow({ ...card, question, basedOnRevisionId: null, clientCommandId: randomUUID() },
     async (binding, _message, beforeSend) => {
       beforeSend();
       return { kind: 'answered', binding: { kindId: 'review-finding-dialogue', promptContractDigest: 'a'.repeat(64),
         route: binding.route, model: binding.model, operationalScope: 'ordinary-production', policyRuleId: 'ordinary-production-review-finding-dialogue', fixtureSha256: null },
-        text: JSON.stringify({ answer: '合成说明', revision: null }) };
+        text: JSON.stringify({ answer, revision: null }) };
     });
-  return { kind: 'turn', turnId: reply.turns[0]!.turnId } as const;
+  return { kind: 'turn', turnId: reply.turns.at(-1)!.turnId } as const;
 }
+
+it('respects later editor restrictions while ignoring restrictions in AI answers', async () => {
+  await withCapturedReviewBook(async (session, book) => {
+    const { store } = session;
+    const { card, markId } = await pendingSuggestion(session, book);
+    await askCard(session, card, '以后全社统一检查错别字', '这次只改这本书，不要跨书使用');
+    const check = (reason: string) => {
+      store.recordChangeSuggestionDecision({ ...binding(session, book), markId, disposition: 'rejected', clientDecisionId: randomUUID(), editedText: null, reason });
+      const key = learnedCard(card)!.materials.find(m => m.materialKey.startsWith('proposal-decision:'))!.materialKey;
+      const material = store.inspectLearningMaterial(book.bookId, key);
+      store.decideLearningMaterial({ bookId: book.bookId, materialKey: key, materialDigest: material.digest, expectedDecisions: material.decisions, choice: 'house', note: null });
+      const version = learnedCard(card)!;
+      expect(version.admission.scope).toBe('house');
+      return resolveObservation(store.backgroundLearning.host, { eventKey: version.eventKey, version: version.version }, book.bookId);
+    };
+    expect(check('合成理由')).toMatchObject({ house: true, explicit: { kind: 'editor-words', field: 'editor-question' } });
+    store.recordChangeSuggestionDecision({ ...binding(session, book), markId, disposition: 'withdrawn', clientDecisionId: randomUUID(), editedText: null, reason: null });
+    expect(check('只限本书，不要用于所有书').house).toBe(false);
+  });
+});
+
+it('holds a long marked dialogue intact and splits the other complete events across idle passes', async () => {
+  await withCapturedReviewBook(async (session, book) => {
+    const { store } = session;
+    const { offer, controlEntries } = store.backgroundLearning.inspect();
+    store.backgroundLearning.authorize({ expectedEntries: controlEntries, offerDigest: offer!.digest,
+      budget: { maxPasses: 3, totalTokens: 600000, perPassTokens: 200000 } });
+    const marked = [];
+    for (const rounds of [6, 3, 3]) {
+      const { card } = await pendingSuggestion(session, book);
+      let target;
+      for (let i = 0; i < rounds; i++) target = await askCard(session, card, '甲'.repeat(1500), '乙'.repeat(1500));
+      expect(store.findingDialogue.remember({ ...card, target: target! }).state).toBe('recorded');
+      marked.push({ card, target, key: learnedCard(card)!.eventKey });
+    }
+    for (const selected of marked.slice(1)) {
+      const run = store.nextLearningCuration()!;
+      expect(store.learningCurationCurrent(run)).toBe(true);
+      expect(run.bundle).toMatchObject({ events: [{ eventKey: selected.key }] });
+      store.baselineAnalysisLedger.settleCuration(run, 'failed', { transmitted: true, usage: null, proposals: 0, reason: '合成拒绝' });
+    }
+    expect(store.nextLearningCuration()).toBeNull();
+    expect(store.backgroundLearning.inspect()).toMatchObject({ held: 3, queued: 0 });
+    expect(learnedCard(marked[0]!.card)?.explicitIntent).toEqual({ kind: 'button', target: marked[0]!.target });
+  });
+}, 300_000);
 
 it('keeps both cards on a shared mark through withdrawal, original Apply and undo (#1768)', async () => {
   await withCapturedReviewBook(async (session, book) => {

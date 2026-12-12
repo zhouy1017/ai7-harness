@@ -1584,8 +1584,8 @@ export function pendingLearningControl(host: EditorialLearningStoreHost) {
 }
 
 export function nextLearningCuration(host: EditorialLearningStoreHost, checkedEntryId?: string): CurationRun | null {
-  if (host.memoryFacade().backgroundGrant()) return startSynthesis(host, checkedEntryId);
   return host.learningCall(() => host.transaction(host.authority, () => {
+    if (host.memoryFacade().backgroundGrant()) return startSynthesis(host, checkedEntryId);
     const pending = pendingCuration(host);
     if (!pending || checkedEntryId !== undefined && pending.current.entryId !== checkedEntryId) return null;
     return host.baselineAnalysis.startCuration(pending.bundle, pending.current);
@@ -1606,6 +1606,9 @@ export function publishLearningCuration(host: EditorialLearningStoreHost, run: C
   return host.learningCall(() => host.transaction(host.authority, () => {
     requireStore(learningCurationCurrent(host, run), 'LEARNING_SOURCE_CHANGED', '学习整理来源或范围已经变化；结果未发布。');
     if (run.bundle.schema === 'ai7.learning-synthesis/2') {
+      requireStore(evidence.transmitted && evidence.usage !== null &&
+        Object.values(evidence.usage).reduce((n, value) => n + value, 0) <= run.envelope.budget.perPassTokens,
+        'LEARNING_RESULT_INVALID', '无法核实后台学习用量。');
       const proposals = publishSynthesis(host, run, text, retainedIds);
       host.baselineAnalysis.settleCuration(run, 'completed', { ...evidence, proposals, reason: '后台归纳和证据核验完成。' });
       return proposals;

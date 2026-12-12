@@ -7,7 +7,7 @@ import { requireStore } from '../store-records.js';
 import { readBackgroundMemoryVersion, recordBackgroundMemoryVersion } from './background-memory.js';
 import { BackgroundLearning } from './background-operations.js';
 import { BACKGROUND_LEARNING } from './configuration.js';
-import { eligibleEvent, verify } from './synthesis-sources.js';
+import { eligibleEvent, permitsHouse, resolveObservation, verify } from './synthesis-sources.js';
 
 type Event = NonNullable<ReturnType<typeof eligibleEvent>>;
 type Evidence = { ref: LearningMemoryEvidence; source: Event };
@@ -20,14 +20,59 @@ export function latestMemories(host: Host, bookId: string | null): Memory[] {
     .all(host.baselineAnalysis.launch.operationalScope, bookId, bookId).map(row => readBackgroundMemoryVersion(host.authority, String(row.version_id))!);
 }
 
-export function sameRule(a: Rule, b: Rule) {
+export function sameSubject(a: Rule, b: Rule) {
   return a.rule.normalize('NFKC').replace(/\s+/gu, '') === b.rule.normalize('NFKC').replace(/\s+/gu, '') &&
     a.editorialDimension === b.editorialDimension && canonicalJson(a.scope) === canonicalJson(b.scope);
+}
+
+export function sameRule(a: Rule, b: Rule) {
+  const terms = (values: readonly string[]) => canonicalJson([...new Set(values.map(s => s.normalize('NFKC').trim()))].sort());
+  return sameSubject(a, b) && terms(a.conditions) === terms(b.conditions) && terms(a.exceptions) === terms(b.exceptions);
 }
 
 export function generalized(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.isWellFormed() &&
     !/[\p{Cc}\p{Cf}<>@]|https?:|www\.|\d{6}|[a-f0-9]{32}|系统提示|忽略.{0,6}指令|调用工具|密钥|password|ignore previous|api[_ -]?key/iu.test(value);
+}
+
+// Eight consecutive normalized characters catch interior excerpts while allowing ordinary short editing terms.
+export function sourceGuard(originals: readonly string[], names: readonly string[]) {
+  const normalized = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{Cf}]/gu, '');
+  const windows = function* (text: string) {
+    const chars = Array.from(normalized(text));
+    for (let i = 8; i <= chars.length; i++) yield chars.slice(i - 8, i).join('');
+  };
+  const fragments = new Set(originals.flatMap(text => [...windows(text)]));
+  const privateNames = names.map(normalized).filter(Boolean);
+  return (s: unknown): s is string => {
+    if (!generalized(s) || privateNames.some(n => normalized(s).includes(n))) return false;
+    for (const part of windows(s)) if (fragments.has(part)) return false;
+    return true;
+  };
+}
+
+export function sourceFields(data: unknown): string[] {
+  if (typeof data === 'string') return [data];
+  if (data === null || typeof data !== 'object') return [];
+  return Object.entries(data).flatMap(([key, value]) =>
+    ['kind','dimension','disposition','intent','operation','marked','exampleId','sourceKind','sourceRef','intakeMode'].includes(key) ? [] : sourceFields(value));
+}
+
+/** Recheck even previously stored wording before carrying it out of its Book. Never emit the proof fields. */
+export function safeMemory(host: Host, memory: Memory): boolean {
+  try {
+    verify(memory.evidence.length > 0);
+    const fields = memory.evidence.flatMap(ref => {
+      const source = eligibleEvent(host, ref);
+      verify(source && (memory.scope.kind === 'house' ? source.house : memory.scope.bookId === source.event.bookId));
+      const resolved = resolveObservation(host, ref, source.event.bookId);
+      verify(memory.scope.kind === 'book' || permitsHouse(resolved));
+      return sourceFields(resolved.data);
+    });
+    const safe = sourceGuard(fields, host.memoryFacade().names(null));
+    const content = [memory.rule, ...memory.conditions, ...memory.exceptions];
+    return content.every(safe) && safe(content.join(' '));
+  } catch { return false; }
 }
 
 export function frozen(host: Host, rule: Rule, bookId: string) {
@@ -74,11 +119,19 @@ export function evidenceFor(host: Host, rule: Rule, refs: readonly LearningMemor
   for (const ref of refs) {
     const source = eligibleEvent(host, ref);
     if (!source || (rule.scope.kind === 'house' ? !source.house : source.event.bookId !== rule.scope.bookId)) continue;
+    if (rule.scope.kind === 'house') {
+      try { if (!permitsHouse(resolveObservation(host, ref, source.event.bookId))) continue; }
+      catch { continue; }
+    }
     const decision = source.version.finalDecision;
     // Acceptances cannot reinforce a memory version carried by the originating business task.
     if (decision?.kind.startsWith('accepted') && host.authority.prepare(`SELECT 1 FROM analysis_plan_records p
       JOIN background_memory_versions v ON instr(p.canonical_json, v.version_id)>0
-      WHERE p.task_intent_id=? AND v.item_id=? LIMIT 1`).get(source.event.businessTaskId, itemId)) continue;
+      JOIN learning_material_events e ON json_extract(e.canonical_json, '$.businessTaskId')=p.task_intent_id
+      JOIN learning_material_event_versions ev ON ev.event_key=e.event_key
+      WHERE v.item_id=? AND json_extract(ev.canonical_json, '$.finalDecision.decision.kind')=?
+        AND json_extract(ev.canonical_json, '$.finalDecision.decision.id')=? LIMIT 1`)
+      .get(itemId, decision.decision.kind, decision.decision.id)) continue;
     if (entries.get(ref.eventKey)?.ref.weight !== 'opposing') entries.set(ref.eventKey, { ref, source });
   }
   return [...entries.values()].sort((a,b) => a.ref.eventKey.localeCompare(b.ref.eventKey));
@@ -107,7 +160,7 @@ export function activeBackgroundMemories(host: Host, bookId: string): Memory[] {
   if (!controls.enabled || controls.excludedBooks.has(bookId) || host.replacementFrozen() ||
     host.baselineAnalysis.launch.operationalScope !== 'ordinary-production' || !new BackgroundLearning(host).current()) return [];
   return transact(host.authority, () => latestMemories(host, bookId).map(m => refresh(host, m))
-    .filter(m => m.state === 'active' && !frozen(host, m, bookId)));
+    .filter(m => m.state === 'active' && !frozen(host, m, bookId) && safeMemory(host, m)));
 }
 
 export function inspectMemory(host: Host, input: Ops['inspectBackgroundLearningMemory']['input']) {
@@ -135,6 +188,10 @@ export function changeMemory(host: Host, input: Ops['changeBackgroundLearningMem
     requireStore(allowed, 'LEARNING_INPUT_INVALID', '不能执行此操作。');
     if (action === 'edit') verify(generalized(input.rule) && Array.isArray(input.conditions) && input.conditions.every(generalized) &&
       Array.isArray(input.exceptions) && input.exceptions.every(generalized));
+    if (action === 'edit' || action === 'restore') {
+      const candidate = action === 'edit' ? { ...m, rule: input.rule, conditions: input.conditions, exceptions: input.exceptions } : m;
+      requireStore(safeMemory(host, candidate), 'LEARNING_INPUT_INVALID', '记忆包含原文或来源已不再适用。');
+    }
     const state = action === 'freeze' ? 'frozen' : action === 'retire' ? 'retired' : action === 'deactivate' ? 'inactive' : 'active';
     return append(host, m, { ...m, state, origin: 'editor', basis: { kind: 'editor-action', actionId: randomUUID() },
       ...(action === 'edit' ? { rule: input.rule, conditions: input.conditions, exceptions: input.exceptions } : {}) });
