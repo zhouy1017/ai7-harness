@@ -980,17 +980,9 @@ export function inspectHouseReviewPreference(host: LearningSupervisionStoreHost)
     const history = host.memoryFacade().history(operationalScope);
     // Its disclosure states the basis 学习准入 decisions now record (Issue #1082); the record, lineage and use are unchanged.
     const latest = history.at(-1) ?? null;
-    return { operationalScope, current: latest === null ? null : framedPreference(latest),
+    return { operationalScope, current: latest,
       history: history.map(({ versionId, ordinal, recordedAt, sourceCount }) => ({ versionId, ordinal, recordedAt, sourceCount })), basis: LOCAL_LEARNING_POLICY_BASIS.text };
   });
-}
-
-/** The library has no word limit, so a version too long for one answer keeps every rule and leaves its repeated lineage out. */
-function framedPreference(version: HouseReviewPreferenceVersion): HouseReviewPreferenceVersion {
-  if (Buffer.byteLength(JSON.stringify(version), 'utf8') <= MAX_FRAME_BYTES / 2) return version;
-  const bare = (lines: HouseReviewPreferenceVersion['lines']) => lines.map((line) => ({ ...line, sources: [] }));
-  return { ...version, lines: bare(version.lines), ...(version.legacyBasis === undefined ? {} : { legacyBasis: { ...version.legacyBasis, lines: bare(version.legacyBasis.lines) } }),
-    ...(version.governance === undefined ? {} : { governance: { ...version.governance, baseLines: version.legacyBasis === undefined ? bare(version.governance.baseLines) : [] } }) };
 }
 
 export function rebuildHouseReviewPreference(host: LearningSupervisionStoreHost): HouseReviewPreferenceProjection {

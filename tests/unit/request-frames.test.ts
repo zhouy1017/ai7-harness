@@ -1739,6 +1739,18 @@ describe('decodeRequest rejects malformed frames', () => {
     }
   });
 
+  it('accepts rule text of any length in both memory forms, with their names and confidence still bounded (Issue #1768)', () => {
+    const older = { clientMemoryId: randomUUID(), signalId: randomUUID(), title: '合'.repeat(1_300), editorialDimension: '语言', confidence: 0.5 };
+    expectAcceptedInputs([
+      { op: 'createEditorialMemory', input: older },
+      { op: 'createEditorialMemory', input: { schema: 'ai7.global-editorial-memory/2', actionId: randomUUID(), signalIds: [randomUUID()],
+        applicability: { kind: 'house' }, title: older.title, editorialDimension: 'typos-and-usage', confidence: 0.5 } },
+    ]);
+    for (const change of [{ title: '' }, { title: '\ud800' }, { editorialDimension: '维'.repeat(81) }, { confidence: 2 }, { extra: true }]) {
+      expect(rejectionFor(frameOf({ id: randomUUID(), op: 'createEditorialMemory', input: { ...older, ...change } }))).toBeInstanceOf(ProtocolError);
+    }
+  });
+
   it('accepts 外部 Skill 的更新 — disclosure or keeping, candidates, the rule and the way back — and nothing off its shape (Issue #89; ADR 0090 §3)', () => {
     const [skillId, candidateId, revisionId] = [randomUUID(), randomUUID(), randomUUID()];
     const accepted: ReadonlyArray<AcceptedInput> = [

@@ -2,6 +2,7 @@ import type { CreateEditorialMemoryInput } from '../../../../src/shared/protocol
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it } from 'vitest';
 import { EditorialLearningLedger } from '../../../../src/service/learning/ledger.js';
+import { parseCurationResult } from '../../../../src/service/learning/curation.js';
 import { HouseReviewPreferenceLedger } from '../../../../src/service/house-review-preference.js';
 import { SupervisionDirectives } from '../../../../src/service/learning/supervision-directives.js';
 import { memoryDomainFixture } from '../../../support/domain/memory-source-projection.js';
@@ -19,6 +20,56 @@ it('keeps one memory of any length whole from its record to its use', async () =
   expect(new HouseReviewPreferenceLedger(db).use('ordinary-production', book.bookId, 'typos-and-usage')!.lines).toContain(long);
   const created = accept(make(create([signals[0]!.signalId], `新${long}`)));
   expect(current(created.itemId).title).toBe(`新${long}`);
+});
+
+it('keeps the older creation form to the same rule: any length, through use, correction and reload, stopped with its source', async () => {
+  const { db, subject, book, signals, explicit, create, seedActiveMemories } = await sourceDecisions();
+  const long = `旧${'合'.repeat(1_300)}末`;
+  const input = { clientMemoryId: randomUUID(), signalId: explicit.signalId, title: long, editorialDimension: 'typos-and-usage', confidence: 0.6 };
+  const item = () => subject.inspectEditorialLearning().items.find((entry) => entry.current.title === long)!;
+  subject.createEditorialMemory(input); subject.createEditorialMemory(input);
+  expect(subject.inspectEditorialLearning().items.filter((entry) => entry.current.title === long)).toHaveLength(1);
+  expect(item()).toMatchObject({ usable: true, row: { group: 'enabled' } });
+  expect(() => subject.createEditorialMemory({ ...input, clientMemoryId: randomUUID(), editorialDimension: '维'.repeat(81) })).toThrow();
+  expect(() => new EditorialLearningLedger(db).validate()).not.toThrow();
+  expect(subject.inspectGlobalAgent().sourceCandidates!.map((entry) => entry.text)).toContain(long);
+  const material = subject.inspectLearningMaterial(book.bookId, explicit.source.materialKey);
+  subject.decideLearningMaterial({ bookId: book.bookId, materialKey: material.materialKey, materialDigest: material.digest, expectedDecisions: material.decisions, choice: 'excluded', note: null });
+  expect(item().usable).toBe(false);
+  expect(subject.inspectGlobalAgent().sourceCandidates!.map((entry) => entry.text)).not.toContain(long);
+  const stale = { itemId: item().current.itemId, expectedVersionId: randomUUID() };
+  expect(() => subject.deactivateEditorialMemory(stale)).toThrow();
+  subject.deactivateEditorialMemory({ ...stale, expectedVersionId: item().current.versionId });
+  expect(item().row.group).toBe('disabled');
+  expect(seedActiveMemories([create([signals[0]!.signalId], long)])[0]!.title).toBe(long);
+});
+
+it('reads and changes a library whose one memory and history are larger than a page', async () => {
+  const { subject, signals, make, create, accept, govern, current } = await sourceDecisions();
+  const rule = (index: number) => `${index}${'合'.repeat(95_000)}`;
+  const memory = accept(make(create([signals[0]!.signalId], rule(1))));
+  govern([memory], 'correct', rule(2));
+  const other = accept(make(create([signals[0]!.signalId], '合成短规则。')));
+  const first = subject.inspectEditorialLearning();
+  expect(first.items.map((entry) => entry.current.itemId)).toEqual([other.itemId]);
+  const second = subject.inspectEditorialLearning({ signalOffset: 0, itemOffset: first.nextItemOffset! });
+  expect(second.items.map((entry) => entry.history.map((version) => version.title))).toEqual([[rule(1), rule(1), rule(2)]]);
+  expect(second.nextItemOffset).toBeNull();
+  const actionId = randomUUID(); const corrected = current(memory.itemId);
+  for (let sent = 0; sent < 2; sent++) subject.deactivateEditorialMemory({ itemId: memory.itemId, expectedVersionId: corrected.versionId, actionId });
+  expect(current(memory.itemId)).toMatchObject({ ordinal: corrected.ordinal + 1, state: 'inactive', title: rule(2) });
+  const texts = () => subject.inspectHouseReviewPreference().current!.lines.map((line) => line.text);
+  expect(texts()).toContain(other.title); expect(texts()).not.toContain(rule(2));
+});
+
+it('accepts a model proposal whose rule is longer than 160 characters', () => {
+  const title = '合'.repeat(1_300);
+  const proposal = { title, editorialDimension: 'typos-and-usage', confidence: 0.5, exampleIds: ['e1'] };
+  const parsed = (change: object = {}) => parseCurationResult(JSON.stringify({ proposals: [{ ...proposal, ...change }] }),
+    [{ exampleId: 'e1', sourceRef: 's1', sourceKind: 'manual-edit-journal' }] as unknown as Parameters<typeof parseCurationResult>[1]);
+  expect(parsed()).toEqual([proposal]);
+  expect(parsed({ title: `${title}\n` })).toBeNull();
+  expect(parsed({ exampleIds: ['e2'] })).toBeNull();
 });
 
 it('refuses a line-breaking memory title before the candidate is written', async () => {

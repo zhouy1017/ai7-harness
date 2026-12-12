@@ -1711,7 +1711,7 @@ export class EditorialLearningLedger {
         (version.actor === 'editor' || version.schema === 'ai7.global-editorial-memory/2' && version.actor === 'AI7') && (version.schema === 'ai7.global-editorial-memory/2'
           ? ['proposed', 'active', 'inactive', 'frozen', 'retired'].includes(version.state)
           : version.schema === 'ai7.global-editorial-memory/1' && ['active', 'inactive', 'retired'].includes(version.activation)) &&
-        typeof version.title === 'string' && version.title.trim().length > 0 && (version.schema === 'ai7.global-editorial-memory/2' || version.title.length <= 160) &&
+        typeof version.title === 'string' && version.title.trim().length > 0 &&
         typeof version.editorialDimension === 'string' && version.editorialDimension.trim().length > 0 && version.editorialDimension.length <= 80 &&
         Number.isFinite(version.confidence) && version.confidence >= 0 && version.confidence <= 1 && Number.isFinite(Date.parse(version.recordedAt)));
       versions.push(version);
@@ -1746,7 +1746,6 @@ export class EditorialLearningLedger {
     // Every /2 successor is held to the reader's own contract before it is written, not only when it is read back.
     if (version.schema === 'ai7.global-editorial-memory/2') this.#validateMemory(version);
     const record = canonicalRecord({ ...version, schema: version.schema ?? 'ai7.global-editorial-memory/1' });
-    requireLearning(Buffer.byteLength(record.json, 'utf8') <= MAX_FRAME_BYTES / 2);
     this.db.prepare('INSERT INTO global_editorial_memory_item_versions VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(version.versionId, version.itemId, version.ordinal, version.supersedes, version.recordedAt, record.json, record.digest);
   }
@@ -1768,7 +1767,7 @@ export class EditorialLearningLedger {
     requireLearning(signal.kind !== 'word-tracked-edit' && signal.kind !== 'manual-edit-journal');
     // House memory may never promote a source explicitly restricted to one Book.
     requireLearning(this.#currentEligibility(signal, this.controls()) === 'house');
-    requireLearning(input.title.trim().length > 0 && input.title.length <= 160 && input.editorialDimension.trim().length > 0 &&
+    requireLearning(input.title.trim().length > 0 && input.editorialDimension.trim().length > 0 &&
       input.editorialDimension.length <= 80 && Number.isFinite(input.confidence) && input.confidence >= 0 && input.confidence <= 1);
     const itemId = randomUUID(); const recordedAt = new Date().toISOString();
     this.db.prepare('INSERT INTO global_editorial_memory_items VALUES (?, ?, ?, ?)').run(itemId, input.clientMemoryId, input.signalId, recordedAt);
@@ -1907,7 +1906,6 @@ export class EditorialLearningLedger {
         sources: sources.slice(sourceOffset, sourceOffset + PAGE_SIZE), nextSourceOffset: sources.length > sourceOffset + PAGE_SIZE ? sourceOffset + PAGE_SIZE : null,
         usable, row: facts };
       const size = Buffer.byteLength(JSON.stringify(entry), 'utf8');
-      requireLearning(size <= MAX_FRAME_BYTES / 2);
       if (bytes + size > MAX_FRAME_BYTES / 2 && items.length > 0) break;
       items.push(entry); bytes += size; read += 1;
     }

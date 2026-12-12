@@ -4,6 +4,8 @@ import { once } from 'node:events';
 import { delimiter, dirname, isAbsolute, resolve } from 'node:path';
 import { GUIDELINE_FORMAT_TIMEOUT_MS } from '../shared/protocol/transport-settings.js';
 import { dataVersionStartupRefusal } from '../shared/data-version-labels.js';
+import type { ServiceResponsePart } from '../shared/protocol/response-parts.js';
+import { isResponsePart, ServiceResponseParts } from './service-response-parts.js';
 import {
   MAX_FRAME_BYTES,
   SERVICE_PROTOCOL_VERSION,
@@ -227,6 +229,8 @@ export class ServiceClient {
   readonly #child: ChildProcessWithoutNullStreams;
   readonly #pending = new Map<string, PendingRequest>();
   #stdoutBuffer = Buffer.alloc(0);
+  /** The one answer being received in parts; its request's deadline keeps running, and settling or stopping drops it. */
+  #parts: ServiceResponseParts | undefined;
   #expectedExit = false;
   #stopped = false;
   #faulted = false;
@@ -396,7 +400,7 @@ export class ServiceClient {
     const id = randomUUID();
     const payload = Buffer.from(JSON.stringify({ id, op: operation, input }), 'utf8');
     if (payload.length === 0 || payload.length > MAX_FRAME_BYTES) {
-      return Promise.reject(new ServiceCallError('SERVICE_REQUEST_TOO_LARGE', '本地业务请求超出安全范围。'));
+      return Promise.reject(new ServiceCallError('SERVICE_REQUEST_TOO_LARGE', '内容太长，没有发送，也没有保存。请缩短后重试。'));
     }
     const frame = Buffer.allocUnsafe(4 + payload.length);
     frame.writeUInt32BE(payload.length, 0);
@@ -508,7 +512,9 @@ export class ServiceClient {
       this.#stdoutBuffer = this.#stdoutBuffer.subarray(4 + length);
       let response: ServiceResponse;
       try {
-        response = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(payload)) as ServiceResponse;
+        const whole = this.#whole(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(payload)) as ServiceResponse | ServiceResponsePart);
+        if (whole === null) continue;
+        response = whole;
       } catch {
         this.#fault();
         return;
@@ -535,6 +541,19 @@ export class ServiceClient {
     }
   }
 
+  /** A one-frame response as it is, or the one its last part completes; `null` while parts are still to come. */
+  #whole(received: ServiceResponse | ServiceResponsePart): ServiceResponse | null {
+    if (!isResponsePart(received)) {
+      if (this.#parts?.id === received.id) throw new Error('SERVICE_RESPONSE_PART_INVALID');
+      return received;
+    }
+    const operation = this.#pending.get(received.id)?.operation;
+    if (operation === undefined) throw new Error('SERVICE_RESPONSE_PART_INVALID');
+    const response = (this.#parts ??= new ServiceResponseParts(received.id, operation, received.part)).accept(received);
+    if (response !== null) this.#parts = undefined;
+    return response;
+  }
+
   #fault(): void {
     if (this.#faulted) return;
     const unexpected = !this.#expectedExit;
@@ -553,6 +572,7 @@ export class ServiceClient {
   }
 
   #rejectPending(error: Error): void {
+    this.#parts = undefined;
     for (const pending of this.#pending.values()) {
       clearTimeout(pending.timeout);
       pending.reject(error);

@@ -6,7 +6,7 @@ import { MAX_FRAME_BYTES, type FastModelSelectionInput, type ModelConnectionTest
 import type { ModelRequestGovernor, ModelRequestProducer } from './analysis/execution.js';
 import type { ModelConnectionTestExecution } from './fast-role/fast-role-execution.js';
 import { FastRoleError } from './fast-role/fast-role-error.js';
-import { decodeRequest, encodeServiceResponse, ProtocolError } from './request-frames.js';
+import { decodeRequest, serviceResponseFrames, ProtocolError } from './request-frames.js';
 
 // Includes permit admission. Main allows a further ordinary response interval for publication.
 const FINDING_WAIT_MS = 10 * 60_000;
@@ -117,39 +117,46 @@ export class ServiceRequestLoop {
   async #write(response: ServiceResponse): Promise<void> {
     const writing = this.#writes.then(async () => {
       this.#requireOpenStore();
-      const frame = encodeServiceResponse(response);
-      const output = this.#options.output;
-      await new Promise<void>((resolve, reject) => {
-        let returned = false;
-        let completed = false;
-        let drained = false;
-        let settled = false;
-        const cleanup = (): void => {
-          output.removeListener('drain', drain);
-          output.removeListener('error', fail);
-          output.removeListener('close', closed);
-        };
-        const finish = (): void => {
-          if (!returned || !completed || !drained || settled) return;
-          settled = true; cleanup(); resolve();
-        };
-        const fail = (error: Error): void => { if (settled) return; settled = true; cleanup(); reject(error); };
-        const drain = (): void => { drained = true; finish(); };
-        const closed = (): void => fail(new Error('SERVICE_RESPONSE_WRITER_CLOSED'));
-        output.once('drain', drain);
-        output.once('error', fail);
-        output.once('close', closed);
-        try {
-          const accepted = output.write(frame, (error) => { if (error) fail(error); else { completed = true; finish(); } });
-          returned = true;
-          if (accepted) drained = true;
-          finish();
-        } catch (error) { fail(error instanceof Error ? error : new Error('SERVICE_RESPONSE_WRITE_FAILED')); }
-      });
+      // One writer job per answer: its frames leave together, each once the one before it has drained.
+      for (const frame of serviceResponseFrames(response)) {
+        this.#requireOpenStore();
+        await this.#send(frame);
+      }
     });
     // Observe every writer immediately; the actual caller still receives and reports its rejection.
     this.#writes = writing.then(() => undefined, () => undefined);
     return writing;
+  }
+
+  #send(frame: Buffer): Promise<void> {
+    const output = this.#options.output;
+    return new Promise<void>((resolve, reject) => {
+      let returned = false;
+      let completed = false;
+      let drained = false;
+      let settled = false;
+      const cleanup = (): void => {
+        output.removeListener('drain', drain);
+        output.removeListener('error', fail);
+        output.removeListener('close', closed);
+      };
+      const finish = (): void => {
+        if (!returned || !completed || !drained || settled) return;
+        settled = true; cleanup(); resolve();
+      };
+      const fail = (error: Error): void => { if (settled) return; settled = true; cleanup(); reject(error); };
+      const drain = (): void => { drained = true; finish(); };
+      const closed = (): void => fail(new Error('SERVICE_RESPONSE_WRITER_CLOSED'));
+      output.once('drain', drain);
+      output.once('error', fail);
+      output.once('close', closed);
+      try {
+        const accepted = output.write(frame, (error) => { if (error) fail(error); else { completed = true; finish(); } });
+        returned = true;
+        if (accepted) drained = true;
+        finish();
+      } catch (error) { fail(error instanceof Error ? error : new Error('SERVICE_RESPONSE_WRITE_FAILED')); }
+    });
   }
 
   async #executeProbe(request: Extract<ServiceRequest, { op: 'testModelServiceConnection' }>, probe: ActiveProbe): Promise<void> {
