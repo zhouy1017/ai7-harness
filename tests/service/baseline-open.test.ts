@@ -129,7 +129,7 @@ describe('opening the storage baseline', () => {
       const before = tableContentDigests(db, tables);
       manuscript = db.prepare('SELECT manuscript_id, branch_id FROM manuscript_branches').get() as typeof manuscript;
       upgradeBaselineSchema(db, 117);
-      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(119);
+      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(120);
       expect(tableContentDigests(db, tables)).toEqual(before);
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     } finally { db.close(); }
@@ -142,21 +142,21 @@ describe('opening the storage baseline', () => {
         .toMatchObject([{ title: '合成排除图书' }]);
     } finally { store.close(); }
     const marker = (await readDataVersionMarker(roots.dataRoot))!;
-    expect(marker).toMatchObject({ dataVersion: 2, schemaRevision: 119 });
+    expect(marker).toMatchObject({ dataVersion: 2, schemaRevision: 120 });
     expect(() => refuseNewerDataVersion(marker, { dataVersion: 2, schemaRevision: 117 }))
       .toThrow(expect.objectContaining({ code: 'DATA_VERSION_NEWER' }));
   });
 
-  it('opens and reopens a revision 118 library without promoting earlier skill enablement to a grant', async () => {
+  it.each([118, 119] as const)('opens and reopens a revision %i library without promoting earlier skill enablement to a grant', async revision => {
     await restoreRevision117Fixture(roots.dataRoot);
     const marker = (await readDataVersionMarker(roots.dataRoot))!;
-    const previous = { ...marker, schemaRevision: 118 };
+    const previous = { ...marker, schemaRevision: revision };
     const path = storePath(roots.dataRoot);
     const db = new DatabaseSync(path);
     try {
       const original = new Set(baselineSchemaObjects(117).map(object => object.name));
-      for (const object of baselineSchemaObjects(118)) if (!original.has(object.name)) db.exec(object.sql);
-      db.exec('PRAGMA user_version = 118');
+      for (const object of baselineSchemaObjects(revision)) if (!original.has(object.name)) db.exec(object.sql);
+      db.exec(`PRAGMA user_version = ${revision}`);
       new DataVersionLedger(db).recordOpen(previous);
       const skills = new ImportedSkills(db);
       const { revisionId } = skills.keep(await acquireSkillPackage(resolve('tests/fixtures/skills/plain')));
@@ -171,9 +171,9 @@ describe('opening the storage baseline', () => {
     try {
       expect(reopened.prepare("SELECT 1 FROM imported_skill_states WHERE state = 'enabled'").get()).toBeDefined();
       expect(reopened.prepare('SELECT * FROM imported_skill_execution_events').all()).toEqual([]);
-      expect(new DataVersionLedger(reopened).standing().latest).toMatchObject({ dataVersion: 2, schemaRevision: 119 });
+      expect(new DataVersionLedger(reopened).standing().latest).toMatchObject({ dataVersion: 2, schemaRevision: 120 });
     } finally { reopened.close(); }
-    expect(await readDataVersionMarker(roots.dataRoot)).toMatchObject({ dataVersion: 2, schemaRevision: 119 });
+    expect(await readDataVersionMarker(roots.dataRoot)).toMatchObject({ dataVersion: 2, schemaRevision: 120 });
   });
 
   it.each(['keep', 'remove', 'data-version-1'] as const)('refuses a revision-116 store before anything touches it, its files byte for byte (marker: %s)', async (marker) => {
@@ -226,7 +226,7 @@ describe('opening the storage baseline', () => {
     await expect(EditorialStore.open(roots.dataRoot, roots.codeRoot)).rejects.toMatchObject({ code: 'SCHEMA_INVALID' });
   });
 
-  it('keeps all 427 triggers at revision 119 over imported sample1, with the earlier guards still enforced', async () => {
+  it('keeps all 432 triggers at revision 120 over imported sample1, with the earlier guards still enforced', async () => {
     const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     let staged: Awaited<ReturnType<EditorialStore['stageSelectedManuscript']>>;
     try {
@@ -240,7 +240,7 @@ describe('opening the storage baseline', () => {
     const db = new DatabaseSync(storePath(roots.dataRoot));
     try {
       const triggers = db.prepare("SELECT count(*) total FROM sqlite_schema WHERE type = 'trigger' AND sql LIKE '%RAISE(ABORT%'").get()!.total;
-      expect(triggers).toBe(427);
+      expect(triggers).toBe(432);
       // Append-only ledger: update and delete.
       expect(() => db.exec("UPDATE store_versions SET software_version = '9.9.9'")).toThrow(baseMessage('store_versions_no_update'));
       expect(() => db.exec('DELETE FROM store_versions')).toThrow(baseMessage('store_versions_no_delete'));
