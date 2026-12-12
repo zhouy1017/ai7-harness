@@ -76,8 +76,8 @@ export function decisionReferences(db: DatabaseSync, decisionId: string): Pick<N
  * rejection is the source's final decision, with the editor's reason when there is one; 撤回, 暂不决定, an Apply taken back and a
  * conflict AI7 itself resolved leave the source without one.
  */
-export function recordDecisionMaterial(db: DatabaseSync, decisionId: string, launch: TrustedOperationalScope | null,
-  material: LearningMaterialCandidate | null): void {
+export function recordDecisionMaterial(db: DatabaseSync, decisionId: string, launch: TrustedOperationalScope,
+  material: LearningMaterialCandidate | null, readmitted?: ReturnType<typeof sourcesOfMark>[number]): void {
   const row = db.prepare(`SELECT d.item_id, d.disposition, d.decided_revision_id, d.recorded_at, i.mark_id, m.book_id, m.source_task_id, v.revision_digest
     FROM proposal_item_decisions d JOIN proposal_change_items i ON i.item_id = d.item_id JOIN editorial_marks m ON m.mark_id = i.mark_id
     JOIN manuscript_revisions v ON v.revision_id = d.decided_revision_id WHERE d.decision_id = ?`).get(decisionId) as Row | undefined;
@@ -85,14 +85,8 @@ export function recordDecisionMaterial(db: DatabaseSync, decisionId: string, lau
   if (row === undefined || refs === null) return;
   const recordedAt = material?.recordedAt ?? String(row.recorded_at);
   const kind = String(row.disposition);
-  for (const { identity, finding } of sourcesOfMark(db, String(row.mark_id))) {
-    let scope = launch;
-    // Readmission may restore only previously captured sources, each under its original scope.
-    if (scope === null) {
-      const known = readLearningMaterialEvent(db, sha256Hex(canonicalJson(identity)));
-      if (!known || known.version.finalDecision !== null) continue;
-      scope = known.event.operationalScope;
-    }
+  const sources = readmitted ? [readmitted] : sourcesOfMark(db, String(row.mark_id));
+  for (const { identity, finding } of sources) {
     // The candidate already leaves out a conflict AI7 resolved by itself, until the editor gives it a reason.
     if (material === null || kind !== 'accepted' && kind !== 'accepted-with-edit' && kind !== 'rejected') {
       withdrawLearningDecision(db, identity, refs.decision, recordedAt);
@@ -101,9 +95,9 @@ export function recordDecisionMaterial(db: DatabaseSync, decisionId: string, lau
     const decided = { materialKey: material.materialKey, materialDigest: learningMaterialDigest(material) };
     recordLearningMaterialEvent(db, { identity, bookId: String(row.book_id), recordedAt, finalDecision: { kind, ...refs }, explicitIntent: null,
       ...(finding === null
-        ? { businessTaskId: String(row.source_task_id ?? row.item_id), editorialDimension: UNCLASSIFIED, operationalScope: scope, materials: [decided],
+        ? { businessTaskId: String(row.source_task_id ?? row.item_id), editorialDimension: UNCLASSIFIED, operationalScope: launch, materials: [decided],
             originals: [{ kind: 'manuscript-revision', id: String(row.decided_revision_id), sha256: String(row.revision_digest) }] }
-        : { ...findingFacts(db, finding, scope), materials: [findingMaterial(finding), decided], originals: [findingOriginal(finding)] }) });
+        : { ...findingFacts(db, finding, launch), materials: [findingMaterial(finding), decided], originals: [findingOriginal(finding)] }) });
   }
 }
 
@@ -169,6 +163,11 @@ export function reevaluateDecidedMaterials(db: DatabaseSync, bookId: string, mat
         ORDER BY l.ordinal DESC LIMIT 1) latest FROM proposal_item_decisions d JOIN proposal_change_items i ON i.item_id = d.item_id WHERE d.decision_id = ?`)
       .get(decisionId);
     if (found?.latest !== decisionId) continue;
-    recordDecisionMaterial(db, decisionId, null, decisionOf(decisionId));
+    for (const source of sourcesOfMark(db, String(found.mark_id))) {
+      const known = readLearningMaterialEvent(db, sha256Hex(canonicalJson(source.identity)));
+      if (known && known.version.finalDecision === null) {
+        recordDecisionMaterial(db, decisionId, known.event.operationalScope, decisionOf(decisionId), source);
+      }
+    }
   }
 }
