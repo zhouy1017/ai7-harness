@@ -116,6 +116,14 @@ export function chooseWebAccess(input: {
 export type NativeWebAbility = 'search' | 'read';
 
 /**
+ * The web functions of AI7 that a choice still offers the model. An ability the model has itself is never offered twice, so
+ * a native search leaves no function that could reach a saved service.
+ */
+export function webFunctionsOf(choice: WebAccessChoice): ReadonlyArray<'webfetch' | 'websearch'> {
+  return [...(choice.read.source === 'this-computer' ? ['webfetch' as const] : []), ...(choice.search.source === 'configured-backend' ? ['websearch' as const] : [])];
+}
+
+/**
  * How a step's native tools travel beside what the task's request already carries. Whatever the vendor does not state to
  * combine goes in a request of its own, still with the native tool.
  */

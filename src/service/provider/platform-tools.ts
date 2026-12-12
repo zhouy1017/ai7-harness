@@ -345,12 +345,12 @@ const retrieveV2: PlatformToolSchema = {
 };
 freezeSchema(retrieveV2);
 
-/** Preserve the exact web schemas, adding only the subset the selected rule names. */
-export function ruleNamedToolSchemas(web: boolean, local: boolean | LocalToolsRule | null | undefined, version: ToolSchemaVersion = 1): ReadonlyArray<PlatformToolSchema> {
+/** Preserve the exact web schemas, adding only the subset the selected rule names. A list of web tools narrows to those. */
+export function ruleNamedToolSchemas(web: boolean | ReadonlyArray<(typeof PLATFORM_TOOL_NAMES)[number]>, local: boolean | LocalToolsRule | null | undefined, version: ToolSchemaVersion = 1): ReadonlyArray<PlatformToolSchema> {
   const names = typeof local === 'object' && local?.targetedRetrieval.allowed === true ? local.declarations?.map((entry) => entry.name) : undefined;
   const schemas = local === true || (typeof local === 'object' && local?.targetedRetrieval.allowed === true)
     ? names === undefined ? LEGACY_LOCAL_TOOL_SCHEMAS : LOCAL_TOOL_SCHEMAS.filter((schema) => names.includes(schema.name)) : [];
-  return [...(web ? PLATFORM_TOOL_SCHEMAS : []), ...schemas.map((schema) => version === 2 && schema.name === 'retrieve' ? retrieveV2 : schema)]
+  return [...(web === true ? PLATFORM_TOOL_SCHEMAS : web === false ? [] : PLATFORM_TOOL_SCHEMAS.filter((schema) => web.some((name) => name === schema.name))), ...schemas.map((schema) => version === 2 && schema.name === 'retrieve' ? retrieveV2 : schema)]
     .sort((a, b) => a.name.localeCompare(b.name, 'en'));
 }
 
