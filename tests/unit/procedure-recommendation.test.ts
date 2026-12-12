@@ -49,7 +49,7 @@ describe('deterministic recommendation under ADR 0090', () => {
     const first = recommendProcedures(input, [reading('a')]);
     const changed = recommendProcedures({ ...input, goal: '事实核查' }, [reading('a')]);
     expect(changed.intentDigest).not.toBe(first.intentDigest);
-    expect(first.excludedSkillReason).toContain('外部 Skill'); expect(first.excludedSkillReason).toContain('没有执行器');
+    expect(first.excludedSkillReason).toContain('外部 Skill'); expect(first.excludedSkillReason).toContain('不是可运行的工序');
   });
   it('marks goal edits stale, drops an old answer and keeps the selected exact revision through refresh', () => {
     const state = new ProcedureRecommendationSelection();

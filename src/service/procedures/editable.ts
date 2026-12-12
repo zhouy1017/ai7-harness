@@ -6,6 +6,7 @@ import { canonicalJson, canonicalRecord, requireAnalysis } from '../analysis/can
 import { resolveProcedureDefinition, readProcedurePlanPin, readProcedurePlanDocument } from './definition-store.js';
 import { allPreinstalledProcedureDefinitions, FULL_REVIEW_PROCEDURE_ID } from './preinstalled.js';
 import { compositeMembers, preinstalledExecutorKind } from './composite.js';
+import { resolveProcedureSkills, validateProcedureSkills } from './skill-references.js';
 export { resolveProcedureForKind, readProcedurePlanView } from './composite.js';
 
 export const PROCEDURE_INSTRUCTION_LIMIT = 1200;
@@ -78,8 +79,11 @@ export function saveProcedureDefinition(db: DatabaseSync, input: SaveProcedureDe
   const createdAt = now.toISOString();
   const previous = input.procedureId === null ? null : resolveProcedureDefinition(db, id);
   requireAnalysis(previous === null || previous.pin.version === input.basedOn.version, 'PROCEDURE_VERSION_MOVED', '已有更新版本，请重新打开后编辑。');
-  const document: ProcedureDefinitionDocument = { ...base, id, version: (previous?.pin.version ?? 0) + 1,
-    title: input.title.trim(), editorInstruction: input.editorInstruction, stages: structuredClone(input.stages) };
+  const skills = resolveProcedureSkills(db, base.skills, input.skills), { skills: _earlier, ...contract } = base;
+  const document: ProcedureDefinitionDocument = { ...contract, id, version: (previous?.pin.version ?? 0) + 1,
+    title: input.title.trim(), editorInstruction: input.editorInstruction, stages: structuredClone(input.stages), ...(skills.length === 0 ? {} : { skills }) };
+  const executorKind = source?.executorKind ?? procedureExecutorKind(db, input.basedOn);
+  validateProcedureSkills(document, executorKind, document.members === undefined ? [] : compositeMembers(document));
   if (previous === null) {
     const identity = canonicalRecord({ procedureId: id, preInstalled: false, createdAt });
     db.prepare('INSERT INTO procedure_definitions VALUES (?,0,?,?,?)').run(id, createdAt, identity.json, identity.digest);
@@ -90,7 +94,7 @@ export function saveProcedureDefinition(db: DatabaseSync, input: SaveProcedureDe
   db.prepare('INSERT INTO procedure_definition_versions VALUES (?,?,?,?,?,?,?,?,?)')
     .run(versionId, id, document.version, record.json, record.digest, previous?.pin.digest ?? null, createdAt, version.json, version.digest);
   db.prepare('INSERT INTO procedure_version_origins VALUES (?,?,?,?,?)')
-    .run(versionId, source?.executorKind ?? procedureExecutorKind(db, input.basedOn), procedureVersionId(input.basedOn), input.basedOn.digest, input.captureRunId ?? null);
+    .run(versionId, executorKind, procedureVersionId(input.basedOn), input.basedOn.digest, input.captureRunId ?? null);
   return inspectProcedureDefinition(db, id);
 }
 

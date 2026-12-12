@@ -8,6 +8,7 @@ import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
 import { createGitHubSkillReader } from '../../src/service/skill-github/reader.js';
 import { EditorialStore } from '../../src/service/store.js';
 import { BASELINE_ANALYSIS_TASK_GOAL } from '../../src/shared/protocol.js';
+import type { ProcedureDefinitionPin, ProcedureSkillInput } from '../../src/shared/protocol/procedures.js';
 import type { SkillLibraryRendererApi, TaskSkillChoices } from '../../src/shared/protocol/skill-library.js';
 import { capturedOrdinaryExecution } from '../support/captured-ordinary-transport.js';
 import { FakeGitHub, sha } from '../support/fake-github.js';
@@ -24,6 +25,7 @@ const seeded = sample1Seed({ title: 'sample1 技能任务' });
 const skill = (name: string, body: string): string => `---\nname: ${name}\ndescription: Synthetic ${name}.\n---\n\n${body}\n`;
 const FILES = {
   'plain/SKILL.md': skill('plain', '合成方法甲：先看主语，细则见 [体例](style.md)。'), 'plain/style.md': '合成体例乙。',
+  'second/SKILL.md': skill('second', '合成方法丁。'),
   'fetch/SKILL.md': skill('fetch', '用 WebFetch 核对。'), 'long/SKILL.md': skill('long', '长'.repeat(8_100)), 'web/SKILL.md': skill('web', '用 WebSearch 核对。'),
 };
 const WHOLE = { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null } as const;
@@ -75,14 +77,14 @@ function unconfigured(): ReturnType<typeof resolveSourceCheckoutLaunchPolicySync
   return policy;
 }
 
-async function install(directory: string, mode: 'automatic' | 'manual' = 'manual', bookIds = [book.bookId]): Promise<string> {
+async function install(directory: string, mode: 'automatic' | 'manual' | null = 'manual', bookIds = [book.bookId]): Promise<string> {
   const found = await api<'github-find'>({ action: 'github-find', workId: randomUUID(), address: { repository: 'Synthetic/Skills', directory } });
   if (found.status !== 'found') throw Error(found.status);
   const shown = await api<'github-preview'>({ action: 'github-preview', workId: randomUUID(), findId: found.findId, directories: [directory] });
   if (shown.status !== 'previewed') throw Error(shown.status);
   const { previewId, reviewDigest, compatibility } = shown.previews[0]!;
   const result = await api<'github-install'>({ action: 'github-install', workId: randomUUID(), items: [{ previewId, reviewDigest,
-    use: { mode, scope: { kind: 'books', bookIds }, acceptedOmissions: compatibility.omissions.map(({ message }) => message) } }] });
+    use: mode === null ? null : { mode, scope: { kind: 'books', bookIds }, acceptedOmissions: compatibility.omissions.map(({ message }) => message) } }] });
   if (result.status !== 'installed') throw Error(result.status);
   return result.items[0]!.skillId;
 }
@@ -199,6 +201,7 @@ it.each([
   store.baselineAnalysisLedger.bindLaunch({ operationalScope: 'ordinary-production', policy, live: { ...binding, scope: 'ordinary-production', runBudgetCeiling: 'unset' } });
   const sent: { included: boolean; tools: string[] }[] = [];
   const owner = new BaselineAnalysisExecutionOwner({ requestGovernor: governor, ledger: store.baselineAnalysisLedger, launchPolicy: policy, fixture: null,
+    productionPolicyFor: (frozen) => resolveSourceCheckoutLaunchPolicySync(roots.codeRoot, 'ordinary-production', frozen),
     secretResolver: { resolve: async () => 'synthetic-placeholder' }, production: { scope: 'ordinary-production', nativeFetch: async (_input, init) => {
       const wire = readWire(route, JSON.parse(String(init!.body)));
       sent.push({ included: wire.user.includes('不可信的技能参考资料'), tools: wire.functions.filter(tool => /^web/u.test(tool)) });
@@ -314,4 +317,104 @@ it('withdraws an authored Skill between review admission and dispatch without se
   await capture.owner.whenIdle();
   expect(capture.wireRequests).toEqual([]);
   expect(JSON.stringify(store.inspectReviewWorkspace(book.bookId, reviewRunId).run!.categories[0])).toMatch(/Skill|技能/u);
+});
+
+// ---- Skills a procedure names (K6) -----------------------------------------------------------------------------------
+
+const BASELINE = 'ai7-procedure/baseline-analysis', STYLE = 'ai7-procedure/review-style-and-format', FULL_REVIEW = 'ai7-procedure/full-review';
+const MEMBERS = ['local-text-check', typos, CATEGORY, 'plot-consistency', 'factual-review'];
+const LOCAL = { punctuation: 'chinese-prose', numerals: 'off', publication: 'unknown', numeralRules: [], numeralsConfirmed: false, excludedRanges: [], doubledEllipsisBlockIds: [],
+  tables: { characters: true, variantWords: true, houseWordList: null, bookTerms: [] } };
+/** A new version of one procedure naming these Skills, chosen on the Book. */
+function bind(id: string, skills: readonly ProcedureSkillInput[]): ProcedureDefinitionPin {
+  const read = () => store.procedureLibrary({ action: 'inspect' }).procedures.find((entry) => entry.procedureId === id)!;
+  const { procedureId, version, digest, document } = read();
+  store.procedureLibrary({ action: 'save', input: { procedureId, basedOn: { procedureId, version, digest }, title: document.title, editorInstruction: document.editorInstruction, stages: document.stages, skills } });
+  const saved = read(), procedure = { procedureId, version: saved.version, digest: saved.digest };
+  store.procedureLibrary({ action: 'select', bookId: book.bookId, procedure });
+  return procedure;
+}
+const inspectPreview = (launch: object) => store.previewTaskLaunch({ bookId: book.bookId, launch } as never, capture.policy).skills;
+const composite = (procedureDefinition: ProcedureDefinitionPin, skills?: TaskSkillChoices) => ({ ...review(skills, MEMBERS), localCheck: LOCAL, procedureDefinition });
+
+it('sends the Skills a Book’s procedure names without any choice being made, and shows them first', async () => {
+  configure();
+  expect(inspectPreview({ operation: 'launchBaselineAnalysis', input: baseline() })).toBeUndefined();
+  const [skillId, second] = [await install('plain', 'automatic'), await install('second')];
+  bind(BASELINE, [{ skillId, references: ['style.md'] }]);
+  bind(STYLE, [{ skillId }]);
+  expect(inspectPreview({ operation: 'launchBaselineAnalysis', input: baseline() })).toMatchObject({ problem: null, tasks: [{ categoryId: null,
+    selected: [{ skillId, requested: false, references: ['style.md'] }], procedureSkills: [{ skillId, name: 'plain', state: 'usable', updated: false }] }] });
+  expect(tasks()).toEqual([0, 0, 0, 0]);
+  const sent = await runBaseline(choose([second]));
+  expect(sent).toContain('合成体例乙');
+  expect(sent.indexOf('合成方法丁')).toBeLessThan(sent.indexOf('合成方法甲'));
+  const before = capture.wireRequests.length;
+  expect(inspectPreview({ operation: 'launchReviewRun', input: review() })).toMatchObject({ problem: null, tasks: [{ categoryId: CATEGORY, procedureSkills: [{ skillId, state: 'usable' }] }, { categoryId: 'run-synthesis' }] });
+  await runReview();
+  const reviewed = JSON.stringify(capture.wireRequests.slice(before));
+  expect([reviewed.includes('合成方法甲'), reviewed.includes('合成体例乙')]).toEqual([true, false]);
+});
+
+it('starts nothing of a launch whose procedure names a Skill it cannot use, until the editor turns that one off', async () => {
+  configure();
+  const [never, manual] = [await install('plain', null), await install('second')];
+  bind(BASELINE, [{ skillId: never }]);
+  bind(STYLE, [{ skillId: manual }]);
+  const before = tasks();
+  const start = { baseline: (skills?: TaskSkillChoices) => store.launchBaselineAnalysis({ bookId: book.bookId, ...baseline(skills) }, capture.policy),
+    review: (skills?: TaskSkillChoices) => store.launchReviewRun({ bookId: book.bookId, ...review(skills) } as never, capture.policy) };
+  for (const [operation, launch, skillId, expected] of [['launchBaselineAnalysis', start.baseline, never, 'SKILL_NOT_OPTED_IN'], ['launchReviewRun', start.review, manual, 'SKILL_MANUAL_ONLY']] as const) {
+    const input = operation === 'launchBaselineAnalysis' ? baseline : review;
+    expect(inspectPreview({ operation, input: input() })).toMatchObject({ problem: { code: expected }, tasks: expect.arrayContaining([expect.objectContaining({ procedureSkills: [expect.objectContaining({ skillId, state: 'unusable', code: expected })] })]) });
+    expect(codeOf(launch)).toBe(expected);
+    // Not in the list the editor picks from, yet it can be turned off by the id the preview gives: this grants nothing.
+    if (skillId === never) expect((await options('baseline')).skills.map((entry) => entry.skillId)).not.toContain(never);
+    expect(inspectPreview({ operation, input: input(choose([], [skillId])) })).toMatchObject({ problem: null });
+  }
+  expect([tasks(), capture.wireRequests]).toEqual([before, []]);
+  expect(await runBaseline(choose([], [never]))).not.toContain('合成方法甲');
+  expect((await runReview(choose([manual]))).sent).toContain('合成方法丁');
+  expect(inspectPreview({ operation: 'launchBaselineAnalysis', input: { ...baseline(), startWhen: 'idle' } })!.problem!.code).toBe('SKILL_TASK_NOT_AUTHORIZED');
+});
+
+it('checks a prepared review again when it is approved, and records no approval when a Skill of its procedure is gone', async () => {
+  configure();
+  const skillId = await install('plain', 'automatic');
+  bind(STYLE, [{ skillId }]);
+  let work = store.createReviewRunPreparationWork(book.bookId, [CATEGORY], WHOLE, capture.policy, null, []);
+  while (!work.done) work = store.advanceReviewRunPreparationWork(work.workId!);
+  const { reviewRunId } = work.projection!.run!, before = tasks();
+  const digests = store.inspectTaskPlan({ bookId: book.bookId, kind: 'review-run', ref: reviewRunId }).start.categoryDigests;
+  expect(codeOf(() => store.startTaskWhenIdle({ bookId: book.bookId, kind: 'review-run', ref: reviewRunId, planEnvelopeDigest: null, planDigests: digests }))).toBe('SKILL_TASK_NOT_AUTHORIZED');
+  await api<'withdraw'>({ action: 'withdraw', skillId });
+  expect(codeOf(() => store.authorizeReviewRun(book.bookId, reviewRunId, digests))).toBe('SKILL_WITHDRAWN');
+  expect(tasks()).toEqual(before);
+});
+
+it('gives each member of a composite the Skills named for it, under the one approval', async () => {
+  store.saveSearchBackendCredential('search-tinyfish', store.getSearchBackendConnections().find((row) => row.backendId === 'search-tinyfish')?.credentialReference ?? null, 'ready');
+  store.selectSearchBackend('search-tinyfish');
+  configure();
+  const [shared, style] = [await install('plain', 'automatic'), await install('second', 'automatic')];
+  const procedure = bind(FULL_REVIEW, [{ skillId: shared }, { skillId: style, categoryIds: [CATEGORY] }]);
+  const shown = inspectPreview({ operation: 'launchReviewRun', input: composite(procedure) })!;
+  expect(shown.problem).toBeNull();
+  expect(Object.fromEntries(shown.tasks.map(({ categoryId, procedureSkills }) => [categoryId, procedureSkills?.map(({ name }) => name) ?? []]))).toEqual({
+    [typos]: ['plain'], [CATEGORY]: ['plain', 'second'], 'plot-consistency': ['plain'], 'factual-review': [], 'run-synthesis': [] });
+  // One member that cannot use its Skill keeps every member from starting.
+  await api<'withdraw'>({ action: 'withdraw', skillId: style });
+  const before = tasks();
+  expect(codeOf(() => store.launchReviewRun({ bookId: book.bookId, ...composite(procedure) } as never, capture.policy))).toBe('SKILL_WITHDRAWN');
+  expect([tasks(), capture.wireRequests]).toEqual([before, []]);
+  const { reviewRunId } = store.launchReviewRun({ bookId: book.bookId, ...composite(procedure, choose([], [style])) } as never, capture.policy).projection.run!;
+  await driver!.drive(reviewRunId);
+  await capture.owner.whenIdle();
+  const db = new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'), { readOnly: true });
+  try {
+    const frozen = db.prepare(`SELECT t.kind, json_extract(s.canonical_json, '$.importedSkills.selected') selected FROM analysis_run_states s JOIN analysis_run_records r USING(run_record_id)
+      JOIN analysis_task_intents t USING(task_intent_id) WHERE s.state = 'authorized'`).all().map((row) => [row.kind, (JSON.parse(String(row.selected ?? '[]')) as { pin: { skillId: string }; fromProcedure?: true }[]).map(({ pin, fromProcedure }) => [pin.skillId, fromProcedure])]);
+    expect(Object.fromEntries(frozen)).toMatchObject(Object.fromEntries([typos, CATEGORY, 'plot-consistency'].map((categoryId) => [`editorial-review/${categoryId}`, [[shared, true]]])));
+    expect(JSON.stringify(frozen)).not.toContain(style);
+  } finally { db.close(); }
 });

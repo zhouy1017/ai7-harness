@@ -3,7 +3,8 @@ import { paragraphCount, placesOfKeys, positionsOfBlocks, rowsFrom, workingBlock
 import { launchPreviewProjection } from '../task-launch-preview.js';
 import { reviewRunPlan } from '../task-plan.js';
 import { reviewLaunchEdits, type ReviewLaunchOptions } from './review-launch-options.js';
-import { plannedTaskTakesSkills, previewTaskSkills, type EditorSkillChoices, type PlannedSkillTask } from '../analysis/task-skills.js';
+import { previewLaunchSkills, type PlannedSkillTask } from '../analysis/task-skills.js';
+import { categorySkillChoices, requireReviewSkills, reviewSkillTask } from './review-skills.js';
 import { reviewSynthesisOmissionLabel, reviewSynthesisOrdinalRanges } from '../../shared/review-synthesis-wording.js';
 import { readClosedBaselineSynopses, reviewSynthesisRequestBytes } from '../analysis/baseline-synopsis.js';
 import { REVIEW_UNCHECKED_DISCLOSURE } from '../../shared/review-basis.js';
@@ -1404,7 +1405,7 @@ export class ReviewRunStore {
     if (modelBacked) this.#ledgers.baseline().forkForLaunch(execution).checkpointAtLaunch(input.bookId);
     const work = this.#buildWork(input, execution);
     let reviewRunId: string;
-    const skillTasks: Omit<PlannedSkillTask, 'background'>[] = [];
+    const skillTasks: PlannedSkillTask[] = [];
     if ('done' in work) {
       requireReview(work.reviewRunId !== null, 'REVIEW_PLAN_UNAVAILABLE', '审阅未能启动。');
       reviewRunId = work.reviewRunId;
@@ -1419,8 +1420,7 @@ export class ReviewRunStore {
         const projection = ledger.launchTask({ ...request, reconfirm: false,
           ...(work.factualDecision === undefined ? {} : { factualDecision: work.factualDecision }) }, snapshotId, execution, true, edits);
         work.prepared.push(this.#snapshotCategory(planned, projection));
-        if (options.skills !== undefined) skillTasks.push({ categoryId: planned.entry.categoryId, kind: ledger.definition.kind, goal: projection.taskIntent!.goal,
-          provider: projection.providerResolutionPlan, envelope: ledger.frozenPlan(projection.taskIntent!.taskIntentId, projection.planEnvelope!.digest).components['plan-envelope'] });
+        skillTasks.push(...reviewSkillTask(this.#db, ledger, planned.entry.categoryId, projection, false, options.skills));
       }
       reviewRunId = this.#writeRun(work);
     }
@@ -1434,11 +1434,7 @@ export class ReviewRunStore {
         ? snapshot.localPlan === undefined ? [] : [{ categoryId: category.categoryId, taskIntentId: null, planEnvelopeDigest: snapshot.localPlan.digest }]
         : [{ categoryId: category.categoryId, taskIntentId: category.task.taskIntentId, planEnvelopeDigest: category.task.planEnvelopeDigest }]) });
     this.#db.prepare('INSERT INTO review_run_authorizations VALUES (?, ?, ?, ?)').run(reviewRunId, authorizedAt, record.json, record.digest);
-    if (options.skills !== undefined) {
-      // Every part is checked against its frozen plan before anything starts: a refusal here takes back the whole launch.
-      const { problem } = previewTaskSkills(this.#db, input.bookId, skillTasks.map((part) => ({ ...part, background: this.backgroundOrigin(reviewRunId, part.categoryId!) })), execution, options.skills);
-      requireReview(problem === null, problem?.code ?? '', problem?.message ?? '');
-    }
+    requireReviewSkills(this.#db, input.bookId, skillTasks.map((part) => ({ ...part, background: this.backgroundOrigin(reviewRunId, part.categoryId!) })), execution, options.skills);
     if (waitingForNetwork) this.#unsettledApprovals?.set(reviewRunId, { bookId: input.bookId, authorizedAt });
     else this.#unsettledApprovals?.delete(reviewRunId);
     return { reviewRunId, manuscript: snapshot.manuscript };
@@ -1504,10 +1500,10 @@ export class ReviewRunStore {
       ?? this.#ledgers.baseline().readWorkingBlocks(head.branchId);
     const shown = launchPreviewProjection(reviewRunPlan({ bookId: input.bookId, facts, bookTitle, blocks }),
       projections.size === 0 ? work.localPlan?.blocks.length ?? 0 : [...projections.values()].reduce((sum, { projection }) => sum + projection.coverageManifest!.units.length, 0));
-    if (options.skills === undefined) return shown;
     const later = new Set(work.composite === undefined ? [] : compositeMembers(work.composite.document).filter((entry) => entry.deferred).map((entry) => entry.member.categoryId));
-    return { ...shown, skills: previewTaskSkills(this.#db, input.bookId, [...projections].map(([categoryId, { projection, components }]) => ({ categoryId, kind: projection.kind,
-      goal: projection.taskIntent!.goal, envelope: components['plan-envelope'], provider: components['provider-resolution-plan'], background: options.startWhen === 'idle' || later.has(categoryId) })), execution, options.skills) };
+    const skills = previewLaunchSkills(this.#db, input.bookId, [...projections].map(([categoryId, { projection, components }]) => ({ categoryId, kind: projection.kind, procedure: projection.planEnvelope!.procedure,
+      goal: projection.taskIntent!.goal, envelope: components['plan-envelope'], provider: components['provider-resolution-plan'], background: options.startWhen === 'idle' || later.has(categoryId) })), execution, options.skills);
+    return skills === undefined ? shown : { ...shown, skills };
   }
 
   #buildWork(input: Extract<ReviewRunPrepareInput, { phase: 'start' }>, execution?: LaunchBinding, preview = false): PreparationWork | ReviewRunPreparationProgress {
@@ -1945,7 +1941,7 @@ export class ReviewRunStore {
     for (const category of tasks) {
       const moved = this.#deliverablesMoved(bookId, category.entry);
       requireReview(moved === null, 'REVIEW_PLAN_CHANGED', moved ?? '');
-      const projection = this.#categoryLedger(category, snapshot).inspect(bookId);
+      const ledger = this.#categoryLedger(category, snapshot), projection = ledger.inspect(bookId);
       requireReview(projection.taskIntent?.taskIntentId === category.task!.taskIntentId && projection.state === 'prepared' &&
         projection.actions.canAuthorize && projection.planEnvelope?.digest === category.task!.planEnvelopeDigest,
       'REVIEW_PLAN_CHANGED', `「${category.entry.label}」的计划已经变化；请重新准备这次审阅。`);
@@ -1957,6 +1953,7 @@ export class ReviewRunStore {
       const withdrawn = this.#withdrawnInfluence(category);
       requireReview(withdrawn === null, LEARNING_INFLUENCE_WITHDRAWN, withdrawn === null ? '' : influenceWithdrawnReason(category.entry.label, withdrawn));
       requireReview(!this.#seriesKnowledgeMoved(bookId, category), 'REVIEW_PLAN_CHANGED', seriesKnowledgeMovedReason(category.entry.label));
+      requireReviewSkills(this.#db, bookId, reviewSkillTask(this.#db, ledger, category.categoryId, projection, start === 'idle' || ruleVersionId !== null, undefined), ledger.launch, undefined);
     }
     // A Run approved to start once online waits in Connectivity Wait and takes no place until Reconnect Preflight starts it
     // (Issue #760, S74c). An immediate approval is recorded even when full; the driver queues for a place (ADR 0095 §2).
@@ -3293,21 +3290,9 @@ export class ReviewRunStore {
     return null;
   }
 
-  /** The Skills the editor chose for the whole review, as one category may use them: a category that takes none keeps only what was turned off. */
-  #skillChoices(reviewRunId: string, category: SnapshotCategory, ledger: BaselineAnalysisStore): EditorSkillChoices | undefined {
+  #skillChoices(reviewRunId: string, category: SnapshotCategory, ledger: BaselineAnalysisStore): ReturnType<typeof categorySkillChoices> {
     const row = this.#db.prepare('SELECT * FROM review_run_authorizations WHERE review_run_id = ?').get(reviewRunId) as SqlRow;
-    const approval = recordOf(text(row.canonical_json), text(row.sha256));
-    const choices = approval.skills as EditorSkillChoices | undefined;
-    const envelope = ledger.frozenPlan(category.task!.taskIntentId, category.task!.planEnvelopeDigest).components['plan-envelope'];
-    const background = this.backgroundOrigin(reviewRunId, category.categoryId);
-    if (isRecord(envelope) && envelope.compositionVersion === 4) {
-      // Older mixed approvals explicitly left these units out, even when another category used Skills.
-      if (background || approval.unitSkillPlanDigest !== category.task!.planEnvelopeDigest) return undefined;
-      return { requestedSkillIds: [], excludedSkillIds: [], ...choices, unitSkillPlanDigest: category.task!.planEnvelopeDigest };
-    }
-    if (choices === undefined) return undefined;
-    return plannedTaskTakesSkills({ kind: category.task!.kind, envelope, background }, ledger.launch)
-      ? choices : { requestedSkillIds: [], excludedSkillIds: choices.excludedSkillIds };
+    return categorySkillChoices(recordOf(text(row.canonical_json), text(row.sha256)), category.task!, ledger, this.backgroundOrigin(reviewRunId, category.categoryId));
   }
 
   recordDispatch(reviewRunId: string, categoryId: string, runRecordId: string): void {

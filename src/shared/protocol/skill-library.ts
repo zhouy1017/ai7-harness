@@ -103,7 +103,8 @@ export interface SkillDetail extends SkillLibraryEntry {
 /**
  * The editor's own choice for one task, as `skills` of `launchBaselineAnalysis` and `launchReviewRun` (and of `previewTaskLaunch` for
  * them). `requestedSkillIds` are used whatever their mode, `excludedSkillIds` are not used although they are on automatic, and
- * everything named by neither follows its opt-in. A requested Skill that cannot be used refuses the launch; nothing is dropped unsaid.
+ * everything named by neither follows its opt-in or the task's procedure. A requested Skill that cannot be used refuses the launch, and so
+ * does one the procedure names; nothing is dropped unsaid.
  */
 export interface TaskSkillChoices {
   readonly requestedSkillIds: readonly string[];
@@ -111,7 +112,20 @@ export interface TaskSkillChoices {
   /** Reference files of requested Skills to hand over as well, by the path `references` lists. */
   readonly references?: readonly { readonly skillId: string; readonly path: string }[] | undefined;
 }
-/** `skills` of a launch preview: what this choice comes to under the exact plan shown. Present only when `skills` was sent. */
+/**
+ * One Skill the task's procedure names, as it stands for this launch. `unusable` refuses the launch with `code` and `message` until the
+ * editor turns the Skill off for this task (`excludedSkillIds`) or, for `SKILL_MANUAL_ONLY`, names it (`requestedSkillIds`); both take the
+ * `skillId` given here, whether or not `task-options` lists it. `updated`: the task uses another revision than the one the procedure saved.
+ */
+export interface TaskProcedureSkill {
+  readonly skillId: string;
+  readonly name: string;
+  readonly state: 'usable' | 'excluded' | 'unusable';
+  readonly updated: boolean;
+  readonly code: string | null;
+  readonly message: string | null;
+}
+/** `skills` of a launch preview: what this choice comes to under the exact plan shown. Present when `skills` was sent or a procedure names Skills. */
 export interface TaskSkillsPreview {
   /** The launch would be refused with this code and sentence; null when it can start. */
   readonly problem: { readonly code: string; readonly message: string } | null;
@@ -121,6 +135,8 @@ export interface TaskSkillsPreview {
     readonly usable: boolean;
     readonly selected: ReadonlyArray<{ readonly skillId: string; readonly name: string; readonly requested: boolean; readonly references: readonly string[] }>;
     readonly characters: number;
+    /** Every Skill the procedure of this part names, usable or not; absent when it names none. */
+    readonly procedureSkills?: readonly TaskProcedureSkill[];
   }>;
   /** The most characters all selected Skills may take together, and the most Skills one task uses. */
   readonly limit: { readonly characters: number; readonly skills: number };

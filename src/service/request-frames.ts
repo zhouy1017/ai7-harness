@@ -1,5 +1,6 @@
 import { standardTableInputs } from './standard-tables/schemas.js';
 import { skillLibraryInput, validTaskSkillChoices } from './skill-library/schemas.js';
+import { validProcedureSkills } from './procedures/skill-references.js';
 import { isLearningFoundationOperation } from '../shared/protocol/learning.js';
 import { validBookFindingsFilters } from './book-findings.js';
 import { EVIDENCE_ASSURANCE_LEVELS } from '../shared/protocol/factual-verification.js';
@@ -1925,8 +1926,7 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
       break;
     }
     case 'procedureLibrary': {
-      const input = value.input;
-      const pin = procedureDefinitionPin;
+      const input = value.input, pin = procedureDefinitionPin;
       if (!isRecord(input)) throw new ProtocolError(tentativeId);
       if (input.action === 'inspect' && hasExactKeys(input, ['action'])) break;
       // 工序推荐 in the library (Issue #1173): the same bounded intent the review sheet sends, read for one chosen Book.
@@ -1938,11 +1938,11 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
       if (input.action === 'select' && hasExactKeys(input, ['action', 'bookId', 'procedure']) && validUuid(input.bookId) && pin(input.procedure)) break;
       const edit = input.input;
       if (input.action !== 'save' || !hasExactKeys(input, ['action', 'input']) || !isRecord(edit) ||
-        !hasExactKeys(edit, ['procedureId', 'basedOn', 'title', 'editorInstruction', 'stages', ...(edit.captureRunId === undefined ? [] : ['captureRunId'])]) ||
+        !hasExactKeys(edit, ['procedureId', 'basedOn', 'title', 'editorInstruction', 'stages', ...['captureRunId', 'skills'].filter((key) => edit[key] !== undefined)]) || !validProcedureSkills(edit.skills) ||
         !(edit.procedureId === null || isBoundedString(edit.procedureId, 160)) || !pin(edit.basedOn) || !isBoundedString(edit.title, 1024) ||
         !isBoundedString(edit.editorInstruction, 12000, true) || (edit.captureRunId !== undefined && !validUuid(edit.captureRunId)) ||
         !Array.isArray(edit.stages) || edit.stages.length === 0 || edit.stages.length > 16 || !edit.stages.every((stage) => isRecord(stage) &&
-          hasExactKeys(stage, ['stageType', 'inputs', 'toolWhitelist', 'parallelism', 'outputTemplateId', 'exemptionRules', 'budgetShare', 'web']) &&
+          hasExactKeys(stage, ['stageType', 'inputs', 'toolWhitelist', 'parallelism', 'outputTemplateId', 'exemptionRules', 'budgetShare', 'web', ...(stage.deferred === true ? ['deferred'] : [])]) &&
           isBoundedString(stage.stageType, 80) && Array.isArray(stage.inputs) && stage.inputs.length <= 16 && stage.inputs.every((item) => isBoundedString(item, 160)) &&
           Array.isArray(stage.toolWhitelist) && stage.toolWhitelist.length <= 16 && stage.toolWhitelist.every((item) => isBoundedString(item, 80)) &&
           isSafeInteger(stage.parallelism, 1) && isBoundedString(stage.outputTemplateId, 160) && typeof stage.web === 'boolean' &&
