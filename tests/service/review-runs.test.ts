@@ -2997,7 +2997,7 @@ function learnedCard({ reviewRunId, findingId }: { reviewRunId: string; findingI
 async function pendingSuggestion(session: Session, book: Book) {
   const run = await authorizeAndDrive(session, book, prepare(session, book, [TYPOS], WHOLE));
   const finding = run.findings.find(f => f.status === 'pending' && f.replacement !== null && f.markId !== null)!;
-  return { card: { reviewRunId: run.reviewRunId, findingId: finding.findingId }, markId: finding.markId!, blockId: finding.blockId };
+  return { card: { reviewRunId: run.reviewRunId, findingId: finding.findingId }, markId: finding.markId!, blockId: finding.blockId, fromGrapheme: finding.fromGrapheme };
 }
 
 async function askCard(session: Session, card: { reviewRunId: string; findingId: string }) {
@@ -3042,13 +3042,17 @@ it('keeps both cards on a shared mark through withdrawal, original Apply and und
 
 it('keeps the current text without learning a rejection from a later button (#1768)', async () => {
   await withCapturedReviewBook(async (session, book) => {
-    const { card, markId, blockId } = await pendingSuggestion(session, book);
+    const { card, markId, blockId, fromGrapheme } = await pendingSuggestion(session, book);
     const target = await askCard(session, card);
     const { store } = session;
     const input = { ...binding(session, book), markId };
     store.recordChangeSuggestionDecision({ ...input, disposition: 'accepted-with-edit', clientDecisionId: randomUUID(), editedText: '合成改定', reason: null });
     expect(learnedCard(card)?.finalDecision?.kind).toBe('accepted-with-edit');
-    replaceBlockPrefix(session, book, blockId, '合成冲突', Number.MAX_SAFE_INTEGER);
+    const at = store.getManuscriptWindowAt(book.manuscriptId, book.branchId, { kind: 'block', blockId });
+    const block = at.blocks.find(entry => entry.blockId === blockId)!;
+    store.flushJournalEdit({ clientEditId: randomUUID(), manuscriptId: book.manuscriptId, branchId: book.branchId, baseRevisionId: at.revisionId,
+      blockId, windowStartBlockId: at.blocks[0]!.blockId, baseBlockDigest: block.digest, expectedJournalSequence: at.journalSequence,
+      fromGrapheme, toGrapheme: fromGrapheme + 1, insertText: '合成冲突' });
     store.resolveProposalConflict({ ...input, basisDigest: store.inspectProposalConflict(input).basisDigest, outcome: 'keep-current', draftOrdinal: null });
     expect(learnedCard(card)?.finalDecision).toBeNull();
     expect(store.findingDialogue.remember({ ...card, target }).state).toBe('recorded');
