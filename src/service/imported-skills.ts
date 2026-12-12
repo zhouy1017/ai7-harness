@@ -60,6 +60,23 @@ function fileRecord(path: string, bytes: Uint8Array): ImportedSkillFile {
   return { path, bytes: bytes.byteLength, sha256: sha256Hex(bytes), base64: Buffer.from(bytes).toString('base64') };
 }
 
+/** The one admission of package members, wherever they were read from: safe relative paths, no duplicate, bounded count and size. */
+class PackageMembers {
+  readonly #files: ImportedSkillFile[] = [];
+  #size = 0;
+  get remaining(): number { return MAX_SKILL_PACKAGE_BYTES - this.#size; }
+  add(name: string, bytes: Uint8Array): void {
+    requireSkill(safeMember(name) && !this.#files.some((file) => file.path.toLowerCase() === name.toLowerCase()), 'SKILL_PATH_INVALID', '包内存在不安全或重复的文件路径。');
+    requireSkill(bytes.byteLength <= this.remaining && this.#files.length < MAX_SKILL_FILES, 'SKILL_SIZE_INVALID', 'Skill 文件总量超过上限（96 KiB、32 个文件）。');
+    this.#size += bytes.byteLength;
+    this.#files.push(fileRecord(name, bytes));
+  }
+  sorted(): ImportedSkillFile[] {
+    requireSkill(this.#files.length > 0, 'SKILL_EMPTY', 'Skill 包里没有文件。');
+    return this.#files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  }
+}
+
 /** Read one directory or ZIP in bounded memory. ZIP members are never extracted to disk. */
 export async function readSkillPackage(path: string): Promise<{ sourcePath: string; files: ImportedSkillFile[] }> {
   requireSkill(typeof path === 'string' && path.isWellFormed() && isAbsolute(path) && path.length <= 2048 &&
@@ -67,14 +84,7 @@ export async function readSkillPackage(path: string): Promise<{ sourcePath: stri
   const root = await realpath(path);
   const info = await lstat(path);
   requireSkill(!info.isSymbolicLink(), 'SKILL_PATH_RESTRICTED', '不能从链接获取 Skill。');
-  const files: ImportedSkillFile[] = [];
-  let size = 0;
-  const add = (name: string, bytes: Uint8Array): void => {
-    requireSkill(safeMember(name) && !files.some((file) => file.path.toLowerCase() === name.toLowerCase()), 'SKILL_PATH_INVALID', '包内存在不安全或重复的文件路径。');
-    size += bytes.byteLength;
-    requireSkill(size <= MAX_SKILL_PACKAGE_BYTES && files.length < MAX_SKILL_FILES, 'SKILL_SIZE_INVALID', 'Skill 文件总量超过上限（96 KiB、32 个文件）。');
-    files.push(fileRecord(name, bytes));
-  };
+  const members = new PackageMembers();
   if (info.isDirectory()) {
     const walk = async (directory: string, depth: number): Promise<void> => {
       requireSkill(depth <= 8, 'SKILL_PATH_INVALID', 'Skill 目录层级过深。');
@@ -89,7 +99,7 @@ export async function readSkillPackage(path: string): Promise<{ sourcePath: stri
         if (entry.isDirectory()) await walk(target, depth + 1);
         else {
           requireSkill(entry.isFile(), 'SKILL_PATH_INVALID', '包内只可有普通文件。');
-          add(name, await boundedFile(target, MAX_SKILL_PACKAGE_BYTES - size));
+          members.add(name, await boundedFile(target, members.remaining));
         }
       }
     };
@@ -100,9 +110,9 @@ export async function readSkillPackage(path: string): Promise<{ sourcePath: stri
     let count = 0;
     let expanded = 0;
     const archiveNames = new Set<string>();
-    let members: Record<string, Uint8Array>;
+    let unzipped: Record<string, Uint8Array>;
     try {
-      members = unzipSync(archive, { filter: (member) => {
+      unzipped = unzipSync(archive, { filter: (member) => {
         const directory = member.name.endsWith('/');
         requireSkill(safeMember(directory ? member.name.slice(0, -1) : member.name), 'SKILL_PATH_RESTRICTED', '压缩包包含受限路径。');
         if (directory) return false;
@@ -116,12 +126,10 @@ export async function readSkillPackage(path: string): Promise<{ sourcePath: stri
       if (error instanceof ImportedSkillError) throw error;
       throw new ImportedSkillError('SKILL_ARCHIVE_INVALID', '无法读取这个 ZIP 包。');
     }
-    for (const [name, bytes] of Object.entries(members)) add(name, bytes);
+    for (const [name, bytes] of Object.entries(unzipped)) members.add(name, bytes);
     // A single enclosing directory is packaging, not a host-path mapping. Exact member paths remain in the source snapshot.
   }
-  requireSkill(files.length > 0, 'SKILL_EMPTY', 'Skill 包里没有文件。');
-  files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-  return { sourcePath: root, files };
+  return { sourcePath: root, files: members.sorted() };
 }
 
 export interface Conversion {
@@ -135,6 +143,17 @@ export interface Conversion {
 }
 export function isSkillFile(file: Pick<ImportedSkillFile, 'path'>): boolean {
   return file.path === 'SKILL.md' || file.path.endsWith('/SKILL.md');
+}
+
+/** Code or host configuration by its path: never executed, never handed on as text. */
+export function isCodePath(path: string): boolean {
+  return EXECUTABLE.test(path) || /(?:^|\/)(?:package\.json|requirements\.txt|Cargo\.toml|Makefile|cordis\.patch\.ya?ml)$/iu.test(path);
+}
+/** Static signatures catch renamed native/script resources too; recognizing bytes never requires executing them. */
+export function hasExecutableBytes(file: Pick<ImportedSkillFile, 'base64'>): boolean {
+  const head = Buffer.from(file.base64.slice(0, 16), 'base64');
+  return ['#!', 'MZ'].includes(head.subarray(0, 2).toString('latin1')) ||
+    ['7f454c46', '0061736d', 'feedface', 'cefaedfe', 'feedfacf', 'cffaedfe', 'cafebabe', 'bebafeca'].includes(head.subarray(0, 4).toString('hex'));
 }
 
 /** Deliberately bounded front-matter subset: scalar fields, scalar lists and description blocks; uncertain YAML is rejected. */
@@ -186,12 +205,7 @@ export function convertSkillFiles(files: readonly ImportedSkillFile[], digest: s
     }
   }
   for (const file of files) {
-    // Static signatures catch renamed native/script resources too; recognizing bytes never requires executing them.
-    const head = Buffer.from(file.base64.slice(0, 16), 'base64');
-    const magic = head.subarray(0, 4).toString('hex');
-    const executableBytes = head.subarray(0, 2).toString('ascii') === '#!' || head.subarray(0, 2).toString('ascii') === 'MZ' ||
-      ['7f454c46', '0061736d', 'feedface', 'cefaedfe', 'feedfacf', 'cffaedfe', 'cafebabe', 'bebafeca'].includes(magic);
-    if (executableBytes || EXECUTABLE.test(file.path) || /(?:^|\/)(?:package\.json|requirements\.txt|Cargo\.toml|Makefile|cordis\.patch\.ya?ml)$/iu.test(file.path)) {
+    if (hasExecutableBytes(file) || isCodePath(file.path)) {
       report.unsupported.push(`${file.path}：脚本、宿主配置或代码不会执行。`);
     }
   }
@@ -269,6 +283,21 @@ export async function acquireSkillPackage(path: string): Promise<AcquiredSkillPa
   return { ...source, contentSha256, conversion: convertSkillFiles(source.files, contentSha256, basename(source.sourcePath)) };
 }
 
+/**
+ * The same package already held in memory (#1772): an owner that fetched relative paths and bytes hands them over with the locator
+ * of their source. The admission is exactly a local package's. The locator is the Skill's lasting source identity, so it names the
+ * repository and directory and leaves out the version.
+ */
+export function acquireSkillFiles(input: { readonly source: string; readonly files: ReadonlyArray<{ readonly path: string; readonly bytes: Uint8Array }> }): AcquiredSkillPackage {
+  requireSkill(typeof input.source === 'string' && input.source.isWellFormed() && input.source.trim() !== '' && input.source.length <= 2048 &&
+    !/[\u0000-\u001f\u007f]/u.test(input.source), 'SKILL_PATH_INVALID', 'Skill 来源地址无效。');
+  const members = new PackageMembers();
+  for (const { path, bytes } of input.files) members.add(path, bytes);
+  const files = members.sorted();
+  const contentSha256 = sha256Hex(canonicalJson(files));
+  return { sourcePath: input.source, files, contentSha256, conversion: convertSkillFiles(files, contentSha256, basename(input.source)) };
+}
+
 /** Acquisitions disclosed and not yet kept (ADR 0090 §2): a few, in this process's memory only, never written. */
 export class SkillAcquisitions {
   readonly #staged = new Map<string, { acquired: AcquiredSkillPackage; updateSkillId: string | null }>();
@@ -306,7 +335,7 @@ export class ImportedSkills {
    */
   #placement(acquired: AcquiredSkillPackage): Placement {
     const existing = this.db.prepare('SELECT * FROM imported_skill_snapshots WHERE content_sha256 = ?').get(acquired.contentSha256) as Row | undefined;
-    const sourceKey = sha256Hex(process.platform === 'win32' ? acquired.sourcePath.toLowerCase() : acquired.sourcePath);
+    const sourceKey = sha256Hex(process.platform === 'win32' && isAbsolute(acquired.sourcePath) ? acquired.sourcePath.toLowerCase() : acquired.sourcePath);
     const identity = this.db.prepare('SELECT * FROM imported_skills WHERE source_key = ?').get(sourceKey) as Row | undefined;
     const skillId = existing !== undefined ? String(existing.skill_id) : identity !== undefined ? String(identity.skill_id) : null;
     const latest = skillId === null ? undefined
@@ -409,6 +438,11 @@ export class ImportedSkills {
     const found = selected ?? this.db.prepare('SELECT revision_id FROM imported_skill_revisions WHERE skill_id = ? ORDER BY ordinal DESC LIMIT 1').get(skillId);
     requireSkill(found !== undefined, 'IMPORTED_SKILL_NOT_FOUND', '这个 Skill 不存在。');
     return String(found.revision_id);
+  }
+
+  /** How many selections a Skill has had: it moves with every import, adoption and return to an earlier revision. */
+  selectionSequence(skillId: string): number {
+    return Number(this.db.prepare('SELECT coalesce(max(sequence), 0) AS n FROM imported_skill_current_selections WHERE skill_id = ?').get(skillId)?.n);
   }
 
   /** The sole append path for current selections. A rollback records how many state events the revision had, which it then no longer counts. */

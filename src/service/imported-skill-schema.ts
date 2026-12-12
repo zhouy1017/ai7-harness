@@ -153,3 +153,41 @@ export const IMPORTED_SKILL_UPDATE_TRIGGER_SQL: Readonly<Record<string, string>>
       OR (NEW.candidate_id IS NOT NULL AND (SELECT skill_id FROM imported_skill_update_candidates WHERE candidate_id = NEW.candidate_id AND sequence = 1) IS NOT NEW.skill_id)
     BEGIN SELECT RAISE(ABORT, 'IMPORTED_SKILL_SELECTION_INVALID'); END`,
 };
+
+/**
+ * Issue #1772 (K0): the execution ledger, beside the two above and leaving both as they are. An earlier installation or enablement
+ * was recorded when no Skill could run, so it is never read as permission to run: only a `grant` here is, bound to the exact
+ * revision, to the selection it was current in, and to the assessment the editor was shown. A `revoke` withdraws it at once.
+ * Not yet registered in the storage baseline: the slice that integrates the harness adds it as its own additive revision.
+ */
+export const IMPORTED_SKILL_EXECUTION_SCHEMA_SQL = {
+  imported_skill_execution_events: `CREATE TABLE imported_skill_execution_events (
+  skill_id TEXT NOT NULL REFERENCES imported_skills(skill_id),
+  sequence INTEGER NOT NULL CHECK(sequence >= 1),
+  revision_id TEXT NOT NULL REFERENCES imported_skill_revisions(revision_id),
+  selection_sequence INTEGER NOT NULL CHECK(selection_sequence >= 0),
+  action TEXT NOT NULL CHECK(action IN ('grant', 'revoke')),
+  mode TEXT CHECK(mode IN ('automatic', 'manual')),
+  scope TEXT CHECK(scope IN ('all-books', 'books')),
+  assessment_sha256 TEXT CHECK(length(assessment_sha256) = 64),
+  recorded_at TEXT NOT NULL,
+  canonical_json TEXT NOT NULL,
+  sha256 TEXT NOT NULL UNIQUE CHECK(length(sha256) = 64),
+  CHECK((action = 'grant') = (mode IS NOT NULL)),
+  CHECK((action = 'grant') = (scope IS NOT NULL)),
+  CHECK((action = 'grant') = (assessment_sha256 IS NOT NULL)),
+  PRIMARY KEY(skill_id, sequence)
+) STRICT`,
+} as const;
+
+export const IMPORTED_SKILL_EXECUTION_TRIGGER_SQL: Readonly<Record<string, string>> = {
+  ...appendOnly({ imported_skill_execution_events: 'IMPORTED_SKILL_EXECUTION_IMMUTABLE' }),
+  imported_skill_execution_events_transition: `CREATE TRIGGER imported_skill_execution_events_transition BEFORE INSERT ON imported_skill_execution_events
+    WHEN NEW.sequence != (SELECT coalesce(max(sequence), 0) + 1 FROM imported_skill_execution_events WHERE skill_id = NEW.skill_id)
+      OR (SELECT skill_id FROM imported_skill_revisions WHERE revision_id = NEW.revision_id) IS NOT NEW.skill_id
+      OR (NEW.action = 'grant' AND NEW.selection_sequence != (SELECT coalesce(max(sequence), 0) FROM imported_skill_current_selections WHERE skill_id = NEW.skill_id))
+      OR (NEW.action = 'grant' AND NEW.selection_sequence > 0 AND
+        (SELECT revision_id FROM imported_skill_current_selections WHERE skill_id = NEW.skill_id ORDER BY sequence DESC LIMIT 1) IS NOT NEW.revision_id)
+      OR (NEW.action = 'revoke' AND (SELECT action FROM imported_skill_execution_events WHERE skill_id = NEW.skill_id ORDER BY sequence DESC LIMIT 1) IS NOT 'grant')
+    BEGIN SELECT RAISE(ABORT, 'IMPORTED_SKILL_EXECUTION_TRANSITION_INVALID'); END`,
+};
