@@ -127,12 +127,15 @@ export function messagesReplayItems(body: unknown, callIds: ReadonlySet<string>)
  * Read Claude's own web tools. A failure is an error object inside an HTTP 200, and an empty list is a search that found
  * nothing. A call beside one of AI7's functions waits without a result until those results return; its result then opens the
  * next response, so a result without its call keeps the id alone. A paused turn continues with the whole content unchanged.
+ * `earlier` holds the blocks of the paused answers this response continues: the calls and the text are the whole turn's, while
+ * the continuation and the counts are this response's own. An empty pause, or one that waits for AI7's function, has no continuation.
  */
-export function messagesNativeWeb(body: Record<string, unknown>): NativeWebWire {
+export function messagesNativeWeb(body: Record<string, unknown>, earlier: ReadonlyArray<Record<string, unknown>> = []): NativeWebWire {
   const calls = new Map<string, NativeWebCall>();
   const citations: NativeWebCitation[] = [];
   let text = '';
-  const content = (Array.isArray(body.content) ? body.content : []).filter(isRecord);
+  const own = (Array.isArray(body.content) ? body.content : []).filter(isRecord);
+  const content = [...earlier, ...own];
   const called = (read: boolean) => read ? { ability: 'read', action: 'read' } as const : { ability: 'search', action: 'search' } as const;
   for (const block of content) {
     if (block.type === 'server_tool_use' && typeof block.id === 'string' && (block.name === 'web_search' || block.name === 'web_fetch')) {
@@ -156,12 +159,12 @@ export function messagesNativeWeb(body: Record<string, unknown>): NativeWebWire 
     }
   }
   const listed = [...calls.values()];
-  const ran = (ability: NativeWebCall['ability']) => listed.filter((call) => call.ability === ability && call.outcome.state !== 'pending').length;
+  const ran = (ability: NativeWebCall['ability']) => new Set(own.filter((block) => block.type === (ability === 'read' ? 'web_fetch_tool_result' : 'web_search_tool_result')).map((block) => block.tool_use_id)).size;
   const reported = isRecord(body.usage) && isRecord(body.usage.server_tool_use) ? body.usage.server_tool_use : null;
   const paused = body.stop_reason === 'pause_turn';
   return { calls: listed, citations, text,
     turn: paused ? 'paused' : body.stop_reason === 'tool_use' && listed.some((call) => call.outcome.state === 'pending') ? 'awaiting-functions' : 'complete',
-    ...(paused ? { continuation: content } : {}),
+    ...(paused && own.length > 0 && !own.some((block) => block.type === 'tool_use') ? { continuation: own } : {}),
     usage: reported === null ? { searches: ran('search'), reads: ran('read'), basis: 'counted-calls' }
       : { searches: nativeCount(reported.web_search_requests) ?? 0, reads: nativeCount(reported.web_fetch_requests) ?? 0, basis: 'provider-reported' } };
 }
