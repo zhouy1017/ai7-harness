@@ -1,5 +1,6 @@
 import { asTaskRefusal, freezeTaskSkills, openTaskSkills, type EditorSkillChoices } from './task-skills.js';
 import { analysisUsesAutomaticMemory } from '../learning/memory-facade.js';
+import { fitUnitMemory } from '../learning/governed-memory.js';
 import { launchedRunModelLabels } from '../editorial-mark-source.js';
 import { paragraphCount, rowsFrom } from '../manuscript/working-positions.js';
 import { freezeTaskBaselineSynopses, remainingSynopsisMessageBytes } from './baseline-synopsis.js';
@@ -444,8 +445,8 @@ export class BaselineAnalysisStore {
     return curationRuns.reconcileCuration(this.#curationRunsHost);
   }
 
-  startCuration(bundle: import('../../shared/protocol/learning.js').LearningCurationBundle,
-    control: { entryId: string; envelope: import('../../shared/protocol/learning.js').EnabledLearningEnvelope }): import('../learning/curation.js').CurationRun {
+  startCuration(bundle: import('../learning/curation.js').CurationBundle,
+    control: { entryId: string; envelope: import('../learning/curation.js').CurationEnvelope }): import('../learning/curation.js').CurationRun {
     return curationRuns.startCuration(this.#curationRunsHost, bundle, control);
   }
 
@@ -1557,7 +1558,7 @@ export class BaselineAnalysisStore {
 
   #selectedPlanMetadata(policy = this.#launch.policy): Pick<MaterialPlanInputsProjection, 'selectedPolicyIdentity' | 'localFixtureProfile'> {
     if (policy?.selectedPolicyIdentity === undefined) {
-      requireAnalysis(!['v21', 'v22', 'v23', 'v24', 'v25', 'v26'].includes(policy?.activePolicySetVersion ?? '') && !['v29', 'v30', 'v31', 'v32', 'v33', 'v34', 'v35', 'v36', 'v37'].includes(policy?.providerProcessing.version ?? ''),
+      requireAnalysis(!['v21', 'v22', 'v23', 'v24', 'v25', 'v26'].includes(policy?.activePolicySetVersion ?? '') && !['v29', 'v30', 'v31', 'v32', 'v33', 'v34', 'v35', 'v36', 'v37', 'v38'].includes(policy?.providerProcessing.version ?? ''),
         'ANALYSIS_POLICY_UNAVAILABLE', '当前计划缺少已选处理策略身份。');
       return {};
     }
@@ -2044,18 +2045,17 @@ export class BaselineAnalysisStore {
    * leaves out-of-scope units unreviewed gets the scope plan, and the baseline kind gets the reuse plan
    * it has always had, from the same untouched function and therefore with the same bytes.
    */
-  #currentEditorialMemory(bookId: string): EditorialMemorySnapshot | null {
-    // Category review keeps its existing exact preference pins, assembled by the same memory builder.
+  #currentEditorialMemory(bookId: string, base: AnalysisKindDefinition): EditorialMemorySnapshot | null {
     const kind = this.#definition.editorialMemorySourceKind ?? this.#definition.kind;
-    return analysisUsesAutomaticMemory(this.#launch.operationalScope, this.#launch.policy?.providerProcessing.version, kind)
-      ? this.#launch.editorialMemory?.(bookId, kind) ?? null : null;
+    return analysisUsesAutomaticMemory(this.#launch.operationalScope, this.#launch.policy?.providerProcessing.version)
+      ? fitUnitMemory(this.#launch.editorialMemory?.(bookId, kind) ?? null, this.#launch.live, base.systemPrompt) : null;
   }
 
   #selectedDefinition(base: AnalysisKindDefinition, bookId: string): AnalysisKindDefinition {
     const pin = selectedProcedureForBook(this.#db, bookId, base.kind);
     const instruction = base.inheritedProcedureInstruction ?? (pin === null ? null : resolveProcedureForKind(this.#db, pin, base.kind));
-    return withEditorialMemoryDefinition(instruction === null ? base : withProcedureDefinition(base, instruction.document, instruction.pin),
-      this.#currentEditorialMemory(bookId));
+    const unwrapped = instruction === null ? base : withProcedureDefinition(base, instruction.document, instruction.pin);
+    return withEditorialMemoryDefinition(unwrapped, this.#currentEditorialMemory(bookId, unwrapped));
   }
 
   #derivePlan(
@@ -2171,7 +2171,7 @@ export class BaselineAnalysisStore {
     const route = (records['provider-resolution-plan'] as { executionRoute?: { kind: string; model: string; fixtureIdentity?: string; fixtureSha256?: string } }).executionRoute;
     if ((this.#definition.structuredOnly !== true && route?.fixtureIdentity === STOCK_TYPOS_LEAF_FIXTURE) || envelope.compositionVersion === 3 || envelope.compositionVersion === 4) {
       const stock = reviewCategoryEntry('typos-and-usage')!;
-      const definition = withModelClarification(reviewCategoryKindDefinition(reviewCategoryContractInput(stock), 2, STOCK_TYPOS_LEAF_LOCAL_TOOLS));
+      const definition = withEditorialMemoryDefinition(withModelClarification(reviewCategoryKindDefinition(reviewCategoryContractInput(stock), 2, STOCK_TYPOS_LEAF_LOCAL_TOOLS)), envelope.editorialMemory as EditorialMemorySnapshot | undefined ?? null);
       const options = envelope.compositionOptions as CompositionOptions | undefined;
       const procedure = resolveProcedureDefinition(this.#db, 'ai7-procedure/review-typos-and-usage', 2);
       requireAnalysis((envelope.compositionVersion === 3 || envelope.compositionVersion === 4) && route !== undefined && options?.version === envelope.compositionVersion &&
@@ -3649,7 +3649,7 @@ export class BaselineAnalysisStore {
     const firstEnvelope = ordinal === 1 ? undefined : this.#db.prepare(
       "SELECT canonical_json FROM analysis_plan_records WHERE task_intent_id = ? AND plan_version = 1 AND component = 'plan-envelope'",
     ).get(taskIntentId);
-    const memory = ordinal === 1 ? this.#currentEditorialMemory(checkpoint.bookId)
+    const memory = ordinal === 1 ? this.#currentEditorialMemory(checkpoint.bookId, unwrappedDefinition)
       : firstEnvelope === undefined ? null : (parseCanonicalJson(asString(firstEnvelope.canonical_json)) as { editorialMemory?: EditorialMemorySnapshot }).editorialMemory ?? null;
     const definition = withEditorialMemoryDefinition(unwrappedDefinition, memory);
     if (selected !== undefined) requireAnalysis(!procedureStopped(this.#db, selected), 'PROCEDURE_STOPPED', '所选工序版本已停用，请选择另一个版本。');

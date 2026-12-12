@@ -1716,8 +1716,8 @@ export class EditorialStore {
         resolveSourceCheckoutLaunchPolicySync(this.#codeRoot, 'ordinary-production', binding)).launch,
       memoryFacade: () => this.#memoryFacade(),
       ledgerOf: (entry, materials, digest, bookId, preference, version) => reviewOperations.reviewLedgerOf(this.#reviewOperationsHost, entry, materials, digest, bookId, preference, version),
-      housePreference: (bookId, categoryId, kind, policy) => {
-        const use = this.#memoryFacade().reviewPreference(this.#baselineAnalysis.launch.operationalScope, bookId, categoryId);
+      housePreference: (bookId, categoryId, { definition: { kind, systemPrompt }, launch }, policy) => {
+        const use = learningSupervision.reviewPreference(this.#editorialLearningHost, bookId, categoryId, launch.live, systemPrompt);
         if (use === null) return null;
         // The kind's one foreground rule must name the category; the live admission asks the same again before any dispatch.
         const rules = policy.providerProcessing.admittedRules.filter((rule) => rule.backgroundOrigin !== true && rule.taskKinds.includes(kind));
@@ -8116,9 +8116,9 @@ export class EditorialStore {
       JOIN analysis_plan_records p ON p.sha256 = a.plan_envelope_sha256 AND p.component = 'plan-envelope'
       WHERE r.run_record_id = ?`).get(runRecordId);
     if (row !== undefined) {
-      const plan = JSON.parse(String(row.canonical_json)) as { editorialMemory?: unknown; editorialMemorySourceKind?: string };
+      const plan = JSON.parse(String(row.canonical_json)) as { editorialMemory?: import('./learning/editorial-memory.js').EditorialMemorySnapshot; editorialMemorySourceKind?: string };
       const frozen = plan.editorialMemory;
-      if (frozen !== undefined && canonicalJson(frozen) !== canonicalJson(this.editorialMemory(String(row.book_id), plan.editorialMemorySourceKind ?? String(row.kind))))
+      if (frozen !== undefined && canonicalJson(frozen) !== canonicalJson(this.editorialMemory(String(row.book_id), plan.editorialMemorySourceKind ?? String(row.kind), frozen)))
         return '本社与本书编辑偏好已变化，请重新准备任务。';
     }
     return this.#reviewRuns.learningReadGuard(runRecordId) ?? this.#preferenceGovernanceGuard(runRecordId);
@@ -9556,12 +9556,12 @@ export class EditorialStore {
   }
 
   /** Automatic house context for Global Agent; book context for selection dialogue and workspace turns. */
-  dialogueEditorialMemory(dialogueId: string): import('./learning/editorial-memory.js').EditorialMemorySnapshot | null {
-    return learningSupervision.dialogueEditorialMemory(this.#editorialLearningHost, dialogueId);
+  dialogueEditorialMemory(dialogueId: string, frozen?: import('./learning/editorial-memory.js').EditorialMemorySnapshot | null): import('./learning/editorial-memory.js').EditorialMemorySnapshot | null {
+    return learningSupervision.dialogueEditorialMemory(this.#editorialLearningHost, dialogueId, frozen);
   }
 
-  editorialMemory(bookId: string | null, taskKind: string): import('./learning/editorial-memory.js').EditorialMemorySnapshot | null {
-    return learningSupervision.editorialMemory(this.#editorialLearningHost, bookId, taskKind);
+  editorialMemory(bookId: string | null, taskKind: string, frozen?: import('./learning/editorial-memory.js').EditorialMemorySnapshot | null): import('./learning/editorial-memory.js').EditorialMemorySnapshot | null {
+    return learningSupervision.editorialMemory(this.#editorialLearningHost, bookId, taskKind, frozen);
   }
 
   bindDialogueAttempt(attemptId: string, binding: StoredDialogueBinding): void {

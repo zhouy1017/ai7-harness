@@ -1666,7 +1666,7 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
         if (!validUuid(input.actionId) || !Array.isArray(input.signalIds) || input.signalIds.length < 1 || input.signalIds.length > 10 ||
           !input.signalIds.every(validUuid) || new Set(input.signalIds).size !== input.signalIds.length ||
           !isRecord(scope) || !(scope.kind === 'house' && hasExactKeys(scope, ['kind']) || scope.kind === 'book' && hasExactKeys(scope, ['kind', 'bookId']) && validUuid(scope.bookId)) ||
-          !isBoundedString(input.title, 160) || !isBoundedString(input.editorialDimension, 80) || typeof input.confidence !== 'number' ||
+          !isBoundedString(input.title, MAX_FRAME_BYTES) || !isBoundedString(input.editorialDimension, 80) || typeof input.confidence !== 'number' ||
           !Number.isFinite(input.confidence) || input.confidence < 0 || input.confidence > 1) throw new ProtocolError(tentativeId);
         break;
       }
