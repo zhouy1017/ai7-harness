@@ -219,7 +219,10 @@ export class SkillLibrary {
       return [{ skillId, name: use.skills.revision(revisionId).name, description: compatibility.description, mode, characters: instructionCharacters ?? 0, references,
         omissions: omissions.map(({ message }) => message), tools }];
     });
-    return { available: true, message: null, skills: skills.slice(0, 64), limit: TASK_SKILL_LIMIT };
+    const fixtureChildren = launch.operationalScope === 'development-ci' && launch.policy?.providerProcessing.subAgents !== undefined &&
+      kinds.includes(reviewCategoryKindId('typos-and-usage'));
+    const message = fixtureChildren ? '整书检查“错别字与规范用语”时不使用技能。其他已选类别可按预览使用。' : null;
+    return { available: true, message, skills: skills.slice(0, 64), limit: TASK_SKILL_LIMIT };
   }
 
   /** The `skills` of a launch preview (`previewTaskLaunch`), over the plan it shows. */
