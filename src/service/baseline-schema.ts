@@ -92,14 +92,12 @@ import { TASK_LAUNCH_SCHEMA_SQL, TASK_LAUNCH_TRIGGER_SQL } from './task-launch-s
 import { WRITING_TASK_SCHEMA_SQL, WRITING_TASK_TRIGGER_SQL } from './writing-tasks.js';
 
 /**
- * The storage baseline (#1634; ADR 0105 §4): revision 117, Data Version 2. A new store is built by one creation path from the
- * final-shape definitions each owner module keeps, listed here once; there is no migration chain. A store at this revision is
- * checked against the same list on every open, object by object.
+ * The folded storage baseline (#1634; ADR 0105 §4) started at revision 117, Data Version 2. A new store is built by one
+ * creation path from its owner modules' current definitions. Every open checks those definitions object by object.
  *
  * A later additive revision (118 …) adds its relations to its owner module and to `BASELINE_SCHEMA` below, raises
  * `BASELINE_SCHEMA_REVISION`, and writes the small step that brings a 117 store to it; `requireBaselineSchema` then checks the
- * whole list, so the step and the list can never disagree. Until the R5 storage train lands, every change of the 117 shape is
- * also named in `INTENDED_DELTA` of `tests/unit/baseline-schema.test.ts`.
+ * whole list, so the step and the list can never disagree. The converter uses the unchanged revision-117 shape.
  */
 export const BASELINE_SCHEMA_REVISION = 118;
 export type BaselineSchemaRevision = 117 | typeof BASELINE_SCHEMA_REVISION;
