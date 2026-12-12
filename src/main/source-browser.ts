@@ -3,8 +3,10 @@ import { lstat, open, writeFile, type FileHandle } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { ensureCanonicalDataDirectory } from '../shared/data-root.js';
 import { IPC_CHANNELS, type ResolvedBookWorkbenchRoute, type SourceIdentityInput, type SourceOpenedProjection } from '../shared/protocol.js';
-import { checkBrowserAddress } from '../shared/browser-address.js';
+import { BROWSER_ADDRESS_REFUSALS, checkBrowserAddress } from '../shared/browser-address.js';
+import { readNativePageIdentity } from '../shared/native-source-link.js';
 import { ServiceCallError, type ServiceClient } from './service-client.js';
+import { isPublicHostName } from '../shared/network-denial.js';
 import { UUID_PATTERN, envelope, requireDesktop } from './handler-guards.js';
 import type { OwnedRendererWindow } from './application-types.js';
 
@@ -76,6 +78,11 @@ async function openRecordFile(path: string): Promise<FileHandle> {
 function sourceIdentity(input: unknown): SourceIdentityInput {
   requireDesktop(input !== null && typeof input === 'object' && !Array.isArray(input), 'AI7_RENDERER_BOUNDARY_INVALID');
   const value = input as Record<string, unknown>;
+  if (Object.hasOwn(value, 'reportDigest')) {
+    const page = readNativePageIdentity(value);
+    requireDesktop(page !== null, 'AI7_RENDERER_BOUNDARY_INVALID');
+    return page;
+  }
   const keys = Object.keys(value).sort().join(',');
   if (keys === 'bookId,evidenceId') {
     requireDesktop(typeof value.bookId === 'string' && UUID_PATTERN.test(value.bookId) && typeof value.evidenceId === 'string' &&
@@ -87,6 +94,11 @@ function sourceIdentity(input: unknown): SourceIdentityInput {
     CARD_ID_PATTERN.test(value.cardId), 'AI7_RENDERER_BOUNDARY_INVALID');
   return { bookId: value.bookId, resultId: value.resultId, cardId: value.cardId };
 }
+
+const isPublicPage = (address: string): boolean => {
+  const { protocol, hostname, port } = new URL(address);
+  return protocol === 'https:' && port === '' && isPublicHostName(hostname);
+};
 
 const refuse = (code: keyof typeof SOURCE_BROWSER_REFUSALS): never => {
   throw new ServiceCallError(code, SOURCE_BROWSER_REFUSALS[code]);
@@ -112,6 +124,8 @@ export function registerSourceBrowserHandler(context: {
     if (recorded.sourceKind !== 'web') return refuse('AI7_SOURCE_NO_ADDRESS');
     const checked = checkBrowserAddress(recorded.address);
     if (!checked.ok) throw new ServiceCallError('AI7_SOURCE_ADDRESS_REFUSED', checked.sentence);
+    // The record calls this one a public page, so anything but a secure public address is refused here as well.
+    if ('reportDigest' in identity && !isPublicPage(checked.address)) throw new ServiceCallError('AI7_SOURCE_ADDRESS_REFUSED', BROWSER_ADDRESS_REFUSALS['not-web']);
     try {
       await opener(checked.address);
     } catch {
@@ -125,7 +139,7 @@ export function registerSourceBrowserHandler(context: {
       const identity = sourceIdentity(input);
       if (requireCurrentBookRoute(owned).bookId !== identity.bookId) refuse('AI7_SOURCE_NOT_IN_WINDOW');
       const routeGeneration = owned.routeGeneration;
-      const key = `${routeGeneration}:${'evidenceId' in identity ? `evidence:${identity.evidenceId}` : `card:${identity.resultId}:${identity.cardId}`}`;
+      const key = `${routeGeneration}:${JSON.stringify(identity)}`;
       const pending = inFlight.get(owned) ?? new Map<string, Promise<SourceOpenedProjection>>();
       inFlight.set(owned, pending);
       const joined = pending.get(key);

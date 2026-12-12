@@ -4,6 +4,7 @@ import { CONFIGURED_DEVELOPMENT_CREDENTIAL_REFERENCES } from '../shared/provider
 import type { RetrievalSource } from './retrieval/index.js';
 import { randomUUID } from 'node:crypto';
 import { AnalysisError } from './analysis/canonical.js';
+import { nativePageAddress } from './analysis/native-web-source.js';
 import { evidenceServiceOf, freezeSearchPlan } from './analysis/native-web-plan.js';
 import { selectedPolicyIdentityOf, type ConfiguredProviderBinding } from './launch-policy.js';
 import { factualClaimVerificationInput } from './analysis/factual-claim-ledger.js';
@@ -494,8 +495,9 @@ export function inspectEvidenceWorkspace(host: FactualVerificationOperationsHost
   });
 }
 
-/** 在浏览器中打开 (Issue #1641): the recorded address of one source card or one retained source of this Book; a read. */
+/** 在浏览器中打开 (Issue #1641): the recorded address of one source card, one retained source or one page the model's own web tools listed; a read. */
 export function inspectSourceAddress(host: FactualVerificationOperationsHost, input: SourceIdentityInput): SourceAddressProjection {
+  if ('reportDigest' in input) return host.analysisCall(() => ({ sourceKind: 'web', address: nativePageAddress(host.authority, input) }));
   if ('evidenceId' in input) return host.evidenceCall(() => ({ sourceKind: 'web', address: host.researchEvidence.recordedAddress(input.bookId, input.evidenceId) }));
   return internalVerificationCall(host, () => host.factualVerification.sourceAddress(input.bookId, input.resultId, input.cardId));
 }

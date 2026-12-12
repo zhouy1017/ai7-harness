@@ -2386,9 +2386,12 @@ describe('decodeRequest rejects malformed frames', () => {
     const resultId = randomUUID();
     const evidenceId = randomUUID();
     const cardId = `src_${'0a'.repeat(10)}`;
+    // A page of a sealed Run Report (Issue #1771).
+    const page = { bookId, runRecordId: randomUUID(), reportDigest: 'a1'.repeat(32), step: 0, source: 3 };
     expectAcceptedInputs([
       { op: 'inspectSourceAddress', input: { bookId, resultId, cardId } },
       { op: 'inspectSourceAddress', input: { bookId, evidenceId } },
+      { op: 'inspectSourceAddress', input: page },
     ]);
     for (const input of [
       { bookId }, { bookId, resultId }, { bookId, cardId }, { resultId, cardId }, { evidenceId },
@@ -2396,6 +2399,7 @@ describe('decodeRequest rejects malformed frames', () => {
       { bookId, resultId, cardId, address: 'https://example.org/' }, { bookId, evidenceId, url: 'https://example.org/' },
       { bookId: 'book', evidenceId }, { bookId, evidenceId: 'latest' }, { bookId, resultId: 'latest', cardId },
       { bookId, resultId, cardId: 'src_0A0A0A0A0A0A0A0A0A0A' }, { bookId, resultId, cardId: `${cardId}0` }, { bookId, resultId, cardId: 7 },
+      { ...page, url: 'https://example.org/' }, { ...page, evidenceId }, { ...page, step: -1 }, { ...page, reportDigest: 'latest' }, { ...page, source: undefined },
     ]) {
       expect(rejectionFor(frameOf({ id: randomUUID(), op: 'inspectSourceAddress', input }))).toBeInstanceOf(ProtocolError);
     }
