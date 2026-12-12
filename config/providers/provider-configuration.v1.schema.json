@@ -183,6 +183,67 @@
         "evidence": { "$ref": "#/definitions/evidenceKey" }
       }
     },
+    "webCombination": {
+      "description": "Whether one request may carry both: same-request where the page states it, separate-request where the page refuses it, unverified where no page read says. Only same-request is sent together.",
+      "enum": ["same-request", "separate-request", "unverified"]
+    },
+    "nativeWebSearch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["definition", "models", "evidence", "withFunctionTools", "withStructuredOutput"],
+      "properties": {
+        "definition": {
+          "description": "The tool object as the vendor page writes it for this route's request shape; it joins the request's tools unchanged.",
+          "type": "object"
+        },
+        "models": {
+          "description": "The exact model ids the page names. Any other id on the route has no such tool, whatever its name suggests.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/definitions/modelId" }
+        },
+        "evidence": { "$ref": "#/definitions/evidenceKey" },
+        "withFunctionTools": { "$ref": "#/definitions/webCombination" },
+        "withStructuredOutput": { "$ref": "#/definitions/webCombination" }
+      }
+    },
+    "nativeWebRead": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["definition", "models", "evidence", "withFunctionTools", "withStructuredOutput", "addresses", "maxAddresses"],
+      "properties": {
+        "definition": {
+          "description": "The tool object as the vendor page writes it for this route's request shape; it joins the request's tools unchanged.",
+          "type": "object"
+        },
+        "models": {
+          "description": "The exact model ids the page names. Any other id on the route has no such tool, whatever its name suggests.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/definitions/modelId" }
+        },
+        "evidence": { "$ref": "#/definitions/evidenceKey" },
+        "withFunctionTools": { "$ref": "#/definitions/webCombination" },
+        "withStructuredOutput": { "$ref": "#/definitions/webCombination" },
+        "addresses": {
+          "description": "Where an address must stand for the tool to read it.",
+          "enum": ["conversation", "last-user-message"]
+        },
+        "maxAddresses": { "type": ["integer", "null"], "minimum": 1 }
+      }
+    },
+    "nativeWeb": {
+      "description": "The provider's own web search and page reading on this route (ADR 0110), declared apart and by exact model. An undeclared one does not exist for AI7. A declaration sends nothing: a Run uses it only under a policy that admits it.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "search": { "$ref": "#/definitions/nativeWebSearch" },
+        "read": { "$ref": "#/definitions/nativeWebRead" },
+        "searchWithRead": { "$ref": "#/definitions/webCombination" }
+      }
+    },
     "model": {
       "type": "object",
       "additionalProperties": false,
@@ -234,6 +295,7 @@
           "description": "Capabilities declared for every model on the route; a model's own declaration of the same capability replaces it.",
           "$ref": "#/definitions/capabilities"
         },
+        "nativeWeb": { "$ref": "#/definitions/nativeWeb" },
         "models": {
           "type": "array",
           "minItems": 1,
