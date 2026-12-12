@@ -5252,7 +5252,7 @@ export class EditorialStore {
   }
 
   /** The Skill library and the installation from GitHub (Issue #1772). */
-  readonly skillLibrary = new SkillLibrary(capturedProcedureOperations.skillLibraryHost(this.#capturedProcedureHost, () => this.#baselineAnalysis.launch));
+  readonly skillLibrary = new SkillLibrary(capturedProcedureOperations.skillLibraryHost(this.#capturedProcedureHost, () => this.#baselineAnalysis.launch, () => this.#editorialLearningHost));
 
   inspectCapturedProcedures(): CapturedProceduresProjection {
     return capturedProcedureOperations.inspectCapturedProcedures(this.#capturedProcedureHost);

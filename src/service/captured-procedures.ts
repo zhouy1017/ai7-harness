@@ -60,6 +60,8 @@ import type { ReviewCategoryConfiguration, ReviewCategoryConfigurationEntry } fr
 import { ImportedSkills, type AcquiredSkillPackage, acquireSkillPackage, ImportedSkillError, SkillAcquisitions } from './imported-skills.js';
 import { StoreError, requireStore, UUID_PATTERN as StoreUUID_PATTERN, sha256, canonicalJson as storeCanonicalJson } from './store-records.js';
 import type { SkillLibraryHost } from './skill-library/library.js';
+import type { EditorialLearningStoreHost } from './house-review-preference.js';
+import { requireCurrentSkillMemories } from './learning/skill-drafts.js';
 import { ImportedSkillUpdates } from './imported-skill-updates.js';
 import { type RecommendationReading, recommendProcedures as rankProcedureRecommendations } from './procedure-recommendation.js';
 import { procedureOffersSeries } from './review/series-consistency.js';
@@ -1208,11 +1210,10 @@ export async function importSkillPackage(host: CapturedProcedureStoreHost, input
   });
 }
 
-/** The Skill library (#1772) inside the store's own boundary: open, and with every refusal in the store's error. */
-export function skillLibraryHost(host: CapturedProcedureStoreHost, launch: SkillLibraryHost['launch']): SkillLibraryHost {
+/** The Skill library (#1772) inside the store's own boundary: open, and with every refusal in the store's error. `learning` is read at each use. */
+export function skillLibraryHost(host: CapturedProcedureStoreHost, launch: SkillLibraryHost['launch'], learning: () => EditorialLearningStoreHost): SkillLibraryHost {
   return { get authority() { return host.authority; }, launch,
-    // No background learning writes a draft yet, so there is nothing to check one against.
-    requireMemories: () => { throw new ImportedSkillError('SKILL_DRAFT_STALE', '经验来源已变化，请重新查看。'); },
+    requireMemories: (draft) => learning().learningCall(() => requireCurrentSkillMemories(learning(), draft)),
     call: (operation) => { host.assertAvailable(); return procedureCall(host, operation); } };
 }
 
