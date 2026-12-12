@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import type { LaunchBinding } from '../../src/service/analysis/baseline-analysis-types.js';
 import { acquireSkillFiles } from '../../src/service/imported-skills.js';
 import { decodeRequest, ProtocolError } from '../../src/service/request-frames.js';
@@ -28,11 +28,15 @@ let bridge: SkillLibraryBridge;
 let github: FakeGitHub;
 let bookId: string;
 
-beforeEach(async () => {
-  bridge = await openSkillLibraryBridge(FILES);
-  ({ github, bookId } = bridge);
-});
-afterEach(() => bridge.close());
+// Pure intent cases need neither Electron module mocks nor a database.
+function withLibraryBridge(): void {
+  beforeEach(async () => {
+    const opened = await openSkillLibraryBridge(FILES);
+    bridge = opened;
+    ({ github, bookId } = opened);
+    return () => opened.close();
+  });
+}
 
 const call = <A extends SkillLibraryAction>(command: SkillLibraryCommand<A>): Promise<SkillLibraryActions[A]['output']> => bridge.skillLibrary<A>(command);
 const refusal = async (action: Promise<unknown>): Promise<string> => action.then(() => 'accepted', (error: { code?: string }) => error.code ?? String(error));
@@ -138,6 +142,7 @@ describe('reading what the editor wrote (#1772 K4c)', () => {
 });
 
 describe('installing from GitHub through the typed bridge (#1772 K4c)', () => {
+  withLibraryBridge();
   it('sends the address and nothing the editor wrote, and writes nothing to find or preview', async () => {
     const found = await find(`请把 ${ADDRESS} 里的 proofread 装上，只用于《秘密书名》。`);
     expect(found).toMatchObject({ commit: FIRST, question: null, suggestedUse: { scope: 'books', bookTitles: ['秘密书名'] } });
@@ -309,6 +314,7 @@ describe('installing from GitHub through the typed bridge (#1772 K4c)', () => {
 });
 
 describe('the library and the Skills a task may take (#1772 K4c)', () => {
+  withLibraryBridge();
   it('pages through every Skill once, newest first', async () => {
     for (let index = 0; index < 23; index++) bridge.skills.keep(acquireSkillFiles({ source: `synthetic-${index}`, files: [{ path: 'SKILL.md', bytes: Buffer.from(skill(`skill-${index}`, 'Synthetic.')) }] }));
     const first = await call<'list'>({ action: 'list' });
@@ -348,6 +354,7 @@ describe('the library and the Skills a task may take (#1772 K4c)', () => {
 });
 
 describe('local management through the typed bridge (#1772 K5)', () => {
+  withLibraryBridge();
   const entries = [{ path: 'SKILL.md', text: skill('local-check', 'Synthetic check.') }];
   const key = ({ draftId, version }: { draftId: string; version: number }) => ({ draftId, version });
   async function review(draft: ReturnType<typeof key>, grant: GitHubSkillInstallItem['use'] = null) {
