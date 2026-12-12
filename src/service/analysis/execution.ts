@@ -2,7 +2,7 @@ import { editorialMemoryDefinition } from '../learning/editorial-memory.js';
 import { appendTaskBaselineSynopses, taskSynopsisRequestDigest, taskSynopsisMessageRequestDigest, taskSynopsisStageInputDigest } from './baseline-synopsis.js';
 import { majorityGapReason } from '../../shared/analysis-run-summary.js';
 import { procedureStageBudget } from '../procedures/execution.js';
-import { frozenWebFunctions, usesNativeWeb } from './native-web-plan.js';
+import { evidenceServiceOf, frozenWebFunctions, usesNativeWeb } from './native-web-plan.js';
 import { NativeWebRun } from './native-web-run.js';
 import type { AssembledModelPayload } from '../provider/payload.js';
 import { PlatformToolSession, bindSearchFallback, type SearchFallbackAttribution } from '../provider/platform-tool-session.js';
@@ -2988,11 +2988,11 @@ export class BaselineAnalysisExecutionOwner {
             now: () => new Date(),
           });
           retentionFailure = 'storage';
-          sink({ bookId: facts.manifest.manuscript.bookId, runRecordId: facts.runRecordId, unitOrdinal: unit.ordinal, backendId: facts.webToolsBackend?.backendId ?? null, unit: retained });
+          sink({ bookId: facts.manifest.manuscript.bookId, runRecordId: facts.runRecordId, unitOrdinal: unit.ordinal, backendId: evidenceServiceOf(facts.webToolsBackend), unit: retained });
         } catch {
           // Keep a payload-free failure class, never the exception or a page body. This remains a partial Run result.
           sink({ bookId: facts.manifest.manuscript.bookId, runRecordId: facts.runRecordId, unitOrdinal: unit.ordinal,
-            backendId: facts.webToolsBackend?.backendId ?? null, unit: {
+            backendId: evidenceServiceOf(facts.webToolsBackend), unit: {
               state: 'incomplete', searchCalls: session.unitCaptures.searchCalls, retentionFetches: 0, failedRetrievals: 0,
               findings: findings.map(({ findingId, blockId, quote, category }) => ({ findingId, blockId, quote, category, sources: 0 })), evidence: [], retentionFailure,
             } });
@@ -3653,7 +3653,7 @@ export class BaselineAnalysisExecutionOwner {
         if (stopWithoutEnding()) return;
         for (const [unitOrdinal, retained] of retainedByUnit) {
           this.#deps.researchEvidence?.({ bookId: facts.bookId, runRecordId: facts.runRecordId, unitOrdinal, ...(fallbackSources.size === 0 ? {} : { fallbackSources }),
-            backendId: facts.webToolsBackend!.backendId, unit: mergeClaimEvidenceUnits(retained) });
+            backendId: evidenceServiceOf(facts.webToolsBackend), unit: mergeClaimEvidenceUnits(retained) });
         }
       }
       const closedOutcomes = outcomes

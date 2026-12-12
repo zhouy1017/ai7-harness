@@ -4,7 +4,7 @@ import { CONFIGURED_DEVELOPMENT_CREDENTIAL_REFERENCES } from '../shared/provider
 import type { RetrievalSource } from './retrieval/index.js';
 import { randomUUID } from 'node:crypto';
 import { AnalysisError } from './analysis/canonical.js';
-import { freezeSearchPlan } from './analysis/native-web-plan.js';
+import { evidenceServiceOf, freezeSearchPlan } from './analysis/native-web-plan.js';
 import { selectedPolicyIdentityOf, type ConfiguredProviderBinding } from './launch-policy.js';
 import { factualClaimVerificationInput } from './analysis/factual-claim-ledger.js';
 import { factualClaimVerificationPrompt } from './analysis/factual-claim-contract.js';
@@ -256,7 +256,7 @@ export function publishFactualRecheck(host: FactualVerificationOperationsHost, r
     requireStore(host.factualRecheckCurrent(run) && round.result !== null, 'FACTUAL_RECHECK_STALE', '复核来源或决定已经变化，未发布结果。');
     const claim = host.factualVerification.claims(run.runRecordId)!.claims.find((entry) => entry.claimId === run.selection.claimId)!;
     host.researchEvidence.record({ bookId: run.selection.bookId, runRecordId: run.runRecordId,
-      unitOrdinal: claim.producers[0]!.sourceUnitOrdinal, backendId: run.search.backendId, unit: round.evidence });
+      unitOrdinal: claim.producers[0]!.sourceUnitOrdinal, backendId: evidenceServiceOf(run.search), unit: round.evidence });
     host.factualVerification.materializeRecheck(run, round.result!);
     host.factualReview.settleFactualRecheck(run, 'completed', usage);
   }));

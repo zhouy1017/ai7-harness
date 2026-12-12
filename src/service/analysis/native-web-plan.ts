@@ -6,6 +6,7 @@ import type { RemoteExecutionRoute } from '../provider/egress-gate.js';
 import { nativeWebDigest, type NativeWebRequest } from '../provider/native-web.js';
 import { nativeWebTerms } from '../provider/native-web-rule.js';
 import { freezeSearchFallback, readSearchBackendConnections, readSearchOverride } from '../provider/search-backend-settings.js';
+import { SEARCH_BACKENDS } from '../provider/search-backends.js';
 import { searchBackend, searchBackendConfigurationDigest } from '../provider/search-backends/index.js';
 import { chooseWebAccess, nativeToolVerified, nativeWebOf, webFunctionsOf, type ConfiguredSearch, type NativeWebAbility, type WebAccessChoice } from '../provider/web-access.js';
 import { AnalysisError } from './canonical.js';
@@ -45,6 +46,11 @@ export function nativeToolsOf(choice: WebAccessChoice, abilities: ReadonlyArray<
   const search = abilities.includes('search') && choice.search.source === 'model-native' ? choice.search.tool : null;
   const read = abilities.includes('read') && choice.read.source === 'model-native' ? choice.read.tool : null;
   return { search, read, searchWithRead: search !== null && read !== null ? choice.searchWithRead : null };
+}
+
+/** The saved service a retained source is recorded under, or `null` when the model's own search found it: that source is the model route the Run Report names. */
+export function evidenceServiceOf(backend: Pick<FrozenWebToolsBackend, 'backendId'> | undefined): string | null {
+  return SEARCH_BACKENDS.find((entry) => entry.shipped && entry.id === backend?.backendId)?.id ?? null;
 }
 
 const SETUP_NEEDED = '当前模型渠道不自带联网搜索，请在 设置 › 联网检索 保存一个后端密钥。';
