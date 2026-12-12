@@ -110,9 +110,9 @@ export function recordProposalDecisionFeedback(host: EditorialMarkOperationsHost
  * the manuscript, each commit written with its Effect Receipt in one transaction on the authority
  * connection.
  */
-export function applyChangeSuggestion(host: EditorialMarkOperationsHost, input: ApplyChangeSuggestionInput): ManuscriptApplyCommandProjection {
+export function applyChangeSuggestion(host: EditorialMarkOperationsHost, input: ApplyChangeSuggestionInput, revision?: import('../shared/protocol.js').ReviewFindingRevision): ManuscriptApplyCommandProjection {
   refuseAiLocked(host, input.branchId, [input.markId]);
-  return host.markCall(() => host.boundedCall(() => host.manuscriptApply.apply(input)));
+  return host.markCall(() => host.boundedCall(() => host.manuscriptApply.apply(input, true, revision)));
 }
 
 export function applyChangeSuggestionBatch(host: EditorialMarkOperationsHost, input: ApplyChangeSuggestionBatchInput): ManuscriptApplyCommandProjection {

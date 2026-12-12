@@ -302,6 +302,27 @@
       "seriesKnowledgeAllowed": true
     },
     {
+      "ruleId": "ordinary-production-review-finding-dialogue",
+      "taskKinds": [
+        "review-finding-dialogue"
+      ],
+      "modelRole": "Main Editorial Role",
+      "outboundDataCategories": [
+        "editor-selected-manuscript-excerpt"
+      ],
+      "crossUnitSynthesisAllowed": false,
+      "materialReferencesAllowed": false,
+      "editorialDeliverablesAllowed": false,
+      "clarificationQuestionAllowed": false,
+      "clarificationTimeoutHours": null,
+      "backgroundOrigin": false,
+      "matchingActiveDefaultExecutionRuleAllowed": false,
+      "webSearchToolAllowed": false,
+      "platformTools": null,
+      "localTools": 0,
+      "sourceTranslationAllowed": false
+    },
+    {
       "ruleId": "ordinary-production-editorial-polish",
       "taskKinds": [
         "editorial-polish"

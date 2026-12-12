@@ -2987,6 +2987,45 @@ describe('house preference review consumption (#911)', () => {
 });
 
 
+it('answers only on request, retains versions and guards the original Apply after revised adoption (#1770)', async () => {
+  await withCapturedReviewBook(async (session, book) => {
+    const run = await authorizeAndDrive(session, book, prepare(session, book, [TYPOS], WHOLE));
+    const finding = run.findings.find(f => f.status === 'pending' && f.replacement !== null && f.markId !== null)!;
+    const card = { reviewRunId: run.reviewRunId, findingId: finding.findingId };
+    const original = workingText(session, book);
+    const questions: string[] = [];
+    const send: import('../../src/service/review/finding-operations.js').FindingSend = async (binding, message, beforeSend) => {
+      expect(binding.model === session.capture!.launch.live!.model).toBe(true);
+      const request = JSON.parse(message);
+      expect(request.original.quote === finding.quote && request.original.observation === finding.note).toBe(true);
+      expect(request.turns.length).toBe(questions.length);
+      questions.push(request.question);
+      beforeSend();
+      if (questions.length === 3) return { kind: 'failed', outcomeUnknown: true, code: 'OUTCOME_UNKNOWN', message: '' };
+      return { kind: 'answered', binding: { kindId: 'review-finding-dialogue', promptContractDigest: 'a'.repeat(64),
+        route: binding.route, model: binding.model, operationalScope: 'ordinary-production', policyRuleId: 'ordinary-production-review-finding-dialogue', fixtureSha256: null },
+        text: JSON.stringify({ answer: '说明', revision: questions.length === 1 ? null : { observation: '修正', replacement: '合成修正' } }) };
+    };
+    const first = { ...card, question: '为什么', basedOnRevisionId: null, clientCommandId: randomUUID() };
+    expect((await session.store.findingDialogue.follow(first, send)).revisions).toHaveLength(0);
+    await session.store.findingDialogue.follow(first, send);
+    const reply = await session.store.findingDialogue.follow({ ...first, question: '请修正', clientCommandId: randomUUID() }, send);
+    const revisionId = reply.revisions[0]!.revisionId;
+    await session.store.findingDialogue.follow({ ...first, basedOnRevisionId: revisionId, clientCommandId: randomUUID() }, send);
+    expect(questions).toHaveLength(3);
+    expect(session.store.findingDialogue.inspect(card).turns.map(t => t.outcome)).toEqual(['explanation', 'revision', 'outcome-unknown']);
+    expect(workingText(session, book).get(finding.blockId) === original.get(finding.blockId)).toBe(true);
+    const command = { ...card, revisionId, clientCommandId: randomUUID() };
+    const adoption = session.store.findingDialogue.adopt(command);
+    expect(session.store.findingDialogue.adopt(command)).toEqual(adoption);
+    expect(workingText(session, book).get(finding.blockId)?.includes('合成修正')).toBe(true);
+    session.store.reverseAppliedChangeSuggestion({ ...binding(session, book), markId: finding.markId!, clientEffectId: randomUUID() });
+    expect(() => session.store.applyChangeSuggestion({ ...binding(session, book), markId: finding.markId!, clientEffectId: randomUUID(),
+      interaction: 'accept-and-apply', editedText: null, reason: null })).toThrowError(expect.objectContaining({ code: 'REVIEW_FINDING_ALREADY_ADOPTED' }));
+    expect(session.store.findingDialogue.inspect(card).adoption).toEqual(adoption);
+  });
+});
+
 describe('one-step review launch (#1455)', () => {
   it('explains a review cancellation refusal without naming only a series stop (#1656)', async () => {
     await withCapturedReviewBook(async (session, book) => {

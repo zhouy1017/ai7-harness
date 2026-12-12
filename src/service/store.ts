@@ -14,6 +14,7 @@ import { type AbandonmentCleanupIntent, type CommitAttempt, type DraftSnapshot, 
 import { writeImportedManuscriptRows } from './import-intake-operations.js';
 import * as editorialMarkOperations from './editorial-mark-operations.js';
 import * as manuscriptOperations from './manuscript/operations.js';
+import { FindingOperations } from './review/finding-operations.js';
 import * as reviewOperations from './review/review-operations.js';
 import { EditorialMemoryFacade } from './learning/memory-facade.js';
 import { reviewCategoryDisplayLabel } from '../shared/review-synthesis-wording.js';
@@ -2709,10 +2710,8 @@ export class EditorialStore {
     return reviewOperations.generateReviewReport(this.#reviewOperationsHost, bookId, reviewRunId, progress);
   }
 
-  /** The Review Run and finding a produced mark belongs to, for the Mark Card's `查看任务`; `null` for any other mark. */
-  reviewFindingOfMark(markId: string): { bookId: string; reviewRunId: string; findingId: string } | null {
-    return reviewOperations.reviewFindingOfMark(this.#reviewOperationsHost, markId);
-  }
+  get findingDialogue() { return new FindingOperations(this.#authority, (input, revision) => editorialMarkOperations.applyChangeSuggestion(this.#editorialMarkOperationsHost, input, revision)); }
+  reviewFindingOfMark(markId: string) { return reviewOperations.reviewFindingOfMark(this.#reviewOperationsHost, markId); }
 
   /**
    * Refuses a Review Run that is not this Book's. The drive loop is service-internal and knows no Book,
