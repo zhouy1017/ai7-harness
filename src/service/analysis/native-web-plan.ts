@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { modelServiceChannelOf, MODEL_SERVICE_ROUTE_BINDINGS, type FrozenWebToolsBackend, type FrozenWebToolsFallback } from '../../shared/protocol.js';
+import { modelServiceChannelOf, MODEL_SERVICE_ROUTE_BINDINGS, type FrozenWebToolsBackend, type FrozenWebToolsFallback, type SearchBackendSettingsProjection } from '../../shared/protocol.js';
+import type { NativeWebStanding } from '../../shared/protocol/search-backends.js';
 import { CONFIGURED_DEVELOPMENT_CREDENTIAL_REFERENCES } from '../../shared/provider-configuration.generated.js';
 import type { SearchFallbackTerms } from '../launch-policy.js';
 import type { RemoteExecutionRoute } from '../provider/egress-gate.js';
@@ -9,6 +10,7 @@ import { freezeSearchFallback, readSearchBackendConnections, readSearchOverride 
 import { SEARCH_BACKENDS } from '../provider/search-backends.js';
 import { searchBackend, searchBackendConfigurationDigest } from '../provider/search-backends/index.js';
 import { chooseWebAccess, nativeToolVerified, nativeWebOf, webFunctionsOf, type ConfiguredSearch, type NativeWebAbility, type WebAccessChoice } from '../provider/web-access.js';
+import type { LaunchBinding } from './baseline-analysis-types.js';
 import { AnalysisError } from './canonical.js';
 
 /** What one plan freezes about the web (ADR 0110, Issue #1771). `webAccess` is absent in a plan older than policy v39. */
@@ -70,6 +72,25 @@ function nativeSource(model: SearchPlanModel, choice: WebAccessChoice, selectedA
     webToolsBackend: { backendId: model.route, host: new URL(model.endpoint).host,
       configurationDigest: nativeWebDigest(model.route as RemoteExecutionRoute, model.model, nativeToolsOf(choice, ['search', 'read'])), selectedAt,
       selectionSource: 'model-channel', sourceLabel: verified ? label : `${label}（未实测）` } };
+}
+
+/**
+ * What 设置 › 联网检索 says the selected model can do by itself: the same binding, connection, rule and declaration a new plan
+ * chooses from, read apart from the editor's forced service. Nothing is frozen and nothing is sent.
+ */
+export function nativeWebSettings(db: DatabaseSync, launch: Pick<LaunchBinding, 'live' | 'policy'>): SearchBackendSettingsProjection['nativeWeb'] {
+  const { live } = launch;
+  if (live?.scope !== 'ordinary-production' || modelConnectedAt(db, live.credentialReference) === null) return undefined;
+  const terms = (launch.policy?.providerProcessing.admittedRules ?? [])
+    .filter((rule) => rule.modelRole === 'Main Editorial Role' && rule.route === live.route && rule.model === live.model)
+    .flatMap((rule) => rule.nativeWeb?.taskKinds.flatMap((kind) => nativeWebTerms(rule, kind) ?? []) ?? []);
+  if (terms.length === 0) return undefined;
+  const declared = nativeWebOf(live.route, live.model);
+  const standing = (ability: NativeWebAbility): NativeWebStanding => {
+    const tool = declared[ability];
+    return tool === null || !terms.some((entry) => entry[ability]) ? 'none' : nativeToolVerified(tool) ? 'verified' : 'untested';
+  };
+  return { search: standing('search'), read: standing('read') };
 }
 
 /**
