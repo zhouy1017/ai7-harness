@@ -90,7 +90,8 @@ export function requestTimeoutMs(operation: ServiceOperation, input?: unknown): 
   // probe's post-grant model deadline; ordinary/startup/shutdown watchdogs remain independent.
   if (operation === 'testModelServiceConnection') return null;
   if (operation === 'ready') return STARTUP_READY_TIMEOUT_MS;
-  if (operation === 'followUpReviewFinding') return LONG_REQUEST_TIMEOUT_MS;
+  // The service cancels the finding after ten minutes including governor admission.
+  if (operation === 'followUpReviewFinding') return LONG_REQUEST_TIMEOUT_MS + REQUEST_TIMEOUT_MS;
   const long =
     operation === 'stageSelectedManuscript' || operation === 'commitNewBookImport' || operation === 'commitSourceImport' ||
     operation === 'commitManuscriptReimport' || operation === 'commitReplacement' || operation === 'commitReplacementRevisions' ||
@@ -125,6 +126,7 @@ interface PendingRequest {
   readonly reject: (error: Error) => void;
   readonly timeoutMs: number | null;
   timeout: NodeJS.Timeout | undefined;
+  settlementBlockedBy?: string;
 }
 
 export class ServiceCallError extends Error {
@@ -431,11 +433,23 @@ export class ServiceClient {
 
   #armDeadline(id: string, pending: PendingRequest): void {
     if (pending.timeout !== undefined || pending.timeoutMs === null) return;
+    const blocker = pending.settlementBlockedBy;
+    if (blocker && this.#pending.has(blocker)) return;
     pending.timeout = setTimeout(() => {
+      // A reply may have rejoined the effect lane behind one long ordinary operation.
+      // Its own FIFO watchdog bounds that wait. Grant one write grace, never a rolling reset.
+      if (pending.operation === 'followUpReviewFinding' && !blocker) {
+        const first = [...this.#pending].find(([, entry]) => !detached(entry.operation));
+        if (first) {
+          pending.settlementBlockedBy = first[0];
+          pending.timeout = undefined;
+          return;
+        }
+      }
       this.#pending.delete(id);
       pending.reject(new ServiceCallError('SERVICE_TIMEOUT', '本地业务服务响应超时。'));
       this.#fault();
-    }, pending.timeoutMs);
+    }, blocker ? REQUEST_TIMEOUT_MS : pending.timeoutMs);
     pending.timeout.unref();
   }
 

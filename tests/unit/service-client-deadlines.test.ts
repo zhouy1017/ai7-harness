@@ -83,6 +83,13 @@ describe('serial service request execution deadlines', () => {
   const question = { reviewRunId: randomUUID(), findingId: 'fnd_' + 'a'.repeat(24),
     clientCommandId: randomUUID(), question: '合成问题', basedOnRevisionId: null };
 
+  function autosave() {
+    const blockId = 'blk_' + 'a'.repeat(24);
+    return client.call('flushJournalEdit', { clientEditId: randomUUID(), manuscriptId: randomUUID(),
+      branchId: randomUUID(), baseRevisionId: randomUUID(), blockId, windowStartBlockId: blockId,
+      baseBlockDigest: 'a'.repeat(64), expectedJournalSequence: 1, fromGrapheme: 0, toGrapheme: 0, insertText: '合成' });
+  }
+
   it('lets journal and inspection pass a slow finding and rejects a competing send', async () => {
     const answer = Promise.withResolvers<void>();
     const events: string[] = [];
@@ -101,10 +108,7 @@ describe('serial service request execution deadlines', () => {
     try {
       const slow = outcome(client.call('followUpReviewFinding', question));
       const duplicate = outcome(client.call('followUpReviewFinding', question));
-      const blockId = 'blk_' + 'a'.repeat(24);
-      const save = outcome(client.call('flushJournalEdit', { clientEditId: randomUUID(), manuscriptId: randomUUID(),
-        branchId: randomUUID(), baseRevisionId: randomUUID(), blockId, windowStartBlockId: blockId,
-        baseBlockDigest: 'a'.repeat(64), expectedJournalSequence: 1, fromGrapheme: 0, toGrapheme: 0, insertText: '合成' }));
+      const save = outcome(autosave());
       const read = outcome(client.call('inspectReviewFindingDialogue', question));
       await vi.advanceTimersByTimeAsync(31_000);
       expect(events).toEqual(['followUpReviewFinding', 'flushJournalEdit', 'inspectReviewFindingDialogue']);
@@ -124,7 +128,60 @@ describe('serial service request execution deadlines', () => {
     expect(await finding).toBe('SERVICE_PROTOCOL_FAILED');
   });
 
-  it('bounds a stalled finding', async () => {
+  it('expires only the model wait, fences a late sender and admits a fresh finding', async () => {
+    const late = Promise.withResolvers<void>();
+    const fenced = Promise.withResolvers<void>();
+    const governor = new ModelRequestGovernor();
+    const writes: string[] = [];
+    let calls = 0;
+    const loop = new ServiceRequestLoop({
+      input: peer.input, output: peer.stdout, requestGovernor: governor,
+      probe: async () => { throw Error(); }, probeCompleted: async () => {}, onFatal: () => peer.kill(),
+      failure: (id, error) => ({ id, ok: false, error: { code: (error as { code: string }).code, message: 'interrupted' } }),
+      dispatch: async ({ id, op }, finding) => {
+        if (finding) {
+          if (++calls === 1) {
+            await late.promise;
+            expect(finding.signal.aborted).toBe(true);
+            expect(() => finding.beforeSend()).toThrow();
+            await expect(finding.settle(() => writes.push('obsolete'))).rejects.toThrow();
+            fenced.resolve();
+          } else {
+            finding.beforeSend();
+            await finding.settle(() => writes.push('fresh'));
+          }
+        }
+        return { id, op, ok: true, result: op } as unknown as ServiceResponse;
+      },
+    });
+    const running = loop.run();
+    try {
+      const expired = outcome(client.call('followUpReviewFinding', question));
+      await vi.advanceTimersByTimeAsync(601_000);
+      expect(await expired).toBe('REVIEW_DIALOGUE_INTERRUPTED');
+      await autosave();
+      await client.call('inspectReviewFindingDialogue', question);
+      await client.call('followUpReviewFinding', { ...question, clientCommandId: randomUUID() });
+      late.resolve();
+      await fenced.promise;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(writes).toEqual(['fresh']);
+      expect(peer.kill).not.toHaveBeenCalled();
+    } finally { late.resolve(); peer.input.end(); await running; governor.close(); }
+  });
+
+  it('allows ordered finding settlement to wait behind one healthy long effect', async () => {
+    const finding = outcome(client.call('followUpReviewFinding', question));
+    await vi.advanceTimersByTimeAsync(590_000);
+    const ready = outcome(client.call('getStartup', {}));
+    await vi.advanceTimersByTimeAsync(120_000);
+    peer.reply(peer.requests[1]!, 'ready');
+    peer.reply(peer.requests[0]!, 'settled');
+    expect(await Promise.all([finding, ready])).toEqual(['settled', 'ready']);
+    expect(peer.kill).not.toHaveBeenCalled();
+  });
+
+  it('faults a silent channel after the service cancellation grace', async () => {
     const pending = outcome(client.call('followUpReviewFinding', question));
     await vi.runAllTimersAsync();
     expect(await pending).toBe('SERVICE_TIMEOUT');

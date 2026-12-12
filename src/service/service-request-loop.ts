@@ -8,6 +8,9 @@ import type { ModelConnectionTestExecution } from './fast-role/fast-role-executi
 import { FastRoleError } from './fast-role/fast-role-error.js';
 import { decodeRequest, encodeServiceResponse, ProtocolError } from './request-frames.js';
 
+// Includes permit admission. Main allows a further ordinary response interval for publication.
+const FINDING_WAIT_MS = 10 * 60_000;
+
 export interface ServiceRequestLoopOptions {
   readonly input: AsyncIterable<Uint8Array>;
   readonly output: Writable;
@@ -201,6 +204,8 @@ export class ServiceRequestLoop {
         this.#requireOpenStore();
         this.#options.admitProbe?.();
       };
+      const timer = setTimeout(() => cancellation.abort(), FINDING_WAIT_MS);
+      timer.unref();
       // Dispatch performs synchronous admission here. Only the model wait escapes this effect.
       const response = this.#options.dispatch(request, {
         signal,
@@ -209,10 +214,14 @@ export class ServiceRequestLoop {
           if (this.#finding && this.#pendingEffects > 0) throw busy();
           check();
         },
-        settle: operation => this.#effect(() => { check(); return operation(); }),
+        settle: operation => {
+          clearTimeout(timer);
+          return this.#effect(() => { check(); return operation(); });
+        },
       });
       const stopped = new Promise<null>(resolve => signal.addEventListener('abort', () => resolve(null), { once: true }));
       const done = Promise.race([response, stopped]).then(async result => {
+        clearTimeout(timer);
         if (this.#failure) return;
         if (!result) {
           const interrupted = new StoreError('REVIEW_DIALOGUE_INTERRUPTED', '追问已中断，请核对对话记录。');
@@ -220,7 +229,7 @@ export class ServiceRequestLoop {
         }
         await this.#write(result);
         await this.#effect(() => this.#options.afterResponse?.(request, result));
-      }).catch((error: unknown) => this.#fatal(error)).finally(() => { this.#finding = null; });
+      }).catch((error: unknown) => this.#fatal(error)).finally(() => { clearTimeout(timer); this.#finding = null; });
       this.#finding = { cancellation, done };
     });
   }

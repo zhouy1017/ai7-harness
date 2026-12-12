@@ -51,6 +51,7 @@ export class FindingOperations {
   }
 
   async follow(input: Input<'followUpReviewFinding'>, send: FindingSend, execution?: FindingExecution) {
+    execution?.signal.throwIfAborted();
     const card = this.card(input);
     const { finding, frozen, source } = card;
     const { clientCommandId, basedOnRevisionId, question } = input;
@@ -78,6 +79,10 @@ export class FindingOperations {
     flights.set(this.db, active);
     requireStore(!active.has(key), 'REVIEW_DIALOGUE_BUSY', '请等待上一条回复。');
     active.add(key);
+    // Release this flight at cancellation even when transport ignores abort. Its eventual
+    // finally must not delete the next flight on the same card.
+    const release = () => active.delete(key);
+    execution?.signal.addEventListener('abort', release, { once: true });
     const common = { ...finding, clientCommandId, basedOnRevisionId, question, binding: frozen.binding, ordinal: history.turns.length + 1 };
     let marker: string | undefined;
     try {
@@ -89,6 +94,7 @@ export class FindingOperations {
           !readReviewFindingAdoption(this.db, finding) && current();
       };
       const beforeSend = (stillCurrent?: () => boolean) => {
+        execution?.signal.throwIfAborted();
         execution?.beforeSend();
         if (stillCurrent) current = stillCurrent;
         requireStore(!marker, 'REVIEW_DUPLICATE_SEND', '不会自动重发。');
@@ -127,7 +133,10 @@ export class FindingOperations {
         return this.inspect({ ...finding, afterTurnOrdinal: history.turns.length });
       };
       return execution ? await execution.settle(settle) : settle();
-    } finally { active.delete(key); }
+    } finally {
+      execution?.signal.removeEventListener('abort', release);
+      if (!execution?.signal.aborted) release();
+    }
   }
 
   remember(input: Input<'rememberReviewFindingFeedback'>) {
