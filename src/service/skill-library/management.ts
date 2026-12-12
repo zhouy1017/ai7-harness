@@ -26,7 +26,7 @@ function entries(files: readonly ImportedSkillFile[]): SkillTextEntries {
   });
 }
 
-function view(draft: SkillDraft, author: SkillAuthoring): SkillDraftView {
+export function view(draft: SkillDraft, author: SkillAuthoring): SkillDraftView {
   return { ...summary(draft, author), entries: entries(draft.files) };
 }
 
