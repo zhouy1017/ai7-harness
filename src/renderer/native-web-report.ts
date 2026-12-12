@@ -334,6 +334,8 @@ export function nativeWebReport(options: NativeWebReportOptions): { readonly nod
 interface NativeWebRunKept {
   reading: Promise<NativeWebSwitchProjection>;
   open: boolean;
+  /** Whether anything of the Run stays 未能联网核实, known once the read answered. */
+  unverified: boolean;
   /** The findings whose claim stays 未能联网核实, known once the read answered. */
   findings: ReadonlySet<string>;
 }
@@ -384,10 +386,11 @@ export function nativeWebRunNotice(options: NativeWebRunNoticeOptions): HTMLElem
     return answer;
   };
   const read = (): NativeWebRunKept => {
-    const kept: NativeWebRunKept = { reading: options.switching.inspectNativeWebSwitch({ runRecordId }).then(own), open: reads.get(runRecordId)?.open ?? false, findings: new Set() };
+    const kept: NativeWebRunKept = { reading: options.switching.inspectNativeWebSwitch({ runRecordId }).then(own), open: reads.get(runRecordId)?.open ?? false, unverified: false, findings: new Set() };
     reads.set(runRecordId, kept);
     kept.reading.then((answer) => {
       kept.findings = new Set((answer.report?.nativeWeb.unverified ?? []).flatMap((part) => part.findingId ?? []));
+      kept.unverified = (answer.report?.nativeWeb.unverified.length ?? 0) > 0;
       if (reads.get(runRecordId) === kept) options.onRecord?.();
       // A read that failed is not kept: 再读一次, or the next drawing, asks again.
     }, () => { if (reads.get(runRecordId) === kept) reads.delete(runRecordId); });
@@ -467,6 +470,8 @@ export interface NativeWebNoticesOptions {
 export function createNativeWebNotices(options: NativeWebNoticesOptions): {
   notice(runRecordId: string | undefined, label?: string): HTMLElement | null;
   unverifiedFindings(runRecordId: string | undefined): ReadonlySet<string>;
+  /** Whether the Run left anything 未能联网核实, as far as this opening has read it. */
+  unverified(runRecordId: string | undefined): boolean;
   forget(): void;
 } {
   const reads: NativeWebReads = new Map();
@@ -482,6 +487,7 @@ export function createNativeWebNotices(options: NativeWebNoticesOptions): {
         ...(options.onRecord === undefined ? {} : { onRecord: () => options.onRecord!(runRecordId) }) });
     },
     unverifiedFindings: (runRecordId) => runRecordId === undefined ? none : nativeUnverifiedFindings(reads, runRecordId),
+    unverified: (runRecordId) => runRecordId !== undefined && reads.get(runRecordId)?.unverified === true,
     forget: () => reads.clear(),
   };
 }
