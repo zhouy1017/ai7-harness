@@ -186,7 +186,7 @@ export async function exerciseSkillUse({ window, skillId, revisionId: first, res
   window = await restart('j13-skill-install');
   requireJourney((await inspect()).use.state === 'withdrawn', 'skill-use-stop-kept');
   await requireOffers([], 'stopped');
-  const three = await settled(await startReview('^技能：体例与格式：本次不会使用技能。$', 'third'), 'third');
+  const three = await settled(await startReview('^技能：体例与格式：计划中暂未选定技能。$', 'third'), 'third');
   requireJourney(three.units.length === one.units.length && three.units.every((unit) => !Object.hasOwn(unit, 'skillUsage')) &&
     three.reasons.every((reason) => MARKS.every((mark) => !reason.includes(mark))), 'skill-use-third-without-skill', { units: three.units.length });
   // The same ranges asked the same thing, with other reference text each time and then none; what was found is the same.
