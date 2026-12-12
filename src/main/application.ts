@@ -108,7 +108,8 @@ import { createNotifier, NOTIFICATION_CHANNELS } from './notifications.js';
 import { isOrdinaryOutcome } from '../renderer/notification-labels.js';
 import { STARTUP_LOCATION_LABELS } from '../renderer/onboarding-labels.js';
 import { PREFERENCE_IPC_CHANNELS } from '../shared/preferences.js';
-import { APPEARANCE_IPC_CHANNEL, type AppearanceState } from '../shared/appearance.js';
+import { APPEARANCE_IPC_CHANNEL } from '../shared/appearance.js';
+import { firstPaintAppearance, readAppearance } from './appearance.js';
 import {
   createCanonicalExternalDataRoot,
   createCanonicalProductionDataRoot,
@@ -1896,14 +1897,9 @@ export function registerRendererHandlers(
       return preferenceCall(() => preferences.read());
     }),
   );
-  // Application Theme Preference (Issue #935, VIS-004/005): the chosen theme with nativeTheme's reading, sent to every owned
-  // window when either changes; native frames, menus and dialogs follow the same choice. Under 'system' the reading is the
-  // operating system's state.
-  const appearanceState = (): AppearanceState => {
-    const preference = preferences.read().values['appearance.theme'];
-    if (nativeTheme.themeSource !== preference) nativeTheme.themeSource = preference;
-    return { preference, systemDark: nativeTheme.shouldUseDarkColors };
-  };
+  // Application Theme and Palette Preference (Issue #935, #1769): the appearance state is sent to every owned window when a
+  // choice or the operating system's reading changes.
+  const appearanceState = () => readAppearance(preferences, nativeTheme);
   const broadcastAppearance = (): void => {
     const state = appearanceState();
     for (const owned of appearanceWindows()) {
@@ -1916,8 +1912,8 @@ export function registerRendererHandlers(
     envelope(() => {
       requireSender(event);
       const saved = preferenceCall(() => preferences.save(input));
-      // Every window hears the new theme before the choosing window's answer arrives.
-      if ((input as { key?: unknown }).key === 'appearance.theme') broadcastAppearance();
+      // Every window hears the new theme or palette before the choosing window's answer arrives.
+      if (String((input as { key?: unknown }).key).startsWith('appearance.')) broadcastAppearance();
       return saved;
     }),
   );
@@ -3962,13 +3958,14 @@ export async function runApplication(): Promise<void> {
       injectedPickerPath: string | undefined,
       revealAndFocus: boolean,
     ): Promise<OwnedRendererWindow> => {
+      const opening = firstPaintAppearance(readAppearance(preferenceStore, nativeTheme));
       const window = new BrowserWindow({
         ...e2eWindowSize({ width: 1180, height: 820 }),
         minWidth: 920,
         minHeight: 680,
         show: false,
         title: 'AI7 编辑工作台',
-        backgroundColor: '#f3efe5',
+        backgroundColor: opening.backgroundColor,
         webPreferences: {
           contextIsolation: true,
           nodeIntegration: false,
@@ -3976,6 +3973,7 @@ export async function runApplication(): Promise<void> {
           devTools: false,
           session: productSession,
           preload: resolve(__dirname, 'preload.cjs'),
+          additionalArguments: [opening.argument],
         },
       });
       const webContentsId = window.webContents.id;

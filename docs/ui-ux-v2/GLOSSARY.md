@@ -228,6 +228,7 @@ Shared artifact, analysis, Enrollment and Apply meanings route to root contexts;
 | Active Manuscript Surface Binding | 活动稿件页面绑定 | [AI7 V2 UI/UX](./CONTEXT.md) |
 | Detached Manuscript Placeholder | 稿件独立显示占位 | [AI7 V2 UI/UX](./CONTEXT.md) |
 | Application Theme Preference | 应用主题偏好 | [AI7 V2 UI/UX](./CONTEXT.md) |
+| Application Palette Preference | 应用配色偏好 | [AI7 V2 UI/UX](./CONTEXT.md) |
 | System-following Theme | 跟随系统主题 | [AI7 V2 UI/UX](./CONTEXT.md) |
 | Native Accessibility Appearance Override | 原生辅助显示接管 | [AI7 V2 UI/UX](./CONTEXT.md) |
 | Semantic State Presentation Grammar | 语义状态呈现语法 | [AI7 V2 UI/UX](./CONTEXT.md) |
@@ -556,6 +557,7 @@ Shared artifact, analysis, Enrollment and Apply meanings route to root contexts;
 | Active Manuscript Surface Binding | Manuscript authority, Book lock, Run lock, Effect Approval, or OS focus ownership. |
 | Detached Manuscript Placeholder | Read-only manuscript mirror, closed Book, hidden safety state, or empty-state error. |
 | Application Theme Preference | Manuscript/DOCX style, custom palette, accessibility mode, or domain state. |
+| Application Palette Preference | Custom palette or accent editor, a third theme, a dark jade theme, or document style. |
 | System-following Theme | Native accessibility appearance, scheduled theme, content formatting, or Provider state. |
 | Native Accessibility Appearance Override | Optional theme, warning severity, custom accent, or reduced-motion preference. |
 | Semantic State Presentation Grammar | Generic traffic-light taxonomy, badge palette, domain state machine, or permission to rename records. |

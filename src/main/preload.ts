@@ -26,7 +26,7 @@ import {
   type NotificationNavigation,
   type SavePreferenceInput,
 } from '../shared/preferences.js';
-import { APPEARANCE_IPC_CHANNEL, type AppearanceRendererApi, type AppearanceState } from '../shared/appearance.js';
+import { APPEARANCE_IPC_CHANNEL, appearanceFromArguments, decorateRoot, type AppearanceRendererApi, type AppearanceState } from '../shared/appearance.js';
 
 function markServiceInterrupted(): void {
   const mark = (): void => {
@@ -174,6 +174,19 @@ const observeCloseRisk = (): void => {
 };
 if (document.documentElement) observeCloseRisk();
 else window.addEventListener('DOMContentLoaded', observeCloseRisk, { once: true });
+
+// Issue #1769: the appearance this window was created with decorates the root as soon as the parser has made it — before
+// the stylesheet applies and anything is painted — so no window opens in another palette's colours. The appearance event
+// that follows is the authority from then on.
+const openingAppearance = appearanceFromArguments(process.argv);
+if (openingAppearance) {
+  const decorate = (): boolean => {
+    if (!document.documentElement) return false;
+    decorateRoot(document.documentElement, openingAppearance);
+    return true;
+  };
+  if (!decorate()) new MutationObserver((_records, observer) => { if (decorate()) observer.disconnect(); }).observe(document, { childList: true });
+}
 
 async function invoke<Result>(channel: string, input?: unknown): Promise<Result> {
   const observedOperation = J02_OBSERVED_CHANNELS.get(channel);
@@ -884,7 +897,7 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     void invoke<AppearanceState>(APPEARANCE_IPC_CHANNEL).then((state) => {
       if (active && generation === initialGeneration) listener(state);
     }).catch(() => {
-      if (active && generation === initialGeneration) listener({ preference: 'system', systemDark: window.matchMedia('(prefers-color-scheme: dark)').matches });
+      if (active && generation === initialGeneration) listener({ preference: 'system', palette: 'default', systemDark: window.matchMedia('(prefers-color-scheme: dark)').matches });
     });
     return () => { active = false; ipcRenderer.removeListener(APPEARANCE_IPC_CHANNEL, changed); };
   },
