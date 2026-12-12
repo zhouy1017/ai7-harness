@@ -647,7 +647,8 @@ describe('Book learning controls across database merge (#1115)', () => {
       expect(learning(target).excludedBooks.map((book) => book.bookId)).not.toContain(excluded.bookId);
       target.markCleanShutdown();
     } finally { target.close(); }
-    withPreferences((preferences) => expect(preferences.use(scope, comparison.bookId, 'typos-and-usage')?.lines).toEqual([merged.style, merged.typos]));
+    // The category's own line leads the house's cross-category one (ADR 0109 §3).
+    withPreferences((preferences) => expect(preferences.use(scope, comparison.bookId, 'typos-and-usage')?.lines).toEqual([merged.typos, merged.style]));
   }, 180_000);
 
   it('takes only selected new Books, never switches or already-present Book controls, and retains multi-hop provenance', async () => {
