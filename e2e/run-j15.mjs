@@ -1226,8 +1226,9 @@ async function main() {
       await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, `${label}-ready`);
       await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('knowledge')), `${label}-knowledge`);
       // Issue #1772 (K3): a Skill's versions and updates live under the Skill, on the ordinary 知识库 › 技能库.
+      // The page draws itself once before its first reading (`unknown`, no entries): it is ready when it says whether GitHub is read.
       await click(renderer, '技能库', `${label}-library`);
-      await waitFor(renderer, `document.querySelector('.knowledge-base')?.dataset.knowledgeTab==='skills' && document.querySelector('.skill-library')?.dataset.skillGithub && document.querySelector('[data-skill-action="import"]')`, `${label}-skills`);
+      await waitFor(renderer, `document.querySelector('.knowledge-base')?.dataset.knowledgeTab==='skills' && /^(?:true|false)$/u.test(document.querySelector('.skill-library')?.dataset.skillGithub ?? '') && document.querySelector('[data-skill-action="import"]')`, `${label}-skills`);
     };
     /** What tasks may use of the Skill now: the library's own record of the editor's 启用, and the Book's task choices. */
     const readSkillUse = (id) => `(async () => { const shown=await window.ai7.skillLibrary({action:'inspect',skillId:${JSON.stringify(id)}}); const offered=await window.ai7.skillLibrary({action:'task-options',bookId:${JSON.stringify(bookA)},task:{kind:'baseline-analysis'}}); return {revisionId:shown.revisionId,state:shown.use.state,openUpdates:shown.openUpdates,offered:offered.skills.map((skill)=>skill.skillId),page:document.querySelector('[data-skill-detail]')?.dataset.skillUse??null,line:document.querySelector('[data-skill-authorization]')?.textContent??null}; })()`;
@@ -1259,7 +1260,7 @@ async function main() {
 
     at('skill-update-check-from-file');
     await relaunchWith(resolve(SKILLS, 'plain-v2-text'), 'skill-update-check');
-    await clickSelector(renderer, '[data-skill-action="inspect"]', 'skill-check-open-card');
+    await clickSelector(renderer, `.skill-library-entry[data-skill-id="${skillId}"] [data-skill-action="inspect"]`, 'skill-check-open-card');
     await waitFor(renderer, `document.querySelector('[data-skill-detail]')?.dataset.skillDetail===${JSON.stringify(firstRevision)} && document.querySelector('[data-skill-revision="${firstRevision}"]')?.dataset.skillCurrent==='true' && document.querySelector('[data-skill-action="check-update"]')`, 'skill-check-card');
     await clickSelector(renderer, '[data-skill-action="check-update"]', 'skill-check-pick');
     // A newer update is kept the moment it is read (Issue #1410 item 27): one inert candidate, nothing else changed.
@@ -1315,7 +1316,7 @@ async function main() {
 
     at('skill-update-rule-clean-auto-adopt');
     await relaunchWith(resolve(SKILLS, 'plain-v3-text'), 'skill-update-rule');
-    await clickSelector(renderer, '[data-skill-action="inspect"]', 'skill-rule-open-card');
+    await clickSelector(renderer, `.skill-library-entry[data-skill-id="${skillId}"] [data-skill-action="inspect"]`, 'skill-rule-open-card');
     await waitFor(renderer, `document.querySelector('[data-skill-detail]')?.dataset.skillDetail===${JSON.stringify(secondRevision)} && document.querySelector('[data-skill-rule]')?.dataset.skillRule==='active'`, 'skill-rule-survived-restart');
     await clickSelector(renderer, '[data-skill-action="check-update"]', 'skill-rule-pick');
     await waitFor(renderer, `document.querySelector('[data-skill-candidate]')?.dataset.skillCandidateStatus==='adopted' && document.querySelector('[data-skill-detail]')?.dataset.skillUse==='revision-changed' && document.querySelector('[data-skill-detail]')?.dataset.skillDetail!==${JSON.stringify(secondRevision)}`, 'skill-rule-adopted');
