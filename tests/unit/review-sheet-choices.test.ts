@@ -289,7 +289,7 @@ describe('the mounted new-review form', () => {
     await view.press('[data-review-action="prepare"]');
     expect(view.previewTaskLaunch.mock.calls.at(-1)![0].launch.input).toMatchObject({ skills: { requestedSkillIds: [], excludedSkillIds: [] } });
     expect(lines()).toHaveLength(1);
-    expect(lines()[0]).toMatch(/^技能：.+：本次不会使用技能。$/u);
+    expect(lines()[0]).toMatch(/^技能：.+：计划中暂未选定技能。$/u);
 
     await view.change(view.root.querySelector('[data-task-skill-choice="skill-1"]')!, 'use');
     expect(lines()).toEqual([]);

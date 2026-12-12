@@ -124,6 +124,10 @@ export function skillInstalledLine(item: GitHubSkillInstalledItem): string {
 export const TASK_SKILLS_HEADING = '技能';
 export const TASK_SKILLS_NONE = '这本书还没有启用的技能。可在「知识库 › 技能库」安装并启用。';
 export const TASK_SKILLS_UNREADABLE = '暂时无法读取可用的技能；本次任务不指定技能。';
+/** Said once by the field: the plan names the Skills chosen at the start, and a Run may add an enabled automatic one where a part calls for it. */
+export const TASK_SKILLS_AS_NEEDED = '计划里写的是开始时选定的技能和字数。处理过程中，已启用并设为自动使用的技能可能按需要加入；没有启用的技能和选了「本次不用」的技能不会使用。';
+/** For a 分析 only: Skills reach what this Run reads anew, never results carried over; the task's own range is not widened. */
+export const TASK_SKILLS_ANALYSIS_SCOPE = '技能只影响这次新分析的部分，沿用的已有结果不变；重新分析全书时对全书生效。';
 export const TASK_SKILL_CHOICES = { default: '按设置', use: '本次使用', skip: '本次不用' } as const;
 export function taskSkillDefaultLabel(mode: SkillUseMode): string {
   return mode === 'automatic' ? '按设置（相关时自动使用）' : '按设置（不使用）';
@@ -153,7 +157,8 @@ export function taskSkillPreviewLines(preview: TaskSkillsPreview, category: (cat
     const off = referred.filter((skill) => skill.state === 'excluded').map((skill) => skill.name);
     const skipped = off.length === 0 ? '' : `工序引用的${off.join('、')}本次不用。`;
     if (!task.usable) return [`技能：${name}这项任务不能使用技能。${skipped}`];
-    if (task.selected.length === 0) return [`技能：${name}本次不会使用技能。${skipped}`];
+    // Nothing chosen at the start is no promise that none is used: an automatic Skill may still be added as a part is prepared.
+    if (task.selected.length === 0) return [`技能：${name}计划中暂未选定技能。${skipped}`];
     const why = (skill: (typeof task.selected)[number]): string => skill.requested ? '（你指定）' : referred.some((item) => item.skillId === skill.skillId) ? '（工序引用）' : '（自动）';
     const used = task.selected.map((skill) => `${skill.name}${why(skill)}${skill.references.length === 0 ? '' : `，含参考文件 ${skill.references.join('、')}`}`);
     return [`技能：${name}${used.join('；')}，共 ${task.characters} 字。${skipped}`];

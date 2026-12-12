@@ -1,6 +1,7 @@
 import type { RendererApi, SkillLibraryActions, TaskProcedureSkill, TaskSkillChoices, TaskSkillOptions, TaskSkillsPreview } from '../../shared/protocol.js';
 import {
-  TASK_SKILL_CHOICES, TASK_SKILLS_HEADING, TASK_SKILLS_NONE, TASK_SKILLS_UNREADABLE, taskSkillDefaultLabel, taskSkillLimitLine, taskSkillOptionLine, taskSkillPreviewLines,
+  TASK_SKILL_CHOICES, TASK_SKILLS_ANALYSIS_SCOPE, TASK_SKILLS_AS_NEEDED, TASK_SKILLS_HEADING, TASK_SKILLS_NONE, TASK_SKILLS_UNREADABLE, taskSkillDefaultLabel, taskSkillLimitLine, taskSkillOptionLine,
+  taskSkillPreviewLines,
   taskSkillReferenceLabel,
 } from '../skill-library-labels.js';
 import {
@@ -57,6 +58,7 @@ export function createTaskSkillChoices(options: { readonly api: Pick<RendererApi
   let unreadable = false;
   let reading = 0;
   let taskKey: string | null = null;
+  let analysis = false;
   let named: readonly NamedPart[] = [];
   const choices = new Map<string, Choice>();
   const references = new Map<string, Set<string>>();
@@ -160,6 +162,11 @@ export function createTaskSkillChoices(options: { readonly api: Pick<RendererApi
       }
     }
     if (named.length > 0) nodes.push(procedureSkills());
+    // Said once, where a Skill can be used at all: what the plan counts is the start, and for a 分析 what a Skill reaches.
+    if (offered?.available === true && skills.length + named.length > 0) {
+      const note = el('p', 'field-note', `${skills.length > 0 ? TASK_SKILLS_AS_NEEDED : ''}${analysis ? TASK_SKILLS_ANALYSIS_SCOPE : ''}`); note.dataset['taskSkillsNote'] = '';
+      if (note.textContent !== '') nodes.push(note);
+    }
     if (preview !== null) {
       const { shown, category } = preview;
       const result = el('div', 'task-skill-preview'); result.dataset['taskSkillsPreview'] = shown.problem === null ? 'ready' : 'problem';
@@ -177,6 +184,7 @@ export function createTaskSkillChoices(options: { readonly api: Pick<RendererApi
       // Another task has another 工序: what the editor said of the earlier one's Skills answers for nothing here.
       const key = JSON.stringify(task);
       if (key !== taskKey) { taskKey = key; named = []; }
+      analysis = task.kind === 'baseline-analysis';
       try {
         const next = await api.skillLibrary({ action: 'task-options', bookId, task });
         if (mine !== reading) return;

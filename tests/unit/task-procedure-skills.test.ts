@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTaskSkillChoices } from '../../src/renderer/components/task-skill-choices.js';
-import { taskSkillPreviewLines } from '../../src/renderer/skill-library-labels.js';
+import { TASK_SKILLS_ANALYSIS_SCOPE, TASK_SKILLS_AS_NEEDED, taskSkillPreviewLines } from '../../src/renderer/skill-library-labels.js';
 import type { RendererApi, TaskProcedureSkill, TaskSkillOption, TaskSkillOptions, TaskSkillsPreview } from '../../src/shared/protocol.js';
 import { installMiniDom, miniDocument, type MiniElement } from '../support/mini-dom.js';
 
@@ -191,8 +191,13 @@ describe('工序引用的技能 on one task', () => {
     ] };
     expect(taskSkillPreviewLines(shown, partName)).toEqual([
       '技能：错别字与用语：技能a（你指定）；技能b（工序引用），含参考文件 用语表.md；技能c（自动），共 360 字。工序引用的技能d本次不用。',
-      '技能：文风与格式：本次不会使用技能。工序引用的技能d、技能e本次不用。',
+      '技能：文风与格式：计划中暂未选定技能。工序引用的技能d、技能e本次不用。',
     ]);
+    // A part that can use Skills and has none chosen yet is not promised to go without: one may be added as it is prepared. Only a
+    // part that cannot use Skills is said to use none.
+    const bare = (usable: boolean): TaskSkillsPreview => ({ problem: null, limit: LIMIT, tasks: [{ categoryId: null, usable, selected: [], characters: 0 }] });
+    expect([taskSkillPreviewLines(bare(true), partName), taskSkillPreviewLines(bare(false), partName)]).toEqual([['技能：计划中暂未选定技能。'], ['技能：这项任务不能使用技能。']]);
+    for (const line of taskSkillPreviewLines({ ...shown, tasks: [...shown.tasks, ...bare(true).tasks] }, partName)) expect(line).not.toContain('不会使用');
     // A part that cannot use Skills says so, and still names what was turned off; a plan without 工序 Skills reads as before.
     expect(taskSkillPreviewLines({ ...shown, tasks: [{ ...shown.tasks[2]!, categoryId: null }] }, partName)).toEqual(['技能：这项任务不能使用技能。工序引用的技能d本次不用。']);
     expect(taskSkillPreviewLines({ ...shown, tasks: [{ categoryId: null, usable: true, characters: 120, selected: [used('c', false), used('a', true)] }] }, partName))
@@ -200,5 +205,27 @@ describe('工序引用的技能 on one task', () => {
     // A refusal is one sentence, never a list of Skills in use.
     expect(taskSkillPreviewLines({ ...shown, problem: { code: 'SKILL_WITHDRAWN', message: '工序引用的技能《技能f》：这个 Skill 已停用。' } }, partName))
       .toEqual(['技能：现在不能这样开始 · 工序引用的技能《技能f》：这个 Skill 已停用。']);
+  });
+
+  it('says once, where a Skill can be used, that the plan counts the start, and for a 分析 what a Skill reaches', async () => {
+    const note = (): string | undefined => root.querySelector('[data-task-skills-note]')?.textContent;
+    // A 审阅 with a Skill of the Book's own: automatic ones may be added, and nothing not enabled or turned off is.
+    const review = await field(offers(option('a', 'automatic'), option('m', 'manual')));
+    expect(note()).toBe(TASK_SKILLS_AS_NEEDED);
+    expect(root.querySelectorAll('[data-task-skills-note]')).toHaveLength(1);
+    review.choices.showPreview(plan({ 'typos-and-usage': [] }), partName);
+    expect([root.querySelectorAll('[data-task-skills-note]').length, root.querySelector('[data-task-skills-preview]')!.textContent]).toEqual([1, '技能：错别字与用语：计划中暂未选定技能。']);
+    // A Book with nothing enabled, a task that takes none and an unread library are told nothing of the kind.
+    for (const offered of [offers(), { available: false, message: '本次任务不能使用技能。', skills: [], limit: LIMIT }, new Error('offline')]) {
+      root.replaceChildren(); await field(offered);
+      expect(note()).toBeUndefined();
+    }
+    // A 分析: the same, and that Skills reach only what is analysed anew.
+    root.replaceChildren();
+    const analysis = createTaskSkillChoices({ api: { skillLibrary: vi.fn(async () => offers(option('a', 'automatic'))) } as unknown as Pick<RendererApi, 'skillLibrary'>, bookId: 'book-a', changed: vi.fn() });
+    root.append(analysis.element as unknown as MiniElement);
+    await analysis.refresh({ kind: 'baseline-analysis' });
+    expect(note()).toBe(`${TASK_SKILLS_AS_NEEDED}${TASK_SKILLS_ANALYSIS_SCOPE}`);
+    for (const promised of ['一定', '全部技能', '扩大']) expect(note()).not.toContain(promised);
   });
 });
