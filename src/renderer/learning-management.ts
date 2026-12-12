@@ -3,7 +3,8 @@ import { rendererErrorCode, rendererErrorMessage } from './error-words.js';
 import { localInstantLabel } from './plan-preview-labels.js';
 import { technicalLayerVisible, technicalWords } from './technical-layer.js';
 import type { RendererApi } from '../shared/protocol.js';
-import type { BackgroundLearningMemoryState, BackgroundLearningMemoryVersion, LearningCurationBudget, LearningQueueProjection } from '../shared/protocol/learning.js';
+import type { BackgroundLearningMemoryState, BackgroundLearningMemoryVersion, LearningCurationBudget, LearningMemoryProvenance, LearningMemorySource,
+  LearningQueueProjection } from '../shared/protocol/learning.js';
 import {
   AUTOMATIC_RULES_HEADING,
   AUTOMATIC_RULES_NOTE,
@@ -22,6 +23,7 @@ import {
   MEMORY_EDIT_LABELS,
   MEMORY_STATE_FILTERS,
   MEMORY_STATUS,
+  SOURCE_LABELS,
   learningBudgetSentence,
   learningNextLine,
   learningPassLine,
@@ -32,7 +34,9 @@ import {
   memoryActionLabel,
   memoryActions,
   memoryBasisLine,
-  memoryEvidenceLine,
+  memoryProvenanceLine,
+  memoryRefusalSentence,
+  memorySourceLine,
   memoryOriginLabel,
   memoryStateTerm,
   readLearningBudget,
@@ -41,6 +45,10 @@ import {
 } from './learning-management-labels.js';
 
 type Memory = BackgroundLearningMemoryVersion;
+type Provenance = ReadonlyMap<string, LearningMemoryProvenance>;
+/** What each version of a page rests on, by version: the service gives one for each, in order. */
+const provenanceOf = (versions: readonly Memory[], given: readonly LearningMemoryProvenance[] | undefined): Provenance =>
+  new Map((given ?? []).filter((entry, index) => entry.versionId === versions[index]?.versionId).map((entry) => [entry.versionId, entry]));
 type Filter = BackgroundLearningMemoryState | '';
 
 export type LearningManagementApi = Pick<RendererApi, 'inspectLearningQueue' | 'authorizeBackgroundLearning' | 'inspectBackgroundLearningMemory'
@@ -53,6 +61,8 @@ export interface MountLearningManagementOptions {
   readonly changed?: () => void;
   /** The limits of an earlier candidate-only 空闲时整理 consent that still stands on the learning record, when the page knows one. */
   readonly prior?: () => LearningCurationBudget | null;
+  /** Opens one piece of material in 学习回溯, where it is inspected and decided. Only a source the service gave an entrance to is passed. */
+  readonly openMaterial?: (bookId: string, materialKey: string) => void;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -92,7 +102,7 @@ export function mountLearningManagement(options: MountLearningManagementOptions)
   status.setAttribute('role', 'status');
 
   let queue: LearningQueueProjection | null = null;
-  let rules: { readonly items: readonly Memory[]; readonly next: string | null } | null = null;
+  let rules: { readonly items: readonly Memory[]; readonly next: string | null; readonly provenance: Provenance } | null = null;
   let exclusions: { readonly books: ReadonlyArray<{ bookId: string; title: string }>; readonly materials: boolean; readonly next: number | null; readonly offset: number } | null | undefined;
   let names: { books: ReadonlyArray<{ bookId: string; title: string }>; categories: ReadonlyArray<{ categoryId: string; label: string }> } = { books: [], categories: [] };
   let filter: Filter = '';
@@ -103,7 +113,12 @@ export function mountLearningManagement(options: MountLearningManagementOptions)
   let open: { readonly itemId: string; readonly kind: 'edit' | 'freeze' | 'retire' | 'history' } | null = null;
   let draft = { rule: '', conditions: '', exceptions: '' };
   let refusal: string | null = null;
-  let history: { readonly versions: readonly Memory[]; readonly next: number | null; readonly newer: Array<number | undefined>; readonly before: number | undefined } | null = null;
+  let history: { readonly versions: readonly Memory[]; readonly next: number | null; readonly newer: Array<number | undefined>; readonly before: number | undefined;
+    readonly provenance: Provenance } | null = null;
+  /** Sources read after a version's first page, by version. Any re-read of rules or history drops them, so none outlives what it continued. */
+  let continued = new Map<string, { readonly sources: readonly LearningMemorySource[]; readonly next: number | null }>();
+  const sourcesOpen = new Set<string>();
+  let stopping: { readonly versionId: string; readonly index: number } | null = null;
   let exclusionsOpen = false;
   /** The three limits as the editor left them; `null` until touched, so the terms open with the starting limits. */
   let limits: { maxPasses: string; totalTokens: string; perPassTokens: string } | null = null;
@@ -115,7 +130,10 @@ export function mountLearningManagement(options: MountLearningManagementOptions)
   const readQueue = async (): Promise<void> => { queue = await attempt(() => api.inspectLearningQueue()); };
   const readRules = async (): Promise<void> => {
     const page = await attempt(() => api.inspectBackgroundLearningMemory({ ...(filter === '' ? {} : { state: filter }), ...(after === undefined ? {} : { after }) }));
-    rules = page === null ? null : { items: page.items, next: page.nextCursor };
+    rules = page === null ? null : { items: page.items, next: page.nextCursor, provenance: provenanceOf(page.items, page.provenance) };
+    continued = new Map(); stopping = null;
+    // A history that was open is of the rules as they were read before: it closes with them, so no version shows what it rested on then.
+    if (open?.kind === 'history') { open = null; history = null; }
   };
   const readExclusions = async (offset = 0): Promise<void> => {
     const page = await attempt(() => api.inspectEditorialLearning({ signalOffset: 0, itemOffset: 0, exclusionOffset: offset }));
@@ -124,10 +142,10 @@ export function mountLearningManagement(options: MountLearningManagementOptions)
   /** The excluded Books are read when their block is first opened (`undefined` until then), and again with everything after that. */
   const readAll = (): Promise<unknown> => Promise.all([readQueue(), readRules(), ...(exclusions === undefined ? [] : [readExclusions(exclusions?.offset ?? 0)])]);
 
-  const paint = (focus?: string): void => {
+  const paint = (focus?: string, otherwise = '[data-background-memories] h4'): void => {
     // The developer layer's own section below already lists 学习排除范围 with every excluded material.
     section.replaceChildren(queueNode(), status, rulesNode(), ...(technicalLayerVisible ? [] : [exclusionsNode()]));
-    if (focus !== undefined) (section.querySelector<HTMLElement>(focus) ?? section.querySelector<HTMLElement>('[data-background-memories] h4'))?.focus();
+    if (focus !== undefined) (section.querySelector<HTMLElement>(focus) ?? section.querySelector<HTMLElement>(otherwise))?.focus();
   };
 
   /** One write at a time: what it changed is read again whether it was taken or refused. */
@@ -192,10 +210,16 @@ export function mountLearningManagement(options: MountLearningManagementOptions)
       for (const fact of facts) list.append(el('li', undefined, fact));
       node.append(list);
     }
-    if (current.recentPasses.length > 0) {
+    const statuses = current.passStatus ?? [];
+    if (statuses.length > 0) {
+      // Each pass in facts. Nothing here sends one again: an unknown outcome stays unknown until the service settles it.
       const passes = el('details', 'learning-queue-passes');
       passes.append(el('summary', undefined, '最近的整理'));
-      for (const pass of current.recentPasses) passes.append(el('p', 'field-note', `${learningPassLine(pass)}${technicalWords(` · ${pass.runId}`)}`));
+      for (const pass of statuses) {
+        const line = el('p', 'field-note', `${learningPassLine(pass, localInstantLabel)}${technicalWords(` · ${pass.runId}`)}`);
+        line.dataset['learningPass'] = pass.outcome;
+        passes.append(line);
+      }
       node.append(passes);
     }
     const granted = current.state === 'waiting' || current.state === 'running' || current.state === 'blocked';
@@ -288,14 +312,10 @@ export function mountLearningManagement(options: MountLearningManagementOptions)
         : { itemId: memory.itemId, expectedVersionId: memory.versionId, action });
       open = null;
     }, MEMORY_STATUS.loading, MEMORY_ACTION_DONE[action], (error) => {
-      // The service refuses a moved version, a transition it does not take, and wording or sources it will not carry under one
-      // code; the version just read again tells the first from the rest.
-      const stale = rules?.items.find((entry) => entry.itemId === memory.itemId)?.versionId !== memory.versionId;
-      const unfit = rendererErrorCode(error) === 'LEARNING_INPUT_INVALID';
-      // A refused edit keeps what the editor wrote; any other refusal closes what was open on the old version.
-      open = action === 'edit' && !stale ? kept : null;
-      refusal = stale ? MEMORY_STATUS.stale : action === 'edit' ? (unfit ? MEMORY_STATUS.editUnfit : MEMORY_STATUS.editRefused)
-        : action === 'restore' && unfit ? MEMORY_STATUS.restoreUnfit : MEMORY_STATUS.failed;
+      // Each refusal the service names is said in its own sentence; any other failure keeps its own words. An edit keeps what
+      // the editor wrote whatever was refused, over the version just read again; anything else open on the row closes.
+      open = action === 'edit' ? kept : null;
+      refusal = memoryRefusalSentence(rendererErrorCode(error)) ?? rendererErrorMessage(error, MEMORY_STATUS.failed);
       return refusal;
     }, () => `${row(memory.itemId)} ${open?.kind === 'edit' ? '[data-memory-field="rule"]' : 'button'}`);
   };
@@ -306,12 +326,104 @@ export function mountLearningManagement(options: MountLearningManagementOptions)
     paint();
     void api.inspectBackgroundLearningMemoryHistory({ itemId, ...(before === undefined ? {} : { beforeOrdinal: before }) }).then((page) => {
       open = { itemId, kind: 'history' };
-      history = { versions: page.versions, next: page.nextBeforeOrdinal, newer, before };
+      history = { versions: page.versions, next: page.nextBeforeOrdinal, newer, before, provenance: provenanceOf(page.versions, page.provenance) };
+      continued = new Map(); stopping = null;
       status.textContent = '';
     }, () => { status.textContent = MEMORY_STATUS.historyUnavailable; }).finally(() => {
       busy = false;
       if (section.isConnected) paint(`${row(itemId)} ${open?.kind === 'history' && open.itemId === itemId ? '[data-memory-history] h5' : '[data-learning-manage="history"]'}`);
     });
+  };
+
+  /** Where one exact version stands: on the page of rules, or in the history that is open. Sources are only ever continued for it. */
+  const versionAt = (versionId: string): string => `[data-evidence-version="${versionId}"]`;
+
+  /**
+   * More sources of one exact version, by that version's own cursor and the offset the service gave. An answer for another
+   * version, or one whose counts no longer match what is shown, is not appended: the rules are read again instead.
+   */
+  const moreSources = (version: Memory, shown: LearningMemoryProvenance, offset: number): void => {
+    if (busy) return;
+    busy = true;
+    paint();
+    void api.inspectBackgroundLearningMemoryHistory({ itemId: version.itemId, beforeOrdinal: version.ordinal + 1, sourceOffset: offset }).then(async (page) => {
+      const more = page.provenance?.[0];
+      const same = page.versions[0]?.versionId === version.versionId && more?.versionId === version.versionId && more.observations === shown.observations &&
+        more.counted === shown.counted && JSON.stringify(more.independent) === JSON.stringify(shown.independent);
+      if (!same || more === undefined) {
+        await readRules();
+        status.textContent = SOURCE_LABELS.moved;
+        return;
+      }
+      continued.set(version.versionId, { sources: [...(continued.get(version.versionId)?.sources ?? []), ...more.sources], next: more.nextSourceOffset });
+      status.textContent = '';
+    }, () => { status.textContent = SOURCE_LABELS.unavailable; }).finally(() => {
+      busy = false;
+      if (section.isConnected) paint(`${versionAt(version.versionId)} [data-learning-manage="sources-more"]`, `${versionAt(version.versionId)} summary`);
+    });
+  };
+
+  /** What a version rests on today, then its sources one by one. A source has an action only where the service gave it an entrance. */
+  const evidenceNodes = (version: Memory, provenance: LearningMemoryProvenance | undefined): HTMLElement[] => {
+    if (provenance === undefined) return [];
+    const line = el('p', 'learning-rule-evidence', memoryProvenanceLine(provenance));
+    if (provenance.observations === 0) return [line];
+    const block = el('details', 'learning-sources');
+    block.dataset['evidenceVersion'] = version.versionId;
+    block.open = sourcesOpen.has(version.versionId);
+    block.addEventListener('toggle', () => { if (block.open) sourcesOpen.add(version.versionId); else sourcesOpen.delete(version.versionId); });
+    block.append(el('summary', undefined, SOURCE_LABELS.summary));
+    const further = continued.get(version.versionId);
+    const sources = [...provenance.sources, ...(further?.sources ?? [])];
+    const next = further === undefined ? provenance.nextSourceOffset : further.next;
+    if (sources.length === 0) block.append(el('p', 'field-note', SOURCE_LABELS.none));
+    else if (provenance.counted > provenance.independent.supporting + provenance.independent.opposing) block.append(el('p', 'field-note', SOURCE_LABELS.groups));
+    const list = el('ol', 'learning-source-list');
+    sources.forEach((source, index) => {
+      const item = el('li', 'learning-source');
+      item.dataset['sourceStanding'] = source.standing;
+      item.dataset['sourceWeight'] = source.weight;
+      item.append(el('p', undefined, memorySourceLine(source, localInstantLabel)));
+      // The key of the material or signal stays in this closure: it is passed to the existing entrance and never drawn.
+      const entrance = source.standing === 'counted' && source.book !== null ? source.entrance : null;
+      if (source.standing === 'counted' && source.book !== null && entrance?.kind === 'material' && options.openMaterial !== undefined) {
+        const { bookId } = source.book;
+        const view = button(SOURCE_LABELS.open, 'quiet', 'source-open', () => options.openMaterial?.(bookId, entrance.materialKey));
+        view.disabled = busy;
+        item.append(view);
+      } else if (entrance?.kind === 'signal') {
+        const asked = stopping?.versionId === version.versionId && stopping.index === index;
+        const at = `${versionAt(version.versionId)} [data-source-index="${index}"]`;
+        item.dataset['sourceIndex'] = String(index);
+        if (!asked) {
+          const stop = button(SOURCE_LABELS.stop, 'quiet', 'source-stop', () => { stopping = { versionId: version.versionId, index }; paint(`${at} [data-learning-manage="cancel"]`); });
+          stop.disabled = busy;
+          item.append(stop);
+        } else {
+          const strip = el('div', 'learning-rule-confirm');
+          strip.setAttribute('role', 'group');
+          strip.setAttribute('aria-label', SOURCE_LABELS.stop);
+          const confirm = button(SOURCE_LABELS.stopConfirm, 'primary', 'confirm', () => act(
+            () => api.changeEditorialLearning({ kind: 'material', signalId: entrance.signalId }),
+            MEMORY_STATUS.loading, SOURCE_LABELS.stopped, (error) => rendererErrorMessage(error, MEMORY_STATUS.failed), `${row(version.itemId)} button`, true));
+          const cancel = button('取消', 'quiet', 'cancel', () => { stopping = null; paint(`${at} [data-learning-manage="source-stop"]`); });
+          confirm.disabled = busy; cancel.disabled = busy;
+          const buttons = el('div', 'button-row');
+          buttons.append(confirm, cancel);
+          strip.append(el('p', undefined, SOURCE_LABELS.stopEffect), buttons);
+          strip.addEventListener('keydown', (event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancel.click(); } });
+          item.append(strip);
+        }
+      }
+      list.append(item);
+    });
+    block.append(list);
+    if (next !== null) {
+      const more = button(SOURCE_LABELS.more, 'quiet', 'sources-more', () => moreSources(version, provenance, next));
+      more.disabled = busy;
+      block.append(more);
+    }
+    return [line, block];
   };
 
   const historyNode = (memory: Memory): HTMLElement => {
@@ -326,6 +438,7 @@ export function mountLearningManagement(options: MountLearningManagementOptions)
       item.append(el('p', undefined, `${localInstantLabel(version.recordedAt)} · ${memoryOriginLabel(version)} · ${memoryStateTerm(version.state).label}${technicalWords(` · v${version.ordinal}`)}`),
         el('p', 'field-note', memoryBasisLine(version)));
       if (version.rule !== memory.rule) item.append(el('p', 'field-note', `当时的内容：${version.rule}`));
+      item.append(...evidenceNodes(version, history?.provenance.get(version.versionId)));
       list.append(item);
     }
     const steps = el('div', 'button-row');
@@ -393,7 +506,8 @@ export function mountLearningManagement(options: MountLearningManagementOptions)
     item.append(head, el('p', 'learning-rule-meta', `${dimension(memory.editorialDimension)} · ${scope(memory)} · ${memoryOriginLabel(memory)}${technicalWords(` · ${memory.itemId} v${memory.ordinal}`)}`));
     if (memory.conditions.length > 0) item.append(el('p', 'learning-rule-detail', `适用条件：${memory.conditions.join('；')}`));
     if (memory.exceptions.length > 0) item.append(el('p', 'learning-rule-detail', `例外：${memory.exceptions.join('；')}`));
-    item.append(el('p', 'field-note learning-rule-basis', `${memoryBasisLine(memory)} ${memoryEvidenceLine(memory)} · ${localInstantLabel(memory.recordedAt)}`));
+    item.append(el('p', 'field-note learning-rule-basis', `${memoryBasisLine(memory)} · ${localInstantLabel(memory.recordedAt)}`),
+      ...evidenceNodes(memory, rules?.provenance.get(memory.versionId)));
     const mine = open?.itemId === memory.itemId ? open.kind : null;
     const actions = el('div', 'button-row learning-rule-actions');
     for (const action of memoryActions(memory.state)) {

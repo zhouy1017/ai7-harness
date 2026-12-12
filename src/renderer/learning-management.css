@@ -31,6 +31,14 @@
 .learning-rule-text { flex: 1 1 16rem; min-width: 0; font-weight: 600; line-height: 1.55; }
 .learning-rule-meta, .learning-rule-detail { color: var(--text-subdued); font-size: .9rem; line-height: 1.5; }
 .learning-rule-detail { color: var(--text); }
+.learning-rule-evidence { font-size: .9rem; line-height: 1.5; }
+.learning-sources { font-size: .9rem; }
+.learning-sources summary { cursor: pointer; color: var(--text-subdued); }
+.learning-sources > :not(summary) { margin-top: .4rem; }
+.learning-source-list { display: grid; gap: .45rem; margin: 0; padding-left: 1.4rem; }
+.learning-source { display: grid; gap: .3rem; justify-items: start; line-height: 1.5; }
+.learning-source[data-source-standing="unavailable"] { color: var(--text-subdued); }
+.learning-source[data-source-weight="opposing"] > p:first-child { border-left: 3px solid var(--status-attention); padding-left: .5rem; }
 .learning-rule-edit, .learning-rule-confirm, .learning-rule-history { display: grid; gap: .6rem; padding: .8rem; border: 1px solid var(--boundary); border-radius: 8px; background: var(--surface-subdued); }
 .learning-rule-edit label { display: grid; gap: .3rem; font-size: .9rem; }
 .learning-rule-edit textarea { min-width: 0; width: 100%; padding: .5rem .6rem; border: 1px solid var(--boundary-strong); border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; resize: vertical; }

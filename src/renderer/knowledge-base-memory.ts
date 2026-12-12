@@ -13,7 +13,7 @@ type ListedState = 'proposed' | 'active' | 'inactive' | 'frozen';
 
 /** Both entrances use the same controls and current preference/memory owners (#1377). */
 export async function mountReviewPreferences(root: HTMLElement, api: RendererApi,
-  openSourceVersion: (bookId: string, sourceVersionId: string) => Promise<void>): Promise<void> {
+  openSourceVersion: (bookId: string, sourceVersionId: string) => Promise<void>, openLearningMaterial?: (bookId: string, materialKey: string) => void): Promise<void> {
   if (technicalLayerVisible) {
     const house = el('div', ''); root.append(house);
     renderHouseReviewPreference(house, await api.inspectHouseReviewPreference(), api);
@@ -22,7 +22,7 @@ export async function mountReviewPreferences(root: HTMLElement, api: RendererApi
   // changes it, the list tells 自动学习 the limits of an earlier candidate-only consent, and 自动学习 tells the list whether a
   // grant stands, so the earlier consent's panel never speaks for a state it no longer describes.
   const link: LearningSectionLink = { automatic: () => management.granted(), changed: () => management.refresh(), reload: () => {}, prior: () => null };
-  const management = mountLearningManagement({ root, api, changed: () => link.reload(), prior: () => link.prior() });
+  const management = mountLearningManagement({ root, api, changed: () => link.reload(), prior: () => link.prior(), ...(openLearningMaterial ? { openMaterial: openLearningMaterial } : {}) });
   // 自动学习 loads second, so it opens with the earlier consent's limits; it loads even when the list below could not.
   try { await mountEditorialMemory(root, api, openSourceVersion, link); } finally { await management.load(); }
   if (management.granted()) link.reload();

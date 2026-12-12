@@ -1,8 +1,14 @@
-import type {
-  BackgroundLearningMemoryState,
-  BackgroundLearningMemoryVersion,
-  LearningCurationBudget,
-  LearningQueueProjection,
+import {
+  LEARNING_MEMORY_REFUSALS,
+  type BackgroundLearningMemoryState,
+  type BackgroundLearningMemoryVersion,
+  type LearningCurationBudget,
+  type LearningMemoryProvenance,
+  type LearningMemoryRefusalCode,
+  type LearningMemorySource,
+  type LearningMemorySourceUnavailable,
+  type LearningPassStatus,
+  type LearningQueueProjection,
 } from '../shared/protocol/learning.js';
 
 /**
@@ -133,12 +139,21 @@ export function learningUsageSentence(grant: NonNullable<LearningQueueProjection
   return `这次开启后已整理 ${count(grant.passesUsed)} / ${count(grant.budget.maxPasses)} 次，已预留用量 ${count(grant.reservedTokens)} / ${count(grant.budget.totalTokens)}。`;
 }
 
-const PASS_STATES: Readonly<Record<string, string>> = {
-  completed: '已完成', 'completed-with-gaps': '已完成，有未完成的部分', failed: '没有完成', interrupted: '中断，发送结果不确定',
-  cancelled: '已取消', cancelling: '已取消', authorized: '进行中', admitted: '进行中', executing: '进行中', 'blocked-before-dispatch': '没有开始',
+const PASS_OUTCOMES: Readonly<Record<LearningPassStatus['outcome'], string>> = {
+  running: '正在整理',
+  completed: '已完成',
+  refused: '收到了回答，但没有采用其中任何结果',
+  'not-sent': '没有发出',
+  unknown: '发送结果不确定，内容可能已经发出',
 };
-export function learningPassLine(pass: LearningQueueProjection['recentPasses'][number]): string {
-  return `${PASS_STATES[pass.state] ?? '状态待确认'}${pass.tokensUsed === null ? '' : ` · 用量 ${count(pass.tokensUsed)}`}`;
+/**
+ * One background pass in facts: when, what became of it, how much it held, and what was set aside for it against what the model
+ * service reported. Unreported use is said as unreported, never as nothing; an unknown outcome is never offered again from here.
+ */
+export function learningPassLine(pass: LearningPassStatus, time: (iso: string) => string): string {
+  const after = pass.automaticRetry ? '，之后的整理会再处理这些内容' : pass.outcome === 'unknown' ? '；AI7 不会自动重发' : '';
+  return `${time(pass.startedAt)} · ${PASS_OUTCOMES[pass.outcome]}${after} · ${count(pass.events)} 条内容 · 预留用量 ${count(pass.reservedTokens)}${pass.outcome === 'unknown' ? '（仍计入上限）' : ''}，${
+    pass.usedTokens === null ? '实际用量未报告' : `实际用量 ${count(pass.usedTokens)}`}`;
 }
 
 export const MEMORY_STATE_FILTERS: ReadonlyArray<readonly [BackgroundLearningMemoryState | '', string]> = [
@@ -175,10 +190,56 @@ export function memoryBasisLine(memory: Pick<BackgroundLearningMemoryVersion, 'b
   }
 }
 
-export function memoryEvidenceLine(memory: Pick<BackgroundLearningMemoryVersion, 'evidence'>): string {
-  const opposing = memory.evidence.filter((entry) => entry.weight === 'opposing').length;
-  return `支持 ${count(memory.evidence.length - opposing)} 条 · 反对 ${count(opposing)} 条`;
+/**
+ * What one version rests on as it stands today: every recorded source, those that still count, and what they come to once
+ * sources that share one decision count once.
+ */
+export function memoryProvenanceLine(provenance: Pick<LearningMemoryProvenance, 'observations' | 'counted' | 'independent'>): string {
+  if (provenance.observations === 0) return '现在核对：这一版没有记录来源。';
+  const { supporting, opposing, books } = provenance.independent;
+  return `现在核对：记录了 ${count(provenance.observations)} 条来源，仍然算数的有 ${count(provenance.counted)} 条；同一个决定带来的几条只算一项，合计 ${count(supporting)} 项支持、${
+    count(opposing)} 项反对，来自 ${count(books)} 本书。`;
 }
+
+const SOURCE_ORIGINS: Readonly<Record<LearningMemorySource['origin'], string>> = {
+  feedback: '审阅卡片上的反馈', decision: '对修改建议的处理', manual: '直接修改稿件', word: 'Word 文件修订', supervision: '学习指令',
+};
+const SOURCE_DECISIONS = { accepted: '接受', 'accepted-with-edit': '修改后接受', rejected: '拒绝', ignored: '忽略' } as const;
+const SOURCE_EXPLICIT = { button: '你选了「记为长期偏好」', 'editor-words': '你明确说过要长期这样做', supervision: '来自你的学习指令' } as const;
+/** Why a recorded source counts for nothing now, in the editor's words. */
+const SOURCE_UNAVAILABLE: Readonly<Record<LearningMemorySourceUnavailable, string>> = {
+  'learning-off': '本机学习已关闭',
+  excluded: '这本书或这条内容已被排除在学习之外',
+  deferred: '这条内容还在等你决定是否用于学习',
+  withdrawn: '来源已撤回',
+  superseded: '来源后来有了新的决定，这一版读到的已经过时',
+  held: '来源还没有定下来',
+  'outcome-unknown': '整理它的那次发送结果不确定',
+  'book-only': '只能用于它所在的那本书，不能支持本社范围的审阅偏好',
+  'memory-prompted': '这是这条审阅偏好自己带来的接受，不能反过来当作依据',
+  unproven: '现在无法核实',
+};
+/** One recorded source in facts only: its side, where it came from, and either why it counts or why it does not. */
+export function memorySourceLine(source: LearningMemorySource, time: (iso: string) => string): string {
+  const head = `${source.weight === 'opposing' ? '反对' : '支持'} · ${SOURCE_ORIGINS[source.origin]}`;
+  if (source.standing === 'unavailable') return `${head} · 现在不算数：${SOURCE_UNAVAILABLE[source.reason]}`;
+  return [head, ...(source.book === null ? [] : [`《${source.book.title}》`]), ...(source.decision === null ? [] : [SOURCE_DECISIONS[source.decision]]),
+    ...(source.explicit === null ? [] : [SOURCE_EXPLICIT[source.explicit]]), `第 ${count(source.independentGroup)} 项`,
+    source.eligibility === 'house' ? '可用于本社' : '只用于这本书', time(source.recordedAt)].join(' · ');
+}
+export const SOURCE_LABELS = {
+  summary: '查看来源',
+  groups: '编号相同的几条来自同一个决定，只算一项。',
+  none: '没有可以列出的来源。',
+  more: '更多来源',
+  open: '在「学习回溯」中查看',
+  stop: '不再用这条内容学习',
+  stopEffect: '停止后，AI7 不再用这条内容学习，依靠它的审阅偏好会按剩下的来源重新核对。这条内容本身和已有的记录不会被删除。',
+  stopConfirm: '确认停止',
+  stopped: '已停止使用这条内容。下面是重新核对后的审阅偏好。',
+  unavailable: '无法读取更多来源。',
+  moved: '这条审阅偏好的来源刚刚有变化，已重新读取。',
+} as const;
 
 export type MemoryAction = 'edit' | 'deactivate' | 'freeze' | 'retire' | 'restore';
 /** The transitions the service takes (a deleted rule can only be restored), in the order the row offers them. */
@@ -213,15 +274,15 @@ export const MEMORY_ACTION_DONE: Readonly<Record<MemoryAction, string>> = {
 export const MEMORY_STATUS = {
   loading: '正在读取…',
   unavailable: '无法读取 AI 归纳的审阅偏好。',
-  stale: '这条审阅偏好刚刚有变化，已重新读取；请确认后再操作。',
-  editRefused: '没有保存。请确认内容是概括性的句子，不含网址、连续六位以上的数字或 @ < > 等符号，然后再试一次。',
-  editUnfit: '没有保存：内容里不能照搬稿件里的文字或出现人名；也可能是它的来源已不再用于学习。',
-  restoreUnfit: '不能恢复：这条审阅偏好的来源已不再用于学习，或内容里带有稿件里的文字。',
   failed: '没有完成这次操作，已重新读取。',
   historyUnavailable: '无法读取这条审阅偏好的历史。',
   empty: '还没有 AI 归纳的审阅偏好。自动学习开启并积累到足够的证据后，会列在这里。',
   noneMatch: '没有这一类的审阅偏好。',
 } as const;
+/** The service's own sentence for a refusal it names; `null` for any other failure, which keeps its own words. */
+export function memoryRefusalSentence(code: string | null): string | null {
+  return code !== null && Object.hasOwn(LEARNING_MEMORY_REFUSALS, code) ? LEARNING_MEMORY_REFUSALS[code as LearningMemoryRefusalCode] : null;
+}
 export const MEMORY_EDIT_LABELS = { rule: '审阅偏好的内容', conditions: '适用条件（每行一条，可不填）', exceptions: '例外（每行一条，可不填）', save: '保存并启用', cancel: '取消' } as const;
 
 export const EXCLUSION_LABELS = {

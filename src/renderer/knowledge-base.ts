@@ -118,7 +118,7 @@ export function createKnowledgeBase(options: KnowledgeBaseOptions) {
     // 评估方案 (Issue #429, S81a; KB-001, EVAL-003, EVAL-005): the profile each 评估 version snapshots, and its use.
     if (tab === 'memory') {
       try {
-        await mountReviewPreferences(panelNode, rendererApi, openWordSourceVersion);
+        await mountReviewPreferences(panelNode, rendererApi, openWordSourceVersion, openLearningTrace);
         if (page.isCurrent()) setStatus(REVIEW_PREFERENCES_STATUS.opened);
       } catch (error) { if (!page.isCurrent()) return; setStatus(rendererErrorMessage(error, REVIEW_PREFERENCES_STATUS.unavailable), 'error'); }
       return;
@@ -385,6 +385,9 @@ export function createKnowledgeBase(options: KnowledgeBaseOptions) {
    * ordinary preferences and feedback records (#1377); developer mode also retains eligibility and lineage audit.
    * A Book's 学习准入待处理 deep link still opens that exact Book in the developer eligibility view.
    */
+  /** A learned rule's source opens where a piece of learning material is already inspected and decided: 学习回溯, at that material. */
+  const openLearningTrace = (bookId: string, materialKey: string): void => { void renderQualityLearning('audit', null, false, { bookId, materialKey }); };
+
   async function renderQualityLearning(tab: QualityLearningTab = technicalLayerVisible ? 'learning' : 'preferences', bookId: string | null = null, tabFocused = false,
     openMaterial: { readonly bookId: string; readonly materialKey: string } | null = null, returnToReview: (() => void) | null = null, current: NavigationCheckpoint = navigation.begin(), notice?: string): Promise<void> {
     if (!technicalLayerVisible && QUALITY_LEARNING_TABS.find((entry) => entry.tab === tab)?.developerOnly === true) {
@@ -450,7 +453,7 @@ export function createKnowledgeBase(options: KnowledgeBaseOptions) {
     if (tabFocused) content.querySelector<HTMLElement>(`#quality-tab-${tab}`)?.focus();
     const status = tab === 'preferences' ? REVIEW_PREFERENCES_STATUS : tab === 'feedback' ? FEEDBACK_HISTORY_STATUS : tab === 'learning' ? LEARNING_STATUS : LEARNING_AUDIT_STATUS;
     setStatus(status.loading, 'busy');
-    const surface = tab === 'preferences' ? { load: () => mountReviewPreferences(host, rendererApi, openWordSourceVersion) } : tab === 'feedback'
+    const surface = tab === 'preferences' ? { load: () => mountReviewPreferences(host, rendererApi, openWordSourceVersion, openLearningTrace) } : tab === 'feedback'
       ? mountFeedbackHistory({ root: host, api: rendererApi, open: openFeedbackTarget, setStatus, errorMessage: rendererErrorMessage })
       : tab === 'learning'
         ? mountLearningMaterials({ root: host, bookId, api: rendererApi, openSource: openLearningMaterialSource, openSourceVersion: openWordSourceVersion, setStatus, errorMessage: rendererErrorMessage, technicalDetails })

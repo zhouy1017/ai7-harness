@@ -3,12 +3,14 @@ import { mountLearningManagement, type LearningManagementApi } from '../../src/r
 import {
   DEFAULT_LEARNING_BUDGET, LEARNING_BUDGET_LABELS, LEARNING_OFFER_UNAVAILABLE, LEARNING_QUEUE_STATUS, LEARNING_RENEWAL_NOTE, LEARNING_REPLACES_PRIOR_NOTE,
   MEMORY_ACTION_DONE, MEMORY_ACTION_EFFECTS, MEMORY_STATUS,
-  learningPassLine, learningQueueFacts, learningQueueSentence, memoryActionLabel, memoryActions, memoryBasisLine, memoryOriginLabel, readLearningBudget, startingLearningBudget,
+  learningQueueFacts, learningQueueSentence, memoryActionLabel, memoryActions, memoryBasisLine, memoryOriginLabel, readLearningBudget, startingLearningBudget,
 } from '../../src/renderer/learning-management-labels.js';
 import { mountReviewPreferences } from '../../src/renderer/knowledge-base-memory.js';
 import type { EditorialLearningProjection, RendererApi } from '../../src/shared/protocol.js';
+import { localInstantLabel } from '../../src/renderer/plan-preview-labels.js';
 import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
-import type { BackgroundLearningMemoryState, BackgroundLearningMemoryVersion, LearningCurationBudget, LearningQueueProjection } from '../../src/shared/protocol/learning.js';
+import { LEARNING_MEMORY_REFUSALS, type BackgroundLearningMemoryState, type BackgroundLearningMemoryVersion, type LearningCurationBudget, type LearningMemoryProvenance,
+  type LearningMemorySource, type LearningPassStatus, type LearningQueueProjection } from '../../src/shared/protocol/learning.js';
 import { installMiniDom, miniDocument, type MiniElement } from '../support/mini-dom.js';
 
 // Issue #1768 S4: 质量与学习 › 自动学习 over synthetic records. No service, no model: the API here is a recording stand-in.
@@ -20,6 +22,8 @@ const settle = async () => { for (let i = 0; i < 6; i++) await new Promise((reso
 function host(): HTMLElement { const root = document.createElement('main'); miniDocument.body.append(root as unknown as MiniElement); return root; }
 const press = (root: Element, name: string): HTMLButtonElement => root.querySelector<HTMLButtonElement>(`[data-learning-manage="${name}"]`)!;
 const refusal = (code: string, message: string) => Object.assign(new Error(message), { code });
+const pass = (n: number, outcome: LearningPassStatus['outcome'], over: Partial<LearningPassStatus> = {}): LearningPassStatus =>
+  ({ runId: uuid(n), outcome, events: 1, startedAt: '2026-12-02T08:00:00.000Z', reservedTokens: 20_000, usedTokens: null, automaticRetry: false, ...over });
 
 const uuid = (n: number): string => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
 const BOOK = uuid(900);
@@ -35,8 +39,25 @@ const rule = (n: number, state: BackgroundLearningMemoryState = 'active', over: 
 });
 
 type Budget = LearningCurationBudget;
-function setup(options: { queue?: LearningQueueProjection; rules?: BackgroundLearningMemoryVersion[]; excluded?: Array<{ bookId: string; title: string }>; prior?: Budget | null } = {}) {
-  const state = { queue: options.queue ?? queue(), rules: options.rules ?? [], excluded: options.excluded ?? [] };
+const AT = '2026-12-01T08:00:00.000Z';
+const counted = (group: number, over: Partial<Extract<LearningMemorySource, { standing: 'counted' }>> = {}): LearningMemorySource => ({
+  origin: 'decision', weight: 'supporting', standing: 'counted', independentGroup: group, eligibility: 'house', recordedAt: AT,
+  book: { bookId: BOOK, title: '合成之书' }, decision: 'accepted', explicit: null, entrance: null, ...over });
+const MATERIAL_KEY = 'synthetic-material-key-not-for-display';
+const SIGNAL_ID = uuid(4242);
+/** What the stand-in service says a version rests on: `page` sources at a time, counted and grouped as the real one does. */
+function provenanceFrom(version: BackgroundLearningMemoryVersion, all: readonly LearningMemorySource[], offset = 0, page = 2): LearningMemoryProvenance {
+  const groups = new Map<number, LearningMemorySource[]>();
+  for (const source of all) if (source.standing === 'counted') groups.set(source.independentGroup, [...(groups.get(source.independentGroup) ?? []), source]);
+  const opposing = [...groups.values()].filter((entries) => entries.some((entry) => entry.weight === 'opposing')).length;
+  return { itemId: version.itemId, versionId: version.versionId, observations: all.length, counted: all.filter((source) => source.standing === 'counted').length,
+    independent: { supporting: groups.size - opposing, opposing, books: groups.size === 0 ? 0 : 1 }, sources: all.slice(offset, offset + page),
+    nextSourceOffset: offset + page < all.length ? offset + page : null };
+}
+function setup(options: { queue?: LearningQueueProjection; rules?: BackgroundLearningMemoryVersion[]; excluded?: Array<{ bookId: string; title: string }>; prior?: Budget | null;
+  sources?: readonly LearningMemorySource[] } = {}) {
+  /** `sources`: what every listed version rests on, in the order the service gives them. */
+  const state = { queue: options.queue ?? queue(), rules: options.rules ?? [], excluded: options.excluded ?? [], sources: options.sources ?? [] };
   const api = {
     inspectLearningQueue: vi.fn(async () => state.queue),
     authorizeBackgroundLearning: vi.fn(async (input: Parameters<LearningManagementApi['authorizeBackgroundLearning']>[0]) =>
@@ -44,12 +65,20 @@ function setup(options: { queue?: LearningQueueProjection; rules?: BackgroundLea
     inspectBackgroundLearningMemory: vi.fn(async (input: Parameters<LearningManagementApi['inspectBackgroundLearningMemory']>[0]) => {
       const listed = state.rules.filter((entry) => input.state === undefined || entry.state === input.state);
       const start = input.after === undefined ? 0 : listed.findIndex((entry) => entry.itemId === input.after) + 1;
-      return { items: listed.slice(start, start + 2), nextCursor: start + 2 < listed.length ? listed[start + 1]!.itemId : null };
+      const items = listed.slice(start, start + 2);
+      return { items, nextCursor: start + 2 < listed.length ? listed[start + 1]!.itemId : null, provenance: items.map((entry) => provenanceFrom(entry, state.sources)) };
     }),
     inspectBackgroundLearningMemoryHistory: vi.fn(async (input: Parameters<LearningManagementApi['inspectBackgroundLearningMemoryHistory']>[0]) => {
+      // With `sourceOffset`: only the one version just below the cursor, with its sources from there on.
+      if (input.sourceOffset !== undefined) {
+        const exact = state.rules.filter((entry) => entry.itemId === input.itemId && entry.ordinal === input.beforeOrdinal! - 1);
+        return { versions: exact, nextBeforeOrdinal: null, provenance: exact.map((entry) => provenanceFrom(entry, state.sources, input.sourceOffset)) };
+      }
       const before = input.beforeOrdinal ?? 5;
-      return { versions: [before - 1, before - 2].filter((ordinal) => ordinal >= 1).map((ordinal) => rule(1, ordinal === 4 ? 'inactive' : 'active', { ordinal, rule: `合成规则 1 第 ${ordinal} 版` })),
-        nextBeforeOrdinal: before - 2 > 1 ? before - 2 : null };
+      const versions = [before - 1, before - 2].filter((ordinal) => ordinal >= 1).map((ordinal) => rule(1, ordinal === 4 ? 'inactive' : 'active',
+        { ordinal, versionId: uuid(2000 + ordinal), rule: `合成规则 1 第 ${ordinal} 版` }));
+      return { versions, nextBeforeOrdinal: before - 2 > 1 ? before - 2 : null,
+        provenance: versions.map((entry) => provenanceFrom(entry, entry.ordinal === 4 ? [counted(1), counted(1, { origin: 'manual', decision: null })] : [])) };
     }),
     changeBackgroundLearningMemory: vi.fn(async (input: Parameters<LearningManagementApi['changeBackgroundLearningMemory']>[0]) => {
       const next = { edit: 'active', restore: 'active', deactivate: 'inactive', freeze: 'frozen', retire: 'retired' } as const;
@@ -59,6 +88,8 @@ function setup(options: { queue?: LearningQueueProjection; rules?: BackgroundLea
     }),
     changeEditorialLearning: vi.fn(async (input: Parameters<LearningManagementApi['changeEditorialLearning']>[0]) => {
       if (input.kind === 'switch') state.queue = queue({ state: input.enabled ? 'awaiting-authorization' : 'disabled', controlEntries: state.queue.controlEntries + 1 });
+      if (input.kind === 'material') state.sources = state.sources.map((source) => source.standing === 'counted' && source.entrance?.kind === 'signal' && source.entrance.signalId === input.signalId
+        ? { origin: source.origin, weight: source.weight, standing: 'unavailable', reason: 'excluded' } : source);
       if (input.kind === 'book') state.excluded = input.excluded ? [...state.excluded, { bookId: input.bookId, title: '合成之书' }] : state.excluded.filter((book) => book.bookId !== input.bookId);
       return {} as never;
     }),
@@ -68,10 +99,10 @@ function setup(options: { queue?: LearningQueueProjection; rules?: BackgroundLea
   return { api, state };
 }
 async function mount(options: Parameters<typeof setup>[0] = {}) {
-  const made = setup(options); const root = host(); const changed = vi.fn();
-  const surface = mountLearningManagement({ root, api: made.api, changed, prior: () => options.prior ?? null });
+  const made = setup(options); const root = host(); const changed = vi.fn(); const openMaterial = vi.fn();
+  const surface = mountLearningManagement({ root, api: made.api, changed, prior: () => options.prior ?? null, openMaterial });
   await surface.load();
-  return { ...made, root, changed, surface, text: () => root.textContent ?? '', status: () => root.querySelector('.learning-management-status')!.textContent };
+  return { ...made, root, changed, openMaterial, surface, text: () => root.textContent ?? '', status: () => root.querySelector('.learning-management-status')!.textContent };
 }
 
 describe('the renewed grant', () => {
@@ -128,12 +159,19 @@ describe('the renewed grant', () => {
   it('continues a spent grant with the budget it had, and never offers to send an unknown outcome again', async () => {
     const budget = { maxPasses: 7, totalTokens: 70_000, perPassTokens: 10_000 };
     const { api, root, text } = await mount({ queue: queue({ state: 'blocked', blockedBy: 'budget', grant: { budget, passesUsed: 7, reservedTokens: 70_000 }, outcomeUnknown: 1,
-      recentPasses: [{ runId: uuid(77), state: 'outcome-unknown', tokensUsed: null }, { runId: uuid(78), state: 'completed', tokensUsed: 1200 }] }) });
+      passStatus: [pass(77, 'unknown', { events: 4 }), pass(78, 'completed', { events: 6, usedTokens: 1200 }), pass(79, 'not-sent', { events: 2, automaticRetry: true }),
+        pass(80, 'refused', { usedTokens: 0 }), pass(81, 'running')] }) });
     expect(root.querySelector('[data-learning-queue]')!.getAttribute('data-queue-blocked')).toBe('budget');
     // Unknown stays unknown: nothing says the content was not sent or that the pass was cancelled, and nothing offers a resend.
     expect(text()).toContain('发送结果不确定：1 条。内容可能已经发出；AI7 不会自动重发。');
-    expect(text()).toContain('状态待确认');
-    expect(learningPassLine({ runId: uuid(79), state: 'interrupted', tokensUsed: null })).toBe('中断，发送结果不确定');
+    // Each pass in facts: its outcome, how much it held, and what was set aside against what was reported. Unreported is not zero.
+    const passLine = (outcome: string) => root.querySelector(`[data-learning-pass="${outcome}"]`)!.textContent!;
+    expect(passLine('unknown')).toContain('发送结果不确定，内容可能已经发出；AI7 不会自动重发 · 4 条内容 · 预留用量 20,000（仍计入上限），实际用量未报告');
+    expect(passLine('unknown')).not.toMatch(/实际用量 0|已取消|没有发出/u);
+    expect(passLine('completed')).toContain('已完成 · 6 条内容 · 预留用量 20,000，实际用量 1,200');
+    expect(passLine('not-sent')).toContain('没有发出，之后的整理会再处理这些内容 · 2 条内容 · 预留用量 20,000，实际用量未报告');
+    expect(passLine('refused')).toContain('收到了回答，但没有采用其中任何结果 · 1 条内容 · 预留用量 20,000，实际用量 0');
+    expect(passLine('running')).toContain('正在整理');
     expect(root.querySelector('[data-learning-queue]')!.textContent).not.toMatch(/重试|重发一次|重新发送|未发送|没有发送/u);
     // Continuing is a new explicit grant: the spent grant's own limits are shown first, editable, and nothing renews by itself.
     expect(text()).toContain('不会自动续上');
@@ -230,14 +268,86 @@ describe('the rules background learning formed', () => {
   it('shows a rule with its conditions, exceptions, origin, scope, basis and evidence, and no identifier outside the developer layer', async () => {
     const shown = rule(1, 'active', { conditions: ['仅限正文'], exceptions: ['引文除外'], scope: { kind: 'book', bookId: BOOK },
       evidence: [{ eventKey: 'a'.repeat(64), version: 1, weight: 'supporting' }, { eventKey: 'b'.repeat(64), version: 1, weight: 'opposing' }] });
-    const { root, text } = await mount({ rules: [shown] });
+    const { root, text } = await mount({ rules: [shown], sources: [counted(1), counted(2, { weight: 'opposing', decision: 'rejected' })] });
     const row = root.querySelector(`[data-background-memory="${shown.itemId}"]`)!;
     expect(row.getAttribute('data-memory-state')).toBe('active');
-    for (const words of ['合成规则 1', '适用条件：仅限正文', '例外：引文除外', '错别字与规范用语', '《合成之书》', 'AI 归纳 · 自动启用', '依据：5 次相互独立的编辑决定。', '支持 1 条 · 反对 1 条', '已启用']) expect(row.textContent).toContain(words);
+    for (const words of ['合成规则 1', '适用条件：仅限正文', '例外：引文除外', '错别字与规范用语', '《合成之书》', 'AI 归纳 · 自动启用', '依据：5 次相互独立的编辑决定。',
+      '现在核对：记录了 2 条来源，仍然算数的有 2 条；同一个决定带来的几条只算一项，合计 1 项支持、1 项反对，来自 1 本书。', '已启用']) expect(row.textContent).toContain(words);
     expect(text()).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}|[0-9a-f]{64}/iu);
     setTechnicalLayerVisible(true);
     const developer = host(); await mountLearningManagement({ root: developer, api: setup({ rules: [shown] }).api }).load();
     expect(developer.textContent).toContain(shown.itemId);
+  });
+
+  it('lists what a version rests on: each source, the ones sharing a decision, the ones that no longer count and why, and an action only where an entrance was given', async () => {
+    const sources: LearningMemorySource[] = [
+      counted(1, { origin: 'feedback', explicit: 'button', entrance: { kind: 'material', materialKey: MATERIAL_KEY } }),
+      counted(1, { origin: 'manual', decision: null, eligibility: 'book', entrance: { kind: 'signal', signalId: SIGNAL_ID } }),
+      counted(2, { weight: 'opposing', decision: 'rejected', book: null, entrance: null }),
+      { origin: 'word', weight: 'supporting', standing: 'unavailable', reason: 'withdrawn' },
+      { origin: 'supervision', weight: 'supporting', standing: 'unavailable', reason: 'book-only' },
+    ];
+    const { api, root, openMaterial, changed, status } = await mount({ rules: [rule(1)], sources });
+    const block = () => root.querySelector(`[data-evidence-version="${uuid(1001)}"]`)!;
+    const listed = () => Array.from(block().querySelectorAll('.learning-source'), (node) => node.querySelector('p')!.textContent);
+    expect(root.textContent).toContain('记录了 5 条来源，仍然算数的有 3 条；同一个决定带来的几条只算一项，合计 1 项支持、1 项反对');
+    expect(block().textContent).toContain('编号相同的几条来自同一个决定，只算一项。');
+    // The first page, then the rest by the service's own offsets: two at a time here, never guessed from how many came.
+    expect(listed()).toHaveLength(2);
+    press(block(), 'sources-more').click(); await settle();
+    expect(api.inspectBackgroundLearningMemoryHistory).toHaveBeenLastCalledWith({ itemId: uuid(1), beforeOrdinal: 2, sourceOffset: 2 });
+    press(block(), 'sources-more').click(); await settle();
+    expect(api.inspectBackgroundLearningMemoryHistory).toHaveBeenLastCalledWith({ itemId: uuid(1), beforeOrdinal: 2, sourceOffset: 4 });
+    expect(block().querySelector('[data-learning-manage="sources-more"]')).toBeNull();
+    expect(listed()).toEqual([
+      `支持 · 审阅卡片上的反馈 · 《合成之书》 · 接受 · 你选了「记为长期偏好」 · 第 1 项 · 可用于本社 · ${localInstantLabel(AT)}`,
+      `支持 · 直接修改稿件 · 《合成之书》 · 第 1 项 · 只用于这本书 · ${localInstantLabel(AT)}`,
+      `反对 · 对修改建议的处理 · 拒绝 · 第 2 项 · 可用于本社 · ${localInstantLabel(AT)}`,
+      '支持 · Word 文件修订 · 现在不算数：来源已撤回',
+      '支持 · 学习指令 · 现在不算数：只能用于它所在的那本书，不能支持本社范围的审阅偏好',
+    ]);
+    // One action per entrance the service gave, none elsewhere; no key of a material or signal is drawn anywhere.
+    const actions = Array.from(block().querySelectorAll('.learning-source'), (node) => Array.from(node.querySelectorAll('button'), (item) => item.textContent));
+    expect(actions).toEqual([['在「学习回溯」中查看'], ['不再用这条内容学习'], [], [], []]);
+    const drawn = [root.textContent, ...Array.from(root.querySelectorAll('*'), (node) => Array.from((node as unknown as MiniElement).attributes.values()).join(' '))].join(' ');
+    expect(drawn).not.toContain(MATERIAL_KEY);
+    expect(drawn).not.toContain(SIGNAL_ID);
+    press(block(), 'source-open').click();
+    expect(openMaterial).toHaveBeenCalledExactlyOnceWith(BOOK, MATERIAL_KEY);
+    // Stopping one source is asked first, says what it does, and goes through the existing stop of that one material.
+    press(block(), 'source-stop').click();
+    expect(block().querySelector('.learning-rule-confirm')!.textContent).toContain('停止后，AI7 不再用这条内容学习，依靠它的审阅偏好会按剩下的来源重新核对。这条内容本身和已有的记录不会被删除。');
+    press(block(), 'cancel').click();
+    expect(api.changeEditorialLearning).not.toHaveBeenCalled();
+    press(block(), 'source-stop').click(); press(block(), 'confirm').click(); await settle();
+    expect(api.changeEditorialLearning).toHaveBeenCalledExactlyOnceWith({ kind: 'material', signalId: SIGNAL_ID });
+    expect(status()).toBe('已停止使用这条内容。下面是重新核对后的审阅偏好。');
+    expect(changed).toHaveBeenCalledOnce();
+    // Read again from the start: the stopped source now says why it no longer counts, and nothing from the old pages is kept.
+    expect(listed()).toEqual([`支持 · 审阅卡片上的反馈 · 《合成之书》 · 接受 · 你选了「记为长期偏好」 · 第 1 项 · 可用于本社 · ${localInstantLabel(AT)}`,
+      '支持 · 直接修改稿件 · 现在不算数：这本书或这条内容已被排除在学习之外']);
+    expect(root.textContent).toContain('记录了 5 条来源，仍然算数的有 2 条');
+  });
+
+  it('never appends sources of another version or of counts that moved: it reads the rules again and says so', async () => {
+    const sources = [counted(1), counted(2), counted(3), counted(4)];
+    const { api, root, state, status } = await mount({ rules: [rule(1)], sources });
+    const block = () => root.querySelector('.learning-sources')!;
+    // The version moved before the next page was asked: the cursor answers nothing for it.
+    state.rules = [rule(1, 'active', { versionId: uuid(5000), ordinal: 2 })];
+    press(block(), 'sources-more').click(); await settle();
+    expect(status()).toBe('这条审阅偏好的来源刚刚有变化，已重新读取。');
+    expect(block().getAttribute('data-evidence-version')).toBe(uuid(5000));
+    expect(block().querySelectorAll('.learning-source')).toHaveLength(2);
+    // Same version, but a source stopped counting between the pages: the first page shown is stale, so it is read again too.
+    state.sources = [counted(1), { origin: 'decision', weight: 'supporting', standing: 'unavailable', reason: 'excluded' }, counted(3), counted(4)];
+    const reads = api.inspectBackgroundLearningMemory.mock.calls.length;
+    press(block(), 'sources-more').click(); await settle();
+    expect(api.inspectBackgroundLearningMemoryHistory).toHaveBeenLastCalledWith({ itemId: uuid(1), beforeOrdinal: 3, sourceOffset: 2 });
+    expect(api.inspectBackgroundLearningMemory.mock.calls.length).toBe(reads + 1);
+    expect(status()).toBe('这条审阅偏好的来源刚刚有变化，已重新读取。');
+    expect(root.textContent).toContain('仍然算数的有 3 条');
+    expect(block().querySelectorAll('.learning-source')).toHaveLength(2);
   });
 
   it('filters by state and pages forward and back by the service\'s cursor, one page at a time', async () => {
@@ -309,9 +419,9 @@ describe('the rules background learning formed', () => {
     // A deleted rule stays listed with its history, and can only be restored.
     expect(Array.from(row().querySelectorAll('.learning-rule-actions button'), (node) => node.textContent)).toEqual(['恢复启用', '查看历史']);
     // A restore the service will not carry is said as that, and the rule stays deleted.
-    api.changeBackgroundLearningMemory.mockRejectedValueOnce(refusal('LEARNING_INPUT_INVALID', '记忆包含原文或来源已不再适用。'));
+    api.changeBackgroundLearningMemory.mockRejectedValueOnce(refusal('LEARNING_MEMORY_EVIDENCE_UNAVAILABLE', LEARNING_MEMORY_REFUSALS.LEARNING_MEMORY_EVIDENCE_UNAVAILABLE));
     press(row(), 'restore').click(); await settle();
-    expect(status()).toBe(MEMORY_STATUS.restoreUnfit);
+    expect(status()).toBe('没有改动：它依据的来源已撤回、停用或有了变化，现在不能核对。');
     expect(row().getAttribute('data-memory-state')).toBe('retired');
   });
 
@@ -331,33 +441,44 @@ describe('the rules background learning formed', () => {
     expect(row().getAttribute('data-memory-state')).toBe('active');
   });
 
-  it('reads again when the version moved, and keeps what the editor wrote when an edit is refused', async () => {
+  it('says each refusal the service names in its own sentence, reads again, and keeps what the editor wrote', async () => {
     const { api, root, state, status } = await mount({ rules: [rule(1)] });
     const row = () => root.querySelector(`[data-background-memory="${uuid(1)}"]`)!;
-    api.changeBackgroundLearningMemory.mockImplementationOnce(async () => { state.rules = [rule(1, 'conflict', { versionId: uuid(5000), ordinal: 2, basis: { kind: 'conflict', reason: '存在有效反例。' } })]; throw refusal('LEARNING_INPUT_INVALID', '记忆版本已经改变。'); });
+    const named = (code: keyof typeof LEARNING_MEMORY_REFUSALS) => refusal(code, LEARNING_MEMORY_REFUSALS[code]);
+    api.changeBackgroundLearningMemory.mockImplementationOnce(async () => { state.rules = [rule(1, 'conflict', { versionId: uuid(5000), ordinal: 2, basis: { kind: 'conflict', reason: '存在有效反例。' } })]; throw named('LEARNING_MEMORY_MOVED'); });
     press(row(), 'deactivate').click(); await settle();
-    expect(status()).toBe(MEMORY_STATUS.stale);
+    expect(status()).toBe('没有改动：这条审阅偏好刚刚有变化，请看过现在的内容再操作。');
     expect(row().getAttribute('data-memory-state')).toBe('conflict');
     expect(row().textContent).toContain('说明：存在有效反例。');
     press(row(), 'edit').click();
-    const input = row().querySelector<HTMLTextAreaElement>('[data-memory-field="rule"]')!;
-    input.value = '合成规则 新写法'; (input as unknown as MiniElement).dispatchEvent({ type: 'input' });
-    api.changeBackgroundLearningMemory.mockRejectedValueOnce(refusal('SERVICE_REQUEST_FAILED', '服务请求失败。'));
-    (row().querySelector('[data-memory-edit]') as unknown as MiniElement).dispatchEvent({ type: 'submit' }); await settle();
-    expect(api.changeBackgroundLearningMemory).toHaveBeenLastCalledWith(expect.objectContaining({ expectedVersionId: uuid(5000), action: 'edit' }));
-    expect(row().querySelector<HTMLTextAreaElement>('[data-memory-field="rule"]')!.value).toBe('合成规则 新写法');
-    expect(row().querySelector('[role="alert"]')!.textContent).toBe(MEMORY_STATUS.editRefused);
-    expect(document.activeElement).toBe(row().querySelector('[data-memory-field="rule"]'));
-    // The same code at an unmoved version is the wording or its sources, not a stale record.
-    api.changeBackgroundLearningMemory.mockRejectedValueOnce(refusal('LEARNING_INPUT_INVALID', '记忆包含原文或来源已不再适用。'));
-    (row().querySelector('[data-memory-edit]') as unknown as MiniElement).dispatchEvent({ type: 'submit' }); await settle();
-    expect(row().querySelector('[role="alert"]')!.textContent).toBe(MEMORY_STATUS.editUnfit);
-    expect(row().querySelector<HTMLTextAreaElement>('[data-memory-field="rule"]')!.value).toBe('合成规则 新写法');
+    const field = () => row().querySelector<HTMLTextAreaElement>('[data-memory-field="rule"]')!;
+    const submit = async () => { (row().querySelector('[data-memory-edit]') as unknown as MiniElement).dispatchEvent({ type: 'submit' }); await settle(); };
+    field().value = '合成规则 新写法'; (field() as unknown as MiniElement).dispatchEvent({ type: 'input' });
+    // Every named refusal, and any other failure in its own words, leaves the draft in the form over the version just read again.
+    for (const code of Object.keys(LEARNING_MEMORY_REFUSALS) as Array<keyof typeof LEARNING_MEMORY_REFUSALS>) {
+      api.changeBackgroundLearningMemory.mockRejectedValueOnce(named(code));
+      await submit();
+      expect(row().querySelector('[role="alert"]')!.textContent).toBe(LEARNING_MEMORY_REFUSALS[code]);
+      expect(field().value).toBe('合成规则 新写法');
+      expect(document.activeElement).toBe(field());
+    }
+    api.changeBackgroundLearningMemory.mockRejectedValueOnce(refusal('DATABASE_REPLACEMENT_WAITING', '正在更换资料库，请稍后再试。'));
+    await submit();
+    expect(row().querySelector('[role="alert"]')!.textContent).toBe('正在更换资料库，请稍后再试。');
+    expect(field().value).toBe('合成规则 新写法');
+    // The version moved under an open edit: the row shows the new one, the draft stays, and the next save names the new version.
+    api.changeBackgroundLearningMemory.mockImplementationOnce(async () => { state.rules = [rule(1, 'active', { versionId: uuid(6000), ordinal: 3, rule: '别处改过的规则' })]; throw named('LEARNING_MEMORY_MOVED'); });
+    await submit();
+    expect(row().querySelector('.learning-rule-text')!.textContent).toBe('别处改过的规则');
+    expect(field().value).toBe('合成规则 新写法');
+    await submit();
+    expect(api.changeBackgroundLearningMemory).toHaveBeenLastCalledWith({ itemId: uuid(1), expectedVersionId: uuid(6000), action: 'edit', rule: '合成规则 新写法', conditions: [], exceptions: [] });
+    expect(status()).toBe(MEMORY_ACTION_DONE.edit);
     expect(root.textContent).not.toContain('记忆');
   });
 
   it('pages a rule\'s history back and forward by ordinal', async () => {
-    const { api, root } = await mount({ rules: [rule(1)] });
+    const { api, root, surface } = await mount({ rules: [rule(1)] });
     const row = () => root.querySelector(`[data-background-memory="${uuid(1)}"]`)!;
     const versions = () => Array.from(row().querySelectorAll('[data-memory-version]'), (node) => node.getAttribute('data-memory-version'));
     press(row(), 'history').click(); await settle();
@@ -365,6 +486,11 @@ describe('the rules background learning formed', () => {
     expect(versions()).toEqual(['4', '3']);
     expect(row().querySelector('[data-memory-history]')!.textContent).toContain('当时的内容：合成规则 1 第 4 版');
     expect(row().querySelector('[data-memory-history]')!.textContent).toContain('已停用');
+    // Each version of the history says what it rests on as it stands today, with its own sources.
+    const fourth = row().querySelector('[data-memory-version="4"]')!;
+    expect(fourth.textContent).toContain('记录了 2 条来源，仍然算数的有 2 条；同一个决定带来的几条只算一项，合计 1 项支持、0 项反对');
+    expect(fourth.querySelector(`[data-evidence-version="${uuid(2004)}"]`)!.querySelectorAll('.learning-source')).toHaveLength(2);
+    expect(row().querySelector('[data-memory-version="3"]')!.textContent).toContain('现在核对：这一版没有记录来源。');
     press(row(), 'history-earlier').click(); await settle();
     expect(api.inspectBackgroundLearningMemoryHistory).toHaveBeenLastCalledWith({ itemId: uuid(1), beforeOrdinal: 3 });
     expect(versions()).toEqual(['2', '1']);
@@ -373,6 +499,11 @@ describe('the rules background learning formed', () => {
     expect(api.inspectBackgroundLearningMemoryHistory).toHaveBeenLastCalledWith({ itemId: uuid(1) });
     expect(versions()).toEqual(['4', '3']);
     press(row(), 'history-close').click();
+    expect(row().querySelector('[data-memory-history]')).toBeNull();
+    // A history left open closes when the rules are read again: what its versions rested on is of the earlier reading.
+    press(row(), 'history').click(); await settle();
+    expect(versions()).toEqual(['4', '3']);
+    await surface.refresh();
     expect(row().querySelector('[data-memory-history]')).toBeNull();
   });
 });

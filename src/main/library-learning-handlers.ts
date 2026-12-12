@@ -277,10 +277,14 @@ export function registerLibraryLearningHandlers(context: {
 
   ipcMain.handle(IPC_CHANNELS.inspectBackgroundLearningMemoryHistory, (event, input: ServiceOperationMap['inspectBackgroundLearningMemoryHistory']['input']) => envelope(async () => {
     requireSender(event);
-    requireDesktop(closedRecord(input, ['itemId', 'beforeOrdinal']) && isUuid(input.itemId) &&
-      (input.beforeOrdinal === undefined || (Number.isSafeInteger(input.beforeOrdinal) && input.beforeOrdinal > 1)), 'AI7_RENDERER_BOUNDARY_INVALID');
+    // More of one version's sources is asked only with that version's own cursor (its ordinal + 1): an offset alone would be
+    // read against whichever version is newest by then.
+    requireDesktop(closedRecord(input, ['itemId', 'beforeOrdinal', 'sourceOffset']) && isUuid(input.itemId) &&
+      (input.beforeOrdinal === undefined || (Number.isSafeInteger(input.beforeOrdinal) && input.beforeOrdinal > 1)) &&
+      (input.sourceOffset === undefined || (Number.isSafeInteger(input.sourceOffset) && input.sourceOffset >= 0 && input.beforeOrdinal !== undefined)), 'AI7_RENDERER_BOUNDARY_INVALID');
     requireAuthority();
-    return service.call('inspectBackgroundLearningMemoryHistory', { itemId: input.itemId, ...(input.beforeOrdinal === undefined ? {} : { beforeOrdinal: input.beforeOrdinal }) });
+    return service.call('inspectBackgroundLearningMemoryHistory', { itemId: input.itemId, ...(input.beforeOrdinal === undefined ? {} : { beforeOrdinal: input.beforeOrdinal }),
+      ...(input.sourceOffset === undefined ? {} : { sourceOffset: input.sourceOffset }) });
   }));
 
   ipcMain.handle(IPC_CHANNELS.changeBackgroundLearningMemory, (event, input: ServiceOperationMap['changeBackgroundLearningMemory']['input']) => envelope(async () => {

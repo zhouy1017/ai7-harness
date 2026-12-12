@@ -70,6 +70,11 @@ describe('the background learning handlers', () => {
     expect(call).toHaveBeenLastCalledWith('authorizeBackgroundLearning', GRANT);
     await ask('inspectBackgroundLearningMemoryHistory', { itemId: ITEM, beforeOrdinal: 3 });
     expect(call).toHaveBeenLastCalledWith('inspectBackgroundLearningMemoryHistory', { itemId: ITEM, beforeOrdinal: 3 });
+    // More sources of one exact version: its own cursor (ordinal + 1) with the offset the service gave.
+    await ask('inspectBackgroundLearningMemoryHistory', { itemId: ITEM, beforeOrdinal: 3, sourceOffset: 8 });
+    expect(call).toHaveBeenLastCalledWith('inspectBackgroundLearningMemoryHistory', { itemId: ITEM, beforeOrdinal: 3, sourceOffset: 8 });
+    await ask('inspectBackgroundLearningMemoryHistory', { itemId: ITEM, beforeOrdinal: 2, sourceOffset: 0 });
+    expect(call).toHaveBeenLastCalledWith('inspectBackgroundLearningMemoryHistory', { itemId: ITEM, beforeOrdinal: 2, sourceOffset: 0 });
     await ask('changeBackgroundLearningMemory', { itemId: ITEM, expectedVersionId: VERSION, action: 'edit', rule: '合成规则', conditions: ['条件'], exceptions: [] });
     expect(call).toHaveBeenLastCalledWith('changeBackgroundLearningMemory', { itemId: ITEM, expectedVersionId: VERSION, action: 'edit', rule: '合成规则', conditions: ['条件'], exceptions: [] });
     call.mockClear();
@@ -81,6 +86,11 @@ describe('the background learning handlers', () => {
       ['inspectBackgroundLearningMemoryHistory', { itemId: 'x' }],
       ['inspectBackgroundLearningMemoryHistory', { itemId: ITEM, beforeOrdinal: 1 }],
       ['inspectBackgroundLearningMemoryHistory', { itemId: ITEM, bookId: ITEM }],
+      ['inspectBackgroundLearningMemoryHistory', { itemId: ITEM, sourceOffset: 8 }],
+      ['inspectBackgroundLearningMemoryHistory', { itemId: ITEM, beforeOrdinal: 3, sourceOffset: -1 }],
+      ['inspectBackgroundLearningMemoryHistory', { itemId: ITEM, beforeOrdinal: 3, sourceOffset: 1.5 }],
+      ['inspectBackgroundLearningMemoryHistory', { itemId: ITEM, beforeOrdinal: 3, sourceOffset: '8' }],
+      ['inspectBackgroundLearningMemoryHistory', { itemId: ITEM, beforeOrdinal: 3, sourceOffset: 8, materialKey: 'x' }],
       ['changeBackgroundLearningMemory', { itemId: ITEM, expectedVersionId: VERSION, action: 'activate' }],
       ['changeBackgroundLearningMemory', { itemId: ITEM, expectedVersionId: VERSION, action: 'restore', origin: 'automatic' }],
       ['changeBackgroundLearningMemory', { itemId: ITEM, expectedVersionId: VERSION, action: 'edit', rule: '合成规则', conditions: '条件', exceptions: [] }],
