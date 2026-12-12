@@ -664,6 +664,28 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     evidence = run === null || task == null ? new Map() : await readFindingSources(api, bookId, run.reviewRunId, next);
   };
 
+  /**
+   * Whether 在专用工作区审阅 is offered, by Run, read with the Run before its card is drawn (Issue #1767): the button used to arrive
+   * after the draw, take the end of the Run's row, and move 开始审阅, 更多 and the export entry out from under the pointer. A Run
+   * being worked keeps its answer through its own repeated reads; a refused read keeps the answer the Run had, and an answer
+   * that comes back after a newer read began changes nothing.
+   */
+  const workspaceOffers = new Map<string, boolean>();
+  const loadOffer = async (run: ReviewWorkspaceProjection['run'], ticket: number): Promise<void> => {
+    if (run === null || !options.openProposalWorkspace) return;
+    if (workspaceOffers.has(run.reviewRunId) && (run.state === 'running' || run.state === 'waiting')) return;
+    let offered: boolean | undefined;
+    try {
+      offered = (await api.inspectProposalWorkspace({ manuscriptId: run.manuscript.manuscriptId, branchId: run.manuscript.branchId, resultId: run.reviewRunId })).offerWorkspace;
+    } catch { /* Nothing new is offered. */ }
+    if (destroyed || ticket !== generation) return;
+    const known = workspaceOffers.get(run.reviewRunId) ?? false;
+    offered ??= known;
+    workspaceOffers.set(run.reviewRunId, offered);
+    // A card on screen was drawn with the other answer: this read draws it whole.
+    if (known !== offered) stableKey = '';
+  };
+
   /** The workspace with as many pages of findings as the editor has asked to see, read one after another. */
   let excludedPages = retained?.excludedPages ?? 1;
   let excludedOpen = retained?.excluded ?? false;
@@ -689,7 +711,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       first = { ...first, run: { ...first.run, excluded, excludedNextOrdinal: nextOrdinal ?? null, excludedTruncated: nextOrdinal != null } };
     }
     const run = first.run;
-    if (run === null || query.pages <= 1 || !run.findingsTruncated) { await loadResearch(run); await loadFactual(run, ticket); return first; }
+    if (run === null || query.pages <= 1 || !run.findingsTruncated) { await loadOffer(run, ticket); await loadResearch(run); await loadFactual(run, ticket); return first; }
     const findings = [...run.findings];
     let truncated: boolean = run.findingsTruncated;
     for (let page = 2; page <= query.pages && truncated && findings.length > 0; page += 1) {
@@ -699,6 +721,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       truncated = next.run.findingsTruncated;
     }
     const result = { ...first, run: { ...run, findings, findingsTruncated: truncated } };
+    await loadOffer(result.run, ticket);
     await loadResearch(result.run);
     await loadFactual(result.run, ticket);
     return result;
@@ -1366,7 +1389,6 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const title = el('h4', undefined, reviewRunHeading(run.label));
     title.tabIndex = -1;
     heading.append(pillElement(serviceWords(run.stateLabel), REVIEW_RUN_STATE_PILLS[run.state]), title);
-    appendProposalOffer(heading, run);
     const meta = el('span', 'review-run-meta', `${reviewRunMetaLine(run.scope.label, run.manuscript.revisionLabel)} · ${reviewCreatedLine(reviewMinuteLabel(run.createdAt))}`);
     meta.append(el('span', 'technical-identity', run.createdAt));
     if (run.authorization !== null) {
@@ -1407,6 +1429,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       heading.append(renderNewReview(next, reasonId));
     }
     heading.append(renderHeaderExport(run, hasFindings));
+    appendProposalOffer(heading, run);
     section.append(heading);
     if (run.synthesis !== undefined) {
       const summary = reviewSynthesisNode(run.synthesis, run.synthesis.modelLabel ?? run.modelLabel, (evidence) => {
@@ -2164,14 +2187,12 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     return wrap;
   }
 
+  /** 在专用工作区审阅 at the end of its row, drawn with the row: `loadOffer` read the answer. */
   function appendProposalOffer(host: HTMLElement, run: ReviewRunProjection): void {
-    if (!options.openProposalWorkspace) return;
+    if (!options.openProposalWorkspace || workspaceOffers.get(run.reviewRunId) !== true) return;
     const input = { manuscriptId: run.manuscript.manuscriptId, branchId: run.manuscript.branchId, resultId: run.reviewRunId };
-    void api.inspectProposalWorkspace(input).then((answer) => {
-      if (!host.isConnected || !answer.offerWorkspace) return;
-      const offer = el('button', 'secondary', '在专用工作区审阅'); offer.type = 'button'; offer.dataset['proposalWorkspaceOffer'] = 'true';
-      offer.addEventListener('click', () => options.openProposalWorkspace?.(input)); host.append(offer);
-    }).catch(() => {});
+    const offer = el('button', 'secondary', '在专用工作区审阅'); offer.type = 'button'; offer.dataset['proposalWorkspaceOffer'] = 'true';
+    offer.addEventListener('click', () => options.openProposalWorkspace?.(input)); host.append(offer);
   }
 
   /** The batch just applied: how many were written and left out, and 撤销本批应用. */
@@ -2196,7 +2217,6 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     node.dataset['reviewBatchCount'] = String(strip.items.length);
     node.dataset['reviewBatchState'] = strip.refused ? 'refused' : strip.items.length === 0 ? 'empty' : 'ready';
     node.setAttribute('role', 'group');
-    appendProposalOffer(node, run);
     const scopeId = uid('batch-scope');
     node.setAttribute('aria-labelledby', scopeId);
     const row = el('div', 'button-row');
@@ -2241,6 +2261,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     row.append(cancel);
     holdForWork(...row.querySelectorAll('button'));
     node.append(row);
+    appendProposalOffer(node, run);
     node.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
