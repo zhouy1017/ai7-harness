@@ -234,23 +234,21 @@ describe('explicit governance over derived 本社审阅偏好 (Issue #1083)', ()
     } finally { db.close(); }
   });
 
-  it('never fails a rebuild for governance: derived lines yield to the editor\'s own, and only adding text past the bound is refused', () => {
+  it('rebuilds derived lines beside any amount of the editor\'s own text, and adding more is not refused', () => {
     const { db, ledger, directives } = ledgers();
     try {
       ledger.rebuild(SCOPE, [material('a-category')]);
-      const own = '合'.repeat(1190);
-      for (let index = 0; index < 4; index += 1) govern(ledger, directives, action('create', 'a-category', [], String(index) + '合'.repeat(1199)));
-      govern(ledger, directives, action('create', 'a-category', [], own));
-      // Two more categories' tendencies no longer fit beside the editor's line: the rebuild leaves them out instead of failing.
+      const own = Array.from({ length: 6 }, (_, index) => String(index) + '合'.repeat(1_250));
+      for (const text of own) govern(ledger, directives, action('create', 'a-category', [], text));
       const rebuilt = ledger.rebuild(SCOPE, [material('a-category'), material('b-category'), material('c-category')])!;
-      expect(rebuilt.lines.map((entry) => entry.text)).toContain(own);
-      expect(rebuilt.lines).toHaveLength(6);
+      expect(rebuilt.lines.map((entry) => entry.text)).toEqual(expect.arrayContaining(own));
+      expect(rebuilt.lines).toHaveLength(9);
       expect(rebuilt.governance!.baseLines).toHaveLength(3);
-      expect(() => govern(ledger, directives, action('create', 'b-category', [], '再加一条合成记忆。'))).toThrow('最多 64 条');
-      // Taking a line out is never refused.
+      govern(ledger, directives, action('create', 'b-category', [], '再加一条合成记忆。'));
       const derived = items(ledger, directives).find((entry) => entry.itemId === 'preference:house:c-category')!;
       govern(ledger, directives, action('deactivate', 'c-category', [pinOf(derived)]));
-      expect(directives.history(SCOPE).map((entry) => entry.operation)).toEqual(['create', 'create', 'create', 'create', 'create', 'deactivate']);
+      expect(ledger.history(SCOPE).at(-1)!.lines).toHaveLength(9);
+      expect(directives.history(SCOPE).map((entry) => entry.operation)).toEqual([...own.map(() => 'create'), 'create', 'deactivate']);
     } finally { db.close(); }
   });
 

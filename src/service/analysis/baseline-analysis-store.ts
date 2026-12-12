@@ -2171,7 +2171,7 @@ export class BaselineAnalysisStore {
     const route = (records['provider-resolution-plan'] as { executionRoute?: { kind: string; model: string; fixtureIdentity?: string; fixtureSha256?: string } }).executionRoute;
     if ((this.#definition.structuredOnly !== true && route?.fixtureIdentity === STOCK_TYPOS_LEAF_FIXTURE) || envelope.compositionVersion === 3 || envelope.compositionVersion === 4) {
       const stock = reviewCategoryEntry('typos-and-usage')!;
-      const definition = withModelClarification(reviewCategoryKindDefinition(reviewCategoryContractInput(stock), 2, STOCK_TYPOS_LEAF_LOCAL_TOOLS));
+      const definition = withEditorialMemoryDefinition(withModelClarification(reviewCategoryKindDefinition(reviewCategoryContractInput(stock), 2, STOCK_TYPOS_LEAF_LOCAL_TOOLS)), envelope.editorialMemory as EditorialMemorySnapshot | undefined ?? null);
       const options = envelope.compositionOptions as CompositionOptions | undefined;
       const procedure = resolveProcedureDefinition(this.#db, 'ai7-procedure/review-typos-and-usage', 2);
       requireAnalysis((envelope.compositionVersion === 3 || envelope.compositionVersion === 4) && route !== undefined && options?.version === envelope.compositionVersion &&

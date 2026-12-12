@@ -7,6 +7,7 @@ import { requireStore } from '../store-records.js';
 import { readBackgroundMemoryVersion, recordBackgroundMemoryVersion } from './background-memory.js';
 import { BackgroundLearning } from './background-operations.js';
 import { BACKGROUND_LEARNING } from './configuration.js';
+import { decisionCarriedMemory } from './memory-use.js';
 import { eligibleEvent, permitsHouse, resolveObservation, verify } from './synthesis-sources.js';
 
 type Event = NonNullable<ReturnType<typeof eligibleEvent>>;
@@ -124,14 +125,8 @@ export function evidenceFor(host: Host, rule: Rule, refs: readonly LearningMemor
       catch { continue; }
     }
     const decision = source.version.finalDecision;
-    // Acceptances cannot reinforce a memory version carried by the originating business task.
-    if (decision?.kind.startsWith('accepted') && host.authority.prepare(`SELECT 1 FROM analysis_plan_records p
-      JOIN background_memory_versions v ON instr(p.canonical_json, v.version_id)>0
-      JOIN learning_material_events e ON json_extract(e.canonical_json, '$.businessTaskId')=p.task_intent_id
-      JOIN learning_material_event_versions ev ON ev.event_key=e.event_key
-      WHERE v.item_id=? AND json_extract(ev.canonical_json, '$.finalDecision.decision.kind')=?
-        AND json_extract(ev.canonical_json, '$.finalDecision.decision.id')=? LIMIT 1`)
-      .get(itemId, decision.decision.kind, decision.decision.id)) continue;
+    // Acceptances cannot reinforce a memory version carried by the request behind the suggestion.
+    if (decision?.kind.startsWith('accepted') && decisionCarriedMemory(host.authority, decision.decision, itemId)) continue;
     if (entries.get(ref.eventKey)?.ref.weight !== 'opposing') entries.set(ref.eventKey, { ref, source });
   }
   return [...entries.values()].sort((a,b) => a.ref.eventKey.localeCompare(b.ref.eventKey));
