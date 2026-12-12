@@ -321,7 +321,8 @@ function reevaluateEvent(db: DatabaseSync, { event, version }: { event: Learning
   controls?: ReturnType<EditorialLearningLedger['wordImportControlPins']>): void {
   const latest = readLearningEventProcessing(db, event.eventKey, version.version)!;
   // The pass in flight rechecks its own sources, and settling it comes back here.
-  if (latest.state === 'processing') return;
+  if (latest.state === 'processing' || latest.state === 'outcome-unknown' ||
+    (latest.state === 'held' && latest.synthesisRunId !== null) || hasUnknownOutcome(db, event.eventKey)) return;
   const suspended = latest.state === 'withdrawn' || latest.state === 'held';
   const standing = admissionOf(db, event.bookId, version.materials, controls);
   if ('reason' in standing) {

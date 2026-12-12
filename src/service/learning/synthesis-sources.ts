@@ -6,11 +6,12 @@ import { learningMaterialDigest } from '../learning-eligibility.js';
 import { findingContext } from '../review/finding-context.js';
 import { findingHistory, readReviewFindingAdoption } from '../review/finding-dialogue.js';
 import { admissionOf, readLearningEventProcessing, readLearningMaterialEvent } from './material-events.js';
-import { decisionReferences } from './material-sources.js';
+import { decisionReferences, sourcesOfMark } from './material-sources.js';
 import { EditorialLearningLedger } from './ledger.js';
 
+export class InvalidObservation extends Error {}
 export function verify(ok: unknown): asserts ok {
-  if (!ok) throw new Error('LEARNING_SOURCE_OR_RESULT_INVALID');
+  if (!ok) throw new InvalidObservation('LEARNING_SOURCE_OR_RESULT_INVALID');
 }
 
 export function eligibleEvent(host: Host, ref: LearningEventVersionReference) {
@@ -46,7 +47,12 @@ export function resolveObservation(host: Host, ref: LearningEventVersionReferenc
   const { identity } = event;
   const { finalDecision, originals, materials } = version;
   const body: Record<string, unknown> = {};
+  verify(!version.explicitIntent || version.explicitIntent.kind === 'editor-words' ||
+    (identity.kind === 'review-finding' && version.explicitIntent.kind === 'button') ||
+    (identity.kind === 'supervision-directive' && version.explicitIntent.kind === 'supervision'));
   let explicit = version.explicitIntent;
+  // No model or caller may pre-assert oral intent. Derive it again from the exact eligible author field.
+  if (explicit?.kind === 'editor-words') explicit = null;
   let words = '';
   const original = (kind: LearningOriginalReference['kind'], id: string, digest: string) => {
     const source = originals.find(entry => entry.kind === kind && entry.id === id);
@@ -86,13 +92,16 @@ export function resolveObservation(host: Host, ref: LearningEventVersionReferenc
     const { quote, note, replacement, blockId, fromGrapheme, toGrapheme } = card.source;
     body.finding = { quote, aiObservation: note, aiReplacement: replacement };
     const { turns, revisions } = findingHistory(db, identity);
+    if (originals.some(o => o.kind === 'finding-turn')) verify(originals.some(o => o.kind === 'review-plan'));
     if (originals.some(o => o.kind === 'review-plan')) {
       original('review-plan', card.frozen.taskId, card.frozen.binding.planEnvelopeDigest);
       original('manuscript-revision', card.manuscriptRevisionId, canonicalRecord({ blockId, fromGrapheme, toGrapheme, revisionId: card.manuscriptRevisionId }).digest);
     }
     const target = explicit?.kind === 'button' ? explicit.target : null;
     let selected = false;
-    body.dialogue = turns.slice(0, originals.filter(o => o.kind === 'finding-turn').length).flatMap(turn => {
+    const prefix = originals.filter(o => o.kind === 'finding-turn');
+    verify(prefix.length <= turns.length && prefix.every((entry,i) => turns[i]?.turnId === entry.id));
+    body.dialogue = turns.slice(0, prefix.length).flatMap(turn => {
       const source = original('finding-turn', turn.turnId, canonicalRecord(turn).digest);
       if (turn.outcome === 'outcome-unknown') return [];
       const revision = revisions.find(r => r.turnId === turn.turnId);
@@ -125,11 +134,12 @@ export function resolveObservation(host: Host, ref: LearningEventVersionReferenc
       const candidate = new EditorialLearningLedger(db).decisionMaterial(decision.id);
       verify(candidate && materials.some(m => m.materialKey === candidate.materialKey && m.materialDigest === learningMaterialDigest(candidate)) &&
         canonicalJson(decisionReferences(db, decision.id)) === canonicalJson({ decision, reason }));
-      const current = db.prepare(`SELECT d.disposition, m.book_id FROM proposal_item_decisions d JOIN proposal_change_items i USING(item_id)
+      const current = db.prepare(`SELECT d.disposition, m.book_id, m.mark_id FROM proposal_item_decisions d JOIN proposal_change_items i USING(item_id)
         JOIN editorial_marks m USING(mark_id) WHERE d.decision_id=? AND NOT EXISTS
         (SELECT 1 FROM proposal_item_decisions newer WHERE newer.item_id=d.item_id AND newer.ordinal>d.ordinal)
         AND NOT EXISTS (SELECT 1 FROM proposal_conflict_outcomes c WHERE c.decision_id=d.decision_id)`).get(decision.id);
-      verify(current?.book_id === bookId && current.disposition === kind);
+      verify(current?.book_id === bookId && current.disposition === kind &&
+        sourcesOfMark(db, String(current.mark_id)).some(s => canonicalRecord(s.identity).digest === event.eventKey));
       const c = candidate.content as { currentText: string; proposedText: string; editedText: string|null; reason: string|null; reasonSource: string|null };
       if (identity.kind === 'proposal-decision') body.suggestion = { before: c.currentText, proposal: c.proposedText, edited: c.editedText };
       if (c.reasonSource !== 'suggested') editorReason = c.reason;
@@ -138,6 +148,11 @@ export function resolveObservation(host: Host, ref: LearningEventVersionReferenc
       verify(decision.kind === 'review-disposition' && kind === 'ignored');
       const row = db.prepare('SELECT d.* FROM review_finding_dispositions d JOIN review_runs r USING(review_run_id) WHERE d.disposition_id=? AND r.book_id=?').get(decision.id, bookId);
       verify(row && row.sha256 === decision.sha256 && sha256Hex(String(row.canonical_json)) === decision.sha256);
+      verify(identity.kind === 'review-finding' && reason?.id === decision.id &&
+        db.prepare(`SELECT 1 FROM review_findings a JOIN review_findings b
+          ON (a.review_run_id=b.review_run_id AND a.finding_id=b.finding_id OR a.mark_id=b.mark_id)
+          WHERE a.review_run_id=? AND a.finding_id=? AND b.review_run_id=? AND b.finding_id=?`)
+          .get(identity.reviewRunId, identity.findingId, String(row.review_run_id), String(row.finding_id)));
       editorReason = String(row.reason);
     }
     if (editorReason && reason && !explicit) {
@@ -147,6 +162,11 @@ export function resolveObservation(host: Host, ref: LearningEventVersionReferenc
     body.editorReason = editorReason;
   }
   verify(identity.kind !== 'review-finding' || finalDecision || explicit?.kind === 'button');
+  if (explicit?.kind === 'editor-words') {
+    const intent = explicit;
+    body.intentField = { field: intent.field, turn: intent.field === 'editor-question'
+      ? originals.filter(o => o.kind === 'finding-turn').findIndex(o => o.id === intent.source.id) + 1 : null };
+  }
   return { ...found, explicit, words, data: { kind: identity.kind, dimension: event.editorialDimension,
     disposition: finalDecision?.kind ?? null, intent: explicit?.kind ?? null, ...body } };
 }

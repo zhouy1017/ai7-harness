@@ -21,7 +21,9 @@ export class BackgroundLearning {
   /** The grant the current models and policy would give, at the same two roles the organizing already uses. */
   #offer(budget: LearningCurationBudget): BackgroundLearningGrant | null {
     const roles = curationEnvelope(this.host, budget);
-    if (roles?.tidying === undefined || roles.policy.providerProcessingVersion !== 'v38' || this.host.baselineAnalysis.launch.operationalScope !== 'ordinary-production') return null;
+    if (roles?.tidying === undefined || roles.policy.providerProcessingVersion !== 'v38' ||
+      this.host.baselineAnalysis.launch.operationalScope !== 'ordinary-production' ||
+      this.host.baselineAnalysis.launch.policy?.providerProcessing.version !== roles.policy.providerProcessingVersion) return null;
     const { binding: synthesis, tidying: { binding: tidying }, policy } = roles;
     return { schema: 'ai7.enabled-learning-envelope/2', budget, policy, tidying, synthesis, sourceKinds: SOURCE_KINDS, activation: 'automatic',
       scope: 'eligible-local-books', disableStopsLaterDispatchAndUse: true,
@@ -73,15 +75,18 @@ export class BackgroundLearning {
    * the synthesis, and the budget must cover another pass. `createRun` freezes the plan and records the Run and its authorization
    * under `entryId`, and the batch is claimed for that Run in the same transaction. `settleLearningBatch` ends it.
    */
-  start(createRun: (pass: { batch: LearningBatch; entryId: string; grant: BackgroundLearningGrant }) => string, now = Date.now()): string | null {
+  start(createRun: (pass: { batch: LearningBatch; entryId: string; grant: BackgroundLearningGrant }) => string, now = Date.now(),
+    select?: (batch: LearningBatch, grant: BackgroundLearningGrant) => LearningBatch): string | null {
     const { host } = this;
     return host.learningCall(() => host.transaction(host.authority, () => {
       const current = host.replacementFrozen() ? null : this.current();
       if (current === null || !this.admitted.includes(current.grant.policy.providerProcessingVersion) || this.#spent(current)) return null;
       const learning = host.memoryFacade();
-      const batch = dueLearningBatch(host.authority, { scope: host.baselineAnalysis.launch.operationalScope, now,
+      const due = dueLearningBatch(host.authority, { scope: host.baselineAnalysis.launch.operationalScope, now,
         standing: (bookId, materialKey) => learning.manualEditStanding(bookId, materialKey) });
-      if (batch === null) return null;
+      if (due === null) return null;
+      const batch = select ? select(due, current.grant) : due;
+      if (batch.events.length === 0) return null;
       const runId = createRun({ batch, ...current });
       claimLearningBatch(host.authority, batch, runId, new Date(now).toISOString());
       return runId;
