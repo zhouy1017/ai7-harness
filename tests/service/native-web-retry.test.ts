@@ -10,7 +10,7 @@ armPerTicketHostAdmission();
 
 const OTHER = 'https://archive.example.org/zun';
 let book: NativeWebBook;
-afterEach(async () => { await book?.close(); });
+afterEach(async () => { await book?.close(); book = undefined!; });
 
 const natives = (wires: readonly WireRequest[]): string[] => wires.map((wire) => wire.native.join());
 const BOTH = 'web_search,web_fetch';
