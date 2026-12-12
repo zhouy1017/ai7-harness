@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import type { LaunchBinding } from '../../src/service/analysis/baseline-analysis-types.js';
 import { acquireSkillFiles } from '../../src/service/imported-skills.js';
+import { SkillAuthoring } from '../../src/service/skill-authoring.js';
 import { decodeRequest, ProtocolError } from '../../src/service/request-frames.js';
 import { readSkillIntent, readSkillRequest } from '../../src/service/skill-library/github-request.js';
 import { BASELINE_ANALYSIS_TASK_GOAL } from '../../src/shared/protocol.js';
@@ -28,11 +29,15 @@ let bridge: SkillLibraryBridge;
 let github: FakeGitHub;
 let bookId: string;
 
-beforeEach(async () => {
-  bridge = await openSkillLibraryBridge(FILES);
-  ({ github, bookId } = bridge);
-});
-afterEach(() => bridge.close());
+// Pure intent cases need neither Electron module mocks nor a database.
+function withLibraryBridge(): void {
+  beforeEach(async () => {
+    const opened = await openSkillLibraryBridge(FILES);
+    bridge = opened;
+    ({ github, bookId } = opened);
+    return () => opened.close();
+  });
+}
 
 const call = <A extends SkillLibraryAction>(command: SkillLibraryCommand<A>): Promise<SkillLibraryActions[A]['output']> => bridge.skillLibrary<A>(command);
 const refusal = async (action: Promise<unknown>): Promise<string> => action.then(() => 'accepted', (error: { code?: string }) => error.code ?? String(error));
@@ -138,6 +143,7 @@ describe('reading what the editor wrote (#1772 K4c)', () => {
 });
 
 describe('installing from GitHub through the typed bridge (#1772 K4c)', () => {
+  withLibraryBridge();
   it('sends the address and nothing the editor wrote, and writes nothing to find or preview', async () => {
     const found = await find(`请把 ${ADDRESS} 里的 proofread 装上，只用于《秘密书名》。`);
     expect(found).toMatchObject({ commit: FIRST, question: null, suggestedUse: { scope: 'books', bookTitles: ['秘密书名'] } });
@@ -309,6 +315,7 @@ describe('installing from GitHub through the typed bridge (#1772 K4c)', () => {
 });
 
 describe('the library and the Skills a task may take (#1772 K4c)', () => {
+  withLibraryBridge();
   it('pages through every Skill once, newest first', async () => {
     for (let index = 0; index < 23; index++) bridge.skills.keep(acquireSkillFiles({ source: `synthetic-${index}`, files: [{ path: 'SKILL.md', bytes: Buffer.from(skill(`skill-${index}`, 'Synthetic.')) }] }));
     const first = await call<'list'>({ action: 'list' });
@@ -348,6 +355,7 @@ describe('the library and the Skills a task may take (#1772 K4c)', () => {
 });
 
 describe('local management through the typed bridge (#1772 K5)', () => {
+  withLibraryBridge();
   const entries = [{ path: 'SKILL.md', text: skill('local-check', 'Synthetic check.') }];
   const key = ({ draftId, version }: { draftId: string; version: number }) => ({ draftId, version });
   async function review(draft: ReturnType<typeof key>, grant: GitHubSkillInstallItem['use'] = null) {
@@ -379,6 +387,29 @@ describe('local management through the typed bridge (#1772 K5)', () => {
     expect(await call<'draft-confirm'>({ action: 'draft-confirm', ...reviewed })).toMatchObject({ status: 'confirmed', use: { state: 'active', scope: grant.scope } });
     expect(await call<'list'>({ action: 'list', collection: 'local' })).toMatchObject({ counts: { all: 1, local: 1, pending: 0, external: 0, 'built-in': 0 },
       skills: [{ collection: 'local', createdAt: expect.any(String), revisionCreatedAt: expect.any(String) }] });
+  });
+
+  it('says of a learned draft only where it came from and whether it can still be saved, and takes none of that as input', async () => {
+    const author = new SkillAuthoring(bridge.db, () => undefined);
+    const memories = [{ memoryId: randomUUID(), version: 3 }, { memoryId: randomUUID(), version: 1 }];
+    const learned = { origin: '后台学习 · 本社审阅经验', count: 2, versions: [3, 1], eligible: true, message: null };
+    const draft = author.start({ entries, memories });
+    bridge.requireMemories = () => undefined;
+    const first = await call<'draft-view'>({ action: 'draft-view', ...key(draft) });
+    expect(first).toMatchObject({ source: null, learned });
+    const second = await call<'draft-revise'>({ action: 'draft-revise', ...key(first), change: 'revise', entries: [{ path: 'SKILL.md', text: skill('local-check', 'Edited.') }] });
+    const third = await call<'draft-restore'>({ action: 'draft-restore', ...key(second), earlierVersion: 1 });
+    const held = await review(third, ALL);
+    expect([second.learned, third.learned]).toEqual([learned, learned]);
+    bridge.requireMemories = () => { throw new Error('synthetic'); };
+    const { drafts } = await call<'draft-list'>({ action: 'draft-list' });
+    expect(drafts).toEqual([expect.objectContaining({ learned: { ...learned, eligible: false, message: expect.any(String) } })]);
+    for (const { memoryId } of memories) expect(JSON.stringify([drafts, first, third])).not.toContain(memoryId);
+    expect(await refusal(call<'draft-confirm'>({ action: 'draft-confirm', ...held }))).not.toBe('accepted');
+    expect(rows()).toEqual(NOTHING);
+    expect(await call<'draft-discard'>({ action: 'draft-discard', ...key(third) })).toEqual({ discarded: true });
+    expect(() => decode('skillLibrary', { action: 'draft-start', entries, learned })).toThrow(ProtocolError);
+    expect(await call<'draft-start'>({ action: 'draft-start', entries })).toMatchObject({ learned: null });
   });
 
   it('blocks held confirmations and reads after retirement, preserving an independent local copy', async () => {

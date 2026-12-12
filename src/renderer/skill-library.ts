@@ -1,10 +1,14 @@
 import type {
-  BookSummaryCursor, BookSummaryProjection, ImportedSkillAcquisitionProjection, RendererApi, SkillDetail, SkillDraftSummary, SkillLibraryEntry, SkillLibraryFilter, SkillLibraryPage,
+  BookSummaryCursor, BookSummaryProjection, ImportedSkillAcquisitionProjection, RendererApi, SkillDetail, SkillDraftKey, SkillDraftSummary, SkillLibraryEntry, SkillLibraryFilter, SkillLibraryPage,
   SkillUseMode, SkillUseScope,
 } from '../shared/protocol.js';
+import type { SkillHandoff } from '../shared/protocol/skill-writing.js';
 import { filterChoices, stateTerm } from './components/controls.js';
 import { mountSkillVersions } from './imported-skills.js';
 import { reportResult } from './notifications.js';
+import { SKILL_TALK_HANDOFF_CLOSED, SKILL_TALK_HANDOFF_SINGLE, SKILL_TALK_HANDOFF_UNUSABLE } from './skill-conversation-labels.js';
+import { mountSkillConversation, skillDraftHandoff } from './skill-conversation.js';
+import { skillLearnedEntry } from './skill-draft-learning.js';
 import { mountSkillDrafts } from './skill-drafts.js';
 import { mountSkillExport } from './skill-export.js';
 import { mountSkillInstall, type SkillInstallCard } from './skill-install.js';
@@ -51,6 +55,9 @@ let pages = 0;
  *
  * K5: the collections (全部, 官方内置, 我的技能, 外部导入) count kept Skills only, and 待确认草稿 lists what is not a Skill yet
  * (`mountSkillDrafts`). A kept Skill is edited or copied through a draft and deleted after its effects were shown (`mountSkillRetirement`).
+ * K7: a draft background learning proposed waits in the same list, marked as a suggestion; opening it reads it and nothing else.
+ * K5f: what the editor asks in their own words (`mountSkillConversation`) is about whatever is open here. What it writes is a draft
+ * shown in the same draft panel, and what already has a preview on this page is handed to that preview.
  */
 export function mountSkillLibrary({ root, api, setStatus, errorMessage, focusSkillId = null }: Options): { load(): Promise<void> } {
   const page = `skill-library-${pages += 1}`;
@@ -90,6 +97,7 @@ export function mountSkillLibrary({ root, api, setStatus, errorMessage, focusSki
     open: (skillId) => { void act(() => openSkill(skillId)); },
   });
   const local = el('section', 'skill-library-local');
+  const talkRoot = el('section', 'skill-library-conversation');
   const search = el('input', 'ui-input'); search.type = 'search'; search.dataset['skillLibraryField'] = 'query';
   search.setAttribute('aria-label', '查找技能');
   search.addEventListener('input', (event) => {
@@ -109,19 +117,49 @@ export function mountSkillLibrary({ root, api, setStatus, errorMessage, focusSki
   const draftNode = el('div', 'skill-library-draft');
   const heading = el('h3'); heading.tabIndex = -1;
   let collections = el('div');
-  root.replaceChildren(installRoot, local, heading, collections, toolbar, listNode, listFoot, detailNode, draftNode);
+  root.replaceChildren(installRoot, local, talkRoot, heading, collections, toolbar, listNode, listFoot, detailNode, draftNode);
   const closeDetail = (): void => { detail = null; versionsRoot = null; updateRoot = null; updateCard = null; opened = null; baseDrafts = []; retireRoot = null; retirement = null; };
+  /** K7: the name of the kept Skill a version belongs to, kept once known: a learned draft names the Skill it suggests changing. */
+  const baseNames = new Map<string, string>();
+  function baseName(revisionId: string): string | null {
+    const name = entries.find((entry) => entry.revisionId === revisionId)?.name ?? (detail?.revisionId === revisionId ? detail.name : null);
+    if (name !== null) baseNames.set(revisionId, name);
+    return name ?? baseNames.get(revisionId) ?? null;
+  }
+  /** That Skill may not be on the part of the list that was read: its name is then asked for, once. Nothing but the name is taken. */
+  async function nameTargets(pending: readonly SkillDraftSummary[]): Promise<void> {
+    await Promise.all(pending.map(async ({ learned, source }) => {
+      if (learned === null || source === null || baseName(source.revisionId) !== null) return;
+      const name = (await api.inspectImportedSkills({ revisionId: source.revisionId, before: null }).catch(() => null))?.revision?.name;
+      if (name !== undefined) baseNames.set(source.revisionId, name);
+    }));
+  }
   const drafts = mountSkillDrafts({
     root: draftNode, api, setStatus, errorMessage,
     books: () => ({ items: books, more: booksAfter !== null }),
     moreBooks: () => readBooks(true),
-    baseName: (revisionId) => entries.find((entry) => entry.revisionId === revisionId)?.name ?? (detail?.revisionId === revisionId ? detail.name : null),
+    baseName,
     changed: async (saved) => {
       await readList();
       if (saved !== undefined) await openSkill(saved.skillId);
       else if (detail !== null) { baseDrafts = await readBaseDrafts(detail.revisionId); renderDetail(); }
+      talk.refresh();
     },
-    closed: () => heading.focus(),
+    closed: () => { talk.refresh(); heading.focus(); },
+  });
+  const talk = mountSkillConversation({
+    root: talkRoot, api, setStatus, errorMessage,
+    subject: () => {
+      const { draft } = drafts;
+      if (draft !== null) return { kind: 'draft', draftId: draft.draftId, version: draft.version, name: skillDraftName(draft), learned: draft.learned !== null };
+      if (drafts.shown) return { kind: 'new' };
+      return detail === null ? null : { kind: 'skill', skillId: detail.skillId, revisionId: detail.revisionId, name: detail.name };
+    },
+    // One thing is open at a time: the draft takes the place of the Skill it was written from, as 编辑 and 复制 do.
+    drafted: async (draft) => { closeDetail(); drafts.present(draft); renderDetail(); await readList().catch(report); },
+    openDraft: (key) => { void act(() => openDraft(key)); },
+    stale: async () => { if (drafts.draft !== null) { await drafts.reload(); talk.refresh(); } else await refresh(); },
+    handoff,
   });
   const exportRoot = el('div', 'skill-export-slot');
   const exporting = mountSkillExport({
@@ -162,6 +200,7 @@ export function mountSkillLibrary({ root, api, setStatus, errorMessage, focusSki
       }),
       view === 'pending' ? api.skillLibrary({ action: 'draft-list', ...words }) : null,
     ]);
+    if (pending !== null) await nameTargets(pending.drafts);
     if (mine !== listRun || !root.isConnected) return;
     counts = next.counts; github = next.github;
     if (pending === null) { entries = more ? [...entries, ...next.skills] : [...next.skills]; nextBefore = next.nextBefore; }
@@ -209,7 +248,7 @@ export function mountSkillLibrary({ root, api, setStatus, errorMessage, focusSki
     await drafts.start({ kind, revisionId: shown.revisionId });
     if (drafts.shown) { closeDetail(); renderList(); }
   }
-  async function openDraft(draft: SkillDraftSummary): Promise<void> {
+  async function openDraft(draft: SkillDraftKey): Promise<void> {
     await drafts.show(draft);
     if (drafts.shown) { closeDetail(); renderList(); renderDetail(); }
   }
@@ -234,6 +273,32 @@ export function mountSkillLibrary({ root, api, setStatus, errorMessage, focusSki
     if (revision.state === 'validated') revision = await api.installImportedSkill({ revisionId: revision.revisionId, previewDigest: revision.previewDigest });
     await reopen(revision.revisionId);
     return '已导入技能。启用后任务才会使用它。';
+  }
+  /**
+   * Words that ask for something this page already previews before doing: the installation card takes them as written, and for the
+   * Skill or draft that is open the existing control is started or given the focus. Nothing is changed by getting there.
+   */
+  function handoff(to: SkillHandoff, text: string): true | string {
+    if (to === 'install') return install.request(text) || SKILL_TALK_HANDOFF_CLOSED.install;
+    if (drafts.draft !== null) return skillDraftHandoff(draftNode, to);
+    const shown = detail;
+    if (shown === null) return SKILL_TALK_HANDOFF_CLOSED[to];
+    const focus = (selector: string, otherwise: string): true | string => {
+      const control = detailNode.querySelector<HTMLElement>(selector);
+      if (control === null) return otherwise;
+      control.focus();
+      return true;
+    };
+    if (to === 'retire') { void retirement?.open(); return true; }
+    if (to === 'export') return shown.verdict === 'compatible' || shown.verdict === 'partial' ? (exporting.open(), true) : SKILL_TALK_HANDOFF_UNUSABLE;
+    if (to === 'use') return focus('[data-skill-field="mode"]', SKILL_TALK_HANDOFF_UNUSABLE);
+    if (to === 'check-update') {
+      if (shown.origin.kind !== 'github') return focus('[data-skill-action="check-update"]', SKILL_TALK_HANDOFF_CLOSED[to]);
+      if (github?.available === false) return github.message ?? SKILL_TALK_HANDOFF_CLOSED[to];
+      void act(async () => { await updateCard?.checkUpdate(shown.skillId); });
+      return true;
+    }
+    return focus('[data-skill-action="inspect-revision"], [data-skill-action="rollback"], [data-skill-action="open-candidate"]', SKILL_TALK_HANDOFF_SINGLE);
   }
   async function optIn(shown: SkillDetail): Promise<string | null> {
     if (mode === null || scope === null || (scope === 'books' && scopeBooks.size === 0)) { setStatus('请先选择使用方式和适用图书。', 'error'); return null; }
@@ -291,6 +356,14 @@ export function mountSkillLibrary({ root, api, setStatus, errorMessage, focusSki
     words.append(el('strong', undefined, skillDraftName(draft)), el('span', 'skill-upstream-text', draft.description), el('small', undefined, skillDraftVersionLine(draft)));
     const pills = el('div', 'skill-library-entry-state');
     pills.append(stateTerm(SKILL_DRAFTS_HEADING, 'attention'));
+    // K7: a draft background learning proposed says so, and whether it would add a Skill or change a kept one.
+    const learned = skillLearnedEntry(draft, draft.source === null ? null : baseName(draft.source.revisionId));
+    if (learned !== null && draft.learned !== null) {
+      item.dataset['skillDraftLearned'] = draft.source?.kind === 'edit' ? 'merge' : 'new'; item.dataset['skillDraftEligible'] = String(draft.learned.eligible);
+      const line = el('small', undefined, learned.line); line.dataset['skillDraftLearnedLine'] = 'true';
+      words.append(line);
+      pills.append(...learned.pills.map(([label, tone]) => stateTerm(label, tone)));
+    }
     item.append(words, pills, button(SKILL_DRAFT_ACTIONS.open, 'open-draft', 'quiet', () => openDraft(draft)));
     return item;
   }
@@ -378,7 +451,7 @@ export function mountSkillLibrary({ root, api, setStatus, errorMessage, focusSki
     return form;
   }
   function renderDetail(): void {
-    if (detail === null) { detailNode.replaceChildren(); return; }
+    if (detail === null) { detailNode.replaceChildren(); talk.refresh(); return; }
     const shown = detail;
     const usable = shown.verdict === 'compatible' || shown.verdict === 'partial';
     const article = el('article', 'skill-detail');
@@ -444,7 +517,7 @@ export function mountSkillLibrary({ root, api, setStatus, errorMessage, focusSki
       const waiting = el('ul', 'skill-files'); waiting.dataset['skillBaseDrafts'] = String(baseDrafts.length);
       for (const draft of baseDrafts) {
         const item = el('li'); item.dataset['skillDraftId'] = draft.draftId;
-        item.append(el('span', undefined, `${skillDraftName(draft)} · ${skillDraftVersionLine(draft)} · ${skillDraftKindLine(draft, null)}`), button(SKILL_DRAFT_ACTIONS.open, 'open-draft', 'quiet', () => openDraft(draft)));
+        item.append(el('span', undefined, `${skillDraftName(draft)} · ${skillDraftVersionLine(draft)} · ${skillLearnedEntry(draft, shown.name)?.line ?? skillDraftKindLine(draft, null)}`), button(SKILL_DRAFT_ACTIONS.open, 'open-draft', 'quiet', () => openDraft(draft)));
         waiting.append(item);
       }
       manage.append(el('p', 'field-note', skillBaseDraftsLine(baseDrafts.length)), waiting);
@@ -478,6 +551,7 @@ export function mountSkillLibrary({ root, api, setStatus, errorMessage, focusSki
       lines('skill-files', shown.files.map((file) => `${file.path} · ${file.bytes} 字节 · SHA-256 ${file.sha256}`)));
     article.append(technicalDisclosure(technical), button('关闭', 'close', 'quiet', async () => { closeDetail(); renderList(); }));
     detailNode.replaceChildren(article);
+    talk.refresh();
   }
   /** An update from GitHub was kept beside the current version: the versions are read afresh, then the Skill. */
   async function reloadVersions(): Promise<void> {

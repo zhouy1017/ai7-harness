@@ -12,7 +12,7 @@ import { readSkillIntent, readSkillRequest } from './github-request.js';
 import { gitHubProblem, previewView, problemOf } from './views.js';
 
 type Input<A extends keyof SkillLibraryActions> = Omit<SkillLibraryActions[A]['input'], 'workId'>;
-interface Shown { readonly preview: GitHubSkillPreview; readonly view: GitHubSkillPreviewView }
+interface Shown { readonly sourcePath: string; readonly contentSha256: string; readonly preview: GitHubSkillPreview; readonly view: GitHubSkillPreviewView }
 /** Network first, records after: the function a step resolves to reads and writes the library, and its caller runs it where that is safe. */
 export type GitHubStep<T> = Promise<() => T>;
 
@@ -104,7 +104,7 @@ export class GitHubSkillInstallations {
       if (twin === null) names.set(digest, preview.name);
       const previewId = randomUUID();
       const view = previewView(preview, { previewId, twin, ...this.#standing(preview) });
-      remember(this.#shown, previewId, { preview, view }, MAX_SHOWN);
+      remember(this.#shown, previewId, { preview, view, sourcePath: item.acquired.sourcePath, contentSha256: item.acquired.contentSha256 }, MAX_SHOWN);
       return view;
     });
   }
@@ -114,6 +114,23 @@ export class GitHubSkillInstallations {
     const use = skillId === null ? null : this.#use.preview(skillId);
     const current = use !== null && relation === 'unchanged' && this.#installer.skills.revision(use.revisionId).workingSha256 === source.digest;
     return { current, reviewDigest: sha256Hex(canonicalJson({ installation: reviewDigest, use: use?.reviewDigest ?? null })) };
+  }
+
+  /** Recheck local placement and opt-in without reading GitHub again or retaining package bytes. */
+  currentLabel(id: string, checkRevision: (revisionId: string) => void): GitHubSkillPreviewView | undefined {
+    const shown = this.#shown.get(id);
+    if (!shown) return undefined;
+    const { preview, view } = shown;
+    try {
+      const standing = this.#installer.skills.standing(shown);
+      if (canonicalJson(standing) !== canonicalJson(preview.standing) || this.#standing(preview).reviewDigest !== view.reviewDigest) return undefined;
+      if (standing.revisionId) checkRevision(standing.revisionId);
+      if (standing.skillId) checkRevision(this.#installer.skills.currentRevisionId(standing.skillId));
+      return view;
+    } catch (error) {
+      if (error instanceof ImportedSkillError) return undefined;
+      throw error;
+    }
   }
 
   async install(input: Input<'github-install'>, signal: AbortSignal): GitHubStep<GitHubSkillInstallation | GitHubSkillProblem> {

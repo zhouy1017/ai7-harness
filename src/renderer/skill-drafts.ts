@@ -4,6 +4,7 @@ import type {
 } from '../shared/protocol.js';
 import { stateTerm } from './components/controls.js';
 import { reportResult } from './notifications.js';
+import { SKILL_LEARNED_ACTIONS, SKILL_LEARNED_STATUS, skillLearnedBlocked, skillLearnedFileNodes, skillLearnedSection } from './skill-draft-learning.js';
 import {
   SKILL_INSTALL_ACTIONS, SKILL_MANUAL_ONLY_NOTE, SKILL_MODE_LABELS, SKILL_MODE_NOTES, SKILL_SCOPE_LABELS, skillOriginLine, skillToolLine, skillVerdictTone,
 } from './skill-library-labels.js';
@@ -34,6 +35,12 @@ export interface SkillDraftsOptions {
 }
 export interface SkillDraftsPanel {
   readonly shown: boolean;
+  /** The draft on show, at whatever step; null for the form of a new one and when nothing is open. */
+  readonly draft: SkillDraftView | null;
+  /** A version written elsewhere (in conversation) is put on show as the draft's newest. The focus stays where it is. */
+  present(draft: SkillDraftView): void;
+  /** The draft on show as the service has it now: its newest version, or put away once it has ended. */
+  reload(): Promise<void>;
   /** 新建技能: the form whose text becomes the first version of a draft. */
   create(): void;
   /** 编辑 or 复制: a draft holding the text of one kept version. */
@@ -74,8 +81,11 @@ let panels = 0;
  * and 保存并启用 sends only the use the editor chose in this form. When what was shown no longer holds, the newest state is shown
  * and waits for a new confirmation.
  *
- * Later entries write through the same drafts and are not offered here: revising or translating in conversation (`draft-revise`
- * with `translate`) and drafts made from long-term memory (K7).
+ * A draft background learning proposed (K7) is the same draft with its origin said (`skill-draft-learning.ts`); it is reviewed and
+ * saved here like any other, and kept with its reason when the service will no longer save it.
+ *
+ * Writing, changing and translating in conversation (`skill-conversation.ts`) make further versions of the same drafts; what they
+ * wrote is put on show here (`present`) and saved only through this panel's preview and confirmation.
  */
 export function mountSkillDrafts(options: SkillDraftsOptions): SkillDraftsPanel {
   const { root, api, setStatus, errorMessage } = options;
@@ -96,10 +106,14 @@ export function mountSkillDrafts(options: SkillDraftsOptions): SkillDraftsPanel 
   const scopeBooks = new Set<string>();
   /** The control to put the focus back on after the panel is drawn again; otherwise its heading. */
   let refocus: string | null = null;
+  /** K7: the kept Skill the learned draft on show would change has moved on since it was proposed, so the service refuses to review it. */
+  let moved = false;
+  /** K7: the changed files of a learned draft's review whose texts are open, by their place in the list. */
+  const compared = new Set<number>();
 
   function reset(next: Stage): void {
     stage = next; notice = null; opened = null; discarding = false; versionsShown = VERSIONS_SHOWN; earlier = null; review = null;
-    mode = null; scope = null; scopeBooks.clear(); rows = [];
+    mode = null; scope = null; scopeBooks.clear(); rows = []; compared.clear();
   }
   const keyOf = (shown: SkillDraftKey): SkillDraftKey => ({ draftId: shown.draftId, version: shown.version });
   const button = (label: string, action: string, className: string, run: () => Promise<string | null | void>): HTMLButtonElement => {
@@ -122,25 +136,38 @@ export function mountSkillDrafts(options: SkillDraftsOptions): SkillDraftsPanel 
       }
     }
   }
-  function openDraft(next: SkillDraftView): void { reset('draft'); draft = next; }
+  function openDraft(next: SkillDraftView): void { if (next.draftId !== draft?.draftId) moved = false; reset('draft'); draft = next; }
 
-  /** What was reviewed no longer holds: the draft's newest state is found and shown, and the editor looks again. */
-  async function stale(shown: SkillDraftView, message: string): Promise<void> {
+  /** The draft as the service has it now: its review, or null once its newest state is on show in place of one. */
+  async function reread(shown: SkillDraftView): Promise<SkillDraftReview | null> {
     const head = (await api.skillLibrary({ action: 'draft-list' })).drafts.find((candidate) => candidate.draftId === shown.draftId);
     if (head === undefined) {
       reset('closed'); draft = null;
       await options.changed();
       setStatus(SKILL_DRAFT_STATUS.gone, 'error');
-      return;
+      return null;
     }
     if (head.version !== shown.version) {
       openDraft(await api.skillLibrary({ action: 'draft-view', draftId: head.draftId, version: head.version }));
       notice = { tone: 'problem', text: SKILL_DRAFT_STATUS.moved };
-      return;
+      return null;
     }
     // The same text; what it rests on moved (the Skill it edits, its use, the check). One new look, with nothing chosen.
     const again = await api.skillLibrary({ action: 'draft-preview', ...keyOf(shown), grant: null });
-    if ('status' in again) { openDraft(shown); notice = { tone: 'problem', text: again.message }; return; }
+    if ('status' in again) {
+      // K7: a learned draft is kept with what the service says of it now. One it still holds for, yet will not review, would change a Skill that moved on.
+      openDraft({ ...shown, learned: head.learned });
+      moved = head.learned?.eligible === true && shown.source?.kind === 'edit';
+      notice = { tone: 'problem', text: skillLearnedBlocked(draft, moved) ? SKILL_LEARNED_STATUS.blocked : again.message };
+      return null;
+    }
+    moved = false;
+    return again;
+  }
+  /** What was reviewed no longer holds: the draft's newest state is found and shown, and the editor looks again. */
+  async function stale(shown: SkillDraftView, message: string): Promise<void> {
+    const again = await reread(shown);
+    if (again === null) return;
     stage = 'review'; review = again;
     notice = { tone: 'problem', text: `${message} ${SKILL_DRAFT_STATUS.changed}` };
   }
@@ -230,14 +257,20 @@ export function mountSkillDrafts(options: SkillDraftsOptions): SkillDraftsPanel 
     list.dataset['skillDraftFiles'] = String(shown.version);
     return list;
   }
-  function changeList(changes: readonly ImportedSkillUpdateFileReport[]): HTMLElement {
+  function changeList(changes: readonly ImportedSkillUpdateFileReport[], beside?: (file: ImportedSkillUpdateFileReport, index: number) => HTMLElement[]): HTMLElement {
     const list = el('ul', 'skill-draft-changes');
-    for (const file of changes) {
+    for (const [index, file] of changes.entries()) {
       const item = el('li', undefined, `${file.path} · ${skillFileChangeLabel(file)}`);
       item.dataset['skillDraftChange'] = file.path; item.dataset['skillDraftChanged'] = String(file.change !== 'unchanged');
+      if (beside !== undefined) { item.dataset['skillDraftChangeIndex'] = String(index); item.append(...beside(file, index)); }
       list.append(item);
     }
     return list;
+  }
+  /** What saving would make: of a draft the editor began, one line; of a learned one (K7), where it came from and whether it can be saved. */
+  function kind(shown: Pick<SkillDraftView, 'source' | 'learned'>, at: 'draft' | 'review'): HTMLElement {
+    const base = shown.source === null ? null : options.baseName(shown.source.revisionId);
+    return skillLearnedSection(shown, { base, moved, stage: at }) ?? el('p', undefined, skillDraftKindLine(shown, base));
   }
   function versions(shown: SkillDraftView): HTMLElement[] {
     if (shown.version === 1) return [];
@@ -283,15 +316,19 @@ export function mountSkillDrafts(options: SkillDraftsOptions): SkillDraftsPanel 
     const article = el('article', 'skill-detail skill-draft');
     article.dataset['skillDraftPanel'] = 'draft'; article.dataset['skillDraft'] = shown.draftId; article.dataset['skillDraftVersion'] = String(shown.version);
     article.dataset['skillDraftSource'] = shown.source?.kind ?? 'create';
-    const base = shown.source === null ? null : options.baseName(shown.source.revisionId);
-    article.append(heading(skillDraftName(shown)), el('p', 'skill-upstream-text', shown.description), el('p', undefined, skillDraftKindLine(shown, base)),
+    article.append(heading(skillDraftName(shown)), el('p', 'skill-upstream-text', shown.description), kind(shown, 'draft'),
       el('p', 'field-note', `${skillDraftVersionLine(shown)}。${SKILL_DRAFTS_NOTE}`), ...noticeLine(), el('h5', undefined, '草稿的文字'), files(shown.entries, shown));
     const row = el('div', 'button-row');
     row.append(
       button(SKILL_DRAFT_ACTIONS.revise, 'revise', 'secondary', async () => {
         rows = shown.entries.map(({ path, text }) => ({ path, text, fixed: isSkillFile(path) })); stage = 'edit'; notice = null;
       }),
-      button(SKILL_DRAFT_ACTIONS.review, 'review', 'primary', async () => {
+      // K7: a learned draft that cannot be saved now offers no preview. It is asked about again, and reviewed only when the service will.
+      skillLearnedBlocked(shown, moved) ? button(SKILL_LEARNED_ACTIONS.recheck, 'recheck', 'primary', async () => {
+        const read = await reread(shown);
+        if (read === null) return;
+        review = read; stage = 'review'; notice = { tone: 'info', text: SKILL_LEARNED_STATUS.holds }; mode = null; scope = null; scopeBooks.clear();
+      }) : button(SKILL_DRAFT_ACTIONS.review, 'review', 'primary', async () => {
         const read = await preview(shown, null);
         if (read === null) return null;
         review = read; stage = 'review'; notice = null; mode = null; scope = null; scopeBooks.clear();
@@ -401,12 +438,15 @@ export function mountSkillDrafts(options: SkillDraftsOptions): SkillDraftsPanel 
     article.dataset['skillVerdict'] = compatibility.verdict;
     const head = heading(`${SKILL_REVIEW_HEADING} · ${skillDraftName(reviewed.draft)}`);
     head.append(stateTerm(compatibility.label, skillVerdictTone(compatibility.verdict)));
-    const base = shown.source === null ? null : options.baseName(shown.source.revisionId);
-    article.append(head, el('p', 'skill-upstream-text', reviewed.draft.description), el('p', undefined, skillDraftKindLine(shown, base)));
+    const learned = reviewed.draft.learned !== null;
+    article.append(head, el('p', 'skill-upstream-text', reviewed.draft.description), kind(reviewed.draft, 'review'));
     const current = skillReviewCurrentLine(reviewed.current, shown.source?.kind === 'edit');
     if (current !== null) { const line = el('p', 'skill-authorization', current); line.dataset['skillDraftCurrent'] = reviewed.current?.state ?? ''; article.append(line); }
     if (reviewed.origin !== null) article.append(el('p', 'field-note', `原来的来源：${skillOriginLine(reviewed.origin)}`));
-    article.append(...noticeLine(), el('h5', undefined, reviewed.base === null ? '会保存的文件' : '和原来的版本相比'), changeList(reviewed.changes));
+    // K7: what was suggested is read beside what is kept before it is confirmed, file by file.
+    const texts = (file: ImportedSkillUpdateFileReport, index: number): HTMLElement[] => skillLearnedFileNodes(reviewed, file, compared.has(index), (label) =>
+      button(label, 'compare-file', 'quiet', async () => { if (!compared.delete(index)) compared.add(index); refocus = `[data-skill-draft-change-index="${index}"] button`; }));
+    article.append(...noticeLine(), el('h5', undefined, reviewed.base === null ? '会保存的文件' : '和原来的版本相比'), changeList(reviewed.changes, learned ? texts : undefined));
     if (compatibility.blocking.length > 0) article.append(el('h5', undefined, '不能使用的原因'), lines('skill-findings', compatibility.blocking.map((finding) => finding.message)));
     if (compatibility.omissions.length > 0) article.append(el('h5', undefined, '会缺少的内容'), lines('skill-findings', compatibility.omissions.map((finding) => finding.message)));
     if (compatibility.tools.length > 0) article.append(el('p', 'field-note', `需要的工具：${compatibility.tools.map(skillToolLine).join('；')}`));
@@ -432,6 +472,15 @@ export function mountSkillDrafts(options: SkillDraftsOptions): SkillDraftsPanel 
   render();
   return {
     get shown(): boolean { return stage !== 'closed'; },
+    get draft(): SkillDraftView | null { return stage === 'closed' || stage === 'create' ? null : draft; },
+    present(next): void { openDraft(next); render(); },
+    async reload(): Promise<void> {
+      if (busy || draft === null || stage === 'closed' || stage === 'create') return;
+      busy = true; render();
+      try { await reread(draft); } catch (error) { notice = { tone: 'problem', text: errorMessage(error, '无法处理这份草稿。') }; }
+      busy = false;
+      if (root.isConnected) render();
+    },
     create(): void { reset('create'); draft = null; render(); root.querySelector<HTMLElement>('[data-skill-draft-field="name"]')?.focus(); },
     start: (source) => act(async () => {
       openDraft(await api.skillLibrary({ action: 'draft-start', source }));

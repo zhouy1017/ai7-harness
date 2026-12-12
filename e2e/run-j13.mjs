@@ -1,3 +1,5 @@
+import { exerciseGitHubInstall } from './j13-skill-install.mjs';
+import { exerciseSkillUse } from './j13-skill-use.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { pointerClick } from './dispatch-chooser.mjs';
 import { launchReviewFromSheet } from './launch-review-sheet.mjs';
@@ -2298,6 +2300,24 @@ async function main() {
     manager = await launch(); renderer = await waitForRenderer(manager, 'skill-restart-window');
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true'`, 'skill-restart-ready');
     await assertRenderer(renderer, `(async () => { const shown=await window.ai7.skillLibrary({action:'inspect',skillId:${JSON.stringify(importedSkillOwner)}}); const read=await window.ai7.inspectImportedSkills({revisionId:${JSON.stringify(importedSkillId)},before:null}); return shown.use.state==='active' && shown.use.scope.bookIds[0]===${JSON.stringify(member)} && shown.revisionId===${JSON.stringify(importedSkillId)} && read.revision.enabledBooks.length===0 && read.revision.files[0].path==='SKILL.md'; })()`, 'skill-restart-keeps-snapshot');
+
+    const restart = async fixture => {
+      await closeBrowser();
+      manager = await launch(fixture);
+      renderer = await waitForRenderer(manager, 'github-window');
+      await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, 'github-ready');
+      return renderer;
+    };
+    const installedSkill = await exerciseGitHubInstall({ openSkillLibrary, waitFor, requireJourney, press, member, targetBook, restart });
+    await exerciseSkillUse({
+      ...installedSkill, restart, openSkillLibrary, waitFor, requireJourney, member, targetBook, holdPath, localSkill: importedSkillOwner,
+      databasePath: resolve(dataRoot, 'store', 'ai7.sqlite'),
+      openReview: window => openBookReview(window, MEMBER, member, 'skill-use-review'),
+      toLibrary: async window => {
+        await assertRenderer(window, sidebarNavigate(SIDEBAR.destination('library')), 'skill-use-library');
+        await waitFor(window, `document.querySelector('[data-screen="landing"]')`, 'skill-use-landing');
+      },
+    });
 
     at('exemplar-catalogue-ordinary');
     await closeBrowser();

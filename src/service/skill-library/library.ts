@@ -8,7 +8,10 @@ import { previewLaunchSkills, TASK_SKILL_LIMIT, taskSkillsPermitted, type Planne
 import { ImportedSkillExecution, type SkillUsePreview } from '../imported-skill-execution.js';
 import { zipSync } from 'fflate';
 import { fixedArchiveTime } from '../../shared/archive-time.js';
-import { SkillAuthoring } from '../skill-authoring.js';
+import { SkillAuthoring, type SkillDraft } from '../skill-authoring.js';
+import { SkillWriting } from './writing.js';
+import { SkillModelWork } from './model-work.js';
+import type { FastRoleExecutionOwner } from '../fast-role/fast-role-execution.js';
 import { manageSkill } from './management.js';
 import { CURRENT_SKILL_SQL, ImportedSkills, MAX_ARCHIVE_BYTES, requireSkill } from '../imported-skills.js';
 import type { GitHubSkillReader } from '../skill-github/index.js';
@@ -22,6 +25,8 @@ export interface SkillLibraryHost {
   /** The store's boundary: open, and every refusal in the store's own error. */
   call<T>(operation: () => T): T;
   launch(): LaunchBinding;
+  /** Throws unless the experiences and the learning permission behind this learned draft still hold. */
+  requireMemories(draft: SkillDraft): void;
 }
 interface Work { readonly workId: string; readonly cancellation: AbortController; settle: (() => Output) | null }
 
@@ -51,17 +56,31 @@ export class SkillLibrary {
   #github: GitHubSkillInstallations | null = null;
   #work: Work | null = null;
 
+  #writing: SkillWriting | undefined;
+  readonly #models = new SkillModelWork();
+
+  private get writing(): SkillWriting {
+    return this.#writing ??= new SkillWriting(new SkillAuthoring(this.#host.authority, draft => this.#host.requireMemories(draft)));
+  }
+
+  connectModel(owner: FastRoleExecutionOwner): void { this.#models.owner = owner; }
+
   constructor(host: SkillLibraryHost) { this.#host = host; }
 
   /** Only a launch that can admit one host for one request hands a reader over; without one every GitHub action says so. */
   connect(reader: GitHubSkillReader): void { this.#github = new GitHubSkillInstallations(reader, new ImportedSkills(this.#host.authority)); }
   /** For a conversation: reading and showing only. null when this launch reads no GitHub. */
   get discovery(): GitHubSkillDiscovery | null { return this.#github; }
-  stop(): void { this.#work?.cancellation.abort(); this.#work = null; }
+  stop(): void { this.#models.stop(); this.#work?.cancellation.abort(); this.#work = null; }
 
   run(command: Operation['input']): Output {
     return this.#host.call((): Output => {
       switch (command.action) {
+        case 'writing-preview': return this.#models.preview(this.writing, command.request);
+        case 'writing':
+        case 'translate-labels':
+          requireSkill(this.#work?.workId !== command.workId, 'SKILL_WORK_BUSY', '这次请求已经开始。');
+          return this.#models.start(this.writing, this.#github, command);
         case 'list': return this.#list(command);
         case 'export': return this.#export(command);
         case 'inspect': return this.#detail(command.skillId);
@@ -73,9 +92,9 @@ export class SkillLibrary {
         case 'github-preview': return this.#start(command.workId, (github, signal) => github.preview(command, signal));
         case 'github-check-update': return this.#start(command.workId, (github, signal) => github.checkUpdate(command.skillId, signal));
         case 'github-install': return this.#start(command.workId, (github, signal) => github.install(command, signal));
-        case 'github-wait': return this.#wait(command.workId);
-        case 'cancel': return this.#cancel(command.workId);
-        default: return manageSkill(this.#host.authority, command);
+        case 'github-wait': return this.#models.wait(command.workId) ?? this.#wait(command.workId);
+        case 'cancel': return this.#models.cancel(command.workId) ?? this.#cancel(command.workId);
+        default: return manageSkill(this.writing.author, command);
       }
     });
   }
@@ -87,6 +106,7 @@ export class SkillLibrary {
    * found is turned into an answer, and an installation written, by the `github-wait` that collects it, in its own turn.
    */
   #start(workId: string, step: (github: GitHubSkillInstallations, signal: AbortSignal) => GitHubStep<Output>): Output {
+    if (this.#models.has(workId)) return gitHubProblem('busy');
     if (this.#github === null) return gitHubProblem('unavailable');
     if (this.#work !== null && this.#work.settle === null) return gitHubProblem('busy');
     const work: Work = { workId, cancellation: new AbortController(), settle: null };
@@ -109,7 +129,7 @@ export class SkillLibrary {
 
   #cancel(workId: string): Output {
     if (this.#work?.workId !== workId) return { cancelled: false };
-    this.stop();
+    this.#work.cancellation.abort(); this.#work = null;
     return { cancelled: true };
   }
 
@@ -159,7 +179,7 @@ export class SkillLibrary {
     const shown = this.#use().preview(skillId);
     requireSkill(shown.revisionId === revisionId && shown.reviewDigest === reviewDigest,
       'SKILL_EXPORT_STALE', '技能版本或权限已变更，请重新查看。');
-    const entries = new SkillAuthoring(this.#host.authority).exportEntries(revisionId);
+    const entries = this.writing.author.exportEntries(revisionId);
     // Strip only the enclosing package directory. Never move a sibling into the Skill or silently lose a notice.
     const instruction = entries.find(({ path }) => path === 'SKILL.md' || path.endsWith('/SKILL.md'))!;
     const prefix = instruction.path.slice(0, -'SKILL.md'.length);

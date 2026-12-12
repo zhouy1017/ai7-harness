@@ -34,8 +34,14 @@ function fresh(value: unknown): asserts value {
   requireSkill(value, 'SKILL_DRAFT_STALE', '草稿、来源或权限已变更，请重新查看。');
 }
 
+/** Whether a draft can hold this file: text by its name and bytes, read without loss. */
+export function isSkillText(file: ImportedSkillFile): boolean {
+  return /(?:\.(?:md|markdown|txt|json|ya?ml|csv|tsv)|(?:^|\/)(?:LICENSE|NOTICE|COPYING))$/iu.test(file.path) &&
+    !isCodePath(file.path) && !hasExecutableBytes(file) && Buffer.from(skillReferenceText(file)).toString('base64') === file.base64;
+}
+
 // Only losslessly round-trippable text packages cross the authoring/export boundary.
-function textPackage(entries: readonly SkillTextEntry[]) {
+export function textPackage(entries: readonly SkillTextEntry[]) {
   requireSkill(Array.isArray(entries) && entries.length <= MAX_SKILL_FILES, 'SKILL_SIZE_INVALID', '文件数量超过上限。');
   const acquired = acquireSkillFiles({ source: 'ai7-draft', files: entries.map(({ path, text }) => {
     requireSkill(typeof path === 'string' && typeof text === 'string' && text.isWellFormed() && text.length <= MAX_SKILL_PACKAGE_BYTES &&
@@ -45,15 +51,13 @@ function textPackage(entries: readonly SkillTextEntry[]) {
   }) });
   requireSkill(acquired.files.filter(isSkillFile).length === 1, 'SKILL_NOT_A_PACKAGE', '需要一份 SKILL.md。');
   for (const file of acquired.files) {
-    requireSkill(/(?:\.(?:md|markdown|txt|json|ya?ml|csv|tsv)|(?:^|\/)(?:LICENSE|NOTICE|COPYING))$/iu.test(file.path) &&
-      !isCodePath(file.path) && !hasExecutableBytes(file) && Buffer.from(skillReferenceText(file)).toString('base64') === file.base64,
-    'SKILL_TEXT_INVALID', '只能使用安全的文字资料。');
+    requireSkill(isSkillText(file), 'SKILL_TEXT_INVALID', '只能使用安全的文字资料。');
   }
   requireSkill(assessSkillText(acquired.files).verdict !== 'rejected', 'SKILL_TEXT_INVALID', '技能包不安全。');
   return acquired;
 }
 
-function entriesOf(files: readonly ImportedSkillFile[]): SkillTextEntry[] {
+export function entriesOf(files: readonly ImportedSkillFile[]): SkillTextEntry[] {
   return files.map(({ path, base64 }) => ({ path, text: Buffer.from(base64, 'base64').toString('utf8') }));
 }
 
@@ -62,7 +66,8 @@ export class SkillAuthoring {
   readonly updates: ImportedSkillUpdates;
   readonly #execution: ImportedSkillExecution;
 
-  constructor(readonly db: DatabaseSync) {
+  /** `requireMemories` throws unless what background learning built the draft from still holds. Without it no such draft is ever saved. */
+  constructor(readonly db: DatabaseSync, private readonly requireMemories: ((draft: SkillDraft) => void) | null = null) {
     this.skills = new ImportedSkills(db);
     this.updates = new ImportedSkillUpdates(db, this.skills);
     this.#execution = new ImportedSkillExecution(db, this.skills, () => null);
@@ -103,6 +108,12 @@ export class SkillAuthoring {
     const draft = this.#read(this.db.prepare('SELECT * FROM imported_skill_drafts WHERE draft_id = ? ORDER BY version DESC LIMIT 1').get(key.draftId));
     fresh(draft.version === key.version && draft.state === 'pending');
     return draft;
+  }
+
+  /** Whether a learned draft may still be saved. A check that cannot be made does not hold, and the draft can still be discarded. */
+  memoriesHold(draft: SkillDraft): boolean {
+    if (draft.memories.length === 0) return true;
+    try { this.requireMemories!(draft); return true; } catch { return false; }
   }
 
   #append(input: Omit<SkillDraft, 'recordedAt'>): SkillDraft {
@@ -166,14 +177,21 @@ export class SkillAuthoring {
     return reconcileFiles(earlier.files, earlier.files, this.inspect(key).files);
   }
 
-  preview(key: SkillDraftKey, grant: SkillDraftGrant | null = null) {
+  /** The pending draft at exactly this version, while the Skill it came from still stands where the draft took it up. */
+  open(key: SkillDraftKey) {
     const draft = this.#head(key);
+    if (draft.memories.length > 0) this.requireMemories?.(draft);
     const base = draft.source && this.skills.revision(draft.source.revisionId);
     if (base && draft.source) {
       this.skills.requireLive(base.skillId);
       fresh(this.skills.selectionSequence(base.skillId) === draft.source.selection &&
         (draft.source.kind === 'copy' || this.skills.currentRevisionId(base.skillId) === base.revisionId));
     }
+    return { draft, base };
+  }
+
+  preview(key: SkillDraftKey, grant: SkillDraftGrant | null = null) {
+    const { draft, base } = this.open(key);
     const current = base && this.#execution.preview(base.skillId);
     const source = base && this.skills.snapshot(base.snapshotId);
     const pkg = textPackage(entriesOf(draft.files));
@@ -191,7 +209,7 @@ export class SkillAuthoring {
   confirm(key: SkillDraftKey, reviewDigest: string, grant: SkillDraftGrant | null = null) {
     return this.skills.transaction(() => {
       const { draft, base, source, compatibility, reviewDigest: expected } = this.preview(key, grant);
-      fresh(reviewDigest === expected);
+      fresh(reviewDigest === expected && (draft.memories.length === 0 || this.requireMemories !== null));
       requireSkill(compatibility.verdict === 'compatible' || compatibility.verdict === 'partial', 'SKILL_NOT_USABLE', '请先解决技能兼容性问题。');
       const edit = draft.source?.kind === 'edit' ? base : null;
       const skillId = edit?.skillId ?? randomUUID();

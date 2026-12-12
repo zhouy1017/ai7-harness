@@ -2,7 +2,11 @@ import type {
   BookSummaryCursor, BookSummaryProjection, GitHubSkillInstalledItem, GitHubSkillPreviewView, GitHubSkillPreviews, GitHubSkillProblem, GitHubSkillsFound, RendererApi,
   SkillLibraryActions, SkillLibraryCommand, SkillLibraryPage, SkillUseMode, SkillUseScope,
 } from '../shared/protocol.js';
+import type { SkillLabelTranslation } from '../shared/protocol/skill-writing.js';
 import { stateTerm } from './components/controls.js';
+import {
+  SKILL_LABEL_ACTIONS, SKILL_LABEL_BESIDE, SKILL_LABEL_DISCLOSURE, SKILL_LABEL_STATUS, SKILL_TALK_RESULT, SKILL_TALK_USAGE_UNKNOWN, skillLabelLeavingLine, skillTalkUsageLine,
+} from './skill-conversation-labels.js';
 import { technicalDisclosure } from './technical-layer.js';
 import {
   SKILL_INSTALL_ACTIONS, SKILL_INSTALL_BOOKS_CHOOSE, SKILL_INSTALL_BOOKS_INCOMPLETE, SKILL_INSTALL_BOOKS_UNCONFIRMED, SKILL_INSTALL_EXAMPLE, SKILL_INSTALL_FIELD, SKILL_INSTALL_HEADING, SKILL_INSTALL_MANUAL_ONLY_SKIPPED, SKILL_INSTALL_NOTHING_FOUND,
@@ -10,7 +14,7 @@ import {
   SKILL_SCOPE_LABELS, skillFoundLine, skillGapLine, skillInstalledLine, skillMissingTitlesLine, skillPreviewSourceLine, skillRepeatedTitlesLine, skillSuggestedLine, skillToolLine, skillVerdictTone,
 } from './skill-library-labels.js';
 
-type GitHubAction = 'github-find' | 'github-preview' | 'github-check-update' | 'github-install';
+type GitHubAction = 'github-find' | 'github-preview' | 'github-check-update' | 'github-install' | 'translate-labels';
 type Notice = { readonly tone: 'problem' | 'question' | 'info'; readonly text: string };
 
 export interface SkillInstallOptions {
@@ -56,6 +60,9 @@ export function readSkillInstallWish(text: string): 'install' | 'ask' | null {
   return install && skill && !QUESTION_WORDS.test(words) ? 'install' : 'ask';
 }
 
+/** A name or description with letters and none of them Chinese: the only lines a translation is offered for. */
+const foreign = (text: string): boolean => /\p{L}/u.test(text) && !/\p{Script=Han}/u.test(text);
+const MAX_LABELS = 24;
 const PROBLEMS: ReadonlySet<string> = new Set(['unavailable', 'busy', 'unsupported', 'ambiguous-ref', 'not-found', 'limit', 'rate-limited', 'cancelled', 'error']);
 const MAX_BOOK_PAGES = 10;
 let cards = 0;
@@ -78,6 +85,10 @@ function list(className: string, lines: readonly string[]): HTMLUListElement {
  * written for the editor: a suggestion is a mark beside a choice, a use is a form the editor fills, and an installation names the
  * exact preview on screen. Each reading has its own `workId`, which 取消 stops; an answer that says the source changed shows the
  * fresh preview and waits again.
+ *
+ * K5f: a package whose name or description is not in Chinese can be shown with a Chinese one beside it, only when the editor asks
+ * and after the page said which lines leave (`translate-labels`). The original stays as it is, the Chinese belongs to that exact
+ * preview and is dropped with it, and an installation neither waits for it nor carries it.
  */
 export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCard {
   const { root, api, setStatus, errorMessage } = options;
@@ -113,6 +124,10 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
   let step = 0;
   const busy = (): boolean => work !== null || pending !== null;
   let installedItems: readonly GitHubSkillInstalledItem[] = [];
+  /** The Chinese lines asked for, by the preview they were made for. A preview read again has another id and shows none of them. */
+  const labels = new Map<string, SkillLabelTranslation>();
+  /** The editor asked what a translation would send and has not answered yet. */
+  let labelOffer = false;
 
   const field = el('textarea', 'ui-input skill-install-text');
   field.rows = 3; field.maxLength = 2000; field.dataset['skillInstallField'] = 'text';
@@ -209,7 +224,7 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
   const pickable = (shown: GitHubSkillPreviewView): boolean => shown.installable && (purpose === 'install' || shown.relation !== 'unchanged');
   async function show(answer: GitHubSkillPreviews): Promise<void> {
     previews = answer.previews; failures = answer.failures;
-    picked.clear();
+    picked.clear(); labels.clear(); labelOffer = false;
     for (const shown of previews) if (pickable(shown)) picked.add(shown.previewId);
     if (previews.some((shown) => shown.canOptIn)) await readBooks().catch(() => undefined);
     phase = 'previewed';
@@ -292,8 +307,36 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
     const problem = problemOf(answer);
     if (problem !== null) fail(problem);
   }
+  const labelOf = (shown: GitHubSkillPreviewView): SkillLabelTranslation | null => {
+    const label = labels.get(shown.previewId);
+    return label !== undefined && label.reviewDigest === shown.reviewDigest ? label : null;
+  };
+  /** The installable packages on show with a line that is not in Chinese and no Chinese beside it yet. */
+  const labelCandidates = (): GitHubSkillPreviewView[] =>
+    previews.filter((shown) => shown.installable && labelOf(shown) === null && (foreign(shown.name) || foreign(shown.description))).slice(0, MAX_LABELS);
+  /** 发送并显示中文: one request for the lines the page just named. Whatever comes of it, the previews and their installation stand. */
+  async function translate(): Promise<void> {
+    const items = labelCandidates().map(({ previewId, reviewDigest }) => ({ previewId, reviewDigest }));
+    if (items.length === 0) return;
+    labelOffer = false;
+    const answer = await ask(SKILL_LABEL_STATUS.waiting, (workId) => ({ action: 'translate-labels', workId, items }));
+    if (answer === null) return;
+    const usage = answer.usage === undefined ? '' : ` ${answer.usage === null ? SKILL_TALK_USAGE_UNKNOWN : skillTalkUsageLine(answer.usage)}`;
+    if (answer.status === 'translated') {
+      for (const label of answer.labels) if (label.nameZh !== null || label.descriptionZh !== null) labels.set(label.previewId, label);
+      const given = previews.some((shown) => labelOf(shown) !== null);
+      notice = { tone: 'info', text: `${given ? SKILL_LABEL_STATUS.shown : answer.usage === undefined ? SKILL_LABEL_STATUS.nothing : SKILL_LABEL_STATUS.none}${usage}` };
+      setStatus(given ? SKILL_LABEL_STATUS.shown : SKILL_LABEL_STATUS.none);
+    } else {
+      const unknown = answer.status === 'unusable-answer' || answer.outcomeUnknown !== true ? '' : ` ${answer.status === 'cancelled' ? SKILL_TALK_RESULT.cancelledUnknown : SKILL_TALK_RESULT.unknown}`;
+      notice = { tone: answer.status === 'cancelled' ? 'info' : 'problem', text: `${answer.message}${unknown} ${SKILL_LABEL_STATUS.installStands}${usage}` };
+      if (answer.status === 'cancelled') setStatus(answer.message); else setStatus(answer.message, 'error');
+    }
+    render();
+    stage.querySelector<HTMLElement>('[data-skill-preview] h5')?.focus();
+  }
   function reset(status?: string): void {
-    step += 1; pending = null;
+    step += 1; pending = null; labels.clear(); labelOffer = false;
     phase = 'idle'; found = null; previews = []; failures = []; installedItems = []; notice = null; ticked.clear(); picked.clear();
     if (status !== undefined) setStatus(status);
     render();
@@ -307,7 +350,15 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
     const title = el('h5', undefined, shown.name); title.tabIndex = -1;
     const heading = el('div', 'skill-preview-heading');
     heading.append(title, stateTerm(shown.relationLabel), stateTerm(shown.compatibility.label, skillVerdictTone(shown.compatibility.verdict)));
-    article.append(heading, el('p', 'skill-upstream-text', shown.description), el('p', 'field-note', skillPreviewSourceLine(shown.source)));
+    // The Chinese a model gave for this exact preview, beside the unchanged original and never in its place.
+    const zh = labelOf(shown);
+    const beside = (kind: 'name' | 'description', text: string | null, original: string): HTMLElement[] => {
+      if (text === null || text === original) return [];
+      const line = el('p', 'field-note skill-preview-label', `${SKILL_LABEL_BESIDE[kind]}${text}`); line.dataset['skillPreviewLabel'] = kind;
+      return [line];
+    };
+    article.append(heading, ...beside('name', zh?.nameZh ?? null, shown.name), el('p', 'skill-upstream-text', shown.description),
+      ...beside('description', zh?.descriptionZh ?? null, shown.description), el('p', 'field-note', skillPreviewSourceLine(shown.source)));
     if (shown.originNote !== null) article.append(el('p', 'attention-note', shown.originNote));
     article.append(el('p', 'skill-preview-message', shown.message));
     const { compatibility } = shown;
@@ -443,6 +494,20 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
     if (phase === 'previewed') {
       const section = el('section', 'skill-install-previews');
       for (const note of found?.notes ?? []) section.append(el('p', 'field-note', note));
+      const candidates = labelCandidates();
+      if (candidates.length > 0) {
+        // Asked for by the editor, said before it is sent, and apart from the installation below, which never waits for it.
+        const offer = el('div', 'skill-install-labels'); offer.dataset['skillInstallLabels'] = labelOffer ? 'disclosed' : 'offered';
+        if (!labelOffer) offer.append(button(SKILL_LABEL_ACTIONS.offer, 'labels', 'quiet', () => { labelOffer = true; notice = null; render(); stage.querySelector<HTMLElement>('[data-skill-install-action="labels-send"]')?.focus(); }));
+        else {
+          offer.setAttribute('role', 'group'); offer.setAttribute('aria-label', SKILL_LABEL_ACTIONS.offer);
+          const row = el('div', 'button-row');
+          row.append(button(SKILL_LABEL_ACTIONS.send, 'labels-send', 'secondary', translate),
+            button(SKILL_LABEL_ACTIONS.discard, 'labels-discard', 'quiet', () => { labelOffer = false; render(); stage.querySelector<HTMLElement>('[data-skill-install-action="labels"]')?.focus(); }));
+          offer.append(el('p', undefined, skillLabelLeavingLine(candidates.map((shown) => shown.name))), el('p', 'field-note', SKILL_LABEL_DISCLOSURE.never), el('p', 'field-note', SKILL_LABEL_DISCLOSURE.result), row);
+        }
+        section.append(offer);
+      }
       for (const shown of previews) section.append(previewCard(shown));
       if (failures.length > 0) section.append(el('h6', undefined, '没能读取'), list('skill-findings', failures.map((failure) => `${failure.directory}：${failure.message}`)));
       const chosen = previews.filter((shown) => picked.has(shown.previewId) && pickable(shown));

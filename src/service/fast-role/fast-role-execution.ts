@@ -2,7 +2,8 @@ import { supportsEditorialMemoryPolicy } from '../../shared/protocol.js';
 import { bindEditorialMemory, editorialMemoryDigest } from '../learning/memory-facade.js';
 import { type EditorialMemorySnapshot, fitEditorialMemory } from '../learning/editorial-memory.js';
 import { randomUUID } from 'node:crypto';
-import { sha256Hex } from '../analysis/canonical.js';
+import { SKILL_LABEL_CONTRACT, SKILL_WRITING_CONTRACTS, type SkillRequestContract } from '../skill-library/writing-contract.js';
+import { canonicalJson, sha256Hex } from '../analysis/canonical.js';
 import { DEVELOPER_LIVE_TRANSMITTABLE_SOURCE_DIGESTS, type ModelRequestGovernor, type ModelRequestProducer } from '../analysis/execution.js';
 import { FINDING_TASK, findingContract } from '../review/finding-contract.js';
 import { admittedFastRoleRoute, type AdmittedFastRoleRoute } from '../dialogue/dialogue-route.js';
@@ -63,7 +64,9 @@ export { FastRoleError };
  * captured answer and nothing is sent twice; a request whose answer may have been billed and never came back whole is
  * outcome-unknown as `transmitOnce` defines it. Outside one — actual business — the request reaches the transport itself.
  */
-export type FastRoleKindId = typeof FINDING_TASK | keyof typeof FLASH_TASK_REGISTRY | typeof EDITORIAL_POLISH_KIND | typeof CONFLICT_REGENERATE_KIND;
+type SkillKind = SkillRequestContract['kindId'];
+const isSkillKind = (kind: string): kind is SkillKind => kind === 'skill-writing' || kind === 'skill-label-translation';
+export type FastRoleKindId = SkillKind | typeof FINDING_TASK | keyof typeof FLASH_TASK_REGISTRY | typeof EDITORIAL_POLISH_KIND | typeof CONFLICT_REGENERATE_KIND;
 
 /** The task's memory now; given a snapshot, that one itself while every line it carries may still be used. */
 export type MemoryRead = (frozen?: EditorialMemorySnapshot | null) => EditorialMemorySnapshot | null;
@@ -97,6 +100,8 @@ export interface FastRoleKindDefinition {
 export const FAST_ROLE_KINDS: Readonly<Record<FastRoleKindId, FastRoleKindDefinition>> = {
   ...Object.fromEntries<FastRoleKindDefinition>((Object.keys(FLASH_TASK_REGISTRY) as (keyof typeof FLASH_TASK_REGISTRY)[]).map(kindId =>
     [kindId, { ...FLASH_TASK_REGISTRY[kindId], kindId, category: FLASH_TASK_REGISTRY[kindId].outboundCategory }])) as Record<keyof typeof FLASH_TASK_REGISTRY, FastRoleKindDefinition>,
+  'skill-writing': { ...SKILL_WRITING_CONTRACTS.write, category: 'editor-selected-skill-text', slice: 'S30' },
+  'skill-label-translation': { ...SKILL_LABEL_CONTRACT, category: 'github-skill-labels', slice: 'S30' },
   [FINDING_TASK]: { ...findingContract, kindId: FINDING_TASK, category: 'editor-selected-manuscript-excerpt', slice: 'S30' },
   [EDITORIAL_POLISH_KIND]: {
     kindId: EDITORIAL_POLISH_KIND,
@@ -141,6 +146,7 @@ export interface FastRoleLiveRoutes {
 /** The fast-role routes of a developer-live launch: each kind's route as the verified projection's policy admits it, or none. */
 export function fastRoleLiveRoutes(runtime: DeveloperLiveRuntime, policy: LaunchPolicyProjection, secretResolver: SecretResolver): FastRoleLiveRoutes {
   const route = (kind: FastRoleKindDefinition): AdmittedFastRoleRoute | null => {
+    if (isSkillKind(kind.kindId)) return null;
     const admitted = admittedFastRoleRoute(policy, kind.kindId, categoryIn(kind, 'developer-live'));
     const { reasoningEffort } = developerLiveBindingFor(runtime.launch, kind.kindId);
     return admitted === null || reasoningEffort === undefined ? admitted : { ...admitted, reasoningEffort };
@@ -218,7 +224,7 @@ export function fastRoleRouteRefusal(deps: Pick<FastRoleExecutionDeps, 'fixture'
     return null;
   }
   // The launch's deterministic fixture answers no 来源译文 (Issue #892): development-ci admits none.
-  if (deps.fixture === null || Object.hasOwn(FLASH_TASK_REGISTRY, kindId)) return `当前运行范围未允许${kind.label}：这次启动没有可用的模型。`;
+  if (isSkillKind(kindId) || deps.fixture === null || Object.hasOwn(FLASH_TASK_REGISTRY, kindId)) return `当前运行范围未允许${kind.label}：这次启动没有可用的模型。`;
   return null;
 }
 
@@ -324,18 +330,48 @@ export class UnderlyingFlashService {
     return receivedCompleteAnswer && result.state === 'fallback' ? { ...result, formattingParseFailure: true } : result;
   }
 
-  ask(kindId: Exclude<FastRoleKindId, keyof typeof STRUCTURED_FLASH_TASKS>, message: string, step: string, readMemory?: MemoryRead, contract?: FastRoleContractVariant): Promise<FastRoleAnswer> {
+  /** The effective foreground Flash route, including credential replacement. */
+  skillRecipient(kind: SkillKind): string | null {
+    const live = this.#deps.live;
+    const route = live?.routes[kind];
+    if (!live || !route || !isOrdinaryProductionRuntime(live.runtime) || route.operationalScope !== 'ordinary-production' ||
+        route.providerProcessingVersion !== 'v40' || route.modelRole !== 'Fast Interaction Role' ||
+        route.ruleId !== 'ordinary-production-' + kind || !live.credentialReference ||
+        (live.current && !live.current(live.credentialReference, route))) return null;
+    const generation = live.credentialGeneration?.();
+    if (generation === null) return null;
+    return sha256Hex(canonicalJson({ rule: route.ruleId, policy: route.providerProcessingVersion, role: route.modelRole,
+      route: route.profile.route, endpoint: route.profile.endpoint, slot: route.profile.credentialSlot, model: route.modelProfile.model,
+      effort: route.reasoningEffort ?? null, reference: live.credentialReference, generation: generation ?? null }));
+  }
+
+  async askSkill(packet: SkillRequestContract & { message: string; messageDigest: string }, signal: AbortSignal,
+    beforeSend: () => void): Promise<FastRoleAnswer> {
+    const kind = packet.kindId;
+    const contract = kind === 'skill-label-translation' ? SKILL_LABEL_CONTRACT :
+      Object.values(SKILL_WRITING_CONTRACTS).find(c => c.promptContractDigest === packet.promptContractDigest);
+    if (!contract || contract.promptContractDigest !== packet.promptContractDigest || sha256Hex(packet.message) !== packet.messageDigest ||
+        Buffer.byteLength(packet.message) > contract.budget.maxInputBytes || !this.skillRecipient(kind) || signal.aborted)
+      throw new FastRoleError('SKILL_MODEL_UNAVAILABLE', '当前模型不可用，请重新查看。');
+    const child = this.fork(this.#deps.live);
+    const stop = () => child.dispose();
+    signal.addEventListener('abort', stop, { once: true });
+    try { return await child.#ask(kind, packet.message, kind, undefined, contract, beforeSend); }
+    finally { signal.removeEventListener('abort', stop); stop(); }
+  }
+
+  ask(kindId: Exclude<FastRoleKindId, SkillKind | keyof typeof STRUCTURED_FLASH_TASKS>, message: string, step: string, readMemory?: MemoryRead, contract?: FastRoleContractVariant): Promise<FastRoleAnswer> {
     return this.#ask(kindId, message, step, readMemory, contract);
   }
 
-  async #ask(kindId: FastRoleKindId, message: string, step: string, readMemory?: MemoryRead, contract?: FastRoleContractVariant): Promise<FastRoleAnswer> {
+  async #ask(kindId: FastRoleKindId, message: string, step: string, readMemory?: MemoryRead, contract?: FastRoleContractVariant, skillSend?: () => void): Promise<FastRoleAnswer> {
     this.requireReady(kindId);
     if (kindId === CONNECTION_TEST_KIND && message !== CONNECTION_TEST_POLICY.message) throw new FastRoleError('MODEL_CONNECTION_TEST_INVALID', '连接测试只接受固定的公开合成消息。');
     const live = this.#deps.live;
     // Pin the admitted binding when the request enters the queue. The send checks that it is still current.
     const route = live?.routes[kindId] ?? null;
     if (kindId === FINDING_TASK && (!this.#deps.findingBeforeSend || route?.modelRole !== 'Main Editorial Role' ||
-        route.operationalScope !== 'ordinary-production' || !['v37', 'v38', 'v39'].includes(route.providerProcessingVersion))) {
+        route.operationalScope !== 'ordinary-production' || !['v37', 'v38', 'v39', 'v40'].includes(route.providerProcessingVersion))) {
       throw new FastRoleError('REVIEW_MODEL_UNAVAILABLE', '原审阅使用的模型目前不可用。');
     }
     const credentialReference = live?.credentialReference ?? '';
@@ -359,7 +395,7 @@ export class UnderlyingFlashService {
       });
       const kind = FAST_ROLE_KINDS[kindId];
       return await this.#run(contract === undefined ? kind : { ...kind, ...contract }, message, step, producer, cancellation.signal,
-        { route, credentialReference, credentialGeneration }, readMemory);
+        { route, credentialReference, credentialGeneration }, readMemory, skillSend);
     } finally {
       if (producer !== null && this.#deps.producer === undefined) this.#deps.requestGovernor.unregisterProducer(producer);
       clearTimeout(operationTimer);
@@ -372,7 +408,7 @@ export class UnderlyingFlashService {
 
   async #run(kind: FastRoleKindDefinition, message: string, step: string, producer: ModelRequestProducer | null, signal: AbortSignal,
     { route, credentialReference, credentialGeneration }: { route: AdmittedFastRoleRoute | null; credentialReference: string; credentialGeneration: string | null | undefined },
-    readMemory?: MemoryRead): Promise<FastRoleAnswer> {
+    readMemory?: MemoryRead, skillSend?: () => void): Promise<FastRoleAnswer> {
     const live = this.#deps.live;
     const recording = live !== null && !isOrdinaryProductionRuntime(live.runtime) && live.runtime.launch.recordingProvider !== undefined;
     if (recording && (SYNTHETIC_FLASH_RECORDING_KINDS as readonly string[]).includes(kind.kindId) && !isSyntheticRecordingInput(kind.kindId, message)) {
@@ -416,7 +452,7 @@ export class UnderlyingFlashService {
           : { operationalScope: 'developer-live', providerProcessingVersion: route.providerProcessingVersion as DeveloperLiveProviderProcessingVersion, liveTransmissionAllowed: true, authorizedLiveTransmissionCount: 'bounded-by-run' },
       // The one message this request may send.
       admittedUserMessages: new Set([message]),
-      ...((['v36', 'v37', 'v38', 'v39'].includes(route?.providerProcessingVersion ?? '') || recording) && Object.hasOwn(FLASH_TASK_REGISTRY, kind.kindId)
+      ...((['v36', 'v37', 'v38', 'v39', 'v40'].includes(route?.providerProcessingVersion ?? '') || recording) && (isSkillKind(kind.kindId) || Object.hasOwn(FLASH_TASK_REGISTRY, kind.kindId))
         ? { structuredTaskMessageDigest: sha256Hex(message) } : {}),
       ...(memory === null ? {} : { contractCategories: new Set<OutboundDataCategory>(['house-review-preference-excerpt']) }),
       ...(route === null ? {} : { ruleOutboundCategories: route.outboundDataCategories }),
@@ -473,10 +509,22 @@ export class UnderlyingFlashService {
           };
           const send: DeepSeekTransport = async (url, init) => {
             requireRunning(init.signal);
+            if (isSkillKind(kind.kindId)) {
+              if (!skillSend) throw modelRequestNotSent(init, new Error('SKILL_REQUEST_SETTLED'));
+              const check = skillSend;
+              skillSend = undefined;
+              try { check(); } catch (error) { throw modelRequestNotSent(init, error); }
+              // Let the harness close the permit even when the transport ignores abort. A late response has no consumer.
+              const stopped = Promise.withResolvers<never>();
+              const abort = () => stopped.reject(signal.reason);
+              signal.addEventListener('abort', abort, { once: true });
+              try { return await Promise.race([nativeFetch(url, init), stopped.promise]); }
+              finally { signal.removeEventListener('abort', abort); }
+            }
             if (kind.kindId === FINDING_TASK) this.#deps.findingBeforeSend!();
             return nativeFetch(url, init);
           };
-          const bounded = ['v36', 'v37', 'v38', 'v39'].includes(route.providerProcessingVersion) || recording ? kind.budget : undefined;
+          const bounded = ['v36', 'v37', 'v38', 'v39', 'v40'].includes(route.providerProcessingVersion) || recording ? kind.budget : undefined;
           const limit = bounded ? Math.min(bounded.maxOutputTokens, route.profile.maxOutputTokens ?? Infinity) : undefined;
           const profile = limit !== undefined ? { ...route.profile, maxOutputTokens: limit, taskOutputTokenLimit: limit }
             : kind.kindId === CONNECTION_TEST_KIND ? { ...route.profile, maxOutputTokens: CONNECTION_TEST_POLICY.maxOutputTokens } : route.profile;

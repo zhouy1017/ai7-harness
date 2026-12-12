@@ -374,3 +374,33 @@ it('asks before treating a question that names an address as an installation, an
   view.find('[data-global-agent-question]').dispatchEvent({ type: 'input' });
   expect(asked().hidden).toBe(true);
 });
+
+it('asks before treating a sentence as a wish to write a new Skill, and hands only that sentence to the shared conversation (#1772 K5f)', async () => {
+  const entry = skillEntry();
+  const view = harness(dialogue(), false, projection, entry.skills); await settle();
+  const asked = () => view.root.querySelector('[data-global-agent-install-question]')!;
+  // Writing something that is no Skill stays an ordinary question.
+  view.submit('帮我写一个内容提要'); await settle();
+  expect(asked().hidden).toBe(true);
+  expect(view.api.prepareGlobalAgentTurn).toHaveBeenCalledTimes(1);
+
+  const wish = '帮我写一个核对参考文献格式的技能';
+  view.submit(wish); await settle();
+  expect(asked().textContent).toContain('选择之前不会发送任何内容');
+  expect(view.api.prepareGlobalAgentTurn).toHaveBeenCalledTimes(1);
+  expect(entry.skillLibrary).not.toHaveBeenCalled();
+  view.find('[data-global-agent-install-choice="ask"]').click(); await settle();
+  expect(view.api.prepareGlobalAgentTurn).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'ask', question: wish }));
+  expect(entry.calls('writing-preview')).toEqual([]);
+
+  // Answered the other way, the conversation in the fold holds the sentence and asks only what would leave: nothing is sent.
+  view.submit(wish); await settle();
+  view.find('[data-global-agent-install-choice="write"]').click(); await settle();
+  expect(view.find('[data-global-agent-fold="skill-install"]').open).toBe(true);
+  expect(view.find('[data-skill-conversation-field="text"]').value).toBe(wish);
+  expect(view.find('[data-global-agent-question]').value).toBe('');
+  expect(entry.calls('writing-preview')).toEqual([{ action: 'writing-preview', request: { task: 'write', target: { kind: 'new' }, intent: wish } }]);
+  expect(entry.calls('writing')).toEqual([]);
+  expect(view.api.prepareGlobalAgentTurn).toHaveBeenCalledTimes(2);
+  expect(view.root.querySelectorAll('[data-global-agent-fold]').map((fold) => fold.dataset['globalAgentFold'])).toEqual(['skill-install']);
+});

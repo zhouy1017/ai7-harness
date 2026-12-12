@@ -1,5 +1,7 @@
 import { technicalWords, technicalDisclosure, technicalLayerVisible } from './technical-layer.js';
 import { mountSkillInstall, readSkillInstallWish, type SkillInstallCard } from './skill-install.js';
+import { mountSkillWorkbench, type SkillConversation } from './skill-conversation.js';
+import { routeSkillRequest } from '../shared/skill-writing-request.js';
 import { MODEL_SERVICE_SETUP_REQUIRED_REASON, type RendererApi, type GlobalAgentDialogueProjection, type GlobalAgentProcedure, type GlobalAgentProjection, type GlobalAgentRendererApi, type GlobalAgentScopeInput, type GlobalMemoryItem, type GlobalAgentSourceCandidate, type PrepareGlobalAgentTurnInput, type RecordLearningSupervisionInput } from '../shared/protocol.js';
 import { globalAgentAnswerStatus, shellDestinationLabel } from './shell-labels.js';
 import { serviceGoalWords } from './service-wording.js';
@@ -409,11 +411,17 @@ export function mountGlobalAgent(options: {
     const fold = el('details'); fold.className = 'global-agent-fold'; fold.dataset['globalAgentFold'] = 'skill-install';
     const body = el('div'); body.className = 'global-agent-fold-body';
     fold.append(el('summary', '安装技能'), body);
+    const installRoot = el('div'); const writingRoot = el('div');
+    body.append(installRoot, writingRoot);
     let card: SkillInstallCard | null = null;
+    // #1772 (K5f): writing a Skill in the editor's own words shares the fold, with the same conversation and draft panel as 技能库.
+    // It is given only what is typed into it: never this dialogue, its Books, preferences or earlier turns.
+    let writing: SkillConversation | null = null;
     const installCard = (): SkillInstallCard => {
       if (card !== null) return card;
-      const mounted = card = mountSkillInstall({ root: body, api: skillApi, setStatus: options.setStatus, errorMessage: options.errorMessage, open });
+      const mounted = card = mountSkillInstall({ root: installRoot, api: skillApi, setStatus: options.setStatus, errorMessage: options.errorMessage, open });
       void skillApi.skillLibrary({ action: 'list' }).then((page) => { if (root.isConnected) mounted.available(page.github); }).catch(() => undefined);
+      writing = mountSkillWorkbench({ root: writingRoot, api: skillApi, setStatus: options.setStatus, errorMessage: options.errorMessage, install: (text) => mounted.request(text), openSkill: open });
       return mounted;
     };
     fold.addEventListener('toggle', () => { if (fold.open) installCard(); });
@@ -429,20 +437,33 @@ export function mountGlobalAgent(options: {
       fold.open = true; question.value = ''; invalidatePreview();
       options.setStatus('已转到「安装技能」。先预览，确认后才会保存。');
     };
-    installWish = (text): boolean => {
-      const wish = readSkillInstallWish(text);
-      if (wish === null) return false;
-      if (wish === 'install') { toCard(text); return true; }
-      const choice = (label: string, key: string, run: () => void): HTMLButtonElement => {
-        const node = el('button', label); node.type = 'button'; node.className = 'btn secondary'; node.dataset['globalAgentInstallChoice'] = key;
-        node.addEventListener('click', run); return node;
+    const toWriting = (text: string): void => {
+      closeWishQuestion(); installCard(); fold.open = true;
+      if (writing?.request(text) !== true) { options.setStatus('上一次写技能的请求还没有处理完。请先在「安装技能」里完成或取消。', 'error'); return; }
+      question.value = ''; invalidatePreview();
+      options.setStatus('已转到「安装技能」里的「用自己的话写技能、改技能」。发送前会先让你核对。');
+    };
+    /** The editor says which they meant; until then nothing is read or sent. */
+    const askWish = (sentence: string, label: string, key: string, run: () => void): true => {
+      const choice = (text: string, name: string, act: () => void): HTMLButtonElement => {
+        const node = el('button', text); node.type = 'button'; node.className = 'btn secondary'; node.dataset['globalAgentInstallChoice'] = name;
+        node.addEventListener('click', act); return node;
       };
       const actions = el('div'); actions.className = 'global-agent-actions';
-      actions.append(choice('安装技能', 'install', () => toCard(text)), choice('作为问题发送', 'ask', () => { closeWishQuestion(); if (!ask.disabled) void sendTurn(askInput()); }));
-      wishQuestion.replaceChildren(el('p', '这句话里有 GitHub 地址。你是想安装那里的技能，还是只想问问题？选择之前不会读取 GitHub，也不会发送问题。'), actions);
+      actions.append(choice(label, key, run), choice('作为问题发送', 'ask', () => { closeWishQuestion(); if (!ask.disabled) void sendTurn(askInput()); }));
+      wishQuestion.replaceChildren(el('p', sentence), actions);
       wishQuestion.hidden = false;
       actions.querySelector<HTMLElement>('button')?.focus();
       return true;
+    };
+    installWish = (text): boolean => {
+      const wish = readSkillInstallWish(text);
+      if (wish === 'install') { toCard(text); return true; }
+      if (wish === 'ask') return askWish('这句话里有 GitHub 地址。你是想安装那里的技能，还是只想问问题？选择之前不会读取 GitHub，也不会发送问题。', '安装技能', 'install', () => toCard(text));
+      // A sentence that names a Skill and reads, by the shared fixed rules, as a wish to write a new one may still be a question for the
+      // model of this dialogue: the editor is asked, and every other sentence goes on as an ordinary question.
+      if (!/技能|skill/iu.test(text) || routeSkillRequest(text, null).kind !== 'write') return false;
+      return askWish('这句话像是要新写一个技能。要转到「用自己的话写技能、改技能」，还是只想问问题？选择之前不会发送任何内容。', '写技能', 'write', () => toWriting(text));
     };
     question.addEventListener('input', closeWishQuestion);
     main.append(fold, wishQuestion);

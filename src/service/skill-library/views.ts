@@ -1,5 +1,5 @@
 import type {
-  GitHubSkillPreviewView, GitHubSkillProblem, GitHubSkillRelation, SkillCompatibilityVerdict, SkillCompatibilityView, SkillLibraryEntry, SkillOriginView, SkillUseStatus,
+  GitHubSkillPreviewView, GitHubSkillProblem, GitHubSkillRelation, SkillCompatibilityVerdict, SkillCompatibilityView, SkillDraftLearning, SkillLibraryEntry, SkillOriginView, SkillUseStatus,
 } from '../../shared/protocol/skill-library.js';
 import { TASK_SKILL_LIMIT } from '../analysis/task-skills.js';
 import type { SkillCompatibility } from '../imported-skill-compatibility.js';
@@ -30,6 +30,14 @@ export function originView(origin: SkillOrigin | null, authored: boolean): Skill
   if (origin === null) return { kind: 'local', label: authored ? '本地创建' : '本机导入' };
   const { repository, directory, commit } = origin;
   return { kind: 'github', label: directory === '' ? repository : `${repository} / ${directory}`, repository, directory, commit, url: gitHubPage(origin) };
+}
+
+/** What a draft of background learning may say of where it came from: how many experiences and their versions, never which. */
+export function learningView(memories: readonly { readonly version: number }[], holds: () => boolean): SkillDraftLearning | null {
+  if (memories.length === 0) return null;
+  const eligible = holds();
+  return { origin: '后台学习 · 本社审阅经验', count: memories.length, versions: memories.map(({ version }) => version), eligible,
+    message: eligible ? null : '这份草稿所依据的经验或学习授权已经变化，不能再保存为技能。可以放弃这份草稿。' };
 }
 
 export function compatibilityView(compatibility: SkillCompatibility): SkillCompatibilityView {

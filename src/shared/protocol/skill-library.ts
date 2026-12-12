@@ -9,6 +9,7 @@
  *   the command, and a confirmation names the exact thing that was shown (`reviewDigest`).
  */
 
+import type { SkillWritingRequest, SkillWritingDisclosure, SkillWritingResult, SkillLabelResult } from './skill-writing.js';
 import type { ImportedSkillUpdateFileReport } from './knowledge-base.js';
 
 // ---- Use: the editor's opt-in to one exact version -----------------------------------------------------------------------------
@@ -271,7 +272,11 @@ export type GitHubSkillInstallation =
  * The `github-*` actions take a fresh `workId` made by the caller; `cancel` with it stops that one at any time, before anything is
  * written. Only one of them runs at a time (`busy`).
  */
+type SkillAttempt = { readonly usage?: import('./model-roles.js').ModelTextAttemptProvenance['usage'] };
 export interface SkillLibraryActions extends SkillManagementActions {
+  'writing-preview': { input: { readonly request: SkillWritingRequest }; output: SkillWritingDisclosure & { readonly reviewDigest: string } };
+  writing: { input: { readonly workId: string; readonly reviewDigest: string; readonly request: SkillWritingRequest }; output: SkillWritingResult & SkillAttempt };
+  'translate-labels': { input: { readonly workId: string; readonly items: ReadonlyArray<Pick<GitHubSkillInstallItem, 'previewId' | 'reviewDigest'>> }; output: SkillLabelResult & SkillAttempt };
   export: {
     input: { readonly skillId: string; readonly revisionId: string; readonly reviewDigest: string };
     output: { readonly status: 'saved' | 'cancelled' };
@@ -318,8 +323,22 @@ export interface SkillLibraryServiceOperations {
 
 export interface SkillDraftKey { readonly draftId: string; readonly version: number }
 export interface SkillDraftSource { readonly kind: 'copy' | 'edit'; readonly revisionId: string }
+/**
+ * A draft background learning proposed from stable House experience: how many experiences and which version of each, never which ones,
+ * their Books or their evidence. `source` says whether it would change a kept Skill (`edit`) or add one (null).
+ */
+export interface SkillDraftLearning {
+  readonly origin: string;
+  readonly count: number;
+  readonly versions: readonly number[];
+  /** False with the reason in `message`: it can still be read, changed and discarded, and is never saved. */
+  readonly eligible: boolean;
+  readonly message: string | null;
+}
 export interface SkillDraftSummary extends SkillDraftKey {
   readonly source: SkillDraftSource | null;
+  /** null for a draft the editor began. Every later version of a learned draft keeps it. */
+  readonly learned: SkillDraftLearning | null;
   readonly name: string;
   readonly description: string;
   readonly recordedAt: string;
