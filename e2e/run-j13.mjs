@@ -688,11 +688,11 @@ const READ_SHEET_PROCEDURE = `(() => {
   };
 })()`;
 
-/** 知识库 › 技能库 from 书库 (Issue #1772, K3). */
+/** 知识库 › 技能库 from 书库 (Issue #1772, K3), once its first reading is on screen: before that the page says `unknown` and lists nothing. */
 async function openSkillLibrary(renderer, name) {
   await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('knowledge')), `${name}-knowledge`);
   await click(renderer, '技能库', `${name}-skills`);
-  await waitFor(renderer, `document.querySelector('.knowledge-base')?.dataset.knowledgeTab==='skills' && document.querySelector('.skill-library')?.dataset.skillGithub && document.querySelector('[data-skill-action="import"]')`, `${name}-skills-ready`);
+  await waitFor(renderer, `document.querySelector('.knowledge-base')?.dataset.knowledgeTab==='skills' && /^(?:true|false)$/u.test(document.querySelector('.skill-library')?.dataset.skillGithub ?? '') && document.querySelector('[data-skill-action="import"]')`, `${name}-skills-ready`);
 }
 
 /** 知识库 › 工序与规则 from 书库. */

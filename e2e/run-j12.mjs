@@ -1604,6 +1604,8 @@ async function main() {
       const root=document.querySelector('[data-global-agent="destination"]');
       const fold=root?.querySelector('[data-global-agent-fold="references"]');
       return root instanceof HTMLElement && fold instanceof HTMLDetailsElement && fold.open === false &&
+        JSON.stringify(Array.from(root.querySelectorAll('[data-global-agent-fold]'), (node) => [node.dataset.globalAgentFold, node.open])) === JSON.stringify([['references', false], ['skill-install', false]]) &&
+        root.querySelector('[data-global-agent-fold="skill-install"] > summary')?.textContent === '安装技能' &&
         fold.querySelector(':scope > summary')?.textContent === '参考哪些书和偏好 · 已选 0 本书、0 条偏好' &&
         fold.textContent.includes('还没有可加入提问的审阅偏好。') &&
         fold.querySelectorAll('.global-agent-sources input[type="checkbox"]').length === 0 &&
@@ -1664,10 +1666,11 @@ async function main() {
     await waitFor(primary, `document.querySelector('[data-screen="global-agent"] [data-global-agent-policy]')?.textContent.includes('暂时无法提问')`, 'global-agent-policy-disclosed');
     // #1553: the developer layer keeps the three pills, the governance form, the directives, the sending preview and the
     // 学习回溯 button, which is offered exactly because that page can be opened here.
+    // #1772 (K4c UI): 安装技能 is the one fold both layers have; the developer layer still folds none of its own three.
     await assertRenderer(primary, `(() => {
       const root=document.querySelector('[data-global-agent="destination"]');
       const buttons=Array.from(root?.querySelectorAll('button')??[], (node) => node.textContent);
-      return root instanceof HTMLElement && root.querySelector('[data-global-agent-fold]') === null &&
+      return root instanceof HTMLElement && JSON.stringify(Array.from(root.querySelectorAll('[data-global-agent-fold]'), (fold) => fold.dataset.globalAgentFold)) === JSON.stringify(['skill-install']) &&
         JSON.stringify(Array.from(root.querySelectorAll('.global-agent-pill'), (pill) => pill.dataset.globalAgentPill)) === JSON.stringify(['scope','governance','directives']) &&
         root.querySelector('[data-global-agent-governance]') instanceof HTMLFormElement &&
         root.querySelector('.global-agent-directives') instanceof HTMLElement &&
