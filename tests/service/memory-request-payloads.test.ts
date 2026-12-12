@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BackgroundLearningMemoryVersion } from '../../src/shared/protocol/learning.js';
 import { BaselineAnalysisExecutionOwner, ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { DialogueExecutionOwner, productionDialogueRoute } from '../../src/service/dialogue/dialogue-execution.js';
@@ -10,7 +10,7 @@ import { curationEnvelope } from '../../src/service/house-review-preference.js';
 import { ORDINARY_PRODUCTION_ALLOWED_BINDINGS, ORDINARY_PRODUCTION_FAST_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
 import { recordBackgroundMemoryVersion } from '../../src/service/learning/background-memory.js';
 import { BackgroundLearning } from '../../src/service/learning/background-operations.js';
-import { changeMemory, evidenceFor } from '../../src/service/learning/governance.js';
+import { changeMemory, evidenceFor, inspectMemory, memoryHistory } from '../../src/service/learning/governance.js';
 import { readLearningMaterialEvent } from '../../src/service/learning/material-events.js';
 import { decisionCarriedMemory, inspectMemoryUse } from '../../src/service/learning/memory-use.js';
 import { modelProfileFor } from '../../src/service/provider/model-profile.js';
@@ -107,6 +107,42 @@ beforeEach(async () => {
   book = await importSample1Book(store, roots.codeRoot, '合成记忆请求');
   await pinEditorialWorkspaceProfileRevision2(store, book.bookId);
   bindLaunch();
+});
+afterEach(async () => {
+  for (const owner of owners) await owner.dispose();
+  governor.close(); await governor.whenIdle(); store?.close(); await roots?.dispose();
+});
+
+const use = (runId: string) => [...inspectMemoryUse(host().authority, { runId }).versionIds].sort();
+
+/** One category review, prepared and authorized; `drive` runs it to its end. */
+function review(bookId = book.bookId) {
+  const owner = new BaselineAnalysisExecutionOwner({ requestGovernor: governor, ledger: store.baselineAnalysisLedger, launchPolicy: policy(), fixture: null, secretResolver,
+    production: runtime, productionPolicyFor: (binding) => resolveSourceCheckoutLaunchPolicySync(roots.codeRoot, 'ordinary-production', binding),
+    influenceGuard: (id) => store.learningInfluenceGuard(id) });
+  owners.push(owner);
+  let work = store.createReviewRunPreparationWork(bookId, ['typos-and-usage'], { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null }, policy());
+  while (!work.done) work = store.advanceReviewRunPreparationWork(work.workId!);
+  const { reviewRunId, categories } = work.projection!.run!;
+  const { taskIntentId, planEnvelopeDigest } = categories.find(({ categoryId }) => categoryId === 'typos-and-usage')!;
+  store.authorizeReviewRun(bookId, reviewRunId, [{ categoryId: 'typos-and-usage', planEnvelopeDigest: planEnvelopeDigest! }]);
+  return { reviewRunId, taskIntentId: taskIntentId!, drive: () => new ReviewRunDriver(store.reviewRunDriveSteps, owner).drive(reviewRunId) };
+}
+const units = () => bodies.filter((body) => parseReviewCategoryUnitMessageHeader((JSON.parse(body) as { messages: Array<{ content: string }> }).messages[1]!.content) !== null);
+
+/** Accepts one suggestion and returns the event the decision made, as evidence would name it. */
+function accepted(markId: string, bookUnderReview = book): BackgroundLearningMemoryVersion['evidence'][number] {
+  store.recordChangeSuggestionDecision({ manuscriptId: bookUnderReview.manuscriptId, branchId: bookUnderReview.branchId, windowStartBlockId: store.getManuscriptWindow(bookUnderReview.manuscriptId, bookUnderReview.branchId, null).blocks[0]!.blockId, markId,
+    clientDecisionId: randomUUID(), disposition: 'accepted-with-edit', editedText: '合成改定', reason: null });
+  return lastEvent();
+}
+function lastEvent(): BackgroundLearningMemoryVersion['evidence'][number] {
+  const row = host().authority.prepare('SELECT event_key, version FROM learning_material_event_versions ORDER BY rowid DESC LIMIT 1').get()!;
+  return { eventKey: String(row.event_key), version: Number(row.version), weight: 'supporting' };
+}
+
+describe('requests with pre-existing memory history', () => {
+beforeEach(() => {
   evidence = decideOnce();
   const { controlEntries, offer } = store.backgroundLearning.inspect();
   store.backgroundLearning.authorize({ expectedEntries: controlEntries, offerDigest: offer!.digest, budget });
@@ -119,11 +155,6 @@ beforeEach(async () => {
     store.prepareLearningCuration(book.bookId, [signal.signalId]), { entryId, envelope: curationEnvelope(host(), budget)! }).runRecordId, Date.now() + 25 * 3_600_000)!;
   store.backgroundLearning.recover();
 });
-afterEach(async () => {
-  for (const owner of owners) await owner.dispose();
-  governor.close(); await governor.whenIdle(); store?.close(); await roots?.dispose();
-});
-
 function fastRequests(): FastRoleRequests {
   const owner = new FastRoleExecutionOwner({ requestGovernor: governor, fixture: null, live: productionFastRoleRoutes(runtime, policy, () => credentialReference(), secretResolver) });
   owners.push(owner);
@@ -138,8 +169,6 @@ async function polish() {
   if (settled.kind !== 'editorial-polish') throw new Error('Expected the polish request');
   return settled.polish;
 }
-const use = (runId: string) => [...inspectMemoryUse(host().authority, { runId }).versionIds].sort();
-
 it('sends the twenty most relevant whole rules of a large mixed library and records exactly those versions', async () => {
   // Twelve editor rules of 1,300 characters and seventy automatic ones: far past 64 lines, 6,000 characters and 1,200 a request.
   const own = Array.from({ length: 12 }, (_, index) => `编者${index}${'留'.repeat(1_300)}`);
@@ -232,21 +261,6 @@ it('gives a Book-less AI 助手 question the house rules alone and records them 
   expect(use(attempt().attemptId)).toEqual([store.inspectHouseReviewPreference().current!.versionId, memory!.versionId].sort());
 });
 
-/** One category review, prepared and authorized; `drive` runs it to its end. */
-function review(categoryId = 'typos-and-usage') {
-  const owner = new BaselineAnalysisExecutionOwner({ requestGovernor: governor, ledger: store.baselineAnalysisLedger, launchPolicy: policy(), fixture: null, secretResolver,
-    production: runtime, productionPolicyFor: (binding) => resolveSourceCheckoutLaunchPolicySync(roots.codeRoot, 'ordinary-production', binding),
-    influenceGuard: (id) => store.learningInfluenceGuard(id) });
-  owners.push(owner);
-  let work = store.createReviewRunPreparationWork(book.bookId, ['typos-and-usage'], { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null }, policy());
-  while (!work.done) work = store.advanceReviewRunPreparationWork(work.workId!);
-  const { reviewRunId, categories } = work.projection!.run!;
-  const { taskIntentId, planEnvelopeDigest } = categories.find(({ categoryId }) => categoryId === 'typos-and-usage')!;
-  store.authorizeReviewRun(book.bookId, reviewRunId, [{ categoryId: 'typos-and-usage', planEnvelopeDigest: planEnvelopeDigest! }]);
-  return { reviewRunId, taskIntentId: taskIntentId!, drive: () => new ReviewRunDriver(store.reviewRunDriveSteps, owner).drive(reviewRunId) };
-}
-const units = () => bodies.filter((body) => parseReviewCategoryUnitMessageHeader((JSON.parse(body) as { messages: Array<{ content: string }> }).messages[1]!.content) !== null);
-
 it('carries one joint twenty in every request of a category review, its house pin and its plan together', async () => {
   for (let index = 0; index < 14; index += 1) prefer(`编者规则${index}`);
   const memories = remember(Array.from({ length: 30 }, (_, index) => `全社规则${index}`));
@@ -288,16 +302,6 @@ it('runs the standard review on an automatic rule alone, and stops an authorized
   expect(use(second.reviewRunId)).toEqual([]);
 }, 60_000);
 
-/** Accepts one suggestion and returns the event the decision made, as evidence would name it. */
-function accepted(markId: string): BackgroundLearningMemoryVersion['evidence'][number] {
-  store.recordChangeSuggestionDecision({ manuscriptId: book.manuscriptId, branchId: book.branchId, windowStartBlockId: store.getManuscriptWindow(book.manuscriptId, book.branchId, null).blocks[0]!.blockId, markId,
-    clientDecisionId: randomUUID(), disposition: 'accepted-with-edit', editedText: '合成改定', reason: null });
-  return lastEvent();
-}
-function lastEvent(): BackgroundLearningMemoryVersion['evidence'][number] {
-  const row = host().authority.prepare('SELECT event_key, version FROM learning_material_event_versions ORDER BY rowid DESC LIMIT 1').get()!;
-  return { eventKey: String(row.event_key), version: Number(row.version), weight: 'supporting' };
-}
 async function askOnSelection(): Promise<string> {
   const owner = new DialogueExecutionOwner({ requestGovernor: governor, records: store, fixture: null, sessionLogRoot: store.harnessSessionLogRoot,
     live: productionDialogueRoute(runtime, policy, () => credentialReference(), secretResolver) });
@@ -431,3 +435,154 @@ it.each([true, false])('uses the chosen draft through edits and drops discarded 
   expect(counted(randomUUID())).toHaveLength(1);
   expect(counted(memory!.itemId)).toHaveLength(discard ? 1 : 0);
 });
+});
+
+// S5 starts without a recorded memory or an artificial pass. Only the transport supplies synthetic answers.
+const rule = '统一检查句末标点的使用规范';
+const request = '以后全社统一处理，合成问句标志';
+const dimension = 'typos-and-usage';
+
+function reply(content: unknown): Response {
+  return Response.json({ choices: [{ message: { content: JSON.stringify(content) }, finish_reason: 'stop' }],
+    usage: { prompt_tokens: 40, completion_tokens: 20 } });
+}
+
+function admitDecision(eventKey: string, bookId: string, choice: 'house' | 'excluded') {
+  const latest = () => readLearningMaterialEvent(host().authority, eventKey)!.version;
+  const key = latest().materials.find(m => m.materialKey.startsWith('proposal-decision:'))!.materialKey;
+  const material = store.inspectLearningMaterial(bookId, key);
+  store.decideLearningMaterial({ bookId, materialKey: key, materialDigest: material.digest,
+    expectedDecisions: material.decisions, choice, note: null });
+  return { eventKey, version: latest().version, weight: 'supporting' as const };
+}
+
+async function markedDecision() {
+  const { reviewRunId, drive } = review();
+  await drive();
+  const finding = store.inspectReviewWorkspace(book.bookId, reviewRunId).run!.findings[0]!;
+  const card = { reviewRunId, findingId: finding.findingId };
+  const models: string[] = [];
+  const result = await store.findingDialogue.follow({ ...card, question: request, basedOnRevisionId: null, clientCommandId: randomUUID() },
+    async (binding, message, before) => {
+      const current = () => store.getModelServiceRouteConnection(allowed.route);
+      const generation = current()!.credentialUpdatedAt;
+      const live = productionFastRoleRoutes({ scope: 'ordinary-production', nativeFetch: async (_, init) => {
+        const body = JSON.parse(String(init?.body));
+        if (!JSON.stringify(body.messages).includes(request)) throw new Error('Missing editor question');
+        models.push(body.model);
+        return reply({ answer: '合成答复标志', revision: { observation: '合成修正标志', replacement: '合成替换标志' } });
+      } }, () => resolveSourceCheckoutLaunchPolicySync(roots.codeRoot, 'ordinary-production', binding, null),
+      () => binding.credentialReference, secretResolver, (ref, route) => current()?.credentialReference === ref &&
+        current()?.credentialOperationState === 'ready' && route.profile.endpoint === binding.endpoint && route.modelProfile.model === binding.model,
+      () => current()?.credentialUpdatedAt ?? null, () => binding.reasoningEffort);
+      const owner = new FastRoleExecutionOwner({ fixture: null, requestGovernor: governor, live,
+        findingBeforeSend: () => before(() => current()?.credentialUpdatedAt === generation) });
+      owners.push(owner);
+      return owner.ask('review-finding-dialogue', message, 'review-finding-dialogue');
+    });
+  expect(models).toEqual([JSON.parse(units()[0]!).model]);
+  expect(result.revisions.length).toBe(1);
+  const target = { kind: 'revision' as const, revisionId: result.revisions[0]!.revisionId };
+  expect(store.findingDialogue.remember({ ...card, target }).state).toBe('recorded');
+  expect(store.findingDialogue.remember({ ...card, target }).state).toBe('already-recorded');
+  const { eventKey } = accepted(finding.markId!);
+  const latest = () => readLearningMaterialEvent(host().authority, eventKey)!.version;
+  expect(latest().finalDecision?.kind).toBe('accepted-with-edit');
+  expect(latest().explicitIntent).toEqual({ kind: 'button', target });
+  return admitDecision(eventKey, book.bookId, 'house');
+}
+
+async function curate(truncate: boolean) {
+  const learning = store.backgroundLearning;
+  const { controlEntries, offer } = learning.inspect();
+  learning.authorize({ expectedEntries: controlEntries, offerDigest: offer!.digest, budget });
+  const source = await markedDecision();
+  expect(learning.inspect().queued).toBe(1);
+  expect(inspectMemory(host(), { bookId: null }).items.length).toBe(0);
+  const models: string[] = [];
+  const owner = new BaselineAnalysisExecutionOwner({ requestGovernor: governor, ledger: store.baselineAnalysisLedger,
+    launchPolicy: policy(), currentLaunchPolicy: policy, fixture: null, secretResolver,
+    production: { scope: 'ordinary-production', nativeFetch: async (_, init) => {
+      const body = JSON.parse(String(init?.body));
+      models.push(body.model);
+      const data = JSON.parse(body.messages.find((m: {role: string}) => m.role === 'user').content);
+      const examples = Array.isArray(data) ? data : data.samples;
+      if (examples.length !== 1 || !JSON.stringify(examples[0].data).includes(request) || body.tools?.length) throw new Error('Unexpected learning input');
+      if (truncate && !Array.isArray(data)) return new Response('{"choices":[');
+      const { id, digest } = examples[0];
+      return Array.isArray(data) ? reply({ items: [{ id, digest, dimension, weight: 'supporting' }] })
+        : reply({ proposals: [{ rule, conditions: ['对白'], exceptions: ['引文'], dimension, scope: 'house', sources: [id], explicit: id, conflicts: [] }] });
+    } } });
+  owners.push(owner);
+  owner.setBackgroundIdle(true);
+  owner.startLearningCuration(store);
+  await owner.whenIdle();
+  if (truncate) {
+    owner.startLearningCuration(store);
+    await owner.whenIdle();
+  }
+  const { grant } = learning.current()!;
+  expect(models).toEqual([grant.tidying.model, grant.synthesis.model]);
+  expect(learning.inspect().queued).toBe(0);
+  return source;
+}
+
+async function learn() {
+  const source = await curate(false);
+  const items = inspectMemory(host(), { bookId: null }).items;
+  expect(items.length).toBe(1);
+  const memory = items[0]!;
+  expect([memory.state, memory.origin, memory.scope.kind, memory.basis.kind]).toEqual(['active', 'automatic', 'house', 'explicit-instruction']);
+  expect(memory.evidence).toEqual([source]);
+  return memory;
+}
+
+async function checkReview(bookId: string, versionId: string | null) {
+  bodies = [];
+  const { reviewRunId, drive } = review(bookId);
+  await drive();
+  expect(units().length).toBeGreaterThan(0);
+  const expected = `- [自动归纳·本社·${dimension}] ${rule}（适用条件：对白；例外：引文）`;
+  for (const body of units()) {
+    // Category clauses also start with "- [". Compare all preference lines, without dumping the prompt on failure.
+    const preferences = memoryLines(body).filter(line => /^- \[(自动归纳|编辑规则)·/u.test(line));
+    expect(preferences.length).toBe(versionId ? 1 : 0);
+    if (versionId) expect(preferences[0] === expected).toBe(true);
+  }
+  if (!versionId) expect(bodies.some(body => body.includes(rule))).toBe(false);
+  expect(bodies.some(body => /合成(问句|答复|修正|替换)标志|eventKey|explicitIntent|independentEvents|eligibleBooks/u.test(body))).toBe(false);
+  expect(use(reviewRunId)).toEqual(versionId ? [versionId] : []);
+  return store.inspectReviewWorkspace(bookId, reviewRunId).run!.findings[0]!;
+}
+
+it('learns once from a corrected card and carries the exact house rule across Books until deactivation (#1768 S5)', async () => {
+  const memory = await learn();
+  const other = await importSample1Book(store, roots.codeRoot, '合成第二本');
+  await pinEditorialWorkspaceProfileRevision2(store, other.bookId);
+  await checkReview(book.bookId, memory.versionId);
+  const fromB = await checkReview(other.bookId, memory.versionId);
+  const feedback = accepted(fromB.markId!, other);
+  const ref = admitDecision(feedback.eventKey, other.bookId, 'house');
+  expect(evidenceFor(host(), memory, [ref], randomUUID()).length).toBe(1);
+  expect(evidenceFor(host(), memory, [ref], memory.itemId).length).toBe(0);
+  changeMemory(host(), { itemId: memory.itemId, expectedVersionId: memory.versionId, action: 'deactivate' });
+  await checkReview(other.bookId, null);
+  expect(memoryHistory(host(), { itemId: memory.itemId }).versions.map(v => v.state)).toEqual(['inactive', 'active']);
+}, 90_000);
+
+it.each(['freeze', 'exclude'] as const)('omits a learned rule on the first review after %s (#1768 S5)', async action => {
+  const memory = await learn();
+  if (action === 'freeze') changeMemory(host(), { itemId: memory.itemId, expectedVersionId: memory.versionId, action });
+  else admitDecision(memory.evidence[0]!.eventKey, book.bookId, 'excluded');
+  await checkReview(book.bookId, null);
+  expect(memoryHistory(host(), { itemId: memory.itemId }).versions.map(v => v.state))
+    .toEqual([action === 'freeze' ? 'frozen' : 'inactive', 'active']);
+}, 60_000);
+
+it('does not retry or publish a corrected card after an uncertain Pro response (#1768 S5)', async () => {
+  await curate(true);
+  const queue = store.backgroundLearning.inspect();
+  expect(queue.outcomeUnknown).toBe(1);
+  expect(queue.passStatus?.map(pass => [pass.outcome, pass.automaticRetry])).toEqual([['unknown', false]]);
+  expect(inspectMemory(host(), { bookId: null }).items.length).toBe(0);
+}, 60_000);
