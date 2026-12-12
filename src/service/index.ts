@@ -1,5 +1,6 @@
 import { guidelineClauses, standardsTable, queryExpansion, retrievalRerank } from './fast-role/flash-task-contract.js';
 import { bookFindingsChunk } from './book-findings-wire.js';
+import { isLearningFoundationOperation, LEARNING_OPERATION_UNAVAILABLE } from '../shared/protocol/learning.js';
 import { driveLaunchedLedgerRun } from './analysis/execution.js';
 import { prepareQuickTask } from './quick-tasks.js';
 import { controlOverviewTasks } from './task-overview.js';
@@ -193,6 +194,9 @@ async function dispatch(
   probeBackend: (input: Extract<ServiceRequest, { op: 'probeSearchBackend' }>['input']) => Promise<import('../shared/protocol.js').SearchBackendProbeProjection> = async () => { throw new Error('SEARCH_PROBE_UNAVAILABLE'); },
   refreshModels: (route: import('../shared/protocol.js').ModelServiceRouteId) => Promise<import('../shared/protocol.js').ModelDiscoveryResult> = async () => ({ status: 'failure', code: 'MODEL_DISCOVERY_UNAVAILABLE', reason: '模型列表暂不可用' }),
 ): Promise<ServiceSuccessResponse> {
+  if (isLearningFoundationOperation(request.op)) {
+    throw new StoreErrorClass(LEARNING_OPERATION_UNAVAILABLE, '此操作暂不可用。');
+  }
   // Wait before even the ordinary preflight reads can meet an idle checkpoint's lock.
   if (request.op === 'flushJournalEdit') await store.waitForJournalCheckpoint();
   const analysisProgress = (runRecordId: string) => analysisExecution.progressFor(runRecordId);

@@ -115,8 +115,8 @@ export function convertUpgradeStore(oldPath: string, newPath: string): void {
     const target = new DatabaseSync(newPath);
     try {
       target.exec('PRAGMA foreign_keys=ON; BEGIN IMMEDIATE; PRAGMA defer_foreign_keys=ON');
-      createBaselineSchema(target);
-      const guards = baselineSchemaObjects().filter(obj => lateGuards.has(obj.name));
+      createBaselineSchema(target, 117);
+      const guards = baselineSchemaObjects(117).filter(obj => lateGuards.has(obj.name));
       for (const guard of guards) target.exec(`DROP TRIGGER ${guard.name}`);
       const tables = source.prepare(`SELECT name FROM sqlite_schema WHERE type='table'
         ORDER BY name='import_abandonment_cleanup_intents', name`).all();
@@ -146,7 +146,7 @@ export function verifyUpgradeStore(oldPath: string, newPath: string, recordedUpg
     const target = openPackageStore(newPath);
     try {
       requireUpgradeSource(source);
-      requireBaselineSchema(target);
+      requireBaselineSchema(target, 117);
       check(target.prepare('PRAGMA integrity_check').get()?.integrity_check === 'ok', '数据库完整性');
       check(!target.prepare('PRAGMA foreign_key_check').get(), '数据库引用');
       check(textDigest(source, 'position') === textDigest(target, 'order_key'), '稿件段落顺序与正文');

@@ -37,6 +37,9 @@ import { IMPORTED_SKILL_SCHEMA_SQL, IMPORTED_SKILL_TRIGGER_SQL, IMPORTED_SKILL_U
 import { INLINE_EDITOR_REVISION_SCHEMA_SQL } from './inline-editor-revisions.js';
 import { LEARNING_ELIGIBILITY_SCHEMA_SQL, LEARNING_ELIGIBILITY_TRIGGER_SQL } from './learning-eligibility.js';
 import { EDITORIAL_LEARNING_SCHEMA_SQL, EDITORIAL_LEARNING_TRIGGER_SQL } from './learning/ledger.js';
+import { LEARNING_EVENT_INDEX_SQL, LEARNING_EVENT_SCHEMA_SQL, LEARNING_EVENT_TRIGGER_SQL } from './learning/material-events.js';
+import { BACKGROUND_MEMORY_SCHEMA_SQL, BACKGROUND_MEMORY_TRIGGER_SQL } from './learning/background-memory.js';
+import { FINDING_DIALOGUE_SCHEMA_SQL, FINDING_DIALOGUE_TRIGGER_SQL } from './review/finding-dialogue.js';
 import { SUPERVISION_SCHEMA_SQL, SUPERVISION_TRIGGER_SQL } from './learning/supervision-directives.js';
 import { LIBRARY_MATERIAL_SCHEMA_SQL, LIBRARY_MATERIAL_TRIGGER_SQL } from './library-materials.js';
 import { MAINTENANCE_CASE_SCHEMA_SQL, MAINTENANCE_CASE_TRIGGER_SQL } from './maintenance-cases.js';
@@ -98,7 +101,8 @@ import { WRITING_TASK_SCHEMA_SQL, WRITING_TASK_TRIGGER_SQL } from './writing-tas
  * whole list, so the step and the list can never disagree. Until the R5 storage train lands, every change of the 117 shape is
  * also named in `INTENDED_DELTA` of `tests/unit/baseline-schema.test.ts`.
  */
-export const BASELINE_SCHEMA_REVISION = 117;
+export const BASELINE_SCHEMA_REVISION = 118;
+export type BaselineSchemaRevision = 117 | typeof BASELINE_SCHEMA_REVISION;
 
 type Definitions = Readonly<Record<string, string>>;
 
@@ -157,6 +161,12 @@ const BASELINE_SCHEMA: ReadonlyArray<Definitions> = [
   DATABASE_MERGE_SCHEMA_SQL, DATABASE_MERGE_TRIGGER_SQL,
 ];
 
+const REVISION_118: ReadonlyArray<Definitions> = [
+  LEARNING_EVENT_SCHEMA_SQL, LEARNING_EVENT_INDEX_SQL, LEARNING_EVENT_TRIGGER_SQL,
+  BACKGROUND_MEMORY_SCHEMA_SQL, BACKGROUND_MEMORY_TRIGGER_SQL,
+  FINDING_DIALOGUE_SCHEMA_SQL, FINDING_DIALOGUE_TRIGGER_SQL,
+];
+
 export type SchemaObjectType = 'table' | 'index' | 'trigger';
 
 export interface SchemaObject {
@@ -171,30 +181,59 @@ function objectOf(name: string, sql: string): SchemaObject {
   return { type: /INDEX/i.test(kind[1]!) ? 'index' : /TRIGGER/i.test(kind[1]!) ? 'trigger' : 'table', name, sql };
 }
 
-let objects: ReadonlyArray<SchemaObject> | undefined;
+const objectsByRevision = new Map<BaselineSchemaRevision, ReadonlyArray<SchemaObject>>();
 
 /** The baseline's objects as SQL runs them: tables (the trigram index among them), then indexes, then triggers. */
-export function baselineSchemaObjects(): ReadonlyArray<SchemaObject> {
+export function baselineSchemaObjects(revision: BaselineSchemaRevision = BASELINE_SCHEMA_REVISION): ReadonlyArray<SchemaObject> {
+  const objects = objectsByRevision.get(revision);
   if (objects !== undefined) return objects;
-  const all = BASELINE_SCHEMA.flatMap((definitions) => Object.entries(definitions).map(([name, sql]) => objectOf(name, sql)));
+  const all = schemaObjects(revision === 117 ? BASELINE_SCHEMA : [...BASELINE_SCHEMA, ...REVISION_118]);
   const names = new Set<string>();
   for (const object of all) {
     requireStore(!names.has(object.name), 'SCHEMA_INVALID', `数据库结构定义 ${object.name} 重复。`);
     names.add(object.name);
   }
+  objectsByRevision.set(revision, all);
+  return all;
+}
+
+function schemaObjects(definitions: ReadonlyArray<Definitions>): ReadonlyArray<SchemaObject> {
   const order: Readonly<Record<SchemaObjectType, number>> = { table: 0, index: 1, trigger: 2 };
-  objects = [...all].sort((left, right) => order[left.type] - order[right.type]);
-  return objects;
+  return definitions.flatMap((sql) => Object.entries(sql).map(([name, statement]) => objectOf(name, statement)))
+    .sort((left, right) => order[left.type] - order[right.type]);
 }
 
 /**
- * Build the baseline in an empty database and stamp revision 117. The caller owns the transaction and writes the first
+ * Build the baseline in an empty database and stamp its revision. The caller owns the transaction and writes the first
  * `store_versions` row: a new store gets it at creation, a converted one only at its switch (ADR 0105 §4).
  */
-export function createBaselineSchema(db: DatabaseSync): void {
+export function createBaselineSchema(db: DatabaseSync, revision: BaselineSchemaRevision = BASELINE_SCHEMA_REVISION): void {
   requireStore(db.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get() === undefined, 'SCHEMA_INVALID', '新数据库必须为空。');
-  for (const object of baselineSchemaObjects()) db.exec(object.sql);
-  db.exec(`PRAGMA user_version = ${BASELINE_SCHEMA_REVISION}`);
+  for (const object of baselineSchemaObjects(revision)) db.exec(object.sql);
+  db.exec(`PRAGMA user_version = ${revision}`);
+}
+
+/** Open installs only the new objects. A failed exact check rolls the entire step back. */
+export function upgradeBaselineSchema(db: DatabaseSync, revision: number): void {
+  requireStore(revision === 117 || revision === BASELINE_SCHEMA_REVISION, 'SCHEMA_UNSUPPORTED', '数据库版本不受支持。');
+  if (revision === BASELINE_SCHEMA_REVISION) {
+    requireBaselineSchema(db);
+    return;
+  }
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    // Another opener may have upgraded the database before this connection obtained the write lock.
+    if (db.prepare('PRAGMA user_version').get()?.user_version === 117) {
+      requireBaselineSchema(db, 117);
+      for (const object of schemaObjects(REVISION_118)) db.exec(object.sql);
+      db.exec(`PRAGMA user_version = ${BASELINE_SCHEMA_REVISION}`);
+    }
+    requireBaselineSchema(db);
+    db.exec('COMMIT');
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 type SqlRow = Record<string, SQLOutputValue>;
@@ -205,9 +244,9 @@ type SqlRow = Record<string, SQLOutputValue>;
  * no table, index, trigger or view the baseline does not name. Equal SQL means equal columns, keys, checks and references. The
  * 字表与词表 entries' version is the one reference not declared, so it is checked here, by one seek per version.
  */
-export function requireBaselineSchema(db: DatabaseSync): void {
+export function requireBaselineSchema(db: DatabaseSync, revision: BaselineSchemaRevision = BASELINE_SCHEMA_REVISION): void {
   const expected = new Map<string, string>();
-  for (const object of baselineSchemaObjects()) expected.set(`${object.type}:${object.name}`, canonicalSchemaSql(object.sql));
+  for (const object of baselineSchemaObjects(revision)) expected.set(`${object.type}:${object.name}`, canonicalSchemaSql(object.sql));
   for (const [name, sql] of Object.entries(SEARCH_SHADOW_SCHEMA_SQL)) expected.set(`table:${name}`, canonicalSchemaSql(sql));
   const actual = db.prepare("SELECT type, name, sql FROM sqlite_schema WHERE sql IS NOT NULL").all() as SqlRow[];
   requireStore(actual.length === expected.size, 'SCHEMA_INVALID', '数据库结构与当前版本不一致。');
@@ -232,6 +271,7 @@ export function createStoreAtBaseline(db: DatabaseSync, softwareVersion: string,
     seedPreinstalledProcedures(db);
     seedProductionDocumentCategories(db);
     installPreinstalledStandardTables(db);
+    requireBaselineSchema(db);
     new DataVersionLedger(db).recordOpen({ softwareVersion, dataVersion, schemaRevision: BASELINE_SCHEMA_REVISION });
     requireStore(db.prepare('PRAGMA foreign_key_check').all().length === 0, 'SCHEMA_INVALID', '新数据库的引用校验失败。');
     db.exec('COMMIT');

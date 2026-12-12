@@ -69,6 +69,8 @@ One successor Provider Processing policy (v26) with one active policy set (v18) 
 
 ## 7. The learning agent may ask why
 
+Later precedence: [ADR 0109 §5](0109-learn-editorial-memory-in-the-background.md#5-clauses-amended) governs intake and reason asks for the background learning pipeline.
+
 Within ADR 0094 §3's disclosed learning envelope, the learning agent may **ask the editor for the reason behind a decision** when a reason would make the learning useful — a rejection, a 修改后接受 whose rewrite departs from the suggestion, the same kind of change made repeatedly, or a decision that conflicts with an existing preference. The ask is a short card of options plus an optional free text, nothing preselected, never blocking the review, and the editor sets how often it may appear, down to off. Answers enter learning admission and memory with lineage like every other decision signal. This extends the existing 就地反馈轻问 and the 拒绝 reason card; it adds no new source or egress authority.
 
 ## Clauses amended

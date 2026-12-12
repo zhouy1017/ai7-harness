@@ -19,3 +19,7 @@ Its earlier compatibility cases — the settled report verified against its stor
 > Owner 2026-11-24：本轮作为 0.7.9 交付，0.8.0 待 Owner 额外审阅后再定
 
 To deliberately regenerate it with the historical sources, set `AI7_REGENERATE_REVIEW_071_FIXTURE=1` and run `node tools/generate-review-071-compatibility.mjs` from the checkout root. The generator bundles that commit's source through Git and uses the captured ordinary transport with authored SampleBook answers; it never calls a provider.
+
+## `revision-117-synthetic.zip`
+
+`revision-117-synthetic.zip` contains the SQLite store, data-version marker and synthetic DOCX source object written by the 0.7.9 candidate at `d82591a5da9231634b73ca5fbe03de40163ffad2`. It was created by `EditorialStore.open`, a normal new-Book import from `writeSyntheticDocx`, one empty Book creation and one Book learning exclusion. The generating process closed the store before packaging it. The additive upgrade regression in `tests/service/baseline-open.test.ts` compares every pre-existing table across the step and opens a separate copy via the normal startup path.

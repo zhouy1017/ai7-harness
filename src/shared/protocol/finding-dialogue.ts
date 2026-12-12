@@ -1,0 +1,74 @@
+import type { BaselineAnalysisExecutionBindingProjection } from './analysis-plan.js';
+
+export interface ReviewFindingIdentity {
+  readonly reviewRunId: string;
+  readonly findingId: string;
+}
+
+interface ReviewFindingDialogueTurnBase extends ReviewFindingIdentity {
+  readonly turnId: string;
+  readonly ordinal: number;
+  readonly clientCommandId: string;
+  readonly basedOnRevisionId: string | null;
+  readonly binding: BaselineAnalysisExecutionBindingProjection;
+  readonly question: string;
+  readonly recordedAt: string;
+}
+
+export type ReviewFindingDialogueTurn = ReviewFindingDialogueTurnBase & (
+  { readonly outcome: 'explanation' | 'revision'; readonly answer: string } |
+  { readonly outcome: 'outcome-unknown'; readonly answer: null }
+);
+
+export interface ReviewFindingRevision extends ReviewFindingIdentity {
+  readonly revisionId: string;
+  readonly ordinal: number;
+  readonly turnId: string;
+  readonly previousRevisionId: string | null;
+  readonly observation: string;
+  readonly replacement: string | null;
+  readonly recordedAt: string;
+}
+
+export interface ReviewFindingAdoption extends ReviewFindingIdentity {
+  /** null identifies the original finding. */
+  readonly revisionId: string | null;
+  readonly effectId: string;
+  readonly recordedAt: string;
+}
+
+export type ReviewFindingFeedbackTarget =
+  | { readonly kind: 'turn'; readonly turnId: string }
+  | { readonly kind: 'revision'; readonly revisionId: string };
+
+export interface ReviewFindingDialogueProjection {
+  readonly finding: ReviewFindingIdentity;
+  readonly turns: readonly ReviewFindingDialogueTurn[];
+  readonly revisions: readonly ReviewFindingRevision[];
+  readonly adoption: ReviewFindingAdoption | null;
+  readonly rememberedTarget: ReviewFindingFeedbackTarget | null;
+  readonly nextTurnOrdinal: number | null;
+}
+
+export interface FindingDialogueOperations {
+  inspectReviewFindingDialogue: {
+    input: ReviewFindingIdentity & { afterTurnOrdinal?: number };
+    output: ReviewFindingDialogueProjection;
+  };
+  followUpReviewFinding: {
+    input: ReviewFindingIdentity & { clientCommandId: string; question: string; basedOnRevisionId: string | null };
+    output: ReviewFindingDialogueProjection;
+  };
+  adoptReviewFindingRevision: {
+    input: ReviewFindingIdentity & { clientCommandId: string; revisionId: string | null };
+    output: ReviewFindingAdoption;
+  };
+  rememberReviewFindingFeedback: {
+    input: ReviewFindingIdentity & { target: ReviewFindingFeedbackTarget };
+    output: { state: 'recorded' | 'already-recorded' | 'ineligible'; target: ReviewFindingFeedbackTarget };
+  };
+}
+
+export const FINDING_DIALOGUE_OPERATIONS = [
+  'inspectReviewFindingDialogue', 'followUpReviewFinding', 'adoptReviewFindingRevision', 'rememberReviewFindingFeedback',
+] as const satisfies readonly (keyof FindingDialogueOperations)[];

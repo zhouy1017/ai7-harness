@@ -42,6 +42,8 @@ decides: the 2×2 four-role architecture (Foreground Pro, Foreground Flash, Unde
 
 ### 1 · The 2×2 Model Role matrix: Foreground / Underlying × Pro / Flash
 
+Later precedence: [ADR 0109 §5](0109-learn-editorial-memory-in-the-background.md#5-clauses-amended) specifies the background learning contracts and the binding of review-finding follow-ups in §§1–3.
+
 AI7 replaces the four legacy role labels with an orthogonal 2×2 matrix defined along two axes:
 - **Interaction Layer (`前台 Foreground` vs `底层 Underlying`):** whether the model's output is presented directly to the editor as editorial prose, dialogue or reports (`前台`), or runs behind the scenes as system/background processing, autonomous rule synthesis, formatting or retrieval support (`底层`).
 - **Capability Tier (`Pro` vs `Flash`):** whether the task requires deep multi-constraint reasoning, cross-sample abstraction and long-form judgement (`Pro`), or low-latency interaction / bounded structured transformation within a lightweight model's capability (`Flash`). **`Pro` and `Flash` describe capability tiers only, never a specific vendor's model branding.**

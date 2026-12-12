@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { BASELINE_SCHEMA_REVISION, createBaselineSchema, requireBaselineSchema } from '../../src/service/baseline-schema.js';
+import { BASELINE_SCHEMA_REVISION, createBaselineSchema, requireBaselineSchema, type BaselineSchemaRevision } from '../../src/service/baseline-schema.js';
 import { canonicalSchemaSql } from '../../src/service/manuscript/bounded-kernel.js';
 import { LATEST_SCHEMA_VERSION } from '../../src/service/task-authorization.js';
 // @ts-expect-error the dump tool is plain JavaScript
@@ -78,9 +78,9 @@ const INTENDED_DELTA: ReadonlyArray<{ readonly object: string; readonly change: 
 
 const reference = JSON.parse(readFileSync('tests/fixtures/database/revision-116-schema.json', 'utf8')) as { userVersion: number; rows: DumpRow[] };
 
-function baseline(): DatabaseSync {
+function baseline(revision: BaselineSchemaRevision = BASELINE_SCHEMA_REVISION): DatabaseSync {
   const db = new DatabaseSync(':memory:');
-  createBaselineSchema(db);
+  createBaselineSchema(db, revision);
   return db;
 }
 
@@ -88,12 +88,12 @@ function dump(db: DatabaseSync): DumpRow[] {
   return db.prepare('SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name').all() as unknown as DumpRow[];
 }
 
-describe('storage baseline (revision 117)', () => {
+describe('storage baseline', () => {
   it('is the shape of a store migrated to revision 116, apart from the revision, the helper-written trigger text and INTENDED_DELTA', () => {
-    const db = baseline();
+    const db = baseline(117);
     try {
       expect(reference.userVersion).toBe(116);
-      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(BASELINE_SCHEMA_REVISION);
+      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(117);
       const key = (row: DumpRow): string => `${row.type}:${row.name}`;
       const actual = new Map(dump(db).map((row) => [key(row), row]));
       const expected = new Map(reference.rows.map((row) => [key(row), row]));
@@ -117,13 +117,12 @@ describe('storage baseline (revision 117)', () => {
     }
   });
 
-  it('is exactly the committed revision-117 dump, and 117 has one value wherever it is used', () => {
-    const db = baseline();
+  it('keeps the committed revision-117 shape used by the Data Version 1 converter', () => {
+    const db = baseline(117);
     try {
       const text = schemaDumpText(db) as string;
       if (process.env.AI7_REGENERATE_BASELINE_SCHEMA === '1') writeFileSync('tests/fixtures/database/revision-117-schema.json', text);
       expect(text).toBe(readFileSync('tests/fixtures/database/revision-117-schema.json', 'utf8'));
-      expect(BASELINE_SCHEMA_REVISION).toBe(LATEST_SCHEMA_VERSION);
     } finally {
       db.close();
     }
@@ -131,7 +130,7 @@ describe('storage baseline (revision 117)', () => {
 
   // 408 at revision 116; R5-F2c drops the vector table and its two ledger triggers (Commander decision, 2026-11-21).
   it('keeps 406 RAISE(ABORT) triggers: 380 append-only ledger, 12 insert-time guards, 14 import abandonment-cleanup', () => {
-    const db = baseline();
+    const db = baseline(117);
     try {
       const kinds = { ledger: 0, guard: 0, cleanup: 0 };
       for (const row of dump(db).filter((entry) => entry.type === 'trigger')) {
@@ -143,6 +142,26 @@ describe('storage baseline (revision 117)', () => {
       expect(kinds).toEqual({ ledger: 380, guard: 12, cleanup: 14 });
     } finally {
       db.close();
+    }
+  });
+
+  it('adds the learning and finding dialogue relations without changing existing schema objects', () => {
+    const db = baseline();
+    const previous = baseline(117);
+    try {
+      const oldObjects = dump(previous);
+      const oldNames = new Set(oldObjects.map(row => row.name));
+      const current = dump(db);
+      expect(current.filter(row => oldNames.has(row.name))).toEqual(oldObjects);
+      expect(current.filter(row => row.type === 'table' && !oldNames.has(row.name)).map(row => row.name)).toEqual([
+        'background_memory_evidence', 'background_memory_versions', 'learning_material_event_processing',
+        'learning_material_event_versions', 'learning_material_events', 'learning_synthesis_events',
+        'review_finding_adoptions', 'review_finding_dialogue_turns', 'review_finding_revisions',
+      ]);
+      expect(BASELINE_SCHEMA_REVISION).toBe(LATEST_SCHEMA_VERSION);
+    } finally {
+      db.close();
+      previous.close();
     }
   });
 
