@@ -1,0 +1,159 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { createBaselineSchema } from '../../src/service/baseline-schema.js';
+import { ImportedSkillExecution } from '../../src/service/imported-skill-execution.js';
+import { acquireSkillFiles } from '../../src/service/imported-skills.js';
+import { SkillAuthoring, type SkillDraftKey } from '../../src/service/skill-authoring.js';
+
+const entries = (body = 'Check style.') => [
+  { path: 'SKILL.md', text: '---\nname: synthetic-check\ndescription: Synthetic check.\n---\nRead [style](style.md).' },
+  { path: 'style.md', text: body },
+];
+function external(body?: string) {
+  const source = 'github.com/synthetic/example';
+  const files = entries(body).map(({ path, text }) => ({ path, bytes: Buffer.from(text) }));
+  return acquireSkillFiles({ source, files, origin: { kind: 'github', repository: 'synthetic/example', directory: '',
+    commit: (body ? 'b' : 'a').repeat(40), digest: acquireSkillFiles({ source, files }).contentSha256, gaps: [] } });
+}
+const grant = { mode: 'automatic', scope: { kind: 'all-books' }, acceptedOmissions: [] } as const;
+let folder: string;
+let db: DatabaseSync;
+let author: SkillAuthoring;
+let use: ImportedSkillExecution;
+function open() {
+  db = new DatabaseSync(join(folder, 'synthetic.db'));
+  author = new SkillAuthoring(db);
+  use = new ImportedSkillExecution(db, author.skills, taskId => ({ taskId, bookId: 'synthetic', tools: [], requestedSkillIds: [], excludedSkillIds: [] }));
+}
+beforeEach(() => {
+  folder = mkdtempSync(join(tmpdir(), 'skill-draft-'));
+  open();
+  db.exec('BEGIN');
+  createBaselineSchema(db);
+  db.exec('COMMIT');
+});
+afterEach(() => { db.close(); rmSync(folder, { recursive: true }); });
+const save = (draft: SkillDraftKey) => author.confirm(draft, author.preview(draft, grant).reviewDigest, grant);
+
+it('restores immutable translated drafts across reopen and binds confirmation to content and permissions', () => {
+  const memories = [{ memoryId: randomUUID(), version: 3 }];
+  const first = author.start({ entries: entries(), memories });
+  const review = author.preview(first, grant);
+  const second = author.revise(first, 'translate', entries('核对体例。'));
+  expect(() => author.confirm(first, review.reviewDigest, grant)).toThrow();
+  expect(author.skills.inspect(null, null).skills).toEqual([]);
+  expect(use.pin('task', first.draftId)).toMatchObject({ ok: false });
+  db.close();
+  open();
+  expect(author.pending()).toEqual([second]);
+  expect(author.compare(second, 1)).toContainEqual(expect.objectContaining({ path: 'style.md', change: 'upstream' }));
+  const restored = author.restore(second, 1);
+  expect(restored).toMatchObject({ version: 3, digest: first.digest, memories });
+  expect(author.inspect(second)).toEqual(second);
+  expect(() => author.confirm(restored, author.preview(restored).reviewDigest, grant)).toThrow();
+  const invalid = { ...grant, scope: { kind: 'books', bookIds: [] } } as const;
+  expect(() => author.confirm(restored, author.preview(restored, invalid).reviewDigest, invalid)).toThrow();
+  expect(author.skills.inspect(null, null).skills).toEqual([]);
+  const { revision, status } = save(restored);
+  expect(status.state).toBe('active');
+  expect(author.exportEntries(revision.revisionId)).toEqual(entries());
+  expect(author.pending()).toEqual([]);
+  expect(() => save(restored)).toThrow();
+});
+
+it('separates identical local bytes, leaves enabled revisions untouched on cancel and refuses stale selections and grants', () => {
+  const base = author.skills.keep(external());
+  const copy = author.start({ source: { kind: 'copy', revisionId: base.revisionId } });
+  const { revision } = save(copy);
+  expect(revision.snapshotSha256).toBe(base.snapshotSha256);
+  expect(revision.skillId).not.toBe(base.skillId);
+  expect(author.skills.keep(external()).revisionId).toBe(base.revisionId);
+  expect(use.pin('task', base.skillId)).toMatchObject({ ok: false });
+  const source = { kind: 'edit', revisionId: revision.revisionId } as const;
+  const cancelled = author.start({ source, entries: entries('Cancelled') });
+  author.discard(cancelled);
+  expect(() => save(cancelled)).toThrow();
+  expect(use.pin('task', revision.skillId)).toMatchObject({ ok: true });
+  const edit = author.start({ source, entries: entries('Edited') });
+  const stale = author.preview(edit, grant);
+  use.withdraw(revision.skillId);
+  expect(() => author.confirm(edit, stale.reviewDigest, grant)).toThrow();
+  const other = author.start({ source });
+  const changed = save(edit);
+  expect(changed.revision.ordinal).toBe(2);
+  expect(() => save(other)).toThrow();
+  author.updates.rollback(revision.skillId, revision.revisionId);
+  expect(() => save(other)).toThrow();
+  expect(use.pin('task', revision.skillId)).toMatchObject({ ok: false });
+});
+
+it('compares all three versions and adopts only an explicitly resolved conflict', () => {
+  const base = author.skills.keep(external());
+  const draft = author.start({ source: { kind: 'edit', revisionId: base.revisionId }, entries: entries('Local') });
+  const { revision } = save(draft);
+  expect(revision.snapshotId).toBe(base.snapshotId);
+  const { candidate } = author.updates.keep(base.skillId, external('New upstream'), randomUUID());
+  const id = candidate!.candidateId;
+  const review = author.compareUpdate(id);
+  expect(review.original.origin?.commit).toBe('a'.repeat(40));
+  expect(review.local.workingSha256).toBe(draft.digest);
+  expect(review.upstream.origin?.commit).toBe('b'.repeat(40));
+  expect(review.candidate.conflicts).toEqual(['style.md']);
+  expect(() => author.resolveUpdate(id, review.reviewDigest, candidate!.acceptItems, [])).toThrow();
+  const adopted = author.resolveUpdate(id, review.reviewDigest, candidate!.acceptItems, [{ path: 'style.md', choice: 'local' }]);
+  const current = author.skills.revision(adopted.adoptedRevisionId!);
+  expect(current.workingSha256).toBe(draft.digest);
+  expect(current.snapshotSha256).toBe(review.upstream.contentSha256);
+  expect(use.pin('task', base.skillId)).toMatchObject({ ok: false });
+});
+
+it('retires across restart, withdraws pinned use, blocks regrant, rollback, update and reimport, and retains audit', () => {
+  const base = author.skills.keep(external());
+  const { skillId } = base;
+  const { revision } = save(author.start({ source: { kind: 'edit', revisionId: base.revisionId } }));
+  const pin = use.pin('task', skillId);
+  if (!pin.ok) throw new Error(pin.code);
+  const pending = author.start({ source: { kind: 'edit', revisionId: revision.revisionId } });
+  const stale = author.previewRetirement(skillId);
+  const revised = author.revise(pending, 'revise', entries('Unconfirmed'));
+  expect(() => author.retire(skillId, stale.reviewDigest)).toThrow();
+  const shown = author.previewRetirement(skillId);
+  db.exec("CREATE TEMP TRIGGER interrupted BEFORE INSERT ON imported_skill_retirements BEGIN SELECT RAISE(ABORT, 'interrupted'); END");
+  expect(() => author.retire(skillId, shown.reviewDigest)).toThrow('interrupted');
+  expect(author.pending()).toEqual([revised]);
+  expect(use.pin('task', skillId)).toMatchObject({ ok: true });
+  db.exec('DROP TRIGGER interrupted');
+  author.retire(skillId, shown.reviewDigest);
+  db.close();
+  open();
+  expect(use.loadInstructions(pin.pin)).toMatchObject({ ok: false });
+  expect(use.pin('task', skillId)).toMatchObject({ ok: false });
+  expect(author.skills.inspect(null, null).skills).toEqual([]);
+  expect(author.skills.history(skillId)).toHaveLength(2);
+  expect(author.skills.revision(base.revisionId)).toEqual(base);
+  expect(author.pending()).toEqual([]);
+  expect(author.provenance(revision.revisionId)).toMatchObject({ retirement: { skillId }, draft: { change: 'edit' } });
+  expect(() => save(revised)).toThrow();
+  expect(() => author.exportEntries(base.revisionId)).toThrow();
+  expect(() => author.updates.rollback(skillId, base.revisionId)).toThrow();
+  expect(() => author.updates.keep(skillId, external('new'), randomUUID())).toThrow();
+  expect(() => author.skills.keep(external())).toThrow();
+  expect(() => use.optIn({ ...use.preview(skillId), ...grant })).toThrow('SKILL_RETIRED');
+});
+
+it.each(['../escape.md', 'C:/x.txt', 'NUL.txt', 'run.js', 'run.key.txt', 'STYLE.md'])('refuses unsafe or duplicate member %s', path => {
+  expect(() => author.start({ entries: [...entries(), { path, text: 'Synthetic' }] })).toThrow();
+  expect(author.pending()).toEqual([]);
+});
+
+it('rejects missing core resources at confirmation and unsafe text at admission', () => {
+  const draft = author.start({ entries: [entries()[0]!] });
+  expect(author.preview(draft).compatibility.verdict).not.toBe('compatible');
+  expect(() => save(draft)).toThrow();
+  expect(() => author.start({ entries: entries('\0') })).toThrow();
+  expect(() => author.start({ entries: entries('a'.repeat(100000)) })).toThrow();
+});

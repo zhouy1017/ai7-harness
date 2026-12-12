@@ -129,6 +129,7 @@ export class ImportedSkillUpdates {
 
   #base(skillId: string): ImportedSkillRevisionProjection {
     requireSkill(typeof skillId === 'string' && UUID_PATTERN.test(skillId), 'IMPORTED_SKILL_INVALID', 'Skill 标识无效。');
+    this.skills.requireLive(skillId);
     return this.skills.revision(this.skills.currentRevisionId(skillId));
   }
 
@@ -278,6 +279,7 @@ export class ImportedSkillUpdates {
   #adopt(candidateId: string, by: Adopter, input: { reviewDigest: string; acceptItems: readonly string[]; upstreamPaths: readonly string[] } | null): Candidate {
     const candidate = this.#read(candidateId);
     const { record, created } = candidate;
+    this.skills.requireLive(record.skillId);
     requireSkill(candidate.status === 'open', 'IMPORTED_SKILL_UPDATE_RESOLVED', '这个更新已经处理过了。');
     requireSkill(!candidate.stale, 'IMPORTED_SKILL_UPDATE_STALE', '这个 Skill 已经换了修订，这个更新不再对得上；请重新检查更新。');
     let upstream = new Set<string>();
@@ -319,6 +321,7 @@ export class ImportedSkillUpdates {
   dismiss(candidateId: string): ImportedSkillUpdateCandidateProjection {
     return this.skills.transaction(() => {
       const candidate = this.#read(candidateId);
+      this.skills.requireLive(candidate.record.skillId);
       requireSkill(candidate.status === 'open', 'IMPORTED_SKILL_UPDATE_RESOLVED', '这个更新已经处理过了。');
       this.#resolve(candidate, 'dismissed', { kind: 'editor' }, null, [], []);
       return this.#projection(this.#read(candidateId));
