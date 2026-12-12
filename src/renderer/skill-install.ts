@@ -328,7 +328,7 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
       notice = { tone: 'info', text: `${given ? SKILL_LABEL_STATUS.shown : answer.usage === undefined ? SKILL_LABEL_STATUS.nothing : SKILL_LABEL_STATUS.none}${usage}` };
       setStatus(given ? SKILL_LABEL_STATUS.shown : SKILL_LABEL_STATUS.none);
     } else {
-      const unknown = answer.status === 'not-answered' && answer.outcomeUnknown ? ` ${SKILL_TALK_RESULT.unknown}` : '';
+      const unknown = answer.status === 'unusable-answer' || answer.outcomeUnknown !== true ? '' : ` ${answer.status === 'cancelled' ? SKILL_TALK_RESULT.cancelledUnknown : SKILL_TALK_RESULT.unknown}`;
       notice = { tone: answer.status === 'cancelled' ? 'info' : 'problem', text: `${answer.message}${unknown} ${SKILL_LABEL_STATUS.installStands}${usage}` };
       if (answer.status === 'cancelled') setStatus(answer.message); else setStatus(answer.message, 'error');
     }

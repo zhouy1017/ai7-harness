@@ -54,6 +54,8 @@ interface Said {
   readonly unfinished?: readonly string[];
   readonly notes?: readonly string[];
   readonly usage?: Usage;
+  /** The request may have been sent and counted although nothing usable came back. */
+  readonly unknown?: boolean;
 }
 interface Pending { readonly request: SkillWritingRequest; readonly disclosure: SkillWritingDisclosure & { readonly reviewDigest: string }; readonly name: string | null }
 
@@ -167,7 +169,7 @@ export function mountSkillConversation(options: SkillConversationOptions): Skill
   async function refused(error: unknown, sent: boolean): Promise<void> {
     const code = rendererErrorCode(error);
     const text = errorMessage(error, '没能完成这一步。');
-    if (sent && code?.startsWith('SKILL_') !== true) { say({ status: 'lost', tone: 'problem', lines: [text, SKILL_TALK_RESULT.lost, SKILL_TALK_RESULT.kept] }); return; }
+    if (sent && code?.startsWith('SKILL_') !== true) { say({ status: 'lost', tone: 'problem', lines: [text, SKILL_TALK_RESULT.lost, SKILL_TALK_RESULT.kept], unknown: true }); return; }
     const after: string[] = [SKILL_TALK_RESULT.refused];
     if (code === 'SKILL_LEARNED_TEXT_WITHHELD') after.push(SKILL_TALK_WITHHELD_NEXT);
     if (code === 'SKILL_DRAFT_STALE') { await options.stale().catch(() => undefined); after.push(SKILL_TALK_RESULT.stale); }
@@ -286,15 +288,16 @@ export function mountSkillConversation(options: SkillConversationOptions): Skill
       await options.stale().catch(() => undefined);
       say({ status: result.status, tone: 'problem', lines: [result.message, SKILL_TALK_RESULT.stale, kept], usage });
     } else if (result.status === 'cancelled') {
-      say({ status: result.status, tone: 'info', lines: [result.message, kept], usage }); setStatus(result.message);
+      const unknown = result.outcomeUnknown === true;
+      say({ status: result.status, tone: 'info', lines: [result.message, ...(unknown ? [SKILL_TALK_RESULT.cancelledUnknown] : []), kept], usage, unknown }); setStatus(result.message);
     } else if (result.status === 'not-answered') {
-      say({ status: result.outcomeUnknown ? 'unknown' : result.status, tone: 'problem', lines: [result.message, result.outcomeUnknown ? SKILL_TALK_RESULT.unknown : SKILL_TALK_RESULT.notSent, kept], usage });
+      say({ status: result.status, tone: 'problem', lines: [result.message, result.outcomeUnknown ? SKILL_TALK_RESULT.unknown : SKILL_TALK_RESULT.notSent, kept], usage, unknown: result.outcomeUnknown });
     } else say({ status: result.status, tone: 'problem', lines: [result.message, SKILL_TALK_RESULT.notSent, kept], usage });
   }
 
   function saidNode(shownSaid: Said): HTMLElement {
     const node = el('div', shownSaid.tone === 'problem' ? 'attention-note skill-conversation-said' : 'field-note skill-conversation-said');
-    node.dataset['skillConversationSaid'] = shownSaid.status; node.setAttribute('role', shownSaid.tone === 'problem' ? 'alert' : 'status');
+    node.dataset['skillConversationSaid'] = shownSaid.status; node.dataset['skillConversationUnknown'] = String(shownSaid.unknown === true); node.setAttribute('role', shownSaid.tone === 'problem' ? 'alert' : 'status');
     for (const line of shownSaid.lines) node.append(el('p', undefined, line));
     if (shownSaid.quoted !== undefined) node.append(el('p', undefined, shownSaid.quoted.label), quote(shownSaid.quoted.text, 'model'));
     if ((shownSaid.unfinished ?? []).length > 0) node.append(el('p', undefined, SKILL_TALK_RESULT.unfinished), lines('skill-findings skill-upstream-text', shownSaid.unfinished!));
@@ -306,7 +309,7 @@ export function mountSkillConversation(options: SkillConversationOptions): Skill
   function disclosureNode({ request, disclosure, name }: Pending): HTMLElement {
     const section = el('section', 'skill-conversation-disclosure'); section.dataset['skillConversationDisclosure'] = disclosure.task;
     const title = el('h5', undefined, SKILL_TALK_DISCLOSURE.heading); title.tabIndex = -1;
-    const target = el('p', 'skill-conversation-target-line', skillTalkTargetLine(request, name)); target.dataset['skillConversationTarget'] = request.target.kind;
+    const target = el('p', 'skill-conversation-target-line', skillTalkTargetLine(request, name)); target.dataset['skillConversationWrites'] = request.target.kind;
     section.append(title, target, el('h6', undefined, SKILL_TALK_DISCLOSURE.leaving));
     const part = (label: string, text: string, mark: string): void => { section.append(el('p', 'field-note', label), quote(text, mark)); };
     if (request.task === 'write' && request.answers !== undefined) {

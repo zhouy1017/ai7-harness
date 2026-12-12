@@ -9,7 +9,7 @@ export const SKILL_TALK_HEADING = '用自己的话写技能、改技能';
 export const SKILL_TALK_FIELD = '想让 AI7 做什么';
 export const SKILL_TALK_ANSWER_FIELD = '你的回答';
 export const SKILL_TALK_EXAMPLE = '例如：新写一个核对参考文献格式的技能，用于学术类图书。也可以说「把第二步改得更具体」「翻译成中文」「检查更新」「回退到上一版」。输入时不会发送任何内容。';
-export const SKILL_TALK_EXTRAS = { summary: '补充要求（可不填）', output: '结果要写成什么样', constraints: '必须遵守的要求（每行一条）' } as const;
+export const SKILL_TALK_EXTRAS = { summary: '还可以补充结果格式和必须遵守的要求', output: '结果要写成什么样', constraints: '必须遵守的要求（每行一条）' } as const;
 export const SKILL_TALK_ACTIONS = {
   proceed: '继续', dropQuestion: '不回答，改写要求', send: '发送并生成草稿', discard: '不发送', cancel: '取消', reselect: '按所选文件重新核对',
   openDraft: '查看草稿并保存…', manual: '不用模型，自己写…', openSkill: '在技能库查看',
@@ -85,6 +85,7 @@ export const SKILL_TALK_RESULT = {
   answerHint: '在上面写下回答，再按「继续」；发送前仍会先让你核对。',
   notSent: 'AI7 不会自己再发一次。要再试，请重新按「继续」。',
   unknown: '这次请求可能已经发出并计入用量，但没有收到可用的回答。AI7 不会自己重发；要不要再发一次由你决定。',
+  cancelledUnknown: '取消时这次请求可能已经发出并计入用量。AI7 不会自己重发；要不要再发一次由你决定。',
   lost: '没有收到回答，不能确定这次请求是否已经发出。没有写入任何草稿。AI7 不会自己重发；要不要再发一次由你决定。',
   refused: '没有发送任何内容。', kept: '你写的要求还在上面，可以修改后再试。', stale: '下面已是最新内容，请查看后重新按「继续」。',
 } as const;
