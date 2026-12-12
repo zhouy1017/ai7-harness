@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type {
-  LearningEventIdentity, LearningEventObservation, LearningEventProcessingEntry, LearningEventVersion, LearningMaterialEvent, LearningOriginalReference,
+  LearningEventIdentity, LearningEventObservation, LearningEventProcessingEntry, LearningEventVersion, LearningEventVersionReference,
+  LearningMaterialEvent, LearningOriginalReference,
 } from '../../shared/protocol/learning.js';
 import { canonicalJson, sha256Hex } from '../analysis/canonical.js';
 import { appendOnly } from '../append-only.js';
@@ -98,13 +99,16 @@ function observationOf(input: LearningEventObservation): LearningEventObservatio
     requireReference(materialKey.length > 0 && materialKey.length <= 160 && DIGEST.test(materialDigest));
     return { materialKey, materialDigest };
   });
-  const originals = input.originals.map(originalOf);
-  requireReference(originals.length > 0);
+  const stated = input.originals.map(originalOf);
+  requireReference(stated.length > 0);
   requireReference(finalDecision === null || ['accepted', 'accepted-with-edit', 'rejected', 'ignored'].includes(finalDecision.kind));
+  const decision = finalDecision === null ? null : { kind: finalDecision.kind, decision: originalOf(finalDecision.decision),
+    reason: finalDecision.reason === null ? null : originalOf(finalDecision.reason) };
+  // The decision is an original too, whether or not the writer named it twice, so every writer says the same thing about it.
+  const decided = decision === null ? [] : [decision.decision, ...(decision.reason === null || sameReference(decision.reason, decision.decision) ? [] : [decision.reason])];
   return {
-    materials, originals,
-    finalDecision: finalDecision === null ? null : { kind: finalDecision.kind, decision: originalOf(finalDecision.decision),
-      reason: finalDecision.reason === null ? null : originalOf(finalDecision.reason) },
+    materials, finalDecision: decision,
+    originals: [...stated, ...decided.filter((ref) => !stated.some((entry) => sameReference(entry, ref)))],
     explicitIntent: intentOf(explicitIntent),
   };
 }
@@ -154,49 +158,196 @@ export function readLearningEventProcessing(db: DatabaseSync, eventKey: string, 
     synthesisRunId: row.synthesis_run_id as string | null, recordedAt: String(row.recorded_at) };
 }
 
+/** What the current switch, Book exclusion and Learning Eligibility decisions say about these exact materials. */
+function admissionOf(db: DatabaseSync, bookId: string, materials: LearningEventObservation['materials'],
+  controls = new EditorialLearningLedger(db).wordImportControlPins(bookId)):
+  { admission: LearningEventVersion['admission'] } | { reason: 'disabled' | 'book-excluded' | 'material-excluded' | 'material-deferred' } {
+  if (!controls.global.enabled) return { reason: 'disabled' };
+  if (controls.book.excluded) return { reason: 'book-excluded' };
+  const eligibility = new LearningEligibilityLedger(db);
+  const decisions = materials.map(({ materialKey }) => eligibility.history(bookId, materialKey).at(-1));
+  if (decisions.some((decision) => decision?.choice === 'excluded')) return { reason: 'material-excluded' };
+  // A decision binds the exact material it was made on, so a changed material waits to be decided again.
+  if (decisions.some((decision, index) => decision !== undefined &&
+      (decision.choice === 'deferred' || decision.materialDigest !== materials[index]!.materialDigest))) return { reason: 'material-deferred' };
+  // 学习准入 lists the decision on a finding, never the finding itself.
+  const decidable = decisions.filter((_, index) => !materials[index]!.materialKey.startsWith('review-finding:'));
+  return { admission: { controls, decisionIds: decisions.flatMap((decision) => decision === undefined ? [] : [decision.decisionId]),
+    scope: decidable.length > 0 && decidable.every((decision) => decision?.choice === 'house') ? 'house' : 'book' } };
+}
+
+/** Append-only: each state is a new entry on one exact version. */
+export function appendLearningEventState(db: DatabaseSync, ref: LearningEventVersionReference,
+  state: LearningEventProcessingEntry['state'], synthesisRunId: string | null, recordedAt: string): void {
+  db.prepare(`INSERT INTO learning_material_event_processing SELECT ?, ?, coalesce(max(sequence), 0) + 1, ?, ?, ?
+    FROM learning_material_event_processing WHERE event_key = ? AND version = ?`)
+    .run(ref.eventKey, ref.version, state, synthesisRunId, recordedAt, ref.eventKey, ref.version);
+}
+
+type ObservationBody = LearningEventObservation & Pick<LearningEventVersion, 'admission' | 'recordedAt'>;
+function appendVersion(db: DatabaseSync, eventKey: string, previous: number, body: ObservationBody,
+  state: LearningEventProcessingEntry['state'], synthesisRunId: string | null = null): LearningEventVersion {
+  const version: LearningEventVersion = { ...body, eventKey, version: previous + 1 };
+  db.prepare('INSERT INTO learning_material_event_versions VALUES (?, ?, ?, ?, ?)')
+    .run(eventKey, version.version, previous === 0 ? null : previous, version.recordedAt, canonicalJson(version));
+  appendLearningEventState(db, version, state, synthesisRunId, version.recordedAt);
+  return version;
+}
+
+/** A finding's dialogue is stated whole each time, so the turns it no longer names are gone: an answer replaces its own sending marker. */
+const isDialogue = ({ kind }: LearningOriginalReference): boolean => kind === 'finding-turn' || kind === 'finding-revision';
+/** The record of one decision. A later decision on the same source replaces it and leaves the dialogue in place. */
+const isDecisionMaterial = ({ materialKey }: { readonly materialKey: string }): boolean => /^(?:proposal-decision|review-disposition):/u.test(materialKey);
+const sameReference = (a: LearningOriginalReference, b: LearningOriginalReference): boolean => a.kind === b.kind && a.id === b.id;
+
+/** The earlier observation without its final decision, the decision's own reason and any instruction quoted from that reason. */
+function withoutDecision(observation: LearningEventObservation): LearningEventObservation {
+  const { finalDecision, explicitIntent } = observation;
+  if (finalDecision === null) return observation;
+  const gone = [finalDecision.decision, ...(finalDecision.reason === null ? [] : [finalDecision.reason])];
+  return { originals: observation.originals.filter((ref) => !gone.some((entry) => sameReference(entry, ref))),
+    materials: observation.materials.filter((material) => !isDecisionMaterial(material)), finalDecision: null,
+    explicitIntent: explicitIntent?.kind === 'editor-words' && gone.some((entry) => sameReference(entry, explicitIntent.source)) ? null : explicitIntent };
+}
+
+/**
+ * One source stays one event. A null decision or instruction adds nothing; a new decision replaces the earlier one, and a button
+ * keeps its exact target until the editor presses it on another.
+ */
+function mergeObservation(before: LearningEventObservation, next: LearningEventObservation): LearningEventObservation {
+  const kept = next.finalDecision !== null && next.materials.some(isDecisionMaterial) ? withoutDecision(before) : before;
+  const restated = next.originals.some(isDialogue);
+  return {
+    originals: [...kept.originals.filter((ref) => !(restated && isDialogue(ref)) && !next.originals.some((entry) => sameReference(entry, ref))), ...next.originals],
+    materials: [...kept.materials.filter((material) => !next.materials.some((entry) => entry.materialKey === material.materialKey)), ...next.materials],
+    finalDecision: next.finalDecision ?? kept.finalDecision,
+    explicitIntent: next.explicitIntent === null || kept.explicitIntent?.kind === 'button' && next.explicitIntent.kind !== 'button'
+      ? kept.explicitIntent : next.explicitIntent,
+  };
+}
+
+/** Everything an observation says, in no particular order of its references. */
+function observationKey({ originals, materials, finalDecision, explicitIntent }: LearningEventObservation): string {
+  return canonicalJson({ originals: originals.map((ref) => canonicalJson(ref)).sort(), materials: materials.map((ref) => canonicalJson(ref)).sort(),
+    finalDecision, explicitIntent });
+}
+
+/** A card's feedback is a complete sample only after the final decision; a button queues its instruction once before that. */
+function intakeState(identity: LearningEventIdentity, next: LearningEventObservation,
+  before: { version: LearningEventObservation; state: LearningEventProcessingEntry['state'] } | null): 'incomplete' | 'queued' {
+  if (identity.kind !== 'review-finding' || next.finalDecision !== null) return 'queued';
+  if (next.explicitIntent?.kind !== 'button') return 'incomplete';
+  return before === null || before.state === 'queued' || canonicalJson(before.version.explicitIntent) !== canonicalJson(next.explicitIntent)
+    ? 'queued' : 'incomplete';
+}
+
+/** An earlier version whose transmission result is unknown holds its successors: sending one would send that material again. */
+function hasUnknownOutcome(db: DatabaseSync, eventKey: string): boolean {
+  return db.prepare(`SELECT 1 FROM learning_material_event_processing p WHERE event_key = ? AND state = 'outcome-unknown'
+    AND NOT EXISTS (SELECT 1 FROM learning_material_event_processing later
+      WHERE later.event_key = p.event_key AND later.version = p.version AND later.sequence > p.sequence)`).get(eventKey) !== undefined;
+}
+
 /**
  * The originating business writer supplies proven immutable references in its transaction. This is local admission.
- * A new envelope and current source proof are required before an event can leave the device.
+ * A new envelope and current source proof are required before an event can leave the device. A later observation of the same
+ * identity becomes the event's next version, and an observation that says nothing new is `already-recorded`.
  */
 export function recordLearningMaterialEvent(db: DatabaseSync, input: EventInput): IntakeResult {
   if (!db.isTransaction) throw new Error('LEARNING_EVENT_TRANSACTION_REQUIRED');
   const identity = identityOf(input.identity);
   if (identity === null) return { state: 'ineligible', reason: 'kind-not-admitted' };
-  const controls = new EditorialLearningLedger(db).wordImportControlPins(input.bookId);
-  if (!controls.global.enabled) return { state: 'ineligible', reason: 'disabled' };
-  if (controls.book.excluded) return { state: 'ineligible', reason: 'book-excluded' };
-
   const observation = observationOf(input);
   requireReference(identity.kind === 'supervision-directive' || observation.materials.length > 0);
-  const eligibility = new LearningEligibilityLedger(db);
-  const decisions = observation.materials.map(({ materialKey }) => eligibility.history(input.bookId, materialKey).at(-1));
-  if (decisions.some((decision, index) => decision !== undefined &&
-      (decision.choice === 'excluded' || decision.choice === 'deferred' || decision.materialDigest !== observation.materials[index]!.materialDigest))) {
-    return { state: 'ineligible', reason: 'material-excluded' };
-  }
   if (identity.kind === 'word-tracked-edit' || identity.kind === 'manual-edit-journal') {
     requireReference(observation.finalDecision === null && observation.explicitIntent === null);
   }
   requireReference(TOKEN.test(input.businessTaskId) && TOKEN.test(input.editorialDimension) &&
     ['ordinary-production', 'developer-live', 'development-ci'].includes(input.operationalScope) && Number.isFinite(Date.parse(input.recordedAt)));
   const eventKey = sha256Hex(canonicalJson(identity));
-  if (db.prepare('SELECT 1 FROM learning_material_events WHERE event_key = ?').get(eventKey) !== undefined) {
-    return { state: 'already-recorded', eventKey };
-  }
+  const existing = readLearningMaterialEvent(db, eventKey);
+  // One source file counts once, in the Book that first recorded it.
+  if (existing !== null && existing.event.bookId !== input.bookId) return { state: 'already-recorded', eventKey };
 
-  const event: LearningMaterialEvent = { schema: 'ai7.learning-material-event/1', eventKey, identity, bookId: input.bookId,
-    businessTaskId: input.businessTaskId, editorialDimension: input.editorialDimension, operationalScope: input.operationalScope,
-    recordedAt: input.recordedAt };
-  const version: LearningEventVersion = { ...observation, eventKey, version: 1, recordedAt: input.recordedAt,
-    admission: { controls, decisionIds: decisions.flatMap((decision) => decision === undefined ? [] : [decision.decisionId]),
-      scope: decisions.length > 0 && decisions.every((decision) => decision?.choice === 'house') ? 'house' : 'book' } };
-  // A card's feedback becomes a complete sample after the final decision. A button may queue its explicit instruction earlier.
-  const state = identity.kind === 'review-finding' && version.finalDecision === null && version.explicitIntent?.kind !== 'button'
-    ? 'incomplete' : 'queued';
-  transact(db, () => {
-    db.prepare('INSERT INTO learning_material_events VALUES (?, ?, ?, ?, ?)').run(eventKey, identity.kind, input.bookId, event.recordedAt, canonicalJson(event));
-    db.prepare('INSERT INTO learning_material_event_versions VALUES (?, 1, NULL, ?, ?)').run(eventKey, version.recordedAt, canonicalJson(version));
-    db.prepare('INSERT INTO learning_material_event_processing VALUES (?, 1, 1, ?, NULL, ?)').run(eventKey, state, version.recordedAt);
-  });
-  return { state: 'recorded', event, version };
+  const merged = existing === null ? observation : mergeObservation(existing.version, observation);
+  const standing = admissionOf(db, input.bookId, merged.materials);
+  if ('reason' in standing) {
+    // Nothing new is kept, and the decision it replaces no longer speaks for the source.
+    if (observation.finalDecision !== null && canonicalJson(observation.finalDecision) !== canonicalJson(existing?.version.finalDecision ?? null)) {
+      withdrawLearningDecision(db, identity, observation.finalDecision.decision, input.recordedAt);
+    }
+    return { state: 'ineligible', reason: standing.reason === 'material-deferred' ? 'material-excluded' : standing.reason };
+  }
+  const { admission } = standing;
+  if (existing === null) {
+    const event: LearningMaterialEvent = { schema: 'ai7.learning-material-event/1', eventKey, identity, bookId: input.bookId,
+      businessTaskId: input.businessTaskId, editorialDimension: input.editorialDimension, operationalScope: input.operationalScope,
+      recordedAt: input.recordedAt };
+    return transact(db, () => {
+      db.prepare('INSERT INTO learning_material_events VALUES (?, ?, ?, ?, ?)').run(eventKey, identity.kind, input.bookId, event.recordedAt, canonicalJson(event));
+      return { state: 'recorded', event, version: appendVersion(db, eventKey, 0, { ...merged, admission, recordedAt: input.recordedAt },
+        intakeState(identity, merged, null)) };
+    });
+  }
+  const before = { version: existing.version, state: readLearningEventProcessing(db, eventKey, existing.version.version)!.state };
+  // The Word source digest is the sample: importing the same file again adds its import record and no evidence.
+  const said = identity.kind === 'word-tracked-edit' ? { ...merged, originals: existing.version.originals } : merged;
+  if (observationKey(said) === observationKey(existing.version)) return { state: 'already-recorded', eventKey };
+  const version = appendVersion(db, eventKey, existing.version.version, { ...merged, admission, recordedAt: input.recordedAt },
+    hasUnknownOutcome(db, eventKey) ? 'held' : intakeState(identity, merged, before));
+  return { state: 'recorded', event: existing.event, version };
+}
+
+/**
+ * The editor took back this source's final decision. Withdrawal is not collection, so it applies while learning is off. A card
+ * that still has its dialogue or its button waits for the next decision; any other source has nothing left to say.
+ */
+export function withdrawLearningDecision(db: DatabaseSync, identity: LearningEventIdentity, reversal: LearningOriginalReference,
+  recordedAt: string): LearningEventVersion | null {
+  if (!db.isTransaction) throw new Error('LEARNING_EVENT_TRANSACTION_REQUIRED');
+  const named = identityOf(identity);
+  const existing = named === null ? null : readLearningMaterialEvent(db, sha256Hex(canonicalJson(named)));
+  if (existing === null || existing.version.finalDecision === null) return null;
+  const { event, version } = existing;
+  const rest = withoutDecision(version);
+  const state = event.identity.kind === 'review-finding' && (rest.originals.some(isDialogue) || rest.explicitIntent !== null)
+    ? intakeState(event.identity, rest, { version, state: readLearningEventProcessing(db, event.eventKey, version.version)!.state }) : 'withdrawn';
+  return appendVersion(db, event.eventKey, version.version, { ...rest, originals: [...rest.originals, originalOf(reversal)],
+    admission: version.admission, recordedAt }, state);
+}
+
+/** Suspends an event its exclusions reach, and readmits one they no longer do with the admission it has now. */
+function reevaluateEvent(db: DatabaseSync, { event, version }: { event: LearningMaterialEvent; version: LearningEventVersion }, at: string,
+  controls?: ReturnType<EditorialLearningLedger['wordImportControlPins']>): void {
+  const latest = readLearningEventProcessing(db, event.eventKey, version.version)!;
+  // The pass in flight rechecks its own sources, and settling it comes back here.
+  if (latest.state === 'processing') return;
+  const suspended = latest.state === 'withdrawn' || latest.state === 'held';
+  const standing = admissionOf(db, event.bookId, version.materials, controls);
+  if ('reason' in standing) {
+    // The switch alone pauses everything at once and leaves each event as it stands.
+    if (standing.reason === 'disabled') return;
+    const state = standing.reason === 'material-deferred' ? 'held' : 'withdrawn';
+    if (latest.state !== state) appendLearningEventState(db, version, state, null, at);
+    return;
+  }
+  const { admission } = standing;
+  if (!suspended && admission.scope === version.admission.scope) return;
+  // What it was before the suspension, or before this version was held from the start.
+  const standingBefore = db.prepare(`SELECT state, synthesis_run_id FROM learning_material_event_processing
+    WHERE event_key = ? AND version = ? AND state NOT IN ('held', 'withdrawn', 'processing') ORDER BY sequence DESC LIMIT 1`).get(event.eventKey, version.version);
+  if (standingBefore === undefined) return;
+  appendVersion(db, event.eventKey, version.version, { originals: version.originals, materials: version.materials,
+    finalDecision: version.finalDecision, explicitIntent: version.explicitIntent, admission, recordedAt: at },
+  String(standingBefore.state) as LearningEventProcessingEntry['state'], standingBefore.synthesis_run_id as string | null);
+}
+
+/** After the editor changes a Book's exclusion or decides about some of its materials, in that change's transaction. */
+export function reevaluateLearningEvents(db: DatabaseSync, bookId: string, materialKeys: readonly string[] | null, at = new Date().toISOString()): void {
+  if (!db.isTransaction) throw new Error('LEARNING_EVENT_TRANSACTION_REQUIRED');
+  const controls = new EditorialLearningLedger(db).wordImportControlPins(bookId);
+  for (const row of db.prepare('SELECT event_key FROM learning_material_events WHERE book_id = ?').all(bookId)) {
+    const found = readLearningMaterialEvent(db, String(row.event_key))!;
+    if (materialKeys === null || found.version.materials.some(({ materialKey }) => materialKeys.includes(materialKey))) reevaluateEvent(db, found, at, controls);
+  }
 }

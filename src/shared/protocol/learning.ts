@@ -129,8 +129,38 @@ export interface BackgroundLearningMemoryVersion {
   readonly recordedAt: string;
 }
 
+/**
+ * The renewed grant (ADR 0109 §3): every admitted source kind and activation without asking, at these bindings, under this policy
+ * and within this budget. A candidate-only `/1` envelope never reads as one.
+ */
+export interface BackgroundLearningGrant {
+  readonly schema: 'ai7.enabled-learning-envelope/2';
+  readonly budget: LearningCurationBudget;
+  readonly policy: import('../protocol.js').SelectedPolicyIdentity;
+  readonly tidying: EnabledLearningEnvelope['binding'];
+  readonly synthesis: EnabledLearningEnvelope['binding'];
+  readonly sourceKinds: readonly LearningEventKind[];
+  readonly activation: 'automatic';
+  readonly scope: 'eligible-local-books';
+  readonly disclosure: string;
+  readonly disableStopsLaterDispatchAndUse: true;
+}
+
+/** One pass's events, all of one Book. `explicit` and `word-import` are due at the next idle moment. */
+export interface LearningBatch {
+  readonly bookId: string;
+  readonly trigger: 'explicit' | 'word-import' | 'threshold' | 'deadline';
+  readonly events: readonly LearningEventVersionReference[];
+}
+
 export interface LearningQueueProjection {
   readonly state: 'disabled' | 'awaiting-authorization' | 'waiting' | 'running' | 'blocked';
+  /** Why a granted queue starts nothing; `null` in every other state. */
+  readonly blockedBy: 'synthesis-unavailable' | 'budget' | null;
+  /** What turning automatic learning on would grant now; `null` while a model or policy for it is missing. */
+  readonly offer: { readonly digest: string; readonly disclosure: string } | null;
+  readonly controlEntries: number;
+  readonly grant: { readonly budget: LearningCurationBudget; readonly passesUsed: number; readonly reservedTokens: number } | null;
   readonly queued: number;
   readonly incomplete: number;
   readonly held: number;

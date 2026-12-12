@@ -11,6 +11,7 @@ import { BaselineAnalysisExecutionOwner } from '../../src/service/analysis/execu
 import { resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
 import { loadModelFixture } from '../../src/service/provider/model-fixture.js';
 import { decodeRequest } from '../../src/service/request-frames.js';
+import { readLearningEventProcessing, readLearningMaterialEvent } from '../../src/service/learning/material-events.js';
 import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
 import { EditorialStore, StoreError } from '../../src/service/store.js';
 import { TYPOS_AND_USAGE } from '../support/review-categories.js';
@@ -533,12 +534,25 @@ describe('学习准入 over the real store', () => {
       expect(sourceCategory.taskIntentId).not.toBeNull();
       expect(material.sourceTask).toEqual({ taskIntentId: sourceCategory.taskIntentId, label: `${sourceCategory.label} · ${sourceCategory.modeLabel}` });
       // The frame the page sends is accepted as it is, underscore and all (Issue #61 review), and the store records it.
+      // Its learning event carries the finding's own identity, category task and digest, as the review card's dialogue would (#1768 S1).
+      const findingEvent = (findingId: string) => {
+        const key = sha256Hex(canonicalRecord({ kind: 'review-finding', reviewRunId: run.reviewRunId, findingId }).json);
+        const eventsDb = new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'), { readOnly: true });
+        try {
+          const { event, version } = readLearningMaterialEvent(eventsDb, key)!;
+          return { event, version, state: readLearningEventProcessing(eventsDb, key, version.version)!.state };
+        } finally { eventsDb.close(); }
+      };
+      expect(findingEvent(finding.findingId)).toMatchObject({ state: 'queued', event: { bookId, businessTaskId: sourceCategory.taskIntentId, editorialDimension: finding.categoryId },
+        version: { finalDecision: { kind: 'ignored', decision: { kind: 'review-disposition' } },
+          materials: [{ materialKey: `review-finding:${run.reviewRunId}/${finding.findingId}` }, { materialKey: material.materialKey, materialDigest: material.digest }] } });
       const input = { bookId, materialKey: material.materialKey, materialDigest: material.digest, expectedDecisions: 0, choice: 'excluded' as const, note: null };
       const request = { id: randomUUID(), op: 'decideLearningMaterial', input };
       expect(decodeRequest(new TextEncoder().encode(JSON.stringify(request)))).toEqual(request);
       const decided = store.decideLearningMaterial(input);
       expect([decided.materialKey, decided.state, decided.decision?.choice, decided.decisions]).toEqual([material.materialKey, 'decided', 'excluded', 1]);
       expect(store.inspectLearningMaterial(bookId, material.materialKey)).toEqual(decided);
+      expect(findingEvent(finding.findingId).state).toBe('withdrawn');
       // 反馈历史 (Issue #61, S26c review): the ignored finding stands under its category and opens at the finding; a 修改建议
       // the category made, rejected for the editor's reason, is about that category too.
       const suggested = store.inspectReviewWorkspace(bookId, run.reviewRunId).run!.findings.find((entry) => entry.findingId !== finding.findingId && entry.markId !== null)!;
@@ -547,6 +561,7 @@ describe('学习准入 over the real store', () => {
         manuscriptId, branchId, windowStartBlockId: window.blocks[0]!.blockId, markId: suggested.markId!, clientDecisionId: randomUUID(),
         disposition: 'rejected', editedText: null, reason: '保留作者用字',
       });
+      expect(findingEvent(suggested.findingId)).toMatchObject({ state: 'queued', version: { finalDecision: { kind: 'rejected', reason: { kind: 'decision-feedback' } } } });
       const history = store.inspectFeedbackHistory().entries;
       expect(history.map((entry) => [entry.origin, entry.dimension, entry.signal, entry.reason, entry.reasonState])).toEqual([
         ['proposal-decision', '错别字与规范用语', '拒绝', '保留作者用字', 'given'],

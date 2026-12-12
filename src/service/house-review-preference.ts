@@ -1301,6 +1301,7 @@ export function recordLearningRemediation(host: LearningSupervisionStoreHost, in
         remediationPreview: preview.previewDigest,
       });
     }
+    host.memoryFacade().reevaluateMaterials(input.bookId, preview.included.map((entry) => entry.materialKey));
     rebuildStoredHouseReviewPreference(host);
     // An approved Review Run category whose pinned version reads them and has not begun stops now (Issue #912; LAUD-008);
     // one reading now stops before its next range, at the execution owner's guard.
@@ -1563,6 +1564,7 @@ export function decideLearningMaterial(host: EditorialLearningStoreHost, input: 
         note: input.note,
         attribution: { peopleVersion: people.version, authors: people.authors, editors: people.editors },
       });
+      host.memoryFacade().reevaluateMaterials(input.bookId, [input.materialKey]);
       rebuildStoredHouseReviewPreference(host.learningSupervisionHost);
     });
   });

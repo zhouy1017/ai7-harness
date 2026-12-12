@@ -2,8 +2,11 @@ import { supportsEditorialMemoryPolicy } from '../../shared/protocol.js';
 import { referencedRules } from './rule-references.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { GlobalMemoryItem, HouseReviewPreferenceUse, HouseReviewPreferenceVersion, RecordLearningSupervisionInput, ReviewPreferenceLifecycleInput, TrustedOperationalScope } from '../../shared/protocol.js';
+import type { WordTrackedEditLearningSource } from '../../shared/protocol/learning.js';
 import { HouseReviewPreferenceLedger, housePreferenceLabel, preferenceNames, withoutNames } from '../house-review-preference.js';
 import { EditorialLearningLedger } from './ledger.js';
+import { recordDecisionMaterial, recordIgnoredFindingMaterial, recordManualMaterial, recordSupervisionMaterial, recordWordMaterial, reevaluateDecidedMaterials } from './material-sources.js';
+import { reevaluateLearningEvents } from './material-events.js';
 import { requireStore } from '../store-records.js';
 import { LearningEligibilityError } from '../learning-eligibility.js';
 import { editorialMemoryDigest, editorialMemoryPrompt, type EditorialMemorySnapshot } from './editorial-memory.js';
@@ -75,6 +78,7 @@ export class EditorialMemoryFacade {
       throw error;
     }
     if (memoryTargets.length > 0) this.learning().govern(directive, memoryTargets);
+    recordSupervisionMaterial(this.db, directive);
     const addsText = input.operation === 'create' || input.operation === 'merge' || input.operation === 'correct' ||
       input.operation === 'supervise' && input.effect === 'correct';
     this.#preferences().refreshGovernance(scope, this.peopleNames(), addsText && (memoryTargets.length > 0 ? 'memory' : true));
@@ -150,9 +154,26 @@ export class EditorialMemoryFacade {
     return { names, legacyDirectives, revisions, legacy };
   }
 
-  captureDecision(...args: Parameters<EditorialLearningLedger['captureDecision']>) { return this.learning().captureDecision(...args); }
-  captureIgnoredFinding(...args: Parameters<EditorialLearningLedger['captureIgnoredFinding']>) { return this.learning().captureIgnoredFinding(...args); }
-  captureManual(...args: Parameters<EditorialLearningLedger['captureManual']>) { return this.learning().captureManual(...args); }
+  /** Each producer's local signal, and the learning event its source is or continues (ADR 0109), in the producer's transaction. */
+  captureDecision(decisionId: string, scope: TrustedOperationalScope): void {
+    const learning = this.learning();
+    learning.captureDecision(decisionId);
+    recordDecisionMaterial(this.db, decisionId, scope, learning.decisionMaterial(decisionId));
+  }
+  captureIgnoredFinding(bookId: string, reviewRunId: string, findingId: string, scope: TrustedOperationalScope): void {
+    recordIgnoredFindingMaterial(this.db, bookId, reviewRunId, findingId, scope, this.learning().captureIgnoredFinding(bookId, reviewRunId, findingId));
+  }
+  captureManual(...args: Parameters<EditorialLearningLedger['captureManual']>): void {
+    this.learning().captureManual(...args);
+    recordManualMaterial(this.db, ...args);
+  }
+  captureWordImport(sources: readonly WordTrackedEditLearningSource[], scope: TrustedOperationalScope, recordedAt: string): void {
+    recordWordMaterial(this.db, sources, scope, recordedAt);
+  }
+  /** After the editor decided about materials, or changed what a Book admits, in that decision's transaction. */
+  reevaluateMaterials(bookId: string, materialKeys: readonly string[]): void {
+    reevaluateDecidedMaterials(this.db, bookId, materialKeys, (decisionId) => this.learning().decisionMaterial(decisionId));
+  }
   wordImportControlPins(...args: Parameters<EditorialLearningLedger['wordImportControlPins']>) { return this.learning().wordImportControlPins(...args); }
   wordImportControls(...args: Parameters<EditorialLearningLedger['wordImportControls']>) { return this.learning().wordImportControls(...args); }
   retainWordImportSamples(...args: Parameters<EditorialLearningLedger['retainWordImportSamples']>) { return this.learning().retainWordImportSamples(...args); }
@@ -162,6 +183,10 @@ export class EditorialMemoryFacade {
   wordCandidates(...args: Parameters<EditorialLearningLedger['wordCandidates']>) { return this.learning().wordCandidates(...args); }
   manualSourcePage(...args: Parameters<EditorialLearningLedger['manualSourcePage']>) { return this.learning().manualSourcePage(...args); }
   controls(...args: Parameters<EditorialLearningLedger['controls']>) { return this.learning().controls(...args); }
+  backgroundGrant(...args: Parameters<EditorialLearningLedger['backgroundGrant']>) { return this.learning().backgroundGrant(...args); }
+  authorizeBackground(...args: Parameters<EditorialLearningLedger['authorizeBackground']>) { return this.learning().authorizeBackground(...args); }
+  learningControls() { return this.learning().controls(); }
+  manualEditStanding(...args: Parameters<EditorialLearningLedger['manualEditStanding']>) { return this.learning().manualEditStanding(...args); }
   curationEnvelope(...args: Parameters<EditorialLearningLedger['curationEnvelope']>) { return this.learning().curationEnvelope(...args); }
   supervisionDigest(...args: Parameters<EditorialLearningLedger['supervisionDigest']>) { return this.learning().supervisionDigest(...args); }
   curationBooks(...args: Parameters<EditorialLearningLedger['curationBooks']>) { return this.learning().curationBooks(...args); }
@@ -170,7 +195,11 @@ export class EditorialMemoryFacade {
   proposeCuration(...args: Parameters<EditorialLearningLedger['proposeCuration']>) { return this.learning().proposeCuration(...args); }
   reasonAsk(...args: Parameters<EditorialLearningLedger['reasonAsk']>) { return this.learning().reasonAsk(...args); }
   adoption(...args: Parameters<EditorialLearningLedger['adoption']>) { return this.learning().adoption(...args); }
-  change(...args: Parameters<EditorialLearningLedger['change']>) { return this.learning().change(...args); }
+  change(...args: Parameters<EditorialLearningLedger['change']>): void {
+    const material = this.learning().change(...args);
+    if (args[0].kind === 'book') reevaluateLearningEvents(this.db, args[0].bookId, null);
+    else if (material !== null) this.reevaluateMaterials(material.bookId, [material.materialKey]);
+  }
   automaticAdmissionFor(...args: Parameters<EditorialLearningLedger['automaticAdmissionFor']>) { return this.learning().automaticAdmissionFor(...args); }
   automaticAdmissions(...args: Parameters<EditorialLearningLedger['automaticAdmissions']>) { return this.learning().automaticAdmissions(...args); }
   sourceSnapshot(...args: Parameters<EditorialLearningLedger['sourceSnapshot']>) { return this.learning().sourceSnapshot(...args); }
