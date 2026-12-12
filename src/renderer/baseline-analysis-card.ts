@@ -17,6 +17,7 @@ import {
   ANALYSIS_PAGED_LIST_LABELS,
 } from './analysis-paging-labels.js';
 import { researchStatusLine, researchPlanLine } from '../shared/research-status.js';
+import { nativeWebReport } from './native-web-report.js';
 import {
   type AnalysisReusePlanCounts,
   type BaselineAnalysisUpdateMode,
@@ -312,6 +313,11 @@ export function createBaselineAnalysisCard(options: BaselineAnalysisCardOptions)
     if (report.modelLabel !== undefined) disclosure.append(element('p', 'task-model', `模型 ${modelEffortWords(report.modelLabel)}`));
     disclosure.append(element('summary', undefined, `查看运行报告 · ${report.classification === 'completed-with-gaps' ? serviceWords(completedWithGapsLabel(report.units.gaps, report.units.recomputed + report.units.reused)) : RUN_REPORT_CLASSIFICATION_LABELS[report.classification]} · ${localInstantLabel(report.recordedAt)}`));
     disclosure.append(element('p', 'research-status', researchStatusLine(report)));
+    if (report.nativeWeb !== undefined) {
+      const web = nativeWebReport({ runRecordId: report.runRecordId, report: report.nativeWeb });
+      disclosure.append(web.node);
+      disclosure.addEventListener('toggle', () => { if (disclosure.open) web.opened(); });
+    }
     if (report.factualAssurance?.disclosure != null) disclosure.append(element('p', 'fact-lens-disclosure', report.factualAssurance.disclosure));
     const stages = element('ul', 'analysis-list analysis-run-report-stages');
     for (const stage of report.stages) {

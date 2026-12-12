@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { searchBackendSettingsProjection } from '../../src/service/provider/search-backend-settings.js';
-import { SEARCH_CANDIDATE_PROBE_LABEL, candidateProbeLines, effectiveSearchSourceLine, renderSearchBackendSettings, type SearchBackendSettingsApi } from '../../src/renderer/search-backend-settings.js';
+import { SEARCH_CANDIDATE_PROBE_LABEL, SEARCH_FALLBACK_ORDINARY_NOTE, SEARCH_RULE_NOTE, candidateProbeLines, effectiveSearchSourceLine, renderSearchBackendSettings, type SearchBackendSettingsApi } from '../../src/renderer/search-backend-settings.js';
 import type { ModelServiceSettingsProjection, SearchBackendProbeProjection } from '../../src/shared/protocol.js';
 import { installMiniDom, type MiniElement } from '../support/mini-dom.js';
 import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
@@ -35,7 +35,7 @@ function section(probe: SearchBackendSettingsApi['probeSearchBackend']) {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('the direct-search candidate in 联网检索', () => {
-  it.each(['openai-platform', 'anthropic-claude'] as const)('shows %s admitted native source in ordinary mode and restores it after an override round trip', (route) => {
+  it.each(['openai-platform', 'google-gemini', 'opencode-go'] as const)('states the rule in ordinary mode and claims nothing about what %s has, across an override round trip', (route) => {
     setTechnicalLayerVisible(false);
     const settings = projection();
     Object.assign(settings, { routeChoice: { routes: [{ route, inUse: true, binding: { providerLabel: '官方渠道' }, connection: { credentialOperationState: 'ready' } }] } });
@@ -43,9 +43,13 @@ describe('the direct-search candidate in 联网检索', () => {
     for (const override of [false, true, false]) {
       settings.searchBackends.alwaysUseSelectedBackend = override;
       const node = render();
-      expect(node.textContent).toContain(override ? '编辑指定 · TinyFish' : '随模型渠道 · 官方渠道 自带搜索（未实测）');
-      expect(node.textContent).toContain('；可设一个备用来源，出错时自动切换。');
-      expect(node.textContent).not.toContain('自动用于随渠道检索');
+      expect(node.querySelector('[data-search-rule]')!.textContent).toBe(SEARCH_RULE_NOTE);
+      expect(node.querySelector('[data-search-effective-source]')!.textContent).toBe(override
+        ? '当前生效来源：编辑指定 · TinyFish Search；可设一个备用来源：所用的检索服务出错时接替它，不接替模型自带的搜索。'
+        : '当前生效来源：模型自带的搜索优先 · 所用模型没有自带搜索时用 TinyFish Search；可设一个备用来源：所用的检索服务出错时接替它，不接替模型自带的搜索。');
+      expect(node.textContent).not.toMatch(/官方渠道|不自带|未实测 ·|出错时自动切换|兜底/u);
+      expect(node.querySelector('[data-action="always-use-selected-search-backend"]')!.parentElement!.textContent).toBe('总是使用选定的检索服务');
+      expect(node.textContent).toContain('默认关闭。打开后，搜索一律使用选定的检索服务；读网页不受影响。');
       expectNoTechnicalText(node);
       expect(node.querySelectorAll('[data-search-backend]')).toHaveLength(5);
     }
@@ -64,11 +68,14 @@ describe('the direct-search candidate in 联网检索', () => {
     expectNoTechnicalText(node);
     expect(node.textContent).not.toContain(SUCCESS.candidate!.configurationDigest);
   });
-  it('shows the effective source and why it is selected', () => {
+  it('names the saved service a model without its own search falls to, and no substitute for a service the editor insisted on', () => {
+    setTechnicalLayerVisible(false);
     const settings = projection();
-    expect(effectiveSearchSourceLine(settings)).toContain('兜底 · TinyFish');
-    Object.assign(settings, { routeChoice: { routes: [{ route: 'deepseek-open-platform', inUse: true, binding: { providerLabel: 'DeepSeek 开放平台（官方）' }, connection: { credentialOperationState: 'ready' } }] } });
-    expect(effectiveSearchSourceLine(settings)).toContain('随模型渠道 · DeepSeek 开放平台（官方） 自带搜索');
+    expect(effectiveSearchSourceLine(settings)).toBe('当前生效来源：模型自带的搜索优先 · 所用模型没有自带搜索时用 TinyFish Search');
+    Object.assign(settings.searchBackends.backends[0]!.connection, { credentialOperationState: 'missing', credentialReference: null });
+    expect(effectiveSearchSourceLine(settings)).toBe(`当前生效来源：模型自带的搜索优先 · 所用模型没有自带搜索时用 ${settings.searchBackends.backends[1]!.name}`);
+    settings.searchBackends.alwaysUseSelectedBackend = true;
+    expect(effectiveSearchSourceLine(settings)).toBe('当前生效来源：暂不可用 · 选定的检索服务还没有保存密钥；请为它保存密钥，或关闭「总是使用选定的检索服务」。');
   });
   it('saves the source override from its default-off checkbox and explains the effective source', async () => {
     setTechnicalLayerVisible(true);
@@ -213,7 +220,7 @@ describe('the 备用来源 control in 联网检索 (#1226)', () => {
     const node = renderSearchBackendSettings(settings, { api, render: vi.fn(), setStatus: vi.fn(), errorMessage: (_error, fallback) => fallback }) as unknown as MiniElement;
     const control = (id: string) => node.querySelector(`[data-search-backend="${id}"]`)!.querySelectorAll('button').find((item) => item.dataset['action']?.endsWith('search-fallback'))!;
     expect(node.textContent).not.toContain('设置备用来源后');
-    expect(node.textContent).toContain('可设一个备用来源，出错时自动切换。');
+    expect(node.textContent).toContain(SEARCH_FALLBACK_ORDINARY_NOTE);
     expect(node.textContent).not.toContain('余额或套餐额度不足时，直接切换一次');
     expect(node.textContent).not.toContain('其他认证错误不会切换');
     expect(control('search-tinyfish').disabled).toBe(true);

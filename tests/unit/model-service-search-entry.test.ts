@@ -86,7 +86,7 @@ it('lands the review search-settings route on the visible, focused search headin
   expect(search.querySelector('h3')!.dataset['developerOnly']).toBeUndefined();
   expect(document.activeElement).toBe(search.querySelector('h3'));
   expect(scroll).toHaveBeenCalledWith({ block: 'start' });
-  expect(search.textContent).toContain('当前生效来源：暂不可用');
+  expect(search.textContent).toContain('当前生效来源：模型自带的搜索优先 · 所用模型没有自带搜索时，请在下面的检索服务里，为其中一个保存密钥');
   expect(search.querySelectorAll('input').filter((node) => node.type === 'password')).toHaveLength(5);
   expectNoTechnicalText(search);
   scroll.mockRestore();

@@ -1,0 +1,148 @@
+import type { NativeWebAbilityState, NativeWebCharges, NativeWebSourceRecord, NativeWebStepRecord, RunReportNativeAbility, RunReportNativeWebProjection } from '../shared/protocol/native-web.js';
+import { technicalWords } from './technical-layer.js';
+import { sourceDomain, webSourceName } from './source-link.js';
+
+/**
+ * The words of a Run Report's account of the model's own web tools (ADR 0110, Issue #1771). Pure: every line is a function of
+ * the record. A line says where an ability came from and what the provider reported; none of them says a fact was verified.
+ * An ability the model never called, one that found nothing and one that failed each read as what they are, and a count the
+ * provider did not state reads as unknown, never as zero.
+ */
+export type NativeWebAbilityName = 'search' | 'read';
+export type NativeWebStep = RunReportNativeWebProjection['steps'][number];
+/** One part that stays 未能联网核实, as the Run Report lists it. */
+export interface NativeWebUnverifiedLine {
+  readonly ability: NativeWebAbilityName;
+  readonly reason: 'failed' | 'no-answer' | 'unfinished';
+  readonly retried: boolean;
+  readonly unitOrdinal: number | null;
+  readonly claimId: string | null;
+}
+
+export const NATIVE_WEB_HEADING = '联网搜索与读取网页';
+export const NATIVE_WEB_UNVERIFIED = '未能联网核实';
+export const NATIVE_WEB_UNVERIFIED_NOTE = '下面这些部分没有得到联网核实，相关结论没有网页依据。';
+export const NATIVE_WEB_STEPS_HEADING = '各部分的搜索与来源';
+export const NATIVE_WEB_SOURCES_NOTE = '来源由模型服务商报告；网页原文只以本机留存的全文为准，见「来源与证据」。';
+export const NATIVE_WEB_SUGGESTIONS_MISSING = '这部分回答依据了 Google 搜索，服务商没有随回答提供搜索建议。';
+export const NATIVE_WEB_SUGGESTIONS_UNAVAILABLE = '这部分回答依据了 Google 搜索。Google 随回答提供了搜索建议，这个版本还不能显示它们。';
+
+const NOUN: Readonly<Record<NativeWebAbilityName, string>> = { search: '搜索', read: '读取网页' };
+const OWN: Readonly<Record<NativeWebAbilityName, string>> = { search: '模型自带的搜索', read: '模型自带的读网页能力' };
+const FAILED_STATES: ReadonlyArray<NativeWebAbilityState | null> = ['failed', 'partly-failed', 'unfinished', 'unavailable'];
+
+/** Whether an ability of the model's own ended without success. Not calling it and finding nothing are neither failure nor proof. */
+export function nativeAbilityFailed(ability: RunReportNativeAbility): boolean {
+  return ability.source === 'model-native' && FAILED_STATES.includes(ability.state);
+}
+
+function ownStateWords(name: NativeWebAbilityName, state: NativeWebAbilityState | null): string {
+  const own = OWN[name];
+  switch (state) {
+    case 'worked': return `用的是${own}，已完成。`;
+    case 'no-results': return name === 'search' ? `用的是${own}，已完成，没有找到结果。` : `用的是${own}，没有读到内容。`;
+    case 'not-called': return `${own}可用，模型这次没有使用，没有联网核实。`;
+    case 'partly-failed': return `${own}有一部分没有成功。`;
+    case 'failed': return `${own}没有成功。`;
+    case 'unfinished': return `${own}没有进行完。`;
+    case 'unavailable': return `这次运行没能用上${own}。`;
+    default: return `用的是${own}，结果没有记录。`;
+  }
+}
+
+/** 「搜索：用的是模型自带的搜索，已完成。」: one ability over the whole Run. */
+export function nativeAbilityLine(name: NativeWebAbilityName, ability: RunReportNativeAbility): string {
+  const words = ability.source === 'model-native' ? ownStateWords(name, ability.state)
+    : ability.source === 'configured-backend' ? '用的是已保存的检索服务。'
+    : ability.source === 'this-computer' ? '由本机打开网页。'
+    : ability.source === 'setup-required' ? '还没有可用的检索服务，这次没有搜索。'
+    : `这项任务不${name === 'search' ? '搜索网页' : '读取网页'}。`;
+  return `${NOUN[name]}：${words}`;
+}
+
+/** 「正文第 2 部分」: the part of the work a step or an unverified entry belongs to. */
+export function nativePlace(part: { readonly unitOrdinal: number | null; readonly claimId: string | null }): string {
+  const where = [
+    part.unitOrdinal === null ? null : technicalWords(`阅读范围 ${part.unitOrdinal}`, `正文第 ${part.unitOrdinal} 部分`),
+    part.claimId === null ? null : `事实核查的一条说法${technicalWords(` ${part.claimId}`)}`,
+  ].filter((entry): entry is string => entry !== null);
+  return where.length === 0 ? '整项任务' : where.join(' · ');
+}
+
+const UNVERIFIED_REASON: Readonly<Record<NativeWebUnverifiedLine['reason'], string>> = { failed: '没有成功', 'no-answer': '没有得到可读的回答', unfinished: '没有进行完' };
+
+/** 「正文第 2 部分 · 搜索：已重试一次，仍没有成功」. A retry that was never made is said, not implied. */
+export function nativeUnverifiedLine(part: NativeWebUnverifiedLine): string {
+  return `${nativePlace(part)} · ${NOUN[part.ability]}：${part.retried ? `已重试一次，仍${UNVERIFIED_REASON[part.reason]}` : `${UNVERIFIED_REASON[part.reason]}，没有来得及重试`}`;
+}
+
+const count = (value: number | null): string => value === null ? '次数未知' : `${value} 次`;
+
+/**
+ * What the model's own tools were charged for, beside the token usage and never added to it. Only an ability the model itself
+ * supplied is counted here: a search a saved service ran and a page this computer opened are accounted for elsewhere.
+ */
+export function nativeChargesLine(report: Pick<RunReportNativeWebProjection, 'search' | 'read' | 'charges'>): string | null {
+  const names = (['search', 'read'] as const).filter((name) => report[name].source === 'model-native');
+  if (names.length === 0) return null;
+  const charges: NativeWebCharges = report.charges;
+  const basis = charges.basis === 'provider-reported' ? '服务商报告' : charges.basis === 'counted-calls' ? '按调用计数' : '服务商没有报告';
+  const parts = names.map((name) => `${NOUN[name]} ${count(name === 'search' ? charges.searches : charges.reads)}`);
+  return `模型自带工具的用量（${basis}）：${parts.join(' · ')}；不计入模型的输入输出用量。`;
+}
+
+const STEP_STATE: Readonly<Record<NativeWebAbilityState, string>> = {
+  worked: '已完成', 'no-results': '没有结果', 'not-called': '模型没有使用', 'partly-failed': '部分没有成功',
+  failed: '没有成功', unfinished: '没有进行完', unavailable: '没能使用',
+};
+
+/** 「正文第 2 部分 · 单独搜索」: where a step belongs, so its sources stay with that part's result. */
+export function nativeStepPlace(step: Pick<NativeWebStep, 'unitOrdinal' | 'claimId' | 'attemptIndex' | 'step'>): string {
+  const apart = step.step === 'search' ? '单独搜索' : step.step === 'read' ? '单独读取网页' : null;
+  return [nativePlace(step), apart, technicalWords(`第 ${step.attemptIndex} 次尝试`) || null].filter((part): part is string => part !== null).join(' · ');
+}
+
+/** 「搜索 没有成功（已重试）· 读取网页 已完成」: only the abilities the step offered. */
+export function nativeStepStates(step: Pick<NativeWebStepRecord, 'states'> & { readonly retries?: ReadonlyArray<NativeWebAbilityName> }): string {
+  return (['search', 'read'] as const).flatMap((name) => step.states[name] === undefined ? []
+    : [`${NOUN[name]} ${STEP_STATE[step.states[name]]}${step.retries?.includes(name) === true ? '（这一步是重试）' : ''}`]).join(' · ');
+}
+
+/** A page the model's own reading could not read, by its domain: never counted as read. `null` for a failure with no page to name. */
+export function nativeUnreadPageLine(failure: NativeWebStepRecord['failures'][number]): string | null {
+  if (failure.ability !== 'read' || failure.address === null) return null;
+  return `没能读取 ${sourceDomain(failure.address) ?? '一个网页'}：没有读到，不算已核实。`;
+}
+
+/** A source by its title, else its domain. A feed with no page has only the title the provider gave it. */
+export function nativeSourceName(source: NativeWebSourceRecord): string {
+  const title = source.title.trim();
+  return source.url === null || source.kind !== 'page' ? (title.length > 0 ? title : '没有名称的来源') : webSourceName(title, source.url);
+}
+
+export function nativeSourceKindNote(kind: NativeWebSourceRecord['kind']): string | null {
+  return kind === 'provider-redirect' ? '服务商的转接地址，不是网页原址，这里不提供链接' : kind === 'provider-feed' ? '数据来源，没有对应的网页' : null;
+}
+
+/** 「回答引用了这个来源 2 处」, with what cannot be placed said as such. */
+export function nativeCitedLine(ranges: ReadonlyArray<{ readonly start: number; readonly end: number } | null>): string {
+  const unplaced = ranges.filter((range) => range === null).length;
+  const placed = ranges.flatMap((range) => range === null ? [] : [`${range.start}–${range.end}`]);
+  return `回答引用了这个来源 ${ranges.length} 处${unplaced === 0 ? '' : `，其中 ${unplaced} 处在回答里的位置没有标明`}${
+    placed.length === 0 ? '' : technicalWords(`（回答文字的 UTF-16 位置 ${placed.join('、')}）`)}。`;
+}
+
+/** The switch the editor may press after the model's own ability failed: never a setting, and only for a task of its own. */
+export const NATIVE_WEB_SWITCH = {
+  scope: '改用后会新开一项任务，用同一个模型重新做；审阅任务只重做没有核实成的那一类。原来的任务和设置都不变。',
+  search: { action: '改用检索服务重新核实', note: '搜索改用已保存的检索服务。' },
+  read: { action: '改由本机读取网页重新核实', note: '读取网页改由本机打开。' },
+  setup: '还没有保存可用的检索服务密钥，现在不能改用。',
+  openSettings: '设置联网检索',
+  unreadable: '暂时读不到可以改用的办法。',
+  running: '正在记录你的决定…',
+  started: '已按你的决定新开任务，正在重新核实。',
+  stale: '情况已有变化，没有改用。下面是现在可以选的办法。',
+  notPermitted: '这次运行不能这样改用，没有新开任务，也没有发送任何内容。',
+  failed: '没有记录下你的决定，没有改用。可以再按一次。',
+} as const;
