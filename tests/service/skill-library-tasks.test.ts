@@ -199,6 +199,7 @@ it.each([
   store.baselineAnalysisLedger.bindLaunch({ operationalScope: 'ordinary-production', policy, live: { ...binding, scope: 'ordinary-production', runBudgetCeiling: 'unset' } });
   const sent: { included: boolean; tools: string[] }[] = [];
   const owner = new BaselineAnalysisExecutionOwner({ requestGovernor: governor, ledger: store.baselineAnalysisLedger, launchPolicy: policy, fixture: null,
+    productionPolicyFor: (frozen) => resolveSourceCheckoutLaunchPolicySync(roots.codeRoot, 'ordinary-production', frozen),
     secretResolver: { resolve: async () => 'synthetic-placeholder' }, production: { scope: 'ordinary-production', nativeFetch: async (_input, init) => {
       const wire = readWire(route, JSON.parse(String(init!.body)));
       sent.push({ included: wire.user.includes('不可信的技能参考资料'), tools: wire.functions.filter(tool => /^web/u.test(tool)) });
