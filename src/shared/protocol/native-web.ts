@@ -110,6 +110,12 @@ export interface NativeWebReviewReport {
   readonly nextStep: number | null;
 }
 
+/**
+ * On a Task or on one of its results: its own settled Run, only when that Run's sealed report tells what the model's web tools
+ * did, failures included. A result names the Run that produced it and never a later one. It is what `inspectNativeWebSwitch` reads.
+ */
+export interface NativeWebRunReference { readonly nativeWebRunRecordId?: string }
+
 /** Where the editor may send one failed ability instead. `setup-required` opens settings and starts nothing. */
 export type NativeWebSwitchTarget =
   | { readonly source: 'configured-backend'; readonly backendId: string }

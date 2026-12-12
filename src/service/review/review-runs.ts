@@ -13,6 +13,7 @@ import { buildSynthesisInput, parseSynthesisSummary, type SynthesisInput } from 
 import { modelProfileFor } from '../provider/model-profile.js';
 import type { RemoteExecutionRoute } from '../provider/egress-gate.js';
 import { markModelLabels, recordedMarkModel } from '../editorial-mark-source.js';
+import { nativeWebRunOfTask } from '../analysis/native-web-record.js';
 import { researchModelChannelLabel } from '../../shared/research-status.js';
 import { selectedProcedureForBook, resolveProcedurePin, procedureStopped } from '../procedures/editable.js';
 import { resolveProcedureDefinition, readProcedurePlanPin } from '../procedures/definition-store.js';
@@ -2091,13 +2092,6 @@ export class ReviewRunStore {
       this.#runRecordOf(category.task.taskIntentId) === runRecordId);
     requireReview(replaced !== undefined, 'REVIEW_RECORD_INVALID', '审阅类别的运行记录缺失。');
     return this.#categoryDefinitionLedger(replaced);
-  }
-
-  /** A category's Run whose sealed report tells what the model's own web tools did. That account is read on its own, never here. */
-  #nativeWebOf(taskIntentId: string | undefined): Pick<ReviewRunCategoryProjection, 'nativeWebRunRecordId'> {
-    const runRecordId = taskIntentId === undefined ? null : this.#runRecordOf(taskIntentId);
-    const told = runRecordId !== null && this.#db.prepare("SELECT 1 FROM analysis_task_outcomes WHERE run_record_id = ? AND json_type(canonical_json, '$.report.nativeWeb') = 'object'").get(runRecordId) !== undefined;
-    return told ? { nativeWebRunRecordId: runRecordId! } : {};
   }
 
   /** The Review Run whose latest 生成统合总结 (Issue #1506) this ledger Run is. */
@@ -5577,7 +5571,7 @@ export class ReviewRunStore {
         planEnvelopeDigest: category.task?.planEnvelopeDigest ?? null,
         modeLabel: category.task?.modeLabel ?? null,
         plan: category.task?.plan ?? null,
-        ...this.#nativeWebOf(category.task?.taskIntentId),
+        ...(category.task === null ? {} : nativeWebRunOfTask(this.#db, category.task.taskIntentId)),
         progress: live,
         findingsCount: findingsOf(category.categoryId),
         excludedCount: typeof excluded === 'number' ? excluded : 0,

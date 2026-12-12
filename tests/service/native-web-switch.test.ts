@@ -113,6 +113,27 @@ it('answers a repeated press as the first one and offers no second start while t
   expect(() => press(failed, 'read', offer!.digest, command)).toThrow('这次启动标识已用于另一项任务');
 });
 
+it('switches an evaluation as a Task of its own and names for each result only the Run that made it', async () => {
+  book = await NativeWebBook.open('anthropic-claude', { saved: true });
+  book.reply = (_wire, _nth, kind) => kind === 'unit' ? { native: 'failed', text: '' } : null;
+  const failed = await book.evaluate();
+  const initial = () => book.store.inspectEvaluation(book.bookId, null).initial;
+  // A Run that brought no result still has its account, on the Task.
+  expect(initial()).toMatchObject({ task: { nativeWebRunRecordId: failed }, latest: null });
+  const { offers } = inspect({ runRecordId: failed });
+  expect(offers).toMatchObject([{ ability: 'search', starts: { task: 'initial-evaluation', categoryId: null } }]);
+  const pressed = press({ runRecordId: failed }, 'search', offers[0]!.digest);
+  if (pressed.outcome !== 'launch') throw new Error(pressed.outcome);
+  book.reply = () => null;
+  const again = await book.evaluate(pressed.launch.input as Parameters<NativeWebBook['evaluate']>[0]);
+  expect(JSON.parse(book.plan(again)).webAccess).toMatchObject({ search: { source: 'configured-backend' }, switched: { runRecordId: failed } });
+  expect(initial()).toMatchObject({ task: { nativeWebRunRecordId: again }, latest: { nativeWebRunRecordId: again } });
+  // A later Run that fails takes the Task's place and leaves the earlier result with its own Run.
+  book.reply = (_wire, _nth, kind) => kind === 'unit' ? { native: 'failed', text: '' } : null;
+  const third = await book.evaluate();
+  expect(initial()).toMatchObject({ task: { nativeWebRunRecordId: third }, latest: { nativeWebRunRecordId: again } });
+});
+
 it('offers nothing for a search that worked, found nothing or was never used', async () => {
   book = await NativeWebBook.open('anthropic-claude', { saved: true });
   for (const native of ['found', 'empty', 'none'] as const) {

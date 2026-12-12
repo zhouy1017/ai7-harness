@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { NativeWebAbilityState, NativeWebCharges, NativeWebStepRecord, RunReportNativeWebProjection, TurnNativeWeb } from '../../shared/protocol/native-web.js';
+import type { NativeWebAbilityState, NativeWebCharges, NativeWebRunReference, NativeWebStepRecord, RunReportNativeWebProjection, TurnNativeWeb } from '../../shared/protocol/native-web.js';
 import { nativeAbilityState, type NativeWebReading } from '../provider/native-web.js';
 import type { NativeWebAbility, WebAccessChoice } from '../provider/web-access.js';
 import { isRecord, parseCanonicalJson } from './canonical.js';
@@ -47,6 +47,17 @@ export function overallState(states: ReadonlyArray<NativeWebAbilityState>): Nati
   if (has('partly-failed') || ((has('failed') || has('unfinished')) && answered)) return 'partly-failed';
   return has('failed') ? 'failed' : has('unfinished') ? 'unfinished' : has('worked') ? 'worked' : has('no-results') ? 'no-results' : 'not-called';
 }
+
+const toldBy = (db: DatabaseSync, runs: string, id: string): NativeWebRunReference => {
+  const row = db.prepare(`SELECT o.run_record_id FROM analysis_task_outcomes o WHERE o.run_record_id = (${runs}) AND json_type(o.canonical_json, '$.report.nativeWeb') = 'object'`).get(id);
+  return row === undefined ? {} : { nativeWebRunRecordId: String(row.run_record_id) };
+};
+/** The Task's latest Run, when its sealed report tells of the model's own web tools. The account itself is read on its own. */
+export const nativeWebRunOfTask = (db: DatabaseSync, taskIntentId: string): NativeWebRunReference =>
+  toldBy(db, 'SELECT run_record_id FROM analysis_run_records WHERE task_intent_id = ? ORDER BY rowid DESC LIMIT 1', taskIntentId);
+/** The same for one result: the Run that produced exactly this revision. */
+export const nativeWebRunOfRevision = (db: DatabaseSync, revisionId: string): NativeWebRunReference =>
+  toldBy(db, 'SELECT run_record_id FROM analysis_result_set_revisions WHERE revision_id = ?', revisionId);
 
 /** The Run Report's account of the model's own web tools, read back from the turns the Run recorded, a resumed Run's earlier ones included. */
 export function readNativeWebReport(db: DatabaseSync, input: { readonly runRecordId: string; readonly choice: WebAccessChoice; readonly route: string; readonly model: string }): RunReportNativeWebProjection {

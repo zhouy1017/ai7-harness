@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { BaselineAnalysisExecutionOwner, ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { parseFactualReviewUnitMessageHeader } from '../../src/service/analysis/factual-review-contract.js';
+import { INITIAL_EVALUATION_SYNTHESIS_RESULT_SCHEMA, INITIAL_EVALUATION_UNIT_RESULT_SCHEMA, parseInitialEvaluationUnitMessageHeader } from '../../src/service/evaluation/initial-evaluation-contract.js';
 import { ORDINARY_PRODUCTION_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
 import { SEARCH_BACKENDS } from '../../src/service/provider/search-backends.js';
 import { parseReviewCategoryUnitMessageHeader } from '../../src/service/review/review-category-contract.js';
@@ -105,6 +106,14 @@ export class NativeWebBook {
   }
   async check(categoryId = 'factual-review'): Promise<SettledReview> { return this.drive(this.launch([categoryId]), categoryId); }
 
+  /** One 初评, or the same Task started by a switch, settled; its Run's id. */
+  async evaluate(input: Omit<ServiceOperationMap['launchInitialEvaluation']['input'], 'bookId'> = { seriesId: null, materialIds: [], clientCommandId: randomUUID() }): Promise<string> {
+    const { runRecordId } = this.store.launchInitialEvaluation({ ...input, bookId: this.bookId }, this.policy);
+    this.owner.admitAndDispatch(runRecordId, this.store.executionLedgerForRun(runRecordId));
+    await this.owner.whenIdle();
+    return runRecordId;
+  }
+
   read<Value>(sql: string, ...values: string[]): Value {
     const db = new DatabaseSync(join(this.roots.dataRoot, 'store', 'ai7.sqlite'), { readOnly: true });
     try { return Object.values(db.prepare(sql).get(...values) ?? [undefined])[0] as Value; } finally { db.close(); }
@@ -158,8 +167,11 @@ function ordinaryAnswer(wire: WireRequest): { readonly kind: Turn; readonly ordi
   if (header !== null) return { kind: 'extraction', ordinary: { text: JSON.stringify({ schema: 'ai7.factual-claim-extraction/1', unitOrdinal: header.ordinal,
     assertions: header.ordinal !== 1 ? [] : [{ ...quoteOf(wire.user), assertionClass: 'real-world-fact', category: '机构', severity: 'A', question: '该器物现藏何处？', basis: '合成依据。' }] }) } };
   if (claimOf(wire.user) !== null) return { kind: 'claim', ordinary: { ...(wire.native.some((name) => /search/u.test(name)) ? { native: 'found' as const, page: PAGE } : {}), text: claimText(wire, [PAGE]) } };
+  const evaluated = parseInitialEvaluationUnitMessageHeader(wire.user);
+  if (evaluated !== null) return { kind: 'unit', ordinary: { text: JSON.stringify({ schema: INITIAL_EVALUATION_UNIT_RESULT_SCHEMA, unitOrdinal: evaluated.ordinal, observations: [] }) } };
   const unit = parseReviewCategoryUnitMessageHeader(wire.user);
   if (unit !== null) return { kind: 'unit', ordinary: { text: JSON.stringify({ schema: 'ai7.editorial-review.unit-result/2', unitOrdinal: unit.ordinal, findings: [] }) } };
+  if (wire.user.startsWith('评估综合')) return { kind: 'other', ordinary: { text: JSON.stringify({ schema: INITIAL_EVALUATION_SYNTHESIS_RESULT_SCHEMA, items: [], strengths: ['合成优点。'], weaknesses: [], nextStep: null, suggestedConclusion: null, market: null }) } };
   return { kind: 'other', ordinary: { text: JSON.stringify({ schema: 'ai7.analysis.run-report-reflection-result/1', items: [{ suggestion: '复查核查结果。', basis: '合成回归账目。' }] }) } };
 }
 
