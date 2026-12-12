@@ -443,3 +443,45 @@ export function nativeWebRunNotice(options: NativeWebRunNoticeOptions): HTMLElem
   load(reads.get(runRecordId) ?? read());
   return node;
 }
+
+let searchSettingsRoute: (() => void) | null = null;
+/** The shell lends its route to 设置 › 联网检索 once: an offer where setup comes first leads there from whichever screen shows it. */
+export function lendNativeWebSettingsRoute(open: () => void): void { searchSettingsRoute = open; }
+
+export interface NativeWebNoticesOptions {
+  /** The Book the window's route names. */
+  readonly bookId: string;
+  /** The window's two calls. A screen that was given neither shows no record and offers no switch. */
+  readonly api: Partial<NativeWebSwitchApi>;
+  readonly openSearchSettings?: (() => void) | undefined;
+  /** A switch started its task: the screen says so and reads itself again. */
+  readonly onStarted: (task: Extract<NativeWebSwitchResult, { outcome: 'started' }>['task']) => void;
+  readonly onRecord?: (runRecordId: string) => void;
+}
+
+/**
+ * The notices of one Book screen for one opening of it: one read per Run however often the screen draws, and none carried to
+ * another opening. A screen names a Run only where the service told it that Run's sealed report speaks of the model's own
+ * web tools, so an output without that name draws nothing and reads nothing.
+ */
+export function createNativeWebNotices(options: NativeWebNoticesOptions): {
+  notice(runRecordId: string | undefined, label?: string): HTMLElement | null;
+  unverifiedFindings(runRecordId: string | undefined): ReadonlySet<string>;
+  forget(): void;
+} {
+  const reads: NativeWebReads = new Map();
+  const none: ReadonlySet<string> = new Set();
+  return {
+    notice: (runRecordId, label) => {
+      const { inspectNativeWebSwitch, switchFailedNativeWeb } = options.api;
+      if (runRecordId === undefined || inspectNativeWebSwitch === undefined || switchFailedNativeWeb === undefined) return null;
+      const open = options.openSearchSettings ?? searchSettingsRoute;
+      return nativeWebRunNotice({ bookId: options.bookId, runRecordId, reads, ...(label === undefined ? {} : { label }),
+        switching: { inspectNativeWebSwitch: (input) => inspectNativeWebSwitch(input), switchFailedNativeWeb: (input) => switchFailedNativeWeb(input),
+          ...(open === null ? {} : { openSearchSettings: open }), onStarted: options.onStarted },
+        ...(options.onRecord === undefined ? {} : { onRecord: () => options.onRecord!(runRecordId) }) });
+    },
+    unverifiedFindings: (runRecordId) => runRecordId === undefined ? none : nativeUnverifiedFindings(reads, runRecordId),
+    forget: () => reads.clear(),
+  };
+}

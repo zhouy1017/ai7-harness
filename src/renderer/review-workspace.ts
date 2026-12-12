@@ -53,7 +53,7 @@ import {
 import { findingResearchLines, readFindingResearch, readFindingSources, type FindingSourceEntry } from './research-evidence-labels.js';
 import { findingEvidenceList, findingRetainedSources } from './research-evidence.js';
 import { NATIVE_WEB_SWITCH, NATIVE_WEB_UNVERIFIED } from './native-web-labels.js';
-import { nativeUnverifiedFindings, nativeWebRunNotice, type NativeWebReads } from './native-web-report.js';
+import { createNativeWebNotices } from './native-web-report.js';
 import { mountEvidenceWorkspace, type EvidenceWorkspaceSurface } from './evidence-workspace.js';
 import { FACT_SEVERITY_LABELS } from './evidence-workspace-labels.js';
 import { renderFactCard, renderFactLens as factLens } from './fact-card.js';
@@ -672,8 +672,11 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
   let excludedPages = retained?.excludedPages ?? 1;
   let excludedOpen = retained?.excluded ?? false;
   let synthesisDisclosure: { runId: string; open: boolean } | null = null;
-  // What this opening has read of each category Run's own web tools (Issue #1771), for the one Review Run on screen.
-  const nativeWebReads: NativeWebReads = new Map();
+  // What this opening has read of each category Run's own web tools (Issue #1771), for the one Review Run on screen. Nothing
+  // here starts a task; only the editor's press on an offer the service made does.
+  const nativeWeb = createNativeWebNotices({ bookId, api, openSearchSettings: options.openSearchSettings,
+    onStarted: () => { options.setStatus(NATIVE_WEB_SWITCH.started, 'success'); refresh(true); },
+    onRecord: () => { if (!destroyed && projection?.run != null && projection.run.reviewRunId === nativeWebRunId) markWebUnverified(projection.run); } });
   let nativeWebRunId: string | null = null;
   // 生成统合总结 (Issue #1506): one chooser per Run across redraws, and the command a retry repeats until it is answered.
   let synthesisGenerate: { runId: string; row: HTMLElement } | null = null;
@@ -1676,26 +1679,18 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     return reviewRunPrefill(run, projection?.scopeOptions.chapters.chapters ?? []);
   }
 
-  /**
-   * What each category's Run did with the model's own web tools (ADR 0110, Issue #1771): one read per Run for this opening,
-   * with 未能联网核实 in the open. Nothing here starts a task; only the editor's press on an offer the service made does.
-   */
+  /** What each category's Run did with the model's own web tools (ADR 0110, Issue #1771), with 未能联网核实 in the open. */
   function renderNativeWeb(run: ReviewRunProjection): HTMLElement | null {
-    const told = run.categories.filter((category) => category.nativeWebRunRecordId !== undefined);
-    const { inspectNativeWebSwitch, switchFailedNativeWeb } = api;
-    if (told.length === 0 || inspectNativeWebSwitch === undefined || switchFailedNativeWeb === undefined) return null;
     // Another Review Run's reads and offers are never carried over.
-    if (nativeWebRunId !== run.reviewRunId) { nativeWebReads.clear(); nativeWebRunId = run.reviewRunId; }
+    if (nativeWebRunId !== run.reviewRunId) { nativeWeb.forget(); nativeWebRunId = run.reviewRunId; }
     const section = el('section', 'review-native-web');
-    for (const category of told) {
-      const notice = nativeWebRunNotice({ bookId: options.bookId, runRecordId: category.nativeWebRunRecordId!, label: category.label, reads: nativeWebReads,
-        switching: { inspectNativeWebSwitch, switchFailedNativeWeb, ...(options.openSearchSettings === undefined ? {} : { openSearchSettings: () => options.openSearchSettings?.() }),
-          onStarted: () => { options.setStatus(NATIVE_WEB_SWITCH.started, 'success'); refresh(true); } },
-        onRecord: () => { if (!destroyed && projection?.run?.reviewRunId === run.reviewRunId) markWebUnverified(run); } });
+    for (const category of run.categories) {
+      const notice = nativeWeb.notice(category.nativeWebRunRecordId, category.label);
+      if (notice === null) continue;
       notice.dataset['reviewCategory'] = category.categoryId;
       section.append(notice);
     }
-    return section;
+    return section.childElementCount === 0 ? null : section;
   }
 
   /**
@@ -1703,7 +1698,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
    * Run. The Run's record names the result's own `findingId`, not the review finding's.
    */
   function webUnverifiedPill(run: ReviewRunProjection, findingId: string): HTMLElement | null {
-    return run.categories.some((category) => category.nativeWebRunRecordId !== undefined && nativeUnverifiedFindings(nativeWebReads, category.nativeWebRunRecordId).has(findingId))
+    return run.categories.some((category) => nativeWeb.unverifiedFindings(category.nativeWebRunRecordId).has(findingId))
       ? el('span', 'state-term status-pill review-pill review-pill-attention review-web-unverified', NATIVE_WEB_UNVERIFIED) : null;
   }
 
