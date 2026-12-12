@@ -23,6 +23,8 @@ export interface NativeWebUnverifiedLine {
 
 export const NATIVE_WEB_HEADING = '联网搜索与读取网页';
 export const NATIVE_WEB_UNVERIFIED = '未能联网核实';
+export const NATIVE_WEB_RUN_UNREADABLE = '这次运行的联网记录暂时读不出来，不能确定有没有内容未能联网核实。';
+export const NATIVE_WEB_RUN_READ_AGAIN = '再读一次';
 export const NATIVE_WEB_UNVERIFIED_NOTE = '下面这些部分没有得到联网核实，相关结论没有网页依据。';
 export const NATIVE_WEB_STEPS_HEADING = '各部分的搜索与来源';
 export const NATIVE_WEB_SOURCES_NOTE = '来源由模型服务商报告；网页原文只以本机留存的全文为准，见「来源与证据」。';

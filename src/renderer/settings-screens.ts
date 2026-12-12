@@ -29,7 +29,7 @@ interface Options {
   api: RendererApi & import("../shared/preferences.js").PreferencesRendererApi & import("../shared/appearance.js").AppearanceRendererApi & import("../shared/preferences.js").NotificationsRendererApi;
   rendererErrorMessage: (error: unknown, fallback: string) => string;
   screen: HTMLElement;
-  renderRunReport: (report: import("../shared/protocol.js").AnalysisRunReportSummaryProjection) => HTMLElement;
+  renderRunReport: (report: import("../shared/protocol.js").AnalysisRunReportSummaryProjection, bookId?: string) => HTMLElement;
   applyKeyboardBindings: (bindings: Parameters<typeof configureCommandLabels>[1]) => void;
   keyboardSettingsOff: (() => void) | undefined;
   renderModelServiceSettings: (focus?: "search") => Promise<void>;
@@ -152,7 +152,7 @@ async function openUsageRun(run: import('../shared/protocol.js').UsageRunLinkPro
       element('p', undefined, run.bookTitle), element('p', 'technical-identity', usageRunIdentity(run.runRecordId)));
     if (run.report === null) content.append(element('p', 'field-note', USAGE_RUN_REPORT_ABSENT));
     else {
-      const report = renderRunReport(run.report);
+      const report = renderRunReport(run.report, run.bookId);
       report.setAttribute('open', '');
       content.append(report);
     }

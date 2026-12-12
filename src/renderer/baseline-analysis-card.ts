@@ -305,7 +305,7 @@ export function createBaselineAnalysisCard(options: BaselineAnalysisCardOptions)
    * here can carry manuscript text. Token usage, per-range rows, instants, identities and both digests
    * stay one step away, exact and unabridged (V2-UX-ANALYSIS-025, V2-UX-LAYER-007).
    */
-  function renderRunReport(report: RunReportProjection): HTMLElement {
+  function renderRunReport(report: RunReportProjection, bookId?: string): HTMLElement {
     const disclosure = element('details', 'analysis-run-report');
     disclosure.dataset['runReportDigest'] = report.reportDigest;
     disclosure.dataset['runReportRun'] = report.runRecordId;
@@ -314,7 +314,8 @@ export function createBaselineAnalysisCard(options: BaselineAnalysisCardOptions)
     disclosure.append(element('summary', undefined, `查看运行报告 · ${report.classification === 'completed-with-gaps' ? serviceWords(completedWithGapsLabel(report.units.gaps, report.units.recomputed + report.units.reused)) : RUN_REPORT_CLASSIFICATION_LABELS[report.classification]} · ${localInstantLabel(report.recordedAt)}`));
     disclosure.append(element('p', 'research-status', researchStatusLine(report)));
     if (report.nativeWeb !== undefined) {
-      const web = nativeWebReport({ runRecordId: report.runRecordId, report: report.nativeWeb });
+      // A listed page is opened through this sealed report, and only where the Book it belongs to is known.
+      const web = nativeWebReport({ runRecordId: report.runRecordId, report: report.nativeWeb, ...(bookId === undefined ? {} : { page: { bookId, reportDigest: report.reportDigest } }) });
       disclosure.append(web.node);
       disclosure.addEventListener('toggle', () => { if (disclosure.open) web.opened(); });
     }
@@ -405,7 +406,7 @@ export function createBaselineAnalysisCard(options: BaselineAnalysisCardOptions)
           if (!more.isConnected) return;
           if (page.reportDigest !== report.reportDigest) throw new Error(ANALYSIS_READ_FAILED);
           const updated = renderRunReport({ ...report, unitRows: [...(report.unitRows ?? []), ...page.rows],
-            unitPage: { shown: (report.unitRows?.length ?? 0) + page.rows.length, total: report.unitPage!.total, nextOrdinal: page.next } });
+            unitPage: { shown: (report.unitRows?.length ?? 0) + page.rows.length, total: report.unitPage!.total, nextOrdinal: page.next } }, bookId);
           if (updated instanceof HTMLDetailsElement) updated.open = true;
           disclosure.replaceWith(updated);
         } catch { setStatus(ANALYSIS_READ_FAILED, 'error'); more.disabled = false; }
@@ -423,8 +424,8 @@ export function createBaselineAnalysisCard(options: BaselineAnalysisCardOptions)
   }
 
   /** The report where a Run has one, and the exact reason in the reader's language where it has none. */
-  function runReportOrReason(report: RunReportProjection | null, absentReason: string | null): HTMLElement {
-    if (report !== null) return renderRunReport(report);
+  function runReportOrReason(report: RunReportProjection | null, absentReason: string | null, bookId: string): HTMLElement {
+    if (report !== null) return renderRunReport(report, bookId);
     const absent = element('p', 'field-note analysis-run-report-absent', absentReason ?? '没有运行报告。');
     absent.dataset['runReportAbsent'] = 'true';
     return absent;
@@ -1174,7 +1175,7 @@ export function createBaselineAnalysisCard(options: BaselineAnalysisCardOptions)
             element('dd', 'technical-identity', `Run ${entry.producingRun.runRecordId} · ${entry.producingRun.classification ?? '无结果'} · ${entry.usage.requests} 次模型请求 · 输入 ${entry.usage.inputTokens} · 输出 ${entry.usage.outputTokens}`),
           ),
         );
-        item.append(runReportOrReason(entry.report, entry.reportAbsentReason));
+        item.append(runReportOrReason(entry.report, entry.reportAbsentReason, projection.bookId));
         const view = button(technicalWords('查看这一份 · 只读', '查看'), 'quiet', () => open(entry.revisionId));
         view.dataset['analysisAction'] = 'open-revision';
         view.dataset['analysisRevisionId'] = entry.revisionId;
@@ -1355,7 +1356,7 @@ export function createBaselineAnalysisCard(options: BaselineAnalysisCardOptions)
       outcome.append(
         element('h4', undefined, serviceWords(projection.taskOutcome.label)),
         element('p', undefined, serviceWords(projection.taskOutcome.safeNextAction)),
-        runReportOrReason(projection.taskOutcome.report, projection.taskOutcome.reportAbsentReason),
+        runReportOrReason(projection.taskOutcome.report, projection.taskOutcome.reportAbsentReason, projection.bookId),
         technicalDetails('analysis-facts',
           element('dt', undefined, '任务结果'),
           element('dd', 'technical-identity', `Task Outcome ${projection.taskOutcome.outcomeId} · 链接结果集修订版 ${projection.taskOutcome.resultSetRevisionId ?? '无'}`)),

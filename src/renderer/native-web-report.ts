@@ -1,8 +1,12 @@
+import { nativePageIdentity } from '../shared/native-source-link.js';
+import type { SourceIdentityInput } from '../shared/protocol.js';
 import type { NativeWebSourceRecord, RunReportNativeWebProjection } from '../shared/protocol/native-web.js';
 import { sourceLinkControls, type SourceLinkApi } from './source-link.js';
 import { technicalDisclosure } from './technical-layer.js';
 import {
   NATIVE_WEB_HEADING,
+  NATIVE_WEB_RUN_READ_AGAIN,
+  NATIVE_WEB_RUN_UNREADABLE,
   NATIVE_WEB_SOURCES_NOTE,
   NATIVE_WEB_STEPS_HEADING,
   NATIVE_WEB_SUGGESTIONS_MISSING,
@@ -65,9 +69,16 @@ export type NativeWebSwitchResult =
   | { readonly outcome: 'not-permitted' }
   | { readonly outcome: 'setup-required'; readonly backendId: string | null };
 
+/** What one read of a Run brings: what the editor may switch now and, for a surface that holds no report, the Run's own web record. */
+export interface NativeWebRunRead {
+  readonly offers: ReadonlyArray<NativeWebSwitchOffer>;
+  /** `null` when the Run recorded no web use. */
+  readonly report?: { readonly runRecordId: string; readonly reportDigest: string; readonly nativeWeb: NativeWebReportOptions['report'] } | null;
+}
+
 export interface NativeWebSwitching {
-  /** What pressing would do now, read when the report is opened. */
-  inspect(runRecordId: string): Promise<{ readonly offers: ReadonlyArray<NativeWebSwitchOffer> }>;
+  /** What pressing would do now: read when a report is opened, or when a Run's notice is shown. */
+  inspect(runRecordId: string): Promise<NativeWebRunRead>;
   /** One deliberate press. Repeating `clientCommandId` answers as the first press did. */
   switchTo(input: { runRecordId: string; ability: NativeWebAbilityName; digest: string; clientCommandId: string }): Promise<NativeWebSwitchResult>;
   openSearchSettings?(): void;
@@ -83,6 +94,12 @@ export interface NativeWebReportOptions {
     readonly steps: ReadonlyArray<NativeWebStep & { readonly retries?: ReadonlyArray<NativeWebAbilityName> }>;
   };
   readonly switching?: NativeWebSwitching;
+  /** Offers read together with the report: they are drawn as they are and none are read on opening. */
+  readonly offers?: ReadonlyArray<NativeWebSwitchOffer>;
+  /** The Book and the sealed report a listed page is opened through. Without them a page can be copied and not opened. */
+  readonly page?: { readonly bookId: string; readonly reportDigest: string };
+  /** The caller places the heading and the 未能联网核实 block itself, so both can stand outside a folded section. */
+  readonly apart?: boolean;
   readonly api?: SourceLinkApi;
 }
 
@@ -108,7 +125,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, t
 const sameSource = (left: NativeWebSourceRecord, right: NativeWebSourceRecord): boolean =>
   left.url === right.url && left.title === right.title && left.kind === right.kind;
 
-function sourceItem(source: NativeWebSourceRecord, ranges: ReadonlyArray<{ readonly start: number; readonly end: number } | null>, api: SourceLinkApi | undefined): HTMLElement {
+function sourceItem(source: NativeWebSourceRecord, ranges: ReadonlyArray<{ readonly start: number; readonly end: number } | null>, identity: SourceIdentityInput | null, api: SourceLinkApi | undefined): HTMLElement {
   const item = el('li', 'native-web-source');
   item.dataset['sourceKind'] = source.kind;
   // Only a public page's own address is offered, through the guarded controls. A redirect, a feed and any other address are
@@ -119,7 +136,7 @@ function sourceItem(source: NativeWebSourceRecord, ranges: ReadonlyArray<{ reado
   heading.append(el('strong', undefined, nativeSourceName(source)));
   if (note !== null) heading.append(' · ', el('span', 'field-note', note));
   item.append(heading);
-  if (address !== null) item.append(sourceLinkControls({ address, identity: null, ...(api === undefined ? {} : { api }) }));
+  if (address !== null) item.append(sourceLinkControls({ address, identity, ...(api === undefined ? {} : { api }) }));
   if (ranges.length > 0) {
     const cited = el('p', 'native-web-cited', nativeCitedLine(ranges));
     cited.dataset['citationRanges'] = ranges.map((range) => range === null ? 'unplaced' : `${range.start}-${range.end}`).join(',');
@@ -141,11 +158,18 @@ function stepItem(step: NativeWebReportOptions['report']['steps'][number], stepI
     if (line !== null) item.append(el('p', 'native-web-unread', line));
   }
   // Every source once, each with the places the answer cites it; a citation of a source the step did not list keeps its own row.
-  const sources = [...step.sources];
-  for (const citation of step.citations) if (!sources.some((source) => sameSource(source, citation.source))) sources.push(citation.source);
+  // A listed source is opened by its place in the sealed report, so it keeps the position the report gave it; a source known
+  // only from a citation has no such place and no open button.
+  const sources: Array<{ readonly source: NativeWebSourceRecord; readonly position: number | null }> = step.sources.map((source, position) => ({ source, position }));
+  for (const citation of step.citations) if (!sources.some((entry) => sameSource(entry.source, citation.source))) sources.push({ source: citation.source, position: null });
   if (sources.length > 0) {
+    const { page, runRecordId, report } = options;
     const list = el('ul', 'native-web-sources');
-    for (const source of sources) list.append(sourceItem(source, step.citations.filter((citation) => sameSource(citation.source, source)).map((citation) => citation.answer), options.api));
+    for (const { source, position } of sources) {
+      const identity = page === undefined || position === null ? null
+        : nativePageIdentity(page.bookId, { runRecordId, reportDigest: page.reportDigest, nativeWeb: report }, stepIndex, position);
+      list.append(sourceItem(source, step.citations.filter((citation) => sameSource(citation.source, source)).map((citation) => citation.answer), identity, options.api));
+    }
     item.append(list);
   }
   // Google's Search Suggestions are third-party markup: it is never read, parsed or put in the page here. Only whether the
@@ -165,11 +189,11 @@ function worthListing(step: NativeWebReportOptions['report']['steps'][number]): 
     ABILITIES.some((name) => step.states[name] !== undefined && step.states[name] !== 'worked');
 }
 
-export function nativeWebReport(options: NativeWebReportOptions): { readonly node: HTMLElement; opened(): void } {
+export function nativeWebReport(options: NativeWebReportOptions): { readonly node: HTMLElement; readonly unverified: HTMLElement | null; opened(): void } {
   const { report, runRecordId, switching } = options;
   const section = el('section', 'native-web-report');
   section.dataset['nativeWebReport'] = runRecordId;
-  section.append(el('h5', undefined, NATIVE_WEB_HEADING));
+  if (options.apart !== true) section.append(el('h5', undefined, NATIVE_WEB_HEADING));
   for (const name of ABILITIES) {
     const line = el('p', 'native-web-ability', nativeAbilityLine(name, report[name]));
     line.dataset['nativeWebAbility'] = name;
@@ -182,8 +206,9 @@ export function nativeWebReport(options: NativeWebReportOptions): { readonly nod
   const parts = report.unverified?.map(nativeUnverifiedLine)
     ?? ABILITIES.filter((name) => nativeAbilityFailed(report[name])).map((name) => nativeAbilityLine(name, report[name]));
   let switchArea: HTMLElement | null = null;
+  let unverified: HTMLElement | null = null;
   if (parts.length > 0) {
-    const block = el('div', 'attention-note native-web-unverified');
+    const block = unverified = el('div', 'attention-note native-web-unverified');
     block.dataset['nativeWebUnverified'] = String(parts.length);
     const lead = el('p');
     lead.append(el('strong', undefined, NATIVE_WEB_UNVERIFIED), `：${NATIVE_WEB_UNVERIFIED_NOTE}`);
@@ -195,7 +220,7 @@ export function nativeWebReport(options: NativeWebReportOptions): { readonly nod
       switchArea.dataset['nativeWebSwitch'] = 'unread';
       block.append(switchArea);
     }
-    section.append(block);
+    if (options.apart !== true) section.append(block);
   }
 
   const charges = nativeChargesLine(report);
@@ -318,10 +343,82 @@ export function nativeWebReport(options: NativeWebReportOptions): { readonly nod
     return row;
   }
 
-  let read = false;
-  return { node: section, opened: () => {
+  let read = options.offers !== undefined;
+  if (switchArea !== null && options.offers !== undefined) drawOffers(switchArea, options.offers, null);
+  return { node: section, unverified, opened: () => {
     if (read || switchArea === null) return;
     read = true;
     void readOffers(switchArea, null);
   } };
+}
+
+/**
+ * The reads of one open workspace, by Book and Run: a workspace that redraws on every poll reads each Run once. Each opening
+ * starts with an empty one, so no offer is carried from an earlier opening, another Book or another route.
+ */
+export type NativeWebReads = Map<string, Promise<NativeWebRunRead>>;
+
+export interface NativeWebRunNoticeOptions {
+  readonly bookId: string;
+  /** The category's own ledger Run, never the review as a whole. */
+  readonly runRecordId: string;
+  readonly reads: NativeWebReads;
+  readonly switching: NativeWebSwitching;
+  readonly api?: SourceLinkApi;
+}
+
+/**
+ * One Run's web record on a surface that holds no Run Report (a review category): 未能联网核实 and what the editor may switch
+ * stand in the open, the rest under a fold. It draws nothing for a Run that recorded no web use, and nothing from an answer
+ * that is not this Run's.
+ */
+export function nativeWebRunNotice(options: NativeWebRunNoticeOptions): HTMLElement {
+  const { bookId, runRecordId, reads } = options;
+  const key = `${bookId}\n${runRecordId}`;
+  const node = el('div', 'native-web-run-notice');
+  node.dataset['nativeWebRun'] = runRecordId;
+  const show = (state: 'reading' | 'none' | 'recorded' | 'unverified' | 'unreadable', ...nodes: HTMLElement[]): void => {
+    node.dataset['nativeWebRead'] = state;
+    node.hidden = nodes.length === 0;
+    node.replaceChildren(...nodes);
+  };
+  const inspect = (): Promise<NativeWebRunRead> => {
+    const reading = options.switching.inspect(runRecordId);
+    reads.set(key, reading);
+    // A read that failed is not kept: 再读一次, or the next drawing, asks again.
+    reading.catch(() => { if (reads.get(key) === reading) reads.delete(key); });
+    return reading;
+  };
+  const switching: NativeWebSwitching = {
+    // After a stale answer the offers are read afresh, and that read replaces the kept one.
+    inspect,
+    switchTo: (input) => options.switching.switchTo(input),
+    ...(options.switching.openSearchSettings === undefined ? {} : { openSearchSettings: () => options.switching.openSearchSettings!() }),
+    // A started switch changes what may be offered: the next drawing reads again.
+    onStarted: (task) => { reads.delete(key); options.switching.onStarted?.(task); },
+  };
+  const draw = (answer: NativeWebRunRead): void => {
+    const record = answer.report ?? null;
+    if (record === null || record.runRecordId !== runRecordId) { show('none'); return; }
+    const view = nativeWebReport({ runRecordId, report: record.nativeWeb, switching, offers: answer.offers, page: { bookId, reportDigest: record.reportDigest },
+      apart: true, ...(options.api === undefined ? {} : { api: options.api }) });
+    const fold = el('details', 'native-web-run-details');
+    fold.append(el('summary', undefined, NATIVE_WEB_HEADING), view.node);
+    if (view.unverified === null) show('recorded', fold); else show('unverified', view.unverified, fold);
+  };
+  const load = (reading: Promise<NativeWebRunRead>): void => {
+    void reading.then(draw, () => {
+      // Not knowing is said, with a way to ask again; it is never left looking like a Run that checked everything.
+      const again = el('button', 'quiet', NATIVE_WEB_RUN_READ_AGAIN);
+      again.type = 'button';
+      again.dataset['nativeWebAction'] = 'read-again';
+      again.addEventListener('click', () => { show('reading'); load(inspect()); });
+      const line = el('p', 'field-note', NATIVE_WEB_RUN_UNREADABLE);
+      line.setAttribute('role', 'status');
+      show('unreadable', line, again);
+    });
+  };
+  show('reading');
+  load(reads.get(key) ?? inspect());
+  return node;
 }
