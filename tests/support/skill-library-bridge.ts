@@ -1,0 +1,90 @@
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { vi } from 'vitest';
+import type { LaunchBinding } from '../../src/service/analysis/baseline-analysis-types.js';
+import { createBaselineSchema } from '../../src/service/baseline-schema.js';
+import { ImportedSkillUpdates } from '../../src/service/imported-skill-updates.js';
+import { ImportedSkills } from '../../src/service/imported-skills.js';
+import { decodeRequest } from '../../src/service/request-frames.js';
+import { createGitHubSkillReader } from '../../src/service/skill-github/reader.js';
+import { SkillLibrary } from '../../src/service/skill-library/library.js';
+import { IPC_CHANNELS, type RendererCallResult } from '../../src/shared/protocol.js';
+import type { SkillLibraryRendererApi } from '../../src/shared/protocol/skill-library.js';
+import { FakeGitHub, type RepositoryFiles } from './fake-github.js';
+
+/**
+ * Issue #1772: what a renderer test mounts as `window.ai7.skillLibrary`, so that a real page or card runs against the real owner.
+ *
+ * Only the two process boundaries and GitHub are stand-ins. The main-process handler, the request parser, the Skill library, its
+ * records and the installation are the shipped ones, and both directions pass through JSON as they do between the processes. GitHub is
+ * `FakeGitHub`, held in memory: no socket is opened and nothing in the product knows of it.
+ */
+export async function serveSkillLibrary(library: () => SkillLibrary, requireAuthority: () => void = () => undefined): Promise<SkillLibraryRendererApi['skillLibrary']> {
+  const handlers = new Map<string, (event: unknown, command: unknown) => Promise<unknown>>();
+  vi.doMock('electron', () => ({ ipcMain: { handle: (channel: string, handler: (event: unknown, command: unknown) => Promise<unknown>) => handlers.set(channel, handler) } }));
+  // Main asks again every 200 ms; a test is asked again as soon as the stand-in has answered.
+  vi.doMock('node:timers/promises', () => ({ setTimeout: () => new Promise<void>((resolve) => { setImmediate(resolve); }) }));
+  vi.resetModules();
+  const [{ registerSkillLibraryHandlers }, { ServiceCallError }] = await Promise.all([import('../../src/main/skill-library-handlers.js'), import('../../src/main/service-client.js')]);
+  vi.doUnmock('electron');
+  vi.doUnmock('node:timers/promises');
+  registerSkillLibraryHandlers({
+    requireSender: () => ({}), requireAuthority, serializeEffect: (effect: () => Promise<unknown>) => effect(),
+    service: { call: async (op: string, input: unknown) => {
+      const request = decodeRequest(new TextEncoder().encode(JSON.stringify({ id: randomUUID(), op, input })));
+      if (request.op !== 'skillLibrary') throw new Error('SKILL_LIBRARY_BRIDGE_UNEXPECTED_OPERATION');
+      try { return JSON.parse(JSON.stringify(library().run(request.input))) as unknown; } catch (error) {
+        if (error instanceof Error && 'code' in error && typeof error.code === 'string') throw new ServiceCallError(error.code, error.message);
+        throw error;
+      }
+    } },
+  } as never);
+  return (async (command: unknown) => {
+    const answer = await handlers.get(IPC_CHANNELS.skillLibrary)!({}, command) as RendererCallResult<unknown>;
+    // The preload rejects with exactly this shape.
+    if (!answer.ok) throw Object.freeze({ code: answer.error.code, message: answer.error.message });
+    return answer.result;
+  }) as SkillLibraryRendererApi['skillLibrary'];
+}
+
+export interface SkillLibraryBridge {
+  /** The renderer's own call. */
+  readonly skillLibrary: SkillLibraryRendererApi['skillLibrary'];
+  readonly github: FakeGitHub;
+  readonly db: DatabaseSync;
+  readonly skills: ImportedSkills;
+  readonly updates: ImportedSkillUpdates;
+  readonly bookId: string;
+  /** What tasks may take under this launch; `development-ci` until a test says otherwise. */
+  launch: LaunchBinding;
+  requireAuthority: () => void;
+  /** The service again over the same records, as after a restart; without a reader, as an AI7 that reads no GitHub. */
+  restart(reading?: boolean): SkillLibrary;
+  close(): void;
+}
+
+/** One Book titled 合成图书, an empty library and one synthetic repository, `Synthetic/Skills`, holding `files`. */
+export async function openSkillLibraryBridge(files: RepositoryFiles): Promise<SkillLibraryBridge> {
+  const github = new FakeGitHub(files);
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON');
+  createBaselineSchema(db);
+  const bookId = randomUUID();
+  db.prepare("INSERT INTO books (book_id, stable_identity, title, created_at) VALUES (?, ?, '合成图书', 'now')").run(bookId, `book:${bookId}`);
+  const skills = new ImportedSkills(db);
+  let library: SkillLibrary;
+  const bridge: SkillLibraryBridge = {
+    github, db, skills, bookId, updates: new ImportedSkillUpdates(db, skills),
+    launch: { live: null, operationalScope: 'development-ci' } as LaunchBinding,
+    requireAuthority: () => undefined,
+    restart: (reading = true) => {
+      library = new SkillLibrary({ authority: db, launch: () => bridge.launch, call: (operation) => operation() });
+      if (reading) library.connect(createGitHubSkillReader(github));
+      return library;
+    },
+    close: () => { library.stop(); db.close(); },
+    skillLibrary: await serveSkillLibrary(() => library, () => bridge.requireAuthority()),
+  };
+  bridge.restart();
+  return bridge;
+}

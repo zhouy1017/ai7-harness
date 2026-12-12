@@ -1,0 +1,303 @@
+import { randomUUID } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { LaunchBinding } from '../../src/service/analysis/baseline-analysis-types.js';
+import { acquireSkillFiles } from '../../src/service/imported-skills.js';
+import { decodeRequest, ProtocolError } from '../../src/service/request-frames.js';
+import { readSkillIntent, readSkillRequest } from '../../src/service/skill-library/github-request.js';
+import { BASELINE_ANALYSIS_TASK_GOAL } from '../../src/shared/protocol.js';
+import type {
+  GitHubSkillInstallItem, GitHubSkillPreviews, GitHubSkillPreviewView, GitHubSkillsFound, SkillDetail, SkillLibraryAction, SkillLibraryActions, SkillLibraryCommand,
+} from '../../src/shared/protocol/skill-library.js';
+import { FIRST, sha, type FakeGitHub, type RepositoryFiles } from '../support/fake-github.js';
+import { openSkillLibraryBridge, type SkillLibraryBridge } from '../support/skill-library-bridge.js';
+
+const [SECOND, THIRD] = [sha('b'), sha('f')];
+const ADDRESS = 'https://github.com/Synthetic/Skills';
+const skill = (name: string, description: string, body = '逐句核对。'): string => `---\nname: ${name}\ndescription: ${description}\n---\n\n${body}\n`;
+const FILES: RepositoryFiles = {
+  'checks/proofread/SKILL.md': skill('proofread', 'Proofread a manuscript for typos.', '先读 [体例](style.md)。'), 'checks/proofread/style.md': '体例一',
+  'checks/citations/SKILL.md': skill('citations', 'Check academic citations.'),
+  'office/slides/SKILL.md': skill('slides', 'Make a pptx presentation.'),
+};
+const STYLE_GAP: RepositoryFiles = { ...FILES, 'checks/proofread/style.md': '细则见 [续](more.md)。' };
+const ALL = { mode: 'automatic', scope: { kind: 'all-books' }, acceptedOmissions: [] } as const;
+
+const encoder = new TextEncoder();
+const decode = (op: string, input: unknown) => decodeRequest(encoder.encode(JSON.stringify({ id: randomUUID(), op, input })));
+let bridge: SkillLibraryBridge;
+let github: FakeGitHub;
+let bookId: string;
+
+beforeEach(async () => {
+  bridge = await openSkillLibraryBridge(FILES);
+  ({ github, bookId } = bridge);
+});
+afterEach(() => bridge.close());
+
+const call = <A extends SkillLibraryAction>(command: SkillLibraryCommand<A>): Promise<SkillLibraryActions[A]['output']> => bridge.skillLibrary<A>(command);
+const refusal = async (action: Promise<unknown>): Promise<string> => action.then(() => 'accepted', (error: { code?: string }) => error.code ?? String(error));
+
+/** Skills, snapshots, revisions, selections, update events and opt-ins. */
+const rows = (): number[] => ['imported_skills', 'imported_skill_snapshots', 'imported_skill_revisions', 'imported_skill_current_selections', 'imported_skill_update_candidates',
+  'imported_skill_execution_events'].map((table) => Number(bridge.db.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n));
+const NOTHING = [0, 0, 0, 0, 0, 0];
+
+async function find(text = ADDRESS): Promise<GitHubSkillsFound> {
+  const found = await call<'github-find'>({ action: 'github-find', workId: randomUUID(), text });
+  if (found.status !== 'found') throw Error(found.status);
+  return found;
+}
+async function previews(...directories: string[]): Promise<readonly GitHubSkillPreviewView[]> {
+  const shown = await call<'github-preview'>({ action: 'github-preview', workId: randomUUID(), findId: (await find()).findId, directories });
+  if (shown.status !== 'previewed') throw Error(shown.status);
+  expect(shown.failures).toEqual([]);
+  return shown.previews;
+}
+const item = ({ previewId, reviewDigest }: GitHubSkillPreviewView, use: GitHubSkillInstallItem['use'] = null): GitHubSkillInstallItem => ({ previewId, reviewDigest, use });
+const install = (...items: GitHubSkillInstallItem[]) => call<'github-install'>({ action: 'github-install', workId: randomUUID(), items });
+async function installed(directory: string, use: GitHubSkillInstallItem['use'] = null): Promise<SkillDetail> {
+  const result = await install(item((await previews(directory))[0]!, use));
+  if (result.status !== 'installed') throw Error(result.status);
+  return call<'inspect'>({ action: 'inspect', skillId: result.items[0]!.skillId });
+}
+
+describe('reading what the editor wrote (#1772 K4c)', () => {
+  const address = (text: string): string => { const read = readSkillRequest({ text }); return read.kind === 'address' ? read.url : read.question; };
+
+  it('takes one address out of the words, with the version and directory they name', () => {
+    expect(address('把 https://github.com/a/b/tree/v2/checks 里的技能装上。')).toBe('https://github.com/a/b/tree/v2/checks');
+    expect(address('安装 github.com/a/b，标签 v1.2，目录 checks/proofread')).toBe('https://github.com/a/b/tree/v1.2/checks/proofread');
+    expect(address(`从仓库 a/b 安装，提交 ${FIRST}`)).toBe(`https://github.com/a/b/commit/${FIRST}`);
+    expect(address('从 GitHub 仓库 a/b 安装')).toBe('https://github.com/a/b');
+    const spelled = readSkillRequest({ address: { repository: 'a/b', ref: { kind: 'tag', name: 'v1' } } });
+    expect(spelled).toMatchObject({ kind: 'address', url: 'https://github.com/a/b/releases/tag/v1' });
+  });
+
+  it('asks instead of guessing an address', () => {
+    for (const text of ['帮我装一个校对技能', 'https://example.org/a/b', 'https://github.com/a/b 和 https://github.com/c/d', '仓库 a/b 或者仓库 c/d', 'https://github.com/a/b 提交 abc1234', 'https://github.com/a/b/tree/v1 标签 v2']) {
+      expect(readSkillRequest({ text }).kind, text).toBe('clarify');
+    }
+  });
+
+  it('only suggests what the words name, and never every Skill by default', () => {
+    const skills = [['checks/proofread', 'proofread', 'Proofread a manuscript.'], ['checks/citations', 'citations', 'Check academic citations.'], ['office/slides', 'slides', 'Make a pptx.']]
+      .map(([directory, name, description]) => ({ directory: directory!, name: name!, description: description! }));
+    const read = (intent: string) => { const { directories, question } = readSkillIntent(intent, skills); return [[...directories.keys()], question === null]; };
+    expect(read('装 proofread 和 slides')).toEqual([['checks/proofread', 'office/slides'], true]);
+    expect(read('装学术引文那个')).toEqual([['checks/citations'], false]);
+    expect(read('装上')).toEqual([[], false]);
+    expect(read('用于所有图书')).toEqual([[], false]);
+    expect(read('全部安装，不要 slides')).toEqual([['checks/proofread', 'checks/citations'], true]);
+    expect(readSkillIntent('手动使用 proofread，只用于《第一本》，并翻译成中文', skills)).toMatchObject({ suggestedUse: { mode: 'manual', scope: 'books', bookTitles: ['第一本'] }, notes: [expect.stringContaining('不翻译')] });
+  });
+});
+
+describe('installing from GitHub through the typed bridge (#1772 K4c)', () => {
+  it('sends the address and nothing the editor wrote, and writes nothing to find or preview', async () => {
+    const found = await find(`请把 ${ADDRESS} 里的 proofread 装上，只用于《秘密书名》。`);
+    expect(found).toMatchObject({ commit: FIRST, question: null, suggestedUse: { scope: 'books', bookTitles: ['秘密书名'] } });
+    expect(found.skills.map(({ name, suggested }) => [name, suggested])).toEqual(expect.arrayContaining([['proofread', true], ['citations', false], ['slides', false]]));
+    const [shown] = await previews('checks/proofread');
+    expect(shown).toMatchObject({ relation: 'new', installable: true, canOptIn: true, originNote: null, compatibility: { label: '可以使用' },
+      source: { commit: FIRST, url: `https://github.com/synthetic/skills/tree/${FIRST}/checks/proofread` } });
+    for (const [url, init] of github.fetch.mock.calls) {
+      expect(decodeURIComponent(url)).not.toMatch(/秘密|装上/u);
+      expect(Object.keys(init.headers ?? {}).join().toLowerCase()).not.toMatch(/authorization|cookie/u);
+    }
+    expect(github.open.size).toBe(0);
+    expect(rows()).toEqual(NOTHING);
+  });
+
+  it('installs the chosen ones together, each with its own use, and lists them', async () => {
+    const [proofread, citations] = await previews('checks/proofread', 'checks/citations');
+    const result = await install(item(proofread!, { mode: 'manual', scope: { kind: 'books', bookIds: [bookId] }, acceptedOmissions: [] }), item(citations!));
+    expect(result).toMatchObject({ status: 'installed', items: [{ name: 'proofread', outcome: 'added', use: { state: 'active', mode: 'manual' } }, { name: 'citations', outcome: 'added', use: { state: 'never' } }] });
+    expect(rows()).toEqual([2, 2, 2, 2, 0, 1]);
+    const page = await call<'list'>({ action: 'list', filter: 'in-use', bookId });
+    expect(page).toMatchObject({ github: { available: true }, nextBefore: null, skills: [{ name: 'proofread', useLabel: '仅在指定时使用 · 1 本书', origin: { kind: 'github', commit: FIRST } }] });
+    expect((await call<'list'>({ action: 'list', query: 'CITATIONS' })).skills.map(({ name }) => name)).toEqual(['citations']);
+    const { skillId } = page.skills[0]!;
+    const detail = await call<'inspect'>({ action: 'inspect', skillId });
+    expect(detail).toMatchObject({ scopeBooks: [{ bookId, title: '合成图书' }], verdictLabel: '可以使用', ordinal: 1 });
+    expect(await call<'read'>({ action: 'read', skillId, path: 'style.md' })).toEqual({ path: 'style.md', text: '体例一' });
+    expect(await refusal(call<'read'>({ action: 'read', skillId, path: 'other.md' }))).toBe('SKILL_FILE_NOT_READABLE');
+  });
+
+  it('keeps none of them when one confirmation is not complete', async () => {
+    github.push(STYLE_GAP, SECOND);
+    const [proofread, citations] = await previews('checks/proofread', 'checks/citations');
+    expect(proofread).toMatchObject({ compatibility: { verdict: 'partial', label: '可以使用一部分' }, installable: true });
+    const accepted = proofread!.compatibility.omissions.map(({ message }) => message);
+    expect(accepted).toHaveLength(1);
+    expect(await refusal(install(item(citations!, ALL), item(proofread!, ALL)))).not.toBe('accepted');
+    expect(await refusal(install(item(proofread!, { ...ALL, scope: { kind: 'books', bookIds: [randomUUID()] }, acceptedOmissions: accepted }), item(citations!)))).not.toBe('accepted');
+    expect(rows()).toEqual(NOTHING);
+    expect((await install(item(citations!, ALL), item(proofread!, { ...ALL, acceptedOmissions: accepted }))).status).toBe('installed');
+  });
+
+  it('shows fresh previews and writes nothing when one of them moved after it was shown', async () => {
+    const shown = await previews('checks/citations', 'checks/proofread');
+    github.push({ ...FILES, 'checks/proofread/style.md': '体例二' }, SECOND);
+    const result = await install(...shown.map((view) => item(view, ALL)));
+    if (result.status !== 'changed') throw Error(result.status);
+    expect(result.previews.map(({ source }) => source.commit)).toEqual([SECOND, SECOND]);
+    expect(rows()).toEqual(NOTHING);
+    expect((await install(...result.previews.map((view) => item(view, ALL)))).status).toBe('installed');
+  });
+
+  it('does not restore an opt-in withdrawn while the preview was open', async () => {
+    const { skillId } = await installed('checks/citations', ALL);
+    const [again] = await previews('checks/citations');
+    expect(again).toMatchObject({ relation: 'unchanged', canOptIn: true });
+    await call<'withdraw'>({ action: 'withdraw', skillId });
+    const before = rows();
+    const result = await install(item(again!, ALL));
+    expect(result.status).toBe('changed');
+    expect(rows()).toEqual(before);
+    expect((await call<'inspect'>({ action: 'inspect', skillId })).use.state).toBe('withdrawn');
+    // Confirmed again with the withdrawal in view, it is the editor's own new opt-in.
+    if (result.status !== 'changed') throw Error(result.status);
+    expect(await install(item(result.previews[0]!, ALL))).toMatchObject({ status: 'installed', items: [{ outcome: 'already-kept', use: { state: 'active' } }] });
+  });
+
+  it('offers a new version only as an update, and passes no permission on to it', async () => {
+    const { skillId, revisionId } = await installed('checks/proofread', ALL);
+    github.push({ ...FILES, 'checks/proofread/style.md': '体例二' }, SECOND);
+    const checked = await call<'github-check-update'>({ action: 'github-check-update', workId: randomUUID(), skillId }) as GitHubSkillPreviews;
+    const [update] = checked.previews;
+    expect(update).toMatchObject({ relation: 'update', skillId, installable: true, canOptIn: false });
+    expect(await refusal(install(item(update!, ALL)))).toBe('SKILL_USE_NOT_OFFERED');
+    const result = await install(item(update!));
+    if (result.status !== 'installed') throw Error(result.status);
+    const { candidateId, outcome, use } = result.items[0]!;
+    expect({ outcome, state: use.state }).toEqual({ outcome: 'update-waiting', state: 'active' });
+    expect(await call<'list'>({ action: 'list', filter: 'needs-review' })).toMatchObject({ skills: [{ skillId, revisionId, openUpdates: 1 }] });
+    const { updates } = bridge;
+    updates.adopt(candidateId!, { reviewDigest: updates.inspectCandidate(candidateId!).reviewDigest, acceptItems: [], upstreamPaths: [] });
+    expect((await call<'inspect'>({ action: 'inspect', skillId })).use.state).toBe('revision-changed');
+    updates.rollback(skillId, revisionId);
+    const back = await call<'inspect'>({ action: 'inspect', skillId });
+    expect(back.use.state).not.toBe('active');
+    const { reviewDigest } = back;
+    expect(await call<'opt-in'>({ action: 'opt-in', skillId, revisionId, reviewDigest, ...ALL })).toMatchObject({ use: { state: 'active' } });
+  });
+
+  it('keeps the same content once, whichever directory or source it comes from', async () => {
+    github.push({ 'one/SKILL.md': skill('same', 'Same bytes.'), 'two/SKILL.md': skill('same', 'Same bytes.') }, SECOND);
+    const [one, two] = await previews('one', 'two');
+    expect([one!.installable, two!.installable]).toEqual([true, false]);
+    expect(await refusal(install(item(one!), item(two!)))).toBe('SKILL_NOT_INSTALLABLE');
+    expect(await refusal(install(item(one!), item(one!)))).toBe('SKILL_INSTALL_REPEATED');
+    bridge.skills.keep(acquireSkillFiles({ source: 'synthetic-local', files: [{ path: 'SKILL.md', bytes: Buffer.from(skill('same', 'Same bytes.')) }] }));
+    const before = rows();
+    expect(await install(item(one!))).toMatchObject({ status: 'changed', previews: [{ relation: 'other-source', installable: false }] });
+    expect(rows()).toEqual(before);
+  });
+
+  it('refuses a Skill whose own steps need what was not taken, whatever is confirmed', async () => {
+    github.push({ 'run/SKILL.md': skill('run', 'Run it.', '运行 scripts/run.py 核对。'), 'run/scripts/run.py': 'print(1)' }, SECOND);
+    const [shown] = await previews('run');
+    expect(shown).toMatchObject({ installable: false, canOptIn: false, compatibility: { verdict: 'missing-core', label: '缺少必要内容' }, message: expect.stringContaining('scripts/run.py') });
+    expect(await refusal(install(item(shown!)))).toBe('SKILL_NOT_INSTALLABLE');
+    expect(rows()).toEqual(NOTHING);
+  });
+
+  it('cancels while GitHub is being read, answers other requests meanwhile, and writes nothing', async () => {
+    const shown = await previews('checks/citations');
+    let reached!: () => void;
+    const reading = new Promise<void>((resolve) => { reached = resolve; });
+    const real = github.fetch.getMockImplementation()!;
+    github.fetch.mockImplementation((_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(init.signal.reason as Error), { once: true });
+      reached();
+    }));
+    const workId = randomUUID();
+    const pending = call<'github-install'>({ action: 'github-install', workId, items: [item(shown[0]!, ALL)] });
+    await reading;
+    expect((await call<'list'>({ action: 'list' })).skills).toEqual([]);
+    expect(await call<'github-find'>({ action: 'github-find', workId: randomUUID(), text: ADDRESS })).toMatchObject({ status: 'busy' });
+    expect(await call<'cancel'>({ action: 'cancel', workId: randomUUID() })).toEqual({ cancelled: false });
+    expect(await call<'cancel'>({ action: 'cancel', workId })).toEqual({ cancelled: true });
+    expect(await pending).toMatchObject({ status: 'cancelled' });
+    expect(rows()).toEqual(NOTHING);
+    github.fetch.mockImplementation(real);
+    expect((await install(item(shown[0]!))).status).toBe('installed');
+  });
+
+  it('writes nothing once main may no longer act for the editor', async () => {
+    const [shown] = await previews('checks/citations');
+    let asked = 0;
+    bridge.requireAuthority = () => { if (++asked > 1) throw Error('synthetic'); };
+    expect(await refusal(install(item(shown!)))).toBe('DESKTOP_REQUEST_FAILED');
+    await new Promise((resolve) => { setImmediate(resolve); });
+    expect(rows()).toEqual(NOTHING);
+    // Nothing is left reading: the next action is not told that one is.
+    bridge.requireAuthority = () => undefined;
+    expect((await find()).status).toBe('found');
+  });
+
+  it('answers the failures of GitHub in plain words, and asks to look again after a restart', async () => {
+    expect(await call<'github-find'>({ action: 'github-find', workId: randomUUID(), text: '装一个校对技能' })).toMatchObject({ status: 'clarify' });
+    expect(github.fetch).not.toHaveBeenCalled();
+    const [shown] = await previews('checks/citations');
+    const { findId } = await find();
+    github.answer = () => new Response(null, { status: 429 });
+    expect(await install(item(shown!))).toMatchObject({ status: 'rate-limited', message: expect.stringContaining('稍后') });
+    github.answer = () => new Response('{}', { status: 404 });
+    expect(await call<'github-find'>({ action: 'github-find', workId: randomUUID(), text: ADDRESS })).toMatchObject({ status: 'not-found' });
+    github.answer = () => undefined;
+    bridge.restart();
+    expect(await refusal(install(item(shown!)))).toBe('SKILL_GITHUB_PREVIEW_GONE');
+    expect(await refusal(call<'github-preview'>({ action: 'github-preview', workId: randomUUID(), findId, directories: ['checks/citations'] }))).toBe('SKILL_GITHUB_READING_GONE');
+    expect(bridge.restart(false).discovery).toBeNull();
+    expect(await call<'github-find'>({ action: 'github-find', workId: randomUUID(), text: ADDRESS })).toMatchObject({ status: 'unavailable' });
+    expect((await call<'list'>({ action: 'list' })).github).toMatchObject({ available: false });
+    expect(rows()).toEqual(NOTHING);
+  });
+
+  it('says that a commit named directly may come from a fork', async () => {
+    const found = await call<'github-find'>({ action: 'github-find', workId: randomUUID(), address: { repository: 'Synthetic/Skills', ref: { kind: 'commit', name: FIRST }, directory: 'checks/citations' } });
+    if (found.status !== 'found') throw Error(found.status);
+    const shown = await call<'github-preview'>({ action: 'github-preview', workId: randomUUID(), findId: found.findId, directories: ['checks/citations'] });
+    expect(shown).toMatchObject({ previews: [{ originNote: expect.stringContaining('fork') }] });
+  });
+});
+
+describe('the library and the Skills a task may take (#1772 K4c)', () => {
+  it('pages through every Skill once, newest first', async () => {
+    for (let index = 0; index < 23; index++) bridge.skills.keep(acquireSkillFiles({ source: `synthetic-${index}`, files: [{ path: 'SKILL.md', bytes: Buffer.from(skill(`skill-${index}`, 'Synthetic.')) }] }));
+    const first = await call<'list'>({ action: 'list' });
+    const second = await call<'list'>({ action: 'list', before: first.nextBefore! });
+    expect([first.skills.length, second.skills.length, second.nextBefore]).toEqual([20, 3, null]);
+    expect(new Set([...first.skills, ...second.skills].map(({ skillId }) => skillId)).size).toBe(23);
+  });
+
+  it('offers the Skills in use for this Book, and none where the policy admits none', async () => {
+    const { skillId } = await installed('checks/proofread', { ...ALL, scope: { kind: 'books', bookIds: [bookId] } });
+    await installed('checks/citations');
+    const ask = () => call<'task-options'>({ action: 'task-options', bookId, task: { kind: 'baseline-analysis' } });
+    expect(await ask()).toMatchObject({ available: true, message: null, skills: [{ skillId, references: [{ path: 'style.md' }] }], limit: { skills: 4 } });
+    bridge.launch = { live: null, operationalScope: 'ordinary-production' } as LaunchBinding;
+    expect(await ask()).toMatchObject({ available: false, skills: [], message: expect.any(String) });
+    bridge.launch = { live: null, operationalScope: 'development-ci' } as LaunchBinding;
+    await call<'withdraw'>({ action: 'withdraw', skillId });
+    expect((await ask()).skills).toEqual([]);
+  });
+
+  it('admits only its own actions and the explicit choices of a launch', () => {
+    const workId = randomUUID();
+    expect(decode('skillLibrary', { action: 'github-find', workId, text: 'x' })).toMatchObject({ op: 'skillLibrary' });
+    for (const input of [null, {}, { action: 'delete', skillId: workId }, { action: 'list', page: 1 }, { action: 'withdraw', skillId: 'x' }, { action: 'github-install', workId, items: [] },
+      { action: 'opt-in', skillId: workId, revisionId: workId, reviewDigest: 'x', ...ALL }, { action: 'github-find', workId, text: 'x', token: 'y' }]) {
+      expect(() => decode('skillLibrary', input), JSON.stringify(input)).toThrow(ProtocolError);
+    }
+    const choices = { requestedSkillIds: [workId], excludedSkillIds: [], references: [{ skillId: workId, path: 'style.md' }] };
+    const baseline = { bookId, clientCommandId: workId, goal: BASELINE_ANALYSIS_TASK_GOAL, update: null };
+    const review = { bookId, clientCommandId: workId, categoryIds: ['typos-and-usage'], scope: { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null } };
+    expect(decode('launchBaselineAnalysis', { ...baseline, skills: choices }).input).toMatchObject({ skills: choices });
+    expect(decode('launchReviewRun', { ...review, skills: choices }).input).toMatchObject({ skills: choices });
+    expect(() => decode('launchBaselineAnalysis', { ...baseline, skills: { requestedSkillIds: ['x'], excludedSkillIds: [] } })).toThrow(ProtocolError);
+    expect(() => decode('launchReviewRun', { ...review, skills: { requestedSkillIds: [] } })).toThrow(ProtocolError);
+    expect(() => decode('launchCustomAnalysis', { bookId, clientCommandId: workId, dimensionId: workId, update: null, skills: choices })).toThrow(ProtocolError);
+  });
+});

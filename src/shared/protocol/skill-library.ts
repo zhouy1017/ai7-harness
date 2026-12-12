@@ -128,7 +128,10 @@ export interface TaskSkillOption {
   readonly tools: readonly SkillToolNeedView[];
 }
 export interface TaskSkillOptions {
-  /** False with the sentence to show when tasks of this kind cannot use Skills now; `skills` is then empty. */
+  /**
+   * False with the sentence to show when tasks of this kind cannot use Skills now; `skills` is then empty. A `message` beside true is a
+   * limit to show with the choice, such as a category that takes none; whether this very launch takes them is the launch preview's answer.
+   */
   readonly available: boolean;
   readonly message: string | null;
   /** The Skills opted in to for this Book, newest opt-in first, at most 64. */

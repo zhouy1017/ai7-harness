@@ -26,9 +26,13 @@ export function taskSkillsPermitted(kind: string, scope: LaunchPolicyProjection[
   return rule?.modelRole === 'Main Editorial Role' && rule.outboundDataCategories.includes(CATEGORY);
 }
 
+/** The stock 错别字与规范用语 review of a whole book hands each unit to a child session, and a child is given no Skill (#1785). */
+const usesSubtasks = (plan: Readonly<Record<string, unknown>>): boolean => plan.compositionVersion === 3 || plan.compositionVersion === 4;
+export const SUBTASKS_TAKE_NO_SKILLS = '检查整本书的“错别字与规范用语”时，会逐段交给子任务完成，不能使用 Skill。其他审阅类别可以使用。';
+
 /** The tools a frozen plan gives its task; null for a plan that no task with a Skill can run under. */
 function planTools(plan: Readonly<Record<string, unknown>>): readonly string[] | null {
-  if (!plan.dispatchAllowed || plan.compositionVersion === 3 || plan.compositionVersion === 4) return null;
+  if (!plan.dispatchAllowed || usesSubtasks(plan)) return null;
   return typeof plan.webToolsBackendDigest === 'string' ? ['websearch', 'webfetch'] : [];
 }
 
@@ -178,16 +182,19 @@ export function previewTaskSkills(db: DatabaseSync, bookId: string, planned: rea
       problem ??= { code: error.code, message: error.message };
     }
   };
-  attempt(() => requireSkill(requestedOf(choices).size === 0 || planned.some((part) => plannedTaskTakesSkills(part, launch)), 'SKILL_TASK_NOT_AUTHORIZED', '本次任务不能使用技能。'));
+  attempt(() => requireSkill(requestedOf(choices).size === 0 || planned.some((part) => plannedTaskTakesSkills(part, launch)), 'SKILL_TASK_NOT_AUTHORIZED',
+    planned.some(({ envelope }) => isRecord(envelope) && usesSubtasks(envelope)) ? SUBTASKS_TAKE_NO_SKILLS : '本次任务不能使用技能。'));
   for (const part of planned) {
     const { categoryId, kind, goal, envelope } = part;
     if (!plannedTaskTakesSkills(part, launch)) { tasks.push({ categoryId, usable: false, selected: [], characters: 0 }); continue; }
+    let shown: TaskSkillsPreview['tasks'][number] = { categoryId, usable: true, selected: [], characters: 0 };
     attempt(() => {
       const task: TaskFacts = { taskId: 'planned', bookId, kind, goal, tools: planTools(envelope as Record<string, unknown>)!, requestedSkillIds: choices.requestedSkillIds, excludedSkillIds: choices.excludedSkillIds };
       const { use, selected, composed } = selectTaskSkills(db, task, () => task, choices);
-      tasks.push({ categoryId, usable: true, characters: composed.suffix.length, selected: selected.map(({ pin, references }) => ({
-        skillId: pin.skillId, name: use.skills.revision(pin.revisionId).name, requested: choices.requestedSkillIds.includes(pin.skillId), references })) });
+      shown = { categoryId, usable: true, characters: composed.suffix.length, selected: selected.map(({ pin, references }) => ({
+        skillId: pin.skillId, name: use.skills.revision(pin.revisionId).name, requested: choices.requestedSkillIds.includes(pin.skillId), references })) };
     });
+    tasks.push(shown);
   }
   return { problem, tasks, limit: TASK_SKILL_LIMIT };
 }

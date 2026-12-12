@@ -4,7 +4,7 @@ import type {
 } from '../../shared/protocol/skill-library.js';
 import { BASELINE_ANALYSIS_KIND, reviewCategoryKindId, type ImportedSkillRevisionProjection } from '../../shared/protocol.js';
 import type { LaunchBinding } from '../analysis/baseline-analysis-types.js';
-import { previewTaskSkills, TASK_SKILL_LIMIT, taskSkillsPermitted, type PlannedSkillTask } from '../analysis/task-skills.js';
+import { previewTaskSkills, SUBTASKS_TAKE_NO_SKILLS, TASK_SKILL_LIMIT, taskSkillsPermitted, type PlannedSkillTask } from '../analysis/task-skills.js';
 import { ImportedSkillExecution, type SkillUsePreview } from '../imported-skill-execution.js';
 import { ImportedSkills, requireSkill } from '../imported-skills.js';
 import type { GitHubSkillReader } from '../skill-github/index.js';
@@ -162,7 +162,9 @@ export class SkillLibrary {
     const launch = this.#host.launch();
     const kinds = task.kind === 'baseline-analysis' ? [BASELINE_ANALYSIS_KIND] : task.categoryIds.map(reviewCategoryKindId);
     if (!kinds.some((kind) => taskSkillsPermitted(kind, launch.operationalScope, launch.policy))) {
-      return { available: false, message: '这项任务现在不能使用 Skill。', skills: [], limit: TASK_SKILL_LIMIT };
+      // An editor who has not set up a model service yet is told that, not that the task never could.
+      const unconfigured = launch.operationalScope === 'ordinary-production' && launch.policy?.providerProcessing.bindingState === 'setup-required';
+      return { available: false, message: unconfigured ? '还没有配置模型服务。在设置里配置后，读稿和审阅任务就可以使用 Skill。' : '这项任务不能使用 Skill。', skills: [], limit: TASK_SKILL_LIMIT };
     }
     const use = this.#use();
     const rows = authority.prepare(`SELECT skill_id FROM imported_skill_execution_events e WHERE action = 'grant'
@@ -175,7 +177,9 @@ export class SkillLibrary {
       return [{ skillId, name: use.skills.revision(revisionId).name, description: compatibility.description, mode, characters: instructionCharacters ?? 0, references,
         omissions: omissions.map(({ message }) => message), tools }];
     });
-    return { available: true, message: null, skills: skills.slice(0, 64), limit: TASK_SKILL_LIMIT };
+    // Which plan this category gets depends on the rest of the launch, so it is said here and settled by the launch preview.
+    const subtasks = launch.policy?.providerProcessing.subAgents !== undefined && kinds.some((kind) => kind === reviewCategoryKindId('typos-and-usage'));
+    return { available: true, message: subtasks ? SUBTASKS_TAKE_NO_SKILLS : null, skills: skills.slice(0, 64), limit: TASK_SKILL_LIMIT };
   }
 
   /** The `skills` of a launch preview (`previewTaskLaunch`), over the plan it shows. */
