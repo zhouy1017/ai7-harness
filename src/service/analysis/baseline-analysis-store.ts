@@ -5001,13 +5001,13 @@ export class BaselineAnalysisStore {
     ordinal: number,
     span: { sessionId: string; startSeq: number; endSeq: number },
     unitOrdinal: number | null,
-    turn: { attemptIndex: number; payloadDigest: string | null; unitMessageDigest: string; adaptationId: string | null; skillUsage?: NonNullable<ReturnType<typeof openTaskSkills>>['usage'] | undefined; nativeWeb?: TurnNativeWeb | undefined },
+    turn: { attemptIndex: number; payloadDigest: string | null; unitMessageDigest: string; adaptationId: string | null; nativeWeb?: TurnNativeWeb | undefined } & import('./unit-skills.js').UnitSkillRecord,
   ): void {
     const recordedAt = new Date().toISOString();
     const record = canonicalRecord({
       spanId: randomUUID(), attemptId, ordinal, harnessSessionId: span.sessionId, startSeq: span.startSeq, endSeq: span.endSeq, unitOrdinal, recordedAt,
       attemptIndex: turn.attemptIndex, payloadDigest: turn.payloadDigest, unitMessageDigest: turn.unitMessageDigest,
-      ...(turn.payloadDigest && turn.skillUsage ? { skillUsage: turn.skillUsage } : {}), ...(turn.nativeWeb === undefined ? {} : { nativeWeb: turn.nativeWeb }),
+      ...(turn.skillBytes === undefined ? {} : { skillBytes: turn.skillBytes }), ...(turn.skillRequests ? { skillRequests: turn.skillRequests } : {}), ...(turn.skillUsage ? { skillUsage: turn.skillUsage } : {}), ...(turn.nativeWeb === undefined ? {} : { nativeWeb: turn.nativeWeb }),
       ...(turn.adaptationId === null ? {} : { adaptationId: turn.adaptationId }),
     });
     const spanId = (parseCanonicalJson(record.json) as { spanId: string }).spanId;

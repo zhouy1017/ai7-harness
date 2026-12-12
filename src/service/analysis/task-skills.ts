@@ -1,5 +1,6 @@
+import { unitSkillSession } from './unit-skills.js';
 import type { DatabaseSync } from 'node:sqlite';
-import type { LaunchPolicyProjection, OutboundDataCategoryId, TaskProcedureSkill, TaskSkillChoices, TaskSkillsPreview } from '../../shared/protocol.js';
+import type { LaunchPolicyProjection, TaskProcedureSkill, TaskSkillChoices, TaskSkillsPreview } from '../../shared/protocol.js';
 import type { ProcedureDefinitionPin, ProcedureSkillReference } from '../../shared/protocol/procedures.js';
 import { planProcedureSkills, resolveProcedureForKind } from '../procedures/composite.js';
 import { kindTakesSkills, MAX_TASK_SKILLS } from '../procedures/skill-references.js';
@@ -21,8 +22,8 @@ const MAX_SKILLS = MAX_TASK_SKILLS;
 export const TASK_SKILL_LIMIT = { characters: LIMIT, skills: MAX_SKILLS } as const;
 type TaskFacts = SkillTaskAuthority & { readonly kind: string; readonly goal: string };
 /** `fromProcedure`: the task's procedure names it, so it is as required as one the editor named and is never dropped for room. */
-interface Selection { readonly pin: SkillPin; readonly references: readonly string[]; readonly fromProcedure?: true }
-interface FrozenSkills { readonly candidates: readonly SkillPin[]; readonly scope: LaunchBinding['operationalScope']; readonly choices: EditorSkillChoices; readonly selected: readonly Selection[]; readonly digest: string }
+export interface Selection { readonly pin: SkillPin; readonly references: readonly string[]; readonly fromProcedure?: true }
+export interface FrozenSkills { readonly discoveryVersion?: 1; readonly candidates: readonly SkillPin[]; readonly scope: LaunchBinding['operationalScope']; readonly choices: EditorSkillChoices; readonly selected: readonly Selection[]; readonly digest: string }
 
 /** Whether tasks of a kind may be given imported Skills at all under one launch policy. */
 export function taskSkillsPermitted(kind: string, scope: LaunchPolicyProjection['operationalScope'], policy?: LaunchPolicyProjection): boolean {
@@ -163,7 +164,7 @@ export function freezeTaskSkills(db: DatabaseSync, taskId: string, launch: Launc
     return {};
   }
   const { candidates, selected, composed } = selectTaskSkills(db, task, () => resolve(db, taskId, choices, launch, true), choices, named);
-  return selected.length || candidates.length ? { importedSkills: { candidates, scope: launch.operationalScope, choices, selected, digest: composed.digest } } : {};
+  return selected.length || candidates.length ? { importedSkills: { discoveryVersion: 1, candidates, scope: launch.operationalScope, choices, selected, digest: composed.digest } } : {};
 }
 
 /**
@@ -306,48 +307,7 @@ export function openTaskSkills(db: DatabaseSync, facts: Pick<ExecutionPlanFacts,
     if (!task || task.bookId !== facts.bookId || !taskSkillsPermitted(task.kind, policy.operationalScope, policy)) return null;
     return { ...task, tools: facts.webToolsBackend ? task.tools : [] };
   });
-  const read = () => compose(use, frozen.selected);
-  const loaded = read();
+  const loaded = compose(use, frozen.selected);
   requireSkill(loaded.digest === frozen.digest, 'SKILL_REVALIDATION_REQUIRED', '技能内容或可用条件已变化，请重新确认。');
-  const summaries = frozen.candidates.filter(pin => use.skills.isLive(pin.skillId)).map((pin) => {
-    const revision = use.skills.revision(pin.revisionId);
-    const name = revision.name.toLowerCase();
-    return { pin, name };
-  });
-  // Reserve conservatively by UTF-8 bytes for this extra text. The existing request and Run limits still apply.
-  let remaining = facts.runBudgetCeiling === 'unset' ? Infinity : facts.runBudgetCeiling.maxTotalTokens;
-  const byUnit = new Map<number, { selection: readonly Selection[]; bundle: typeof loaded }>();
-  return {
-    ...loaded,
-    // Only literal names of already automatic, task-pinned Skills can match. The unit never supplies an ID or a path.
-    message(ordinal: number, unit: string) {
-      const selection = [...frozen.selected];
-      let bundle = loaded;
-      const query = unit.toLowerCase();
-      for (const { pin, name } of summaries) {
-        if (selection.length === MAX_SKILLS) break;
-        if (name.length < 3 || !query.includes(name)) continue;
-        const candidate = { pin, references: [] };
-        try { bundle = compose(use, [...selection, candidate]); }
-        catch (error) {
-          if (error instanceof ImportedSkillError && error.code === 'SKILL_TEXT_TOO_LONG') continue;
-          throw error;
-        }
-        selection.push(candidate);
-      }
-      remaining -= Buffer.byteLength(bundle.suffix);
-      requireSkill(remaining >= 0, 'SKILL_TEXT_TOO_LONG', '任务预算不足以容纳所选技能，请减少技能或调整预算。');
-      if (selection.length) byUnit.set(ordinal, { selection, bundle });
-      return unit + bundle.suffix;
-    },
-    categories(ordinal: number | null | undefined, existing?: ReadonlySet<OutboundDataCategoryId>) {
-      return ordinal != null && byUnit.has(ordinal) ? { contractCategories: new Set<OutboundDataCategoryId>([...(existing ?? []), CATEGORY]) } : {};
-    },
-    usageFor(ordinal: number) { return byUnit.get(ordinal)?.bundle.usage; },
-    current(ordinal?: number | null) {
-      const unit = ordinal == null ? undefined : byUnit.get(ordinal);
-      try { return unit ? compose(use, unit.selection).digest === unit.bundle.digest : read().digest === frozen.digest; }
-      catch { return false; }
-    },
-  };
+  return unitSkillSession(use, frozen, facts, loaded, (selection) => compose(use, selection), MAX_SKILLS, CATEGORY);
 }

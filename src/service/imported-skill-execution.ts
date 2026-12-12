@@ -270,6 +270,14 @@ export class ImportedSkillExecution {
     return this.#refusal(task, pin.skillId, granted.grant.scope, granted.grant.mode, compatibility.tools) ?? { ok: true, task, revision, compatibility };
   }
 
+  /** Only discovery metadata from the exact revision, under the same authority as a read. */
+  summary(pin: SkillPin) {
+    const opened = this.#open(pin);
+    if (!opened.ok) return opened;
+    const { name, description, references } = opened.compatibility;
+    return { ok: true, pin, name, description, references } as const;
+  }
+
   #tooLong(file: SkillTextFile, maxCharacters: number | undefined): SkillDenial | null {
     return maxCharacters !== undefined && file.characters > maxCharacters
       ? deny('SKILL_TEXT_TOO_LONG', `${file.path} 有 ${file.characters} 字，超过这次还能放入的 ${maxCharacters} 字；没有截断使用。`) : null;

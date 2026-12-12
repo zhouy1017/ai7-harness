@@ -1,3 +1,4 @@
+import { unitMessageReader } from './unit-skills.js';
 import { editorialMemoryDefinition } from '../learning/editorial-memory.js';
 import { appendTaskBaselineSynopses, taskSynopsisRequestDigest, taskSynopsisMessageRequestDigest, taskSynopsisStageInputDigest } from './baseline-synopsis.js';
 import { majorityGapReason } from '../../shared/analysis-run-summary.js';
@@ -1943,10 +1944,7 @@ export class BaselineAnalysisExecutionOwner {
       ? manifest.units.map((unit) => unit.ordinal)
       : planUnits.filter((unit) => unit.disposition === 'recomputed').map((unit) => unit.unitOrdinal));
     const submittedUnits = manifest.units.filter((unit) => recomputedOrdinals.has(unit.ordinal));
-    const unitMessages = new Map(submittedUnits.map((unit) => {
-      const text = definition.buildUnitMessage(unit, manifest.units.length, blocksById);
-      return [unit.ordinal, skills?.message(unit.ordinal, text) ?? text] as const;
-    }));
+    const unitMessages = unitMessageReader(submittedUnits, manifest.units.length, blocksById, definition, skills);
     const predecessorFacts = update?.predecessor ?? null;
     const predecessorResults: ReadonlyMap<number, PredecessorUnitResult> = predecessorFacts === null
       ? new Map()
@@ -2009,7 +2007,7 @@ export class BaselineAnalysisExecutionOwner {
         researchDeclaration: webTools ? { webSearch: true, searchEngine: 'user-selected-backend' as const } : { webSearch: false, searchEngine: null },
       };
       const broker = new CredentialBroker(this.#deps.secretResolver, { developmentReferences: production === null ? 'admitted' : 'refused' });
-      const admittedUserMessages = new Set(claimMessage !== undefined ? [claimMessage] : unitOrdinal === undefined ? unitMessages.values() : [unitMessages.get(unitOrdinal)!]);
+      const admittedUserMessages = new Set<string>(claimMessage === undefined ? [] : [claimMessage]);
       const acceptedOutputDigests = new Set<string>();
       let currentBindingDigest: string | null = null;
       let validationStep = '';
@@ -2217,6 +2215,7 @@ export class BaselineAnalysisExecutionOwner {
         // declares limits are read rather than by knowing which route it is serving. Outside it, the call goes straight out.
         transport: async (url, init) => {
           requireRequestCurrent();
+          if (validation === null && production && turnIdentity?.stage === 'units') skills?.sent(turnIdentity.unitOrdinal, currentRequestId, admittedPayloadDigest, turnIdentity.message);
           if (validation === null) return live!.nativeFetch(url, init);
           let nativeEntered = false;
           const send: import('../provider/deepseek-adapter.js').DeepSeekTransport = (target, request) => {
@@ -2482,7 +2481,7 @@ export class BaselineAnalysisExecutionOwner {
           : production !== null
             ? { operationalScope: 'ordinary-production', providerProcessingVersion: policy.providerProcessing.version as import('../../shared/protocol.js').OrdinaryProductionProviderProcessingVersion, liveTransmissionAllowed: true, authorizedLiveTransmissionCount: 'bounded-by-run' }
             : { operationalScope: 'developer-live', providerProcessingVersion: DEVELOPER_LIVE_PROVIDER_PROCESSING_VERSION, liveTransmissionAllowed: true, authorizedLiveTransmissionCount: 'bounded-by-run' },
-        admittedUserMessages: new Set(unitMessages.values()),
+        admittedUserMessages: new Set<string>(),
         ...(localRule === null ? {} : { localTools: localRule }),
         ...(facts.compositionOptions?.toolSchemaVersion === undefined ? {} : { toolSchemaVersion: facts.compositionOptions.toolSchemaVersion }),
       };
@@ -2714,6 +2713,7 @@ export class BaselineAnalysisExecutionOwner {
         if (live === null) active.progress.attemptState = attemptState;
         context.validationStep = `unit-${unit.ordinal}${answerMessage === undefined ? '' : '-clarification-answer'}`;
         const message = answerMessage ?? unitMessages.get(unit.ordinal)!;
+        admittedUserMessages.clear();
         admittedUserMessages.add(message);
         const unitMessageDigest = sha256Hex(message);
         context.beginTurn({ stage: 'units', unitOrdinal: unit.ordinal, attemptIndex, adaptationId, message,
@@ -2762,7 +2762,7 @@ export class BaselineAnalysisExecutionOwner {
         const payloadDigest = context.admittedPayloadDigest;
         ledger.recordSpan(attemptId, recordedSpanOrdinal, recovery.startSeq === null ? turn.span : { ...turn.span, startSeq: recovery.startSeq },
           unit.ordinal, { attemptIndex: recovery.failure === null ? attemptIndex : 2, payloadDigest, unitMessageDigest,
-            skillUsage: skills?.usageFor(unit.ordinal), adaptationId: recovery.adaptationId ?? adaptationId, nativeWeb: native?.record });
+            ...skills?.receipt(unit.ordinal, payloadDigest), adaptationId: recovery.adaptationId ?? adaptationId, nativeWeb: native?.record });
         const usageSignal = turn.signals.find((signal) => signal.kind === 'usage');
         const turnUsage = native !== undefined ? native.usage : usageSignal?.kind === 'usage' ? usageSignal.usage : null;
         const unitUsage = turnUsage === null ? null : context.platformSession === null ? { inputTokens: turnUsage.inputTokens, outputTokens: turnUsage.outputTokens } : { ...turnUsage };
