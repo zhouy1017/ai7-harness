@@ -287,3 +287,22 @@ it('scans an ordinary dialogue with a tool call, a proposal, a directive and an 
     expect(view.root.querySelector('.global-agent-directives')).toBeNull();
   } finally { setTechnicalLayerVisible(true); }
 });
+
+it('offers 安装技能 only where the page gives it the Skill library, and mounts the shared card when the fold is opened (#1772 K4c)', async () => {
+  const view = harness(); await settle();
+  expect(view.root.querySelector('[data-global-agent-fold="skill-install"]')).toBeNull();
+  const skillLibrary = vi.fn(async () => ({ skills: [], nextBefore: null, github: { available: false, message: '当前运行方式不读取 GitHub。' } }));
+  const root = mountGlobalAgent({ api: view.api, setStatus: vi.fn(), errorMessage: (_error, fallback) => fallback, openAudit: vi.fn(), openModelService: vi.fn(),
+    skills: { api: { skillLibrary, listBooks: vi.fn() } as never, open: vi.fn() } }) as unknown as MiniElement;
+  miniDocument.body.append(root); await settle();
+  const fold = root.querySelector('[data-global-agent-fold="skill-install"]')!;
+  expect(fold.querySelector('summary')!.textContent).toBe('安装技能');
+  // Nothing is read, and no model is asked, until the editor opens it.
+  expect(skillLibrary).not.toHaveBeenCalled();
+  expect(fold.querySelector('[data-skill-install-action]')).toBeNull();
+  fold.open = true; fold.dispatchEvent({ type: 'toggle' }); await settle();
+  expect(skillLibrary).toHaveBeenCalledWith({ action: 'list' });
+  expect(view.api.askGlobalAgent).not.toHaveBeenCalled();
+  expect(fold.querySelector('[data-skill-install-action="find"]')!.disabled).toBe(true);
+  expect(fold.querySelector('[data-skill-install-unavailable]')!.textContent).toBe('当前运行方式不读取 GitHub。');
+});

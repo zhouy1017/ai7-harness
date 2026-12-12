@@ -4,7 +4,7 @@ import type {
   ImportedSkillAcquisitionProjection, ImportedSkillHistoryEntry, ImportedSkillRevisionProjection, ImportedSkillsProjection, ImportedSkillUpdateCandidateProjection,
   ImportedSkillUpdateCheckProjection, ImportedSkillUpdateRuleProjection, RendererApi,
 } from '../../src/shared/protocol.js';
-import { mountImportedSkills } from '../../src/renderer/imported-skills.js';
+import { mountSkillVersions } from '../../src/renderer/imported-skills.js';
 import {
   IMPORTED_SKILL_RULE_CREATE_LABEL, IMPORTED_SKILL_UPDATE_ACCEPT_LABEL, IMPORTED_SKILL_UPDATE_CHECK_LABEL, IMPORTED_SKILL_UPDATE_DISPOSITION_LABELS, importedSkillHistoryLine,
 } from '../../src/renderer/imported-skill-labels.js';
@@ -12,7 +12,7 @@ import { installMiniDom, miniDocument, type MiniElement } from '../support/mini-
 import { collectTechnicalDisclosures, setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
 import { expectNoTechnicalText } from '../support/technical-layer-scan.js';
 
-// Unit (L1) suite for the foreign Skill update card (Issue #89; ADR 0090 §3) on a minimal DOM: what 检查更新 discloses before keeping,
+// Unit (L1) suite for a Skill's 版本与更新 under 知识库 › 技能库 (Issue #89; ADR 0090 §3; Issue #1772) on a minimal DOM: what 检查更新 discloses before keeping,
 // the candidate's three-way report and per-file 以上游为准 choices, an adoption of a candidate that is not clean waiting for the
 // editor's confirmation, the rule waiting for its confirmation line, and 回到此版本 offered on every revision but the current one.
 
@@ -74,20 +74,21 @@ async function mount(page: Partial<ImportedSkillsProjection>, api: Record<string
     inspectImportedSkills: async () => projection, listBooks: async () => ({ items: [], nextCursor: null }), ...api,
   } as Record<string, unknown>, { get: (target, key: string) => typeof target[key] === 'function' ? async (input: unknown) => { calls.push([key, input]); return (target[key] as (value: unknown) => unknown)(input); } : target[key] });
   const statuses: string[] = [];
-  const mounted = mountImportedSkills({ root: root as unknown as HTMLElement, api: wrapped as unknown as RendererApi, setStatus: (value) => { statuses.push(value); }, errorMessage: (error, fallback) => error instanceof Error ? error.message : fallback });
-  await mounted.load();
-  root.querySelector('.imported-skill-list li')!.querySelector('[data-skill-action="inspect"]')!.click();
+  const changed = vi.fn();
+  const mounted = mountSkillVersions({ root: root as unknown as HTMLElement, api: wrapped as unknown as RendererApi, setStatus: (value) => { statuses.push(value); }, errorMessage: (error, fallback) => error instanceof Error ? error.message : fallback, changed });
+  await mounted.load(current.revisionId);
   await flush();
-  return { calls, statuses };
+  return { calls, statuses, changed };
 }
 
 describe('the foreign Skill card: history and the way back (REUSE-035)', () => {
-  it('scans the ordinary retained Skill and file metadata', async () => {
+  it('shows an editor the versions without the record identities, digests or the path on this machine', async () => {
     setTechnicalLayerVisible(false);
     try {
       await mount({});
       collectTechnicalDisclosures(root as unknown as HTMLElement);
-      expect(root.textContent).toContain('SKILL.md');
+      expect(root.textContent).toContain('版本历史');
+      expect(root.textContent).not.toContain('/synthetic/skill');
       expect(root.textContent).not.toContain('SHA-256');
       expect(root.textContent).not.toContain('字节');
       expectNoTechnicalText(root);
@@ -95,7 +96,6 @@ describe('the foreign Skill card: history and the way back (REUSE-035)', () => {
   });
   it('marks the current revision, offers 回到此版本 on every other one, and says what it does not restore', async () => {
     const { calls } = await mount({});
-    expect(root.querySelector('[data-skill-detail]')?.dataset['skillCurrent']).toBe('true');
     expect(root.querySelectorAll('[data-skill-revision]').map((item) => [item.dataset['skillRevision'], item.dataset['skillCurrent']])).toEqual([[SECOND, 'true'], [FIRST, 'false']]);
     expect(text(`[data-skill-revision="${SECOND}"]`)).toContain(importedSkillHistoryLine(history(SECOND)[0]!));
     expect(text(`[data-skill-revision="${SECOND}"]`)).toContain('当前');
@@ -108,17 +108,21 @@ describe('the foreign Skill card: history and the way back (REUSE-035)', () => {
 
   it('calls the rollback with the Skill and the revision chosen, then reads that revision', async () => {
     const rollback = vi.fn(async (input: { skillId: string; revisionId: string }) => revision(input.revisionId, 1));
-    const { calls } = await mount({}, { rollbackImportedSkill: rollback });
+    const { calls, changed } = await mount({}, { rollbackImportedSkill: rollback });
     await click('rollback', `[data-skill-revision="${FIRST}"]`);
     expect(rollback).toHaveBeenCalledWith({ skillId: SKILL, revisionId: FIRST });
     expect(calls.at(-1)).toEqual(['inspectImportedSkills', { revisionId: FIRST, before: null }]);
+    // The page reads the Skill again: a use confirmed for the version left behind no longer stands.
+    expect(changed).toHaveBeenCalledTimes(1);
   });
 
-  it('offers validation, installation and enablement on the current revision only', async () => {
-    await mount({ revision: revision(FIRST, 1), history: history(SECOND) });
-    expect(root.querySelector('[data-skill-detail]')?.dataset['skillCurrent']).toBe('false');
-    expect(button('validate')).toBeNull();
-    expect(text('[data-skill-detail]')).toContain('这不是当前修订');
+  it('shows an earlier version\'s own files as text with 查看此修订, and offers no validation, installation or enabling of its own', async () => {
+    const { calls, changed } = await mount({});
+    await click('inspect-revision', `[data-skill-revision="${FIRST}"]`);
+    expect(calls.at(-1)).toEqual(['inspectImportedSkills', { revisionId: FIRST, before: null }]);
+    expect(text('[data-skill-revision-view]')).toContain('文本');
+    expect(button('validate') ?? button('install') ?? button('enable')).toBeNull();
+    expect(changed).not.toHaveBeenCalled();
   });
 });
 
@@ -136,7 +140,7 @@ describe('the foreign Skill card: checking an update from a file (REUSE-032)', (
     const check = vi.fn(async (input: { skillId: string; kind?: string; keep?: string }) => 'keep' in input ? { ...read, candidate: candidate('clean') } : read);
     await mount({}, { checkImportedSkillUpdate: check });
     expect(button('check-update')?.textContent).toBe(IMPORTED_SKILL_UPDATE_CHECK_LABEL);
-    expect(text('[data-skill-updates]')).toContain('不联网，不读取任何图书内容，不运行任何内容');
+    expect(text('[data-skill-updates]')).toContain('不联网，不读取图书内容，不运行任何内容');
     await click('check-update');
     expect(check).toHaveBeenNthCalledWith(1, { skillId: SKILL, kind: 'zip' });
     expect(check).toHaveBeenLastCalledWith({ skillId: SKILL, keep: read.acquisition.acquisitionId });
@@ -164,14 +168,14 @@ describe('the foreign Skill card: a candidate and its adoption (REUSE-033)', () 
     incomingName: read.incomingName, incomingSourceRevision: read.incomingSourceRevision, createdAt: read.createdAt,
   });
 
-  it('adopts a clean candidate in one act, with nothing to name back, and says the revision is neither installed nor enabled', async () => {
+  it('adopts a clean candidate in one act, with nothing to name back, and says the new version does not carry the earlier use over', async () => {
     const clean = candidate('clean');
     const adopted = candidate('clean', { status: 'adopted', adoptedBy: 'editor', adoptedRevisionId: randomUUID() });
     const adopt = vi.fn(async () => adopted);
     await mount({ candidates: [summary(clean)] }, { inspectImportedSkillUpdate: async () => clean, adoptImportedSkillUpdate: adopt });
     await click('open-candidate');
     expect(text('[data-skill-candidate]')).toContain('三方对照');
-    expect(text('[data-skill-candidate]')).toContain('不会安装或启用');
+    expect(text('[data-skill-candidate]')).toContain('不会沿用原来的启用');
     expect(root.querySelector('[data-skill-field="accept"]')).toBeNull();
     expect(button('adopt')?.disabled).toBe(false);
     await click('adopt');
@@ -239,7 +243,7 @@ describe('the foreign Skill card: the Artifact Update Rule (REUSE-034)', () => {
     expect(button('rule-create')?.disabled).toBe(false);
     expect(root.querySelector('[data-skill-field="rule-confirm"]')).toBeNull();
     expect(text('[data-skill-rule]')).toContain(`我确认：${CONFIRMATION}`);
-    expect(text('[data-skill-rule]')).toContain('不会安装或启用任何东西');
+    expect(text('[data-skill-rule]')).toContain('不会启用任何东西');
     await click('rule-create');
     expect(create).toHaveBeenCalledWith({ skillId: SKILL, confirmation: CONFIRMATION });
     await mount({ rule: rule(true) }, { createImportedSkillUpdateRule: create, revokeImportedSkillUpdateRule: revoke });

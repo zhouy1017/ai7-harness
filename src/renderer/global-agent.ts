@@ -1,5 +1,6 @@
 import { technicalWords, technicalDisclosure, technicalLayerVisible } from './technical-layer.js';
-import { MODEL_SERVICE_SETUP_REQUIRED_REASON, type GlobalAgentDialogueProjection, type GlobalAgentProcedure, type GlobalAgentProjection, type GlobalAgentRendererApi, type GlobalAgentScopeInput, type GlobalMemoryItem, type GlobalAgentSourceCandidate, type PrepareGlobalAgentTurnInput, type RecordLearningSupervisionInput } from '../shared/protocol.js';
+import { mountSkillInstall } from './skill-install.js';
+import { MODEL_SERVICE_SETUP_REQUIRED_REASON, type RendererApi, type GlobalAgentDialogueProjection, type GlobalAgentProcedure, type GlobalAgentProjection, type GlobalAgentRendererApi, type GlobalAgentScopeInput, type GlobalMemoryItem, type GlobalAgentSourceCandidate, type PrepareGlobalAgentTurnInput, type RecordLearningSupervisionInput } from '../shared/protocol.js';
 import { globalAgentAnswerStatus, shellDestinationLabel } from './shell-labels.js';
 import { serviceGoalWords } from './service-wording.js';
 import { visibleQualityLearningTabs } from './quality-learning-labels.js';
@@ -60,6 +61,8 @@ export function mountGlobalAgent(options: {
   /** 去设置 › 模型服务: the key and the model are set there. */
   readonly openModelService: () => void;
   readonly dialogueId?: string;
+  /** 安装技能 (Issue #1772): the card 知识库 › 技能库 has, over the same service; `open` shows an installed Skill there. Absent: no such entry. */
+  readonly skills?: { readonly api: Pick<RendererApi, 'skillLibrary' | 'listBooks'>; readonly open: (skillId: string) => void };
 }): HTMLElement {
   const root = el('section');
   root.className = 'panel global-agent';
@@ -394,6 +397,22 @@ export function mountGlobalAgent(options: {
     references.append(referencesSummary, body);
     main.append(references);
     updateReferencesSummary();
+  }
+  // 安装技能 (Issue #1772): the address and the wish are read by the service's fixed rules, never by the model of this dialogue, and
+  // nothing is kept or enabled before the editor confirms the exact preview. The card is mounted when the fold is first opened.
+  if (options.skills !== undefined) {
+    const { api: skillApi, open } = options.skills;
+    const fold = el('details'); fold.className = 'global-agent-fold'; fold.dataset['globalAgentFold'] = 'skill-install';
+    const body = el('div'); body.className = 'global-agent-fold-body';
+    fold.append(el('summary', '安装技能'), body);
+    let mounted = false;
+    fold.addEventListener('toggle', () => {
+      if (!fold.open || mounted) return;
+      mounted = true;
+      const card = mountSkillInstall({ root: body, api: skillApi, setStatus: options.setStatus, errorMessage: options.errorMessage, open });
+      void skillApi.skillLibrary({ action: 'list' }).then((page) => { if (root.isConnected) card.available(page.github); }).catch(() => undefined);
+    });
+    main.append(fold);
   }
   main.append(questionForm);
   const side = el('aside'); side.className = 'global-agent-side';
