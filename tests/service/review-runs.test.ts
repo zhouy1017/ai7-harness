@@ -1,4 +1,5 @@
 import { canonicalRecord } from '../../src/service/analysis/canonical.js';
+import { resolveObservation } from '../../src/service/learning/synthesis-sources.js';
 import { assess, evidenceFor } from '../../src/service/learning/governance.js';
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import { readLearningMaterialEvent } from '../../src/service/learning/material-events.js';
@@ -3012,6 +3013,26 @@ async function askCard(session: Session, card: { reviewRunId: string; findingId:
     });
   return { kind: 'turn', turnId: reply.turns.at(-1)!.turnId } as const;
 }
+
+it('respects later editor restrictions while ignoring restrictions in AI answers', async () => {
+  await withCapturedReviewBook(async (session, book) => {
+    const { store } = session;
+    const { card, markId } = await pendingSuggestion(session, book);
+    await askCard(session, card, '以后全社统一检查错别字', '这次只改这本书，不要跨书使用');
+    const check = (reason: string) => {
+      store.recordChangeSuggestionDecision({ ...binding(session, book), markId, disposition: 'rejected', clientDecisionId: randomUUID(), editedText: null, reason });
+      const key = learnedCard(card)!.materials.find(m => m.materialKey.startsWith('proposal-decision:'))!.materialKey;
+      const material = store.inspectLearningMaterial(book.bookId, key);
+      store.decideLearningMaterial({ bookId: book.bookId, materialKey: key, materialDigest: material.digest, expectedDecisions: material.decisions, choice: 'house', note: null });
+      const version = learnedCard(card)!;
+      expect(version.admission.scope).toBe('house');
+      return resolveObservation(store.backgroundLearning.host, { eventKey: version.eventKey, version: version.version }, book.bookId);
+    };
+    expect(check('合成理由')).toMatchObject({ house: true, explicit: { kind: 'editor-words', field: 'editor-question' } });
+    store.recordChangeSuggestionDecision({ ...binding(session, book), markId, disposition: 'withdrawn', clientDecisionId: randomUUID(), editedText: null, reason: null });
+    expect(check('只限本书，不要用于所有书').house).toBe(false);
+  });
+});
 
 it('holds a long marked dialogue intact and splits the other complete events across idle passes', async () => {
   await withCapturedReviewBook(async (session, book) => {

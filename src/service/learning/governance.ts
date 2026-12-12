@@ -7,7 +7,7 @@ import { requireStore } from '../store-records.js';
 import { readBackgroundMemoryVersion, recordBackgroundMemoryVersion } from './background-memory.js';
 import { BackgroundLearning } from './background-operations.js';
 import { BACKGROUND_LEARNING } from './configuration.js';
-import { eligibleEvent, resolveObservation, verify } from './synthesis-sources.js';
+import { eligibleEvent, permitsHouse, resolveObservation, verify } from './synthesis-sources.js';
 
 type Event = NonNullable<ReturnType<typeof eligibleEvent>>;
 type Evidence = { ref: LearningMemoryEvidence; source: Event };
@@ -65,7 +65,9 @@ export function safeMemory(host: Host, memory: Memory): boolean {
     const fields = memory.evidence.flatMap(ref => {
       const source = eligibleEvent(host, ref);
       verify(source && (memory.scope.kind === 'house' ? source.house : memory.scope.bookId === source.event.bookId));
-      return sourceFields(resolveObservation(host, ref, source.event.bookId).data);
+      const resolved = resolveObservation(host, ref, source.event.bookId);
+      verify(memory.scope.kind === 'book' || permitsHouse(resolved));
+      return sourceFields(resolved.data);
     });
     const safe = sourceGuard(fields, host.memoryFacade().names(null));
     const content = [memory.rule, ...memory.conditions, ...memory.exceptions];
@@ -117,6 +119,10 @@ export function evidenceFor(host: Host, rule: Rule, refs: readonly LearningMemor
   for (const ref of refs) {
     const source = eligibleEvent(host, ref);
     if (!source || (rule.scope.kind === 'house' ? !source.house : source.event.bookId !== rule.scope.bookId)) continue;
+    if (rule.scope.kind === 'house') {
+      try { if (!permitsHouse(resolveObservation(host, ref, source.event.bookId))) continue; }
+      catch { continue; }
+    }
     const decision = source.version.finalDecision;
     // Acceptances cannot reinforce a memory version carried by the originating business task.
     if (decision?.kind.startsWith('accepted') && host.authority.prepare(`SELECT 1 FROM analysis_plan_records p

@@ -10,12 +10,12 @@ import { canonicalRecord } from '../../src/service/analysis/canonical.js';
 import { transact } from '../../src/service/analysis/run-state.js';
 import { BackgroundLearning } from '../../src/service/learning/background-operations.js';
 import { EditorialLearningLedger } from '../../src/service/learning/ledger.js';
-import { instruction } from '../../src/service/learning/synthesis-sources.js';
+import { explicitHouse, instruction, permitsHouse } from '../../src/service/learning/synthesis-sources.js';
 import { recordSupervisionMaterial } from '../../src/service/learning/material-sources.js';
 import type { LearningSupervisionDirective } from '../../src/shared/protocol.js';
 import type { EditorialLearningStoreHost } from '../../src/service/house-review-preference.js';
 import { assess, inspectMemory, sameRule, sourceGuard } from '../../src/service/learning/governance.js';
-import { synthesize, startSynthesis, checkedPacket, publishSynthesis, explicitHouse, fitBatch, permitsHouse } from '../../src/service/learning/synthesis.js';
+import { synthesize, startSynthesis, checkedPacket, publishSynthesis, fitBatch } from '../../src/service/learning/synthesis.js';
 import { FINDING_TASK } from '../../src/service/review/finding-contract.js';
 
 it('uses the original review model under v38 and still checks the finding immediately before a tool-free send', async () => {
