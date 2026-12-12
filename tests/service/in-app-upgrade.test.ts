@@ -10,6 +10,7 @@ import { createUpgradeSample1, historicalUpgradeService, legacySampleService, up
 import { reimportVersion } from '../support/reimport-version.js';
 import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
 import { readDataVersionMarker, storeRevisionOnDisk } from '../../src/service/data-version.js';
+import { BASELINE_SCHEMA_REVISION } from '../../src/service/baseline-schema.js';
 import { beginUpgrade, beginUpgradeRollback, resumeUpgrade, rollbackDataPeak, upgradePreflight, upgradeSpaceShortfall } from '../../src/service/in-app-upgrade.js';
 import { extractReplacement, replacementStagingFor } from '../../src/service/database-replacement.js';
 import * as replacement from '../../src/service/database-replacement.js';
@@ -168,7 +169,7 @@ it('resumes each phase, imports the older package and recovers missing old files
   await rm(join(incomplete,newKey));
   await beginUpgradeRollback(incomplete);
   await expect(resumeUpgrade(incomplete,'0.7.9')).rejects.toMatchObject({code:'DATABASE_PACKAGE_INCOMPLETE'});
-  expect(storeRevisionOnDisk(join(incomplete,'store','ai7.sqlite'))).toBe(117);
+  expect(storeRevisionOnDisk(join(incomplete,'store','ai7.sqlite'))).toBe(BASELINE_SCHEMA_REVISION);
   expect(existsSync(join(incomplete,'shell','storage-upgrade.json'))).toBe(true);
   await cp(join(roots.inputRoot,'sample1-edited.docx'),join(incomplete,newKey));
   expect(await resumeUpgrade(incomplete,'0.7.9')).toMatchObject({restored:true});
@@ -232,7 +233,7 @@ it('resumes each phase, imports the older package and recovers missing old files
   await expect(resumeUpgrade(root,'0.7.9')).rejects.toMatchObject({code:'UPGRADE_FILES_INVALID'});
   expect((await fileDigest(join(root,newKey)))?.sha256).toBe(newObject);
   expect(existsSync(phase)).toBe(false);
-  // This retry must use the previous snapshot to recover an object created only in revision 117.
+  // This retry must use the previous snapshot to recover an object created after conversion.
   await rm(join(root,newKey));
   const shared = original.find(member => member.path.startsWith('objects/'))!;
   await rm(join(root,shared.path));
@@ -244,18 +245,18 @@ it('resumes each phase, imports the older package and recovers missing old files
   expect((await fileDigest(join(root,shared.path)))?.sha256).toBe(shared.sha256);
   await rename(offline,backupFolder);
   expect((await fileDigest(join(root,newKey)))?.sha256).toBe(newObject);
-  await verifyLibraryFiles(root,117);
+  await verifyLibraryFiles(root,BASELINE_SCHEMA_REVISION);
   // A damaged snapshot must not prevent opening the intact, independently verifiable live library.
   await writeFile(join(root,'store','payloads',newKey),Buffer.alloc(0));
   await expect(resumeUpgrade(root,'0.7.9')).rejects.toMatchObject({code:'UPGRADE_FILES_INVALID'});
   expect(existsSync(phase)).toBe(false);
-  await verifyLibraryFiles(root,117);
+  await verifyLibraryFiles(root,BASELINE_SCHEMA_REVISION);
   await beginUpgradeRollback(root);
   await expect(resumeUpgrade(root,'0.7.9',stage => { if(stage === 'save-new') throw Error('power loss'); })).rejects.toThrow('power loss');
   await rename(join(root,kept),away);
   await expect(resumeUpgrade(root,'0.7.9')).rejects.toBeDefined();
   expect(existsSync(phase)).toBe(false);
-  expect(storeRevisionOnDisk(join(root,'store','ai7.sqlite'))).toBe(117);
+  expect(storeRevisionOnDisk(join(root,'store','ai7.sqlite'))).toBe(BASELINE_SCHEMA_REVISION);
   expect((await fileDigest(join(root,newKey)))?.sha256).toBe(newObject);
   const recoveredCurrent = await EditorialStore.open(root,roots.codeRoot);
   try { expect(recoveredCurrent.listBooks(null).items).toHaveLength(2); }
@@ -267,7 +268,7 @@ it('resumes each phase, imports the older package and recovers missing old files
   await rename(join(root,kept),away);
   await expect(resumeUpgrade(root,'0.7.9')).rejects.toBeDefined();
   expect(existsSync(phase)).toBe(false);
-  expect(storeRevisionOnDisk(join(root,'store','ai7.sqlite'))).toBe(117);
+  expect(storeRevisionOnDisk(join(root,'store','ai7.sqlite'))).toBe(BASELINE_SCHEMA_REVISION);
   expect((await fileDigest(join(root,newKey)))?.sha256).toBe(newObject);
   await rename(away,join(root,kept));
   await beginUpgradeRollback(root);
@@ -285,7 +286,7 @@ it('resumes each phase, imports the older package and recovers missing old files
   await writeFile(join(moved,'payloads',newKey),Buffer.alloc(0));
   await writeFile(phase,staleRestore);
   expect(await resumeUpgrade(root,'0.7.9')).toMatchObject({restored:false});
-  await verifyLibraryFiles(root,117);
+  await verifyLibraryFiles(root,BASELINE_SCHEMA_REVISION);
   const reopenedCurrent = await EditorialStore.open(root,roots.codeRoot);
   try { expect(reopenedCurrent.listBooks(null).items).toHaveLength(2); }
   finally { reopenedCurrent.markCleanShutdown(); reopenedCurrent.close(); }
@@ -528,7 +529,7 @@ it.runIf(process.platform === 'win32')('recovers from a locked fallback director
   await writeFile(phase,savedJournal);
   await writeFile(missing.path,Buffer.alloc(0));
   await expect(resumeUpgrade(root,'0.7.9')).rejects.toBeDefined();
-  expect(storeRevisionOnDisk(join(root,'store','ai7.sqlite'))).toBe(117);
+  expect(storeRevisionOnDisk(join(root,'store','ai7.sqlite'))).toBe(BASELINE_SCHEMA_REVISION);
   expect(await fileDigest(missing.path)).toEqual(digest);
   await beginUpgradeRollback(root);
   expect(await resumeUpgrade(root,'0.7.9')).toMatchObject({restored:true});
@@ -706,7 +707,7 @@ it('recovers files across the rename and preserves both a WAL-only committed dra
   expect(storeRevisionOnDisk(sql)).toBe(116);
   await rename(held,join(savedPayload,key));
   await writeFile(join(savedPayload,changed),newBytes);
-  // 116 and 117 both exported this unreferenced file. Only the independent 117 inventory now proves that 117 kept it.
+  // Both revisions exported this unreferenced file. Only the independent current inventory proves the upgraded library kept it.
   await rm(join(savedPayload,unchanged));
   const remembered = join(root,'shell','upgrade-'+id,'current-files.json');
   const shortJson = withMembers(inventory,allFiles.filter(file => ![unchanged,changed,unreferenced].includes(file.path)));
@@ -729,11 +730,11 @@ it('recovers files across the rename and preserves both a WAL-only committed dra
   expect(await readFile(phase)).toEqual(stale);
   expect(await readFile(remembered,'utf8')).toBe(shortJson);
   await writeFile(sealed,JSON.stringify(inventory));
-  // This complete list and committed WAL jointly prove that 117 deliberately removed an old member.
+  // This complete list and committed WAL jointly prove that the upgraded library deliberately removed an old member.
   await expect(resumeUpgrade(root,'0.7.9',stage => { if (stage === 'return-new') throw Error('verified'); })).rejects.toThrow('verified');
   expect(JSON.parse(await readFile(phase,'utf8')).currentManifestDigest).toBe(JSON.parse(commitment.toString('utf8')).currentManifestDigest);
   expect(await resumeUpgrade(root,'0.7.9')).toMatchObject({restored:false});
-  await verifyLibraryFiles(root,117);
+  await verifyLibraryFiles(root,BASELINE_SCHEMA_REVISION);
   expect(hasDraft(sql)).toBe(true);
   expect(await fileDigest(join(root,unreferenced))).toEqual(extraDigest);
   expect(existsSync(join(root,deleted))).toBe(false);

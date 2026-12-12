@@ -113,7 +113,7 @@ it('allows only one adopted version per finding, including the original', () => 
   try {
     dialogue.exec(`CREATE TABLE review_findings (review_run_id TEXT, finding_id TEXT, PRIMARY KEY(review_run_id, finding_id)) STRICT;
       CREATE TABLE manuscript_effect_receipts (effect_id TEXT PRIMARY KEY) STRICT;
-      INSERT INTO review_findings VALUES ('run', 'finding');
+      INSERT INTO review_findings VALUES ('run', 'finding'), ('run', 'second-finding');
       INSERT INTO manuscript_effect_receipts VALUES ('original-effect'), ('revision-effect');`);
     for (const sql of Object.values(FINDING_DIALOGUE_SCHEMA_SQL)) dialogue.exec(sql);
     dialogue.prepare('INSERT INTO review_finding_dialogue_turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
@@ -127,6 +127,8 @@ it('allows only one adopted version per finding, including the original', () => 
       expect(recordReviewFindingAdoption(dialogue, adoption)).toEqual(adoption);
       expect(() => recordReviewFindingAdoption(dialogue, { ...adoption, revisionId: 'revision', effectId: 'revision-effect' }))
         .toThrow('REVIEW_FINDING_ALREADY_ADOPTED');
+      const batchMember = { ...adoption, findingId: 'second-finding' };
+      expect(recordReviewFindingAdoption(dialogue, batchMember)).toEqual(batchMember);
     });
     expect(readReviewFindingAdoption(dialogue, adoption)).toEqual(adoption);
   } finally { dialogue.close(); }

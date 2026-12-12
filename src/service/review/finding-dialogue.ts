@@ -43,7 +43,7 @@ export const FINDING_DIALOGUE_SCHEMA_SQL = {
     review_run_id TEXT NOT NULL,
     finding_id TEXT NOT NULL,
     revision_id TEXT,
-    effect_id TEXT NOT NULL UNIQUE REFERENCES manuscript_effect_receipts(effect_id),
+    effect_id TEXT NOT NULL REFERENCES manuscript_effect_receipts(effect_id),
     recorded_at TEXT NOT NULL,
     FOREIGN KEY(review_run_id, finding_id) REFERENCES review_findings(review_run_id, finding_id),
     FOREIGN KEY(review_run_id, finding_id, revision_id)
