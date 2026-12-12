@@ -94,6 +94,7 @@ export const SCHEMA_REVISION_CLASSES: ReadonlyArray<ClassifiedSchemaRevision> = 
   { revision: 116, class: 'additive' }, // #1433: Book-owned review-run synthesis.
   // #1634 (ADR 0105 §4; Owner D3 and item 10): the folded baseline. Earlier AI7 cannot read it, so it is Data Version 2.
   { revision: 117, class: 'breaking', change: '数据整理为新的存储格式' },
+  { revision: 118, class: 'additive' }, // #1768: background learning and review finding dialogue ledgers.
 ];
 
 /**

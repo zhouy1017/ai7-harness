@@ -1,4 +1,184 @@
 import type { LearningEligibilityChoice, TrustedOperationalScope } from '../protocol.js';
+import { FINDING_DIALOGUE_OPERATIONS, type ReviewFindingFeedbackTarget, type ReviewFindingIdentity } from './finding-dialogue.js';
+
+/**
+ * Where a Learning Material came from: a 修改建议 decided with the editor's reason or their own wording, a judgment of an
+ * analysis result that says why, or a 审阅 finding the editor ignored and said why.
+ */
+export type LearningMaterialKind = 'proposal-decision' | 'analysis-feedback' | 'review-disposition' | 'word-tracked-edit';
+export const LEARNING_MATERIAL_KINDS: readonly LearningMaterialKind[] = ['proposal-decision', 'analysis-feedback', 'review-disposition', 'word-tracked-edit'];
+
+/**
+ * What the Learning Eligibility ledger decides about: the three kinds 学习准入 shows a card for, and `readers-report-exemplar`
+ * (Issue #429) — 范例's admission of one 审稿意见 at one exact version, decided from 范例 and listed by no card.
+ */
+export type LearningLedgerMaterialKind = LearningMaterialKind | 'readers-report-exemplar' | 'manual-edit-journal';
+
+/** Stable identities are supplied by the original business writer. The Word digest identifies the source file across imports. */
+export type LearningEventIdentity =
+  | ({ readonly kind: 'review-finding' } & ReviewFindingIdentity)
+  | { readonly kind: 'proposal-decision'; readonly proposalItemId: string }
+  | { readonly kind: 'manual-edit-journal'; readonly commandGroupId: string }
+  | { readonly kind: 'word-tracked-edit'; readonly sourceDigest: string }
+  | { readonly kind: 'supervision-directive'; readonly directiveId: string };
+
+export type LearningEventKind = LearningEventIdentity['kind'];
+export type LearningOriginalReference = {
+  readonly kind: 'finding' | 'review-plan' | 'manuscript-revision' | 'finding-turn' | 'finding-revision' |
+    'proposal-decision' | 'review-disposition' | 'decision-feedback' | 'manual-command' | 'word-sample' |
+    'word-import' | 'supervision-directive' | 'apply-effect';
+  readonly id: string;
+  readonly sha256: string;
+};
+
+export interface LearningMaterialAdmissionReference {
+  readonly materialKey: string;
+  readonly materialDigest: string;
+}
+
+export type LearningExplicitIntent =
+  | { readonly kind: 'button'; readonly target: ReviewFindingFeedbackTarget }
+  | { readonly kind: 'editor-words'; readonly source: LearningOriginalReference;
+      readonly field: 'editor-question' | 'editor-reason' | 'directive-text'; readonly fromGrapheme: number; readonly toGrapheme: number }
+  | { readonly kind: 'supervision'; readonly directiveId: string };
+
+export interface LearningEventObservation {
+  readonly originals: readonly LearningOriginalReference[];
+  readonly materials: readonly LearningMaterialAdmissionReference[];
+  readonly finalDecision: null | {
+    readonly kind: 'accepted' | 'accepted-with-edit' | 'rejected' | 'ignored';
+    readonly decision: LearningOriginalReference;
+    readonly reason: LearningOriginalReference | null;
+  };
+  readonly explicitIntent: LearningExplicitIntent | null;
+}
+
+export interface LearningMaterialEvent {
+  readonly schema: 'ai7.learning-material-event/1';
+  readonly eventKey: string;
+  readonly identity: LearningEventIdentity;
+  readonly bookId: string;
+  readonly businessTaskId: string;
+  readonly editorialDimension: string;
+  readonly operationalScope: TrustedOperationalScope;
+  readonly recordedAt: string;
+}
+
+export type LearningControlReference =
+  | { readonly kind: 'entry'; readonly entryId: string; readonly sha256: string }
+  | { readonly kind: 'default'; readonly basis: { readonly policy: string; readonly mode: string; readonly version: number } };
+
+export interface LearningEventVersion extends LearningEventObservation {
+  readonly eventKey: string;
+  readonly version: number;
+  readonly admission: {
+    readonly scope: 'book' | 'house';
+    readonly controls: {
+      readonly global: { readonly enabled: boolean; readonly reference: LearningControlReference };
+      readonly book: { readonly excluded: boolean; readonly reference: LearningControlReference };
+    };
+    readonly decisionIds: readonly string[];
+  };
+  readonly recordedAt: string;
+}
+
+export interface LearningEventVersionReference {
+  readonly eventKey: string;
+  readonly version: number;
+}
+
+export interface LearningEventProcessingEntry extends LearningEventVersionReference {
+  readonly sequence: number;
+  readonly state: 'incomplete' | 'queued' | 'processing' | 'processed' | 'held' | 'outcome-unknown' | 'withdrawn';
+  readonly synthesisRunId: string | null;
+  readonly recordedAt: string;
+}
+
+export interface LearningMemoryEvidence extends LearningEventVersionReference {
+  readonly weight: 'supporting' | 'opposing';
+}
+
+export interface LearningSynthesisEvent extends LearningEventVersionReference {
+  readonly synthesisRunId: string;
+}
+
+export type BackgroundLearningMemoryState = 'active' | 'held' | 'conflict' | 'inactive' | 'frozen' | 'retired';
+export type BackgroundLearningMemoryBasis =
+  | { readonly kind: 'explicit-instruction'; readonly event: LearningEventVersionReference }
+  | { readonly kind: 'behaviour'; readonly independentEvents: number; readonly eligibleBooks: number }
+  | { readonly kind: 'editor-action'; readonly actionId: string }
+  | { readonly kind: 'pending' | 'conflict' | 'withdrawal'; readonly reason: string };
+
+export interface BackgroundLearningMemoryVersion {
+  readonly schema: 'ai7.global-editorial-memory/3';
+  readonly itemId: string;
+  readonly versionId: string;
+  readonly ordinal: number;
+  readonly previousVersionId: string | null;
+  readonly operationalScope: TrustedOperationalScope;
+  readonly rule: string;
+  readonly conditions: readonly string[];
+  readonly exceptions: readonly string[];
+  readonly editorialDimension: string;
+  readonly scope: { readonly kind: 'book'; readonly bookId: string } | { readonly kind: 'house' };
+  readonly origin: 'automatic' | 'editor';
+  readonly state: BackgroundLearningMemoryState;
+  readonly basis: BackgroundLearningMemoryBasis;
+  readonly evidence: readonly LearningMemoryEvidence[];
+  readonly synthesisRunId: string | null;
+  readonly recordedAt: string;
+}
+
+export interface LearningQueueProjection {
+  readonly state: 'disabled' | 'awaiting-authorization' | 'waiting' | 'running' | 'blocked';
+  readonly queued: number;
+  readonly incomplete: number;
+  readonly held: number;
+  readonly outcomeUnknown: number;
+  readonly nextEligibleAt: string | null;
+  readonly currentRunId: string | null;
+  readonly recentPasses: readonly { readonly runId: string; readonly state: string; readonly tokensUsed: number | null }[];
+}
+
+export interface BackgroundLearningOperations {
+  inspectLearningQueue: { input: Record<string, never>; output: LearningQueueProjection };
+  authorizeBackgroundLearning: {
+    input: { expectedEntries: number; offerDigest: string; budget: LearningCurationBudget };
+    output: LearningQueueProjection;
+  };
+  inspectBackgroundLearningMemory: {
+    input: { bookId: string | null; state?: BackgroundLearningMemoryState; after?: string };
+    output: { items: readonly BackgroundLearningMemoryVersion[]; nextCursor: string | null };
+  };
+  inspectBackgroundLearningMemoryHistory: {
+    input: { itemId: string; beforeOrdinal?: number };
+    output: { versions: readonly BackgroundLearningMemoryVersion[]; nextBeforeOrdinal: number | null };
+  };
+  changeBackgroundLearningMemory: {
+    input: { itemId: string; expectedVersionId: string } & (
+      { action: 'edit'; rule: string; conditions: readonly string[]; exceptions: readonly string[] } |
+      { action: 'deactivate' | 'freeze' | 'retire' | 'restore' }
+    );
+    output: BackgroundLearningMemoryVersion;
+  };
+  inspectLearningMemoryUse: {
+    input: { runId: string };
+    output: { versionIds: readonly string[] };
+  };
+}
+
+export const LEARNING_FOUNDATION_OPERATIONS = [
+  'inspectLearningQueue', 'authorizeBackgroundLearning', 'inspectBackgroundLearningMemory',
+  'inspectBackgroundLearningMemoryHistory', 'changeBackgroundLearningMemory', 'inspectLearningMemoryUse',
+  ...FINDING_DIALOGUE_OPERATIONS,
+] as const satisfies readonly (keyof (BackgroundLearningOperations & import('./finding-dialogue.js').FindingDialogueOperations))[];
+
+export const LEARNING_OPERATION_UNAVAILABLE = 'LEARNING_OPERATION_UNAVAILABLE' as const;
+export type LearningOperationRefusal = { readonly code: typeof LEARNING_OPERATION_UNAVAILABLE; readonly message: string };
+
+export function isLearningFoundationOperation(op: string): op is (typeof LEARNING_FOUNDATION_OPERATIONS)[number] {
+  return LEARNING_FOUNDATION_OPERATIONS.some((operation) => operation === op);
+}
 
 /** Local reference-only learning. Text remains with the exact source record. */
 export interface LearningSourceReference {

@@ -1,0 +1,6 @@
+/** ADR 0109 background learning limits. Outbound framing, context and task budgets still apply. */
+export const BACKGROUND_LEARNING = {
+  queue: { triggerEvents: 6, maxBatchEvents: 10, maxWaitMs: 24 * 60 * 60 * 1000, concurrency: 1 },
+  activation: { explicitEvents: 1, bookEvents: 3, houseEvents: 5, houseBooks: 2 },
+  request: { maxMemories: 20, wordLimit: null },
+} as const;

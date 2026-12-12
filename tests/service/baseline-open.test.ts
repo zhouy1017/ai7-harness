@@ -5,17 +5,17 @@ import { dirname, join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { unzipSync } from 'fflate';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BASELINE_SCHEMA_REVISION } from '../../src/service/baseline-schema.js';
-import { DATA_VERSION, dataVersionMarkerPath, readDataVersionMarker, storeRevisionOnDisk } from '../../src/service/data-version.js';
+import { BASELINE_SCHEMA_REVISION, upgradeBaselineSchema } from '../../src/service/baseline-schema.js';
+import { DATA_VERSION, dataVersionMarkerPath, readDataVersionMarker, refuseNewerDataVersion, storeRevisionOnDisk } from '../../src/service/data-version.js';
 import { EditorialStore } from '../../src/service/store.js';
 import { FOREIGN_DATABASE, olderDataVersionMessage } from '../../src/shared/data-version-labels.js';
 import { ADMITTED_BASELINE_DOCX, composeRevisedDocx } from '../support/composed-fixture.js';
 import { importSample1Book } from '../support/sample1-baseline.js';
 import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
 
-// The storage baseline's open (#1634; ADR 0105 §4) over the real store: an empty Agent Data Root is built at revision 117 with
+// The storage baseline's open (#1634; ADR 0105 §4) over the real store: an empty Agent Data Root is built at the current revision with
 // one Data Version 2 record; a store of an earlier Data Version is refused before anything touches it, its files left byte for
-// byte; a baseline store that is not exactly the baseline is refused; and the RAISE(ABORT) triggers stand and refuse (408 at revision 116; 406 since R5-F2c retired the vector table's two).
+// byte; a baseline store that is not exactly the baseline is refused; and the RAISE(ABORT) triggers stand and refuse.
 
 let roots: ServiceTestRoots;
 beforeEach(async () => { roots = await createServiceTestRoots('ai7-baseline-open-'); });
@@ -60,6 +60,23 @@ async function newStore(root = roots.dataRoot): Promise<void> {
   (await EditorialStore.open(root, roots.codeRoot)).close();
 }
 
+async function restoreRevision117Fixture(root: string): Promise<void> {
+  const files = unzipSync(await readFile('tests/fixtures/database/revision-117-synthetic.zip'));
+  for (const [name, bytes] of Object.entries(files)) {
+    const path = join(root, name);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, bytes);
+  }
+}
+
+function tableContentDigests(db: DatabaseSync, tables: readonly string[]): Record<string, string> {
+  return Object.fromEntries(tables.map((name) => {
+    const hash = createHash('sha256');
+    for (const row of db.prepare(`SELECT * FROM "${name}"`).iterate()) hash.update(JSON.stringify(row)).update('\n');
+    return [name, hash.digest('hex')];
+  }));
+}
+
 /** A store of revision `revision`: the baseline stamped below itself, its shape exactly revision 116's (the shape diff). */
 async function storeStampedAt(revision: number, marker: 'keep' | 'remove' | 'data-version-1'): Promise<void> {
   await newStore();
@@ -81,14 +98,14 @@ async function expectRefusedUntouched(): Promise<void> {
 }
 
 describe('opening the storage baseline', () => {
-  it('builds an empty Agent Data Root at revision 117 with one Data Version 2 record, its seed and its marker', async () => {
+  it('builds an empty Agent Data Root at the latest revision with one Data Version 2 record, its seed and its marker', async () => {
     await newStore();
     await newStore();
     const db = new DatabaseSync(storePath(roots.dataRoot), { readOnly: true });
     try {
       expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(BASELINE_SCHEMA_REVISION);
       expect(DATA_VERSION).toBe(2);
-      expect(db.prepare('SELECT data_version, schema_revision FROM store_versions').all()).toEqual([{ data_version: 2, schema_revision: 117 }]);
+      expect(db.prepare('SELECT data_version, schema_revision FROM store_versions').all()).toEqual([{ data_version: 2, schema_revision: BASELINE_SCHEMA_REVISION }]);
       // The seed, value for value, as a store of revision 116 held it when new (instants and the digests that carry them masked).
       const seed = seedRows(db);
       if (process.env.AI7_REGENERATE_BASELINE_SEED === '1') writeFileSync('tests/fixtures/database/revision-117-seed.json', `${JSON.stringify(seed, null, 1)}
@@ -96,7 +113,37 @@ describe('opening the storage baseline', () => {
       expect(seed).toEqual(JSON.parse(readFileSync('tests/fixtures/database/revision-117-seed.json', 'utf8')));
       expect(Object.values(seed).map((rows) => rows.length)).toEqual([5, 18, 29, 5]);
     } finally { db.close(); }
-    expect(await readDataVersionMarker(roots.dataRoot)).toMatchObject({ dataVersion: 2, schemaRevision: 117 });
+    expect(await readDataVersionMarker(roots.dataRoot)).toMatchObject({ dataVersion: 2, schemaRevision: BASELINE_SCHEMA_REVISION });
+  });
+
+  it('opens the candidate-written revision 117 library and preserves every existing table through the additive step', async () => {
+    await restoreRevision117Fixture(roots.dataRoot);
+    const probePath = join(roots.inputRoot, 'probe.sqlite');
+    copyFileSync(storePath(roots.dataRoot), probePath);
+    const db = new DatabaseSync(probePath);
+    let manuscript: { manuscript_id: string; branch_id: string };
+    try {
+      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(117);
+      const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name").all().map(row => String(row.name));
+      const before = tableContentDigests(db, tables);
+      manuscript = db.prepare('SELECT manuscript_id, branch_id FROM manuscript_branches').get() as typeof manuscript;
+      upgradeBaselineSchema(db, 117);
+      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(118);
+      expect(tableContentDigests(db, tables)).toEqual(before);
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally { db.close(); }
+    const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+    try {
+      expect(store.listBooks(null).items.map(book => book.title).sort()).toEqual(['合成升级书库', '合成排除图书']);
+      expect(store.getManuscriptWindow(manuscript.manuscript_id, manuscript.branch_id, null).blocks[0]?.text)
+        .toBe('合成段落用于验证旧书库升级。');
+      expect(store.inspectEditorialLearning({ signalOffset: 0, itemOffset: 0 }).excludedBooks)
+        .toMatchObject([{ title: '合成排除图书' }]);
+    } finally { store.close(); }
+    const marker = (await readDataVersionMarker(roots.dataRoot))!;
+    expect(marker).toMatchObject({ dataVersion: 2, schemaRevision: 118 });
+    expect(() => refuseNewerDataVersion(marker, { dataVersion: 2, schemaRevision: 117 }))
+      .toThrow(expect.objectContaining({ code: 'DATA_VERSION_NEWER' }));
   });
 
   it.each(['keep', 'remove', 'data-version-1'] as const)('refuses a revision-116 store before anything touches it, its files byte for byte (marker: %s)', async (marker) => {
@@ -142,14 +189,14 @@ describe('opening the storage baseline', () => {
     ['an index dropped', 'DROP INDEX working_blocks_order_cover'],
     ['a column added', 'ALTER TABLE books ADD COLUMN extra TEXT'],
     ['a relation added', 'CREATE TABLE stray (id INTEGER PRIMARY KEY) STRICT'],
-  ])('refuses a revision-117 store with %s', async (_label, damage) => {
+  ])('refuses a store at the current revision with %s', async (_label, damage) => {
     await newStore();
     const db = new DatabaseSync(storePath(roots.dataRoot));
     try { db.exec(damage); } finally { db.close(); }
     await expect(EditorialStore.open(roots.dataRoot, roots.codeRoot)).rejects.toMatchObject({ code: 'SCHEMA_INVALID' });
   });
 
-  it('keeps all 406 triggers (408 less the two of the retired vector table, R5-F2c) over imported sample1, and each kind refuses as it did at revision 116', async () => {
+  it('keeps all 424 triggers at revision 118 over imported sample1, with the earlier guards still enforced', async () => {
     const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     let staged: Awaited<ReturnType<EditorialStore['stageSelectedManuscript']>>;
     try {
@@ -163,7 +210,7 @@ describe('opening the storage baseline', () => {
     const db = new DatabaseSync(storePath(roots.dataRoot));
     try {
       const triggers = db.prepare("SELECT count(*) total FROM sqlite_schema WHERE type = 'trigger' AND sql LIKE '%RAISE(ABORT%'").get()!.total;
-      expect(triggers).toBe(406);
+      expect(triggers).toBe(424);
       // Append-only ledger: update and delete.
       expect(() => db.exec("UPDATE store_versions SET software_version = '9.9.9'")).toThrow(baseMessage('store_versions_no_update'));
       expect(() => db.exec('DELETE FROM store_versions')).toThrow(baseMessage('store_versions_no_delete'));

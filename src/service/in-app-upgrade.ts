@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { copyFile, lstat, mkdir, open, rename, rm, statfs } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { requireBaselineSchema } from './baseline-schema.js';
+import { BASELINE_SCHEMA_REVISION, requireBaselineSchema, type BaselineSchemaRevision } from './baseline-schema.js';
 import { canonicalJson } from './analysis/canonical.js';
 import { isSoftwareVersion } from '../shared/build-identity.js';
 import { ensureCanonicalDataDirectory, inspectCanonicalDataFile, isStorageFullError } from '../shared/data-root.js';
@@ -308,17 +308,22 @@ async function sourceFingerprint(root: string, dir: string): Promise<string> {
   return createHash('sha256').update(databaseFile.sha256).update(log?.bytes ? log.sha256 : '').digest('hex');
 }
 
-async function verifyCurrentIdentity(root: string,dir: string,state?: UpgradeState): Promise<void> {
+function isConvertedRevision(revision: number | null): revision is BaselineSchemaRevision {
+  return revision === 117 || revision === BASELINE_SCHEMA_REVISION;
+}
+
+async function verifyCurrentIdentity(root: string,dir: string,state?: UpgradeState): Promise<BaselineSchemaRevision> {
   if (state) requireStore((await readState(join(dir,originFile)))?.id === state.id,'UPGRADE_MISMATCH','当前书库与升级记录不一致。');
   const marker = readDataVersionMarkerText(await readSmallFile(join(dir,DATA_VERSION_MARKER_FILE),4096) ?? '');
-  requireStore(marker.dataVersion === 2 && marker.schemaRevision === 117,'UPGRADE_MISMATCH','新版书库的启动标记不一致。');
+  const revision = marker.schemaRevision;
+  requireStore(marker.dataVersion === 2 && isConvertedRevision(revision),'UPGRADE_MISMATCH','新版书库的启动标记不一致。');
   const sql = await checkedStore(root,dir);
   const db = openPackageStore(sql);
   try {
-    requireBaselineSchema(db);
-    requireStore(db.prepare('PRAGMA user_version').get()?.user_version === 117,'UPGRADE_MISMATCH','数据库修订号与新版标记不一致。');
+    requireBaselineSchema(db, revision);
+    requireStore(db.prepare('PRAGMA user_version').get()?.user_version === revision,'UPGRADE_MISMATCH','数据库修订号与新版标记不一致。');
     const ledger = new DataVersionLedger(db).standing();
-    requireStore(ledger.latest?.dataVersion === 2 && ledger.latest.schemaRevision === 117,'UPGRADE_MISMATCH','新版数据库的版本记录不一致。');
+    requireStore(ledger.latest?.dataVersion === 2 && ledger.latest.schemaRevision === revision,'UPGRADE_MISMATCH','新版数据库的版本记录不一致。');
     if (state) {
       const matching = ledger.upgrades.filter(entry => entry.upgrade && canonicalJson(entry.upgrade) === canonicalJson(state.backup));
       requireStore(matching.length === 1 && (!state.upgradeRecordId || matching[0]!.recordId === state.upgradeRecordId),
@@ -328,11 +333,12 @@ async function verifyCurrentIdentity(root: string,dir: string,state?: UpgradeSta
     requireStore(db.prepare('PRAGMA integrity_check').get()?.integrity_check === 'ok' && !db.prepare('PRAGMA foreign_key_check').get(),
       'UPGRADE_MISMATCH','当前书库未通过完整性核对。');
   } finally { db.close(); }
+  return revision;
 }
 
 async function verifyCurrentLibrary(root: string,dir: string,state: UpgradeState,files: DatabasePackageMember[]): Promise<void> {
-  await verifyCurrentIdentity(root,dir,state);
-  await verifyCopiedPayloads(database(dir),files,117);
+  const revision = await verifyCurrentIdentity(root,dir,state);
+  await verifyCopiedPayloads(database(dir),files,revision);
 }
 
 function rollbackInventoryFingerprint(store: string,files: Iterable<DatabasePackageMember>): string {
@@ -893,7 +899,7 @@ async function runUpgrade(root: string, softwareVersion: string, before?: Upgrad
     if (state.stage === 'record' && active === null && existsSync(staging)) await advance('publish');
     if (state.stage === 'save-old' && active === 117 && existsSync(old) && !existsSync(staging)) await advance('publish');
   }
-  if (state.stage === 'publish-old' && !existsSync(newer) && storeRevisionOnDisk(database(store)) === 117) await advance('save-new');
+  if (state.stage === 'publish-old' && !existsSync(newer) && isConvertedRevision(storeRevisionOnDisk(database(store)))) await advance('save-new');
   if (state.stage === 'save-new' && existsSync(newer) && storeRevisionOnDisk(database(store)) === 116) await advance('publish-old');
   if (['backup', 'convert', 'verify', 'save-old'].includes(state.stage) && existsSync(store) &&
     await sourceFingerprint(root, store) !== state.sourceDigest) {
@@ -1021,11 +1027,11 @@ async function runUpgrade(root: string, softwareVersion: string, before?: Upgrad
       case 'restore': {
         const backup = state.backup!;
         requireStore(!existsSync(newer) && (await readState(join(store,originFile)))?.id === state.id &&
-          storeRevisionOnDisk(database(store)) === 117,'UPGRADE_MISMATCH','回退前的当前书库尚未就位。');
+          isConvertedRevision(storeRevisionOnDisk(database(store))),'UPGRADE_MISMATCH','回退前的当前书库尚未就位。');
         const saved = join(store,'payloads');
         const prepared = join(note,'prepared-payloads');
         const previous = join(note,'previous-payloads');
-        await verifyCurrentIdentity(root,store,state);
+        const revision = await verifyCurrentIdentity(root,store,state);
         const archive = await verifyBackup(root,state).catch(() => null);
         // Only discard an extraction when its complete original can still be read. The previous and active payload snapshots remain.
         await rm(join(note,'copies'),{recursive:true,force:true});
@@ -1033,7 +1039,7 @@ async function runUpgrade(root: string, softwareVersion: string, before?: Upgrad
         await rm(join(note,'prepared-database'),{recursive:true,force:true});
         let current = await readMembers(root);
         const needed = new Map<string,{sha256:string;bytes:number}>();
-        await verifyCopiedPayloads(database(store),current,117,undefined,undefined,(path,digest,bytes) => {
+        await verifyCopiedPayloads(database(store),current,revision,undefined,undefined,(path,digest,bytes) => {
           needed.set(path,{sha256:digest,bytes});
           return true;
         });

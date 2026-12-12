@@ -163,8 +163,11 @@ import type {
   DatabaseReplacementsProjection,
 } from './protocol/data-storage.js';
 import type {
+  BackgroundLearningOperations,
   ChangeEditorialLearningInput,
   CreateEditorialMemoryInput,
+  LearningLedgerMaterialKind,
+  LearningMaterialKind,
   ReviewPreferenceLifecycleOperations,
   ReviewPreferenceLifecycleRendererApi,
   EditorialLearningProjection,
@@ -173,6 +176,7 @@ import type {
   LearningReasonAskProjection,
   PreferenceAdoptionCursor,
 } from './protocol/learning.js';
+import type { FindingDialogueOperations } from './protocol/finding-dialogue.js';
 import type { AnalysisFeedbackDimension, AnalysisFeedbackJudgment } from './analysis-feedback.js';
 import type { ConflictUnit, ConflictUnitResolution } from './conflict-units.js';
 import type { ConfiguredCredentialSlot, ConfiguredRouteId } from './provider-configuration.generated.js';
@@ -355,6 +359,7 @@ export * from './protocol/data-storage.js';
 export * from './protocol/deliverables.js';
 export * from './protocol/procedures.js';
 export * from './protocol/learning.js';
+export * from './protocol/finding-dialogue.js';
 
 export * from './protocol/analysis.js';
 export * from './protocol/task-kinds.js';
@@ -406,7 +411,7 @@ export * from './protocol/scoped-edit.js';
  * Protocol 202 (#1459 R1 closure, 0.7.0): PR #1462 (#1435) adds `guessed-anchor` to
  * ProposalDraftBatchProjection.excluded.reason. No other R1 change alters IPC.
  */
-export const SERVICE_PROTOCOL_VERSION = 206 as const;
+export const SERVICE_PROTOCOL_VERSION = 207 as const;
 
 export { BOOK_FINDINGS_PAGE_SIZE } from './protocol/review.js';
 export type { BookFindingProjection, BookFindingsProjection, BookFindingsReadProjection, InspectBookFindingsInput, InspectBookFindingsServiceInput, BookFindingsFilters, BookFindingPlace, BookFindingDecision } from './protocol/review.js';
@@ -2516,20 +2521,6 @@ export interface RecordAnalysisFeedbackInput {
 
 // ---- 质量与学习 › 学习准入 (Issue #61, plan slice S26b; V2-UX-LEARN-001 to LEARN-012, ATTN-009, FDBK-013) ----------------
 
-/**
- * Where a Learning Material came from: a 修改建议 decided with the editor's reason or their own wording, a judgment of an
- * analysis result that says why, or a 审阅 finding the editor ignored and said why.
- */
-export type LearningMaterialKind = 'proposal-decision' | 'analysis-feedback' | 'review-disposition' | 'word-tracked-edit';
-
-export const LEARNING_MATERIAL_KINDS: readonly LearningMaterialKind[] = ['proposal-decision', 'analysis-feedback', 'review-disposition', 'word-tracked-edit'];
-
-/**
- * What the Learning Eligibility ledger decides about: the three kinds 学习准入 shows a card for, and `readers-report-exemplar`
- * (Issue #429) — 范例's admission of one 审稿意见 at one exact version, decided from 范例 and listed by no card.
- */
-export type LearningLedgerMaterialKind = LearningMaterialKind | 'readers-report-exemplar' | 'manual-edit-journal';
-
 const LEARNING_UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
 
 /**
@@ -3800,7 +3791,7 @@ export interface UsageProjection {
 /** The result of 导出为 CSV…: a file of numbers and ids, written where the editor chose. */
 export type UsageCsvExportResult = { outcome: 'cancelled' } | { outcome: 'written'; rows: number };
 
-export interface ServiceOperationMap extends StandardTableOperations, GlobalAgentOperations, HouseWordListOperations, ReviewPreferenceLifecycleOperations, ImportReviewServiceOperations {
+export interface ServiceOperationMap extends StandardTableOperations, GlobalAgentOperations, HouseWordListOperations, ReviewPreferenceLifecycleOperations, ImportReviewServiceOperations, BackgroundLearningOperations, FindingDialogueOperations {
   getSearchBackendSettings: { input: Record<string, never>; output: SearchBackendSettingsProjection };
   selectSearchBackend: { input: SearchBackendSelectionInput; output: SearchBackendSettingsProjection };
   probeSearchBackend: { input: { backendId: string; candidateId?: SearchCandidateId }; output: SearchBackendProbeProjection };

@@ -30,6 +30,8 @@ The Owner's Wave23 [#1290](https://github.com/zhouy1017/ai7-harness/issues/1290)
 
 ## 3. Opt-out local learning with intelligent curation
 
+Later precedence: [ADR 0109 §5](0109-learn-editorial-memory-in-the-background.md#5-clauses-amended) names the amended intake, activation, authorization and retrieval clauses in this section.
+
 Default local learning admits eligible acceptance/rejection reasons, editor rewrites and imported Word revision pairs into the local Working Corpus learning pipeline, with a visible global off switch and per-Book/material/scope exclusion controls. Show what is collected and its future cross-Book influence; an explicit exclusion or narrower scope wins immediately. This automatic local admission is recorded with its governing basis and provenance, rather than represented as a human inclusion click. It grants no ambient manuscript retrieval, external egress, Series membership or Series Knowledge promotion.
 
 A background Curation Pass filters noise, merges duplicates, identifies recurring patterns and proposes or activates inspectable Global Editorial Memory Items and Editorial Exemplars. Schedule a pass after roughly 5–10 effective decisions or one imported revision batch; six decisions are a trigger to evaluate, not proof that a useful general rule exists. Automatically activate only eligible, sufficiently supported derived editorial preferences inside the disclosed local scope. Preserve title, Editorial Dimension, positive/negative examples, confidence, exact decision/source lineage and activation history. Keep uncertain or conflicting patterns inspectable without inventing a rule. This is retrieval/context adaptation, never Foundation Model training.
