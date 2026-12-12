@@ -7,7 +7,7 @@ import { envelope, requireDesktop } from './handler-guards.js';
 
 const POLL_MS = 200;
 /** What writes, or ends in a write. The rest are reads, and a cancellation must not wait behind another effect. */
-const EFFECTS: ReadonlySet<string> = new Set(['opt-in', 'withdraw', 'github-install',
+const EFFECTS: ReadonlySet<string> = new Set(['writing', 'translate-labels', 'opt-in', 'withdraw', 'github-install',
   'draft-start', 'draft-revise', 'draft-restore', 'draft-discard', 'draft-confirm', 'update-resolve', 'retire-confirm']);
 
 /**
@@ -21,7 +21,7 @@ export function registerSkillLibraryHandlers(context: Parameters<typeof register
     const owned = requireSender(event);
     requireDesktop(command !== null && typeof command === 'object' && typeof command.action === 'string' && String(command.action) !== 'github-wait');
     const ask = (input: Operation['input']): Promise<Operation['output']> => {
-      const call = async (): Promise<Operation['output']> => { requireAuthority(); return service.call('skillLibrary', input); };
+      const call = async (): Promise<Operation['output']> => { requireSender(event); requireAuthority(); return service.call('skillLibrary', input); };
       return EFFECTS.has(command.action) ? serializeEffect(call) : call();
     };
     if (command.action === 'export') {

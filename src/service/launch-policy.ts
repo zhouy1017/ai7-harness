@@ -295,7 +295,7 @@ export interface SearchFallbackTerms {
 /** Compatibility version fields describe the existing record format, never a selected policy. */
 export const ACTIVE_SET_VERSION = 'no-policy-lock' as const;
 export const DEVELOPER_LIVE_PROVIDER_PROCESSING_VERSION = 'v24' as const;
-export const ORDINARY_PRODUCTION_PROVIDER_PROCESSING_VERSION = 'v39' as const;
+export const ORDINARY_PRODUCTION_PROVIDER_PROCESSING_VERSION = 'v40' as const;
 
 export function searchFallbackTermsOf(projection: LaunchPolicyProjection | null | undefined): SearchFallbackTerms | null {
   return projection?.operationalScope === 'ordinary-production' ? structuredClone(defaults.searchFallback) as unknown as SearchFallbackTerms : null;
@@ -394,15 +394,20 @@ export function readRetainedBoundAnalysisPolicySync(codeRoot: string, pin: impor
   binding: ConfiguredProviderBinding): LaunchPolicyProjection | null {
   if (pin.operationalScope !== 'ordinary-production') return null;
   const projection = resolveSourceCheckoutLaunchPolicySync(codeRoot, 'ordinary-production', binding);
-  // The model's own web tools are v39's (#1771): a plan frozen under an earlier version never gains them.
-  if (pin.providerProcessingVersion !== 'v39') {
+  // Skill writing and preview labels (#1772) first appear in v40.
+  if (pin.providerProcessingVersion !== 'v40') {
+    projection.providerProcessing = { ...projection.providerProcessing, admittedRules: projection.providerProcessing.admittedRules?.filter(rule =>
+      !rule.taskKinds.some(kind => kind === 'skill-writing' || kind === 'skill-label-translation')) ?? [] };
+  }
+  // Native web tools (#1771) stay with v39 and later.
+  if (!['v39', 'v40'].includes(pin.providerProcessingVersion)) {
     projection.providerProcessing = { ...projection.providerProcessing, admittedRules: projection.providerProcessing.admittedRules?.map(withoutNativeWeb) ?? [] };
   }
-  if (!['v37', 'v38', 'v39'].includes(pin.providerProcessingVersion)) {
+  if (!['v37', 'v38', 'v39', 'v40'].includes(pin.providerProcessingVersion)) {
     projection.providerProcessing = { ...projection.providerProcessing, admittedRules: projection.providerProcessing.admittedRules?.filter(rule =>
       !rule.taskKinds.includes('review-finding-dialogue')) ?? [] };
   }
-  if (!['v36', 'v37', 'v38', 'v39'].includes(pin.providerProcessingVersion)) {
+  if (!['v36', 'v37', 'v38', 'v39', 'v40'].includes(pin.providerProcessingVersion)) {
     projection.providerProcessing = { ...projection.providerProcessing, admittedRules: projection.providerProcessing.admittedRules?.filter(rule =>
       !NEW_FLASH_TASK_KINDS.has(rule.taskKinds[0]!)) ?? [] };
   }

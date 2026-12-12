@@ -1,4 +1,3 @@
-import type { DatabaseSync } from 'node:sqlite';
 import type { ImportedSkillFile } from '../../shared/protocol.js';
 import type {
   SkillDraftSummary, SkillDraftView, SkillLibraryCommand, SkillManagementActions, SkillTextEntries,
@@ -37,8 +36,8 @@ function warning(item: string): string {
 }
 
 // Keep the canonical records, source locators, memory provenance and execution capabilities inside the service.
-export function manageSkill(db: DatabaseSync, command: SkillLibraryCommand<Action>, requireMemories: (draft: SkillDraft) => void): Output {
-  const author = new SkillAuthoring(db, requireMemories);
+export function manageSkill(author: SkillAuthoring, command: SkillLibraryCommand<Action>): Output {
+  const { db } = author;
   try {
     switch (command.action) {
       case 'draft-list': {
