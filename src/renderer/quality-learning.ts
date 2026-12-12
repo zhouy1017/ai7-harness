@@ -38,6 +38,30 @@ import {
 } from './quality-learning-labels.js';
 import { localInstantLabel } from './plan-preview-labels.js';
 
+/** The value of a choice the editor has to make again; no dimension or Book has it. */
+const RESELECT = '?';
+
+/**
+ * Puts a refused rule back into its editor, whole (#1768). A dimension or Book it was written for that is no longer offered is
+ * never replaced by another one, least of all by a wider scope: the editor picks again, and nothing is saved until then. `moved`
+ * says the rule changed underneath an edit, so the draft is never laid over a newer version unexplained.
+ */
+export function restorePreferenceDraft(form: HTMLElement, draft: { text: string; choices: { categoryId: string; bookId: string | null } | null; moved: boolean }): void {
+  const text = form.querySelector('textarea')!;
+  const notes: string[] = [];
+  for (const [label, value] of draft.choices === null ? [] : [['适用维度', draft.choices.categoryId], ['适用范围', draft.choices.bookId ?? '']] as const) {
+    const select = form.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+    if (Array.from(select.querySelectorAll('option')).some((option) => option.value === value)) { select.value = value; continue; }
+    const ask = el('option', undefined, `请重新选择${label}`); ask.value = RESELECT; ask.disabled = true; ask.selected = true;
+    select.prepend(ask); select.value = RESELECT; select.setAttribute('aria-invalid', 'true');
+    notes.push(`原来选的${label}已不在列表里，请重新选择后再保存。`);
+  }
+  if (draft.moved) notes.push('这条审阅偏好在你编辑时有了变化，上面是它现在的内容；你写的内容仍在这里，请核对后再保存。');
+  text.value = draft.text;
+  for (const sentence of notes) { const note = el('p', 'field-note', sentence); note.setAttribute('role', 'alert'); note.dataset['preferenceDraftNote'] = ''; form.append(note); }
+  (form.querySelector<HTMLElement>('select[aria-invalid="true"]') ?? text).focus();
+}
+
 /** A direct editor rule uses the existing versioned supervision owner and becomes active on save. */
 export function editorialPreferenceEditor(options: {
   categories: readonly { categoryId: string; label: string }[];
@@ -63,7 +87,8 @@ export function editorialPreferenceEditor(options: {
   for (const book of options.books) {
     const option = el('option', undefined, `本书：《${book.title}》`); option.value = book.bookId; scope.append(option);
   }
-  const text = el('textarea'); text.rows = 2; text.required = true; text.maxLength = 1_200;
+  // The rule is the editor's own content: nothing here caps or cuts it (#1768). The service says what it will not carry.
+  const text = el('textarea'); text.rows = 2; text.required = true;
   text.setAttribute('aria-label', '一句话偏好规则'); text.placeholder = '写下一条编辑规则，可包含脱敏的短语正反例';
   if (options.existing) {
     category.value = options.existing.categoryId; category.disabled = true;
@@ -73,6 +98,7 @@ export function editorialPreferenceEditor(options: {
   }
   const save = el('button', 'button primary', options.existing ? '保存偏好' : '新增并启用偏好'); save.type = 'submit';
   form.append(category, scope, text, save);
+  for (const select of [category, scope]) select.addEventListener('change', () => { if (select.value !== RESELECT) select.removeAttribute('aria-invalid'); });
   const leave = options.cancel;
   if (leave !== undefined) {
     const cancel = el('button', 'button quiet', '取消'); cancel.type = 'button'; cancel.dataset['preferenceCancel'] = '';
@@ -85,6 +111,8 @@ export function editorialPreferenceEditor(options: {
   }
   form.addEventListener('submit', (event) => {
     event.preventDefault(); if (!text.value.trim()) return;
+    const unchosen = [category, scope].find((select) => select.value === RESELECT);
+    if (unchosen !== undefined) { unchosen.focus(); return; }
     options.save({ actionId: crypto.randomUUID(), operation: options.existing ? 'correct' : 'create',
       targets: options.existing ? [{ itemId: options.existing.itemId, revisionId: options.existing.revisionId }] : [],
       categoryId: category.value, scope: scope.value ? { kind: 'book', bookId: scope.value } : { kind: 'house' },

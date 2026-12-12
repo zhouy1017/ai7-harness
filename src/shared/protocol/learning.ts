@@ -129,6 +129,85 @@ export interface BackgroundLearningMemoryVersion {
   readonly recordedAt: string;
 }
 
+/** Which kind of original work one piece of evidence came from: a review card, a decided suggestion, a direct edit, a Word import or a direction. */
+export type LearningMemorySourceOrigin = 'feedback' | 'decision' | 'manual' | 'word' | 'supervision';
+/**
+ * Why a recorded source counts for nothing now. `learning-off` covers every source at once; `superseded` means the source moved on
+ * after this version read it; `book-only` supports no House rule; `memory-prompted` is an acceptance this same memory led to.
+ */
+export type LearningMemorySourceUnavailable = 'learning-off' | 'excluded' | 'deferred' | 'withdrawn' | 'superseded' | 'held' |
+  'outcome-unknown' | 'book-only' | 'memory-prompted' | 'unproven';
+/**
+ * The existing entrance to the one material behind a source. `material` opens and decides in 学习准入 (`inspectLearningMaterial`,
+ * `decideLearningMaterial`, with the source's Book). `signal` can only be stopped (`changeEditorialLearning`, `kind: 'material'`).
+ */
+export type LearningMemorySourceEntrance =
+  | { readonly kind: 'material'; readonly materialKey: string }
+  | { readonly kind: 'signal'; readonly signalId: string };
+/** One recorded source of one memory version, in facts only: no words, digest, path or request leaves through it. */
+export type LearningMemorySource = {
+  readonly origin: LearningMemorySourceOrigin;
+  readonly weight: LearningMemoryEvidence['weight'];
+} & (
+  | {
+      readonly standing: 'counted';
+      /** Sources with the same number are one independent piece of evidence, numbered from 1 within this version. */
+      readonly independentGroup: number;
+      readonly eligibility: 'book' | 'house';
+      readonly recordedAt: string;
+      /** `null` when the reader asked for one Book and the source is another Book's. */
+      readonly book: { readonly bookId: string; readonly title: string } | null;
+      readonly decision: 'accepted' | 'accepted-with-edit' | 'rejected' | 'ignored' | null;
+      /** How the editor asked for it to last, only where the service proved it. */
+      readonly explicit: LearningExplicitIntent['kind'] | null;
+      /** `null` where no existing entrance reaches exactly this source, such as a Word import of several pairs. */
+      readonly entrance: LearningMemorySourceEntrance | null;
+    }
+  | { readonly standing: 'unavailable'; readonly reason: LearningMemorySourceUnavailable }
+);
+/**
+ * What one exact memory version rests on as it stands today, beside the version and never part of it. `observations` counts every
+ * recorded source, `counted` those still eligible, and `independent` what those come to once shared decisions count once.
+ */
+export interface LearningMemoryProvenance {
+  readonly itemId: string;
+  readonly versionId: string;
+  readonly observations: number;
+  readonly counted: number;
+  readonly independent: { readonly supporting: number; readonly opposing: number; readonly books: number };
+  readonly sources: readonly LearningMemorySource[];
+  /** Continue with the history operation's `sourceOffset`; `null` at the end. */
+  readonly nextSourceOffset: number | null;
+}
+
+/** What `changeBackgroundLearningMemory` refuses, each under its own code; nothing is changed. Any other failure keeps its own code. */
+export const LEARNING_MEMORY_REFUSALS = {
+  LEARNING_INPUT_INVALID: '没有改动：这次操作的内容不完整或不受支持。',
+  LEARNING_MEMORY_NOT_FOUND: '没有改动：找不到这条审阅偏好，请重新查看。',
+  LEARNING_MEMORY_MOVED: '没有改动：这条审阅偏好刚刚有变化，请看过现在的内容再操作。',
+  LEARNING_MEMORY_ACTION_UNAVAILABLE: '没有改动：这条审阅偏好现在的状态不支持这样操作。',
+  LEARNING_MEMORY_CONTENT_UNFIT: '没有改动：内容里带有稿件原文、人名、网址或长编号，请改写成概括的话。',
+  LEARNING_MEMORY_EVIDENCE_UNAVAILABLE: '没有改动：它依据的来源已撤回、停用或有了变化，现在不能核对。',
+} as const;
+export type LearningMemoryRefusalCode = keyof typeof LEARNING_MEMORY_REFUSALS;
+
+/**
+ * What became of one background pass, in facts only. `refused`: an answer arrived and the service published nothing. `not-sent`:
+ * nothing left the device, so its material waits again. `unknown`: the request may have arrived, so AI7 never sends it again by
+ * itself and its reservation stays counted.
+ */
+export interface LearningPassStatus {
+  readonly runId: string;
+  readonly outcome: 'running' | 'completed' | 'refused' | 'not-sent' | 'unknown';
+  readonly events: number;
+  readonly startedAt: string;
+  readonly reservedTokens: number;
+  /** What the model service reported; `null` when it reported nothing, which is not zero. */
+  readonly usedTokens: number | null;
+  /** Whether the same material may be sent in a later pass without the editor. */
+  readonly automaticRetry: boolean;
+}
+
 /**
  * The renewed grant (ADR 0109 §3): every admitted source kind and activation without asking, at these bindings, under this policy
  * and within this budget. A candidate-only `/1` envelope never reads as one.
@@ -168,6 +247,8 @@ export interface LearningQueueProjection {
   readonly nextEligibleAt: string | null;
   readonly currentRunId: string | null;
   readonly recentPasses: readonly { readonly runId: string; readonly state: string; readonly tokensUsed: number | null }[];
+  /** `recentPasses` again by `runId`, with up to ten older passes whose outcome is still unknown. The service always gives it. */
+  readonly passStatus?: readonly LearningPassStatus[];
 }
 
 export interface BackgroundLearningOperations {
@@ -178,11 +259,13 @@ export interface BackgroundLearningOperations {
   };
   inspectBackgroundLearningMemory: {
     input: { bookId: string | null; state?: BackgroundLearningMemoryState; after?: string };
-    output: { items: readonly BackgroundLearningMemoryVersion[]; nextCursor: string | null };
+    /** `provenance` follows `items` one for one; the service always gives it. */
+    output: { items: readonly BackgroundLearningMemoryVersion[]; nextCursor: string | null; provenance?: readonly LearningMemoryProvenance[] };
   };
   inspectBackgroundLearningMemoryHistory: {
-    input: { itemId: string; beforeOrdinal?: number };
-    output: { versions: readonly BackgroundLearningMemoryVersion[]; nextBeforeOrdinal: number | null };
+    /** `sourceOffset` answers only the newest version before `beforeOrdinal`, with its sources from there on. */
+    input: { itemId: string; beforeOrdinal?: number; sourceOffset?: number };
+    output: { versions: readonly BackgroundLearningMemoryVersion[]; nextBeforeOrdinal: number | null; provenance?: readonly LearningMemoryProvenance[] };
   };
   changeBackgroundLearningMemory: {
     input: { itemId: string; expectedVersionId: string } & (
@@ -202,6 +285,27 @@ export const LEARNING_FOUNDATION_OPERATIONS = [
   'inspectBackgroundLearningMemoryHistory', 'changeBackgroundLearningMemory', 'inspectLearningMemoryUse',
   ...FINDING_DIALOGUE_OPERATIONS,
 ] as const satisfies readonly (keyof (BackgroundLearningOperations & import('./finding-dialogue.js').FindingDialogueOperations))[];
+
+/**
+ * What 质量与学习 may ask of background learning. The page is house-wide and names no Book: main always reads every Book's rules
+ * with 本社's. Which versions a task carried (`inspectLearningMemoryUse`) is not offered here.
+ */
+export interface BackgroundLearningRendererApi {
+  inspectLearningQueue(): Promise<LearningQueueProjection>;
+  authorizeBackgroundLearning(input: BackgroundLearningOperations['authorizeBackgroundLearning']['input']): Promise<LearningQueueProjection>;
+  inspectBackgroundLearningMemory(input: { state?: BackgroundLearningMemoryState; after?: string }):
+    Promise<BackgroundLearningOperations['inspectBackgroundLearningMemory']['output']>;
+  inspectBackgroundLearningMemoryHistory(input: BackgroundLearningOperations['inspectBackgroundLearningMemoryHistory']['input']):
+    Promise<BackgroundLearningOperations['inspectBackgroundLearningMemoryHistory']['output']>;
+  changeBackgroundLearningMemory(input: BackgroundLearningOperations['changeBackgroundLearningMemory']['input']): Promise<BackgroundLearningMemoryVersion>;
+}
+export const BACKGROUND_LEARNING_MEMORY_STATES: readonly BackgroundLearningMemoryState[] = ['active', 'held', 'conflict', 'inactive', 'frozen', 'retired'];
+export const BACKGROUND_LEARNING_CHANNELS = {
+  inspectLearningQueue: 'ai7:learning:inspect-queue', authorizeBackgroundLearning: 'ai7:learning:authorize-background',
+  inspectBackgroundLearningMemory: 'ai7:learning:inspect-background-memory',
+  inspectBackgroundLearningMemoryHistory: 'ai7:learning:inspect-background-memory-history',
+  changeBackgroundLearningMemory: 'ai7:learning:change-background-memory',
+} as const satisfies Record<keyof BackgroundLearningRendererApi, string>;
 
 export const LEARNING_OPERATION_UNAVAILABLE = 'LEARNING_OPERATION_UNAVAILABLE' as const;
 export type LearningOperationRefusal = { readonly code: typeof LEARNING_OPERATION_UNAVAILABLE; readonly message: string };

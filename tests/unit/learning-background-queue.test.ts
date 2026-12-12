@@ -134,3 +134,34 @@ it('returns an unsent pass to the queue after a restart and never an uncertain o
   expect(due(48)).toBeNull();
   expect(inspectLearningEventQueue(db, 'development-ci')).toMatchObject({ outcomeUnknown: 1, currentRunId: null, recentPasses: [{ runId, tokensUsed: null }, {}] });
 });
+
+it('says what became of each pass and keeps an uncertain send in view, with what it reserved', () => {
+  const statuses = () => inspectLearningEventQueue(db, 'development-ci').passStatus!;
+  const pass = (name: string, settled: Parameters<typeof settleLearningBatch>[2] | null, usage?: Record<string, number>): string => {
+    pressed(name, name);
+    const runId = claim(true);
+    db.prepare("INSERT INTO analysis_run_authorizations VALUES (?, ?, ?, 'enabled-learning', 'standard-direct-dispatch', ?, ?, ?, 'idle')")
+      .run(`authorization-${runId}`, `task-${runId}`, digest, new Date(start).toISOString(), JSON.stringify({ reservedTokens: 20_000 }), runId.replaceAll('-', '').padEnd(64, '2'));
+    if (usage !== undefined) db.prepare("INSERT INTO analysis_task_outcomes VALUES (?, ?, ?, 'completed', NULL, ?, ?, ?)")
+      .run(randomUUID(), `task-${runId}`, runId, new Date(start).toISOString(), JSON.stringify({ usage }), runId.replaceAll('-', '').padEnd(64, '3'));
+    if (settled !== null) transact(db, () => settleLearningBatch(db, runId, settled));
+    return runId;
+  };
+  const unknown = pass('unknown', 'outcome-unknown');
+  const facts = { events: 1, startedAt: new Date(start).toISOString(), reservedTokens: 20_000 };
+  expect(statuses()).toEqual([{ ...facts, runId: unknown, outcome: 'unknown', usedTokens: null, automaticRetry: false }]);
+  const refused = pass('refused', 'held', { inputTokens: 100, outputTokens: 20 });
+  expect(statuses()[0]).toEqual({ ...facts, runId: refused, outcome: 'refused', usedTokens: 120, automaticRetry: false });
+  for (let index = 0; index < 9; index++) pass(`done-${index}`, 'processed', { inputTokens: 30_000 });
+  const unsent = pass('unsent', 'requeue');
+  expect(statuses()).toHaveLength(11);
+  expect(statuses()[0]).toEqual({ ...facts, runId: unsent, outcome: 'not-sent', usedTokens: null, automaticRetry: true });
+  // What was used may pass what was reserved; both are told.
+  expect(statuses()[1]).toMatchObject({ outcome: 'completed', reservedTokens: 20_000, usedTokens: 30_000, automaticRetry: false });
+  // Eleven passes on, the uncertain one has left the recent ten and is still told.
+  expect(statuses().at(-1)).toMatchObject({ runId: unknown, outcome: 'unknown' });
+  expect(statuses().some(({ runId }) => runId === refused)).toBe(false);
+  expect(inspectLearningEventQueue(db, 'development-ci').recentPasses).toHaveLength(10);
+  const runId = claim(true);
+  expect(statuses()[0]).toMatchObject({ runId, outcome: 'running', automaticRetry: false });
+});

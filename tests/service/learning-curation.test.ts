@@ -79,7 +79,8 @@ it('uses the real idle lane and both bound models, then rechecks evidence, usage
   try { await run(); } finally { clock.mockRestore(); }
   expect(sent.map(s => s.model)).toEqual([learning.current()!.grant.tidying.model, learning.current()!.grant.synthesis.model]);
   expect(sent.every(s => !s.tools?.length)).toBe(true);
-  expect(learning.inspect()).toMatchObject({ queued: 0, recentPasses: [{ state: 'completed', tokensUsed: 360 }] });
+  expect(learning.inspect()).toMatchObject({ queued: 0, recentPasses: [{ state: 'completed', tokensUsed: 360 }],
+    passStatus: [{ outcome: 'completed', events: 3, reservedTokens: 20_000, usedTokens: 360, automaticRetry: false }] });
   const { host } = learning;
   const current = () => activeBackgroundMemories(host, book.bookId);
   expect(current()).toMatchObject([{ origin: 'automatic', basis: { kind: 'behaviour', independentEvents: 3 } }]);

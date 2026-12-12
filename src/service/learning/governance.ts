@@ -1,17 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import type { BackgroundLearningMemoryVersion as Memory, BackgroundLearningOperations as Ops, LearningMemoryEvidence } from '../../shared/protocol/learning.js';
+import { MAX_FRAME_BYTES } from '../../shared/protocol.js';
+import { LEARNING_MEMORY_REFUSALS, type BackgroundLearningMemoryVersion as Memory, type BackgroundLearningOperations as Ops, type LearningMemoryEvidence,
+  type LearningMemoryProvenance, type LearningMemoryRefusalCode } from '../../shared/protocol/learning.js';
 import type { EditorialLearningStoreHost as Host } from '../house-review-preference.js';
-import { canonicalJson } from '../analysis/canonical.js';
+import { canonicalJson, isRecord, UUID_PATTERN } from '../analysis/canonical.js';
 import { transact } from '../analysis/run-state.js';
+import { REPLACEMENT_WAITING_MESSAGE } from '../replacement-gate.js';
 import { requireStore } from '../store-records.js';
 import { readBackgroundMemoryVersion, recordBackgroundMemoryVersion } from './background-memory.js';
 import { BackgroundLearning } from './background-operations.js';
 import { BACKGROUND_LEARNING } from './configuration.js';
 import { decisionCarriedMemory } from './memory-use.js';
+import { provenanceReader, sourceGone, type CountedEvidence as Evidence } from './provenance.js';
 import { eligibleEvent, permitsHouse, resolveObservation, verify } from './synthesis-sources.js';
 
-type Event = NonNullable<ReturnType<typeof eligibleEvent>>;
-type Evidence = { ref: LearningMemoryEvidence; source: Event };
 export type Rule = Pick<Memory, 'rule' | 'conditions' | 'exceptions' | 'editorialDimension' | 'scope'>;
 
 export function latestMemories(host: Host, bookId: string | null): Memory[] {
@@ -59,21 +61,27 @@ export function sourceFields(data: unknown): string[] {
     ['kind','dimension','disposition','intent','operation','marked','exampleId','sourceKind','sourceRef','intakeMode'].includes(key) ? [] : sourceFields(value));
 }
 
-/** Recheck even previously stored wording before carrying it out of its Book. Never emit the proof fields. */
+/** The originals behind a memory, each proved again. Never emit them. */
+function provedOriginals(host: Host, memory: Memory): string[] {
+  verify(memory.evidence.length > 0);
+  return memory.evidence.flatMap(ref => {
+    const source = eligibleEvent(host, ref);
+    verify(source && (memory.scope.kind === 'house' ? source.house : memory.scope.bookId === source.event.bookId));
+    const resolved = resolveObservation(host, ref, source.event.bookId);
+    verify(memory.scope.kind === 'book' || permitsHouse(resolved));
+    return sourceFields(resolved.data);
+  });
+}
+
+function carriesNothing(host: Host, memory: Memory, originals: readonly string[]): boolean {
+  const safe = sourceGuard(originals, host.memoryFacade().names(null));
+  const content = [memory.rule, ...memory.conditions, ...memory.exceptions];
+  return content.every(safe) && safe(content.join(' '));
+}
+
+/** Recheck even previously stored wording before carrying it out of its Book. */
 export function safeMemory(host: Host, memory: Memory): boolean {
-  try {
-    verify(memory.evidence.length > 0);
-    const fields = memory.evidence.flatMap(ref => {
-      const source = eligibleEvent(host, ref);
-      verify(source && (memory.scope.kind === 'house' ? source.house : memory.scope.bookId === source.event.bookId));
-      const resolved = resolveObservation(host, ref, source.event.bookId);
-      verify(memory.scope.kind === 'book' || permitsHouse(resolved));
-      return sourceFields(resolved.data);
-    });
-    const safe = sourceGuard(fields, host.memoryFacade().names(null));
-    const content = [memory.rule, ...memory.conditions, ...memory.exceptions];
-    return content.every(safe) && safe(content.join(' '));
-  } catch { return false; }
+  try { return carriesNothing(host, memory, provedOriginals(host, memory)); } catch { return false; }
 }
 
 export function frozen(host: Host, rule: Rule, bookId: string) {
@@ -81,8 +89,8 @@ export function frozen(host: Host, rule: Rule, bookId: string) {
     (d.scope.kind === 'house' || (d.scope.kind === 'book' ? d.scope.bookId === bookId : d.categoryId === rule.editorialDimension)));
 }
 
-// Collapse connected decisions and effects, preserving an opposing observation even when a duplicate supported the rule.
-export function independent(entries: Evidence[]) {
+// Collapse connected decisions and effects.
+function independentGroups(entries: readonly Evidence[]): Evidence[][] {
   const groups: { keys: Set<string>; entries: Evidence[] }[] = [];
   for (const entry of entries) {
     const { version, event } = entry.source;
@@ -99,7 +107,12 @@ export function independent(entries: Evidence[]) {
     }
     groups.push(group);
   }
-  return groups.map(group => group.entries.find(e => e.ref.weight === 'opposing') ?? group.entries[0]!);
+  return groups.map(group => group.entries);
+}
+
+// One entry for each, preserving an opposing observation even when a duplicate supported the rule.
+export function independent(entries: Evidence[]) {
+  return independentGroups(entries).map(group => group.find(e => e.ref.weight === 'opposing') ?? group[0]!);
 }
 
 export function assess(scope: Memory['scope'], entries: Evidence[], explicit?: Memory['basis']): Pick<Memory, 'basis' | 'state'> {
@@ -158,37 +171,93 @@ export function activeBackgroundMemories(host: Host, bookId: string): Memory[] {
     .filter(m => m.state === 'active' && !frozen(host, m, bookId) && safeMemory(host, m)));
 }
 
+const STATES: readonly unknown[] = ['active','held','conflict','inactive','frozen','retired'] satisfies Memory['state'][];
+const PAGE = { versions: 50, sources: 8, sourceDetail: 50, bytes: MAX_FRAME_BYTES / 2 };
+const isUuid = (value: unknown): value is string => typeof value === 'string' && UUID_PATTERN.test(value);
+
+function requireMemory(condition: unknown, code: LearningMemoryRefusalCode): asserts condition {
+  requireStore(condition, code, LEARNING_MEMORY_REFUSALS[code]);
+}
+
+/** Whole versions with what each rests on, while they fit one answer; the caller's cursor continues at the first one left out. */
+function described(host: Host, bookId: string | null, rows: readonly Memory[], sources: { offset: number; limit: number }) {
+  const read = provenanceReader(host, bookId);
+  const proved = new Map<string, Evidence['source'] | null>();
+  const items: Memory[] = [], provenance: LearningMemoryProvenance[] = [];
+  let bytes = 0;
+  for (const m of rows) {
+    const counted = m.evidence.flatMap(ref => {
+      const key = [m.itemId, canonicalJson(m.scope), ref.eventKey, ref.version].join();
+      if (!proved.has(key)) proved.set(key, evidenceFor(host, m, [ref], m.itemId)[0]?.source ?? null);
+      const source = proved.get(key);
+      return source ? [{ ref, source }] : [];
+    });
+    const described = read(m, independentGroups(counted), sources.offset, sources.limit);
+    bytes += Buffer.byteLength(JSON.stringify([m, described]));
+    if (items.length > 0 && bytes > PAGE.bytes) break;
+    items.push(m);
+    provenance.push(described);
+  }
+  return { items, provenance };
+}
+
 export function inspectMemory(host: Host, input: Ops['inspectBackgroundLearningMemory']['input']) {
-  return transact(host.authority, () => {
-    const rows = latestMemories(host, input.bookId).map(m => refresh(host, m))
-      .filter(m => (!input.state || m.state === input.state) && (!input.after || m.itemId > input.after));
-    return { items: rows.slice(0, 50), nextCursor: rows.length > 50 ? rows[49]!.itemId : null };
+  requireMemory((input.bookId === null || isUuid(input.bookId)) && (input.state === undefined || STATES.includes(input.state)) &&
+    (input.after === undefined || isUuid(input.after)), 'LEARNING_INPUT_INVALID');
+  return host.learningCall(() => {
+    const rows = transact(host.authority, () => latestMemories(host, input.bookId).map(m => refresh(host, m))
+      .filter(m => (!input.state || m.state === input.state) && (!input.after || m.itemId > input.after)));
+    const { items, provenance } = described(host, input.bookId, rows.slice(0, PAGE.versions), { offset: 0, limit: PAGE.sources });
+    return { items, nextCursor: rows.length > items.length ? items.at(-1)!.itemId : null, provenance };
   });
 }
 
+function versionsBefore(host: Host, itemId: string, ordinal: number, limit: number): Memory[] {
+  return host.authority.prepare(`SELECT version_id FROM background_memory_versions WHERE operational_scope=? AND item_id=?
+    AND ordinal<? ORDER BY ordinal DESC LIMIT ?`).all(host.baselineAnalysis.launch.operationalScope, itemId, ordinal, limit)
+    .map(row => readBackgroundMemoryVersion(host.authority, String(row.version_id))!);
+}
+
+/** A pure read: what an earlier version rests on is told as it stands today, and no version is written. */
 export function memoryHistory(host: Host, input: Ops['inspectBackgroundLearningMemoryHistory']['input']) {
-  const rows = host.authority.prepare(`SELECT version_id FROM background_memory_versions WHERE operational_scope=? AND item_id=?
-    AND ordinal<? ORDER BY ordinal DESC LIMIT 51`).all(host.baselineAnalysis.launch.operationalScope, input.itemId, input.beforeOrdinal ?? Number.MAX_SAFE_INTEGER);
-  const versions = rows.slice(0, 50).map(row => readBackgroundMemoryVersion(host.authority, String(row.version_id))!);
-  return { versions, nextBeforeOrdinal: rows.length > 50 ? versions[49]!.ordinal : null };
+  const { itemId, beforeOrdinal = Number.MAX_SAFE_INTEGER, sourceOffset } = input;
+  requireMemory(isUuid(itemId) && Number.isSafeInteger(beforeOrdinal) && beforeOrdinal > 0 &&
+    (sourceOffset === undefined || Number.isSafeInteger(sourceOffset) && sourceOffset >= 0), 'LEARNING_INPUT_INVALID');
+  return host.learningCall(() => {
+    const rows = versionsBefore(host, itemId, beforeOrdinal, PAGE.versions + 1);
+    const { items: versions, provenance } = described(host, null, rows.slice(0, sourceOffset === undefined ? PAGE.versions : 1),
+      sourceOffset === undefined ? { offset: 0, limit: PAGE.sources } : { offset: sourceOffset, limit: PAGE.sourceDetail });
+    return { versions, nextBeforeOrdinal: rows.length > versions.length ? versions.at(-1)!.ordinal : null, provenance };
+  });
+}
+
+function validChange(input: unknown): boolean {
+  if (!isRecord(input) || !isUuid(input.itemId) || !isUuid(input.expectedVersionId)) return false;
+  const lines = (value: unknown) => Array.isArray(value) && value.every(line => typeof line === 'string');
+  return input.action === 'edit' ? typeof input.rule === 'string' && lines(input.conditions) && lines(input.exceptions)
+    : typeof input.action === 'string' && ['deactivate','freeze','retire','restore'].includes(input.action);
 }
 
 export function changeMemory(host: Host, input: Ops['changeBackgroundLearningMemory']['input']) {
-  return transact(host.authority, () => {
-    const m = memoryHistory(host, { itemId: input.itemId }).versions[0];
-    requireStore(m && m.versionId === input.expectedVersionId && !host.replacementFrozen(), 'LEARNING_INPUT_INVALID', '记忆版本已经改变。');
+  requireMemory(validChange(input), 'LEARNING_INPUT_INVALID');
+  return host.learningCall(() => transact(host.authority, () => {
+    requireStore(!host.replacementFrozen(), 'DATABASE_REPLACEMENT_WAITING', REPLACEMENT_WAITING_MESSAGE);
+    const m = versionsBefore(host, input.itemId, Number.MAX_SAFE_INTEGER, 1)[0];
+    requireMemory(m, 'LEARNING_MEMORY_NOT_FOUND');
+    requireMemory(m.versionId === input.expectedVersionId, 'LEARNING_MEMORY_MOVED');
     const { action } = input;
-    const allowed = action === 'restore' ? ['inactive','frozen','retired'].includes(m.state) :
-      m.state !== 'retired' && ['edit','deactivate','freeze','retire'].includes(action);
-    requireStore(allowed, 'LEARNING_INPUT_INVALID', '不能执行此操作。');
-    if (action === 'edit') verify(generalized(input.rule) && Array.isArray(input.conditions) && input.conditions.every(generalized) &&
-      Array.isArray(input.exceptions) && input.exceptions.every(generalized));
+    requireMemory(action === 'restore' ? ['inactive','frozen','retired'].includes(m.state) : m.state !== 'retired', 'LEARNING_MEMORY_ACTION_UNAVAILABLE');
+    if (action === 'edit') requireMemory([input.rule, ...input.conditions, ...input.exceptions].every(generalized), 'LEARNING_MEMORY_CONTENT_UNFIT');
     if (action === 'edit' || action === 'restore') {
       const candidate = action === 'edit' ? { ...m, rule: input.rule, conditions: input.conditions, exceptions: input.exceptions } : m;
-      requireStore(safeMemory(host, candidate), 'LEARNING_INPUT_INVALID', '记忆包含原文或来源已不再适用。');
+      let originals: string[] | null = null;
+      try { originals = provedOriginals(host, candidate); }
+      catch (error) { if (!sourceGone(error)) throw error; }
+      requireMemory(originals, 'LEARNING_MEMORY_EVIDENCE_UNAVAILABLE');
+      requireMemory(carriesNothing(host, candidate, originals), 'LEARNING_MEMORY_CONTENT_UNFIT');
     }
     const state = action === 'freeze' ? 'frozen' : action === 'retire' ? 'retired' : action === 'deactivate' ? 'inactive' : 'active';
     return append(host, m, { ...m, state, origin: 'editor', basis: { kind: 'editor-action', actionId: randomUUID() },
       ...(action === 'edit' ? { rule: input.rule, conditions: input.conditions, exceptions: input.exceptions } : {}) });
-  });
+  }));
 }

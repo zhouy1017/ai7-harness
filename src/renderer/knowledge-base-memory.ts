@@ -4,19 +4,39 @@ import { technicalLayerVisible, technicalWords } from './technical-layer.js';
 import { localInstantLabel } from './plan-preview-labels.js';
 import type { EditorialLearningProjection, HouseReviewPreferenceProjection, LearningSignal, RendererApi } from '../shared/protocol.js';
 import { learningChoiceLabel, REVIEW_PREFERENCES_NOTE } from './quality-learning-labels.js';
-import { editorialPreferenceEditor, mountWordTrackedEditDetail } from './quality-learning.js';
+import { editorialPreferenceEditor, mountWordTrackedEditDetail, restorePreferenceDraft } from './quality-learning.js';
+import { mountLearningManagement } from './learning-management.js';
+import { DEFAULT_LEARNING_BUDGET } from './learning-management-labels.js';
 
 /** A retired entry (Issue #1655) is never listed, so its history never reaches these labels. */
 type ListedState = 'proposed' | 'active' | 'inactive' | 'frozen';
 
 /** Both entrances use the same controls and current preference/memory owners (#1377). */
 export async function mountReviewPreferences(root: HTMLElement, api: RendererApi,
-  openSourceVersion: (bookId: string, sourceVersionId: string) => Promise<void>): Promise<void> {
+  openSourceVersion: (bookId: string, sourceVersionId: string) => Promise<void>, openLearningMaterial?: (bookId: string, materialKey: string) => void): Promise<void> {
   if (technicalLayerVisible) {
     const house = el('div', ''); root.append(house);
     renderHouseReviewPreference(house, await api.inspectHouseReviewPreference(), api);
   }
-  await mountEditorialMemory(root, api, openSourceVersion);
+  // 自动学习 stands above the switch it depends on. The two sections share one learning record: each reads again after the other
+  // changes it, the list tells 自动学习 the limits of an earlier candidate-only consent, and 自动学习 tells the list whether a
+  // grant stands, so the earlier consent's panel never speaks for a state it no longer describes.
+  const link: LearningSectionLink = { automatic: () => management.granted(), changed: () => management.refresh(), reload: () => {}, prior: () => null };
+  const management = mountLearningManagement({ root, api, changed: () => link.reload(), prior: () => link.prior(), ...(openLearningMaterial ? { openMaterial: openLearningMaterial } : {}) });
+  // 自动学习 loads second, so it opens with the earlier consent's limits; it loads even when the list below could not.
+  try { await mountEditorialMemory(root, api, openSourceVersion, link); } finally { await management.load(); }
+  if (management.granted()) link.reload();
+}
+
+/**
+ * How the page's two learning sections keep one another current. 自动学习 supplies `automatic` and `changed`; the list sets
+ * `reload` (read its records again) and `prior` (the limits of the candidate-only consent on the last switch entry, if any).
+ */
+export interface LearningSectionLink {
+  automatic(): boolean;
+  changed(): Promise<void>;
+  reload: () => void;
+  prior: () => import('../shared/protocol/learning.js').LearningCurationBudget | null;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, text: string): HTMLElementTagNameMap[K] {
@@ -42,7 +62,7 @@ function signalStandingLabel(signal: EditorialLearningProjection['signals'][numb
 
 /** Explicit, reference-only memory management alongside the existing 本社审阅偏好. */
 export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
-  openSourceVersion: (bookId: string, sourceVersionId: string) => Promise<void>): Promise<void> {
+  openSourceVersion: (bookId: string, sourceVersionId: string) => Promise<void>, link?: LearningSectionLink): Promise<void> {
   const section = el('section', '');
   section.dataset['editorialMemory'] = '';
   section.className = 'learning-materials';
@@ -59,7 +79,9 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
   const selected = new Map<string, EditorialLearningProjection['signals'][number]>();
   const status = el('p', ''); status.setAttribute('role', 'status');
   const lifecycleState: PreferenceLifecycleState = { confirmId: null, confirmSentence: '', confirmError: '', focusId: null, focusLabel: '', refusalLabel: '' };
-  const run = (operation: () => Promise<EditorialLearningProjection>, message = '学习记录已更新。', deleteItemId?: string): void => {
+  const named = (root: Element, name: string) => Array.from(root.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input, select')).find((node) => node.name === name);
+  /** `refused` runs after a refusal has been drawn: it puts back what the editor had written, which the redraw would drop. */
+  const run = (operation: () => Promise<EditorialLearningProjection>, message = '学习记录已更新。', deleteItemId?: string, refused?: () => void): void => {
     if (busy || refreshFailed || !section.isConnected) return;
     busy = true; paint();
     let changed = false; let completed = false;
@@ -70,6 +92,8 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
       if (!section.isConnected) return;
       lifecycleState.confirmId = null; lifecycleState.confirmError = '';
       selected.clear(); signalOffset = 0; itemOffset = 0; exclusionOffset = 0; status.textContent = message; completed = true;
+      // 自动学习 has read the record again before this section draws, so both show the same state.
+      await link?.changed().catch(() => {});
     })
       .catch(async (error: unknown) => {
         if (!section.isConnected) return;
@@ -79,7 +103,19 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
         if (!changed && deleteItemId === lifecycleState.confirmId) lifecycleState.confirmError = status.textContent;
         try {
           const next = await Promise.all([api.inspectEditorialLearning({ signalOffset: 0, itemOffset: 0 }), api.inspectGlobalAgent(), api.inspectHouseReviewPreference()]);
-          if (section.isConnected) { [page, global, house] = next; signalOffset = 0; itemOffset = 0; exclusionOffset = 0; }
+          if (section.isConnected) {
+            [page, global, house] = next; signalOffset = 0; itemOffset = 0; exclusionOffset = 0;
+            // What was chosen as a source stays chosen only where the list just read still shows that same source, as eligible as it
+            // was: anything else is unchosen and said, so nothing unseen is sent with the next save.
+            let dropped = 0;
+            for (const [signalId, chosen] of [...selected]) {
+              const shown = page.signals.find((signal) => signal.signalId === signalId);
+              if (shown?.memoryCandidate != null && shown.memoryCandidate.editorialDimension === chosen.memoryCandidate?.editorialDimension && shown.source.bookId === chosen.source.bookId &&
+                shown.currentEligibility === chosen.currentEligibility) selected.set(signalId, shown);
+              else { selected.delete(signalId); dropped += 1; }
+            }
+            if (dropped > 0) status.textContent += ` 有 ${dropped} 条所选来源已有变化或不在当前列表里，已取消勾选，请重新确认。`;
+          }
         } catch { refreshFailed = changed && !technicalLayerVisible; }
       })
       .finally(() => { busy = false; if (section.isConnected) {
@@ -93,6 +129,7 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
           (target ?? section.querySelector<HTMLElement>('[data-disabled-preferences] h4') ?? section.querySelector<HTMLElement>('[data-memory-preferences] h4'))?.focus();
           lifecycleState.focusId = null;
         }
+        if (!changed) refused?.();
       } });
   };
   const action = (label: string, operation: () => void): HTMLButtonElement => {
@@ -115,6 +152,17 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
     const savePreference = (input: import('../shared/protocol.js').RecordLearningSupervisionInput) => run(async () => {
       await api.recordLearningSupervision(input);
       return api.inspectEditorialLearning({ signalOffset: 0, itemOffset: 0 });
+    }, undefined, undefined, () => {
+      // A refused rule goes back into its editor, whole: the one for a new rule, or the row's own, opened again. The row is found
+      // by the rule's own identity, and a rule that moved meanwhile says so beside the draft.
+      const target = input.targets[0];
+      if (target !== undefined) Array.from(section.querySelectorAll<HTMLElement>('article')).find((node) => node.dataset['memoryItem'] === target.itemId || node.dataset['reviewPreference'] === target.itemId)
+        ?.querySelector<HTMLButtonElement>('[data-preference-edit]')?.click();
+      const form = Array.from(section.querySelectorAll<HTMLFormElement>('form')).find((node) => node.dataset['preferenceEditor'] === (target?.itemId ?? 'new'));
+      if (form === undefined) { status.textContent += ' 这条审阅偏好现在不能编辑，刚才写的内容没有保存。'; return; }
+      const now = target === undefined ? undefined : page.items.find((item) => item.current.itemId === target.itemId)?.current.versionId ?? global?.items.find((item) => item.itemId === target.itemId)?.revisionId;
+      restorePreferenceDraft(form, { text: input.text, moved: target !== undefined && now !== target.revisionId,
+        choices: target !== undefined ? null : { categoryId: input.categoryId, bookId: input.scope.kind === 'book' ? input.scope.bookId : null } });
     });
     section.append(editorialPreferenceEditor({ categories: global.categories, books: global.books, defaultBookId: defaultBookId(), save: savePreference }));
     if (!technicalLayerVisible && global !== null) {
@@ -137,20 +185,26 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
     }
     if (page.curation !== undefined) {
       const curation = page.curation;
-      const panel = el('details', ''); panel.append(el('summary', '空闲时整理学习记录'), el('p', curation.disclosure));
-      panel.append(el('p', curation.envelope === null ? '尚未设置模型整理范围；现有学习记录只保留在本机。'
+      // The earlier consent: candidates only. While 自动学习 holds a grant this range is not the one in use, and enabling it here
+      // would end that grant, so the panel says so and offers its form only once automatic learning is paused.
+      const automatic = link?.automatic() ?? false;
+      const panel = el('details', ''); panel.dataset['candidateCuration'] = automatic ? 'superseded' : 'current';
+      panel.append(el('summary', '空闲时整理学习记录（早先的方式：只生成待接受的候选）'), el('p', '这里是自动学习之前的整理方式：只生成待你接受的候选，不会自动启用。自动启用及其上限见上方「自动学习」。'), el('p', curation.disclosure));
+      panel.append(el('p', automatic ? '自动学习已开启：学习内容正按上方「自动学习」的说明发送和整理，这个候选整理范围现在不在使用。以前的整理记录仍列在下面。'
+        : curation.envelope === null ? '尚未设置模型整理范围；现有学习记录只保留在本机。'
         : technicalWords(`已预留 ${curation.passesUsed} / ${curation.envelope.budget.maxPasses} 次整理，${curation.reservedTokens} / ${curation.envelope.budget.totalTokens} tokens。重启不重置；不确定的发送也保留预算。`,
           `已预留 ${curation.passesUsed} / ${curation.envelope.budget.maxPasses} 次整理。重启不重置；不确定的发送也保留用量。`)));
       for (const entry of curation.recentRuns) panel.append(el('p', entry.summary));
-      if (curation.available) {
+      if (curation.available && automatic) panel.append(el('p', '启用这个候选整理范围会结束自动学习。如要改用它，请先在上方暂停自动学习。'));
+      else if (curation.available) {
         const form = el('form', '');
         const number = (label: string, value: number): HTMLInputElement => {
           const input = el('input', ''); input.type = 'number'; input.min = '1'; input.required = true; input.value = String(value); input.disabled = busy;
           const row = el('label', label); row.append(input); form.append(row); return input;
         };
-        const passes = number('最多整理次数', curation.envelope?.budget.maxPasses ?? 3); passes.max = '100';
-        const total = number('本次启用范围的总 token 预算', curation.envelope?.budget.totalTokens ?? 60_000); total.max = '10000000';
-        const perPass = number('每次整理的 token 上限', curation.envelope?.budget.perPassTokens ?? 20_000);
+        const passes = number('最多整理次数', curation.envelope?.budget.maxPasses ?? DEFAULT_LEARNING_BUDGET.maxPasses); passes.max = '100';
+        const total = number('本次启用范围的总 token 预算', curation.envelope?.budget.totalTokens ?? DEFAULT_LEARNING_BUDGET.totalTokens); total.max = '10000000';
+        const perPass = number('每次整理的 token 上限', curation.envelope?.budget.perPassTokens ?? DEFAULT_LEARNING_BUDGET.perPassTokens);
         const save = el('button', '启用这个学习整理范围'); save.type = 'submit'; save.disabled = busy; form.append(save);
         form.addEventListener('submit', (event) => { event.preventDefault(); run(() => api.changeEditorialLearning({
           kind: 'switch', enabled: true, expectedEntries: page.controlEntries, offerDigest: curation.offerDigest!,
@@ -208,7 +262,8 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
       ? '查看原始修改对及其导入依据，或排除今后的学习使用；尚未用于编辑记忆、审阅偏好或模型任务。'
       : '勾选同一审阅类别的 1–10 条来源，撰写记忆候选；接受后，符合范围的审阅可参考它。原文与改写留在原处理记录中。'));
     const batch = el('form', ''); batch.className = 'memory-candidate-form'; batch.dataset['memoryCandidateForm'] = '';
-    const title = el('input', ''); title.name = 'candidate-title'; title.maxLength = 160; title.required = true;
+    // The candidate's content is the rule itself, so it carries no length cap here (#1768).
+    const title = el('input', ''); title.name = 'candidate-title'; title.required = true;
     const titleLabel = el('label', '候选记忆内容'); titleLabel.append(title);
     // The sources' own Book is the scope to begin with (Issue #1410 item 28); sources from more than one Book are refused under
     // it with the reason, and 本社 takes them.
@@ -216,7 +271,7 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
     for (const [value, label] of [['book', '所选来源的图书（推荐）'], ['house', '本社']]) { const option = el('option', label!); option.value = value!; scope.append(option); }
     scope.value = 'book';
     const scopeLabel = el('label', '适用范围'); scopeLabel.append(scope);
-    const confidence = el('input', ''); confidence.type = 'number'; confidence.min = '0'; confidence.max = '100'; confidence.value = '50'; confidence.required = true;
+    const confidence = el('input', ''); confidence.type = 'number'; confidence.name = 'candidate-confidence'; confidence.min = '0'; confidence.max = '100'; confidence.value = '50'; confidence.required = true;
     const confidenceLabel = el('label', '编辑信心（0–100）'); confidenceLabel.append(confidence);
     const create = el('button', '创建候选记忆'); create.type = 'submit'; create.disabled = busy;
     batch.append(titleLabel, scopeLabel, confidenceLabel, create);
@@ -229,9 +284,16 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
           ? '所选来源来自不止一本书：请只选同一本书的来源，或把适用范围改为本社。' : '请选择 1–10 条同一审阅类别、符合适用范围的来源。';
         return;
       }
+      const kept = { title: title.value, scope: scope.value, confidence: confidence.value };
       run(() => api.createEditorialMemory({ schema: 'ai7.global-editorial-memory/2', actionId: crypto.randomUUID(), signalIds: sources.map((signal) => signal.signalId),
         applicability: scope.value === 'book' ? { kind: 'book', bookId: first.source.bookId } : { kind: 'house' },
-        title: title.value, editorialDimension: first.memoryCandidate!.editorialDimension, confidence: Number(confidence.value) / 100 }));
+        title: title.value, editorialDimension: first.memoryCandidate!.editorialDimension, confidence: Number(confidence.value) / 100 }), undefined, undefined, () => {
+        // Refused: the chosen sources are still chosen, and the form opens again with what was written.
+        const form = section.querySelector<HTMLFormElement>('[data-memory-candidate-form]'); const again = form == null ? undefined : named(form, 'candidate-title');
+        if (form == null || again === undefined) return;
+        const composer = form.closest('details'); if (composer) composer.open = true;
+        again.value = kept.title; named(form, 'candidate-scope')!.value = kept.scope; named(form, 'candidate-confidence')!.value = kept.confidence; again.focus();
+      });
     }); if (!wordOnly) {
       const composer = el('details', ''); composer.className = 'memory-composer';
       composer.append(el('summary', '从所选来源新建记忆…'), batch); section.append(composer);
@@ -264,14 +326,22 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
         const slot = el('div', ''); slot.className = 'memory-form-slot';
         const open = action('新建记忆…', () => {
           const form = el('form', ''); form.className = 'memory-create-form';
-          const titleLabel = el('label', '记忆标题'); const title = el('input', ''); title.maxLength = 160; title.required = true; title.name = 'memory-title'; titleLabel.append(title);
+          // 记忆标题 is the whole of this memory's rule (there is no other content), so it is not capped either; 编辑维度 below is a label and keeps its limit.
+          const titleLabel = el('label', '记忆标题'); const title = el('input', ''); title.required = true; title.name = 'memory-title'; titleLabel.append(title);
           const dimensionLabel = el('label', '编辑维度'); const dimension = el('input', ''); dimension.maxLength = 80; dimension.required = true; dimension.name = 'memory-dimension'; dimensionLabel.append(dimension);
-          const confidenceLabel = el('label', '信心（0–100）'); const confidence = el('input', ''); confidence.type = 'number'; confidence.min = '0'; confidence.max = '100'; confidence.value = '50'; confidence.required = true; confidenceLabel.append(confidence);
+          const confidenceLabel = el('label', '信心（0–100）'); const confidence = el('input', ''); confidence.type = 'number'; confidence.name = 'memory-confidence'; confidence.min = '0'; confidence.max = '100'; confidence.value = '50'; confidence.required = true; confidenceLabel.append(confidence);
           const create = el('button', '新建记忆'); create.type = 'submit'; create.disabled = busy;
           form.append(titleLabel, dimensionLabel, confidenceLabel, create);
           form.addEventListener('submit', (event) => {
             event.preventDefault(); if (!form.reportValidity()) return;
-            run(() => api.createEditorialMemory({ clientMemoryId: crypto.randomUUID(), signalId: signal.signalId, title: title.value, editorialDimension: dimension.value, confidence: Number(confidence.value) / 100 }));
+            const kept = { title: title.value, dimension: dimension.value, confidence: confidence.value };
+            run(() => api.createEditorialMemory({ clientMemoryId: crypto.randomUUID(), signalId: signal.signalId, title: title.value, editorialDimension: dimension.value, confidence: Number(confidence.value) / 100 }), undefined, undefined, () => {
+              const row = Array.from(section.querySelectorAll<HTMLElement>('article')).find((node) => node.dataset['learningSignal'] === signal.signalId);
+              row?.querySelector<HTMLButtonElement>('[data-memory-action="new"]')?.click();
+              const again = row == null ? undefined : named(row, 'memory-title');
+              if (row == null || again === undefined) { status.textContent += ' 这条来源现在不能新建记忆，刚才写的内容没有保存。'; return; }
+              again.value = kept.title; named(row, 'memory-dimension')!.value = kept.dimension; named(row, 'memory-confidence')!.value = kept.confidence; again.focus();
+            });
           });
           const cancel = action('取消', () => { slot.replaceChildren(); open.hidden = false; open.focus(); });
           form.append(cancel); slot.replaceChildren(form); open.hidden = true; title.focus();
@@ -284,6 +354,14 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
       signalOffset = page.nextSignalOffset!;
       void api.inspectEditorialLearning({ signalOffset, itemOffset, exclusionOffset }).then((next) => { page = next; paint(); }).catch(() => { status.textContent = '无法读取更多学习信号。'; });
     }));
+  };
+  if (link) link.prior = () => page.curation?.envelope?.budget ?? null;
+  if (link) link.reload = () => {
+    if (busy || refreshFailed || !section.isConnected) return;
+    void Promise.all([api.inspectEditorialLearning({ signalOffset: 0, itemOffset: 0 }), api.inspectGlobalAgent(), api.inspectHouseReviewPreference()]).then((next) => {
+      if (busy || !section.isConnected) return;
+      [page, global, house] = next; signalOffset = 0; itemOffset = 0; exclusionOffset = 0; paint();
+    }, () => {});
   };
   if (section.isConnected) paint();
 }

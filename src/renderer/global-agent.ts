@@ -102,7 +102,6 @@ export function mountGlobalAgent(options: {
     const option = el('option', label); option.value = value!; effect.append(option);
   }
   const text = el('textarea');
-  text.maxLength = 400;
   text.rows = 3;
   text.dataset['globalAgentText'] = 'input';
   const save = el('button', '新建审阅偏好');
@@ -112,7 +111,7 @@ export function mountGlobalAgent(options: {
   const effectField = field('监督作用', effect);
   const bookField = field('图书', book);
   form.append(el('h3', '管理所选审阅偏好'), field('操作', operation), field('作用范围', scope), field('审阅类别', category), bookField,
-    field('审阅偏好内容 / 监督指令 · 最多 200 字', text), effectField,
+    field('审阅偏好内容 / 监督指令', text), effectField,
     el('p', '勾选「引用范围」里的审阅偏好后管理。'), save);
   const directives = el('section');
   directives.className = 'global-agent-directives';
