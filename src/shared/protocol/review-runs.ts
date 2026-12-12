@@ -607,6 +607,8 @@ export interface ReviewRunCategoryProjection {
   planEnvelopeDigest: string | null;
   modeLabel: string | null;
   plan: ReviewRunCategoryPlanProjection | null;
+  /** This category's settled Run, only when its sealed report tells what the model's own web tools did: what `inspectNativeWebSwitch` reads (Issue #1771). */
+  nativeWebRunRecordId?: string;
   /** Measured Run Progress while this category's Run executes; `null` otherwise. */
   progress: NonNullable<BaselineAnalysisProjection['run']>['progress'];
   findingsCount: number;

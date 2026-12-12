@@ -1,9 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { EVALUATION_REWRITE_KIND, FACTUAL_REVIEW_KIND, INITIAL_EVALUATION_KIND, READERS_REPORT_KIND, WRITING_KIND, isReviewCategoryKindId,
+import { EVALUATION_REWRITE_KIND, FACTUAL_REVIEW_KIND, INITIAL_EVALUATION_KIND, MAX_FRAME_BYTES, READERS_REPORT_KIND, WRITING_KIND, isReviewCategoryKindId,
   type InspectTaskPlanInput, type TaskLaunchPreviewInput, type TaskPlanProjection } from '../shared/protocol.js';
 import type { PlanEditsProjection } from '../shared/protocol/analysis-plan.js';
-import type { NativeWebAbility, NativeWebSwitchOffer, NativeWebSwitchOperations, NativeWebSwitchProjection, NativeWebSwitchResult, NativeWebSwitchScope, RunReportNativeWebProjection } from '../shared/protocol/native-web.js';
+import type { NativeWebAbility, NativeWebReviewReport, NativeWebReviewStep, NativeWebSourceRecord, NativeWebSwitchOffer, NativeWebSwitchOperations, NativeWebSwitchProjection, NativeWebSwitchResult, NativeWebSwitchScope, RunReportNativeWebProjection } from '../shared/protocol/native-web.js';
 import type { RuntimeExecutionConfig, TaskLaunchPreviewProjection } from '../shared/runtime-execution-config.js';
+import { runReportDigest, type RunReportRecord } from './analysis/run-report.js';
+import { canonicalPublicUrl } from './provider/platform-tools.js';
 import { readSearchBackendConnections, readSearchOverride } from './provider/search-backend-settings.js';
 import { afterNativeFailure, type NativeWebSwitchChoice, type WebAccessChoice } from './provider/web-access.js';
 import { StoreError, asString, canonicalJson, requireStore, sha256 } from './store-records.js';
@@ -26,6 +28,7 @@ interface FailedRun {
   readonly choice: WebAccessChoice;
   readonly edits: PlanEditsProjection | undefined;
   readonly failed: ReadonlySet<NativeWebAbility>;
+  readonly report: { readonly digest: string; readonly nativeWeb: RunReportNativeWebProjection } | null;
 }
 
 const record = (value: Parameters<typeof asString>[0]): Record<string, unknown> => JSON.parse(asString(value)) as Record<string, unknown>;
@@ -39,10 +42,35 @@ function failedRun(db: DatabaseSync, bookId: string, runRecordId: string): Faile
   const component = (digest: unknown): Record<string, unknown> =>
     record(db.prepare('SELECT canonical_json FROM analysis_plan_records WHERE task_intent_id = ? AND sha256 = ?').get(asString(row.task_intent_id), String(digest))!.canonical_json);
   const envelope = component(row.plan_envelope_sha256);
-  const report = row.outcome === null ? undefined : (record(row.outcome).report as { nativeWeb?: RunReportNativeWebProjection } | null)?.nativeWeb;
+  const outcome = row.outcome === null ? null : record(row.outcome);
+  const sealed = (outcome?.report ?? null) as RunReportRecord | null;
+  requireStore(sealed === null || runReportDigest(sealed) === outcome!.reportDigest, 'ANALYSIS_RECORD_INVALID', '运行报告与其记录的摘要不一致。');
+  const report = sealed?.nativeWeb;
   return { runRecordId, taskIntentId: asString(row.task_intent_id), kind: asString(row.kind),
     choice: component(envelope.providerResolutionPlanDigest).webAccess as WebAccessChoice, edits: component(envelope.executionPlanDigest).editorEdits as PlanEditsProjection | undefined,
-    failed: new Set((report?.unverified ?? []).filter((part) => report![part.ability].source === 'model-native').map((part) => part.ability)) };
+    failed: new Set((report?.unverified ?? []).filter((part) => report![part.ability].source === 'model-native').map((part) => part.ability)),
+    report: report === undefined ? null : { digest: String(outcome!.reportDigest), nativeWeb: report } };
+}
+
+const PAGE_BYTES = MAX_FRAME_BYTES / 2;
+const pageAddress = (url: string | null): string | null => url === null ? null : canonicalPublicUrl(url);
+
+/** The sealed account without any third-party HTML, its steps from one position on as far as one answer carries them. */
+export function reviewReport(runRecordId: string, { digest, nativeWeb }: NonNullable<FailedRun['report']>, firstStep = 0): NativeWebReviewReport {
+  const source = (entry: NativeWebSourceRecord): NativeWebSourceRecord => ({ ...entry, url: pageAddress(entry.url) });
+  const steps: NativeWebReviewStep[] = [];
+  let bytes = 0;
+  for (const step of nativeWeb.steps.slice(firstStep)) {
+    const shown: NativeWebReviewStep = { ...step, searchSuggestions: step.searchSuggestions === null ? null : { state: step.searchSuggestions.state },
+      failures: step.failures.map((failure) => ({ ...failure, address: pageAddress(failure.address) })), sources: step.sources.map(source),
+      citations: step.citations.map((citation) => ({ ...citation, source: source(citation.source) })) };
+    bytes += Buffer.byteLength(JSON.stringify(shown), 'utf8');
+    if (steps.length > 0 && bytes > PAGE_BYTES) break;
+    steps.push(shown);
+  }
+  const next = firstStep + steps.length;
+  return { runRecordId, reportDigest: digest, firstStep, nextStep: next < nativeWeb.steps.length ? next : null, nativeWeb: { ...nativeWeb, steps,
+    unverified: (nativeWeb.unverified ?? []).map((part) => ({ ...part, findingId: part.claimId === null ? null : `fnd_${part.claimId.slice(0, 24)}` })) } };
 }
 
 /** The Task this Run belongs to, when an ordinary start can make it again; `null` once a later Run or Task took its place. */
@@ -100,9 +128,10 @@ function offerOf(host: NativeWebSwitchHost, bookId: string, run: FailedRun, abil
 }
 
 /** What the editor may do about each native ability that failed in one settled Run. Read-only, and read again at the press. */
-export function inspectNativeWebSwitch(host: NativeWebSwitchHost, { bookId, runRecordId }: NativeWebSwitchOperations['inspectNativeWebSwitch']['input']): NativeWebSwitchProjection {
+export function inspectNativeWebSwitch(host: NativeWebSwitchHost, { bookId, runRecordId, fromStep }: NativeWebSwitchOperations['inspectNativeWebSwitch']['input']): NativeWebSwitchProjection {
   const run = failedRun(host.authority, bookId, runRecordId);
-  return { bookId, runRecordId, offers: (['search', 'read'] as const).flatMap((ability) => run.failed.has(ability) ? offerOf(host, bookId, run, ability)?.offer ?? [] : []) };
+  return { bookId, runRecordId, offers: (['search', 'read'] as const).flatMap((ability) => run.failed.has(ability) ? offerOf(host, bookId, run, ability)?.offer ?? [] : []),
+    report: run.report === null ? null : reviewReport(runRecordId, run.report, fromStep) };
 }
 
 /**

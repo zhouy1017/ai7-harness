@@ -87,6 +87,29 @@ export interface RunReportNativeWebProjection {
   readonly steps: ReadonlyArray<NativeWebStepRecord & { readonly unitOrdinal: number | null; readonly claimId: string | null; readonly attemptIndex: number }>;
 }
 
+/** One step as a review shows it: of Google's Search Suggestions only whether they came, never their HTML. */
+export type NativeWebReviewStep = Omit<RunReportNativeWebProjection['steps'][number], 'searchSuggestions'> & {
+  readonly searchSuggestions: { readonly state: 'provided' | 'missing' } | null;
+};
+
+/**
+ * The same account a sealed Run Report keeps, for the reader of a review. Sources and citations stand in their sealed order; an
+ * address that is no public `https` page is `null`. `unverified` is always whole, `steps` come in pages.
+ */
+export interface NativeWebReviewReport {
+  readonly runRecordId: string;
+  /** The digest of the sealed report every page was read from. */
+  readonly reportDigest: string;
+  readonly nativeWeb: Omit<RunReportNativeWebProjection, 'steps' | 'unverified'> & {
+    /** `findingId` is the `findingId` of the factual result about the same claim, and `null` for a part that checks no claim. */
+    readonly unverified: ReadonlyArray<NativeWebUnverifiedPart & { readonly findingId: string | null }>;
+    readonly steps: ReadonlyArray<NativeWebReviewStep>;
+  };
+  /** The position of `steps[0]` in the sealed report, and that of the next page; `null` at the end. */
+  readonly firstStep: number;
+  readonly nextStep: number | null;
+}
+
 /** Where the editor may send one failed ability instead. `setup-required` opens settings and starts nothing. */
 export type NativeWebSwitchTarget =
   | { readonly source: 'configured-backend'; readonly backendId: string }
@@ -124,6 +147,8 @@ export interface NativeWebSwitchProjection {
   readonly runRecordId: string;
   /** At most one per ability, search first; empty when nothing native failed or the Task can no longer be started again. */
   readonly offers: ReadonlyArray<NativeWebSwitchOffer>;
+  /** What the Run's own web tools did, whether or not anything failed; `null` without a sealed report or without such a tool. */
+  readonly report: NativeWebReviewReport | null;
 }
 
 /**
@@ -145,7 +170,8 @@ export interface NativeWebSwitchApi {
 }
 
 export interface NativeWebSwitchOperations {
-  inspectNativeWebSwitch: { input: { bookId: string; runRecordId: string }; output: NativeWebSwitchProjection };
+  /** Read-only. `fromStep` asks for a later page of the report's steps and is `nextStep` of the page before. */
+  inspectNativeWebSwitch: { input: { bookId: string; runRecordId: string; fromStep?: number }; output: NativeWebSwitchProjection };
   /** One press for one ability of one Run. Repeating `clientCommandId` answers as the first press did and starts nothing again. */
   switchFailedNativeWeb: {
     input: { bookId: string; runRecordId: string; ability: NativeWebAbility; digest: string; clientCommandId: string };

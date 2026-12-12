@@ -2093,6 +2093,13 @@ export class ReviewRunStore {
     return this.#categoryDefinitionLedger(replaced);
   }
 
+  /** A category's Run whose sealed report tells what the model's own web tools did. That account is read on its own, never here. */
+  #nativeWebOf(taskIntentId: string | undefined): Pick<ReviewRunCategoryProjection, 'nativeWebRunRecordId'> {
+    const runRecordId = taskIntentId === undefined ? null : this.#runRecordOf(taskIntentId);
+    const told = runRecordId !== null && this.#db.prepare("SELECT 1 FROM analysis_task_outcomes WHERE run_record_id = ? AND json_type(canonical_json, '$.report.nativeWeb') = 'object'").get(runRecordId) !== undefined;
+    return told ? { nativeWebRunRecordId: runRecordId! } : {};
+  }
+
   /** The Review Run whose latest 生成统合总结 (Issue #1506) this ledger Run is. */
   #attemptRunOwner(runRecordId: string): SqlRow | undefined {
     return this.#db.prepare(`SELECT rr.review_run_id, rr.book_id FROM review_run_synthesis s JOIN review_runs rr ON rr.review_run_id = s.review_run_id
@@ -5570,6 +5577,7 @@ export class ReviewRunStore {
         planEnvelopeDigest: category.task?.planEnvelopeDigest ?? null,
         modeLabel: category.task?.modeLabel ?? null,
         plan: category.task?.plan ?? null,
+        ...this.#nativeWebOf(category.task?.taskIntentId),
         progress: live,
         findingsCount: findingsOf(category.categoryId),
         excludedCount: typeof excluded === 'number' ? excluded : 0,

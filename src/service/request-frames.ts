@@ -2149,8 +2149,9 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
       break;
     }
     case 'inspectNativeWebSwitch': {
-      const input = requireInput(value.input, ['bookId', 'runRecordId'], tentativeId);
-      if (!validUuid(input.bookId) || !validUuid(input.runRecordId)) throw new ProtocolError(tentativeId);
+      const input = requireInputWithOptional(value.input, ['bookId', 'runRecordId'], ['fromStep'], tentativeId);
+      if (!validUuid(input.bookId) || !validUuid(input.runRecordId) ||
+          (input.fromStep !== undefined && !(Number.isSafeInteger(input.fromStep) && (input.fromStep as number) >= 0))) throw new ProtocolError(tentativeId);
       break;
     }
     case 'switchFailedNativeWeb': {
