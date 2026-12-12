@@ -66,16 +66,26 @@ beforeAll(async () => {
   actual = await interpreter.memoryCompatibilityPacketFrom();
 }, 180_000);
 
-// Only the two Word admission references include the versioned switch through importChoiceDigest.
-// Pin the current packet byte-for-byte, then prove reverting just those references reconstructs v37.
-function verifyV38Signals(signals: unknown[]): void {
-  expect(digest(signals)).toBe('5f2640a30b984e095e0328d3c3faf8c17c63a856c77c2907da0400fccc9f32ba');
-  const previous = structuredClone(signals) as Array<{ canonical_json: string; sha256: string }>;
-  for (const [index, admissionDigest] of [
+// A Word admission names the learning switch by the digest of its entry. That entry holds the editor's authorization, whose policy
+// version and contract a successor policy changes; nothing else in these rows moves. A successor pins its own current packet, then
+// adds the packet it replaces as the first predecessor.
+const CURRENT_SIGNALS = '55378d6551442f138337776f57fb01726544a8d2d8709f26d203244c4db3fee3'; // v40
+const SIGNAL_PREDECESSORS: ReadonlyArray<{ policy: string; packet: string; admissions: ReadonlyMap<number, string> }> = [
+  { policy: 'v39', packet: '5c0e4ea38c985af756422395a97bc3f68a9e0ea375c9fa16831a9a7201b93544', admissions: new Map([
+    [5, 'fee6e91120195f93c13685d11b41bfbf190a2d6e6c1d31d6cfa90afe1cb91469'],
+    [6, '7f11527af8d9791c4b15539cdfd64f4da89797ae1cd33b208badff4ccb8b3d4e']]) },
+  { policy: 'v38', packet: '5f2640a30b984e095e0328d3c3faf8c17c63a856c77c2907da0400fccc9f32ba', admissions: new Map([
+    [5, 'e8c9dd3435728bf76e5a269cc3513d8893caf1893b70526dbbb204f72366f134'],
+    [6, '45839d31b76ba0d92e21c8cf8e61918d156be9ac171806a96308b654e2bd84b7']]) },
+  { policy: 'v37', packet: curationPins.records.learning_signals!, admissions: new Map([
     [5, 'c8139b69fea2b4f8fe1420b9ffe34648bb13a9b66c89ee8e0af497d9d8c2165c'],
-    [6, '4864d28f6d3f18d55078c7ee1de9599eee1361262db5c9c80da6d694698069d3'],
-  ] as const) {
-    const row = previous[index]!;
+    [6, '4864d28f6d3f18d55078c7ee1de9599eee1361262db5c9c80da6d694698069d3']]) },
+];
+/** The same rows with only the named Word admissions put back, each row proven against its own digest first. */
+function withWordAdmissions(signals: unknown[], admissions: ReadonlyMap<number, string>): unknown[] {
+  const rows = structuredClone(signals) as Array<{ canonical_json: string; sha256: string }>;
+  for (const [index, admissionDigest] of admissions) {
+    const row = rows[index]!;
     const signal = JSON.parse(row.canonical_json);
     expect(signal.kind).toBe('word-tracked-edit');
     expect(digest(signal)).toBe(row.sha256);
@@ -83,11 +93,16 @@ function verifyV38Signals(signals: unknown[]): void {
     row.canonical_json = JSON.stringify(signal);
     row.sha256 = digest(signal);
   }
-  expect(digest(previous)).toBe(curationPins.records.learning_signals);
+  return rows;
+}
+// Pin the current packet byte for byte, then prove that putting back only those references rebuilds every predecessor.
+function verifySignals(signals: unknown[]): void {
+  expect(digest(signals)).toBe(CURRENT_SIGNALS);
+  for (const { policy, packet, admissions } of SIGNAL_PREDECESSORS) expect(digest(withWordAdmissions(signals, admissions)), policy).toBe(packet);
 }
 
 function expectPin(section: 'snapshots' | 'records', key: string): void {
-  if (section === 'records' && key === 'learning_signals') return verifyV38Signals(actual.records.learning_signals!);
+  if (section === 'records' && key === 'learning_signals') return verifySignals(actual.records.learning_signals!);
   const next = curationPins[section][key];
   if (next === undefined) expect(actual[section][key]).toEqual(expected[section][key]);
   else expect(digest(actual[section][key]), key).toBe(next);
