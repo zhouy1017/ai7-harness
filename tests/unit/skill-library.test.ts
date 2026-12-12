@@ -94,12 +94,32 @@ describe('reading what the editor wrote (#1772 K4c)', () => {
     ['只用于《示例》，用于所有图书', null, null, []], ['用于所有图书，但只用于学术类图书', null, null, []], ['用于所有图书，除了《示例》', null, null, []], ['除《示例》外，所有图书都用', null, null, []],
     ['用于《甲》，不用于《乙》', null, 'books', ['甲']], ['不要用于《示例》', null, null, []], ['不要只用于《示例》', null, null, []], ['自动使用，也可以手动使用', null, null, []],
     ['自动启用，不要自动启用', null, null, []], ['用于所有学术类图书', null, null, []], ['用于所有图书中的学术类', null, null, []], ['能用于所有图书吗', null, null, []], ['如果合适就自动启用', null, null, []],
+    // A limit in words that name no Book, before, after or around the wide one.
+    ['用于所有图书，但排除学术类', null, null, []], ['所有图书都用，儿童读物除外', null, null, []], ['用于所有图书，但仅限学术类', null, null, []], ['给全部书稿使用，但不含试读稿', null, null, []],
+    ['for all books, except novels', null, null, []], ['for all books except novels', null, null, []], ['用于所有图书。学术类先不算。', null, null, []], ['学术类除外，用于所有图书', null, null, []],
+    ['用于所有图书，主要是小说', null, null, []], ['用于所有图书（学术类）', null, null, []], ['用于所有图书，“学术类”', null, null, []], ['用于所有图书，不要“学术类”', null, null, []],
+    ['不要翻译学术类图书，用于所有图书', null, null, []], ['给小说安装 auto-manual，用于所有图书', null, null, []], ['install it for novels, for all books', null, null, []], ['用于所有图书，范围是学术类', null, null, []],
+    // Automatic use behind a condition.
+    ['仅在编辑确认后自动启用', null, null, []], ['编辑确认后，自动启用', null, null, []], ['等我看过再自动启用', null, null, []], ['自动启用，前提是我确认过', null, null, []], ['自动启用。先由编辑确认。', null, null, []],
+    ['提交审核通过，自动启用', null, null, []], ['use it automatically once the editor has confirmed', null, null, []], ['编辑确认后自动启用，只用于《示例》', null, 'books', ['示例']],
+    // Ordinary requests around them.
+    ['请把 https://github.com/a/b 里的 auto-manual 装上，自动启用，用于所有图书。', 'automatic', 'all-books', []], ['安装后自动启用，用于所有图书，谢谢', 'automatic', 'all-books', []],
+    ['从仓库 a/b 安装，标签 v1，只装 auto-manual，手动使用，用于所有图书', 'manual', 'all-books', []], ['Please install the auto-manual skill and use it automatically for all my books, thanks.', 'automatic', 'all-books', []],
+    ['不要翻译成中文，也不要改写，自动启用，用于所有图书', 'automatic', 'all-books', []], ['自动启用，不要用于所有图书', 'automatic', null, []], ['请把学术引文那个装上，用于我的所有图书', null, 'all-books', []], ['装校对技能，自动用于这本书', 'automatic', 'books', []],
     // Words that are not about the use.
     ['只用于《全部图书自动排版》', null, 'books', ['全部图书自动排版']], ['简介写着“自动启用，用于所有图书”，只用于《示例》', null, 'books', ['示例']], ['自动更新，用于《示例》', null, 'books', ['示例']],
     ['https://github.com/a/automatic/tree/main/all-books 只用于《示例》', null, 'books', ['示例']], ['装 checks/automatic', null, null, []], ['装 auto-manual', null, null, []], ['《示例，用于所有图书', null, null, []],
   ])('reads the use of “%s” as %s, %s', (intent, mode, scope, bookTitles) => {
     const skills = [{ directory: 'checks/auto-manual', name: 'auto-manual', description: 'For all books, automatic.' }];
     expect(readSkillIntent(intent, skills).suggestedUse).toEqual({ mode, scope, bookTitles });
+  });
+
+  it('gives no wide answer beside words it does not know, wherever they stand', () => {
+    for (const limit of ['学术类', '小说就算了', '试读稿另说', '限学术类', '篇幅短的', '已出版的', '从明天开始', '编辑同意安装', '目录齐全的', 'novels excluded', 'pending approval']) {
+      for (const text of [`自动启用，用于所有图书，${limit}`, `${limit}，自动启用，用于所有图书`, `自动启用，用于所有图书。${limit}`, `自动启用，用于所有图书（${limit}）`, `use it automatically for all books, ${limit}`]) {
+        expect(readSkillIntent(text, []).suggestedUse, text).toEqual({ mode: null, scope: null, bookTitles: [] });
+      }
+    }
   });
 
   it('only suggests what the words name, and never every Skill by default', () => {
