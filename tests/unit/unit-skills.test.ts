@@ -4,6 +4,7 @@ import { expect, it } from 'vitest';
 import { createBaselineSchema } from '../../src/service/baseline-schema.js';
 import { ImportedSkillExecution } from '../../src/service/imported-skill-execution.js';
 import { acquireSkillFiles, ImportedSkills } from '../../src/service/imported-skills.js';
+import { taskSkillDisplay } from '../../src/service/task-skill-usage.js';
 import { unitSkillSession } from '../../src/service/analysis/unit-skills.js';
 import type { Selection } from '../../src/service/analysis/task-skills.js';
 import { sha256Hex } from '../../src/service/analysis/canonical.js';
@@ -80,4 +81,22 @@ it('retains admitted deterministic resources without claiming ordinary transport
     expect(fixture.receipt(1, null)).toEqual({});
     expect(fixture.receipt(1, 'payload')).toEqual({ skillUsage: fixture.usageFor(1) });
   } finally { db.close(); }
+});
+
+it('bounds the drawer by UTF-8 bytes while keeping identities and only complete, safe package labels', () => {
+  const entry = { runOrdinal: 2, categoryLabel: '体例与格式', name: '合成'.repeat(50), version: 3 };
+  const files = Array.from({ length: 40 }, (_, i) => '资料/' + '例'.repeat(100) + i + '.md');
+  const display = taskSkillDisplay([{ ...entry, files }, { ...entry, runOrdinal: 3, files: [] }])!;
+  expect(Buffer.byteLength(JSON.stringify(display))).toBeLessThanOrEqual(8192);
+  expect(display.truncated).toBe(true);
+  expect(display.entries).toMatchObject([entry, { ...entry, runOrdinal: 3 }]);
+  const shown = display.entries[0]!.files;
+  expect(shown.length).toBeGreaterThan(0);
+  expect(shown.length).toBeLessThan(files.length);
+  expect(shown).toEqual(files.slice(0, shown.length));
+  expect(taskSkillDisplay([{ ...entry, files: ['../x', '/root', 'f'.repeat(64), '资料/例.md'] }])).toEqual({
+    entries: [{ ...entry, files: ['资料/例.md'] }], truncated: true,
+  });
+  expect(taskSkillDisplay([{ ...entry, name: '../hidden', files }])).toEqual({ entries: [], truncated: true });
+  expect(taskSkillDisplay([])).toBeUndefined();
 });

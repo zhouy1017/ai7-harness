@@ -7,6 +7,36 @@ const MAX_BYTES = 8192;
 const safeLabel = (text: string) => /^[\p{L}\p{M}\p{N} ().·_—-]{1,120}$/u.test(text) &&
   !/(?:[a-f\d]{32}|[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}|\.key\.txt|^sk-)/iu.test(text) && text.trim() === text && text !== '.' && text !== '..';
 
+type Entry = TaskSkillUsage['entries'][number];
+
+/** Keep each identity before allocating space to whole file labels. Only the drawer is shortened. */
+export function taskSkillDisplay(records: readonly Entry[]): TaskSkillUsage | undefined {
+  if (!records.length) return undefined;
+  const entries: (Omit<Entry, 'files'> & { files: string[] })[] = [];
+  const pending: { files: string[]; paths: readonly string[] }[] = [];
+  let remaining = MAX_BYTES - Buffer.byteLength(JSON.stringify({ entries, truncated: false }));
+  let truncated = false;
+  for (const { runOrdinal, categoryLabel, name, version, files: paths } of records) {
+    if (!safeLabel(name)) { truncated = true; continue; }
+    const label = categoryLabel !== null && safeLabel(categoryLabel) ? categoryLabel : null;
+    if (label !== categoryLabel) truncated = true;
+    const files: string[] = [];
+    const entry = { runOrdinal, categoryLabel: label, name, version, files };
+    const bytes = Buffer.byteLength(JSON.stringify(entry)) + (entries.length ? 1 : 0);
+    if (bytes > remaining) { truncated = true; continue; }
+    entries.push(entry);
+    pending.push({ files, paths });
+    remaining -= bytes;
+  }
+  for (const { files, paths } of pending) for (const path of paths) {
+    const bytes = Buffer.byteLength(JSON.stringify(path)) + (files.length ? 1 : 0);
+    if (bytes > remaining || !path.split('/').every(safeLabel)) { truncated = true; continue; }
+    files.push(path);
+    remaining -= bytes;
+  }
+  return { entries, truncated };
+}
+
 /** A drawer read only. Keep history independent of the current grant and current revision. */
 export function withTaskSkillUsage(db: DatabaseSync, plan: Pick<TaskPlanProjection, 'bookId' | 'ref' | 'kind'>,
   work: TaskWorkProjection | null): TaskWorkProjection | null {
@@ -17,8 +47,7 @@ export function withTaskSkillUsage(db: DatabaseSync, plan: Pick<TaskPlanProjecti
   const runs = db.prepare('SELECT r.run_record_id FROM analysis_run_records r JOIN analysis_task_intents t USING(task_intent_id) ' +
     'WHERE t.task_intent_id=? AND t.book_id=? ORDER BY r.rowid');
   const revision = db.prepare("SELECT ordinal, json_extract(canonical_json, '$.name') name FROM imported_skill_revisions WHERE revision_id=? AND skill_id=?");
-  const entries: TaskSkillUsage['entries'][number][] = [];
-  let truncated = false;
+  const records: Entry[] = [];
   for (const category of categories) {
     if (typeof category.task !== 'string') continue;
     for (const [index, run] of runs.all(category.task, plan.bookId).entries()) {
@@ -30,18 +59,11 @@ export function withTaskSkillUsage(db: DatabaseSync, plan: Pick<TaskPlanProjecti
       }
       for (const [revisionId, { skillId, paths }] of grouped) {
         const row = revision.get(revisionId, skillId);
-        if (!row || typeof row.name !== 'string' || !safeLabel(row.name)) { truncated = true; continue; }
-        const files = [...paths].filter(path => path.split('/').every(safeLabel));
-        if (files.length !== paths.size) truncated = true;
-        const categoryLabel = typeof category.label === 'string' && safeLabel(category.label) ? category.label : null;
-        if (category.label && !categoryLabel) truncated = true;
-        entries.push({ runOrdinal: index + 1, categoryLabel, name: row.name, version: Number(row.ordinal), files });
-        if (Buffer.byteLength(JSON.stringify({ entries, truncated: false })) > MAX_BYTES) {
-          entries.pop();
-          truncated = true;
-        }
+        records.push({ runOrdinal: index + 1, categoryLabel: typeof category.label === 'string' ? category.label : null,
+          name: typeof row?.name === 'string' ? row.name : '', version: Number(row?.ordinal), files: [...paths] });
       }
     }
   }
-  return entries.length || truncated ? { ...work, finished: { ...work.finished, skillUsage: { entries, truncated } } } : work;
+  const skillUsage = taskSkillDisplay(records);
+  return skillUsage ? { ...work, finished: { ...work.finished, skillUsage } } : work;
 }
