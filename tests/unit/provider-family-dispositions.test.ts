@@ -84,7 +84,7 @@ describe('capability dispositions per family and per model', () => {
     for (const family of ['openai-chat-completions', 'openai-responses', 'anthropic-messages', 'google-generate-content'] as const) {
       const table = GENERATED_FAMILY_DISPOSITIONS[family];
       for (const aspect of ['text', 'stream', 'functionTools', 'usage', 'cancellation', 'accountLimit', 'rateLimit'] as const) expect(table[aspect], `${family} ${aspect}`).toBe('supported');
-      expect(table.providerTools).toBe('unsupported');
+      expect(table.providerTools).toBe('supported');
       expect(table.structuredOutput).toBe(family === 'openai-chat-completions' ? 'supported' : 'unsupported');
       expect(table.reasoningControl).toBe('supported');
       expect(table.reasoningContinuation).toBe('supported');

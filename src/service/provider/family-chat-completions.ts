@@ -2,6 +2,7 @@ import { canonicalJson, isRecord } from '../analysis/canonical.js';
 import type { DeepSeekTransportResponse, DialogueStreamEvent } from './deepseek-adapter.js';
 import { conversationMessages, functionToolOf, systemPromptOf } from './family-payload.js';
 import { effectiveModelReasoningEffort, modelReasoningControl, type ProviderModelProfile } from './model-profile.js';
+import { codePointRange, nativeCount, nativeErrorCode, nativeSearchOutcome, nativeSource, nativeStrings, type NativeWebCall, type NativeWebCitation, type NativeWebWire } from './native-web.js';
 import { assistantToolCalls, familyReplayItems, messageText, toolResultOf, type AssembledModelPayload } from './payload.js';
 import { sseFrames, streamFailure } from './stream-frames.js';
 
@@ -15,8 +16,11 @@ import { sseFrames, streamFailure } from './stream-frames.js';
  * refuse, because naming a constraint is not implementing it. Implementing one is still not sending it: the field travels
  * only for a model whose profile declares `json-object`, and that declaration needs the live evidence the profile table
  * demands (Issue #306).
+ *
+ * `nativeWeb` holds DeepSeek's own web tools (official web tools guide, read 2026-12-12), which the vendor refuses beside any
+ * function or structured output, so they reach this body only in a request of their own.
  */
-export function chatCompletionsBody(model: ProviderModelProfile, payload: AssembledModelPayload, maxOutputTokens?: number): string {
+export function chatCompletionsBody(model: ProviderModelProfile, payload: AssembledModelPayload, maxOutputTokens?: number, nativeWeb: ReadonlyArray<Readonly<Record<string, unknown>>> = []): string {
   const structuredOutput = model.capabilities.structuredOutput;
   if (structuredOutput !== 'none' && structuredOutput !== 'json-object') throw new Error('PROVIDER_STRUCTURED_OUTPUT_UNSUPPORTED');
   const tools = payload.tools ?? [];
@@ -41,7 +45,7 @@ export function chatCompletionsBody(model: ProviderModelProfile, payload: Assemb
     // model without any other byte of the request changing.
     ...(structuredOutput === 'json-object' ? { response_format: { type: 'json_object' } } : {}),
     // The same rule for tools: a payload without tools sends no `tools` key, so no request that carries none moves a byte.
-    ...(tools.length > 0 ? { tools: tools.map((tool) => ({ type: 'function', function: functionToolOf(tool) })) } : {}),
+    ...(tools.length + nativeWeb.length > 0 ? { tools: [...tools.map((tool) => ({ type: 'function', function: functionToolOf(tool) })), ...nativeWeb] } : {}),
   });
 }
 
@@ -81,6 +85,38 @@ function chatCompletionsConversation(payload: AssembledModelPayload): Array<Reco
     messages.push({ role: message.role, content: text });
   }
   return messages;
+}
+
+const CHAT_NATIVE_ACTIONS: Readonly<Record<string, NativeWebCall['action']>> = { search: 'search', open_page: 'open-page', find_in_page: 'find-in-page', read_link: 'read' };
+
+/**
+ * Read DeepSeek's own web tools from `message.server_tool_calls`. A failed call is one entry with an error code inside an
+ * HTTP 200. The page text comes back encrypted and a citation's range is the answer's own sentence, so neither is the page.
+ */
+export function chatNativeWeb(body: Record<string, unknown>): NativeWebWire {
+  const choice: unknown = Array.isArray(body.choices) ? body.choices[0] : null;
+  const message = isRecord(choice) && isRecord(choice.message) ? choice.message : {};
+  const text = typeof message.content === 'string' ? message.content : '';
+  const steps: unknown[] = Array.isArray(message.server_tool_calls) ? message.server_tool_calls : [];
+  const calls = steps.filter(isRecord).flatMap((step) => Array.isArray(step.calls) ? step.calls as unknown[] : []).filter(isRecord).flatMap((call): NativeWebCall[] => {
+    const input = isRecord(call.action) ? call.action : {};
+    const action = CHAT_NATIVE_ACTIONS[String(input.type)];
+    if (action === undefined) return [];
+    const page = isRecord(call.page) ? nativeSource(call.page.url, call.page.title) : null;
+    return [{ id: typeof call.id === 'string' ? call.id : null, ability: call.type === 'deepseek_read_url' ? 'read' : 'search', action,
+      queries: nativeStrings(input.queries), address: nativeSource(input.url, '')?.url ?? null,
+      outcome: call.status !== 'completed' ? { state: 'failed', code: nativeErrorCode(isRecord(call.error) ? call.error.code : undefined) }
+        : action === 'search' ? nativeSearchOutcome(call.sources) : { state: 'succeeded', sources: page === null ? [] : [page] } }];
+  });
+  const citations = (Array.isArray(message.annotations) ? message.annotations : []).filter(isRecord).flatMap((note): NativeWebCitation[] => {
+    const cited = note.type === 'url_citation' && isRecord(note.url_citation) ? note.url_citation : {};
+    const source = nativeSource(cited.url, cited.title);
+    return source === null ? [] : [{ source, answer: codePointRange(text, cited.start_index, cited.end_index) }];
+  });
+  const reported = isRecord(body.usage) && isRecord(body.usage.server_tool_use) ? body.usage.server_tool_use : null;
+  return { calls, citations, text, usage: reported !== null
+    ? { searches: nativeCount(reported.tool_search), reads: nativeCount(reported.tool_fetch), basis: 'provider-reported' }
+    : { searches: calls.filter((call) => call.action === 'search').length, reads: calls.filter((call) => call.action === 'read' || call.action === 'open-page').length, basis: 'counted-calls' } };
 }
 
 /** DeepSeek requires reasoning_content on every retained assistant turn when tools are offered. */

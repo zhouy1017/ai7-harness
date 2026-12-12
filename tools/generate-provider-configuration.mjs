@@ -142,7 +142,8 @@ const SHAPE_RULES = Object.freeze({
  * `supported` for `text`, `stream` or `functionTools` only where its own capability is declared on evidence, and
  * `untested` otherwise (`src/service/provider/family-dispositions.ts` refuses every demand that is not `supported`).
  * Structured output retains the chat-completions spelling. Reasoning control and native opaque continuation are
- * implemented by each family's encoder; no family exposes a provider's own server tools.
+ * implemented by each family's encoder. `providerTools` is the provider's own web search and page reading, which a family
+ * carries only for a tool its route declares (ADR 0110).
  */
 const FAMILY_ASPECTS = Object.freeze(['text', 'stream', 'functionTools', 'usage', 'cancellation', 'accountLimit', 'rateLimit',
   'structuredOutput', 'reasoningControl', 'reasoningContinuation', 'providerTools']);
@@ -150,7 +151,7 @@ const MODEL_ASPECTS = Object.freeze(['text', 'stream', 'functionTools']);
 const CHAT_ONLY_ASPECTS = new Set(['structuredOutput']);
 export const FAMILY_DISPOSITIONS = Object.freeze(Object.fromEntries(Object.keys(SHAPE_RULES).map((shape) => [shape,
   Object.freeze(Object.fromEntries(FAMILY_ASPECTS.map((aspect) => [aspect,
-    aspect === 'providerTools' || (CHAT_ONLY_ASPECTS.has(aspect) && shape !== 'openai-chat-completions') ? 'unsupported' : 'supported'])))])));
+    CHAT_ONLY_ASPECTS.has(aspect) && shape !== 'openai-chat-completions' ? 'unsupported' : 'supported'])))])));
 
 /** Whether one resolved model declares a per-model aspect: the same rule `family-dispositions.ts` applies at runtime. */
 function declaresAspect(_model, shape, aspect) {
@@ -1103,7 +1104,7 @@ function renderNativeWebSupport(providers) {
   return [
     '## Native web tools',
     '',
-    'The search and page-reading tools a provider runs itself, under [ADR 0110](../adr/0110-use-the-model-s-own-web-search-and-page-reading-first.md). Search and reading are declared apart, for one route and exact model ids. Any other model or route, every OpenCode gateway route among them, counts as having neither. A declaration activates nothing: the protocol families still report `providerTools` as unsupported, and current Runs keep the search path described under [Search backends](#search-backends) until a production policy successor admits these tools.',
+    'The search and page-reading tools a provider runs itself, under [ADR 0110](../adr/0110-use-the-model-s-own-web-search-and-page-reading-first.md). Search and reading are declared apart, for one route and exact model ids. Any other model or route, every OpenCode gateway route among them, counts as having neither. A declaration activates nothing. The adapter can send these tools and read their results (`providerTools` above), and it does so only for a request whose transmission ticket admits them. No policy issues such a ticket yet, so current Runs keep the search path described under [Search backends](#search-backends) until a production policy successor admits these tools.',
     '',
     '| Route | Tool | Definition | Models | Beside AI7 function tools | Evidence |',
     '| --- | --- | --- | --- | --- | --- |',

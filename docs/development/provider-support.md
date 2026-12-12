@@ -32,7 +32,7 @@ All four implemented protocol families support text, streaming and function tool
 | structuredOutput | supported | unsupported | unsupported | unsupported |
 | reasoningControl | supported | supported | supported | supported |
 | reasoningContinuation | supported | supported | supported | supported |
-| providerTools | unsupported | unsupported | unsupported | unsupported |
+| providerTools | supported | supported | supported | supported |
 
 ### Transport bounds (#1599)
 
@@ -40,7 +40,7 @@ A model request is bounded by what it is waiting for, never by how long its answ
 
 ## Native web tools
 
-The search and page-reading tools a provider runs itself, under [ADR 0110](../adr/0110-use-the-model-s-own-web-search-and-page-reading-first.md). Search and reading are declared apart, for one route and exact model ids. Any other model or route, every OpenCode gateway route among them, counts as having neither. A declaration activates nothing: the protocol families still report `providerTools` as unsupported, and current Runs keep the search path described under [Search backends](#search-backends) until a production policy successor admits these tools.
+The search and page-reading tools a provider runs itself, under [ADR 0110](../adr/0110-use-the-model-s-own-web-search-and-page-reading-first.md). Search and reading are declared apart, for one route and exact model ids. Any other model or route, every OpenCode gateway route among them, counts as having neither. A declaration activates nothing. The adapter can send these tools and read their results (`providerTools` above), and it does so only for a request whose transmission ticket admits them. No policy issues such a ticket yet, so current Runs keep the search path described under [Search backends](#search-backends) until a production policy successor admits these tools.
 
 | Route | Tool | Definition | Models | Beside AI7 function tools | Evidence |
 | --- | --- | --- | --- | --- | --- |
