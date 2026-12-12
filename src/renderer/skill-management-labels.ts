@@ -34,7 +34,7 @@ export function skillWhenLine(entry: Pick<SkillLibraryEntry, 'createdAt' | 'revi
 
 // ---- Drafts ------------------------------------------------------------------------------------------------------------------------
 export const SKILL_MANAGE_HEADING = '编辑、复制、导出与删除';
-export const SKILL_MANAGE_NOTE = '编辑和复制都先生成草稿，保存前不会改动这个技能。完整可用或部分可用的技能可以导出为技能包。用对话创建和翻译尚未提供。';
+export const SKILL_MANAGE_NOTE = '编辑和复制都先生成草稿，保存前不会改动这个技能。完整可用或部分可用的技能可以导出为技能包。也可以在页面上方用自己的话让模型代写、修改或翻译，结果同样只是草稿。';
 export const SKILL_DRAFT_ACTIONS = {
   create: '新建技能…', edit: '编辑…', copy: '复制为我的技能…', retire: '删除…', open: '查看', startCreate: '生成草稿', cancel: '取消', revise: '修改文字',
   saveRevision: '保存为新的草稿版本', addFile: '添加参考文件', removeFile: '移除这个文件', review: '预览并保存…', discard: '放弃草稿', confirmDiscard: '确认放弃',

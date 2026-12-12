@@ -35,6 +35,12 @@ export interface SkillDraftsOptions {
 }
 export interface SkillDraftsPanel {
   readonly shown: boolean;
+  /** The draft on show, at whatever step; null for the form of a new one and when nothing is open. */
+  readonly draft: SkillDraftView | null;
+  /** A version written elsewhere (in conversation) is put on show as the draft's newest. The focus stays where it is. */
+  present(draft: SkillDraftView): void;
+  /** The draft on show as the service has it now: its newest version, or put away once it has ended. */
+  reload(): Promise<void>;
   /** 新建技能: the form whose text becomes the first version of a draft. */
   create(): void;
   /** 编辑 or 复制: a draft holding the text of one kept version. */
@@ -78,8 +84,8 @@ let panels = 0;
  * A draft background learning proposed (K7) is the same draft with its origin said (`skill-draft-learning.ts`); it is reviewed and
  * saved here like any other, and kept with its reason when the service will no longer save it.
  *
- * Later entries write through the same drafts and are not offered here: revising or translating in conversation (`draft-revise`
- * with `translate`).
+ * Writing, changing and translating in conversation (`skill-conversation.ts`) make further versions of the same drafts; what they
+ * wrote is put on show here (`present`) and saved only through this panel's preview and confirmation.
  */
 export function mountSkillDrafts(options: SkillDraftsOptions): SkillDraftsPanel {
   const { root, api, setStatus, errorMessage } = options;
@@ -466,6 +472,15 @@ export function mountSkillDrafts(options: SkillDraftsOptions): SkillDraftsPanel 
   render();
   return {
     get shown(): boolean { return stage !== 'closed'; },
+    get draft(): SkillDraftView | null { return stage === 'closed' || stage === 'create' ? null : draft; },
+    present(next): void { openDraft(next); render(); },
+    async reload(): Promise<void> {
+      if (busy || draft === null || stage === 'closed' || stage === 'create') return;
+      busy = true; render();
+      try { await reread(draft); } catch (error) { notice = { tone: 'problem', text: errorMessage(error, '无法处理这份草稿。') }; }
+      busy = false;
+      if (root.isConnected) render();
+    },
     create(): void { reset('create'); draft = null; render(); root.querySelector<HTMLElement>('[data-skill-draft-field="name"]')?.focus(); },
     start: (source) => act(async () => {
       openDraft(await api.skillLibrary({ action: 'draft-start', source }));

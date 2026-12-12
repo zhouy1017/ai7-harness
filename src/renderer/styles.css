@@ -2528,7 +2528,7 @@ input, select, textarea { color: var(--text); background-color: var(--surface); 
 .skill-library, .skill-install, .skill-detail, .skill-preview, .task-skill-choices { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .skill-library { display: grid; gap: 1rem; }
 .skill-library > h3 { margin: .5rem 0 0; }
-.skill-library-install, .skill-detail, .skill-preview, .skill-acquisition, .skill-install-found, .skill-install-result { padding: 1rem; border: 1px solid var(--boundary); border-radius: 12px; background: var(--surface); }
+.skill-library-install, .skill-library-conversation, .skill-detail, .skill-preview, .skill-acquisition, .skill-install-found, .skill-install-result { padding: 1rem; border: 1px solid var(--boundary); border-radius: 12px; background: var(--surface); }
 .skill-install > h4, .skill-detail h4, .skill-preview h5 { margin: 0; }
 .skill-install-entry { display: grid; gap: .35rem; margin-top: .6rem; }
 .skill-install-text { width: 100%; min-height: 4.5rem; resize: vertical; }
@@ -2565,7 +2565,7 @@ input, select, textarea { color: var(--text); background-color: var(--surface); 
 .skill-files > li { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .75rem; }
 .skill-file-text { flex: 1 1 100%; max-height: 22rem; margin: .3rem 0 0; padding: .75rem; overflow: auto; border: 1px solid var(--boundary); border-radius: 9px; background: var(--surface-subdued); font-size: .85em; white-space: pre-wrap; overflow-wrap: anywhere; }
 .skill-library-update { margin-block: .5rem; }
-.global-agent-fold-body.skill-install { padding: .85rem 1rem; }
+.global-agent-fold-body > .skill-install, .global-agent-fold-body > .skill-workbench { padding: .85rem 1rem; }
 .skill-install-books-note, .global-agent-install-question { display: grid; gap: .5rem; margin: 0; }
 .skill-install-books-note > p, .global-agent-install-question > p { margin: 0; }
 .skill-install-books-note > button { justify-self: start; }
@@ -2603,6 +2603,19 @@ input, select, textarea { color: var(--text); background-color: var(--surface); 
 .skill-learned-texts[data-skill-learned-texts="proposed"] { grid-template-columns: minmax(0, 1fr); }
 .skill-learned-texts h6 { margin: 0 0 .25rem; font-size: .88rem; }
 .skill-learned-texts .skill-file-text { margin: 0; }
+/* Writing, changing and translating a Skill in words (Issue #1772, K5f): one field, what would leave, and what came back. */
+.skill-conversation, .skill-workbench, .skill-conversation-head, .skill-conversation-stage, .skill-conversation-entry, .skill-conversation-said, .skill-conversation-question, .skill-conversation-disclosure, .skill-conversation-outcome, .skill-install-labels { display: grid; gap: .5rem; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.skill-conversation > h4, .skill-conversation :is(h5, h6, p, fieldset), .skill-install-labels > p, .skill-workbench-saved > p { margin: 0; }
+.skill-conversation-entry > .ui-input { width: 100%; min-width: 0; resize: vertical; }
+.skill-conversation-text { min-height: 4.5rem; }
+.skill-conversation-extras > .skill-conversation-entry { margin-top: .5rem; }
+.skill-conversation-targets { padding: 0; border: 0; }
+.skill-conversation-targets > legend { padding: 0; font-weight: 600; }
+.skill-conversation-disclosure, .skill-conversation-outcome, .skill-conversation-question, .skill-install-labels[data-skill-install-labels="disclosed"] { padding: .75rem 1rem; border: 1px solid var(--boundary); border-radius: 9px; background: var(--surface-subdued); }
+.skill-conversation-quote { max-height: 12rem; margin: 0; padding: .5rem .75rem; overflow: auto; border-inline-start: 3px solid var(--boundary-strong); background: var(--surface); }
+.skill-conversation-files label { display: flex; align-items: center; gap: .45rem; min-width: 0; }
+.skill-install-labels { justify-items: start; }
+.skill-preview-label { margin: .2rem 0 0; }
 @media (max-width: 760px) {
   .skill-library-entry { grid-template-columns: minmax(0, 1fr); }
   .task-skill-list > li { grid-template-columns: minmax(0, 1fr); }
