@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { BASELINE_ANALYSIS_KIND, WRITING_KIND, INITIAL_EVALUATION_KIND, READERS_REPORT_KIND, EVALUATION_REWRITE_KIND, isCustomAnalysisKindId, type ControlTaskRunInput } from '../shared/protocol.js';
-import { asString, requireStore, sha256, canonicalJson, type SqlRow } from './store-records.js';
+import { asString, requireStore, sha256, canonicalJson, StoreError, type SqlRow } from './store-records.js';
 import { BASELINE_ANALYSIS_MODE_GOALS, type TaskPlanProjection } from '../shared/protocol.js';
 import type { TaskRelaunchSource } from '../shared/runtime-execution-config.js';
 import type { TaskPlanRelaunchProjection } from '../shared/protocol/task-plan.js';
@@ -10,6 +10,8 @@ import type { ReadersReports, latestReadersReport } from './readers-reports.js';
 import type { EvaluationRewrites, latestEvaluationRewrite } from './evaluation-rewrites.js';
 import type { WritingTasks } from './writing-tasks.js';
 import type { BaselineAnalysisStore } from './analysis/baseline-analysis-store.js';
+import { AnalysisError } from './analysis/canonical.js';
+import { resolveProcedureForKind, selectedProcedureForBook } from './procedures/editable.js';
 import { frozenSeriesScopes } from './review/series-consistency.js';
 
 /** Reconstruct the existing editorial request; execution choices belong to the launch owner. */
@@ -60,7 +62,25 @@ function requireOfferedSource(host: TaskRelaunchHost, bookId: string, source: Ta
 
 function requirePreviewBeforeCancellation(host: TaskRelaunchHost, bookId: string, source: TaskRelaunchSource): void {
   const offered = requireOfferedSource(host, bookId, source);
-  requireStore(!('redoOf' in offered.input) || offered.input.redoOf == null, 'TASK_RELAUNCH_PREVIEW_CANCEL_REQUIRED', '先取消这项任务，才能查看重新开始后的计划。');
+  if (!('redoOf' in offered.input) || offered.input.redoOf == null) return;
+  requireStore(offered.operation !== 'launchBaselineAnalysis' || !launchNamesSkills(host.authority, bookId), 'TASK_RELAUNCH_SKILLS_PREVIEW_CANCEL_REQUIRED',
+    '先取消这项任务，才能核对工序引用的技能。取消后，这些技能仍可能不能使用。');
+  throw new StoreError('TASK_RELAUNCH_PREVIEW_CANCEL_REQUIRED', '先取消这项任务，才能查看重新开始后的计划。');
+}
+
+/**
+ * Whether the procedure a new baseline analysis of this Book would pin names Skills (Issue #1772): the Book's present choice, as the
+ * launch itself reads it, and no choice is the built-in version, which names none. One that cannot be read keeps its own refusal, so a
+ * task is never cancelled for a start that nobody could check.
+ */
+function launchNamesSkills(db: DatabaseSync, bookId: string): boolean {
+  try {
+    const pin = selectedProcedureForBook(db, bookId, BASELINE_ANALYSIS_KIND);
+    return pin !== null && (resolveProcedureForKind(db, pin, BASELINE_ANALYSIS_KIND).document.skills ?? []).length > 0;
+  } catch (error) {
+    if (error instanceof AnalysisError) throw new StoreError(error.code, error.message);
+    throw error;
+  }
 }
 
 /** The command replay lookup runs before this read; a new command must still name the offered source. */
