@@ -55,7 +55,7 @@ export function evidenceServiceOf(backend: Pick<FrozenWebToolsBackend, 'backendI
   return SEARCH_BACKENDS.find((entry) => entry.shipped && entry.id === backend?.backendId)?.id ?? null;
 }
 
-const SETUP_NEEDED = '当前模型渠道不自带联网搜索，请在 设置 › 联网检索 保存一个后端密钥。';
+const SETUP_NEEDED = '当前模型渠道不自带联网搜索；请在 设置 › 联网检索 为一个检索服务保存密钥。';
 /** The model can search, but not for this task or not in this plan: the sentence above would be untrue. */
 const SERVICE_NEEDED = '这项任务需要联网检索，但还没有可用的检索服务；请在 设置 › 联网检索 保存一个密钥。';
 const SELECTED_SERVICE_UNREADY = '你已选择始终使用所选后端，但它还没有可用密钥；请在 设置 › 联网检索 保存它的密钥，或关闭这一选项。';

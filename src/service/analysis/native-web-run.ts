@@ -130,9 +130,9 @@ export class NativeWebRun {
   /** What each unit or claim has tried, and the one at work. */
   readonly #attempts = new Map<string, NativeWebAttempts>();
   #current = new NativeWebAttempts();
-  /** The abilities the request in flight was sent again for, and the steps as they stood before it. */
+  /** The abilities the request in flight was sent again for, and how they stood before it; `null` when there was no answer at all. */
   #asked: ReadonlyArray<NativeWebAbility> = [];
-  #before: NativeWebStepRecord['states'] = {};
+  #before: NativeWebStepRecord['states'] | null = {};
   /** Addresses the model's own reading could not open, and the pages its tools did bring. */
   readonly #unread = new Set<string>();
   readonly #obtained = new Set<string>();
@@ -200,11 +200,16 @@ export class NativeWebRun {
       // The answer that reported the failure is finished and paid for: the ceiling counts it before the retry is decided.
       const { lastUsage } = adapter, { pendingUsage } = this.#deps, paused = this.#paused.length;
       if (lastUsage !== null) { pendingUsage.splice(pendingUsage.length - paused, paused, lastUsage); this.#paused = [lastUsage]; }
-      if (!this.#deps.transport.admitContinuation(again, { authority: this.#authority, request })) return null;
-      this.#before = this.#steps.at(-1)?.states ?? {};
-      this.#extraRequests += 1;
-      this.#begin(request, owed);
-      return again;
+      return this.#again(again, request, owed, this.#steps.at(-1)?.states ?? {});
+    },
+    afterRefusal: (payload) => {
+      const request = this.#carrying;
+      // A review unit's refused request has the one safe retry of its own plan; a claim's has none but this.
+      if (request === null || this.#deps.claimId === undefined) return null;
+      this.#unanswered('with-task', NATIVE_WEB_ABILITIES.filter((ability) => request[ability] !== null));
+      this.#begin(null);
+      const owed = this.#owed(request);
+      return owed.length === 0 ? null : this.#again(payload, request, owed, null);
     },
     replaces: (answered) => {
       const asked = this.#asked, adapter = this.#deps.adapter();
@@ -212,9 +217,17 @@ export class NativeWebRun {
       if (!answered || adapter?.lastNativeWeb == null) { this.#unanswered('with-task', asked); this.#begin(null); return false; }
       this.settle();
       const after = this.#steps.at(-1)!.states, before = this.#before;
-      return asked.some((ability) => STANDING[after[ability] ?? 'failed'] > STANDING[before[ability] ?? 'failed']);
+      return before === null || asked.some((ability) => STANDING[after[ability] ?? 'failed'] > STANDING[before[ability] ?? 'failed']);
     },
   };
+
+  #again(payload: AssembledModelPayload, request: NativeWebRequest, asked: ReadonlyArray<NativeWebAbility>, before: NativeWebStepRecord['states'] | null): AssembledModelPayload | null {
+    if (!this.#deps.transport.admitContinuation(payload, { authority: this.#authority, request })) return null;
+    this.#before = before;
+    this.#extraRequests += 1;
+    this.#begin(request, asked);
+    return payload;
+  }
 
   #owed(request: NativeWebRequest): NativeWebAbility[] {
     return NATIVE_WEB_ABILITIES.filter((ability) => request[ability] !== null && this.#current.owes(ability) && (ability !== 'search' || this.#deps.searchesLeft?.() !== 0));

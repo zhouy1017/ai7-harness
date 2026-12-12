@@ -60,7 +60,7 @@ describe('a review Run freezes its search backend', () => {
       expect(() => {
         let work = store.createReviewRunPreparationWork(book.bookId, ['factual-review'], { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null }, policy);
         while (!work.done) work = store.advanceReviewRunPreparationWork(work.workId!);
-      }).toThrow(/当前模型渠道不自带联网搜索.*联网检索.*保存一个后端密钥/u);
+      }).toThrow(/当前模型渠道不自带联网搜索.*联网检索.*检索服务保存密钥/u);
     } finally { store.close(); await roots.dispose(); }
   });
 

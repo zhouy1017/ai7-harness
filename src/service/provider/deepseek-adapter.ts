@@ -6,7 +6,7 @@ import { DISCOVERED_EFFORT_LEVELS, DISCOVERED_THINKING_MODES, validModelServiceM
   type DiscoveredEffortLevel, type DiscoveredModel, type DiscoveredModelReasoningEvidence } from '../../shared/protocol/model-service.js';
 import { AGENT_WORKSPACE_PROMPT_CONTRACT, AGENT_WORKSPACE_PROMPT_CONTRACT_DIGEST, AGENT_WORKSPACE_RETRIEVAL_PROMPT_CONTRACT, AGENT_WORKSPACE_RETRIEVAL_PROMPT_CONTRACT_DIGEST, DIALOGUE_PROMPT_CONTRACT, DIALOGUE_PROMPT_CONTRACT_DIGEST, DIALOGUE_RETRIEVAL_PROMPT_CONTRACT, DIALOGUE_RETRIEVAL_PROMPT_CONTRACT_DIGEST, parseDialogueMessage } from '../dialogue/contract.js';
 import { GLOBAL_AGENT_PROMPT_CONTRACT, GLOBAL_AGENT_PROMPT_CONTRACT_DIGEST } from '../dialogue/global-agent-session.js';
-import { AI7_FAILURE_CODES, retryBackoffMs, type DshFailureCodes } from './classification.js';
+import { AI7_FAILURE_CODES, isRetrySafeFailure, retryBackoffMs, type DshFailureCodes } from './classification.js';
 import type { CredentialBroker, CredentialSlotBinding } from './credential-broker.js';
 import {
   DEEPSEEK_ROUTE,
@@ -652,6 +652,8 @@ export interface DeepSeekAdapterDependencies extends Pick<import('../../shared/r
 export interface NativeWebRetry {
   /** The payload of the retry for which a ticket is ready, or `null` when nothing failed, nothing is left to retry, or nothing may be sent. */
   readonly next: (payload: AssembledModelPayload) => AssembledModelPayload | null;
+  /** The same for a request the provider refused whole, in a way that is safe to send again: its tools brought nothing at all. */
+  readonly afterRefusal: (payload: AssembledModelPayload) => AssembledModelPayload | null;
   /** The retry is back: whether its answer takes the place of the kept one. */
   readonly replaces: (answered: boolean) => boolean;
 }
@@ -789,7 +791,9 @@ export class DeepSeekOpenAiCompatibleAdapter implements LlmAdapter {
         kept = null;
       }
       // An answer that asks for a function goes on by itself: the next request of its loop still carries the native tools.
-      const again = retry !== undefined && whole('answer') ? retry.next(options) : null;
+      const end = chunks.at(-1);
+      const refused = !this.#lastRequestNotSent && end?.type === 'finish' && end.reason.kind === 'error' && isRetrySafeFailure(end.reason.failure);
+      const again = retry === undefined ? null : whole('answer') ? retry.next(options) : refused ? retry.afterRefusal(options) : null;
       if (again !== null) {
         kept = { chunks, result: this.#lastResult, reading: this.#lastNativeWeb };
         earlier = usage;
