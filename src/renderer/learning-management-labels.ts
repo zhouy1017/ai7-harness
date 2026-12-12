@@ -17,12 +17,37 @@ export const AUTOMATIC_RULES_NOTE =
   '自动学习归纳出的审阅偏好列在这里。证据足够的会自动启用，不逐条问你；你可以随时查看、修改、停用、冻结或删除。你动过的，自动学习不会再改写。';
 
 /**
- * What one renewal grants when the editor has set no other limit: the most passes one grant may hold, each within the per-pass
- * size the organizing already uses. The limit is said in the terms, and a spent grant pauses until the editor continues it.
+ * The limits a grant starts from until the editor sets others: the ones 空闲时整理 has always offered. This is their one owner;
+ * the earlier candidate-only form reads them from here too.
  */
-export const DEFAULT_LEARNING_BUDGET: LearningCurationBudget = { maxPasses: 100, totalTokens: 2_000_000, perPassTokens: 20_000 };
+export const DEFAULT_LEARNING_BUDGET: LearningCurationBudget = { maxPasses: 3, totalTokens: 60_000, perPassTokens: 20_000 };
+
+/**
+ * The limits the terms open with. A grant being continued keeps exactly its own; otherwise the defaults, lowered member by
+ * member to an earlier candidate-only choice that was smaller. A larger earlier choice is never carried into automatic learning.
+ */
+export function startingLearningBudget(grant: LearningCurationBudget | null, prior: LearningCurationBudget | null):
+  { readonly budget: LearningCurationBudget; readonly from: 'grant' | 'prior' | 'default' } {
+  if (grant !== null) return { budget: grant, from: 'grant' };
+  const base = DEFAULT_LEARNING_BUDGET;
+  if (prior === null) return { budget: base, from: 'default' };
+  const budget = { maxPasses: Math.min(prior.maxPasses, base.maxPasses), totalTokens: Math.min(prior.totalTokens, base.totalTokens),
+    perPassTokens: Math.min(prior.perPassTokens, base.perPassTokens) };
+  return { budget, from: budget.maxPasses < base.maxPasses || budget.totalTokens < base.totalTokens || budget.perPassTokens < base.perPassTokens ? 'prior' : 'default' };
+}
+
+/** What the three fields hold, as a budget; `null` while any of them is not a positive whole number. The service judges the rest. */
+export function readLearningBudget(draft: { readonly maxPasses: string; readonly totalTokens: string; readonly perPassTokens: string }): LearningCurationBudget | null {
+  const whole = (text: string): number | null => /^[1-9]\d{0,15}$/u.test(text.trim()) && Number.isSafeInteger(Number(text.trim())) ? Number(text.trim()) : null;
+  const maxPasses = whole(draft.maxPasses), totalTokens = whole(draft.totalTokens), perPassTokens = whole(draft.perPassTokens);
+  return maxPasses === null || totalTokens === null || perPassTokens === null ? null : { maxPasses, totalTokens, perPassTokens };
+}
+
+const count = (value: number): string => value.toLocaleString('zh-CN');
 
 type QueueFace = Pick<LearningQueueProjection, 'state' | 'blockedBy'>;
+/** `priorConsent`: an earlier candidate-only 空闲时整理 consent still stands on the learning record. */
+type QueueStanding = QueueFace & { readonly priorConsent?: boolean };
 type Tone = 'good' | 'attention' | 'blocked' | 'progress' | 'neutral';
 
 export function learningQueueTerm(queue: QueueFace): { readonly label: string; readonly tone: Tone } {
@@ -35,14 +60,17 @@ export function learningQueueTerm(queue: QueueFace): { readonly label: string; r
   }
 }
 
-export function learningQueueSentence(queue: QueueFace): string {
+/** What happens now. An earlier candidate-only consent may still send content, so it is never worded as local-only. */
+export function learningQueueSentence(queue: QueueStanding): string {
   switch (queue.state) {
     case 'disabled': return '本机学习已关闭：AI7 不收集、不整理，也不使用学到的审阅偏好。';
-    case 'awaiting-authorization': return '自动学习还没有开启：新的学习内容只留在本机，不会发送，也不会自动启用任何审阅偏好。';
+    case 'awaiting-authorization': return queue.priorConsent === true
+      ? '自动学习还没有开启，不会自动启用任何审阅偏好。你以前同意过「空闲时整理」：在那个范围内，学习内容仍可能发送给模型整理，但只给出待你确认的审阅偏好。'
+      : '自动学习还没有开启：现在不会发送学习内容，也不会自动启用任何审阅偏好。';
     case 'running': return '自动学习已开启，正在整理学习内容。';
     case 'waiting': return '自动学习已开启，AI7 会在空闲时整理。';
     case 'blocked': return queue.blockedBy === 'budget'
-      ? '这次开启的用量已经用完，自动学习已暂停；还没整理的内容留在本机，不会丢失。'
+      ? '这次开启的上限已经用到，自动学习已暂停，不会自动续上；还没整理的内容留在本机，不会丢失。'
       : '当前的模型服务设置下暂时不能整理；还没整理的内容留在本机，不会丢失。';
   }
 }
@@ -56,21 +84,33 @@ export const LEARNING_ENABLES_SWITCH_NOTE = '「本机学习」现在是关闭�
 export const LEARNING_OFF_SWITCH_NOTE = '要完全停止收集和使用，请关闭下面的「本机学习」。';
 export const LEARNING_ACTIONS = { authorize: '开启自动学习', resume: '继续自动学习', pause: '暂停自动学习', refresh: '重新读取' } as const;
 
-export function learningBudgetSentence(budget: LearningCurationBudget): string {
-  return `这次开启最多整理 ${budget.maxPasses} 次；用完后会暂停并在这里提示，由你决定是否继续。`;
+/** All three limits of the grant about to be given, said before the action; the unit's own name is the developer layer's. */
+export function learningBudgetSentence(budget: LearningCurationBudget, unit = ''): string {
+  return `这次开启的上限：最多整理 ${count(budget.maxPasses)} 次，总用量不超过 ${count(budget.totalTokens)}${unit}，每次整理不超过 ${count(budget.perPassTokens)}${unit}。到了上限会暂停并在这里提示，由你决定是否继续，不会自动续上。`;
 }
+export const LEARNING_BUDGET_LABELS = {
+  adjust: '调整上限',
+  maxPasses: '最多整理次数',
+  totalTokens: '总用量上限',
+  perPassTokens: '每次整理的用量上限',
+  bounds: '次数最多 100，总用量最多 10,000,000；每次的上限不能超过总用量。',
+  incomplete: '三个上限都要填写大于 0 的整数。',
+  refused: '这些上限不能用：次数最多 100，总用量最多 10,000,000，每次的上限不能超过总用量。请调整后再开启。',
+  fromGrant: '已填入这次开启时你确认的上限，可以调整。',
+  fromPrior: '已按你以前为「空闲时整理」选的较小上限填写，可以调整。',
+} as const;
+/** Said with the terms when an earlier candidate-only consent stands: the grant replaces it, and pausing does not bring it back. */
+export const LEARNING_REPLACES_PRIOR_NOTE = '开启后，自动学习会取代以前的「空闲时整理」范围；之后暂停自动学习，也不会自动回到它。';
 
 export const LEARNING_QUEUE_STATUS = {
   authorizing: '正在开启自动学习…',
   authorized: '自动学习已开启。',
   pausing: '正在暂停自动学习…',
-  paused: '自动学习已暂停：学习内容仍只留在本机，学到的审阅偏好暂不使用。',
+  paused: '自动学习已暂停：之后不再发送学习内容，学到的审阅偏好暂不使用。已经发出的整理不受影响。',
   changed: '学习设置刚刚有变化，已重新读取；请再确认一次。',
   failed: '没有完成这次操作，请重新查看。',
   unavailable: '无法读取自动学习的状态。',
 } as const;
-
-const count = (value: number): string => value.toLocaleString('zh-CN');
 
 /** What waits, in the editor's words; a count of zero says nothing. An unknown send is never taken again by itself. */
 export function learningQueueFacts(queue: Pick<LearningQueueProjection, 'state' | 'queued' | 'incomplete' | 'held' | 'outcomeUnknown'>): string[] {
@@ -79,7 +119,8 @@ export function learningQueueFacts(queue: Pick<LearningQueueProjection, 'state' 
     ? `已在本机收集 ${count(queue.queued)} 条，尚未整理。` : `等待整理：${count(queue.queued)} 条。`);
   if (queue.incomplete > 0) lines.push(`讨论还没结束：${count(queue.incomplete)} 条，等你作出最后决定后再整理。`);
   if (queue.held > 0) lines.push(`暂缓：${count(queue.held)} 条。`);
-  if (queue.outcomeUnknown > 0) lines.push(`发送结果不确定：${count(queue.outcomeUnknown)} 条。AI7 不会自动重发。`);
+  // Unknown is unknown: the content may have left this machine, and nothing here says it did not or that it was cancelled.
+  if (queue.outcomeUnknown > 0) lines.push(`发送结果不确定：${count(queue.outcomeUnknown)} 条。内容可能已经发出；AI7 不会自动重发。`);
   return lines;
 }
 
@@ -93,7 +134,7 @@ export function learningUsageSentence(grant: NonNullable<LearningQueueProjection
 }
 
 const PASS_STATES: Readonly<Record<string, string>> = {
-  completed: '已完成', 'completed-with-gaps': '已完成，有未完成的部分', failed: '没有完成', interrupted: '已中断',
+  completed: '已完成', 'completed-with-gaps': '已完成，有未完成的部分', failed: '没有完成', interrupted: '中断，发送结果不确定',
   cancelled: '已取消', cancelling: '已取消', authorized: '进行中', admitted: '进行中', executing: '进行中', 'blocked-before-dispatch': '没有开始',
 };
 export function learningPassLine(pass: LearningQueueProjection['recentPasses'][number]): string {

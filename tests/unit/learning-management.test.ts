@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountLearningManagement, type LearningManagementApi } from '../../src/renderer/learning-management.js';
 import {
-  DEFAULT_LEARNING_BUDGET, LEARNING_OFFER_UNAVAILABLE, LEARNING_QUEUE_STATUS, LEARNING_RENEWAL_NOTE, MEMORY_ACTION_DONE, MEMORY_ACTION_EFFECTS, MEMORY_STATUS,
-  learningQueueFacts, learningQueueSentence, memoryActionLabel, memoryActions, memoryBasisLine, memoryOriginLabel,
+  DEFAULT_LEARNING_BUDGET, LEARNING_BUDGET_LABELS, LEARNING_OFFER_UNAVAILABLE, LEARNING_QUEUE_STATUS, LEARNING_RENEWAL_NOTE, LEARNING_REPLACES_PRIOR_NOTE,
+  MEMORY_ACTION_DONE, MEMORY_ACTION_EFFECTS, MEMORY_STATUS,
+  learningPassLine, learningQueueFacts, learningQueueSentence, memoryActionLabel, memoryActions, memoryBasisLine, memoryOriginLabel, readLearningBudget, startingLearningBudget,
 } from '../../src/renderer/learning-management-labels.js';
+import { mountReviewPreferences } from '../../src/renderer/knowledge-base-memory.js';
+import type { EditorialLearningProjection, RendererApi } from '../../src/shared/protocol.js';
 import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
-import type { BackgroundLearningMemoryState, BackgroundLearningMemoryVersion, LearningQueueProjection } from '../../src/shared/protocol/learning.js';
+import type { BackgroundLearningMemoryState, BackgroundLearningMemoryVersion, LearningCurationBudget, LearningQueueProjection } from '../../src/shared/protocol/learning.js';
 import { installMiniDom, miniDocument, type MiniElement } from '../support/mini-dom.js';
 
 // Issue #1768 S4: 质量与学习 › 自动学习 over synthetic records. No service, no model: the API here is a recording stand-in.
@@ -31,7 +34,8 @@ const rule = (n: number, state: BackgroundLearningMemoryState = 'active', over: 
   basis: { kind: 'behaviour', independentEvents: 5, eligibleBooks: 2 }, evidence: [], synthesisRunId: null, recordedAt: '2026-12-01T08:00:00.000Z', ...over,
 });
 
-function setup(options: { queue?: LearningQueueProjection; rules?: BackgroundLearningMemoryVersion[]; excluded?: Array<{ bookId: string; title: string }> } = {}) {
+type Budget = LearningCurationBudget;
+function setup(options: { queue?: LearningQueueProjection; rules?: BackgroundLearningMemoryVersion[]; excluded?: Array<{ bookId: string; title: string }>; prior?: Budget | null } = {}) {
   const state = { queue: options.queue ?? queue(), rules: options.rules ?? [], excluded: options.excluded ?? [] };
   const api = {
     inspectLearningQueue: vi.fn(async () => state.queue),
@@ -65,7 +69,7 @@ function setup(options: { queue?: LearningQueueProjection; rules?: BackgroundLea
 }
 async function mount(options: Parameters<typeof setup>[0] = {}) {
   const made = setup(options); const root = host(); const changed = vi.fn();
-  const surface = mountLearningManagement({ root, api: made.api, changed });
+  const surface = mountLearningManagement({ root, api: made.api, changed, prior: () => options.prior ?? null });
   await surface.load();
   return { ...made, root, changed, surface, text: () => root.textContent ?? '', status: () => root.querySelector('.learning-management-status')!.textContent };
 }
@@ -76,7 +80,13 @@ describe('the renewed grant', () => {
     expect(root.querySelector('[data-learning-queue]')!.getAttribute('data-queue-state')).toBe('awaiting-authorization');
     expect(root.querySelector('[data-learning-terms]')!.textContent).toContain(DISCLOSURE);
     expect(text()).toContain(LEARNING_RENEWAL_NOTE);
+    expect(text()).toContain('自动学习还没有开启：现在不会发送学习内容，也不会自动启用任何审阅偏好。');
     expect(text()).toContain('已在本机收集 3 条，尚未整理。');
+    // All three limits stand above the one action, at the defaults the earlier consent always offered.
+    expect(DEFAULT_LEARNING_BUDGET).toEqual({ maxPasses: 3, totalTokens: 60_000, perPassTokens: 20_000 });
+    expect(root.querySelector('[data-learning-budget]')!.textContent).toBe('这次开启的上限：最多整理 3 次，总用量不超过 60,000，每次整理不超过 20,000。到了上限会暂停并在这里提示，由你决定是否继续，不会自动续上。');
+    expect(Array.from(root.querySelectorAll<HTMLInputElement>('[data-learning-limit]'), (input) => input.value)).toEqual(['3', '60000', '20000']);
+    expect((root.querySelector('[data-learning-budget-adjust]') as HTMLDetailsElement).open).toBe(false);
     expect(Array.from(root.querySelectorAll('[data-learning-queue] button'), (node) => node.textContent)).toEqual(['开启自动学习']);
     const grant = press(root, 'authorize'); grant.click(); grant.click(); await settle();
     expect(api.authorizeBackgroundLearning).toHaveBeenCalledOnce();
@@ -92,7 +102,7 @@ describe('the renewed grant', () => {
 
   it('pauses by ending the grant at the entry count it read, leaving learning itself on', async () => {
     const { api, root, changed, status } = await mount({ queue: queue({ state: 'waiting', controlEntries: 9, grant: { budget: DEFAULT_LEARNING_BUDGET, passesUsed: 2, reservedTokens: 40_000 } }) });
-    expect(root.textContent).toContain('这次开启后已整理 2 / 100 次，已预留用量 40,000 / 2,000,000。');
+    expect(root.textContent).toContain('这次开启后已整理 2 / 3 次，已预留用量 40,000 / 60,000。');
     press(root, 'pause').click(); await settle();
     expect(api.changeEditorialLearning).toHaveBeenCalledWith({ kind: 'switch', enabled: true, expectedEntries: 9 });
     expect(status()).toBe(LEARNING_QUEUE_STATUS.paused);
@@ -120,8 +130,15 @@ describe('the renewed grant', () => {
     const { api, root, text } = await mount({ queue: queue({ state: 'blocked', blockedBy: 'budget', grant: { budget, passesUsed: 7, reservedTokens: 70_000 }, outcomeUnknown: 1,
       recentPasses: [{ runId: uuid(77), state: 'outcome-unknown', tokensUsed: null }, { runId: uuid(78), state: 'completed', tokensUsed: 1200 }] }) });
     expect(root.querySelector('[data-learning-queue]')!.getAttribute('data-queue-blocked')).toBe('budget');
-    expect(text()).toContain('发送结果不确定：1 条。AI7 不会自动重发。');
+    // Unknown stays unknown: nothing says the content was not sent or that the pass was cancelled, and nothing offers a resend.
+    expect(text()).toContain('发送结果不确定：1 条。内容可能已经发出；AI7 不会自动重发。');
     expect(text()).toContain('状态待确认');
+    expect(learningPassLine({ runId: uuid(79), state: 'interrupted', tokensUsed: null })).toBe('中断，发送结果不确定');
+    expect(root.querySelector('[data-learning-queue]')!.textContent).not.toMatch(/重试|重发一次|重新发送|未发送|没有发送/u);
+    // Continuing is a new explicit grant: the spent grant's own limits are shown first, editable, and nothing renews by itself.
+    expect(text()).toContain('不会自动续上');
+    expect(root.querySelector('[data-learning-budget]')!.textContent).toContain('最多整理 7 次，总用量不超过 70,000，每次整理不超过 10,000');
+    expect(root.querySelector('[data-learning-budget-adjust]')!.textContent).toContain(LEARNING_BUDGET_LABELS.fromGrant);
     expect(text()).not.toContain(uuid(77));
     expect(Array.from(root.querySelectorAll('[data-learning-queue] button'), (node) => node.textContent)).toEqual(['继续自动学习', '暂停自动学习', '重新读取']);
     // 重新读取 only reads: nothing is granted, sent or changed by it.
@@ -142,6 +159,62 @@ describe('the renewed grant', () => {
     expect(api.inspectLearningQueue).toHaveBeenCalledTimes(2);
     expect(changed).not.toHaveBeenCalled();
     expect(press(root, 'authorize').disabled).toBe(false);
+    // The learning record moved under the page (another entry was written): read again, say so, grant nothing.
+    api.authorizeBackgroundLearning.mockRejectedValueOnce(refusal('EDITORIAL_LEARNING_INVALID', '学习记录已变化或不可用，请重新查看。'));
+    press(root, 'authorize').click(); await settle();
+    expect(status()).toBe(LEARNING_QUEUE_STATUS.changed);
+    expect(api.inspectLearningQueue).toHaveBeenCalledTimes(3);
+    expect(root.querySelector('[data-learning-queue]')!.getAttribute('data-queue-state')).toBe('awaiting-authorization');
+  });
+
+  const limit = (root: Element, key: string) => root.querySelector<HTMLInputElement>(`[data-learning-limit="${key}"]`)!;
+  const type = (root: Element, key: string, value: string) => { limit(root, key).value = value; (limit(root, key) as unknown as MiniElement).dispatchEvent({ type: 'input' }); };
+
+  it('grants the limits the editor changed, shows them before the action, and keeps them when the service refuses', async () => {
+    const { api, root, status } = await mount();
+    type(root, 'maxPasses', '5'); type(root, 'totalTokens', '90000');
+    expect(root.querySelector('[data-learning-budget]')!.textContent).toContain('最多整理 5 次，总用量不超过 90,000，每次整理不超过 20,000');
+    // A limit that is no positive whole number is never sent: the action waits for it.
+    type(root, 'perPassTokens', '');
+    expect(root.querySelector('[data-learning-budget]')!.textContent).toBe(LEARNING_BUDGET_LABELS.incomplete);
+    expect(press(root, 'authorize').disabled).toBe(true);
+    press(root, 'authorize').click(); await settle();
+    expect(api.authorizeBackgroundLearning).not.toHaveBeenCalled();
+    type(root, 'perPassTokens', '95000');
+    // The service judges the limits themselves; its refusal keeps what the editor wrote and opens the fields.
+    api.authorizeBackgroundLearning.mockRejectedValueOnce(refusal('LEARNING_INPUT_INVALID', '学习预算无效。'));
+    press(root, 'authorize').click(); await settle();
+    expect(api.authorizeBackgroundLearning).toHaveBeenLastCalledWith({ expectedEntries: 4, offerDigest: 'd'.repeat(64), budget: { maxPasses: 5, totalTokens: 90_000, perPassTokens: 95_000 } });
+    expect(status()).toBe(LEARNING_BUDGET_LABELS.refused);
+    expect(['maxPasses', 'totalTokens', 'perPassTokens'].map((key) => limit(root, key).value)).toEqual(['5', '90000', '95000']);
+    expect((root.querySelector('[data-learning-budget-adjust]') as HTMLDetailsElement).open).toBe(true);
+    expect(document.activeElement).toBe(limit(root, 'maxPasses'));
+    type(root, 'perPassTokens', '30000');
+    press(root, 'authorize').click(); await settle();
+    expect(api.authorizeBackgroundLearning).toHaveBeenLastCalledWith({ expectedEntries: 4, offerDigest: 'd'.repeat(64), budget: { maxPasses: 5, totalTokens: 90_000, perPassTokens: 30_000 } });
+    expect(root.textContent).toContain('这次开启后已整理 0 / 5 次，已预留用量 0 / 90,000。');
+  });
+
+  it('opens with an earlier, smaller candidate-only choice and says what that consent still does and that the grant replaces it', async () => {
+    const prior = { maxPasses: 1, totalTokens: 20_000, perPassTokens: 20_000 };
+    const { api, root, text } = await mount({ prior });
+    expect(text()).toContain('你以前同意过「空闲时整理」：在那个范围内，学习内容仍可能发送给模型整理，但只给出待你确认的审阅偏好。');
+    expect(text()).not.toContain('现在不会发送学习内容');
+    expect(text()).toContain(LEARNING_REPLACES_PRIOR_NOTE);
+    expect(root.querySelector('[data-learning-budget]')!.textContent).toContain('最多整理 1 次，总用量不超过 20,000，每次整理不超过 20,000');
+    expect(root.querySelector('[data-learning-budget-adjust]')!.textContent).toContain(LEARNING_BUDGET_LABELS.fromPrior);
+    press(root, 'authorize').click(); await settle();
+    expect(api.authorizeBackgroundLearning).toHaveBeenCalledWith({ expectedEntries: 4, offerDigest: 'd'.repeat(64), budget: prior });
+  });
+
+  it('never carries a larger earlier choice into automatic learning, and lowers member by member', () => {
+    expect(startingLearningBudget(null, null)).toEqual({ budget: DEFAULT_LEARNING_BUDGET, from: 'default' });
+    expect(startingLearningBudget(null, { maxPasses: 50, totalTokens: 5_000_000, perPassTokens: 80_000 })).toEqual({ budget: DEFAULT_LEARNING_BUDGET, from: 'default' });
+    expect(startingLearningBudget(null, { maxPasses: 10, totalTokens: 30_000, perPassTokens: 30_000 })).toEqual({ budget: { maxPasses: 3, totalTokens: 30_000, perPassTokens: 20_000 }, from: 'prior' });
+    const granted = { maxPasses: 40, totalTokens: 900_000, perPassTokens: 30_000 };
+    expect(startingLearningBudget(granted, { maxPasses: 1, totalTokens: 1, perPassTokens: 1 })).toEqual({ budget: granted, from: 'grant' });
+    expect(readLearningBudget({ maxPasses: ' 3 ', totalTokens: '60000', perPassTokens: '20000' })).toEqual(DEFAULT_LEARNING_BUDGET);
+    for (const bad of ['', '0', '-1', '1.5', '1e3', 'abc', '99999999999999999999']) expect(readLearningBudget({ maxPasses: bad, totalTokens: '1', perPassTokens: '1' })).toBeNull();
   });
 
   it('keeps the rest of the section when the queue cannot be read', async () => {
@@ -339,5 +412,86 @@ describe('the words', () => {
   it('say what waits without a count of nothing', () => {
     expect(learningQueueFacts({ state: 'waiting', queued: 0, incomplete: 0, held: 0, outcomeUnknown: 0 })).toEqual([]);
     expect(learningQueueFacts({ state: 'waiting', queued: 2, incomplete: 1, held: 1, outcomeUnknown: 0 })).toEqual(['等待整理：2 条。', '讨论还没结束：1 条，等你作出最后决定后再整理。', '暂缓：1 条。']);
+  });
+});
+
+describe('the two learning sections of the page', () => {
+  function linked(start: { prior?: LearningCurationBudget | null } = {}) {
+    const record = { enabled: true, entries: 4, grant: null as LearningCurationBudget | null, prior: start.prior ?? null as LearningCurationBudget | null };
+    const page = (): EditorialLearningProjection => ({ basis: '合成依据', enabled: record.enabled, controlEntries: record.entries, excludedBooks: [], excludedMaterials: [], signals: [], items: [],
+      nextSignalOffset: null, nextItemOffset: null, nextExclusionOffset: null,
+      curation: { available: true, offerDigest: 'c'.repeat(64), disclosure: '候选整理说明', envelope: record.prior === null ? null : { budget: record.prior } as never, passesUsed: 0, reservedTokens: 0, recentRuns: [] } });
+    const api = {
+      inspectEditorialLearning: vi.fn(async () => page()),
+      inspectGlobalAgent: vi.fn(async () => ({ categories: [], books: [], directives: [], items: [] })),
+      inspectHouseReviewPreference: vi.fn(async () => ({ current: null, history: [], basis: '合成依据' })),
+      inspectBackgroundLearningMemory: vi.fn(async () => ({ items: [], nextCursor: null })),
+      inspectLearningQueue: vi.fn(async () => queue({ state: !record.enabled ? 'disabled' : record.grant === null ? 'awaiting-authorization' : 'waiting', controlEntries: record.entries,
+        grant: record.grant === null ? null : { budget: record.grant, passesUsed: 0, reservedTokens: 0 } })),
+      authorizeBackgroundLearning: vi.fn(async (input: Parameters<RendererApi['authorizeBackgroundLearning']>[0]) => {
+        if (input.expectedEntries !== record.entries) throw refusal('EDITORIAL_LEARNING_INVALID', '学习记录已变化或不可用，请重新查看。');
+        Object.assign(record, { enabled: true, grant: input.budget, prior: null, entries: record.entries + 1 });
+        return queue({ state: 'waiting', controlEntries: record.entries, grant: { budget: input.budget, passesUsed: 0, reservedTokens: 0 } });
+      }),
+      changeEditorialLearning: vi.fn(async (input: Parameters<RendererApi['changeEditorialLearning']>[0]) => {
+        if (input.kind !== 'switch') throw new Error('synthetic');
+        if (input.expectedEntries !== record.entries) throw refusal('EDITORIAL_LEARNING_INVALID', '学习记录已变化或不可用，请重新查看。');
+        Object.assign(record, { enabled: input.enabled, grant: null, prior: input.curation ?? null, entries: record.entries + 1 });
+        return page();
+      }),
+    };
+    return { api, record, renderer: api as unknown as RendererApi };
+  }
+  const state = (root: Element) => root.querySelector('[data-learning-queue]')!.getAttribute('data-queue-state');
+  const toggle = (root: Element, on: boolean) => { const input = root.querySelector<HTMLInputElement>('[data-learning-enabled]')!; input.checked = on; (input as unknown as MiniElement).dispatchEvent({ type: 'change' }); };
+
+  it('keep 本机学习 and 自动学习 on one record: each follows the other and neither writes at a stale entry count', async () => {
+    const { api, record, renderer } = linked(); const root = host();
+    await mountReviewPreferences(root, renderer, vi.fn());
+    expect(root.querySelector('[data-learning-management]')).not.toBeNull();
+    expect(state(root)).toBe('awaiting-authorization');
+    toggle(root, false); await settle();
+    expect(state(root)).toBe('disabled');
+    toggle(root, true); await settle();
+    expect(state(root)).toBe('awaiting-authorization');
+    // The grant moves the record; the list reads it again, so the real off switch still works at once.
+    press(root, 'authorize').click(); await settle();
+    expect(api.authorizeBackgroundLearning).toHaveBeenLastCalledWith({ expectedEntries: 6, offerDigest: 'd'.repeat(64), budget: DEFAULT_LEARNING_BUDGET });
+    expect(state(root)).toBe('waiting');
+    expect(root.querySelector<HTMLInputElement>('[data-learning-enabled]')!.checked).toBe(true);
+    toggle(root, false); await settle();
+    expect(api.changeEditorialLearning).toHaveBeenLastCalledWith({ kind: 'switch', enabled: false, expectedEntries: 7 });
+    expect(record).toMatchObject({ enabled: false, grant: null });
+    expect(state(root)).toBe('disabled');
+    expect(root.querySelector('[role="status"]')!.textContent).not.toBe(LEARNING_QUEUE_STATUS.changed);
+  });
+
+  it('keep the earlier candidate-only panel from speaking for, or silently ending, automatic learning', async () => {
+    setTechnicalLayerVisible(true);
+    const prior = { maxPasses: 2, totalTokens: 40_000, perPassTokens: 20_000 };
+    const { api, record, renderer } = linked({ prior }); const root = host();
+    await mountReviewPreferences(root, renderer, vi.fn());
+    const panel = () => root.querySelector('[data-candidate-curation]')!;
+    // Before: the earlier consent stands, is named as the earlier way, and its limits are where the grant starts.
+    expect(panel().getAttribute('data-candidate-curation')).toBe('current');
+    expect(panel().textContent).toContain('只生成待你接受的候选，不会自动启用');
+    expect(panel().querySelector('form')).not.toBeNull();
+    expect(Array.from(root.querySelectorAll<HTMLInputElement>('[data-learning-limit]'), (input) => input.value)).toEqual(['2', '40000', '20000']);
+    expect(root.querySelector('[data-learning-terms]')!.textContent).toContain(LEARNING_REPLACES_PRIOR_NOTE);
+    press(root, 'authorize').click(); await settle();
+    expect(record).toMatchObject({ grant: prior, prior: null });
+    // Granted: the panel no longer claims the records stay local, and offers no form that would end the grant.
+    expect(panel().getAttribute('data-candidate-curation')).toBe('superseded');
+    expect(panel().textContent).toContain('自动学习已开启');
+    expect(panel().textContent).not.toContain('只保留在本机');
+    expect(panel().querySelector('form')).toBeNull();
+    expect(panel().textContent).toContain('请先在上方暂停自动学习');
+    // Paused: nothing is sent under either consent, and the earlier form is offered again.
+    press(root, 'pause').click(); await settle();
+    expect(api.changeEditorialLearning).toHaveBeenLastCalledWith({ kind: 'switch', enabled: true, expectedEntries: 5 });
+    expect(panel().getAttribute('data-candidate-curation')).toBe('current');
+    expect(panel().textContent).toContain('尚未设置模型整理范围；现有学习记录只保留在本机。');
+    expect(panel().querySelector('form')).not.toBeNull();
+    expect(root.querySelector('[data-learning-queue]')!.textContent).toContain('现在不会发送学习内容');
   });
 });

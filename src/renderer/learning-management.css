@@ -16,6 +16,13 @@
 .learning-queue-passes summary { cursor: pointer; }
 .learning-terms { display: grid; gap: .5rem; justify-items: start; width: 100%; padding: .8rem 1rem; border-left: 3px solid var(--action-primary); background: var(--surface-subdued); border-radius: 0 8px 8px 0; line-height: 1.6; }
 .learning-disclosure { white-space: pre-line; }
+.learning-budget { font-weight: 600; }
+.learning-budget[data-budget-valid="false"] { color: var(--status-attention); }
+.learning-budget-adjust { width: 100%; }
+.learning-budget-adjust summary { cursor: pointer; color: var(--text-subdued); }
+.learning-budget-adjust > :not(summary) { margin-top: .5rem; }
+.learning-budget-adjust label { display: grid; gap: .3rem; max-width: 18rem; font-size: .9rem; }
+.learning-budget-adjust input { min-width: 0; width: 100%; padding: .45rem .6rem; border: 1px solid var(--boundary-strong); border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; }
 
 .learning-rules { display: grid; gap: .7rem; min-width: 0; }
 .learning-rule { display: grid; gap: .4rem; min-width: 0; padding: .9rem 1rem; border: 1px solid var(--boundary); border-radius: 10px; background: var(--surface); }

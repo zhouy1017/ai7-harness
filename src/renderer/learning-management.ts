@@ -3,19 +3,20 @@ import { rendererErrorCode, rendererErrorMessage } from './error-words.js';
 import { localInstantLabel } from './plan-preview-labels.js';
 import { technicalLayerVisible, technicalWords } from './technical-layer.js';
 import type { RendererApi } from '../shared/protocol.js';
-import type { BackgroundLearningMemoryState, BackgroundLearningMemoryVersion, LearningQueueProjection } from '../shared/protocol/learning.js';
+import type { BackgroundLearningMemoryState, BackgroundLearningMemoryVersion, LearningCurationBudget, LearningQueueProjection } from '../shared/protocol/learning.js';
 import {
   AUTOMATIC_RULES_HEADING,
   AUTOMATIC_RULES_NOTE,
-  DEFAULT_LEARNING_BUDGET,
   EXCLUSION_LABELS,
   LEARNING_ACTIONS,
+  LEARNING_BUDGET_LABELS,
   LEARNING_ENABLES_SWITCH_NOTE,
   LEARNING_MANAGEMENT_HEADING,
   LEARNING_OFFER_UNAVAILABLE,
   LEARNING_OFF_SWITCH_NOTE,
   LEARNING_QUEUE_STATUS,
   LEARNING_RENEWAL_NOTE,
+  LEARNING_REPLACES_PRIOR_NOTE,
   MEMORY_ACTION_DONE,
   MEMORY_ACTION_EFFECTS,
   MEMORY_EDIT_LABELS,
@@ -34,6 +35,8 @@ import {
   memoryEvidenceLine,
   memoryOriginLabel,
   memoryStateTerm,
+  readLearningBudget,
+  startingLearningBudget,
   type MemoryAction,
 } from './learning-management-labels.js';
 
@@ -48,6 +51,8 @@ export interface MountLearningManagementOptions {
   readonly api: LearningManagementApi;
   /** The grant or an exclusion changed here, so the page's other learning section reads its switch and entries again. */
   readonly changed?: () => void;
+  /** The limits of an earlier candidate-only 空闲时整理 consent that still stands on the learning record, when the page knows one. */
+  readonly prior?: () => LearningCurationBudget | null;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -78,7 +83,7 @@ const lines = (text: string): string[] => text.split(/\r?\n/u).map((line) => lin
  * Every write names the version or the entry count it was read at, so a state that moved meanwhile is refused and read again.
  * The section fails by itself: a read that cannot be made leaves the rest of the page as it was.
  */
-export function mountLearningManagement(options: MountLearningManagementOptions): { load(): Promise<void>; refresh(): Promise<void> } {
+export function mountLearningManagement(options: MountLearningManagementOptions): { granted(): boolean; load(): Promise<void>; refresh(): Promise<void> } {
   const { root, api } = options;
   const section = el('section', 'learning-management');
   section.dataset['learningManagement'] = '';
@@ -100,6 +105,9 @@ export function mountLearningManagement(options: MountLearningManagementOptions)
   let refusal: string | null = null;
   let history: { readonly versions: readonly Memory[]; readonly next: number | null; readonly newer: Array<number | undefined>; readonly before: number | undefined } | null = null;
   let exclusionsOpen = false;
+  /** The three limits as the editor left them; `null` until touched, so the terms open with the starting limits. */
+  let limits: { maxPasses: string; totalTokens: string; perPassTokens: string } | null = null;
+  let limitsOpen = false;
   let excludeChoice = '';
 
   /** A read that cannot be made, or is not offered, leaves its part saying so; it never takes the page down. */
@@ -143,6 +151,7 @@ export function mountLearningManagement(options: MountLearningManagementOptions)
   };
   const queueFailure = (error: unknown): string => rendererErrorCode(error) === 'LEARNING_OFFER_CHANGED' || rendererErrorCode(error) === 'LEARNING_ENVELOPE_UNAVAILABLE'
     ? rendererErrorMessage(error, LEARNING_QUEUE_STATUS.failed) : LEARNING_QUEUE_STATUS.changed;
+  const prior = (): LearningCurationBudget | null => options.prior?.() ?? null;
 
   /** Reads the section again and changes nothing: a pass that ended, or one whose outcome is unknown, is never sent again from here. */
   const again = (tone: 'secondary' | 'quiet'): HTMLButtonElement => {
@@ -174,7 +183,7 @@ export function mountLearningManagement(options: MountLearningManagementOptions)
     if (current.blockedBy !== null) node.dataset['queueBlocked'] = current.blockedBy;
     const term = learningQueueTerm(current);
     head.append(stateTerm(term.label, term.tone));
-    node.append(el('p', 'learning-queue-sentence', learningQueueSentence(current)));
+    node.append(el('p', 'learning-queue-sentence', learningQueueSentence({ ...current, priorConsent: prior() !== null })));
     const facts = learningQueueFacts(current);
     if (current.state === 'waiting' && current.queued > 0 && current.nextEligibleAt !== null) facts.push(learningNextLine(current.nextEligibleAt, Date.now(), localInstantLabel));
     if (current.grant !== null) facts.push(learningUsageSentence(current.grant));
@@ -191,10 +200,18 @@ export function mountLearningManagement(options: MountLearningManagementOptions)
     }
     const granted = current.state === 'waiting' || current.state === 'running' || current.state === 'blocked';
     const offer = current.offer;
+    // A grant that stands asks for nothing, so limits left half-written for an earlier one are dropped with it.
+    if (granted && current.blockedBy !== 'budget') { limits = null; limitsOpen = false; }
+    const starting = startingLearningBudget(current.grant?.budget ?? null, prior());
+    const chosen = (): LearningCurationBudget | null => limits === null ? starting.budget : readLearningBudget(limits);
     const grant = (): void => {
-      if (offer === null) return;
-      act(async () => { queue = await api.authorizeBackgroundLearning({ expectedEntries: current.controlEntries, offerDigest: offer.digest, budget: current.grant?.budget ?? DEFAULT_LEARNING_BUDGET }); },
-        LEARNING_QUEUE_STATUS.authorizing, LEARNING_QUEUE_STATUS.authorized, queueFailure, '[data-learning-queue] h3', true);
+      const budget = chosen();
+      if (offer === null || budget === null) return;
+      // The limits sent are the ones shown above the action. The service judges them; a refusal keeps what the editor wrote.
+      act(async () => { queue = await api.authorizeBackgroundLearning({ expectedEntries: current.controlEntries, offerDigest: offer.digest, budget }); limits = null; limitsOpen = false; },
+        LEARNING_QUEUE_STATUS.authorizing, LEARNING_QUEUE_STATUS.authorized,
+        (error) => { if (rendererErrorCode(error) !== 'LEARNING_INPUT_INVALID') return queueFailure(error); limitsOpen = true; return LEARNING_BUDGET_LABELS.refused; },
+        () => limitsOpen ? '[data-learning-limit="maxPasses"]' : '[data-learning-queue] h3', true);
     };
     if (!granted || current.blockedBy === 'budget') {
       if (offer === null) {
@@ -207,9 +224,39 @@ export function mountLearningManagement(options: MountLearningManagementOptions)
         terms.dataset['learningTerms'] = '';
         if (!granted) terms.append(el('p', undefined, LEARNING_RENEWAL_NOTE));
         if (current.state === 'disabled') terms.append(el('p', undefined, LEARNING_ENABLES_SWITCH_NOTE));
+        if (!granted && prior() !== null) terms.append(el('p', undefined, LEARNING_REPLACES_PRIOR_NOTE));
         const start = button(granted ? LEARNING_ACTIONS.resume : LEARNING_ACTIONS.authorize, 'primary', 'authorize', grant);
-        start.disabled = busy;
-        terms.append(el('p', 'learning-disclosure', offer.disclosure), el('p', 'field-note', learningBudgetSentence(current.grant?.budget ?? DEFAULT_LEARNING_BUDGET)), start);
+        // All three limits stand above the one action, and what is sent is what they say. Adjusting them is offered, never required.
+        const summary = el('p', 'learning-budget');
+        summary.dataset['learningBudget'] = '';
+        const say = (): void => {
+          const budget = chosen();
+          summary.textContent = budget === null ? LEARNING_BUDGET_LABELS.incomplete : learningBudgetSentence(budget, technicalWords(' tokens'));
+          summary.dataset['budgetValid'] = String(budget !== null);
+          start.disabled = busy || budget === null;
+        };
+        const adjust = el('details', 'learning-budget-adjust');
+        adjust.dataset['learningBudgetAdjust'] = '';
+        adjust.open = limitsOpen;
+        adjust.addEventListener('toggle', () => { limitsOpen = adjust.open; });
+        adjust.append(el('summary', undefined, LEARNING_BUDGET_LABELS.adjust));
+        if (starting.from !== 'default') adjust.append(el('p', 'field-note', starting.from === 'grant' ? LEARNING_BUDGET_LABELS.fromGrant : LEARNING_BUDGET_LABELS.fromPrior));
+        for (const key of ['maxPasses', 'totalTokens', 'perPassTokens'] as const) {
+          const label = el('label', undefined, LEARNING_BUDGET_LABELS[key]);
+          const input = el('input');
+          input.type = 'number'; input.min = '1'; input.step = '1'; input.inputMode = 'numeric'; input.disabled = busy;
+          input.value = limits?.[key] ?? String(starting.budget[key]);
+          input.dataset['learningLimit'] = key;
+          input.addEventListener('input', () => {
+            limits = { ...(limits ?? { maxPasses: String(starting.budget.maxPasses), totalTokens: String(starting.budget.totalTokens), perPassTokens: String(starting.budget.perPassTokens) }), [key]: input.value };
+            say();
+          });
+          label.append(input);
+          adjust.append(label);
+        }
+        adjust.append(el('p', 'field-note', LEARNING_BUDGET_LABELS.bounds));
+        say();
+        terms.append(el('p', 'learning-disclosure', offer.disclosure), summary, adjust, start);
         node.append(terms);
       }
     }
@@ -487,6 +534,8 @@ export function mountLearningManagement(options: MountLearningManagementOptions)
   };
 
   return {
+    /** Whether a grant for automatic learning stands, as last read. */
+    granted: (): boolean => queue !== null && queue.grant !== null && queue.state !== 'disabled' && queue.state !== 'awaiting-authorization',
     async load(): Promise<void> {
       section.replaceChildren(el('p', 'field-note', MEMORY_STATUS.loading));
       const [, global] = await Promise.all([readAll(), attempt(() => api.inspectGlobalAgent())]);

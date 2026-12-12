@@ -6,6 +6,7 @@ import type { EditorialLearningProjection, HouseReviewPreferenceProjection, Lear
 import { learningChoiceLabel, REVIEW_PREFERENCES_NOTE } from './quality-learning-labels.js';
 import { editorialPreferenceEditor, mountWordTrackedEditDetail } from './quality-learning.js';
 import { mountLearningManagement } from './learning-management.js';
+import { DEFAULT_LEARNING_BUDGET } from './learning-management-labels.js';
 
 /** A retired entry (Issue #1655) is never listed, so its history never reaches these labels. */
 type ListedState = 'proposed' | 'active' | 'inactive' | 'frozen';
@@ -17,14 +18,26 @@ export async function mountReviewPreferences(root: HTMLElement, api: RendererApi
     const house = el('div', ''); root.append(house);
     renderHouseReviewPreference(house, await api.inspectHouseReviewPreference(), api);
   }
-  // 自动学习 stands above the switch it depends on; each section reads again after the other one changes the learning record.
-  const link: LearningSectionLink = { changed: () => void management.refresh(), reload: () => {} };
-  const management = mountLearningManagement({ root, api, changed: () => link.reload() });
-  await Promise.all([management.load(), mountEditorialMemory(root, api, openSourceVersion, link)]);
+  // 自动学习 stands above the switch it depends on. The two sections share one learning record: each reads again after the other
+  // changes it, the list tells 自动学习 the limits of an earlier candidate-only consent, and 自动学习 tells the list whether a
+  // grant stands, so the earlier consent's panel never speaks for a state it no longer describes.
+  const link: LearningSectionLink = { automatic: () => management.granted(), changed: () => management.refresh(), reload: () => {}, prior: () => null };
+  const management = mountLearningManagement({ root, api, changed: () => link.reload(), prior: () => link.prior() });
+  // 自动学习 loads second, so it opens with the earlier consent's limits; it loads even when the list below could not.
+  try { await mountEditorialMemory(root, api, openSourceVersion, link); } finally { await management.load(); }
+  if (management.granted()) link.reload();
 }
 
-/** How the page's two learning sections keep one another current: `changed` is called by this one, `reload` is set by it. */
-export interface LearningSectionLink { changed(): void; reload: () => void }
+/**
+ * How the page's two learning sections keep one another current. 自动学习 supplies `automatic` and `changed`; the list sets
+ * `reload` (read its records again) and `prior` (the limits of the candidate-only consent on the last switch entry, if any).
+ */
+export interface LearningSectionLink {
+  automatic(): boolean;
+  changed(): Promise<void>;
+  reload: () => void;
+  prior: () => import('../shared/protocol/learning.js').LearningCurationBudget | null;
+}
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, text: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
@@ -77,7 +90,8 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
       if (!section.isConnected) return;
       lifecycleState.confirmId = null; lifecycleState.confirmError = '';
       selected.clear(); signalOffset = 0; itemOffset = 0; exclusionOffset = 0; status.textContent = message; completed = true;
-      link?.changed();
+      // 自动学习 has read the record again before this section draws, so both show the same state.
+      await link?.changed().catch(() => {});
     })
       .catch(async (error: unknown) => {
         if (!section.isConnected) return;
@@ -145,20 +159,26 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
     }
     if (page.curation !== undefined) {
       const curation = page.curation;
-      const panel = el('details', ''); panel.append(el('summary', '空闲时整理学习记录'), el('p', curation.disclosure));
-      panel.append(el('p', curation.envelope === null ? '尚未设置模型整理范围；现有学习记录只保留在本机。'
+      // The earlier consent: candidates only. While 自动学习 holds a grant this range is not the one in use, and enabling it here
+      // would end that grant, so the panel says so and offers its form only once automatic learning is paused.
+      const automatic = link?.automatic() ?? false;
+      const panel = el('details', ''); panel.dataset['candidateCuration'] = automatic ? 'superseded' : 'current';
+      panel.append(el('summary', '空闲时整理学习记录（早先的方式：只生成待接受的候选）'), el('p', '这里是自动学习之前的整理方式：只生成待你接受的候选，不会自动启用。自动启用及其上限见上方「自动学习」。'), el('p', curation.disclosure));
+      panel.append(el('p', automatic ? '自动学习已开启：学习内容正按上方「自动学习」的说明发送和整理，这个候选整理范围现在不在使用。以前的整理记录仍列在下面。'
+        : curation.envelope === null ? '尚未设置模型整理范围；现有学习记录只保留在本机。'
         : technicalWords(`已预留 ${curation.passesUsed} / ${curation.envelope.budget.maxPasses} 次整理，${curation.reservedTokens} / ${curation.envelope.budget.totalTokens} tokens。重启不重置；不确定的发送也保留预算。`,
           `已预留 ${curation.passesUsed} / ${curation.envelope.budget.maxPasses} 次整理。重启不重置；不确定的发送也保留用量。`)));
       for (const entry of curation.recentRuns) panel.append(el('p', entry.summary));
-      if (curation.available) {
+      if (curation.available && automatic) panel.append(el('p', '启用这个候选整理范围会结束自动学习。如要改用它，请先在上方暂停自动学习。'));
+      else if (curation.available) {
         const form = el('form', '');
         const number = (label: string, value: number): HTMLInputElement => {
           const input = el('input', ''); input.type = 'number'; input.min = '1'; input.required = true; input.value = String(value); input.disabled = busy;
           const row = el('label', label); row.append(input); form.append(row); return input;
         };
-        const passes = number('最多整理次数', curation.envelope?.budget.maxPasses ?? 3); passes.max = '100';
-        const total = number('本次启用范围的总 token 预算', curation.envelope?.budget.totalTokens ?? 60_000); total.max = '10000000';
-        const perPass = number('每次整理的 token 上限', curation.envelope?.budget.perPassTokens ?? 20_000);
+        const passes = number('最多整理次数', curation.envelope?.budget.maxPasses ?? DEFAULT_LEARNING_BUDGET.maxPasses); passes.max = '100';
+        const total = number('本次启用范围的总 token 预算', curation.envelope?.budget.totalTokens ?? DEFAULT_LEARNING_BUDGET.totalTokens); total.max = '10000000';
+        const perPass = number('每次整理的 token 上限', curation.envelope?.budget.perPassTokens ?? DEFAULT_LEARNING_BUDGET.perPassTokens);
         const save = el('button', '启用这个学习整理范围'); save.type = 'submit'; save.disabled = busy; form.append(save);
         form.addEventListener('submit', (event) => { event.preventDefault(); run(() => api.changeEditorialLearning({
           kind: 'switch', enabled: true, expectedEntries: page.controlEntries, offerDigest: curation.offerDigest!,
@@ -293,6 +313,7 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
       void api.inspectEditorialLearning({ signalOffset, itemOffset, exclusionOffset }).then((next) => { page = next; paint(); }).catch(() => { status.textContent = '无法读取更多学习信号。'; });
     }));
   };
+  if (link) link.prior = () => page.curation?.envelope?.budget ?? null;
   if (link) link.reload = () => {
     if (busy || refreshFailed || !section.isConnected) return;
     void Promise.all([api.inspectEditorialLearning({ signalOffset: 0, itemOffset: 0 }), api.inspectGlobalAgent(), api.inspectHouseReviewPreference()]).then((next) => {
