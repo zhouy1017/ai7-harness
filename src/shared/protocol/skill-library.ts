@@ -9,6 +9,8 @@
  *   the command, and a confirmation names the exact thing that was shown (`reviewDigest`).
  */
 
+import type { ImportedSkillUpdateFileReport } from './knowledge-base.js';
+
 // ---- Use: the editor's opt-in to one exact version -----------------------------------------------------------------------------
 
 export type SkillUseMode = 'automatic' | 'manual';
@@ -54,7 +56,11 @@ export type SkillOriginView =
 
 /** `needs-review`: an opt-in the Skill has moved past, or an update waiting. `unusable`: the current version cannot be opted in to. */
 export type SkillLibraryFilter = 'all' | 'in-use' | 'not-in-use' | 'needs-review' | 'unusable';
+export type SkillCollection = 'all' | 'built-in' | 'local' | 'external';
 export interface SkillLibraryEntry {
+  readonly collection: 'local' | 'external';
+  readonly createdAt: string;
+  readonly revisionCreatedAt: string;
   readonly skillId: string;
   readonly revisionId: string;
   readonly name: string;
@@ -69,6 +75,8 @@ export interface SkillLibraryEntry {
   readonly openUpdates: number;
 }
 export interface SkillLibraryPage {
+  /** Library totals before search. All counts kept Skills only. Pending drafts have their own draft-list. */
+  readonly counts: Readonly<Record<SkillCollection | 'pending', number>>;
   readonly skills: readonly SkillLibraryEntry[];
   /** Pass it back as `before` for the next page. */
   readonly nextBefore: string | null;
@@ -247,8 +255,8 @@ export type GitHubSkillInstallation =
  * The `github-*` actions take a fresh `workId` made by the caller; `cancel` with it stops that one at any time, before anything is
  * written. Only one of them runs at a time (`busy`).
  */
-export interface SkillLibraryActions {
-  list: { input: { readonly filter?: SkillLibraryFilter; readonly query?: string; readonly bookId?: string; readonly before?: string }; output: SkillLibraryPage };
+export interface SkillLibraryActions extends SkillManagementActions {
+  list: { input: { readonly collection?: SkillCollection; readonly filter?: SkillLibraryFilter; readonly query?: string; readonly bookId?: string; readonly before?: string }; output: SkillLibraryPage };
   inspect: { input: { readonly skillId: string }; output: SkillDetail };
   /** One text file of the current version, for reading only. */
   read: { input: { readonly skillId: string; readonly path: string }; output: { readonly path: string; readonly text: string } };
@@ -286,4 +294,65 @@ export interface SkillLibraryServiceOperations {
     input: SkillLibraryCommand | { readonly action: 'github-wait'; readonly workId: string };
     output: SkillLibraryActions[SkillLibraryAction]['output'] | SkillLibraryWorking;
   };
+}
+
+export interface SkillDraftKey { readonly draftId: string; readonly version: number }
+export interface SkillDraftSource { readonly kind: 'copy' | 'edit'; readonly revisionId: string }
+export interface SkillDraftSummary extends SkillDraftKey {
+  readonly source: SkillDraftSource | null;
+  readonly name: string;
+  readonly description: string;
+  readonly recordedAt: string;
+  readonly change: 'create' | 'copy' | 'edit' | 'translate' | 'revise' | 'restore';
+  readonly restoredFrom: number | null;
+}
+export type SkillTextEntries = readonly { readonly path: string; readonly text: string }[];
+export interface SkillDraftView extends SkillDraftSummary { readonly entries: SkillTextEntries }
+export type SkillDraftGrant = GitHubSkillInstallItem['use'];
+export interface SkillDraftReview {
+  readonly draft: SkillDraftView;
+  readonly base: SkillTextEntries | null;
+  readonly origin: SkillOriginView | null;
+  readonly current: SkillUseStatus | null;
+  readonly compatibility: SkillCompatibilityView;
+  readonly changes: readonly ImportedSkillUpdateFileReport[];
+  readonly grant: SkillDraftGrant;
+  readonly reviewDigest: string;
+}
+export interface SkillUpdateReview {
+  readonly skillId: string;
+  readonly revisionId: string;
+  readonly original: SkillTextEntries;
+  readonly local: SkillTextEntries;
+  readonly upstream: SkillTextEntries;
+  readonly changes: readonly ImportedSkillUpdateFileReport[];
+  readonly conflicts: readonly string[];
+  readonly acceptItems: readonly string[];
+  readonly reviewDigest: string;
+}
+export interface SkillRetirementReview {
+  readonly revisionId: string;
+  readonly use: SkillUseStatus;
+  readonly activeRule: boolean;
+  readonly drafts: readonly SkillDraftKey[];
+  readonly reviewDigest: string;
+}
+export interface SkillReviewRequired { readonly status: 'review-required'; readonly message: string }
+type Reviewed<T> = T | SkillReviewRequired;
+type DraftReviewInput = SkillDraftKey & { readonly grant: SkillDraftGrant };
+export interface SkillManagementActions {
+  'draft-list': { input: { readonly query?: string }; output: { readonly drafts: readonly SkillDraftSummary[] } };
+  'draft-start': { input: { readonly entries: SkillTextEntries } | { readonly source: SkillDraftSource }; output: SkillDraftView };
+  'draft-view': { input: SkillDraftKey; output: SkillDraftView };
+  'draft-compare': { input: SkillDraftKey & { readonly earlierVersion: number }; output: { readonly changes: readonly ImportedSkillUpdateFileReport[] } };
+  'draft-revise': { input: SkillDraftKey & { readonly change: 'revise' | 'translate'; readonly entries: SkillTextEntries }; output: SkillDraftView };
+  'draft-restore': { input: SkillDraftKey & { readonly earlierVersion: number }; output: SkillDraftView };
+  'draft-discard': { input: SkillDraftKey; output: { readonly discarded: true } };
+  'draft-preview': { input: DraftReviewInput; output: Reviewed<SkillDraftReview> };
+  'draft-confirm': { input: DraftReviewInput & { readonly reviewDigest: string }; output: Reviewed<{ readonly status: 'confirmed'; readonly skillId: string; readonly revisionId: string; readonly ordinal: number; readonly use: SkillUseStatus }> };
+  'update-preview': { input: { readonly candidateId: string }; output: Reviewed<SkillUpdateReview> };
+  'update-resolve': { input: { readonly candidateId: string; readonly reviewDigest: string; readonly acceptItems: readonly string[];
+    readonly resolutions: readonly { readonly path: string; readonly choice: 'local' | 'upstream' }[] }; output: Reviewed<{ readonly status: 'adopted'; readonly revisionId: string }> };
+  'retire-preview': { input: { readonly skillId: string }; output: SkillRetirementReview };
+  'retire-confirm': { input: { readonly skillId: string; readonly reviewDigest: string }; output: Reviewed<{ readonly status: 'retired' }> };
 }
