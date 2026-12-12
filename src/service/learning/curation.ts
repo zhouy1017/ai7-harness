@@ -28,9 +28,18 @@ export interface CuratedPreference {
   confidence: number;
   exampleIds: string[];
 }
+export type CurationEnvelope = EnabledLearningEnvelope | {
+  schema: 'ai7.learning-execution/2'; grant: import('../../shared/protocol/learning.js').BackgroundLearningGrant;
+  binding: EnabledLearningEnvelope['binding']; tidying: NonNullable<EnabledLearningEnvelope['tidying']>;
+  contractDigest: string; budget: LearningCurationBudget;
+};
+export type CurationBundle = LearningCurationBundle | {
+  schema: 'ai7.learning-synthesis/2'; bookId: string; state: 'ready'; digest: string;
+  emittedText: string; events: readonly import('../../shared/protocol/learning.js').LearningEventVersionReference[];
+};
 export interface CurationRun {
   taskIntentId: string; runRecordId: string; authorizationId: string;
-  controlEntryId: string; envelope: EnabledLearningEnvelope; bundle: LearningCurationBundle;
+  controlEntryId: string; envelope: CurationEnvelope; bundle: CurationBundle;
   planDigest: string; compositionDigest: string;
 }
 

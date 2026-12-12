@@ -1,3 +1,4 @@
+import { checkedPacket, pendingSynthesis, publishSynthesis, startSynthesis } from './learning/synthesis.js';
 import { learningCurationRule } from './analysis/live-kind-admission.js';
 import { learningTidying } from './fast-role/flash-task-contract.js';
 import { isSyntheticLearningRecording } from './fast-role/recording-inputs.js';
@@ -1604,7 +1605,7 @@ export function curationEnvelope(host: EditorialLearningStoreHost, budget: Learn
   const flash = launch.learningBinding ? launch.learningBinding('underlying-flash') : launch.live;
   const recording = launch.operationalScope === 'developer-live' && launch.liveForKind !== undefined;
   if (live === null || flash === null || identity === null ||
-      (!recording && (live.scope !== 'ordinary-production' || flash.scope !== 'ordinary-production' || !['v36', 'v37'].includes(identity.providerProcessingVersion))) ||
+      (!recording && (live.scope !== 'ordinary-production' || flash.scope !== 'ordinary-production' || !['v36', 'v37', 'v38'].includes(identity.providerProcessingVersion))) ||
       learningCurationRule(policy, live) === null || learningCurationRule(policy, flash, 'learning-sample-tidying') === null) return null;
   const pin = (role: typeof live): EnabledLearningEnvelope['binding'] => ({ route: role.route, model: role.model, endpoint: role.endpoint,
     credentialSlot: role.credentialSlot, credentialReference: role.credentialReference,
@@ -1634,11 +1635,12 @@ function pendingCuration(host: EditorialLearningStoreHost) {
 }
 
 export function pendingLearningControl(host: EditorialLearningStoreHost) {
-  return host.learningCall(() => pendingCuration(host)?.current ?? null);
+  return host.learningCall(() => pendingSynthesis(host) ?? pendingCuration(host)?.current ?? null);
 }
 
 export function nextLearningCuration(host: EditorialLearningStoreHost, checkedEntryId?: string): CurationRun | null {
   return host.learningCall(() => host.transaction(host.authority, () => {
+    if (host.memoryFacade().backgroundGrant()) return startSynthesis(host, checkedEntryId);
     const pending = pendingCuration(host);
     if (!pending || checkedEntryId !== undefined && pending.current.entryId !== checkedEntryId) return null;
     return host.baselineAnalysis.startCuration(pending.bundle, pending.current);
@@ -1647,6 +1649,7 @@ export function nextLearningCuration(host: EditorialLearningStoreHost, checkedEn
 
 export function learningCurationCurrent(host: EditorialLearningStoreHost, run: CurationRun): boolean {
   try {
+    if (run.bundle.schema === 'ai7.learning-synthesis/2') return !!checkedPacket(host, run);
     const current = host.memoryFacade().curationEnvelope();
     return !host.replacementFrozen() && current?.entryId === run.controlEntryId &&
       storeCanonicalJson(curationEnvelope(host, run.envelope.budget)) === storeCanonicalJson(run.envelope) &&
@@ -1657,6 +1660,14 @@ export function learningCurationCurrent(host: EditorialLearningStoreHost, run: C
 export function publishLearningCuration(host: EditorialLearningStoreHost, run: CurationRun, text: string, retainedIds: readonly string[], evidence: { usage: import('./provider/classification.js').UsageFacts | null; transmitted: boolean }): number {
   return host.learningCall(() => host.transaction(host.authority, () => {
     requireStore(learningCurationCurrent(host, run), 'LEARNING_SOURCE_CHANGED', '学习整理来源或范围已经变化；结果未发布。');
+    if (run.bundle.schema === 'ai7.learning-synthesis/2') {
+      requireStore(evidence.transmitted && evidence.usage !== null &&
+        Object.values(evidence.usage).reduce((n, value) => n + value, 0) <= run.envelope.budget.perPassTokens,
+        'LEARNING_RESULT_INVALID', '无法核实后台学习用量。');
+      const proposals = publishSynthesis(host, run, text, retainedIds);
+      host.baselineAnalysis.settleCuration(run, 'completed', { ...evidence, proposals, reason: '后台归纳和证据核验完成。' });
+      return proposals;
+    }
     const proposals = parseCurationResult(text, run.bundle.examples.filter(example => retainedIds.includes(example.exampleId)));
     requireStore(proposals !== null, 'LEARNING_RESULT_INVALID', '学习整理结果未满足约定；没有发布候选。');
     host.memoryFacade().proposeCuration(run.bundle, proposals, run);

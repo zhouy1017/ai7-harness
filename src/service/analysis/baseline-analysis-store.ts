@@ -444,8 +444,8 @@ export class BaselineAnalysisStore {
     return curationRuns.reconcileCuration(this.#curationRunsHost);
   }
 
-  startCuration(bundle: import('../../shared/protocol/learning.js').LearningCurationBundle,
-    control: { entryId: string; envelope: import('../../shared/protocol/learning.js').EnabledLearningEnvelope }): import('../learning/curation.js').CurationRun {
+  startCuration(bundle: import('../learning/curation.js').CurationBundle,
+    control: { entryId: string; envelope: import('../learning/curation.js').CurationEnvelope }): import('../learning/curation.js').CurationRun {
     return curationRuns.startCuration(this.#curationRunsHost, bundle, control);
   }
 
@@ -1557,7 +1557,7 @@ export class BaselineAnalysisStore {
 
   #selectedPlanMetadata(policy = this.#launch.policy): Pick<MaterialPlanInputsProjection, 'selectedPolicyIdentity' | 'localFixtureProfile'> {
     if (policy?.selectedPolicyIdentity === undefined) {
-      requireAnalysis(!['v21', 'v22', 'v23', 'v24', 'v25', 'v26'].includes(policy?.activePolicySetVersion ?? '') && !['v29', 'v30', 'v31', 'v32', 'v33', 'v34', 'v35', 'v36', 'v37'].includes(policy?.providerProcessing.version ?? ''),
+      requireAnalysis(!['v21', 'v22', 'v23', 'v24', 'v25', 'v26'].includes(policy?.activePolicySetVersion ?? '') && !['v29', 'v30', 'v31', 'v32', 'v33', 'v34', 'v35', 'v36', 'v37', 'v38'].includes(policy?.providerProcessing.version ?? ''),
         'ANALYSIS_POLICY_UNAVAILABLE', '当前计划缺少已选处理策略身份。');
       return {};
     }
