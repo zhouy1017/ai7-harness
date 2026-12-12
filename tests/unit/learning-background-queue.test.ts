@@ -112,6 +112,14 @@ it('lets one pass in flight at a time and refuses a batch that moved', () => {
   expect(due()).toMatchObject({ trigger: 'explicit' });
 });
 
+it('keeps a refused answer on hold instead of restoring the pre-send queue state', () => {
+  const key = pressed('card', 't1');
+  const runId = claim(true);
+  transact(db, () => settleLearningBatch(db, runId, 'held'));
+  expect(stateOf(key)).toBe('held');
+  expect(due(48)).toBeNull();
+});
+
 it('returns an unsent pass to the queue after a restart and never an uncertain one', () => {
   const key = pressed('card', 't1');
   claim();
