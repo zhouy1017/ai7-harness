@@ -1,5 +1,6 @@
+import { posix } from 'node:path';
 import { canonicalJson, sha256Hex } from '../analysis/canonical.js';
-import { MAX_SKILL_FILES, MAX_SKILL_PACKAGE_BYTES } from '../imported-skills.js';
+import { isCodePath, MAX_SKILL_FILES, MAX_SKILL_PACKAGE_BYTES, type SkillSourceGap } from '../imported-skills.js';
 
 type Ref = { kind: 'default' | 'tag' | 'commit' | 'tree'; name: string };
 type Entry = { path: string; mode: string; size?: number };
@@ -25,13 +26,20 @@ export type GitHubSkillSource = Pin & { directory: string; digest: string };
 export type GitHubSkillPackage = {
   source: GitHubSkillSource;
   members: { path: string; bytes: Uint8Array }[];
+  /** What the text of this package leads to and the package does not hold. Empty is the only complete package. */
+  gaps: SkillSourceGap[];
 };
-type Failure = { status: 'unsupported' | 'ambiguous-ref' | 'not-found' | 'limit' | 'cancelled' | 'error' };
-type Result<T> = Failure | ({ status: 'ok' } & T);
+/** `path` names the file or link a refusal is about, where there is one. It is upstream text: show it, never act on it. */
+export type GitHubSkillFailure = {
+  status: 'unsupported' | 'ambiguous-ref' | 'not-found' | 'limit' | 'rate-limited' | 'cancelled' | 'error'; path?: string;
+};
+export type GitHubSkillResult<T> = GitHubSkillFailure | ({ status: 'ok' } & T);
 type Descriptor = { directory: string; name: string; description: string };
 export type GitHubSkillCatalog = Pin & {
+  /** The address as the editor gave it, which a confirmation resolves again. */
+  url: string;
   skills: Descriptor[];
-  acquire(directory: string, signal?: AbortSignal): Promise<Result<GitHubSkillPackage>>;
+  acquire(directory: string, signal?: AbortSignal): Promise<GitHubSkillResult<GitHubSkillPackage>>;
 };
 
 // Re-discover the original URL and re-acquire the selection before confirming a preview.
@@ -43,6 +51,11 @@ const MAX_ENTRIES = 4096;
 const MAX_DESCRIPTORS = 24;
 const SHA = /^[a-f0-9]{40}$/u;
 const MANIFEST = 'SKILL.md';
+const MAX_GAPS = 64;
+const TEXT_RESOURCE = /\.(?:md|markdown|txt|json|ya?ml|csv|tsv)$/iu;
+const NOTICE = /^(?:LICENSE|NOTICE|COPYING)(?:\.(?:md|txt))?$/iu;
+/** Group 1 marks an embedded picture, group 2 is the target as written. */
+const INLINE_LINK = /(!?)\[[^\[\]\r\n]*\]\(([^)\r\n]*)\)/gu;
 
 function safePath(path: string): boolean {
   return path.length <= 240 && path.isWellFormed() && path === path.normalize() &&
@@ -82,11 +95,13 @@ function parseSource(url: string) {
   if (refs.length) return { repository, refs, tail, single };
 }
 
-class Refusal {
-  constructor(readonly status: Failure['status']) {}
+/** The one typed refusal: a reader throws it to say why, and anything else it throws reads as `error`. */
+export class GitHubSkillRefusal extends Error {
+  constructor(readonly status: GitHubSkillFailure['status'], readonly path?: string) { super(status); this.name = 'GitHubSkillRefusal'; }
 }
+const bounded = (path: string): string => path.slice(0, 240).toWellFormed();
 
-async function attempt<T>(signal: AbortSignal, run: () => Promise<T>): Promise<Result<T>> {
+async function attempt<T>(signal: AbortSignal, run: () => Promise<T>): Promise<GitHubSkillResult<T>> {
   try {
     signal.throwIfAborted();
     const result = await run();
@@ -94,7 +109,8 @@ async function attempt<T>(signal: AbortSignal, run: () => Promise<T>): Promise<R
     return { status: 'ok', ...result };
   } catch (error) {
     if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) return { status: 'cancelled' };
-    return { status: error instanceof Refusal ? error.status : 'error' };
+    if (!(error instanceof GitHubSkillRefusal)) return { status: 'error' };
+    return error.path === undefined ? { status: error.status } : { status: error.status, path: bounded(error.path) };
   }
 }
 
@@ -112,61 +128,123 @@ function indexTree(entries: Entry[]) {
   for (const entry of entries) {
     if (!safePath(entry.path)) continue;
     const key = entry.path.toLowerCase();
-    if (seen.has(key)) throw new Refusal('unsupported');
+    if (seen.has(key)) throw new GitHubSkillRefusal('unsupported');
     seen.add(key);
     files.set(entry.path, entry);
   }
   return files;
 }
 
-function regularFile(files: Map<string, Entry>, path: string): number {
-  const entry = files.get(path);
-  if (!entry || entry.mode !== '100644') throw new Refusal('unsupported');
+/** The size of an ordinary file, or null when the commit has none there. A link, submodule or executable is refused. */
+function regularFile(files: Map<string, Entry>, path: string): number | null {
   for (let i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1)) {
     const parent = files.get(path.slice(0, i));
-    if (parent && parent.mode !== '040000') throw new Refusal('unsupported');
+    if (parent && parent.mode !== '040000') throw new GitHubSkillRefusal('unsupported', path);
   }
-  if (entry.size === undefined || !Number.isSafeInteger(entry.size) || entry.size < 0) throw new Refusal('error');
+  const entry = files.get(path);
+  if (!entry) return null;
+  if (entry.mode !== '100644') throw new GitHubSkillRefusal('unsupported', path);
+  if (entry.size === undefined || !Number.isSafeInteger(entry.size) || entry.size < 0) throw new GitHubSkillRefusal('error');
   return entry.size;
 }
 
-export function discoverGitHubSkills(url: string, reader: GitHubSkillReader, signal = new AbortController().signal): Promise<Result<GitHubSkillCatalog>> {
+const decoder = new TextDecoder('utf-8');
+/** Whether a text names a path. Paths are ASCII words here, so a Chinese sentence written right up against one still names it. */
+function names(text: string, path: string): boolean {
+  const value = path.toLowerCase();
+  return text.includes(value) &&
+    new RegExp(`(?<![a-z0-9_-])${value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}${value.endsWith('/') ? '' : '(?![a-z0-9_-])'}`, 'u').test(text);
+}
+
+/**
+ * What the acquired texts lead to and the package lacks, read from the same tree, downloading nothing. `upstream` is every path the
+ * commit has below the Skill's directory. The compatibility check reads only the files it is given, so a script or an onward
+ * reference left behind is invisible to it; this is where that is said.
+ */
+function findGaps(members: GitHubSkillPackage['members'], upstream: ReadonlySet<string>, gaps: SkillSourceGap[]): SkillSourceGap[] {
+  const held = new Set(members.map(member => member.path));
+  const heldDirectories = new Set([...held].flatMap(path => path.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/') + '/')));
+  const left = [...upstream].filter(path => !held.has(path) && !NOTICE.test(path));
+  // A path without a dot or slash is an ordinary word; a program is also named by its file name alone.
+  const named = new Map<string, string>(left.filter(path => /[./]/u.test(path)).map(path => [path, path]));
+  for (const path of left) {
+    if (isCodePath(path) && posix.basename(path).includes('.')) named.set(posix.basename(path), path);
+    for (let i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1)) {
+      const directory = path.slice(0, i + 1);
+      if (!heldDirectories.has(directory)) named.set(directory, directory);
+    }
+  }
+  const add = (target: string, reason: SkillSourceGap['reason'], neededBy: string, core: boolean): void => {
+    const path = bounded(target);
+    const known = gaps.findIndex(gap => gap.path === path);
+    if (known >= 0 && (gaps[known]!.core || !core)) return;
+    if (known >= 0) gaps.splice(known, 1);
+    if (gaps.length >= MAX_GAPS) throw new GitHubSkillRefusal('limit', path);
+    gaps.push({ path, reason, neededBy, core });
+  };
+  for (const { path: from, bytes } of members) {
+    if (NOTICE.test(from)) continue;
+    const core = from === MANIFEST;
+    const text = decoder.decode(bytes);
+    // The front matter is declarations, not steps, and a picture is an illustration.
+    const prose = (core ? text.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/u, '') : text).replace(INLINE_LINK, (link, picture) => picture ? '' : link);
+    if (!core) {
+      for (const [, picture, written] of prose.matchAll(INLINE_LINK)) {
+        const target = written!.split('#')[0]!.trim();
+        if (picture || !target || /^(?:https?|mailto):/iu.test(target)) continue;
+        const path = posix.normalize(posix.join(posix.dirname(from), target));
+        if (held.has(path) || heldDirectories.has(path.replace(/\/?$/u, '/')) || NOTICE.test(path)) continue;
+        add(path, upstream.has(path) || left.some(other => other.startsWith(path.replace(/\/?$/u, '/'))) ? 'not-acquired' : 'missing', from, false);
+      }
+    }
+    const lower = prose.toLowerCase();
+    for (const [name, path] of named) {
+      // A reference names its neighbours from its own directory as well as from the package's.
+      const beside = core ? name : posix.relative(posix.dirname(from), name) + (name.endsWith('/') ? '/' : '');
+      if (names(lower, name) || (beside !== name && /[./]/u.test(beside) && names(lower, beside))) add(path, 'not-acquired', from, core);
+    }
+  }
+  return gaps.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+}
+
+export function discoverGitHubSkills(url: string, reader: GitHubSkillReader, signal = new AbortController().signal): Promise<GitHubSkillResult<GitHubSkillCatalog>> {
   return attempt(signal, async () => {
     const parsed = parseSource(url);
-    if (!parsed) throw new Refusal('unsupported');
+    if (!parsed) throw new GitHubSkillRefusal('unsupported');
     const { repository, refs, tail, single } = parsed;
     const read: Read = { repository, signal, credentials: 'omit', redirect: 'error' };
     const resolved = await reader.resolve({ ...read, refs });
     signal.throwIfAborted();
-    if (resolved.visibility !== 'public') throw new Refusal('unsupported');
-    if (!resolved.matches.length) throw new Refusal('not-found');
-    if (resolved.matches.length !== 1) throw new Refusal('ambiguous-ref');
+    if (resolved.visibility !== 'public') throw new GitHubSkillRefusal('unsupported');
+    if (!resolved.matches.length) throw new GitHubSkillRefusal('not-found');
+    if (resolved.matches.length !== 1) throw new GitHubSkillRefusal('ambiguous-ref');
     const { name, commit } = resolved.matches[0]!;
-    if (!refs.some(ref => ref.name === name) || !SHA.test(commit) || (SHA.test(name) && name !== commit)) throw new Refusal('error');
+    if (!refs.some(ref => ref.name === name) || !SHA.test(commit) || (SHA.test(name) && name !== commit)) throw new GitHubSkillRefusal('error');
     const scope = tail.slice(name.length + 1);
     const tree = await reader.tree({ ...read, commit, directory: scope, maxEntries: MAX_ENTRIES });
     signal.throwIfAborted();
-    if (tree.truncated || tree.entries.length > MAX_ENTRIES) throw new Refusal('limit');
+    if (tree.truncated || tree.entries.length > MAX_ENTRIES) throw new GitHubSkillRefusal('limit');
     const files = indexTree(tree.entries);
     const prefix = scope ? scope + '/' : '';
     const manifests = [...files.keys()].filter(path => path.startsWith(prefix) &&
       (path === MANIFEST || path.endsWith('/' + MANIFEST))).sort();
     const targets = single || (scope !== '' && files.has(prefix + MANIFEST)) ? [prefix + MANIFEST] : manifests;
-    if (!targets.length || !files.has(targets[0]!)) throw new Refusal('not-found');
-    if (targets.length > MAX_DESCRIPTORS) throw new Refusal('limit');
+    if (!targets.length || !files.has(targets[0]!)) throw new GitHubSkillRefusal('not-found');
+    if (targets.length > MAX_DESCRIPTORS) throw new GitHubSkillRefusal('limit');
 
     async function load(path: string, remaining: number, cancel: AbortSignal) {
       cancel.throwIfAborted();
       const size = regularFile(files, path);
-      if (size > remaining) throw new Refusal('limit');
+      if (size === null) throw new GitHubSkillRefusal('not-found', path);
+      if (size > remaining) throw new GitHubSkillRefusal('limit', path);
       const data = await reader.file({ ...read, signal: cancel, commit, path, maxBytes: size });
       cancel.throwIfAborted();
-      if (data.byteLength !== size) throw new Refusal('error');
+      if (data.byteLength !== size) throw new GitHubSkillRefusal('error', path);
       const bytes = Uint8Array.from(data);
       let text: string;
       try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
-      catch { throw new Refusal('unsupported'); }
-      if (/^(?:#!|MZ|version https:\/\/git-lfs\.github\.com\/spec\/v1)|\0/u.test(text)) throw new Refusal('unsupported');
+      catch { throw new GitHubSkillRefusal('unsupported', path); }
+      if (/^(?:#!|MZ|version https:\/\/git-lfs\.github\.com\/spec\/v1)|\0/u.test(text)) throw new GitHubSkillRefusal('unsupported', path);
       return { bytes, text };
     }
 
@@ -181,27 +259,45 @@ export function discoverGitHubSkills(url: string, reader: GitHubSkillReader, sig
       skills.push(descriptor(directory, doc.text));
     }
 
-    function acquire(directory: string, cancel = signal): Promise<Result<GitHubSkillPackage>> {
+    function acquire(directory: string, cancel = signal): Promise<GitHubSkillResult<GitHubSkillPackage>> {
       return attempt(cancel, async () => {
         const manifest = documents.get(directory);
-        if (!manifest) throw new Refusal('not-found');
+        if (!manifest) throw new GitHubSkillRefusal('not-found');
         const root = directory ? directory + '/' : '';
         const members = [{ path: MANIFEST, bytes: manifest.bytes.slice() }];
         let total = manifest.bytes.length;
         // Only direct, package-local Markdown links grant a resource read. Never crawl links.
         const resources = new Set<string>();
-        for (const link of manifest.text.matchAll(/\[[^\[\]\r\n]*\]\(([^)\r\n]*)\)/gu)) {
-          const path = link[1]!.replace(/^\.\//u, '').split('#')[0]!;
-          if (!path || path === MANIFEST || /^https?:\/\//iu.test(path)) continue;
-          if (resources.has(path)) continue;
-          if (!safePath(path) || !/\.(?:md|txt|json|ya?ml)$/iu.test(path) ||
+        const absent: SkillSourceGap[] = [];
+        for (const [, picture, written] of manifest.text.matchAll(INLINE_LINK)) {
+          const path = written!.replace(/^\.\//u, '').split('#')[0]!;
+          if (!path || path === MANIFEST || /^(?:https?:\/\/|mailto:)/iu.test(path)) continue;
+          if (resources.has(path) || absent.some(gap => gap.path === path) || NOTICE.test(path)) continue;
+          if (absent.length >= MAX_GAPS) throw new GitHubSkillRefusal('limit', path);
+          if (picture && safePath(path)) {
+            absent.push({ path, reason: files.has(root + path) ? 'not-acquired' : 'missing', neededBy: MANIFEST, core: false });
+            continue;
+          }
+          if (!safePath(path) || !TEXT_RESOURCE.test(path) ||
             /(?:^|\/)(?:\.github|credentials?|secrets?|passwords?|tokens?|scripts?)(?:[./]|$)/iu.test(path) ||
             /(?:^|\/)(?:skill\.md|package\.json|requirements\.txt|cordis\.patch\.ya?ml)$/iu.test(path) ||
             manifests.some(other => other !== root + MANIFEST && other.startsWith(root) &&
-              (root + path).startsWith(other.slice(0, -MANIFEST.length)))) throw new Refusal('unsupported');
+              (root + path).startsWith(other.slice(0, -MANIFEST.length)))) throw new GitHubSkillRefusal('unsupported', path);
+          const size = regularFile(files, root + path);
+          if (size === null) {
+            absent.push({ path, reason: 'missing', neededBy: MANIFEST, core: true });
+            continue;
+          }
           resources.add(path);
-          total += regularFile(files, root + path);
-          if (resources.size >= MAX_SKILL_FILES || total > MAX_SKILL_PACKAGE_BYTES) throw new Refusal('limit');
+          total += size;
+          if (resources.size >= MAX_SKILL_FILES || total > MAX_SKILL_PACKAGE_BYTES) throw new GitHubSkillRefusal('limit', path);
+        }
+        const upstream = new Set(tree.entries.filter(entry => entry.path.startsWith(root) && entry.mode !== '040000').map(entry => entry.path.slice(root.length)));
+        // The licence beside the manifest is part of what acquisition discloses (REUSE-021), linked or not.
+        for (const path of upstream) if (NOTICE.test(path) && files.get(root + path)?.mode === '100644') {
+          total += regularFile(files, root + path)!;
+          resources.add(path);
+          if (resources.size >= MAX_SKILL_FILES || total > MAX_SKILL_PACKAGE_BYTES) throw new GitHubSkillRefusal('limit', path);
         }
         for (const path of [...resources].sort()) {
           const { bytes } = await load(root + path, MAX_SKILL_PACKAGE_BYTES, cancel);
@@ -211,9 +307,9 @@ export function discoverGitHubSkills(url: string, reader: GitHubSkillReader, sig
         const digest = sha256Hex(canonicalJson(members.map(({ path, bytes }) => ({
           path, bytes: bytes.length, sha256: sha256Hex(bytes), base64: Buffer.from(bytes).toString('base64'),
         }))));
-        return { source: { repository, directory, commit, digest }, members };
+        return { source: { repository, directory, commit, digest }, members, gaps: findGaps(members, upstream, absent) };
       });
     }
-    return { repository, commit, skills, acquire };
+    return { url, repository, commit, skills, acquire };
   });
 }
