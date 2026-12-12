@@ -1,3 +1,4 @@
+import { LOCAL_CHECK_CARDS_CARRY_NO_FEEDBACK } from './finding-feedback.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { draftClick, draftKey, draftGeometry, draftSelect, draftWheelToAnchor, markDraftKept, draftReviewRunIds, draftReviewRunsUnchanged } from './mark-drafts.mjs';
 import { chooseDispatch, pointerClick } from './dispatch-chooser.mjs';
@@ -1407,6 +1408,8 @@ async function main() {
     } finally { await renderer.send('Emulation.clearDeviceMetricsOverride'); }
     await waitFor(renderer, `document.querySelector('[data-local-check="materialized"]') && document.querySelector('.review-workspace-card')?.dataset.reviewState==='settled'`, 'local-finding-materialized');
     await assertRenderer(renderer, `(async () => { const run=(await window.ai7.inspectReviewWorkspace({reviewRunId:window.__j05LocalRun})).run; const finding=run.findings.find((item)=>item.blockId===window.__j05LocalBlock&&item.stateLine?.startsWith('P02/v1')); if(!finding)return false; window.__j05LocalFinding=finding.findingId; window.__j05LocalMark=finding.markId; return finding.output==='change-suggestion'&&finding.replacement==='……'&&finding.fromGrapheme===4&&finding.toGrapheme===5&&run.localCheck.counts.N01.disabled===97&&run.report.record.appendix.categories[0].adapterPin===null&&run.report.record.appendix.categories[0].planEnvelopeDigest===window.__j05LocalDigest; })()`, 'local-exact-rule-run-report-lineage');
+    // #1770 C2: 反馈 continues what a model said; a local check's card is the card it was.
+    await assertRenderer(renderer, LOCAL_CHECK_CARDS_CARRY_NO_FEEDBACK, 'local-cards-carry-no-feedback');
     // ADR 0106 §7: 批量采纳机械修正 first shows its strip — what it holds, and how many per strength — and writes nothing; 确认应用 there
     // writes the batch, and 撤销本批应用 stands beside the result. Both are pressed by the pointer, each read inside the window first,
     // and the group stays open under the press.

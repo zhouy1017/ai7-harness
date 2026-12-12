@@ -24,6 +24,7 @@ import { recordedReviewBasisWords, reviewBasisWords } from './review-basis.js';
 import { reviewExcludedHeading, reviewConsequenceEstimate, reviewReadFailedLine, reviewPartMoreName,
   REVIEW_STATISTICS_TOTALS_WHOLE, REVIEW_PART_MORE, REVIEW_PART_REREAD, REVIEW_PAGE_FAILED, REVIEW_REREAD } from './review-labels.js';
 import { learningReasonAskCard } from './analysis-feedback.js';
+import { createFindingFeedback } from './finding-feedback.js';
 import { appendTaskPlanPage, retainTaskPlanPages } from './analysis-paging.js';
 import { TASK_PAGE_FAILED, TASK_SELECTED_CHAPTER_NOT_LOADED, taskPageMore } from './analysis-paging-labels.js';
 import { LEARNING_AUDIT_KIND_LABELS } from './learning-audit-labels.js';
@@ -248,7 +249,9 @@ type ReviewApi = Partial<Pick<RendererApi, 'inspectBookSeries' | 'inspectHouseWo
   // The Fact-check Lens and the Evidence Workspace (Issue #901).
   'inspectFactualVerification' | 'inspectEvidenceWorkspace' | 'recordVerificationReviewDecision' | 'prepareCorrectionProposal' | 'saveCorrectionProposal' |
   // A source's 复制链接 and 在浏览器中打开 (Issue #1683).
-  'openSourceInBrowser' | 'runEditorClipboardCommand'
+  'openSourceInBrowser' | 'runEditorClipboardCommand' |
+  // 审阅卡片的反馈 (#1770 C2).
+  'inspectReviewFindingDialogue' | 'followUpReviewFinding' | 'adoptReviewFindingRevision' | 'rememberReviewFindingFeedback'
 >;
 
 export interface MountReviewWorkspaceOptions {
@@ -592,6 +595,22 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       if (projection?.run) paintFinding(projection.run, findingId);
     }).catch(() => {});
   };
+  // 审阅卡片的反馈 (#1770 C2): a model-reviewed finding's dialogue, its versions and the one explicit Apply (finding-feedback.ts).
+  // Applying is one of this page's actions, so the manuscript is written by one at a time; sending is not, and holds nothing.
+  const findingFeedback = createFindingFeedback({
+    api, setStatus: options.setStatus, errorMessage: options.errorMessage, working: () => working,
+    workspaceReports: (error) => isCapabilityRefusal(error),
+    adopt: (finding, perform) => {
+      const shown = projection?.run?.findings.find((entry) => entry.findingId === finding.findingId);
+      if (shown === undefined) return Promise.resolve();
+      ui.capabilityFindingId = null;
+      return act(REVIEW_STATUS_LINES.applying, REVIEW_STATUS_LINES.applyUnknown, async () => {
+        if (!await perform()) return false;
+        settleFinding(shown, { status: 'handled', statusLabel: REVIEW_FINDING_STATUS_LABELS.handled, statusDetail: REVIEW_SETTLED_DETAILS.applied, markStatus: 'applied' });
+        return true;
+      }, capabilityRefusal(shown), shown);
+    },
+  });
   /**
    * The Fact-check Lens (Issue #901; FACT-004/005/007): the 事实核查 category's Versioned Verification Results, a bounded page at a
    * time over the service's cursor, with its own filters; and the Evidence Workspace each open row holds, kept across repaints.
@@ -2034,6 +2053,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       actions.append(more);
     }
     article.append(main, actions);
+    // 反馈 continues what a model said: a local check's finding has no such dialogue, and its card is as it was.
+    if (category.taskIntentId !== null) findingFeedback.attach(article, actions, run.reviewRunId, finding);
     const reasonAsk = reasonAsks.get(finding.findingId);
     if (reasonAsk !== undefined && reasonAsk.dataset['learningAskState'] !== 'dismissed') article.append(reasonAsk);
     if (ui.capabilityFindingId === finding.findingId) article.append(capabilityNote());
@@ -3637,6 +3658,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         scroll: leaveScroll ?? pageScroll(), findingId: focusFindingId, anchor: leaveAnchor });
       releaseAnchor();
       destroyed = true;
+      findingFeedback.destroy();
       if (toastShown) hideToast();
       unregisterCommands?.();
       document.removeEventListener('keydown', escapeFromPage);
