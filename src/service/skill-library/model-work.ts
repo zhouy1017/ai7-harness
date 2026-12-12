@@ -53,7 +53,7 @@ export class SkillModelWork {
       return shown;
     }));
     const owner = this.owner;
-    let packet;
+    let packet: ReturnType<SkillWriting['prepare']> | ReturnType<typeof labels>;
     try { packet = command.action === 'writing' ? writing.prepare(command.request) : labels(command); }
     catch (error) {
       if (command.action === 'writing' && error instanceof ImportedSkillError &&
@@ -107,4 +107,3 @@ export class SkillModelWork {
     return { status: 'working', workId };
   }
 }
-
