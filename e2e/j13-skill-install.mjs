@@ -98,4 +98,5 @@ export async function exerciseGitHubInstall({ restart, openSkillLibrary, waitFor
   await press(window, 'Enter');
   await wait(`document.querySelector('${detail}')?.dataset.skillUse==='withdrawn'`, 'stopped');
   await verify('withdrawn');
+  return { window, skillId: id, revisionId: revision };
 }

@@ -1,14 +1,16 @@
+import type { ResolvedModelFixture } from '../provider/model-fixture.js';
+import { JOURNEY_FIXTURE, offlineSkillAuthor, withSkillEcho } from '../skill-library/journey.js';
 import { GitHubSkillRefusal, type GitHubSkillReader } from './index.js';
 
 const repository = 'synthetic/j13-skills';
 const first = 'a'.repeat(40);
 const second = 'b'.repeat(40);
 
-/** A single J-13 adapter preset pairs the existing replay with a process-local, offline public source. */
+/** A single J-13 adapter preset pairs the existing replay with a process-local, offline public source and the synthetic answers K8b's stage reads. */
 export function skillJourney(control: string | undefined, journey: string | undefined, scope: string) {
-  if (control !== 'j13-skill-install') return { adapter: control, reader: null };
+  if (control !== 'j13-skill-install') return { adapter: control, reader: null, author: null, replay: (fixture: ResolvedModelFixture) => fixture };
   if (journey !== 'J-13' || scope !== 'development-ci') throw new GitHubSkillRefusal('unsupported');
-  return { adapter: 'sample1-review-cross-chapter-authored', reader: offlineReader() };
+  return { adapter: JOURNEY_FIXTURE, reader: offlineReader(), author: offlineSkillAuthor(), replay: withSkillEcho };
 }
 
 function offlineReader(): GitHubSkillReader {

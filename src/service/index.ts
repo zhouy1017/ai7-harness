@@ -2334,7 +2334,7 @@ async function run(): Promise<void> {
       ? null
       // 结果待确认's stimulus (Issue #51, S16c): a fixture that ends a turn ambiguously binds only J-10's launch, and every
       // other launch naming one is refused here, before the store opens.
-      : await loadLaunchFixture(resolve(codeRoot, '..', 'tests', 'fixtures', 'model'), skills.adapter, process.env.AI7_E2E_JOURNEY);
+      : skills.replay(await loadLaunchFixture(resolve(codeRoot, '..', 'tests', 'fixtures', 'model'), skills.adapter, process.env.AI7_E2E_JOURNEY));
     // The baseline prompt contract this launch asks under (Issue #826): the current one, unless J-04 binds the recorded /1
     // Run's fixture, whose replay asks /1's questions; a fixture carrying /1 captures any other way is refused here.
     const baselinePromptContract = baselinePromptContractForLaunch({
@@ -2583,7 +2583,7 @@ async function run(): Promise<void> {
         (reference, route) => { const now = underlyingFlash(); return now?.credentialReference === reference && now.route === route.profile.route && now.model === route.modelProfile.model; },
         () => openedStore.getModelServiceConnections().find(entry => entry.credentialReference === underlyingFlash()?.credentialReference)?.credentialUpdatedAt ?? null,
         () => openedStore.getConfiguredModelRoleBinding('underlying-flash')?.reasoningEffort));
-    store.skillLibrary.connectModel(fastRoleOwner);
+    store.skillLibrary.connectModel(skills.author ?? fastRoleOwner);
     if (skills.reader) store.skillLibrary.connect(skills.reader);
     else if (launchForm.trustedOperationalScope !== 'development-ci') store.skillLibrary.connect(createGitHubSkillReader({ fetch: proxyAwareFetch(nativeFetch, () => openedStore.getModelServiceProxy()), admitHost: admitTicketHost }));
     if (production !== null || recording) store.useStandardTableFormatter({
