@@ -89,7 +89,7 @@ export async function chooseJadeOnMarkedManuscript({ renderer, waitFor, assertRe
   // The keyboard alone chooses it: focus on the chosen radio, one arrow key, and the choice is saved and shown at once.
   await assertRenderer(renderer, `(() => { ${PALETTE_RADIO('default')}.focus(); return document.activeElement === ${PALETTE_RADIO('default')}; })()`, 'palette-radio-focused');
   await key(renderer, { key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40, nativeVirtualKeyCode: 40 });
-  await waitFor(renderer, `window.ai7.getPreferences().then((held) => held.values['appearance.palette'] === 'jade' && held.values['appearance.theme'] === 'light') && ${shows('light', 'jade')} && ${shellIs(JADE.shell)}`, 'palette-jade-by-keyboard');
+  await waitFor(renderer, `${shows('light', 'jade')} && ${shellIs(JADE.shell)} && window.ai7.getPreferences().then((held) => held.values['appearance.palette'] === 'jade' && held.values['appearance.theme'] === 'light')`, 'palette-jade-by-keyboard');
   await assertRenderer(renderer, `(() => {
     const chosen = ${PALETTE_RADIO('jade')}, ring = getComputedStyle(chosen), row = getComputedStyle(chosen.closest('label'));
     return chosen.checked && document.activeElement === chosen && chosen.matches(':focus-visible') && ring.outlineStyle === 'solid' && ring.outlineColor === ${JSON.stringify(JADE.green)} &&
@@ -113,7 +113,7 @@ export async function chooseJadeOnMarkedManuscript({ renderer, waitFor, assertRe
   await waitFor(renderer, `${shows('dark', 'default')} && ${shellIs(DARK_SHELL)}`, 'palette-dark-shown');
   const darkWithJade = await renderer.evaluate(SHOWN_PALETTE);
   await assertRenderer(renderer, save('appearance.palette', 'default'), 'palette-dark-default-saved');
-  await waitFor(renderer, `window.ai7.getPreferences().then((held) => held.values['appearance.palette'] === 'default') && ${shows('dark', 'default')}`, 'palette-dark-default-shown');
+  await waitFor(renderer, `${shows('dark', 'default')} && window.ai7.getPreferences().then((held) => held.values['appearance.palette'] === 'default')`, 'palette-dark-default-shown');
   await assertRenderer(renderer, `${SHOWN_PALETTE} === ${JSON.stringify(darkWithJade)} && ${SHOWN_PALETTE} !== ${JSON.stringify(defaults)}`, 'palette-dark-unchanged-by-jade');
   await assertRenderer(renderer, save('appearance.palette', 'jade'), 'palette-jade-saved-in-dark');
   await assertRenderer(renderer, save('appearance.theme', 'light'), 'palette-light-again');
@@ -154,5 +154,5 @@ export async function paletteReachesEveryWindow({ chooser, other, waitFor, asser
   for (const [window, label] of [[chooser, 'palette-windows-jade-in-chooser'], [other, 'palette-windows-jade-in-other']]) await waitFor(window, `${shows('light', 'jade')} && ${shellIs(JADE.shell)}`, label, 30_000);
   await assertRenderer(chooser, save('appearance.palette', 'default'), 'palette-windows-default-saved');
   await assertRenderer(chooser, save('appearance.theme', 'system'), 'palette-windows-system-saved');
-  for (const [window, label] of [[chooser, 'palette-windows-default-in-chooser'], [other, 'palette-windows-default-in-other']]) await waitFor(window, `document.documentElement.dataset.palette === 'default' && !${shellIs(JADE.shell)}`, label, 30_000);
+  for (const [window, label] of [[chooser, 'palette-windows-default-in-chooser'], [other, 'palette-windows-default-in-other']]) await waitFor(window, `document.documentElement.dataset.palette === 'default' && !(${shellIs(JADE.shell)})`, label, 30_000);
 }
