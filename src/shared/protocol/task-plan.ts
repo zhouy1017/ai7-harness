@@ -346,7 +346,7 @@ export interface TaskWorkProjection {
   /** The start of the stretch under way; `null` when none is. */
   readonly workingSince: string | null;
   /** Once the Task ended: the requests it made (`null` when no Run Report recorded them) and its model label (`名称@思考强度`). */
-  readonly finished: null | { readonly requests: number | null; readonly modelLabel: string | null };
+  readonly finished: null | { readonly skillUsage?: import('./task-skill-usage.js').TaskSkillUsage; readonly requests: number | null; readonly modelLabel: string | null };
 }
 
 /** Why a Task may make more requests than `fewestRequests`, in a fixed order. */
