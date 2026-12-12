@@ -1,4 +1,3 @@
-import { posix } from 'node:path';
 import type {
   GitHubSkillPreviewView, GitHubSkillProblem, GitHubSkillRelation, SkillCompatibilityVerdict, SkillCompatibilityView, SkillLibraryEntry, SkillOriginView, SkillUseStatus,
 } from '../../shared/protocol/skill-library.js';
@@ -27,8 +26,8 @@ export function useLabel({ state, mode, scope }: SkillUseStatus): string {
 export const gitHubPage = ({ repository, directory, commit }: Pick<SkillOrigin, 'repository' | 'directory' | 'commit'>): string =>
   `https://github.com/${repository}/tree/${commit}${directory === '' ? '' : `/${directory.split('/').map(encodeURIComponent).join('/')}`}`;
 
-export function originView(origin: SkillOrigin | null, sourcePath: string): SkillOriginView {
-  if (origin === null) return { kind: 'local', label: posix.basename(sourcePath.replaceAll('\\', '/')) || '本机文件' };
+export function originView(origin: SkillOrigin | null, authored: boolean): SkillOriginView {
+  if (origin === null) return { kind: 'local', label: authored ? '本地创建' : '本机导入' };
   const { repository, directory, commit } = origin;
   return { kind: 'github', label: directory === '' ? repository : `${repository} / ${directory}`, repository, directory, commit, url: gitHubPage(origin) };
 }

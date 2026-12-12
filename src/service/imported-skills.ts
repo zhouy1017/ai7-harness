@@ -403,9 +403,12 @@ export class ImportedSkills {
     return this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'imported_skill_retirements'").get() !== undefined;
   }
 
+  isLive(skillId: string): boolean {
+    return !this.#hasRetirements() || !this.db.prepare('SELECT 1 FROM imported_skill_retirements WHERE skill_id = ?').get(skillId);
+  }
+
   requireLive(skillId: string): void {
-    requireSkill(!this.#hasRetirements() || !this.db.prepare('SELECT 1 FROM imported_skill_retirements WHERE skill_id = ?').get(skillId),
-      'SKILL_RETIRED', '这个 Skill 已删除。');
+    requireSkill(this.isLive(skillId), 'SKILL_RETIRED', '这个 Skill 已删除。');
   }
 
   constructor(readonly db: DatabaseSync) {}
@@ -419,6 +422,8 @@ export class ImportedSkills {
     const sourceKey = sourceKeyOf(acquired.sourcePath);
     const identity = this.db.prepare('SELECT * FROM imported_skills WHERE source_key = ?').get(sourceKey) as Row | undefined;
     const skillId = existing !== undefined ? String(existing.skill_id) : identity !== undefined ? String(identity.skill_id) : null;
+    if (identity) this.requireLive(String(identity.skill_id));
+    if (existing) this.requireLive(String(existing.skill_id));
     const latest = skillId === null ? undefined
       : this.db.prepare('SELECT * FROM imported_skill_revisions WHERE skill_id = ? ORDER BY ordinal DESC LIMIT 1').get(skillId) as Row | undefined;
     const identical = existing === undefined ? undefined : this.db.prepare(
@@ -436,7 +441,6 @@ export class ImportedSkills {
   /** A read: what keeping this package would meet, by its source and its exact bytes and never by the version its manifest claims. */
   standing(acquired: AcquiredSkillPackage): SkillStanding {
     const { existing, identity, skillId } = this.#placement(acquired);
-    if (skillId !== null) this.requireLive(skillId);
     if (skillId === null) return { relation: 'new', skillId, revisionId: null, selectionSequence: 0, recorded: null };
     const current = this.currentRevisionId(skillId);
     const selectionSequence = this.selectionSequence(skillId);
@@ -467,7 +471,6 @@ export class ImportedSkills {
     requireSkill(acquired.files.some(isSkillFile), 'SKILL_NOT_A_PACKAGE', '所选内容里没有 SKILL.md，不是 Skill 包；不会保留。');
     return this.transaction(() => {
       const placed = this.#placement(acquired);
-      if (placed.skillId !== null) this.requireLive(placed.skillId);
       if (placed.identity !== undefined) recordOf(placed.identity);
       if (placed.kept !== null) return this.revision(placed.kept);
       if (placed.skillId !== null && placed.latest !== undefined) {

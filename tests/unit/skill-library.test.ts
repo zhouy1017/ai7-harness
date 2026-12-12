@@ -346,3 +346,100 @@ describe('the library and the Skills a task may take (#1772 K4c)', () => {
     expect(() => decode('launchCustomAnalysis', { bookId, clientCommandId: workId, dimensionId: workId, update: null, skills: choices })).toThrow(ProtocolError);
   });
 });
+
+describe('local management through the typed bridge (#1772 K5)', () => {
+  const entries = [{ path: 'SKILL.md', text: skill('local-check', 'Synthetic check.') }];
+  const key = ({ draftId, version }: { draftId: string; version: number }) => ({ draftId, version });
+  async function review(draft: ReturnType<typeof key>, grant: GitHubSkillInstallItem['use'] = null) {
+    const shown = await call<'draft-preview'>({ action: 'draft-preview', ...key(draft), grant });
+    if ('status' in shown) throw Error(shown.message);
+    expect(JSON.stringify(shown)).not.toMatch(/sourcePath|base64|memories|selection|canonical_json|ai7-local:/u);
+    return { ...key(draft), grant, reviewDigest: shown.reviewDigest };
+  }
+
+  it('requires a reviewed version and exact permission, and admits only relative text and pinned sources', async () => {
+    for (const extra of [{ memories: [{ memoryId: randomUUID(), version: 1 }] }, { grant: ALL }, { source: { kind: 'copy', revisionId: randomUUID() } },
+      { entries: [{ path: '../SKILL.md', text: 'invalid' }] }, { path: 'private' }]) {
+      expect(() => decode('skillLibrary', { action: 'draft-start', entries, ...extra })).toThrow(ProtocolError);
+    }
+    const first = await call<'draft-start'>({ action: 'draft-start', entries });
+    const held = await review(first);
+    const second = await call<'draft-revise'>({ action: 'draft-revise', ...key(first), change: 'translate',
+      entries: [{ path: 'SKILL.md', text: skill('local-check', '合成检查。') }] });
+    expect(await call<'draft-confirm'>({ action: 'draft-confirm', ...held })).toMatchObject({ status: 'review-required' });
+    expect(await call<'draft-view'>({ action: 'draft-view', ...key(first) })).toEqual(first);
+    expect(await call<'draft-compare'>({ action: 'draft-compare', ...key(second), earlierVersion: 1 })).toMatchObject({ changes: [{ change: 'upstream' }] });
+    const third = await call<'draft-restore'>({ action: 'draft-restore', ...key(second), earlierVersion: 1 });
+    expect(third.entries).toEqual(entries);
+    expect(await call<'draft-list'>({ action: 'draft-list', query: 'local-check' })).toEqual({ drafts: [expect.objectContaining(key(third))] });
+    const grant = { ...ALL, scope: { kind: 'books', bookIds: [bookId] } } as const;
+    const reviewed = await review(third, grant);
+    expect(await call<'draft-confirm'>({ action: 'draft-confirm', ...reviewed, grant: ALL })).toMatchObject({ status: 'review-required' });
+    expect(rows()).toEqual(NOTHING);
+    expect(await call<'draft-confirm'>({ action: 'draft-confirm', ...reviewed })).toMatchObject({ status: 'confirmed', use: { state: 'active', scope: grant.scope } });
+    expect(await call<'list'>({ action: 'list', collection: 'local' })).toMatchObject({ counts: { all: 1, local: 1, pending: 0, external: 0, 'built-in': 0 },
+      skills: [{ collection: 'local', createdAt: expect.any(String), revisionCreatedAt: expect.any(String) }] });
+  });
+
+  it('blocks held confirmations and reads after retirement, preserving an independent local copy', async () => {
+    const { skillId, revisionId, reviewDigest } = await installed('checks/proofread', ALL);
+    const held = item((await previews('checks/proofread'))[0]!, ALL);
+    const copy = await call<'draft-start'>({ action: 'draft-start', source: { kind: 'copy', revisionId } });
+    const saved = await call<'draft-confirm'>({ action: 'draft-confirm', ...await review(copy) });
+    if (saved.status !== 'confirmed') throw Error(saved.message);
+    const preview = () => call<'retire-preview'>({ action: 'retire-preview', skillId });
+    const stale = await preview();
+    const edit = await call<'draft-start'>({ action: 'draft-start', source: { kind: 'edit', revisionId } });
+    const pending = await review(edit);
+    expect(await call<'retire-confirm'>({ action: 'retire-confirm', skillId, reviewDigest: stale.reviewDigest })).toMatchObject({ status: 'review-required' });
+    const shown = await preview();
+    expect(shown.drafts).toEqual([key(edit)]);
+    await call<'retire-confirm'>({ action: 'retire-confirm', skillId, reviewDigest: shown.reviewDigest });
+    expect(await refusal(install(held))).toBe('SKILL_RETIRED');
+    bridge.restart(true);
+    expect(await call<'draft-confirm'>({ action: 'draft-confirm', ...pending })).toMatchObject({ status: 'review-required' });
+    expect(await refusal(call<'inspect'>({ action: 'inspect', skillId }))).toBe('SKILL_RETIRED');
+    expect(await refusal(call<'read'>({ action: 'read', skillId, path: 'SKILL.md' }))).toBe('SKILL_RETIRED');
+    expect(await refusal(call<'opt-in'>({ action: 'opt-in', skillId, revisionId, reviewDigest, ...ALL }))).toBe('SKILL_RETIRED');
+    expect(await refusal(call<'github-check-update'>({ action: 'github-check-update', skillId, workId: randomUUID() }))).toBe('SKILL_RETIRED');
+    expect(await call<'inspect'>({ action: 'inspect', skillId: saved.skillId })).toMatchObject({ collection: 'local', use: { state: 'never' } });
+    expect(await call<'list'>({ action: 'list', collection: 'external' })).toMatchObject({ skills: [], counts: { pending: 0, external: 0, local: 1 } });
+  });
+
+  it('compares a local edit with both sources and resolves only the reviewed conflict without exposing a file locator', async () => {
+    const { skillId, revisionId } = await installed('checks/proofread', ALL);
+    const draft = await call<'draft-start'>({ action: 'draft-start', source: { kind: 'edit', revisionId } });
+    const local = await call<'draft-revise'>({ action: 'draft-revise', ...key(draft), change: 'revise',
+      entries: draft.entries.map(file => file.path === 'style.md' ? { ...file, text: 'Local.' } : file) });
+    const saved = await call<'draft-confirm'>({ action: 'draft-confirm', ...await review(local) });
+    expect(saved).toMatchObject({ status: 'confirmed', skillId, ordinal: 2, use: { state: 'revision-changed' } });
+    const incoming = acquireSkillFiles({ source: 'synthetic-private-locator', files: draft.entries.map(({ path, text }) => ({
+      path, bytes: Buffer.from(path === 'style.md' ? 'Upstream.' : text),
+    })) });
+    const candidateId = bridge.updates.keep(skillId, incoming, randomUUID()).candidate!.candidateId;
+    const shown = await call<'update-preview'>({ action: 'update-preview', candidateId });
+    if ('status' in shown) throw Error(shown.message);
+    expect(JSON.stringify(shown)).not.toContain('synthetic-private-locator');
+    expect(shown.conflicts).toEqual(['style.md']);
+    expect([shown.original, shown.local, shown.upstream].map(files => files.find(file => file.path === 'style.md')!.text)).toEqual(['体例一', 'Local.', 'Upstream.']);
+    const resolve = { action: 'update-resolve', candidateId, reviewDigest: shown.reviewDigest, acceptItems: shown.acceptItems } as const;
+    expect(await refusal(call<'update-resolve'>({ ...resolve, resolutions: [] }))).toBe('SKILL_CONFLICT_UNRESOLVED');
+    expect(await call<'update-resolve'>({ ...resolve, resolutions: [{ path: 'style.md', choice: 'local' }] })).toMatchObject({ status: 'adopted' });
+    expect(await call<'read'>({ action: 'read', skillId, path: 'style.md' })).toMatchObject({ text: 'Local.' });
+  });
+
+  it('filters retirements before both the page size and the cursor', async () => {
+    for (let i = 0; i < 23; i++) bridge.skills.keep(acquireSkillFiles({ source: 'synthetic-' + i,
+      files: [{ path: 'SKILL.md', bytes: Buffer.from(skill('test-' + i, 'Synthetic.')) }] }));
+    const ordered = bridge.db.prepare('SELECT skill_id FROM imported_skills ORDER BY skill_id DESC').all().map(row => String(row.skill_id));
+    for (const skillId of ordered.splice(1, 2)) {
+      const { reviewDigest } = await call<'retire-preview'>({ action: 'retire-preview', skillId });
+      await call<'retire-confirm'>({ action: 'retire-confirm', skillId, reviewDigest });
+    }
+    const page = await call<'list'>({ action: 'list' });
+    expect(page.counts.external).toBe(21);
+    expect(page.skills.map(row => row.skillId)).toEqual(ordered.slice(0, 20));
+    expect(page.nextBefore).toBe(ordered[19]);
+    expect(await call<'list'>({ action: 'list', before: page.nextBefore! })).toMatchObject({ skills: [{ skillId: ordered[20] }], nextBefore: null });
+  });
+});

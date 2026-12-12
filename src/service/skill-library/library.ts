@@ -6,7 +6,8 @@ import { BASELINE_ANALYSIS_KIND, reviewCategoryKindId, type ImportedSkillRevisio
 import type { LaunchBinding } from '../analysis/baseline-analysis-types.js';
 import { previewTaskSkills, TASK_SKILL_LIMIT, taskSkillsPermitted, WHOLE_BOOK_TYPOS_TAKES_NONE, type PlannedSkillTask } from '../analysis/task-skills.js';
 import { ImportedSkillExecution, type SkillUsePreview } from '../imported-skill-execution.js';
-import { ImportedSkills, requireSkill } from '../imported-skills.js';
+import { manageSkill } from './management.js';
+import { CURRENT_SKILL_SQL, ImportedSkills, requireSkill } from '../imported-skills.js';
 import type { GitHubSkillReader } from '../skill-github/index.js';
 import { GitHubSkillInstallations, type GitHubSkillDiscovery, type GitHubStep } from './github.js';
 import { compatibilityView, gitHubProblem, needsReview, originView, usable, useLabel, verdictLabel } from './views.js';
@@ -20,6 +21,20 @@ export interface SkillLibraryHost {
   launch(): LaunchBinding;
 }
 interface Work { readonly workId: string; readonly cancellation: AbortController; settle: (() => Output) | null }
+
+// A local identity starts with a confirmed draft. Editing an external identity preserves its first revision.
+const LOCAL_IDENTITY = `EXISTS (SELECT 1 FROM imported_skill_revisions v WHERE v.skill_id = imported_skills.skill_id
+  AND v.ordinal = 1 AND json_type(v.canonical_json, '$.draftId') = 'text')`;
+
+function libraryCounts(db: DatabaseSync): SkillLibraryPage['counts'] {
+  const totals = db.prepare(`SELECT count(*) AS total, count(*) FILTER (WHERE ${LOCAL_IDENTITY}) AS local
+    FROM imported_skills WHERE ${CURRENT_SKILL_SQL}`).get()!;
+  const pending = db.prepare(`SELECT count(*) AS n FROM imported_skill_drafts d WHERE state = 'pending'
+    AND version = (SELECT max(version) FROM imported_skill_drafts WHERE draft_id = d.draft_id)`).get()!;
+  const all = Number(totals.total);
+  const local = Number(totals.local);
+  return { all, local, external: all - local, 'built-in': 0, pending: Number(pending.n) };
+}
 
 const PAGE = 20;
 /** One page looks at no more Skills than this before it answers with what it has and a place to go on from. */
@@ -56,6 +71,7 @@ export class SkillLibrary {
         case 'github-install': return this.#start(command.workId, (github, signal) => github.install(command, signal));
         case 'github-wait': return this.#wait(command.workId);
         case 'cancel': return this.#cancel(command.workId);
+        default: return manageSkill(this.#host.authority, command);
       }
     });
   }
@@ -99,18 +115,21 @@ export class SkillLibrary {
   }
 
   #entry({ skillId, revisionId, compatibility, origin, status }: SkillUsePreview, revision: ImportedSkillRevisionProjection): SkillLibraryEntry {
+    const identity = this.#host.authority.prepare(`SELECT created_at, ${LOCAL_IDENTITY} AS authored FROM imported_skills WHERE skill_id = ?`).get(skillId)!;
+    const authored = identity.authored === 1;
     return {
-      skillId, revisionId, name: revision.name, description: compatibility.description, origin: originView(origin, revision.sourcePath), verdict: compatibility.verdict,
+      collection: authored ? 'local' : 'external', createdAt: String(identity.created_at), revisionCreatedAt: revision.createdAt,
+      skillId, revisionId, name: revision.name, description: compatibility.description, origin: originView(origin, authored), verdict: compatibility.verdict,
       verdictLabel: verdictLabel(compatibility.verdict), use: status, useLabel: useLabel(status), manualOnly: compatibility.manualOnly, openUpdates: this.#openUpdates(skillId, revisionId),
     };
   }
 
-  #list({ filter = 'all', query = '', bookId, before }: SkillLibraryActions['list']['input']): SkillLibraryPage {
+  #list({ collection = 'all', filter = 'all', query = '', bookId, before }: SkillLibraryActions['list']['input']): SkillLibraryPage {
     const use = this.#use();
     const words = query.trim().toLowerCase();
     const matches = (entry: SkillLibraryEntry): boolean => {
       const { state, scope } = entry.use;
-      return (filter === 'all' || (filter === 'in-use' && state === 'active') || (filter === 'not-in-use' && state !== 'active') ||
+      return (collection === 'all' || collection === entry.collection) && (filter === 'all' || (filter === 'in-use' && state === 'active') || (filter === 'not-in-use' && state !== 'active') ||
           (filter === 'needs-review' && needsReview(entry)) || (filter === 'unusable' && !usable(entry.verdict))) &&
         `${entry.name} ${entry.description} ${entry.origin.label}`.toLowerCase().includes(words) &&
         (bookId === undefined || (state === 'active' && (scope?.kind === 'all-books' || scope?.bookIds.includes(bookId) === true)));
@@ -118,7 +137,7 @@ export class SkillLibrary {
     const skills: SkillLibraryEntry[] = [];
     let last = before ?? null;
     let more = false;
-    const rows = this.#host.authority.prepare('SELECT skill_id FROM imported_skills WHERE (? IS NULL OR skill_id < ?) ORDER BY skill_id DESC LIMIT ?').all(last, last, MAX_SCANNED + 1);
+    const rows = this.#host.authority.prepare(`SELECT skill_id FROM imported_skills WHERE ${CURRENT_SKILL_SQL} AND (? IS NULL OR skill_id < ?) ORDER BY skill_id DESC LIMIT ?`).all(last, last, MAX_SCANNED + 1);
     for (const [index, row] of rows.entries()) {
       more = skills.length === PAGE || index === MAX_SCANNED;
       if (more) break;
@@ -128,7 +147,8 @@ export class SkillLibrary {
       if (matches(entry)) skills.push(entry);
     }
     const available = this.#github !== null;
-    return { skills, nextBefore: more ? last : null, github: { available, message: available ? null : gitHubProblem('unavailable').message } };
+    const counts = libraryCounts(this.#host.authority);
+    return { counts, skills, nextBefore: more ? last : null, github: { available, message: available ? null : gitHubProblem('unavailable').message } };
   }
 
   #detail(skillId: string): SkillDetail {
@@ -167,7 +187,7 @@ export class SkillLibrary {
       return { available: false, message: unconfigured ? '还没有配置模型服务。在设置里配置后，读稿和审阅任务就可以使用 Skill。' : '这项任务不能使用 Skill。', skills: [], limit: TASK_SKILL_LIMIT };
     }
     const use = this.#use();
-    const rows = authority.prepare(`SELECT skill_id FROM imported_skill_execution_events e WHERE action = 'grant'
+    const rows = authority.prepare(`SELECT skill_id FROM imported_skill_execution_events e WHERE action = 'grant' AND NOT EXISTS (SELECT 1 FROM imported_skill_retirements r WHERE r.skill_id = e.skill_id)
       AND sequence = (SELECT max(sequence) FROM imported_skill_execution_events WHERE skill_id = e.skill_id) ORDER BY recorded_at DESC, skill_id LIMIT 512`).all();
     const skills = rows.flatMap((row): TaskSkillOptions['skills'][number][] => {
       const { skillId, revisionId, status, compatibility } = use.preview(String(row.skill_id));

@@ -223,6 +223,7 @@ export class ImportedSkillUpdates {
     const rows = this.db.prepare('SELECT * FROM imported_skill_update_candidates WHERE candidate_id = ? ORDER BY sequence').all(candidateId) as Row[];
     requireSkill(rows.length > 0, 'IMPORTED_SKILL_UPDATE_NOT_FOUND', '这个更新候选不存在。');
     const created = rows[0]!;
+    this.skills.requireLive(String(created.skill_id));
     const data = recordOf(created);
     requireSkill(data.schema === CREATED && data.candidateId === candidateId && data.skillId === created.skill_id && data.fromSnapshotId === created.from_snapshot_id &&
       data.toSnapshotId === created.to_snapshot_id && data.baseRevisionId === created.base_revision_id && data.disposition === created.disposition && created.event === 'created',
@@ -344,6 +345,7 @@ export class ImportedSkillUpdates {
   /** The Artifact Update Rule of one Skill: its confirmation line, whether it is active, and every creation and revocation. A read. */
   rule(skillId: string): ImportedSkillUpdateRuleProjection {
     requireSkill(typeof skillId === 'string' && UUID_PATTERN.test(skillId), 'IMPORTED_SKILL_INVALID', 'Skill 标识无效。');
+    this.skills.requireLive(skillId);
     const rows = this.db.prepare('SELECT * FROM imported_skill_update_rules WHERE skill_id = ? ORDER BY sequence').all(skillId) as Row[];
     const history = rows.map((row) => {
       const data = recordOf(row);
