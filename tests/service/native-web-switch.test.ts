@@ -5,6 +5,7 @@ import { armPerTicketHostAdmission } from '../../src/shared/network-denial.js';
 import type { ServiceOperationMap } from '../../src/shared/protocol.js';
 import type { NativeWebAbility, NativeWebSwitchResult, RunReportNativeWebProjection } from '../../src/shared/protocol/native-web.js';
 import { claimText, claudeAnswer, claudeRead, claudeSearch, claudeText, NativeWebBook, ordinaryAnswer, PAGE, type SettledReview } from '../support/native-web-suite.js';
+import { importSample1Book } from '../support/sample1-baseline.js';
 import { finalizeAsJ11 } from '../support/readers-report.js';
 
 // #1771 W3 (ADR 0110 §3): after a failure only the editor sends an ability elsewhere, under a fresh plan. The real store, plan,
@@ -175,6 +176,27 @@ it('names for each writing type the Run of its own result, whatever type was wri
   expect(types.filter((type) => type.drafted !== null).map((type) => [type.typeId, type.drafted!.nativeWebRunRecordId]).sort()).toEqual([['marketing-points', points], ['promotion-article', article]]);
   expectReplaced(article);
   expect(inspect({ runRecordId: points }).offers).toMatchObject([{ ability: 'search', starts: { task: 'writing' } }]);
+});
+
+it('keeps the Run of an opened writing draft on its document after a different Task', async () => {
+  await resultsWithFailedSearch();
+  const { store, bookId } = book, article = await book.write('promotion-article');
+  const drafted = store.inspectWritingTask(bookId).types.find((type) => type.typeId === 'promotion-article')!.drafted!;
+  const { document } = store.createWritingDraft(bookId, drafted.revisionId);
+  expect(document.nativeWebRunRecordId).toBe(article);
+  const manual = (await store.createProductionDocument({ bookId, typeId: 'promotion-article', sourceVersionId: null })).document!;
+  const points = await book.write('marketing-points');
+  expect(store.inspectWritingTask(bookId).task).toMatchObject({ nativeWebRunRecordId: points });
+
+  const listed = (of: string) => new Map(store.inspectProductionDocuments(of).types.flatMap((type) => type.documents).map((entry) => [entry.documentId, entry]));
+  expect(listed(bookId).get(document.documentId)!.nativeWebRunRecordId).toBe(article);
+  expect(listed(bookId).get(manual.documentId)).not.toHaveProperty('nativeWebRunRecordId');
+  expectReplaced(article);
+  // Another Book lists no such document and may not read this one's Run.
+  const other = await importSample1Book(store, book.roots.codeRoot, '另一本书');
+  await store.createProductionDocument({ bookId: other.bookId, typeId: 'promotion-article', sourceVersionId: null });
+  expect([...listed(other.bookId).values()].map((entry) => 'nativeWebRunRecordId' in entry)).toEqual([false]);
+  expect(() => inspectNativeWebSwitch(host(), { bookId: other.bookId, runRecordId: article })).toThrow('它不属于这本书');
 });
 
 it('offers nothing for a search that worked, found nothing or was never used', async () => {

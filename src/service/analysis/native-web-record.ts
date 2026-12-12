@@ -48,8 +48,8 @@ export function overallState(states: ReadonlyArray<NativeWebAbilityState>): Nati
   return has('failed') ? 'failed' : has('unfinished') ? 'unfinished' : has('worked') ? 'worked' : has('no-results') ? 'no-results' : 'not-called';
 }
 
-const toldBy = (db: DatabaseSync, runs: string, id: string): NativeWebRunReference => {
-  const row = db.prepare(`SELECT o.run_record_id FROM analysis_task_outcomes o WHERE o.run_record_id = (${runs}) AND json_type(o.canonical_json, '$.report.nativeWeb') = 'object'`).get(id);
+const toldBy = (db: DatabaseSync, runs: string, ...ids: string[]): NativeWebRunReference => {
+  const row = db.prepare(`SELECT o.run_record_id FROM analysis_task_outcomes o WHERE o.run_record_id = (${runs}) AND json_type(o.canonical_json, '$.report.nativeWeb') = 'object'`).get(...ids);
   return row === undefined ? {} : { nativeWebRunRecordId: String(row.run_record_id) };
 };
 /** The Task's latest Run, when its sealed report tells of the model's own web tools. The account itself is read on its own. */
@@ -58,6 +58,9 @@ export const nativeWebRunOfTask = (db: DatabaseSync, taskIntentId: string): Nati
 /** The same for one result: the Run that produced exactly this revision. */
 export const nativeWebRunOfRevision = (db: DatabaseSync, revisionId: string): NativeWebRunReference =>
   toldBy(db, 'SELECT run_record_id FROM analysis_result_set_revisions WHERE revision_id = ?', revisionId);
+/** The same for the Book's document one writing result became, however many Tasks came after it. */
+export const nativeWebRunOfDraft = (db: DatabaseSync, bookId: string, documentId: string): NativeWebRunReference =>
+  toldBy(db, 'SELECT r.run_record_id FROM writing_drafts d JOIN analysis_result_set_revisions r ON r.revision_id = d.analysis_revision_id WHERE d.document_id = ? AND d.book_id = ?', documentId, bookId);
 
 /** The Run Report's account of the model's own web tools, read back from the turns the Run recorded, a resumed Run's earlier ones included. */
 export function readNativeWebReport(db: DatabaseSync, input: { readonly runRecordId: string; readonly choice: WebAccessChoice; readonly route: string; readonly model: string }): RunReportNativeWebProjection {
