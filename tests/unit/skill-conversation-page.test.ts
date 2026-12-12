@@ -58,11 +58,14 @@ beforeEach(async () => {
 afterEach(() => { uninstall(); owner.dispose(); bridge.close(); setTechnicalLayerVisible(false); });
 
 const turn = (): Promise<void> => new Promise((resolve) => { setImmediate(resolve); });
+/** What is already under way on the page has been drawn; a request held open stays open. */
+async function quiet(): Promise<void> { for (let turns = 0; turns < 12; turns += 1) await turn(); }
 /** Nothing is being read or waited for any more and what it answered is on screen. */
 async function settled(): Promise<void> {
-  for (let quiet = 0; quiet < 12; quiet += 1) await turn();
-  for (let waited = 0; waited < 500 && root.querySelector('[data-skill-conversation-working="true"], [data-skill-install-working="true"]') !== null; waited += 1) await turn();
-  for (let quiet = 0; quiet < 12; quiet += 1) await turn();
+  await quiet();
+  // Bounded by the clock, not by turns: a busy machine takes any number of turns to answer.
+  for (const until = Date.now() + 20_000; Date.now() < until && root.querySelector('[data-skill-conversation-working="true"], [data-skill-install-working="true"]') !== null;) await turn();
+  await quiet();
 }
 const one = (selector: string): MiniElement => { const found = root.querySelector(selector); expect(found, selector).not.toBeNull(); return found!; };
 const words = (selector: string): string => root.querySelector(selector)?.textContent ?? '';
@@ -238,7 +241,7 @@ describe('an answer that did not become a draft', () => {
     await say('新写一个核对参考文献格式的技能');
     const send = one(talk('send'));
     send.click(); send.click();
-    await entered.promise; await settled();
+    await entered.promise; await quiet();
     expect(one('[data-skill-conversation-field="text"]').disabled).toBe(true);
     const stop = one(talk('cancel'));
     stop.click(); stop.click();
