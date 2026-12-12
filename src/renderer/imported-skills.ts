@@ -10,15 +10,16 @@ import {
   IMPORTED_SKILL_HISTORY_NOT_RESTORED, IMPORTED_SKILL_RULE_CREATE_LABEL, IMPORTED_SKILL_RULE_HEADING, IMPORTED_SKILL_RULE_INACTIVE,
   IMPORTED_SKILL_RULE_REVOKE_LABEL, IMPORTED_SKILL_RULE_SCOPE, IMPORTED_SKILL_UPDATE_ACCEPT_LABEL, IMPORTED_SKILL_UPDATE_ACTIONS, IMPORTED_SKILL_UPDATE_BOUNDARY,
   IMPORTED_SKILL_UPDATE_CHECK_DIRECTORY_LABEL, IMPORTED_SKILL_UPDATE_CHECK_LABEL, IMPORTED_SKILL_UPDATE_CONFLICT_NOTE, IMPORTED_SKILL_UPDATE_HEADING,
-  IMPORTED_SKILL_UPDATE_HEADINGS, IMPORTED_SKILL_UPDATE_NONE, IMPORTED_SKILL_UPDATE_NOT_ENABLED, IMPORTED_SKILL_UPDATE_STATUS, IMPORTED_SKILL_UPDATE_UPSTREAM_LABEL,
+  IMPORTED_SKILL_UPDATE_HEADINGS, IMPORTED_SKILL_UPDATE_NONE, IMPORTED_SKILL_UPDATE_NOT_ENABLED, IMPORTED_SKILL_UPDATE_STATUS,
 } from './imported-skill-labels.js';
+import { openSkillUpdateMerge, type SkillUpdateMerge } from './skill-update-merge.js';
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (tag === 'button') node.className = `${node.className} btn`.trim(); return node;
 }
 interface Options {
   readonly root: HTMLElement;
-  readonly api: Pick<RendererApi, 'inspectImportedSkills' | 'checkImportedSkillUpdate' | 'inspectImportedSkillUpdate' | 'adoptImportedSkillUpdate' | 'dismissImportedSkillUpdate'
+  readonly api: Pick<RendererApi, 'inspectImportedSkills' | 'checkImportedSkillUpdate' | 'inspectImportedSkillUpdate' | 'skillLibrary' | 'dismissImportedSkillUpdate'
     | 'createImportedSkillUpdateRule' | 'revokeImportedSkillUpdateRule' | 'rollbackImportedSkill'>;
   setStatus(text: string, tone?: 'busy' | 'success' | 'error'): void;
   errorMessage(error: unknown, fallback: string): string;
@@ -29,13 +30,14 @@ interface Options {
  * 技能库's 版本与更新 for one Skill (Issue #89; ADR 0090 §3; moved under 知识库 › 技能库 by Issue #1772): an update is read from a local
  * file, kept as an inert candidate, and adopted only by the editor's own reviewed act (or, for a clean one, the Skill's own rule);
  * every version stays on record with a way back. Adopting or returning never restores a use: that is confirmed again on the page.
+ * An open candidate is adopted file by file over its reviewed three-way reading (`openSkillUpdateMerge`, K5).
  */
 export function mountSkillVersions({ root, api, setStatus, errorMessage, changed }: Options): { load(revisionId: string): Promise<void> } {
   let projection: ImportedSkillsProjection = { skills: [], revision: null, nextBefore: null, history: [], candidates: [], rule: null };
   let updateCheck: ImportedSkillUpdateCheckProjection | null = null;
   let candidate: ImportedSkillUpdateCandidateProjection | null = null;
   let viewed: ImportedSkillRevisionProjection | null = null;
-  let upstream = new Set<string>();
+  let merge: SkillUpdateMerge | null = null;
   let busy = false;
   const button = (text: string, action: string, run: () => Promise<string | null | void>): HTMLButtonElement => {
     const node = el('button', text); node.type = 'button'; node.className = 'btn ' + ('quiet'); node.dataset['skillAction'] = action;
@@ -57,7 +59,7 @@ export function mountSkillVersions({ root, api, setStatus, errorMessage, changed
     if (!root.isConnected) return;
     projection = next;
     // What was open about another Skill's update does not follow the editor to this one.
-    if (candidate !== null && next.revision !== null && candidate.skillId !== next.revision.skillId) { candidate = null; updateCheck = null; }
+    if (candidate !== null && next.revision !== null && candidate.skillId !== next.revision.skillId) { candidate = null; merge = null; updateCheck = null; }
   }
   /** After a change of this Skill's versions: its records here, then the page's own reading of it. */
   async function refresh(revisionId: string | null): Promise<void> {
@@ -69,9 +71,13 @@ export function mountSkillVersions({ root, api, setStatus, errorMessage, changed
     viewed = (await api.inspectImportedSkills({ revisionId, before: null })).revision;
     return null;
   }
+  /** A candidate that can still be adopted is shown with its reviewed reading, read before the card is drawn. */
+  async function show(read: ImportedSkillUpdateCandidateProjection): Promise<void> {
+    const reading = read.status === 'open' && !read.stale ? await openSkillUpdateMerge({ api, candidateId: read.candidateId, rerender: () => { if (root.isConnected) render(); } }) : null;
+    candidate = read; merge = reading;
+  }
   async function openCandidate(candidateId: string): Promise<null> {
-    candidate = await api.inspectImportedSkillUpdate({ candidateId });
-    upstream = new Set();
+    await show(await api.inspectImportedSkillUpdate({ candidateId }));
     return null;
   }
   /** Keep a newer update the moment it is read (Issue #1410 item 27): it stays an inert candidate until adopted. */
@@ -79,7 +85,7 @@ export function mountSkillVersions({ root, api, setStatus, errorMessage, changed
     const kept = await api.checkImportedSkillUpdate({ skillId: read.skillId, keep: read.acquisition.acquisitionId });
     updateCheck = null;
     if (kept?.candidate == null || !root.isConnected) return IMPORTED_SKILL_UPDATE_STATUS.discarded;
-    candidate = kept.candidate; upstream = new Set();
+    await show(kept.candidate);
     await refresh(kept.candidate.adoptedRevisionId ?? projection.revision?.revisionId ?? null);
     return kept.candidate.status === 'adopted' ? IMPORTED_SKILL_UPDATE_STATUS.keptAdopted : IMPORTED_SKILL_UPDATE_STATUS.keptOpen;
   }
@@ -116,12 +122,7 @@ export function mountSkillVersions({ root, api, setStatus, errorMessage, changed
     for (const file of read.files) {
       const item = el('li'); item.dataset['skillFile'] = file.path; item.dataset['skillFileChange'] = file.change;
       item.append(el('span', importedSkillUpdateFileLine(file.path, file.change)));
-      if (file.change === 'conflict' && read.status === 'open' && !read.stale) {
-        const label = el('label'); const box = el('input'); box.type = 'checkbox'; box.dataset['skillField'] = 'upstream'; box.dataset['skillPath'] = file.path;
-        box.checked = upstream.has(file.path); box.disabled = busy;
-        box.addEventListener('change', () => { if (box.checked) upstream.add(file.path); else upstream.delete(file.path); });
-        label.append(box, ` ${IMPORTED_SKILL_UPDATE_UPSTREAM_LABEL}`); item.append(label);
-      }
+      if (merge !== null) item.append(...merge.fileNodes(file, busy));
       files.append(item);
     }
     panel.append(el('h5', IMPORTED_SKILL_UPDATE_HEADINGS.perFile), files);
@@ -134,20 +135,26 @@ export function mountSkillVersions({ root, api, setStatus, errorMessage, changed
     }
     if (read.conflicts.length > 0) panel.append(el('p', IMPORTED_SKILL_UPDATE_CONFLICT_NOTE));
     panel.append(el('p', importedSkillUpdateStatusLine(read)), el('p', IMPORTED_SKILL_UPDATE_NOT_ENABLED));
+    const reading = merge;
+    const notice = reading?.notice() ?? null;
+    if (notice !== null) panel.append(notice);
     if (read.status === 'open' && !read.stale) {
-      // The items above are what 采用 accepts (Issue #1410 item 27): said beside it, never a box to tick first.
-      if (read.acceptItems.length > 0) panel.append(el('p', IMPORTED_SKILL_UPDATE_ACCEPT_LABEL));
-      const adopt = button(IMPORTED_SKILL_UPDATE_ACTIONS.adopt, 'adopt', async () => {
-        const next = await api.adoptImportedSkillUpdate({
-          candidateId: read.candidateId, reviewDigest: read.reviewDigest, acceptItems: read.acceptItems, upstreamPaths: read.conflicts.filter((path) => upstream.has(path)),
-        });
-        candidate = next; upstream = new Set();
-        await refresh(next.adoptedRevisionId ?? revision.revisionId);
-        return IMPORTED_SKILL_UPDATE_STATUS.adopted;
-      });
-      panel.append(adopt, button(IMPORTED_SKILL_UPDATE_ACTIONS.dismiss, 'dismiss', async () => { candidate = await api.dismissImportedSkillUpdate({ candidateId: read.candidateId }); await refresh(revision.revisionId); return IMPORTED_SKILL_UPDATE_STATUS.dismissed; }));
+      if (reading?.open === true) {
+        // The items above are what 采用 accepts (Issue #1410 item 27): said beside it, never a box to tick first.
+        if (reading.acceptItems.length > 0) panel.append(el('p', IMPORTED_SKILL_UPDATE_ACCEPT_LABEL));
+        panel.append(button(IMPORTED_SKILL_UPDATE_ACTIONS.adopt, 'adopt', async () => {
+          const adopted = await reading.adopt();
+          // Adopted or not, the candidate is read again: it may have been settled or left behind elsewhere, which the reading then says.
+          candidate = await api.inspectImportedSkillUpdate({ candidateId: read.candidateId });
+          if (adopted === null) return null;
+          merge = null;
+          await refresh(adopted.revisionId);
+          return IMPORTED_SKILL_UPDATE_STATUS.adopted;
+        }));
+      }
+      panel.append(button(IMPORTED_SKILL_UPDATE_ACTIONS.dismiss, 'dismiss', async () => { await show(await api.dismissImportedSkillUpdate({ candidateId: read.candidateId })); await refresh(revision.revisionId); return IMPORTED_SKILL_UPDATE_STATUS.dismissed; }));
     }
-    panel.append(button(IMPORTED_SKILL_UPDATE_ACTIONS.close, 'close-candidate', async () => { candidate = null; return null; }));
+    panel.append(button(IMPORTED_SKILL_UPDATE_ACTIONS.close, 'close-candidate', async () => { candidate = null; merge = null; return null; }));
     return panel;
   }
   /** REUSE-034: one revocable rule per Skill, created with its confirmation line. */

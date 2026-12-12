@@ -2,19 +2,22 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   ImportedSkillAcquisitionProjection, ImportedSkillHistoryEntry, ImportedSkillRevisionProjection, ImportedSkillsProjection, ImportedSkillUpdateCandidateProjection,
-  ImportedSkillUpdateCheckProjection, ImportedSkillUpdateRuleProjection, RendererApi,
+  ImportedSkillUpdateCheckProjection, ImportedSkillUpdateRuleProjection, RendererApi, SkillUpdateReview,
 } from '../../src/shared/protocol.js';
 import { mountSkillVersions } from '../../src/renderer/imported-skills.js';
 import {
   IMPORTED_SKILL_RULE_CREATE_LABEL, IMPORTED_SKILL_UPDATE_ACCEPT_LABEL, IMPORTED_SKILL_UPDATE_CHECK_LABEL, IMPORTED_SKILL_UPDATE_DISPOSITION_LABELS, importedSkillHistoryLine,
 } from '../../src/renderer/imported-skill-labels.js';
+import { SKILL_MERGE_UNRESOLVED } from '../../src/renderer/skill-management-labels.js';
 import { installMiniDom, miniDocument, type MiniElement } from '../support/mini-dom.js';
 import { collectTechnicalDisclosures, setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
 import { expectNoTechnicalText } from '../support/technical-layer-scan.js';
 
 // Unit (L1) suite for a Skill's 版本与更新 under 知识库 › 技能库 (Issue #89; ADR 0090 §3; Issue #1772) on a minimal DOM: what 检查更新 discloses before keeping,
-// the candidate's three-way report and per-file 以上游为准 choices, an adoption of a candidate that is not clean waiting for the
-// editor's confirmation, the rule waiting for its confirmation line, and 回到此版本 offered on every revision but the current one.
+// the candidate's three-way report and the side the editor picks for each conflicting file (K5), an adoption of a candidate that is
+// not clean waiting for the editor's confirmation, the rule waiting for its confirmation line, and 回到此版本 offered on every
+// revision but the current one. The reviewed reading (`update-preview`) is a typed stand-in here; the real one is read in
+// `skill-management-page.test.ts`.
 
 const SKILL = randomUUID();
 const [FIRST, SECOND] = [randomUUID(), randomUUID()];
@@ -47,6 +50,15 @@ function candidate(disposition: ImportedSkillUpdateCandidateProjection['disposit
     acceptItems: disposition === 'clean' ? [] : conflict ? ['文件冲突：SKILL.md'] : ['新增资源类别：scripts/'], reviewDigest: '8'.repeat(64), ...over,
   };
 }
+const READING = '7'.repeat(64);
+/** `skillLibrary` as far as this card uses it: the reviewed reading of `read`, and `resolved` for the adoption. */
+function library(read: ImportedSkillUpdateCandidateProjection, resolved: unknown = { status: 'adopted', revisionId: randomUUID() }) {
+  const side = (text: string) => [{ path: 'SKILL.md', text }];
+  const reading: SkillUpdateReview = {
+    skillId: read.skillId, revisionId: SECOND, original: side('原文'), local: side('本地'), upstream: side('上游'), changes: read.files, conflicts: read.conflicts, acceptItems: read.acceptItems, reviewDigest: READING,
+  };
+  return vi.fn(async (command: { action: string }) => command.action === 'update-preview' ? reading : resolved);
+}
 const rule = (active: boolean): ImportedSkillUpdateRuleProjection => ({ active, ruleId: active ? randomUUID() : null, confirmation: CONFIRMATION, since: active ? '2026-10-17T08:30:00.000Z' : null, history: active ? [{ action: 'create', recordedAt: '2026-10-17T08:30:00.000Z' }] : [] });
 
 let uninstall: () => void;
@@ -71,7 +83,7 @@ async function mount(page: Partial<ImportedSkillsProjection>, api: Record<string
   };
   const calls: Array<[string, unknown]> = [];
   const wrapped = new Proxy({
-    inspectImportedSkills: async () => projection, listBooks: async () => ({ items: [], nextCursor: null }), ...api,
+    inspectImportedSkills: async () => projection, listBooks: async () => ({ items: [], nextCursor: null }), skillLibrary: library(candidate('clean')), ...api,
   } as Record<string, unknown>, { get: (target, key: string) => typeof target[key] === 'function' ? async (input: unknown) => { calls.push([key, input]); return (target[key] as (value: unknown) => unknown)(input); } : target[key] });
   const statuses: string[] = [];
   const changed = vi.fn();
@@ -168,24 +180,25 @@ describe('the foreign Skill card: a candidate and its adoption (REUSE-033)', () 
     incomingName: read.incomingName, incomingSourceRevision: read.incomingSourceRevision, createdAt: read.createdAt,
   });
 
-  it('adopts a clean candidate in one act, with nothing to name back, and says the new version does not carry the earlier use over', async () => {
+  it('adopts a clean candidate in one act over its reviewed reading, and says the new version does not carry the earlier use over', async () => {
     const clean = candidate('clean');
     const adopted = candidate('clean', { status: 'adopted', adoptedBy: 'editor', adoptedRevisionId: randomUUID() });
-    const adopt = vi.fn(async () => adopted);
-    await mount({ candidates: [summary(clean)] }, { inspectImportedSkillUpdate: async () => clean, adoptImportedSkillUpdate: adopt });
+    const skills = library(clean);
+    await mount({ candidates: [summary(clean)] }, { inspectImportedSkillUpdate: vi.fn().mockResolvedValueOnce(clean).mockResolvedValue(adopted), skillLibrary: skills });
     await click('open-candidate');
     expect(text('[data-skill-candidate]')).toContain('三方对照');
     expect(text('[data-skill-candidate]')).toContain('不会沿用原来的启用');
     expect(root.querySelector('[data-skill-field="accept"]')).toBeNull();
     expect(button('adopt')?.disabled).toBe(false);
     await click('adopt');
-    expect(adopt).toHaveBeenCalledWith({ candidateId: CANDIDATE, reviewDigest: '8'.repeat(64), acceptItems: [], upstreamPaths: [] });
+    expect(skills).toHaveBeenLastCalledWith({ action: 'update-resolve', candidateId: CANDIDATE, reviewDigest: READING, acceptItems: [], resolutions: [] });
+    expect(root.querySelector('[data-skill-candidate]')?.dataset['skillCandidateStatus']).toBe('adopted');
   });
 
   it('lists each file with its change and says what 采纳 accepts on a candidate that is not clean, with no box to tick first', async () => {
     const risky = candidate('authority-change');
-    const adopt = vi.fn(async () => ({ ...risky, status: 'adopted' as const, adoptedBy: 'editor' as const, adoptedRevisionId: randomUUID() }));
-    await mount({ candidates: [summary(risky)] }, { inspectImportedSkillUpdate: async () => risky, adoptImportedSkillUpdate: adopt });
+    const skills = library(risky);
+    await mount({ candidates: [summary(risky)] }, { inspectImportedSkillUpdate: async () => risky, skillLibrary: skills });
     await click('open-candidate');
     expect(text('[data-skill-candidate]')).toContain(IMPORTED_SKILL_UPDATE_DISPOSITION_LABELS['authority-change']);
     expect(text('[data-skill-candidate]')).toContain('新增资源类别：scripts/');
@@ -195,27 +208,25 @@ describe('the foreign Skill card: a candidate and its adoption (REUSE-033)', () 
     expect(text('[data-skill-candidate]')).toContain(IMPORTED_SKILL_UPDATE_ACCEPT_LABEL);
     expect(button('adopt')?.disabled).toBe(false);
     await click('adopt');
-    expect(adopt).toHaveBeenCalledWith({ candidateId: CANDIDATE, reviewDigest: '8'.repeat(64), acceptItems: ['新增资源类别：scripts/'], upstreamPaths: [] });
+    expect(skills).toHaveBeenLastCalledWith({ action: 'update-resolve', candidateId: CANDIDATE, reviewDigest: READING, acceptItems: ['新增资源类别：scripts/'], resolutions: [] });
   });
 
-  it('keeps the local derivation of a conflicting file unless 以上游为准 is ticked for that file', async () => {
+  it('gives a conflicting file no side until the editor picks one, shows its three texts, and adopts with exactly that choice', async () => {
     const conflict = candidate('conflict');
-    const adopt = vi.fn(async () => ({ ...conflict, status: 'adopted' as const, adoptedBy: 'editor' as const, adoptedRevisionId: randomUUID() }));
-    await mount({ candidates: [summary(conflict)] }, { inspectImportedSkillUpdate: async () => conflict, adoptImportedSkillUpdate: adopt });
+    const skills = library(conflict);
+    await mount({ candidates: [summary(conflict)] }, { inspectImportedSkillUpdate: async () => conflict, skillLibrary: skills });
     await click('open-candidate');
-    expect(text('[data-skill-candidate]')).toContain('冲突的文件默认保留你本地的版本');
-    const tick = (name: string): void => {
-      const box = root.querySelector(`[data-skill-field="${name}"]`)!;
-      box.checked = !box.checked;
-      box.dispatchEvent({ type: 'change', bubbles: true });
-    };
+    expect(text('[data-skill-candidate]')).toContain('不会自动合并，也不替你选');
+    expect(root.querySelectorAll('[data-skill-merge-choice]').map((radio) => [radio.dataset['skillMergeChoice'], radio.checked])).toEqual([['local', false], ['upstream', false]]);
     await click('adopt');
-    expect(adopt).toHaveBeenLastCalledWith(expect.objectContaining({ acceptItems: ['文件冲突：SKILL.md'], upstreamPaths: [] }));
-    await click('open-candidate');
-    tick('upstream');
-    await flush();
+    expect(text('[data-skill-merge-notice]')).toBe(SKILL_MERGE_UNRESOLVED);
+    expect(skills.mock.calls.map(([command]) => command.action)).toEqual(['update-preview']);
+    await click('merge-texts', '[data-skill-file="SKILL.md"]');
+    expect(root.querySelectorAll('[data-skill-merge-texts="SKILL.md"] pre').map((side) => side.textContent)).toEqual(['原文', '本地', '上游']);
+    const upstream = root.querySelector('[data-skill-merge-choice="upstream"]')!;
+    upstream.checked = true; upstream.dispatchEvent({ type: 'change', bubbles: true });
     await click('adopt');
-    expect(adopt).toHaveBeenLastCalledWith(expect.objectContaining({ acceptItems: ['文件冲突：SKILL.md'], upstreamPaths: ['SKILL.md'] }));
+    expect(skills).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'update-resolve', acceptItems: ['文件冲突：SKILL.md'], resolutions: [{ path: 'SKILL.md', choice: 'upstream' }] }));
   });
 
   it('offers neither adoption nor a choice on a stale, adopted or dismissed candidate, and dismisses with a record kept', async () => {

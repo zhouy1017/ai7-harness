@@ -12,7 +12,8 @@ export const SKILL_LIBRARY_STATUS = { loading: '正在读取技能库…', opene
 export const SKILL_LIBRARY_EMPTY = '还没有技能。可以从 GitHub 安装，或从本机导入技能包。';
 export const SKILL_LIBRARY_FILTER_EMPTY = '没有符合条件的技能。';
 export const SKILL_FILTERS: ReadonlyArray<readonly [SkillLibraryFilter, string]> = [
-  ['all', '全部'], ['in-use', '使用中'], ['not-in-use', '未启用'], ['needs-review', '待确认'], ['unusable', '不能使用'],
+  // 待处理, not 待确认: a use to confirm again or an update that waits. 待确认草稿 is a collection of its own (K5).
+  ['all', '全部'], ['in-use', '使用中'], ['not-in-use', '未启用'], ['needs-review', '待处理'], ['unusable', '不能使用'],
 ];
 export const SKILL_MODE_LABELS: Readonly<Record<SkillUseMode, string>> = { automatic: '自动使用', manual: '仅在我指定时使用' };
 export const SKILL_MODE_NOTES: Readonly<Record<SkillUseMode, string>> = {

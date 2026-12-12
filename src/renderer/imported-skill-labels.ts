@@ -45,8 +45,7 @@ export function importedSkillUpdateCandidateLine(candidate: ImportedSkillUpdateC
   return `${candidate.incomingName}${technicalWords(` · 来源 ${candidate.incomingSourceRevision}`)} · ${IMPORTED_SKILL_UPDATE_DISPOSITION_LABELS[candidate.disposition]} · ${importedSkillUpdateStatusLine(candidate)}`;
 }
 export const IMPORTED_SKILL_UPDATE_ACCEPT_LABEL = '我已逐项查看并接受以上事项';
-export const IMPORTED_SKILL_UPDATE_UPSTREAM_LABEL = '以上游为准';
-export const IMPORTED_SKILL_UPDATE_CONFLICT_NOTE = '冲突的文件默认保留你本地的版本；勾选「以上游为准」才改用上游的。不会自动合并。';
+export const IMPORTED_SKILL_UPDATE_CONFLICT_NOTE = '冲突的文件不会自动合并，也不替你选：请逐个文件选定保留你现在的版本，还是改用新的来源。';
 
 export const IMPORTED_SKILL_RULE_HEADING = '自动采纳规则';
 export const IMPORTED_SKILL_RULE_SCOPE = '这条规则只管这一个技能。它只自动采纳无冲突、校验通过、未扩权的更新，其余仍回到你面前；它不会启用任何东西。';
