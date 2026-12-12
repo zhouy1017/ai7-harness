@@ -313,6 +313,33 @@ const learnedOf = (card: Card) => reading((db) => readLearningMaterialEvent(db, 
 const kept = (card: Card): string => canonicalRecord([learnedOf(card), ...['dialogue_turns', 'revisions', 'adoptions'].map((table) => reading((db) =>
   db.prepare(`SELECT * FROM review_finding_${table} WHERE review_run_id = ? AND finding_id = ?`).all(card.reviewRunId, card.findingId)))]).digest;
 
+/** Every stored row, so that a refusal is seen to leave no decision, learning material or anything else behind. */
+const everyRow = (): string => reading((db) => canonicalRecord(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND sql NOT LIKE 'CREATE VIRTUAL%' ORDER BY name").all()
+  .map(({ name }) => [String(name), db.prepare(`SELECT * FROM "${String(name)}"`).all().map((row) => Object.values(row).map(String))])).digest);
+
+it('records no edited acceptance on an undone 修正, and leaves its replay, rejection and withdrawal alone (#1770)', async () => {
+  const run = await review();
+  const [blocked, control] = eligibleOf(run.reviewRunId) as [Finding, Finding];
+  const decision = (markId: string, disposition: 'accepted-with-edit' | 'rejected' | 'withdrawn') => ({ ...binding(), markId, disposition,
+    clientDecisionId: randomUUID(), editedText: disposition === 'accepted-with-edit' ? '合成改定' : null, reason: null });
+  const earlier = decision(blocked.markId, 'accepted-with-edit');
+  store.recordChangeSuggestionDecision(earlier);
+  store.recordChangeSuggestionDecision(decision(blocked.markId, 'withdrawn'));
+  const card = await undoneRevision(run.reviewRunId, blocked);
+  const before = everyRow();
+  expect(refusal(() => store.recordChangeSuggestionDecision(decision(blocked.markId, 'accepted-with-edit')))).toBe('REVIEW_FINDING_ALREADY_ADOPTED');
+  // The command recorded before the 修正 still answers, and writes nothing again.
+  expect(store.recordChangeSuggestionDecision(earlier).card?.markId).toBe(blocked.markId);
+  expect(everyRow() === before).toBe(true);
+  // An ordinary suggestion takes the same decision, and the held one can still be rejected and that withdrawn.
+  store.recordChangeSuggestionDecision(decision(control.markId, 'accepted-with-edit'));
+  expect(everyRow() === before).toBe(false);
+  store.recordChangeSuggestionDecision(decision(blocked.markId, 'rejected'));
+  expect(findingOf(card).status).toBe('handled');
+  store.recordChangeSuggestionDecision(decision(blocked.markId, 'withdrawn'));
+  expect(findingOf(card)).toMatchObject({ status: 'pending', originalApplyBlockedByRevision: true });
+});
+
 it('asks nothing for a later finding on a mark whose 修正 was adopted, and adopts no version of it (#1770)', async () => {
   const first = await review();
   const finding = eligibleOf(first.reviewRunId)[0]!;
