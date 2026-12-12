@@ -28,6 +28,8 @@ export const NATIVE_WEB_RUN_READ_AGAIN = '再读一次';
 export const NATIVE_WEB_MORE_STEPS = '再读后面的步骤';
 /** Names a notice that stands beside a task line and no result: the Task's own last settled Run. */
 export const NATIVE_WEB_TASK_RUN = '这项任务最近一次运行';
+/** On a document that began as a writing result: the record is the drafting Run's, and says nothing of what was edited since. */
+export const NATIVE_WEB_SOURCE_DRAFT = 'AI 写作起草这篇稿件时的联网记录（不含之后的修改）';
 export const NATIVE_WEB_UNVERIFIED_NOTE = '下面这些部分没有得到联网核实，相关结论没有网页依据。';
 export const NATIVE_WEB_STEPS_HEADING = '各部分的搜索与来源';
 export const NATIVE_WEB_SOURCES_NOTE = '来源由模型服务商报告；网页原文只以本机留存的全文为准，见「来源与证据」。';
@@ -68,7 +70,7 @@ export function nativeAbilityLine(name: NativeWebAbility, ability: RunReportNati
 }
 
 /** 「正文第 2 部分」: the part of the work a step or an unverified entry belongs to. */
-export function nativePlace(part: { readonly unitOrdinal: number | null; readonly claimId: string | null }): string {
+function nativePlace(part: { readonly unitOrdinal: number | null; readonly claimId: string | null }): string {
   const where = [
     part.unitOrdinal === null ? null : technicalWords(`阅读范围 ${part.unitOrdinal}`, `正文第 ${part.unitOrdinal} 部分`),
     part.claimId === null ? null : `事实核查的一条说法${technicalWords(` ${part.claimId}`)}`,

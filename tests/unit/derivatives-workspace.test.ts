@@ -3,6 +3,7 @@ import { mountDerivativesWorkspace } from '../../src/renderer/derivatives-worksp
 import type { ProductionDocumentProjection, ProductionDocumentsProjection, ProductionDocumentTypeProjection,
   RendererApi, WritingTaskProjection } from '../../src/shared/protocol.js';
 import { installMiniDom, type MiniElement } from '../support/mini-dom.js';
+import { nativeWebRuns } from '../support/native-web-notice.js';
 
 let restore: () => void;
 beforeEach(() => { restore = installMiniDom(); });
@@ -28,7 +29,7 @@ function writingPage(drafted: boolean): WritingTaskProjection {
     task: null };
 }
 
-function setup(extraTypes: ProductionDocumentsProjection['types'] = []) {
+function setup(extraTypes: ProductionDocumentsProjection['types'] = [], extra: Record<string, unknown> = {}) {
   const projection: ProductionDocumentsProjection = { bookId: 'book', configuration: { schema: '', version: '', digest: '' }, unavailableReason: null,
     sources: [], sourcesTruncated: false, types: [
       { typeId: 'news-release', label: '新闻稿', notForThisBook: false, documents: Array.from({ length: 20 }, (_, i) => doc(i)), document: null },
@@ -70,7 +71,7 @@ function setup(extraTypes: ProductionDocumentsProjection['types'] = []) {
     inspectWritingTask: vi.fn(async () => writingPage(started)),
     createWritingDraft: vi.fn(async () => ({ writing: writingPage(false), typeId: 'promotion-article', typeLabel: '宣传文章',
       document: { ...doc(98), title: '宣传文章' } })) };
-  const api = methods as unknown as RendererApi;
+  const api = Object.assign(methods, extra) as unknown as RendererApi;
   const root = document.createElement('main'); document.body.append(root);
   const openDocument = vi.fn(async () => {});
   const setStatus = vi.fn();
@@ -439,5 +440,82 @@ it('opens the create form in 导入文件 for a dropped file, naming it, and 创
   click(root, '创建并打开'); await flush();
   expect(dropStage).toHaveBeenCalledWith(file);
   expect(methods.selectAndStageManuscript).not.toHaveBeenCalled();
+  surface.destroy();
+});
+
+// The model's own web tools on 衍生稿件 (Issue #1771): a document that began as a writing result keeps that drafting Run's record
+// beside its row, whatever Task came after; a document made by hand names no Run. Synthetic records only.
+const written = (index: number, runRecordId: string): ProductionDocumentProjection => ({ ...doc(index), nativeWebRunRecordId: runRecordId });
+const writtenType = (documents: ProductionDocumentProjection[]): ProductionDocumentsProjection['types'] =>
+  [{ typeId: 'promotion-article', label: '宣传文章', notForThisBook: false, documents, document: null }];
+const actionsOf = (row: HTMLElement): Array<string | undefined> => [...row.querySelectorAll<HTMLElement>('[data-derivative-action]')].map((node) => node.dataset['derivativeAction']);
+
+it('tells a written document\'s drafting Run beside its row, once per opening, and a document made by hand nothing (#1771)', async () => {
+  // run-replaced: a newer, unrelated Task took its place, so the service offers nothing for it; run-current may still be redone.
+  const web = nativeWebRuns('book', { 'run-replaced': null, 'run-current': 'writing' });
+  const types = (): ProductionDocumentsProjection['types'] => writtenType([written(90, 'run-replaced'), written(91, 'run-current')]);
+  const { root, methods, setStatus, surface } = setup(types(), web);
+  await vi.waitFor(() => expect(root.querySelectorAll('[data-native-web-read="unverified"]')).toHaveLength(2));
+  const row = (id: string): HTMLElement => root.querySelector<HTMLElement>(`[data-derivative-document="${id}"]`)!;
+  expect([...root.querySelectorAll<HTMLElement>('[data-native-web-run]')].map((node) => [node.dataset['nativeWebRun'], node.parentElement!.dataset['derivativeDocument']]))
+    .toEqual([['run-replaced', 'doc-90'], ['run-current', 'doc-91']]);
+  // It is named as the drafting Run's record, apart from what the editor wrote since, and stands outside the document's text.
+  expect(row('doc-90').querySelector('.native-web-run-label')!.textContent).toBe('AI 写作起草这篇稿件时的联网记录（不含之后的修改）');
+  expect(row('doc-90').querySelector('.derivatives-preview')!.querySelector('[data-native-web-run]')).toBeNull();
+  // The replaced result stays readable with nothing to press; only the service's own offer gives the other a switch.
+  expect(row('doc-90').querySelector('[data-native-web-unverified]')).not.toBeNull();
+  expect(row('doc-90').querySelector('[data-native-web-action]')).toBeNull();
+  expect(row('doc-91').querySelector<HTMLElement>('.native-web-switch-offer')!.dataset['switchScope']).toBe('whole-task');
+  // A document made by hand reads nothing and shows nothing, and no row gains an export or any other control of its own.
+  expect(row('doc-0').querySelector('[data-native-web-run]')).toBeNull();
+  expect(actionsOf(row('doc-90'))).toEqual(actionsOf(row('doc-0')));
+  expect(web.inspectNativeWebSwitch.mock.calls.map(([input]) => input)).toEqual([{ runRecordId: 'run-replaced' }, { runRecordId: 'run-current' }]);
+  // Drawing the list again — a search, a status filter, a reread — asks nothing more.
+  const search = root.querySelector<HTMLInputElement>('[aria-label="搜索衍生稿件"]')!;
+  search.value = '媒体稿 9'; (search as unknown as MiniElement).dispatchEvent({ type: 'input' });
+  expect(root.querySelectorAll('.derivatives-item')).toHaveLength(3);
+  search.value = ''; (search as unknown as MiniElement).dispatchEvent({ type: 'input' });
+  await flush();
+  expect(root.querySelectorAll('[data-native-web-read="unverified"]')).toHaveLength(2);
+  expect(web.inspectNativeWebSwitch).toHaveBeenCalledTimes(2);
+  // Only the press starts anything; then the page says so and reads its list again.
+  expect(web.switchFailedNativeWeb).not.toHaveBeenCalled();
+  const lists = methods.inspectProductionDocuments.mock.calls.length;
+  row('doc-91').querySelector<HTMLButtonElement>('[data-native-web-action="switch"]')!.click();
+  await vi.waitFor(() => expect(methods.inspectProductionDocuments.mock.calls.length).toBeGreaterThan(lists));
+  expect(web.switchFailedNativeWeb.mock.calls.map(([input]) => [input.runRecordId, input.ability])).toEqual([['run-current', 'search']]);
+  expect(setStatus).toHaveBeenCalledWith('已按你的决定新开任务。', 'success');
+  surface.destroy();
+  // A fresh opening carries nothing over: each Run shown is read again, once.
+  const asked = web.inspectNativeWebSwitch.mock.calls.length;
+  const again = setup(types(), web);
+  await vi.waitFor(() => expect(again.root.querySelectorAll('[data-native-web-read="unverified"]')).toHaveLength(2));
+  expect(web.inspectNativeWebSwitch.mock.calls.slice(asked).map(([input]) => input.runRecordId)).toEqual(['run-replaced', 'run-current']);
+  again.surface.destroy();
+});
+
+it('tells a Run on its document\'s row and not again on the writing Task\'s line, with one read for the two (#1771)', async () => {
+  const web = nativeWebRuns('book', { 'run-current': 'writing' });
+  const settled = { ...writingPage(false), task: { taskIntentId: 'task', typeId: 'promotion-article', typeLabel: '宣传文章', state: 'settled', label: '已完成',
+    refusal: null, planEnvelopeDigest: null, nativeWebRunRecordId: 'run-current' } };
+  const { root, surface } = setup(writtenType([written(91, 'run-current')]), { ...web, inspectWritingTask: vi.fn(async () => settled) });
+  await vi.waitFor(() => expect(root.querySelector('[data-native-web-read="unverified"]')).not.toBeNull());
+  // AI 写作生成 mounts the page's writing surface, whose Task names the same Run as the row.
+  click(root, '+ 新建衍生稿件');
+  const type = root.querySelector<HTMLSelectElement>('.derivative-create-form select[data-document-field="type"]')!;
+  type.value = 'promotion-article'; change(type);
+  const radio = [...root.querySelectorAll<HTMLInputElement>('.derivative-create-form .derivative-modes input')].find((node) => node.value === 'writing')!;
+  radio.checked = true; change(radio);
+  await vi.waitFor(() => expect(root.querySelector('.writing-task-line')).not.toBeNull());
+  await flush();
+  expect([...root.querySelectorAll<HTMLElement>('[data-native-web-run]')].map((node) => node.parentElement!.dataset['derivativeDocument'])).toEqual(['doc-91']);
+  // With its row filtered away the Task's line tells it, from the same read.
+  const search = root.querySelector<HTMLInputElement>('[aria-label="搜索衍生稿件"]')!;
+  search.value = '媒体稿 1'; (search as unknown as MiniElement).dispatchEvent({ type: 'input' });
+  await flush();
+  const shown = [...root.querySelectorAll<HTMLElement>('[data-native-web-run]')];
+  expect(shown.map((node) => node.parentElement!.className)).toEqual(['writing-task-summary']);
+  expect(shown[0]!.querySelector('.native-web-run-label')!.textContent).toBe('这项任务最近一次运行');
+  expect(web.inspectNativeWebSwitch).toHaveBeenCalledTimes(1);
   surface.destroy();
 });

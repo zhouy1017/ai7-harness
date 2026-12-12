@@ -333,15 +333,19 @@ describe('one Run’s record on a review category', () => {
       expect(node.dataset['nativeWebRead']).toBe('unreadable');
       expect(node.querySelector('[data-native-web-action="switch"]')).toBeNull();
       expect(node.querySelector('[data-native-web-unverified]')).toBeNull();
-      expect(reads.size).toBe(0);
+      expect(nativeUnverifiedFindings(reads, `run-${run}`).size).toBe(0);
     }
   });
   it('says so when the record cannot be read and reads again only when asked', async () => {
     const stub = switching([], async () => ({ outcome: 'stale' }));
     stub.inspectNativeWebSwitch.mockRejectedValueOnce(new Error('lost'));
-    const { node } = notice(stub);
+    const { node, reads } = notice(stub);
     await flush();
     expect(node.textContent).toBe('这次运行的联网记录暂时读不出来，不能确定有没有内容未能联网核实。再读一次');
+    // Drawn again in the same opening — a poll, a filter — it still says so and asks nothing by itself.
+    const drawnAgain = notice(stub, reads);
+    await flush();
+    expect(drawnAgain.node.dataset['nativeWebRead']).toBe('unreadable');
     expect(stub.inspectNativeWebSwitch).toHaveBeenCalledTimes(1);
     stub.inspectNativeWebSwitch.mockResolvedValueOnce(answer(review(UNVERIFIED)));
     node.querySelector('[data-native-web-action="read-again"]')!.click(); await flush();

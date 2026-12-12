@@ -392,8 +392,8 @@ export function nativeWebRunNotice(options: NativeWebRunNoticeOptions): HTMLElem
       kept.findings = new Set((answer.report?.nativeWeb.unverified ?? []).flatMap((part) => part.findingId ?? []));
       kept.unverified = (answer.report?.nativeWeb.unverified.length ?? 0) > 0;
       if (reads.get(runRecordId) === kept) options.onRecord?.();
-      // A read that failed is not kept: 再读一次, or the next drawing, asks again.
-    }, () => { if (reads.get(runRecordId) === kept) reads.delete(runRecordId); });
+      // A read that failed stays the Run's read for this opening: only 再读一次 asks again, never a later drawing.
+    }, () => undefined);
     return kept;
   };
   const switching: NativeWebSwitching = {
@@ -432,7 +432,7 @@ export function nativeWebRunNotice(options: NativeWebRunNoticeOptions): HTMLElem
   function load(kept: NativeWebRunKept): void {
     show('reading');
     void kept.reading.then((answer) => { if (reads.get(runRecordId) === kept) draw(answer); }, () => {
-      if (reads.has(runRecordId)) return;
+      if (reads.get(runRecordId) !== kept) return;
       // Not knowing is said, with a way to ask again; it is never left looking like a Run that checked everything.
       const again = el('button', 'quiet', NATIVE_WEB_RUN_READ_AGAIN);
       again.type = 'button';
@@ -467,13 +467,15 @@ export interface NativeWebNoticesOptions {
  * another opening. A screen names a Run only where the service told it that Run's sealed report speaks of the model's own
  * web tools, so an output without that name draws nothing and reads nothing.
  */
-export function createNativeWebNotices(options: NativeWebNoticesOptions): {
+export interface NativeWebNotices {
   notice(runRecordId: string | undefined, label?: string): HTMLElement | null;
   unverifiedFindings(runRecordId: string | undefined): ReadonlySet<string>;
   /** Whether the Run left anything 未能联网核实, as far as this opening has read it. */
   unverified(runRecordId: string | undefined): boolean;
   forget(): void;
-} {
+}
+
+export function createNativeWebNotices(options: NativeWebNoticesOptions): NativeWebNotices {
   const reads: NativeWebReads = new Map();
   const none: ReadonlySet<string> = new Set();
   return {
