@@ -203,6 +203,27 @@ export const LEARNING_FOUNDATION_OPERATIONS = [
   ...FINDING_DIALOGUE_OPERATIONS,
 ] as const satisfies readonly (keyof (BackgroundLearningOperations & import('./finding-dialogue.js').FindingDialogueOperations))[];
 
+/**
+ * What 质量与学习 may ask of background learning. The page is house-wide and names no Book: main always reads every Book's rules
+ * with 本社's. Which versions a task carried (`inspectLearningMemoryUse`) is not offered here.
+ */
+export interface BackgroundLearningRendererApi {
+  inspectLearningQueue(): Promise<LearningQueueProjection>;
+  authorizeBackgroundLearning(input: BackgroundLearningOperations['authorizeBackgroundLearning']['input']): Promise<LearningQueueProjection>;
+  inspectBackgroundLearningMemory(input: { state?: BackgroundLearningMemoryState; after?: string }):
+    Promise<BackgroundLearningOperations['inspectBackgroundLearningMemory']['output']>;
+  inspectBackgroundLearningMemoryHistory(input: BackgroundLearningOperations['inspectBackgroundLearningMemoryHistory']['input']):
+    Promise<BackgroundLearningOperations['inspectBackgroundLearningMemoryHistory']['output']>;
+  changeBackgroundLearningMemory(input: BackgroundLearningOperations['changeBackgroundLearningMemory']['input']): Promise<BackgroundLearningMemoryVersion>;
+}
+export const BACKGROUND_LEARNING_MEMORY_STATES: readonly BackgroundLearningMemoryState[] = ['active', 'held', 'conflict', 'inactive', 'frozen', 'retired'];
+export const BACKGROUND_LEARNING_CHANNELS = {
+  inspectLearningQueue: 'ai7:learning:inspect-queue', authorizeBackgroundLearning: 'ai7:learning:authorize-background',
+  inspectBackgroundLearningMemory: 'ai7:learning:inspect-background-memory',
+  inspectBackgroundLearningMemoryHistory: 'ai7:learning:inspect-background-memory-history',
+  changeBackgroundLearningMemory: 'ai7:learning:change-background-memory',
+} as const satisfies Record<keyof BackgroundLearningRendererApi, string>;
+
 export const LEARNING_OPERATION_UNAVAILABLE = 'LEARNING_OPERATION_UNAVAILABLE' as const;
 export type LearningOperationRefusal = { readonly code: typeof LEARNING_OPERATION_UNAVAILABLE; readonly message: string };
 

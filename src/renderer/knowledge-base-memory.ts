@@ -5,6 +5,7 @@ import { localInstantLabel } from './plan-preview-labels.js';
 import type { EditorialLearningProjection, HouseReviewPreferenceProjection, LearningSignal, RendererApi } from '../shared/protocol.js';
 import { learningChoiceLabel, REVIEW_PREFERENCES_NOTE } from './quality-learning-labels.js';
 import { editorialPreferenceEditor, mountWordTrackedEditDetail } from './quality-learning.js';
+import { mountLearningManagement } from './learning-management.js';
 
 /** A retired entry (Issue #1655) is never listed, so its history never reaches these labels. */
 type ListedState = 'proposed' | 'active' | 'inactive' | 'frozen';
@@ -16,8 +17,14 @@ export async function mountReviewPreferences(root: HTMLElement, api: RendererApi
     const house = el('div', ''); root.append(house);
     renderHouseReviewPreference(house, await api.inspectHouseReviewPreference(), api);
   }
-  await mountEditorialMemory(root, api, openSourceVersion);
+  // 自动学习 stands above the switch it depends on; each section reads again after the other one changes the learning record.
+  const link: LearningSectionLink = { changed: () => void management.refresh(), reload: () => {} };
+  const management = mountLearningManagement({ root, api, changed: () => link.reload() });
+  await Promise.all([management.load(), mountEditorialMemory(root, api, openSourceVersion, link)]);
 }
+
+/** How the page's two learning sections keep one another current: `changed` is called by this one, `reload` is set by it. */
+export interface LearningSectionLink { changed(): void; reload: () => void }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, text: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
@@ -42,7 +49,7 @@ function signalStandingLabel(signal: EditorialLearningProjection['signals'][numb
 
 /** Explicit, reference-only memory management alongside the existing 本社审阅偏好. */
 export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
-  openSourceVersion: (bookId: string, sourceVersionId: string) => Promise<void>): Promise<void> {
+  openSourceVersion: (bookId: string, sourceVersionId: string) => Promise<void>, link?: LearningSectionLink): Promise<void> {
   const section = el('section', '');
   section.dataset['editorialMemory'] = '';
   section.className = 'learning-materials';
@@ -70,6 +77,7 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
       if (!section.isConnected) return;
       lifecycleState.confirmId = null; lifecycleState.confirmError = '';
       selected.clear(); signalOffset = 0; itemOffset = 0; exclusionOffset = 0; status.textContent = message; completed = true;
+      link?.changed();
     })
       .catch(async (error: unknown) => {
         if (!section.isConnected) return;
@@ -284,6 +292,13 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
       signalOffset = page.nextSignalOffset!;
       void api.inspectEditorialLearning({ signalOffset, itemOffset, exclusionOffset }).then((next) => { page = next; paint(); }).catch(() => { status.textContent = '无法读取更多学习信号。'; });
     }));
+  };
+  if (link) link.reload = () => {
+    if (busy || refreshFailed || !section.isConnected) return;
+    void Promise.all([api.inspectEditorialLearning({ signalOffset: 0, itemOffset: 0 }), api.inspectGlobalAgent(), api.inspectHouseReviewPreference()]).then((next) => {
+      if (busy || !section.isConnected) return;
+      [page, global, house] = next; signalOffset = 0; itemOffset = 0; exclusionOffset = 0; paint();
+    }, () => {});
   };
   if (section.isConnected) paint();
 }

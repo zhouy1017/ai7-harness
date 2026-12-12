@@ -1,10 +1,17 @@
 import type { NativeFilePickers } from './file-pickers.js';
 import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
-import { IPC_CHANNELS, type RendererApi, type WireServiceOperationMap as ServiceOperationMap } from '../shared/protocol.js';
+import { BACKGROUND_LEARNING_MEMORY_STATES, IPC_CHANNELS, type RendererApi, type WireServiceOperationMap as ServiceOperationMap } from '../shared/protocol.js';
 import { ServiceClient } from './service-client.js';
 import type { PreferenceStore } from './preferences.js';
 import { UUID_PATTERN, envelope, requireDesktop } from './handler-guards.js';
 import type { OwnedRendererWindow } from './application-types.js';
+
+const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
+const isUuid = (value: unknown): value is string => typeof value === 'string' && UUID_PATTERN.test(value);
+/** A renderer input that holds only the named members: nothing rides along to the service. */
+function closedRecord<T>(value: T, keys: readonly string[]): value is T & Record<string, unknown> {
+  return isRecord(value) && Object.keys(value).every((key) => keys.includes(key));
+}
 
 export function registerLibraryLearningHandlers(context: {
   chooseLibraryMaterialFile: NativeFilePickers['chooseLibraryMaterialFile'];
@@ -239,6 +246,53 @@ export function registerLibraryLearningHandlers(context: {
     requireSender(event);
     requireDesktop(input !== null && typeof input === 'object', 'AI7_RENDERER_BOUNDARY_INVALID');
     return serializeEffect(async () => { requireAuthority(); return service.call('acceptEditorialMemory', input); });
+  }));
+
+  // 质量与学习 › 自动学习 (Issue #1768 S4, ADR 0109 §3): house-wide like the handlers above and bound to no Book route. The page
+  // names no Book — main always asks for every Book's rules with 本社's — and each input is rebuilt in its closed shape before
+  // the service checks it again. The grant and a change to a rule are serialized with every other effect.
+  ipcMain.handle(IPC_CHANNELS.inspectLearningQueue, (event) => envelope(async () => {
+    requireSender(event); requireAuthority();
+    return service.call('inspectLearningQueue', {});
+  }));
+
+  ipcMain.handle(IPC_CHANNELS.authorizeBackgroundLearning, (event, input: ServiceOperationMap['authorizeBackgroundLearning']['input']) => envelope(async () => {
+    requireSender(event);
+    requireDesktop(closedRecord(input, ['expectedEntries', 'offerDigest', 'budget']) && Number.isSafeInteger(input.expectedEntries) &&
+      typeof input.offerDigest === 'string' && closedRecord(input.budget, ['maxPasses', 'totalTokens', 'perPassTokens']), 'AI7_RENDERER_BOUNDARY_INVALID');
+    const { maxPasses, totalTokens, perPassTokens } = input.budget;
+    return serializeEffect(async () => {
+      requireAuthority();
+      return service.call('authorizeBackgroundLearning', { expectedEntries: input.expectedEntries, offerDigest: input.offerDigest, budget: { maxPasses, totalTokens, perPassTokens } });
+    });
+  }));
+
+  ipcMain.handle(IPC_CHANNELS.inspectBackgroundLearningMemory, (event, input: Parameters<RendererApi['inspectBackgroundLearningMemory']>[0]) => envelope(async () => {
+    requireSender(event);
+    requireDesktop(closedRecord(input, ['state', 'after']) && (input.state === undefined || BACKGROUND_LEARNING_MEMORY_STATES.includes(input.state)) &&
+      (input.after === undefined || isUuid(input.after)), 'AI7_RENDERER_BOUNDARY_INVALID');
+    requireAuthority();
+    return service.call('inspectBackgroundLearningMemory', { bookId: null, ...(input.state === undefined ? {} : { state: input.state }), ...(input.after === undefined ? {} : { after: input.after }) });
+  }));
+
+  ipcMain.handle(IPC_CHANNELS.inspectBackgroundLearningMemoryHistory, (event, input: ServiceOperationMap['inspectBackgroundLearningMemoryHistory']['input']) => envelope(async () => {
+    requireSender(event);
+    requireDesktop(closedRecord(input, ['itemId', 'beforeOrdinal']) && isUuid(input.itemId) &&
+      (input.beforeOrdinal === undefined || (Number.isSafeInteger(input.beforeOrdinal) && input.beforeOrdinal > 1)), 'AI7_RENDERER_BOUNDARY_INVALID');
+    requireAuthority();
+    return service.call('inspectBackgroundLearningMemoryHistory', { itemId: input.itemId, ...(input.beforeOrdinal === undefined ? {} : { beforeOrdinal: input.beforeOrdinal }) });
+  }));
+
+  ipcMain.handle(IPC_CHANNELS.changeBackgroundLearningMemory, (event, input: ServiceOperationMap['changeBackgroundLearningMemory']['input']) => envelope(async () => {
+    requireSender(event);
+    const lines = (value: unknown): value is string[] => Array.isArray(value) && value.every((line) => typeof line === 'string');
+    requireDesktop(isRecord(input) && isUuid(input.itemId) && isUuid(input.expectedVersionId) && (input.action === 'edit'
+      ? closedRecord(input, ['itemId', 'expectedVersionId', 'action', 'rule', 'conditions', 'exceptions']) && typeof input.rule === 'string' && lines(input.conditions) && lines(input.exceptions)
+      : closedRecord(input, ['itemId', 'expectedVersionId', 'action']) && ['deactivate', 'freeze', 'retire', 'restore'].includes(input.action)), 'AI7_RENDERER_BOUNDARY_INVALID');
+    const { itemId, expectedVersionId } = input;
+    const change = input.action === 'edit' ? { itemId, expectedVersionId, action: input.action, rule: input.rule, conditions: [...input.conditions], exceptions: [...input.exceptions] }
+      : { itemId, expectedVersionId, action: input.action };
+    return serializeEffect(async () => { requireAuthority(); return service.call('changeBackgroundLearningMemory', change); });
   }));
 
   ipcMain.handle(IPC_CHANNELS.inspectGlobalAgentDialogue, (event, input: ServiceOperationMap['inspectGlobalAgentDialogue']['input']) => envelope(async () => {

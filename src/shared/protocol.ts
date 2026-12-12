@@ -162,19 +162,19 @@ import type {
   DatabaseImportPreviewProjection,
   DatabaseReplacementsProjection,
 } from './protocol/data-storage.js';
-import type {
-  BackgroundLearningOperations,
-  ChangeEditorialLearningInput,
-  CreateEditorialMemoryInput,
-  LearningLedgerMaterialKind,
-  LearningMaterialKind,
-  ReviewPreferenceLifecycleOperations,
-  ReviewPreferenceLifecycleRendererApi,
-  EditorialLearningProjection,
-  InspectEditorialLearningInput,
-  LearningReasonAskInput,
-  LearningReasonAskProjection,
-  PreferenceAdoptionCursor,
+import { BACKGROUND_LEARNING_CHANNELS, type BackgroundLearningRendererApi,
+  type BackgroundLearningOperations,
+  type ChangeEditorialLearningInput,
+  type CreateEditorialMemoryInput,
+  type LearningLedgerMaterialKind,
+  type LearningMaterialKind,
+  type ReviewPreferenceLifecycleOperations,
+  type ReviewPreferenceLifecycleRendererApi,
+  type EditorialLearningProjection,
+  type InspectEditorialLearningInput,
+  type LearningReasonAskInput,
+  type LearningReasonAskProjection,
+  type PreferenceAdoptionCursor,
 } from './protocol/learning.js';
 import type { FindingDialogueOperations } from './protocol/finding-dialogue.js';
 import type { AnalysisFeedbackDimension, AnalysisFeedbackJudgment } from './analysis-feedback.js';
@@ -527,7 +527,7 @@ export type J04ModelAdapterControl = string;
 export const J04_MODEL_ADAPTER_CONTROL_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 export const IPC_CHANNELS = {
-  ...STANDARD_TABLE_CHANNELS,
+  ...STANDARD_TABLE_CHANNELS, ...BACKGROUND_LEARNING_CHANNELS,
   previewTaskLaunch: 'ai7:j04:preview-task-launch',
   getStartup: 'ai7:j08:get-startup',
   getRecoveryComparison: 'ai7:j08:get-recovery-comparison',
@@ -4869,7 +4869,7 @@ export type PickerReselectResult =
   | { status: 'cancelled' }
   | { status: 'reselected'; continuation: ContinueImportProjection };
 
-export interface RendererApi extends StandardTableRendererApi, GlobalAgentRendererApi, HouseWordListApi, ReviewPreferenceLifecycleRendererApi {
+export interface RendererApi extends StandardTableRendererApi, GlobalAgentRendererApi, HouseWordListApi, ReviewPreferenceLifecycleRendererApi, BackgroundLearningRendererApi {
   selectSearchBackend(input: SearchBackendSelectionInput): Promise<ModelServiceSettingsProjection>;
   probeSearchBackend(input: { backendId: string; candidateId?: SearchCandidateId }): Promise<SearchBackendProbeProjection>;
   saveSearchBackendCredential(input: { backendId: string; secret: string } | { backendId: string; reuseModelCredential: true }): Promise<ModelServiceSettingsProjection>;
