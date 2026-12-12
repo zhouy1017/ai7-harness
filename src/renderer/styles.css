@@ -2524,6 +2524,59 @@ input, select, textarea { color: var(--text); background-color: var(--surface); 
 [data-skill-current="true"] > span:first-child {
   font-weight: 600;
 }
+/* 知识库 › 技能库 (Issue #1772): tokens only, so every appearance and the narrow window read alike. A Skill's own words wrap and never widen the page. */
+.skill-library, .skill-install, .skill-detail, .skill-preview, .task-skill-choices { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.skill-library { display: grid; gap: 1rem; }
+.skill-library > h3 { margin: .5rem 0 0; }
+.skill-library-install, .skill-detail, .skill-preview, .skill-acquisition, .skill-install-found, .skill-install-result { padding: 1rem; border: 1px solid var(--boundary); border-radius: 12px; background: var(--surface); }
+.skill-install > h4, .skill-detail h4, .skill-preview h5 { margin: 0; }
+.skill-install-entry { display: grid; gap: .35rem; margin-top: .6rem; }
+.skill-install-text { width: 100%; min-height: 4.5rem; resize: vertical; }
+.skill-install-stage { display: grid; gap: .75rem; margin-top: .6rem; }
+.skill-install-working { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; color: var(--status-progress); }
+.skill-install-question { font-weight: 600; }
+.skill-install-choices, .skill-library-list, .skill-install-installed, .skill-files, .task-skill-list { display: grid; gap: .5rem; margin: 0; padding: 0; list-style: none; }
+.skill-install-choices > li { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .5rem .75rem; padding: .6rem .75rem; border: 1px solid var(--boundary); border-radius: 9px; }
+.skill-install-choices label { display: flex; flex: 1 1 16rem; align-items: flex-start; gap: .6rem; min-width: 0; }
+.skill-install-choice-words, .skill-library-entry-words, .task-skill-words { display: grid; gap: .15rem; min-width: 0; }
+.skill-install-choice-words small, .skill-library-entry-words small, .task-skill-words small, .skill-use-choices small { color: var(--text-subdued); font-size: .84rem; }
+.skill-upstream-text { color: var(--text); white-space: pre-wrap; }
+.skill-library-entry-words .skill-upstream-text { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; color: var(--text-subdued); white-space: normal; }
+.skill-install-previews, .skill-install-found, .skill-install-result { display: grid; gap: .75rem; }
+.skill-preview-heading, .skill-detail-heading, .skill-library-entry-state { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; }
+.skill-preview h6, .skill-install-previews > h6, .skill-detail h5, .skill-detail legend { margin: .9rem 0 .3rem; font-size: .92rem; }
+.skill-findings, .skill-limits { margin: 0; padding-inline-start: 1.2rem; }
+.skill-limits { color: var(--text-subdued); }
+.skill-install-pick { display: flex; align-items: center; gap: .5rem; margin-top: .75rem; font-weight: 600; }
+.skill-use-form { display: grid; gap: .6rem; margin: .9rem 0 0; padding: .85rem 1rem; border: 1px solid var(--boundary); border-radius: 9px; background: var(--surface-subdued); }
+.skill-use-form legend { padding: 0 .35rem; font-weight: 600; }
+.skill-use-choices { display: grid; gap: .35rem; }
+.skill-use-choices label { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .5rem; }
+.skill-use-books { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: .3rem .9rem; max-height: 12rem; overflow: auto; }
+.skill-use-books label, .task-skill-references label { display: flex; align-items: center; gap: .45rem; min-width: 0; }
+.skill-library-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.skill-library-toolbar > input { flex: 1 1 14rem; min-width: 0; }
+.skill-library-toolbar > select { flex: 0 1 14rem; min-width: 0; }
+.skill-library-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: .5rem .9rem; padding: .7rem .9rem; border: 1px solid var(--boundary); border-radius: 9px; background: var(--surface); }
+.skill-library-entry[aria-current="true"] { border-color: var(--selection-boundary); }
+.skill-authorization { margin: .6rem 0 0; padding: .6rem .8rem; border-inline-start: 3px solid var(--boundary-strong); background: var(--surface-subdued); }
+.skill-authorization[data-skill-authorization="active"] { border-inline-start-color: var(--status-good); }
+.skill-authorization:is([data-skill-authorization="revision-changed"], [data-skill-authorization="revalidation-required"]) { border-inline-start-color: var(--status-attention); }
+.skill-files > li { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .75rem; }
+.skill-file-text { flex: 1 1 100%; max-height: 22rem; margin: .3rem 0 0; padding: .75rem; overflow: auto; border: 1px solid var(--boundary); border-radius: 9px; background: var(--surface-subdued); font-size: .85em; white-space: pre-wrap; overflow-wrap: anywhere; }
+.skill-library-update { margin-block: .5rem; }
+.global-agent-fold-body.skill-install { padding: .85rem 1rem; }
+.skill-install-books-note, .global-agent-install-question { display: grid; gap: .5rem; margin: 0; }
+.skill-install-books-note > p, .global-agent-install-question > p { margin: 0; }
+.skill-install-books-note > button { justify-self: start; }
+.task-skill-choices { display: grid; gap: .45rem; }
+.task-skill-list > li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(9rem, auto); align-items: center; gap: .35rem .75rem; padding: .5rem .65rem; border: 1px solid var(--boundary); border-radius: 9px; }
+.task-skill-references { display: flex; flex-wrap: wrap; grid-column: 1 / -1; gap: .3rem .9rem; }
+.task-skill-preview > p, .review-skill-plan > p { margin: .3rem 0 0; }
+@media (max-width: 760px) {
+  .skill-library-entry { grid-template-columns: minmax(0, 1fr); }
+  .task-skill-list > li { grid-template-columns: minmax(0, 1fr); }
+}
 [data-skill-file-change="conflict"] > span:first-child {
   text-decoration: underline;
 }

@@ -239,6 +239,42 @@ it('reads the baseline-only options 先问我, no sampling and 联网后开始 i
   expect(miniDocument.querySelector('[data-task-start-when]')!.value).toBe('when-online');
 });
 
+it('offers the Book\'s enabled Skills on the analysis start only, and sends the editor\'s choice with the plan and the start (#1772 K3)', async () => {
+  const limit = { skills: 4, characters: 8192 };
+  const option = { skillId: 'skill-1', name: '合成技能', description: '合成说明。', mode: 'automatic', characters: 80, references: [{ path: 'style.md', characters: 12 }], omissions: [], tools: [] };
+  const skillLibrary = vi.fn(async () => ({ available: true, message: null, skills: [option], limit }));
+  const { api, launch, previewTaskLaunch } = launchApi('launchBaselineAnalysis');
+  previewTaskLaunch.mockImplementation(async () => ({ steps: [], scope: '', units: 0, reference: [], send: '', usage: '', adaptations: [],
+    skills: { problem: { code: 'SKILL_TASK_OVER_BUDGET', message: '所选技能超过了一次任务的字数上限。' }, tasks: [], limit } }) as never);
+  const { bar } = await mount({ ...api, skillLibrary }, { operation: 'launchBaselineAnalysis', bookId: 'book', title: '分析', input: inputFor('launchBaselineAnalysis') });
+  await vi.waitFor(() => expect(miniDocument.querySelector('[data-task-skills]')!.dataset['taskSkills']).toBe('ready'));
+  expect(skillLibrary).toHaveBeenCalledWith({ action: 'task-options', bookId: 'book', task: { kind: 'baseline-analysis' } });
+  choose('[data-task-skill-choice="skill-1"]', 'use', 'change');
+  const reference = miniDocument.querySelector('[data-task-skill-reference="style.md"]')!;
+  reference.checked = true; reference.dispatchEvent({ type: 'change', bubbles: true });
+  const skills = { requestedSkillIds: ['skill-1'], excludedSkillIds: [], references: [{ skillId: 'skill-1', path: 'style.md' }] };
+  await bar.openPlan();
+  expect(previewTaskLaunch.mock.calls.at(-1)![0].launch.input).toMatchObject({ skills });
+  // A plan the choice cannot start under is said as a problem, in the plan and beside the choice.
+  const problem = miniDocument.querySelector('[data-task-skills-preview]')!;
+  expect([problem.dataset['taskSkillsPreview'], problem.textContent]).toEqual(['problem', '技能：现在不能这样开始 · 所选技能超过了一次任务的字数上限。']);
+  expect(miniDocument.querySelector('.task-launch-skills')!.textContent).toBe(problem.textContent);
+  await bar.start();
+  expect(launch.mock.calls[0]![0]).toMatchObject({ skills });
+
+  // No other task offers them, and an analysis whose Book has none enabled sends nothing about Skills.
+  document.body.replaceChildren();
+  const writing = launchApi('launchWritingTask');
+  await mount({ ...writing.api, skillLibrary }, { operation: 'launchWritingTask', bookId: 'book', title: '写作', input: inputFor('launchWritingTask') });
+  expect(miniDocument.querySelector('[data-task-skills]')).toBeNull();
+  document.body.replaceChildren();
+  const plain = launchApi('launchBaselineAnalysis');
+  const none = await mount({ ...plain.api, skillLibrary: async () => ({ available: true, message: null, skills: [], limit }) }, { operation: 'launchBaselineAnalysis', bookId: 'book', title: '分析', input: inputFor('launchBaselineAnalysis') });
+  await vi.waitFor(() => expect(miniDocument.querySelector('[data-task-skills]')!.dataset['taskSkills']).toBe('none'));
+  await none.bar.start();
+  expect(Object.keys(plain.launch.mock.calls[0]![0] as object)).not.toContain('skills');
+});
+
 it('keeps 去设置 available beside a missing model after a refused start', async () => {
   const { api } = launchApi('launchBaselineAnalysis', { launch: async () => { throw new Error('missing model'); } });
   const { bar, openSettings } = await mount(api, { operation: 'launchBaselineAnalysis', bookId: 'book', title: '分析', input: inputFor('launchBaselineAnalysis') });

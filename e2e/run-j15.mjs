@@ -209,7 +209,7 @@ async function createEmptyBook(renderer, title) {
 const HOUSE_GUIDELINE_NAME = '本社文字规范.txt';
 const HOUSE_GUIDELINE = ['本社文字规范（J-15）', '', '1. 指出错字、别字、多字与漏字，给出改正后的文字。', '2. 指出成分残缺与搭配不当，给出通顺的改法。',
   '3. 数字与标点按本社体例手册统一，', '体例手册未写到的，按国家现行规范。', '4. 专名在全书前后写法一致。', '5. 引文与原文核对后再改，不凭记忆改动。'].join('\n');
-const KNOWLEDGE_TABS = ['审阅规范文件', '字表与词表', '评估方案', '工序与规则', '社级编辑记忆', '范例', '资料库', '本社词表', '外部来源留存'];
+const KNOWLEDGE_TABS = ['审阅规范文件', '字表与词表', '评估方案', '工序与规则', '技能库', '社级编辑记忆', '范例', '资料库', '本社词表', '外部来源留存'];
 const GUIDELINE_TITLES = ['文字规范条款', '体例条款', '线索条款', '事实核查契约', '引用与学术规范条款', '出版风险提示条款', '表达改进条款'];
 // 事实核查契约 remains fixed; current plot-consistency reads clauses as well as pinned baseline leads (#1167).
 const GUIDELINE_FIXED = new Map([
@@ -603,7 +603,7 @@ async function main() {
     await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'knowledge-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'knowledge-landing');
     await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('knowledge')), 'knowledge-open');
-    await waitFor(renderer, `document.querySelector('[data-knowledge-home-ready=true]') && document.querySelectorAll('[data-knowledge-category]').length===9`, 'knowledge-category-home');
+    await waitFor(renderer, `document.querySelector('[data-knowledge-home-ready=true]') && document.querySelectorAll('[data-knowledge-category]').length===10`, 'knowledge-category-home');
     await assertRenderer(renderer, `document.querySelectorAll('.guideline-card, .library-material').length===0 && document.querySelector('.knowledge-recent') !== null`, 'knowledge-home-has-no-files');
     await click(renderer, '字表与词表', 'knowledge-standard-tables');
     await waitFor(renderer, `document.querySelectorAll('[data-standard-table-id]').length===4`, 'knowledge-preinstalled-tables');
@@ -1225,8 +1225,18 @@ async function main() {
     const openSkills = async (label) => {
       await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, `${label}-ready`);
       await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('knowledge')), `${label}-knowledge`);
-      await click(renderer, '工序与规则', `${label}-rules`);
-      await waitFor(renderer, `document.querySelector('.knowledge-base')?.dataset.knowledgeTab==='rules' && document.querySelector('[data-skill-action="import"]')`, `${label}-skills`);
+      // Issue #1772 (K3): a Skill's versions and updates live under the Skill, on the ordinary 知识库 › 技能库.
+      await click(renderer, '技能库', `${label}-library`);
+      await waitFor(renderer, `document.querySelector('.knowledge-base')?.dataset.knowledgeTab==='skills' && document.querySelector('.skill-library')?.dataset.skillGithub && document.querySelector('[data-skill-action="import"]')`, `${label}-skills`);
+    };
+    /** What tasks may use of the Skill now: the library's own record of the editor's 启用, and the Book's task choices. */
+    const readSkillUse = (id) => `(async () => { const shown=await window.ai7.skillLibrary({action:'inspect',skillId:${JSON.stringify(id)}}); const offered=await window.ai7.skillLibrary({action:'task-options',bookId:${JSON.stringify(bookA)},task:{kind:'baseline-analysis'}}); return {revisionId:shown.revisionId,state:shown.use.state,openUpdates:shown.openUpdates,offered:offered.skills.map((skill)=>skill.skillId),page:document.querySelector('[data-skill-detail]')?.dataset.skillUse??null,line:document.querySelector('[data-skill-authorization]')?.textContent??null}; })()`;
+    /** 启用 on the open Skill, for every Book and used automatically: the editor's own act on the exact version on show. */
+    const enableOpenSkill = async (name) => {
+      await clickSelector(renderer, '[data-skill-use-form] [data-skill-field="mode"][data-skill-value="automatic"]', `${name}-automatic`);
+      await clickSelector(renderer, '[data-skill-use-form] [data-skill-field="scope"][data-skill-value="all-books"]', `${name}-all-books`);
+      await clickSelector(renderer, '[data-skill-action="opt-in"]', `${name}-confirm`);
+      await waitFor(renderer, `document.querySelector('[data-skill-detail]')?.dataset.skillUse==='active'`, `${name}-active`);
     };
     const relaunchWith = async (pickerPath, name) => {
       await closeBrowser();
@@ -1237,20 +1247,20 @@ async function main() {
 
     at('skill-update-seed');
     await relaunchWith(resolve(SKILLS, 'plain'), 'skill-update-seed');
-    // Issue #1410 item 27: the picked package is kept, validated and installed in one step, with the Books offered.
+    // Issue #1410 item 27: the picked package is kept and checked in one step; keeping it enables nothing.
     await clickSelector(renderer, '[data-skill-action="import"]', 'skill-seed-pick');
-    await waitFor(renderer, `document.querySelector('[data-skill-detail]')?.dataset.skillState==='installed-disabled' && document.querySelectorAll('[data-skill-field="book"] option').length>1`, 'skill-seed-installed');
+    await waitFor(renderer, `document.querySelector('[data-skill-detail]')?.dataset.skillUse==='never' && document.querySelector('[data-skill-detail] [data-skill-updates]')`, 'skill-seed-installed');
     const skillId = await renderer.evaluate(`document.querySelector('[data-skill-detail]')?.dataset.skillOwner`);
     const firstRevision = await renderer.evaluate(`document.querySelector('[data-skill-detail]')?.dataset.skillDetail`);
     requireJourney(/^[0-9a-f-]{36}$/u.test(skillId ?? '') && /^[0-9a-f-]{36}$/u.test(firstRevision ?? ''), 'skill-seed-identities', { skillId, firstRevision });
-    await assertRenderer(renderer, `(() => { const select=document.querySelector('[data-skill-field="book"]'); select.value=select.options[1].value; select.dispatchEvent(new Event('change',{bubbles:true})); return select.value!==''; })()`, 'skill-seed-book-chosen');
-    await clickSelector(renderer, '[data-skill-action="enable"]', 'skill-seed-enable');
-    await waitFor(renderer, `document.querySelector('[data-skill-detail]')?.dataset.skillState==='enabled'`, 'skill-seed-enabled');
+    await enableOpenSkill('skill-seed-enable');
+    const seededUse = await renderer.evaluate(readSkillUse(skillId));
+    requireJourney(seededUse.revisionId === firstRevision && seededUse.state === 'active' && JSON.stringify(seededUse.offered) === JSON.stringify([skillId]), 'skill-seed-enabled', seededUse);
 
     at('skill-update-check-from-file');
     await relaunchWith(resolve(SKILLS, 'plain-v2-text'), 'skill-update-check');
     await clickSelector(renderer, '[data-skill-action="inspect"]', 'skill-check-open-card');
-    await waitFor(renderer, `document.querySelector('[data-skill-detail]')?.dataset.skillCurrent==='true' && document.querySelector('[data-skill-action="check-update"]')`, 'skill-check-card');
+    await waitFor(renderer, `document.querySelector('[data-skill-detail]')?.dataset.skillDetail===${JSON.stringify(firstRevision)} && document.querySelector('[data-skill-revision="${firstRevision}"]')?.dataset.skillCurrent==='true' && document.querySelector('[data-skill-action="check-update"]')`, 'skill-check-card');
     await clickSelector(renderer, '[data-skill-action="check-update"]', 'skill-check-pick');
     // A newer update is kept the moment it is read (Issue #1410 item 27): one inert candidate, nothing else changed.
 
@@ -1262,28 +1272,36 @@ async function main() {
       const read=await window.ai7.inspectImportedSkills({revisionId:${JSON.stringify(firstRevision)},before:null});
       return text.includes('三方对照') && text.includes('之前的来源快照') && text.includes('当前工作修订') && text.includes('新的来源快照') && text.includes('无冲突、校验通过、未扩权') &&
         card.querySelector('[data-skill-file="SKILL.md"]')?.dataset.skillFileChange==='upstream' && read.candidates.length===1 && read.candidates[0].status==='open' &&
-        read.history.length===1 && read.history[0].current && read.history[0].revisionId===${JSON.stringify(firstRevision)} && read.revision.state==='enabled' && read.revision.enabledBooks.length===1 &&
+        read.history.length===1 && read.history[0].current && read.history[0].revisionId===${JSON.stringify(firstRevision)} && read.revision.enabledBooks.length===0 &&
         read.rule.active===false && read.skills[0].revisionId===${JSON.stringify(firstRevision)};
     })()`, 'skill-check-nothing-else-changed');
+    const waitingUse = await renderer.evaluate(readSkillUse(skillId));
+    // The update waits beside the version in use: tasks still take the version the editor enabled.
+    requireJourney(waitingUse.revisionId === firstRevision && waitingUse.state === 'active' && waitingUse.openUpdates === 1 && JSON.stringify(waitingUse.offered) === JSON.stringify([skillId]), 'skill-check-use-unchanged', waitingUse);
 
     at('skill-update-adopt');
     await clickSelector(renderer, '[data-skill-action="adopt"]', 'skill-adopt');
-    await waitFor(renderer, `document.querySelector('[data-skill-detail]')?.dataset.skillState==='pending-validation' && document.querySelector('[data-skill-detail]')?.dataset.skillCurrent==='true' && document.querySelector('[data-skill-detail]')?.dataset.skillDetail!==${JSON.stringify(firstRevision)}`, 'skill-adopted-new-revision');
+    await waitFor(renderer, `(() => { const detail=document.querySelector('[data-skill-detail]'); const id=detail?.dataset.skillDetail; return detail?.dataset.skillUse==='revision-changed' && !!id && id!==${JSON.stringify(firstRevision)} && document.querySelector('[data-skill-revision="'+id+'"]')?.dataset.skillCurrent==='true'; })()`, 'skill-adopted-new-revision');
     const secondRevision = await renderer.evaluate(`document.querySelector('[data-skill-detail]')?.dataset.skillDetail`);
 
     at('skill-update-new-revision-not-enabled');
-    // The adopted revision is first 待验证 and not enabled; the earlier one keeps its own ledger and is no longer current.
+    // The adopted version is current and not in use: the earlier 启用 named the earlier version and is not passed on to this one.
     await assertRenderer(renderer, `(async () => {
       const detail=document.querySelector('[data-skill-detail]');
       const now=await window.ai7.inspectImportedSkills({revisionId:${JSON.stringify(secondRevision)},before:null});
       const earlier=await window.ai7.inspectImportedSkills({revisionId:${JSON.stringify(firstRevision)},before:null});
-      return !detail.querySelector('[data-skill-action="install"], [data-skill-action="enable"]') && now.revision.ordinal===2 && now.revision.enabledBooks.length===0 &&
+      return !detail.querySelector('[data-skill-action="withdraw"]') && detail.querySelector('[data-skill-action="opt-in"]')?.textContent==='重新启用' && now.revision.ordinal===2 && now.revision.enabledBooks.length===0 &&
         now.revision.previousRevisionId===${JSON.stringify(firstRevision)} && now.history.length===2 && now.history[0].current && now.history[0].origin==='adopt' && !now.history[1].current &&
-        earlier.revision.state==='enabled' && earlier.revision.enabledBooks.length===1 && now.candidates[0].status==='adopted' && now.candidates[0].adoptedBy==='editor' &&
+        earlier.revision.revisionId===${JSON.stringify(firstRevision)} && earlier.revision.enabledBooks.length===0 && now.candidates[0].status==='adopted' && now.candidates[0].adoptedBy==='editor' &&
         document.querySelector('[data-skill-updates]')?.textContent.includes('当前');
     })()`, 'skill-adopted-not-enabled');
-    await clickSelector(renderer, '[data-skill-action="validate"]', 'skill-adopted-validate');
-    await waitFor(renderer, `document.querySelector('[data-skill-detail]')?.dataset.skillState==='validated'`, 'skill-adopted-validated');
+    const adoptedUse = await renderer.evaluate(readSkillUse(skillId));
+    requireJourney(adoptedUse.revisionId === secondRevision && adoptedUse.state === 'revision-changed' && adoptedUse.offered.length === 0 &&
+      adoptedUse.line === '这个技能已换了版本，原来的启用不再生效。请查看后重新启用。', 'skill-adopted-use-not-passed-on', adoptedUse);
+    // 重新启用 is a new confirmation of the version now on show.
+    await enableOpenSkill('skill-adopted-enable');
+    const reenabledUse = await renderer.evaluate(readSkillUse(skillId));
+    requireJourney(reenabledUse.revisionId === secondRevision && reenabledUse.state === 'active' && JSON.stringify(reenabledUse.offered) === JSON.stringify([skillId]), 'skill-adopted-enabled-again', reenabledUse);
 
     at('skill-update-rule-create');
     // Creating the rule is its confirmation (Issue #1410 item 27); what it does is said beside 创建.
@@ -1292,7 +1310,7 @@ async function main() {
     await waitFor(renderer, `document.querySelector('[data-skill-rule]')?.dataset.skillRule==='active'`, 'skill-rule-active');
     await assertRenderer(renderer, `(async () => {
       const read=await window.ai7.inspectImportedSkills({revisionId:${JSON.stringify(secondRevision)},before:null});
-      return read.rule.active===true && read.rule.history.length===1 && read.revision.enabledBooks.length===0 && document.querySelector('[data-skill-rule]').textContent.includes('不会安装或启用任何东西');
+      return read.rule.active===true && read.rule.history.length===1 && read.revision.enabledBooks.length===0 && document.querySelector('[data-skill-rule]').textContent.includes('它不会启用任何东西');
     })()`, 'skill-rule-recorded');
 
     at('skill-update-rule-clean-auto-adopt');
@@ -1300,22 +1318,28 @@ async function main() {
     await clickSelector(renderer, '[data-skill-action="inspect"]', 'skill-rule-open-card');
     await waitFor(renderer, `document.querySelector('[data-skill-detail]')?.dataset.skillDetail===${JSON.stringify(secondRevision)} && document.querySelector('[data-skill-rule]')?.dataset.skillRule==='active'`, 'skill-rule-survived-restart');
     await clickSelector(renderer, '[data-skill-action="check-update"]', 'skill-rule-pick');
-    await waitFor(renderer, `document.querySelector('[data-skill-candidate]')?.dataset.skillCandidateStatus==='adopted' && document.querySelector('[data-skill-detail]')?.dataset.skillState==='pending-validation'`, 'skill-rule-adopted');
+    await waitFor(renderer, `document.querySelector('[data-skill-candidate]')?.dataset.skillCandidateStatus==='adopted' && document.querySelector('[data-skill-detail]')?.dataset.skillUse==='revision-changed' && document.querySelector('[data-skill-detail]')?.dataset.skillDetail!==${JSON.stringify(secondRevision)}`, 'skill-rule-adopted');
     const thirdRevision = await renderer.evaluate(`document.querySelector('[data-skill-detail]')?.dataset.skillDetail`);
     requireJourney(/^[0-9a-f-]{36}$/u.test(thirdRevision ?? '') && thirdRevision !== secondRevision && thirdRevision !== firstRevision, 'skill-rule-new-revision', { thirdRevision });
     await assertRenderer(renderer, `(async () => {
       const read=await window.ai7.inspectImportedSkills({revisionId:${JSON.stringify(thirdRevision)},before:null});
       return read.revision.ordinal===3 && read.revision.enabledBooks.length===0 && read.history.length===3 && read.history[0].current && read.history[0].origin==='rule' &&
-        read.candidates[0].adoptedBy==='rule' && read.candidates[0].disposition==='clean' && !document.querySelector('[data-skill-detail] [data-skill-action="enable"]');
+        read.candidates[0].adoptedBy==='rule' && read.candidates[0].disposition==='clean' && !document.querySelector('[data-skill-detail] [data-skill-action="withdraw"]');
     })()`, 'skill-rule-auto-adopted-clean-only');
+    const ruleUse = await renderer.evaluate(readSkillUse(skillId));
+    // The rule adopts a version; it enables nothing: tasks use the Skill again only after the editor confirms this version.
+    requireJourney(ruleUse.revisionId === thirdRevision && ruleUse.state === 'revision-changed' && ruleUse.offered.length === 0, 'skill-rule-enables-nothing', ruleUse);
 
     at('skill-update-rollback-current-selection');
     await clickSelector(renderer, `[data-skill-revision="${firstRevision}"] [data-skill-action="rollback"]`, 'skill-rollback');
-    await waitFor(renderer, `document.querySelector('[data-skill-detail]')?.dataset.skillDetail===${JSON.stringify(firstRevision)} && document.querySelector('[data-skill-detail]')?.dataset.skillCurrent==='true'`, 'skill-rolled-back');
-    // History is whole; the revision returned to stands at 已安装（未启用）: its earlier enablement is not restored.
+    await waitFor(renderer, `document.querySelector('[data-skill-detail]')?.dataset.skillDetail===${JSON.stringify(firstRevision)} && document.querySelector('[data-skill-revision="${firstRevision}"]')?.dataset.skillCurrent==='true'`, 'skill-rolled-back');
+    // History is whole; the version returned to is not in use: its earlier 启用 is not restored.
     await assertRenderer(renderer, `(async () => {
       const read=await window.ai7.inspectImportedSkills({revisionId:${JSON.stringify(firstRevision)},before:null});
-      return document.querySelector('[data-skill-detail]').dataset.skillState==='installed-disabled' && read.revision.enabledBooks.length===0 && read.history.length===3 &&
+      const shown=await window.ai7.skillLibrary({action:'inspect',skillId:${JSON.stringify(skillId)}});
+      const offered=await window.ai7.skillLibrary({action:'task-options',bookId:${JSON.stringify(bookA)},task:{kind:'baseline-analysis'}});
+      return document.querySelector('[data-skill-detail]').dataset.skillUse!=='active' && shown.revisionId===${JSON.stringify(firstRevision)} && shown.use.state!=='active' && offered.skills.length===0 &&
+        !document.querySelector('[data-skill-detail] [data-skill-action="withdraw"]') && read.revision.enabledBooks.length===0 && read.history.length===3 &&
         read.history.find((entry)=>entry.current)?.revisionId===${JSON.stringify(firstRevision)} && read.history.find((entry)=>entry.current)?.selectedReason==='rollback' &&
         read.skills[0].revisionId===${JSON.stringify(firstRevision)};
     })()`, 'skill-rollback-selection-not-enablement');
@@ -1325,7 +1349,9 @@ async function main() {
     await openSkills('skill-rollback-restart');
     await assertRenderer(renderer, `(async () => {
       const read=await window.ai7.inspectImportedSkills({revisionId:null,before:null});
-      return read.skills.length===1 && read.skills[0].revisionId===${JSON.stringify(firstRevision)} && read.skills[0].state==='installed-disabled' && document.querySelector('.imported-skill-list li')?.dataset.skillState==='installed-disabled';
+      const page=await window.ai7.skillLibrary({action:'list'}); const entry=document.querySelector('.skill-library-entry');
+      return read.skills.length===1 && read.skills[0].revisionId===${JSON.stringify(firstRevision)} && page.skills.length===1 && page.skills[0].revisionId===${JSON.stringify(firstRevision)} && page.skills[0].use.state!=='active' &&
+        entry?.dataset.skillId===${JSON.stringify(skillId)} && entry.dataset.skillUse===page.skills[0].use.state && entry.dataset.skillOrigin==='local';
     })()`, 'skill-rollback-survives-restart');
 
     at('standard-table-unavailable');

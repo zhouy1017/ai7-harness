@@ -1,14 +1,13 @@
-import { technicalWords, technicalDisclosure, technicalLayerVisible } from './technical-layer.js';
+import { technicalDisclosure } from './technical-layer.js';
 import { reportResult } from './notifications.js';
 import type {
-  BookSummaryCursor, BookSummaryProjection, ImportedSkillAcquisitionProjection, ImportedSkillRevisionProjection, ImportedSkillsProjection,
-  ImportedSkillUpdateCandidateProjection, ImportedSkillUpdateCheckProjection, RendererApi,
+  ImportedSkillRevisionProjection, ImportedSkillsProjection, ImportedSkillUpdateCandidateProjection, ImportedSkillUpdateCheckProjection, RendererApi,
 } from '../shared/protocol.js';
 import {
   importedSkillCeilingLines, importedSkillDisclosureLines, importedSkillHistoryLine, importedSkillIdentityLine, importedSkillRuleActiveLine, importedSkillRuleConfirmLine,
   importedSkillThreeWayLines, importedSkillUpdateCandidateLine, importedSkillUpdateCheckTitle, importedSkillUpdateDispositionLine, importedSkillUpdateFileLine,
-  importedSkillUpdateRelationLine, importedSkillUpdateSourceFileLine, importedSkillUpdateSourceLines, importedSkillUpdateStatusLine, importedSkillUpdateValidatorLine, IMPORTED_SKILLS_HEADING, IMPORTED_SKILLS_NO_EXECUTOR, IMPORTED_SKILL_HISTORY_HEADING,
-  IMPORTED_SKILL_HISTORY_NOT_RESTORED, IMPORTED_SKILL_NOT_CURRENT_NOTE, IMPORTED_SKILL_REPAIR_NOTE, IMPORTED_SKILL_RULE_CREATE_LABEL, IMPORTED_SKILL_RULE_HEADING, IMPORTED_SKILL_RULE_INACTIVE,
+  importedSkillUpdateRelationLine, importedSkillUpdateSourceFileLine, importedSkillUpdateSourceLines, importedSkillUpdateStatusLine, importedSkillUpdateValidatorLine, IMPORTED_SKILL_HISTORY_HEADING,
+  IMPORTED_SKILL_HISTORY_NOT_RESTORED, IMPORTED_SKILL_RULE_CREATE_LABEL, IMPORTED_SKILL_RULE_HEADING, IMPORTED_SKILL_RULE_INACTIVE,
   IMPORTED_SKILL_RULE_REVOKE_LABEL, IMPORTED_SKILL_RULE_SCOPE, IMPORTED_SKILL_UPDATE_ACCEPT_LABEL, IMPORTED_SKILL_UPDATE_ACTIONS, IMPORTED_SKILL_UPDATE_BOUNDARY,
   IMPORTED_SKILL_UPDATE_CHECK_DIRECTORY_LABEL, IMPORTED_SKILL_UPDATE_CHECK_LABEL, IMPORTED_SKILL_UPDATE_CONFLICT_NOTE, IMPORTED_SKILL_UPDATE_HEADING,
   IMPORTED_SKILL_UPDATE_HEADINGS, IMPORTED_SKILL_UPDATE_NONE, IMPORTED_SKILL_UPDATE_NOT_ENABLED, IMPORTED_SKILL_UPDATE_STATUS, IMPORTED_SKILL_UPDATE_UPSTREAM_LABEL,
@@ -19,27 +18,25 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLE
 }
 interface Options {
   readonly root: HTMLElement;
-  readonly api: Pick<RendererApi, 'importSkillPackage' | 'inspectImportedSkills' | 'validateImportedSkill' | 'installImportedSkill' | 'enableImportedSkill' | 'listBooks'
-    | 'checkImportedSkillUpdate' | 'inspectImportedSkillUpdate' | 'adoptImportedSkillUpdate' | 'dismissImportedSkillUpdate' | 'createImportedSkillUpdateRule'
-    | 'revokeImportedSkillUpdateRule' | 'rollbackImportedSkill'>;
+  readonly api: Pick<RendererApi, 'inspectImportedSkills' | 'checkImportedSkillUpdate' | 'inspectImportedSkillUpdate' | 'adoptImportedSkillUpdate' | 'dismissImportedSkillUpdate'
+    | 'createImportedSkillUpdateRule' | 'revokeImportedSkillUpdateRule' | 'rollbackImportedSkill'>;
   setStatus(text: string, tone?: 'busy' | 'success' | 'error'): void;
   errorMessage(error: unknown, fallback: string): string;
+  /** The Skill's current version, or the updates that wait beside it, changed: the page reads the Skill again. */
+  changed(): void | Promise<void>;
 }
 /**
- * ADR 0090: what was picked is disclosed before anything is kept; kept files and conversion are inspectable before separate
- * installation and scoped enablement. An update (Issue #89) is read from a local file the same way, kept as an inert candidate,
- * and adopted only by the editor's own reviewed act (or, for a clean one, the Skill's own rule).
+ * 技能库's 版本与更新 for one Skill (Issue #89; ADR 0090 §3; moved under 知识库 › 技能库 by Issue #1772): an update is read from a local
+ * file, kept as an inert candidate, and adopted only by the editor's own reviewed act (or, for a clean one, the Skill's own rule);
+ * every version stays on record with a way back. Adopting or returning never restores a use: that is confirmed again on the page.
  */
-export function mountImportedSkills({ root, api, setStatus, errorMessage }: Options): { load(): Promise<void> } {
+export function mountSkillVersions({ root, api, setStatus, errorMessage, changed }: Options): { load(revisionId: string): Promise<void> } {
   let projection: ImportedSkillsProjection = { skills: [], revision: null, nextBefore: null, history: [], candidates: [], rule: null };
-  let acquisition: ImportedSkillAcquisitionProjection | null = null;
   let updateCheck: ImportedSkillUpdateCheckProjection | null = null;
   let candidate: ImportedSkillUpdateCandidateProjection | null = null;
+  let viewed: ImportedSkillRevisionProjection | null = null;
   let upstream = new Set<string>();
   let busy = false;
-  let books: BookSummaryProjection[] = [];
-  let booksAfter: BookSummaryCursor | null = null;
-  let selectedBook = '';
   const button = (text: string, action: string, run: () => Promise<string | null | void>): HTMLButtonElement => {
     const node = el('button', text); node.type = 'button'; node.className = 'btn ' + ('quiet'); node.dataset['skillAction'] = action;
     node.disabled = busy; node.addEventListener('click', () => void act(run)); return node;
@@ -49,48 +46,28 @@ export function mountImportedSkills({ root, api, setStatus, errorMessage }: Opti
     if (busy) return;
     busy = true; render();
     try { const done = await run(); if (typeof done === 'string') reportResult(setStatus, done); }
-    catch (error) { setStatus(errorMessage(error, '无法处理这个 Skill。'), 'error'); }
+    catch (error) { setStatus(errorMessage(error, '无法处理这个技能。'), 'error'); }
     finally {
       busy = false;
-      if (root.isConnected) { render(); root.querySelector<HTMLElement>('[data-skill-acquisition] h4, [data-skill-update-check] h4, [data-skill-candidate] h4, [data-skill-detail] h4')?.focus(); }
+      if (root.isConnected) { render(); root.querySelector<HTMLElement>('[data-skill-update-check] h4, [data-skill-candidate] h4, [data-skill-revision-view] h4')?.focus(); }
     }
   }
-  async function inspect(revisionId: string | null, before: string | null = null): Promise<void> {
-    const next = await api.inspectImportedSkills({ revisionId, before });
+  async function inspect(revisionId: string | null): Promise<void> {
+    const next = await api.inspectImportedSkills({ revisionId, before: null });
     if (!root.isConnected) return;
     projection = next;
     // What was open about another Skill's update does not follow the editor to this one.
     if (candidate !== null && next.revision !== null && candidate.skillId !== next.revision.skillId) { candidate = null; updateCheck = null; }
   }
-  async function changed(revision: ImportedSkillRevisionProjection): Promise<string> {
-    await inspect(revision.revisionId);
-    return '外部 Skill 记录已更新';
+  /** After a change of this Skill's versions: its records here, then the page's own reading of it. */
+  async function refresh(revisionId: string | null): Promise<void> {
+    await inspect(revisionId);
+    await changed();
   }
-  /**
-   * 导入 Skill… in one step (Issue #1410 item 27): the package chosen in the system's own dialog is kept, validated by the service
-   * and — when validation passes — installed, with the Books offered for enabling. A package that cannot be kept, or that the
-   * service's validation restricts or rejects, stops where it is with its reasons; nothing in it ever runs.
-   */
-  async function disclose(kind: 'zip' | 'directory'): Promise<string | null> {
-    const read = await api.importSkillPackage({ kind });
-    if (read === null || !root.isConnected) return null;
-    if (read.acquisition.keptRevisionId !== null) { acquisition = null; await inspect(read.acquisition.keptRevisionId); return '这些内容已经保留过；没有新增记录。'; }
-    if (!read.acquisition.keepable) { acquisition = read.acquisition; return '所选内容不能作为 Skill 保留。'; }
-    const kept = await api.importSkillPackage({ keep: read.acquisition.acquisitionId });
-    acquisition = null;
-    if (kept?.revision == null || !root.isConnected) return null;
-    let revision = await api.validateImportedSkill({ revisionId: kept.revision.revisionId });
-    if (revision.state === 'validated') revision = await api.installImportedSkill({ revisionId: revision.revisionId, previewDigest: revision.previewDigest });
-    await inspect(revision.revisionId);
-    if (revision.state !== 'installed-disabled') return '已保留 Skill；验证没有通过，见下方原因。';
-    await readBooks();
-    return '已导入并安装 Skill，可以选择图书启用；仍不运行任何内容。';
-  }
-  async function readBooks(more = false): Promise<void> {
-    const page = await api.listBooks({ after: more ? booksAfter : null });
-    books = more ? [...books, ...page.items] : [...page.items]; booksAfter = page.nextCursor;
-    const enabled = projection.revision?.enabledBooks ?? [];
-    if (selectedBook === '' || enabled.includes(selectedBook)) selectedBook = books.find((book) => !enabled.includes(book.bookId))?.bookId ?? '';
+  /** 查看此修订: an earlier version's own files, as text. */
+  async function view(revisionId: string): Promise<null> {
+    viewed = (await api.inspectImportedSkills({ revisionId, before: null })).revision;
+    return null;
   }
   async function openCandidate(candidateId: string): Promise<null> {
     candidate = await api.inspectImportedSkillUpdate({ candidateId });
@@ -103,7 +80,7 @@ export function mountImportedSkills({ root, api, setStatus, errorMessage }: Opti
     updateCheck = null;
     if (kept?.candidate == null || !root.isConnected) return IMPORTED_SKILL_UPDATE_STATUS.discarded;
     candidate = kept.candidate; upstream = new Set();
-    await inspect(kept.candidate.adoptedRevisionId ?? projection.revision?.revisionId ?? null);
+    await refresh(kept.candidate.adoptedRevisionId ?? projection.revision?.revisionId ?? null);
     return kept.candidate.status === 'adopted' ? IMPORTED_SKILL_UPDATE_STATUS.keptAdopted : IMPORTED_SKILL_UPDATE_STATUS.keptOpen;
   }
   /** REUSE-021 for an update: the same disclosure as an import, against the Skill it would update, before anything is kept. */
@@ -112,7 +89,7 @@ export function mountImportedSkills({ root, api, setStatus, errorMessage }: Opti
     const disclosed = read.acquisition;
     const title = el('h4', importedSkillUpdateCheckTitle(read)); title.tabIndex = -1;
     panel.append(title, el('p', importedSkillUpdateRelationLine(read.relation)));
-    for (const line of importedSkillUpdateSourceLines(disclosed)) panel.append(el('p', line));
+    for (const line of importedSkillUpdateSourceLines(disclosed)) if (line !== '') panel.append(el('p', line));
     const files = el('ul');
     for (const file of disclosed.files) files.append(el('li', importedSkillUpdateSourceFileLine(file)));
     panel.append(el('h5', IMPORTED_SKILL_UPDATE_HEADINGS.files), files);
@@ -165,10 +142,10 @@ export function mountImportedSkills({ root, api, setStatus, errorMessage }: Opti
           candidateId: read.candidateId, reviewDigest: read.reviewDigest, acceptItems: read.acceptItems, upstreamPaths: read.conflicts.filter((path) => upstream.has(path)),
         });
         candidate = next; upstream = new Set();
-        if (next.adoptedRevisionId !== null) await inspect(next.adoptedRevisionId);
+        await refresh(next.adoptedRevisionId ?? revision.revisionId);
         return IMPORTED_SKILL_UPDATE_STATUS.adopted;
       });
-      panel.append(adopt, button(IMPORTED_SKILL_UPDATE_ACTIONS.dismiss, 'dismiss', async () => { candidate = await api.dismissImportedSkillUpdate({ candidateId: read.candidateId }); await inspect(revision.revisionId); return IMPORTED_SKILL_UPDATE_STATUS.dismissed; }));
+      panel.append(adopt, button(IMPORTED_SKILL_UPDATE_ACTIONS.dismiss, 'dismiss', async () => { candidate = await api.dismissImportedSkillUpdate({ candidateId: read.candidateId }); await refresh(revision.revisionId); return IMPORTED_SKILL_UPDATE_STATUS.dismissed; }));
     }
     panel.append(button(IMPORTED_SKILL_UPDATE_ACTIONS.close, 'close-candidate', async () => { candidate = null; return null; }));
     return panel;
@@ -201,107 +178,32 @@ export function mountImportedSkills({ root, api, setStatus, errorMessage }: Opti
     for (const entry of projection.history) {
       const item = el('li'); item.dataset['skillRevision'] = entry.revisionId; item.dataset['skillCurrent'] = String(entry.current);
       item.append(el('span', importedSkillHistoryLine(entry)));
-      if (entry.revisionId !== revision.revisionId) item.append(button(IMPORTED_SKILL_UPDATE_ACTIONS.inspectRevision, 'inspect-revision', () => inspect(entry.revisionId)));
+      if (entry.revisionId !== revision.revisionId) item.append(button(IMPORTED_SKILL_UPDATE_ACTIONS.inspectRevision, 'inspect-revision', () => view(entry.revisionId)));
       if (!entry.current) {
-        item.append(button(IMPORTED_SKILL_UPDATE_ACTIONS.rollback, 'rollback', async () => { const back = await api.rollbackImportedSkill({ skillId: revision.skillId, revisionId: entry.revisionId }); await inspect(back.revisionId); return IMPORTED_SKILL_UPDATE_STATUS.rolledBack; }));
+        item.append(button(IMPORTED_SKILL_UPDATE_ACTIONS.rollback, 'rollback', async () => { const back = await api.rollbackImportedSkill({ skillId: revision.skillId, revisionId: entry.revisionId }); viewed = null; await refresh(back.revisionId); return IMPORTED_SKILL_UPDATE_STATUS.rolledBack; }));
       }
       list.append(item);
     }
     section.append(list, el('p', IMPORTED_SKILL_HISTORY_NOT_RESTORED));
     return section;
   }
-  /** REUSE-021: identity, kind, source revision, provenance, license and notices, digest and conversion — before keeping. */
-  function acquisitionPanel(read: ImportedSkillAcquisitionProjection): HTMLElement {
-    const panel = el('article'); panel.className = 'imported-skill-detail'; panel.dataset['skillAcquisition'] = read.acquisitionId;
-    const title = el('h4', `${read.name} · ${read.kind}${technicalWords(` · 来源 ${read.sourceRevision}`)} · 尚未保留`); title.tabIndex = -1;
-    panel.append(title, el('p', `来源：${read.sourcePath}`), el('p', `许可：${read.license ?? '未提供'}`),
-      el('p', `声明文件：${read.notices.join('、') || '未提供'}`), el('p', technicalWords(`内容 SHA-256 ${read.contentSha256}`)));
-    const files = el('ul');
-    for (const file of read.files) files.append(el('li', `${file.path}${technicalWords(` · ${file.bytes} 字节 · SHA-256 ${file.sha256}`)}`));
-    panel.append(el('h5', '所选文件'), files, el('h5', '转换报告'));
-    for (const [key, label] of [['preserved', '保留'], ['mapped', '确定性映射'], ['reviewRequired', '需要审查'], ['unsupported', '不支持']] as const) {
-      panel.append(el('p', `${label}：${read.conversion[key].join('；') || '无'}`));
+  /** An earlier version's files, read as text and never as markup. */
+  function revisionView(revision: ImportedSkillRevisionProjection): HTMLElement {
+    const panel = el('article'); panel.className = 'imported-skill-detail'; panel.dataset['skillRevisionView'] = revision.revisionId;
+    const title = el('h4', importedSkillHistoryLine(projection.history.find((entry) => entry.revisionId === revision.revisionId) ?? { ...revision, current: false, origin: 'import', selectedReason: null })); title.tabIndex = -1;
+    panel.append(title);
+    for (const file of revision.workingFiles) {
+      const member = el('details'); member.append(el('summary', file.path));
+      member.append(el('pre', new TextDecoder().decode(Uint8Array.from(atob(file.base64), (value) => value.charCodeAt(0)))));
+      panel.append(member);
     }
-    for (const line of importedSkillCeilingLines(read.ceiling)) panel.append(el('p', line));
-    for (const problem of read.problems) panel.append(el('p', problem));
-    panel.append(el('p', read.keptRevisionId !== null ? '这些内容已经保留过；再次保留不会新增记录。'
-      : read.keepable ? '读取不运行任何内容。保留后才会存为不可更改的来源快照与待验证的工作修订；之后仍要另行验证、安装与启用。'
-        : '所选内容里没有 SKILL.md，不是 Skill 包，不能保留。'));
-    const keep = button('保留此 Skill', 'keep', async () => {
-      const kept = await api.importSkillPackage({ keep: read.acquisitionId });
-      acquisition = null;
-      return kept?.revision == null ? null : changed(kept.revision);
-    });
-    keep.disabled ||= !read.keepable;
-    panel.append(keep, button('不保留', 'discard', async () => { acquisition = null; return '已放弃所选 Skill，没有保留任何内容'; }));
+    panel.append(button(IMPORTED_SKILL_UPDATE_ACTIONS.close, 'close-revision', async () => { viewed = null; return null; }));
     return panel;
   }
   function render(): void {
-    const heading = el('h3', IMPORTED_SKILLS_HEADING);
-    const importButton = button('导入 Skill…', 'import', () => disclose('zip'));
-    const directoryButton = button('从目录导入 Skill…', 'import-directory', () => disclose('directory'));
-    const list = el('ul'); list.className = 'imported-skill-list';
-    for (const skill of projection.skills) {
-      const item = el('li'); item.dataset['skillId'] = skill.skillId;
-      item.dataset['skillState'] = skill.state;
-      item.append(el('span', importedSkillIdentityLine(skill)), button('查看修订', 'inspect', () => inspect(skill.revisionId)));
-      list.append(item);
-    }
-    root.replaceChildren(heading, el('p', IMPORTED_SKILLS_NO_EXECUTOR), importButton, directoryButton, list);
-    if (projection.skills.length === 0) root.append(el('p', '尚未导入外部 Skill。'));
-    if (projection.nextBefore !== null) root.append(button('更多 Skill', 'more', () => inspect(null, projection.nextBefore)));
-    if (acquisition !== null) root.append(acquisitionPanel(acquisition));
-    if (projection.revision === null) return;
     const revision = projection.revision;
-    const detail = el('article'); detail.className = 'imported-skill-detail'; detail.dataset['skillDetail'] = revision.revisionId;
-    detail.dataset['skillState'] = revision.state; detail.dataset['skillOwner'] = revision.skillId;
-    const isCurrent = projection.history.some((entry) => entry.current && entry.revisionId === revision.revisionId);
-    detail.dataset['skillCurrent'] = String(isCurrent);
-    const title = el('h4', importedSkillIdentityLine(revision)); title.tabIndex = -1;
-    detail.append(title, el('p', `来源：${revision.sourcePath}`), el('p', `许可：${revision.license ?? '未提供'}`), el('p', `声明文件：${revision.notices.join('、') || '未提供'}`));
-    const identities = el('details'); identities.append(el('summary', '查看技术详情'));
-    identities.append(el('p', `来源快照：${revision.snapshotId} · SHA-256 ${revision.snapshotSha256}`), el('p', `工作修订：${revision.revisionId} · SHA-256 ${revision.workingSha256}`));
-    detail.append(technicalDisclosure(identities));
-    const conversion = el('section'); conversion.append(el('h5', '转换报告'));
-    for (const [key, label] of [['preserved', '保留'], ['mapped', '确定性映射'], ['reviewRequired', '需要审查'], ['unsupported', '不支持']] as const) {
-      const list = el('ul');
-      for (const line of revision.conversion[key]) list.append(el('li', line));
-      conversion.append(el('h6', label), revision.conversion[key].length === 0 ? el('p', '无') : list);
-    }
-    detail.append(conversion);
-    // Text is assigned only with textContent: imported Markdown/HTML and script members never become active UI.
-    const files = el('details'); files.append(el('summary', '来源快照与工作修订文件'));
-    for (const [label, records] of [['来源快照', revision.files], ['工作修订', revision.workingFiles]] as const) {
-      files.append(el('h5', label));
-      for (const file of records) {
-        const member = el('details'); member.append(el('summary', `${file.path}${technicalWords(` · ${file.bytes} 字节 · SHA-256 ${file.sha256}`)}`));
-        const bytes = Uint8Array.from(atob(file.base64), (value) => value.charCodeAt(0));
-        member.append(el('pre', new TextDecoder().decode(bytes))); files.append(member);
-      }
-    }
-    detail.append(files, el('h5', 'AI7 权限上限'));
-    for (const line of importedSkillCeilingLines(revision.ceiling)) detail.append(el('p', line));
-    for (const reason of revision.reasons) detail.append(el('p', reason));
-    if (revision.previousRevisionId !== null) detail.append(button('查看上一修订', 'previous', () => inspect(revision.previousRevisionId)));
-    if (!isCurrent) detail.append(el('p', IMPORTED_SKILL_NOT_CURRENT_NOTE));
-    if (isCurrent && revision.state === 'pending-validation') detail.append(button('验证 Skill', 'validate', async () => changed(await api.validateImportedSkill({ revisionId: revision.revisionId }))));
-    if (isCurrent && revision.state === 'validated') detail.append(button('安装（暂不启用）', 'install', async () => changed(await api.installImportedSkill({ revisionId: revision.revisionId, previewDigest: revision.previewDigest }))));
-    if (revision.state === 'restricted' || revision.state === 'rejected') detail.append(el('p', IMPORTED_SKILL_REPAIR_NOTE));
-    if (isCurrent && (revision.state === 'installed-disabled' || revision.state === 'enabled')) {
-      const label = el('label', '为图书启用：');
-      const select = el('select'); select.dataset['skillField'] = 'book'; select.disabled = busy;
-      select.append(new Option('请选择图书', ''));
-      for (const book of books) select.append(new Option(book.title, book.bookId));
-      select.value = selectedBook;
-      select.addEventListener('change', () => { selectedBook = select.value; render(); });
-      label.append(select); detail.append(label);
-      if (books.length === 0 || booksAfter !== null) detail.append(button(books.length === 0 ? '选择图书…' : '更多图书', 'books', () => readBooks(books.length > 0)));
-      const enable = button('启用', 'enable', async () => changed(await api.enableImportedSkill({ revisionId: revision.revisionId, bookId: selectedBook, previewDigest: revision.previewDigest })));
-      enable.disabled ||= selectedBook === '' || revision.enabledBooks.includes(selectedBook);
-      detail.append(enable, el('p', `已为 ${revision.enabledBooks.length} 本图书启用；仍不运行任何内容。`));
-    }
-    root.append(detail);
-    // 外部 Skill 的更新 (Issue #89): the check, its candidates, the rule, and the way back.
+    if (revision === null) { root.replaceChildren(); return; }
+    // 检查更新 (Issue #89): the check, its candidates, the rule, and the way back.
     const updates = el('section'); updates.dataset['skillUpdates'] = revision.skillId;
     updates.append(el('h5', IMPORTED_SKILL_UPDATE_HEADING), el('p', IMPORTED_SKILL_UPDATE_BOUNDARY),
       button(IMPORTED_SKILL_UPDATE_CHECK_LABEL, 'check-update', async () => {
@@ -329,7 +231,16 @@ export function mountImportedSkills({ root, api, setStatus, errorMessage }: Opti
     if (updateCheck !== null && updateCheck.skillId === revision.skillId) updates.append(updateCheckPanel(updateCheck));
     if (candidate !== null && candidate.skillId === revision.skillId) updates.append(candidatePanel(candidate, revision));
     updates.append(rulePanel(revision), historyPanel(revision));
-    root.append(updates);
+    if (viewed !== null && viewed.skillId === revision.skillId) updates.append(revisionView(viewed));
+    // The record's own identities and the conversion report of the import: the developer layer's alone (ADR 0090 §2).
+    const record = el('details'); record.append(el('summary', '查看技术详情'),
+      el('p', importedSkillIdentityLine(revision)), el('p', `来源：${revision.sourcePath}`),
+      el('p', `来源快照：${revision.snapshotId} · SHA-256 ${revision.snapshotSha256}`), el('p', `工作修订：${revision.revisionId} · SHA-256 ${revision.workingSha256}`));
+    for (const [key, label] of [['preserved', '保留'], ['mapped', '确定性映射'], ['reviewRequired', '需要审查'], ['unsupported', '不支持']] as const) {
+      record.append(el('p', `转换报告 · ${label}：${revision.conversion[key].join('；') || '无'}`));
+    }
+    for (const reason of revision.reasons) record.append(el('p', reason));
+    root.replaceChildren(updates, technicalDisclosure(record));
   }
-  return { async load() { await inspect(null); if (root.isConnected) render(); } };
+  return { async load(revisionId) { await inspect(revisionId); if (root.isConnected) render(); } };
 }

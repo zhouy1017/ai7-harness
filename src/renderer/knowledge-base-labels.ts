@@ -28,7 +28,7 @@ import { MAINTENANCE_WITHDRAWN } from '../shared/maintenance-wording.js';
  * versions they used; nothing here is edited in place.
  */
 
-export type KnowledgeBaseTab = 'guidelines' | 'standard-tables' | 'evaluation' | 'rules' | 'memory' | 'exemplars' | 'library' | 'house-words' | 'external';
+export type KnowledgeBaseTab = 'guidelines' | 'standard-tables' | 'evaluation' | 'rules' | 'skills' | 'memory' | 'exemplars' | 'library' | 'house-words' | 'external';
 
 export interface KnowledgeBaseTabView {
   readonly tab: KnowledgeBaseTab;
@@ -64,6 +64,8 @@ export const KNOWLEDGE_BASE_TAB_VIEWS: ReadonlyArray<KnowledgeBaseTabView> = [
     pending: null,
   },
   { tab: 'rules', label: '工序与规则', developerOnly: true, holds: '专家经验工序与「快速开始」的默认执行规则。', pending: null },
+  // 技能库 (Issue #1772, K3): an ordinary class. What an editor keeps here is used by a task only after they enabled it.
+  { tab: 'skills', label: '技能库', holds: '可交给任务参考的专业方法。安装、查看、启用或停用技能；启用后任务才会使用。', pending: null },
   {
     tab: 'memory',
     // Ordinary mode names it as its heading does (Issue #1531); the developer layer keeps its own name for the editorial memory.
