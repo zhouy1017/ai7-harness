@@ -7,6 +7,7 @@ import type { LaunchBinding } from '../analysis/baseline-analysis-types.js';
 import { previewTaskSkills, TASK_SKILL_LIMIT, taskSkillsPermitted, WHOLE_BOOK_TYPOS_TAKES_NONE, type PlannedSkillTask } from '../analysis/task-skills.js';
 import { ImportedSkillExecution, type SkillUsePreview } from '../imported-skill-execution.js';
 import { zipSync } from 'fflate';
+import { fixedArchiveTime } from '../../shared/archive-time.js';
 import { SkillAuthoring } from '../skill-authoring.js';
 import { manageSkill } from './management.js';
 import { CURRENT_SKILL_SQL, ImportedSkills, MAX_ARCHIVE_BYTES, requireSkill } from '../imported-skills.js';
@@ -167,7 +168,7 @@ export class SkillLibrary {
       requireSkill(path.startsWith(prefix) && !withheld.has(path), 'SKILL_EXPORT_INVALID', '包中有无法安全导出的文件，请先整理技能资料。');
       return [path.slice(prefix.length), Buffer.from(text)] as const;
     });
-    const archive = zipSync(Object.fromEntries(members));
+    const archive = zipSync(Object.fromEntries(members), { mtime: fixedArchiveTime() });
     requireSkill(archive.length <= MAX_ARCHIVE_BYTES, 'SKILL_SIZE_INVALID', '技能压缩包过大。');
     return { archiveBase64: Buffer.from(archive).toString('base64') };
   }
