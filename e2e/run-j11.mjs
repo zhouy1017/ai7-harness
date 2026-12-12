@@ -3970,6 +3970,10 @@ async function main() {
     await pointerClick(renderer, waitFor, `button[data-book-id="${thirdId}"]`, 'launch-reference-book');
     await pointerClick(renderer, waitFor, SIDEBAR.section('evaluation'), 'launch-reference-evaluation');
     const initialBar = '[data-task-launch-kind="initial-evaluation"]';
+    // The bar opens while its model chooser still loads; when that read lands, the chooser's words and 去设置 move 参考资料与选项
+    // along the row in one step, further than half its width. A press measured before that step lands beside it. The editor
+    // presses once the bar has finished loading (its start enabled), as every other launch here does.
+    await waitFor(renderer, `document.querySelector('${initialBar} [data-task-drawer-control="launch"]')?.disabled===false`, 'launch-reference-launch-ready');
     await pointerClick(renderer, waitFor, `${initialBar} .task-launch-options > summary`, 'launch-reference-options');
     await pointerClick(renderer, waitFor, `${initialBar} [data-evaluation-material="${launchReferenceId}"]`, 'launch-reference-select');
     const initialBeforeReference = await renderer.evaluate(`window.ai7.inspectEvaluation({recordId:null}).then(page=>page.initial.task?.taskIntentId??null)`);
