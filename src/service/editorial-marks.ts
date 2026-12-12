@@ -1120,7 +1120,7 @@ export class EditorialMarkStore {
       markId, clientMarkId: randomUUID(), state, manuscriptId: input.manuscriptId, branchId: input.branchId,
       blockId: input.blockId, blockDigest: digest, fromGrapheme: input.fromGrapheme, toGrapheme: input.toGrapheme,
       pinnedText: pinned, kind: input.kind, highlightColor: null, body: content.body, source,
-      basis: input.basis, convertedFrom: null, anchorState: 'exact', now, status,
+      basis: input.basis, memoryVersionIds: input.sourceModelBinding?.memoryVersionIds, convertedFrom: null, anchorState: 'exact', now, status,
     });
     if (input.atomicGroupId !== null) {
       requireMark(input.kind === 'change-suggestion' && UUID_PATTERN.test(input.atomicGroupId) && typeof input.atomicReason === 'string' && input.atomicReason.trim().length > 0 && input.atomicReason.length <= 2000,
@@ -1836,7 +1836,7 @@ export class EditorialMarkStore {
     markId: string; clientMarkId: string; state: BranchState; manuscriptId: string; branchId: string; blockId: string;
     blockDigest: string; fromGrapheme: number; toGrapheme: number; pinnedText: string; kind: EditorialMarkKind;
     highlightColor: PersonalHighlightColor | null; body: string; source: EditorialMarkSourceProjection;
-    basis: ReadonlyArray<EditorialMarkBasisProjection>; convertedFrom: string | null; anchorState: 'exact'; now: string;
+    basis: ReadonlyArray<EditorialMarkBasisProjection>; memoryVersionIds?: readonly string[] | undefined; convertedFrom: string | null; anchorState: 'exact'; now: string;
     live?: { fromGrapheme: number; toGrapheme: number; followed: number };
     status?: 'open' | 'resolved';
   }): void {
@@ -1855,7 +1855,7 @@ export class EditorialMarkStore {
       input.live?.toGrapheme ?? input.toGrapheme, input.anchorState, input.live?.followed ?? input.state.journalSequence,
       input.body, input.source.kind, input.source.origin, input.source.label, input.source.taskId,
       JSON.stringify(input.source.modelLabel === undefined ? input.basis : { basis: input.basis,
-        source: { modelLabel: input.source.modelLabel, modelTechnicalLabel: input.source.modelTechnicalLabel } }),
+        source: { modelLabel: input.source.modelLabel, modelTechnicalLabel: input.source.modelTechnicalLabel }, memoryVersionIds: input.memoryVersionIds }),
       EXPORT_DISPOSITION[input.kind], input.status ?? 'open', input.convertedFrom, input.now, input.now,
     );
   }

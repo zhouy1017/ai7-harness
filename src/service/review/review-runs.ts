@@ -699,7 +699,7 @@ export interface ReviewRunLedgers {
    * The house's 本社审阅偏好 for one category of one Book (Issue #911): its use when the category has lines and the kind's one rule
    * names the outbound category, `'closed'` when it has lines and the rule does not, `null` when it has none.
    */
-  housePreference?(bookId: string, categoryId: string, kind: string, policy: LaunchPolicyProjection): HouseReviewPreferenceUse | 'closed' | null;
+  housePreference?(bookId: string, categoryId: string, ledger: Pick<BaselineAnalysisStore, 'definition' | 'launch'>, policy: LaunchPolicyProjection): HouseReviewPreferenceUse | 'closed' | null;
   materialReadings?(boundary: TaskMaterialBoundary): ReadonlyArray<TaskMaterialReading>;
   materialOffers?(bookId: string): NonNullable<ReviewWorkspaceProjection['materials']>;
   /** The model connection a frozen plan's credential reference names now, for 生成统合总结's default choice (Issue #1506). */
@@ -1572,8 +1572,8 @@ export class ReviewRunStore {
     // 本社审阅偏好 (Issue #911): each model-backed category reads its own lines when its rule names the outbound category.
     const offeredPreferences = planned.filter((category) => category.entry.executor === 'review-category-contract' &&
       (category.entry.synthesisSource === undefined || category.entry.synthesisSource.kind.startsWith('editorial-review/'))).map((category) => {
-      const kind = this.#ledgers.ledgerOf(category.entry).definition.kind;
-      return [kind, this.#ledgers.housePreference?.(bookId, category.entry.synthesisSource?.categoryId ?? category.entry.categoryId, kind, input.launchPolicy) ?? null] as const;
+      const ledger = this.#ledgers.ledgerOf(category.entry);
+      return [ledger.definition.kind, this.#ledgers.housePreference?.(bookId, category.entry.synthesisSource?.categoryId ?? category.entry.categoryId, ledger, input.launchPolicy) ?? null] as const;
     });
     const usedPreferences = offeredPreferences.flatMap(([kind, offer]) => offer === null || offer === 'closed' ? [] : [[kind, offer] as const]);
     const housePreferences = usedPreferences.length > 0 ? Object.fromEntries(usedPreferences)
