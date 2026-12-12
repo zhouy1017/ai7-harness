@@ -2574,8 +2574,8 @@ input, select, textarea { color: var(--text); background-color: var(--surface); 
 .task-skill-references { display: flex; flex-wrap: wrap; grid-column: 1 / -1; gap: .3rem .9rem; }
 .task-skill-preview > p, .review-skill-plan > p { margin: .3rem 0 0; }
 /* Managing what is kept (Issue #1772, K5): a draft, the three texts of an update and a deletion reflow inside the page like the rest of it. */
-.skill-draft, .skill-retire, .skill-merge-texts, .skill-draft-file-edit { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
-.skill-library-draft:empty, .skill-retire-slot:empty { display: none; }
+.skill-draft, .skill-retire, .skill-export, .skill-merge-texts, .skill-draft-file-edit { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.skill-library-draft:empty, .skill-retire-slot:empty, .skill-export-slot:empty { display: none; }
 .skill-draft-field { display: grid; gap: .3rem; min-width: 0; margin-top: .6rem; }
 .skill-draft-field > .ui-input { width: 100%; min-width: 0; }
 .skill-draft-text { min-height: 9rem; resize: vertical; }
@@ -2585,8 +2585,8 @@ input, select, textarea { color: var(--text); background-color: var(--surface); 
 .skill-draft-versions, .skill-draft-changes { display: grid; gap: .35rem; margin: 0; padding: 0; list-style: none; }
 .skill-draft-versions > li, .imported-skill-update-files > li { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .75rem; }
 .skill-draft-changes > li[data-skill-draft-changed="true"] { font-weight: 600; }
-.skill-draft-earlier, .skill-retire, .skill-draft-discard { display: grid; gap: .5rem; margin-top: .75rem; padding: .75rem 1rem; border: 1px solid var(--boundary); border-radius: 9px; background: var(--surface-subdued); }
-.skill-draft-earlier > h5, .skill-retire > h5, .skill-draft-discard > p { margin: 0; }
+.skill-draft-earlier, .skill-retire, .skill-export, .skill-draft-discard { display: grid; gap: .5rem; margin-top: .75rem; padding: .75rem 1rem; border: 1px solid var(--boundary); border-radius: 9px; background: var(--surface-subdued); }
+.skill-draft-earlier > h5, .skill-retire > h5, .skill-export > h5, .skill-draft-discard > p { margin: 0; }
 .skill-draft-earlier > button, .skill-draft-discard > button { justify-self: start; }
 .skill-merge-outcome { color: var(--text-subdued); font-size: .84rem; }
 .skill-merge-choice { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: .3rem 1.1rem; }

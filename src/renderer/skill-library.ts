@@ -6,13 +6,14 @@ import { filterChoices, stateTerm } from './components/controls.js';
 import { mountSkillVersions } from './imported-skills.js';
 import { reportResult } from './notifications.js';
 import { mountSkillDrafts } from './skill-drafts.js';
+import { mountSkillExport } from './skill-export.js';
 import { mountSkillInstall, type SkillInstallCard } from './skill-install.js';
 import {
   SKILL_FILTERS, SKILL_INSTALL_ACTIONS, SKILL_LIBRARY_EMPTY, SKILL_LIBRARY_FILTER_EMPTY, SKILL_MANUAL_ONLY_NOTE, SKILL_MODE_LABELS, SKILL_MODE_NOTES, SKILL_SCOPE_LABELS,
   shortCommit, skillAuthorizationLine, skillEarlierBooksLine, skillFileLine, skillOriginLine, skillToolLine, skillUpdatesLine, skillUseTone, skillVerdictTone,
 } from './skill-library-labels.js';
 import {
-  SKILL_DRAFT_ACTIONS, SKILL_DRAFT_SEARCH, SKILL_DRAFTS_HEADING, SKILL_DRAFTS_NOTE, SKILL_MANAGE_HEADING, SKILL_MANAGE_NOTE, SKILL_VIEW_EMPTY, skillBaseDraftsLine, skillDraftKindLine,
+  SKILL_DRAFT_ACTIONS, SKILL_DRAFT_SEARCH, SKILL_DRAFTS_HEADING, SKILL_DRAFTS_NOTE, SKILL_EXPORT_ACTIONS, SKILL_MANAGE_HEADING, SKILL_MANAGE_NOTE, SKILL_VIEW_EMPTY, skillBaseDraftsLine, skillDraftKindLine,
   skillDraftName, skillDraftVersionLine, skillRetiredLine, skillViewChoices, skillWhenLine, type SkillLibraryView,
 } from './skill-management-labels.js';
 import { mountSkillRetirement } from './skill-retire.js';
@@ -121,6 +122,11 @@ export function mountSkillLibrary({ root, api, setStatus, errorMessage, focusSki
       else if (detail !== null) { baseDrafts = await readBaseDrafts(detail.revisionId); renderDetail(); }
     },
     closed: () => heading.focus(),
+  });
+  const exportRoot = el('div', 'skill-export-slot');
+  const exporting = mountSkillExport({
+    root: exportRoot, api, shown: () => detail, errorMessage, changed: refresh,
+    cancelled: () => detailNode.querySelector<HTMLElement>('[data-skill-action="export"]')?.focus(),
   });
 
   function report(error: unknown): void { if (root.isConnected) setStatus(errorMessage(error, '无法读取技能库。'), 'error'); }
@@ -451,12 +457,19 @@ export function mountSkillLibrary({ root, api, setStatus, errorMessage, focusSki
         cancelled: () => detailNode.querySelector<HTMLElement>('[data-skill-action="retire"]')?.focus(),
       });
     }
-    // 删除 only reads what a deletion would do; its own panel keeps the focus, so it does not go through the page's redraw.
+    // 导出 and 删除 first say what they would do; their own panels keep the focus, so they do not go through the page's redraw.
+    const manageRow = el('div', 'button-row');
+    manageRow.append(button(SKILL_DRAFT_ACTIONS.edit, 'edit', 'quiet', () => startDraft('edit', shown)), button(SKILL_DRAFT_ACTIONS.copy, 'copy', 'quiet', () => startDraft('copy', shown)));
+    if (usable) {
+      const send = el('button', 'btn quiet', SKILL_EXPORT_ACTIONS.open); send.type = 'button'; send.dataset['skillAction'] = 'export';
+      send.disabled = busy; send.addEventListener('click', () => exporting.open());
+      manageRow.append(send);
+    }
     const retire = el('button', 'btn quiet', SKILL_DRAFT_ACTIONS.retire); retire.type = 'button'; retire.dataset['skillAction'] = 'retire';
     retire.disabled = busy; retire.addEventListener('click', () => void retirement?.open());
-    const manageRow = el('div', 'button-row');
-    manageRow.append(button(SKILL_DRAFT_ACTIONS.edit, 'edit', 'quiet', () => startDraft('edit', shown)), button(SKILL_DRAFT_ACTIONS.copy, 'copy', 'quiet', () => startDraft('copy', shown)), retire);
-    manage.append(manageRow, retireRoot);
+    manageRow.append(retire);
+    exporting.draw();
+    manage.append(manageRow, exportRoot, retireRoot);
     article.append(manage);
 
     const technical = el('details');

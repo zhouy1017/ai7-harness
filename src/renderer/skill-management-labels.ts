@@ -6,7 +6,7 @@ import { skillUseWords } from './skill-library-labels.js';
 
 /**
  * 知识库 › 技能库, managing what is kept (Issue #1772, K5): the page's own words for the collections, a draft and its versions, the
- * reviewed saving, the file-by-file merge of an update and a deletion. A sentence the service sends is shown as it is.
+ * reviewed saving, the file-by-file merge of an update, an export and a deletion. A sentence the service sends is shown as it is.
  */
 export type SkillLibraryView = SkillCollection | 'pending';
 const VIEWS: ReadonlyArray<readonly [SkillLibraryView, string]> = [
@@ -33,8 +33,8 @@ export function skillWhenLine(entry: Pick<SkillLibraryEntry, 'createdAt' | 'revi
 }
 
 // ---- Drafts ------------------------------------------------------------------------------------------------------------------------
-export const SKILL_MANAGE_HEADING = '编辑、复制与删除';
-export const SKILL_MANAGE_NOTE = '编辑和复制都先生成草稿，保存前不会改动这个技能。导出兼容文件包、用对话创建和翻译尚未提供。';
+export const SKILL_MANAGE_HEADING = '编辑、复制、导出与删除';
+export const SKILL_MANAGE_NOTE = '编辑和复制都先生成草稿，保存前不会改动这个技能。完整可用或部分可用的技能可以导出为技能包。用对话创建和翻译尚未提供。';
 export const SKILL_DRAFT_ACTIONS = {
   create: '新建技能…', edit: '编辑…', copy: '复制为我的技能…', retire: '删除…', open: '查看', startCreate: '生成草稿', cancel: '取消', revise: '修改文字',
   saveRevision: '保存为新的草稿版本', addFile: '添加参考文件', removeFile: '移除这个文件', review: '预览并保存…', discard: '放弃草稿', confirmDiscard: '确认放弃',
@@ -118,3 +118,16 @@ export function skillRetireLines(review: SkillRetirementReview, drafts: readonly
 export function skillRetiredLine(name: string): string {
   return `已删除「${name}」：任务不再使用它，记录仍然保留`;
 }
+
+// ---- Exporting -----------------------------------------------------------------------------------------------------------------------
+export const SKILL_EXPORT_HEADING = '导出这个版本的技能包';
+export const SKILL_EXPORT_ACTIONS = { open: '导出…', confirm: '选择位置并导出…', cancel: '不导出' } as const;
+export const SKILL_EXPORT_LINES: readonly string[] = [
+  '导出的是这个版本现在可用的文字和参考文件，打包成一个 ZIP 技能包。',
+  '不会带走：启用设置和适用图书、使用记录、历史版本和草稿。导出不改变它现在是否启用。',
+  '接下来请选择保存位置，并起一个新的文件名；已有的文件不会被覆盖。',
+];
+export const SKILL_EXPORT_PARTIAL = '这个技能只是部分可用。下面这些缺少的内容不在包里，导出也不会补上：';
+export const SKILL_EXPORT_RESULTS = {
+  saved: '已导出技能包。', cancelled: '没有导出：你取消了选择。', failed: '未能导出技能包。', stale: '上面已是最新内容；要导出请查看后再按「导出…」。',
+} as const;

@@ -1,22 +1,23 @@
 import { randomUUID } from 'node:crypto';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { SKILL_LIBRARY_FILTER_EMPTY } from '../../src/renderer/skill-library-labels.js';
 import { mountSkillLibrary } from '../../src/renderer/skill-library.js';
 import {
-  SKILL_CREATE_INCOMPLETE, SKILL_DRAFT_STATUS, SKILL_MERGE_CLOSED, SKILL_MERGE_UNRESOLVED, SKILL_RETIRE_CHANGED, SKILL_VIEW_EMPTY, skillRetiredLine,
+  SKILL_CREATE_INCOMPLETE, SKILL_DRAFT_STATUS, SKILL_EXPORT_RESULTS, SKILL_MERGE_CLOSED, SKILL_MERGE_UNRESOLVED, SKILL_RETIRE_CHANGED, SKILL_VIEW_EMPTY, skillRetiredLine,
 } from '../../src/renderer/skill-management-labels.js';
 import { collectTechnicalDisclosures, setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
 import { acquireSkillFiles } from '../../src/service/imported-skills.js';
-import type { SkillDetail, SkillDraftView, SkillUseMode } from '../../src/shared/protocol/skill-library.js';
+import type { SkillDetail, SkillDraftView, SkillLibraryActions, SkillLibraryCommand, SkillUseMode } from '../../src/shared/protocol/skill-library.js';
 import type { RepositoryFiles } from '../support/fake-github.js';
 import { installMiniDom, miniDocument, type MiniElement } from '../support/mini-dom.js';
-import { openSkillLibraryBridge, type SkillLibraryBridge } from '../support/skill-library-bridge.js';
+import { openSkillLibraryBridge, serveSkillLibrary, type SkillLibraryBridge } from '../support/skill-library-bridge.js';
 import { expectNoTechnicalText } from '../support/technical-layer-scan.js';
 
 // Unit (L1) suite for managing what 知识库 › 技能库 keeps (Issue #1772, K5 UI) on a minimal DOM: the collections, drafts and their
 // versions, the reviewed saving, the file-by-file merge of an update, and deleting. As in `skill-library-page.test.ts`, every
 // `skillLibrary` call reaches the shipped handler, parser, library and records through the bridge; GitHub is a synthetic repository
-// in memory. What is asserted is what an editor sees and what the records hold after each step.
+// in memory. What is asserted is what an editor sees and what the records hold after each step. Only `export` has a typed stand-in
+// (`exported`): where a file goes is the system's own dialog in main, which no test here opens and no file here is written through.
 
 const ADDRESS = 'https://github.com/Synthetic/Skills';
 const skill = (name: string, description: string, body = '逐句核对。'): string => `---\nname: ${name}\ndescription: ${description}\n---\n\n${body}\n`;
@@ -29,6 +30,8 @@ let bridge: SkillLibraryBridge;
 let uninstall: () => void;
 let root: MiniElement;
 let statuses: string[];
+type Exported = (command: SkillLibraryCommand<'export'>) => Promise<SkillLibraryActions['export']['output']>;
+let exported: Exported | null;
 
 beforeEach(async () => {
   bridge = await openSkillLibraryBridge(FILES);
@@ -36,6 +39,7 @@ beforeEach(async () => {
   root = miniDocument.createElement('section');
   miniDocument.body.append(root);
   statuses = [];
+  exported = null;
 });
 afterEach(() => { uninstall(); bridge.close(); setTechnicalLayerVisible(false); });
 
@@ -62,7 +66,8 @@ const key = ({ draftId, version }: { draftId: string; version: number }) => ({ d
 
 function page(focusSkillId: string | null = null) {
   const api = {
-    skillLibrary: bridge.skillLibrary, listBooks: async () => ({ items: [{ bookId: bridge.bookId, title: '合成图书' }], nextCursor: null }),
+    skillLibrary: (command: SkillLibraryCommand) => command.action === 'export' && exported !== null ? exported(command as SkillLibraryCommand<'export'>) : bridge.skillLibrary(command),
+    listBooks: async () => ({ items: [{ bookId: bridge.bookId, title: '合成图书' }], nextCursor: null }),
     inspectImportedSkills: async ({ revisionId, before }: { revisionId: string | null; before: string | null }) => plain(bridge.updates.inspect(revisionId, before)),
     inspectImportedSkillUpdate: async ({ candidateId }: { candidateId: string }) => plain(bridge.updates.inspectCandidate(candidateId)),
   };
@@ -83,6 +88,10 @@ async function kept(directory: string, mode: SkillUseMode | null = null): Promis
   const { skillId, revisionId } = result.items[0]!;
   return { skillId, revisionId: revisionId! };
 }
+/** One Skill kept from a synthetic folder of this machine. */
+const folder = (name: string, body = '逐句核对。', fields = ''): { skillId: string } => bridge.skills.keep(acquireSkillFiles({
+  source: `synthetic-folder/${name}`, files: [{ path: 'SKILL.md', bytes: Buffer.from(`---\n${fields}name: ${name}\ndescription: Synthetic ${name}.\n---\n\n${body}\n`) }],
+}));
 const collections = (): string[] => all('[data-skill-library-field="collection"] button').map((choice) => choice.textContent);
 async function collection(label: string): Promise<void> {
   all('[data-skill-library-field="collection"] button').find((choice) => choice.textContent.startsWith(label))!.click();
@@ -350,5 +359,102 @@ describe('知识库 › 技能库, an update and a deletion (#1772 K5)', () => {
     expect(root.querySelector('[data-skill-retire]')).toBeNull();
     expect(await inspect(skillId)).toMatchObject({ use: { state: 'active', mode: 'manual' } });
     expect(vi.isMockFunction(bridge.github.fetch)).toBe(true);
+  });
+});
+
+describe('知识库 › 技能库, exporting a package (#1772 K5)', () => {
+  let asked: Mock<Exported>;
+  const result = (): [string | undefined, string] => [root.querySelector('[data-skill-export-result]')?.dataset['skillExportResult'], words('[data-skill-export-result]')];
+  beforeEach(() => { asked = vi.fn<Exported>(); exported = asked; });
+
+  it('offers a usable Skill only, says what leaves before anything is asked, and names exactly the version on screen, once', async () => {
+    await page(folder('adapt', '[x](references/none.md)').skillId).load();
+    await settled();
+    expect(one('[data-skill-detail]').dataset['skillVerdict']).toBe('needs-adaptation');
+    expect(root.querySelector(act('export'))).toBeNull();
+
+    const { skillId } = await kept('checks/proofread', 'automatic');
+    root.replaceChildren();
+    await page(skillId).load();
+    await settled();
+    await press(act('export'));
+    expect(words('[data-skill-export]')).toContain('不会带走：启用设置和适用图书、使用记录、历史版本和草稿');
+    expect([root.querySelector('[data-skill-export-omissions]'), asked.mock.calls.length]).toEqual([null, 0]);
+    let answer!: (value: { status: 'saved' }) => void;
+    asked.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    one(act('export-confirm')).click();
+    await settled();
+    expect(one(act('export-confirm')).disabled).toBe(true);
+    one(act('export-confirm')).click();
+    await settled();
+    const { revisionId, reviewDigest } = await inspect(skillId);
+    expect(asked.mock.calls).toEqual([[{ action: 'export', skillId, revisionId, reviewDigest }]]);
+    answer({ status: 'saved' });
+    await settled();
+    expect(result()).toEqual(['saved', SKILL_EXPORT_RESULTS.saved]);
+    expect([root.querySelector('[data-skill-export]'), miniDocument.activeElement === one('[data-skill-export-result]')]).toEqual([null, true]);
+    expect(await inspect(skillId)).toMatchObject({ revisionId, reviewDigest, use: { state: 'active' } });
+  });
+
+  it('lists what a partly usable Skill goes without before exporting, and says a cancelled choice and each refusal apart, asking again only when pressed', async () => {
+    const { skillId } = folder('partial', '逐句核对。', 'model: synthetic\n');
+    await page(skillId).load();
+    await settled();
+    expect(one('[data-skill-detail]').dataset['skillVerdict']).toBe('partial');
+    await press(act('export'));
+    expect(all('[data-skill-export-omissions] li').map((line) => line.textContent)).toEqual((await inspect(skillId)).compatibility.omissions.map((finding) => finding.message));
+    expect(asked).not.toHaveBeenCalled();
+    asked.mockResolvedValueOnce({ status: 'cancelled' });
+    await press(act('export-confirm'));
+    expect(result()).toEqual(['cancelled', SKILL_EXPORT_RESULTS.cancelled]);
+    // The service's and main's own sentences, each as it was said: a name already taken is not a folder that cannot be written.
+    for (const message of ['这个文件名已被占用，请换一个新名称。', '未能导出技能包，请换一个可写的本地文件夹。', '包中有无法安全导出的文件，请先整理技能资料。']) {
+      asked.mockRejectedValueOnce({ code: 'SKILL_EXPORT_REFUSED', message });
+      await press(act('export-confirm'));
+      expect(result()).toEqual(['failed', message]);
+      expect(miniDocument.activeElement === one(act('export-confirm'))).toBe(true);
+    }
+    expect(asked).toHaveBeenCalledTimes(4);
+    await press(act('export-cancel'));
+    expect([root.querySelector('[data-skill-export]'), root.querySelector('[data-skill-export-result]'), asked.mock.calls.length]).toEqual([null, null, 4]);
+    expect(miniDocument.activeElement === one(act('export'))).toBe(true);
+  });
+
+  it('shows the Skill as it now is when it changed meanwhile, and exports only after it is looked at and asked for again', async () => {
+    const { skillId } = await kept('checks/proofread', 'automatic');
+    await page(skillId).load();
+    await settled();
+    const before = await inspect(skillId);
+    await press(act('export'));
+    await bridge.skillLibrary<'withdraw'>({ action: 'withdraw', skillId });
+    asked.mockRejectedValueOnce({ code: 'SKILL_EXPORT_STALE', message: '技能版本或权限已变更，请重新查看。' });
+    await press(act('export-confirm'));
+    expect(result()).toEqual(['stale', `技能版本或权限已变更，请重新查看。 ${SKILL_EXPORT_RESULTS.stale}`]);
+    expect([root.querySelector('[data-skill-export]'), one('[data-skill-detail]').dataset['skillUse'] === 'active', asked.mock.calls.length]).toEqual([null, false, 1]);
+    asked.mockResolvedValueOnce({ status: 'saved' });
+    await press(act('export'));
+    await press(act('export-confirm'));
+    const after = await inspect(skillId);
+    expect(after.reviewDigest).not.toBe(before.reviewDigest);
+    expect(asked.mock.calls.map(([command]) => command.reviewDigest)).toEqual([before.reviewDigest, after.reviewDigest]);
+  });
+
+  it('through the shipped handler and library: a reading that no longer holds opens no dialog, and a cancelled dialog changes nothing', async () => {
+    const { skillId } = await kept('checks/proofread', 'automatic');
+    const picker = vi.fn(async () => ({ canceled: true, filePath: '' }));
+    const library = bridge.restart();
+    exported = await serveSkillLibrary(() => library, undefined, picker);
+    await page(skillId).load();
+    await settled();
+    await press(act('export'));
+    await bridge.skillLibrary<'withdraw'>({ action: 'withdraw', skillId });
+    await press(act('export-confirm'));
+    expect([result()[0], picker.mock.calls.length]).toEqual(['stale', 0]);
+    const rows = (): string => JSON.stringify(['imported_skills', 'imported_skill_revisions', 'imported_skill_current_selections', 'imported_skill_execution_events'].map((table) => bridge.db.prepare(`SELECT * FROM ${table}`).all()));
+    const [shown, records] = [await inspect(skillId), rows()];
+    await press(act('export'));
+    await press(act('export-confirm'));
+    expect([result(), picker.mock.calls.length]).toEqual([['cancelled', SKILL_EXPORT_RESULTS.cancelled], 1]);
+    expect([await inspect(skillId), rows()]).toEqual([shown, records]);
   });
 });

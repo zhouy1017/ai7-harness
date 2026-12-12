@@ -75,7 +75,7 @@ let panels = 0;
  * and waits for a new confirmation.
  *
  * Later entries write through the same drafts and are not offered here: revising or translating in conversation (`draft-revise`
- * with `translate`), exporting a package, and drafts made from long-term memory (K7).
+ * with `translate`) and drafts made from long-term memory (K7).
  */
 export function mountSkillDrafts(options: SkillDraftsOptions): SkillDraftsPanel {
   const { root, api, setStatus, errorMessage } = options;
