@@ -3,6 +3,7 @@ import { paragraphCount, placesOfKeys, positionsOfBlocks, rowsFrom, workingBlock
 import { launchPreviewProjection } from '../task-launch-preview.js';
 import { reviewRunPlan } from '../task-plan.js';
 import { reviewLaunchEdits, type ReviewLaunchOptions } from './review-launch-options.js';
+import { plannedTaskTakesSkills, previewTaskSkills, type EditorSkillChoices, type PlannedSkillTask } from '../analysis/task-skills.js';
 import { reviewSynthesisOmissionLabel, reviewSynthesisOrdinalRanges } from '../../shared/review-synthesis-wording.js';
 import { readClosedBaselineSynopses, reviewSynthesisRequestBytes } from '../analysis/baseline-synopsis.js';
 import { REVIEW_UNCHECKED_DISCLOSURE } from '../../shared/review-basis.js';
@@ -1403,6 +1404,7 @@ export class ReviewRunStore {
     if (modelBacked) this.#ledgers.baseline().forkForLaunch(execution).checkpointAtLaunch(input.bookId);
     const work = this.#buildWork(input, execution);
     let reviewRunId: string;
+    const skillTasks: Omit<PlannedSkillTask, 'background'>[] = [];
     if ('done' in work) {
       requireReview(work.reviewRunId !== null, 'REVIEW_PLAN_UNAVAILABLE', '审阅未能启动。');
       reviewRunId = work.reviewRunId;
@@ -1417,18 +1419,25 @@ export class ReviewRunStore {
         const projection = ledger.launchTask({ ...request, reconfirm: false,
           ...(work.factualDecision === undefined ? {} : { factualDecision: work.factualDecision }) }, snapshotId, execution, true, edits);
         work.prepared.push(this.#snapshotCategory(planned, projection));
+        if (options.skills !== undefined) skillTasks.push({ categoryId: planned.entry.categoryId, kind: ledger.definition.kind, goal: projection.taskIntent!.goal,
+          envelope: ledger.frozenPlan(projection.taskIntent!.taskIntentId, projection.planEnvelope!.digest).components['plan-envelope'] });
       }
       reviewRunId = this.#writeRun(work);
     }
     const snapshot = this.#runOfBook(input.bookId, reviewRunId);
     const authorizedAt = new Date().toISOString();
     const record = canonicalRecord({ schema: AUTHORIZATION_SCHEMA, reviewRunId, authorizedAt, actor: 'editor',
-      interaction: 'authorize-review-run', startWhen: options.startWhen === 'idle' ? 'idle' : 'now', launchSnapshotId: snapshotId,
+      interaction: 'authorize-review-run', startWhen: options.startWhen === 'idle' ? 'idle' : 'now', launchSnapshotId: snapshotId, skills: options.skills,
       ...(waitingForNetwork ? { start: 'when-online' } : {}),
       approvals: snapshot.categories.flatMap<{ categoryId: string; taskIntentId: string | null; planEnvelopeDigest: string }>(category => category.task === null
         ? snapshot.localPlan === undefined ? [] : [{ categoryId: category.categoryId, taskIntentId: null, planEnvelopeDigest: snapshot.localPlan.digest }]
         : [{ categoryId: category.categoryId, taskIntentId: category.task.taskIntentId, planEnvelopeDigest: category.task.planEnvelopeDigest }]) });
     this.#db.prepare('INSERT INTO review_run_authorizations VALUES (?, ?, ?, ?)').run(reviewRunId, authorizedAt, record.json, record.digest);
+    if (options.skills !== undefined) {
+      // Every part is checked against its frozen plan before anything starts: a refusal here takes back the whole launch.
+      const { problem } = previewTaskSkills(this.#db, input.bookId, skillTasks.map((part) => ({ ...part, background: this.backgroundOrigin(reviewRunId, part.categoryId!) })), execution, options.skills);
+      requireReview(problem === null, problem?.code ?? '', problem?.message ?? '');
+    }
     if (waitingForNetwork) this.#unsettledApprovals?.set(reviewRunId, { bookId: input.bookId, authorizedAt });
     else this.#unsettledApprovals?.delete(reviewRunId);
     return { reviewRunId, manuscript: snapshot.manuscript };
@@ -1492,8 +1501,12 @@ export class ReviewRunStore {
       }) }), staleReasons: [] };
     const blocks = work.localPlan?.blocks.map(block => ({ ...block, kind: 'paragraph' as const, level: null, digest: sha256Hex(block.text), graphemes: graphemeCount(block.text) }))
       ?? this.#ledgers.baseline().readWorkingBlocks(head.branchId);
-    return launchPreviewProjection(reviewRunPlan({ bookId: input.bookId, facts, bookTitle, blocks }),
+    const shown = launchPreviewProjection(reviewRunPlan({ bookId: input.bookId, facts, bookTitle, blocks }),
       projections.size === 0 ? work.localPlan?.blocks.length ?? 0 : [...projections.values()].reduce((sum, { projection }) => sum + projection.coverageManifest!.units.length, 0));
+    if (options.skills === undefined) return shown;
+    const later = new Set(work.composite === undefined ? [] : compositeMembers(work.composite.document).filter((entry) => entry.deferred).map((entry) => entry.member.categoryId));
+    return { ...shown, skills: previewTaskSkills(this.#db, input.bookId, [...projections].map(([categoryId, { projection, components }]) => ({ categoryId, kind: projection.kind,
+      goal: projection.taskIntent!.goal, envelope: components['plan-envelope'], background: options.startWhen === 'idle' || later.has(categoryId) })), execution, options.skills) };
   }
 
   #buildWork(input: Extract<ReviewRunPrepareInput, { phase: 'start' }>, execution?: LaunchBinding, preview = false): PreparationWork | ReviewRunPreparationProgress {
@@ -3264,7 +3277,7 @@ export class ReviewRunStore {
       // A deferred member starts on the idle lane under the Run's one approval, never sooner (Issue #1200; ADR 0095 §3).
       dispatchRunRecordId = ledger.authorize(snapshot.bookId, category.task.taskIntentId, approved, attempt === null && this.backgroundOrigin(reviewRunId, categoryId) ? 'idle' : 'now',
         ruleVersionId === null ? { kind: 'standard-direct' } : { kind: 'default-execution-rule', ruleVersionId },
-        typeof launchSnapshotId === 'string' ? launchSnapshotId : undefined).dispatchRunRecordId;
+        typeof launchSnapshotId === 'string' ? launchSnapshotId : undefined, attempt === null ? this.#skillChoices(reviewRunId, category, ledger) : undefined).dispatchRunRecordId;
     } catch (error) {
       if (!(error instanceof AnalysisError)) throw error;
       this.#recordEvent(reviewRunId, categoryId, 'refused', error.message, { extra: { code: error.code } });
@@ -3277,6 +3290,16 @@ export class ReviewRunStore {
     if (runRecordId !== null && ledger.currentRunState(runRecordId) === 'authorized') return { runRecordId, ledger };
     this.settle(reviewRunId, categoryId);
     return null;
+  }
+
+  /** The Skills the editor chose for the whole review, as one category may use them: a category that takes none keeps only what was turned off. */
+  #skillChoices(reviewRunId: string, category: SnapshotCategory, ledger: BaselineAnalysisStore): EditorSkillChoices | undefined {
+    const row = this.#db.prepare('SELECT * FROM review_run_authorizations WHERE review_run_id = ?').get(reviewRunId) as SqlRow;
+    const choices = recordOf(text(row.canonical_json), text(row.sha256)).skills as EditorSkillChoices | undefined;
+    if (choices === undefined) return undefined;
+    const envelope = ledger.frozenPlan(category.task!.taskIntentId, category.task!.planEnvelopeDigest).components['plan-envelope'];
+    return plannedTaskTakesSkills({ kind: category.task!.kind, envelope, background: this.backgroundOrigin(reviewRunId, category.categoryId) }, ledger.launch)
+      ? choices : { requestedSkillIds: [], excludedSkillIds: choices.excludedSkillIds };
   }
 
   recordDispatch(reviewRunId: string, categoryId: string, runRecordId: string): void {

@@ -370,7 +370,7 @@ export function launchReviewRun(host: ReviewOperationsHost, input: import('../..
           input.capturedProcedure ?? null, input.materialIds ?? [], null, null, input.seriesId ?? null, input.localCheck, input.decisionId, input.procedureDefinition ?? null);
         const run = host.reviewRuns.launch(planned, snapshotId, choice.binding, {
           ...(input.evidenceAssuranceLevel === undefined ? {} : { evidenceAssuranceLevel: input.evidenceAssuranceLevel }),
-          ...(input.planEdits === undefined ? {} : { planEdits: input.planEdits }), startWhen: input.startWhen ?? startWhen });
+          ...(input.planEdits === undefined ? {} : { planEdits: input.planEdits }), ...(input.skills === undefined ? {} : { skills: input.skills }), startWhen: input.startWhen ?? startWhen });
         return { runId: run.reviewRunId, manuscript: run.manuscript };
       });
     return { projection: { ...host.reviewRuns.workspace(input.bookId, launched.runId), ...(launched.notice === undefined ? {} : { launchNotice: launched.notice }) }, repeated: launched.repeated };

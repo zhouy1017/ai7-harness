@@ -1,4 +1,4 @@
-import { freezeTaskSkills, openTaskSkills, type EditorSkillChoices } from './task-skills.js';
+import { asTaskRefusal, freezeTaskSkills, openTaskSkills, type EditorSkillChoices } from './task-skills.js';
 import { analysisUsesAutomaticMemory } from '../learning/memory-facade.js';
 import { launchedRunModelLabels } from '../editorial-mark-source.js';
 import { paragraphCount, rowsFrom } from '../manuscript/working-positions.js';
@@ -3178,11 +3178,11 @@ export class BaselineAnalysisStore {
 
   /** A fresh task and its run authority are written together; no pending approval is observable. */
   launchTask(input: Extract<BaselineAnalysisPrepareInput, { phase: 'start' }>, snapshotId: string,
-    execution: LaunchBinding, deferred = false, edits?: PlanEditsProjection): AnalysisProjection {
-    return this.forkForLaunch(execution).#launchTask(input, snapshotId, deferred, edits);
+    execution: LaunchBinding, deferred = false, edits?: PlanEditsProjection, skills?: EditorSkillChoices): AnalysisProjection {
+    return this.forkForLaunch(execution).#launchTask(input, snapshotId, deferred, edits, skills);
   }
 
-  #launchTask(input: Extract<BaselineAnalysisPrepareInput, { phase: 'start' }>, snapshotId: string, deferred: boolean, edits?: PlanEditsProjection): AnalysisProjection {
+  #launchTask(input: Extract<BaselineAnalysisPrepareInput, { phase: 'start' }>, snapshotId: string, deferred: boolean, edits?: PlanEditsProjection, skillChoices?: EditorSkillChoices): AnalysisProjection {
     this.#requireDeniedPolicy(input.launchPolicy);
     requireAnalysis(this.#liveReading() !== MODEL_SERVICE_SETUP_REQUIRED, 'ANALYSIS_MODEL_SERVICE_SETUP_REQUIRED', MODEL_SERVICE_SETUP_REQUIRED_REASON);
     const existing = this.inspect(input.bookId);
@@ -3237,7 +3237,7 @@ export class BaselineAnalysisStore {
         .run(authorizationId, taskIntentId, plan.planEnvelope.digest, 'standard-direct', authorityKind, instant, authority.json, authority.digest, authorityStartWhen);
       this.#db.prepare('INSERT INTO analysis_run_records VALUES (?, ?, ?, ?, ?, ?)')
         .run(runRecordId, taskIntentId, authorizationId, instant, run.json, run.digest);
-      this.#insertRunState(runRecordId, 1, 'authorized', { detail: '任务已启动，等待运行名额。' }, instant);
+      this.#insertRunState(runRecordId, 1, 'authorized', { detail: '任务已启动，等待运行名额。', ...asTaskRefusal(() => freezeTaskSkills(this.#db, runRecordId, this.#launch, skillChoices)) }, instant);
       if (!plan.planEnvelope.dispatchAllowed) {
         const reasons = blockedReasons(this.#liveReading());
         this.#insertRunState(runRecordId, 2, 'blocked-before-dispatch', { detail: reasons.join(' '), reasons }, instant);
@@ -4032,7 +4032,7 @@ export class BaselineAnalysisStore {
       this.#db.prepare(
         'INSERT INTO analysis_run_records(run_record_id, task_intent_id, authorization_id, recorded_at, canonical_json, sha256) VALUES (?, ?, ?, ?, ?, ?)',
       ).run(runRecordId, taskIntentId, authorizationId, instant, run.json, run.digest);
-      const skills = freezeTaskSkills(this.#db, runRecordId, this.#launch, skillChoices);
+      const skills = asTaskRefusal(() => freezeTaskSkills(this.#db, runRecordId, this.#launch, skillChoices));
       this.#insertRunState(runRecordId, 1, 'authorized', origin.kind === 'standard-direct'
         ? { detail: '标准直接运行授权已记录。', ...skills }
         : origin.kind === 'default-execution-rule'
