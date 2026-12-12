@@ -172,7 +172,7 @@ it('learns a confirmed suggested reason as a clean rule without decision statist
   subject.decideLearningMaterial({ bookId: book.bookId, materialKey: material.materialKey, materialDigest: material.digest,
     expectedDecisions: material.decisions, choice: 'house', note: null });
   subject.rebuildHouseReviewPreference();
-  const memory = subject.editorialMemory(book.bookId, 'editorial-review/typos-and-usage');
+  const memory = subject.editorialMemory(book.bookId, 'editorial-dialogue');
   expect(memory?.block).toContain('保留作者有意采用的表达。');
   expect(memory?.block).not.toMatch(/采纳[0-9]|未采纳[0-9]|应用后常再改/u);
 });
@@ -296,7 +296,7 @@ it('publishes two same-category memories with true automatic/explicit ancestry, 
   govern([current(a.itemId)], 'correct', '界'.repeat(160));
   const before = subject.inspectHouseReviewPreference().current!.versionId;
   const directiveCount = subject.inspectGlobalAgent().directives.length;
-  expect(() => govern([current(b.itemId)], 'correct', '界'.repeat(1201))).toThrow();
+  expect(() => govern([current(b.itemId)], 'correct', '界\n线')).toThrow();
   expect(subject.inspectHouseReviewPreference().current!.versionId).toBe(before);
   expect(subject.inspectGlobalAgent().directives).toHaveLength(directiveCount);
   expect(current(b.itemId).versionId).toBe(b.versionId);
@@ -483,7 +483,7 @@ it('marks a completed Task withdrawn only by the lines it actually read', async 
     applicability: { kind: 'house' }, title: '未被读取的合成记忆。', editorialDimension: 'typos-and-usage', confidence: 0 }));
   const later = subject.inspectLearningMaterial(book.bookId, signals[3]!.source.materialKey);
   subject.decideLearningMaterial({ bookId: book.bookId, materialKey: later.materialKey, materialDigest: later.digest, expectedDecisions: 0, choice: 'house', note: null });
-  for (let index = 1; index <= 14; index += 1) subject.recordLearningSupervision({ operation: 'create', targets: [], scope: { kind: 'house' },
+  for (let index = 1; index <= 19; index += 1) subject.recordLearningSupervision({ operation: 'create', targets: [], scope: { kind: 'house' },
     categoryId: 'typos-and-usage', text: `合成较新偏好${index}`, effect: 'guide' });
   const run = prepare();
   const task = run.categories.find((entry) => entry.categoryId === 'typos-and-usage')!.taskIntentId!;
@@ -526,53 +526,33 @@ it('keeps original memory words and revisions stable when people change', async 
   expect([current(memory.itemId).versionId, current(named.itemId).versionId]).toEqual([memory.versionId, named.versionId]);
 });
 
-function reserveLibrarySpace(subject: EditorialStore): void {
-  for (let index = 0; index < 5; index += 1) subject.recordLearningSupervision({ operation: 'create', targets: [],
-    scope: { kind: 'house' }, categoryId: 'style-and-format', text: String(index) + '留'.repeat(1159), effect: 'guide' });
-}
-
-it('holds the 6000-grapheme reservation across exclusion, active correction, explicit legacy lines and name changes', async () => {
+it('keeps more than 6,000 characters of memories and rules published across exclusion, correction and name changes', async () => {
   const { subject, book, signals, make, create, accept, current, govern, sourceBook } = await sourceDecisions();
-  reserveLibrarySpace(subject);
-  const long = accept(make(create([signals[0]!.signalId], '甲'.repeat(120))));
+  for (let index = 0; index < 5; index += 1) subject.recordLearningSupervision({ operation: 'create', targets: [],
+    scope: { kind: 'house' }, categoryId: 'style-and-format', text: String(index) + '留'.repeat(1_250), effect: 'guide' });
+  const long = accept(make(create([signals[0]!.signalId], '甲'.repeat(1_300))));
   subject.changeEditorialLearning({ kind: 'book', bookId: book.bookId, excluded: true, expectedEntries: 0 });
   const other = await sourceBook('合成字数来源');
-  const fromB = (title: string): CreateEditorialMemoryInput => ({ schema: 'ai7.global-editorial-memory/2', actionId: randomUUID(),
-    signalIds: [other.signals[0]!.signalId], applicability: { kind: 'house' }, title, editorialDimension: 'typos-and-usage', confidence: 0.6 });
-  expect(() => accept(make(fromB('乙'.repeat(100))))).toThrow(/6,000 字/u);
-  const exact = accept(make(fromB(`合成丙丁${'乙'.repeat(76)}`)));
-  // Exactly 6000 reserved: an active correction replaces its own slot, and one more grapheme refuses atomically.
-  const corrected = govern([exact], 'correct', `合成丙丁${'丙'.repeat(76)}`);
-  const sameSize = current(exact.itemId);
-  expect(sameSize.title).toBe(`合成丙丁${'丙'.repeat(76)}`);
-  const directives = corrected.directives.length;
-  expect(() => govern([sameSize], 'correct', `合成丙丁${'丙'.repeat(77)}`)).toThrow(/6,000 字/u);
-  expect(subject.inspectGlobalAgent().directives).toHaveLength(directives);
-  expect(current(exact.itemId).versionId).toBe(sameSize.versionId);
-  expect(() => subject.recordLearningSupervision({ operation: 'create', targets: [], scope: { kind: 'house' }, categoryId: 'style-and-format',
-    text: '合成旧版偏好', effect: 'guide' })).toThrow(/6,000 字/u);
-  // People changes preserve the original words and their existing capacity reservation.
+  const second = accept(make({ ...create([other.signals[0]!.signalId], `合成丙丁${'乙'.repeat(76)}`) }));
+  const words = `合成丙丁${'丙'.repeat(1_400)}`;
+  govern([second], 'correct', words);
+  const memories = () => subject.inspectHouseReviewPreference().current!.lines.filter((line) => line.owner?.kind === 'editorial-memory').map((line) => line.text);
+  expect(memories()).toEqual([words]);
+  // People changes preserve the original words.
   const people = subject.getBookOverview(other.book.bookId).people;
   subject.updateBookPeople({ bookId: other.book.bookId, expectedVersion: people.version, authors: ['合成丙丁'], editors: [], related: [] });
-  expect(subject.inspectHouseReviewPreference().current!.lines.find((line) => line.owner?.itemId === exact.itemId)!.text).toBe('合成丙丁' + '丙'.repeat(76));
-  expect(() => accept(make(fromB('乙')))).toThrow(/6,000 字/u);
-  subject.updateBookPeople({ bookId: other.book.bookId, expectedVersion: people.version + 1, authors: [], editors: [], related: [] });
+  expect(memories()).toEqual([words]);
   subject.changeEditorialLearning({ kind: 'book', bookId: book.bookId, excluded: false, expectedEntries: 1 });
-  const restored = subject.inspectHouseReviewPreference().current!;
-  expect(restored.lines.filter((line) => line.owner?.kind === 'editorial-memory').map((line) => line.text).sort())
-    .toEqual(['甲'.repeat(120), `合成丙丁${'丙'.repeat(76)}`].sort());
+  expect(memories().sort()).toEqual(['甲'.repeat(1_300), words].sort());
   expect(current(long.itemId).versionId).toBe(long.versionId);
-  // An explicit legacy line reserves its place too, and freezing an owner releases it.
+  expect(subject.inspectHouseReviewPreference().current!.lines.reduce((sum, line) => sum + line.text.length, 0)).toBeGreaterThan(8_000);
   govern([current(long.itemId)], 'supervise', '冻结长记忆。', 'freeze');
-  subject.recordLearningSupervision({ operation: 'create', targets: [], scope: { kind: 'house' }, categoryId: 'style-and-format', text: '合'.repeat(100), effect: 'guide' });
-  expect(() => accept(make(fromB('乙'.repeat(21))))).toThrow(/6,000 字/u);
-  accept(make(fromB('乙'.repeat(20))));
+  expect(memories()).toEqual([words]);
 });
 
-it.each(['material', 'book'] as const)('reserves a legacy correction whose source is reversibly excluded (%s), so restoration never overflows', async (exclusion) => {
+it.each(['material', 'book'] as const)('returns a legacy correction whose source is reversibly excluded (%s) beside a memory accepted meanwhile', async (exclusion) => {
   const { subject, book, explicit, make, accept, sourceBook } = await sourceDecisions();
   const legacyItem = () => subject.inspectGlobalAgent().items.find((entry) => entry.kind === 'preference' && entry.categoryId === 'typos-and-usage');
-  reserveLibrarySpace(subject);
   const derived = legacyItem()!;
   // A still-eligible automatic signal of another Book, so neither exclusion reaches the memory's own source.
   const other = (await sourceBook('合成另一来源')).signals[0]!;
@@ -580,7 +560,6 @@ it.each(['material', 'book'] as const)('reserves a legacy correction whose sourc
     applicability: { kind: 'house' }, title, editorialDimension: 'typos-and-usage', confidence: 0.6 });
   const correct = (text: string) => { const item = legacyItem()!; subject.recordLearningSupervision({ operation: 'correct', targets: [{ itemId: item.itemId, revisionId: item.revisionId }],
     scope: { kind: 'house' }, categoryId: 'typos-and-usage', text, effect: 'guide' }); };
-  // A correction replaces its own reservation.
   correct('合'.repeat(150));
   correct('合'.repeat(120));
   const material = () => subject.inspectLearningMaterial(book.bookId, explicit.source.materialKey);
@@ -593,10 +572,6 @@ it.each(['material', 'book'] as const)('reserves a legacy correction whose sourc
   exclude();
   // A material exclusion removes the derived base the correction replays over; a Book exclusion keeps it (the negative control).
   expect(subject.inspectGlobalAgent().items.some((entry) => entry.itemId === derived.itemId)).toBe(exclusion === 'book');
-  const versions = subject.inspectHouseReviewPreference().history.length;
-  const overflowing = make(create('乙'.repeat(81)));
-  expect(() => accept(overflowing)).toThrow(/6,000 字/u);
-  expect(subject.inspectHouseReviewPreference().history).toHaveLength(versions);
   const fitting = accept(make(create('乙'.repeat(80))));
   restore();
   const restored = subject.inspectHouseReviewPreference().current!;
@@ -761,7 +736,7 @@ it('re-enables a legacy /1 entry by appending activation active and deletes it w
   validateOnOpen();
 });
 
-it('brings a stopped derived line back derived with today\'s words, an editor\'s line with its own words under the limit, and deletes for good (#1655)', async () => {
+it('brings a stopped derived line back derived with today\'s words, an editor\'s line with its own words, and deletes for good (#1655)', async () => {
   const { subject, book, explicit } = await sourceDecisions();
   const { reenable, remove, preferenceRow } = lifecycle(subject);
   subject.rebuildHouseReviewPreference();
@@ -801,18 +776,14 @@ it('brings a stopped derived line back derived with today\'s words, an editor\'s
   expect(rowCounts().learning_supervision_directives).toBe(counts.learning_supervision_directives! + 1);
   refused(() => reenable(derived.itemId, stopped.row!.pin), 'REVIEW_PREFERENCE_ALREADY_REENABLED');
   refused(() => remove(derived.itemId, back.row!.pin), 'REVIEW_PREFERENCE_CHANGED');
-  // An editor's line comes back with its words, held to the house limit as adding it is.
+  // An editor's line comes back with its own words, however much the house already keeps.
   const stopLine = (itemId: string) => { const item = preferenceRow(itemId)!; subject.recordLearningSupervision({ operation: 'deactivate',
     targets: [{ itemId, revisionId: item.revisionId }], scope: { kind: 'house' }, categoryId: item.categoryId, text: '', effect: 'guide' }); };
   stopLine(editor.itemId);
-  reserveLibrarySpace(subject);
+  subject.recordLearningSupervision({ operation: 'create', targets: [], scope: { kind: 'house' }, categoryId: 'style-and-format', text: '合'.repeat(6_000), effect: 'guide' });
   expect(preferenceRow(editor.itemId)!.row).toMatchObject({ group: 'disabled', origin: 'editor' });
-  // Fill the house to five characters short of 6,000: the stopped line's ten would not fit.
-  const used = subject.inspectGlobalAgent().items.filter((item) => item.kind === 'preference' && item.state === 'active').reduce((sum, item) => sum + [...item.text].length, 0);
-  subject.recordLearningSupervision({ operation: 'create', targets: [], scope: { kind: 'house' }, categoryId: 'style-and-format', text: '合'.repeat(6_000 - used - 5), effect: 'guide' });
-  const full = rowCounts();
-  refused(() => reenable(editor.itemId, preferenceRow(editor.itemId)!.row!.pin), 'GLOBAL_AGENT_MEMORY_LIMIT');
-  expect(rowCounts()).toEqual(full);
+  reenable(editor.itemId, preferenceRow(editor.itemId)!.row!.pin);
+  expect(preferenceRow(editor.itemId)).toMatchObject({ state: 'active', text: '合成编辑自己的规则。', row: { group: 'enabled', origin: 'editor' } });
   // Deleting is accepted only for a stopped line; afterwards it is gone and stays gone across rebuilds.
   refused(() => remove(derived.itemId, preferenceRow(derived.itemId)!.row!.pin), 'REVIEW_PREFERENCE_CHANGED');
   stopLine(derived.itemId);

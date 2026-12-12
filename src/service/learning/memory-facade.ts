@@ -9,7 +9,8 @@ import { recordDecisionMaterial, recordIgnoredFindingMaterial, recordManualMater
 import { reevaluateLearningEvents } from './material-events.js';
 import { requireStore } from '../store-records.js';
 import { LearningEligibilityError } from '../learning-eligibility.js';
-import { editorialMemoryDigest, editorialMemoryPrompt, type EditorialMemorySnapshot } from './editorial-memory.js';
+import { editorialMemoryDigest, editorialMemoryOf, editorialMemoryPrompt, type EditorialMemorySnapshot } from './editorial-memory.js';
+import { type PreferenceChoice, type PreferenceLineCandidate, preferenceEligible, samePreferenceLine, selectPreferenceLines } from './retrieval.js';
 import { governedPreferences, preferenceItems, refuseReviewPreference, SupervisionDirectives } from './supervision-directives.js';
 
 export { housePreferenceLabel, editorialMemoryDigest };
@@ -18,10 +19,8 @@ export type { EditorialMemorySnapshot };
 /** Preserve the historical reading scope of polish, scoped edit and conflict regeneration. */
 export function fastRoleMemoryContext(bookId: string): [string, string] { return [bookId, 'editorial-dialogue']; }
 
-export { dialogueMemoryContext } from './editorial-memory.js';
-
-export function analysisUsesAutomaticMemory(scope: TrustedOperationalScope, version: string | null | undefined, sourceKind: string): boolean {
-  return !sourceKind.startsWith('editorial-review/') && scope === 'ordinary-production' && supportsEditorialMemoryPolicy(version);
+export function analysisUsesAutomaticMemory(scope: TrustedOperationalScope, version: string | null | undefined): boolean {
+  return scope === 'ordinary-production' && supportsEditorialMemoryPolicy(version);
 }
 
 /** Both values always use the same already-selected snapshot; the existing digest algebra is unchanged. */
@@ -41,14 +40,25 @@ export class EditorialMemoryFacade {
 
   #preferences() { return new HouseReviewPreferenceLedger(this.db, this.learning); }
 
-  request(input: { operationalScope: TrustedOperationalScope; providerProcessingVersion: string | undefined; bookId: string | null; taskKind: string }): EditorialMemorySnapshot | null {
+  /**
+   * `background` reads the active background memories once this task may carry memory at all. A review category pins its house
+   * lines itself, so its snapshot holds the background versions of the same joint selection alone.
+   */
+  request(input: { operationalScope: TrustedOperationalScope; providerProcessingVersion: string | undefined; bookId: string | null; taskKind: string },
+    background: () => readonly PreferenceLineCandidate[] = () => [], frozen?: EditorialMemorySnapshot | null): EditorialMemorySnapshot | null {
     if (input.operationalScope !== 'ordinary-production' || !supportsEditorialMemoryPolicy(input.providerProcessingVersion)) return null;
-    return this.#preferences().memory(input.operationalScope, { bookId: input.bookId, taskKind: input.taskKind,
-      ...(input.taskKind.startsWith('custom-analysis/') ? { categoryId: input.taskKind.slice('custom-analysis/'.length) } : {}) }, this.peopleNames());
+    const context = { bookId: input.bookId, taskKind: input.taskKind,
+      ...(input.taskKind.startsWith('custom-analysis/') ? { categoryId: input.taskKind.slice('custom-analysis/'.length) } : {}) };
+    const learned = background(), review = input.taskKind.startsWith('editorial-review/');
+    if (review && learned.length === 0) return null;
+    const house = this.#preferences().candidates(input.operationalScope, context, this.peopleNames());
+    if (frozen != null) return frozen.lines.every((line) => [...house, ...learned].some((now) => samePreferenceLine(now, line) && preferenceEligible(now, context))) ? frozen : null;
+    const chosen = selectPreferenceLines([...house, ...learned], context);
+    return editorialMemoryOf(review ? chosen.filter((line) => learned.some((memory) => memory.versionId === line.versionId)) : chosen);
   }
 
-  reviewPreference(scope: TrustedOperationalScope, bookId: string, categoryId: string) {
-    return this.#preferences().use(scope, bookId, categoryId, this.peopleNames());
+  reviewPreference(scope: TrustedOperationalScope, bookId: string, categoryId: string, choose?: PreferenceChoice) {
+    return this.#preferences().use(scope, bookId, categoryId, this.peopleNames(), choose);
   }
   history(...args: Parameters<HouseReviewPreferenceLedger['history']>) { return this.#preferences().history(...args); }
   pinned(...args: Parameters<HouseReviewPreferenceLedger['pinned']>) { return this.#preferences().pinned(...args); }
@@ -79,9 +89,7 @@ export class EditorialMemoryFacade {
     }
     if (memoryTargets.length > 0) this.learning().govern(directive, memoryTargets);
     recordSupervisionMaterial(this.db, directive);
-    const addsText = input.operation === 'create' || input.operation === 'merge' || input.operation === 'correct' ||
-      input.operation === 'supervise' && input.effect === 'correct';
-    this.#preferences().refreshGovernance(scope, this.peopleNames(), addsText && (memoryTargets.length > 0 ? 'memory' : true));
+    this.#preferences().refreshGovernance(scope, this.peopleNames());
   }
 
   /**
@@ -99,7 +107,7 @@ export class EditorialMemoryFacade {
 
   /**
    * 重新启用 / 删除 (Issue #1655): a memory entry appends to its own chain; a preference line is one directive over the replay
-   * 审阅偏好 lists. Only a line or entry coming back in use is held to the house limit, as accepting or adding it is.
+   * 审阅偏好 lists.
    */
   lifecycle(scope: TrustedOperationalScope, input: ReviewPreferenceLifecycleInput, action: 'reactivate' | 'retire'): void {
     const directives = new SupervisionDirectives(this.db);
@@ -109,7 +117,7 @@ export class EditorialMemoryFacade {
     if (memory ? prior !== undefined : this.learning().actionUsed(input.actionId)) refuseReviewPreference('CHANGED');
     if (memory) {
       const state = this.learning().lifecycle(input, action, scope);
-      if (state !== 'replayed') this.#preferences().refreshGovernance(scope, this.peopleNames(), state === 'active' ? 'memory' : false);
+      if (state !== 'replayed') this.#preferences().refreshGovernance(scope, this.peopleNames());
       return;
     }
     if (prior !== undefined) {
@@ -117,7 +125,7 @@ export class EditorialMemoryFacade {
       if (prior.operation !== action || prior.targets[0]?.itemId !== input.itemId || prior.targets[0]?.revisionId !== input.expectedRevisionId) refuseReviewPreference('CHANGED');
       return;
     }
-    const { preference, entries, retired } = this.preferenceReplay(scope);
+    const { entries, retired } = this.preferenceReplay(scope);
     if (retired.has(input.itemId)) refuseReviewPreference('DELETED');
     const entry = entries.get(input.itemId);
     if (entry === undefined) refuseReviewPreference('CHANGED');
@@ -128,8 +136,7 @@ export class EditorialMemoryFacade {
     directives.record(scope, { actionId: input.actionId, operation: action, targets: [{ itemId: item.itemId, revisionId: item.revisionId }],
       scope: item.bookId === null ? { kind: 'category', categoryId: item.categoryId } : { kind: 'book', bookId: item.bookId },
       text: '', categoryId: item.categoryId, effect: 'guide' }, [item], new Date(), true);
-    // A derived line comes back derived and yields as one does; an editor's own words are held to the limit.
-    this.#preferences().refreshGovernance(scope, this.peopleNames(), action === 'reactivate' && entry.before?.revisionId !== preference?.versionId);
+    this.#preferences().refreshGovernance(scope, this.peopleNames());
   }
 
   globalSourceBasis(scope: TrustedOperationalScope) {
@@ -212,7 +219,7 @@ export class EditorialMemoryFacade {
   sourcePinRevision(...args: Parameters<EditorialLearningLedger['sourcePinRevision']>) { return this.learning().sourcePinRevision(...args); }
   accept(...args: Parameters<EditorialLearningLedger['accept']>) {
     this.learning().accept(...args);
-    this.#preferences().refreshGovernance(args[1], this.peopleNames(), 'memory');
+    this.#preferences().refreshGovernance(args[1], this.peopleNames());
   }
   govern(...args: Parameters<EditorialLearningLedger['govern']>) { return this.learning().govern(...args); }
   create(...args: Parameters<EditorialLearningLedger['create']>) { return this.learning().create(...args); }
@@ -223,7 +230,6 @@ export class EditorialMemoryFacade {
   activeMemoryCount(...args: Parameters<EditorialLearningLedger['activeMemoryCount']>) { return this.learning().activeMemoryCount(...args); }
   sourceKeys(...args: Parameters<EditorialLearningLedger['sourceKeys']>) { return this.learning().sourceKeys(...args); }
   revisions(...args: Parameters<EditorialLearningLedger['revisions']>) { return this.learning().revisions(...args); }
-  activeTitles(...args: Parameters<EditorialLearningLedger['activeTitles']>) { return this.learning().activeTitles(...args); }
   candidateMemoryCount(...args: Parameters<EditorialLearningLedger['candidateMemoryCount']>) { return this.learning().candidateMemoryCount(...args); }
   affectedMemoryCount(...args: Parameters<EditorialLearningLedger['affectedMemoryCount']>) { return this.learning().affectedMemoryCount(...args); }
   inspect(...args: Parameters<EditorialLearningLedger['inspect']>) { return this.learning().inspect(...args); }
