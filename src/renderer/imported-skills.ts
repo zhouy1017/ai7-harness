@@ -4,7 +4,7 @@ import type {
   ImportedSkillRevisionProjection, ImportedSkillsProjection, ImportedSkillUpdateCandidateProjection, ImportedSkillUpdateCheckProjection, RendererApi,
 } from '../shared/protocol.js';
 import {
-  importedSkillAuthorityLine, importedSkillCeilingLines, importedSkillDisclosureLines, importedSkillHistoryLine, importedSkillIdentityLine, importedSkillRuleActiveLine, importedSkillRuleConfirmLine,
+  importedSkillAuthorityLine, importedSkillCeilingLines, importedSkillDisclosureLines, importedSkillHistoryLine, importedSkillIdentityLine, importedSkillRevisionLine, importedSkillRuleActiveLine, importedSkillRuleConfirmLine,
   importedSkillThreeWayLines, importedSkillUpdateCandidateLine, importedSkillUpdateCheckTitle, importedSkillUpdateDispositionLine, importedSkillUpdateFileLine,
   importedSkillUpdateRelationLine, importedSkillUpdateSourceFileLine, importedSkillUpdateSourceLines, importedSkillUpdateStatusLine, importedSkillUpdateValidatorLine, IMPORTED_SKILL_HISTORY_HEADING,
   IMPORTED_SKILL_HISTORY_NOT_RESTORED, IMPORTED_SKILL_RULE_CREATE_LABEL, IMPORTED_SKILL_RULE_HEADING, IMPORTED_SKILL_RULE_INACTIVE,
@@ -197,7 +197,8 @@ export function mountSkillVersions({ root, api, setStatus, errorMessage, changed
   /** An earlier version's files, read as text and never as markup. */
   function revisionView(revision: ImportedSkillRevisionProjection): HTMLElement {
     const panel = el('article'); panel.className = 'imported-skill-detail'; panel.dataset['skillRevisionView'] = revision.revisionId;
-    const title = el('h4', importedSkillHistoryLine(projection.history.find((entry) => entry.revisionId === revision.revisionId) ?? { ...revision, current: false, origin: 'import', selectedReason: null })); title.tabIndex = -1;
+    const entry = projection.history.find((row) => row.revisionId === revision.revisionId);
+    const title = el('h4', entry === undefined ? importedSkillRevisionLine(revision) : importedSkillHistoryLine(entry)); title.tabIndex = -1;
     panel.append(title);
     for (const file of revision.workingFiles) {
       const member = el('details'); member.append(el('summary', file.path));

@@ -136,6 +136,23 @@ describe('the foreign Skill card: history and the way back (REUSE-035)', () => {
     expect(button('validate') ?? button('install') ?? button('enable')).toBeNull();
     expect(changed).not.toHaveBeenCalled();
   });
+
+  it('heads a version whose history row is no longer at hand with its number alone, and never calls it an import', async () => {
+    let rows = history(SECOND);
+    const read = async ({ revisionId }: { revisionId: string | null }): Promise<ImportedSkillsProjection> => ({
+      skills: [], nextBefore: null, revision: revisionId === FIRST ? revision(FIRST, 1) : revision(SECOND, 2), history: rows, candidates: [], rule: rule(false),
+    });
+    setTechnicalLayerVisible(false);
+    try {
+      await mount({}, { inspectImportedSkills: read, createImportedSkillUpdateRule: async () => rule(true) });
+      await click('inspect-revision', `[data-skill-revision="${FIRST}"]`);
+      expect(text('[data-skill-revision-view] h4')).toBe('第 1 版 · 导入');
+      // The records are read again and no longer list that version: what is still on screen says only which version it is.
+      rows = rows.slice(0, 1);
+      await click('rule-create');
+      expect(text('[data-skill-revision-view] h4')).toBe('第 1 版');
+    } finally { setTechnicalLayerVisible(true); }
+  });
 });
 
 describe('the foreign Skill card: checking an update from a file (REUSE-032)', () => {
