@@ -1,5 +1,7 @@
 import { STANDARD_TABLE_CHANNELS, type StandardTableOperations, type StandardTableRendererApi } from './protocol/standard-tables.js';
 export * from './protocol/standard-tables.js';
+import type { SkillLibraryRendererApi, SkillLibraryServiceOperations, TaskSkillChoices } from './protocol/skill-library.js';
+export type * from './protocol/skill-library.js';
 import type { ImportReviewServiceOperations, ReturnImportToEditingProjection } from './protocol/import-intake.js';
 export type { ReturnImportToEditingProjection, ImportEditingChoices } from './protocol/import-intake.js';
 import { type FidelityCategoryKey, type FidelityStatus, type FidelityCategoryProjection, type TextBoxDisposition, fidelityStatusLabel, type ImportDegradationItemProjection, type ImportDegradationDecisionReviewProjection, type ImportFidelityOutcome, type NewBookImportTargetChoiceId, type ImportTargetSelection, type SourceImportTargetSelection, type ReimportLineageSelection, type ManuscriptReimportTargetSelection, type SourceFormat, type SourceImportRetainedBoundaryLabel, sourceImportRetainedBoundaryLabel, acceptedSourceImportRetainedBoundaryLabels, type WordTrackedChangesChoice, type WordIntakeRefusalCode, type WordTrackedChangesIntakeProjection, type StagedImportProjection, type ReviewBeforeImportProjection, type ReviewBeforeSourceImportProjection, type ManuscriptImportCommitProjection, type SourceImportCommitProjection, type ManuscriptReimportCommitProjection, type ImportCommitProjection, type OriginalFileAccessProjection, type ImportDraftRecoveryProjection, type ImportStartupProjection, type ContinueImportProjection, type CommitNewBookRendererInput, type CommitSourceImportRendererInput, type CommitManuscriptReimportRendererInput } from './protocol/import-intake.js';
@@ -602,6 +604,7 @@ export const IPC_CHANNELS = {
   procedureLibrary: 'ai7:procedures:library',
   inspectKnowledgeProcedures: 'ai7:j15:inspect-knowledge-procedures',
   inspectCapturedProcedures: 'ai7:j15:inspect-captured-procedures',
+  skillLibrary: 'ai7:kb:skill-library',
   importSkillPackage: 'ai7:kb:import-skill-package',
   validateImportedSkill: 'ai7:kb:validate-imported-skill',
   installImportedSkill: 'ai7:kb:install-imported-skill',
@@ -3791,7 +3794,7 @@ export interface UsageProjection {
 /** The result of 导出为 CSV…: a file of numbers and ids, written where the editor chose. */
 export type UsageCsvExportResult = { outcome: 'cancelled' } | { outcome: 'written'; rows: number };
 
-export interface ServiceOperationMap extends StandardTableOperations, GlobalAgentOperations, HouseWordListOperations, ReviewPreferenceLifecycleOperations, ImportReviewServiceOperations, BackgroundLearningOperations, FindingDialogueOperations {
+export interface ServiceOperationMap extends StandardTableOperations, GlobalAgentOperations, HouseWordListOperations, ReviewPreferenceLifecycleOperations, ImportReviewServiceOperations, BackgroundLearningOperations, FindingDialogueOperations, SkillLibraryServiceOperations {
   getSearchBackendSettings: { input: Record<string, never>; output: SearchBackendSettingsProjection };
   selectSearchBackend: { input: SearchBackendSelectionInput; output: SearchBackendSettingsProjection };
   probeSearchBackend: { input: { backendId: string; candidateId?: SearchCandidateId }; output: SearchBackendProbeProjection };
@@ -3939,7 +3942,7 @@ export interface ServiceOperationMap extends StandardTableOperations, GlobalAgen
   };
   inspectBookFindings: { input: InspectBookFindingsServiceInput; output: BookFindingsReadProjection };
   inspectParagraphAnalysis: { input: { bookId: string; manuscriptId: string; blockId: string; radius: number }; output: ParagraphAnalysisProjection };
-  launchBaselineAnalysis: { input: Omit<ServiceOperationMap['prepareBaselineAnalysis']['input'], 'reconfirm'> & LedgerTaskExecutionLaunchInput; output: TaskExecutionLaunchResult };
+  launchBaselineAnalysis: { input: Omit<ServiceOperationMap['prepareBaselineAnalysis']['input'], 'reconfirm'> & LedgerTaskExecutionLaunchInput & { skills?: TaskSkillChoices }; output: TaskExecutionLaunchResult };
   previewTaskLaunch: { input: TaskLaunchPreviewInput; output: TaskLaunchPreviewProjection };
   prepareBaselineAnalysis: {
     /**
@@ -4146,10 +4149,7 @@ export interface ServiceOperationMap extends StandardTableOperations, GlobalAgen
   };
   /** 知识库 › 工序与规则 (Issue #427, S79d): the review categories' 工序 and the native artifact, with their use. */
   procedureLibrary: { input: import('./protocol/procedures.js').ProcedureLibraryCommand; output: import('./protocol/procedures.js').ProcedureLibraryProjection };
-  inspectKnowledgeProcedures: {
-    input: Record<string, never>;
-    output: KnowledgeProceduresProjection;
-  };
+  inspectKnowledgeProcedures: { input: Record<string, never>; output: KnowledgeProceduresProjection };
   /** 知识库 › 工序与规则's 可复用工序 and 开发建议 (Issue #65, S30; ADR 0087 §5, §6): names no Book. */
   inspectCapturedProcedures: { input: Record<string, never>; output: CapturedProceduresProjection };
   /**
@@ -4869,7 +4869,7 @@ export type PickerReselectResult =
   | { status: 'cancelled' }
   | { status: 'reselected'; continuation: ContinueImportProjection };
 
-export interface RendererApi extends StandardTableRendererApi, GlobalAgentRendererApi, HouseWordListApi, ReviewPreferenceLifecycleRendererApi {
+export interface RendererApi extends StandardTableRendererApi, GlobalAgentRendererApi, HouseWordListApi, ReviewPreferenceLifecycleRendererApi, SkillLibraryRendererApi {
   selectSearchBackend(input: SearchBackendSelectionInput): Promise<ModelServiceSettingsProjection>;
   probeSearchBackend(input: { backendId: string; candidateId?: SearchCandidateId }): Promise<SearchBackendProbeProjection>;
   saveSearchBackendCredential(input: { backendId: string; secret: string } | { backendId: string; reuseModelCredential: true }): Promise<ModelServiceSettingsProjection>;

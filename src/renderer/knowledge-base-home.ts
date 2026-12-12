@@ -30,6 +30,12 @@ export function mountKnowledgeBaseHome(root: HTMLElement, api: RendererApi, deve
       const page = await api.inspectEvaluationProfiles();
       return { count: `${page.profiles.length}${page.nextBefore == null ? '' : '+'} 个`, latest: page.profiles[0]?.title ?? '暂无方案' };
     },
+    skills: async () => {
+      const page = await api.skillLibrary({ action: 'list' });
+      const changes = page.skills.flatMap((skill) => skill.use.recordedAt === null ? [] : [{ title: skill.name, at: skill.use.recordedAt }]).sort((a, b) => b.at.localeCompare(a.at));
+      const inUse = page.skills.filter((skill) => skill.use.state === 'active').length;
+      return { count: page.skills.length === 0 ? '尚未添加' : `${page.skills.length}${page.nextBefore === null ? '' : '+'} 个`, latest: changes[0]?.title ?? (inUse === 0 ? '暂无启用的技能' : `${inUse} 个使用中`), changes };
+    },
     rules: async () => {
       const page = await api.procedureLibrary({ action: 'inspect' });
       return { count: `${page.procedures.length} 个工序`, latest: '未记录更新时间' };
