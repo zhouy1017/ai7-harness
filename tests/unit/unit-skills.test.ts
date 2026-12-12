@@ -106,13 +106,24 @@ it('rechecks carried Skill grants and only exempts the exact standalone accounti
   try {
     const fixture = open(64, false, 'development-ci');
     const user = (text: string) => ({ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] });
-    const prior = user(fixture.message(1, 'citations footnotes'));
+    const prompt = fixture.message(1, 'citations footnotes') + ' additional context';
+    fixture.noteSubmission(1, prompt);
+    const prior = user(prompt);
+    const next = { stage: 'units', unitOrdinal: 2, message: fixture.message(2, 'next') };
+    fixture.noteSubmission(2, next.message);
     const turn = { stage: 'run-report-reflection', unitOrdinal: null, message: 'accounting' };
     const fresh = { provider: 'local', model: 'synthetic', messages: [user(turn.message)] };
     const accumulated = { ...fresh, messages: [prior, ...fresh.messages] };
     expect(fixture.requestCurrent(turn, accumulated)).toBe(true);
     use.withdraw(optional.skillId);
     expect(fixture.requestCurrent(turn, accumulated)).toBe(false);
+    const continuation = { ...fresh, messages: [
+      user(next.message),
+      { role: 'assistant', source: { kind: 'model' }, content: [{ type: 'tool-call', id: 'lookup', name: 'search', arguments: '{}' }] },
+      { role: 'user', source: { kind: 'tool', callId: 'lookup' }, content: [{ type: 'tool-result', toolCallId: 'lookup', content: [{ type: 'text', text: 'result' }] }] },
+    ] };
+    expect(fixture.requestCurrent(next, continuation)).toBe(true);
+    expect(fixture.requestCurrent(next, { ...continuation, messages: [prior, ...continuation.messages] })).toBe(false);
     use.withdraw(required.skillId);
     expect(fixture.requestCurrent(turn, fresh)).toBe(true);
     expect(fixture.requestCurrent(turn, null)).toBe(false);

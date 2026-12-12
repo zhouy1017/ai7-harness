@@ -1,5 +1,5 @@
 import { messageText, type AssembledModelPayload } from '../provider/payload.js';
-import { canonicalJson } from './canonical.js';
+import { canonicalJson, sha256Hex } from './canonical.js';
 import type { ExecutionPlanFacts } from './baseline-analysis-types.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { CoverageManifestUnitProjection, OutboundDataCategoryId } from '../../shared/protocol.js';
@@ -109,6 +109,7 @@ export function unitSkillSession(use: ImportedSkillExecution, frozen: FrozenSkil
   for (const span of previous.values()) remaining -= span.skillBytes ?? 0;
   const reserved = new Set<number>();
   const baseBytes = Buffer.byteLength(loaded.suffix);
+  const submitted = new Map<string, Set<number>>();
   const byUnit = new Map<number, { selection: readonly Selection[]; bundle: Bundle; sends: Send[] }>();
   function prepare(ordinal: number, text: string) {
     const prior = previous.get(ordinal);
@@ -193,6 +194,12 @@ export function unitSkillSession(use: ImportedSkillExecution, frozen: FrozenSkil
       if (unit.sends.length) return { skillRequests: unit.sends.splice(0), skillBytes: Buffer.byteLength(unit.bundle.suffix), skillUsage: unit.bundle.usage };
       return frozen.scope === 'development-ci' && payloadDigest && unit.selection.length ? { skillUsage: unit.bundle.usage } : {};
     },
+    // Index the exact prompt after any clarification or native-web additions, before it enters the session.
+    noteSubmission(ordinal: number, prompt: string) {
+      const digest = sha256Hex(prompt);
+      const ordinals = submitted.get(digest) ?? new Set<number>();
+      submitted.set(digest, ordinals.add(ordinal));
+    },
     requestCurrent(turn: { stage: string; unitOrdinal: number | null; message: string } | null, payload: AssembledModelPayload | null) {
       // Only a standalone accounting message is independent of the now-terminal Run's Skill grants.
       const messages = payload?.messages;
@@ -200,8 +207,13 @@ export function unitSkillSession(use: ImportedSkillExecution, frozen: FrozenSkil
       if (turn?.stage === 'run-report-reflection' && turn.unitOrdinal === null && sole?.role === 'user' &&
           sole.source.kind === 'user' && messageText(sole) === turn.message) return true;
       // A shared session can carry earlier units, including Skills discovered only for those units.
-      if (messages && messages.length > 1) {
-        for (const ordinal of byUnit.keys()) if (!this.current(ordinal)) return false;
+      for (const message of messages ?? []) {
+        if (message.role !== 'user') continue;
+        const text = messageText(message);
+        if (text === null) continue;
+        for (const ordinal of submitted.get(sha256Hex(text)) ?? []) {
+          if (ordinal !== turn?.unitOrdinal && !this.current(ordinal)) return false;
+        }
       }
       return this.current(turn?.unitOrdinal);
     },

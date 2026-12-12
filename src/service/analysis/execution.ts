@@ -2745,7 +2745,11 @@ export class BaselineAnalysisExecutionOwner {
         // cached contract retry). Its tool receipts must start with it; single-session claims retain theirs.
         context.platformSession?.startUnit(context.freshToolSession);
         let turn: HarnessTurnOutcome;
-        try { turn = await harness.submitUnit(await context.nativeWeb?.prepare(`unit-${unit.ordinal}`, message, answerMessage === undefined) ?? message); } finally { context.recoverPreSend = null; }
+        try {
+          const prompt = await context.nativeWeb?.prepare(`unit-${unit.ordinal}`, message, answerMessage === undefined) ?? message;
+          skills?.noteSubmission(unit.ordinal, prompt);
+          turn = await harness.submitUnit(prompt);
+        } finally { context.recoverPreSend = null; }
         if (context.platformSession?.evidenceNeedsCommander === true) throw new ExecutionAdmissionError('PLATFORM_TOOL_EVIDENCE_MORE_SEARCH_REQUIRED', '本证据项需要第二次新检索；等待 Commander。');
         const native = context.nativeWeb?.endTurn(turn, (liveAdapter.instance?.transmissions ?? 0) > context.transmissionsAtDispatch);
         pendingLoopUsage.length = 0;
