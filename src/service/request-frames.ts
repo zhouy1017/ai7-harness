@@ -2154,6 +2154,18 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
           (input.rememberedChoice !== undefined && typeof input.rememberedChoice !== 'boolean')) throw new ProtocolError(tentativeId);
       break;
     }
+    case 'inspectNativeWebSwitch': {
+      const input = requireInputWithOptional(value.input, ['bookId', 'runRecordId'], ['fromStep'], tentativeId);
+      if (!validUuid(input.bookId) || !validUuid(input.runRecordId) ||
+          (input.fromStep !== undefined && !(Number.isSafeInteger(input.fromStep) && (input.fromStep as number) >= 0))) throw new ProtocolError(tentativeId);
+      break;
+    }
+    case 'switchFailedNativeWeb': {
+      const input = requireInput(value.input, ['bookId', 'runRecordId', 'ability', 'digest', 'clientCommandId'], tentativeId);
+      if (!validUuid(input.bookId) || !validUuid(input.runRecordId) || !validUuid(input.clientCommandId) || (input.ability !== 'search' && input.ability !== 'read') ||
+          !isBoundedString(input.digest, 64) || !HEX_DIGEST_PATTERN.test(input.digest)) throw new ProtocolError(tentativeId);
+      break;
+    }
     case 'continueReviewRun':
     case 'cancelReviewRun':
     case 'generateReviewReport': {

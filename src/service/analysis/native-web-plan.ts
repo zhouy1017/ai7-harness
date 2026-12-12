@@ -9,7 +9,7 @@ import { nativeWebTerms } from '../provider/native-web-rule.js';
 import { freezeSearchFallback, readSearchBackendConnections, readSearchOverride } from '../provider/search-backend-settings.js';
 import { SEARCH_BACKENDS } from '../provider/search-backends.js';
 import { searchBackend, searchBackendConfigurationDigest } from '../provider/search-backends/index.js';
-import { chooseWebAccess, nativeToolVerified, nativeWebOf, webFunctionsOf, type ConfiguredSearch, type NativeWebAbility, type WebAccessChoice } from '../provider/web-access.js';
+import { chooseWebAccess, nativeToolVerified, nativeWebOf, webFunctionsOf, type ConfiguredSearch, type NativeWebAbility, type NativeWebSwitchChoice, type WebAccessChoice } from '../provider/web-access.js';
 import type { LaunchBinding } from './baseline-analysis-types.js';
 import { AnalysisError } from './canonical.js';
 
@@ -56,6 +56,8 @@ export function evidenceServiceOf(backend: Pick<FrozenWebToolsBackend, 'backendI
 }
 
 const SETUP_NEEDED = '当前模型渠道不自带联网搜索，请在 设置 › 联网检索 保存一个后端密钥。';
+/** The model can search, but not for this task or not in this plan: the sentence above would be untrue. */
+const SERVICE_NEEDED = '这项任务需要联网检索，但还没有可用的检索服务；请在 设置 › 联网检索 保存一个密钥。';
 const SELECTED_SERVICE_UNREADY = '你已选择始终使用所选后端，但它还没有可用密钥；请在 设置 › 联网检索 保存它的密钥，或关闭这一选项。';
 
 /** The connection time of the model itself: a native search is selected together with its model. */
@@ -96,10 +98,12 @@ export function nativeWebSettings(db: DatabaseSync, launch: Pick<LaunchBinding, 
 /**
  * Derive the web pins of one plan whose task may research. Under policy v39 search and page reading are chosen apart for the
  * exact model: the model's own ability first, a saved service when it has none, and the editor's forced service before both.
- * A rule without the native block chooses a saved service only, exactly as its plans always did.
+ * A rule without the native block chooses a saved service only, exactly as its plans always did. `switched` is the editor's
+ * press after a failure: the named abilities are chosen as if the model had none, in this plan alone.
  */
 export function freezeSearchPlan(db: DatabaseSync, input: {
   readonly model: SearchPlanModel; readonly rule: unknown; readonly taskKind: string; readonly fallbackTerms: SearchFallbackTerms | null;
+  readonly switched?: NativeWebSwitchChoice | undefined;
 }): FrozenSearchPlan {
   const { model } = input;
   const production = model.scope === 'ordinary-production';
@@ -107,17 +111,19 @@ export function freezeSearchPlan(db: DatabaseSync, input: {
   const terms = production ? nativeWebTerms(input.rule, input.taskKind) : null;
   const connectedAt = terms === null ? null : modelConnectedAt(db, model.credentialReference);
   const declared = nativeWebOf(model.route as RemoteExecutionRoute, model.model);
-  const search = terms?.search === true && connectedAt !== null ? declared.search : null;
-  const read = terms?.read === true && connectedAt !== null ? declared.read : null;
-  const choice = chooseWebAccess({ permission: { search: true, read: true },
+  const own = (ability: NativeWebAbility): boolean => terms?.[ability] === true && connectedAt !== null && input.switched?.abilities.includes(ability) !== true;
+  const search = own('search') ? declared.search : null;
+  const read = own('read') ? declared.read : null;
+  const choice: WebAccessChoice = { ...chooseWebAccess({ permission: { search: true, read: true },
     native: { search, read, searchWithRead: search !== null && read !== null ? declared.searchWithRead : null },
-    settings: { connections, alwaysUseSelected: production && readSearchOverride(db) } });
+    settings: { connections, alwaysUseSelected: production && readSearchOverride(db) } }),
+    ...(input.switched === undefined ? {} : { switched: { runRecordId: input.switched.runRecordId, abilities: input.switched.abilities } }) };
   const webAccess = terms === null ? {} : { webAccess: choice };
   if (choice.search.source === 'model-native') return nativeSource(model, choice, connectedAt!);
   // A development launch reads its fixed development keys, so a saved key is not what makes a service usable there.
   const configured: ConfiguredSearch = production ? choice.search as ConfiguredSearch
     : { source: 'configured-backend', backendId: (connections.find((row) => row.selected) ?? connections[0]!).backendId };
-  if (configured.source === 'setup-required') throw new AnalysisError('SEARCH_CREDENTIAL_MISSING', configured.backendId === null ? SETUP_NEEDED : SELECTED_SERVICE_UNREADY);
+  if (configured.source === 'setup-required') throw new AnalysisError('SEARCH_CREDENTIAL_MISSING', configured.backendId === null ? declared.search === null ? SETUP_NEEDED : SERVICE_NEEDED : SELECTED_SERVICE_UNREADY);
   const row = connections.find((entry) => entry.backendId === configured.backendId)!;
   const { declaration } = searchBackend(configured.backendId);
   const fallback = production ? freezeSearchFallback(db, input.fallbackTerms, declaration.id) : undefined;

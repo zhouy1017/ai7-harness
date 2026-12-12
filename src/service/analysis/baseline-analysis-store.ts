@@ -3156,9 +3156,9 @@ export class BaselineAnalysisStore {
     return ledger;
   }
 
-  withExecutionChoice(binding: import('../launch-policy.js').ConfiguredProviderBinding | null, policy: LaunchPolicyProjection): BaselineAnalysisStore {
+  withExecutionChoice(binding: import('../launch-policy.js').ConfiguredProviderBinding | null, policy: LaunchPolicyProjection, nativeWebSwitch?: LaunchBinding['nativeWebSwitch']): BaselineAnalysisStore {
     const route = allowedProductionBindingOf(binding);
-    return this.forkForLaunch({ ...this.#launch, policy, live: this.#launch.operationalScope === 'ordinary-production' && binding !== null && route !== null
+    return this.forkForLaunch({ ...this.#launch, policy, ...(nativeWebSwitch === undefined ? {} : { nativeWebSwitch }), live: this.#launch.operationalScope === 'ordinary-production' && binding !== null && route !== null
       ? { ...binding, route: route.route, credentialSlot: route.credentialSlot, scope: 'ordinary-production', runBudgetCeiling: 'unset' } : this.#launch.live });
   }
 
@@ -3549,7 +3549,8 @@ export class BaselineAnalysisStore {
     const { live } = this.#launch;
     const rule = definition.kind === BASELINE_ANALYSIS_KIND || enrollmentVersionId !== null ? null : liveKindRule(this.#launch.policy, definition.kind);
     if (live === null || rule === null || !kindResearchDeclaration(this.#launch.policy, definition.kind, definition.researchDeclaration).webSearch) return {};
-    return freezeSearchPlan(this.#db, { model: live, rule, taskKind: definition.kind, fallbackTerms: searchFallbackTermsOf(policy) });
+    const switched = this.#launch.nativeWebSwitch?.kind === definition.kind ? this.#launch.nativeWebSwitch : undefined;
+    return freezeSearchPlan(this.#db, { model: live, rule, taskKind: definition.kind, fallbackTerms: searchFallbackTermsOf(policy), switched });
   }
 
   /**

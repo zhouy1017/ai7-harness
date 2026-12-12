@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { RuntimeExecutionConfig, DispatchTaskKind } from '../shared/runtime-execution-config.js';
 import { canonicalJson } from './analysis/canonical.js';
+import type { NativeWebSwitchChoice } from './provider/web-access.js';
 import type { ConfiguredProviderBinding } from './launch-policy.js';
 import { transact } from './analysis/run-state.js';
 
@@ -24,6 +25,8 @@ export const TASK_LAUNCH_TRIGGER_SQL: Readonly<Record<string, string>> = appendO
 });
 
 export type LaunchTaskKind = DispatchTaskKind;
+/** Beside a launch's own input when 改用 starts it (ADR 0110 §3). The request frames admit it from no caller. */
+export interface SwitchedLaunch { readonly nativeWebSwitch?: NativeWebSwitchChoice }
 export interface LaunchChoice {
   readonly notice?: string;
   readonly executionConfig: RuntimeExecutionConfig;
@@ -36,7 +39,7 @@ export class TaskLaunchError extends Error {
 const digest = (value: string): string => createHash('sha256').update(value).digest('hex');
 
 /** The command identity is instance-local. Resolve settings only for a new command, inside its write transaction. */
-export function launchFromSnapshot(db: DatabaseSync, command: { clientCommandId: string; bookId: string; kind: LaunchTaskKind; input: unknown },
+export function launchFromSnapshot(db: DatabaseSync, command: { clientCommandId: string; bookId: string; kind: LaunchTaskKind; input: SwitchedLaunch & Readonly<Record<string, unknown>> },
   resolve: () => LaunchChoice, create: (choice: LaunchChoice, snapshotId: string) => { runId: string; manuscript: unknown }): { runId: string; repeated: boolean; notice?: string } {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(command.clientCommandId)) {
     throw new TaskLaunchError('TASK_LAUNCH_COMMAND_INVALID', '任务启动标识无效。');
@@ -54,7 +57,8 @@ export function launchFromSnapshot(db: DatabaseSync, command: { clientCommandId:
     const created = create(choice, snapshotId);
     const createdAt = new Date().toISOString();
     const json = canonicalJson({ schema: 'ai7.task-launch-snapshot/1', snapshotId, clientCommandId: command.clientCommandId,
-      bookId: command.bookId, kind: command.kind, inputDigest, ...choice, ...created, createdAt });
+      bookId: command.bookId, kind: command.kind, inputDigest, ...choice, ...created, createdAt,
+      ...(command.input.nativeWebSwitch === undefined ? {} : { nativeWebSwitch: command.input.nativeWebSwitch }) });
     db.prepare('INSERT INTO task_launch_snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(command.clientCommandId, snapshotId, command.bookId, command.kind, inputDigest, created.runId, createdAt, json, digest(json));
     return { runId: created.runId, repeated: false, ...(choice.notice === undefined ? {} : { notice: choice.notice }) };

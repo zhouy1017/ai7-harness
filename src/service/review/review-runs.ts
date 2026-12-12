@@ -1397,7 +1397,7 @@ export class ReviewRunStore {
     options: ReviewLaunchOptions = {}): { reviewRunId: string; manuscript: unknown } {
     requireReview(options.evidenceAssuranceLevel === undefined || input.categoryIds.includes('factual-review'),
       'REVIEW_ASSURANCE_INVALID', '只有事实核查任务可以选择证据保证级别。');
-    const execution = this.#ledgers.baseline().withExecutionChoice(binding, input.launchPolicy).launch;
+    const execution = this.#ledgers.baseline().withExecutionChoice(binding, input.launchPolicy, options.nativeWebSwitch).launch;
     const modelBacked = this.requiresModel(input.bookId, input.categoryIds);
     const waitingForNetwork = options.startWhen === 'when-online' && modelBacked;
     if (modelBacked) this.#ledgers.baseline().forkForLaunch(execution).checkpointAtLaunch(input.bookId);
@@ -1439,7 +1439,7 @@ export class ReviewRunStore {
     options: ReviewLaunchOptions, bookTitle: string, afterCancellation = false): import('../../shared/runtime-execution-config.js').TaskLaunchPreviewProjection {
     requireReview(options.evidenceAssuranceLevel === undefined || input.categoryIds.includes('factual-review'),
       'REVIEW_ASSURANCE_INVALID', '只有事实核查任务可以选择证据保证级别。');
-    const execution = this.#ledgers.baseline().withExecutionChoice(binding, input.launchPolicy).launch;
+    const execution = this.#ledgers.baseline().withExecutionChoice(binding, input.launchPolicy, options.nativeWebSwitch).launch;
     const work = this.#buildWork(input, execution, true);
     requireReview(!('done' in work), 'REVIEW_PLAN_UNAVAILABLE', '审阅未能启动。');
     const projections = new Map<string, { projection: AnalysisProjection; components: Readonly<Record<string, unknown>> }>();
@@ -2091,6 +2091,13 @@ export class ReviewRunStore {
       this.#runRecordOf(category.task.taskIntentId) === runRecordId);
     requireReview(replaced !== undefined, 'REVIEW_RECORD_INVALID', '审阅类别的运行记录缺失。');
     return this.#categoryDefinitionLedger(replaced);
+  }
+
+  /** A category's Run whose sealed report tells what the model's own web tools did. That account is read on its own, never here. */
+  #nativeWebOf(taskIntentId: string | undefined): Pick<ReviewRunCategoryProjection, 'nativeWebRunRecordId'> {
+    const runRecordId = taskIntentId === undefined ? null : this.#runRecordOf(taskIntentId);
+    const told = runRecordId !== null && this.#db.prepare("SELECT 1 FROM analysis_task_outcomes WHERE run_record_id = ? AND json_type(canonical_json, '$.report.nativeWeb') = 'object'").get(runRecordId) !== undefined;
+    return told ? { nativeWebRunRecordId: runRecordId! } : {};
   }
 
   /** The Review Run whose latest 生成统合总结 (Issue #1506) this ledger Run is. */
@@ -5570,6 +5577,7 @@ export class ReviewRunStore {
         planEnvelopeDigest: category.task?.planEnvelopeDigest ?? null,
         modeLabel: category.task?.modeLabel ?? null,
         plan: category.task?.plan ?? null,
+        ...this.#nativeWebOf(category.task?.taskIntentId),
         progress: live,
         findingsCount: findingsOf(category.categoryId),
         excludedCount: typeof excluded === 'number' ? excluded : 0,

@@ -98,7 +98,7 @@ export function requestTimeoutMs(operation: ServiceOperation, input?: unknown): 
     operation === 'authorizeBaselineAnalysis' ||
     // A Review Run's drive loop starts inside these two answers, and it writes at once whatever
     // needs no model: the leads, or a category whose Run finished before a restart.
-    operation === 'launchBaselineAnalysis' || operation === 'launchCustomAnalysis' || operation === 'launchWritingTask' || operation === 'launchInitialEvaluation' || operation === 'launchReadersReport' || operation === 'launchEvaluationRewrite' || operation === 'launchReviewRun' || operation === 'generateReviewSynthesis' || operation === 'authorizeReviewRun' || operation === 'continueReviewRun' ||
+    operation === 'launchBaselineAnalysis' || operation === 'launchCustomAnalysis' || operation === 'launchWritingTask' || operation === 'launchInitialEvaluation' || operation === 'launchReadersReport' || operation === 'launchEvaluationRewrite' || operation === 'launchReviewRun' || operation === 'generateReviewSynthesis' || operation === 'switchFailedNativeWeb' || operation === 'authorizeReviewRun' || operation === 'continueReviewRun' ||
     // An export renders the whole file for its review, its staging, its preparation and its approval; a timeout
     // would stop the service mid-write and leave its stage behind.
     operation === 'reviewManuscriptExport' || operation === 'stageManuscriptExport' ||

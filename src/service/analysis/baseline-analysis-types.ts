@@ -559,6 +559,8 @@ export interface LaunchBinding {
    */
   readonly live: DeveloperLiveLaunchBinding | OrdinaryProductionLaunchBinding | null;
   readonly liveForKind?: (kind: string) => DeveloperLiveLaunchBinding;
+  /** 改用 of one failed native ability (ADR 0110 §3): only this launch's plan of that kind is frozen with it. */
+  readonly nativeWebSwitch?: import('../provider/web-access.js').NativeWebSwitchChoice;
 }
 
 /** The developer-live binding on a fixed development Credential Reference and the launch's ceiling. */

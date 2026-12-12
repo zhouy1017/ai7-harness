@@ -822,7 +822,7 @@ export class BaselineAnalysisExecutionOwner {
         admittedPayloadDigest = decision.decision === 'refuse' ? null : decision.payloadDigest;
         return decision;
       };
-      const adapterOf = (codes: DshFailureCodes, web: Pick<DeepSeekAdapterDependencies, 'nativeWeb' | 'continueNativeWeb'>, modelProfile = profile) =>
+      const adapterOf = (codes: DshFailureCodes, web: Pick<DeepSeekAdapterDependencies, 'nativeWeb' | 'continueNativeWeb' | 'retryNativeWeb'>, modelProfile = profile) =>
         new DeepSeekOpenAiCompatibleAdapter({ broker: this.#broker, ...web,
           ...(binding.reasoningEffort === undefined ? {} : { reasoningEffort: binding.reasoningEffort }),
           slotBinding: { bindingDigest: bound.bindingDigest, modelRole: 'Main Editorial Role', slot: binding.credentialSlot, credentialReference: binding.credentialReference },
@@ -849,7 +849,8 @@ export class BaselineAnalysisExecutionOwner {
         gate: (payload) => { native?.beginRequest(); return decide(payload, native?.withTask ?? null); },
         onTransmitTicket: (value) => { ticket = value; }, onRequestError: async () => false,
         adapterFactory: (codes) => {
-          adapter = adapterOf(codes, { nativeWeb: () => native?.withTask?.request ?? null, continueNativeWeb: (next) => native?.continueTask(next) ?? false });
+          adapter = adapterOf(codes, { nativeWeb: () => native?.withTask?.request ?? null, continueNativeWeb: (next) => native?.continueTask(next) ?? false,
+            retryNativeWeb: { next: (payload) => native?.retryTask.next(payload) ?? null, replaces: (answered) => native?.retryTask.replaces(answered) ?? false } });
           return adapter;
         } });
       requireCompositionMatch(harness.composition.digest, frozen.compositionDigest);
@@ -858,7 +859,7 @@ export class BaselineAnalysisExecutionOwner {
         const { failureCodes, composition } = harness;
         native = new NativeWebRun({ choice: frozen.webAccess, rule: rule!, taskKind: 'factual-recheck', binding: facts, scope: platform.egressScope,
           functionTools: composition.tools.registeredTools > 0, structuredOutput: profile.capabilities.structuredOutput !== 'none', pendingUsage: spent,
-          session: () => platform, adapter: () => adapter, claimId: frozen.selection.claimId,
+          session: () => platform, adapter: () => adapter, claimId: frozen.selection.claimId, searchesLeft: () => owner.claimAllowance(frozen.session.sessionId).search,
           transport: { acquire: acquireRequest, gate: (payload, _identity, step) => decide(payload, step), signal,
             admitContinuation: (payload, step) => {
               try {
@@ -885,14 +886,15 @@ export class BaselineAnalysisExecutionOwner {
       const result = parsed?.ok === true ? parsed.result : null;
       const captures = platform.unitCaptures;
       const pages = new Map(captures.fetches.flatMap((snapshot) => { const page = retainedPageOf(snapshot); return page === null ? [] : [[page.url, page] as const]; }));
+      const unverified = result !== null && native?.leavesUnverified(result.evidenceRelations.map((entry) => entry.sourceRef), pages.keys()) === true;
       const evidence = await retainUnitEvidence({ findings: [{ findingId: `fnd_${claim.claimId.slice(0, 24)}`, blockId: claim.occurrence.block,
         quote: claim.occurrence.quote, category: claim.producers[0]!.assertion.category, basis: (result?.evidenceRelations ?? []).map((entry) => entry.sourceRef).join('\n') }],
         sources: unitSourcesOf(captures), pages, searchSnapshotDigest: captures.searches.at(-1) === undefined ? null : researchSnapshotDigest(captures.searches.at(-1)!),
-        searchState: result === null ? 'incomplete' : 'completed', searchCalls: captures.searchCalls, fetchAllowed: () => native !== null && current() && ceilingState() !== 'reached', fetch: native === null ? null : retainedPageFetch(platform),
+        searchState: result === null || unverified ? 'incomplete' : 'completed', searchSource: captures.searchSource, searchCalls: captures.searchCalls, fetchAllowed: () => native !== null && current() && ceilingState() !== 'reached', fetch: native === null ? null : retainedPageFetch(platform),
         rule: { operationalScope: 'ordinary-production', sourceTranslationAllowed: liveKindRule(this.#policy(), FACTUAL_REVIEW_KIND)?.sourceTranslationAllowed === true },
         translator: current() ? this.#deps.sourceTranslator ?? null : null, now: () => new Date() });
       const round = owner.recordClaimVerification({ sessionId: frozen.session.sessionId, result, evidence,
-        state: ambiguousTurnReason(turn.signals) !== null ? 'unknown' : result === null ? 'incomplete' : 'closed' });
+        state: ambiguousTurnReason(turn.signals) !== null ? 'unknown' : result === null || unverified ? 'incomplete' : 'closed' });
       requireCurrent();
       if (result === null) ledger.settleFactualRecheck(frozen, turn.terminal === 'interrupted' ? 'interrupted' : 'failed', usage);
       else store.publishFactualRecheck(frozen, round, usage);
@@ -2189,7 +2191,7 @@ export class BaselineAnalysisExecutionOwner {
           return true;
         } catch { return false; }
       };
-      const liveAdapterOf = (codes: DshFailureCodes, native: Pick<DeepSeekAdapterDependencies, 'nativeWeb' | 'continueNativeWeb'>, modelProfile = liveModelProfile) => new DeepSeekOpenAiCompatibleAdapter({
+      const liveAdapterOf = (codes: DshFailureCodes, native: Pick<DeepSeekAdapterDependencies, 'nativeWeb' | 'continueNativeWeb' | 'retryNativeWeb'>, modelProfile = liveModelProfile) => new DeepSeekOpenAiCompatibleAdapter({
         ...effortConfig, ...native,
         broker: broker,
         get slotBinding(): CredentialSlotBinding {
@@ -2277,7 +2279,8 @@ export class BaselineAnalysisExecutionOwner {
               return new Ai7LocalDeterministicAdapter(fixture!, promptContractDigest, codes,
                 { ...assurance, ...profile, ...(definition.crossUnit === null ? {} : { crossUnitPromptContractDigest: definition.crossUnit.promptContractDigest }), sourceDigest: facts.sourceDigest, ...(continuation === null ? {} : { attemptsBefore: ledger.unitAttemptsOf(facts.runRecordId) }) });
             }
-            liveAdapter.instance = liveAdapterOf(codes, { nativeWeb: () => webTurn()?.withTask?.request ?? null, continueNativeWeb: (next) => webTurn()?.continueTask(next) ?? false });
+            liveAdapter.instance = liveAdapterOf(codes, { nativeWeb: () => webTurn()?.withTask?.request ?? null, continueNativeWeb: (next) => webTurn()?.continueTask(next) ?? false,
+              retryNativeWeb: { next: (payload) => webTurn()?.retryTask.next(payload) ?? null, replaces: (answered) => webTurn()?.retryTask.replaces(answered) ?? false } });
             return liveAdapter.instance;
           },
           onRequestError: async (failure) => {
@@ -2338,7 +2341,7 @@ export class BaselineAnalysisExecutionOwner {
           if (usesNativeWeb(facts.webAccess)) nativeWeb = new NativeWebRun({
             choice: facts.webAccess, rule: selectedRule!, taskKind: definition.kind, binding: bindingFacts, scope: { currentBindingDigest: () => currentBindingDigest },
             functionTools: harness.composition.tools.registeredTools > 0, structuredOutput: liveModelProfile.capabilities.structuredOutput !== 'none', pendingUsage: pendingLoopUsage,
-            session: () => platformSession, adapter: () => liveAdapter.instance, ...(claimSession === undefined ? {} : { claimId: claimSession.scopeId }),
+            session: () => platformSession, adapter: () => liveAdapter.instance, ...(claimSession === undefined ? {} : { claimId: claimSession.scopeId, searchesLeft: () => ledger.factualVerification.claimAllowance(claimSession.sessionId).search }),
             transport: { acquire: acquireRequest, gate: decide, admitContinuation, signal: active.requestAbort.signal,
               ticket: (decision) => { pendingTicket = decision.decision === 'transmit-remote' ? decision.ticket : null; },
               adapter: (native) => liveAdapterOf(harness.failureCodes, native, { ...liveModelProfile, capabilities: { ...liveModelProfile.capabilities, structuredOutput: 'none' } }),
@@ -2980,6 +2983,7 @@ export class BaselineAnalysisExecutionOwner {
             pages,
             searchSnapshotDigest: lastSearch === undefined ? null : researchSnapshotDigest(lastSearch),
             searchState: session.breakerState === 'tripped' || session.unitDisclosure === '联网核查未完成' ? 'incomplete' : captures.searchCalls > 0 ? 'completed' : 'not-searched',
+            searchSource: captures.searchSource,
             searchCalls: captures.searchCalls,
             fetchAllowed: () => !active.cancelRequested && !active.interrupted && liveInterruption === null && ceilingState() !== 'reached',
             fetch: retainedPageFetch(session),
@@ -2993,7 +2997,7 @@ export class BaselineAnalysisExecutionOwner {
           // Keep a payload-free failure class, never the exception or a page body. This remains a partial Run result.
           sink({ bookId: facts.manifest.manuscript.bookId, runRecordId: facts.runRecordId, unitOrdinal: unit.ordinal,
             backendId: evidenceServiceOf(facts.webToolsBackend), unit: {
-              state: 'incomplete', searchCalls: session.unitCaptures.searchCalls, retentionFetches: 0, failedRetrievals: 0,
+              state: 'incomplete', searchSource: session.unitCaptures.searchSource, searchCalls: session.unitCaptures.searchCalls, retentionFetches: 0, failedRetrievals: 0,
               findings: findings.map(({ findingId, blockId, quote, category }) => ({ findingId, blockId, quote, category, sources: 0 })), evidence: [], retentionFailure,
             } });
         }
@@ -3617,12 +3621,14 @@ export class BaselineAnalysisExecutionOwner {
               const result = parsed?.ok === true ? parsed.result : null;
               const captures = isolated.platformSession!.unitCaptures;
               const pages = new Map(captures.fetches.flatMap((snapshot) => { const page = retainedPageOf(snapshot); return page === null ? [] : [[page.url, page] as const]; }));
+              // Decided before this computer opens anything: an original kept later never clears a failed search or reading.
+              const unverified = result !== null && isolated.nativeWeb?.leavesUnverified(result.evidenceRelations.map((relation) => relation.sourceRef), pages.keys()) === true;
               const evidence = await retainUnitEvidence({ findings: [{ findingId: `fnd_${claim.claimId.slice(0, 24)}`,
                 blockId: claim.occurrence.block, quote: claim.occurrence.quote, category: producer.assertion.category,
                 basis: (result?.evidenceRelations ?? []).map((relation) => relation.sourceRef).join('\n') }],
                 sources: unitSourcesOf(captures),
                 pages, searchSnapshotDigest: captures.searches.at(-1) === undefined ? null : researchSnapshotDigest(captures.searches.at(-1)!),
-                searchState: result === null ? 'incomplete' : 'completed', searchCalls: captures.searchCalls - rounds.reduce((sum, round) => sum + round.evidence.searchCalls, 0),
+                searchState: result === null || unverified ? 'incomplete' : 'completed', searchSource: captures.searchSource, searchCalls: captures.searchCalls - rounds.reduce((sum, round) => sum + round.evidence.searchCalls, 0),
                 // The model's own tools keep no page: this computer opens each cited one, while the Run may still send (ADR 0110 §4).
                 fetchAllowed: () => isolated.nativeWeb !== null && !active.cancelRequested && !active.interrupted && ceilingState('web-verification') !== 'reached',
                 fetch: isolated.nativeWeb === null ? null : retainedPageFetch(isolated.platformSession!, pages), rule: { operationalScope: policy.operationalScope, sourceTranslationAllowed: liveKindRule(policy, FACTUAL_REVIEW_KIND)?.sourceTranslationAllowed === true },
@@ -3630,12 +3636,13 @@ export class BaselineAnalysisExecutionOwner {
               const relations = result?.evidenceRelations ?? [];
               const groups = independenceGroups(relations.map((relation) => ({ domain: registrableDomain(relation.sourceRef), publisher: null, lineage: relation.lineage })));
               const mapped = mapVerificationOutcome({ level: definition.factualClaims.level, relationsStated: true,
-                research: result === null ? 'incomplete' : 'researched', relations: relations.map((relation, index) => ({ relation: relation.relation,
+                research: result === null || unverified ? 'incomplete' : 'researched', relations: relations.map((relation, index) => ({ relation: relation.relation,
                   exact: relation.excerptRef !== null && pages.has(relation.sourceRef) && excerptLocated(pages.get(relation.sourceRef)!.text, relation.excerptRef), group: groups[index] ?? null })) });
-              const pending = result !== null && !['证据支持', '疑似错误', '证据冲突'].includes(mapped.outcome) && rounds.length === 0 && claimOwner.claimAllowance(session.sessionId).search > 0;
+              const pending = result !== null && !['证据支持', '疑似错误', '证据冲突'].includes(mapped.outcome) && rounds.length === 0 && isolated.nativeWeb?.searchSpent !== true &&
+                claimOwner.claimAllowance(session.sessionId).search > 0;
               const round = claimOwner.recordClaimVerification({ sessionId: session.sessionId, result, evidence,
                 ...(isolated.platformSession!.fallbackSources.size === 0 ? {} : { fallbackSources: [...isolated.platformSession!.fallbackSources] }),
-                state: ambiguousTurnReason(turn.signals) !== null ? 'unknown' : result === null ? 'incomplete' : pending ? 'pending' : 'closed' });
+                state: ambiguousTurnReason(turn.signals) !== null ? 'unknown' : result === null ? 'incomplete' : pending ? 'pending' : unverified ? 'incomplete' : 'closed' });
               ledger.checkpointFactualRequests(facts.runRecordId, round);
               rounds = claimOwner.claimRounds(session.sessionId);
             }

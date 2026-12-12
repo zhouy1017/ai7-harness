@@ -8,6 +8,7 @@ import {
   type ResearchEvidenceQueryClass,
   type ResearchEvidenceTranslation,
   type ResearchEvidenceUnitState,
+  type ResearchSearchSource,
 } from '../../shared/protocol.js';
 import { htmlToMarkdown } from '../provider/html-to-markdown.js';
 import { declaredCharset, decodeInCharset } from '../provider/public-source-fetch.js';
@@ -497,6 +498,8 @@ export interface RetainedEvidence {
 export interface RetainedUnit {
   readonly retentionFailure?: 'capture-processing' | 'storage';
   readonly state: ResearchEvidenceUnitState;
+  /** Which search ran; `null` for none, absent in a record older than the model's own search. */
+  readonly searchSource?: ResearchSearchSource | null;
   readonly searchCalls: number;
   readonly retentionFetches: number;
   readonly failedRetrievals: number;
@@ -506,7 +509,9 @@ export interface RetainedUnit {
 
 /** The immutable claim rounds are the source of a unit's complete retention aggregate. */
 export function mergeClaimEvidenceUnits(retained: ReadonlyArray<RetainedUnit>): RetainedUnit {
+  const searched = retained.flatMap((entry) => entry.searchSource === undefined ? [] : [entry.searchSource]);
   return { state: retained.some((entry) => entry.state === 'incomplete') ? 'incomplete' : 'completed',
+    ...(searched.length === 0 ? {} : { searchSource: searched.find((source) => source !== null) ?? null }),
     searchCalls: retained.reduce((sum, entry) => sum + entry.searchCalls, 0), retentionFetches: retained.reduce((sum, entry) => sum + entry.retentionFetches, 0),
     failedRetrievals: retained.reduce((sum, entry) => sum + entry.failedRetrievals, 0),
     findings: retained.flatMap((entry) => entry.findings), evidence: retained.flatMap((entry) => entry.evidence) };
@@ -582,6 +587,7 @@ export async function retainUnitEvidence(input: {
   readonly pages: ReadonlyMap<string, RetainedPage>;
   readonly searchSnapshotDigest: string | null;
   readonly searchState: ResearchEvidenceUnitState;
+  readonly searchSource?: ResearchSearchSource | null;
   readonly searchCalls: number;
   readonly fetchAllowed: boolean | (() => boolean);
   readonly fetch: RetentionFetch | null;
@@ -651,7 +657,7 @@ export async function retainUnitEvidence(input: {
     findingId: finding.findingId, blockId: finding.blockId, quote: finding.quote, category: finding.category,
     sources: evidence.filter((entry) => entry.findingId === finding.findingId && entry.captureState !== 'failed').length,
   }));
-  return { state: input.searchState, searchCalls: input.searchCalls, retentionFetches, failedRetrievals, findings, evidence };
+  return { state: input.searchState, ...(input.searchSource === undefined ? {} : { searchSource: input.searchSource }), searchCalls: input.searchCalls, retentionFetches, failedRetrievals, findings, evidence };
 }
 
 /** The canonical record of one retained source, as the ledger digests it. */
@@ -661,6 +667,7 @@ export function researchEvidenceRecord(input: {
   readonly runRecordId: string;
   readonly unitOrdinal: number;
   readonly backendId: string | null;
+  readonly searchSource?: ResearchSearchSource | null | undefined;
   readonly stalenessState: 'current' | 'hash-changed';
   readonly recordedAt: string;
   readonly evidence: RetainedEvidence;
@@ -674,6 +681,7 @@ export function researchEvidenceRecord(input: {
     unitOrdinal: input.unitOrdinal,
     findingId: evidence.findingId,
     backendId: input.backendId,
+    ...(input.searchSource === undefined ? {} : { searchSource: input.searchSource }),
     queryClass: evidence.queryClass,
     url: evidence.url,
     sourceTitle: evidence.sourceTitle,

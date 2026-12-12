@@ -694,6 +694,9 @@ export type ResearchEvidenceTranslation =
   }
   | { state: 'refused'; reason: string };
 
+/** Which search really ran: the model's own, or a saved search service. Recorded with the evidence, never read from today's settings. */
+export type ResearchSearchSource = 'model-native' | 'configured-backend';
+
 export interface ResearchEvidenceProjection {
   evidenceId: string;
   bookId: string;
@@ -702,6 +705,8 @@ export interface ResearchEvidenceProjection {
   /** The finding the source was retained for; `null` for a page the model fetched that no finding named. */
   findingId: string | null;
   backendId: string | null;
+  /** The search behind this source's unit; `null` when no search ran for it. */
+  searchSource: ResearchSearchSource | null;
   queryClass: ResearchEvidenceQueryClass;
   url: string;
   sourceTitle: string | null;
@@ -731,6 +736,8 @@ export interface ResearchEvidenceUnitProjection {
   runRecordId: string;
   unitOrdinal: number;
   backendId: string | null;
+  /** `null` when no search ran for the unit, whatever its plan allowed. */
+  searchSource: ResearchSearchSource | null;
   state: ResearchEvidenceUnitState;
   label: string;
   searchCalls: number;

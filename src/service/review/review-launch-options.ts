@@ -1,9 +1,10 @@
 import type { PlanEditsProjection } from '../../shared/protocol/analysis-plan.js';
 import type { ReviewExecutionLaunchInput } from '../../shared/runtime-execution-config.js';
 import type { EditTaskPlanInput } from '../../shared/protocol.js';
+import type { SwitchedLaunch } from '../task-launch-snapshots.js';
 import { requireStore } from '../store-records.js';
 
-export type ReviewLaunchOptions = Pick<ReviewExecutionLaunchInput, 'planEdits' | 'evidenceAssuranceLevel' | 'startWhen'>;
+export type ReviewLaunchOptions = Pick<ReviewExecutionLaunchInput, 'planEdits' | 'evidenceAssuranceLevel' | 'startWhen'> & SwitchedLaunch;
 
 export function requireReviewRetryChoice(edits: { askFirstAdaptations?: ReadonlyArray<string> } | undefined): void {
   requireStore((edits?.askFirstAdaptations?.length ?? 0) === 0, 'REVIEW_RETRY_CHOICE_UNAVAILABLE',

@@ -2,6 +2,7 @@ import type { ProviderModelProfile } from './model-profile.js';
 import { RetrievalError, type RetrievalIndex } from '../retrieval/index.js';
 import { LOCAL_TOOL_BREAKER_END, LOCAL_TOOL_RESULT_MAX_BYTES, LOCAL_TOOL_ROUND_TRIP_BREAKER, localToolParallelBound } from './local-tools.js';
 import type { DevelopmentValidationIntent } from '../../shared/protocol.js';
+import type { ResearchSearchSource } from '../../shared/protocol/factual-verification.js';
 import type { CredentialBroker } from './credential-broker.js';
 import type { PlatformToolCallItem, PlatformToolCallResult } from './live-transmission.js';
 import type { ResearchSnapshot } from './research-snapshot-cache.js';
@@ -177,6 +178,8 @@ export class PlatformToolSession implements PlatformToolOwner {
   /** What the model's own web tools found for the unit in flight (ADR 0110): pages to keep, never their text. */
   #unitNative: Array<{ readonly url: string; readonly title: string; readonly used: boolean }> = [];
   #unitNativeSearch: 'none' | 'answered' | 'failed' = 'none';
+  /** The provider's own addresses that lead to a page. They are reported as the answer's sources and never opened from here. */
+  readonly #providerRedirects = new Set<string>();
   /** Each search answer of this attempt by its digest, so a unit that reuses one keeps the snapshot it read. */
   readonly #searchSnapshots = new Map<string, ResearchSnapshot>();
   /** Share both successful pages and failures with retention: a failed model fetch is never retried by the procedure. */
@@ -306,12 +309,15 @@ export class PlatformToolSession implements PlatformToolOwner {
    * `startUnit` begins the next one.
    */
   get unitCaptures(): { readonly searches: ReadonlyArray<ResearchSnapshot>; readonly fetches: ReadonlyArray<ResearchSnapshot>; readonly searchCalls: number;
-    readonly nativeSources: ReadonlyArray<{ readonly url: string; readonly title: string; readonly used: boolean }> } {
+    readonly nativeSources: ReadonlyArray<{ readonly url: string; readonly title: string; readonly used: boolean }>;
+    /** Which search really ran for the unit, whatever its plan allowed; `null` when none did. */
+    readonly searchSource: ResearchSearchSource | null } {
     return {
       searches: this.#unitCaptures.filter((entry) => entry.tool === 'websearch').map((entry) => entry.snapshot),
       fetches: this.#unitCaptures.filter((entry) => entry.tool === 'webfetch').map((entry) => entry.snapshot),
       searchCalls: this.#unitSearches,
       nativeSources: this.#unitNative,
+      searchSource: this.#unitNativeSearch !== 'none' ? 'model-native' : this.#unitSearches > 0 || this.#unitSearchQuery !== null ? 'configured-backend' : null,
     };
   }
 
@@ -334,11 +340,13 @@ export class PlatformToolSession implements PlatformToolOwner {
     const used = new Set([...reading.citations.map((citation) => citation.source.url),
       ...reading.calls.filter((call) => call.ability === 'read' && call.outcome.state === 'succeeded').map((call) => call.address)]);
     for (const source of reading.sources) {
+      if (source.kind === 'provider-redirect' && source.url !== null) this.#providerRedirects.add(canonicalPublicUrl(source.url) ?? source.url);
       if (source.kind !== 'page' || source.url === null) continue;
       this.cite(source.url);
       this.#unitNative.push({ url: source.url, title: source.title, used: used.has(source.url) });
     }
-    const searches = reading.calls.filter((call) => call.ability === 'search' && call.action === 'search');
+    // A call that has not run yet is counted with its result, which a later answer brings under the same id.
+    const searches = reading.calls.filter((call) => call.ability === 'search' && call.action === 'search' && call.outcome.state !== 'pending');
     const state = nativeAbilityState(reading, 'search');
     if (state === 'worked' || state === 'partly-failed') this.#unitNativeSearch = 'answered';
     else if (state !== 'not-used' && this.#unitNativeSearch === 'none') this.#unitNativeSearch = 'failed';
@@ -364,6 +372,7 @@ export class PlatformToolSession implements PlatformToolOwner {
     if (this.#evidenceOnly) return { failed: '此证据项不取回网页。' };
     const canonical = canonicalPublicUrl(url);
     if (canonical === null) return { failed: '不是规范的公开 https 地址；未取回。' };
+    if (this.#providerRedirects.has(canonical)) return { failed: '这是模型服务的跳转地址；AI7 不自动打开。' };
     const prior = this.#fetchedPages.get(canonical);
     if (prior !== undefined) return prior;
     this.#fetchedPages.set(canonical, { failed: '本次运行已尝试此来源；未能取回，不重试。' });
