@@ -1,3 +1,4 @@
+import { messageText, type AssembledModelPayload } from '../provider/payload.js';
 import { canonicalJson } from './canonical.js';
 import type { ExecutionPlanFacts } from './baseline-analysis-types.js';
 import type { DatabaseSync } from 'node:sqlite';
@@ -191,6 +192,18 @@ export function unitSkillSession(use: ImportedSkillExecution, frozen: FrozenSkil
       if (unit.sends.length && !unit.selection.length) { unit.sends.length = 0; return { skillBytes: 0 }; }
       if (unit.sends.length) return { skillRequests: unit.sends.splice(0), skillBytes: Buffer.byteLength(unit.bundle.suffix), skillUsage: unit.bundle.usage };
       return frozen.scope === 'development-ci' && payloadDigest && unit.selection.length ? { skillUsage: unit.bundle.usage } : {};
+    },
+    requestCurrent(turn: { stage: string; unitOrdinal: number | null; message: string } | null, payload: AssembledModelPayload | null) {
+      // Only a standalone accounting message is independent of the now-terminal Run's Skill grants.
+      const messages = payload?.messages;
+      const sole = messages?.length === 1 ? messages[0] : undefined;
+      if (turn?.stage === 'run-report-reflection' && turn.unitOrdinal === null && sole?.role === 'user' &&
+          sole.source.kind === 'user' && messageText(sole) === turn.message) return true;
+      // A shared session can carry earlier units, including Skills discovered only for those units.
+      if (messages && messages.length > 1) {
+        for (const ordinal of byUnit.keys()) if (!this.current(ordinal)) return false;
+      }
+      return this.current(turn?.unitOrdinal);
     },
     current(ordinal?: number | null) {
       const unit = ordinal == null ? undefined : byUnit.get(ordinal);

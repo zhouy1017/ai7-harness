@@ -1,3 +1,4 @@
+import { readTaskSkillUsage } from '../../src/service/analysis/unit-skills.js';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -63,11 +64,18 @@ afterEach(async () => {
   await roots.dispose();
 });
 
-/** Ordinary production with the main editorial role configured; every sent request is answered by the same refusal. */
-function configure(completeUnits = false): void {
-  capture = capturedOrdinaryExecution(store, roots.codeRoot, roots.dataRoot, governor, (request) => completeUnits && request.stage === 'units'
-    ? { kind: 'unit-result', usage: { inputTokens: 12, outputTokens: 6 }, text: JSON.stringify({ schema: 'ai7.editorial-review.unit-result/2', unitOrdinal: request.unitOrdinal, findings: [] }) }
-    : ({ kind: 'adapter-failure', code: 'CAPTURED_TEST_REFUSAL', message: 'Captured response', status: 400 }));
+/** Ordinary production with the main editorial role configured; refuse unless the test schedules a synthetic response. */
+function configure(completeUnits: boolean | 'review' = false): void {
+  capture = capturedOrdinaryExecution(store, roots.codeRoot, roots.dataRoot, governor, (request) => {
+    const reply = (result: unknown) => ({ kind: 'unit-result' as const, usage: { inputTokens: 12, outputTokens: 6 }, text: JSON.stringify(result) });
+    if (completeUnits) {
+      if (request.stage === 'units') return reply({ schema: 'ai7.editorial-review.unit-result/2', unitOrdinal: request.unitOrdinal, findings: [] });
+      if (completeUnits === 'review' && request.stage === 'cross-unit-reduction') return reply({ schema: 'ai7.editorial-review.cross-chapter-result/1', findings: [] });
+      if (completeUnits === 'review' && request.stage === 'run-report-reflection') return reply({ schema: 'ai7.analysis.run-report-reflection-result/1',
+        items: [{ suggestion: '复查已定位发现。', basis: '合成回归账目。' }] });
+    }
+    return { kind: 'adapter-failure', code: 'CAPTURED_TEST_REFUSAL', message: 'Captured response', status: 400 };
+  });
   driver = new ReviewRunDriver(store.reviewRunDriveSteps, capture.owner);
 }
 /** Ordinary production as it is before any model service is set up. */
@@ -450,4 +458,32 @@ it('asks to cancel a carried-over baseline first in words that say whether its n
   expect(inspectPreview(launch)).toMatchObject({ problem: { code: 'SKILL_WITHDRAWN' } });
   expect(codeOf(() => store.launchBaselineAnalysis(launch.input as never, capture.policy))).toBe('SKILL_WITHDRAWN');
   expect(tasks()).toEqual(before);
+});
+
+it.each([false, true])('reflects on a completed review without replaying unit text (Skill %s)', async (selected) => {
+  configure('review');
+  const skillId = await install('plain');
+  await runReview(selected ? choose([skillId], [], [{ skillId, path: 'style.md' }]) : undefined);
+  const units = capture.requests.filter(request => request.stage === 'units');
+  expect(units.length).toBeGreaterThan(0);
+  const id = capture.runRecordIds.get(units[0]!.requestId)!;
+  for (const unit of units) {
+    const text = JSON.stringify(capture.wireRequests[capture.requests.indexOf(unit)]);
+    expect(text.includes('合成方法甲') && text.includes('合成体例乙')).toBe(selected);
+  }
+  const reflections = capture.requests.filter(request => request.stage === 'run-report-reflection' && capture.runRecordIds.get(request.requestId) === id);
+  expect(reflections).toHaveLength(1);
+  const wire = capture.wireRequests[capture.requests.indexOf(reflections[0]!)]!;
+  expect(wire.messages.map(message => message.role)).toEqual(['system', 'user']);
+  expect(/合成方法甲|合成体例乙/u.test(JSON.stringify(wire))).toBe(false);
+  const db = new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'), { readOnly: true });
+  try {
+    const row = db.prepare('SELECT canonical_json FROM analysis_task_outcomes WHERE run_record_id=?').get(id);
+    const usage = readTaskSkillUsage(db, id, book.bookId);
+    expect(usage.map(entry => entry.requestId).sort()).toEqual(selected ? units.map(unit => unit.requestId).sort() : []);
+    const result = JSON.parse(String(row?.canonical_json));
+    expect(result).toMatchObject({ classification: 'completed', report: {
+      ifRedone: { state: 'closed' }, usagePerStage: { 'run-report-reflection': { requests: 1, inputTokens: 12, outputTokens: 6 } },
+    } });
+  } finally { db.close(); }
 });

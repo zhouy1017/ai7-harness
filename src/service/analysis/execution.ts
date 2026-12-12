@@ -2019,6 +2019,7 @@ export class BaselineAnalysisExecutionOwner {
       let currentRequestId: string | null = null;
       let clarificationRequestId: string | null = null;
       let turnIdentity: AnalysisTurnIdentity | null = null;
+      let requestPayload: AssembledModelPayload | null = null;
       let recoverPreSend: ((failure: ClassifiedModelFailure) => Promise<boolean>) | null = null;
       let nextUnitSessionId = firstUnitSessionId;
       let firstTurn = true;
@@ -2041,6 +2042,7 @@ export class BaselineAnalysisExecutionOwner {
             lane: facts.origin === 'background-analysis-enrollment' || facts.startWhen === 'idle' ? 'background' : 'foreground'
           });
         }
+        requestPayload = null;
         turnIdentity = identity;
         clarificationRequestId = claim;
         if (live !== null && identity.stage === 'units' && identity.unitOrdinal !== null) active.unitActivities.set(identity.unitOrdinal, {
@@ -2050,7 +2052,7 @@ export class BaselineAnalysisExecutionOwner {
       };
       const requireRequestCurrent = (): void => {
         active.requestAbort.signal.throwIfAborted();
-        if (active.cancelRequested || active.interrupted || currentBindingDigest === null || requestScopeChanged() || skills?.current(turnIdentity?.unitOrdinal) === false) {
+        if (active.cancelRequested || active.interrupted || currentBindingDigest === null || requestScopeChanged() || skills?.requestCurrent(turnIdentity, requestPayload) === false) {
           throw new ExecutionAdmissionError('EXECUTION_BINDING_STALE', '运行或固定来源已变化；没有发送本次请求。');
         }
       };
@@ -2141,7 +2143,8 @@ export class BaselineAnalysisExecutionOwner {
         if (activity !== undefined) { activity.requestState = 'admitted'; activity.admittedRequestStartedAt = admittedAt; }
         else active.progress.currentUnitStartedAt = admittedAt;
       };
-      const acquireRequest = async (_payload: AssembledModelPayload, signal: AbortSignal, requestIdentity: HarnessRequestIdentity) => {
+      const acquireRequest = async (payload: AssembledModelPayload, signal: AbortSignal, requestIdentity: HarnessRequestIdentity) => {
+        requestPayload = null;
         if (producer === null || turnIdentity === null) throw new ExecutionAdmissionError('EXECUTION_REQUEST_IDENTITY_ABSENT', '模型请求没有当前单元或阶段标识。');
         if (crossChapterTurn() && crossChapterRequestAdmitted) throw new ExecutionAdmissionError('REVIEW_SYNTHESIS_TURN_LIMIT', '跨章综合仅允许一次模型请求；没有发送后续回合。');
         const combined = AbortSignal.any([active.requestAbort.signal, signal]);
@@ -2150,21 +2153,23 @@ export class BaselineAnalysisExecutionOwner {
         else active.progress.currentUnitStartedAt = null;
         const permit = await this.#deps.requestGovernor.acquire(producer, combined);
         try {
+          requestPayload = payload;
           combined.throwIfAborted(); requireRequestCurrent();
           requestIdentityInFlight = requestIdentity;
           return {
             admit: (decision: EgressDecision) => admitRequest(decision, requestIdentity),
             release: () => {
-              currentRequestId = null; pendingTicket = null;
+              requestPayload = null; currentRequestId = null; pendingTicket = null;
               if (activity !== undefined) { activity.requestState = 'between-requests'; activity.admittedRequestStartedAt = null; activity.attemptState = turnIdentity!.attemptIndex > 1 ? 'retrying' : 'dispatched'; }
               else active.progress.currentUnitStartedAt = null;
               permit.release();
             },
           };
-        } catch (error) { permit.release(); throw error; }
+        } catch (error) { requestPayload = null; permit.release(); throw error; }
       };
       const decide = (payload: AssembledModelPayload, identity: HarnessRequestIdentity, step: NativeWebStep | null): EgressDecision => {
-        if (bindingFacts === null || skills?.current(turnIdentity?.unitOrdinal) === false) return { decision: 'refuse', reason: 'binding-stale', detail: '执行绑定或技能授权无效；未发送任何内容。' };
+        requestPayload = payload;
+        if (bindingFacts === null || skills?.requestCurrent(turnIdentity, requestPayload) === false) return { decision: 'refuse', reason: 'binding-stale', detail: '执行绑定或技能授权无效；未发送任何内容。' };
         if (childProfile && (turnIdentity === null || identity.child !== (turnIdentity.stage === 'units')))
           return { decision: 'refuse', reason: 'binding-stale', detail: '子代理只能执行当前已授权单元。' };
         capturePendingLoopUsage();
@@ -2179,6 +2184,7 @@ export class BaselineAnalysisExecutionOwner {
       // A paused turn's next request keeps the slot its turn holds and passes every other check again (ADR 0110 §5).
       const admitContinuation = (payload: AssembledModelPayload, step: NativeWebStep): boolean => {
         try {
+          requestPayload = payload;
           requireRequestCurrent();
           const decision = decide(payload, requestIdentityInFlight!, step);
           if (decision.decision !== 'transmit-remote') return false;
@@ -2235,28 +2241,18 @@ export class BaselineAnalysisExecutionOwner {
           catch (error) { if (!nativeEntered) throw modelRequestNotSent(init, error); throw error; }
         },
       });
+      const tools = {
+        execute: executeTool,
+        admit: (result: Parameters<PlatformToolSession['admit']>[0]) => platformSession!.admit(result),
+        acceptToolCallMessage: (digest: string) => platformSession!.acceptToolCallMessage(digest),
+      };
       try {
         harness = await prepareExecution({
           ...effortConfig,
-          ...(live === null ? {} : {
-            acquireRequest,
-          }),
+          ...(live === null ? {} : { acquireRequest }),
           compositionOptions: { ...compositionOptions, ...(webTools ? frozenWebFunctions(facts.webAccess) : {}), ...(localRule === null ? {} : { localTools: localRule }) },
-          ...(localRule === null ? {} : { localToolsRule: localRule }),
-          ...(localRule === null ? {} : {
-            localTools: {
-              execute: executeTool,
-              admit: (result: Parameters<PlatformToolSession['admit']>[0]) => platformSession!.admit(result),
-              acceptToolCallMessage: (digest: string) => platformSession!.acceptToolCallMessage(digest),
-            }
-          }),
-          ...(!webTools ? {} : {
-            platformTools: {
-              execute: executeTool,
-              admit: (result: Parameters<PlatformToolSession['admit']>[0]) => platformSession!.admit(result),
-              acceptToolCallMessage: (digest: string) => platformSession!.acceptToolCallMessage(digest),
-            }
-          }),
+          ...(localRule === null ? {} : { localToolsRule: localRule, localTools: tools }),
+          ...(webTools ? { platformTools: tools } : {}),
           sessionId: technicalSessionId,
           route,
           model,

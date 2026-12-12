@@ -40,7 +40,7 @@ function session() {
   const open = (maxTotalTokens: number, legacy = false, scope: 'ordinary-production' | 'development-ci' = 'ordinary-production') => unitSkillSession(use, {
     choices, scope, candidates: [optional], selected, digest: compose(selected).digest, ...(legacy ? {} : { discoveryVersion: 1 }),
   }, { bookId, runRecordId: taskId, runBudgetCeiling: { kind: 'tokens', maxTotalTokens } }, compose(selected), compose, 4, 'imported-skill-reference');
-  return { db, use, optional, open };
+  return { db, use, required, optional, open };
 }
 
 it('reserves both required units before admitting the first optional hit and charges a retry only once', () => {
@@ -99,4 +99,26 @@ it('bounds the drawer by UTF-8 bytes while keeping identities and only complete,
   });
   expect(taskSkillDisplay([{ ...entry, name: '../hidden', files }])).toEqual({ entries: [], truncated: true });
   expect(taskSkillDisplay([])).toBeUndefined();
+});
+
+it('rechecks carried Skill grants and only exempts the exact standalone accounting turn', () => {
+  const { db, open, use, required, optional } = session();
+  try {
+    const fixture = open(64, false, 'development-ci');
+    const user = (text: string) => ({ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] });
+    const prior = user(fixture.message(1, 'citations footnotes'));
+    const turn = { stage: 'run-report-reflection', unitOrdinal: null, message: 'accounting' };
+    const fresh = { provider: 'local', model: 'synthetic', messages: [user(turn.message)] };
+    const accumulated = { ...fresh, messages: [prior, ...fresh.messages] };
+    expect(fixture.requestCurrent(turn, accumulated)).toBe(true);
+    use.withdraw(optional.skillId);
+    expect(fixture.requestCurrent(turn, accumulated)).toBe(false);
+    use.withdraw(required.skillId);
+    expect(fixture.requestCurrent(turn, fresh)).toBe(true);
+    expect(fixture.requestCurrent(turn, null)).toBe(false);
+    expect(fixture.requestCurrent(turn, { ...fresh, messages: [prior] })).toBe(false);
+    expect(fixture.requestCurrent({ ...turn, stage: 'assurance-sampling' }, fresh)).toBe(false);
+    expect(fixture.requestCurrent({ ...turn, unitOrdinal: 1 }, fresh)).toBe(false);
+    expect(fixture.requestCurrent(turn, accumulated)).toBe(false);
+  } finally { db.close(); }
 });
