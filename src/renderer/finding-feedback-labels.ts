@@ -22,7 +22,7 @@ export const feedbackAdoptedLine = (version: string): string => `已采纳${vers
  * can be applied again by the card's own 接受并应用; an adopted 修正 cannot, and that button is refused for it as well.
  */
 export const FEEDBACK_ORIGINAL_UNDONE = '这次应用后来已撤销。这条发现不再接收反馈；要再次应用原建议，请用卡片上的「接受并应用」。';
-export const feedbackRevisionUndone = (version: string): string => `对${version}的这次应用后来已撤销。这条发现不再接收反馈，也不能再次应用。`;
+export const feedbackRevisionUndone = (version: string): string => `对${version} 的这次应用后来已撤销。这条发现不再接收反馈，也不能再次应用。`;
 
 /**
  * A passage whose adopted 修正 was undone keeps that adoption, so 原建议 can no longer be applied there (#1770) — nor can a later
