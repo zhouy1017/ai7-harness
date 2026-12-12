@@ -302,8 +302,22 @@ export interface SkillLibraryServiceOperations {
 
 export interface SkillDraftKey { readonly draftId: string; readonly version: number }
 export interface SkillDraftSource { readonly kind: 'copy' | 'edit'; readonly revisionId: string }
+/**
+ * A draft background learning proposed from stable House experience: how many experiences and which version of each, never which ones,
+ * their Books or their evidence. `source` says whether it would change a kept Skill (`edit`) or add one (null).
+ */
+export interface SkillDraftLearning {
+  readonly origin: string;
+  readonly count: number;
+  readonly versions: readonly number[];
+  /** False with the reason in `message`: it can still be read, changed and discarded, and is never saved. */
+  readonly eligible: boolean;
+  readonly message: string | null;
+}
 export interface SkillDraftSummary extends SkillDraftKey {
   readonly source: SkillDraftSource | null;
+  /** null for a draft the editor began. Every later version of a learned draft keeps it. */
+  readonly learned: SkillDraftLearning | null;
   readonly name: string;
   readonly description: string;
   readonly recordedAt: string;

@@ -4,10 +4,10 @@ import { vi } from 'vitest';
 import type { LaunchBinding } from '../../src/service/analysis/baseline-analysis-types.js';
 import { createBaselineSchema } from '../../src/service/baseline-schema.js';
 import { ImportedSkillUpdates } from '../../src/service/imported-skill-updates.js';
-import { ImportedSkills } from '../../src/service/imported-skills.js';
+import { ImportedSkillError, ImportedSkills } from '../../src/service/imported-skills.js';
 import { decodeRequest } from '../../src/service/request-frames.js';
 import { createGitHubSkillReader } from '../../src/service/skill-github/reader.js';
-import { SkillLibrary } from '../../src/service/skill-library/library.js';
+import { SkillLibrary, type SkillLibraryHost } from '../../src/service/skill-library/library.js';
 import { IPC_CHANNELS, type RendererCallResult } from '../../src/shared/protocol.js';
 import type { SkillLibraryRendererApi } from '../../src/shared/protocol/skill-library.js';
 import { FakeGitHub, type RepositoryFiles } from './fake-github.js';
@@ -60,6 +60,8 @@ export interface SkillLibraryBridge {
   /** What tasks may take under this launch; `development-ci` until a test says otherwise. */
   launch: LaunchBinding;
   requireAuthority: () => void;
+  /** Whether the experiences behind a learned draft still hold: throws when they do not. Until a test says otherwise, they do not. */
+  requireMemories: SkillLibraryHost['requireMemories'];
   /** The service again over the same records, as after a restart; without a reader, as an AI7 that reads no GitHub. */
   restart(reading?: boolean): SkillLibrary;
   close(): void;
@@ -79,8 +81,9 @@ export async function openSkillLibraryBridge(files: RepositoryFiles): Promise<Sk
     github, db, skills, bookId, updates: new ImportedSkillUpdates(db, skills),
     launch: { live: null, operationalScope: 'development-ci' } as LaunchBinding,
     requireAuthority: () => undefined,
+    requireMemories: () => { throw new ImportedSkillError('SKILL_DRAFT_STALE', '合成：经验来源已变化。'); },
     restart: (reading = true) => {
-      library = new SkillLibrary({ authority: db, launch: () => bridge.launch, call: (operation) => operation() });
+      library = new SkillLibrary({ authority: db, launch: () => bridge.launch, requireMemories: (draft) => bridge.requireMemories(draft), call: (operation) => operation() });
       if (reading) library.connect(createGitHubSkillReader(github));
       return library;
     },

@@ -8,7 +8,7 @@ import { previewTaskSkills, TASK_SKILL_LIMIT, taskSkillsPermitted, WHOLE_BOOK_TY
 import { ImportedSkillExecution, type SkillUsePreview } from '../imported-skill-execution.js';
 import { zipSync } from 'fflate';
 import { fixedArchiveTime } from '../../shared/archive-time.js';
-import { SkillAuthoring } from '../skill-authoring.js';
+import { SkillAuthoring, type SkillDraft } from '../skill-authoring.js';
 import { manageSkill } from './management.js';
 import { CURRENT_SKILL_SQL, ImportedSkills, MAX_ARCHIVE_BYTES, requireSkill } from '../imported-skills.js';
 import type { GitHubSkillReader } from '../skill-github/index.js';
@@ -22,6 +22,8 @@ export interface SkillLibraryHost {
   /** The store's boundary: open, and every refusal in the store's own error. */
   call<T>(operation: () => T): T;
   launch(): LaunchBinding;
+  /** Throws unless the experiences and the learning permission behind this learned draft still hold. */
+  requireMemories(draft: SkillDraft): void;
 }
 interface Work { readonly workId: string; readonly cancellation: AbortController; settle: (() => Output) | null }
 
@@ -75,7 +77,7 @@ export class SkillLibrary {
         case 'github-install': return this.#start(command.workId, (github, signal) => github.install(command, signal));
         case 'github-wait': return this.#wait(command.workId);
         case 'cancel': return this.#cancel(command.workId);
-        default: return manageSkill(this.#host.authority, command);
+        default: return manageSkill(this.#host.authority, command, (draft) => this.#host.requireMemories(draft));
       }
     });
   }
