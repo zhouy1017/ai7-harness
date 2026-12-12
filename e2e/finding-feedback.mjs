@@ -172,7 +172,7 @@ export function findingFeedbackJourney(io, context) {
     await waitFor(page(), `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, `${name}-launch-ready`);
     await assertRenderer(page(), `(() => { const button=document.querySelector('button[data-book-id=${JSON.stringify(bookId)}]'); if(!(button instanceof HTMLButtonElement))return false; button.click(); return true; })()`, `${name}-open-book`);
     await waitFor(page(), `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(bookId)}]')`, `${name}-book-ready`);
-    await io.openReview(`${name}-review`);
+    await io.openReview(page(), `${name}-review`);
     await waitFor(page(), `document.querySelector(${JSON.stringify(card())})`, `${name}-card`);
     await closeDrawer(name);
   };
@@ -184,7 +184,7 @@ export function findingFeedbackJourney(io, context) {
   return {
     /** A second Run of the same one-category review: its finding is pending and has been neither applied nor asked about. */
     async review() {
-      await io.openReview('feedback-review');
+      await io.openReview(page(), 'feedback-review');
       await closeDrawer('feedback-review');
       const first = (await page().evaluate(`window.ai7.inspectReviewWorkspace()`)).run;
       await press('[data-review-action="new-review"]', 'feedback-review-new');

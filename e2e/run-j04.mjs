@@ -3581,7 +3581,7 @@ async function main() {
     // #1770 C2: 审阅卡片的反馈 on the overlap Book's own synthetic words (e2e/finding-feedback.mjs says what is real and what is seeded).
     const feedback = findingFeedbackJourney({ requireJourney, waitFor, assertRenderer, pressTab, page: () => renderer,
       close: async () => { await closeOwnedBrowser(); cancellation.throwIfRequested(); }, launch: async () => { await launchForCleanup(); },
-      openReview: (name) => openReviewDestination(renderer, name) },
+      openReview: openReviewDestination },
     { dataRoot, runRoot, codeRoot: ROOT, bookId: overlapBook.bookId, authoredPassage: 'Ａ　Ｂ', textWith: (passage) => `开头👩‍💻${passage}结尾` });
     at('finding-feedback-review');
     await feedback.review();
