@@ -1,3 +1,4 @@
+import { settleLearningBatch } from '../learning/background-queue.js';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { BaselineAnalysisRunState } from '../../shared/protocol.js';
@@ -40,8 +41,8 @@ export function reconcileCuration(host: CurationRunsHost): void {
       JOIN analysis_plan_records p ON p.task_intent_id = t.task_intent_id AND p.component = 'plan-envelope'
       JOIN analysis_plan_records scope ON scope.task_intent_id = t.task_intent_id AND scope.component = 'run-source-scope'
       WHERE t.kind = 'learning-curation' AND NOT EXISTS (SELECT 1 FROM analysis_task_outcomes o WHERE o.run_record_id = r.run_record_id)`).all()) {
-    const plan = parseCanonicalJson(String(row.plan)) as { controlEntryId: string; envelope: import('../../shared/protocol/learning.js').EnabledLearningEnvelope; compositionDigest: string };
-    const bundle = parseCanonicalJson(String(row.sources)) as import('../../shared/protocol/learning.js').LearningCurationBundle;
+    const plan = parseCanonicalJson(String(row.plan)) as { controlEntryId: string; envelope: import('../learning/curation.js').CurationEnvelope; compositionDigest: string };
+    const bundle = parseCanonicalJson(String(row.sources)) as import('../learning/curation.js').CurationBundle;
     const run = { taskIntentId: String(row.task_intent_id), runRecordId: String(row.run_record_id), authorizationId: String(row.authorization_id),
       controlEntryId: plan.controlEntryId, envelope: plan.envelope, compositionDigest: plan.compositionDigest, bundle, planDigest: String(row.plan_digest) };
     const possibleSend = host.db.prepare("SELECT 1 FROM analysis_run_states WHERE run_record_id = ? AND state = 'executing'").get(run.runRecordId) !== undefined;
@@ -50,21 +51,23 @@ export function reconcileCuration(host: CurationRunsHost): void {
   }
 }
 
-export function startCuration(host: CurationRunsHost, bundle: import('../../shared/protocol/learning.js').LearningCurationBundle, control: { entryId: string; envelope: import('../../shared/protocol/learning.js').EnabledLearningEnvelope }): import('../learning/curation.js').CurationRun {
+export function startCuration(host: CurationRunsHost, bundle: import('../learning/curation.js').CurationBundle, control: { entryId: string; envelope: import('../learning/curation.js').CurationEnvelope }): import('../learning/curation.js').CurationRun {
   requireAnalysis(host.db.isTransaction && bundle.state === 'ready', 'ANALYSIS_PLAN_INVALID', '学习整理必须冻结完整来源。');
   const taskIntentId = randomUUID(), runRecordId = randomUUID(), authorizationId = randomUUID(), planVersionId = randomUUID();
   const instant = new Date().toISOString();
   const envelope = control.envelope;
   const compositionDigest = describeComposition(envelope.binding.route, envelope.binding.model, envelope.contractDigest,
     { version: 2, learningCuration: { bundleDigest: bundle.digest, contractDigest: envelope.contractDigest } }).digest;
+  const automatic = envelope.schema === 'ai7.learning-execution/2';
+  const goal = automatic ? '从已授权的学习事件归纳并核验偏好' : '从完整编辑样例整理待接受的偏好与记忆';
   const intent = canonicalRecord({ taskIntentId, bookId: bundle.bookId, kind: 'learning-curation', contractVersion: bundle.schema,
-    goal: '从完整编辑样例整理待接受的偏好与记忆', expectedOutcome: 'reviewable-learning-proposals', mode: 'learning-curation', createdAt: instant });
+    goal, expectedOutcome: automatic ? 'governed-memory' : 'reviewable-learning-proposals', mode: 'learning-curation', createdAt: instant });
   host.db.prepare(`INSERT INTO analysis_task_intents(task_intent_id,book_id,kind,contract_version,goal,created_at,canonical_json,sha256,mode)
       VALUES (?,?,'learning-curation',?,?,?,?,?,'learning-curation')`).run(taskIntentId, bundle.bookId, bundle.schema,
-        '从完整编辑样例整理待接受的偏好与记忆', instant, intent.json, intent.digest);
+        goal, instant, intent.json, intent.digest);
   const plan = canonicalRecord({ schema: 'ai7.learning-curation-plan/1', taskIntentId, controlEntryId: control.entryId,
     envelope, sourceManifestDigest: bundle.digest, compositionDigest, operations: ['model-processing'], startWhen: 'idle', tools: [], retries: 0 });
-  for (const [component, value] of [['run-source-scope', bundle], ['provider-resolution-plan', envelope.binding], ['plan-envelope', parseCanonicalJson(plan.json)]] as const) {
+  for (const [component, value] of [['run-source-scope', automatic ? { ...bundle, emittedText: null } : bundle], ['provider-resolution-plan', envelope.binding], ['plan-envelope', parseCanonicalJson(plan.json)]] as const) {
     const record = canonicalRecord(value);
     host.db.prepare('INSERT INTO analysis_plan_records VALUES (?,1,?,?,?,?)').run(taskIntentId, component, record.json, record.digest, instant);
   }
@@ -97,6 +100,10 @@ export function bindCuration(host: CurationRunsHost, run: import('../learning/cu
 
 export function settleCuration(host: CurationRunsHost, run: import('../learning/curation.js').CurationRun, state: 'completed' | 'failed' | 'interrupted', evidence: { usage: import('../provider/classification.js').UsageFacts | null; proposals: number; transmitted: boolean; retryAfterCredential?: boolean; reason: string }): void {
   transact(host.db, () => {
+    if (run.bundle.schema === 'ai7.learning-synthesis/2') {
+      settleLearningBatch(host.db, run.runRecordId, state === 'completed' ? 'processed' :
+        !evidence.transmitted ? 'requeue' : state === 'interrupted' ? 'outcome-unknown' : 'held');
+    }
     host.recordRunState(run.runRecordId, state, { detail: evidence.reason, curation: evidence });
     const outcomeId = randomUUID(), recordedAt = new Date().toISOString();
     const outcome = canonicalRecord({ schema: 'ai7.learning-curation-outcome/1', outcomeId, taskIntentId: run.taskIntentId,

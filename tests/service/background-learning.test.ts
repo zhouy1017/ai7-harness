@@ -140,10 +140,10 @@ it('collects locally under an old authorization and takes a batch only after one
   const { offer, controlEntries } = queue();
   expect(() => store.backgroundLearning.authorize({ expectedEntries: controlEntries, offerDigest: 'a'.repeat(64), budget })).toThrow('自动学习的模型或范围已经变化');
   expect(store.backgroundLearning.authorize({ expectedEntries: controlEntries, offerDigest: offer!.digest, budget }))
-    .toMatchObject({ state: 'blocked', blockedBy: 'synthesis-unavailable', grant: { budget, passesUsed: 0 } });
-  // The candidate-only organizing ends with its grant, and this build starts no synthesis under the new one.
+    .toMatchObject({ state: 'waiting', blockedBy: null, grant: { budget, passesUsed: 0 } });
+  // The new grant waits for the deadline. An unadmitted policy still refuses dispatch.
   expect(store.pendingLearningControl()).toBeNull();
-  expect(store.backgroundLearning.start(() => { throw new Error('No synthesis may start.'); }, Date.now() + 48 * 60 * 60 * 1000)).toBeNull();
+  expect(new BackgroundLearning(store.backgroundLearning.host, []).start(() => { throw new Error('No synthesis may start.'); }, Date.now() + 48 * 60 * 60 * 1000)).toBeNull();
   expect(start()).toBeNull();
   const runId = start(24);
   expect(queue()).toMatchObject({ state: 'running', currentRunId: runId, queued: 0, grant: { passesUsed: 1, reservedTokens: 20_000 } });

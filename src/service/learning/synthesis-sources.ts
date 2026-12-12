@@ -1,0 +1,152 @@
+import type { LearningEventVersionReference, LearningExplicitIntent, LearningOriginalReference } from '../../shared/protocol/learning.js';
+import { graphemesOf } from '../../shared/mark-anchor.js';
+import { canonicalJson, canonicalRecord, sha256Hex } from '../analysis/canonical.js';
+import type { EditorialLearningStoreHost as Host } from '../house-review-preference.js';
+import { learningMaterialDigest } from '../learning-eligibility.js';
+import { findingContext } from '../review/finding-context.js';
+import { findingHistory, readReviewFindingAdoption } from '../review/finding-dialogue.js';
+import { admissionOf, readLearningEventProcessing, readLearningMaterialEvent } from './material-events.js';
+import { decisionReferences } from './material-sources.js';
+import { EditorialLearningLedger } from './ledger.js';
+
+export function verify(ok: unknown): asserts ok {
+  if (!ok) throw new Error('LEARNING_SOURCE_OR_RESULT_INVALID');
+}
+
+export function eligibleEvent(host: Host, ref: LearningEventVersionReference) {
+  const db = host.authority;
+  const found = readLearningMaterialEvent(db, ref.eventKey);
+  if (!found || found.version.version !== ref.version || found.event.operationalScope !== 'ordinary-production' ||
+    canonicalRecord(found.event.identity).digest !== ref.eventKey) return null;
+  const { event, version } = found;
+  const state = readLearningEventProcessing(db, ref.eventKey, ref.version)?.state;
+  if (state !== 'processed' && state !== 'processing' && state !== 'queued') return null;
+  const standing = admissionOf(db, event.bookId, version.materials);
+  if (!('admission' in standing)) return null;
+  if (event.identity.kind === 'manual-edit-journal') {
+    const status = host.memoryFacade().manualEditStanding(event.bookId, version.materials[0]!.materialKey);
+    if (status !== 'book' && status !== 'house') return null;
+  }
+  return { event, version, house: standing.admission.scope === 'house' && version.admission.scope === 'house' };
+}
+
+function instruction(text: string, source: LearningOriginalReference, field: 'editor-question' | 'editor-reason'): LearningExplicitIntent | null {
+  // Only complete, affirmative editor instructions. Preserve the exact range in the immutable original.
+  if (!/^(?:请)?(?:以后|今后|往后|始终|一律|每次|本书以后|全社以后|所有书都|always\b)/iu.test(text.trim()) ||
+    /[?？“”"‘’]|是否|如果|假如|这次|可能|能否|建议吗|不要记|不用记|取消|例如/u.test(text)) return null;
+  return { kind: 'editor-words', source, field, fromGrapheme: 0, toGrapheme: graphemesOf(text).length };
+}
+
+/** Resolve the immutable prefix afresh. Only the closed fields below enter the model packet. */
+export function resolveObservation(host: Host, ref: LearningEventVersionReference, bookId: string) {
+  const found = eligibleEvent(host, ref);
+  verify(found && found.event.bookId === bookId);
+  const db = host.authority;
+  const { event, version } = found;
+  const { identity } = event;
+  const { finalDecision, originals, materials } = version;
+  const body: Record<string, unknown> = {};
+  let explicit = version.explicitIntent;
+  let words = '';
+  const original = (kind: LearningOriginalReference['kind'], id: string, digest: string) => {
+    const source = originals.find(entry => entry.kind === kind && entry.id === id);
+    verify(source?.sha256 === digest);
+    return source;
+  };
+  if (identity.kind === 'manual-edit-journal' || identity.kind === 'word-tracked-edit') {
+    verify(!explicit && !finalDecision);
+    const ids = materials.map(material => {
+      const row = db.prepare("SELECT signal_id FROM learning_signals WHERE book_id=? AND json_extract(canonical_json,'$.source.materialKey')=?").get(bookId, material.materialKey);
+      verify(row);
+      return String(row.signal_id);
+    });
+    const bundle = host.memoryFacade().prepareCuration(bookId, ids);
+    verify(bundle.state === 'ready');
+    for (const [i, { source }] of bundle.sources.entries()) {
+      verify(source.materialDigest === materials[i]?.materialDigest);
+      if (identity.kind === 'manual-edit-journal') {
+        verify('commandGroupId' in source && source.commandGroupId === identity.commandGroupId);
+        original('manual-command', identity.commandGroupId, source.evidenceDigest);
+      } else {
+        verify('sourceDigest' in source && source.sourceDigest === identity.sourceDigest);
+        original('word-import', source.importCommitId, source.sourceDigest);
+      }
+    }
+    body.observations = bundle.examples;
+  } else if (identity.kind === 'supervision-directive') {
+    const directive = host.memoryFacade().directives('ordinary-production').find(d => d.directiveId === identity.directiveId);
+    verify(directive?.scope.kind === 'book' && directive.scope.bookId === bookId && directive.effect === 'guide' &&
+      explicit?.kind === 'supervision' && explicit.directiveId === directive.directiveId);
+    original('supervision-directive', identity.directiveId, canonicalRecord(directive).digest);
+    body.editorDirective = words = directive.text;
+  } else if (identity.kind === 'review-finding') {
+    const card = findingContext(db, identity);
+    verify(card.bookId === bookId && card.frozen?.scope === 'ordinary-production' && card.frozen.taskId === event.businessTaskId);
+    original('finding', identity.findingId, card.digest);
+    const { quote, note, replacement, blockId, fromGrapheme, toGrapheme } = card.source;
+    body.finding = { quote, aiObservation: note, aiReplacement: replacement };
+    const { turns, revisions } = findingHistory(db, identity);
+    if (originals.some(o => o.kind === 'review-plan')) {
+      original('review-plan', card.frozen.taskId, card.frozen.binding.planEnvelopeDigest);
+      original('manuscript-revision', card.manuscriptRevisionId, canonicalRecord({ blockId, fromGrapheme, toGrapheme, revisionId: card.manuscriptRevisionId }).digest);
+    }
+    const target = explicit?.kind === 'button' ? explicit.target : null;
+    let selected = false;
+    body.dialogue = turns.slice(0, originals.filter(o => o.kind === 'finding-turn').length).flatMap(turn => {
+      const source = original('finding-turn', turn.turnId, canonicalRecord(turn).digest);
+      if (turn.outcome === 'outcome-unknown') return [];
+      const revision = revisions.find(r => r.turnId === turn.turnId);
+      if (revision) original('finding-revision', revision.revisionId, canonicalRecord(revision).digest);
+      const marked = target?.kind === 'turn' ? target.turnId === turn.turnId : !!target && revision?.revisionId === target.revisionId;
+      if (marked) { selected = true; words = turn.question; }
+      if (finalDecision && !explicit) {
+        explicit = instruction(turn.question, source, 'editor-question');
+        if (explicit) words = turn.question;
+      }
+      return [{ ordinal: turn.ordinal, editorQuestion: turn.question, aiAnswer: turn.answer, marked: marked ? target!.kind : null,
+        aiRevision: revision ? { observation: revision.observation, replacement: revision.replacement } : null }];
+    });
+    verify(!target || selected);
+    const adoption = readReviewFindingAdoption(db, { reviewRunId: identity.reviewRunId, findingId: identity.findingId });
+    if (originals.some(o => o.kind === 'apply-effect')) {
+      verify(adoption);
+      original('apply-effect', adoption.effectId, canonicalRecord(adoption).digest);
+    }
+  } else {
+    verify(finalDecision);
+    for (const rev of originals.filter(o => o.kind === 'manuscript-revision')) {
+      verify(db.prepare('SELECT revision_digest FROM manuscript_revisions WHERE revision_id=?').get(rev.id)?.revision_digest === rev.sha256);
+    }
+  }
+  if (finalDecision) {
+    const { decision, kind, reason } = finalDecision;
+    let editorReason: string | null = null;
+    if (decision.kind === 'proposal-decision') {
+      const candidate = new EditorialLearningLedger(db).decisionMaterial(decision.id);
+      verify(candidate && materials.some(m => m.materialKey === candidate.materialKey && m.materialDigest === learningMaterialDigest(candidate)) &&
+        canonicalJson(decisionReferences(db, decision.id)) === canonicalJson({ decision, reason }));
+      const current = db.prepare(`SELECT d.disposition, m.book_id FROM proposal_item_decisions d JOIN proposal_change_items i USING(item_id)
+        JOIN editorial_marks m USING(mark_id) WHERE d.decision_id=? AND NOT EXISTS
+        (SELECT 1 FROM proposal_item_decisions newer WHERE newer.item_id=d.item_id AND newer.ordinal>d.ordinal)
+        AND NOT EXISTS (SELECT 1 FROM proposal_conflict_outcomes c WHERE c.decision_id=d.decision_id)`).get(decision.id);
+      verify(current?.book_id === bookId && current.disposition === kind);
+      const c = candidate.content as { currentText: string; proposedText: string; editedText: string|null; reason: string|null; reasonSource: string|null };
+      if (identity.kind === 'proposal-decision') body.suggestion = { before: c.currentText, proposal: c.proposedText, edited: c.editedText };
+      if (c.reasonSource !== 'suggested') editorReason = c.reason;
+      else body.suggestedReason = c.reason;
+    } else {
+      verify(decision.kind === 'review-disposition' && kind === 'ignored');
+      const row = db.prepare('SELECT d.* FROM review_finding_dispositions d JOIN review_runs r USING(review_run_id) WHERE d.disposition_id=? AND r.book_id=?').get(decision.id, bookId);
+      verify(row && row.sha256 === decision.sha256 && sha256Hex(String(row.canonical_json)) === decision.sha256);
+      editorReason = String(row.reason);
+    }
+    if (editorReason && reason && !explicit) {
+      explicit = instruction(editorReason, reason, 'editor-reason');
+      if (explicit) words = editorReason;
+    }
+    body.editorReason = editorReason;
+  }
+  verify(identity.kind !== 'review-finding' || finalDecision || explicit?.kind === 'button');
+  return { ...found, explicit, words, data: { kind: identity.kind, dimension: event.editorialDimension,
+    disposition: finalDecision?.kind ?? null, intent: explicit?.kind ?? null, ...body } };
+}

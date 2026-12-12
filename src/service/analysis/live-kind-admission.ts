@@ -38,7 +38,13 @@ export function learningCurationRule(policy: LaunchPolicyProjection | undefined,
     policy.providerProcessing.liveTransmissionAllowed !== true) return null;
   const rules = policy.providerProcessing.admittedRules?.filter((rule) => rule.ruleId === (recording ? 'recording-080-' : 'ordinary-production-') + kind) ?? [];
   const rule = rules.length === 1 ? rules[0]! : null;
-  return rule?.enabledLearningEnvelope?.disableStopsLaterDispatchAndUse === true && rule.taskKinds.length === 1 &&
+  const envelope = rule?.enabledLearningEnvelope;
+  return envelope?.disableStopsLaterDispatchAndUse === true && envelope.missingStaleRevokedOrExceededResult === 'refuse' &&
+    envelope.extraPerPassClickRequired === false && rule !== null && (policy.providerProcessing.version !== 'v38' ||
+      policy.selectedPolicyIdentity?.providerProcessingVersion === 'v38' &&
+      policy.providerProcessing.authorizedLiveTransmissionCount === 'bounded-by-run' &&
+      ['eligibleSourceAndCategoryContract', 'scope', 'supervision', 'model', 'provider', 'policy', 'mandatoryBudget',
+        'disableAndExclusionConsequences'].every(pin => envelope.pins.includes(pin))) && rule.taskKinds.length === 1 &&
     rule.taskKinds[0] === kind && rule.outboundDataCategories.includes(kind === 'learning-curation' ? 'editorial-learning-example' : 'qualified-learning-example-bundle') &&
     rule.modelRole === (kind === 'learning-curation' ? 'Main Editorial Role' : 'Fast Interaction Role') && rule.route === binding.route && rule.endpoint === binding.endpoint &&
     rule.model === binding.model && rule.credentialSlot === binding.credentialSlot ? rule : null;

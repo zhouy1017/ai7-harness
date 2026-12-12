@@ -10,7 +10,8 @@ import { withProviderResponseSalvage } from '../provider/response-normalization.
 import type { FactualRecheckCandidate, FactualRecheckRun } from './factual-recheck.js';
 import { learningTidying, runStructuredFlashTask } from '../fast-role/flash-task-contract.js';
 import { isSyntheticLearningRecording } from '../fast-role/recording-inputs.js';
-import { CURATION_CONTRACT, CURATION_CONTRACT_DIGEST, type CurationRun } from '../learning/curation.js';
+import { CURATION_CONTRACT, type CurationRun } from '../learning/curation.js';
+import { flashPrompt, proPrompt, synthesize } from '../learning/synthesis.js';
 import { learningCurationRule } from './live-kind-admission.js';
 import type { EditorialStore } from '../store.js';
 import { ResearchSnapshotCache } from '../provider/research-snapshot-cache.js';
@@ -574,7 +575,7 @@ export class BaselineAnalysisExecutionOwner {
     const ledger = this.#deps.ledger;
     let run: CurationRun | null = null, harness: PrimaryAgentHarnessHandle | null = null;
     let adapter: DeepSeekOpenAiCompatibleAdapter | null = null, producer: ModelRequestProducer | null = null;
-    let usage: UsageFacts | null = null, sent = false, missingCredential = false;
+    let usage: UsageFacts | null = null, sent = false, missingCredential = false, uncertain = false;
     try {
       if (!this.#backgroundIdle || signal.aborted) return;
       const control = store.pendingLearningControl();
@@ -586,11 +587,12 @@ export class BaselineAnalysisExecutionOwner {
       run = store.nextLearningCuration(control.entryId);
       if (run === null) return;
       const frozen = run;
-      if (!production && !isSyntheticLearningRecording(frozen.bundle)) throw new ExecutionAdmissionError('RECORDING_SOURCE_NOT_ADMITTED', '录制任务只接受固定公开测试材料。');
+      if (!production && (frozen.bundle.schema === 'ai7.learning-synthesis/2' || !isSyntheticLearningRecording(frozen.bundle))) throw new ExecutionAdmissionError('RECORDING_SOURCE_NOT_ADMITTED', '录制任务只接受固定公开测试材料。');
       const cache = production ? null : new ProviderResultCache(live.launch.providerCacheRoot);
       if (cache !== null) await cache.open();
       const flash = frozen.envelope.tidying;
-      if (!flash || flash.contractDigest !== learningTidying.promptContractDigest || !frozen.bundle.emittedText) {
+      const automatic = frozen.bundle.schema === 'ai7.learning-synthesis/2';
+      if (!flash || flash.contractDigest !== (automatic ? sha256Hex(flashPrompt) : learningTidying.promptContractDigest) || !frozen.bundle.emittedText) {
         throw new ExecutionAdmissionError('CURATION_STALE', '学习整理范围已变化。');
       }
       const proSession = randomUUID();
@@ -601,7 +603,7 @@ export class BaselineAnalysisExecutionOwner {
         const tidying = stage === 'learning-sample-tidying';
         const binding = tidying ? flash.binding : frozen.envelope.binding;
         const sessionId = tidying ? randomUUID() : proSession;
-        const systemPrompt = tidying ? learningTidying.systemPrompt : CURATION_CONTRACT.systemPrompt;
+        const systemPrompt = automatic ? (tidying ? flashPrompt : proPrompt) : tidying ? learningTidying.systemPrompt : CURATION_CONTRACT.systemPrompt;
         const promptContractDigest = tidying ? flash.contractDigest : frozen.envelope.contractDigest;
         const current = (): boolean => !signal.aborted && !this.#disposed && this.#backgroundIdle && store.learningCurationCurrent(frozen) &&
           learningCurationRule(this.#policy(), binding, stage) !== null;
@@ -657,7 +659,7 @@ export class BaselineAnalysisExecutionOwner {
               ...(this.#policy().providerProcessing.transport === undefined ? {} : { transportSettings: this.#policy().providerProcessing.transport }),
               sessionId: () => sessionId, transport: (url, init) => {
                 const send: import('../provider/deepseek-adapter.js').DeepSeekTransport = (target, request) => {
-                  requireCurrent(); sent = true; return live.nativeFetch(target, request);
+                  requireCurrent(); sent = true; uncertain = true; return live.nativeFetch(target, request);
                 };
                 if (cache === null || validation === null) return send(url, init);
                 requireCurrent();
@@ -679,13 +681,20 @@ export class BaselineAnalysisExecutionOwner {
           usage = { ...addUsage(usage, reported)!, cacheReadTokens: (usage?.cacheReadTokens ?? 0) + (reported.cacheReadTokens ?? 0),
             reasoningTokens: (usage?.reasoningTokens ?? 0) + (reported.reasoningTokens ?? 0) };
         }
-        else spent = frozen.envelope.budget.perPassTokens;
+        else spent = frozen.envelope.budget.perPassTokens + 1;
         if (outcome.terminal !== 'completed' || result?.kind !== 'answer') throw new ExecutionAdmissionError('CURATION_UNCERTAIN', '整理未获得完整可核对的回答；不会自动重发。');
+        uncertain = false;
         requireCurrent();
         await harness.finish();
         harness = null;
         return result.text;
       };
+      if (frozen.bundle.schema === 'ai7.learning-synthesis/2') {
+        const { text, retained } = await synthesize(frozen.bundle.emittedText, turn);
+        if (spent > frozen.envelope.budget.perPassTokens || !usage) throw new ExecutionAdmissionError('CURATION_BOUND', '学习整理超过本次预算。');
+        store.publishLearningCuration(frozen, text, retained, { usage, transmitted: sent });
+        return;
+      }
       const tidied = await runStructuredFlashTask(learningTidying, frozen.bundle.examples, message => turn('learning-sample-tidying', message));
       if (tidied.state !== 'checked') throw new ExecutionAdmissionError('CURATION_INVALID_SAMPLES', tidied.reason);
       const kept = tidied.value;
@@ -698,7 +707,7 @@ export class BaselineAnalysisExecutionOwner {
       }
       store.publishLearningCuration(frozen, text, examples.map(example => example.exampleId), { usage, transmitted: sent });
     } catch {
-      if (run !== null) ledger.settleCuration(run, sent ? 'interrupted' : 'failed', { usage, proposals: 0, transmitted: sent,
+      if (run !== null) ledger.settleCuration(run, uncertain || (sent && run.bundle.schema !== 'ai7.learning-synthesis/2') ? 'interrupted' : 'failed', { usage, proposals: 0, transmitted: sent,
         retryAfterCredential: !sent && missingCredential,
         reason: !sent && missingCredential ? '学习整理所需的凭据已不可用，恢复后可重试。' : sent ? '学习整理结果未发布或结果不确定；保留预算与来源，不自动重发。' : '学习整理在发送前停止；没有发布候选。' });
     } finally {

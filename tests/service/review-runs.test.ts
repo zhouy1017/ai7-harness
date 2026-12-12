@@ -1,4 +1,6 @@
 import { canonicalRecord } from '../../src/service/analysis/canonical.js';
+import { assess, evidenceFor } from '../../src/service/learning/governance.js';
+import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import { readLearningMaterialEvent } from '../../src/service/learning/material-events.js';
 import { seedModelEfforts } from '../support/model-effort-catalogue.js';
 import { frozenReviewOptions, frozenReviewUnits, frozenReviewCeiling } from '../support/review-launch-inputs.js';
@@ -3030,7 +3032,32 @@ it('keeps both cards on a shared mark through withdrawal, original Apply and und
     expect(decisions()[0]?.kind).toBe('accepted');
     expect(decisions()[1]).toEqual(decisions()[0]);
     for (const entry of cards) expect(learnedCard(entry)!.originals).toContainEqual(expect.objectContaining({ kind: 'apply-effect', id: adopted.effectId }));
+    const host = store.backgroundLearning.host;
+    const refs = cards.map(entry => {
+      const { eventKey, version } = learnedCard(entry)!;
+      return { eventKey, version, weight: 'supporting' as const };
+    });
+    const rule = { scope: { kind: 'book' as const, bookId: book.bookId }, rule: '统一标点格式', editorialDimension: TYPOS, conditions: [], exceptions: [] };
+    const assessNow = () => assess(rule.scope, evidenceFor(host, rule, refs, 'new'));
+    const independentAcceptance = (offset: number) => {
+      const view = store.getManuscriptWindow(book.manuscriptId, book.branchId, null);
+      const block = view.blocks.find(b => b.blockId !== first.blockId && b.kind === 'paragraph' && graphemesOf(b.text).length > 10)!;
+      store.createEditorialMark({ ...binding(session, book), clientMarkId: randomUUID(), baseRevisionId: view.revisionId,
+        expectedJournalSequence: view.journalSequence, blockId: block.blockId, baseBlockDigest: block.digest,
+        fromGrapheme: offset, toGrapheme: offset+1, selectedText: graphemesOf(block.text)[offset]!, kind: 'change-suggestion',
+        highlightColor: null, body: '', proposedText: '合成建议', rationale: '合成理由' });
+      const independent = String(host.authority.prepare('SELECT mark_id FROM editorial_marks ORDER BY rowid DESC LIMIT 1').get()!.mark_id);
+      store.recordChangeSuggestionDecision({ ...binding(session, book), markId: independent, disposition: 'accepted-with-edit',
+        clientDecisionId: randomUUID(), editedText: '合成改定', reason: null });
+      const key = String(host.authority.prepare("SELECT event_key FROM learning_material_events WHERE kind='proposal-decision' ORDER BY rowid DESC LIMIT 1").get()!.event_key);
+      refs.push({ eventKey: key, version: readLearningMaterialEvent(host.authority, key)!.version.version, weight: 'supporting' });
+    };
+    independentAcceptance(0);
+    expect(assessNow()).toMatchObject({ state: 'held', basis: { independentEvents: 2 } });
+    independentAcceptance(4);
+    expect(assessNow()).toMatchObject({ state: 'active', basis: { independentEvents: 3 } });
     store.reverseAppliedChangeSuggestion({ ...binding(session, book), markId, clientEffectId: randomUUID() });
+    expect(assessNow()).toMatchObject({ state: 'held', basis: { independentEvents: 2 } });
     expect(decisions()).toEqual([null, null]);
     cards.forEach((entry, i) => {
       const event = learnedCard(entry)!;

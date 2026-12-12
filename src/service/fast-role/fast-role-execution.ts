@@ -330,7 +330,7 @@ export class UnderlyingFlashService {
     // Pin the admitted binding when the request enters the queue. The send checks that it is still current.
     const route = live?.routes[kindId] ?? null;
     if (kindId === FINDING_TASK && (!this.#deps.findingBeforeSend || route?.modelRole !== 'Main Editorial Role' ||
-        route.operationalScope !== 'ordinary-production' || route.providerProcessingVersion !== 'v37')) {
+        route.operationalScope !== 'ordinary-production' || route.providerProcessingVersion !== 'v37' && route.providerProcessingVersion !== 'v38')) {
       throw new FastRoleError('REVIEW_MODEL_UNAVAILABLE', '原审阅使用的模型目前不可用。');
     }
     const credentialReference = live?.credentialReference ?? '';
@@ -410,7 +410,7 @@ export class UnderlyingFlashService {
           : { operationalScope: 'developer-live', providerProcessingVersion: route.providerProcessingVersion as DeveloperLiveProviderProcessingVersion, liveTransmissionAllowed: true, authorizedLiveTransmissionCount: 'bounded-by-run' },
       // The one message this request may send.
       admittedUserMessages: new Set([message]),
-      ...((route?.providerProcessingVersion === 'v36' || route?.providerProcessingVersion === 'v37' || recording) && Object.hasOwn(FLASH_TASK_REGISTRY, kind.kindId)
+      ...((route?.providerProcessingVersion === 'v36' || route?.providerProcessingVersion === 'v37' || route?.providerProcessingVersion === 'v38' || recording) && Object.hasOwn(FLASH_TASK_REGISTRY, kind.kindId)
         ? { structuredTaskMessageDigest: sha256Hex(message) } : {}),
       ...(memory === null ? {} : { contractCategories: new Set<OutboundDataCategory>(['house-review-preference-excerpt']) }),
       ...(route === null ? {} : { ruleOutboundCategories: route.outboundDataCategories }),
@@ -470,7 +470,7 @@ export class UnderlyingFlashService {
             if (kind.kindId === FINDING_TASK) this.#deps.findingBeforeSend!();
             return nativeFetch(url, init);
           };
-          const bounded = route.providerProcessingVersion === 'v36' || route?.providerProcessingVersion === 'v37' || recording ? kind.budget : undefined;
+          const bounded = route.providerProcessingVersion === 'v36' || route?.providerProcessingVersion === 'v37' || route?.providerProcessingVersion === 'v38' || recording ? kind.budget : undefined;
           const limit = bounded ? Math.min(bounded.maxOutputTokens, route.profile.maxOutputTokens ?? Infinity) : undefined;
           const profile = limit !== undefined ? { ...route.profile, maxOutputTokens: limit, taskOutputTokenLimit: limit }
             : kind.kindId === CONNECTION_TEST_KIND ? { ...route.profile, maxOutputTokens: CONNECTION_TEST_POLICY.maxOutputTokens } : route.profile;

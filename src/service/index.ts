@@ -1,5 +1,6 @@
 import { guidelineClauses, standardsTable, queryExpansion, retrievalRerank } from './fast-role/flash-task-contract.js';
 import { bookFindingsChunk } from './book-findings-wire.js';
+import { inspectMemory, memoryHistory, changeMemory } from './learning/governance.js';
 import { isLearningFoundationOperation, LEARNING_OPERATION_UNAVAILABLE } from '../shared/protocol/learning.js';
 import { driveLaunchedLedgerRun } from './analysis/execution.js';
 import { prepareQuickTask } from './quick-tasks.js';
@@ -204,6 +205,12 @@ async function dispatch(
     throw new StoreErrorClass('DATABASE_REPLACEMENT_WAITING', REPLACEMENT_WAITING_MESSAGE);
   }
   switch (request.op) {
+    case 'inspectBackgroundLearningMemory':
+      return { id: request.id, ok: true, op: request.op, result: inspectMemory(store.backgroundLearning.host, request.input) };
+    case 'inspectBackgroundLearningMemoryHistory':
+      return { id: request.id, ok: true, op: request.op, result: memoryHistory(store.backgroundLearning.host, request.input) };
+    case 'changeBackgroundLearningMemory':
+      return { id: request.id, ok: true, op: request.op, result: changeMemory(store.backgroundLearning.host, request.input) };
     case 'inspectReviewFindingDialogue':
       return { id: request.id, ok: true, op: request.op, result: store.findingDialogue.inspect(request.input) };
     case 'followUpReviewFinding':

@@ -159,7 +159,7 @@ export function readLearningEventProcessing(db: DatabaseSync, eventKey: string, 
 }
 
 /** What the current switch, Book exclusion and Learning Eligibility decisions say about these exact materials. */
-function admissionOf(db: DatabaseSync, bookId: string, materials: LearningEventObservation['materials'],
+export function admissionOf(db: DatabaseSync, bookId: string, materials: LearningEventObservation['materials'],
   controls = new EditorialLearningLedger(db).wordImportControlPins(bookId)):
   { admission: LearningEventVersion['admission'] } | { reason: 'disabled' | 'book-excluded' | 'material-excluded' | 'material-deferred' } {
   if (!controls.global.enabled) return { reason: 'disabled' };
