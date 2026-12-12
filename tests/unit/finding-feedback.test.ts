@@ -3,7 +3,7 @@ import { comparedWords, createFindingFeedback, type FeedbackFinding, type Findin
 import {
   FEEDBACK_ANNOTATION_ONLY, FEEDBACK_BUSY_ELSEWHERE, FEEDBACK_ENTRY, FEEDBACK_ENTRY_SETTLED, FEEDBACK_ORIGINAL_APPLY_BLOCKED, FEEDBACK_ORIGINAL_UNDONE,
   FEEDBACK_PASSAGE_BLOCKED, FEEDBACK_REMEMBER, FEEDBACK_REMEMBERED, originalApplyBlock,
-  FEEDBACK_SETTLED, FEEDBACK_STALE, FEEDBACK_UNCONFIRMED, FEEDBACK_UNKNOWN, FEEDBACK_WAITING, feedbackAdoptedLine, feedbackApplyLabel, feedbackRevisionUndone,
+  FEEDBACK_SETTLED, FEEDBACK_STALE, FEEDBACK_UNCONFIRMED, FEEDBACK_UNKNOWN, FEEDBACK_WAITING, feedbackAdoptedLine, feedbackApplyLabel,
 } from '../../src/renderer/finding-feedback-labels.js';
 import type { FindingDialogueOperations, FindingDialogueRendererApi, ReviewFindingAdoption, ReviewFindingDialogueProjection,
   ReviewFindingDialogueTurn, ReviewFindingFeedbackTarget, ReviewFindingRevision } from '../../src/shared/protocol/finding-dialogue.js';
@@ -299,7 +299,8 @@ it('compares a 修正 with 原建议, returns to any version, and applies exactl
   // The Apply undone on the manuscript: the card is pending again, the adoption still stands, and the region says so.
   card.redraw(SUGGESTION);
   await flush();
-  expect(card.one('adoption-undone').textContent).toBe(feedbackRevisionUndone('修正 1'));
+  // The sentence as the editor reads it, written out: the Journey reads these same words on the page.
+  expect(card.one('adoption-undone').textContent).toBe('对修正 1 的这次应用后来已撤销。这条发现不再接收反馈，也不能再次应用。');
   expect(card.all('apply')).toEqual([]);
   expect(card.article.querySelector('.finding-feedback-composer')!.hidden).toBe(true);
   expect(backend.calls.adopt).toHaveLength(1);
@@ -596,4 +597,23 @@ it('does not point at the card\'s 接受并应用 for an undone 原建议 once t
   expect(card.one('adoption-undone').textContent).toBe(FEEDBACK_PASSAGE_BLOCKED);
   expect(card.all('passage-blocked')).toEqual([]);
   expect(card.all('apply')).toEqual([]);
+});
+
+it('reads as a record alone once an adopted 修正 was undone: every exchange and version, which one was applied, no field, Apply or resend', async () => {
+  const backend = service();
+  // The Journey's own record in small: explanations, 修正 1 of 原建议, 修正 2 of 修正 1, and one send never answered.
+  backend.seed(4, (index) => index === 1 ? { kind: 'revision', answer: '示例回复二', observation: '可保留。', replacement: '示例替换乙' }
+    : index === 2 ? { kind: 'revision', answer: '示例回复三', observation: '可保留。', replacement: '示例替换丙' } : index === 3 ? { kind: 'unknown' } : { kind: 'explanation', answer: '示例回复一' });
+  backend.record.adoption = { ...ID, revisionId: 'revision-1', effectId: 'effect-0', recordedAt: '2026-12-13T00:00:02.000Z' };
+  const card = mount(backend, BLOCKED);
+  expect(card.one('toggle').textContent).toBe(FEEDBACK_ENTRY_SETTLED);
+  await card.open();
+  const notes = card.article.querySelectorAll('.finding-feedback-note').map((node) => [node.dataset['findingFeedback'], node.textContent]);
+  expect(notes).toEqual([['adopted', '已采纳修正 1。不能再应用其他版本，记录保留。'], ['adoption-undone', '对修正 1 的这次应用后来已撤销。这条发现不再接收反馈，也不能再次应用。']]);
+  expect(card.article.querySelectorAll('[data-feedback-version]').map((chip) => chip.textContent)).toEqual(['原建议', '修正 1 · 已采纳', '修正 2']);
+  expect(card.turns().length).toBe(4);
+  expect(card.all('apply')).toEqual([]);
+  expect(card.all('resend')).toEqual([]);
+  expect(card.article.querySelector('.finding-feedback-composer')!.hidden).toBe(true);
+  expectNoTechnicalText(card.one('region'));
 });
