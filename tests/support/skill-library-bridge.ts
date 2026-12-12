@@ -12,6 +12,40 @@ import { IPC_CHANNELS, type RendererCallResult } from '../../src/shared/protocol
 import type { SkillLibraryRendererApi } from '../../src/shared/protocol/skill-library.js';
 import { FakeGitHub, type RepositoryFiles } from './fake-github.js';
 
+type MainModules = Pick<typeof import('../../src/main/skill-library-handlers.js'), 'registerSkillLibraryHandlers'> & Pick<typeof import('../../src/main/service-client.js'), 'ServiceCallError'>;
+/** Bridges of one test file load main one after another, a failed load included. */
+let loads: Promise<void> = Promise.resolve();
+
+/**
+ * The shipped main handler and its error class, evaluated afresh for one bridge over that bridge's own `electron` stand-in.
+ *
+ * Vitest queues `doMock` and `doUnmock` and applies the whole queue when a module is next fetched. Two fetches begun together each
+ * apply it, in turns of their own, so an unmock left queued by the bridge before can take a stand-in away after it was registered and
+ * before `electron` is asked for. So one bridge loads at a time, through one import at a time, and before it gives way, also when its
+ * load failed, its stand-ins are withdrawn and that withdrawal is applied by importing the real timers again: nothing is left queued.
+ */
+function loadMain(electron: () => Record<string, unknown>): Promise<MainModules> {
+  const load = async (): Promise<MainModules> => {
+    vi.doMock('electron', electron);
+    // Main asks again every 200 ms; a test is asked again as soon as the stand-in has answered.
+    vi.doMock('node:timers/promises', () => ({ setTimeout: () => new Promise<void>((resolve) => { setImmediate(resolve); }) }));
+    try {
+      vi.resetModules();
+      const { registerSkillLibraryHandlers } = await import('../../src/main/skill-library-handlers.js');
+      // The class main's own modules throw and test for: the instance the import above evaluated.
+      const { ServiceCallError } = await import('../../src/main/service-client.js');
+      return { registerSkillLibraryHandlers, ServiceCallError };
+    } finally {
+      vi.doUnmock('electron');
+      vi.doUnmock('node:timers/promises');
+      await import('node:timers/promises');
+    }
+  };
+  const loaded = loads.then(load);
+  loads = loaded.then(() => undefined, () => undefined);
+  return loaded;
+}
+
 /**
  * Issue #1772: what a renderer test mounts as `window.ai7.skillLibrary`, so that a real page or card runs against the real owner.
  *
@@ -23,13 +57,8 @@ export async function serveSkillLibrary(library: () => SkillLibrary, requireAuth
   showSaveDialog?: () => Promise<{ canceled: boolean; filePath: string }>,
 ): Promise<SkillLibraryRendererApi['skillLibrary']> {
   const handlers = new Map<string, (event: unknown, command: unknown) => Promise<unknown>>();
-  vi.doMock('electron', () => ({ dialog: { showSaveDialog }, ipcMain: { handle: (channel: string, handler: (event: unknown, command: unknown) => Promise<unknown>) => handlers.set(channel, handler) } }));
-  // Main asks again every 200 ms; a test is asked again as soon as the stand-in has answered.
-  vi.doMock('node:timers/promises', () => ({ setTimeout: () => new Promise<void>((resolve) => { setImmediate(resolve); }) }));
-  vi.resetModules();
-  const [{ registerSkillLibraryHandlers }, { ServiceCallError }] = await Promise.all([import('../../src/main/skill-library-handlers.js'), import('../../src/main/service-client.js')]);
-  vi.doUnmock('electron');
-  vi.doUnmock('node:timers/promises');
+  const { registerSkillLibraryHandlers, ServiceCallError } = await loadMain(
+    () => ({ dialog: { showSaveDialog }, ipcMain: { handle: (channel: string, handler: (event: unknown, command: unknown) => Promise<unknown>) => handlers.set(channel, handler) } }));
   registerSkillLibraryHandlers({
     requireSender: () => ({}), requireAuthority, serializeEffect: (effect: () => Promise<unknown>) => effect(),
     service: { call: async (op: string, input: unknown) => {
@@ -75,6 +104,8 @@ export async function openSkillLibraryBridge(files: RepositoryFiles): Promise<Sk
   db.prepare("INSERT INTO books (book_id, stable_identity, title, created_at) VALUES (?, ?, '合成图书', 'now')").run(bookId, `book:${bookId}`);
   const skills = new ImportedSkills(db);
   let library: SkillLibrary;
+  // A bridge that could not be served gives back what it opened; the caller has no instance to close.
+  const skillLibrary = await serveSkillLibrary(() => library, () => bridge.requireAuthority()).catch((error: unknown) => { db.close(); throw error; });
   const bridge: SkillLibraryBridge = {
     github, db, skills, bookId, updates: new ImportedSkillUpdates(db, skills),
     launch: { live: null, operationalScope: 'development-ci' } as LaunchBinding,
@@ -85,7 +116,7 @@ export async function openSkillLibraryBridge(files: RepositoryFiles): Promise<Sk
       return library;
     },
     close: () => { library.stop(); db.close(); },
-    skillLibrary: await serveSkillLibrary(() => library, () => bridge.requireAuthority()),
+    skillLibrary,
   };
   bridge.restart();
   return bridge;
