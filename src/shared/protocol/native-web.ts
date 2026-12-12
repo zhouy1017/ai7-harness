@@ -94,11 +94,28 @@ export type NativeWebSwitchTarget =
   /** No saved search service is usable. `backendId` names the one the editor selected, when there is one. */
   | { readonly source: 'setup-required'; readonly backendId: string | null };
 
+/**
+ * What one press would start: the same Task from its beginning, under a plan of its own, not only the part that failed. The
+ * words are those of 先看计划. An interface states all of it beside the press.
+ */
+export interface NativeWebSwitchScope {
+  readonly task: 'review-run' | 'writing' | 'initial-evaluation' | 'readers-report' | 'evaluation-rewrite';
+  /** The one review category the new Run covers; `null` for another Task and for a composite procedure, which runs whole. */
+  readonly categoryId: string | null;
+  readonly scope: string;
+  readonly units: number;
+  readonly reference: string;
+  readonly send: string;
+  readonly usage: string;
+}
+
 /** One failed ability of one settled Run, and what pressing 改用 would do now. Nothing is used until the editor presses. */
 export interface NativeWebSwitchOffer {
   readonly ability: NativeWebAbility;
   readonly to: NativeWebSwitchTarget;
-  /** The offer exactly as read: the Run, the ability, the target and the Task it would start again. Send it back with the press. */
+  /** `null` only where setup comes first and a press starts nothing. */
+  readonly starts: NativeWebSwitchScope | null;
+  /** The offer exactly as read: the Run, the ability, the target and all of `starts`. Send it back with the press. */
   readonly digest: string;
 }
 
@@ -114,12 +131,18 @@ export interface NativeWebSwitchProjection {
  * offered source. The failed Run, its plan and every setting stay as they are.
  */
 export type NativeWebSwitchResult =
-  | { readonly outcome: 'started'; readonly task: { readonly kind: 'review-run' | 'writing' | 'initial-evaluation' | 'readers-report' | 'evaluation-rewrite'; readonly ref: string } }
+  | { readonly outcome: 'started'; readonly task: { readonly kind: NativeWebSwitchScope['task']; readonly ref: string } }
   /** The Run, its Task or the target is no longer what the digest named. Read the offers again. */
   | { readonly outcome: 'stale' }
   /** This Run has no such failure, or its task may not use the web. */
   | { readonly outcome: 'not-permitted' }
   | { readonly outcome: 'setup-required'; readonly backendId: string | null };
+
+/** The two calls as a window makes them: the Book is always the one the window's own route names. */
+export interface NativeWebSwitchApi {
+  inspectNativeWebSwitch(input: Omit<NativeWebSwitchOperations['inspectNativeWebSwitch']['input'], 'bookId'>): Promise<NativeWebSwitchProjection>;
+  switchFailedNativeWeb(input: Omit<NativeWebSwitchOperations['switchFailedNativeWeb']['input'], 'bookId'>): Promise<NativeWebSwitchResult>;
+}
 
 export interface NativeWebSwitchOperations {
   inspectNativeWebSwitch: { input: { bookId: string; runRecordId: string }; output: NativeWebSwitchProjection };

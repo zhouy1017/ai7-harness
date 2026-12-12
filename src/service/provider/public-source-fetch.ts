@@ -37,8 +37,6 @@ export interface PublicSourceOutcome {
   /** The page as Markdown (or its text), or `null` when nothing readable came back. */
   readonly text: string | null;
   readonly failure: null | 'redirect' | 'status' | 'unsupported-content-type';
-  /** Where a redirect points, as the server wrote it. Following it is another fetch, with every check and a ticket of its own. */
-  readonly location?: string | null;
 }
 
 /** The charset a response declares: the `Content-Type` parameter, else a `<meta>` declaration in the first 4 KiB, else UTF-8. */
@@ -148,8 +146,7 @@ export async function sendPublicFetch(authorized: AuthorizedPublicFetch, input: 
     const contentType = response.headers.get('content-type');
     if (response.status >= 300 && response.status < 400) {
       await response.body?.cancel().catch(() => undefined);
-      return { url: ticket.url, status: response.status, contentType, charset: 'utf-8', bytes: new Uint8Array(0), text: null, failure: 'redirect',
-        location: response.headers.get('location') };
+      return { url: ticket.url, status: response.status, contentType, charset: 'utf-8', bytes: new Uint8Array(0), text: null, failure: 'redirect' };
     }
     const bytes = await readBoundedBody(response, rule.webfetch.maxBytes);
     const decoded = decodeInCharset(bytes, declaredCharset(contentType, bytes));

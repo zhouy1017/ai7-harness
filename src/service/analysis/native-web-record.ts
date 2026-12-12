@@ -24,15 +24,17 @@ function stateOf(reading: NativeWebReading, ability: NativeWebAbility): NativeWe
   return state === 'worked' && calls.every((call) => call.outcome.state === 'empty') ? 'no-results' : state;
 }
 
+type StepTurnFacts = Pick<NativeWebStepRecord, 'charges' | 'continuations'>;
+
 /** One answered step in the words a record keeps: no query, no page text, no provider token. */
-export function nativeWebStepRecord(step: NativeWebStepRecord['step'], reading: NativeWebReading, turn: { readonly charges: NativeWebCharges; readonly continuations: number }): NativeWebStepRecord {
+export function nativeWebStepRecord(step: NativeWebStepRecord['step'], reading: NativeWebReading, turn: StepTurnFacts): NativeWebStepRecord {
   return { step, states: Object.fromEntries(reading.offered.map((ability) => [ability, stateOf(reading, ability)])),
     failures: reading.calls.flatMap((call) => call.outcome.state === 'failed' ? [{ ability: call.ability, code: call.outcome.code, address: call.address }] : []),
     sources: reading.sources, citations: reading.citations, searchSuggestions: reading.searchSuggestions, ...turn };
 }
 
 /** A step whose request brought no readable answer. What its tools did is unknown, so it never reads as 未调用. */
-export function unansweredStepRecord(step: NativeWebStepRecord['step'], offered: ReadonlyArray<NativeWebAbility>, turn: { readonly charges: NativeWebCharges; readonly continuations: number }): NativeWebStepRecord {
+export function unansweredStepRecord(step: NativeWebStepRecord['step'], offered: ReadonlyArray<NativeWebAbility>, turn: StepTurnFacts): NativeWebStepRecord {
   return { step, states: Object.fromEntries(offered.map((ability) => [ability, 'failed' as const])),
     failures: offered.map((ability) => ({ ability, code: REQUEST_FAILED, address: null })), sources: [], citations: [], searchSuggestions: null, ...turn };
 }

@@ -386,7 +386,7 @@ describe('retaining one research unit', () => {
 describe('the words the editor reads', () => {
   const record: ResearchEvidenceProjection = {
     evidenceId: '00000000-0000-4000-8000-000000000001', bookId: '00000000-0000-4000-8000-000000000002', runRecordId: '00000000-0000-4000-8000-000000000003',
-    unitOrdinal: 2, findingId: FINDING.findingId, backendId: 'search-tinyfish', queryClass: '机构', url: 'https://museum.example.org/zun', sourceTitle: '馆藏',
+    unitOrdinal: 2, findingId: FINDING.findingId, backendId: 'search-tinyfish', searchSource: 'configured-backend', queryClass: '机构', url: 'https://museum.example.org/zun', sourceTitle: '馆藏',
     capturedAt: '2026-07-01T00:00:00.000Z', captureState: 'full-text', captureLabel: '来源全文', contentSha256: digest(CAPTURE), pageSha256: digest('p'),
     snapshotDigest: digest('s'), claim: { text: '现藏湖北省博物馆', origin: 'basis-quotation' }, alignment: 'aligned', alignmentLabel: '对应',
     anchors: [{ from: 25, to: 33, sentence: 2 }], passage: '它由尊与盘两件器物组成，现藏湖北省博物馆。', translation: null,
@@ -422,7 +422,7 @@ describe('the words the editor reads', () => {
   it('lists a finding’s sources, or says its search found none or was cut short', () => {
     const projection: ResearchEvidenceBookProjection = {
       bookId: record.bookId, staleAfterDays: 90, records: [record], next: null, statement: '',
-      units: [{ runRecordId: record.runRecordId, unitOrdinal: 2, backendId: 'search-tinyfish', state: 'incomplete', label: '联网核查未完成', searchCalls: 1, retentionFetches: 1, failedRetrievals: 1, unsupportedFindings: 1 }],
+      units: [{ runRecordId: record.runRecordId, unitOrdinal: 2, backendId: 'search-tinyfish', searchSource: 'configured-backend', state: 'incomplete', label: '联网核查未完成', searchCalls: 1, retentionFetches: 1, failedRetrievals: 1, unsupportedFindings: 1 }],
       findings: [
         { findingId: FINDING.findingId, runRecordId: record.runRecordId, unitOrdinal: 2, blockId: FINDING.blockId, quote: FINDING.quote, state: 'sourced', label: '已留存外部来源', sources: 1 },
         { findingId: `fnd_${'d'.repeat(24)}`, runRecordId: record.runRecordId, unitOrdinal: 2, blockId: FINDING.blockId, quote: '别处', state: 'incomplete', label: '联网核查未完成', sources: 0 },

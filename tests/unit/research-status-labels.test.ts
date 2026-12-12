@@ -58,7 +58,7 @@ describe('research status (#744)', () => {
     ['worked', '联网核查已完成'], ['no-results', '没有找到结果'], ['partly-failed', '联网核查未完成'], ['failed', '联网核查未完成'], ['unfinished', '联网核查未完成'],
   ] as const)('tells a model search that %s from the others', (state, words) => {
     const nativeWeb = { route: 'openai-platform', model: 'gpt-6.2-sol', search: { source: 'model-native' as const, state }, read: { source: 'this-computer' as const, state: null },
-      charges: { searches: 1, reads: null, basis: 'counted-calls' as const }, continuations: 0, steps: [] };
+      charges: { searches: 1, reads: null, basis: 'counted-calls' as const }, continuations: 0, unverified: [], steps: [] };
     const line = researchStatusLine({ ...report, nativeWeb });
     expect(line).toContain(words);
     if (state !== 'worked') expect(line).not.toContain('事实结论仍需核对来源');

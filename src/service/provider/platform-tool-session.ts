@@ -2,6 +2,7 @@ import type { ProviderModelProfile } from './model-profile.js';
 import { RetrievalError, type RetrievalIndex } from '../retrieval/index.js';
 import { LOCAL_TOOL_BREAKER_END, LOCAL_TOOL_RESULT_MAX_BYTES, LOCAL_TOOL_ROUND_TRIP_BREAKER, localToolParallelBound } from './local-tools.js';
 import type { DevelopmentValidationIntent } from '../../shared/protocol.js';
+import type { ResearchSearchSource } from '../../shared/protocol/factual-verification.js';
 import type { CredentialBroker } from './credential-broker.js';
 import type { PlatformToolCallItem, PlatformToolCallResult } from './live-transmission.js';
 import type { ResearchSnapshot } from './research-snapshot-cache.js';
@@ -177,12 +178,8 @@ export class PlatformToolSession implements PlatformToolOwner {
   /** What the model's own web tools found for the unit in flight (ADR 0110): pages to keep, never their text. */
   #unitNative: Array<{ readonly url: string; readonly title: string; readonly used: boolean }> = [];
   #unitNativeSearch: 'none' | 'answered' | 'failed' = 'none';
-  /** The provider's own addresses that lead to the pages the unit in flight used, and the title each was given. */
-  #unitRedirects = new Map<string, string>();
-  /** Where each of them led, for the whole attempt. */
-  readonly #redirected = new Map<string, string>();
-  /** Where a page this attempt opened points instead of answering. */
-  readonly #locations = new Map<string, string>();
+  /** The provider's own addresses that lead to a page. They are reported as the answer's sources and never opened from here. */
+  readonly #providerRedirects = new Set<string>();
   /** Each search answer of this attempt by its digest, so a unit that reuses one keeps the snapshot it read. */
   readonly #searchSnapshots = new Map<string, ResearchSnapshot>();
   /** Share both successful pages and failures with retention: a failed model fetch is never retried by the procedure. */
@@ -298,7 +295,6 @@ export class PlatformToolSession implements PlatformToolOwner {
     this.#unitSearches = 0;
     this.#unitNative = [];
     this.#unitNativeSearch = 'none';
-    this.#unitRedirects = new Map();
     this.#breaker.startUnit();
     this.#localBreaker.startUnit();
     this.#unitLocalCalls = 0;
@@ -344,12 +340,11 @@ export class PlatformToolSession implements PlatformToolOwner {
     const used = new Set([...reading.citations.map((citation) => citation.source.url),
       ...reading.calls.filter((call) => call.ability === 'read' && call.outcome.state === 'succeeded').map((call) => call.address)]);
     for (const source of reading.sources) {
+      if (source.kind === 'provider-redirect' && source.url !== null) this.#providerRedirects.add(canonicalPublicUrl(source.url) ?? source.url);
       if (source.kind !== 'page' || source.url === null) continue;
       this.cite(source.url);
       this.#unitNative.push({ url: source.url, title: source.title, used: used.has(source.url) });
     }
-    const redirects = [...reading.citations.map((citation) => citation.source), ...(reading.citations.length === 0 ? reading.sources : [])].filter((source) => source.kind === 'provider-redirect');
-    for (const { url, title } of redirects) if (url !== null && this.#unitRedirects.size < NATIVE_REDIRECT_LIMIT) this.#unitRedirects.set(url, title);
     // A call that has not run yet is counted with its result, which a later answer brings under the same id.
     const searches = reading.calls.filter((call) => call.ability === 'search' && call.action === 'search' && call.outcome.state !== 'pending');
     const state = nativeAbilityState(reading, 'search');
@@ -375,8 +370,9 @@ export class PlatformToolSession implements PlatformToolOwner {
     if (this.#sourceExcluded(url) || this.#claimAccounting?.sourceExcluded(url)) return { failed: '该来源已被编辑排除；不重新读取。' };
     if (this.#book === null) return { failed: '本次尝试未准许联网工具。' };
     if (this.#evidenceOnly) return { failed: '此证据项不取回网页。' };
-    const canonical = canonicalPublicUrl(this.finalAddress(url));
+    const canonical = canonicalPublicUrl(url);
     if (canonical === null) return { failed: '不是规范的公开 https 地址；未取回。' };
+    if (this.#providerRedirects.has(canonical)) return { failed: '这是模型服务的跳转地址；AI7 不自动打开。' };
     const prior = this.#fetchedPages.get(canonical);
     if (prior !== undefined) return prior;
     this.#fetchedPages.set(canonical, { failed: '本次运行已尝试此来源；未能取回，不重试。' });
@@ -388,11 +384,7 @@ export class PlatformToolSession implements PlatformToolOwner {
         { kind: 'fetch', purpose: this.#purpose, argumentsDigest: decision.ticket.argumentsDigest, host: decision.ticket.host, origin: 'webfetch' },
         {
           authorize: () => authorizePublicFetch({ ticket: decision.ticket, book: this.#book! }),
-          send: async (authorized) => {
-            const page = await sendPublicFetch(authorized, { fetch: this.#fetch, admitHost: this.#admitHost, ...(signal === undefined ? {} : { signal }) });
-            if (page.location != null) this.#locations.set(canonical, page.location);
-            return page;
-          },
+          send: (authorized) => sendPublicFetch(authorized, { fetch: this.#fetch, admitHost: this.#admitHost, ...(signal === undefined ? {} : { signal }) }),
         });
       if (settled.replayed) this.#book.revoke(decision.ticket);
       const result = settled.snapshot ?? { failed: `未能取回该来源（状态 ${settled.status}）；不重试。` };
@@ -402,32 +394,6 @@ export class PlatformToolSession implements PlatformToolOwner {
       const code = error !== null && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : 'PLATFORM_TOOL_FAILED';
       return { failed: `取回失败（${code}）；不重试。` };
     }
-  }
-
-  /**
-   * Follow the provider's own redirect addresses to the pages behind them (ADR 0110 §4). Each step is a retention fetch of its
-   * own: a canonical public address, not excluded by the editor, decided by the gate and opened under its own ticket and host.
-   * A step that fails any of these, or one step too many, leaves the source without a page.
-   */
-  async followNativeRedirects(maySend: () => boolean): Promise<void> {
-    for (const [from, title] of this.#unitRedirects) {
-      let address = this.#redirected.has(from) ? null : canonicalPublicUrl(from);
-      for (let step = 0; address !== null && step <= NATIVE_REDIRECT_STEPS && maySend(); step += 1) {
-        const got = await this.retain(address);
-        if (!('failed' in got)) {
-          this.#redirected.set(from, got.url);
-          this.#unitNative.push({ url: got.url, title, used: true });
-          break;
-        }
-        const location = this.#locations.get(address);
-        address = location === undefined || !URL.canParse(location, address) ? null : canonicalPublicUrl(new URL(location, address).href);
-      }
-    }
-  }
-
-  /** The page a provider's redirect address led to, or the address itself. */
-  finalAddress(url: string): string {
-    return this.#redirected.get(url) ?? url;
   }
 
   /** Record a URL the model cited; only a cited or search-returned URL may be fetched (ADR 0079 §4.3). */

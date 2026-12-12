@@ -18,6 +18,7 @@ import {
   type ResearchEvidenceTranslation,
   type ResearchEvidenceUnitProjection,
   type ResearchEvidenceUnitState,
+  type ResearchSearchSource,
 } from '../shared/protocol.js';
 import { UUID_PATTERN, canonicalJson, canonicalRecord, isRecord, sha256Hex } from './analysis/canonical.js';
 import {
@@ -62,6 +63,7 @@ interface StoredEvidence {
   readonly unitOrdinal: number;
   readonly findingId: string | null;
   readonly backendId: string | null;
+  readonly searchSource: ResearchSearchSource | null;
   readonly queryClass: ResearchEvidenceQueryClass;
   readonly url: string;
   readonly sourceTitle: string | null;
@@ -109,6 +111,13 @@ export interface RetainedSourceForMaterial {
 /** The one answer of 在浏览器中打开's read for a retained source this Book does not hold, whether or not it exists elsewhere. */
 export const RESEARCH_EVIDENCE_NOT_IN_BOOK = '这本书里没有这条外部来源留存。';
 
+/** The search a record names. Before the model's own search existed, every search was the one the record's backend names. */
+function recordedSearch(source: unknown, backendId: unknown): ResearchSearchSource | null {
+  if (source === undefined) return backendId === null ? null : 'configured-backend';
+  requireEvidence(source === null || source === 'model-native' || source === 'configured-backend', 'RESEARCH_EVIDENCE_RECORD_INVALID', '外部来源留存记录已损坏。');
+  return source as ResearchSearchSource | null;
+}
+
 export class ResearchEvidenceLedger {
   readonly #db: DatabaseSync;
 
@@ -153,7 +162,7 @@ export class ResearchEvidenceLedger {
     const previousRecord = previous === null ? null : JSON.parse(String(previous.canonical_json)) as Record<string, unknown>;
     const identity = (record: Record<string, unknown>): string => {
       const { schema: _schema, evidenceId: _id, bookId: _book, runRecordId: _run, unitOrdinal: _unit,
-        backendId: _backend, recordedAt: _at, stalenessState: _stale, fallbackFrom: _from, fallbackFailure: _failure, ...content } = record;
+        backendId: _backend, searchSource: _search, recordedAt: _at, stalenessState: _stale, fallbackFrom: _from, fallbackFailure: _failure, ...content } = record;
       return canonicalJson(content);
     };
     const kept = new Map<string, string[]>();
@@ -184,7 +193,7 @@ export class ResearchEvidenceLedger {
       const backendId = source?.backendId ?? input.backendId;
       const record = canonicalRecord({ ...researchEvidenceRecord({
         evidenceId, bookId: input.bookId, runRecordId: input.runRecordId, unitOrdinal: input.unitOrdinal,
-        backendId, stalenessState, recordedAt, evidence,
+        backendId, searchSource: input.unit.searchSource, stalenessState, recordedAt, evidence,
       }), ...(source === undefined ? {} : { fallbackFrom: source.fallbackFrom, fallbackFailure: source.failureClass }) });
       insertEvidence.run(evidenceId, input.bookId, input.runRecordId, input.unitOrdinal, evidence.findingId, backendId, evidence.queryClass,
         evidence.url, evidence.capturedAt, evidence.captureState, evidence.contentSha256, evidence.pageSha256, evidence.snapshotDigest,
@@ -205,7 +214,7 @@ export class ResearchEvidenceLedger {
       schema: RESEARCH_EVIDENCE_UNIT_SCHEMA, runRecordId: input.runRecordId, unitOrdinal: input.unitOrdinal, bookId: input.bookId,
       ...(fallbackLines.length === 0 ? previousRecord?.fallbackFrom === undefined ? {} : { fallbackFrom: previousRecord.fallbackFrom, fallbackFailures: previousRecord.fallbackFailures }
         : { fallbackFrom: fallbackLines[0]!.fallbackFrom, fallbackFailures: [...new Set(fallbackLines.map((line) => line.failureClass))] }),
-      backendId: unitBackendId, state: input.unit.state, searchCalls: input.unit.searchCalls, retentionFetches: input.unit.retentionFetches,
+      backendId: unitBackendId, ...(input.unit.searchSource === undefined ? {} : { searchSource: input.unit.searchSource }), state: input.unit.state, searchCalls: input.unit.searchCalls, retentionFetches: input.unit.retentionFetches,
       failedRetrievals: input.unit.failedRetrievals, findings: input.unit.findings, evidenceIds: ids, recordedAt,
       ...(input.unit.retentionFailure === undefined ? {} : { retentionFailure: input.unit.retentionFailure }),
     });
@@ -271,7 +280,7 @@ export class ResearchEvidenceLedger {
     return {
       rowid: Number(row.rowid), evidenceId: String(row.evidence_id), bookId: String(row.book_id), runRecordId: String(row.run_record_id),
       unitOrdinal: Number(row.unit_ordinal), findingId: row.finding_id === null ? null : String(row.finding_id),
-      backendId: row.backend_id === null ? null : String(row.backend_id), queryClass: String(row.query_class) as ResearchEvidenceQueryClass,
+      backendId: row.backend_id === null ? null : String(row.backend_id), searchSource: recordedSearch(record.searchSource, row.backend_id), queryClass: String(row.query_class) as ResearchEvidenceQueryClass,
       url: String(row.url), sourceTitle: typeof record.sourceTitle === 'string' ? record.sourceTitle : null, capturedAt: String(row.captured_at),
       captureState: String(row.capture_state) as ResearchEvidenceCaptureState,
       contentSha256: row.content_sha256 === null ? null : String(row.content_sha256), pageSha256: row.page_sha256 === null ? null : String(row.page_sha256),
@@ -363,7 +372,7 @@ export class ResearchEvidenceLedger {
       const savedMaterialId = this.#savedMaterial(stored.evidenceId);
       return {
         evidenceId: stored.evidenceId, bookId: stored.bookId, runRecordId: stored.runRecordId, unitOrdinal: stored.unitOrdinal,
-        findingId: stored.findingId, backendId: stored.backendId, queryClass: stored.queryClass, url: stored.url, sourceTitle: stored.sourceTitle?.slice(0, 2_000) ?? null,
+        findingId: stored.findingId, backendId: stored.backendId, searchSource: stored.searchSource, queryClass: stored.queryClass, url: stored.url, sourceTitle: stored.sourceTitle?.slice(0, 2_000) ?? null,
         capturedAt: stored.capturedAt, captureState: stored.captureState, captureLabel: RESEARCH_EVIDENCE_CAPTURE_LABELS[stored.captureState],
         contentSha256: stored.contentSha256, pageSha256: stored.pageSha256, snapshotDigest: stored.snapshotDigest, claim: stored.claim,
         alignment: stored.alignment, alignmentLabel: RESEARCH_EVIDENCE_ALIGNMENT_LABELS[stored.alignment], anchors: stored.anchors,
@@ -397,13 +406,13 @@ export class ResearchEvidenceLedger {
       const row = this.#latestUnit(original);
       const json = String(row.canonical_json);
       requireEvidence(sha256Hex(json) === String(row.sha256), 'RESEARCH_EVIDENCE_RECORD_INVALID', '外部来源留存记录已损坏。');
-      const record = JSON.parse(json) as { schema?: unknown; findings?: unknown; retentionFailure?: 'capture-processing' | 'storage' };
+      const record = JSON.parse(json) as { schema?: unknown; findings?: unknown; retentionFailure?: 'capture-processing' | 'storage'; searchSource?: unknown };
       requireEvidence(record.schema === RESEARCH_EVIDENCE_UNIT_SCHEMA && Array.isArray(record.findings), 'RESEARCH_EVIDENCE_RECORD_INVALID', '外部来源留存记录已损坏。');
       const state = String(row.search_state) as ResearchEvidenceUnitState;
       units.push({
         ...(record.retentionFailure === undefined ? {} : { retentionFailure: record.retentionFailure }),
         runRecordId: String(row.run_record_id), unitOrdinal: Number(row.unit_ordinal), backendId: row.backend_id === null ? null : String(row.backend_id),
-        state, label: RESEARCH_EVIDENCE_UNIT_LABELS[state], searchCalls: Number(row.search_calls), retentionFetches: Number(row.retention_fetches),
+        searchSource: recordedSearch(record.searchSource, Number(row.search_calls) > 0 ? row.backend_id : null), state, label: RESEARCH_EVIDENCE_UNIT_LABELS[state], searchCalls: Number(row.search_calls), retentionFetches: Number(row.retention_fetches),
         failedRetrievals: Number(row.failed_retrievals), unsupportedFindings: Number(row.unsupported_findings),
       });
       for (const finding of record.findings as Array<{ findingId: string; blockId: string; quote: string; sources: number }>) {
