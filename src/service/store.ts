@@ -7782,7 +7782,7 @@ export class EditorialStore {
   getHistoricalRevision(revisionId: string, cursor: string | null): HistoricalRevisionProjection { return manuscriptOperations.getHistoricalRevision(this.#manuscriptOperationsHost, revisionId, cursor); }
 
   getSearchBackendSettings(): import('../shared/protocol.js').SearchBackendSettingsProjection {
-    return modelSearchSettings.getSearchBackendSettings(this.#modelSearchSettingsHost);
+    return modelSearchSettings.getSearchBackendSettings(this.#modelSearchSettingsHost, this.#baselineAnalysis.launch);
   }
 
   getSearchBackendConnections(): import('../shared/protocol.js').SearchBackendConnectionProjection[] {

@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { BaselineAnalysisExecutionOwner, ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { parseFactualReviewUnitMessageHeader } from '../../src/service/analysis/factual-review-contract.js';
+import { INITIAL_EVALUATION_UNIT_RESULT_SCHEMA, parseInitialEvaluationUnitMessageHeader } from '../../src/service/evaluation/initial-evaluation-contract.js';
 import { ORDINARY_PRODUCTION_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
 import { SEARCH_BACKENDS } from '../../src/service/provider/search-backends.js';
 import { parseReviewCategoryUnitMessageHeader } from '../../src/service/review/review-category-contract.js';
@@ -15,6 +16,7 @@ import { researchStatusLine } from '../../src/shared/research-status.js';
 import { answerWire, readWire, WIRE_USAGE, type NativeOutcome, type NativeRoute, type WireAnswer, type WireRequest } from '../support/native-web-run.js';
 import { sample1Seed } from '../support/sample1-seed.js';
 import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { legacyFixtureService } from '../support/upgrade-sample1.js';
 
 // #1771 W2b2: the model's own web tools through the real store, v39 policy, frozen plan, harness, gate, admission ledger and
 // evidence. The transport is captured, the credential a placeholder, the page synthetic, the Book the admitted sample1.
@@ -64,6 +66,11 @@ function answerOf(wire: WireRequest): WireAnswer {
     return { ...(searched ? { native: outcome, page: PAGE } : {}), text: JSON.stringify({ schema: 'ai7.factual-claim-verification-result/1', claimId,
       evidenceRelations: outcome === 'found' ? [{ sourceRef: PAGE, relation: '支持', excerptRef: HELD, lineage: 'original' }] : [], corrections: [] }) };
   }
+  const evaluated = parseInitialEvaluationUnitMessageHeader(wire.user);
+  if (evaluated !== null) {
+    sent.push({ kind: 'unit', wire });
+    return { text: JSON.stringify({ schema: INITIAL_EVALUATION_UNIT_RESULT_SCHEMA, unitOrdinal: evaluated.ordinal, observations: [] }) };
+  }
   const unit = parseReviewCategoryUnitMessageHeader(wire.user);
   if (unit !== null) {
     sent.push({ kind: 'unit', wire });
@@ -76,6 +83,10 @@ function answerOf(wire: WireRequest): WireAnswer {
 const nativeFetch: typeof fetch = async (input, init) => {
   const url = new URL(String(input));
   if (url.href === PAGE) { pages.push(url.href); return new Response(`<html><head><meta charset="utf-8"></head><body><p>${HELD}。</p></body></html>`, { headers: { 'content-type': 'text/html; charset=utf-8' } }); }
+  if (url.pathname.startsWith('/anthropic/') && route === 'deepseek-open-platform') {
+    searchServices.push('search-deepseek');
+    return Response.json({ content: [{ type: 'web_search_tool_result', tool_use_id: 's1', content: [{ type: 'web_search_result', url: PAGE, title: '馆藏' }] }], usage: { input_tokens: 5, output_tokens: 1 } });
+  }
   const service = SEARCH_BACKENDS.find((entry) => entry.host === url.hostname && entry.id === 'search-tinyfish');
   if (service !== undefined) { searchServices.push(service.id); return Response.json({ results: [{ title: '馆藏', url: PAGE, snippet: '馆藏页。' }] }); }
   return answerWire(route, String(allowed().model), answerOf(readWire(route, JSON.parse(String(init!.body)) as Record<string, unknown>)));
@@ -95,22 +106,27 @@ async function open(chosen: NativeRoute, settings: { saved?: boolean; forced?: b
     store.saveSearchBackendCredential('search-tinyfish', store.getSearchBackendConnections().find((entry) => entry.backendId === 'search-tinyfish')!.credentialReference, 'ready');
     store.selectSearchBackend('search-tinyfish', undefined, settings.forced === true);
   }
-  const binding = { ...allowed(), credentialReference: connection.credentialReference };
-  policy = resolveSourceCheckoutLaunchPolicySync(roots.codeRoot, 'ordinary-production', binding);
+  start(connection.credentialReference);
+}
+
+/** The launch the service makes for the open store, and the owner that sends for it. */
+function start(credentialReference: string, earlier?: LaunchPolicyProjection): void {
+  const binding = { ...allowed(), credentialReference };
+  policy = earlier ?? resolveSourceCheckoutLaunchPolicySync(roots.codeRoot, 'ordinary-production', binding);
   const launch = { operationalScope: 'ordinary-production' as const, policy, live: { ...binding, scope: 'ordinary-production' as const, runBudgetCeiling: 'unset' as const } };
   store.baselineAnalysisLedger.bindLaunch(launch);
   store.factualReviewLedger.bindLaunch(launch);
+  store.initialEvaluationLedger.bindLaunch(launch);
   owner = new BaselineAnalysisExecutionOwner({ requestGovernor: governor, ledger: store.factualReviewLedger, launchPolicy: policy, fixture: null,
     secretResolver: { resolve: async () => 'placeholder-not-a-credential' }, production: { scope: 'ordinary-production', nativeFetch }, currentLaunchPolicy: () => policy,
     productionPolicyFor: (frozen) => resolveSourceCheckoutLaunchPolicySync(roots.codeRoot, 'ordinary-production', frozen),
     researchEvidence: (evidence) => { store.recordResearchEvidence(evidence); }, factualRunStart: (start) => { store.recordFactualRunAssurance({ ...start, offline: false }); } });
 }
 
-/** One 事实核查 of the first chapter through the ordinary launch, as the editor's press starts it. */
+/** One review of the whole Book through the ordinary launch, as the editor's press starts it. */
 async function check(categoryId = 'factual-review'): Promise<{ report: RunReportProjection; runRecordId: string; results: ReadonlyArray<{ resultId: string; version: number; states: { factualVerification: string } }> }> {
-  const launched = store.launchReviewRun({ bookId, clientCommandId: randomUUID(), categoryIds: [categoryId],
-    scope: { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null }, ...(categoryId === 'factual-review' ? { evidenceAssuranceLevel: 'standard' as const } : {}) }, policy);
-  const reviewRunId = launched.projection.run!.reviewRunId;
+  const reviewRunId = store.launchReviewRun({ bookId, clientCommandId: randomUUID(), categoryIds: [categoryId], scope: { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null },
+    ...(categoryId === 'factual-review' ? { evidenceAssuranceLevel: 'standard' as const } : {}) }, policy).projection.run!.reviewRunId;
   const driver = new ReviewRunDriver(store.reviewRunDriveSteps, owner);
   try { await driver.driveLaunch(reviewRunId); } finally { await driver.dispose(); }
   const runRecordId = runOf();
@@ -283,3 +299,54 @@ it('carries no web tool of either kind in a review that may not use the web', as
   expect(report.nativeWeb).toBeUndefined();
   expectEachRequestCountedOnce(report, runRecordId);
 });
+
+it.each([['anthropic-claude', ['web_search', 'web_fetch'], 'not-called'], ['deepseek-open-platform', [], 'unavailable']] as const)(
+  'evaluates a Book on %s with no request beyond the units, because its contract takes nothing from outside', async (chosen, native, state) => {
+    await open(chosen);
+    const launched = store.launchInitialEvaluation({ bookId, seriesId: null, materialIds: [], clientCommandId: randomUUID() }, policy);
+    const ledger = store.executionLedgerForRun(launched.runRecordId);
+    owner.admitAndDispatch(launched.runRecordId, ledger);
+    await owner.whenIdle();
+    const { report } = ledger.inspect(bookId).taskOutcome!;
+    expect(new Set(of('unit').map((wire) => wire.native.join()))).toEqual(new Set([native.join()]));
+    expect(of('unit')).toHaveLength(new Set(of('unit').map((wire) => parseInitialEvaluationUnitMessageHeader(wire.user)!.ordinal)).size);
+    for (const name of ['websearch', 'webfetch']) expect(of('unit').flatMap((wire) => wire.functions)).not.toContain(name);
+    expect(report!.nativeWeb!.search).toEqual({ source: 'model-native', state });
+    expectEachRequestCountedOnce(report!, launched.runRecordId);
+  });
+
+it('runs a plan authorized under v38 exactly as it was frozen, with the search service it named and no native tool', async () => {
+  await open('deepseek-open-platform');
+  await owner.dispose(); store.markCleanShutdown(); store.close();
+  // The last v38 service freezes and authorizes the plan; this version then opens the store and sends for it.
+  const earlier = await legacyFixtureService(roots.dataRoot, roots.codeRoot, 'abe106ba3788e99ac83d9058776dceb640f5be49');
+  store = await earlier.EditorialStore.open(roots.dataRoot, earlier.checkout) as unknown as EditorialStore;
+  const credentialReference = store.getModelServiceRouteConnection(route)!.credentialReference!;
+  start(credentialReference, await earlier.resolveSourceCheckoutLaunchPolicy(earlier.checkout, 'ordinary-production', { ...allowed(), credentialReference }));
+  let work = store.createReviewRunPreparationWork(bookId, ['factual-review'], { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null }, policy);
+  while (!work.done) work = store.advanceReviewRunPreparationWork(work.workId!);
+  const { reviewRunId, categories } = work.projection!.run!;
+  store.authorizeReviewRun(bookId, reviewRunId, categories.map((category) => ({ categoryId: category.categoryId, planEnvelopeDigest: category.planEnvelopeDigest! })));
+  const steps = store.reviewRunDriveSteps;
+  steps.begin(reviewRunId); steps.step(reviewRunId, 'factual-review');
+  const { runRecordId } = steps.start(reviewRunId, 'factual-review')!;
+  const provider = "SELECT canonical_json FROM analysis_plan_records WHERE component = 'provider-resolution-plan' ORDER BY rowid LIMIT 1";
+  const frozen = read<string>(provider);
+  expect(JSON.parse(frozen)).toMatchObject({ remoteBinding: { providerProcessing: { version: 'v38' } }, webToolsBackend: { backendId: 'search-deepseek', selectionSource: 'model-channel' } });
+  expect(frozen).not.toContain('webAccess');
+  await owner.dispose(); store.markCleanShutdown(); store.close();
+  store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+  start(credentialReference);
+  claimTurn = (wire) => wire.functionResults === 0 ? { call: { id: 'c1', name: 'websearch', arguments: { query: 'public museum collection fact' } } } : null;
+  const ledger = store.executionLedgerForRun(runRecordId);
+  owner.admitAndDispatch(runRecordId, ledger);
+  await owner.whenIdle();
+  const report = ledger.inspect(bookId).taskOutcome!.report!;
+  expect(of('claim').length).toBeGreaterThan(1);
+  for (const wire of of('claim')) expect({ native: wire.native, functions: [...wire.functions].sort() }).toEqual({ native: [], functions: ['webfetch', 'websearch'] });
+  expect(searchServices).toContain('search-deepseek');
+  expect(report).toMatchObject({ webToolsBackend: { backendId: 'search-deepseek' } });
+  expect(report.nativeWeb).toBeUndefined();
+  expect(admitted(runRecordId)).toBe(sent.length - of('summary').length);
+  expect(read(provider)).toBe(frozen);
+}, 120_000);

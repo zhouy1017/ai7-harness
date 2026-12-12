@@ -13,7 +13,9 @@ import { allowedProductionBindingOf, type ConfiguredProviderBinding } from './la
 import { modelEffortRefusal, MODEL_EFFORT_STALE_REASON } from './provider/model-efforts.js';
 import { modelProfileFor } from './provider/model-profile.js';
 import { DEVELOPMENT_CREDENTIAL_REFERENCES } from '../shared/protected-secret-identity.js';
+import type { LaunchBinding } from './analysis/baseline-analysis-types.js';
 import { isRecord } from './analysis/canonical.js';
+import { nativeWebSettings } from './analysis/native-web-plan.js';
 import {
   DISCOVERED_EFFORT_LEVELS,
   DISCOVERED_THINKING_MODES,
@@ -63,8 +65,10 @@ export interface ModelSearchSettingsHost {
   modelServiceBinding: (route: ModelServiceRouteId, modelId: string) => import('../shared/protocol.js').ModelServiceBindingProjection;
 }
 
-export function getSearchBackendSettings(host: ModelSearchSettingsHost): import('../shared/protocol.js').SearchBackendSettingsProjection {
-  return searchBackendSettingsProjection(host.getSearchBackendConnections(), readSearchFallback(host.authority), readSearchOverride(host.authority));
+export function getSearchBackendSettings(host: ModelSearchSettingsHost, launch: Pick<LaunchBinding, 'live' | 'policy'>): import('../shared/protocol.js').SearchBackendSettingsProjection {
+  const nativeWeb = nativeWebSettings(host.authority, launch);
+  return { ...searchBackendSettingsProjection(host.getSearchBackendConnections(), readSearchFallback(host.authority), readSearchOverride(host.authority)),
+    ...(nativeWeb === undefined ? {} : { nativeWeb }) };
 }
 
 export function getSearchBackendConnections(host: ModelSearchSettingsHost): import('../shared/protocol.js').SearchBackendConnectionProjection[] { return readSearchBackendConnections(host.authority); }
