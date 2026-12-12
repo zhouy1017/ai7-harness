@@ -105,7 +105,10 @@ export async function exerciseSkillUse({ window, skillId, revisionId: first, res
   // The review page's own Book is the one a Review Run is read from, so these two are asked there.
   const inspectRun = (reviewRunId) => read(`window.ai7.inspectReviewWorkspace({reviewRunId:${JSON.stringify(reviewRunId)}}).then(workspace=>workspace.run)`);
   const openMemberReview = async () => { await toLibrary(window); await openReview(window); };
-  /** 体例与格式 over the whole Book, with nothing chosen about Skills: the plan says what the task will use before it starts. */
+  /**
+   * 体例与格式 over the whole Book, with nothing chosen about Skills: the plan says what the task will use before it starts. A Book that is
+   * offered no Skill gets no such line; the sheet says so beside its options once the plan is computed.
+   */
   const startReview = async (line, name) => {
     await openMemberReview();
     await click('[data-review-action="new-review"]', name + '-new');
@@ -114,7 +117,9 @@ export async function exerciseSkillUse({ window, skillId, revisionId: first, res
       const box=sheet.querySelector('input[name="review-category"][value="style-and-format"]'); if(!(box instanceof HTMLInputElement)||box.disabled)return false; box.click();
       const whole=sheet.querySelector('input[name="review-scope"][value="whole"]'); if(!(whole instanceof HTMLInputElement)||whole.disabled)return false; whole.click();
       const prepare=sheet.querySelector('[data-review-action="prepare"]'); if(!(prepare instanceof HTMLButtonElement)||prepare.disabled)return false; prepare.click(); return true; })()`, name + '-choose');
-    await wait(`(() => { const lines=Array.from(document.querySelectorAll('dialog.review-sheet .review-skill-plan p'), (item)=>item.textContent); return lines.length===1 && new RegExp(${JSON.stringify(line)},'u').test(lines[0]); })()`, name + '-plan');
+    await wait(`(() => { const sheet=document.querySelector('dialog.review-sheet'); if(!sheet)return false; const line=${JSON.stringify(line)}, lines=Array.from(sheet.querySelectorAll('.review-skill-plan p'), (item)=>item.textContent);
+      if(line!==null)return lines.length===1 && new RegExp(line,'u').test(lines[0]);
+      return lines.length===0 && sheet.querySelector('[data-task-skills="none"]')?.textContent.includes('这本书还没有启用的技能。') && /^预计.+；(?:用时暂无可靠估计|按最近同类任务，.+)。$/u.test(sheet.querySelector('.review-consequences [data-consequence="cost"]')?.textContent ?? ''); })()`, name + '-plan');
     const reviewRunId = await launchReviewFromSheet(window, waitFor);
     await click('#task-drawer [data-task-drawer-control="close"]', name + '-drawer-close');
     await wait(`document.body.dataset.taskDrawer!=='open'`, name + '-drawer-closed');
@@ -201,7 +206,7 @@ export async function exerciseSkillUse({ window, skillId, revisionId: first, res
   window = await restart('j13-skill-install');
   requireJourney((await inspect()).use.state === 'withdrawn', 'skill-use-stop-kept');
   await requireOffers([], 'stopped');
-  const three = await settled(await startReview('^技能：体例与格式：计划中暂未选定技能。$', 'third'), 'third');
+  const three = await settled(await startReview(null, 'third'), 'third');
   requireJourney(three.units.length === one.units.length && three.units.every((unit) => !Object.hasOwn(unit, 'skillUsage')) &&
     three.reasons.every((reason) => MARKS.every((mark) => !reason.includes(mark))), 'skill-use-third-without-skill', { units: three.units.length });
   await requireCard(three, CLAUSES.none, 'third');

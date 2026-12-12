@@ -44,7 +44,7 @@ Further cases are proven by `tests/unit/skill-library-page.test.ts` over the K4c
 
 1. The plan names `j13-style`（自动）. The unit hold keeps the first reading range in flight while the editor asks 技能库 for a change in their own words, reads what leaves, sends, opens the draft, reviews it and confirms it with its use. The Run was executing and no range had settled. Every range, including those sent after the confirmation, carries the first version.
 2. The plan names the Skill with `format.md`, and every range carries the new version with both files.
-3. The editor stops the Skill and the app restarts. The plan says 计划中暂未选定技能, every range is answered, and none carries a Skill.
+3. The editor stops the Skill and the app restarts. Once the estimate is ready, the Skill field says 这本书还没有启用的技能。 and there is no Skill plan line. Every range is answered and none carries a Skill.
 
 All three Runs find the same places with the same words, judge every finding in their sampling, and complete 统合总结. One card tells them apart: the one cross-chapter finding, the same finding in each Run, is read on the 审阅 page by its identity, and its visible 依据 line names 条款 style-and-format/3 with the first version, style-and-format/2 with the second, and style-and-format/1 with no Skill.
 
