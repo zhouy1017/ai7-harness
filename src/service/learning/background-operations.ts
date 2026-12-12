@@ -78,7 +78,7 @@ export class BackgroundLearning {
   start(createRun: (pass: { batch: LearningBatch; entryId: string; grant: BackgroundLearningGrant }) => string, now = Date.now(),
     select?: (batch: LearningBatch, grant: BackgroundLearningGrant) => LearningBatch): string | null {
     const { host } = this;
-    return host.learningCall(() => host.transaction(host.authority, () => {
+    const reserve = () => {
       const current = host.replacementFrozen() ? null : this.current();
       if (current === null || !this.admitted.includes(current.grant.policy.providerProcessingVersion) || this.#spent(current)) return null;
       const learning = host.memoryFacade();
@@ -90,7 +90,9 @@ export class BackgroundLearning {
       const runId = createRun({ batch, ...current });
       claimLearningBatch(host.authority, batch, runId, new Date(now).toISOString());
       return runId;
-    }));
+    };
+    // The idle owner selects the grant inside its reservation transaction. Direct starts open their own.
+    return host.authority.isTransaction ? reserve() : host.learningCall(() => host.transaction(host.authority, reserve));
   }
 
   /** At service start, before anything new may run. */

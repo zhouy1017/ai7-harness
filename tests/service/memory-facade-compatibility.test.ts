@@ -40,7 +40,28 @@ beforeAll(async () => {
   actual = await interpreter.memoryCompatibilityPacketFrom();
 }, 180_000);
 
+// Only the two Word admission references include the versioned switch through importChoiceDigest.
+// Pin the current packet byte-for-byte, then prove reverting just those references reconstructs v37.
+function verifyV38Signals(signals: unknown[]): void {
+  expect(digest(signals)).toBe('5f2640a30b984e095e0328d3c3faf8c17c63a856c77c2907da0400fccc9f32ba');
+  const previous = structuredClone(signals) as Array<{ canonical_json: string; sha256: string }>;
+  for (const [index, admissionDigest] of [
+    [5, 'c8139b69fea2b4f8fe1420b9ffe34648bb13a9b66c89ee8e0af497d9d8c2165c'],
+    [6, '4864d28f6d3f18d55078c7ee1de9599eee1361262db5c9c80da6d694698069d3'],
+  ] as const) {
+    const row = previous[index]!;
+    const signal = JSON.parse(row.canonical_json);
+    expect(signal.kind).toBe('word-tracked-edit');
+    expect(digest(signal)).toBe(row.sha256);
+    signal.source.admissionDigest = admissionDigest;
+    row.canonical_json = JSON.stringify(signal);
+    row.sha256 = digest(signal);
+  }
+  expect(digest(previous)).toBe(curationPins.records.learning_signals);
+}
+
 function expectPin(section: 'snapshots' | 'records', key: string): void {
+  if (section === 'records' && key === 'learning_signals') return verifyV38Signals(actual.records.learning_signals!);
   const next = curationPins[section][key];
   if (next === undefined) expect(actual[section][key]).toEqual(expected[section][key]);
   else expect(digest(actual[section][key]), key).toBe(next);

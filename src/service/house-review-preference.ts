@@ -1639,8 +1639,8 @@ export function pendingLearningControl(host: EditorialLearningStoreHost) {
 }
 
 export function nextLearningCuration(host: EditorialLearningStoreHost, checkedEntryId?: string): CurationRun | null {
-  if (host.memoryFacade().backgroundGrant()) return startSynthesis(host, checkedEntryId);
   return host.learningCall(() => host.transaction(host.authority, () => {
+    if (host.memoryFacade().backgroundGrant()) return startSynthesis(host, checkedEntryId);
     const pending = pendingCuration(host);
     if (!pending || checkedEntryId !== undefined && pending.current.entryId !== checkedEntryId) return null;
     return host.baselineAnalysis.startCuration(pending.bundle, pending.current);
