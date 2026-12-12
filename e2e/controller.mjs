@@ -1196,6 +1196,8 @@ export const JOURNEY_LOCATIONS = Object.freeze({
     // Issue #1683: the collapsed and expanded fact card in ordinary mode, and a web source opened and copied by pointer.
     'factual-card-ordinary',
     'factual-card-source-open',
+    // #1771 W5: a Run without the model's own web tools claims nothing of them and starts or opens nothing.
+    'factual-native-web-none',
     'factual-review-decision',
     'factual-correction-proposal',
     // Issue #922 (slice 7f): a 自定义分析维度 written in 知识库 › 工序与规则, run from ②A's 自定义 tab, its answers read there.
