@@ -76,7 +76,7 @@ export function parseCurationResult(text: string, examples: readonly QualifiedLe
   const offered = new Set(examples.map((example) => example.exampleId));
   for (const proposal of value.proposals) {
     if (!isRecord(proposal) || !hasExactKeys(proposal, ['title', 'editorialDimension', 'confidence', 'exampleIds']) ||
-      typeof proposal.title !== 'string' || proposal.title.trim().length === 0 || proposal.title.length > 160 || !proposal.title.isWellFormed() ||
+      typeof proposal.title !== 'string' || proposal.title.trim().length === 0 || !proposal.title.isWellFormed() ||
       /[\r\n\p{Cc}\p{Zl}\p{Zp}]/u.test(proposal.title) || typeof proposal.editorialDimension !== 'string' ||
       reviewCategoryEntry(proposal.editorialDimension) === null || typeof proposal.confidence !== 'number' ||
       !Number.isFinite(proposal.confidence) || proposal.confidence < 0 || proposal.confidence > 1 ||
