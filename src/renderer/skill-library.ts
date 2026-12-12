@@ -5,6 +5,7 @@ import type {
 import { filterChoices, stateTerm } from './components/controls.js';
 import { mountSkillVersions } from './imported-skills.js';
 import { reportResult } from './notifications.js';
+import { skillLearnedEntry } from './skill-draft-learning.js';
 import { mountSkillDrafts } from './skill-drafts.js';
 import { mountSkillExport } from './skill-export.js';
 import { mountSkillInstall, type SkillInstallCard } from './skill-install.js';
@@ -51,6 +52,7 @@ let pages = 0;
  *
  * K5: the collections (全部, 官方内置, 我的技能, 外部导入) count kept Skills only, and 待确认草稿 lists what is not a Skill yet
  * (`mountSkillDrafts`). A kept Skill is edited or copied through a draft and deleted after its effects were shown (`mountSkillRetirement`).
+ * K7: a draft background learning proposed waits in the same list, marked as a suggestion; opening it reads it and nothing else.
  */
 export function mountSkillLibrary({ root, api, setStatus, errorMessage, focusSkillId = null }: Options): { load(): Promise<void> } {
   const page = `skill-library-${pages += 1}`;
@@ -111,11 +113,26 @@ export function mountSkillLibrary({ root, api, setStatus, errorMessage, focusSki
   let collections = el('div');
   root.replaceChildren(installRoot, local, heading, collections, toolbar, listNode, listFoot, detailNode, draftNode);
   const closeDetail = (): void => { detail = null; versionsRoot = null; updateRoot = null; updateCard = null; opened = null; baseDrafts = []; retireRoot = null; retirement = null; };
+  /** K7: the name of the kept Skill a version belongs to, kept once known: a learned draft names the Skill it suggests changing. */
+  const baseNames = new Map<string, string>();
+  function baseName(revisionId: string): string | null {
+    const name = entries.find((entry) => entry.revisionId === revisionId)?.name ?? (detail?.revisionId === revisionId ? detail.name : null);
+    if (name !== null) baseNames.set(revisionId, name);
+    return name ?? baseNames.get(revisionId) ?? null;
+  }
+  /** That Skill may not be on the part of the list that was read: its name is then asked for, once. Nothing but the name is taken. */
+  async function nameTargets(pending: readonly SkillDraftSummary[]): Promise<void> {
+    await Promise.all(pending.map(async ({ learned, source }) => {
+      if (learned === null || source === null || baseName(source.revisionId) !== null) return;
+      const name = (await api.inspectImportedSkills({ revisionId: source.revisionId, before: null }).catch(() => null))?.revision?.name;
+      if (name !== undefined) baseNames.set(source.revisionId, name);
+    }));
+  }
   const drafts = mountSkillDrafts({
     root: draftNode, api, setStatus, errorMessage,
     books: () => ({ items: books, more: booksAfter !== null }),
     moreBooks: () => readBooks(true),
-    baseName: (revisionId) => entries.find((entry) => entry.revisionId === revisionId)?.name ?? (detail?.revisionId === revisionId ? detail.name : null),
+    baseName,
     changed: async (saved) => {
       await readList();
       if (saved !== undefined) await openSkill(saved.skillId);
@@ -162,6 +179,7 @@ export function mountSkillLibrary({ root, api, setStatus, errorMessage, focusSki
       }),
       view === 'pending' ? api.skillLibrary({ action: 'draft-list', ...words }) : null,
     ]);
+    if (pending !== null) await nameTargets(pending.drafts);
     if (mine !== listRun || !root.isConnected) return;
     counts = next.counts; github = next.github;
     if (pending === null) { entries = more ? [...entries, ...next.skills] : [...next.skills]; nextBefore = next.nextBefore; }
@@ -291,6 +309,14 @@ export function mountSkillLibrary({ root, api, setStatus, errorMessage, focusSki
     words.append(el('strong', undefined, skillDraftName(draft)), el('span', 'skill-upstream-text', draft.description), el('small', undefined, skillDraftVersionLine(draft)));
     const pills = el('div', 'skill-library-entry-state');
     pills.append(stateTerm(SKILL_DRAFTS_HEADING, 'attention'));
+    // K7: a draft background learning proposed says so, and whether it would add a Skill or change a kept one.
+    const learned = skillLearnedEntry(draft, draft.source === null ? null : baseName(draft.source.revisionId));
+    if (learned !== null && draft.learned !== null) {
+      item.dataset['skillDraftLearned'] = draft.source?.kind === 'edit' ? 'merge' : 'new'; item.dataset['skillDraftEligible'] = String(draft.learned.eligible);
+      const line = el('small', undefined, learned.line); line.dataset['skillDraftLearnedLine'] = 'true';
+      words.append(line);
+      pills.append(...learned.pills.map(([label, tone]) => stateTerm(label, tone)));
+    }
     item.append(words, pills, button(SKILL_DRAFT_ACTIONS.open, 'open-draft', 'quiet', () => openDraft(draft)));
     return item;
   }
@@ -444,7 +470,7 @@ export function mountSkillLibrary({ root, api, setStatus, errorMessage, focusSki
       const waiting = el('ul', 'skill-files'); waiting.dataset['skillBaseDrafts'] = String(baseDrafts.length);
       for (const draft of baseDrafts) {
         const item = el('li'); item.dataset['skillDraftId'] = draft.draftId;
-        item.append(el('span', undefined, `${skillDraftName(draft)} · ${skillDraftVersionLine(draft)} · ${skillDraftKindLine(draft, null)}`), button(SKILL_DRAFT_ACTIONS.open, 'open-draft', 'quiet', () => openDraft(draft)));
+        item.append(el('span', undefined, `${skillDraftName(draft)} · ${skillDraftVersionLine(draft)} · ${skillLearnedEntry(draft, shown.name)?.line ?? skillDraftKindLine(draft, null)}`), button(SKILL_DRAFT_ACTIONS.open, 'open-draft', 'quiet', () => openDraft(draft)));
         waiting.append(item);
       }
       manage.append(el('p', 'field-note', skillBaseDraftsLine(baseDrafts.length)), waiting);
