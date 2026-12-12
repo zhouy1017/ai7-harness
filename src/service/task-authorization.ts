@@ -497,7 +497,7 @@ export const SEARCH_BACKEND_FALLBACK_SQL = `CREATE TABLE search_backend_fallback
 ) STRICT`;
 /** Revision 105 (#1282): independent Fast model and cached account model metadata. */
 export const MODEL_SERVICE_DISCOVERY_SCHEMA_VERSION = 105;
-export const LATEST_SCHEMA_VERSION = 118; // #1768: additive background learning and finding dialogue (ADR 0109).
+export const LATEST_SCHEMA_VERSION = 119; // #1772: local imported Skill execution grants and revocations.
 export const FACTUAL_RANGE_SCHEMA_VERSION = 110;
 /** Revision 111 (Issue #1412): the append-only `ai_edit_lock_events` ledger, created before the stamp; no other relation changes. */
 export const AI_EDIT_LOCK_SCHEMA_VERSION = 111;

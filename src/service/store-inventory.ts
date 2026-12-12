@@ -143,6 +143,7 @@ export const INVENTORY_TABLES = [
   'import_fidelity_reviews',
   'import_ingest_blocks',
   'imported_skill_current_selections',
+  'imported_skill_execution_events',
   'imported_skill_revisions',
   'imported_skill_snapshots',
   'imported_skill_states',

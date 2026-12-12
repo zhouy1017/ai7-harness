@@ -33,7 +33,7 @@ import {
 } from './import-retention.js';
 import { IMPORTED_EXEMPLAR_SCHEMA_SQL, IMPORTED_EXEMPLAR_TRIGGER_SQL } from './imported-exemplars.js';
 import { IMPORTED_MARK_SCHEMA_SQL } from './imported-marks.js';
-import { IMPORTED_SKILL_SCHEMA_SQL, IMPORTED_SKILL_TRIGGER_SQL, IMPORTED_SKILL_UPDATE_SCHEMA_SQL, IMPORTED_SKILL_UPDATE_TRIGGER_SQL } from './imported-skill-schema.js';
+import { IMPORTED_SKILL_EXECUTION_SCHEMA_SQL, IMPORTED_SKILL_EXECUTION_TRIGGER_SQL, IMPORTED_SKILL_SCHEMA_SQL, IMPORTED_SKILL_TRIGGER_SQL, IMPORTED_SKILL_UPDATE_SCHEMA_SQL, IMPORTED_SKILL_UPDATE_TRIGGER_SQL } from './imported-skill-schema.js';
 import { INLINE_EDITOR_REVISION_SCHEMA_SQL } from './inline-editor-revisions.js';
 import { LEARNING_ELIGIBILITY_SCHEMA_SQL, LEARNING_ELIGIBILITY_TRIGGER_SQL } from './learning-eligibility.js';
 import { EDITORIAL_LEARNING_SCHEMA_SQL, EDITORIAL_LEARNING_TRIGGER_SQL } from './learning/ledger.js';
@@ -99,8 +99,8 @@ import { WRITING_TASK_SCHEMA_SQL, WRITING_TASK_TRIGGER_SQL } from './writing-tas
  * `BASELINE_SCHEMA_REVISION`, and writes the small step that brings a 117 store to it; `requireBaselineSchema` then checks the
  * whole list, so the step and the list can never disagree. The converter uses the unchanged revision-117 shape.
  */
-export const BASELINE_SCHEMA_REVISION = 118;
-export type BaselineSchemaRevision = 117 | typeof BASELINE_SCHEMA_REVISION;
+export const BASELINE_SCHEMA_REVISION = 119;
+export type BaselineSchemaRevision = 117 | 118 | typeof BASELINE_SCHEMA_REVISION;
 
 type Definitions = Readonly<Record<string, string>>;
 
@@ -165,6 +165,15 @@ const REVISION_118: ReadonlyArray<Definitions> = [
   FINDING_DIALOGUE_SCHEMA_SQL, FINDING_DIALOGUE_TRIGGER_SQL,
 ];
 
+const additions = [
+  { revision: 118, definitions: REVISION_118 },
+  { revision: 119, definitions: [IMPORTED_SKILL_EXECUTION_SCHEMA_SQL, IMPORTED_SKILL_EXECUTION_TRIGGER_SQL] },
+] as const;
+
+export function isBaselineRevision(revision: number | null): revision is BaselineSchemaRevision {
+  return revision === 117 || additions.some(step => step.revision === revision);
+}
+
 export type SchemaObjectType = 'table' | 'index' | 'trigger';
 
 export interface SchemaObject {
@@ -185,7 +194,7 @@ const objectsByRevision = new Map<BaselineSchemaRevision, ReadonlyArray<SchemaOb
 export function baselineSchemaObjects(revision: BaselineSchemaRevision = BASELINE_SCHEMA_REVISION): ReadonlyArray<SchemaObject> {
   const objects = objectsByRevision.get(revision);
   if (objects !== undefined) return objects;
-  const all = schemaObjects(revision === 117 ? BASELINE_SCHEMA : [...BASELINE_SCHEMA, ...REVISION_118]);
+  const all = schemaObjects([...BASELINE_SCHEMA, ...additions.filter(step => step.revision <= revision).flatMap(step => step.definitions)]);
   const names = new Set<string>();
   for (const object of all) {
     requireStore(!names.has(object.name), 'SCHEMA_INVALID', `数据库结构定义 ${object.name} 重复。`);
@@ -213,7 +222,7 @@ export function createBaselineSchema(db: DatabaseSync, revision: BaselineSchemaR
 
 /** Open installs only the new objects. A failed exact check rolls the entire step back. */
 export function upgradeBaselineSchema(db: DatabaseSync, revision: number): void {
-  requireStore(revision === 117 || revision === BASELINE_SCHEMA_REVISION, 'SCHEMA_UNSUPPORTED', '数据库版本不受支持。');
+  requireStore(isBaselineRevision(revision), 'SCHEMA_UNSUPPORTED', '数据库版本不受支持。');
   if (revision === BASELINE_SCHEMA_REVISION) {
     requireBaselineSchema(db);
     return;
@@ -221,9 +230,13 @@ export function upgradeBaselineSchema(db: DatabaseSync, revision: number): void 
   db.exec('BEGIN IMMEDIATE');
   try {
     // Another opener may have upgraded the database before this connection obtained the write lock.
-    if (db.prepare('PRAGMA user_version').get()?.user_version === 117) {
-      requireBaselineSchema(db, 117);
-      for (const object of schemaObjects(REVISION_118)) db.exec(object.sql);
+    const current = Number(db.prepare('PRAGMA user_version').get()?.user_version);
+    requireStore(isBaselineRevision(current), 'SCHEMA_UNSUPPORTED', '数据库版本不受支持。');
+    if (current !== BASELINE_SCHEMA_REVISION) {
+      requireBaselineSchema(db, current);
+      for (const step of additions) {
+        if (step.revision > current) for (const object of schemaObjects(step.definitions)) db.exec(object.sql);
+      }
       db.exec(`PRAGMA user_version = ${BASELINE_SCHEMA_REVISION}`);
     }
     requireBaselineSchema(db);

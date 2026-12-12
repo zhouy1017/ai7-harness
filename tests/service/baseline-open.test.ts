@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { unzipSync } from 'fflate';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BASELINE_SCHEMA_REVISION, upgradeBaselineSchema } from '../../src/service/baseline-schema.js';
-import { DATA_VERSION, dataVersionMarkerPath, readDataVersionMarker, refuseNewerDataVersion, storeRevisionOnDisk } from '../../src/service/data-version.js';
+import { BASELINE_SCHEMA_REVISION, baselineSchemaObjects, upgradeBaselineSchema } from '../../src/service/baseline-schema.js';
+import { acquireSkillPackage, ImportedSkills } from '../../src/service/imported-skills.js';
+import { DATA_VERSION, DataVersionLedger, dataVersionMarkerPath, readDataVersionMarker, refuseNewerDataVersion, storeRevisionOnDisk } from '../../src/service/data-version.js';
 import { EditorialStore } from '../../src/service/store.js';
 import { FOREIGN_DATABASE, olderDataVersionMessage } from '../../src/shared/data-version-labels.js';
 import { ADMITTED_BASELINE_DOCX, composeRevisedDocx } from '../support/composed-fixture.js';
@@ -128,7 +129,7 @@ describe('opening the storage baseline', () => {
       const before = tableContentDigests(db, tables);
       manuscript = db.prepare('SELECT manuscript_id, branch_id FROM manuscript_branches').get() as typeof manuscript;
       upgradeBaselineSchema(db, 117);
-      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(118);
+      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(119);
       expect(tableContentDigests(db, tables)).toEqual(before);
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     } finally { db.close(); }
@@ -141,9 +142,38 @@ describe('opening the storage baseline', () => {
         .toMatchObject([{ title: '合成排除图书' }]);
     } finally { store.close(); }
     const marker = (await readDataVersionMarker(roots.dataRoot))!;
-    expect(marker).toMatchObject({ dataVersion: 2, schemaRevision: 118 });
+    expect(marker).toMatchObject({ dataVersion: 2, schemaRevision: 119 });
     expect(() => refuseNewerDataVersion(marker, { dataVersion: 2, schemaRevision: 117 }))
       .toThrow(expect.objectContaining({ code: 'DATA_VERSION_NEWER' }));
+  });
+
+  it('opens and reopens a revision 118 library without promoting earlier skill enablement to a grant', async () => {
+    await restoreRevision117Fixture(roots.dataRoot);
+    const marker = (await readDataVersionMarker(roots.dataRoot))!;
+    const previous = { ...marker, schemaRevision: 118 };
+    const path = storePath(roots.dataRoot);
+    const db = new DatabaseSync(path);
+    try {
+      const original = new Set(baselineSchemaObjects(117).map(object => object.name));
+      for (const object of baselineSchemaObjects(118)) if (!original.has(object.name)) db.exec(object.sql);
+      db.exec('PRAGMA user_version = 118');
+      new DataVersionLedger(db).recordOpen(previous);
+      const skills = new ImportedSkills(db);
+      const { revisionId } = skills.keep(await acquireSkillPackage(resolve('tests/fixtures/skills/plain')));
+      const installed = skills.install(revisionId, skills.validate(revisionId).previewDigest);
+      const book = db.prepare('SELECT book_id FROM books LIMIT 1').get()!;
+      skills.enable(revisionId, String(book.book_id), installed.previewDigest);
+    } finally { db.close(); }
+    await writeFile(dataVersionMarkerPath(roots.dataRoot), JSON.stringify(previous));
+    await newStore();
+    await newStore();
+    const reopened = new DatabaseSync(path, { readOnly: true });
+    try {
+      expect(reopened.prepare("SELECT 1 FROM imported_skill_states WHERE state = 'enabled'").get()).toBeDefined();
+      expect(reopened.prepare('SELECT * FROM imported_skill_execution_events').all()).toEqual([]);
+      expect(new DataVersionLedger(reopened).standing().latest).toMatchObject({ dataVersion: 2, schemaRevision: 119 });
+    } finally { reopened.close(); }
+    expect(await readDataVersionMarker(roots.dataRoot)).toMatchObject({ dataVersion: 2, schemaRevision: 119 });
   });
 
   it.each(['keep', 'remove', 'data-version-1'] as const)('refuses a revision-116 store before anything touches it, its files byte for byte (marker: %s)', async (marker) => {
@@ -196,7 +226,7 @@ describe('opening the storage baseline', () => {
     await expect(EditorialStore.open(roots.dataRoot, roots.codeRoot)).rejects.toMatchObject({ code: 'SCHEMA_INVALID' });
   });
 
-  it('keeps all 424 triggers at revision 118 over imported sample1, with the earlier guards still enforced', async () => {
+  it('keeps all 427 triggers at revision 119 over imported sample1, with the earlier guards still enforced', async () => {
     const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     let staged: Awaited<ReturnType<EditorialStore['stageSelectedManuscript']>>;
     try {
@@ -210,7 +240,7 @@ describe('opening the storage baseline', () => {
     const db = new DatabaseSync(storePath(roots.dataRoot));
     try {
       const triggers = db.prepare("SELECT count(*) total FROM sqlite_schema WHERE type = 'trigger' AND sql LIKE '%RAISE(ABORT%'").get()!.total;
-      expect(triggers).toBe(424);
+      expect(triggers).toBe(427);
       // Append-only ledger: update and delete.
       expect(() => db.exec("UPDATE store_versions SET software_version = '9.9.9'")).toThrow(baseMessage('store_versions_no_update'));
       expect(() => db.exec('DELETE FROM store_versions')).toThrow(baseMessage('store_versions_no_delete'));

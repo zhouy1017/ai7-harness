@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { canonicalRecord } from '../../src/service/analysis/canonical.js';
 import { createBaselineSchema } from '../../src/service/baseline-schema.js';
 import { ImportedSkillExecution, type LoadedSkillInstructions, type SkillPin, type SkillTaskAuthority, type SkillUseMode, type SkillUseScope } from '../../src/service/imported-skill-execution.js';
-import { IMPORTED_SKILL_EXECUTION_SCHEMA_SQL, IMPORTED_SKILL_EXECUTION_TRIGGER_SQL } from '../../src/service/imported-skill-schema.js';
 import { ImportedSkillUpdates } from '../../src/service/imported-skill-updates.js';
 import { acquireSkillFiles, acquireSkillPackage, ImportedSkills } from '../../src/service/imported-skills.js';
 
@@ -53,7 +52,6 @@ beforeEach(() => {
   db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
   createBaselineSchema(db);
-  for (const sql of [...Object.values(IMPORTED_SKILL_EXECUTION_SCHEMA_SQL), ...Object.values(IMPORTED_SKILL_EXECUTION_TRIGGER_SQL)]) db.exec(sql);
   for (const id of [bookId, otherBookId]) db.prepare("INSERT INTO books (book_id, stable_identity, title, created_at) VALUES (?, ?, '合成图书', 'now')").run(id, `book:${id}`);
   skills = new ImportedSkills(db);
   updates = new ImportedSkillUpdates(db, skills);
