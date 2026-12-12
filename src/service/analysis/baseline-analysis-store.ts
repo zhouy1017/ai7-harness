@@ -1,5 +1,6 @@
 import { freezeTaskSkills, openTaskSkills, type EditorSkillChoices } from './task-skills.js';
 import { analysisUsesAutomaticMemory } from '../learning/memory-facade.js';
+import { fitUnitMemory } from '../learning/governed-memory.js';
 import { launchedRunModelLabels } from '../editorial-mark-source.js';
 import { paragraphCount, rowsFrom } from '../manuscript/working-positions.js';
 import { freezeTaskBaselineSynopses, remainingSynopsisMessageBytes } from './baseline-synopsis.js';
@@ -2044,18 +2045,17 @@ export class BaselineAnalysisStore {
    * leaves out-of-scope units unreviewed gets the scope plan, and the baseline kind gets the reuse plan
    * it has always had, from the same untouched function and therefore with the same bytes.
    */
-  #currentEditorialMemory(bookId: string): EditorialMemorySnapshot | null {
-    // Category review keeps its existing exact preference pins, assembled by the same memory builder.
+  #currentEditorialMemory(bookId: string, base: AnalysisKindDefinition): EditorialMemorySnapshot | null {
     const kind = this.#definition.editorialMemorySourceKind ?? this.#definition.kind;
-    return analysisUsesAutomaticMemory(this.#launch.operationalScope, this.#launch.policy?.providerProcessing.version, kind)
-      ? this.#launch.editorialMemory?.(bookId, kind) ?? null : null;
+    return analysisUsesAutomaticMemory(this.#launch.operationalScope, this.#launch.policy?.providerProcessing.version)
+      ? fitUnitMemory(this.#launch.editorialMemory?.(bookId, kind) ?? null, this.#launch.live, base.systemPrompt) : null;
   }
 
   #selectedDefinition(base: AnalysisKindDefinition, bookId: string): AnalysisKindDefinition {
     const pin = selectedProcedureForBook(this.#db, bookId, base.kind);
     const instruction = base.inheritedProcedureInstruction ?? (pin === null ? null : resolveProcedureForKind(this.#db, pin, base.kind));
-    return withEditorialMemoryDefinition(instruction === null ? base : withProcedureDefinition(base, instruction.document, instruction.pin),
-      this.#currentEditorialMemory(bookId));
+    const unwrapped = instruction === null ? base : withProcedureDefinition(base, instruction.document, instruction.pin);
+    return withEditorialMemoryDefinition(unwrapped, this.#currentEditorialMemory(bookId, unwrapped));
   }
 
   #derivePlan(
@@ -3649,7 +3649,7 @@ export class BaselineAnalysisStore {
     const firstEnvelope = ordinal === 1 ? undefined : this.#db.prepare(
       "SELECT canonical_json FROM analysis_plan_records WHERE task_intent_id = ? AND plan_version = 1 AND component = 'plan-envelope'",
     ).get(taskIntentId);
-    const memory = ordinal === 1 ? this.#currentEditorialMemory(checkpoint.bookId)
+    const memory = ordinal === 1 ? this.#currentEditorialMemory(checkpoint.bookId, unwrappedDefinition)
       : firstEnvelope === undefined ? null : (parseCanonicalJson(asString(firstEnvelope.canonical_json)) as { editorialMemory?: EditorialMemorySnapshot }).editorialMemory ?? null;
     const definition = withEditorialMemoryDefinition(unwrappedDefinition, memory);
     if (selected !== undefined) requireAnalysis(!procedureStopped(this.#db, selected), 'PROCEDURE_STOPPED', '所选工序版本已停用，请选择另一个版本。');

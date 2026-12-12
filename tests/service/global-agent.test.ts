@@ -212,7 +212,7 @@ describe('explicit governance over derived 本社审阅偏好 (Issue #1083)', ()
     ledger.db.exec('SAVEPOINT govern');
     try {
       directives.record(SCOPE, input, items(ledger, directives));
-      ledger.refreshGovernance(SCOPE, [], true);
+      ledger.refreshGovernance(SCOPE);
       ledger.db.exec('RELEASE govern');
     } catch (error) { ledger.db.exec('ROLLBACK TO govern'); ledger.db.exec('RELEASE govern'); throw error; }
   };

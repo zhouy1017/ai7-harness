@@ -1,7 +1,7 @@
 import { guidelineClauses, standardsTable, queryExpansion, retrievalRerank } from './fast-role/flash-task-contract.js';
 import { bookFindingsChunk } from './book-findings-wire.js';
 import { inspectMemory, memoryHistory, changeMemory } from './learning/governance.js';
-import { isLearningFoundationOperation, LEARNING_OPERATION_UNAVAILABLE } from '../shared/protocol/learning.js';
+import { inspectMemoryUse } from './learning/memory-use.js';
 import { driveLaunchedLedgerRun } from './analysis/execution.js';
 import { prepareQuickTask } from './quick-tasks.js';
 import { controlOverviewTasks } from './task-overview.js';
@@ -211,6 +211,8 @@ async function dispatch(
       return { id: request.id, ok: true, op: request.op, result: memoryHistory(store.backgroundLearning.host, request.input) };
     case 'changeBackgroundLearningMemory':
       return { id: request.id, ok: true, op: request.op, result: changeMemory(store.backgroundLearning.host, request.input) };
+    case 'inspectLearningMemoryUse':
+      return { id: request.id, ok: true, op: request.op, result: inspectMemoryUse(store.backgroundLearning.host.authority, request.input) };
     case 'inspectReviewFindingDialogue':
       return { id: request.id, ok: true, op: request.op, result: store.findingDialogue.inspect(request.input) };
     case 'followUpReviewFinding':
@@ -219,9 +221,6 @@ async function dispatch(
       return { id: request.id, ok: true, op: request.op, result: store.findingDialogue.remember(request.input) };
     case 'adoptReviewFindingRevision':
       return { id: request.id, ok: true, op: request.op, result: store.findingDialogue.adopt(request.input) };
-  }
-  if (request.op !== 'inspectLearningQueue' && request.op !== 'authorizeBackgroundLearning' && isLearningFoundationOperation(request.op)) {
-    throw new StoreErrorClass(LEARNING_OPERATION_UNAVAILABLE, '此操作暂不可用。');
   }
   const role = taskEffortRole(request.op);
   if (role !== null && launchPolicy.operationalScope === 'ordinary-production') store.requireCurrentModelRoleEffort(role);

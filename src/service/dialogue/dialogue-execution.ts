@@ -7,7 +7,7 @@ import { RetrievalIndex } from '../retrieval/index.js';
 import { PlatformToolSession, type GlobalAgentScopedToolOwner } from '../provider/platform-tool-session.js';
 import { DIALOGUE_RETRIEVAL_PROMPT_CONTRACT, DIALOGUE_RETRIEVAL_PROMPT_CONTRACT_DIGEST } from './contract.js';
 import { sha256Hex } from '../analysis/canonical.js';
-import type { EditorialMemorySnapshot } from '../learning/editorial-memory.js';
+import { type EditorialMemorySnapshot, fitEditorialMemory } from '../learning/editorial-memory.js';
 import { DEVELOPER_LIVE_TRANSMITTABLE_SOURCE_DIGESTS, type ModelRequestGovernor, type ModelRequestProducer } from '../analysis/execution.js';
 import { describeComposition, prepareExecution, type HarnessTurnOutcome, type PrimaryAgentHarnessHandle } from '../harness/primary-agent-harness.js';
 import type { OrdinaryProductionRouteId } from '../../shared/protocol.js';
@@ -71,7 +71,7 @@ import { DIALOGUE_OUTBOUND_CATEGORY, DIALOGUE_TASK_KIND, admittedDialogueRoute, 
  * reaches the transport itself every time, and nothing reads or writes the development cache or ledger.
  */
 export interface DialogueRecords {
-  dialogueEditorialMemory?(dialogueId: string): EditorialMemorySnapshot | null;
+  dialogueEditorialMemory?(dialogueId: string, frozen?: EditorialMemorySnapshot | null): EditorialMemorySnapshot | null;
   localFixtureRuntime?(): LocalFixtureRuntimeContext | null;
   bindDialogueAttempt(attemptId: string, binding: StoredDialogueBinding): void;
   openDialogueSpan(attemptId: string, harnessSessionId: string, startSeq: number): void;
@@ -386,7 +386,8 @@ export class DialogueExecutionOwner {
     const baseSystemPrompt = scoped !== null ? GLOBAL_AGENT_SCOPED_PROMPT_CONTRACT.systemPrompt : global ? GLOBAL_AGENT_PROMPT_CONTRACT.systemPrompt
       : workspace ? (localRule === null ? AGENT_WORKSPACE_PROMPT_CONTRACT.systemPrompt : AGENT_WORKSPACE_RETRIEVAL_PROMPT_CONTRACT.systemPrompt) : localRule === null ? DIALOGUE_PROMPT_CONTRACT.systemPrompt : DIALOGUE_RETRIEVAL_PROMPT_CONTRACT.systemPrompt;
     const memory = supportsEditorialMemoryPolicy(live?.route?.providerProcessingVersion) || supportsEditorialMemoryPolicy(turn.globalRoute?.providerProcessingVersion)
-      ? records.dialogueEditorialMemory?.(turn.dialogueId) ?? null : null;
+      ? fitEditorialMemory(records.dialogueEditorialMemory?.(turn.dialogueId) ?? null, (turn.globalRoute ?? live?.route)?.modelProfile.context.tokens,
+        baseSystemPrompt, Buffer.byteLength(message, 'utf8')) : null;
     const { promptContractDigest, systemPrompt } = bindEditorialMemory({ promptContractDigest: basePromptContractDigest, systemPrompt: baseSystemPrompt }, memory);
     let current: string | null = null;
     let spanOpened = false;
@@ -408,7 +409,7 @@ export class DialogueExecutionOwner {
       // Read once: under ordinary-production the configured reference may change while this answer is in flight (Issue #811).
       const credentialReference = live === null ? '' : turn.globalCredentialReference ?? live.credentialReference;
       const isCurrent = (): boolean => turn.sourceGuard?.() !== false &&
-        (memory === null || editorialMemoryDigest(basePromptContractDigest, records.dialogueEditorialMemory?.(turn.dialogueId)) === promptContractDigest) && (route === null || live === null ||
+        (memory === null || editorialMemoryDigest(basePromptContractDigest, records.dialogueEditorialMemory?.(turn.dialogueId, memory)) === promptContractDigest) && (route === null || live === null ||
         (turn.globalRoute !== undefined ? turn.sourceGuard?.() === true : live.current?.(credentialReference, route) ?? true));
       const executionRoute: ExecutionRoute = route === null ? LOCAL_DETERMINISTIC_ROUTE : route.profile.route as ExecutionRoute;
       const model = route === null ? LOCAL_DETERMINISTIC_MODEL : route.modelProfile.model;

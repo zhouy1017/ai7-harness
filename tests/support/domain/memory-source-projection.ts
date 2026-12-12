@@ -132,7 +132,7 @@ export async function memoryDomainFixture(admitLegacy = true) {
   const seedPreferences = (texts: readonly string[]) => write(() => {
     for (const text of texts) new SupervisionDirectives(db).record('ordinary-production', { operation: 'create', targets: [],
       scope: { kind: 'house' }, categoryId: 'style-and-format', text, effect: 'guide' }, []);
-    facade().refreshGovernance('ordinary-production', memoryOperations.housePreferencePeopleNames(supervisionHost), true);
+    facade().refreshGovernance('ordinary-production', memoryOperations.housePreferencePeopleNames(supervisionHost));
   });
   // Fixture setup creates/accepts real rows and publishes the completed setup once.
   // The cases use the facade for each admission/refusal they assert at the boundary.
@@ -144,7 +144,7 @@ export async function memoryDomainFixture(admitLegacy = true) {
       learning().accept({ itemId: created.itemId, expectedVersionId: created.versionId, actionId: randomUUID() }, 'ordinary-production');
       return current(created.itemId);
     });
-    facade().refreshGovernance('ordinary-production', memoryOperations.housePreferencePeopleNames(supervisionHost), 'memory');
+    facade().refreshGovernance('ordinary-production', memoryOperations.housePreferencePeopleNames(supervisionHost));
     return versions;
   });
   const { book, signals } = await sourceBook('合成记忆来源');
