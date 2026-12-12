@@ -1355,6 +1355,7 @@ export class EditorialMarkStore {
       } else {
         requireMark(!decided, 'MARK_DECISION_INVALID', '这条修改建议已经处理过，请先撤回。');
         if (input.disposition === 'accepted-with-edit') {
+          requireMark(!marksHeldByRevision(this.#db, [input.markId]).has(input.markId), 'REVIEW_FINDING_ALREADY_ADOPTED', '这条发现已经采纳过修正，不能再接受原建议。');
           requireMark(mark.anchor_state === 'exact', 'MARK_ANCHOR_CHANGED', '原文已变，无法接受这条修改建议。');
           requireMark(
             typeof input.editedText === 'string' && input.editedText.isWellFormed() && input.editedText.length <= MAX_MARK_BODY_CODE_UNITS &&
