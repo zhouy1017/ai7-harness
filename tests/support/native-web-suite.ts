@@ -4,12 +4,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { BaselineAnalysisExecutionOwner, ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { parseFactualReviewUnitMessageHeader } from '../../src/service/analysis/factual-review-contract.js';
 import { INITIAL_EVALUATION_SYNTHESIS_RESULT_SCHEMA, INITIAL_EVALUATION_UNIT_RESULT_SCHEMA, parseInitialEvaluationUnitMessageHeader } from '../../src/service/evaluation/initial-evaluation-contract.js';
+import { READERS_REPORT_SYNTHESIS_RESULT_SCHEMA, READERS_REPORT_UNIT_RESULT_SCHEMA, parseReadersReportSynthesisMessageHeader, parseReadersReportUnitMessageHeader } from '../../src/service/evaluation/readers-report-contract.js';
 import { ORDINARY_PRODUCTION_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
 import { SEARCH_BACKENDS } from '../../src/service/provider/search-backends.js';
 import { parseReviewCategoryUnitMessageHeader } from '../../src/service/review/review-category-contract.js';
 import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
 import { EditorialStore } from '../../src/service/store.js';
 import type { LaunchPolicyProjection, RunReportProjection, ServiceOperationMap } from '../../src/shared/protocol.js';
+import { parseWritingSynthesisMessageHeader, parseWritingUnitMessageHeader, WRITING_SYNTHESIS_RESULT_SCHEMA, WRITING_UNIT_RESULT_SCHEMA } from '../../src/service/writing/writing-contract.js';
 import { answerWire, readWire, WIRE_USAGE, type NativeRoute, type WireAnswer, type WireRequest } from './native-web-run.js';
 import { sample1Seed } from './sample1-seed.js';
 import { createServiceTestRoots, type ServiceTestRoots } from './temp-data-root.js';
@@ -108,7 +110,17 @@ export class NativeWebBook {
 
   /** One 初评, or the same Task started by a switch, settled; its Run's id. */
   async evaluate(input: Omit<ServiceOperationMap['launchInitialEvaluation']['input'], 'bookId'> = { seriesId: null, materialIds: [], clientCommandId: randomUUID() }): Promise<string> {
-    const { runRecordId } = this.store.launchInitialEvaluation({ ...input, bookId: this.bookId }, this.policy);
+    return this.settle(this.store.launchInitialEvaluation({ ...input, bookId: this.bookId }, this.policy));
+  }
+  /** One 审稿意见 over the latest 定稿 version, settled; its Run's id. */
+  async report(template: ServiceOperationMap['launchReadersReport']['input']['template']): Promise<string> {
+    return this.settle(this.store.launchReadersReport({ bookId: this.bookId, template, materialIds: [], clientCommandId: randomUUID() }, this.policy));
+  }
+  /** One writing Task of one type, settled; its Run's id. */
+  async write(typeId: string): Promise<string> {
+    return this.settle(this.store.launchWritingTask({ bookId: this.bookId, typeId, audience: '普通读者', channel: '合成渠道', requirements: null, materialIds: [], clientCommandId: randomUUID() }, this.policy));
+  }
+  private async settle({ runRecordId }: { readonly runRecordId: string }): Promise<string> {
     this.owner.admitAndDispatch(runRecordId, this.store.executionLedgerForRun(runRecordId));
     await this.owner.whenIdle();
     return runRecordId;
@@ -162,16 +174,25 @@ export const claimOf = (user: string): string | null => /^\{"[^\n]*?"claimId":"(
 export const claimText = (wire: WireRequest, pages: readonly string[]): string => JSON.stringify({ schema: 'ai7.factual-claim-verification-result/1', claimId: claimOf(wire.user),
   evidenceRelations: pages.map((sourceRef) => ({ sourceRef, relation: '支持', excerptRef: HELD, lineage: 'original' })), corrections: [] });
 
-function ordinaryAnswer(wire: WireRequest): { readonly kind: Turn; readonly ordinary: WireAnswer } {
+export function ordinaryAnswer(wire: WireRequest): { readonly kind: Turn; readonly ordinary: WireAnswer } {
   const header = parseFactualReviewUnitMessageHeader(wire.user);
   if (header !== null) return { kind: 'extraction', ordinary: { text: JSON.stringify({ schema: 'ai7.factual-claim-extraction/1', unitOrdinal: header.ordinal,
     assertions: header.ordinal !== 1 ? [] : [{ ...quoteOf(wire.user), assertionClass: 'real-world-fact', category: '机构', severity: 'A', question: '该器物现藏何处？', basis: '合成依据。' }] }) } };
   if (claimOf(wire.user) !== null) return { kind: 'claim', ordinary: { ...(wire.native.some((name) => /search/u.test(name)) ? { native: 'found' as const, page: PAGE } : {}), text: claimText(wire, [PAGE]) } };
   const evaluated = parseInitialEvaluationUnitMessageHeader(wire.user);
   if (evaluated !== null) return { kind: 'unit', ordinary: { text: JSON.stringify({ schema: INITIAL_EVALUATION_UNIT_RESULT_SCHEMA, unitOrdinal: evaluated.ordinal, observations: [] }) } };
+  const passages = parseReadersReportUnitMessageHeader(wire.user);
+  if (passages !== null) return { kind: 'unit', ordinary: { text: JSON.stringify({ schema: READERS_REPORT_UNIT_RESULT_SCHEMA, unitOrdinal: passages.ordinal, passages: [] }) } };
+  if (parseReadersReportSynthesisMessageHeader(wire.user) !== null) return { kind: 'other', ordinary: { text: JSON.stringify({ schema: READERS_REPORT_SYNTHESIS_RESULT_SCHEMA,
+    overall: '合成总体评价。', strengths: ['合成优点。'], problems: [], suggestions: [], conclusion: '修改后再议' }) } };
+  const written = parseWritingUnitMessageHeader(wire.user);
+  if (written !== null) return { kind: 'unit', ordinary: { text: JSON.stringify({ schema: WRITING_UNIT_RESULT_SCHEMA, unitOrdinal: written.ordinal, passages: [] }) } };
+  if (parseWritingSynthesisMessageHeader(wire.user) !== null) return { kind: 'other', ordinary: { text: JSON.stringify({ schema: WRITING_SYNTHESIS_RESULT_SCHEMA,
+    title: '合成标题', sections: [{ heading: '合成小标题', paragraphs: ['合成段落。'] }] }) } };
   const unit = parseReviewCategoryUnitMessageHeader(wire.user);
   if (unit !== null) return { kind: 'unit', ordinary: { text: JSON.stringify({ schema: 'ai7.editorial-review.unit-result/2', unitOrdinal: unit.ordinal, findings: [] }) } };
-  if (wire.user.startsWith('评估综合')) return { kind: 'other', ordinary: { text: JSON.stringify({ schema: INITIAL_EVALUATION_SYNTHESIS_RESULT_SCHEMA, items: [], strengths: ['合成优点。'], weaknesses: [], nextStep: null, suggestedConclusion: null, market: null }) } };
+  if (wire.user.startsWith('评估综合')) return { kind: 'other', ordinary: { text: JSON.stringify({ schema: INITIAL_EVALUATION_SYNTHESIS_RESULT_SCHEMA,
+    items: [...wire.user.matchAll(/([a-z-]+)（满分 (\d+)）/gu)].map(([, itemId, full]) => ({ itemId, score: Math.floor(Number(full) / 2), comment: '合成评语。' })), strengths: ['合成优点。'], weaknesses: [], nextStep: null, suggestedConclusion: null, market: null }) } };
   return { kind: 'other', ordinary: { text: JSON.stringify({ schema: 'ai7.analysis.run-report-reflection-result/1', items: [{ suggestion: '复查核查结果。', basis: '合成回归账目。' }] }) } };
 }
 

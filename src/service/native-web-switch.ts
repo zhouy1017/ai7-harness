@@ -86,13 +86,21 @@ function taskOf(db: DatabaseSync, run: FailedRun): { readonly kind: NativeWebSwi
   return kind === null ? null : { kind, ref: run.taskIntentId, launchId: run.runRecordId, categoryId: null };
 }
 
+/** How this Task starts again, or `null` for one a later Task of its kind took the place of: its account is still read. */
+function relaunchOf(host: NativeWebSwitchHost, bookId: string, task: Pick<NonNullable<ReturnType<typeof taskOf>>, 'kind' | 'ref'>): NonNullable<TaskPlanProjection['relaunch']> | null {
+  try { return host.plan({ bookId, kind: task.kind, ref: task.ref }).relaunch ?? null; } catch (error) {
+    if (error instanceof StoreError && error.code === 'TASK_PLAN_NOT_CURRENT') return null;
+    throw error;
+  }
+}
+
 /**
  * The same Task once more: its own request, the model the failed Run used, the editor's plan edits and, beside them, the one
  * ability that goes elsewhere. An ability this Task was already switched away from stays switched.
  */
 function launchOf(host: NativeWebSwitchHost, bookId: string, run: FailedRun, ability: NativeWebAbility): { readonly launch: Launch; readonly kind: NativeWebSwitchScope['task']; readonly categoryId: string | null } | null {
   const task = taskOf(host.authority, run);
-  const relaunch = task === null ? null : host.plan({ bookId, kind: task.kind, ref: task.ref }).relaunch ?? null;
+  const relaunch = task === null ? null : relaunchOf(host, bookId, task);
   if (task === null || relaunch === null || relaunch.cancelsFirst !== null) return null;
   const snapshot = host.authority.prepare('SELECT canonical_json FROM task_launch_snapshots WHERE run_id = ?').get(task.launchId);
   const executionConfig = snapshot === undefined ? {} : record(snapshot.canonical_json).executionConfig as RuntimeExecutionConfig;
