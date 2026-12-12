@@ -82,7 +82,15 @@ export interface SearchBackendSettingsProjection {
     connection: SearchBackendConnectionProjection;
   }>;
   candidates: readonly SearchBackendCandidateProjection[];
+  /**
+   * What the model the main roles now use can do on the web by itself under the active policy (ADR 0110, Issue #1771), stated
+   * per exact model. An ability, not the source in use: `alwaysUseSelectedBackend` still sends every search to the selected
+   * service. `untested` is known from the vendor's documentation only. Absent when no usable model or no such policy is bound.
+   */
+  nativeWeb?: { readonly search: NativeWebStanding; readonly read: NativeWebStanding };
 }
+
+export type NativeWebStanding = 'verified' | 'untested' | 'none';
 
 /**
  * What one candidate connection test ended as, sanitized: a valid answer with results or with none, a body that is not the
