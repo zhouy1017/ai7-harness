@@ -18,7 +18,7 @@ import { canonicalJson, canonicalRecord, hasExactKeys, isRecord, parseCanonicalJ
 export const MAX_SKILL_PACKAGE_BYTES = 96 * 1024;
 export const MAX_SKILL_FILES = 32;
 export const MAX_SKILL_DECLARATION_CHARACTERS = 4096;
-const MAX_ARCHIVE_BYTES = 256 * 1024;
+export const MAX_ARCHIVE_BYTES = 256 * 1024;
 export const STATE_LABELS: Record<ImportedSkillState, string> = {
   'pending-validation': '待验证', validated: '验证通过（未安装）', restricted: '已拒绝（受限）', rejected: '已拒绝',
   'installed-disabled': '已安装（未启用）', enabled: '已启用',
@@ -389,7 +389,28 @@ export interface SkillStanding {
 /** A source by its locator: local paths compare as Windows does, every other locator exactly. */
 const sourceKeyOf = (sourcePath: string): string => sha256Hex(process.platform === 'win32' && isAbsolute(sourcePath) ? sourcePath.toLowerCase() : sourcePath);
 
+// Use before pagination. Older revisions have no retirement records.
+export const CURRENT_SKILL_SQL = 'NOT EXISTS (SELECT 1 FROM imported_skill_retirements r WHERE r.skill_id = imported_skills.skill_id)';
+
+// The legacy UNIQUE index is global. Local identities occupy a separate namespace
+// in that index only. The immutable snapshot and projections still use the raw digest.
+function snapshotKey(skillId: string, sourcePath: string, digest: string): string {
+  return sourcePath === `ai7-local:${skillId}` ? sha256Hex(`ai7-local:${skillId}:${digest}`) : digest;
+}
+
 export class ImportedSkills {
+  #hasRetirements(): boolean {
+    return this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'imported_skill_retirements'").get() !== undefined;
+  }
+
+  isLive(skillId: string): boolean {
+    return !this.#hasRetirements() || !this.db.prepare('SELECT 1 FROM imported_skill_retirements WHERE skill_id = ?').get(skillId);
+  }
+
+  requireLive(skillId: string): void {
+    requireSkill(this.isLive(skillId), 'SKILL_RETIRED', '这个 Skill 已删除。');
+  }
+
   constructor(readonly db: DatabaseSync) {}
 
   /**
@@ -401,6 +422,8 @@ export class ImportedSkills {
     const sourceKey = sourceKeyOf(acquired.sourcePath);
     const identity = this.db.prepare('SELECT * FROM imported_skills WHERE source_key = ?').get(sourceKey) as Row | undefined;
     const skillId = existing !== undefined ? String(existing.skill_id) : identity !== undefined ? String(identity.skill_id) : null;
+    if (identity) this.requireLive(String(identity.skill_id));
+    if (existing) this.requireLive(String(existing.skill_id));
     const latest = skillId === null ? undefined
       : this.db.prepare('SELECT * FROM imported_skill_revisions WHERE skill_id = ? ORDER BY ordinal DESC LIMIT 1').get(skillId) as Row | undefined;
     const identical = existing === undefined ? undefined : this.db.prepare(
@@ -457,12 +480,8 @@ export class ImportedSkills {
         requireSkill(current.state === 'rejected' && source.name.trim() === '', 'SKILL_IMPORT_REQUIRES_UPDATE',
           '这个 Skill 已有修订；请在它的卡片里用「检查更新（从文件）…」查看并采纳新版本。');
       }
-      const now = new Date().toISOString();
       const skillId = placed.skillId ?? randomUUID();
-      if (placed.skillId === null) {
-        const record = canonicalRecord({ schema: 'ai7.imported-skill/1', skillId, sourceKey: placed.sourceKey, createdAt: now });
-        this.db.prepare('INSERT INTO imported_skills VALUES (?, ?, ?, ?, ?)').run(skillId, placed.sourceKey, now, record.json, record.digest);
-      }
+      if (placed.skillId === null) this.insertIdentity(skillId, acquired.sourcePath);
       const snapshotId = placed.existing === undefined ? this.insertSnapshot(skillId, acquired) : String(placed.existing.snapshot_id);
       const revisionId = this.insertRevision({
         skillId, snapshotId, previousRevisionId: placed.latest === undefined ? null : String(placed.latest.revision_id),
@@ -473,6 +492,13 @@ export class ImportedSkills {
     });
   }
 
+  insertIdentity(skillId: string, sourcePath: string): void {
+    const now = new Date().toISOString();
+    const sourceKey = sourceKeyOf(sourcePath);
+    const record = canonicalRecord({ schema: 'ai7.imported-skill/1', skillId, sourceKey, createdAt: now });
+    this.db.prepare('INSERT INTO imported_skills VALUES (?, ?, ?, ?, ?)').run(skillId, sourceKey, now, record.json, record.digest);
+  }
+
   /** The one place a Source Skill Snapshot is written: the exact files as read, immutable, belonging to one Skill. */
   insertSnapshot(skillId: string, acquired: AcquiredSkillPackage): string {
     const snapshotId = randomUUID();
@@ -481,7 +507,7 @@ export class ImportedSkills {
       schema: 'ai7.source-skill-snapshot/1', snapshotId, skillId, sourcePath: acquired.sourcePath, origin: acquired.origin, files: acquired.files,
       contentSha256: acquired.contentSha256, createdAt: now,
     });
-    this.db.prepare('INSERT INTO imported_skill_snapshots VALUES (?, ?, ?, ?, ?, ?)').run(snapshotId, skillId, acquired.contentSha256, now, record.json, record.digest);
+    this.db.prepare('INSERT INTO imported_skill_snapshots VALUES (?, ?, ?, ?, ?, ?)').run(snapshotId, skillId, snapshotKey(skillId, acquired.sourcePath, acquired.contentSha256), now, record.json, record.digest);
     return snapshotId;
   }
 
@@ -491,8 +517,9 @@ export class ImportedSkills {
     const source = this.db.prepare('SELECT * FROM imported_skill_snapshots WHERE snapshot_id = ?').get(snapshotId) as Row | undefined;
     requireSkill(source !== undefined, 'IMPORTED_SKILL_RECORD_INVALID', 'Skill 来源快照缺失。');
     const snapshot = recordOf(source);
-    requireSkill(snapshot.schema === 'ai7.source-skill-snapshot/1' && snapshot.snapshotId === source.snapshot_id && snapshot.skillId === source.skill_id && snapshot.contentSha256 === source.content_sha256 && typeof snapshot.sourcePath === 'string', 'IMPORTED_SKILL_RECORD_INVALID', 'Skill 快照记录不一致。');
-    const contentSha256 = String(source.content_sha256);
+    requireSkill(snapshot.schema === 'ai7.source-skill-snapshot/1' && snapshot.snapshotId === source.snapshot_id && snapshot.skillId === source.skill_id && typeof snapshot.contentSha256 === 'string' && typeof snapshot.sourcePath === 'string' &&
+      snapshotKey(String(source.skill_id), snapshot.sourcePath, snapshot.contentSha256) === source.content_sha256, 'IMPORTED_SKILL_RECORD_INVALID', 'Skill 快照记录不一致。');
+    const contentSha256 = snapshot.contentSha256;
     return {
       skillId: String(source.skill_id), sourcePath: snapshot.sourcePath, origin: originOf(snapshot.origin, snapshot.sourcePath, contentSha256), contentSha256,
       files: filesOf(snapshot.files, contentSha256),
@@ -535,6 +562,7 @@ export class ImportedSkills {
 
   /** The sole append path for current selections. A rollback records how many state events the revision had, which it then no longer counts. */
   appendSelection(skillId: string, revisionId: string, reason: ImportedSkillSelectionReason, candidateId: string | null, statesThrough: number | null): void {
+    this.requireLive(skillId);
     const sequence = Number(this.db.prepare('SELECT coalesce(max(sequence), 0) + 1 AS n FROM imported_skill_current_selections WHERE skill_id = ?').get(skillId)?.n);
     const recordedAt = new Date().toISOString();
     const record = canonicalRecord({ schema: 'ai7.imported-skill-selection/1', skillId, sequence, revisionId, reason, candidateId, statesThrough, actor: '本机编辑', recordedAt });
@@ -576,13 +604,14 @@ export class ImportedSkills {
   /** Each Skill on the revision it is on now (its current selection), a page at a time; and the history of the Skill of `revisionId`. */
   inspect(revisionId: string | null, before: string | null): ImportedSkillsProjection {
     requireSkill(before === null || UUID_PATTERN.test(before), 'IMPORTED_SKILL_INVALID', 'Skill 分页位置无效。');
-    const rows = this.db.prepare('SELECT skill_id FROM imported_skills WHERE (? IS NULL OR skill_id < ?) ORDER BY skill_id DESC LIMIT 21').all(before, before) as Row[];
+    const rows = this.db.prepare(`SELECT skill_id FROM imported_skills WHERE ${this.#hasRetirements() ? CURRENT_SKILL_SQL : '1'} AND (? IS NULL OR skill_id < ?) ORDER BY skill_id DESC LIMIT 21`).all(before, before) as Row[];
     const skills = rows.slice(0, 20).map((row) => {
       const revision = this.revision(this.currentRevisionId(String(row.skill_id)));
       const { skillId, revisionId, ordinal, name, sourceRevision, kind, state, stateLabel } = revision;
       return { skillId, revisionId, ordinal, name, sourceRevision, kind, state, stateLabel };
     });
     const revision = revisionId === null ? null : this.revision(revisionId);
+    if (revision) this.requireLive(revision.skillId);
     return {
       skills, nextBefore: rows.length > 20 ? skills.at(-1)!.skillId : null, revision,
       history: revision === null ? [] : this.history(revision.skillId), candidates: [], rule: null,
@@ -663,6 +692,7 @@ export class ImportedSkills {
 
   /** Only the revision a Skill is on can move through validation, installation or enablement: an earlier one is returned to first. */
   #onCurrent(revision: ImportedSkillRevisionProjection): ImportedSkillRevisionProjection {
+    this.requireLive(revision.skillId);
     requireSkill(this.currentRevisionId(revision.skillId) === revision.revisionId, 'IMPORTED_SKILL_NOT_CURRENT', '这一修订不是当前修订；请先「回到此版本」，再继续。');
     return revision;
   }

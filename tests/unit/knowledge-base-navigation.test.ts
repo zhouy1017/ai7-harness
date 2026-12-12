@@ -74,7 +74,7 @@ it('opens standard tables in ordinary mode and summarizes the latest table on th
     { name: '旧字表', recordedAt: '2026-11-01T00:00:00Z' }, { name: '新字表', recordedAt: '2026-11-23T00:00:00Z' },
   ], missingPreinstalledKeys: [] }) } });
   await page.renderKnowledgeBase();
-  expect(page.root.querySelectorAll('[data-knowledge-category]')).toHaveLength(6);
+  expect(page.root.querySelectorAll('[data-knowledge-category]')).toHaveLength(7);
   expect(page.root.querySelector('[data-knowledge-category="standard-tables"]')?.textContent).toContain('2 份');
   expect(page.root.querySelector('[data-knowledge-category="standard-tables"]')?.textContent).toContain('最近：新字表');
   expect(page.root.querySelector('.knowledge-recent')?.textContent).toContain('字表与词表 · 新字表');

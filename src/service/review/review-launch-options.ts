@@ -3,7 +3,7 @@ import type { ReviewExecutionLaunchInput } from '../../shared/runtime-execution-
 import type { EditTaskPlanInput } from '../../shared/protocol.js';
 import { requireStore } from '../store-records.js';
 
-export type ReviewLaunchOptions = Pick<ReviewExecutionLaunchInput, 'planEdits' | 'evidenceAssuranceLevel' | 'startWhen'>;
+export type ReviewLaunchOptions = Pick<ReviewExecutionLaunchInput, 'planEdits' | 'evidenceAssuranceLevel' | 'startWhen' | 'skills'>;
 
 export function requireReviewRetryChoice(edits: { askFirstAdaptations?: ReadonlyArray<string> } | undefined): void {
   requireStore((edits?.askFirstAdaptations?.length ?? 0) === 0, 'REVIEW_RETRY_CHOICE_UNAVAILABLE',

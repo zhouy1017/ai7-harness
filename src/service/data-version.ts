@@ -96,6 +96,7 @@ export const SCHEMA_REVISION_CLASSES: ReadonlyArray<ClassifiedSchemaRevision> = 
   { revision: 117, class: 'breaking', change: '数据整理为新的存储格式' },
   { revision: 118, class: 'additive' }, // #1768: background learning and review finding dialogue ledgers.
   { revision: 119, class: 'additive' }, // #1772: imported Skill execution events.
+  { revision: 120, class: 'additive' }, // #1772: local drafts and retirement.
 ];
 
 /**
