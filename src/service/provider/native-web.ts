@@ -70,6 +70,14 @@ const IMPLEMENTED: Readonly<Record<RequestShape, Readonly<Record<NativeWebAbilit
   'openai-chat-completions': { search: (tool) => tool.type === 'deepseek_web_search', read: (tool) => tool.type === 'deepseek_read_url' },
 };
 
+/** Whether the vendor states that one request may carry all of this together. The gate and the adapter both ask. */
+export function nativeWebCombines(request: NativeWebRequest, beside: { readonly functionTools: boolean; readonly structuredOutput: boolean }): boolean {
+  const tools = [request.search, request.read].filter((tool) => tool !== null);
+  return (tools.length < 2 || request.searchWithRead === 'same-request') &&
+    (!beside.functionTools || tools.every((tool) => tool.withFunctionTools === 'same-request')) &&
+    (!beside.structuredOutput || tools.every((tool) => tool.withStructuredOutput === 'same-request'));
+}
+
 /**
  * The tool objects one request carries, search first, or a refusal. The channel must declare each ability for this exact
  * model now, and the frozen tool must name the model too: a gateway never inherits its vendor's tools. Whatever the vendor
@@ -87,9 +95,7 @@ export function nativeWebDefinitions(model: ProviderModelProfile, payload: Assem
     return [tool];
   });
   if (tools.length === 0) throw new Error('PROVIDER_NATIVE_WEB_UNDECLARED');
-  if ((tools.length > 1 && request.searchWithRead !== 'same-request') ||
-      ((payload.tools ?? []).length > 0 && tools.some((tool) => tool.withFunctionTools !== 'same-request')) ||
-      (model.capabilities.structuredOutput !== 'none' && tools.some((tool) => tool.withStructuredOutput !== 'same-request'))) {
+  if (!nativeWebCombines(request, { functionTools: (payload.tools ?? []).length > 0, structuredOutput: model.capabilities.structuredOutput !== 'none' })) {
     throw new Error('PROVIDER_NATIVE_WEB_COMBINATION_REFUSED');
   }
   return tools.map((tool) => tool.definition);
@@ -245,7 +251,7 @@ export function nativeWebReading(input: {
     offered: (['search', 'read'] as const).filter((ability) => input.request[ability] !== null),
     calls, sources: [...sources.values()], citations, turn,
     continuation: turn !== 'paused' || wire.continuation === undefined ? null : {
-      role: 'assistant', content: [{ type: 'text', text: input.answerText }],
+      role: 'assistant', content: [{ type: 'text', text: wire.continuation.map((block) => block.type === 'text' ? String(block.text) : '').join('') }],
       source: { kind: 'model', provider: model.route, model: model.model,
         replayState: { family: model.capabilities.requestShape, items: wire.continuation } },
     },

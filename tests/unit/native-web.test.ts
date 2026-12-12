@@ -5,12 +5,15 @@ import { BASELINE_PROMPT_CONTRACT_DIGEST } from '../../src/service/analysis/cont
 import { AI7_FAILURE_CODES } from '../../src/service/provider/classification.js';
 import { CredentialBroker } from '../../src/service/provider/credential-broker.js';
 import { DeepSeekOpenAiCompatibleAdapter, NATIVE_WEB_TURN_PAUSED, PROVIDER_ROUTE_PROFILES, assembleProviderRequest } from '../../src/service/provider/deepseek-adapter.js';
-import type { RemoteExecutionRoute } from '../../src/service/provider/egress-gate.js';
+import type { RemoteExecutionRoute, TransmitTicket } from '../../src/service/provider/egress-gate.js';
 import { modelProfileFor, type ProviderModelProfile } from '../../src/service/provider/model-profile.js';
 import { nativeAbilityState, nativeReadSteps, nativeWebDigest, nativeWebRequests, type NativeWebRequest } from '../../src/service/provider/native-web.js';
 import type { AssembledMessage, AssembledModelPayload } from '../../src/service/provider/payload.js';
+import { PLATFORM_TOOL_SCHEMAS } from '../../src/service/provider/platform-tools.js';
 import { chooseWebAccess, nativeWebOf } from '../../src/service/provider/web-access.js';
 import { installNodeNetworkDenial } from '../../src/shared/network-denial.js';
+import { nativeTicket, openNative } from '../support/native-web.js';
+import { anonymousPlatformTools } from '../support/platform-tools.js';
 
 /**
  * The provider's own web tools on the wire (ADR 0110, #1771 W2a). Every response here is synthetic and spelled after the
@@ -29,7 +32,8 @@ type Json = Record<string, unknown>;
 
 const PAGE = 'https://www.gutenberg.org/ebooks/1';
 const OTHER = 'https://www.gutenberg.org/ebooks/2';
-const LOOKUP = { name: 'synthetic_lookup', description: '合成查询工具。', parameters: { type: 'object', properties: {} } };
+/** One of AI7's own functions, beside which a native tool may travel. */
+const LOOKUP = PLATFORM_TOOL_SCHEMAS.find((schema) => schema.name === 'webfetch')!;
 const ASK: AssembledMessage = { role: 'user', content: [{ type: 'text', text: '合成问题。' }], source: { kind: 'user' } };
 
 /** The channel's model without structured output, which is how a request that carries a native tool is sent. */
@@ -49,23 +53,28 @@ function bodyOf(channel: Channel, nativeWeb: NativeWebRequest | null | undefined
   return JSON.parse(assembleProviderRequest(PROVIDER_ROUTE_PROFILES[channel[0]], model, payloadOf(channel, extra), context).body) as Json;
 }
 
-/** One turn over a stub transport. `admitted` is what the ticket names; by default exactly what the request carries. */
-async function turn(channel: Channel, nativeWeb: NativeWebRequest | null, response: unknown, options: { admitted?: string | undefined; tools?: unknown[]; replayed?: boolean } = {}) {
+/** One turn over a stub transport. The real gate issues the ticket, by default for exactly what the request carries. */
+async function turn(channel: Channel, nativeWeb: NativeWebRequest | null, response: unknown, options: { ticket?: TransmitTicket | null; tools?: unknown[]; replayed?: boolean } = {}) {
   const profile = PROVIDER_ROUTE_PROFILES[channel[0]];
-  const admitted = 'admitted' in options ? options.admitted : nativeWeb === null ? undefined : nativeWebDigest(...channel, nativeWeb);
+  const payload = payloadOf(channel, options.tools === undefined ? {} : { tools: options.tools });
+  const ticket = 'ticket' in options ? options.ticket! : ticketFor(channel, nativeWeb, payload);
   const sent: Json[] = [];
   const adapter = new DeepSeekOpenAiCompatibleAdapter({
     broker: new CredentialBroker({ resolve: async () => 'placeholder-not-a-credential' }),
     slotBinding: { bindingDigest: 'a'.repeat(64), modelRole: 'Main Editorial Role', slot: profile.credentialSlot, credentialReference: 'c8c4e0f8-27dd-45ad-8c60-580a5d58b799' },
-    tickets: { take: () => ({ decision: 'transmit-remote', bindingDigest: 'a'.repeat(64), payloadDigest: 'b'.repeat(64), ...(admitted === undefined ? {} : { nativeWebDigest: admitted }) }) },
+    tickets: { take: () => ticket },
     attribution: () => ({}), promptContractDigest: BASELINE_PROMPT_CONTRACT_DIGEST, profile, modelProfile: modelOf(channel), nativeWeb: () => nativeWeb,
     codes: { QUOTA_EXCEEDED_CODE, INVALID_CREDENTIAL_CODE, CONTEXT_WINDOW_EXCEEDED_CODE },
     transport: async (_url, init) => { sent.push(JSON.parse(init.body) as Json); return { status: 200, json: async () => response, ...(options.replayed === true ? { replayed: true } : {}) }; },
   });
   const chunks: StreamChunk[] = [];
-  for await (const chunk of adapter.stream(payloadOf(channel, options.tools === undefined ? {} : { tools: options.tools }) as unknown as GenerateOptions)) chunks.push(chunk);
+  for await (const chunk of adapter.stream(payload as unknown as GenerateOptions)) chunks.push(chunk);
   const last = chunks.at(-1);
   return { sent, chunks, reading: adapter.lastNativeWeb, usage: adapter.lastUsage, failure: last?.type === 'finish' && 'failure' in last.reason ? last.reason.failure : null };
+}
+function ticketFor(channel: Channel, nativeWeb: NativeWebRequest | null, payload: AssembledModelPayload = payloadOf(channel)): TransmitTicket | null {
+  return nativeTicket(payload, nativeWeb === null ? null : openNative(...channel), nativeWeb,
+    payload.tools === undefined ? {} : { platformTools: anonymousPlatformTools(), webFunctions: ['webfetch'] }).ticket;
 }
 const cited = (answer: string, range: { start: number; end: number } | null | undefined): string | null => range ? answer.slice(range.start, range.end) : null;
 
@@ -91,7 +100,7 @@ describe('requests that carry the provider\'s own web tools', () => {
   it('joins AI7\'s own functions where the vendor combines them', () => {
     const tools = [LOOKUP];
     expect((bodyOf(OPENAI, requestOf(OPENAI, 'search'), { tools }).tools as Json[]).map((tool) => tool.type)).toEqual(['function', 'web_search']);
-    expect((bodyOf(CLAUDE, requestOf(CLAUDE, 'search', 'read'), { tools }).tools as Json[]).map((tool) => tool.name)).toEqual(['synthetic_lookup', 'web_search', 'web_fetch']);
+    expect((bodyOf(CLAUDE, requestOf(CLAUDE, 'search', 'read'), { tools }).tools as Json[]).map((tool) => tool.name)).toEqual(['webfetch', 'web_search', 'web_fetch']);
     const gemini = bodyOf(GEMINI, requestOf(GEMINI, 'search'), { tools });
     expect((gemini.tools as Json[]).map((tool) => Object.keys(tool)[0])).toEqual(['functionDeclarations', 'google_search']);
     expect(gemini.toolConfig).toEqual({ includeServerSideToolInvocations: true });
@@ -133,12 +142,17 @@ describe('requests that carry the provider\'s own web tools', () => {
 describe('a request the ticket does not admit', () => {
   const request = requestOf(CLAUDE, 'search');
   it.each([
-    ['names no native tool', request, undefined],
-    ['names another native tool', request, nativeWebDigest(...CLAUDE, requestOf(CLAUDE, 'search', 'read'))],
-    ['was issued for another model', request, nativeWebDigest(CLAUDE[0], 'claude-sonnet-5-5', request)],
-    ['names a tool the request does not carry', null, nativeWebDigest(...CLAUDE, request)],
-  ])('sends nothing when the ticket %s', async (_name, nativeWeb, admitted) => {
-    const result = await turn(CLAUDE, nativeWeb, {}, { admitted });
+    ['names no native tool', request, () => ticketFor(CLAUDE, null)],
+    ['names another native tool', request, () => ticketFor(CLAUDE, requestOf(CLAUDE, 'search', 'read'))],
+    ['was issued for another model', request, () => ticketFor([CLAUDE[0], 'claude-sonnet-5-5'], request)],
+    ['names a tool the request does not carry', null, () => ticketFor(CLAUDE, request)],
+    ['was issued for another payload', request, () => ticketFor(CLAUDE, request, payloadOf(CLAUDE, { messages: [{ ...ASK, content: [{ type: 'text', text: '另一个合成问题。' }] }] }))],
+    ['is a copy of the one the gate issued', request, () => ({ ...ticketFor(CLAUDE, request)! })],
+    ['was written by the caller with the right digests', request, () => { const { decision, bindingDigest, payloadDigest } = ticketFor(CLAUDE, request)!; return { decision, bindingDigest, payloadDigest, nativeWebDigest: nativeWebDigest(...CLAUDE, request) }; }],
+  ] as ReadonlyArray<[string, NativeWebRequest | null, () => TransmitTicket | null]>)('sends nothing when the ticket %s', async (_name, nativeWeb, issue) => {
+    const ticket = issue();
+    expect(ticket).not.toBeNull();
+    const result = await turn(CLAUDE, nativeWeb, {}, { ticket });
     expect(result.sent).toEqual([]);
     expect(result.failure?.code).toBe(AI7_FAILURE_CODES.TRANSMIT_TICKET_ABSENT);
     expect(result.reading).toBeNull();
@@ -208,7 +222,7 @@ describe('what each provider says its own tools did', () => {
   it('waits for AI7\'s functions when Claude calls both, and reads the late result under the same id', async () => {
     const request = requestOf(CLAUDE, 'search');
     const asked = await turn(CLAUDE, request, { stop_reason: 'tool_use', content: [
-      { type: 'server_tool_use', id: 's1', name: 'web_search', input: { query: '合成查询' } }, { type: 'tool_use', id: 't1', name: 'synthetic_lookup', input: {} }] }, { tools: [LOOKUP] });
+      { type: 'server_tool_use', id: 's1', name: 'web_search', input: { query: '合成查询' } }, { type: 'tool_use', id: 't1', name: 'webfetch', input: {} }] }, { tools: [LOOKUP] });
     expect(asked.reading).toMatchObject({ turn: 'awaiting-functions', continuation: null, calls: [{ id: 's1', outcome: { state: 'pending' } }] });
     expect(asked.chunks.at(-1)).toMatchObject({ reason: { kind: 'tool-calls' }, replayState: { items: [{ type: 'server_tool_use', id: 's1' }, { type: 'tool_use', id: 't1' }] } });
     const later = await turn(CLAUDE, request, { stop_reason: 'end_turn', content: [{ type: 'web_search_tool_result', tool_use_id: 's1', content: { type: 'web_search_tool_result_error', error_code: 'max_uses_exceeded' } }, { type: 'text', text: '合成。' }] }, { tools: [LOOKUP] });
@@ -249,7 +263,7 @@ describe('Gemini grounding', () => {
     expect(plain.reading).toMatchObject({ calls: [], sources: [], searchSuggestions: null });
     expect(nativeAbilityState(plain.reading!, 'search')).toBe('not-used');
     const parts = [{ toolCall: { toolType: 'GOOGLE_SEARCH_WEB', id: 'g1', args: { queries: ['合成查询'] } }, thoughtSignature: 'S1' }, { toolResponse: { toolType: 'GOOGLE_SEARCH_WEB', id: 'g1', response: { search_suggestions: '<div>建议</div>' } }, thoughtSignature: 'S2' },
-      { functionCall: { id: 'c1', name: 'synthetic_lookup', args: {} }, thoughtSignature: 'S3' }];
+      { functionCall: { id: 'c1', name: 'webfetch', args: {} }, thoughtSignature: 'S3' }];
     const mixed = await turn(GEMINI, request, { candidates: [{ finishReason: 'STOP', content: { parts } }] }, { tools: [LOOKUP] });
     expect(mixed.reading).toMatchObject({ calls: [{ id: 'g1', queries: ['合成查询'], outcome: { state: 'succeeded', sources: null } }], searchSuggestions: { state: 'provided' } });
     expect(mixed.chunks.at(-1)).toMatchObject({ reason: { kind: 'tool-calls' }, replayState: { items: parts } });
