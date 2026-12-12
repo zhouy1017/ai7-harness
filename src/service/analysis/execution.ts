@@ -850,7 +850,7 @@ export class BaselineAnalysisExecutionOwner {
         onTransmitTicket: (value) => { ticket = value; }, onRequestError: async () => false,
         adapterFactory: (codes) => {
           adapter = adapterOf(codes, { nativeWeb: () => native?.withTask?.request ?? null, continueNativeWeb: (next) => native?.continueTask(next) ?? false,
-            retryNativeWeb: { next: (payload) => native?.retryTask.next(payload) ?? null, replaces: (answered) => native?.retryTask.replaces(answered) ?? false } });
+            retryNativeWeb: { next: (payload) => native?.retryTask.next(payload) ?? null, afterRefusal: (payload) => native?.retryTask.afterRefusal(payload) ?? null, replaces: (answered) => native?.retryTask.replaces(answered) ?? false } });
           return adapter;
         } });
       requireCompositionMatch(harness.composition.digest, frozen.compositionDigest);
@@ -2280,7 +2280,7 @@ export class BaselineAnalysisExecutionOwner {
                 { ...assurance, ...profile, ...(definition.crossUnit === null ? {} : { crossUnitPromptContractDigest: definition.crossUnit.promptContractDigest }), sourceDigest: facts.sourceDigest, ...(continuation === null ? {} : { attemptsBefore: ledger.unitAttemptsOf(facts.runRecordId) }) });
             }
             liveAdapter.instance = liveAdapterOf(codes, { nativeWeb: () => webTurn()?.withTask?.request ?? null, continueNativeWeb: (next) => webTurn()?.continueTask(next) ?? false,
-              retryNativeWeb: { next: (payload) => webTurn()?.retryTask.next(payload) ?? null, replaces: (answered) => webTurn()?.retryTask.replaces(answered) ?? false } });
+              retryNativeWeb: { next: (payload) => webTurn()?.retryTask.next(payload) ?? null, afterRefusal: (payload) => webTurn()?.retryTask.afterRefusal(payload) ?? null, replaces: (answered) => webTurn()?.retryTask.replaces(answered) ?? false } });
             return liveAdapter.instance;
           },
           onRequestError: async (failure) => {
