@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPreferenceStore } from '../../src/main/preferences.js';
+import { firstPaintAppearance, readAppearance } from '../../src/main/appearance.js';
 import { applyAppearance, createAppearance } from '../../src/renderer/appearance.js';
-import type { AppearanceState } from '../../src/shared/appearance.js';
+import { appearanceFromArguments, WINDOW_BACKGROUNDS, type AppearanceState } from '../../src/shared/appearance.js';
 import type { PreferencesProjection } from '../../src/shared/preferences.js';
 import { renderDocxExport, type DocxExportInput } from '../../src/service/docx-export.js';
 import { renderMarkdownExport, renderPdfHtmlExport } from '../../src/service/text-export.js';
@@ -46,15 +47,15 @@ describe('application appearance', () => {
       const save = vi.fn(async ({ value }: { key: string; value: unknown }) => ({ values: { 'appearance.theme': value } }) as unknown as PreferencesProjection);
       const appearance = createAppearance({ savePreference: save,
         onAppearanceChanged: (listener) => { notify = (next) => { listener(next); applyAppearance(secondRoot as unknown as HTMLElement, next); }; return () => undefined; } });
-      notify({ preference: 'system', systemDark: false }); await appearance.ready;
-      notify({ preference: 'system', systemDark: true });
+      notify({ preference: 'system', palette: 'default', systemDark: false }); await appearance.ready;
+      notify({ preference: 'system', palette: 'default', systemDark: true });
       expect(root.dataset['theme']).toBe('dark'); expect(root.style.colorScheme).toBe('dark');
       expect(secondRoot.dataset['theme']).toBe('dark');
       expect(miniDocument.activeElement).toBe(editor); expect(miniDocument.body.children[0]).toBe(editor);
       expect(editor.value).toBe('合成编辑状态'); expect(editor).toMatchObject(state);
       expect(save).not.toHaveBeenCalled();
       await appearance.choose('light');
-      notify({ preference: 'light', systemDark: true });
+      notify({ preference: 'light', palette: 'default', systemDark: true });
       expect(root.dataset['theme']).toBe('light');
       await appearance.choose('system');
       expect(root.dataset['theme']).toBe('dark');
@@ -156,8 +157,8 @@ describe('application appearance', () => {
       source: { kind: 'fresh', reason: 'no-mapping', scan: null, converter: null } };
     const digest = (bytes: Uint8Array | null) => createHash('sha256').update(bytes!).digest('hex');
     const exports = () => [renderDocxExport(input, { emit: true }), renderMarkdownExport(input, { emit: true }), renderPdfHtmlExport(input, { emit: true })].map((result) => digest(result.bytes));
-    applyAppearance(root, { preference: 'light', systemDark: true }); const light = exports();
-    applyAppearance(root, { preference: 'dark', systemDark: false }); expect(exports()).toEqual(light);
+    applyAppearance(root, { preference: 'light', palette: 'default', systemDark: true }); const light = exports();
+    applyAppearance(root, { preference: 'dark', palette: 'default', systemDark: false }); expect(exports()).toEqual(light);
   });
 
   it('keeps a newer cross-window theme when an older save acknowledgement arrives later', async () => {
@@ -168,10 +169,10 @@ describe('application appearance', () => {
     const appearance = createAppearance({
       savePreference: () => new Promise((resolve) => { complete = resolve; }),
       onAppearanceChanged: (listener) => { notify = listener; return () => undefined; } });
-    notify({ preference: 'system', systemDark: false }); await appearance.ready;
+    notify({ preference: 'system', palette: 'default', systemDark: false }); await appearance.ready;
     const saving = appearance.choose('dark');
-    notify({ preference: 'dark', systemDark: false });
-    notify({ preference: 'light', systemDark: true });
+    notify({ preference: 'dark', palette: 'default', systemDark: false });
+    notify({ preference: 'light', palette: 'default', systemDark: true });
     complete({ values: { 'appearance.theme': 'dark' } } as unknown as PreferencesProjection); await saving;
     expect(appearance.preference).toBe('light');
     expect(root.dataset['theme']).toBe('light');
@@ -207,7 +208,7 @@ describe('application appearance', () => {
         }
       }
     }
-    const components = withoutComments.replace(/:root(?:\[data-theme="dark"\])?\s*\{[^}]+\}/gu, '');
+    const components = withoutComments.replace(/:root(?:\[data-(?:theme="dark"|palette="jade")\])?\s*\{[^}]+\}/gu, '');
     expect(components).not.toMatch(/#[a-f\d]{3,8}\b|rgba?\(|:\s*(?:white|black)\b/iu);
     // A checked, current, selected or pressed item marked by a line keeps a visible one, never only the faint boundary or shadow.
     for (const [, selector, body] of components.matchAll(/([^{}]*(?::checked|aria-current|aria-selected|aria-pressed)[^{}]*)\{([^}]*)\}/gu)) {
@@ -220,10 +221,131 @@ describe('application appearance', () => {
     for (let start = css.indexOf('@media (forced-colors: active)'); start >= 0; start = css.indexOf('@media (forced-colors: active)', start + 1)) {
       let depth = 1; let end = css.indexOf('{', start) + 1;
       for (; depth > 0; end += 1) { if (css[end] === '{') depth += 1; if (css[end] === '}') depth -= 1; }
-      expect(css.slice(start, end)).not.toMatch(/var\(--|data-theme/gu);
+      expect(css.slice(start, end)).not.toMatch(/var\(--|data-theme|data-palette/gu);
       blocks += 1;
     }
     expect(blocks).toBeGreaterThan(0);
     expect(css.slice(css.indexOf('@media (forced-colors: active)'))).toContain('background: Canvas');
+  });
+});
+
+// #1769: 素玉 is a second, independent choice; it is a light palette and never changes the dark appearance.
+describe('素玉 palette', () => {
+  const css = readFileSync(new URL('../../src/renderer/styles.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//gu, '');
+  /** Every colour a selector's own top-level blocks declare, by token name. */
+  const tokensOf = (selector: string): Record<string, string> => Object.fromEntries([...css.matchAll(/([^{}]+)\{([^}]*)\}/gu)]
+    .filter((block) => block[1]!.split(';').at(-1)!.trim() === selector)
+    .flatMap((block) => [...block[2]!.matchAll(/(--[\w-]+):\s*(#[\da-f]{6}|rgba\([^)]*\))\s*;/giu)].map((token) => [token[1]!.slice(2), token[2]!.toLowerCase()])));
+  const rgb = (hex: string): number[] => hex.slice(1).match(/../gu)!.map((part) => Number.parseInt(part, 16));
+  const luminance = (channels: number[]): number => channels.map((channel) => {
+    const value = channel / 255;
+    return value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4;
+  }).reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index]!, 0);
+  const contrast = (first: number[], second: number[]): number => {
+    const [high, low] = [luminance(first), luminance(second)].sort((a, b) => b - a) as [number, number];
+    return (high + .05) / (low + .05);
+  };
+  const jade = tokensOf(':root[data-palette="jade"]');
+
+  it('defaults to 默认, keeps a chosen 素玉 across a relaunch beside the theme, and refuses any other value', async () => {
+    const path = await mkdtemp(join(tmpdir(), 'ai7-palette-')); directories.push(path);
+    const preferences = createPreferenceStore(path);
+    expect(preferences.read().values['appearance.palette']).toBe('default');
+    preferences.save({ key: 'appearance.palette', value: 'jade' });
+    preferences.save({ key: 'appearance.theme', value: 'light' });
+    expect(createPreferenceStore(path).read().values).toMatchObject({ 'appearance.palette': 'jade', 'appearance.theme': 'light' });
+    expect(() => preferences.save({ key: 'appearance.palette', value: 'racing-green' })).toThrow(expect.objectContaining({ code: 'AI7_PREFERENCE_VALUE_INVALID' }));
+    expect(createPreferenceStore(path).read().values['appearance.palette']).toBe('jade');
+  });
+
+  it('shows 素玉 only while the theme resolves to light, and leaves a dark window exactly as dark was', () => {
+    const shown = (state: AppearanceState) => {
+      const root = { dataset: {} as Record<string, string>, style: { colorScheme: '' } };
+      applyAppearance(root as unknown as HTMLElement, state);
+      return `${root.dataset['theme']}/${root.dataset['palette']}/${root.style.colorScheme}`;
+    };
+    expect(shown({ preference: 'light', palette: 'jade', systemDark: true })).toBe('light/jade/light');
+    expect(shown({ preference: 'system', palette: 'jade', systemDark: false })).toBe('light/jade/light');
+    expect(shown({ preference: 'dark', palette: 'jade', systemDark: false })).toBe('dark/default/dark');
+    expect(shown({ preference: 'system', palette: 'jade', systemDark: true })).toBe('dark/default/dark');
+    expect(shown({ preference: 'light', palette: 'default', systemDark: false })).toBe('light/default/light');
+    // The stylesheet has no rule that could bring 素玉 to a dark root: its one block is the root's own palette mark.
+    expect(css.match(/[^{}]*data-palette[^{}]*\{/gu)?.map((selector) => selector.trim())).toEqual([':root[data-palette="jade"] {']);
+  });
+
+  it('saves the palette on its own key and applies it to this window and to every other one', async () => {
+    const root = { dataset: {} as Record<string, string>, style: { colorScheme: '' } };
+    const other = { dataset: {} as Record<string, string>, style: { colorScheme: '' } };
+    vi.stubGlobal('document', { documentElement: root });
+    let notify!: (state: AppearanceState) => void;
+    const save = vi.fn(async ({ key, value }: { key: string; value: unknown }) => ({ values: { [key]: value } }) as unknown as PreferencesProjection);
+    const appearance = createAppearance({ savePreference: save,
+      onAppearanceChanged: (listener) => { notify = (next) => { listener(next); applyAppearance(other as unknown as HTMLElement, next); }; return () => undefined; } });
+    notify({ preference: 'light', palette: 'default', systemDark: false }); await appearance.ready;
+    await appearance.choosePalette('jade');
+    expect(save).toHaveBeenCalledWith({ key: 'appearance.palette', value: 'jade' });
+    expect([appearance.palette, appearance.preference, root.dataset['palette']]).toEqual(['jade', 'light', 'jade']);
+    notify({ preference: 'light', palette: 'jade', systemDark: false });
+    expect(other.dataset['palette']).toBe('jade');
+    await appearance.choose('dark');
+    expect([appearance.palette, root.dataset['theme'], root.dataset['palette']]).toEqual(['jade', 'dark', 'default']);
+    await appearance.choosePalette('default'); await appearance.choose('light');
+    expect([root.dataset['theme'], root.dataset['palette']]).toEqual(['light', 'default']);
+  });
+
+  it('opens a window already in the shown appearance: its own background and the argument its preload reads', () => {
+    const native = { themeSource: 'system' as 'system' | 'light' | 'dark', shouldUseDarkColors: true };
+    const held = (theme: string, palette: string) => ({ read: () => ({ values: { 'appearance.theme': theme, 'appearance.palette': palette } }) }) as unknown as Parameters<typeof readAppearance>[0];
+    const opening = (theme: string, palette: string) => firstPaintAppearance(readAppearance(held(theme, palette), native));
+    expect(opening('light', 'jade')).toEqual({ backgroundColor: jade['shell'], argument: '--ai7-appearance=light:jade' });
+    expect(native.themeSource).toBe('light');
+    expect(WINDOW_BACKGROUNDS.jade).toBe(jade['shell']);
+    // A dark window, and every default window, opens as it always has.
+    expect(opening('system', 'jade')).toEqual({ backgroundColor: WINDOW_BACKGROUNDS.default, argument: '--ai7-appearance=dark:default' });
+    expect(opening('light', 'default')).toEqual({ backgroundColor: '#f3efe5', argument: '--ai7-appearance=light:default' });
+    expect(appearanceFromArguments(['electron', '--type=renderer', '--ai7-appearance=light:jade'])).toEqual({ theme: 'light', palette: 'jade' });
+    for (const argv of [[], ['--ai7-appearance=system:jade'], ['--ai7-appearance=light:green'], ['--ai7-appearance=']]) expect(appearanceFromArguments(argv)).toBeNull();
+  });
+
+  it('gives 素玉 a value for every colour the default palette names, and no other', () => {
+    expect(Object.keys(jade).sort()).toEqual(Object.keys(tokensOf(':root')).sort());
+    expect(Object.keys(jade)).toHaveLength(64);
+    expect(Object.keys(tokensOf(':root[data-theme="dark"]')).sort()).toEqual(Object.keys(jade).sort());
+  });
+
+  it('keeps text at 4.5:1 and meaningful lines at 3:1 on jade, computed from the stylesheet', () => {
+    const grounds = ['shell', 'surface', 'surface-subdued', 'manuscript'], tones = ['neutral', 'good', 'attention', 'blocked', 'progress'];
+    const marks = ['suggestion', 'annotation', 'note'], categories = ['factual', 'consistency', 'literary', 'language', 'style', 'risk', 'editor', 'other'];
+    const text: Array<[string, string]> = [...grounds.flatMap((ground) => [['text', ground], ['text-subdued', ground], ['action-text', ground]] as Array<[string, string]>),
+      ['action-text', 'action-secondary'], ['action-primary-text', 'action-primary'], ['action-primary-text', 'action-primary-hover'], ['selection-text', 'selection'], ['shell', 'text'],
+      ...tones.map((tone): [string, string] => [`status-${tone}`, `status-${tone}-surface`]), ...tones.slice(1).map((tone): [string, string] => [`status-${tone}`, 'surface']),
+      ...marks.map((mark): [string, string] => ['text', `mark-${mark}-fill`]), ...[1, 2, 3].map((n): [string, string] => ['text', `mark-highlight-${n}`]),
+      ...categories.map((category): [string, string] => [`mark-category-${category}-text`, `mark-category-${category}-fill`])];
+    const lines: Array<[string, string]> = [...grounds.flatMap((ground) => [['boundary-strong', ground], ['focus', ground]] as Array<[string, string]>),
+      ['selection-boundary', 'selection'], ['selection-boundary', 'shell'], ['action-primary', 'surface'], ['action-primary', 'shell'],
+      ...marks.map((mark): [string, string] => [`mark-${mark}`, 'manuscript']), ...categories.map((category): [string, string] => [`mark-category-${category}-accent`, 'surface-subdued'])];
+    for (const [foreground, background] of text) expect(contrast(rgb(jade[foreground]!), rgb(jade[background]!)), `${foreground} on ${background}`).toBeGreaterThanOrEqual(4.5);
+    for (const [foreground, background] of lines) expect(contrast(rgb(jade[foreground]!), rgb(jade[background]!)), `${foreground} on ${background}`).toBeGreaterThanOrEqual(3);
+    // A 批注栏 card's own ground is 28% of its category fill over the surface, as the stylesheet mixes it.
+    expect(css).toContain('color-mix(in srgb, var(--category-fill) 28%, var(--surface))');
+    for (const category of categories) {
+      const fill = rgb(jade[`mark-category-${category}-fill`]!), surface = rgb(jade['surface']!);
+      const card = fill.map((channel, index) => Math.round(channel * .28 + surface[index]! * .72));
+      expect(contrast(rgb(jade['text']!), card), `text on the ${category} card`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it('keeps 完成, the primary action and the chosen item apart, and no mark, highlight or category in the racing green', () => {
+    // 完成 is a pale moss pill with dark moss words; the primary action is the one solid dark block; a chosen item is a pale
+    // green ground inside a dark green line. The three grounds differ, and 完成's moss is not the racing green.
+    expect(new Set([jade['status-good-surface'], jade['action-primary'], jade['selection']]).size).toBe(3);
+    expect([jade['action-primary'], jade['selection-boundary'], jade['focus']]).not.toContain(jade['status-good']);
+    expect(contrast(rgb(jade['status-good-surface']!), rgb(jade['action-primary']!))).toBeGreaterThanOrEqual(3);
+    const told = ['mark-suggestion', 'mark-annotation', 'mark-note', 'mark-highlight-1', 'mark-highlight-2', 'mark-highlight-3',
+      ...['factual', 'consistency', 'literary', 'language', 'style', 'risk', 'editor', 'other'].map((category) => `mark-category-${category}-accent`)];
+    expect(new Set(told.map((name) => jade[name])).size).toBe(told.length);
+    for (const name of told) expect([jade['action-primary'], jade['focus'], jade['selection'], jade['manuscript']], name).not.toContain(jade[name]);
+    // The selection ground is a step deeper than the green highlight, so a selected passage is not read as highlighted.
+    expect(luminance(rgb(jade['selection']!))).toBeLessThan(luminance(rgb(jade['mark-highlight-3']!)));
   });
 });

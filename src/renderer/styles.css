@@ -104,6 +104,77 @@
   --mark-highlight-line: #8f8240;
 }
 
+/* 素玉 (Issue #1769): a jade-white interface and paper, racing green only on the primary action, the chosen item and the
+   current position. A light palette: the root carries it only while the theme resolves to light, so dark is untouched.
+   完成 is a moss green with its ✓, apart from the solid primary button and the outlined selection; the 事实核查 and 字词规范
+   category rules are one step deeper than the default's to keep 3:1 on jade. */
+:root[data-palette="jade"] {
+  --shell: #e5ebe4;
+  --surface: #f3f6f1;
+  --surface-subdued: #d9e2d9;
+  --manuscript: #f5f8f3;
+  --text: #1b2420;
+  --text-subdued: #4b5850;
+  --boundary: #c2cec4;
+  --boundary-strong: #65756b;
+  --focus: #12432f;
+  --selection: #c4d9cc;
+  --selection-text: #0e2c20;
+  --selection-boundary: #12432f;
+  --status-neutral: #46514a;
+  --status-neutral-surface: #dce3db;
+  --status-good: #3e5810;
+  --status-good-surface: #e7efc9;
+  --status-attention: #6e4c0d;
+  --status-attention-surface: #f9ebc6;
+  --status-blocked: #7d2b24;
+  --status-blocked-surface: #f3e1dc;
+  --status-progress: #27496b;
+  --status-progress-surface: #dee9f4;
+  --action-primary: #12432f;
+  --action-primary-hover: #0c3324;
+  --action-primary-text: #f3f6f1;
+  --action-secondary: #f3f6f1;
+  --action-text: #12432f;
+  --action-danger: #7d2b24;
+  --shadow: rgba(20, 36, 28, .1);
+  --backdrop: rgba(20, 36, 28, .35);
+  --mark-suggestion: #c4566a;
+  --mark-suggestion-fill: #fbe3e7;
+  --mark-annotation: #3b6ea8;
+  --mark-annotation-fill: #dde9f8;
+  --mark-note: #7a5fb0;
+  --mark-note-fill: #ebe4f7;
+  --mark-highlight-1: #fff1a8;
+  --mark-highlight-2: #ffe0c2;
+  --mark-highlight-3: #d2eedb;
+  --mark-highlight-line: #c9b458;
+  --mark-category-factual-accent: #AB6C08;
+  --mark-category-factual-fill: #FEF5E7;
+  --mark-category-factual-text: #7E5109;
+  --mark-category-consistency-accent: #C0392B;
+  --mark-category-consistency-fill: #FDEDEC;
+  --mark-category-consistency-text: #922B21;
+  --mark-category-literary-accent: #117864;
+  --mark-category-literary-fill: #E8F8F5;
+  --mark-category-literary-text: #0E6251;
+  --mark-category-language-accent: #2A7DB6;
+  --mark-category-language-fill: #EBF5FB;
+  --mark-category-language-text: #1B4F72;
+  --mark-category-style-accent: #566573;
+  --mark-category-style-fill: #EBEDEF;
+  --mark-category-style-text: #2C3E50;
+  --mark-category-risk-accent: #D35400;
+  --mark-category-risk-fill: #FBEEE6;
+  --mark-category-risk-text: #873600;
+  --mark-category-editor-accent: #7D3C98;
+  --mark-category-editor-fill: #F5EEF8;
+  --mark-category-editor-text: #512E5F;
+  --mark-category-other-accent: #6B705C;
+  --mark-category-other-fill: #F1F2EB;
+  --mark-category-other-text: #3F4635;
+}
+
 * { box-sizing: border-box; }
 
 body {
