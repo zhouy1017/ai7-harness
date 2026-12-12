@@ -418,3 +418,36 @@ it('gives each member of a composite the Skills named for it, under the one appr
     expect(JSON.stringify(frozen)).not.toContain(style);
   } finally { db.close(); }
 });
+
+it('asks to cancel a carried-over baseline first in words that say whether its next procedure names Skills', async () => {
+  configure();
+  const skillId = await install('plain', 'automatic');
+  const first = store.launchBaselineAnalysis({ bookId: book.bookId, ...baseline() }, capture.policy);
+  for (const state of ['executing', 'paused'] as const) first.ledger.recordRunState(first.runRecordId, state, { detail: '合成停止' });
+  const recipe = store.inspectTaskPlan({ bookId: book.bookId, kind: 'baseline-analysis', ref: first.taskIntentId }).relaunch!;
+  expect([recipe.operation, recipe.cancelsFirst?.operation, 'redoOf' in recipe.input && recipe.input.redoOf]).toEqual(['launchBaselineAnalysis', 'cancelBaselineAnalysisRun', first.runRecordId]);
+  const launch = { operation: recipe.operation, input: { ...recipe.input, clientCommandId: randomUUID() } }, before = tasks();
+  const plain = 'TASK_RELAUNCH_PREVIEW_CANCEL_REQUIRED', named = 'TASK_RELAUNCH_SKILLS_PREVIEW_CANCEL_REQUIRED';
+  const asked = () => codeOf(() => inspectPreview(launch));
+  // An automatic Skill is no reason by itself: the Book's procedure is the built-in one, then one that names none, then one that does.
+  expect(asked()).toBe(plain);
+  bind(BASELINE, []);
+  expect(asked()).toBe(plain);
+  const procedure = bind(BASELINE, [{ skillId }]);
+  expect(asked()).toBe(named);
+  expect(() => inspectPreview(launch)).toThrow('先取消这项任务，才能核对工序引用的技能。取消后，这些技能仍可能不能使用。');
+  await api<'withdraw'>({ action: 'withdraw', skillId });
+  expect(asked()).toBe(named);
+  // A stopped version cannot be launched at all: its own refusal is said while the task is still there.
+  store.procedureLibrary({ action: 'stop', procedure });
+  expect(asked()).toBe('PROCEDURE_STOPPED');
+  expect([tasks(), first.ledger.currentRunState(first.runRecordId), capture.wireRequests]).toEqual([before, 'paused', []]);
+  // Once cancelled, the real preview checks the Skill before anything starts.
+  bind(BASELINE, [{ skillId }]);
+  store.requestBaselineAnalysisCancel(book.bookId, first.taskIntentId);
+  capture.owner.cancelRun(first.runRecordId, first.ledger);
+  await capture.owner.whenIdle();
+  expect(inspectPreview(launch)).toMatchObject({ problem: { code: 'SKILL_WITHDRAWN' } });
+  expect(codeOf(() => store.launchBaselineAnalysis(launch.input as never, capture.policy))).toBe('SKILL_WITHDRAWN');
+  expect(tasks()).toEqual(before);
+});
