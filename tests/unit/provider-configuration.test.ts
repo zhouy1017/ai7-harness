@@ -147,6 +147,21 @@ describe('provider documents and the generator (ADR 0073 §2)', () => {
     expect(recommended).toContain("'opencode-go': { pro: ['deepseek-v4-pro', 'kimi-k3', 'glm-5.3'], flash: ['deepseek-v4.1-flash', 'glm-5.3-flash'] }");
   });
 
+  it('refuses a native web tool nothing establishes, and one the model row contradicts (ADR 0110)', () => {
+    const claude = (input: Input) => route(documentOf(input, 'anthropic-claude'));
+    expect(refusalAfter((input) => { claude(input).nativeWeb.search.evidence = 'unverified'; })).toContain('native-web-unverified');
+    expect(refusalAfter((input) => { claude(input).nativeWeb.read.definition = {}; })).toContain('native-web-definition');
+    expect(refusalAfter((input) => { delete claude(input).nativeWeb.searchWithRead; })).toContain('native-web-combination');
+    expect(refusalAfter((input) => { route(documentOf(input, 'openai-platform')).nativeWeb.searchWithRead = 'same-request'; })).toContain('native-web-combination');
+    expect(refusalAfter((input) => { claude(input).nativeWeb = {}; })).toContain('native-web-empty');
+    expect(refusalAfter((input) => { claude(input).nativeWeb.search.models = ['claude-opus-5']; })).toContain('native-web-disagrees');
+    // A live item sent to one model does not establish the tool for its neighbours.
+    expect(refusalAfter((input) => {
+      const go = route(documentOf(input, 'opencode-go'));
+      go.nativeWeb = { search: { definition: { type: 'web_search' }, models: ['deepseek-v4.1-flash', 'glm-5.3'], evidence: 'v41-platform-tools-loop', withFunctionTools: 'unverified', withStructuredOutput: 'unverified' } };
+    })).toContain('evidence-row');
+  });
+
   it('lands the supported set of ADR 0080 §5 as one document per provider, Doubao recorded as a task', () => {
     const providers = freshInput().documents.map((entry) => entry.data.providerId).sort();
     expect(providers).toEqual([

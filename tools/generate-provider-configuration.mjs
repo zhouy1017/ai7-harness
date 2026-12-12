@@ -157,6 +157,37 @@ function declaresAspect(_model, shape, aspect) {
   return FAMILY_DISPOSITIONS[shape][aspect] === 'supported';
 }
 
+/**
+ * The provider's own web search and page reading on one route (ADR 0110), or `null` where the document declares none.
+ * Search and reading are separate declarations over exact model ids, each cited to a page or a live item. Where a declared
+ * model row says whether a search tool exists (`webSearchTool`), the two must agree, so the support page cannot contradict
+ * what a Run would choose.
+ */
+function resolveNativeWeb(route, models, where, cite) {
+  if (route.nativeWeb === undefined) return null;
+  const resolve = (kind) => {
+    const tool = route.nativeWeb[kind];
+    if (tool === undefined) return null;
+    const at = `${where} nativeWeb.${kind}`;
+    refuse(Object.keys(tool.definition).length > 0, `PROVIDER_CONFIGURATION/native-web-definition: ${at} (the tool object is empty)`);
+    // Every listed model answers for the evidence: a live item proves the one model it was sent to and no other.
+    const [evidence] = tool.models.map((model) => cite(tool.evidence, at, { route: route.routeId, model }));
+    refuse(evidence.kind === 'vendor-documentation' || evidence.kind === 'live-test-item',
+      `PROVIDER_CONFIGURATION/native-web-unverified: ${at} (a tool no page or item establishes is left undeclared)`);
+    return { ...tool, evidence };
+  };
+  const search = resolve('search');
+  const read = resolve('read');
+  refuse(search !== null || read !== null, `PROVIDER_CONFIGURATION/native-web-empty: ${where}`);
+  refuse((search !== null && read !== null) === (route.nativeWeb.searchWithRead !== undefined),
+    `PROVIDER_CONFIGURATION/native-web-combination: ${where} (searchWithRead is stated exactly when both tools are declared)`);
+  for (const model of models) {
+    refuse((model.capabilities.webSearchTool === 'provider-tool') === (search !== null && search.models.includes(model.model)),
+      `PROVIDER_CONFIGURATION/native-web-disagrees: ${where} model ${model.model} (webSearchTool=${model.capabilities.webSearchTool})`);
+  }
+  return { search, read, searchWithRead: route.nativeWeb.searchWithRead ?? null };
+}
+
 /** Route ids the product owns itself and no document may take. */
 const RESERVED_ROUTE_IDS = new Set(['ai7-local-deterministic']);
 
@@ -611,6 +642,7 @@ export function resolveProviderConfiguration({ schema, documents, recordedEviden
           displayName: route.displayName,
         },
         requestShape: route.requestShape,
+        nativeWeb: resolveNativeWeb(route, models, where, cite),
         routeEvidence: { limitPolicy: limitEvidence, dshAttribution: attributionEvidence, sessionHeader: sessionEvidence },
         dispositions: {
           family: route.requestShape,
@@ -816,6 +848,7 @@ function renderValue(value, indent, named = new Map()) {
     return `[\n${value.map((item) => `${pad}${renderValue(item, indent + 1, named)},`).join('\n')}\n${close}]`;
   }
   const entries = Object.entries(value);
+  if (entries.length === 0) return '{}';
   const key = (entry) => (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(entry) ? entry : literal(entry));
   const inline = `{ ${entries.map(([entry, item]) => `${key(entry)}: ${renderValue(item, indent + 1, named)}`).join(', ')} }`;
   if (entries.every(([, item]) => scalar(item)) && inline.length + indent * 2 <= 120) return inline;
@@ -902,6 +935,8 @@ function renderProfiles({ providers }) {
     for (const record of Object.values(model.evidence)) cite(record);
     cite(model.context.evidence);
   }
+  const nativeWeb = routes.filter((route) => route.nativeWeb !== null);
+  for (const { nativeWeb: { search, read } } of nativeWeb) for (const tool of [search, read]) if (tool !== null) cite(tool.evidence);
   return [
     ...HEADER('The route and model profiles the adapter reads.'),
     '',
@@ -909,6 +944,7 @@ function renderProfiles({ providers }) {
     "import type { ProviderRouteProfile } from './deepseek-adapter.js';",
     "import type { FamilyDispositions, RouteDispositions } from './family-dispositions.js';",
     "import type { CapabilityEvidence, ProviderModelProfile, RequestShape } from './model-profile.js';",
+    "import type { NativeWebDeclaration } from './web-access.js';",
     '',
     '/* Every evidence record the documents cite, written once. */',
     ...[...named].map(([text, name]) => `const ${name}: CapabilityEvidence = ${renderValue(JSON.parse(text), 0)};`),
@@ -922,6 +958,11 @@ function renderProfiles({ providers }) {
     'export const GENERATED_MODEL_PROFILES: ReadonlyArray<ProviderModelProfile> = [',
     ...models.map((model) => `  ${renderValue(model, 1, named)},`),
     '];',
+    '',
+    '/** The provider\'s own web search and page reading, by route (ADR 0110). A route that is absent declares neither. */',
+    'export const GENERATED_NATIVE_WEB: Readonly<Partial<Record<ConfiguredRouteId, NativeWebDeclaration>>> = {',
+    ...nativeWeb.map((route) => `  ${literal(route.profile.route)}: ${renderValue(route.nativeWeb, 1, named)},`),
+    '};',
     '',
     '/** What the adapter implements for each protocol family (Issue #1180): `supported` or `unsupported`, per aspect. */',
     `export const GENERATED_FAMILY_DISPOSITIONS: Readonly<Record<RequestShape, FamilyDispositions>> = ${renderValue(FAMILY_DISPOSITIONS, 0)};`,
@@ -1049,6 +1090,28 @@ function renderFamilyDispositions() {
   ];
 }
 
+const COMBINATION_TEXT = Object.freeze({ 'same-request': 'in the same request', 'separate-request': 'in its own request', unverified: 'in its own request (combination unverified)' });
+
+/** The support page's account of native web tools (ADR 0110): what a declaration means, and which routes have one. */
+function renderNativeWebSupport(providers) {
+  const declared = providers.flatMap((provider) => provider.routes).filter((route) => route.nativeWeb !== null);
+  const line = (route, kind) => {
+    const tool = route.nativeWeb[kind];
+    if (tool === null) return `| \`${route.profile.route}\` | ${kind} | none declared | | | |`;
+    return `| \`${route.profile.route}\` | ${kind} | \`${JSON.stringify(tool.definition)}\` | ${tool.models.map((model) => `\`${model}\``).join(', ')} | ${COMBINATION_TEXT[tool.withFunctionTools]} | ${tool.evidence.kind === 'live-test-item' ? 'live item' : `documented ${tool.evidence.readOn}, not tested live`} |`;
+  };
+  return [
+    '## Native web tools',
+    '',
+    'The search and page-reading tools a provider runs itself, under [ADR 0110](../adr/0110-use-the-model-s-own-web-search-and-page-reading-first.md). Search and reading are declared apart, for one route and exact model ids. Any other model or route, every OpenCode gateway route among them, counts as having neither. A declaration activates nothing: the protocol families still report `providerTools` as unsupported, and current Runs keep the search path described under [Search backends](#search-backends) until a production policy successor admits these tools.',
+    '',
+    '| Route | Tool | Definition | Models | Beside AI7 function tools | Evidence |',
+    '| --- | --- | --- | --- | --- | --- |',
+    ...declared.flatMap((route) => [line(route, 'search'), line(route, 'read')]),
+    '',
+  ];
+}
+
 /** One route's per-model disposition for one aspect, as the support page states it. */
 function dispositionText(route, aspect) {
   if (FAMILY_DISPOSITIONS[route.requestShape][aspect] === 'unsupported') return 'unsupported';
@@ -1079,6 +1142,7 @@ function renderSupport({ providers, recordedEvidence, searchBackends = [] }) {
     'Optional model-specific capabilities a document does not declare remain unknown. A context size is the one the vendor page states, in tokens (an input limit where the page states one separately; a page\'s "1M" is read as 1,000,000), and `none` where no page read states one.',
     '',
     ...renderFamilyDispositions(),
+    ...renderNativeWebSupport(providers),
   ];
   for (const provider of providers) {
     lines.push(`## ${provider.displayName}`, '');

@@ -22,6 +22,12 @@
       "readOn": "2026-09-10",
       "note": "Server-side in the Responses API — `\"tools\": [{\"type\": \"web_search\"}]` — with `url_citation` annotations and a `sources` list; the models page lists Web search in every flagship's tools row (ADR 0080 §3)."
     },
+    "openai-native-search": {
+      "kind": "vendor-documentation",
+      "source": "https://developers.openai.com/api/docs/guides/tools-web-search ; https://developers.openai.com/api/docs/guides/function-calling ; https://developers.openai.com/api/docs/models (each listed model's own page)",
+      "readOn": "2026-12-12",
+      "note": "Responses `tools: [{\"type\": \"web_search\"}]`; each listed model page marks Web search Supported. A `web_search_call` may search, open a page or find text in one, and the answer carries `url_citation` annotations. There is no separate tool for reading a given address, so page reading is not declared. Functions may be declared beside built-in tools, though one parallel batch never mixes them. Structured output beside it is not stated. Each search action is billed per call beside its tokens."
+    },
     "unverified": {
       "kind": "unverified"
     }
@@ -45,6 +51,15 @@
         "webSearchTool": {
           "value": "provider-tool",
           "evidence": "openai-web-search-tool"
+        }
+      },
+      "nativeWeb": {
+        "search": {
+          "definition": { "type": "web_search" },
+          "models": ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"],
+          "evidence": "openai-native-search",
+          "withFunctionTools": "same-request",
+          "withStructuredOutput": "unverified"
         }
       },
       "note": "Buffered text only with max_output_tokens 8192. The explicit synthetic connection test narrows this to 512; neither probe nor saved credential proves tools or native streaming.",

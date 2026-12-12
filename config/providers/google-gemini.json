@@ -34,6 +34,18 @@
       "readOn": "2026-10-31",
       "note": "Each model page states Supported data types Output `Text` (1,048,576 input / 65,536 output tokens). The generateContent reference states `POST https://generativelanguage.googleapis.com/v1beta/{model=models/*}:generateContent` (not marked deprecated), `Candidate.content` \"Generated content returned from the model\", `Content.parts` \"Ordered Parts that constitute a single message\" and `Part.text` \"Inline text\". It names `usageMetadata.thoughtsTokenCount` but not whether `candidatesTokenCount` includes it, so usage attribution stays undeclared. Documentation is not per-account availability or live proof."
     },
+    "gemini-native-search": {
+      "kind": "vendor-documentation",
+      "source": "https://aistudio.google.com/docs/google-search?generate-content=true ; https://aistudio.google.com/docs/tool-combination?generate-content=true ; https://aistudio.google.com/docs/structured-output?generate-content=true",
+      "readOn": "2026-12-12",
+      "note": "Grounding with Google Search on `:generateContent`: `tools: [{\"google_search\": {}}]`. The supported-model table lists the Gemini 4 and Gemini 3 models and omits `gemini-2.5-pro`. Gemini 4 and 3 combine it with custom functions (preview; the request sets `include_server_side_tool_invocations`) and with structured output (preview). Sources come back in `groundingMetadata`, and a surface that shows the answer shows its `searchEntryPoint` Search Suggestions under the vendor terms. 5,000 searches a month free, then $14 per 1,000; every query the model runs is billed, and the response states no billed count."
+    },
+    "gemini-native-read": {
+      "kind": "vendor-documentation",
+      "source": "https://aistudio.google.com/docs/url-context?generate-content=true ; https://aistudio.google.com/docs/tool-combination?generate-content=true ; https://aistudio.google.com/docs/structured-output?generate-content=true",
+      "readOn": "2026-12-12",
+      "note": "URL context on `:generateContent`: `tools: [{\"url_context\": {}}]`, usable beside `google_search`. It reads only the addresses given in the prompt, at most 20 per request and 34 MB each, and not the links inside them. The response names each address with a retrieval status and does not return the page text. Billed as input tokens. The supported-model table omits `gemini-2.5-pro`."
+    },
     "unverified": { "kind": "unverified" }
   },
   "routes": [
@@ -50,6 +62,25 @@
       "sessionHeader": false,
       "sessionHeaderEvidence": "unverified",
       "maxOutputTokens": null,
+      "nativeWeb": {
+        "search": {
+          "definition": { "google_search": {} },
+          "models": ["gemini-4-carbon", "gemini-4-argon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview", "gemini-3.1-flash-lite", "gemini-3-flash-preview"],
+          "evidence": "gemini-native-search",
+          "withFunctionTools": "same-request",
+          "withStructuredOutput": "same-request"
+        },
+        "read": {
+          "definition": { "url_context": {} },
+          "models": ["gemini-4-carbon", "gemini-4-argon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview", "gemini-3.1-flash-lite", "gemini-3-flash-preview"],
+          "evidence": "gemini-native-read",
+          "withFunctionTools": "same-request",
+          "withStructuredOutput": "same-request",
+          "addresses": "conversation",
+          "maxAddresses": 20
+        },
+        "searchWithRead": "same-request"
+      },
       "note": "The endpoint is the models collection: the shape addresses the model in the path and appends `:generateContent`. `generationConfig` is optional, so the route names no cap and sends no such key.",
       "models": [
         {
@@ -65,7 +96,7 @@
             "readOn": "2026-11-14"
           },
           "displayName": "Gemini 3.8 Flash",
-          "capabilities": { "requestShape": { "value": "google-generate-content", "evidence": "gemini-models-page" }, "answerChannel": { "value": "candidate-parts-text", "evidence": "gemini-text-answer-docs" } },
+          "capabilities": { "webSearchTool": { "value": "provider-tool", "evidence": "gemini-native-search" }, "requestShape": { "value": "google-generate-content", "evidence": "gemini-models-page" }, "answerChannel": { "value": "candidate-parts-text", "evidence": "gemini-text-answer-docs" } },
           "context": { "tokens": 1048576, "evidence": "gemini-models-page" }
         },
         {
@@ -81,7 +112,7 @@
             "readOn": "2026-11-14"
           },
           "displayName": "Gemini 3.1 Pro Preview",
-          "capabilities": { "requestShape": { "value": "google-generate-content", "evidence": "gemini-models-page" }, "answerChannel": { "value": "candidate-parts-text", "evidence": "gemini-text-answer-docs" } },
+          "capabilities": { "webSearchTool": { "value": "provider-tool", "evidence": "gemini-native-search" }, "requestShape": { "value": "google-generate-content", "evidence": "gemini-models-page" }, "answerChannel": { "value": "candidate-parts-text", "evidence": "gemini-text-answer-docs" } },
           "context": { "tokens": 1048576, "evidence": "gemini-models-page" }
         },
         {
@@ -104,6 +135,7 @@
         {
           "modelId": "gemini-4-argon",
           "displayName": "Gemini 4 Argon",
+          "capabilities": { "webSearchTool": { "value": "provider-tool", "evidence": "gemini-native-search" } },
           "context": { "tokens": null, "evidence": "unverified" },
           "reasoning": { "control": "google-generate-content", "efforts": ["low", "medium", "high"], "source": "https://aistudio.google.com/docs/thinking?generate-content=true", "readOn": "2026-11-24" },
           "note": "Gemini API model discovery listed this generateContent model for the test account on 2026-11-24 (ADR 0108)."
@@ -111,6 +143,7 @@
         {
           "modelId": "gemini-4-hydrogen",
           "displayName": "Gemini 4 Hydrogen",
+          "capabilities": { "webSearchTool": { "value": "provider-tool", "evidence": "gemini-native-search" } },
           "context": { "tokens": null, "evidence": "unverified" },
           "reasoning": { "control": "google-generate-content", "efforts": ["low", "medium", "high", "xhigh"], "source": "https://aistudio.google.com/docs/thinking?generate-content=true", "readOn": "2026-11-24" },
           "note": "Gemini API model discovery listed this generateContent model for the test account on 2026-11-24 (ADR 0108)."
@@ -121,8 +154,8 @@
   "openQuestions": [
     "The limit reading is not established: no page read states the shape of this endpoint's rate-limit or account-limit response, so a 429 is read as a retryable rate limit (`rate-limit-retryable`, `unverified`) until a page or a named live item says otherwise.",
     "A shape discrepancy, recorded rather than resolved (ADR 0080 §3): the pages read on 2026-09-10 describe an Interactions-style API (`https://generativelanguage.googleapis.com/v1beta/interactions`, `response_format`, typed `steps`), while the implemented `google-generate-content` shape assembles the older `:generateContent` request, which the vendor documentation no longer states. This document binds nothing until a shape review establishes which API the endpoint serves today, and no Gemini binding carries a web-search-enabled rule before it.",
-    "Read again on 2026-10-31 (Issue #1225): https://ai.google.dev/api/generate-content states `POST https://generativelanguage.googleapis.com/v1beta/{model=models/*}:generateContent`, not marked deprecated, and its response's `candidates[].content.parts[].text`; the text answer is declared on that reading. The Interactions-style shape question above stays recorded for tools, structured output and search.",
-    "Grounding with Google Search (`google_search`) is documented on the Interactions-style pages; it is declared absent here because the shape it is documented on is not the one this route speaks."
+    "Read again on 2026-10-31 (Issue #1225): https://ai.google.dev/api/generate-content states `POST https://generativelanguage.googleapis.com/v1beta/{model=models/*}:generateContent`, not marked deprecated, and its response's `candidates[].content.parts[].text`; the text answer is declared on that reading. The Interactions-style shape question above stays recorded for structured output.",
+    "Read again on 2026-12-12 (Issue #1771): the `generate-content` form of the Google Search and URL context pages documents both tools on this route's `:generateContent` shape, so they are declared. No live item has exercised either one."
   ],
   "recommendedModels": {
     "pro": ["gemini-3.1-pro-preview", "gemini-2.5-pro"],

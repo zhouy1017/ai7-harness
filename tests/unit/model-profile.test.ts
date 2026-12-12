@@ -46,9 +46,9 @@ describe('model capability profiles: toolCalling and webSearchTool (ADR 0080 §2
   });
 
   it('declares webSearchTool: provider-tool only where a vendor page documents a search tool on the shape the route speaks', () => {
-    // ADR 0080 §2 names the provider tools; §3 records each reading. DeepSeek official, both OpenCode
-    // gateways, Qwen (a request parameter, not a tool), MiniMax (no tool on chat completions) and Gemini
-    // (documented on a shape this route does not speak) declare none.
+    // ADR 0080 §2 names the provider tools; §3 records each reading, and ADR 0110's readings of 2026-12-12 add
+    // `deepseek-flash` and the listed Gemini models. Both OpenCode gateways, Qwen (a request parameter, not a tool)
+    // and MiniMax (no tool on chat completions) declare none.
     const searching = new Set<string>();
     for (const profile of Object.values(PROVIDER_MODEL_PROFILES)) {
       if (profile.capabilities.webSearchTool !== 'provider-tool') continue;
@@ -61,7 +61,9 @@ describe('model capability profiles: toolCalling and webSearchTool (ADR 0080 §2
     expect(PROVIDER_MODEL_PROFILES['moonshot-kimi/kimi-k2.7-code']!.capabilities.webSearchTool).toBe('none');
     expect(PROVIDER_MODEL_PROFILES['moonshot-kimi/kimi-k2.7-code']!.evidence.webSearchTool).toEqual({ kind: 'unverified' });
     expect([...searching].sort()).toEqual([
-      'anthropic-claude', 'baidu-qianfan', 'moonshot-kimi', 'openai-platform', 'tencent-hunyuan', 'xiaomi-mimo', 'zhipu-glm',
+      'anthropic-claude', 'baidu-qianfan', 'deepseek-open-platform', 'google-gemini', 'moonshot-kimi', 'openai-platform', 'tencent-hunyuan', 'xiaomi-mimo', 'zhipu-glm',
     ]);
+    expect(PROVIDER_MODEL_PROFILES['deepseek-open-platform/deepseek-v4-pro']!.capabilities.webSearchTool).toBe('none');
+    expect(PROVIDER_MODEL_PROFILES['google-gemini/gemini-2.5-pro']!.capabilities.webSearchTool).toBe('none');
   });
 });

@@ -22,6 +22,8 @@ ADR 0089's Go DeepSeek target remains the current implemented baseline rather th
 
 ## 2. Research engines remain evidence producers
 
+Later precedence: [ADR 0110](0110-use-the-model-s-own-web-search-and-page-reading-first.md) decides when a task reaches these saved search services. A failed native search reaches one only at the editor's word.
+
 Adopt DeepSeek WebSearch/WebFetch and Bocha as intended peer research backends with a default-source setting and an optional admitted fallback chain. F-02 must first establish current primary protocol, endpoint, authentication, availability and credential-reuse evidence, using the current official [Search](https://api-docs.deepseek.com/api/search/), [Fetch](https://api-docs.deepseek.com/api/fetch/) and [Search/Fetch guide](https://api-docs.deepseek.com/guides/search/) as protocol inputs. The Commander’s 2026-10-22 primary-source reading identifies those direct APIs, unlike the older Messages-tool measurement. Implementation must verify the exact current contract and non-token call billing; this ADR supplies no live integration evidence and makes no Bocha free-tier claim. A missing capability stays unavailable with a disclosed reason.
 
 Search/fetch runs through existing research capabilities. Freeze backend identity and any eligible fallback candidates in the exact execution plan/binding; record which backend served each result. A change outside that envelope needs renewed authorization. Reuse an existing credential only through the broker and an admitted slot mapping. Keep citation-bound fetching, snapshot provenance, retained-source identity, freshness, assurance and conflict handling. A model answer or accepted wording remains no factual evidence. CI and the Gate stay provider-free.
