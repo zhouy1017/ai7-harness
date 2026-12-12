@@ -1,5 +1,5 @@
 import { posix } from 'node:path';
-import type { ImportedSkillFile } from '../shared/protocol.js';
+import type { ImportedSkillFile, SkillCompatibilityVerdict } from '../shared/protocol.js';
 import { canonicalJson, sha256Hex } from './analysis/canonical.js';
 import { type SkillOrigin, hasExecutableBytes, isCodePath, isSkillFile, MAX_SKILL_DECLARATION_CHARACTERS } from './imported-skills.js';
 
@@ -12,8 +12,7 @@ import { type SkillOrigin, hasExecutableBytes, isCodePath, isSkillFile, MAX_SKIL
  */
 export const SKILL_TEXT_CONTRACT = 'ai7.skill-text/2';
 
-/** Only `compatible` and `partial` may be opted in to; the other three name why not. */
-export type SkillCompatibilityVerdict = 'compatible' | 'partial' | 'needs-adaptation' | 'missing-core' | 'rejected';
+export type { SkillCompatibilityVerdict } from '../shared/protocol.js';
 
 export interface SkillFinding {
   readonly code:

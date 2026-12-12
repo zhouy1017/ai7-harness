@@ -1,0 +1,38 @@
+import { ipcMain } from 'electron';
+import { setTimeout as delay } from 'node:timers/promises';
+import { IPC_CHANNELS, type SkillLibraryCommand, type WireServiceOperationMap } from '../shared/protocol.js';
+import type { registerKnowledgeBaseHandlers } from './knowledge-base-handlers.js';
+import { envelope, requireDesktop } from './handler-guards.js';
+
+const POLL_MS = 200;
+/** What writes, or ends in a write. The rest are reads, and a cancellation must not wait behind another effect. */
+const EFFECTS: ReadonlySet<string> = new Set(['opt-in', 'withdraw', 'github-install']);
+
+/**
+ * Issue #1772 (K4c): one channel for the Skill library. The service reads GitHub beside its request lane, so main asks again until it
+ * has the answer, and gives every other request its turn in between. What an installation writes is written in its last turn.
+ */
+export function registerSkillLibraryHandlers(context: Parameters<typeof registerKnowledgeBaseHandlers>[0]): void {
+  const { requireSender, requireAuthority, serializeEffect, service } = context;
+  type Operation = WireServiceOperationMap['skillLibrary'];
+  ipcMain.handle(IPC_CHANNELS.skillLibrary, (event, command: SkillLibraryCommand) => envelope(async () => {
+    requireSender(event);
+    requireDesktop(command !== null && typeof command === 'object' && typeof command.action === 'string');
+    const ask = (input: Operation['input']): Promise<Operation['output']> => {
+      const call = async (): Promise<Operation['output']> => { requireAuthority(); return service.call('skillLibrary', input); };
+      return EFFECTS.has(command.action) ? serializeEffect(call) : call();
+    };
+    let answer = await ask(command);
+    while ('status' in answer && answer.status === 'working') {
+      const { workId } = answer;
+      await delay(POLL_MS);
+      try { answer = await ask({ action: 'github-wait', workId }); }
+      catch (error) {
+        // Main may no longer act for the editor: nothing is left reading, and nothing can be written.
+        void service.call('skillLibrary', { action: 'cancel', workId }).catch(() => undefined);
+        throw error;
+      }
+    }
+    return answer;
+  }));
+}

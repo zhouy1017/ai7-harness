@@ -9,11 +9,13 @@ import type { TaskLaunchPreviewInput, TaskLaunchPreviewProjection, ReviewExecuti
 export function previewTaskLaunch(store: EditorialStore, input: TaskLaunchPreviewInput, policy: LaunchPolicyProjection,
   title: (bookId: string) => string, review: (input: ReviewExecutionLaunchInput) => TaskLaunchPreviewProjection, work: TaskWorkReader): TaskLaunchPreviewProjection {
   const preview: NonNullable<TaskLaunchContext['preview']> = (ledger, task, describe) => ledger.previewLaunch(task,
-    'planEdits' in input.launch.input ? input.launch.input.planEdits : undefined, (projection, blocks) => {
+    'planEdits' in input.launch.input ? input.launch.input.planEdits : undefined, (projection, blocks, components) => {
+      const skills = input.launch.operation === 'launchBaselineAnalysis' ? input.launch.input.skills : undefined;
       const plan = describe === undefined ? baselineAnalysisPlan({ projection: projection as BaselineAnalysisProjection, bookTitle: title(input.bookId), blocks })
         : describe(projection, blocks, title(input.bookId));
-      throw new TaskLaunchPreview(work.previewRead(launchPreviewProjection(withLedgerRunControls(plan, projection as BaselineAnalysisProjection, blocks),
-        projection.coverageManifest!.units.length), ledger.definition.kind));
+      const shown = work.previewRead(launchPreviewProjection(withLedgerRunControls(plan, projection as BaselineAnalysisProjection, blocks), projection.coverageManifest!.units.length), ledger.definition.kind);
+      throw new TaskLaunchPreview(skills === undefined ? shown : { ...shown, skills: store.skillLibrary.previewTask(input.bookId, [{ categoryId: null, kind: ledger.definition.kind,
+        goal: projection.taskIntent!.goal, envelope: components['plan-envelope'], background: 'startWhen' in input.launch.input && input.launch.input.startWhen === 'idle' }], ledger.launch, skills) });
     }, 'relaunchOf' in input.launch.input && input.launch.input.relaunchOf?.cancelsFirst === true);
   const launch = input.launch;
   try {

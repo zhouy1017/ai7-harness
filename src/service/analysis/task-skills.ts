@@ -1,25 +1,24 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { LaunchPolicyProjection, OutboundDataCategoryId } from '../../shared/protocol.js';
+import type { LaunchPolicyProjection, OutboundDataCategoryId, TaskSkillChoices, TaskSkillsPreview } from '../../shared/protocol.js';
 import { ImportedSkillExecution, type SkillPin, type SkillTaskAuthority } from '../imported-skill-execution.js';
 import { ImportedSkillError, ImportedSkills, recordOf, requireSkill } from '../imported-skills.js';
-import { canonicalJson, sha256Hex } from './canonical.js';
+import { AnalysisError, canonicalJson, isRecord, sha256Hex } from './canonical.js';
 import { liveKindRule } from './live-kind-admission.js';
 import type { ExecutionPlanFacts, LaunchBinding } from './baseline-analysis-types.js';
 
 /** Supplied by the editor-facing authorization owner only. Model messages never enter this interface. */
-export interface EditorSkillChoices {
-  readonly requestedSkillIds: readonly string[];
-  readonly excludedSkillIds: readonly string[];
-  readonly references?: readonly { readonly skillId: string; readonly path: string }[];
-}
+export type EditorSkillChoices = TaskSkillChoices;
 const NONE: EditorSkillChoices = { requestedSkillIds: [], excludedSkillIds: [] };
 const CATEGORY = 'imported-skill-reference';
 const LIMIT = 8192;
 const MAX_SKILLS = 4;
+export const TASK_SKILL_LIMIT = { characters: LIMIT, skills: MAX_SKILLS } as const;
+type TaskFacts = SkillTaskAuthority & { readonly kind: string; readonly goal: string };
 interface Selection { readonly pin: SkillPin; readonly references: readonly string[] }
 interface FrozenSkills { readonly candidates: readonly SkillPin[]; readonly scope: LaunchBinding['operationalScope']; readonly choices: EditorSkillChoices; readonly selected: readonly Selection[]; readonly digest: string }
 
-function permitted(kind: string, scope: LaunchPolicyProjection['operationalScope'], policy?: LaunchPolicyProjection): boolean {
+/** Whether tasks of a kind may be given imported Skills at all under one launch policy. */
+export function taskSkillsPermitted(kind: string, scope: LaunchPolicyProjection['operationalScope'], policy?: LaunchPolicyProjection): boolean {
   if (kind !== 'baseline-manuscript-analysis' && !kind.startsWith('editorial-review/')) return false;
   if (scope === 'development-ci') return true; // local deterministic adapter only
   if (scope !== 'ordinary-production' || policy?.operationalScope !== scope) return false;
@@ -27,9 +26,19 @@ function permitted(kind: string, scope: LaunchPolicyProjection['operationalScope
   return rule?.modelRole === 'Main Editorial Role' && rule.outboundDataCategories.includes(CATEGORY);
 }
 
+/** The stock 错别字与规范用语 review of a whole book hands each unit to a child session, and a child is given no Skill (#1785). */
+const usesSubtasks = (plan: Readonly<Record<string, unknown>>): boolean => plan.compositionVersion === 3 || plan.compositionVersion === 4;
+export const WHOLE_BOOK_TYPOS_TAKES_NONE = '整书检查“错别字与规范用语”时不使用技能。';
+
+/** The tools a frozen plan gives its task; null for a plan that no task with a Skill can run under. */
+function planTools(plan: Readonly<Record<string, unknown>>): readonly string[] | null {
+  if (!plan.dispatchAllowed || usesSubtasks(plan)) return null;
+  return typeof plan.webToolsBackendDigest === 'string' ? ['websearch', 'webfetch'] : [];
+}
+
 // During authorization the Run and dispatch permission have just been inserted in the same transaction.
 // Afterwards only the active Run can open its pins. Tool access comes from the frozen composition.
-function resolve(db: DatabaseSync, taskId: string, choices: EditorSkillChoices, starting: boolean): (SkillTaskAuthority & { kind: string; goal: string }) | null {
+function resolve(db: DatabaseSync, taskId: string, choices: EditorSkillChoices, starting: boolean): TaskFacts | null {
   const row = db.prepare("SELECT t.book_id, t.kind, t.goal, p.canonical_json, p.sha256, " +
     "(SELECT state FROM analysis_run_states WHERE run_record_id=r.run_record_id ORDER BY sequence DESC LIMIT 1) state " +
     "FROM analysis_run_records r JOIN analysis_task_intents t USING(task_intent_id) JOIN analysis_run_authorizations a USING(authorization_id,task_intent_id) " +
@@ -37,10 +46,9 @@ function resolve(db: DatabaseSync, taskId: string, choices: EditorSkillChoices, 
     "WHERE r.run_record_id=? AND a.authority='standard-direct-dispatch' AND a.origin='standard-direct' AND a.start_when='now' " +
     "AND NOT EXISTS (SELECT 1 FROM analysis_task_outcomes WHERE run_record_id=r.run_record_id)").get(taskId);
   if (!row || (starting ? !db.isTransaction || row.state !== null : row.state !== 'executing' && row.state !== 'admitted')) return null;
-  const plan = recordOf(row);
-  if (!plan.dispatchAllowed || plan.compositionVersion === 3 || plan.compositionVersion === 4) return null;
-  const web = typeof plan.webToolsBackendDigest === 'string';
-  return { taskId, bookId: String(row.book_id), kind: String(row.kind), goal: String(row.goal), tools: web ? ['websearch', 'webfetch'] : [],
+  const tools = planTools(recordOf(row));
+  if (tools === null) return null;
+  return { taskId, bookId: String(row.book_id), kind: String(row.kind), goal: String(row.goal), tools,
     requestedSkillIds: choices.requestedSkillIds, excludedSkillIds: choices.excludedSkillIds };
 }
 
@@ -98,17 +106,30 @@ function compose(use: ImportedSkillExecution, selections: readonly Selection[]) 
   return { suffix, digest: sha256Hex(suffix), usage: resources.map(({ pin, files }) => ({ pin, files })) };
 }
 
-export function freezeTaskSkills(db: DatabaseSync, taskId: string, launch: LaunchBinding, choices = NONE): { importedSkills?: FrozenSkills } {
+function requestedOf(choices: EditorSkillChoices): ReadonlySet<string> {
   const requested = new Set(choices.requestedSkillIds);
   requireSkill(requested.size <= MAX_SKILLS && (choices.references?.length ?? 0) <= 16 &&
     (choices.references ?? []).every(({ skillId }) => requested.has(skillId)), 'SKILL_SELECTION_INVALID', '请核对所选技能和参考文件。');
+  return requested;
+}
+
+export function freezeTaskSkills(db: DatabaseSync, taskId: string, launch: LaunchBinding, choices = NONE): { importedSkills?: FrozenSkills } {
+  const requested = requestedOf(choices);
   if (!requested.size && !db.prepare("SELECT 1 FROM imported_skill_execution_events WHERE mode='automatic' LIMIT 1").get()) return {};
   const task = resolve(db, taskId, choices, true);
-  if (!task || !permitted(task.kind, launch.operationalScope, launch.policy)) {
+  if (!task || !taskSkillsPermitted(task.kind, launch.operationalScope, launch.policy)) {
     requireSkill(!requested.size, 'SKILL_TASK_NOT_AUTHORIZED', '本次任务不能使用技能。');
     return {};
   }
-  const use = new ImportedSkillExecution(db, new ImportedSkills(db), (id) => id === taskId ? resolve(db, id, choices, true) : null);
+  const { candidates, selected, composed } = selectTaskSkills(db, task, () => resolve(db, taskId, choices, true), choices);
+  return selected.length || candidates.length ? { importedSkills: { candidates, scope: launch.operationalScope, choices, selected, digest: composed.digest } } : {};
+}
+
+/** The one selection, for a Run being authorized and for a plan being shown: what the editor named, then what matches by itself, within one budget. */
+function selectTaskSkills(db: DatabaseSync, task: TaskFacts, live: () => TaskFacts | null, choices: EditorSkillChoices) {
+  const { taskId } = task;
+  const requested = requestedOf(choices);
+  const use = new ImportedSkillExecution(db, new ImportedSkills(db), (id) => id === taskId ? live() : null);
   const selected: Selection[] = [];
   const query = task.kind + ' ' + task.goal;
   const ranked = rankedSkills(use, taskId, query);
@@ -137,7 +158,53 @@ export function freezeTaskSkills(db: DatabaseSync, taskId: string, launch: Launc
   }
   // Pin a small reserve of eligible summaries for issues first encountered in a later unit.
   const candidates = selected.length === MAX_SKILLS ? [] : ranked.filter((entry) => !entry.score && !requested.has(entry.skillId)).map(({ pin }) => pin);
-  return selected.length || candidates.length ? { importedSkills: { candidates, scope: launch.operationalScope, choices, selected, digest: compose(use, selected).digest } } : {};
+  return { use, candidates, selected, composed: compose(use, selected) };
+}
+
+/** One part of a launch as its frozen or previewed plan states it. */
+export interface PlannedSkillTask { readonly categoryId: string | null; readonly kind: string; readonly goal: string; readonly envelope: unknown; readonly background: boolean }
+
+/** Whether this part may be given Skills: its kind, its launch, its plan, and that it starts in the foreground. */
+export function plannedTaskTakesSkills({ kind, envelope, background }: Omit<PlannedSkillTask, 'categoryId' | 'goal'>, launch: LaunchBinding): boolean {
+  return !background && taskSkillsPermitted(kind, launch.operationalScope, launch.policy) && isRecord(envelope) && planTools(envelope) !== null;
+}
+
+/**
+ * What the editor's choice comes to for every part of one launch, before anything of it is sent. A part that takes no Skills simply
+ * goes without; a requested Skill no part can take, and one that some part cannot use, is the launch's problem.
+ */
+export function previewTaskSkills(db: DatabaseSync, bookId: string, planned: readonly PlannedSkillTask[], launch: LaunchBinding, choices: EditorSkillChoices): TaskSkillsPreview {
+  const tasks: TaskSkillsPreview['tasks'][number][] = [];
+  let problem: TaskSkillsPreview['problem'] = null;
+  const attempt = (action: () => void): void => {
+    try { action(); } catch (error) {
+      if (!(error instanceof ImportedSkillError)) throw error;
+      problem ??= { code: error.code, message: error.message };
+    }
+  };
+  attempt(() => requireSkill(requestedOf(choices).size === 0 || planned.some((part) => plannedTaskTakesSkills(part, launch)), 'SKILL_TASK_NOT_AUTHORIZED',
+    planned.some(({ envelope }) => isRecord(envelope) && usesSubtasks(envelope)) ? `${WHOLE_BOOK_TYPOS_TAKES_NONE}请去掉所选技能，或加选其他类别。` : '本次任务不能使用技能。'));
+  for (const part of planned) {
+    const { categoryId, kind, goal, envelope } = part;
+    if (!plannedTaskTakesSkills(part, launch)) { tasks.push({ categoryId, usable: false, selected: [], characters: 0 }); continue; }
+    let shown: TaskSkillsPreview['tasks'][number] = { categoryId, usable: true, selected: [], characters: 0 };
+    attempt(() => {
+      const task: TaskFacts = { taskId: 'planned', bookId, kind, goal, tools: planTools(envelope as Record<string, unknown>)!, requestedSkillIds: choices.requestedSkillIds, excludedSkillIds: choices.excludedSkillIds };
+      const { use, selected, composed } = selectTaskSkills(db, task, () => task, choices);
+      shown = { categoryId, usable: true, characters: composed.suffix.length, selected: selected.map(({ pin, references }) => ({
+        skillId: pin.skillId, name: use.skills.revision(pin.revisionId).name, requested: choices.requestedSkillIds.includes(pin.skillId), references })) };
+    });
+    tasks.push(shown);
+  }
+  return { problem, tasks, limit: TASK_SKILL_LIMIT };
+}
+
+/** A refused Skill is the refusal of its task, in the words the editor reads: for the owners that know only a task's own errors. */
+export function asTaskRefusal<T>(action: () => T): T {
+  try { return action(); } catch (error) {
+    if (error instanceof ImportedSkillError) throw new AnalysisError(error.code, error.message);
+    throw error;
+  }
 }
 
 /** Reads the original selection even on resume. No selection means byte-identical legacy messages. */
@@ -148,7 +215,7 @@ export function openTaskSkills(db: DatabaseSync, facts: Pick<ExecutionPlanFacts,
   const use = new ImportedSkillExecution(db, new ImportedSkills(db), (id) => {
     if (id !== facts.runRecordId || policy.operationalScope !== frozen.scope) return null;
     const task = resolve(db, id, frozen.choices, false);
-    if (!task || task.bookId !== facts.bookId || !permitted(task.kind, policy.operationalScope, policy)) return null;
+    if (!task || task.bookId !== facts.bookId || !taskSkillsPermitted(task.kind, policy.operationalScope, policy)) return null;
     return { ...task, tools: facts.webToolsBackend ? task.tools : [] };
   });
   const read = () => compose(use, frozen.selected);

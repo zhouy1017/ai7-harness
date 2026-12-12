@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { ImportedSkillRevisionProjection } from '../shared/protocol.js';
+import type { ImportedSkillRevisionProjection, SkillUseMode, SkillUseScope, SkillUseStatus } from '../shared/protocol.js';
 import { canonicalJson, canonicalRecord, isRecord, sha256Hex, UUID_PATTERN } from './analysis/canonical.js';
 import {
   assessSkillText, SKILL_TEXT_CONTRACT, skillInstructions, skillReferenceText, type SkillCompatibility, type SkillTextFile, type SkillToolNeed,
@@ -20,19 +20,8 @@ import { ImportedSkillError, isSkillFile, recordOf, requireSkill, textsOf, type 
 const EVENT = 'ai7.imported-skill-execution/1';
 const MAX_SCOPE_BOOKS = 500;
 
-export type SkillUseMode = 'automatic' | 'manual';
-export type SkillUseScope = { readonly kind: 'all-books' } | { readonly kind: 'books'; readonly bookIds: readonly string[] };
-/** `revision-changed` and `revalidation-required` are opt-ins the Skill has moved past: new tasks do not use them. */
-export type SkillUseState = 'never' | 'active' | 'withdrawn' | 'revision-changed' | 'revalidation-required';
+export type { SkillUseMode, SkillUseScope, SkillUseState, SkillUseStatus } from '../shared/protocol.js';
 
-export interface SkillUseStatus {
-  readonly skillId: string;
-  readonly state: SkillUseState;
-  readonly revisionId: string | null;
-  readonly mode: SkillUseMode | null;
-  readonly scope: SkillUseScope | null;
-  readonly recordedAt: string | null;
-}
 export interface SkillUsePreview {
   readonly skillId: string;
   readonly revisionId: string;

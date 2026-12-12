@@ -1,4 +1,5 @@
 import { standardTableInputs } from './standard-tables/schemas.js';
+import { skillLibraryInput, validTaskSkillChoices } from './skill-library/schemas.js';
 import { isLearningFoundationOperation } from '../shared/protocol/learning.js';
 import { validBookFindingsFilters } from './book-findings.js';
 import { EVIDENCE_ASSURANCE_LEVELS } from '../shared/protocol/factual-verification.js';
@@ -477,7 +478,9 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
     case 'launchReadersReport':
     case 'launchEvaluationRewrite': {
       if (!isRecord(value.input)) throw new ProtocolError(tentativeId);
-      const { clientCommandId, executionConfig, rememberedChoice, planEdits, startWhen, relaunchOf, redoOf, ...task } = value.input;
+      const { clientCommandId, executionConfig, rememberedChoice, planEdits, startWhen, relaunchOf, redoOf, ...rest } = value.input;
+      const { skills, ...task } = op === 'launchBaselineAnalysis' ? rest : { ...rest, skills: undefined };
+      if (op === 'launchBaselineAnalysis' ? !validTaskSkillChoices(skills) : Object.hasOwn(rest, 'skills')) throw new ProtocolError(tentativeId);
       if (relaunchOf !== undefined && !validTaskRelaunchSource(relaunchOf) || redoOf !== undefined && redoOf !== null && !validUuid(redoOf)) throw new ProtocolError(tentativeId);
       if (startWhen !== undefined && startWhen !== 'now' && startWhen !== 'idle' && startWhen !== 'when-online') throw new ProtocolError(tentativeId);
       if (planEdits !== undefined && (!isRecord(planEdits) ||
@@ -1051,6 +1054,9 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
     case 'deleteStandardTable':
     case 'restorePreinstalledStandardTables':
       if (!standardTableInputs[value.op as keyof typeof standardTableInputs].safeParse(value.input).success) throw new ProtocolError(tentativeId);
+      break;
+    case 'skillLibrary':
+      if (!skillLibraryInput.safeParse(value.input).success) throw new ProtocolError(tentativeId);
       break;
     case 'inspectReviewGuidelines': {
       const input = requireInputWithOptional(value.input, [], ['page'], tentativeId);
@@ -1882,7 +1888,8 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
     case 'launchReviewRun':
     case 'prepareReviewRun': {
       // A sheet pre-filled from a Captured Procedure (Issue #65, S30) names the exact version and digest it was filled from.
-      const input = requireInputWithOptional(value.input, ['bookId', 'categoryIds', 'scope'], ['capturedProcedure', 'procedureDefinition', 'materialIds', 'seriesId', 'localCheck', 'decisionId', ...(value.op === 'launchReviewRun' ? ['clientCommandId', 'executionConfig', 'rememberedChoice', 'evidenceAssuranceLevel', 'startWhen', 'relaunchOf', 'planEdits'] : [])], tentativeId);
+      const input = requireInputWithOptional(value.input, ['bookId', 'categoryIds', 'scope'], ['capturedProcedure', 'procedureDefinition', 'materialIds', 'seriesId', 'localCheck', 'decisionId', ...(value.op === 'launchReviewRun' ? ['clientCommandId', 'executionConfig', 'rememberedChoice', 'evidenceAssuranceLevel', 'startWhen', 'relaunchOf', 'planEdits', 'skills'] : [])], tentativeId);
+      if (!validTaskSkillChoices(input.skills)) throw new ProtocolError(tentativeId);
       if (input.relaunchOf !== undefined && !validTaskRelaunchSource(input.relaunchOf)) throw new ProtocolError(tentativeId);
       if (input.rememberedChoice !== undefined && typeof input.rememberedChoice !== 'boolean') throw new ProtocolError(tentativeId);
       if (input.decisionId !== undefined && (!validUuid(input.decisionId) || !Array.isArray(input.categoryIds) || input.categoryIds.length !== 1 || input.categoryIds[0] !== 'factual-review')) throw new ProtocolError(tentativeId);

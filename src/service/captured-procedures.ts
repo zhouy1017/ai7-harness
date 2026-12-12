@@ -59,6 +59,7 @@ import { graphemeCount } from './analysis/factual-review-contract.js';
 import type { ReviewCategoryConfiguration, ReviewCategoryConfigurationEntry } from './review/category-configuration.js';
 import { ImportedSkills, type AcquiredSkillPackage, acquireSkillPackage, ImportedSkillError, SkillAcquisitions } from './imported-skills.js';
 import { StoreError, requireStore, UUID_PATTERN as StoreUUID_PATTERN, sha256, canonicalJson as storeCanonicalJson } from './store-records.js';
+import type { SkillLibraryHost } from './skill-library/library.js';
 import { ImportedSkillUpdates } from './imported-skill-updates.js';
 import { type RecommendationReading, recommendProcedures as rankProcedureRecommendations } from './procedure-recommendation.js';
 import { procedureOffersSeries } from './review/series-consistency.js';
@@ -1205,6 +1206,11 @@ export async function importSkillPackage(host: CapturedProcedureStoreHost, input
     const acquisition = new ImportedSkills(host.authority).disclose(acquired, host.skillAcquisitions.stage(acquired));
     return { acquisition, revision: null };
   });
+}
+
+/** The Skill library (#1772) inside the store's own boundary: open, and with every refusal in the store's error. */
+export function skillLibraryHost(host: CapturedProcedureStoreHost, launch: SkillLibraryHost['launch']): SkillLibraryHost {
+  return { get authority() { return host.authority; }, launch, call: (operation) => { host.assertAvailable(); return procedureCall(host, operation); } };
 }
 
 export function inspectImportedSkills(host: CapturedProcedureStoreHost, revisionId: string | null, before: string | null): ImportedSkillsProjection {
