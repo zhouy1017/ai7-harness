@@ -10,11 +10,12 @@ import { canonicalRecord } from '../../src/service/analysis/canonical.js';
 import { transact } from '../../src/service/analysis/run-state.js';
 import { BackgroundLearning } from '../../src/service/learning/background-operations.js';
 import { EditorialLearningLedger } from '../../src/service/learning/ledger.js';
+import { instruction } from '../../src/service/learning/synthesis-sources.js';
 import { recordSupervisionMaterial } from '../../src/service/learning/material-sources.js';
 import type { LearningSupervisionDirective } from '../../src/shared/protocol.js';
 import type { EditorialLearningStoreHost } from '../../src/service/house-review-preference.js';
 import { assess, inspectMemory, sameRule, sourceGuard } from '../../src/service/learning/governance.js';
-import { synthesize, startSynthesis, checkedPacket, publishSynthesis, explicitHouse, fitBatch } from '../../src/service/learning/synthesis.js';
+import { synthesize, startSynthesis, checkedPacket, publishSynthesis, explicitHouse, fitBatch, permitsHouse } from '../../src/service/learning/synthesis.js';
 import { FINDING_TASK } from '../../src/service/review/finding-contract.js';
 
 it('uses the original review model under v38 and still checks the finding immediately before a tool-free send', async () => {
@@ -91,6 +92,23 @@ it('refuses embedded original fragments, shifted applicability and a negated Hou
   expect(sameRule(rule, {...rule, exceptions:['其他']})).toBe(false);
   expect(explicitHouse('以后只限本书，不要用于所有书')).toBe(false);
   expect(explicitHouse('以后全社统一使用')).toBe(true);
+});
+
+it.each([
+  ['以后全社统一检查错别字', true],
+  ['以后全社按类别区分标点', true],
+  ['全社以后不要混用全角与半角标点', true],
+  ['以后只限本书，不要用于所有书', false],
+  ['以后把“全社”一词换成别的说法', false],
+  ['以后全社这个词用引号', false],
+  ['以后全社统一检查吗？', false],
+  ['全社以后看情况再说', false],
+] as const)('requires affirmative House scope for words and the exact marked turn, %s', (words, allowed) => {
+  const oral = instruction(words, {kind:'finding-turn',id:'t',sha256:'a'.repeat(64)}, 'editor-question');
+  const button = { kind:'button', target:{kind:'turn',turnId:'t'} } as const;
+  expect(oral !== null && permitsHouse({house:true, explicit:oral, words})).toBe(allowed);
+  expect(permitsHouse({house:true,explicit:button,words})).toBe(allowed);
+  expect(permitsHouse({house:false,explicit:button,words})).toBe(false);
 });
 
 it('holds oversize events intact and splits an aggregate at event boundaries', () => {

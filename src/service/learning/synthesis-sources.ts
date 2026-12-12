@@ -31,10 +31,10 @@ export function eligibleEvent(host: Host, ref: LearningEventVersionReference) {
   return { event, version, house: standing.admission.scope === 'house' && version.admission.scope === 'house' };
 }
 
-function instruction(text: string, source: LearningOriginalReference, field: 'editor-question' | 'editor-reason'): LearningExplicitIntent | null {
+export function instruction(text: string, source: LearningOriginalReference, field: 'editor-question' | 'editor-reason'): LearningExplicitIntent | null {
   // Only complete, affirmative editor instructions. Preserve the exact range in the immutable original.
-  if (!/^(?:请)?(?:以后|今后|往后|始终|一律|每次|本书以后|全社以后|所有书都|always\b)/iu.test(text.trim()) ||
-    /[?？“”"‘’]|是否|如果|假如|这次|可能|能否|建议吗|不要记|不用记|取消|例如/u.test(text)) return null;
+  if (!/^(?:请)?(?:以后|今后|往后|始终|一律|每次|本书以后|全社(?:以后|今后|一律|统一)|所有书都|always\b)/iu.test(text.trim()) ||
+    /[?？]|是否|如果|假如|这次|可能|能否|建议吗|不要记|不用记|取消|例如|也许|看情况|酌情/u.test(text)) return null;
   return { kind: 'editor-words', source, field, fromGrapheme: 0, toGrapheme: graphemesOf(text).length };
 }
 
