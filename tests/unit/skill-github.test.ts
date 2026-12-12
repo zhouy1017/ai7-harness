@@ -99,7 +99,7 @@ describe('public GitHub skill acquisition', () => {
     reader.tree.mockResolvedValueOnce({ truncated: true, entries: [] })
       .mockResolvedValueOnce({ truncated: false, entries })
       .mockResolvedValueOnce({ truncated: false, entries: [{ ...entries[0]!, size: MAX_SKILL_PACKAGE_BYTES + 1 }] });
-    for (let i = 0; i < 3; i++) expect(await discoverGitHubSkills(repo, reader)).toEqual({ status: 'limit' });
+    for (let i = 0; i < 3; i++) expect(await discoverGitHubSkills(repo, reader)).toMatchObject({ status: 'limit' });
     expect(reader.file).not.toHaveBeenCalled();
   });
 
@@ -107,14 +107,32 @@ describe('public GitHub skill acquisition', () => {
     for (const path of ['../x.md', '%2e%2e/x.txt', '/x.txt', 'NUL.md', 'x.key.txt', 'test.js', 'two/file.json', 'file://x.txt']) {
       const reader = transport('main', { ...fixture, 'SKILL.md': manifest + '[x](' + path + ')' });
       const list = await catalog(reader, repo + '/blob/main/SKILL.md');
-      expect(await list.acquire('')).toEqual({ status: 'unsupported' });
+      expect(await list.acquire('')).toEqual({ status: 'unsupported', path });
       expect(reader.file).toHaveBeenCalledTimes(1);
     }
     const links = Array.from({ length: MAX_SKILL_FILES }, (_, n) => '[x](' + n + '.md)').join('');
     const reader = transport('', { 'SKILL.md': manifest + links });
     for (let i = 0; i < MAX_SKILL_FILES; i++) reader.entries.push({ path: i + '.md', mode: '100644', size: 1 });
-    expect(await (await catalog(reader)).acquire('')).toEqual({ status: 'limit' });
+    expect(await (await catalog(reader)).acquire('')).toMatchObject({ status: 'limit' });
     expect(reader.file).toHaveBeenCalledTimes(1);
+  });
+
+  it('names what the text leads to and the package lacks, without downloading it', async () => {
+    const reader = transport('', {
+      'SKILL.md': manifest + '[guide](references/guide.md) [gone](gone.md) ![figure](figure.png) 运行scripts/run.py后核对。See LICENSE.txt, README and extra.csv.',
+      'references/guide.md': '[next](next.md) [up](../../other.md) [web](https://example.invalid/x.md) then `terms.json`',
+      'references/next.md': 'x', 'references/terms.json': '{}', 'scripts/run.py': 'x', 'scripts/unused.py': 'x', 'LICENSE.txt': 'Synthetic licence', README: 'x', 'extra.csv': 'a', 'unnamed.md': 'x',
+    });
+    const result = await (await catalog(reader)).acquire('');
+    if (result.status !== 'ok') throw Error(result.status);
+    expect(result.members.map(member => member.path)).toEqual(['LICENSE.txt', 'SKILL.md', 'references/guide.md']);
+    const gap = (path: string, reason: string, neededBy: string, core: boolean) => ({ path, reason, neededBy, core });
+    expect(result.gaps).toEqual([
+      gap('../other.md', 'missing', 'references/guide.md', false), gap('extra.csv', 'not-acquired', 'SKILL.md', true), gap('figure.png', 'missing', 'SKILL.md', false),
+      gap('gone.md', 'missing', 'SKILL.md', true), gap('references/next.md', 'not-acquired', 'references/guide.md', false),
+      gap('references/terms.json', 'not-acquired', 'references/guide.md', false), gap('scripts/', 'not-acquired', 'SKILL.md', true), gap('scripts/run.py', 'not-acquired', 'SKILL.md', true),
+    ]);
+    expect(await (await catalog(transport())).acquire('two')).toMatchObject({ status: 'ok', gaps: [] });
   });
 
   it('never expands links, executable files or submodules', async () => {
@@ -122,7 +140,7 @@ describe('public GitHub skill acquisition', () => {
       const reader = transport();
       if (mode === '160000') reader.entries.push({ path: 'one/references', mode, size: 0 });
       else reader.entries[1]!.mode = mode;
-      expect(await (await catalog(reader)).acquire('one')).toEqual({ status: 'unsupported' });
+      expect(await (await catalog(reader)).acquire('one')).toEqual({ status: 'unsupported', path: 'one/references/a.md' });
       expect(reader.file).toHaveBeenCalledTimes(2);
     }
   });
@@ -137,7 +155,7 @@ describe('public GitHub skill acquisition', () => {
         return Buffer.from('{}');
       });
     for (const status of ['unsupported', 'unsupported', 'error', 'cancelled']) {
-      expect(await list.acquire('two', controller.signal)).toEqual({ status });
+      expect(await list.acquire('two', controller.signal)).toEqual(status === 'cancelled' ? { status } : { status, path: 'two/file.json' });
     }
   });
 });
