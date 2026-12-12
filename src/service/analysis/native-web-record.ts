@@ -3,6 +3,7 @@ import type { NativeWebAbilityState, NativeWebCharges, NativeWebStepRecord, RunR
 import { nativeAbilityState, type NativeWebReading } from '../provider/native-web.js';
 import type { NativeWebAbility, WebAccessChoice } from '../provider/web-access.js';
 import { isRecord, parseCanonicalJson } from './canonical.js';
+import { NativeWebAttempts, REQUEST_FAILED } from './native-web-attempts.js';
 
 export type { TurnNativeWeb } from '../../shared/protocol/native-web.js';
 
@@ -33,10 +34,10 @@ export function nativeWebStepRecord(step: NativeWebStepRecord['step'], reading: 
 /** A step whose request brought no readable answer. What its tools did is unknown, so it never reads as 未调用. */
 export function unansweredStepRecord(step: NativeWebStepRecord['step'], offered: ReadonlyArray<NativeWebAbility>, turn: { readonly charges: NativeWebCharges; readonly continuations: number }): NativeWebStepRecord {
   return { step, states: Object.fromEntries(offered.map((ability) => [ability, 'failed' as const])),
-    failures: offered.map((ability) => ({ ability, code: 'request-failed', address: null })), sources: [], citations: [], searchSuggestions: null, ...turn };
+    failures: offered.map((ability) => ({ ability, code: REQUEST_FAILED, address: null })), sources: [], citations: [], searchSuggestions: null, ...turn };
 }
 
-/** One ability over a whole Run. Work of one part never hides another part's failure. */
+/** One ability over a whole Run, from how it stands in each unit or claim. Work of one part never hides another part's failure. */
 export function overallState(states: ReadonlyArray<NativeWebAbilityState>): NativeWebAbilityState {
   const has = (state: NativeWebAbilityState): boolean => states.includes(state);
   if (states.length === 0) return 'unavailable';
@@ -47,17 +48,24 @@ export function overallState(states: ReadonlyArray<NativeWebAbilityState>): Nati
 
 /** The Run Report's account of the model's own web tools, read back from the turns the Run recorded, a resumed Run's earlier ones included. */
 export function readNativeWebReport(db: DatabaseSync, input: { readonly runRecordId: string; readonly choice: WebAccessChoice; readonly route: string; readonly model: string }): RunReportNativeWebProjection {
-  const rows = db.prepare(`SELECT s.unit_ordinal, s.canonical_json FROM analysis_harness_spans s JOIN analysis_execution_attempts a USING (attempt_id)
+  const rows = db.prepare(`SELECT s.unit_ordinal, s.canonical_json, a.ordinal attempt_ordinal FROM analysis_harness_spans s JOIN analysis_execution_attempts a USING (attempt_id)
     WHERE a.run_record_id = ? AND json_type(s.canonical_json, '$.nativeWeb') IS NOT NULL ORDER BY a.ordinal, s.ordinal`).all(input.runRecordId);
+  // One account per unit or claim. Work a resumed Run began again is judged by its last execution alone.
+  const parts = new Map<string, { readonly execution: unknown; readonly unitOrdinal: number | null; readonly claimId: string | null; readonly attempts: NativeWebAttempts }>();
   const steps = rows.flatMap((row) => {
     const span = parseCanonicalJson(String(row.canonical_json));
     if (!isRecord(span) || !isRecord(span.nativeWeb)) return [];
     const turn = span.nativeWeb as unknown as TurnNativeWeb;
-    return turn.steps.map((step) => ({ ...step, unitOrdinal: row.unit_ordinal === null ? null : Number(row.unit_ordinal), claimId: turn.claimId ?? null, attemptIndex: Number(span.attemptIndex) }));
+    const unitOrdinal = row.unit_ordinal === null ? null : Number(row.unit_ordinal), claimId = turn.claimId ?? null;
+    const key = `${unitOrdinal}:${claimId}`;
+    if (parts.get(key)?.execution !== row.attempt_ordinal) parts.set(key, { execution: row.attempt_ordinal, unitOrdinal, claimId, attempts: new NativeWebAttempts() });
+    for (const step of turn.steps) parts.get(key)!.attempts.note(step, step.retries);
+    return turn.steps.map((step) => ({ ...step, unitOrdinal, claimId, attemptIndex: Number(span.attemptIndex) }));
   });
   const ability = (name: NativeWebAbility): RunReportNativeWebProjection['search'] => ({ source: input.choice[name].source,
-    state: input.choice[name].source === 'model-native' ? overallState(steps.flatMap((step) => step.states[name] ?? [])) : null });
+    state: input.choice[name].source === 'model-native' ? overallState([...parts.values()].flatMap(({ attempts }) => attempts.state(name) ?? [])) : null });
   return { route: input.route, model: input.model, search: ability('search'), read: ability('read'),
     charges: steps.length === 0 ? { searches: null, reads: null, basis: 'not-reported' } : addCharges(steps.map((step) => step.charges)),
-    continuations: steps.reduce((sum, step) => sum + step.continuations, 0), steps };
+    continuations: steps.reduce((sum, step) => sum + step.continuations, 0),
+    unverified: [...parts.values()].flatMap(({ unitOrdinal, claimId, attempts }) => attempts.unverified.map((part) => ({ ...part, unitOrdinal, claimId }))), steps };
 }

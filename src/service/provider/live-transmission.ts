@@ -515,6 +515,8 @@ export interface PlatformToolCallResult {
   readonly bytes: Uint8Array;
   /** The text for the model, or `null` when nothing usable came back; only a usable 200 is kept. */
   readonly text: string | null;
+  /** Where a refused redirect points; never kept with a result. */
+  readonly location?: string | null;
 }
 
 /** The named test item one platform-tool call belongs to (ADR 0080 §7.6): S87 unless named. */

@@ -14,6 +14,8 @@ export type NativeWebAbilityState =
   /** The plan uses the ability, but no request of this Run could carry it. */
   | 'unavailable';
 
+export type NativeWebAbility = 'search' | 'read';
+
 export interface NativeWebSourceRecord {
   readonly url: string | null;
   readonly title: string;
@@ -43,6 +45,22 @@ export interface NativeWebStepRecord {
   readonly charges: NativeWebCharges;
   /** How often the provider paused and was continued; each was a request of its own. */
   readonly continuations: number;
+  /** The abilities this step tried again after they had failed for the same unit or claim (ADR 0110 §3). Absent when none. */
+  readonly retries?: ReadonlyArray<NativeWebAbility>;
+}
+
+/**
+ * One ability that ended without success for one unit or claim: what depended on it is 未能联网核实. `failed` is the provider's
+ * own failure, `no-answer` a request that brought nothing readable, `unfinished` a turn that was not continued to its end.
+ * Not calling a tool and finding nothing are neither: they are read from the ability's `state`.
+ */
+export interface NativeWebUnverifiedPart {
+  readonly ability: NativeWebAbility;
+  readonly reason: 'failed' | 'no-answer' | 'unfinished';
+  /** Whether the one retry was spent. `false` when a stop, a limit of the task or a lost connection came first. */
+  readonly retried: boolean;
+  readonly unitOrdinal: number | null;
+  readonly claimId: string | null;
 }
 
 /** What one recorded turn's steps were, in order. `claimId` names the factual claim when the turn verified one. */
@@ -64,5 +82,50 @@ export interface RunReportNativeWebProjection {
   readonly read: RunReportNativeAbility;
   readonly charges: NativeWebCharges;
   readonly continuations: number;
+  /** Every part that stays 未能联网核实, retries counted. A retained original page never removes an entry. */
+  readonly unverified: ReadonlyArray<NativeWebUnverifiedPart>;
   readonly steps: ReadonlyArray<NativeWebStepRecord & { readonly unitOrdinal: number | null; readonly claimId: string | null; readonly attemptIndex: number }>;
+}
+
+/** Where the editor may send one failed ability instead. `setup-required` opens settings and starts nothing. */
+export type NativeWebSwitchTarget =
+  | { readonly source: 'configured-backend'; readonly backendId: string }
+  | { readonly source: 'this-computer' }
+  /** No saved search service is usable. `backendId` names the one the editor selected, when there is one. */
+  | { readonly source: 'setup-required'; readonly backendId: string | null };
+
+/** One failed ability of one settled Run, and what pressing 改用 would do now. Nothing is used until the editor presses. */
+export interface NativeWebSwitchOffer {
+  readonly ability: NativeWebAbility;
+  readonly to: NativeWebSwitchTarget;
+  /** The offer exactly as read: the Run, the ability, the target and the Task it would start again. Send it back with the press. */
+  readonly digest: string;
+}
+
+export interface NativeWebSwitchProjection {
+  readonly bookId: string;
+  readonly runRecordId: string;
+  /** At most one per ability, search first; empty when nothing native failed or the Task can no longer be started again. */
+  readonly offers: ReadonlyArray<NativeWebSwitchOffer>;
+}
+
+/**
+ * What one press did. Only `started` sends anything: a new Task under a plan of its own, whose one failed ability goes to the
+ * offered source. The failed Run, its plan and every setting stay as they are.
+ */
+export type NativeWebSwitchResult =
+  | { readonly outcome: 'started'; readonly task: { readonly kind: 'review-run' | 'writing' | 'initial-evaluation' | 'readers-report' | 'evaluation-rewrite'; readonly ref: string } }
+  /** The Run, its Task or the target is no longer what the digest named. Read the offers again. */
+  | { readonly outcome: 'stale' }
+  /** This Run has no such failure, or its task may not use the web. */
+  | { readonly outcome: 'not-permitted' }
+  | { readonly outcome: 'setup-required'; readonly backendId: string | null };
+
+export interface NativeWebSwitchOperations {
+  inspectNativeWebSwitch: { input: { bookId: string; runRecordId: string }; output: NativeWebSwitchProjection };
+  /** One press for one ability of one Run. Repeating `clientCommandId` answers as the first press did and starts nothing again. */
+  switchFailedNativeWeb: {
+    input: { bookId: string; runRecordId: string; ability: NativeWebAbility; digest: string; clientCommandId: string };
+    output: NativeWebSwitchResult;
+  };
 }
