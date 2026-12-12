@@ -1,3 +1,12 @@
+import { fileURLToPath } from 'node:url';
+import { freezeTaskSkills, openTaskSkills, type EditorSkillChoices } from '../../src/service/analysis/task-skills.js';
+import { resolveSourceCheckoutLaunchPolicySync, ORDINARY_PRODUCTION_ALLOWED_BINDINGS } from '../../src/service/launch-policy.js';
+import { BASELINE_PROMPT_CONTRACT, BASELINE_PROMPT_CONTRACT_DIGEST } from '../../src/service/analysis/contract.js';
+import { LOCAL_DETERMINISTIC_MODEL, LOCAL_DETERMINISTIC_ROUTE, evaluateEgress } from '../../src/service/provider/egress-gate.js';
+import { Ai7LocalDeterministicAdapter } from '../../src/service/provider/local-deterministic-adapter.js';
+import { lastUserMessageText } from '../../src/service/provider/payload.js';
+import { loadModelFixture } from '../../src/service/provider/model-fixture.js';
+import { prepareExecution } from '../../src/service/harness/primary-agent-harness.js';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -190,5 +199,95 @@ describe('loading a pinned Skill for an authorized task (#1772 K1)', () => {
     expect(code(use.pin('task', skillId))).toBe('SKILL_REVALIDATION_REQUIRED');
     expect(code(use.loadInstructions({ ...pin, grantSequence: 2, assessmentSha256: 'a'.repeat(64) }))).toBe('SKILL_REVALIDATION_REQUIRED');
     expect(optIn(skillId).state).toBe('active');
+  });
+});
+
+describe('authorized Skill sources (#1772)', () => {
+  function run(choices?: EditorSkillChoices, policy = resolveSourceCheckoutLaunchPolicySync('')) {
+    const id = randomUUID();
+    const plan = canonicalRecord({ dispatchAllowed: true });
+    db.exec('BEGIN');
+    try {
+      db.prepare("INSERT INTO analysis_task_intents(task_intent_id,book_id,kind,contract_version,goal,created_at,canonical_json,sha256,mode) VALUES (?,?,'baseline-manuscript-analysis','ai7.baseline-manuscript-analysis/1','Synthetic checking','now','{}',?,'first-baseline')").run(id, bookId, id.padEnd(64));
+      db.prepare("INSERT INTO analysis_plan_records VALUES (?,1,'plan-envelope',?,?,'now')").run(id, plan.json, plan.digest);
+      db.prepare("INSERT INTO analysis_run_authorizations VALUES (?,?,?,'standard-direct','standard-direct-dispatch','now','{}',?,'now')").run(id, id, plan.digest, id.padEnd(64));
+      db.prepare("INSERT INTO analysis_run_records VALUES (?,?,?,'now','{}',?)").run(id, id, id, id.padEnd(64));
+      const pins = freezeTaskSkills(db, id, { live: null, operationalScope: policy.operationalScope!, policy }, choices);
+      const authorized = canonicalRecord({ runRecordId: id, ...pins });
+      db.prepare("INSERT INTO analysis_run_states VALUES (?,1,'authorized','now',?,?), (?,2,'executing','now','{}',?)")
+        .run(id, authorized.json, authorized.digest, id, id.padEnd(64));
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+    return () => openTaskSkills(db, { runRecordId: id, bookId, runBudgetCeiling: 'unset' }, policy);
+  }
+
+  it('keeps opt-in distinct from procedure permission, priority, exclusion, conflict and budget', () => {
+    const skillId = keep();
+    expect(run()()).toBeNull();
+    optIn(skillId);
+    expect(run({ requestedSkillIds: [], excludedSkillIds: [skillId] })()).toBeNull();
+    expect(() => run({ requestedSkillIds: [skillId], excludedSkillIds: [skillId] })).toThrow(/不使用/u);
+    const production = resolveSourceCheckoutLaunchPolicySync('', 'ordinary-production', { ...ORDINARY_PRODUCTION_ALLOWED_BINDINGS[0]!, credentialReference: randomUUID() });
+    expect(production.denialReason).toBeNull();
+    expect(run(undefined, production)()?.suffix).toContain('体例');
+    const procedureOnly = structuredClone(production);
+    for (const rule of procedureOnly.providerProcessing.admittedRules!) {
+      Object.assign(rule, { outboundDataCategories: ['editor-task-instruction'] });
+    }
+    expect(run(undefined, procedureOnly)()).toBeNull();
+    expect(run(undefined, resolveSourceCheckoutLaunchPolicySync('', 'developer-live'))()).toBeNull();
+    const additional = (body: string) => {
+      const id = skills.keep({ ...acquired({ 'SKILL.md': text(body) }), sourcePath: randomUUID() }).skillId;
+      optIn(id, 'manual');
+      return id;
+    };
+    const yes = additional('必须保留标点。'), no = additional('禁止保留标点。');
+    expect(() => run({ requestedSkillIds: [yes, no], excludedSkillIds: [] })).toThrow(/矛盾/u);
+    expect(() => run({ requestedSkillIds: [additional('a'.repeat(8300))], excludedSkillIds: [] })).toThrow();
+    const topic = skills.keep({ ...acquired({ 'SKILL.md': '---\nname: citations\ndescription: Academic footnotes.\n---\nVerify source dates.' }), sourcePath: randomUUID() }).skillId;
+    optIn(topic);
+    const loaded = run({ requestedSkillIds: [yes, yes], excludedSkillIds: [] })()!;
+    expect(loaded.message(1, 'first')).not.toContain('Verify source dates.');
+    expect(loaded.message(2, 'citations')).toContain('Verify source dates.');
+    expect(loaded.usageFor(2)?.at(-1)?.pin.skillId).toBe(topic);
+    expect(loaded.usage.map(({ pin }) => pin.skillId)).toEqual([yes, skillId]);
+  });
+
+  it('replays only the pinned synthetic payload on the deterministic harness and refuses withdrawal', async () => {
+    const skillId = keep();
+    optIn(skillId, 'manual');
+    expect(run()()).toBeNull();
+    const reopen = run({ requestedSkillIds: [skillId], excludedSkillIds: [], references: [{ skillId, path: 'style.md' }] });
+    const sources = reopen()!;
+    expect(sources.suffix).toContain('体例一');
+    expect(sources.suffix).not.toContain('not referenced');
+    adopt(skillId, { ...FIRST, 'style.md': '体例二' });
+    expect(reopen()).toMatchObject({ digest: sources.digest, usage: sources.usage });
+    const fixture = await loadModelFixture(fileURLToPath(new URL('../fixtures/model/', import.meta.url)), 'synthetic-usage-ceiling');
+    const sessionId = randomUUID();
+    const systemPrompt = BASELINE_PROMPT_CONTRACT.systemPrompt;
+    const message = `分析单元 1/1 · 单元摘要 ${'0'.repeat(64)}\n[blk_${'a'.repeat(24)}] (paragraph) 合成段落。` + sources.suffix;
+    const sent: string[] = [];
+    const harness = await prepareExecution({
+      sessionId, route: LOCAL_DETERMINISTIC_ROUTE, model: LOCAL_DETERMINISTIC_MODEL, systemPrompt, promptContractDigest: BASELINE_PROMPT_CONTRACT_DIGEST,
+      adapterFactory: (codes) => new Ai7LocalDeterministicAdapter(fixture, BASELINE_PROMPT_CONTRACT_DIGEST, codes),
+      gate: (payload) => {
+        const result = evaluateEgress(payload, { bindingDigest: sources.digest, route: LOCAL_DETERMINISTIC_ROUTE, model: LOCAL_DETERMINISTIC_MODEL,
+          systemPrompt, admittedUserMessages: new Set([message]), outboundDataCategory: 'public-or-synthetic',
+          policy: { operationalScope: 'development-ci', providerProcessingVersion: 'v1', liveTransmissionAllowed: false, authorizedLiveTransmissionCount: 0 } },
+        { currentBindingDigest: () => sources.current() ? sources.digest : null, acceptedOutputDigests: new Set() });
+        if (result.decision === 'transmit-local') sent.push(lastUserMessageText(payload)!);
+        return result;
+      },
+      onTransmitTicket: () => { throw Error('unexpected remote'); },
+    });
+    try {
+      harness.bindExecution({ harnessSessionId: sessionId, behaviorCompositionDigest: harness.composition.digest, promptContractDigest: BASELINE_PROMPT_CONTRACT_DIGEST });
+      expect((await harness.submitUnit(message)).terminal).toBe('completed');
+      use.withdraw(skillId);
+      expect(sources.current()).toBe(false);
+      expect((await harness.submitUnit(message)).terminal).toBe('interrupted');
+      expect(sent).toEqual([message]);
+    } finally { await harness.finish(); }
   });
 });

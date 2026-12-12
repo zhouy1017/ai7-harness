@@ -1929,7 +1929,7 @@ export function parseTrustedLaunchForm(raw: RawTrustedLaunchForm): TrustedLaunch
 export type OutboundDataCategoryId =
   | 'qualified-learning-example-bundle'
   | 'editorial-learning-example'
-  | 'editor-task-instruction'
+  | 'editor-task-instruction' | 'imported-skill-reference'
   | 'house-review-guideline-clause'
   | 'public-or-synthetic'
   | 'editor-selected-manuscript-excerpt'

@@ -1,7 +1,7 @@
 import { posix } from 'node:path';
 import type { ImportedSkillFile } from '../shared/protocol.js';
 import { canonicalJson, sha256Hex } from './analysis/canonical.js';
-import { hasExecutableBytes, isCodePath, isSkillFile, MAX_SKILL_DECLARATION_CHARACTERS } from './imported-skills.js';
+import { type SkillOrigin, hasExecutableBytes, isCodePath, isSkillFile, MAX_SKILL_DECLARATION_CHARACTERS } from './imported-skills.js';
 
 /**
  * Issue #1772 (K0): what of one exact Skill package AI7 can use as text, decided without a model, a network or running anything.
@@ -10,7 +10,7 @@ import { hasExecutableBytes, isCodePath, isSkillFile, MAX_SKILL_DECLARATION_CHAR
  * that is the loader, which only ever hands out text and has nothing that could run, fetch or write on a Skill's behalf. A change to
  * these rules gets a new contract name, which puts every earlier opt-in back to the editor.
  */
-export const SKILL_TEXT_CONTRACT = 'ai7.skill-text/1';
+export const SKILL_TEXT_CONTRACT = 'ai7.skill-text/2';
 
 /** Only `compatible` and `partial` may be opted in to; the other three name why not. */
 export type SkillCompatibilityVerdict = 'compatible' | 'partial' | 'needs-adaptation' | 'missing-core' | 'rejected';
@@ -20,7 +20,7 @@ export interface SkillFinding {
     | 'package-invalid' | 'disguised-executable' | 'unsafe-text'
     | 'script-required' | 'command-required' | 'tool-required' | 'host-capability-required'
     | 'front-matter-unclear' | 'requirement-unconfirmed' | 'reference-missing' | 'reference-outside' | 'resource-required'
-    | 'file-withheld' | 'tool-unavailable' | 'field-unrecognized';
+    | 'source-gap' | 'file-withheld' | 'tool-unavailable' | 'field-unrecognized';
   /** The part of the package the finding is about: a path, a tool or a front-matter field. */
   readonly subject: string;
   readonly message: string;
@@ -144,18 +144,25 @@ function readLinks(text: string, from: string, root: string): LinkReading {
   return { targets: [...new Set(targets)], outside: [...new Set(outside)] };
 }
 
-export function assessSkillText(files: readonly ImportedSkillFile[]): SkillCompatibility {
+export function assessSkillText(files: readonly ImportedSkillFile[], origin: SkillOrigin | null = null): SkillCompatibility {
   const blocking: SkillFinding[] = [];
   const omissions: SkillFinding[] = [];
   const add = (list: SkillFinding[], code: SkillFinding['code'], subject: string, message: string): void => {
     if (!list.some((finding) => finding.code === code && finding.subject === subject)) list.push({ code, subject, message });
   };
   const finish = (verdict: SkillCompatibilityVerdict, rest: Partial<SkillCompatibility> = {}): SkillCompatibility => {
+    for (const gap of origin?.gaps ?? []) {
+      const severity = gap.core ? isCodePath(gap.path) ? 'missing-core' : 'needs-adaptation' : 'partial';
+      const order = ['compatible', 'partial', 'needs-adaptation', 'missing-core', 'rejected'];
+      if (order.indexOf(severity) > order.indexOf(verdict)) verdict = severity;
+      (gap.core ? blocking : omissions).push({ code: 'source-gap', subject: gap.path,
+        message: `${gap.path}：${gap.neededBy} 用到了它，${gap.reason === 'missing' ? '来源里没有这个文件' : '没有一并取得'}。` });
+    }
     const assessed = {
       contract: SKILL_TEXT_CONTRACT, verdict, name: '', description: '', manualOnly: false, instructions: null, references: [], undeclared: [], tools: [],
       ...rest, blocking, omissions,
     } as const;
-    return { ...assessed, digest: sha256Hex(canonicalJson({ ...assessed, files: files.map(({ path, sha256 }) => ({ path, sha256 })) })) };
+    return { ...assessed, digest: sha256Hex(canonicalJson({ ...assessed, origin, files: files.map(({ path, sha256 }) => ({ path, sha256 })) })) };
   };
 
   // The whole package is refused when what it is cannot be trusted: no single SKILL.md, code under a text or media name, hidden characters.

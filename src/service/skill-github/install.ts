@@ -1,7 +1,7 @@
 import { canonicalJson, sha256Hex } from '../analysis/canonical.js';
 import { assessSkillText, type SkillCompatibility, type SkillCompatibilityVerdict } from '../imported-skill-compatibility.js';
 import type { ImportedSkillUpdates } from '../imported-skill-updates.js';
-import { acquireSkillFiles, gitHubSkillLocator, isCodePath, type AcquiredSkillPackage, type ImportedSkills, type SkillSourceGap, type SkillStanding } from '../imported-skills.js';
+import { acquireSkillFiles, gitHubSkillLocator, type AcquiredSkillPackage, type ImportedSkills, type SkillSourceGap, type SkillStanding } from '../imported-skills.js';
 import type { ImportedSkillUpdateCandidateProjection } from '../../shared/protocol.js';
 import {
   discoverGitHubSkills, sameGitHubSkillSource, type GitHubSkillCatalog, type GitHubSkillFailure, type GitHubSkillPackage, type GitHubSkillReader, type GitHubSkillResult,
@@ -26,7 +26,7 @@ export interface GitHubSkillPreview {
   readonly notices: readonly string[];
   readonly files: ReadonlyArray<{ readonly path: string; readonly bytes: number; readonly sha256: string }>;
   readonly compatibility: SkillCompatibility;
-  /** What the text leads to and the package lacks. The compatibility check cannot see these. */
+  /** What the text leads to and the package lacks. Included in the compatibility assessment. */
   readonly gaps: readonly SkillSourceGap[];
   /** The compatibility verdict with the gaps counted in: what the editor is told, never better than `compatibility.verdict`. */
   readonly verdict: SkillCompatibilityVerdict;
@@ -49,11 +49,6 @@ export type GitHubSkillConfirmation<T> =
   | { readonly status: 'changed' | 'not-installable'; readonly preview: GitHubSkillPreview }
   | GitHubSkillFailure;
 
-const GRAVITY: readonly SkillCompatibilityVerdict[] = ['compatible', 'partial', 'needs-adaptation', 'missing-core', 'rejected'];
-function verdictOf(compatibility: SkillCompatibility, gaps: readonly SkillSourceGap[]): SkillCompatibilityVerdict {
-  const gap = gaps.some((entry) => entry.core && isCodePath(entry.path)) ? 'missing-core' : gaps.some((entry) => entry.core) ? 'needs-adaptation' : gaps.length > 0 ? 'partial' : 'compatible';
-  return GRAVITY[Math.max(GRAVITY.indexOf(gap), GRAVITY.indexOf(compatibility.verdict))]!;
-}
 
 export class GitHubSkillInstaller {
   constructor(readonly reader: GitHubSkillReader, readonly skills: ImportedSkills, readonly updates: ImportedSkillUpdates) {}
@@ -75,11 +70,11 @@ export class GitHubSkillInstaller {
 
   #preview(url: string, acquired: AcquiredSkillPackage, { source, gaps }: GitHubSkillPackage): GitHubSkillPreview {
     const { name, license, notices } = acquired.conversion;
-    const compatibility = assessSkillText(acquired.files);
+    const compatibility = assessSkillText(acquired.files, acquired.origin);
     const standing = this.skills.standing(acquired);
     return {
       url, source, name, license, notices, files: acquired.files.map(({ path, bytes, sha256 }) => ({ path, bytes, sha256 })), compatibility, gaps,
-      verdict: verdictOf(compatibility, gaps), installable: compatibility.verdict !== 'rejected' && !gaps.some((gap) => gap.core), standing,
+      verdict: compatibility.verdict, installable: compatibility.verdict !== 'rejected' && !gaps.some((gap) => gap.core), standing,
       reviewDigest: sha256Hex(canonicalJson({ source, gaps, assessment: compatibility.digest, standing })),
     };
   }

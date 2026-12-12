@@ -88,3 +88,9 @@ Every formal agent-originated Manuscript mutation—whether requested by a nativ
 ## Deferred details and stop boundary
 
 Except for the exact built-in Manuscript Profile mapping and Issue #88's exact sole carrier/adapter selection recorded above, all other catalog sources and adapters remain unresolved; this decision does not choose any other source or adapter, closed-source admission, trust tiers, executable sandboxing, compatibility tests, state schemas, compact UI, external/user-authored Profile/Bundle mapping, core-package update policy, code-bearing automatic update, or any final sidecar/conversion/reconciliation/enablement/activation record name. Requiring one of those choices stops Issue #86 for the applicable Owner or later implementation brief.
+
+## Amendment for #1772 · 2026-12-12
+
+The Owner's fourth decision in #1767 supersedes the earlier deferral of text execution. A foreground baseline analysis or editorial review can use an imported Skill as untrusted reference text. A separate grant covers the exact selection, revision and assessment, including the immutable GitHub origin and every accepted omission. An earlier enabled state grants nothing. Core gaps block use. A Run freezes its choices and pins at authorization and checks them again before dispatch. Withdrawal blocks further use. Unit spans identify admitted resources by digest.
+
+The ordinary recipe must admit `imported-skill-reference` for this task and its existing recipient. The reference supplies no editor instruction, procedure authority, tool, network access or new data scope. The editor's directions and system rules prevail. No imported scripts, MCP or plugin code run. Local deterministic tests use the same loader. Developer-live, background and learning tasks remain excluded.
