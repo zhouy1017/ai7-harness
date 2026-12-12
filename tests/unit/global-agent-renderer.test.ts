@@ -43,7 +43,7 @@ beforeEach(() => {
 });
 afterEach(() => { delete (MiniElement.prototype as unknown as Record<string, unknown>)['selectedOptions']; vi.unstubAllGlobals(); uninstall(); });
 const settle = async () => { for (let index = 0; index < 10; index += 1) await Promise.resolve(); };
-function harness(initial = dialogue(), open = false, initialProjection = projection) {
+function harness(initial = dialogue(), open = false, initialProjection = projection, skills?: NonNullable<Parameters<typeof mountGlobalAgent>[0]['skills']>) {
   const openModelService = vi.fn();
   let active = initial;
   let state = initialProjection;
@@ -55,7 +55,7 @@ function harness(initial = dialogue(), open = false, initialProjection = project
     continueGlobalAgentAnswer: vi.fn(async () => active), regenerateGlobalAgentAnswer: vi.fn(async () => active), stopGlobalAgentAnswer: vi.fn(async () => active),
     recordLearningSupervision: vi.fn(async () => state),
   };
-  const root = mountGlobalAgent({ ...(open ? { dialogueId: initial.dialogueId } : {}), api, setStatus: vi.fn(), errorMessage: (_error, fallback) => fallback, openAudit: vi.fn(), openModelService }) as unknown as MiniElement;
+  const root = mountGlobalAgent({ ...(open ? { dialogueId: initial.dialogueId } : {}), api, setStatus: vi.fn(), errorMessage: (_error, fallback) => fallback, openAudit: vi.fn(), openModelService, ...(skills === undefined ? {} : { skills }) }) as unknown as MiniElement;
   miniDocument.body.append(root);
   const find = (selector: string) => root.querySelector(selector)! as unknown as MiniElement;
   const choose = (selector: string) => { const input = find(selector); input.checked = !input.checked; input.dispatchEvent({ type: 'change' }); };
@@ -305,4 +305,72 @@ it('offers 安装技能 only where the page gives it the Skill library, and moun
   expect(view.api.askGlobalAgent).not.toHaveBeenCalled();
   expect(fold.querySelector('[data-skill-install-action="find"]')!.disabled).toBe(true);
   expect(fold.querySelector('[data-skill-install-unavailable]')!.textContent).toBe('当前运行方式不读取 GitHub。');
+});
+
+/** The Skill library as the page hands it to AI 助手: it lists nothing, reads GitHub, and answers a search only when the test lets it. */
+function skillEntry() {
+  let answer!: (value: unknown) => void;
+  const found = new Promise((resolve) => { answer = resolve; });
+  const skillLibrary = vi.fn(async (command: { action: string }) => command.action === 'list' ? { skills: [], nextBefore: null, github: { available: true, message: null } }
+    : command.action === 'cancel' ? (answer({ status: 'cancelled', message: '已取消，没有保存任何内容。' }), { cancelled: true }) : found);
+  const calls = (action: string) => skillLibrary.mock.calls.map(([command]) => command as Record<string, unknown>).filter((command) => command['action'] === action);
+  return { skills: { api: { skillLibrary, listBooks: vi.fn(async () => ({ items: [], nextCursor: null })) } as never, open: vi.fn() }, skillLibrary, calls, answer };
+}
+const ADDRESS = 'https://github.com/Synthetic/Skills';
+
+it('takes a plain wish to install a Skill from the composer into the install card, with that sentence only and before any question (#1772 K4c)', async () => {
+  const entry = skillEntry();
+  const view = harness(dialogue(), false, projection, entry.skills); await settle();
+  const sentence = `请安装 ${ADDRESS} 里的校对技能，只用于《合成图书》`;
+  view.submit(sentence); await settle();
+  // The card holds what was typed; the composer does not, and no question was prepared or sent.
+  expect(entry.calls('github-find')).toEqual([{ action: 'github-find', workId: expect.any(String), text: sentence }]);
+  expect(view.api.prepareGlobalAgentTurn).not.toHaveBeenCalled();
+  expect(view.api.askGlobalAgent).not.toHaveBeenCalled();
+  expect(view.find('[data-global-agent-question]').value).toBe('');
+  expect(view.find('[data-global-agent-fold="skill-install"]').open).toBe(true);
+  expect(view.find('[data-skill-install-field="text"]').value).toBe(sentence);
+  expect(view.find('.skill-install').dataset['skillInstallWorking']).toBe('true');
+  // 取消 stops that very reading; nothing else was asked of the service.
+  view.find('[data-skill-install-action="cancel"]').click(); await settle();
+  const [{ workId }] = entry.calls('github-find') as [{ workId: string }];
+  expect(entry.calls('cancel')).toEqual([{ action: 'cancel', workId }]);
+  expect(view.find('.skill-install').dataset['skillInstallWorking']).toBe('false');
+  expect(view.find('[data-skill-install-notice="info"]').textContent).toBe('已取消，没有保存任何内容。');
+  expect(entry.skillLibrary.mock.calls.map(([command]) => (command as { action: string }).action).sort()).toEqual(['cancel', 'github-find', 'list']);
+});
+
+it('asks before treating a question that names an address as an installation, and leaves other questions about GitHub alone (#1772 K4c)', async () => {
+  const entry = skillEntry();
+  const view = harness(dialogue(), false, projection, entry.skills); await settle();
+  const asked = () => view.root.querySelector('[data-global-agent-install-question]')!;
+  // Neither an installation nor a Skill is spoken of: an ordinary question, sent as before.
+  view.submit(`${ADDRESS} 这个仓库是做什么的？`); await settle();
+  expect(asked().hidden).toBe(true);
+  expect(view.api.prepareGlobalAgentTurn).toHaveBeenCalledTimes(1);
+  expect(entry.calls('github-find')).toEqual([]);
+
+  // A question about installing: nothing is read and nothing is sent until the editor says which they meant.
+  const unsure = `怎么安装 ${ADDRESS} 里的技能？`;
+  view.submit(unsure); await settle();
+  expect(asked().hidden).toBe(false);
+  expect(asked().textContent).toContain('选择之前不会读取 GitHub，也不会发送问题');
+  expect(view.api.prepareGlobalAgentTurn).toHaveBeenCalledTimes(1);
+  expect(entry.skillLibrary).not.toHaveBeenCalled();
+  view.find('[data-global-agent-install-choice="ask"]').click(); await settle();
+  expect(asked().hidden).toBe(true);
+  expect(view.api.prepareGlobalAgentTurn).toHaveBeenCalledTimes(2);
+  expect(view.api.prepareGlobalAgentTurn).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'ask', question: unsure }));
+  expect(entry.calls('github-find')).toEqual([]);
+
+  // The same doubt, answered the other way, fills the card with exactly what was typed.
+  view.submit(unsure); await settle();
+  view.find('[data-global-agent-install-choice="install"]').click(); await settle();
+  expect(entry.calls('github-find')).toEqual([{ action: 'github-find', workId: expect.any(String), text: unsure }]);
+  expect(view.api.prepareGlobalAgentTurn).toHaveBeenCalledTimes(2);
+  // Typing again puts a pending question away.
+  view.submit(`${ADDRESS} 的技能可以装吗`); await settle();
+  expect(asked().hidden).toBe(false);
+  view.find('[data-global-agent-question]').dispatchEvent({ type: 'input' });
+  expect(asked().hidden).toBe(true);
 });

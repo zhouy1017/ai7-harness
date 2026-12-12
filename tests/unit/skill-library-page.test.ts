@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTaskSkillChoices } from '../../src/renderer/components/task-skill-choices.js';
-import { mountSkillInstall } from '../../src/renderer/skill-install.js';
+import { mountSkillInstall, readSkillInstallWish } from '../../src/renderer/skill-install.js';
 import {
-  SKILL_INSTALL_OMISSIONS_ACCEPT, SKILL_INSTALL_PICK_NONE, SKILL_INSTALL_USE_INCOMPLETE, SKILL_LIBRARY_EMPTY, SKILL_LIBRARY_FILTER_EMPTY, TASK_SKILLS_NONE, taskSkillPreviewLines,
+  SKILL_INSTALL_BOOKS_CHOOSE, SKILL_INSTALL_BOOKS_INCOMPLETE, SKILL_INSTALL_BOOKS_UNCONFIRMED, SKILL_INSTALL_OMISSIONS_ACCEPT, SKILL_INSTALL_PICK_NONE, SKILL_INSTALL_STATUS, SKILL_INSTALL_USE_INCOMPLETE, SKILL_LIBRARY_EMPTY, SKILL_LIBRARY_FILTER_EMPTY, TASK_SKILLS_NONE, taskSkillPreviewLines,
 } from '../../src/renderer/skill-library-labels.js';
 import { mountSkillLibrary } from '../../src/renderer/skill-library.js';
 import { collectTechnicalDisclosures, setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
@@ -84,9 +84,9 @@ async function kept(directory: string, mode: SkillUseMode | null = null): Promis
 describe('installing a Skill from GitHub (#1772 K4c UI)', () => {
   const installed = vi.fn();
   const open = vi.fn();
-  function card(purpose: 'install' | 'update' = 'install') {
+  function card(purpose: 'install' | 'update' = 'install', books: unknown = listBooks) {
     installed.mockClear(); open.mockClear();
-    return mountSkillInstall({ root: root as unknown as HTMLElement, api: { skillLibrary: bridge.skillLibrary, listBooks } as unknown as Pick<RendererApi, 'skillLibrary' | 'listBooks'>, purpose, setStatus, errorMessage, installed, open });
+    return mountSkillInstall({ root: root as unknown as HTMLElement, api: { skillLibrary: bridge.skillLibrary, listBooks: books } as unknown as Pick<RendererApi, 'skillLibrary' | 'listBooks'>, purpose, setStatus, errorMessage, installed, open });
   }
   async function find(text: string): Promise<void> { one('[data-skill-install-field="text"]').value = text; await press(install('find')); }
 
@@ -218,6 +218,101 @@ describe('installing a Skill from GitHub (#1772 K4c UI)', () => {
     bridge.github.fetch.mockImplementation(real);
     await press(install('find'));
     expect(root.dataset['skillInstall']).toBe('found');
+  });
+
+  const ONE = `${ADDRESS}/tree/main/checks/citations`;
+  const booksNote = (): string[] => all('[data-skill-install-books] p').map((line) => line.textContent);
+
+  it('ticks no Book when two have the title the editor wrote, and enables only for the one they tick', async () => {
+    card('install', async () => ({ items: [book(), { bookId: 'another-book', title: '合成图书' }], nextCursor: null }));
+    await find(`${ONE} 只用于《合成图书》`);
+    expect(root.dataset['skillInstall']).toBe('previewed');
+    expect(one('[data-skill-install-scope="books"]').checked).toBe(true);
+    expect(all('[data-skill-install-book]').map((box) => box.checked)).toEqual([false, false]);
+    expect(one('[data-skill-install-books]').dataset['skillInstallBooks']).toBe('unresolved');
+    expect(booksNote()).toEqual(['书库里不止一本书叫《合成图书》，没有替你选。', SKILL_INSTALL_BOOKS_CHOOSE]);
+    await tick('[data-skill-install-mode="manual"]');
+    await press(install('install-use'));
+    expect(words('[data-skill-install-notice="problem"]')).toBe(SKILL_INSTALL_USE_INCOMPLETE);
+    expect(rows()).toEqual(NOTHING);
+    // The editor's own tick is the answer: the explanation stays, the question does not.
+    await tick(`[data-skill-install-book="${bridge.bookId}"]`);
+    expect(one('[data-skill-install-books]').dataset['skillInstallBooks']).toBe('reviewed');
+    expect(root.querySelector(install('confirm-books'))).toBeNull();
+    await press(install('install-use'));
+    expect(await inspect(one('[data-skill-installed]').dataset['skillInstalled']!)).toMatchObject({ use: { state: 'active', scope: { kind: 'books', bookIds: [bridge.bookId] } } });
+  });
+
+  it('does not enable for fewer Books than the editor wrote until they say so, and never takes a longer title for the one written', async () => {
+    card('install', async () => ({ items: [book(), { bookId: 'longer-title', title: '另一本书（修订版）' }], nextCursor: null }));
+    await find(`${ONE} 只用于《合成图书》和《另一本书》`);
+    // The one title a Book has exactly is ticked; the other is said to be missing, and the Book whose title only begins with it is left alone.
+    expect(all('[data-skill-install-book]').map((box) => [box.dataset['skillInstallBook'], box.checked])).toEqual([[bridge.bookId, true], ['longer-title', false]]);
+    expect(booksNote()[0]).toBe('没有找到你写的图书：《另一本书》。书名要和书库里的完全一样才会替你勾选。');
+    await tick('[data-skill-install-mode="manual"]');
+    await press(install('install-use'));
+    expect(words('[data-skill-install-notice="problem"]')).toBe(SKILL_INSTALL_BOOKS_UNCONFIRMED);
+    expect(root.dataset['skillInstall']).toBe('previewed');
+    expect(rows()).toEqual(NOTHING);
+    await press(install('confirm-books'));
+    expect(root.querySelector('[data-skill-install-notice]')).toBeNull();
+    expect(one('[data-skill-install-books]').dataset['skillInstallBooks']).toBe('reviewed');
+    await press(install('install-use'));
+    expect(await inspect(one('[data-skill-installed]').dataset['skillInstalled']!)).toMatchObject({ use: { state: 'active', mode: 'manual', scope: { kind: 'books', bookIds: [bridge.bookId] } } });
+  });
+
+  it('matches no title when the Books cannot all be read, and says so', async () => {
+    const pages = vi.fn(async () => ({ items: [book()], nextCursor: { after: 'more' } }));
+    card('install', pages);
+    await find(`${ONE} 只用于《合成图书》`);
+    expect(pages).toHaveBeenCalledTimes(10);
+    expect(all('[data-skill-install-book]').some((box) => box.checked)).toBe(false);
+    expect(booksNote()[0]).toBe(SKILL_INSTALL_BOOKS_INCOMPLETE);
+    expect(one('[data-skill-install-books]').dataset['skillInstallBooks']).toBe('unresolved');
+  });
+
+  it('stops while the Books are being matched, uses nothing that arrives later, and takes no second request meanwhile', async () => {
+    let answer!: (page: unknown) => void;
+    const slow = vi.fn(() => new Promise((resolve) => { answer = resolve; }));
+    const mounted = card('install', slow);
+    expect(mounted.request(`  ${ONE} 只用于《合成图书》  `)).toBe(true);
+    expect(one('[data-skill-install-field="text"]').value).toBe(`${ONE} 只用于《合成图书》`);
+    await until(() => slow.mock.calls.length > 0, 'the Books being read');
+    expect(words('.skill-install-working')).toContain(SKILL_INSTALL_STATUS.matchingBooks);
+    expect(mounted.request(ADDRESS)).toBe(false);
+    expect(one('[data-skill-install-field="text"]').value).toBe(`${ONE} 只用于《合成图书》`);
+    const read = bridge.github.fetch.mock.calls.length;
+    one(install('cancel')).click();
+    expect(root.dataset['skillInstallWorking']).toBe('false');
+    expect(words('[data-skill-install-notice="info"]')).toBe(SKILL_INSTALL_STATUS.cancelled);
+    answer({ items: [book()], nextCursor: null });
+    await settled();
+    expect([root.dataset['skillInstall'], root.querySelector('[data-skill-preview]'), bridge.github.fetch.mock.calls.length]).toEqual(['idle', null, read]);
+    expect(rows()).toEqual(NOTHING);
+    // The same sentence can be asked again and now reaches its preview.
+    slow.mockImplementation(async () => ({ items: [book()], nextCursor: null }));
+    await press(install('find'));
+    expect(root.dataset['skillInstall']).toBe('previewed');
+    expect(one(`[data-skill-install-book="${bridge.bookId}"]`).checked).toBe(true);
+    expect(root.querySelector('[data-skill-install-books]')).toBeNull();
+    expect(card('update').request(ADDRESS)).toBe(false);
+  });
+
+  it.each([
+    ['请安装 https://github.com/Synthetic/Skills 里的校对技能', 'install'],
+    ['帮我装一下这个 skill：github.com/Synthetic/Skills/tree/main/checks', 'install'],
+    ['Please install the skill at https://github.com/Synthetic/Skills', 'install'],
+    ['把https://github.com/Synthetic/Skills的技能装上，只用于《合成图书》', 'install'],
+    ['怎么安装 https://github.com/Synthetic/Skills 里的技能？', 'ask'],
+    ['https://github.com/Synthetic/Skills 这个技能好用吗', 'ask'],
+    ['安装 https://github.com/Synthetic/Skills', 'ask'],
+    ['https://github.com/Synthetic/Skills 这个仓库是做什么的？', null],
+    ['https://github.com/Synthetic/install-skills 讲了什么', null],
+    ['请安装校对技能', null],
+    ['GitHub 上有哪些技能可以安装？', null],
+  ] as const)('reads %s as %s without reading anything else', (sentence, wish) => {
+    expect(readSkillInstallWish(sentence)).toBe(wish);
+    expect(bridge.github.fetch).not.toHaveBeenCalled();
   });
 
   it('says that this AI7 does not read GitHub, and offers nothing that would', async () => {

@@ -5,9 +5,9 @@ import type {
 import { stateTerm } from './components/controls.js';
 import { technicalDisclosure } from './technical-layer.js';
 import {
-  SKILL_INSTALL_ACTIONS, SKILL_INSTALL_EXAMPLE, SKILL_INSTALL_FIELD, SKILL_INSTALL_HEADING, SKILL_INSTALL_MANUAL_ONLY_SKIPPED, SKILL_INSTALL_NOTHING_FOUND,
+  SKILL_INSTALL_ACTIONS, SKILL_INSTALL_BOOKS_CHOOSE, SKILL_INSTALL_BOOKS_INCOMPLETE, SKILL_INSTALL_BOOKS_UNCONFIRMED, SKILL_INSTALL_EXAMPLE, SKILL_INSTALL_FIELD, SKILL_INSTALL_HEADING, SKILL_INSTALL_MANUAL_ONLY_SKIPPED, SKILL_INSTALL_NOTHING_FOUND,
   SKILL_INSTALL_OMISSIONS_ACCEPT, SKILL_INSTALL_PICK_NONE, SKILL_INSTALL_STATUS, SKILL_INSTALL_USE_HEADING, SKILL_INSTALL_USE_INCOMPLETE, SKILL_MODE_LABELS, SKILL_MODE_NOTES,
-  SKILL_SCOPE_LABELS, skillFoundLine, skillGapLine, skillInstalledLine, skillPreviewSourceLine, skillSuggestedLine, skillToolLine, skillUnmatchedTitlesLine, skillVerdictTone,
+  SKILL_SCOPE_LABELS, skillFoundLine, skillGapLine, skillInstalledLine, skillMissingTitlesLine, skillPreviewSourceLine, skillRepeatedTitlesLine, skillSuggestedLine, skillToolLine, skillVerdictTone,
 } from './skill-library-labels.js';
 
 type GitHubAction = 'github-find' | 'github-preview' | 'github-check-update' | 'github-install';
@@ -30,6 +30,30 @@ export interface SkillInstallCard {
   available(github: SkillLibraryPage['github']): void;
   /** 检查更新 for one Skill from GitHub: its preview is confirmed here like an installation. */
   checkUpdate(skillId: string): Promise<void>;
+  /**
+   * What the editor just asked for in their own words elsewhere (AI 助手's composer): the card is filled with exactly that text and
+   * looks for the Skills, as 查找技能 would. False when the card is in the middle of something and took nothing.
+   */
+  request(text: string): boolean;
+}
+
+const GITHUB_ADDRESS = /(?:https?:\/\/)?(?:www\.)?github\.com\/[A-Za-z0-9][\w.-]*\/[\w.-]+/iu;
+const INSTALL_WORDS = /安装|装上|装一下|装进|装到|帮我装|请装|\binstall\b/iu;
+const SKILL_WORDS = /技能|skill/iu;
+const QUESTION_WORDS = /[?？]|吗|呢|怎么|如何|怎样|什么|为何|为什么|能不能|能否|可不可以|是否|哪|\b(?:what|how|why|which|can|could|should|is|does)\b/iu;
+/**
+ * What a sentence the editor sent elsewhere (AI 助手's composer) asks about installing a Skill, by fixed rules and without reading
+ * anything: `install` only for a GitHub address with a plain wish to install a Skill; `ask` when it names an address and a Skill
+ * or an installation but reads as a question or lacks one of the two, so the editor is asked which they meant; null for anything
+ * else, a question about GitHub included, which stays an ordinary question.
+ */
+export function readSkillInstallWish(text: string): 'install' | 'ask' | null {
+  if (!GITHUB_ADDRESS.test(text)) return null;
+  // The words are the editor's own: what an address happens to spell (…/install-skills) says nothing of their wish.
+  const words = text.replace(/(?:https?:\/\/)?(?:www\.)?github\.com\/[\w.~:/?#@!$&'()*+,;=%-]*/giu, ' ');
+  const install = INSTALL_WORDS.test(words); const skill = SKILL_WORDS.test(words);
+  if (!install && !skill) return null;
+  return install && skill && !QUESTION_WORDS.test(words) ? 'install' : 'ask';
 }
 
 const PROBLEMS: ReadonlySet<string> = new Set(['unavailable', 'busy', 'unsupported', 'ambiguous-ref', 'not-found', 'limit', 'rate-limited', 'cancelled', 'error']);
@@ -75,8 +99,19 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
   let books: BookSummaryProjection[] = [];
   let booksAfter: BookSummaryCursor | null = null;
   let booksRead = false;
-  let unmatched: readonly string[] = [];
+  /** Titles the editor wrote that no Book has, and titles more than one Book has: neither is chosen for them. */
+  let missing: readonly string[] = [];
+  let repeated: readonly string[] = [];
+  /** The Books could not all be read, so no title was matched. */
+  let booksIncomplete = false;
+  /** False while a title the editor wrote is unresolved and they have not yet chosen the Books themselves. */
+  let booksReviewed = true;
   let prefilled = false;
+  /** A step on this machine still under way (matching the Books), cancellable like a reading. */
+  let pending: string | null = null;
+  /** Whatever is awaited belongs to one request; a newer request, 取消 or 不安装 leaves its answer unused. */
+  let step = 0;
+  const busy = (): boolean => work !== null || pending !== null;
   let installedItems: readonly GitHubSkillInstalledItem[] = [];
 
   const field = el('textarea', 'ui-input skill-install-text');
@@ -94,10 +129,12 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
 
   const button = (label: string, action: string, className: string, run: () => void | Promise<void>): HTMLButtonElement => {
     const node = el('button', `btn ${className}`, label); node.type = 'button'; node.dataset['skillInstallAction'] = action;
-    node.disabled = work !== null && action !== 'cancel';
+    node.disabled = busy() && action !== 'cancel';
     node.addEventListener('click', () => void run());
     return node;
   };
+  // Leaving the page stops a reading still under way, so the next one is not told another is busy. It watches only while one runs.
+  const left = typeof MutationObserver === 'undefined' ? null : new MutationObserver(() => { if (!root.isConnected) { cancel(); left?.disconnect(); } });
   const problemOf = (answer: { readonly status?: string }): GitHubSkillProblem | null => typeof answer.status === 'string' && PROBLEMS.has(answer.status) ? answer as GitHubSkillProblem : null;
   function fail(problem: GitHubSkillProblem): void {
     if (problem.status === 'unavailable') github = { available: false, message: problem.message };
@@ -107,16 +144,18 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
   }
   /** One reading of GitHub or one installation, under its own `workId`. null: it failed and says so, or the card has moved on. */
   async function ask<A extends GitHubAction>(label: string, command: (workId: string) => SkillLibraryCommand<A>): Promise<SkillLibraryActions[A]['output'] | null> {
-    if (work !== null) return null;
+    if (busy()) return null;
     const mine = run += 1;
     const workId = crypto.randomUUID();
     work = { workId, label }; notice = null;
     render(); setStatus(label, 'busy');
+    left?.observe(document.body, { childList: true, subtree: true });
     try {
       const answer = await api.skillLibrary(command(workId));
-      if (mine === run) work = null;
+      if (mine === run) { work = null; left?.disconnect(); }
       return mine === run && root.isConnected ? answer : null;
     } catch (error) {
+      if (mine === run) left?.disconnect();
       if (mine !== run || !root.isConnected) return null;
       work = null;
       const text = errorMessage(error, '没能完成这一步，没有保存任何内容。');
@@ -125,28 +164,47 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
     }
   }
   function cancel(): void {
-    if (work === null) return;
     // The reading answers `cancelled` itself; nothing it found is kept.
-    void api.skillLibrary({ action: 'cancel', workId: work.workId }).catch(() => undefined);
+    if (work !== null) { void api.skillLibrary({ action: 'cancel', workId: work.workId }).catch(() => undefined); return; }
+    if (pending === null) return;
+    // Nothing was read from GitHub for this step, and nothing it matched is used.
+    step += 1; pending = null; phase = 'idle'; found = null; previews = []; failures = []; ticked.clear();
+    notice = { tone: 'info', text: SKILL_INSTALL_STATUS.cancelled }; setStatus(SKILL_INSTALL_STATUS.cancelled);
+    if (root.isConnected) render();
   }
   async function readBooks(more = false): Promise<void> {
     if (booksRead && !more) return;
     const page = await api.listBooks({ after: more ? booksAfter : null });
     books = more ? [...books, ...page.items] : [...page.items]; booksAfter = page.nextCursor; booksRead = true;
   }
-  /** What the editor wrote about the use fills the form; they still read it and confirm it with the installation. */
-  async function prefill(suggested: GitHubSkillsFound['suggestedUse']): Promise<void> {
-    mode = suggested.mode; scope = suggested.scope; scopeBooks.clear(); unmatched = [];
-    prefilled = suggested.mode !== null || suggested.scope !== null;
-    if (suggested.scope !== 'books' || suggested.bookTitles.length === 0) return;
-    await readBooks();
-    const wanted = new Set(suggested.bookTitles);
-    for (let pages = 1; ; pages += 1) {
-      for (const book of books) if (wanted.delete(book.title)) scopeBooks.add(book.bookId);
-      if (wanted.size === 0 || booksAfter === null || pages >= MAX_BOOK_PAGES) break;
-      await readBooks(true);
+  /**
+   * What the editor wrote about the use fills the form; they still read it and confirm it with the installation. A Book is ticked
+   * for them only when exactly one Book has exactly the title they wrote. A title no Book has, or more than one has, ticks nothing
+   * and is said; so is a list too long to read whole. False: the request was cancelled or replaced meanwhile, and nothing changed.
+   */
+  async function prefill(suggested: GitHubSkillsFound['suggestedUse'], mine: number): Promise<boolean> {
+    const titles = suggested.scope === 'books' ? [...new Set(suggested.bookTitles)] : [];
+    let whole = true;
+    if (titles.length > 0) {
+      pending = SKILL_INSTALL_STATUS.matchingBooks; render();
+      try {
+        await readBooks();
+        for (let pages = 1; booksAfter !== null && pages < MAX_BOOK_PAGES && mine === step; pages += 1) await readBooks(true);
+        whole = booksAfter === null;
+      } catch { whole = false; }
+      if (mine !== step || !root.isConnected) return false;
+      pending = null;
     }
-    unmatched = [...wanted];
+    mode = suggested.mode; scope = suggested.scope; scopeBooks.clear();
+    prefilled = suggested.mode !== null || suggested.scope !== null;
+    const none: string[] = []; const several: string[] = [];
+    if (whole) for (const title of titles) {
+      const same = books.filter((book) => book.title === title);
+      if (same.length === 1) scopeBooks.add(same[0]!.bookId); else (same.length === 0 ? none : several).push(title);
+    }
+    missing = none; repeated = several; booksIncomplete = titles.length > 0 && !whole;
+    booksReviewed = none.length === 0 && several.length === 0 && !booksIncomplete;
+    return true;
   }
   const pickable = (shown: GitHubSkillPreviewView): boolean => shown.installable && (purpose === 'install' || shown.relation !== 'unchanged');
   async function show(answer: GitHubSkillPreviews): Promise<void> {
@@ -162,15 +220,16 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
   async function find(): Promise<void> {
     const text = field.value.trim();
     if (text === '') { notice = { tone: 'problem', text: '请先粘贴 GitHub 地址。' }; render(); field.focus(); return; }
+    if (busy()) return;
+    const mine = step += 1;
     phase = 'idle'; found = null; previews = []; failures = [];
     const answer = await ask(SKILL_INSTALL_STATUS.finding, (workId) => ({ action: 'github-find', workId, text }));
-    if (answer === null) return;
+    if (answer === null || mine !== step) return;
     if (answer.status === 'clarify') { notice = { tone: 'question', text: answer.question }; setStatus(answer.question); render(); field.focus(); return; }
     const problem = problemOf(answer);
     if (problem !== null || answer.status !== 'found') { if (problem !== null) fail(problem); return; }
     found = answer; ticked.clear();
-    await prefill(answer.suggestedUse).catch(() => undefined);
-    if (!root.isConnected) return;
+    if (!await prefill(answer.suggestedUse, mine)) return;
     // One Skill at the address the editor gave is the one they named; a preview of it still writes nothing.
     if (answer.skills.length === 1) { await preview([answer.skills[0]!.directory]); return; }
     phase = 'found';
@@ -189,7 +248,10 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
     await show(answer);
   }
   async function checkUpdate(skillId: string): Promise<void> {
-    phase = 'idle'; found = null; previews = []; failures = []; mode = null; scope = null; scopeBooks.clear(); prefilled = false; unmatched = [];
+    if (busy()) return;
+    step += 1;
+    phase = 'idle'; found = null; previews = []; failures = []; mode = null; scope = null; scopeBooks.clear(); prefilled = false;
+    missing = []; repeated = []; booksIncomplete = false; booksReviewed = true;
     const answer = await ask(SKILL_INSTALL_STATUS.checking, (workId) => ({ action: 'github-check-update', workId, skillId }));
     if (answer === null) return;
     const problem = problemOf(answer);
@@ -201,6 +263,8 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
     const chosen = previews.filter((shown) => picked.has(shown.previewId) && pickable(shown));
     if (chosen.length === 0) { notice = { tone: 'problem', text: '请先勾选要安装的技能。' }; render(); return; }
     if (withUse && (mode === null || scope === null || (scope === 'books' && scopeBooks.size === 0))) { notice = { tone: 'problem', text: SKILL_INSTALL_USE_INCOMPLETE }; render(); return; }
+    // A Book the editor named that was not found, or not told apart, is never passed over in silence: they settle the Books first.
+    if (withUse && scope === 'books' && !booksReviewed) { notice = { tone: 'problem', text: SKILL_INSTALL_BOOKS_UNCONFIRMED }; render(); return; }
     const use = (shown: GitHubSkillPreviewView) => !withUse || mode === null || scope === null || !takesUse(shown) ? null : {
       mode, scope: scope === 'books' ? { kind: 'books' as const, bookIds: [...scopeBooks] } : { kind: 'all-books' as const },
       acceptedOmissions: shown.compatibility.omissions.map((finding) => finding.message),
@@ -229,6 +293,7 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
     if (problem !== null) fail(problem);
   }
   function reset(status?: string): void {
+    step += 1; pending = null;
     phase = 'idle'; found = null; previews = []; failures = []; installedItems = []; notice = null; ticked.clear(); picked.clear();
     if (status !== undefined) setStatus(status);
     render();
@@ -259,7 +324,7 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
     if (pickable(shown)) {
       const label = el('label', 'skill-install-pick');
       const box = el('input', 'ui-checkbox'); box.type = 'checkbox'; box.dataset['skillInstallPick'] = shown.previewId;
-      box.checked = picked.has(shown.previewId); box.disabled = work !== null;
+      box.checked = picked.has(shown.previewId); box.disabled = busy();
       box.addEventListener('change', () => { if (box.checked) picked.add(shown.previewId); else picked.delete(shown.previewId); render(); });
       label.append(box, el('span', undefined, shown.relation === 'update' ? '保存这个更新' : '安装这一项'));
       article.append(label);
@@ -274,7 +339,7 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
     for (const value of ['automatic', 'manual'] as const) {
       const label = el('label');
       const radio = el('input'); radio.type = 'radio'; radio.name = `${card}-mode`; radio.value = value; radio.dataset['skillInstallMode'] = value;
-      radio.checked = mode === value; radio.disabled = work !== null;
+      radio.checked = mode === value; radio.disabled = busy();
       radio.addEventListener('change', () => { if (radio.checked) { mode = value; render(); } });
       label.append(radio, el('span', undefined, SKILL_MODE_LABELS[value]), el('small', undefined, SKILL_MODE_NOTES[value]));
       modes.append(label);
@@ -283,20 +348,39 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
     for (const value of ['all-books', 'books'] as const) {
       const label = el('label');
       const radio = el('input'); radio.type = 'radio'; radio.name = `${card}-scope`; radio.value = value; radio.dataset['skillInstallScope'] = value;
-      radio.checked = scope === value; radio.disabled = work !== null;
+      radio.checked = scope === value; radio.disabled = busy();
       radio.addEventListener('change', () => { if (radio.checked) { scope = value; render(); } });
       label.append(radio, el('span', undefined, SKILL_SCOPE_LABELS[value]));
       scopes.append(label);
     }
     form.append(modes, scopes);
-    if (unmatched.length > 0) form.append(el('p', 'attention-note', skillUnmatchedTitlesLine(unmatched)));
+    const unresolved = [...(missing.length === 0 ? [] : [skillMissingTitlesLine(missing)]), ...(repeated.length === 0 ? [] : [skillRepeatedTitlesLine(repeated)]),
+      ...(booksIncomplete ? [SKILL_INSTALL_BOOKS_INCOMPLETE] : [])];
+    if (unresolved.length > 0) {
+      const note = el('div', 'attention-note skill-install-books-note'); note.dataset['skillInstallBooks'] = booksReviewed ? 'reviewed' : 'unresolved';
+      note.setAttribute('role', 'status');
+      for (const line of unresolved) note.append(el('p', undefined, line));
+      if (!booksReviewed && scope === 'books') {
+        note.append(el('p', undefined, SKILL_INSTALL_BOOKS_CHOOSE), button(SKILL_INSTALL_ACTIONS.confirmBooks, 'confirm-books', 'secondary', () => {
+          booksReviewed = true; notice = null; render();
+          stage.querySelector<HTMLElement>('[data-skill-install-action="install-use"]')?.focus();
+        }));
+      }
+      form.append(note);
+    }
     if (scope === 'books') {
       const choices = el('div', 'skill-use-books');
       for (const book of books) {
         const label = el('label');
         const box = el('input', 'ui-checkbox'); box.type = 'checkbox'; box.dataset['skillInstallBook'] = book.bookId;
-        box.checked = scopeBooks.has(book.bookId); box.disabled = work !== null;
-        box.addEventListener('change', () => { if (box.checked) scopeBooks.add(book.bookId); else scopeBooks.delete(book.bookId); });
+        box.checked = scopeBooks.has(book.bookId); box.disabled = busy();
+        box.addEventListener('change', () => {
+          if (box.checked) scopeBooks.add(book.bookId); else scopeBooks.delete(book.bookId);
+          if (booksReviewed) return;
+          // Ticking the Books themselves is the editor's own answer to a title that was not resolved.
+          booksReviewed = true; notice = null; render();
+          stage.querySelector<HTMLElement>(`[data-skill-install-book="${book.bookId}"]`)?.focus();
+        });
         label.append(box, el('span', undefined, `《${book.title}》`));
         choices.append(label);
       }
@@ -309,9 +393,9 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
   }
   function render(): void {
     root.dataset['skillInstall'] = phase;
-    root.dataset['skillInstallWorking'] = String(work !== null);
+    root.dataset['skillInstallWorking'] = String(busy());
     const unavailable = github?.available === false;
-    field.disabled = work !== null || unavailable;
+    field.disabled = busy() || unavailable;
     const nodes: HTMLElement[] = [];
     if (purpose === 'install') {
       if (unavailable) { const line = el('p', 'field-note', github!.message ?? ''); line.dataset['skillInstallUnavailable'] = 'true'; nodes.push(line); }
@@ -321,10 +405,10 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
       row.append(start);
       nodes.push(row);
     }
-    if (work !== null) {
-      const busy = el('div', 'skill-install-working'); busy.setAttribute('role', 'status');
-      busy.append(el('span', undefined, work.label), button(SKILL_INSTALL_ACTIONS.cancel, 'cancel', 'quiet', cancel));
-      nodes.push(busy);
+    if (busy()) {
+      const working = el('div', 'skill-install-working'); working.setAttribute('role', 'status');
+      working.append(el('span', undefined, work?.label ?? pending ?? ''), button(SKILL_INSTALL_ACTIONS.cancel, 'cancel', 'quiet', cancel));
+      nodes.push(working);
     }
     if (notice !== null) {
       const line = el('p', notice.tone === 'problem' ? 'attention-note' : 'field-note skill-install-notice', notice.text);
@@ -341,7 +425,7 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
       for (const skill of skills) {
         const item = el('li'); const label = el('label');
         const box = el('input', 'ui-checkbox'); box.type = 'checkbox'; box.dataset['skillInstallChoice'] = skill.directory;
-        box.checked = ticked.has(skill.directory); box.disabled = work !== null;
+        box.checked = ticked.has(skill.directory); box.disabled = busy();
         box.addEventListener('change', () => { if (box.checked) ticked.add(skill.directory); else ticked.delete(skill.directory); });
         const words = el('span', 'skill-install-choice-words');
         words.append(el('strong', undefined, skill.name), el('span', 'skill-upstream-text', skill.description), el('small', undefined, `目录：${skill.directory === '' ? '仓库根目录' : skill.directory}`));
@@ -390,17 +474,17 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
     }
     stage.replaceChildren(...nodes);
   }
-  // Leaving the page stops a reading still under way, so the next one is not told another is busy.
-  if (typeof MutationObserver !== 'undefined') {
-    const detached = new MutationObserver(() => {
-      if (root.isConnected) return;
-      cancel(); detached.disconnect();
-    });
-    queueMicrotask(() => { if (root.isConnected) detached.observe(document.body, { childList: true, subtree: true }); });
-  }
   render();
   return {
     available(state): void { github = state; render(); },
     checkUpdate,
+    request(text): boolean {
+      if (busy() || purpose !== 'install') return false;
+      field.value = text.trim().slice(0, field.maxLength);
+      // Where this AI7 reads no GitHub the request stays written in the card, beside the sentence that says why nothing is looked up.
+      if (github?.available === false) { render(); return true; }
+      void find();
+      return true;
+    },
   };
 }

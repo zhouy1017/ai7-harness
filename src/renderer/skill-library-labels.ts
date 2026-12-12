@@ -79,11 +79,12 @@ export const SKILL_INSTALL_FIELD = '粘贴 GitHub 公开地址，也可以写下
 export const SKILL_INSTALL_EXAMPLE = '例如：https://github.com/所有者/仓库 只装参考文献核查的技能，仅用于《书名》。AI7 只读取公开仓库里的文字，不会发送稿件或审阅偏好。';
 export const SKILL_INSTALL_ACTIONS = {
   find: '查找技能', cancel: '取消', preview: '预览所选', back: '重新选择', installUse: '安装并启用', install: '只安装，暂不启用', discard: '不安装', again: '继续安装其他技能',
-  open: '查看', checkUpdate: '检查 GitHub 上的更新', moreBooks: '更多图书',
+  open: '查看', checkUpdate: '检查 GitHub 上的更新', moreBooks: '更多图书', confirmBooks: '就用下面勾选的图书',
 } as const;
 export const SKILL_INSTALL_STATUS = {
   finding: '正在读取 GitHub…', previewing: '正在读取所选技能…', installing: '正在安装…', checking: '正在检查更新…',
   installed: '已安装技能', discarded: '已放弃，没有保存任何内容', changed: '来源内容有变化，已重新预览；没有保存任何内容',
+  matchingBooks: '正在核对你写的图书…', cancelled: '已取消，没有保存任何内容。',
 } as const;
 export const SKILL_INSTALL_NOTHING_FOUND = '这个地址里没有找到技能。';
 export const SKILL_INSTALL_PICK_NONE = '请先勾选要预览的技能。';
@@ -101,9 +102,16 @@ export function skillFoundLine(repository: string, count: number): string {
 export function skillPreviewSourceLine(source: GitHubSkillPreviewView['source']): string {
   return `来源：GitHub · ${source.repository}${source.directory === '' ? '' : ` / ${source.directory}`}（提交 ${shortCommit(source.commit)}）`;
 }
-export function skillUnmatchedTitlesLine(titles: readonly string[]): string {
-  return `没有找到你写的图书：${titles.map((title) => `《${title}》`).join('、')}。请在下面选择。`;
+const titleList = (titles: readonly string[]): string => titles.map((title) => `《${title}》`).join('、');
+export function skillMissingTitlesLine(titles: readonly string[]): string {
+  return `没有找到你写的图书：${titleList(titles)}。书名要和书库里的完全一样才会替你勾选。`;
 }
+export function skillRepeatedTitlesLine(titles: readonly string[]): string {
+  return `书库里不止一本书叫${titleList(titles)}，没有替你选。`;
+}
+export const SKILL_INSTALL_BOOKS_INCOMPLETE = '图书较多，没能全部读出，所以没有替你勾选图书。';
+export const SKILL_INSTALL_BOOKS_CHOOSE = '请在下面勾选适用的图书；如果已勾选的就是你要的，点「就用下面勾选的图书」。';
+export const SKILL_INSTALL_BOOKS_UNCONFIRMED = '你写的图书没有全部对上，还没有替你启用。请先在下面确认适用图书。';
 const OUTCOMES: Readonly<Record<GitHubSkillInstalledItem['outcome'], string>> = {
   added: '已安装', 'already-kept': '已有这个版本', 'update-waiting': '已保存为更新，等你采纳', 'updated-by-rule': '已按你的更新规则采纳',
 };
