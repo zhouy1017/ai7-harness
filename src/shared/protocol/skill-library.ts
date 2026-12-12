@@ -255,7 +255,11 @@ export type GitHubSkillInstallation =
  * The `github-*` actions take a fresh `workId` made by the caller; `cancel` with it stops that one at any time, before anything is
  * written. Only one of them runs at a time (`busy`).
  */
+import type { SkillWritingRequest, SkillWritingDisclosure, SkillWritingResult, SkillLabelResult } from './skill-writing.js';
 export interface SkillLibraryActions extends SkillManagementActions {
+  'writing-preview': { input: { readonly request: SkillWritingRequest }; output: SkillWritingDisclosure & { readonly reviewDigest: string } };
+  writing: { input: { readonly workId: string; readonly reviewDigest: string; readonly request: SkillWritingRequest }; output: SkillWritingResult };
+  'translate-labels': { input: { readonly workId: string; readonly items: ReadonlyArray<Pick<GitHubSkillInstallItem, 'previewId' | 'reviewDigest'>> }; output: SkillLabelResult };
   export: {
     input: { readonly skillId: string; readonly revisionId: string; readonly reviewDigest: string };
     output: { readonly status: 'saved' | 'cancelled' };

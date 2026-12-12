@@ -7,7 +7,7 @@ import { SkillAuthoring } from '../../src/service/skill-authoring.js';
 import { prepareSkillLabels, settleSkillLabels } from '../../src/service/skill-library/label-translation.js';
 import { SkillWriting, type SkillModelAnswer } from '../../src/service/skill-library/writing.js';
 import { readSkillWritingAnswer, SKILL_WRITING_CONTRACTS } from '../../src/service/skill-library/writing-contract.js';
-import { routeSkillRequest } from '../../src/service/skill-library/writing-request.js';
+import { routeSkillRequest } from '../../src/shared/skill-writing-request.js';
 import type { SkillWritingRequest, SkillWritingResult } from '../../src/shared/protocol/skill-writing.js';
 
 // Every answer below is a synthetic stand-in for a captured reply. Nothing here can reach a model.
