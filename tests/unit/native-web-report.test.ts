@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nativeChargesLine } from '../../src/renderer/native-web-labels.js';
-import { nativeWebReport, type NativeWebReportOptions, type NativeWebSwitchOffer, type NativeWebSwitchResult, type NativeWebSwitching } from '../../src/renderer/native-web-report.js';
+import { nativeUnverifiedFindings, nativeWebReport, nativeWebRunNotice, type NativeWebReads, type NativeWebReportOptions, type NativeWebSwitching } from '../../src/renderer/native-web-report.js';
+import type { NativeWebReviewReport, NativeWebSwitchOffer, NativeWebSwitchProjection, NativeWebSwitchResult, RunReportNativeWebProjection } from '../../src/shared/protocol/native-web.js';
 import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
 import { installMiniDom, miniDocument, type MiniElement } from '../support/mini-dom.js';
 import { expectNoTechnicalText } from '../support/technical-layer-scan.js';
@@ -11,6 +12,7 @@ import { expectNoTechnicalText } from '../support/technical-layer-scan.js';
 type Report = NativeWebReportOptions['report'];
 type Step = Report['steps'][number];
 
+const BOOK = '11111111-1111-4111-8111-111111111111';
 const PAGE = { url: 'https://museum.example.org/collection/1', title: '合成页面', kind: 'page' } as const;
 const REDIRECT = { url: 'https://redirect.example.net/grounding/synthetic', title: 'museum.example.org', kind: 'provider-redirect' } as const;
 const FEED = { url: null, title: '合成数据', kind: 'provider-feed' } as const;
@@ -41,8 +43,9 @@ const FAILED = report({ search: { source: 'model-native', state: 'failed' },
 const CATEGORY = { task: 'review-run', categoryId: 'facts', scope: '当前章', units: 3, reference: '不带参考', send: '发送当前章正文', usage: '约 3 次模型调用' } as const;
 const WHOLE = { ...CATEGORY, task: 'writing', categoryId: null, scope: '全书', units: 12 } as const;
 const OFFER: NativeWebSwitchOffer = { ability: 'search', to: { source: 'configured-backend', backendId: 'search-synthetic' }, starts: CATEGORY, digest: 'd'.repeat(64) };
-function switching(offers: ReadonlyArray<NativeWebSwitchOffer>, answer: NativeWebSwitching['switchTo']) {
-  return { inspect: vi.fn<NativeWebSwitching['inspect']>(async () => ({ offers })), switchTo: vi.fn<NativeWebSwitching['switchTo']>(answer), openSearchSettings: vi.fn(), onStarted: vi.fn() };
+function switching(offers: ReadonlyArray<NativeWebSwitchOffer>, answer: NativeWebSwitching['switchFailedNativeWeb']) {
+  return { inspectNativeWebSwitch: vi.fn<NativeWebSwitching['inspectNativeWebSwitch']>(async ({ runRecordId }) => ({ bookId: BOOK, runRecordId, offers, report: null })),
+    switchFailedNativeWeb: vi.fn<NativeWebSwitching['switchFailedNativeWeb']>(answer), openSearchSettings: vi.fn(), onStarted: vi.fn() };
 }
 
 describe('where each ability came from and how it fared', () => {
@@ -94,11 +97,11 @@ describe('未能联网核实', () => {
   it('offers nothing and reads nothing until the report is opened, and then only what the service offers', async () => {
     const stub = switching([OFFER], async () => ({ outcome: 'stale' }));
     const { node, view } = mount(FAILED, { switching: stub });
-    expect(stub.inspect).not.toHaveBeenCalled();
+    expect(stub.inspectNativeWebSwitch).not.toHaveBeenCalled();
     expect(node.querySelector('[data-native-web-action="switch"]')).toBeNull();
     view.opened(); view.opened(); await flush();
-    expect(stub.inspect).toHaveBeenCalledTimes(1);
-    expect(stub.inspect).toHaveBeenCalledWith(`run-${run}`);
+    expect(stub.inspectNativeWebSwitch).toHaveBeenCalledTimes(1);
+    expect(stub.inspectNativeWebSwitch).toHaveBeenCalledWith({ runRecordId: `run-${run}` });
     const area = node.querySelector('[data-native-web-switch]')!;
     // What a press would start stands before the control: here one review category, with its plan as the service states it.
     const offer = area.querySelector('.native-web-switch-offer')!;
@@ -107,7 +110,7 @@ describe('未能联网核实', () => {
     expect(offer.querySelector('.native-web-switch-scope')!.textContent).toBe('搜索改用已保存的检索服务。按下后会新开一项审阅任务，用同一个模型把这一类从头重做一遍，其他类别不重做。原来的任务和设置都不变。');
     expect(offer.querySelector('.native-web-switch-plan')!.children.map((child) => child.textContent)).toEqual(['处理', '当前章（共 3 部分）', '参考', '不带参考', '发送', '发送当前章正文', '用量', '约 3 次模型调用']);
     expect(area.textContent).not.toContain('search-synthetic');
-    expect(stub.switchTo).not.toHaveBeenCalled();
+    expect(stub.switchFailedNativeWeb).not.toHaveBeenCalled();
   });
   it('sends one command for a double press and keeps the switch pressed once its task started', async () => {
     const answer = deferred<NativeWebSwitchResult>();
@@ -116,8 +119,8 @@ describe('未能联网核实', () => {
     view.opened(); await flush();
     const press = node.querySelector('[data-native-web-action="switch"]')!;
     press.click(); press.click(); press.dispatchEvent({ type: 'click' });
-    expect(stub.switchTo).toHaveBeenCalledTimes(1);
-    expect(stub.switchTo.mock.calls[0]![0]).toMatchObject({ runRecordId: `run-${run}`, ability: 'search', digest: OFFER.digest });
+    expect(stub.switchFailedNativeWeb).toHaveBeenCalledTimes(1);
+    expect(stub.switchFailedNativeWeb.mock.calls[0]![0]).toMatchObject({ runRecordId: `run-${run}`, ability: 'search', digest: OFFER.digest });
     // The report drawn again while the press runs starts disabled and hears the same answer.
     const again = mount(FAILED, { switching: stub });
     again.view.opened(); await flush();
@@ -131,23 +134,23 @@ describe('未能联网核实', () => {
     const later = mount(FAILED, { switching: stub });
     later.view.opened(); await flush();
     later.node.querySelector('[data-native-web-action="switch"]')!.click();
-    expect(stub.switchTo).toHaveBeenCalledTimes(1);
+    expect(stub.switchFailedNativeWeb).toHaveBeenCalledTimes(1);
   });
   it('reads the offers again after a stale answer and presses nothing for the editor', async () => {
     const stub = switching([OFFER], async () => ({ outcome: 'stale' }));
     const { node, view } = mount(FAILED, { switching: stub });
     view.opened(); await flush();
     const fresh = { ...OFFER, digest: 'e'.repeat(64) };
-    stub.inspect.mockResolvedValueOnce({ offers: [fresh] });
+    stub.inspectNativeWebSwitch.mockResolvedValueOnce({ bookId: BOOK, runRecordId: `run-${run}`, offers: [fresh], report: null });
     node.querySelector('[data-native-web-action="switch"]')!.click(); await flush();
-    expect(stub.inspect).toHaveBeenCalledTimes(2);
-    expect(stub.switchTo).toHaveBeenCalledTimes(1);
+    expect(stub.inspectNativeWebSwitch).toHaveBeenCalledTimes(2);
+    expect(stub.switchFailedNativeWeb).toHaveBeenCalledTimes(1);
     expect(node.querySelector('[data-native-web-switch] > .native-web-switch-status')!.textContent).toBe('情况已有变化，没有改用。下面是现在可以选的办法。');
     const press = node.querySelector('[data-native-web-action="switch"]')!;
     expect(press.disabled).toBe(false);
     press.click(); await flush();
-    expect(stub.switchTo.mock.calls[1]![0].digest).toBe(fresh.digest);
-    expect(stub.switchTo.mock.calls[1]![0].clientCommandId).not.toBe(stub.switchTo.mock.calls[0]![0].clientCommandId);
+    expect(stub.switchFailedNativeWeb.mock.calls[1]![0].digest).toBe(fresh.digest);
+    expect(stub.switchFailedNativeWeb.mock.calls[1]![0].clientCommandId).not.toBe(stub.switchFailedNativeWeb.mock.calls[0]![0].clientCommandId);
   });
   it('withdraws a switch the service refuses and says nothing was sent', async () => {
     const stub = switching([OFFER, { ability: 'read', to: { source: 'this-computer' }, starts: WHOLE, digest: 'f'.repeat(64) }], async () => ({ outcome: 'not-permitted' }));
@@ -173,10 +176,10 @@ describe('未能联网核实', () => {
     expect(node.querySelector('.native-web-switch-scope')).toBeNull();
     node.querySelector('[data-native-web-action="open-search-settings"]')!.click();
     expect(stub.openSearchSettings).toHaveBeenCalledTimes(1);
-    expect(stub.switchTo).toHaveBeenCalledTimes(1);
+    expect(stub.switchFailedNativeWeb).toHaveBeenCalledTimes(1);
   });
   it('repeats the same command after a lost answer', async () => {
-    const stub = switching([OFFER], vi.fn<NativeWebSwitching['switchTo']>().mockRejectedValueOnce(new Error('lost')).mockResolvedValue({ outcome: 'started', task: { kind: 'writing', ref: 'task-2' } }));
+    const stub = switching([OFFER], vi.fn<NativeWebSwitching['switchFailedNativeWeb']>().mockRejectedValueOnce(new Error('lost')).mockResolvedValue({ outcome: 'started', task: { kind: 'writing', ref: 'task-2' } }));
     const { node, view } = mount(FAILED, { switching: stub });
     view.opened(); await flush();
     const press = node.querySelector('[data-native-web-action="switch"]')!;
@@ -184,7 +187,7 @@ describe('未能联网核实', () => {
     expect(press.disabled).toBe(false);
     expect(node.querySelector('.native-web-switch-offer .native-web-switch-status')!.textContent).toBe('没有记录下你的决定，没有改用。可以再按一次。');
     press.click(); await flush();
-    expect(stub.switchTo.mock.calls[1]![0].clientCommandId).toBe(stub.switchTo.mock.calls[0]![0].clientCommandId);
+    expect(stub.switchFailedNativeWeb.mock.calls[1]![0].clientCommandId).toBe(stub.switchFailedNativeWeb.mock.calls[0]![0].clientCommandId);
     expect(press.disabled).toBe(true);
   });
 });
@@ -222,6 +225,24 @@ describe('each step’s sources, under the part of the work it answered', () => 
     expect(source.textContent).toBe('合成来源 · 地址不是公开的网页地址，这里不提供链接');
     expect(source.querySelectorAll('button, a, .source-link')).toHaveLength(0);
   });
+  it('opens a listed page by its place in the sealed report, and only where the Book is known', async () => {
+    const open = vi.fn(async () => ({}) as never);
+    const api = { openSourceInBrowser: open, runEditorClipboardCommand: vi.fn(async () => ({ state: 'done' as const })) };
+    const OTHER = { url: 'https://archive.example.org/b', title: '另一合成页面', kind: 'page' } as const;
+    // The first step only ran and is not listed; the page keeps step 1 and source 1 of the sealed report all the same.
+    const steps = [step(), step({ unitOrdinal: 3, sources: [REDIRECT, PAGE], citations: [{ source: OTHER, answer: null }] })];
+    const { node } = mount(report({ steps }), { api, page: { bookId: BOOK, reportDigest: 'a'.repeat(64) } });
+    const [redirect, page, cited] = node.querySelectorAll('.native-web-source');
+    expect(redirect!.querySelectorAll('button')).toHaveLength(0);
+    expect(page!.querySelectorAll('button').map((button) => button.dataset['sourceAction'])).toEqual(['copy-link', 'open-in-browser']);
+    // A source known only from a citation has no place in the report's list, so it can be copied and not opened.
+    expect(cited!.querySelectorAll('button').map((button) => button.dataset['sourceAction'])).toEqual(['copy-link']);
+    expect(open).not.toHaveBeenCalled();
+    page!.querySelector('[data-source-action="open-in-browser"]')!.click(); await flush();
+    expect(open.mock.calls).toEqual([[{ bookId: BOOK, runRecordId: `run-${run}`, reportDigest: 'a'.repeat(64), step: 1, source: 1 }]]);
+    // The same report without a Book offers no open button at all.
+    expect(mount(report({ steps }), { api }).node.querySelectorAll('[data-source-action="open-in-browser"]')).toHaveLength(0);
+  });
   it('names a page the model could not read as unread and shows no provider code', () => {
     const { node } = mount(report({ read: { source: 'model-native', state: 'partly-failed' }, steps: [step({ states: { read: 'partly-failed' },
       failures: [{ ability: 'read', code: 'url_not_accessible', address: 'https://closed.example.org/a' }, { ability: 'search', code: 'unavailable', address: null }] })] }));
@@ -241,10 +262,165 @@ describe('each step’s sources, under the part of the work it answered', () => 
   });
 });
 
+describe('one Run’s record on a review category', () => {
+  const DIGEST = 'a'.repeat(64);
+  const review = (over: Partial<NativeWebReviewReport['nativeWeb']> = {}, pages: Partial<Pick<NativeWebReviewReport, 'firstStep' | 'nextStep' | 'reportDigest'>> = {}): NativeWebReviewReport => ({
+    runRecordId: `run-${run}`, reportDigest: DIGEST, firstStep: 0, nextStep: null, ...pages,
+    nativeWeb: { route: 'synthetic-route', model: 'synthetic-model', search: { source: 'model-native', state: 'worked' }, read: { source: 'this-computer', state: null },
+      charges: REPORTED, continuations: 0, unverified: [], steps: [], ...over } });
+  const answer = (value: NativeWebReviewReport | null, offers: ReadonlyArray<NativeWebSwitchOffer> = []): NativeWebSwitchProjection => ({ bookId: BOOK, runRecordId: `run-${run}`, offers, report: value });
+  const UNVERIFIED = { search: { source: 'model-native', state: 'failed' }, unverified: [
+    { ability: 'search', reason: 'failed', retried: true, unitOrdinal: null, claimId: 'claim-1', findingId: 'fnd_synthetic-1' },
+    { ability: 'search', reason: 'no-answer', retried: false, unitOrdinal: 4, claimId: null, findingId: null }] } as const;
+  function notice(stub: ReturnType<typeof switching>, reads: NativeWebReads = new Map(), onRecord = vi.fn()) {
+    const node = nativeWebRunNotice({ bookId: BOOK, runRecordId: `run-${run}`, reads, switching: stub, onRecord,
+      api: { openSourceInBrowser: vi.fn(async () => ({}) as never), runEditorClipboardCommand: vi.fn(async () => ({ state: 'done' as const })) } }) as unknown as MiniElement;
+    miniDocument.body.append(node);
+    return { node, reads, onRecord };
+  }
+
+  it('says 未能联网核实 in the open with the fold closed, names the findings it touches, and offers only what that read offered', async () => {
+    const stub = switching([], async () => ({ outcome: 'stale' }));
+    stub.inspectNativeWebSwitch.mockResolvedValue(answer(review(UNVERIFIED), [OFFER]));
+    const { node, reads, onRecord } = notice(stub);
+    expect(node.hidden).toBe(true);
+    expect(nativeUnverifiedFindings(reads, `run-${run}`).size).toBe(0);
+    await flush();
+    expect(node.dataset['nativeWebRead']).toBe('unverified');
+    expect(node.hidden).toBe(false);
+    expect(node.children.map((child) => child.className)).toEqual(['attention-note native-web-unverified', 'native-web-run-details']);
+    const fold = node.querySelector('details.native-web-run-details')!;
+    expect(fold.open).toBe(false);
+    expect(fold.querySelector('summary')!.textContent).toBe('联网搜索与读取网页');
+    // Said once, outside the fold; the folded section does not say it again.
+    expect(fold.querySelector('[data-native-web-unverified]')).toBeNull();
+    expect(node.querySelectorAll('[data-native-web-unverified] li')).toHaveLength(2);
+    expect([...nativeUnverifiedFindings(reads, `run-${run}`)]).toEqual(['fnd_synthetic-1']);
+    expect(onRecord).toHaveBeenCalledTimes(1);
+    // The offers came with the same read: nothing is read again, and nothing starts before a press.
+    expect(node.querySelector('[data-native-web-action="switch"]')!.textContent).toBe('改用检索服务重新做');
+    expect(stub.inspectNativeWebSwitch.mock.calls).toEqual([[{ runRecordId: `run-${run}` }]]);
+    expect(stub.switchFailedNativeWeb).not.toHaveBeenCalled();
+    expectNoTechnicalText(node);
+  });
+  it('reads a Run once for an opening however often it is drawn, keeps its fold, and reads again in a new opening', async () => {
+    const stub = switching([], async () => ({ outcome: 'stale' }));
+    stub.inspectNativeWebSwitch.mockResolvedValue(answer(review({ steps: [step({ sources: [PAGE] })] })));
+    const first = notice(stub);
+    await flush();
+    expect(first.node.dataset['nativeWebRead']).toBe('recorded');
+    expect(first.node.querySelector('[data-native-web-unverified]')).toBeNull();
+    const fold = first.node.querySelector('details')!;
+    fold.open = true; fold.dispatchEvent({ type: 'toggle' });
+    const again = notice(stub, first.reads);
+    await flush();
+    expect(stub.inspectNativeWebSwitch).toHaveBeenCalledTimes(1);
+    expect(again.node.querySelector('details')!.open).toBe(true);
+    notice(stub);
+    await flush();
+    expect(stub.inspectNativeWebSwitch).toHaveBeenCalledTimes(2);
+  });
+  it('draws nothing for a Run without a web record, and nothing from an answer about another Book or Run', async () => {
+    const stub = switching([], async () => ({ outcome: 'stale' }));
+    const none = notice(stub);
+    await flush();
+    expect([none.node.dataset['nativeWebRead'], none.node.hidden, none.node.children.length]).toEqual(['none', true, 0]);
+    for (const wrong of [{ ...answer(review(UNVERIFIED), [OFFER]), bookId: '22222222-2222-4222-8222-222222222222' }, { ...answer(review(UNVERIFIED), [OFFER]), runRecordId: 'run-other' },
+      answer({ ...review(UNVERIFIED), runRecordId: 'run-other' }, [OFFER]), answer(review(UNVERIFIED, { firstStep: 2 }), [OFFER])]) {
+      stub.inspectNativeWebSwitch.mockResolvedValueOnce(wrong);
+      const { node, reads } = notice(stub);
+      await flush();
+      expect(node.dataset['nativeWebRead']).toBe('unreadable');
+      expect(node.querySelector('[data-native-web-action="switch"]')).toBeNull();
+      expect(node.querySelector('[data-native-web-unverified]')).toBeNull();
+      expect(reads.size).toBe(0);
+    }
+  });
+  it('says so when the record cannot be read and reads again only when asked', async () => {
+    const stub = switching([], async () => ({ outcome: 'stale' }));
+    stub.inspectNativeWebSwitch.mockRejectedValueOnce(new Error('lost'));
+    const { node } = notice(stub);
+    await flush();
+    expect(node.textContent).toBe('这次运行的联网记录暂时读不出来，不能确定有没有内容未能联网核实。再读一次');
+    expect(stub.inspectNativeWebSwitch).toHaveBeenCalledTimes(1);
+    stub.inspectNativeWebSwitch.mockResolvedValueOnce(answer(review(UNVERIFIED)));
+    node.querySelector('[data-native-web-action="read-again"]')!.click(); await flush();
+    expect(node.dataset['nativeWebRead']).toBe('unverified');
+    expect(stub.inspectNativeWebSwitch).toHaveBeenCalledTimes(2);
+  });
+  it('joins a later page of the same sealed report and opens its pages by their place in the whole report', async () => {
+    const stub = switching([], async () => ({ outcome: 'stale' }));
+    const first = [step({ sources: [PAGE] }), step({ unitOrdinal: 3 })];
+    const later = [step({ unitOrdinal: 4, sources: [FEED, PAGE] })];
+    stub.inspectNativeWebSwitch.mockResolvedValueOnce(answer(review({ steps: first }, { nextStep: 2 })));
+    const open = vi.fn(async () => ({}) as never);
+    const reads: NativeWebReads = new Map();
+    const node = nativeWebRunNotice({ bookId: BOOK, runRecordId: `run-${run}`, reads, switching: stub,
+      api: { openSourceInBrowser: open, runEditorClipboardCommand: vi.fn(async () => ({ state: 'done' as const })) } }) as unknown as MiniElement;
+    miniDocument.body.append(node);
+    await flush();
+    expect(node.querySelectorAll('[data-native-web-step]').map((item) => item.dataset['nativeWebStep'])).toEqual(['0']);
+    stub.inspectNativeWebSwitch.mockResolvedValueOnce(answer(review({ steps: later }, { firstStep: 2 })));
+    node.querySelector('[data-native-web-action="later-steps"]')!.click(); await flush();
+    expect(stub.inspectNativeWebSwitch.mock.calls[1]).toEqual([{ runRecordId: `run-${run}`, fromStep: 2 }]);
+    expect(node.querySelectorAll('[data-native-web-step]').map((item) => item.dataset['nativeWebStep'])).toEqual(['0', '2']);
+    expect(node.querySelector('[data-native-web-action="later-steps"]')).toBeNull();
+    node.querySelector('[data-native-web-step="2"] [data-source-action="open-in-browser"]')!.click(); await flush();
+    expect(open.mock.calls).toEqual([[{ bookId: BOOK, runRecordId: `run-${run}`, reportDigest: DIGEST, step: 2, source: 1 }]]);
+    // A drawing later in the same opening has the joined pages without reading again.
+    const again = nativeWebRunNotice({ bookId: BOOK, runRecordId: `run-${run}`, reads, switching: stub }) as unknown as MiniElement;
+    miniDocument.body.append(again);
+    await flush();
+    expect(again.querySelectorAll('[data-native-web-step]')).toHaveLength(2);
+    expect(stub.inspectNativeWebSwitch).toHaveBeenCalledTimes(2);
+  });
+  it.each([['another digest', { firstStep: 1, reportDigest: 'b'.repeat(64) }], ['another position', { firstStep: 5 }]])('reads the report again from its first step when the next page is of %s', async (_name, pages) => {
+    const stub = switching([], async () => ({ outcome: 'stale' }));
+    stub.inspectNativeWebSwitch.mockResolvedValueOnce(answer(review({ steps: [step({ sources: [PAGE] })] }, { nextStep: 1 })));
+    const { node } = notice(stub);
+    await flush();
+    stub.inspectNativeWebSwitch.mockResolvedValueOnce(answer(review({ steps: [step({ unitOrdinal: 9, sources: [PAGE] })] }, pages)));
+    const fresh = review({ steps: [step({ unitOrdinal: 7, sources: [PAGE] })] }, { reportDigest: 'b'.repeat(64) });
+    stub.inspectNativeWebSwitch.mockResolvedValueOnce(answer(fresh));
+    node.querySelector('[data-native-web-action="later-steps"]')!.click(); await flush();
+    // Nothing of the mismatched page is joined on: what stands is the report as read afresh.
+    expect(stub.inspectNativeWebSwitch.mock.calls.map(([input]) => input.fromStep)).toEqual([undefined, 1, undefined]);
+    expect(node.querySelectorAll('[data-native-web-step]').map((item) => item.dataset['unitOrdinal'])).toEqual(['7']);
+  });
+  it('reads afresh after a stale press and after a started one, and never presses for the editor', async () => {
+    const stub = switching([], vi.fn<NativeWebSwitching['switchFailedNativeWeb']>().mockResolvedValueOnce({ outcome: 'stale' }).mockResolvedValue({ outcome: 'started', task: { kind: 'review-run', ref: 'task-9' } }));
+    stub.inspectNativeWebSwitch.mockResolvedValue(answer(review(UNVERIFIED), [OFFER]));
+    const { node, reads } = notice(stub);
+    await flush();
+    const kept = reads.get(`run-${run}`);
+    stub.inspectNativeWebSwitch.mockResolvedValue(answer(review(UNVERIFIED), [{ ...OFFER, digest: 'e'.repeat(64) }]));
+    node.querySelector('[data-native-web-action="switch"]')!.click(); await flush();
+    expect(stub.inspectNativeWebSwitch).toHaveBeenCalledTimes(2);
+    expect(reads.get(`run-${run}`)).not.toBe(kept);
+    expect(stub.switchFailedNativeWeb).toHaveBeenCalledTimes(1);
+    node.querySelector('[data-native-web-action="switch"]')!.click(); await flush();
+    expect(stub.switchFailedNativeWeb.mock.calls[1]![0].digest).toBe('e'.repeat(64));
+    expect(stub.onStarted).toHaveBeenCalledWith({ kind: 'review-run', ref: 'task-9' });
+    // The started switch dropped the kept read: the next drawing asks what may be offered now.
+    expect(reads.has(`run-${run}`)).toBe(false);
+  });
+  it('keeps setup reachable and offers no start where setup comes first', async () => {
+    const stub = switching([], async () => ({ outcome: 'stale' }));
+    stub.inspectNativeWebSwitch.mockResolvedValue(answer(review(UNVERIFIED), [{ ...OFFER, starts: null, to: { source: 'setup-required', backendId: null } }]));
+    const { node } = notice(stub);
+    await flush();
+    expect(node.querySelector('[data-native-web-action="switch"]')).toBeNull();
+    node.querySelector('[data-native-web-action="open-search-settings"]')!.click();
+    expect(stub.openSearchSettings).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('Google’s Search Suggestions', () => {
   const HOSTILE = '<style>body{background:url(https://tracker.example.net/p)}</style><script>window.ai7.x()</script><a href="https://www.google.com/search?q=x" onclick="steal()">合成建议</a>';
   it('says whether the provider sent them and never puts their markup in the page', () => {
-    const { node } = mount(report({ steps: [step({ searchSuggestions: { state: 'provided', html: HOSTILE } }), step({ unitOrdinal: 3, searchSuggestions: { state: 'missing' } }), step({ unitOrdinal: 4, sources: [PAGE] })] }));
+    // A sealed Run Report still holds the provider's markup; the section reads only whether it came.
+    const sealed: RunReportNativeWebProjection['steps'][number] = { ...step(), searchSuggestions: { state: 'provided', html: HOSTILE } };
+    const { node } = mount(report({ steps: [sealed, step({ unitOrdinal: 3, searchSuggestions: { state: 'missing' } }), step({ unitOrdinal: 4, sources: [PAGE] })] }));
     const lines = node.querySelectorAll('[data-native-web-suggestions]');
     expect(lines.map((line) => [line.parentElement!.dataset['nativeWebStep'], line.dataset['nativeWebSuggestions'], line.textContent])).toEqual([
       ['0', 'not-shown', '这部分回答依据了 Google 搜索。Google 随回答提供了搜索建议，这里没有显示它们。'],

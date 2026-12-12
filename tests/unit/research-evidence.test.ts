@@ -431,7 +431,11 @@ describe('the words the editor reads', () => {
     expect(findingResearchLines(projection, { blockId: FINDING.blockId, quote: FINDING.quote }, instant)).toEqual([findingSourceLine(record, 90, instant)]);
     expect(findingResearchLines(projection, { blockId: FINDING.blockId, quote: '别处' }, instant)).toEqual(['联网核查未完成']);
     expect(findingResearchLines(projection, { blockId: FINDING.blockId, quote: '没有研究的发现' }, instant)).toBeNull();
-    expect(researchUnitLine(projection.units[0]!)).toBe('阅读范围 2 · 联网核查未完成 · 检索 1 次 · 留存取回 1 次 · 1 个来源未能取回全文 · 1 条发现没有可留存的外部来源');
+    expect(researchUnitLine(projection.units[0]!)).toBe('阅读范围 2 · 联网核查未完成 · 检索 1 次 · 用的是已保存的检索服务 · 留存取回 1 次 · 1 个来源未能取回全文 · 1 条发现没有可留存的外部来源');
+    // The search that really ran is said as recorded (#1771): the model's own, or nothing at all where none ran; never a backend identifier.
+    expect(researchUnitLine({ ...projection.units[0]!, backendId: null, searchSource: 'model-native' })).toContain(' · 检索 1 次 · 用的是模型自带的搜索 · 留存取回 1 次');
+    expect(researchUnitLine({ ...projection.units[0]!, backendId: null, searchSource: null, searchCalls: 0 })).toContain(' · 检索 0 次 · 留存取回 1 次');
+    expect(researchUnitLine(projection.units[0]!)).not.toContain('search-tinyfish');
     expect(findingResearchLines({ ...projection, records: [{ ...record, runRecordId: '00000000-0000-4000-8000-000000000099' }, record] }, FINDING, instant))
       .toEqual([findingSourceLine(record, 90, instant)]);
   });

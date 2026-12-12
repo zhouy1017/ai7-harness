@@ -1,10 +1,21 @@
 import { nativePageIdentity } from '../shared/native-source-link.js';
 import type { SourceIdentityInput } from '../shared/protocol.js';
-import type { NativeWebSourceRecord, RunReportNativeWebProjection } from '../shared/protocol/native-web.js';
+import type {
+  NativeWebAbility,
+  NativeWebReviewStep,
+  NativeWebSourceRecord,
+  NativeWebSwitchApi,
+  NativeWebSwitchOffer,
+  NativeWebSwitchProjection,
+  NativeWebSwitchResult,
+  NativeWebUnverifiedPart,
+  RunReportNativeWebProjection,
+} from '../shared/protocol/native-web.js';
 import { sourceLinkControls, type SourceLinkApi } from './source-link.js';
 import { technicalDisclosure } from './technical-layer.js';
 import {
   NATIVE_WEB_HEADING,
+  NATIVE_WEB_MORE_STEPS,
   NATIVE_WEB_RUN_READ_AGAIN,
   NATIVE_WEB_RUN_UNREADABLE,
   NATIVE_WEB_SOURCES_NOTE,
@@ -26,9 +37,6 @@ import {
   nativeSwitchPlanRows,
   nativeUnreadPageLine,
   nativeUnverifiedLine,
-  type NativeWebAbilityName,
-  type NativeWebStep,
-  type NativeWebUnverifiedLine,
 } from './native-web-labels.js';
 
 /**
@@ -37,61 +45,19 @@ import {
  * the work it answered. Nothing here opens an address or sends anything by itself. The one thing that starts work is the
  * editor's press on a switch the service offered for this Run, and that starts a task of its own.
  */
-export type NativeWebSwitchTarget =
-  | { readonly source: 'configured-backend'; readonly backendId: string }
-  | { readonly source: 'this-computer' }
-  | { readonly source: 'setup-required'; readonly backendId: string | null };
-
-/** What one press would start, in the words of 先看计划: the same task from its beginning, or one review category of it. */
-export interface NativeWebSwitchScope {
-  readonly task: string;
-  /** The one review category the new Run covers; `null` for a task that runs whole. */
-  readonly categoryId: string | null;
-  readonly scope: string;
-  readonly units: number;
-  readonly reference: string;
-  readonly send: string;
-  readonly usage: string;
-}
-
-export interface NativeWebSwitchOffer {
-  readonly ability: NativeWebAbilityName;
-  readonly to: NativeWebSwitchTarget;
-  /** `null` only where setup comes first and a press starts nothing. */
-  readonly starts: NativeWebSwitchScope | null;
-  /** The offer exactly as read; it goes back with the press. */
-  readonly digest: string;
-}
-
-export type NativeWebSwitchResult =
-  | { readonly outcome: 'started'; readonly task: { readonly kind: string; readonly ref: string } }
-  | { readonly outcome: 'stale' }
-  | { readonly outcome: 'not-permitted' }
-  | { readonly outcome: 'setup-required'; readonly backendId: string | null };
-
-/** What one read of a Run brings: what the editor may switch now and, for a surface that holds no report, the Run's own web record. */
-export interface NativeWebRunRead {
-  readonly offers: ReadonlyArray<NativeWebSwitchOffer>;
-  /** `null` when the Run recorded no web use. */
-  readonly report?: { readonly runRecordId: string; readonly reportDigest: string; readonly nativeWeb: NativeWebReportOptions['report'] } | null;
-}
-
-export interface NativeWebSwitching {
-  /** What pressing would do now: read when a report is opened, or when a Run's notice is shown. */
-  inspect(runRecordId: string): Promise<NativeWebRunRead>;
-  /** One deliberate press. Repeating `clientCommandId` answers as the first press did. */
-  switchTo(input: { runRecordId: string; ability: NativeWebAbilityName; digest: string; clientCommandId: string }): Promise<NativeWebSwitchResult>;
+export interface NativeWebSwitching extends NativeWebSwitchApi {
   openSearchSettings?(): void;
-  onStarted?(task: { readonly kind: string; readonly ref: string }): void;
+  onStarted?(task: Extract<NativeWebSwitchResult, { outcome: 'started' }>['task']): void;
 }
 
 export interface NativeWebReportOptions {
   /** The Run the report records: a review category's own ledger Run, never the review as a whole. */
   readonly runRecordId: string;
-  readonly report: Omit<RunReportNativeWebProjection, 'steps'> & {
+  readonly report: Omit<RunReportNativeWebProjection, 'steps' | 'unverified'> & {
     /** Absent in a report recorded before failures were listed part by part. */
-    readonly unverified?: ReadonlyArray<NativeWebUnverifiedLine>;
-    readonly steps: ReadonlyArray<NativeWebStep & { readonly retries?: ReadonlyArray<NativeWebAbilityName> }>;
+    readonly unverified?: ReadonlyArray<NativeWebUnverifiedPart>;
+    /** In the sealed report's own order from its first step on: a listed page is opened by its position here. */
+    readonly steps: ReadonlyArray<NativeWebReviewStep>;
   };
   readonly switching?: NativeWebSwitching;
   /** Offers read together with the report: they are drawn as they are and none are read on opening. */
@@ -100,6 +66,8 @@ export interface NativeWebReportOptions {
   readonly page?: { readonly bookId: string; readonly reportDigest: string };
   /** The caller places the heading and the 未能联网核实 block itself, so both can stand outside a folded section. */
   readonly apart?: boolean;
+  /** The steps come from the service page by page: every step in hand is listed, and `more` reads the next page; `null` at the end. */
+  readonly pages?: { readonly more: (() => void) | null };
   readonly api?: SourceLinkApi;
 }
 
@@ -236,9 +204,10 @@ export function nativeWebReport(options: NativeWebReportOptions): { readonly nod
     const more = el('button', 'quiet');
     more.type = 'button';
     more.dataset['nativeWebAction'] = 'more-steps';
+    const perPage = options.pages === undefined ? STEPS_PER_PAGE : steps.length;
     const page = (): void => {
-      for (const { step, index } of steps.slice(shown, shown + STEPS_PER_PAGE)) list.append(stepItem(step, index, options));
-      shown = Math.min(steps.length, shown + STEPS_PER_PAGE);
+      for (const { step, index } of steps.slice(shown, shown + perPage)) list.append(stepItem(step, index, options));
+      shown = Math.min(steps.length, shown + perPage);
       list.dataset['nativeWebStepsShown'] = String(shown);
       more.textContent = `再看 ${Math.min(STEPS_PER_PAGE, steps.length - shown)} 条（还有 ${steps.length - shown} 条）`;
       if (shown === steps.length) more.remove();
@@ -246,6 +215,14 @@ export function nativeWebReport(options: NativeWebReportOptions): { readonly nod
     more.addEventListener('click', page);
     section.append(more);
     page();
+  }
+  const later = options.pages?.more ?? null;
+  if (later !== null) {
+    const next = el('button', 'quiet', NATIVE_WEB_MORE_STEPS);
+    next.type = 'button';
+    next.dataset['nativeWebAction'] = 'later-steps';
+    next.addEventListener('click', () => { next.disabled = true; later(); });
+    section.append(next);
   }
 
   const facts = el('details', 'technical-details');
@@ -255,7 +232,7 @@ export function nativeWebReport(options: NativeWebReportOptions): { readonly nod
   facts.append(rows);
   section.append(technicalDisclosure(facts));
 
-  const key = (ability: NativeWebAbilityName): string => `${runRecordId}\n${ability}`;
+  const key = (ability: NativeWebAbility): string => `${runRecordId}\n${ability}`;
 
   function drawOffers(area: HTMLElement, offers: ReadonlyArray<NativeWebSwitchOffer>, message: string | null): void {
     const nodes: HTMLElement[] = [];
@@ -271,8 +248,9 @@ export function nativeWebReport(options: NativeWebReportOptions): { readonly nod
 
   async function readOffers(area: HTMLElement, message: string | null): Promise<void> {
     try {
-      const answer = await switching!.inspect(runRecordId);
-      if (area.isConnected) drawOffers(area, answer.offers, message);
+      const answer = await switching!.inspectNativeWebSwitch({ runRecordId });
+      // An answer about another Run offers nothing here.
+      if (area.isConnected) drawOffers(area, answer.runRecordId === runRecordId ? answer.offers : [], message);
     } catch {
       if (area.isConnected) drawOffers(area, [], message ?? NATIVE_WEB_SWITCH.unreadable);
     }
@@ -335,7 +313,7 @@ export function nativeWebReport(options: NativeWebReportOptions): { readonly nod
         if (settled.outcome === 'started') { started.add(pressKey); switching!.onStarted?.(settled.task); }
         for (const listener of listeners) listener(settled);
       };
-      void switching!.switchTo({ runRecordId, ability: offer.ability, digest: offer.digest, clientCommandId }).then(finish, () => finish({ outcome: 'failed' }));
+      void switching!.switchFailedNativeWeb({ runRecordId, ability: offer.ability, digest: offer.digest, clientCommandId }).then(finish, () => finish({ outcome: 'failed' }));
     });
     const actions = el('div', 'button-row');
     actions.append(press, status);
@@ -352,29 +330,46 @@ export function nativeWebReport(options: NativeWebReportOptions): { readonly nod
   } };
 }
 
+/** What an open workspace keeps of one Run: its read, with every later page joined on, and whether its fold stands open. */
+interface NativeWebRunKept {
+  reading: Promise<NativeWebSwitchProjection>;
+  open: boolean;
+  /** The findings whose claim stays 未能联网核实, known once the read answered. */
+  findings: ReadonlySet<string>;
+}
+
 /**
- * The reads of one open workspace, by Book and Run: a workspace that redraws on every poll reads each Run once. Each opening
- * starts with an empty one, so no offer is carried from an earlier opening, another Book or another route.
+ * The reads of one open workspace, by Run: a workspace that redraws often reads each Run once. Each opening of a workspace
+ * starts with an empty one, so no offer is carried over from an earlier opening, another Book or another route.
  */
-export type NativeWebReads = Map<string, Promise<NativeWebRunRead>>;
+export type NativeWebReads = Map<string, NativeWebRunKept>;
+
+/** The findings of one Run whose claim stays 未能联网核实, as far as this opening has read; none before its read answered. */
+export function nativeUnverifiedFindings(reads: NativeWebReads, runRecordId: string): ReadonlySet<string> {
+  return reads.get(runRecordId)?.findings ?? new Set();
+}
 
 export interface NativeWebRunNoticeOptions {
+  /** The Book the window's route names: the one the service reads the Run under. */
   readonly bookId: string;
   /** The category's own ledger Run, never the review as a whole. */
   readonly runRecordId: string;
+  /** What the Run is called where several stand together: a review category's name. */
+  readonly label?: string;
   readonly reads: NativeWebReads;
   readonly switching: NativeWebSwitching;
+  /** Called when the Run's record is in hand or changed, so findings already drawn can be marked. */
+  readonly onRecord?: () => void;
   readonly api?: SourceLinkApi;
 }
 
 /**
  * One Run's web record on a surface that holds no Run Report (a review category): 未能联网核实 and what the editor may switch
  * stand in the open, the rest under a fold. It draws nothing for a Run that recorded no web use, and nothing from an answer
- * that is not this Run's.
+ * that is not this Book's and this Run's.
  */
 export function nativeWebRunNotice(options: NativeWebRunNoticeOptions): HTMLElement {
   const { bookId, runRecordId, reads } = options;
-  const key = `${bookId}\n${runRecordId}`;
   const node = el('div', 'native-web-run-notice');
   node.dataset['nativeWebRun'] = runRecordId;
   const show = (state: 'reading' | 'none' | 'recorded' | 'unverified' | 'unreadable', ...nodes: HTMLElement[]): void => {
@@ -382,43 +377,69 @@ export function nativeWebRunNotice(options: NativeWebRunNoticeOptions): HTMLElem
     node.hidden = nodes.length === 0;
     node.replaceChildren(...nodes);
   };
-  const inspect = (): Promise<NativeWebRunRead> => {
-    const reading = options.switching.inspect(runRecordId);
-    reads.set(key, reading);
-    // A read that failed is not kept: 再读一次, or the next drawing, asks again.
-    reading.catch(() => { if (reads.get(key) === reading) reads.delete(key); });
-    return reading;
+  // The answer must be this Book's and this Run's, and its steps must start where the sealed report starts: a page is opened
+  // by its position there.
+  const own = (answer: NativeWebSwitchProjection): NativeWebSwitchProjection => {
+    if (answer.bookId !== bookId || answer.runRecordId !== runRecordId || (answer.report !== null && (answer.report.runRecordId !== runRecordId || answer.report.firstStep !== 0))) throw new Error('NATIVE_WEB_READ_MISMATCH');
+    return answer;
+  };
+  const read = (): NativeWebRunKept => {
+    const kept: NativeWebRunKept = { reading: options.switching.inspectNativeWebSwitch({ runRecordId }).then(own), open: reads.get(runRecordId)?.open ?? false, findings: new Set() };
+    reads.set(runRecordId, kept);
+    kept.reading.then((answer) => {
+      kept.findings = new Set((answer.report?.nativeWeb.unverified ?? []).flatMap((part) => part.findingId ?? []));
+      if (reads.get(runRecordId) === kept) options.onRecord?.();
+      // A read that failed is not kept: 再读一次, or the next drawing, asks again.
+    }, () => { if (reads.get(runRecordId) === kept) reads.delete(runRecordId); });
+    return kept;
   };
   const switching: NativeWebSwitching = {
     // After a stale answer the offers are read afresh, and that read replaces the kept one.
-    inspect,
-    switchTo: (input) => options.switching.switchTo(input),
+    inspectNativeWebSwitch: () => read().reading,
+    switchFailedNativeWeb: (input) => options.switching.switchFailedNativeWeb(input),
     ...(options.switching.openSearchSettings === undefined ? {} : { openSearchSettings: () => options.switching.openSearchSettings!() }),
     // A started switch changes what may be offered: the next drawing reads again.
-    onStarted: (task) => { reads.delete(key); options.switching.onStarted?.(task); },
+    onStarted: (task) => { reads.delete(runRecordId); options.switching.onStarted?.(task); },
   };
-  const draw = (answer: NativeWebRunRead): void => {
-    const record = answer.report ?? null;
-    if (record === null || record.runRecordId !== runRecordId) { show('none'); return; }
+  const draw = (answer: NativeWebSwitchProjection): void => {
+    const record = answer.report;
+    if (record === null) { show('none'); return; }
+    // The next page is joined only where it continues this very report; anything else is read again from its first step.
+    const more = record.nextStep === null ? null : (): void => {
+      const from = record.nextStep!;
+      void options.switching.inspectNativeWebSwitch({ runRecordId, fromStep: from }).then((page) => {
+        const next = page.report;
+        if (page.bookId !== bookId || page.runRecordId !== runRecordId || next === null || next.reportDigest !== record.reportDigest || next.firstStep !== from) { load(read()); return; }
+        const joined: NativeWebSwitchProjection = { ...page, report: { ...record, nextStep: next.nextStep, nativeWeb: { ...record.nativeWeb, steps: [...record.nativeWeb.steps, ...next.nativeWeb.steps] } } };
+        const kept = reads.get(runRecordId);
+        if (kept !== undefined) kept.reading = Promise.resolve(joined);
+        draw(joined);
+      }, () => { draw(answer); });
+    };
     const view = nativeWebReport({ runRecordId, report: record.nativeWeb, switching, offers: answer.offers, page: { bookId, reportDigest: record.reportDigest },
-      apart: true, ...(options.api === undefined ? {} : { api: options.api }) });
+      apart: true, pages: { more }, ...(options.api === undefined ? {} : { api: options.api }) });
     const fold = el('details', 'native-web-run-details');
+    // The fold stays as the editor left it however often the workspace draws this Run again.
+    fold.open = reads.get(runRecordId)?.open ?? false;
+    fold.addEventListener('toggle', () => { const kept = reads.get(runRecordId); if (kept !== undefined) kept.open = fold.open; });
     fold.append(el('summary', undefined, NATIVE_WEB_HEADING), view.node);
-    if (view.unverified === null) show('recorded', fold); else show('unverified', view.unverified, fold);
+    const named = options.label === undefined ? [] : [el('p', 'native-web-run-label', options.label)];
+    if (view.unverified === null) show('recorded', ...named, fold); else show('unverified', ...named, view.unverified, fold);
   };
-  const load = (reading: Promise<NativeWebRunRead>): void => {
-    void reading.then(draw, () => {
+  function load(kept: NativeWebRunKept): void {
+    show('reading');
+    void kept.reading.then((answer) => { if (reads.get(runRecordId) === kept) draw(answer); }, () => {
+      if (reads.has(runRecordId)) return;
       // Not knowing is said, with a way to ask again; it is never left looking like a Run that checked everything.
       const again = el('button', 'quiet', NATIVE_WEB_RUN_READ_AGAIN);
       again.type = 'button';
       again.dataset['nativeWebAction'] = 'read-again';
-      again.addEventListener('click', () => { show('reading'); load(inspect()); });
+      again.addEventListener('click', () => load(read()));
       const line = el('p', 'field-note', NATIVE_WEB_RUN_UNREADABLE);
       line.setAttribute('role', 'status');
       show('unreadable', line, again);
     });
-  };
-  show('reading');
-  load(reads.get(key) ?? inspect());
+  }
+  load(reads.get(runRecordId) ?? read());
   return node;
 }

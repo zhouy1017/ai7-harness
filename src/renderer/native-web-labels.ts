@@ -1,4 +1,13 @@
-import type { NativeWebAbilityState, NativeWebCharges, NativeWebSourceRecord, NativeWebStepRecord, RunReportNativeAbility, RunReportNativeWebProjection } from '../shared/protocol/native-web.js';
+import type {
+  NativeWebAbility,
+  NativeWebAbilityState,
+  NativeWebCharges,
+  NativeWebSourceRecord,
+  NativeWebStepRecord,
+  NativeWebUnverifiedPart,
+  RunReportNativeAbility,
+  RunReportNativeWebProjection,
+} from '../shared/protocol/native-web.js';
 import { technicalWords } from './technical-layer.js';
 import { serviceWords } from './service-wording.js';
 import { checkBrowserAddress } from '../shared/browser-address.js';
@@ -10,29 +19,21 @@ import { sourceDomain, webSourceName } from './source-link.js';
  * An ability the model never called, one that found nothing and one that failed each read as what they are, and a count the
  * provider did not state reads as unknown, never as zero.
  */
-export type NativeWebAbilityName = 'search' | 'read';
-export type NativeWebStep = RunReportNativeWebProjection['steps'][number];
-/** One part that stays 未能联网核实, as the Run Report lists it. */
-export interface NativeWebUnverifiedLine {
-  readonly ability: NativeWebAbilityName;
-  readonly reason: 'failed' | 'no-answer' | 'unfinished';
-  readonly retried: boolean;
-  readonly unitOrdinal: number | null;
-  readonly claimId: string | null;
-}
+type NativeWebStep = RunReportNativeWebProjection['steps'][number];
 
 export const NATIVE_WEB_HEADING = '联网搜索与读取网页';
 export const NATIVE_WEB_UNVERIFIED = '未能联网核实';
 export const NATIVE_WEB_RUN_UNREADABLE = '这次运行的联网记录暂时读不出来，不能确定有没有内容未能联网核实。';
 export const NATIVE_WEB_RUN_READ_AGAIN = '再读一次';
+export const NATIVE_WEB_MORE_STEPS = '再读后面的步骤';
 export const NATIVE_WEB_UNVERIFIED_NOTE = '下面这些部分没有得到联网核实，相关结论没有网页依据。';
 export const NATIVE_WEB_STEPS_HEADING = '各部分的搜索与来源';
 export const NATIVE_WEB_SOURCES_NOTE = '来源由模型服务商报告；网页原文只以本机留存的全文为准，见「来源与证据」。';
 export const NATIVE_WEB_SUGGESTIONS_MISSING = '这部分回答依据了 Google 搜索，服务商没有随回答提供搜索建议。';
 export const NATIVE_WEB_SUGGESTIONS_NOT_SHOWN = '这部分回答依据了 Google 搜索。Google 随回答提供了搜索建议，这里没有显示它们。';
 
-const NOUN: Readonly<Record<NativeWebAbilityName, string>> = { search: '搜索', read: '读取网页' };
-const OWN: Readonly<Record<NativeWebAbilityName, string>> = { search: '模型自带的搜索', read: '模型自带的读网页能力' };
+const NOUN: Readonly<Record<NativeWebAbility, string>> = { search: '搜索', read: '读取网页' };
+const OWN: Readonly<Record<NativeWebAbility, string>> = { search: '模型自带的搜索', read: '模型自带的读网页能力' };
 const FAILED_STATES: ReadonlyArray<NativeWebAbilityState | null> = ['failed', 'partly-failed', 'unfinished', 'unavailable'];
 
 /** Whether an ability of the model's own ended without success. Not calling it and finding nothing are neither failure nor proof. */
@@ -40,7 +41,7 @@ export function nativeAbilityFailed(ability: RunReportNativeAbility): boolean {
   return ability.source === 'model-native' && FAILED_STATES.includes(ability.state);
 }
 
-function ownStateWords(name: NativeWebAbilityName, state: NativeWebAbilityState | null): string {
+function ownStateWords(name: NativeWebAbility, state: NativeWebAbilityState | null): string {
   const own = OWN[name];
   switch (state) {
     case 'worked': return `用的是${own}，已完成。`;
@@ -55,7 +56,7 @@ function ownStateWords(name: NativeWebAbilityName, state: NativeWebAbilityState 
 }
 
 /** 「搜索：用的是模型自带的搜索，已完成。」: one ability over the whole Run. */
-export function nativeAbilityLine(name: NativeWebAbilityName, ability: RunReportNativeAbility): string {
+export function nativeAbilityLine(name: NativeWebAbility, ability: RunReportNativeAbility): string {
   const words = ability.source === 'model-native' ? ownStateWords(name, ability.state)
     : ability.source === 'configured-backend' ? '用的是已保存的检索服务。'
     : ability.source === 'this-computer' ? '由本机打开网页。'
@@ -73,10 +74,10 @@ export function nativePlace(part: { readonly unitOrdinal: number | null; readonl
   return where.length === 0 ? '整项任务' : where.join(' · ');
 }
 
-const UNVERIFIED_REASON: Readonly<Record<NativeWebUnverifiedLine['reason'], string>> = { failed: '没有成功', 'no-answer': '没有得到可读的回答', unfinished: '没有进行完' };
+const UNVERIFIED_REASON: Readonly<Record<NativeWebUnverifiedPart['reason'], string>> = { failed: '没有成功', 'no-answer': '没有得到可读的回答', unfinished: '没有进行完' };
 
 /** 「正文第 2 部分 · 搜索：已重试一次，仍没有成功」. A retry that was never made is said, not implied. */
-export function nativeUnverifiedLine(part: NativeWebUnverifiedLine): string {
+export function nativeUnverifiedLine(part: NativeWebUnverifiedPart): string {
   return `${nativePlace(part)} · ${NOUN[part.ability]}：${part.retried ? `已重试一次，仍${UNVERIFIED_REASON[part.reason]}` : `${UNVERIFIED_REASON[part.reason]}，没有来得及重试`}`;
 }
 
@@ -107,7 +108,7 @@ export function nativeStepPlace(step: Pick<NativeWebStep, 'unitOrdinal' | 'claim
 }
 
 /** 「搜索 没有成功（已重试）· 读取网页 已完成」: only the abilities the step offered. */
-export function nativeStepStates(step: Pick<NativeWebStepRecord, 'states'> & { readonly retries?: ReadonlyArray<NativeWebAbilityName> }): string {
+export function nativeStepStates(step: Pick<NativeWebStepRecord, 'states'> & { readonly retries?: ReadonlyArray<NativeWebAbility> }): string {
   return (['search', 'read'] as const).flatMap((name) => step.states[name] === undefined ? []
     : [`${NOUN[name]} ${STEP_STATE[step.states[name]]}${step.retries?.includes(name) === true ? '（这一步是重试）' : ''}`]).join(' · ');
 }

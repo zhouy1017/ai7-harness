@@ -427,6 +427,10 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .native-web-switch-plan { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .25rem .7rem; margin: .4rem 0 0; }
 .native-web-switch-plan dd { margin: 0; overflow-wrap: anywhere; }
 .native-web-switch-offer .button-row { gap: .35rem .6rem; margin-top: .45rem; }
+.native-web-run-notice { margin-top: .6rem; }
+.native-web-run-label { margin: 0 0 .3rem; font-weight: 700; }
+.native-web-run-details { margin-top: .45rem; }
+.native-web-run-details > summary { cursor: pointer; color: var(--text-subdued); }
 .analysis-update-choice { margin-top: .6rem; padding: .7rem; border: 1px dashed var(--boundary); border-radius: 9px; background: var(--surface-subdued); }
 .book-analysis-summary { margin-top: 1.3rem; padding: 1rem 1.15rem; border: 1px solid var(--boundary); border-radius: 12px; background: var(--surface-subdued); }
 .book-analysis-summary h3 { margin: 0; }

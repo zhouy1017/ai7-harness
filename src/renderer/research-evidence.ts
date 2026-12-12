@@ -12,6 +12,7 @@ import {
   SOURCE_SAVE_ACTION,
   SOURCE_TRANSLATION_MACHINE,
   SOURCE_UNITS_HEADING,
+  researchSearchSourceWords,
   researchUnitLine,
   sourceAlignmentLine,
   sourceCaptureLine,
@@ -106,7 +107,7 @@ export function mountResearchEvidence(options: MountResearchEvidenceOptions): { 
     const list = el('dl');
     const row = (term: string, value: string): void => { list.append(el('dt', undefined, term), el('dd', 'technical-identity', value)); };
     row('运行', technicalWords(`${record.runRecordId} · 阅读范围 ${record.unitOrdinal}`));
-    row('检索后端', record.backendId ?? '—');
+    row('搜索来源', [researchSearchSourceWords(record.searchSource) ?? '没有搜索记录', ...(record.searchSource === 'configured-backend' && record.backendId !== null ? [record.backendId] : [])].join(' · '));
     row('查询类别', record.queryClass);
     row('内容摘要', record.contentSha256 ?? '—');
     row('页面摘要', record.pageSha256 ?? '—');
