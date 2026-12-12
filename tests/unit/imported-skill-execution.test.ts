@@ -1,0 +1,196 @@
+import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { canonicalRecord } from '../../src/service/analysis/canonical.js';
+import { createBaselineSchema } from '../../src/service/baseline-schema.js';
+import { ImportedSkillExecution, type LoadedSkillInstructions, type SkillPin, type SkillTaskAuthority, type SkillUseMode, type SkillUseScope } from '../../src/service/imported-skill-execution.js';
+import { IMPORTED_SKILL_EXECUTION_SCHEMA_SQL, IMPORTED_SKILL_EXECUTION_TRIGGER_SQL } from '../../src/service/imported-skill-schema.js';
+import { ImportedSkillUpdates } from '../../src/service/imported-skill-updates.js';
+import { acquireSkillFiles, acquireSkillPackage, ImportedSkills } from '../../src/service/imported-skills.js';
+
+const SOURCE = 'https://example.invalid/synthetic/skill';
+const ALL: SkillUseScope = { kind: 'all-books' };
+const [bookId, otherBookId] = [randomUUID(), randomUUID()];
+let db: DatabaseSync;
+let skills: ImportedSkills;
+let updates: ImportedSkillUpdates;
+let use: ImportedSkillExecution;
+/** The live task as its owner would answer it; null is a task that is over. */
+let task: SkillTaskAuthority | null;
+
+const text = (body: string, version = '1'): string => `---\nname: synthetic-check\ndescription: Synthetic checking.\nversion: ${version}\n---\n\n${body}\n`;
+const acquired = (files: Readonly<Record<string, string>>) => acquireSkillFiles({ source: SOURCE, files: Object.entries(files).map(([path, value]) => ({ path, bytes: Buffer.from(value) })) });
+const FIRST = { 'SKILL.md': text('先读 [体例](style.md)。'), 'style.md': '体例一', 'stray.md': 'not referenced' };
+const keep = (files: Readonly<Record<string, string>> = FIRST): string => skills.keep(acquired(files)).skillId;
+function optIn(skillId: string, mode: SkillUseMode = 'automatic', scope: SkillUseScope = { kind: 'books', bookIds: [bookId] }) {
+  const { revisionId, reviewDigest, compatibility } = use.preview(skillId);
+  return use.optIn({ skillId, revisionId, reviewDigest, mode, scope, acceptedOmissions: compatibility.omissions.map((finding) => finding.message) });
+}
+function pinned(skillId: string): SkillPin {
+  const result = use.pin('task', skillId);
+  if (!result.ok) throw new Error(result.code);
+  return result.pin;
+}
+const code = (result: { readonly ok: boolean; readonly code?: string }): string => result.ok ? 'ok' : result.code!;
+/** An upstream version kept and adopted through the existing update path. */
+function adopt(skillId: string, files: Readonly<Record<string, string>>): void {
+  const { candidate } = updates.keep(skillId, acquired(files), randomUUID());
+  updates.adopt(candidate!.candidateId, { reviewDigest: candidate!.reviewDigest, acceptItems: candidate!.acceptItems, upstreamPaths: [] });
+}
+/** An opt-in as earlier checking rules would have recorded it: the same act, over an assessment today's rules do not give. */
+function plantEarlierContractGrant(skillId: string, pin: SkillPin): void {
+  const recordedAt = new Date().toISOString();
+  const record = canonicalRecord({
+    schema: 'ai7.imported-skill-execution/1', skillId, sequence: 2, revisionId: pin.revisionId, selectionSequence: 1, action: 'grant', mode: 'automatic', scope: ALL,
+    assessmentSha256: 'a'.repeat(64), recordedAt,
+  });
+  db.prepare("INSERT INTO imported_skill_execution_events VALUES (?, 2, ?, 1, 'grant', 'automatic', 'all-books', ?, ?, ?, ?)")
+    .run(skillId, pin.revisionId, 'a'.repeat(64), recordedAt, record.json, record.digest);
+}
+
+beforeEach(() => {
+  db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON');
+  createBaselineSchema(db);
+  for (const sql of [...Object.values(IMPORTED_SKILL_EXECUTION_SCHEMA_SQL), ...Object.values(IMPORTED_SKILL_EXECUTION_TRIGGER_SQL)]) db.exec(sql);
+  for (const id of [bookId, otherBookId]) db.prepare("INSERT INTO books (book_id, stable_identity, title, created_at) VALUES (?, ?, '合成图书', 'now')").run(id, `book:${id}`);
+  skills = new ImportedSkills(db);
+  updates = new ImportedSkillUpdates(db, skills);
+  task = { taskId: 'task', bookId, tools: [], requestedSkillIds: [], excludedSkillIds: [] };
+  use = new ImportedSkillExecution(db, skills, (taskId) => task?.taskId === taskId ? task : null);
+});
+afterEach(() => db.close());
+
+describe('opting in to a Skill (#1772 K0)', () => {
+  it('reads an earlier 已启用 as a suggestion only: it runs nothing until a fresh review and opt-in', async () => {
+    const kept = skills.keep(await acquireSkillPackage(resolve('tests/fixtures/skills/plain')));
+    const installed = skills.install(kept.revisionId, skills.validate(kept.revisionId).previewDigest);
+    expect(skills.enable(kept.revisionId, bookId, installed.previewDigest).state).toBe('enabled');
+    expect(use.preview(kept.skillId)).toMatchObject({ earlierBooks: [bookId], status: { state: 'never' }, compatibility: { verdict: 'compatible' } });
+    expect(code(use.pin('task', kept.skillId))).toBe('SKILL_NOT_OPTED_IN');
+    expect(optIn(kept.skillId)).toMatchObject({ state: 'active', mode: 'automatic', scope: { kind: 'books', bookIds: [bookId] } });
+    expect(code(use.pin('task', kept.skillId))).toBe('ok');
+  });
+
+  it('refuses a package that is unsafe or lacks a core step, whatever the editor confirms', () => {
+    const blocked = keep({ 'SKILL.md': text('运行 scripts/check.py 。'), 'scripts/check.py': 'print(1)' });
+    expect(() => optIn(blocked)).toThrow(/不能启用：步骤要用到不会运行的文件：scripts\/check\.py/u);
+    expect(use.preview(blocked).status.state).toBe('never');
+    expect(code(use.pin('task', blocked))).toBe('SKILL_NOT_OPTED_IN');
+  });
+
+  it('opts in to a partly usable package, one the earlier lifecycle restricted, only with every omission named', () => {
+    const skillId = keep({ ...FIRST, 'scripts/extra.py': 'print(1)' });
+    const shown = use.preview(skillId);
+    expect(skills.validate(shown.revisionId).state).toBe('restricted');
+    const input = { skillId, revisionId: shown.revisionId, reviewDigest: shown.reviewDigest, mode: 'automatic' as const, scope: ALL };
+    expect(() => use.optIn({ ...input, acceptedOmissions: [] })).toThrow(/逐项确认/u);
+    expect(optIn(skillId).state).toBe('active');
+    const loaded = use.loadInstructions(pinned(skillId)) as LoadedSkillInstructions;
+    expect(loaded.omissions).toEqual([expect.stringContaining('scripts/extra.py')]);
+    expect(code(use.loadReference(loaded.pin, 'scripts/extra.py'))).toBe('SKILL_REFERENCE_WITHHELD');
+  });
+
+  it('binds the opt-in to what was shown, adds nothing when repeated, and never reads a missing scope as all Books', () => {
+    const skillId = keep();
+    const { revisionId, reviewDigest } = use.preview(skillId);
+    const input = { skillId, revisionId, reviewDigest, mode: 'automatic' as const, scope: ALL, acceptedOmissions: [] };
+    expect(() => use.optIn({ ...input, scope: { kind: 'books', bookIds: [] } })).toThrow(/哪些图书/u);
+    expect(() => use.optIn({ ...input, scope: { kind: 'books', bookIds: [randomUUID()] } })).toThrow(/不存在/u);
+    expect(() => use.optIn({ ...input, reviewDigest: '0'.repeat(64) })).toThrow(/重新查看/u);
+    use.optIn(input); use.optIn(input);
+    expect(db.prepare('SELECT count(*) AS n FROM imported_skill_execution_events').get()?.n).toBe(1);
+    expect(() => use.optIn({ ...input, mode: 'manual' })).toThrow(/重新查看/u);
+    expect(() => db.prepare("UPDATE imported_skill_execution_events SET mode = 'manual'").run()).toThrow(/IMPORTED_SKILL_EXECUTION_IMMUTABLE/u);
+  });
+
+  it('leaves the opt-in behind on an update, and a return to the earlier revision does not bring it back', () => {
+    const skillId = keep();
+    optIn(skillId);
+    const first = use.preview(skillId).revisionId;
+    adopt(skillId, { ...FIRST, 'SKILL.md': text('先读 [体例](style.md)，再核对。', '2') });
+    expect(use.preview(skillId).status.state).toBe('revision-changed');
+    updates.rollback(skillId, first);
+    expect(use.preview(skillId)).toMatchObject({ revisionId: first, status: { state: 'revision-changed' } });
+    expect(code(use.pin('task', skillId))).toBe('SKILL_REVISION_CHANGED');
+    expect(optIn(skillId).state).toBe('active');
+  });
+});
+
+describe('loading a pinned Skill for an authorized task (#1772 K1)', () => {
+  it('hands over the instructions and the references they lead to as untrusted text, and no other file', () => {
+    const skillId = keep();
+    optIn(skillId);
+    const pin = pinned(skillId);
+    expect(use.loadInstructions(pin)).toMatchObject({ ok: true, name: 'synthetic-check', text: '先读 [体例](style.md)。', trust: 'untrusted-reference', omissions: [], references: [{ path: 'style.md', characters: 3 }] });
+    expect(use.loadReference(pin, 'style.md')).toMatchObject({ ok: true, text: '体例一', trust: 'untrusted-reference' });
+    expect(code(use.loadReference(pin, 'stray.md'))).toBe('SKILL_REFERENCE_NOT_DECLARED');
+    for (const path of ['../style.md', 'C:/style.md', 'SKILL.md', './style.md']) expect(code(use.loadReference(pin, path)), path).toBe('SKILL_REFERENCE_NOT_FOUND');
+    expect(use.loadReference(pin, 'style.md', { maxCharacters: 2 })).toMatchObject({ code: 'SKILL_TEXT_TOO_LONG', message: expect.stringContaining('没有截断') });
+  });
+
+  it('answers only a live task, inside the Books, the mode and the choices that apply to it', () => {
+    const skillId = keep();
+    optIn(skillId, 'manual');
+    expect(code(use.pin('another', skillId))).toBe('SKILL_TASK_NOT_AUTHORIZED');
+    expect(code(use.pin('task', randomUUID()))).toBe('SKILL_NOT_FOUND');
+    expect(code(use.pin('task', skillId))).toBe('SKILL_MANUAL_ONLY');
+    const live = task!;
+    task = { ...live, requestedSkillIds: [skillId] };
+    const pin = pinned(skillId);
+    task = { ...task, excludedSkillIds: [skillId] };
+    expect([code(use.pin('task', skillId)), code(use.loadInstructions(pin))]).toEqual(['SKILL_EXCLUDED', 'SKILL_EXCLUDED']);
+    task = { ...live, requestedSkillIds: [skillId], bookId: otherBookId };
+    expect([code(use.pin('task', skillId)), code(use.loadInstructions(pin))]).toEqual(['SKILL_BOOK_NOT_SELECTED', 'SKILL_BOOK_NOT_SELECTED']);
+    task = null;
+    expect(code(use.loadInstructions(pin))).toBe('SKILL_TASK_NOT_AUTHORIZED');
+  });
+
+  it('adds no tool to a task, not even for all Books', () => {
+    const skillId = keep({ 'SKILL.md': text('先用 WebSearch 检索。') });
+    optIn(skillId, 'automatic', ALL);
+    expect(code(use.pin('task', skillId))).toBe('SKILL_TOOL_UNAVAILABLE');
+    task = { ...task!, bookId: null, tools: ['websearch'] };
+    expect(code(use.pin('task', skillId))).toBe('ok');
+  });
+
+  it('keeps a running task on its pinned revision across an update, and ends it at once on withdrawal', () => {
+    const skillId = keep();
+    optIn(skillId);
+    const pin = pinned(skillId);
+    adopt(skillId, { ...FIRST, 'style.md': '体例二', 'SKILL.md': text('先读 [体例](style.md)。', '2') });
+    expect(use.loadReference(pin, 'style.md')).toMatchObject({ ok: true, text: '体例一' });
+    optIn(skillId);
+    expect(use.loadReference(pinned(skillId), 'style.md')).toMatchObject({ ok: true, text: '体例二' });
+    expect(use.withdraw(skillId).state).toBe('withdrawn');
+    expect([code(use.pin('task', skillId)), code(use.loadInstructions(pin)), code(use.loadReference(pin, 'style.md'))]).toEqual(Array(3).fill('SKILL_WITHDRAWN'));
+    optIn(skillId);
+    expect(code(use.loadInstructions(pin))).toBe('SKILL_WITHDRAWN');
+    expect(code(use.pin('task', skillId))).toBe('ok');
+  });
+
+  it('applies a narrowed scope to a running task, and a changed mode to later ones', () => {
+    const skillId = keep();
+    optIn(skillId, 'automatic', ALL);
+    const pin = pinned(skillId);
+    optIn(skillId, 'manual', ALL);
+    expect([code(use.loadInstructions(pin)), code(use.pin('task', skillId))]).toEqual(['ok', 'SKILL_MANUAL_ONLY']);
+    optIn(skillId, 'manual', { kind: 'books', bookIds: [otherBookId] });
+    expect(code(use.loadInstructions(pin))).toBe('SKILL_BOOK_NOT_SELECTED');
+  });
+
+  it('refuses a pin that does not match the record, and an opt-in made under other checking rules', () => {
+    const skillId = keep();
+    optIn(skillId);
+    const pin = pinned(skillId);
+    for (const changed of [{ grantSequence: 2 }, { revisionId: randomUUID() }, { workingSha256: '0'.repeat(64) }, { assessmentSha256: '0'.repeat(64) }, { skillId: randomUUID() }]) {
+      expect(code(use.loadInstructions({ ...pin, ...changed })), JSON.stringify(changed)).toBe('SKILL_PIN_INVALID');
+    }
+    plantEarlierContractGrant(skillId, pin);
+    expect(use.preview(skillId).status.state).toBe('revalidation-required');
+    expect(code(use.pin('task', skillId))).toBe('SKILL_REVALIDATION_REQUIRED');
+    expect(code(use.loadInstructions({ ...pin, grantSequence: 2, assessmentSha256: 'a'.repeat(64) }))).toBe('SKILL_REVALIDATION_REQUIRED');
+    expect(optIn(skillId).state).toBe('active');
+  });
+});
