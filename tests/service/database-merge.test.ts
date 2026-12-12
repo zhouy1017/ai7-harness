@@ -337,6 +337,7 @@ describe('合并图书 over two real stores', () => {
       const tables = (database.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[])
         .map((row) => row.name).sort();
       expect(Object.keys(MERGE_TABLE_POLICY).sort()).toEqual(tables);
+      expect(MERGE_TABLE_POLICY.imported_skill_execution_events).toBe('house');
     } finally {
       database.close();
     }

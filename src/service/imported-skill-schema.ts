@@ -158,7 +158,7 @@ export const IMPORTED_SKILL_UPDATE_TRIGGER_SQL: Readonly<Record<string, string>>
  * Issue #1772 (K0): the execution ledger, beside the two above and leaving both as they are. An earlier installation or enablement
  * was recorded when no Skill could run, so it is never read as permission to run: only a `grant` here is, bound to the exact
  * revision, to the selection it was current in, and to the assessment the editor was shown. A `revoke` withdraws it at once.
- * Not yet registered in the storage baseline: the slice that integrates the harness adds it as its own additive revision.
+ * Revision 119 creates this ledger empty, including on upgrade.
  */
 export const IMPORTED_SKILL_EXECUTION_SCHEMA_SQL = {
   imported_skill_execution_events: `CREATE TABLE imported_skill_execution_events (

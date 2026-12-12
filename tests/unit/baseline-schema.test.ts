@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { describe, expect, it } from 'vitest';
-import { BASELINE_SCHEMA_REVISION, createBaselineSchema, requireBaselineSchema, type BaselineSchemaRevision } from '../../src/service/baseline-schema.js';
+import { describe, expect, it, vi } from 'vitest';
+import { BASELINE_SCHEMA_REVISION, createBaselineSchema, requireBaselineSchema, upgradeBaselineSchema, type BaselineSchemaRevision } from '../../src/service/baseline-schema.js';
 import { canonicalSchemaSql } from '../../src/service/manuscript/bounded-kernel.js';
 import { LATEST_SCHEMA_VERSION } from '../../src/service/task-authorization.js';
 // @ts-expect-error the dump tool is plain JavaScript
@@ -146,7 +146,7 @@ describe('storage baseline', () => {
   });
 
   it('adds the learning and finding dialogue relations without changing existing schema objects', () => {
-    const db = baseline();
+    const db = baseline(118);
     const previous = baseline(117);
     try {
       const oldObjects = dump(previous);
@@ -162,6 +162,30 @@ describe('storage baseline', () => {
     } finally {
       db.close();
       previous.close();
+    }
+  });
+
+  it.each([117, 118] as const)('rolls back interrupted DDL from %i and retries to the exact fresh shape', revision => {
+    const db = baseline(revision);
+    const fresh = baseline();
+    try {
+      const before = dump(db);
+      const exec = db.exec.bind(db);
+      const fault = vi.spyOn(db, 'exec').mockImplementation(sql => {
+        if (sql.includes('CREATE TRIGGER imported_skill_execution_events_transition')) throw new Error('interrupted');
+        exec(sql);
+      });
+      expect(() => upgradeBaselineSchema(db, revision)).toThrow('interrupted');
+      fault.mockRestore();
+      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(revision);
+      expect(dump(db)).toEqual(before);
+      upgradeBaselineSchema(db, revision);
+      upgradeBaselineSchema(db, revision); // a second opener saw the old stamp before the lock
+      expect(dump(db)).toEqual(dump(fresh));
+      expect(db.prepare('SELECT * FROM imported_skill_execution_events').all()).toEqual([]);
+    } finally {
+      db.close();
+      fresh.close();
     }
   });
 

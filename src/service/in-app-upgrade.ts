@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { copyFile, lstat, mkdir, open, rename, rm, statfs } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { BASELINE_SCHEMA_REVISION, requireBaselineSchema, type BaselineSchemaRevision } from './baseline-schema.js';
+import { isBaselineRevision, requireBaselineSchema, type BaselineSchemaRevision } from './baseline-schema.js';
 import { canonicalJson } from './analysis/canonical.js';
 import { isSoftwareVersion } from '../shared/build-identity.js';
 import { ensureCanonicalDataDirectory, inspectCanonicalDataFile, isStorageFullError } from '../shared/data-root.js';
@@ -308,15 +308,11 @@ async function sourceFingerprint(root: string, dir: string): Promise<string> {
   return createHash('sha256').update(databaseFile.sha256).update(log?.bytes ? log.sha256 : '').digest('hex');
 }
 
-function isConvertedRevision(revision: number | null): revision is BaselineSchemaRevision {
-  return revision === 117 || revision === BASELINE_SCHEMA_REVISION;
-}
-
 async function verifyCurrentIdentity(root: string,dir: string,state?: UpgradeState): Promise<BaselineSchemaRevision> {
   if (state) requireStore((await readState(join(dir,originFile)))?.id === state.id,'UPGRADE_MISMATCH','当前书库与升级记录不一致。');
   const marker = readDataVersionMarkerText(await readSmallFile(join(dir,DATA_VERSION_MARKER_FILE),4096) ?? '');
   const revision = marker.schemaRevision;
-  requireStore(marker.dataVersion === 2 && isConvertedRevision(revision),'UPGRADE_MISMATCH','新版书库的启动标记不一致。');
+  requireStore(marker.dataVersion === 2 && isBaselineRevision(revision),'UPGRADE_MISMATCH','新版书库的启动标记不一致。');
   const sql = await checkedStore(root,dir);
   const db = openPackageStore(sql);
   try {
@@ -899,7 +895,7 @@ async function runUpgrade(root: string, softwareVersion: string, before?: Upgrad
     if (state.stage === 'record' && active === null && existsSync(staging)) await advance('publish');
     if (state.stage === 'save-old' && active === 117 && existsSync(old) && !existsSync(staging)) await advance('publish');
   }
-  if (state.stage === 'publish-old' && !existsSync(newer) && isConvertedRevision(storeRevisionOnDisk(database(store)))) await advance('save-new');
+  if (state.stage === 'publish-old' && !existsSync(newer) && isBaselineRevision(storeRevisionOnDisk(database(store)))) await advance('save-new');
   if (state.stage === 'save-new' && existsSync(newer) && storeRevisionOnDisk(database(store)) === 116) await advance('publish-old');
   if (['backup', 'convert', 'verify', 'save-old'].includes(state.stage) && existsSync(store) &&
     await sourceFingerprint(root, store) !== state.sourceDigest) {
@@ -1027,7 +1023,7 @@ async function runUpgrade(root: string, softwareVersion: string, before?: Upgrad
       case 'restore': {
         const backup = state.backup!;
         requireStore(!existsSync(newer) && (await readState(join(store,originFile)))?.id === state.id &&
-          isConvertedRevision(storeRevisionOnDisk(database(store))),'UPGRADE_MISMATCH','回退前的当前书库尚未就位。');
+          isBaselineRevision(storeRevisionOnDisk(database(store))),'UPGRADE_MISMATCH','回退前的当前书库尚未就位。');
         const saved = join(store,'payloads');
         const prepared = join(note,'prepared-payloads');
         const previous = join(note,'previous-payloads');
