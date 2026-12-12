@@ -45,6 +45,14 @@ export function importedSkillUpdateCandidateLine(candidate: ImportedSkillUpdateC
   return `${candidate.incomingName}${technicalWords(` · 来源 ${candidate.incomingSourceRevision}`)} · ${IMPORTED_SKILL_UPDATE_DISPOSITION_LABELS[candidate.disposition]} · ${importedSkillUpdateStatusLine(candidate)}`;
 }
 export const IMPORTED_SKILL_UPDATE_ACCEPT_LABEL = '我已逐项查看并接受以上事项';
+/**
+ * A change of authority as an editor reads it. The record of a file of this machine put in place of a GitHub source names both
+ * sources, the second a place on this machine: ordinary reading says what changed, in the words of the reviewed reading
+ * (`update-preview`), and the recorded line is the technical layer's.
+ */
+export function importedSkillAuthorityLine(recorded: string): string {
+  return recorded.startsWith('来源改变：') ? technicalWords(recorded, '来源改变：从 GitHub 改为本机文件') : recorded;
+}
 export const IMPORTED_SKILL_UPDATE_CONFLICT_NOTE = '冲突的文件不会自动合并，也不替你选：请逐个文件选定保留你现在的版本，还是改用新的来源。';
 
 export const IMPORTED_SKILL_RULE_HEADING = '自动采纳规则';

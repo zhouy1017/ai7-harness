@@ -229,6 +229,35 @@ describe('the foreign Skill card: a candidate and its adoption (REUSE-033)', () 
     expect(skills).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'update-resolve', acceptItems: ['文件冲突：SKILL.md'], resolutions: [{ path: 'SKILL.md', choice: 'upstream' }] }));
   });
 
+  it.each(['open', 'stale', 'adopted'] as const)('says that the source changed without the place on this machine on an %s card, and keeps every other warning', async (state) => {
+    // An invented place: the record of a local file put in place of a GitHub source names it, and only the technical layer reads it.
+    const recorded = '来源改变：github.com/synthetic/skills/checks/proofread → D:/Invented-Place/编辑部/skills/newer';
+    const moved = candidate('authority-change', {
+      authorityChanges: ['新增资源类别：scripts/', recorded], acceptItems: ['新增资源类别：scripts/', recorded],
+      ...(state === 'stale' ? { stale: true } : state === 'adopted' ? { status: 'adopted' as const, adoptedBy: 'editor' as const, adoptedRevisionId: randomUUID() } : {}),
+    });
+    const skills = library({ ...moved, acceptItems: ['新增资源类别：scripts/', '来源改变：从 GitHub 改为本机文件'] });
+    setTechnicalLayerVisible(false);
+    try {
+      await mount({ candidates: [summary(moved)] }, { inspectImportedSkillUpdate: async () => moved, skillLibrary: skills });
+      await click('open-candidate');
+      collectTechnicalDisclosures(root as unknown as HTMLElement);
+      const card = root.querySelector('[data-skill-candidate]')!;
+      expect(card.textContent).toContain('来源改变：从 GitHub 改为本机文件');
+      expect(card.textContent).toContain('新增资源类别：scripts/');
+      const said = [root.textContent, ...root.querySelectorAll('*').flatMap((node) => [...node.attributes.values()])].join('\n');
+      expect(said).not.toMatch(/Invented-Place|编辑部/u);
+      if (state === 'open') {
+        // What 采纳 accepts is the reviewed reading's own list, sent back as it was read.
+        await click('adopt');
+        expect(skills).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'update-resolve', reviewDigest: READING, acceptItems: ['新增资源类别：scripts/', '来源改变：从 GitHub 改为本机文件'] }));
+      } else expect(button('adopt')).toBeNull();
+    } finally { setTechnicalLayerVisible(true); }
+    await mount({ candidates: [summary(moved)] }, { inspectImportedSkillUpdate: async () => moved, skillLibrary: skills });
+    await click('open-candidate');
+    expect(text('[data-skill-candidate]')).toContain(recorded);
+  });
+
   it('offers neither adoption nor a choice on a stale, adopted or dismissed candidate, and dismisses with a record kept', async () => {
     const stale = candidate('clean', { stale: true });
     const dismiss = vi.fn(async () => candidate('clean', { status: 'dismissed' }));
