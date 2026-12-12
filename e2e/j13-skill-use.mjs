@@ -5,17 +5,20 @@ import { pointerClick } from './dispatch-chooser.mjs';
 import { launchReviewFromSheet } from './launch-review-sheet.mjs';
 
 // Issue #1772 (K8b): the Skill K8a's stage installed, from its first use to its withdrawal, on one Book and one real review. The
-// author, the model and the marks below are the `j13-skill-install` preset's own synthetic answers; everything else is the product.
+// author, the model, the marks and the clauses below are the `j13-skill-install` preset's own synthetic answers; everything else is the
+// product. They show that the version a review received can change what its card displays, and nothing about a better review.
 const INTENT = '请加上标题层级的核对，细则写成一份参考文件。';
 const MARKS = ['〔合成甲〕', '〔合成乙〕'];
+const CLAUSES = { none: 'style-and-format/1', first: 'style-and-format/3', second: 'style-and-format/2' };
 const KIND = 'editorial-review/style-and-format';
 const talk = (name) => `.skill-library-conversation [data-skill-conversation-action="${name}"]`;
 
 /**
- * One Run as this Journey's own store kept it, read and never written: Review Run → task → Run → attempt → unit requests, and the
- * sample its result set holds. Every join is by identity, so nothing is counted that another Run or Book did.
+ * One Run as this Journey's own store kept it, read and never written: Review Run → task → Run → attempt → unit requests, the sample
+ * its result set holds, and the cards its cross-chapter findings became. Every join is by identity, so nothing is counted that another
+ * Run or Book did.
  */
-function readRun(databasePath, book, taskIntentId) {
+function readRun(databasePath, book, taskIntentId, reviewRunId) {
   const database = new DatabaseSync(databasePath, { readOnly: true });
   try {
     const runs = database.prepare('SELECT r.run_record_id id FROM analysis_run_records r JOIN analysis_task_intents t USING(task_intent_id) WHERE t.task_intent_id=? AND t.book_id=? AND t.kind=?').all(taskIntentId, book, KIND);
@@ -26,7 +29,9 @@ function readRun(databasePath, book, taskIntentId) {
     const [outcome] = parsed('SELECT canonical_json json FROM analysis_task_outcomes WHERE run_record_id=?', runId);
     const [revision] = parsed('SELECT canonical_json json FROM analysis_result_set_revisions WHERE revision_id=?', outcome?.resultSetRevisionId ?? '');
     const [state] = database.prepare('SELECT state FROM analysis_run_states WHERE run_record_id=? ORDER BY sequence DESC LIMIT 1').all(runId);
-    return { runId, units, state: state?.state, classification: outcome?.classification, accounted: outcome?.report?.units, reasons: (revision?.assuranceSample?.dispositions ?? []).map(({ reason }) => reason) };
+    const crossed = (revision?.findings ?? []).filter(({ crossChapter }) => crossChapter !== undefined).map(({ findingId }) =>
+      ({ source: findingId, cards: database.prepare('SELECT finding_id id FROM review_findings WHERE review_run_id=? AND kind_ref=?').all(reviewRunId, findingId).map(({ id }) => String(id)) }));
+    return { runId, units, crossed, state: state?.state, classification: outcome?.classification, accounted: outcome?.report?.units, reasons: (revision?.assuranceSample?.dispositions ?? []).map(({ reason }) => reason) };
   } finally { database.close(); }
 }
 
@@ -121,14 +126,22 @@ export async function exerciseSkillUse({ window, skillId, revisionId: first, res
   const settled = async ({ reviewRunId, taskIntentId }, name) => {
     await wait(`window.ai7.inspectReviewWorkspace({reviewRunId:${JSON.stringify(reviewRunId)}}).then(workspace=>workspace.run?.state==='settled')`, name + '-settled', 300_000);
     const run = await inspectRun(reviewRunId);
-    const record = readRun(databasePath, member, taskIntentId);
+    const record = readRun(databasePath, member, taskIntentId, reviewRunId);
     const units = record?.units ?? [];
     requireJourney(run.categories[0].state === 'settled' && record !== null && record.classification === 'completed' && units.length > 1 &&
       record.accounted?.submitted === units.length && record.accounted.recomputed === units.length && record.accounted.gaps === 0 &&
       units.every((unit, index) => unit.unitOrdinal === index + 1 && /^[0-9a-f]{64}$/u.test(unit.payloadDigest ?? '') && /^[0-9a-f]{64}$/u.test(unit.unitMessageDigest ?? '')) && record.reasons.length > 0 && run.findings.length > 0,
     'skill-use-' + name + '-complete', { state: run.categories[0].state, classification: record?.classification, units: units.length, accounted: record?.accounted, reasons: record?.reasons.length, findings: run.findings.length });
-    return { ...record, findings: run.findings.map(({ blockId, quote, note, severity }) => [blockId, quote, note, severity]) };
+    // 统合总结 answers after the findings are in, and the sample judged every one of them.
+    requireJourney(run.synthesis?.state === 'completed' && record.reasons.length === run.findings.length, 'skill-use-' + name + '-summarised', { synthesis: run.synthesis?.state, reasons: record.reasons.length, findings: run.findings.length });
+    const [crossed] = record.crossed, card = crossed?.cards[0];
+    requireJourney(record.crossed.length === 1 && crossed.cards.length === 1 && run.findings.filter(({ findingId }) => findingId === card).length === 1, 'skill-use-' + name + '-one-cross-chapter-card', { crossed: record.crossed.length, cards: crossed?.cards.length });
+    return { ...record, source: crossed.source, card, findings: run.findings.map(({ findingId, blockId, quote, note, severity, clauseRefs }) => [blockId, quote, note, severity, findingId === card ? null : clauseRefs.map(({ clauseId }) => clauseId)]) };
   };
+  /** The same finding's ordinary card on the open 审阅 page, by its identity in this Run: the one 依据 line it shows, in reach of the eye. */
+  const requireCard = ({ card }, clauseId, name) => wait(`(() => { const lines=document.querySelectorAll('article.review-finding[data-finding-id="${card}"] .review-finding-basis'); if(lines.length!==1)return false;
+    lines[0].scrollIntoView({block:'center',behavior:'instant'}); const place=lines[0].getBoundingClientRect();
+    return place.width>0 && place.height>0 && place.top>=0 && place.bottom<=innerHeight && lines[0].contains(document.elementFromPoint(place.left+place.width/2, place.top+place.height/2)) && lines[0].textContent.startsWith(${JSON.stringify(`依据：条款 ${clauseId} · `)}); })()`, name + '-card-clause');
   const requireUsed = ({ runId, units, reasons }, revisionId, files, mark, name) => {
     const exact = units.every(({ skillUsage }) => skillUsage?.length === 1 && skillUsage[0].pin.taskId === runId && skillUsage[0].pin.skillId === skillId && skillUsage[0].pin.revisionId === revisionId &&
       JSON.stringify(skillUsage[0].files.map(({ path }) => path)) === JSON.stringify(files));
@@ -163,7 +176,7 @@ export async function exerciseSkillUse({ window, skillId, revisionId: first, res
     const saved = await inspect();
     second = saved.revisionId;
     requireJourney(saved.use.revisionId === second && saved.use.mode === 'automatic' && JSON.stringify(saved.use.scope.bookIds) === JSON.stringify([member]), 'skill-use-change-scope', saved.use.state);
-    const held = readRun(databasePath, member, started.taskIntentId);
+    const held = readRun(databasePath, member, started.taskIntentId, started.reviewRunId);
     requireJourney(held?.state === 'executing' && held.units.length === 0, 'skill-use-change-while-running', { state: held?.state, units: held?.units.length });
   } finally { await writeFile(holdPath, 'release', 'utf8'); }
   await requireOffers([[skillId, 'automatic']], 'change-no-wider');
@@ -171,6 +184,7 @@ export async function exerciseSkillUse({ window, skillId, revisionId: first, res
   await openMemberReview();
   const one = await settled(started, 'first');
   requireUsed(one, first, ['SKILL.md'], MARKS[0], 'first-keeps-its-version');
+  await requireCard(one, CLAUSES.first, 'first');
   // One session, and its first range settled only after the new version was confirmed: the ranges behind it were sent after that.
   const confirmed = readUse(databasePath, skillId).findLast((event) => event.action === 'grant');
   requireJourney(confirmed?.revisionId === second && one.units[0].recordedAt > confirmed.recordedAt &&
@@ -179,6 +193,7 @@ export async function exerciseSkillUse({ window, skillId, revisionId: first, res
 
   const two = await settled(await startReview('^技能：体例与格式：j13-style（自动），含参考文件 format\\.md，共 \\d+ 字。$', 'second'), 'second');
   requireUsed(two, second, ['SKILL.md', 'format.md'], MARKS[1], 'second-takes-the-new-version');
+  await requireCard(two, CLAUSES.second, 'second');
 
   await openSkill(skillId, 'stop');
   await stop(skillId, 'stop');
@@ -189,7 +204,9 @@ export async function exerciseSkillUse({ window, skillId, revisionId: first, res
   const three = await settled(await startReview('^技能：体例与格式：计划中暂未选定技能。$', 'third'), 'third');
   requireJourney(three.units.length === one.units.length && three.units.every((unit) => !Object.hasOwn(unit, 'skillUsage')) &&
     three.reasons.every((reason) => MARKS.every((mark) => !reason.includes(mark))), 'skill-use-third-without-skill', { units: three.units.length });
-  // The same ranges asked the same thing, with other reference text each time and then none; what was found is the same.
+  await requireCard(three, CLAUSES.none, 'third');
+  // The same ranges asked the same thing, with other reference text each time and then none. The same places and words were found, and
+  // the same finding joined the chapters; the one clause its card names is all that followed the version.
   requireJourney(one.units.every((unit, index) => new Set([unit, two.units[index], three.units[index]].map((entry) => entry.unitMessageDigest)).size === 3) &&
-    [two, three].every((run) => JSON.stringify(run.findings) === JSON.stringify(one.findings) && bare(run) === bare(one)), 'skill-use-same-task');
+    [two, three].every((run) => run.source === one.source && JSON.stringify(run.findings) === JSON.stringify(one.findings) && bare(run) === bare(one)), 'skill-use-same-task');
 }
