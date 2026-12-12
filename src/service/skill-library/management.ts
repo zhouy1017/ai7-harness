@@ -6,15 +6,16 @@ import type {
 import { assessSkillText, skillReferenceText } from '../imported-skill-compatibility.js';
 import { ImportedSkillError, requireSkill } from '../imported-skills.js';
 import { SkillAuthoring, type SkillDraft } from '../skill-authoring.js';
-import { compatibilityView, originView } from './views.js';
+import { compatibilityView, learningView, originView } from './views.js';
 
 type Action = keyof SkillManagementActions;
 type Output = SkillManagementActions[Action]['output'];
 
-function summary({ draftId, version, source, recordedAt, change, restoredFrom, files }: SkillDraft): SkillDraftSummary {
+function summary(draft: SkillDraft, author: SkillAuthoring): SkillDraftSummary {
+  const { draftId, version, source, recordedAt, change, restoredFrom, files } = draft;
   const { name, description } = assessSkillText(files);
   return { draftId, version, recordedAt, change, restoredFrom, name, description,
-    source: source && { kind: source.kind, revisionId: source.revisionId } };
+    source: source && { kind: source.kind, revisionId: source.revisionId }, learned: learningView(draft.memories, () => author.memoriesHold(draft)) };
 }
 
 function entries(files: readonly ImportedSkillFile[]): SkillTextEntries {
@@ -25,8 +26,8 @@ function entries(files: readonly ImportedSkillFile[]): SkillTextEntries {
   });
 }
 
-function view(draft: SkillDraft): SkillDraftView {
-  return { ...summary(draft), entries: entries(draft.files) };
+function view(draft: SkillDraft, author: SkillAuthoring): SkillDraftView {
+  return { ...summary(draft, author), entries: entries(draft.files) };
 }
 
 // Older update records embed the selected file locator in the source-change warning.
@@ -36,34 +37,34 @@ function warning(item: string): string {
 }
 
 // Keep the canonical records, source locators, memory provenance and execution capabilities inside the service.
-export function manageSkill(db: DatabaseSync, command: SkillLibraryCommand<Action>): Output {
-  const author = new SkillAuthoring(db);
+export function manageSkill(db: DatabaseSync, command: SkillLibraryCommand<Action>, requireMemories: (draft: SkillDraft) => void): Output {
+  const author = new SkillAuthoring(db, requireMemories);
   try {
     switch (command.action) {
       case 'draft-list': {
         const query = command.query?.trim().toLowerCase() ?? '';
-        return { drafts: author.pending().map(summary).filter(item => (item.name + ' ' + item.description).toLowerCase().includes(query)) };
+        return { drafts: author.pending().map(draft => summary(draft, author)).filter(item => (item.name + ' ' + item.description).toLowerCase().includes(query)) };
       }
       case 'draft-start':
-        return view(author.start('source' in command ? { source: command.source } : { entries: command.entries }));
+        return view(author.start('source' in command ? { source: command.source } : { entries: command.entries }), author);
       case 'draft-view':
       case 'draft-compare': {
         const draft = author.inspect(command);
         const head = db.prepare('SELECT state FROM imported_skill_drafts WHERE draft_id = ? ORDER BY version DESC LIMIT 1').get(command.draftId);
         requireSkill(head?.state === 'pending', 'SKILL_DRAFT_NOT_FOUND', '草稿已结束。');
         if (draft.source) author.skills.requireLive(author.skills.revision(draft.source.revisionId).skillId);
-        if (command.action === 'draft-view') return view(draft);
+        if (command.action === 'draft-view') return view(draft, author);
         requireSkill(command.earlierVersion < draft.version, 'SKILL_CHANGE_INVALID', '请选择更早的版本。');
         return { changes: author.compare(command, command.earlierVersion) };
       }
-      case 'draft-revise': return view(author.revise(command, command.change, command.entries));
-      case 'draft-restore': return view(author.restore(command, command.earlierVersion));
+      case 'draft-revise': return view(author.revise(command, command.change, command.entries), author);
+      case 'draft-restore': return view(author.restore(command, command.earlierVersion), author);
       case 'draft-discard':
         author.discard(command);
         return { discarded: true };
       case 'draft-preview': {
         const { draft, base, source, current, compatibility, changes, grant, reviewDigest } = author.preview(command, command.grant);
-        return { draft: view(draft), base: base && entries(base.workingFiles), current: current?.status ?? null,
+        return { draft: view(draft, author), base: base && entries(base.workingFiles), current: current?.status ?? null,
           origin: source && originView(source.origin, source.sourcePath === 'ai7-local:' + source.skillId),
           compatibility: compatibilityView(compatibility), changes, grant, reviewDigest };
       }

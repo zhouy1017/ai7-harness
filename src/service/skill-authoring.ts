@@ -62,7 +62,8 @@ export class SkillAuthoring {
   readonly updates: ImportedSkillUpdates;
   readonly #execution: ImportedSkillExecution;
 
-  constructor(readonly db: DatabaseSync) {
+  /** `requireMemories` throws unless what background learning built the draft from still holds. Without it no such draft is ever saved. */
+  constructor(readonly db: DatabaseSync, private readonly requireMemories: ((draft: SkillDraft) => void) | null = null) {
     this.skills = new ImportedSkills(db);
     this.updates = new ImportedSkillUpdates(db, this.skills);
     this.#execution = new ImportedSkillExecution(db, this.skills, () => null);
@@ -103,6 +104,12 @@ export class SkillAuthoring {
     const draft = this.#read(this.db.prepare('SELECT * FROM imported_skill_drafts WHERE draft_id = ? ORDER BY version DESC LIMIT 1').get(key.draftId));
     fresh(draft.version === key.version && draft.state === 'pending');
     return draft;
+  }
+
+  /** Whether a learned draft may still be saved. A check that cannot be made does not hold, and the draft can still be discarded. */
+  memoriesHold(draft: SkillDraft): boolean {
+    if (draft.memories.length === 0) return true;
+    try { this.requireMemories!(draft); return true; } catch { return false; }
   }
 
   #append(input: Omit<SkillDraft, 'recordedAt'>): SkillDraft {
@@ -168,6 +175,7 @@ export class SkillAuthoring {
 
   preview(key: SkillDraftKey, grant: SkillDraftGrant | null = null) {
     const draft = this.#head(key);
+    if (draft.memories.length > 0) this.requireMemories?.(draft);
     const base = draft.source && this.skills.revision(draft.source.revisionId);
     if (base && draft.source) {
       this.skills.requireLive(base.skillId);
@@ -191,7 +199,7 @@ export class SkillAuthoring {
   confirm(key: SkillDraftKey, reviewDigest: string, grant: SkillDraftGrant | null = null) {
     return this.skills.transaction(() => {
       const { draft, base, source, compatibility, reviewDigest: expected } = this.preview(key, grant);
-      fresh(reviewDigest === expected);
+      fresh(reviewDigest === expected && (draft.memories.length === 0 || this.requireMemories !== null));
       requireSkill(compatibility.verdict === 'compatible' || compatibility.verdict === 'partial', 'SKILL_NOT_USABLE', '请先解决技能兼容性问题。');
       const edit = draft.source?.kind === 'edit' ? base : null;
       const skillId = edit?.skillId ?? randomUUID();

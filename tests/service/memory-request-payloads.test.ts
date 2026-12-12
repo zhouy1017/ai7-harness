@@ -19,7 +19,7 @@ import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
 import { EditorialStore } from '../../src/service/store.js';
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2 } from '../support/sample1-baseline.js';
-import { AUTHORED_POLISH_ANSWER, polishSelectionOf } from '../support/fast-role.js';
+import { AUTHORED_POLISH_ANSWER, AUTHORED_REGENERATION_ANSWER, conflictOf, conflictUnitIndex, constructSample1Conflict, polishSelectionOf } from '../support/fast-role.js';
 import { SCOPED_EDIT_AUTHORED_ANSWER, SCOPED_EDIT_JOURNEY_INSTRUCTION, scopedEditJourneyInput } from '../support/scoped-edit.js';
 import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
 
@@ -50,7 +50,7 @@ async function transport(_url: string, init: { body: string }): Promise<Response
   const line = message.split('\n').map((text) => /^\[([1-9][0-9]*)\] \[blk_[0-9a-f]{24}\] \(paragraph\) (.{10,80})$/u.exec(text)).find((match) => match != null);
   const content = header !== null ? JSON.stringify({ schema: 'ai7.editorial-review.unit-result/2', unitOrdinal: header.ordinal, findings: header.ordinal !== 1 || line == null ? []
     : [{ quote: line[2], blockOrdinal: Number(line[1]), severity: 'should', note: '合成同类修改建议。', replacement: `${line[2]}合成` }] })
-    : message.includes('【所选文字】') ? AUTHORED_POLISH_ANSWER : message.includes(SCOPED_EDIT_JOURNEY_INSTRUCTION) ? SCOPED_EDIT_AUTHORED_ANSWER : '合成回答。';
+    : message.includes('【当前稿件】') ? AUTHORED_REGENERATION_ANSWER : message.includes('【所选文字】') ? AUTHORED_POLISH_ANSWER : message.includes(SCOPED_EDIT_JOURNEY_INSTRUCTION) ? SCOPED_EDIT_AUTHORED_ANSWER : '合成回答。';
   if (body.stream !== true) return Response.json({ model: body.model, choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 40, completion_tokens: 20 } });
   const events = [{ choices: [{ index: 0, delta: { content } }] }, { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }, { choices: [], usage: { prompt_tokens: 40, completion_tokens: 20 } }];
   return new Response(`${events.map((entry) => `data: ${JSON.stringify({ model: body.model, ...entry })}\n\n`).join('')}data: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
@@ -359,4 +359,75 @@ it('shares the answer between two reviews whose findings one decision settles, a
 it('answers the memory-use question for known runs only', () => {
   expect(() => use('not-a-run')).toThrow('任务标识无效');
   expect(() => use(randomUUID())).toThrow('没有这次任务的记录');
+});
+
+function conflictRequest() {
+  const { markId } = constructSample1Conflict(store, book);
+  const conflict = conflictOf(store, book, markId);
+  const binding = { manuscriptId: book.manuscriptId, branchId: book.branchId, markId, basisDigest: conflict.basisDigest };
+  const fast = fastRequests();
+  const regenerate = async () => {
+    const { requestId } = fast.regenerate({ ...binding, unitIndex: conflictUnitIndex(conflict) });
+    await fast.settled();
+    return requestId;
+  };
+  return { binding, regenerate, unitIndex: conflictUnitIndex(conflict), draft: () => conflictOf(store, book, markId).draft };
+}
+
+it('pins the regenerated request and excludes its accepted edit only for the memory it carried', async () => {
+  const { binding, regenerate, draft } = conflictRequest();
+  const [first] = remember(['第一条']);
+  const original = await regenerate();
+  expect(memoryLines(bodies[0]!)).toEqual(['- [自动归纳·本社·typos-and-usage] 第一条']);
+  expect(draft()).not.toBeNull();
+  expect(use(original)).toEqual([first!.versionId]);
+  changeMemory(host(), { itemId: first!.itemId, expectedVersionId: first!.versionId, action: 'deactivate' });
+  const [second] = remember(['第二条']);
+  const replacement = await regenerate();
+  expect(memoryLines(bodies[1]!)).toEqual(['- [自动归纳·本社·typos-and-usage] 第二条']);
+  const ordinal = draft()!.ordinal;
+  const resolved = store.resolveProposalConflict({ ...binding, outcome: 'new-version', draftOrdinal: ordinal });
+  const ref = accepted(resolved.newMarkId!);
+  store.close();
+  store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+  bindLaunch();
+  expect(use(original)).toEqual([first!.versionId]);
+  expect(use(replacement)).toEqual([second!.versionId]);
+  const decision = readLearningMaterialEvent(host().authority, ref.eventKey)!.version.finalDecision!.decision;
+  expect(decisionCarriedMemory(host().authority, decision, second!.itemId)).toBe(true);
+  expect(decisionCarriedMemory(host().authority, decision, first!.itemId)).toBe(false);
+});
+
+it('stops a revoked regeneration before transmission and records the next memory-free request', async () => {
+  const { regenerate, draft } = conflictRequest();
+  const [memory] = remember(['撤回规则']);
+  beforeSend = () => { changeMemory(host(), { itemId: memory!.itemId, expectedVersionId: memory!.versionId, action: 'deactivate' }); };
+  const stopped = await regenerate();
+  expect(bodies).toHaveLength(0);
+  expect(draft()).toBeNull();
+  expect(() => use(stopped)).toThrow('没有这次任务的记录');
+  beforeSend = () => {};
+  expect(use(await regenerate())).toEqual([]);
+  expect(memoryLines(bodies[0]!)).toEqual([]);
+});
+
+it.each([true, false])('uses the chosen draft through edits and drops discarded units (discarded=%s)', async (discard) => {
+  const { binding, regenerate, unitIndex, draft } = conflictRequest();
+  const [memory] = remember(['记忆来源'], { scope: { kind: 'book', bookId: book.bookId } });
+  await regenerate();
+  const units = [...draft()!.resolutions];
+  if (discard) {
+    units[unitIndex] = { resolution: 'proposed', text: null };
+    store.saveProposalConflictDraft({ ...binding, units });
+  }
+  units[unitIndex] = { resolution: 'edited', text: '手动修订' };
+  const chosen = store.saveProposalConflictDraft({ ...binding, units }).draft;
+  changeMemory(host(), { itemId: memory!.itemId, expectedVersionId: memory!.versionId, action: 'deactivate' });
+  await regenerate();
+  expect(draft()!.ordinal).toBeGreaterThan(chosen.ordinal);
+  const resolved = store.resolveProposalConflict({ ...binding, outcome: 'new-version', draftOrdinal: chosen.ordinal });
+  const ref = accepted(resolved.newMarkId!);
+  const counted = (itemId: string) => evidenceFor(host(), memory!, [ref], itemId);
+  expect(counted(randomUUID())).toHaveLength(1);
+  expect(counted(memory!.itemId)).toHaveLength(discard ? 1 : 0);
 });

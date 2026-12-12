@@ -18,6 +18,30 @@ function versionsOfMarks(db: DatabaseSync, taskId: string): string[] | null {
   return isRecord(basis) && Array.isArray(basis.memoryVersionIds) ? basis.memoryVersionIds.map(String) : [];
 }
 
+/** The editor can select an earlier draft. Follow each edited unit back to its last regeneration on that
+ * basis, stopping at a discarded resolution. A later regeneration replaces even an identical answer. */
+function conflictVersions(db: DatabaseSync, decisionId: string): string[] {
+  const rows = db.prepare(`SELECT d.units_json, json_extract(d.canonical_json, '$.regeneration') AS regeneration
+    FROM proposal_item_decisions p JOIN proposal_change_items i USING (item_id)
+    JOIN proposal_conflict_outcomes o ON o.new_mark_id = i.mark_id
+    JOIN proposal_conflict_drafts chosen ON chosen.draft_id = o.draft_id
+    JOIN proposal_conflict_drafts d ON d.mark_id = chosen.mark_id AND d.basis_digest = chosen.basis_digest AND d.ordinal <= chosen.ordinal
+    WHERE p.decision_id = ? ORDER BY d.ordinal DESC`).iterate(decisionId);
+  const settled = new Set<number>();
+  const versions: string[] = [];
+  for (const row of rows) {
+    const units = JSON.parse(String(row.units_json)) as { resolution: string | null }[];
+    units.forEach((unit, index) => { if (unit.resolution !== 'edited') settled.add(index); });
+    if (row.regeneration !== null) {
+      const source = JSON.parse(String(row.regeneration)) as { unitIndex: number; memoryVersionIds?: string[] };
+      if (!settled.has(source.unitIndex)) versions.push(...source.memoryVersionIds ?? []);
+      settled.add(source.unitIndex);
+    }
+    if (settled.size === units.length) break;
+  }
+  return versions;
+}
+
 /** Every memory version the requests of one business task could carry: its plans, its dialogue rounds or its quick request. */
 function versionsOfTask(db: DatabaseSync, taskId: string): string[] {
   const records = db.prepare(`SELECT canonical_json FROM analysis_plan_records WHERE task_intent_id = ?1 AND component = 'plan-envelope'
@@ -31,6 +55,7 @@ function versionsOfTask(db: DatabaseSync, taskId: string): string[] {
  */
 export function decisionCarriedMemory(db: DatabaseSync, decision: Pick<LearningOriginalReference, 'kind' | 'id'>, itemId: string): boolean {
   const versions = new Set(db.prepare('SELECT version_id FROM background_memory_versions WHERE item_id = ?').all(itemId).map((row) => String(row.version_id)));
+  if (decision.kind === 'proposal-decision' && conflictVersions(db, decision.id).some((id) => versions.has(id))) return true;
   return db.prepare(`SELECT DISTINCT json_extract(e.canonical_json, '$.businessTaskId') AS task_id FROM learning_material_events e
     JOIN learning_material_event_versions v USING (event_key)
     WHERE json_extract(v.canonical_json, '$.finalDecision.decision.kind') = ? AND json_extract(v.canonical_json, '$.finalDecision.decision.id') = ?`)
@@ -51,7 +76,7 @@ function versionsOfRun(db: DatabaseSync, runRecordId: string): string[] {
 
 /**
  * The exact memory versions one run carried (ADR 0109 §3): an analysis Run, a whole Review Run, a dialogue attempt or a quick
- * suggestion's task. An editor-authored line names the house version that published it.
+ * suggestion's task, including a saved regeneration request. An editor-authored line names the house version that published it.
  */
 export function inspectMemoryUse(db: DatabaseSync, input: BackgroundLearningOperations['inspectLearningMemoryUse']['input']):
   BackgroundLearningOperations['inspectLearningMemoryUse']['output'] {
@@ -61,8 +86,13 @@ export function inspectMemoryUse(db: DatabaseSync, input: BackgroundLearningOper
       JOIN analysis_run_records r ON r.task_intent_id = json_extract(c.value, '$.task.taskIntentId') WHERE v.review_run_id = ?1`).all(input.runId);
   const attempt = db.prepare('SELECT b.canonical_json FROM dialogue_attempts a LEFT JOIN dialogue_execution_bindings b USING (attempt_id) WHERE a.attempt_id = ?').get(input.runId);
   const known = runs.length > 0 || db.prepare('SELECT 1 FROM review_runs WHERE review_run_id = ?').get(input.runId) !== undefined;
-  const versions = known ? runs.flatMap((row) => versionsOfRun(db, String(row.run_record_id)))
+  let versions = known ? runs.flatMap((row) => versionsOfRun(db, String(row.run_record_id)))
     : attempt !== undefined ? attempt.canonical_json === null ? [] : versionsOf(attempt.canonical_json) : versionsOfMarks(db, input.runId);
+  if (versions === null) {
+    const row = db.prepare(`SELECT json_extract(canonical_json, '$.regeneration.memoryVersionIds') AS ids
+      FROM proposal_conflict_drafts WHERE json_extract(canonical_json, '$.regeneration.requestId') = ?`).get(input.runId);
+    if (row !== undefined) versions = JSON.parse(String(row.ids)) as string[];
+  }
   requireStore(versions !== null, 'LEARNING_INPUT_INVALID', '没有这次任务的记录。');
   return { versionIds: [...new Set(versions)] };
 }

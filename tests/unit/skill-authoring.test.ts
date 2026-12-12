@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { createBaselineSchema } from '../../src/service/baseline-schema.js';
 import { ImportedSkillExecution } from '../../src/service/imported-skill-execution.js';
-import { acquireSkillFiles } from '../../src/service/imported-skills.js';
+import { acquireSkillFiles, ImportedSkillError } from '../../src/service/imported-skills.js';
 import { SkillAuthoring, type SkillDraftKey } from '../../src/service/skill-authoring.js';
 
 const entries = (body = 'Check style.') => [
@@ -24,13 +24,16 @@ let folder: string;
 let db: DatabaseSync;
 let author: SkillAuthoring;
 let use: ImportedSkillExecution;
+/** Whether the experiences behind a learned draft still hold. */
+let holds: boolean;
 function open() {
   db = new DatabaseSync(join(folder, 'synthetic.db'));
-  author = new SkillAuthoring(db);
+  author = new SkillAuthoring(db, () => { if (!holds) throw new ImportedSkillError('SKILL_DRAFT_STALE', 'synthetic'); });
   use = new ImportedSkillExecution(db, author.skills, taskId => ({ taskId, bookId: 'synthetic', tools: [], requestedSkillIds: [], excludedSkillIds: [] }));
 }
 beforeEach(() => {
   folder = mkdtempSync(join(tmpdir(), 'skill-draft-'));
+  holds = true;
   open();
   db.exec('BEGIN');
   createBaselineSchema(db);
@@ -63,6 +66,32 @@ it('restores immutable translated drafts across reopen and binds confirmation to
   expect(author.exportEntries(revision.revisionId)).toEqual(entries());
   expect(author.pending()).toEqual([]);
   expect(() => save(restored)).toThrow();
+});
+
+it('never saves a learned draft whose experiences no longer hold or cannot be checked, whatever the editor changed since', () => {
+  const memories = [{ memoryId: randomUUID(), version: 2 }, { memoryId: randomUUID(), version: 1 }];
+  const { revision } = save(author.start({ entries: entries() }));
+  const recorded = () => ['imported_skills', 'imported_skill_revisions', 'imported_skill_current_selections', 'imported_skill_execution_events', 'imported_skill_drafts']
+    .map(table => Number(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n));
+  const first = author.start({ source: { kind: 'edit', revisionId: revision.revisionId }, entries: entries('Learned'), memories });
+  const head = author.restore(author.revise(author.revise(first, 'translate', entries('经验')), 'revise', entries('Edited')), 1);
+  expect(head).toMatchObject({ version: 4, memories, source: first.source });
+  const { reviewDigest } = author.preview(head, grant);
+  const before = recorded();
+  const unchecked = new SkillAuthoring(db);
+  expect(unchecked.memoriesHold(head)).toBe(false);
+  expect(() => unchecked.confirm(head, reviewDigest, grant)).toThrow(expect.objectContaining({ code: 'SKILL_DRAFT_STALE' }));
+  holds = false;
+  for (const chosen of [null, grant]) expect(() => author.preview(head, chosen)).toThrow(expect.objectContaining({ code: 'SKILL_DRAFT_STALE' }));
+  expect(() => author.confirm(head, reviewDigest, grant)).toThrow(expect.objectContaining({ code: 'SKILL_DRAFT_STALE' }));
+  expect(recorded()).toEqual(before);
+  expect(author.skills.currentRevisionId(revision.skillId)).toBe(revision.revisionId);
+  expect(use.pin('task', revision.skillId)).toMatchObject({ ok: true });
+  expect(author.discard(head)).toMatchObject({ state: 'discarded', memories });
+  holds = true;
+  const kept = save(author.start({ entries: entries('Kept'), memories }));
+  expect(author.provenance(kept.revision.revisionId).draft).toMatchObject({ state: 'pending', memories });
+  expect(kept.draft.memories).toEqual(memories);
 });
 
 it('separates identical local bytes, leaves enabled revisions untouched on cancel and refuses stale selections and grants', () => {
