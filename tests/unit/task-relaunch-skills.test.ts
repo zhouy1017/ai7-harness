@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountRelaunch, RELAUNCH_PREVIEW_CANCEL_REQUIRED, type RelaunchApi } from '../../src/renderer/task-relaunch.js';
 import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
 import type { LaunchBinding } from '../../src/service/analysis/baseline-analysis-types.js';
@@ -29,12 +29,13 @@ const SHOWN = { steps: ['读稿'], scope: '全书', units: 1, reference: [], sen
 const CANCEL_FIRST = '先取消这项未完成的任务，再重新开始。';
 
 let bridge: SkillLibraryBridge;
-let uninstall: () => void;
 beforeEach(async () => {
-  bridge = await openSkillLibraryBridge(FILES);
-  uninstall = installMiniDom(); setTechnicalLayerVisible(false); vi.stubGlobal('window', { setTimeout, clearTimeout });
+  // What this test opened is what it closes: a bridge that could not be opened leaves the one before it alone.
+  const opened = await openSkillLibraryBridge(FILES);
+  bridge = opened;
+  const uninstall = installMiniDom(); setTechnicalLayerVisible(false); vi.stubGlobal('window', { setTimeout, clearTimeout });
+  return () => { setTechnicalLayerVisible(true); vi.unstubAllGlobals(); uninstall(); opened.close(); };
 });
-afterEach(() => { setTechnicalLayerVisible(true); vi.unstubAllGlobals(); uninstall(); bridge.close(); });
 
 /** One Skill installed and, with a mode, enabled for every Book: as an earlier session left the library. */
 async function kept(directory: string, mode: SkillUseMode): Promise<GitHubSkillInstalledItem> {

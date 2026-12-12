@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { SKILL_LIBRARY_FILTER_EMPTY } from '../../src/renderer/skill-library-labels.js';
 import { mountSkillLibrary } from '../../src/renderer/skill-library.js';
 import {
@@ -27,21 +27,22 @@ const FILES: RepositoryFiles = {
 };
 
 let bridge: SkillLibraryBridge;
-let uninstall: () => void;
 let root: MiniElement;
 let statuses: string[];
 type Exported = (command: SkillLibraryCommand<'export'>) => Promise<SkillLibraryActions['export']['output']>;
 let exported: Exported | null;
 
 beforeEach(async () => {
-  bridge = await openSkillLibraryBridge(FILES);
-  uninstall = installMiniDom();
+  // What this test opened is what it closes: a bridge that could not be opened leaves the one before it alone.
+  const opened = await openSkillLibraryBridge(FILES);
+  bridge = opened;
+  const uninstall = installMiniDom();
   root = miniDocument.createElement('section');
   miniDocument.body.append(root);
   statuses = [];
   exported = null;
+  return () => { uninstall(); opened.close(); setTechnicalLayerVisible(false); };
 });
-afterEach(() => { uninstall(); bridge.close(); setTechnicalLayerVisible(false); });
 
 const turn = (): Promise<void> => new Promise((resolve) => { setImmediate(resolve); });
 /** Nothing is being read any more and what it answered is on screen. */
