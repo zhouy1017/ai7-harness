@@ -2,7 +2,7 @@
 import { navigation, type NavigationCheckpoint } from './navigation-generation.js';
 import { AUTO_RESULT_KEY, reportResult } from './notifications.js';
 import { technicalLayerVisible } from './technical-layer.js';
-import { APPEARANCE_CHOICES, APPEARANCE_LEDE, APPEARANCE_LEGEND, APPEARANCE_SAVED, APPEARANCE_SAVE_FAILED, APPEARANCE_STATUS, APPEARANCE_TITLE } from './appearance-labels.js';
+import { APPEARANCE_CHOICES, APPEARANCE_LEDE, APPEARANCE_LEGEND, APPEARANCE_SAVED, APPEARANCE_SAVE_FAILED, APPEARANCE_STATUS, APPEARANCE_TITLE, PALETTE_CHOICES, PALETTE_LEGEND, PALETTE_NOTE } from './appearance-labels.js';
 import { mountLearningAskFrequency } from './learning-settings.js';
 import { NOTIFICATION_SETTINGS_WORDS } from './notification-labels.js';
 import { mountEvaluationCalibration } from './evaluation-calibration.js';
@@ -35,7 +35,7 @@ interface Options {
   renderModelServiceSettings: (focus?: "search") => Promise<void>;
   renderDataAndStorage: () => Promise<void>;
   renderDiagnostics: () => void;
-  appearance: { ready: Promise<void>; readonly preference: import("../shared/appearance.js").ThemePreference; subscribe(listener: () => void): () => boolean; choose(value: import("../shared/appearance.js").ThemePreference): Promise<void>; };
+  appearance: ReturnType<typeof import("./appearance.js").createAppearance>;
   viewPreferences: ViewPreferences;
   /** What 帮助's 第一次审稿 buttons press: the command registry the palette and F1 share. */
   commands: HelpCommands;
@@ -300,35 +300,40 @@ function renderAppearance(): void {
   const content = panel();
   content.classList.add('appearance-settings');
   content.append(element('h2', undefined, APPEARANCE_TITLE), element('p', 'lede', APPEARANCE_LEDE));
-  const choices = element('fieldset', 'appearance-choices');
-  choices.append(element('legend', undefined, APPEARANCE_LEGEND));
-  const radios: HTMLInputElement[] = [];
-  for (const choice of APPEARANCE_CHOICES) {
-    const label = element('label', 'appearance-choice');
-    const input = element('input');
-    input.type = 'radio'; input.name = 'appearance-theme'; input.value = choice.value;
-    input.dataset['appearanceTheme'] = choice.value;
-    input.checked = appearance.preference === choice.value;
-    // The radios stay enabled while saving: disabling the focused one would drop keyboard focus (KEY-013).
-    input.addEventListener('change', () => {
-      if (!input.checked) return;
-      void appearance.choose(choice.value).then(() => { setStatus(APPEARANCE_SAVED, 'success'); }, () => {
-        for (const radio of radios) radio.checked = radio.value === appearance.preference;
-        setStatus(APPEARANCE_SAVE_FAILED, 'error');
+  // 明暗 and 配色 are two independent choices (Issue #1769); each is one group of radios saved on its own.
+  const group = <Value extends string>(legend: string, name: string, mark: 'appearanceTheme' | 'appearancePalette', options: ReadonlyArray<{ value: Value; label: string }>, held: () => Value, choose: (value: Value) => Promise<void>) => {
+    const choices = element('fieldset', 'appearance-choices');
+    choices.append(element('legend', undefined, legend));
+    const radios: HTMLInputElement[] = [];
+    const sync = (): void => { for (const radio of radios) radio.checked = radio.value === held(); };
+    for (const choice of options) {
+      const label = element('label', 'appearance-choice');
+      const input = element('input');
+      input.type = 'radio'; input.name = name; input.value = choice.value;
+      input.dataset[mark] = choice.value;
+      // The radios stay enabled while saving: disabling the focused one would drop keyboard focus (KEY-013).
+      input.addEventListener('change', () => {
+        if (!input.checked) return;
+        void choose(choice.value).then(() => { setStatus(APPEARANCE_SAVED, 'success'); }, () => { sync(); setStatus(APPEARANCE_SAVE_FAILED, 'error'); });
       });
-    });
-    radios.push(input);
-    label.append(input, element('strong', undefined, choice.label));
-    choices.append(label);
-  }
-  const unsubscribe = appearance.subscribe(() => { for (const radio of radios) radio.checked = radio.value === appearance.preference; });
+      radios.push(input);
+      label.append(input, element('strong', undefined, choice.label));
+      choices.append(label);
+    }
+    sync();
+    return { choices, sync };
+  };
+  const theme = group(APPEARANCE_LEGEND, 'appearance-theme', 'appearanceTheme', APPEARANCE_CHOICES, () => appearance.preference, appearance.choose);
+  const palette = group(PALETTE_LEGEND, 'appearance-palette', 'appearancePalette', PALETTE_CHOICES, () => appearance.palette, appearance.choosePalette);
+  palette.choices.append(element('p', 'field-note', PALETTE_NOTE));
+  const unsubscribe = appearance.subscribe(() => { theme.sync(); palette.sync(); });
   const observer = new MutationObserver(() => { if (!content.isConnected) { unsubscribe(); observer.disconnect(); } });
   observer.observe(screen, { childList: true });
   // 工作区密度, 稿件阅读预设, 稿件排版 and 区域宽度 (Issue #951, wave 12 slice 12a; VIEW-001 to VIEW-009) share this page.
   const viewSettings = renderViewSettings(viewPreferences, setStatus);
   const viewObserver = new MutationObserver(() => { if (!content.isConnected) { viewSettings.destroy(); viewObserver.disconnect(); } });
   viewObserver.observe(screen, { childList: true });
-  content.append(choices, viewSettings.element);
+  content.append(theme.choices, palette.choices, viewSettings.element);
   replaceScreen('appearance', content);
   setStatus(APPEARANCE_STATUS);
 }

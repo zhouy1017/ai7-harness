@@ -140,6 +140,8 @@ export interface BookFindingProjection {
   /** Present on review rows only; gap and risk targets keep their existing meaning. */
   place?: BookFindingPlace;
   decision?: BookFindingDecision | null;
+  /** As on `ReviewFindingProjection`; such a row carries no `suggestion`, so it offers no Apply and joins no batch. */
+  originalApplyBlockedByRevision?: true;
   /** Exact open suggestion offered by the owning review; Apply still revalidates this binding. */
   suggestion?: { manuscriptId: string; branchId: string; markId: string; blockId: string; batchAllowed: boolean; quote: string; replacement: string };
   id: string;

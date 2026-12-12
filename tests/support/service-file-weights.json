@@ -137,6 +137,7 @@
     "tests/service/review-guidelines.test.ts": 10,
     "tests/service/review-launch-golden.test.ts": 2,
     "tests/service/review-library-references.test.ts": 24,
+    "tests/service/review-revision-undo.test.ts": 18,
     "tests/service/review-runs.test.ts": 98,
     "tests/service/review-synthesis-only.test.ts": 16,
     "tests/service/review-synthesis.test.ts": 46,

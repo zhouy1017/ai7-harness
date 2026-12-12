@@ -5,6 +5,7 @@ import { chooseDispatch, pointerClick } from './dispatch-chooser.mjs';
 import { pressReviewControl } from './launch-review-sheet.mjs';
 import { commentsPaneForms, commentsSelectMark, commentsTriageForms } from './comments-pane.mjs';
 import { commentsMarksPaging, railJump } from './marks-paging.mjs';
+import { chooseJadeOnMarkedManuscript, jadeKeptAcrossRestart, restoreDefaultPalette } from './palette-pass.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { recoverSyntheticCredentialCleanupState, removeSyntheticCredentialWithElectron } from './credential-cleanup.mjs';
 import { existsSync } from 'node:fs';
@@ -1086,6 +1087,11 @@ async function main() {
     else if (returned === 'focus-elsewhere') at('marks-keyboard-menu-return-focus-elsewhere');
     requireJourney(returned === 'ready', 'keyboard-returns-to-the-text');
 
+    // 素玉 (Issue #1769): chosen on 外观 with the keyboard and read on this manuscript and its marks; it stays chosen across the
+    // restart below and is put back to 默认 once the marks have been read again.
+    at('palette-jade');
+    const defaultPalette = await chooseJadeOnMarkedManuscript({ renderer, waitFor, assertRenderer });
+
     at('marks-settled-before-restart');
     await settled(renderer, 'before-restart-settled');
     await close();
@@ -1093,6 +1099,7 @@ async function main() {
     at('marks-survive-restart');
     renderer = await launch({ loseFirstApplyAcknowledgement: true });
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]') && document.querySelector('.recent-work-item button')`, 'restart-prior-work');
+    await jadeKeptAcrossRestart({ renderer, assertRenderer });
     await assertRenderer(renderer, `(() => { document.querySelector('.recent-work-item button').click(); return true; })()`, 'restart-open');
     await waitFor(renderer, `document.querySelector('[data-screen="editor"]') && document.querySelector('[data-testid="manuscript-editor"] .editorial-mark')`, 'restart-editor-with-marks');
     await assertRenderer(renderer, PAGE_HELPERS, 'restart-page-helpers');
@@ -1103,6 +1110,8 @@ async function main() {
     await openMarkCard(renderer, 'annotation', first, 'restart-annotation');
     await assertRenderer(renderer, `window.__j05.card().querySelector('[data-mark-region="replies"]')?.textContent.includes(${JSON.stringify(ANNOTATION_REPLY)}) && window.__j05.card().querySelector('[data-mark-body]').textContent === ${JSON.stringify(ANNOTATION_BODY)}`, 'restart-replies-kept');
     await press(renderer, 'Escape');
+    at('palette-default-restored');
+    await restoreDefaultPalette({ renderer, waitFor, assertRenderer, defaults: defaultPalette });
 
     at('apply-lost-acknowledgement');
     // This launch withholds the first Apply's acknowledgement. The Apply is committed; the surface hears

@@ -12,12 +12,15 @@ export function reviewFindingHasGuessedAnchor(note: string): boolean {
 }
 
 type BatchFinding = Pick<import('./protocol/review-runs.js').ReviewFindingProjection,
-  'note' | 'markId' | 'markStatus' | 'anchorState' | 'replacement' | 'blockId' | 'fromGrapheme' | 'toGrapheme'>;
+  'note' | 'markId' | 'markStatus' | 'anchorState' | 'replacement' | 'blockId' | 'fromGrapheme' | 'toGrapheme' | 'originalApplyBlockedByRevision'>;
 
-/** The preview counts and Apply select the same standing, non-overlapping local suggestions. */
+/**
+ * The preview counts and Apply select the same standing, non-overlapping local suggestions. One held by an adopted correction
+ * leaves first, so it neither fails the batch nor takes a place from a peer it overlaps.
+ */
 export function standingBatchSuggestions<T extends BatchFinding>(suggestions: readonly T[], local: boolean): T[] {
   const exact = suggestions.filter(f => !reviewFindingHasGuessedAnchor(f.note) && f.markId !== null && f.markStatus === 'open'
-    && f.anchorState === 'exact' && f.replacement !== null);
+    && f.anchorState === 'exact' && f.replacement !== null && !f.originalApplyBlockedByRevision);
   if (!local) return exact;
   const ordered = [...exact].sort((a, b) => a.blockId.localeCompare(b.blockId) || a.fromGrapheme - b.fromGrapheme || a.toGrapheme - b.toGrapheme);
   const overlaps = new Set<T>();

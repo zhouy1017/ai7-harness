@@ -1,5 +1,5 @@
-import { isThemePreference, type AppearanceRendererApi, type AppearanceState, type ThemePreference } from '../shared/appearance.js';
-import type { PreferencesRendererApi } from '../shared/preferences.js';
+import { decorateRoot, isPalettePreference, isThemePreference, shownAppearance, type AppearanceRendererApi, type AppearanceState, type PalettePreference, type ThemePreference } from '../shared/appearance.js';
+import type { PreferenceValue, PreferenceValues, PreferencesRendererApi } from '../shared/preferences.js';
 
 const REDUCED_MOTION = 'ai7.reducedMotion';
 
@@ -19,34 +19,36 @@ export function chooseReducedMotion(reduce: boolean): void {
 
 /** Only root decoration changes: no screen replacement, focus, selection, scroll or editor transaction. */
 export function applyAppearance(root: Pick<HTMLElement, 'dataset' | 'style'>, state: AppearanceState): void {
-  const theme = state.preference === 'system' ? (state.systemDark ? 'dark' : 'light') : state.preference;
-  root.dataset['theme'] = theme;
-  root.style.colorScheme = theme;
+  decorateRoot(root, shownAppearance(state));
 }
 
 export function createAppearance(api: Pick<PreferencesRendererApi, 'savePreference'> & AppearanceRendererApi) {
-  let preference: ThemePreference = 'system';
-  let systemDark = false;
+  let state: AppearanceState = { preference: 'system', palette: 'default', systemDark: false };
   let revision = 0;
   const listeners = new Set<() => void>();
-  const update = (state: AppearanceState): void => {
+  const update = (next: AppearanceState): void => {
     revision += 1;
-    preference = state.preference;
-    systemDark = state.systemDark;
+    state = next;
     applyAppearance(document.documentElement, state);
     for (const listener of listeners) listener();
   };
   const ready = new Promise<void>((resolve) => {
-    api.onAppearanceChanged((state) => { update(state); resolve(); });
+    api.onAppearanceChanged((next) => { update(next); resolve(); });
   });
+  // A newer cross-window event wins over this save's later acknowledgement.
+  const save = async <Key extends 'appearance.theme' | 'appearance.palette'>(key: Key, value: PreferenceValue<Key>, held: (values: PreferenceValues) => AppearanceState | null): Promise<void> => {
+    const requestedAt = revision;
+    const saved = held((await api.savePreference({ key, value })).values);
+    if (revision === requestedAt && saved) update(saved);
+  };
   return {
     ready,
-    get preference() { return preference; },
+    get preference() { return state.preference; },
+    get palette() { return state.palette; },
     subscribe(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener); },
-    async choose(value: ThemePreference): Promise<void> {
-      const requestedAt = revision;
-      const saved = (await api.savePreference({ key: 'appearance.theme', value })).values['appearance.theme'];
-      if (revision === requestedAt && isThemePreference(saved)) update({ preference: saved, systemDark });
-    },
+    choose: (value: ThemePreference): Promise<void> =>
+      save('appearance.theme', value, (values) => isThemePreference(values['appearance.theme']) ? { ...state, preference: values['appearance.theme'] } : null),
+    choosePalette: (value: PalettePreference): Promise<void> =>
+      save('appearance.palette', value, (values) => isPalettePreference(values['appearance.palette']) ? { ...state, palette: values['appearance.palette'] } : null),
   };
 }

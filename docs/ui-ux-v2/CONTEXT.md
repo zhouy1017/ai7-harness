@@ -756,6 +756,10 @@ _Avoid_: read-only manuscript mirror, closed Book, hidden safety state, empty-st
 The local display choice `跟随系统`, `浅色` or `深色` applied coherently to all AI7 windows without changing any content, record, authority or export.
 _Avoid_: document theme, DOCX style, custom palette, accessibility mode
 
+**Application Palette Preference** (`应用配色偏好`):
+The local display choice `默认` or `素玉`, independent of the Application Theme Preference and applied coherently to all AI7 windows without changing any content, record, authority or export. `素玉` is a light palette and is shown only while the theme resolves to light; a dark appearance is the same with either choice.
+_Avoid_: custom palette, accent editor, third theme, dark jade theme, document style
+
 **System-following Theme** (`跟随系统主题`):
 The default theme behavior that selects AI7's light or dark semantic-token mapping from the current operating system's application-theme preference and updates all AI7 windows coherently.
 _Avoid_: native accessibility appearance, time-based theme, automatic content style, Provider state
