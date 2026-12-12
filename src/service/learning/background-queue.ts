@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { TrustedOperationalScope } from '../../shared/protocol.js';
-import type { LearningBatch, LearningEventKind, LearningEventVersionReference, LearningQueueProjection, LearningSignalStanding } from '../../shared/protocol/learning.js';
+import type { LearningBatch, LearningEventKind, LearningEventVersionReference, LearningPassStatus, LearningQueueProjection, LearningSignalStanding } from '../../shared/protocol/learning.js';
 import { BACKGROUND_LEARNING } from './configuration.js';
 import { appendLearningEventState, readLearningMaterialEvent, reevaluateLearningEvents } from './material-events.js';
 
@@ -141,9 +141,35 @@ export function recoverLearningBatches(db: DatabaseSync, at = new Date().toISOSt
   }
 }
 
+/**
+ * The ten latest passes, and up to ten older ones whose outcome is still unknown, from what each left on its own events: a pass
+ * that left nothing but its claim is either still running or returned its events unsent.
+ */
+function passStatuses(db: DatabaseSync): LearningPassStatus[] {
+  return db.prepare(`WITH passes AS (SELECT r.rowid position, r.run_record_id, r.authorization_id, r.recorded_at,
+      (SELECT count(*) FROM learning_synthesis_events e WHERE e.synthesis_run_id = r.run_record_id) events,
+      (SELECT p.state FROM learning_material_event_processing p WHERE p.synthesis_run_id = r.run_record_id AND p.state <> 'processing'
+        ORDER BY p.state = 'outcome-unknown' DESC, p.state = 'processed' DESC LIMIT 1) left_state
+      FROM analysis_run_records r WHERE r.run_record_id IN (SELECT synthesis_run_id FROM learning_synthesis_events))
+    SELECT passes.*, (SELECT json_extract(a.canonical_json, '$.reservedTokens') FROM analysis_run_authorizations a WHERE a.authorization_id = passes.authorization_id) reserved,
+      (SELECT json_extract(o.canonical_json, '$.usage') FROM analysis_task_outcomes o WHERE o.run_record_id = passes.run_record_id) usage
+    FROM passes WHERE position IN (SELECT position FROM passes ORDER BY position DESC LIMIT 10)
+      OR position IN (SELECT position FROM passes WHERE left_state = 'outcome-unknown' ORDER BY position DESC LIMIT 10)
+    ORDER BY position DESC`).all().map((row) => {
+    const runId = String(row.run_record_id);
+    const outcome = row.left_state === 'outcome-unknown' ? 'unknown' : row.left_state === 'processed' ? 'completed' : row.left_state === 'held' ? 'refused'
+      : runInFlight(db) === runId ? 'running' : 'not-sent';
+    return { runId, outcome, events: Number(row.events), startedAt: String(row.recorded_at), reservedTokens: Number(row.reserved), usedTokens: usedTokens(row.usage),
+      automaticRetry: outcome === 'not-sent' };
+  });
+}
+
+const usedTokens = (usage: unknown): number | null => typeof usage !== 'string' ? null
+  : Object.values(JSON.parse(usage) as Record<string, number>).reduce((sum, count) => sum + count, 0);
+
 /** Counts and times for 学习设置, from the ledger alone: no source is opened to show them. */
 export function inspectLearningEventQueue(db: DatabaseSync, scope: TrustedOperationalScope):
-  Pick<LearningQueueProjection, 'queued' | 'incomplete' | 'held' | 'outcomeUnknown' | 'nextEligibleAt' | 'currentRunId' | 'recentPasses'> {
+  Pick<LearningQueueProjection, 'queued' | 'incomplete' | 'held' | 'outcomeUnknown' | 'nextEligibleAt' | 'currentRunId' | 'recentPasses' | 'passStatus'> {
   const counts = new Map(db.prepare(`${STANDING} SELECT s.state, count(*) total FROM standing s JOIN learning_material_events e USING (event_key)
     WHERE json_extract(e.canonical_json, '$.operationalScope') = ? GROUP BY s.state`).all(scope).map((row) => [String(row.state), Number(row.total)]));
   const { triggerEvents, maxWaitMs } = BACKGROUND_LEARNING.queue;
@@ -151,9 +177,9 @@ export function inspectLearningEventQueue(db: DatabaseSync, scope: TrustedOperat
     : members[triggerEvents - 1]?.queuedAt ?? new Date(Date.parse(members[0]!.queuedAt) + maxWaitMs).toISOString()).sort();
   return { queued: counts.get('queued') ?? 0, incomplete: counts.get('incomplete') ?? 0, held: counts.get('held') ?? 0,
     outcomeUnknown: counts.get('outcome-unknown') ?? 0, nextEligibleAt: due[0] ?? null, currentRunId: runInFlight(db),
+    passStatus: passStatuses(db),
     recentPasses: db.prepare(`SELECT r.run_record_id, (SELECT state FROM analysis_run_states WHERE run_record_id = r.run_record_id ORDER BY sequence DESC LIMIT 1) state,
         (SELECT json_extract(canonical_json, '$.usage') FROM analysis_task_outcomes WHERE run_record_id = r.run_record_id) usage
       FROM analysis_run_records r WHERE r.run_record_id IN (SELECT synthesis_run_id FROM learning_synthesis_events) ORDER BY r.rowid DESC LIMIT 10`).all()
-      .map((row) => ({ runId: String(row.run_record_id), state: String(row.state), tokensUsed: row.usage === null ? null
-        : Object.values(JSON.parse(String(row.usage)) as Record<string, number>).reduce((sum, count) => sum + count, 0) })) };
+      .map((row) => ({ runId: String(row.run_record_id), state: String(row.state), tokensUsed: usedTokens(row.usage) })) };
 }

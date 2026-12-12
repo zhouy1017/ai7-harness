@@ -153,7 +153,7 @@ export const SETTINGS_HUB_GROUPS: ReadonlyArray<{
   ] },
   { key: 'local', label: '本机', rows: [
     { route: 'data-storage', label: '数据与存储', note: '数据位置、定期自动备份、导出与导入数据库。' },
-    { route: 'appearance', label: '外观', note: '跟随系统、浅色或深色。' },
+    { route: 'appearance', label: '外观', note: '明暗与配色。' },
     { route: 'keyboard', label: '键盘与无障碍', note: '快捷键列表与减少动效。' },
     { route: 'notifications', label: '通知', note: '窗口不在前台时的系统通知。' },
     { route: 'diagnostics', label: '诊断', note: '崩溃记录与诊断包。', developerOnly: true },

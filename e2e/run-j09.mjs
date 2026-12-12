@@ -4,6 +4,7 @@ import { launchTaskFromBar, chooseLaunchOption, openLaunchOptions, setLaunchBudg
 import { assertReachable, pressReachable, wheelIntoView } from './task-card-reach.mjs';
 import { attentionNoticeClearsMenu, attentionNoticeHolds, closeTaskDrawer, pressQuietResult, READ_CARET } from './attention-notice.mjs';
 import { planViewExpression, statusCardExpression, taskCardFactsExpression } from './task-status-card.mjs';
+import { paletteReachesEveryWindow } from './palette-pass.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -1285,6 +1286,10 @@ async function main() {
     // The main window still holds the focus the chooser gave it; subsequent background changes must leave it there.
     await assertRenderer(renderer, `document.hasFocus()`, 'main-window-still-focused');
     let multiWindowAddedMs = performance.now() - secondWindowStarted;
+
+    // 素玉 (Issue #1769) chosen in one window is shown by the other at once, and so is 默认 again.
+    at('palette-in-both-windows');
+    await paletteReachesEveryWindow({ chooser: renderer, other: observer, waitFor, assertRenderer });
 
     at('concurrent-pause');
     // 暂停 on 甲, from its own plan: 正在暂停 while its range in flight finishes.
