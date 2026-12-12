@@ -4,7 +4,7 @@ import { canonicalJson, canonicalRecord, isRecord, sha256Hex, UUID_PATTERN } fro
 import {
   assessSkillText, SKILL_TEXT_CONTRACT, skillInstructions, skillReferenceText, type SkillCompatibility, type SkillTextFile, type SkillToolNeed,
 } from './imported-skill-compatibility.js';
-import { ImportedSkillError, isSkillFile, recordOf, requireSkill, textsOf, type ImportedSkills, type Row } from './imported-skills.js';
+import { ImportedSkillError, isSkillFile, recordOf, requireSkill, textsOf, type ImportedSkills, type SkillOrigin, type Row } from './imported-skills.js';
 
 /**
  * Issue #1772 (K0, K1): the editor's opt-in to use one exact revision of a Skill, and the loader that hands its text to an
@@ -37,6 +37,7 @@ export interface SkillUsePreview {
   readonly skillId: string;
   readonly revisionId: string;
   readonly ordinal: number;
+  readonly origin: SkillOrigin | null;
   readonly compatibility: SkillCompatibility;
   readonly status: SkillUseStatus;
   /** The Books the earlier lifecycle marked 已启用 for this revision: a suggestion for the scope, never a permission. */
@@ -89,6 +90,7 @@ export interface LoadedSkillInstructions extends LoadedSkillText {
 }
 
 interface Grant {
+  readonly acceptedOmissions: readonly string[] | null;
   readonly sequence: number; readonly revisionId: string; readonly selectionSequence: number; readonly mode: SkillUseMode;
   readonly scope: SkillUseScope; readonly assessmentSha256: string; readonly recordedAt: string;
 }
@@ -96,6 +98,10 @@ type Event = { readonly action: 'grant'; readonly grant: Grant } | { readonly ac
 
 const deny = (code: SkillDenialCode, message: string): SkillDenial => ({ ok: false, code, message });
 const covers = (scope: SkillUseScope, bookId: string | null): boolean => scope.kind === 'all-books' || (bookId !== null && scope.bookIds.includes(bookId));
+function confirms(grant: Grant, assessment: SkillCompatibility): boolean {
+  return (assessment.verdict === 'compatible' || assessment.verdict === 'partial') && grant.assessmentSha256 === assessment.digest &&
+    grant.acceptedOmissions !== null && canonicalJson([...grant.acceptedOmissions].sort()) === canonicalJson(assessment.omissions.map((item) => item.message).sort());
+}
 const WITHDRAWN = '这个 Skill 已停用。';
 
 export class ImportedSkillExecution {
@@ -113,6 +119,7 @@ export class ImportedSkillExecution {
       sequence: Number(row.sequence), revisionId: String(row.revision_id), selectionSequence: Number(row.selection_sequence), mode: row.mode as SkillUseMode,
       scope: scope.kind === 'all-books' ? { kind: 'all-books' } : { kind: 'books', bookIds: textsOf(scope.bookIds) },
       assessmentSha256: String(row.assessment_sha256), recordedAt,
+      acceptedOmissions: record.contract === SKILL_TEXT_CONTRACT && Array.isArray(record.acceptedOmissions) ? textsOf(record.acceptedOmissions) : null,
     } };
   }
 
@@ -126,6 +133,10 @@ export class ImportedSkillExecution {
     return this.skills.revision(this.skills.currentRevisionId(skillId));
   }
 
+  #assess(revision: ImportedSkillRevisionProjection): SkillCompatibility {
+    return assessSkillText(revision.workingFiles, this.skills.snapshot(revision.snapshotId).origin);
+  }
+
   #status(current: ImportedSkillRevisionProjection, compatibility: SkillCompatibility): SkillUseStatus {
     const { skillId } = current;
     const { event } = this.#latest(skillId);
@@ -134,17 +145,17 @@ export class ImportedSkillExecution {
     const { grant } = event;
     // The selection is compared as well as the revision: a Skill that left a revision and came back to it does not find its opt-in there.
     const state = grant.revisionId !== current.revisionId || grant.selectionSequence !== this.skills.selectionSequence(skillId) ? 'revision-changed'
-      : grant.assessmentSha256 !== compatibility.digest ? 'revalidation-required' : 'active';
+      : !confirms(grant, compatibility) ? 'revalidation-required' : 'active';
     return { skillId, state, revisionId: grant.revisionId, mode: grant.mode, scope: grant.scope, recordedAt: grant.recordedAt };
   }
 
   /** How the current revision reads today, and where its opt-in stands. A read: validation here writes nothing and permits nothing. */
   preview(skillId: string): SkillUsePreview {
     const revision = this.#current(skillId);
-    const compatibility = assessSkillText(revision.workingFiles);
+    const compatibility = this.#assess(revision);
     return {
       skillId, revisionId: revision.revisionId, ordinal: revision.ordinal, compatibility, status: this.#status(revision, compatibility),
-      earlierBooks: revision.enabledBooks,
+      origin: this.skills.snapshot(revision.snapshotId).origin, earlierBooks: revision.enabledBooks,
       reviewDigest: sha256Hex(canonicalJson({
         revisionId: revision.revisionId, workingSha256: revision.workingSha256, selectionSequence: this.skills.selectionSequence(skillId),
         eventSequence: this.#latest(skillId).sequence, assessmentSha256: compatibility.digest,
@@ -176,13 +187,13 @@ export class ImportedSkillExecution {
       requireSkill(shown.revisionId === input.revisionId, 'IMPORTED_SKILL_NOT_CURRENT', '这一修订不是当前修订，请重新查看。');
       requireSkill(input.mode === 'automatic' || input.mode === 'manual', 'SKILL_MODE_INVALID', '请选择自动使用或仅手动使用。');
       const scope = this.#scope(input.scope);
-      if (status.state === 'active' && status.mode === input.mode && canonicalJson(status.scope) === canonicalJson(scope)) return status;
-      requireSkill(shown.reviewDigest === input.reviewDigest, 'IMPORTED_SKILL_PREVIEW_STALE', 'Skill 状态在你查看后有了变化，请重新查看。');
       requireSkill(compatibility.verdict === 'compatible' || compatibility.verdict === 'partial', 'SKILL_NOT_USABLE',
         `这个 Skill 不能启用：${compatibility.blocking.map((finding) => finding.message).join('；')}`);
       requireSkill(Array.isArray(input.acceptedOmissions) &&
         canonicalJson([...input.acceptedOmissions].sort()) === canonicalJson(compatibility.omissions.map((finding) => finding.message).sort()),
       'SKILL_OMISSIONS_UNCONFIRMED', '这个 Skill 只能使用一部分，请先逐项确认缺少的内容。');
+      if (status.state === 'active' && status.mode === input.mode && canonicalJson(status.scope) === canonicalJson(scope)) return status;
+      requireSkill(shown.reviewDigest === input.reviewDigest, 'IMPORTED_SKILL_PREVIEW_STALE', 'Skill 状态在你查看后有了变化，请重新查看。');
       requireSkill(input.mode === 'manual' || !compatibility.manualOnly, 'SKILL_MANUAL_ONLY', '作者要求这个 Skill 只在编辑指定时使用。');
       this.#append(input.skillId, shown.revisionId, 'grant', {
         mode: input.mode, scope, contract: SKILL_TEXT_CONTRACT, assessmentSha256: compatibility.digest, reviewDigest: shown.reviewDigest, acceptedOmissions: input.acceptedOmissions,
@@ -197,7 +208,7 @@ export class ImportedSkillExecution {
       const current = this.#current(skillId);
       const { event } = this.#latest(skillId);
       if (event?.action === 'grant') this.#append(skillId, event.grant.revisionId, 'revoke', {});
-      return this.#status(current, assessSkillText(current.workingFiles));
+      return this.#status(current, this.#assess(current));
     });
   }
 
@@ -231,7 +242,7 @@ export class ImportedSkillExecution {
     if (task === null) return deny('SKILL_TASK_NOT_AUTHORIZED', '任务未获授权或已结束。');
     if (typeof skillId !== 'string' || !UUID_PATTERN.test(skillId) || this.db.prepare('SELECT 1 FROM imported_skills WHERE skill_id = ?').get(skillId) === undefined) return deny('SKILL_NOT_FOUND', '这个 Skill 不存在。');
     const revision = this.#current(skillId);
-    const compatibility = assessSkillText(revision.workingFiles);
+    const compatibility = this.#assess(revision);
     const { state } = this.#status(revision, compatibility);
     if (state === 'never') return deny('SKILL_NOT_OPTED_IN', '这个 Skill 还没有启用；以前登记的启用不算，请重新查看并确认。');
     if (state === 'withdrawn') return deny('SKILL_WITHDRAWN', WITHDRAWN);
@@ -259,12 +270,11 @@ export class ImportedSkillExecution {
     const granted = events[0];
     if (granted?.action !== 'grant' || granted.grant.sequence !== pin.grantSequence || granted.grant.revisionId !== pin.revisionId || granted.grant.assessmentSha256 !== pin.assessmentSha256) return invalid;
     if (events.some((event) => event.action === 'revoke')) return deny('SKILL_WITHDRAWN', WITHDRAWN);
-    const latest = events.at(-1)!;
-    if (latest.action === 'grant' && !covers(latest.grant.scope, task.bookId)) return deny('SKILL_BOOK_NOT_SELECTED', '这个 Skill 已不再用于本书。');
+    if (events.some((event) => event.action === 'grant' && !covers(event.grant.scope, task.bookId))) return deny('SKILL_BOOK_NOT_SELECTED', '这个 Skill 已不再用于本书。');
     const revision = this.skills.revision(pin.revisionId);
     if (revision.skillId !== pin.skillId || revision.workingSha256 !== pin.workingSha256) return invalid;
-    const compatibility = assessSkillText(revision.workingFiles);
-    if (compatibility.digest !== pin.assessmentSha256) return deny('SKILL_REVALIDATION_REQUIRED', '检查规则已更新，需要重新查看并启用这个 Skill。');
+    const compatibility = this.#assess(revision);
+    if (!confirms(granted.grant, compatibility)) return deny('SKILL_REVALIDATION_REQUIRED', '检查规则已更新，需要重新查看并启用这个 Skill。');
     return this.#refusal(task, pin.skillId, granted.grant.scope, granted.grant.mode, compatibility.tools) ?? { ok: true, task, revision, compatibility };
   }
 

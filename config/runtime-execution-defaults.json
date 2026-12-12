@@ -11,7 +11,8 @@
         "unpublished-metadata",
         "unpublished-excerpts",
         "unpublished-full-content",
-        "house-review-preference-excerpt"
+        "house-review-preference-excerpt",
+        "imported-skill-reference"
       ],
       "crossUnitSynthesisAllowed": false,
       "materialReferencesAllowed": false,
@@ -76,6 +77,7 @@
         "unpublished-metadata",
         "unpublished-excerpts",
         "unpublished-full-content",
+        "imported-skill-reference",
         "editor-task-instruction",
         "house-review-guideline-clause"
       ],

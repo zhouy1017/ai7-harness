@@ -41,7 +41,7 @@ beforeEach(() => {
   db.prepare("INSERT INTO books (book_id, stable_identity, title, created_at) VALUES (?, ?, '合成图书', 'now')").run(bookId, `book:${bookId}`);
   skills = new ImportedSkills(db);
   updates = new ImportedSkillUpdates(db, skills);
-  use = new ImportedSkillExecution(db, skills, () => null);
+  use = new ImportedSkillExecution(db, skills, (taskId) => ({ taskId, bookId, requestedSkillIds: [], excludedSkillIds: [], tools: [] }));
   installer = new GitHubSkillInstaller(createGitHubSkillReader(github), skills, updates);
 });
 afterEach(() => db.close());
@@ -134,12 +134,23 @@ describe('previewing and confirming a Skill from GitHub (#1772 K4b)', () => {
 
   it('returns a version left behind as history, without making it current again', async () => {
     const first = await install();
+    optIn(first);
+    const pinned = use.pin('task', first.skillId);
+    if (!pinned.ok) throw Error(pinned.code);
+    const old = use.preview(first.skillId);
     github.push(REVISED, SECOND);
     const candidate = (await install()).candidate!;
     const adopted = updates.adopt(candidate.candidateId, { reviewDigest: candidate.reviewDigest, acceptItems: [], upstreamPaths: [] });
     github.push(PACKAGE, THIRD);
     expect(await install()).toMatchObject({ revisionId: first.revisionId, candidate: null, standing: { relation: 'earlier' } });
     expect(skills.currentRevisionId(first.skillId)).toBe(adopted.adoptedRevisionId);
+    expect(use.loadReference(pinned.pin, 'style.md').ok).toBe(true);
+    expect(use.pin('later', first.skillId).ok).toBe(false);
+    updates.rollback(first.skillId, first.revisionId!);
+    expect(() => use.optIn({ ...old, mode: 'automatic', scope: { kind: 'all-books' }, acceptedOmissions: [] })).toThrow();
+    expect(use.pin('later', first.skillId).ok).toBe(false);
+    use.withdraw(first.skillId);
+    expect(use.loadInstructions(pinned.pin).ok).toBe(false);
   });
 
   it('names the Skill of another source that holds the same bytes, and takes over neither its record nor its permission', async () => {
@@ -178,16 +189,37 @@ describe('a package that is not complete (#1772 K4b)', () => {
     expect(await preview()).toMatchObject({ verdict: 'needs-adaptation', installable: false, gaps: [{ path: 'terms.json', reason: 'missing', core: true }] });
     github.push({ 'One/SKILL.md': skill('运行 scripts/run.py 核对。'), 'One/scripts/run.py': 'print(1)' }, THIRD);
     const script = await preview();
-    expect(script).toMatchObject({ compatibility: { verdict: 'compatible' }, verdict: 'missing-core', installable: false });
+    expect(script).toMatchObject({ compatibility: { verdict: 'missing-core' }, verdict: 'missing-core', installable: false });
     expect((await installer.confirm(script)).status).toBe('not-installable');
     expect(rows()).toEqual(NOTHING);
+    // A historical archive can still be read. Its absent script cannot disappear from the execution check.
+    const archived = skills.keep(held(LOCATOR, { 'One/SKILL.md': skill('运行 scripts/run.py 核对。') },
+      { kind: 'github', ...script.source, gaps: script.gaps }));
+    expect(use.preview(archived.skillId).compatibility).toEqual(script.compatibility);
+    expect(() => optIn(archived)).toThrow(/不能启用/u);
+    expect(use.pin('task', archived.skillId).ok).toBe(false);
   });
 
   it('is shown as partial when only a reference lacks something, and stays recorded so', async () => {
     const line = 'more.md：style.md 用到了它，没有一并取得。';
     github.push({ ...PACKAGE, 'One/style.md': '细则见 [续](more.md)。', 'One/more.md': 'x' }, SECOND);
-    expect(await preview()).toMatchObject({ compatibility: { verdict: 'compatible' }, verdict: 'partial', installable: true });
-    const { revisionId } = await install();
+    const shown = await preview();
+    expect(shown).toMatchObject({ compatibility: { verdict: 'partial' }, verdict: 'partial', installable: true });
+    const { skillId, revisionId } = await install();
+    const review = use.preview(skillId);
+    expect(review.compatibility).toEqual(shown.compatibility);
+    const grant = (acceptedOmissions: string[]) => use.optIn({ ...review, mode: 'automatic', scope: { kind: 'all-books' }, acceptedOmissions });
+    expect(() => grant([])).toThrow();
+    expect(() => grant(['wrong'])).toThrow();
+    expect(use.pin('task', skillId).ok).toBe(false);
+    grant([line]);
+    expect(() => grant([])).toThrow(/逐项确认/u);
+    const result = use.pin('task', skillId);
+    if (!result.ok) throw Error(result.code);
+    expect(use.loadInstructions(result.pin)).toMatchObject({ ok: true, omissions: [line] });
+    expect(use.loadReference(result.pin, 'more.md').ok).toBe(false);
+    github.push({ ...PACKAGE, 'One/style.md': '细则见 [续](more.md)。', 'One/more.md': 'x' }, THIRD);
+    expect((await preview()).compatibility.digest).not.toBe(review.compatibility.digest);
     expect(skills.revision(revisionId!).conversion.reviewRequired).toEqual([line]);
     expect(skills.validate(revisionId!)).toMatchObject({ state: 'restricted', reasons: [line] });
   });

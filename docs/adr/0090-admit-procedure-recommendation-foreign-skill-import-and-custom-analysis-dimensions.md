@@ -115,3 +115,9 @@ These are obligations for the implementing slices, not claims of delivered runti
 - **Implement the Custom Analysis Dimension as a DSH Skill or review category.** A Skill needs the deferred carrier and executor; a review category belongs to the fixed Review Run configuration and would give editor text a path into review guidelines.
 - **Let a Captured Procedure widen its ceiling in place to `series`.** That would move a pin ADR 0087 §5 makes immutable; a new document version is the only path.
 - **Admit network fetch or a catalog with import.** The Owner continued their deferral (row 6); the version imports from a local file only.
+
+## Amendment for #1772 · 2026-12-12
+
+The Owner's fourth decision in #1767 supersedes the earlier deferral of text execution. A foreground baseline analysis or editorial review can use an imported Skill as untrusted reference text. A separate grant covers the exact selection, revision and assessment, including the immutable GitHub origin and every accepted omission. An earlier enabled state grants nothing. Core gaps block use. A Run freezes its choices and pins at authorization and checks them again before dispatch. Withdrawal blocks further use. Unit spans identify admitted resources by digest.
+
+The ordinary recipe must admit `imported-skill-reference` for this task and its existing recipient. The reference supplies no editor instruction, procedure authority, tool, network access or new data scope. The editor's directions and system rules prevail. No imported scripts, MCP or plugin code run. Local deterministic tests use the same loader. Developer-live, background and learning tasks remain excluded.

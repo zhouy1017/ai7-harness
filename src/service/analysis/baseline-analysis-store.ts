@@ -1,3 +1,4 @@
+import { freezeTaskSkills, openTaskSkills, type EditorSkillChoices } from './task-skills.js';
 import { analysisUsesAutomaticMemory } from '../learning/memory-facade.js';
 import { launchedRunModelLabels } from '../editorial-mark-source.js';
 import { paragraphCount, rowsFrom } from '../manuscript/working-positions.js';
@@ -3960,7 +3961,7 @@ export class BaselineAnalysisStore {
     planEnvelopeDigest: string,
     start: 'now' | 'when-online' | 'idle' = 'now',
     origin: AnalysisAuthorizationOrigin = STANDARD_DIRECT,
-    launchSnapshotId?: string,
+    launchSnapshotId?: string, skillChoices?: EditorSkillChoices,
   ): { projection: AnalysisProjection; dispatchRunRecordId: string | null } {
     requireAnalysis(launchSnapshotId === undefined || UUID_PATTERN.test(launchSnapshotId), 'ANALYSIS_RECORD_INVALID', '任务启动快照引用无效。');
     if (this.#definition.structuredOnly !== true && this.#route?.fixtureIdentity === STOCK_TYPOS_LEAF_FIXTURE) requireAnalysis(start === 'now' && origin.kind === 'standard-direct',
@@ -4007,15 +4008,10 @@ export class BaselineAnalysisStore {
     requireAnalysis(prepared.actions.canAuthorize, 'ANALYSIS_REUSE_PLAN_DRIFT', REUSE_PLAN_DRIFT_AUTHORIZE_REASON);
     const dispatchAllowed = prepared.planEnvelope.dispatchAllowed;
     requireAnalysis(start === 'now' || dispatchAllowed, 'ANALYSIS_START_WHEN_ONLINE_INVALID', '这份计划没有可执行的路由，不能联网后开始。');
-    const authorizationId = randomUUID();
-    const runRecordId = randomUUID();
-    const instant = new Date().toISOString();
+    const authorizationId = randomUUID(), runRecordId = randomUUID(), instant = new Date().toISOString();
     const authority = dispatchAllowed ? 'standard-direct-dispatch' : 'record-only-no-dispatch';
     const authorization = canonicalRecord({
-      authorizationId,
-      origin: origin.kind,
-      startWhen: start === 'idle' ? 'idle' : 'now',
-      planEnvelopeDigest,
+      authorizationId, origin: origin.kind, startWhen: start === 'idle' ? 'idle' : 'now', planEnvelopeDigest,
       planVersionId: prepared.planVersion.planVersionId,
       planVersionOrdinal: prepared.planVersion.ordinal,
       taskIntentId,
@@ -4036,8 +4032,9 @@ export class BaselineAnalysisStore {
       this.#db.prepare(
         'INSERT INTO analysis_run_records(run_record_id, task_intent_id, authorization_id, recorded_at, canonical_json, sha256) VALUES (?, ?, ?, ?, ?, ?)',
       ).run(runRecordId, taskIntentId, authorizationId, instant, run.json, run.digest);
+      const skills = freezeTaskSkills(this.#db, runRecordId, this.#launch, skillChoices);
       this.#insertRunState(runRecordId, 1, 'authorized', origin.kind === 'standard-direct'
-        ? { detail: '标准直接运行授权已记录。' }
+        ? { detail: '标准直接运行授权已记录。', ...skills }
         : origin.kind === 'default-execution-rule'
           ? { detail: '快速开始按默认执行规则记录了运行授权。', ruleVersionId: origin.ruleVersionId }
           : { detail: BACKGROUND_AUTHORIZED_DETAIL, enrollmentVersionId: origin.enrollmentVersionId }, instant);
@@ -5020,23 +5017,21 @@ export class BaselineAnalysisStore {
     return asNumber(row.submitted);
   }
 
-  /**
-   * One technical turn by reference; from Issue #48 also which attempt of its unit it was and the payload digest the gate
-   * admitted, and from Issue #286 the digest of the unit message it submitted and, on a safe retry's turn, the adaptation
-   * it carried out.
-   */
+  taskSkills(facts: ExecutionPlanFacts, policy: LaunchPolicyProjection) { return openTaskSkills(this.#db, facts, policy); }
+
+  /** The admitted turn by digest with exact Skill resource pins and any retry adaptation. */
   recordSpan(
     attemptId: string,
     ordinal: number,
     span: { sessionId: string; startSeq: number; endSeq: number },
     unitOrdinal: number | null,
-    turn: { attemptIndex: number; payloadDigest: string | null; unitMessageDigest: string; adaptationId: string | null },
+    turn: { attemptIndex: number; payloadDigest: string | null; unitMessageDigest: string; adaptationId: string | null; skillUsage?: NonNullable<ReturnType<typeof openTaskSkills>>['usage'] | undefined },
   ): void {
     const recordedAt = new Date().toISOString();
     const record = canonicalRecord({
       spanId: randomUUID(), attemptId, ordinal, harnessSessionId: span.sessionId, startSeq: span.startSeq, endSeq: span.endSeq, unitOrdinal, recordedAt,
       attemptIndex: turn.attemptIndex, payloadDigest: turn.payloadDigest, unitMessageDigest: turn.unitMessageDigest,
-      // Only a safe retry's turn names the adaptation it carried out.
+      ...(turn.payloadDigest && turn.skillUsage ? { skillUsage: turn.skillUsage } : {}),
       ...(turn.adaptationId === null ? {} : { adaptationId: turn.adaptationId }),
     });
     const spanId = (parseCanonicalJson(record.json) as { spanId: string }).spanId;

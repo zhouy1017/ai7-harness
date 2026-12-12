@@ -3,6 +3,9 @@ import { CooperativeJobOwner } from '../../src/service/cooperative-jobs.js';
 import { ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { randomUUID } from 'node:crypto';
 import { DEVELOPMENT_OPENCODE_GO_CREDENTIAL_REFERENCE } from '../../src/shared/protected-secret-identity.js';
+import { DatabaseSync } from 'node:sqlite';
+import { acquireSkillFiles, ImportedSkills } from '../../src/service/imported-skills.js';
+import { ImportedSkillExecution } from '../../src/service/imported-skill-execution.js';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -170,6 +173,32 @@ function active(projection: GlobalAttentionProjection): Array<[string | null, st
 }
 
 describe('the execution owner\'s concurrency governor over the real store on exact sample1', () => {
+  it('binds only explicitly selected manual text to actual deterministic turns and stops after withdrawal (#1772)', async () => {
+    const store = await openWithRoute();
+    const db = new DatabaseSync(resolve(roots.dataRoot, 'store', 'ai7.sqlite'));
+    const skills = new ImportedSkills(db);
+    const use = new ImportedSkillExecution(db, skills, () => null);
+    const { skillId, revisionId } = skills.keep(acquireSkillFiles({ source: 'synthetic', files: [
+      { path: 'SKILL.md', bytes: Buffer.from('---\nname: synthetic\ndescription: Synthetic checking.\n---\nRead [rules](rules.md).') },
+      { path: 'rules.md', bytes: Buffer.from('Synthetic reference.') },
+    ] }));
+    let units = 0;
+    const owner = ownerOf(store, async () => { if (++units === 1) use.withdraw(skillId); });
+    try {
+      const book = await preparedBook(store, '技能授权', true);
+      const authorize = () => store.baselineAnalysisLedger.authorize(book.bookId, book.taskIntentId, book.planEnvelopeDigest,
+        'now', undefined, undefined, { requestedSkillIds: [skillId], excludedSkillIds: [], references: [{ skillId, path: 'rules.md' }] });
+      expect(authorize).toThrow();
+      use.optIn({ ...use.preview(skillId), mode: 'manual', scope: { kind: 'books', bookIds: [book.bookId] }, acceptedOmissions: [] });
+      const id = authorize().dispatchRunRecordId!;
+      owner.admitAndDispatch(id);
+      await owner.whenIdle();
+      const spans = db.prepare("SELECT json_extract(canonical_json, '$.skillUsage') usage FROM analysis_harness_spans WHERE json_extract(canonical_json, '$.payloadDigest') IS NOT NULL").all();
+      expect(spans).toHaveLength(1);
+      expect(JSON.parse(String(spans[0]!.usage))).toMatchObject([{ pin: { taskId: id, skillId, revisionId }, files: [{ path: 'SKILL.md' }, { path: 'rules.md' }] }]);
+    } finally { await owner.dispose(); db.close(); store.close(); }
+  });
+
   it('records a queued continuation refusal when the execution route changes before dispatch (#1328)', async () => {
     const store = await openWithRoute(); const gate = sharedHold(); const original = ownerOf(store, gate.hold);
     let changed: BaselineAnalysisExecutionOwner | null = null;

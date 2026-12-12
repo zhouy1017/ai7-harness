@@ -1882,19 +1882,20 @@ export class BaselineAnalysisExecutionOwner {
     const blocksById = new Map(blocks.map((block) => [block.blockId, block] as const));
     const manifest = facts.manifest;
     const update = facts.update;
-    // The plan's units in one shape: the baseline's reuse plan knows two dispositions and a scope plan
-    // a third, `unreviewed`, which the owner neither submits nor copies.
+    // Never submit or copy unreviewed units.
     const planUnits: ReadonlyArray<AnalysisReusePlanUnitProjection | ReviewScopePlanUnitProjection> = definition.structuredOnly === true
       ? manifest.units.map((unit) => ({ unitOrdinal: unit.ordinal, startPosition: unit.startPosition, endPosition: unit.endPosition,
         contentKey: unit.digest, disposition: 'unreviewed', reason: 'out-of-scope', reusedFrom: null }))
       : update === null ? [] : update.reusePlan.units;
-    // Only recomputed units form unit messages; the Run Source Scope admits exactly those.
+    const skills = ledger.taskSkills(facts, policy);
     const recomputedOrdinals = new Set(definition.structuredOnly === true ? [] : update === null
       ? manifest.units.map((unit) => unit.ordinal)
       : planUnits.filter((unit) => unit.disposition === 'recomputed').map((unit) => unit.unitOrdinal));
     const submittedUnits = manifest.units.filter((unit) => recomputedOrdinals.has(unit.ordinal));
-    const unitMessages = new Map(submittedUnits.map((unit) => [unit.ordinal, definition.buildUnitMessage(unit, manifest.units.length, blocksById)] as const));
-    // A range-bound first Task has a plan and no predecessor, so there is nothing to load or to reuse.
+    const unitMessages = new Map(submittedUnits.map((unit) => {
+      const text = definition.buildUnitMessage(unit, manifest.units.length, blocksById);
+      return [unit.ordinal, skills?.message(unit.ordinal, text) ?? text] as const;
+    }));
     const predecessorFacts = update?.predecessor ?? null;
     const predecessorResults: ReadonlyMap<number, PredecessorUnitResult> = predecessorFacts === null
       ? new Map()
@@ -2000,7 +2001,7 @@ export class BaselineAnalysisExecutionOwner {
       };
       const requireRequestCurrent = (): void => {
         active.requestAbort.signal.throwIfAborted();
-        if (active.cancelRequested || active.interrupted || currentBindingDigest === null || requestScopeChanged()) {
+        if (active.cancelRequested || active.interrupted || currentBindingDigest === null || requestScopeChanged() || skills?.current(turnIdentity?.unitOrdinal) === false) {
           throw new ExecutionAdmissionError('EXECUTION_BINDING_STALE', '运行或固定来源已变化；没有发送本次请求。');
         }
       };
@@ -2200,12 +2201,12 @@ export class BaselineAnalysisExecutionOwner {
             return recoverPreSend(classifyModelFailure(failure, harness.failureCodes));
           },
           gate: (payload, identity) => {
-            if (bindingFacts === null) return { decision: 'refuse', reason: 'binding-stale', detail: '执行绑定尚未持久化；未发送任何内容。' };
+            if (bindingFacts === null || skills?.current(turnIdentity?.unitOrdinal) === false) return { decision: 'refuse', reason: 'binding-stale', detail: '执行绑定或技能授权无效；未发送任何内容。' };
             if (childProfile && (turnIdentity === null || identity.child !== (turnIdentity.stage === 'units')))
               return { decision: 'refuse', reason: 'binding-stale', detail: '子代理只能执行当前已授权单元。' };
             capturePendingLoopUsage();
             const decision = evaluateEgress(payload, {
-              ...bindingFacts, seriesScopeGuard: () => this.#deps.seriesScopeGuard === undefined || this.#deps.seriesScopeGuard === null
+              ...bindingFacts, ...skills?.categories(turnIdentity?.unitOrdinal, bindingFacts.contractCategories), seriesScopeGuard: () => this.#deps.seriesScopeGuard === undefined || this.#deps.seriesScopeGuard === null
                 ? definition.seriesScopes === undefined ? null : '无法核对书系检索范围'
                 : this.#deps.seriesScopeGuard(facts.runRecordId)
             }, platformSession?.egressScope ?? { currentBindingDigest: () => currentBindingDigest, acceptedOutputDigests, ceilingState });
@@ -2371,8 +2372,7 @@ export class BaselineAnalysisExecutionOwner {
         systemPrompt: definition.systemPrompt,
         // The editor's own words under ordinary production (Issue #811): its units are unpublished excerpts, never public.
         outboundDataCategory: production === null ? 'public-or-synthetic' : 'unpublished-excerpts',
-        // The admitted rule's categories, and those the kind's contract carries beside the SampleBook (Issue #429): the gate
-        // sends an evaluation's editor-authored record or house exemplars only where the rule names them.
+        // Include only the extra categories the selected task uses.
         ...(admitted === null ? {} : {
           ruleOutboundCategories: new Set(admitted.outboundDataCategories),
           contractCategories: new Set(liveKindContractCategories(definition.kind, definition.procedureBinding === undefined ? definition.clarificationBase ?? definition : definition)),
@@ -2674,7 +2674,7 @@ export class BaselineAnalysisExecutionOwner {
         const payloadDigest = context.admittedPayloadDigest;
         ledger.recordSpan(attemptId, recordedSpanOrdinal, recovery.startSeq === null ? turn.span : { ...turn.span, startSeq: recovery.startSeq },
           unit.ordinal, { attemptIndex: recovery.failure === null ? attemptIndex : 2, payloadDigest, unitMessageDigest,
-            adaptationId: recovery.adaptationId ?? adaptationId });
+            skillUsage: skills?.usageFor(unit.ordinal), adaptationId: recovery.adaptationId ?? adaptationId });
         const usageSignal = turn.signals.find((signal) => signal.kind === 'usage');
         const unitUsage = usageSignal?.kind === 'usage' ? (context.platformSession === null ? { inputTokens: usageSignal.usage.inputTokens, outputTokens: usageSignal.usage.outputTokens } : { ...usageSignal.usage }) : null;
         countTurn('units', unitUsage, turn.signals);
