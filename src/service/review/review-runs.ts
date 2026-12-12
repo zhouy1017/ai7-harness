@@ -1428,6 +1428,7 @@ export class ReviewRunStore {
     const authorizedAt = new Date().toISOString();
     const record = canonicalRecord({ schema: AUTHORIZATION_SCHEMA, reviewRunId, authorizedAt, actor: 'editor',
       interaction: 'authorize-review-run', startWhen: options.startWhen === 'idle' ? 'idle' : 'now', launchSnapshotId: snapshotId, skills: options.skills,
+      unitSkillPlanDigest: execution.operationalScope !== 'ordinary-production' || options.startWhen === 'idle' ? undefined : snapshot.categories.find(c => c.categoryId === 'typos-and-usage')?.task?.planEnvelopeDigest,
       ...(waitingForNetwork ? { start: 'when-online' } : {}),
       approvals: snapshot.categories.flatMap<{ categoryId: string; taskIntentId: string | null; planEnvelopeDigest: string }>(category => category.task === null
         ? snapshot.localPlan === undefined ? [] : [{ categoryId: category.categoryId, taskIntentId: null, planEnvelopeDigest: snapshot.localPlan.digest }]
@@ -3295,10 +3296,17 @@ export class ReviewRunStore {
   /** The Skills the editor chose for the whole review, as one category may use them: a category that takes none keeps only what was turned off. */
   #skillChoices(reviewRunId: string, category: SnapshotCategory, ledger: BaselineAnalysisStore): EditorSkillChoices | undefined {
     const row = this.#db.prepare('SELECT * FROM review_run_authorizations WHERE review_run_id = ?').get(reviewRunId) as SqlRow;
-    const choices = recordOf(text(row.canonical_json), text(row.sha256)).skills as EditorSkillChoices | undefined;
-    if (choices === undefined) return undefined;
+    const approval = recordOf(text(row.canonical_json), text(row.sha256));
+    const choices = approval.skills as EditorSkillChoices | undefined;
     const envelope = ledger.frozenPlan(category.task!.taskIntentId, category.task!.planEnvelopeDigest).components['plan-envelope'];
-    return plannedTaskTakesSkills({ kind: category.task!.kind, envelope, background: this.backgroundOrigin(reviewRunId, category.categoryId) }, ledger.launch)
+    const background = this.backgroundOrigin(reviewRunId, category.categoryId);
+    if (isRecord(envelope) && envelope.compositionVersion === 4) {
+      // Older mixed approvals explicitly left these units out, even when another category used Skills.
+      if (background || approval.unitSkillPlanDigest !== category.task!.planEnvelopeDigest) return undefined;
+      return { requestedSkillIds: [], excludedSkillIds: [], ...choices, unitSkillPlanDigest: category.task!.planEnvelopeDigest };
+    }
+    if (choices === undefined) return undefined;
+    return plannedTaskTakesSkills({ kind: category.task!.kind, envelope, background }, ledger.launch)
       ? choices : { requestedSkillIds: [], excludedSkillIds: choices.excludedSkillIds };
   }
 

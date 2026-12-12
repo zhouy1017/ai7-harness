@@ -4,7 +4,7 @@ import type {
 } from '../../shared/protocol/skill-library.js';
 import { BASELINE_ANALYSIS_KIND, reviewCategoryKindId, type ImportedSkillRevisionProjection } from '../../shared/protocol.js';
 import type { LaunchBinding } from '../analysis/baseline-analysis-types.js';
-import { previewTaskSkills, TASK_SKILL_LIMIT, taskSkillsPermitted, WHOLE_BOOK_TYPOS_TAKES_NONE, type PlannedSkillTask } from '../analysis/task-skills.js';
+import { previewTaskSkills, TASK_SKILL_LIMIT, taskSkillsPermitted, type PlannedSkillTask } from '../analysis/task-skills.js';
 import { ImportedSkillExecution, type SkillUsePreview } from '../imported-skill-execution.js';
 import { zipSync } from 'fflate';
 import { fixedArchiveTime } from '../../shared/archive-time.js';
@@ -219,9 +219,7 @@ export class SkillLibrary {
       return [{ skillId, name: use.skills.revision(revisionId).name, description: compatibility.description, mode, characters: instructionCharacters ?? 0, references,
         omissions: omissions.map(({ message }) => message), tools }];
     });
-    // Which plan this category gets depends on the rest of the launch, so it is said here and settled by the launch preview.
-    const subtasks = launch.policy?.providerProcessing.subAgents !== undefined && kinds.some((kind) => kind === reviewCategoryKindId('typos-and-usage'));
-    return { available: true, message: subtasks ? `${WHOLE_BOOK_TYPOS_TAKES_NONE}其他已选类别可按预览使用。` : null, skills: skills.slice(0, 64), limit: TASK_SKILL_LIMIT };
+    return { available: true, message: null, skills: skills.slice(0, 64), limit: TASK_SKILL_LIMIT };
   }
 
   /** The `skills` of a launch preview (`previewTaskLaunch`), over the plan it shows. */

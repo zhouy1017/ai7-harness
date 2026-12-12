@@ -3,13 +3,14 @@ import type { LaunchPolicyProjection, OutboundDataCategoryId, TaskSkillChoices, 
 import { ImportedSkillExecution, type SkillPin, type SkillTaskAuthority } from '../imported-skill-execution.js';
 import { ImportedSkillError, ImportedSkills, recordOf, requireSkill } from '../imported-skills.js';
 import { AnalysisError, canonicalJson, isRecord, sha256Hex } from './canonical.js';
+import { STOCK_TYPOS_FANOUT } from '../harness/primary-agent-harness.js';
 import { liveKindRule } from './live-kind-admission.js';
 import { frozenWebFunctions } from './native-web-plan.js';
 import { webFunctionsOf, type WebAccessChoice } from '../provider/web-access.js';
 import type { ExecutionPlanFacts, LaunchBinding } from './baseline-analysis-types.js';
 
 /** Supplied by the editor-facing authorization owner only. Model messages never enter this interface. */
-export type EditorSkillChoices = TaskSkillChoices;
+export type EditorSkillChoices = TaskSkillChoices & { readonly unitSkillPlanDigest?: string };
 const NONE: EditorSkillChoices = { requestedSkillIds: [], excludedSkillIds: [] };
 const CATEGORY = 'imported-skill-reference';
 const LIMIT = 8192;
@@ -28,24 +29,42 @@ export function taskSkillsPermitted(kind: string, scope: LaunchPolicyProjection[
   return rule?.modelRole === 'Main Editorial Role' && rule.outboundDataCategories.includes(CATEGORY);
 }
 
-/** The stock 错别字与规范用语 review of a whole book hands each unit to a child session, and a child is given no Skill (#1785). */
-const usesSubtasks = (plan: Readonly<Record<string, unknown>>): boolean => plan.compositionVersion === 3 || plan.compositionVersion === 4;
-export const WHOLE_BOOK_TYPOS_TAKES_NONE = '整书检查“错别字与规范用语”时不使用技能。';
-
-function eligible(plan: Readonly<Record<string, unknown>>): boolean {
-  return !!plan.dispatchAllowed && !usesSubtasks(plan);
+/** The ledger verifies the whole stock procedure and composition before executing a child.
+ * Only a new, direct whole-book approval may bind reference text to that exact plan. */
+function eligible(plan: Readonly<Record<string, unknown>>, kind: string, launch: Pick<LaunchBinding, 'operationalScope' | 'policy'>): boolean {
+  if (!plan.dispatchAllowed) return false;
+  if (plan.compositionVersion === 4) {
+    const options = plan.compositionOptions;
+    return kind === 'editorial-review/typos-and-usage' && launch.operationalScope === 'ordinary-production' && launch.policy?.providerProcessing.subAgents !== undefined &&
+      isRecord(options) && options.version === 4 && isRecord(options.subagents) &&
+      canonicalJson(options.subagents) === canonicalJson(STOCK_TYPOS_FANOUT);
+  }
+  if (isRecord(plan.compositionOptions) && plan.compositionOptions.subagents !== undefined) return false;
+  return plan.compositionVersion === undefined || plan.compositionVersion === 1 || plan.compositionVersion === 2;
 }
 
 function webToolsOf(plan: Record<string, unknown>, provider: unknown): readonly string[] {
-  if (typeof plan.webToolsBackendDigest !== 'string' || !isRecord(provider)) return [];
-  const choice = provider.webAccess as WebAccessChoice | undefined;
-  if (!choice) return ['websearch', 'webfetch']; // Legacy configured backend.
-  return frozenWebFunctions(choice).webFunctions ?? webFunctionsOf(choice);
+  if (plan.compositionVersion === 4 || !isRecord(provider) || !isRecord(provider.webToolsBackend) ||
+      sha256Hex(canonicalJson(provider.webToolsBackend)) !== plan.webToolsBackendDigest) return [];
+  const backend = provider.webToolsBackend;
+  const choice = provider.webAccess;
+  if (choice === undefined) {
+    const version = isRecord(provider.selectedPolicyIdentity) && provider.selectedPolicyIdentity.providerProcessingVersion;
+    // Before v39 a configured backend registered both functions. A model channel never supplies that evidence.
+    return backend.selectionSource === 'configured-backend' && typeof version === 'string' && /^v(?:[1-9]|[12]\d|3[0-8])$/u.test(version)
+      ? ['websearch', 'webfetch'] : [];
+  }
+  if (!isRecord(choice) || !isRecord(choice.search) || !isRecord(choice.read) ||
+      !(backend.selectionSource === 'model-channel' && choice.search.source === 'model-native' ||
+        backend.selectionSource === 'configured-backend' && choice.search.source === 'configured-backend' && choice.search.backendId === backend.backendId) ||
+      (choice.read.source !== 'model-native' && choice.read.source !== 'this-computer')) return [];
+  const access = choice as unknown as WebAccessChoice;
+  return frozenWebFunctions(access).webFunctions ?? webFunctionsOf(access);
 }
 
 // During authorization the Run and dispatch permission have just been inserted in the same transaction.
 // Afterwards only the active Run can open its pins. Tool access comes from the frozen composition.
-function resolve(db: DatabaseSync, taskId: string, choices: EditorSkillChoices, starting: boolean): TaskFacts | null {
+function resolve(db: DatabaseSync, taskId: string, choices: EditorSkillChoices, launch: Pick<LaunchBinding, 'operationalScope' | 'policy'>, starting: boolean): TaskFacts | null {
   const row = db.prepare("SELECT t.book_id, t.kind, t.goal, p.canonical_json, p.sha256, " +
     "(SELECT state FROM analysis_run_states WHERE run_record_id=r.run_record_id ORDER BY sequence DESC LIMIT 1) state " +
     "FROM analysis_run_records r JOIN analysis_task_intents t USING(task_intent_id) JOIN analysis_run_authorizations a USING(authorization_id,task_intent_id) " +
@@ -54,7 +73,7 @@ function resolve(db: DatabaseSync, taskId: string, choices: EditorSkillChoices, 
     "AND NOT EXISTS (SELECT 1 FROM analysis_task_outcomes WHERE run_record_id=r.run_record_id)").get(taskId);
   if (!row || (starting ? !db.isTransaction || row.state !== null : row.state !== 'executing' && row.state !== 'admitted')) return null;
   const plan = recordOf(row);
-  if (!eligible(plan)) return null;
+  if (!eligible(plan, String(row.kind), launch) || (plan.compositionVersion === 4 && choices.unitSkillPlanDigest !== row.sha256)) return null;
   const provider = db.prepare("SELECT canonical_json, sha256 FROM analysis_plan_records WHERE component='provider-resolution-plan' AND sha256=?").get(String(plan.providerResolutionPlanDigest));
   return { taskId, bookId: String(row.book_id), kind: String(row.kind), goal: String(row.goal), tools: webToolsOf(plan, provider && recordOf(provider)),
     requestedSkillIds: choices.requestedSkillIds, excludedSkillIds: choices.excludedSkillIds };
@@ -124,12 +143,12 @@ function requestedOf(choices: EditorSkillChoices): ReadonlySet<string> {
 export function freezeTaskSkills(db: DatabaseSync, taskId: string, launch: LaunchBinding, choices = NONE): { importedSkills?: FrozenSkills } {
   const requested = requestedOf(choices);
   if (!requested.size && !db.prepare("SELECT 1 FROM imported_skill_execution_events WHERE mode='automatic' LIMIT 1").get()) return {};
-  const task = resolve(db, taskId, choices, true);
+  const task = resolve(db, taskId, choices, launch, true);
   if (!task || !taskSkillsPermitted(task.kind, launch.operationalScope, launch.policy)) {
     requireSkill(!requested.size, 'SKILL_TASK_NOT_AUTHORIZED', '本次任务不能使用技能。');
     return {};
   }
-  const { candidates, selected, composed } = selectTaskSkills(db, task, () => resolve(db, taskId, choices, true), choices);
+  const { candidates, selected, composed } = selectTaskSkills(db, task, () => resolve(db, taskId, choices, launch, true), choices);
   return selected.length || candidates.length ? { importedSkills: { candidates, scope: launch.operationalScope, choices, selected, digest: composed.digest } } : {};
 }
 
@@ -174,7 +193,7 @@ export interface PlannedSkillTask { readonly categoryId: string | null; readonly
 
 /** Whether this part may be given Skills: its kind, its launch, its plan, and that it starts in the foreground. */
 export function plannedTaskTakesSkills({ kind, envelope, background }: Omit<PlannedSkillTask, 'categoryId' | 'goal'>, launch: LaunchBinding): boolean {
-  return !background && taskSkillsPermitted(kind, launch.operationalScope, launch.policy) && isRecord(envelope) && eligible(envelope);
+  return !background && taskSkillsPermitted(kind, launch.operationalScope, launch.policy) && isRecord(envelope) && eligible(envelope, kind, launch);
 }
 
 /**
@@ -191,7 +210,7 @@ export function previewTaskSkills(db: DatabaseSync, bookId: string, planned: rea
     }
   };
   attempt(() => requireSkill(requestedOf(choices).size === 0 || planned.some((part) => plannedTaskTakesSkills(part, launch)), 'SKILL_TASK_NOT_AUTHORIZED',
-    planned.some(({ envelope }) => isRecord(envelope) && usesSubtasks(envelope)) ? `${WHOLE_BOOK_TYPOS_TAKES_NONE}请去掉所选技能，或加选其他类别。` : '本次任务不能使用技能。'));
+    '本次任务不能使用技能。'));
   for (const part of planned) {
     const { categoryId, kind, goal, envelope } = part;
     if (!plannedTaskTakesSkills(part, launch)) { tasks.push({ categoryId, usable: false, selected: [], characters: 0 }); continue; }
@@ -222,7 +241,7 @@ export function openTaskSkills(db: DatabaseSync, facts: Pick<ExecutionPlanFacts,
   if (!frozen) return null;
   const use = new ImportedSkillExecution(db, new ImportedSkills(db), (id) => {
     if (id !== facts.runRecordId || policy.operationalScope !== frozen.scope) return null;
-    const task = resolve(db, id, frozen.choices, false);
+    const task = resolve(db, id, frozen.choices, { operationalScope: frozen.scope, policy }, false);
     if (!task || task.bookId !== facts.bookId || !taskSkillsPermitted(task.kind, policy.operationalScope, policy)) return null;
     return { ...task, tools: facts.webToolsBackend ? task.tools : [] };
   });
