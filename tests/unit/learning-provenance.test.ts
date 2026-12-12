@@ -124,7 +124,7 @@ describe('what a version rests on', () => {
 
   it('does not count an acceptance this same rule led to', () => {
     const memory = remember([decided('prompted'), decided('own', { minute: 2 })], { origin: 'editor', basis: { kind: 'editor-action', actionId: 'action' } });
-    db.prepare("INSERT INTO analysis_plan_records VALUES ('task', 1, 'plan-envelope', ?, ?, ?)").run(JSON.stringify({ memory: memory.versionId }), digest, at(0));
+    db.prepare("INSERT INTO analysis_plan_records VALUES ('task', 1, 'plan-envelope', ?, ?, ?)").run(JSON.stringify({ editorialMemory: { lines: [{ versionId: memory.versionId }] } }), digest, at(0));
     expect(history(memory.itemId).provenance[0]).toMatchObject({ observations: 2, counted: 0, sources: Array(2).fill({ standing: 'unavailable', reason: 'memory-prompted' }) });
   });
 
