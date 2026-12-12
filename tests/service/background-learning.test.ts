@@ -4,11 +4,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { ORDINARY_PRODUCTION_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
 import { curationEnvelope } from '../../src/service/house-review-preference.js';
-import { assess, evidenceFor } from '../../src/service/learning/governance.js';
+import { assess, changeMemory, evidenceFor, inspectMemory, memoryHistory } from '../../src/service/learning/governance.js';
+import { recordBackgroundMemoryVersion } from '../../src/service/learning/background-memory.js';
 import { resolveObservation } from '../../src/service/learning/synthesis-sources.js';
 import { BackgroundLearning } from '../../src/service/learning/background-operations.js';
 import { readLearningEventProcessing, readLearningMaterialEvent } from '../../src/service/learning/material-events.js';
 import { EditorialStore } from '../../src/service/store.js';
+import type { BackgroundLearningMemoryVersion } from '../../src/shared/protocol/learning.js';
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import { ADMITTED_BASELINE_DOCX, composeRevisedDocx } from '../support/composed-fixture.js';
 import { importSample1Book } from '../support/sample1-baseline.js';
@@ -210,4 +212,58 @@ it('rechecks editor-only limits on admitted decisions across two Books without r
   }
   refs.push(observe('普通修改'));
   expect(check()).toMatchObject({ state: 'active', basis: { independentEvents: 5, eligibleBooks: 2 } });
+});
+
+it('shows a House rule its sources across two Books, opens each one’s own entrance and refuses a restore once one is excluded', async () => {
+  const first = book;
+  edit('校');
+  const manualKey = committed((db) => String(db.prepare('SELECT event_key FROM learning_material_events ORDER BY rowid DESC LIMIT 1').get()!.event_key));
+  const { host } = store.backgroundLearning;
+  const observe = (reason: string) => {
+    decide(suggest(`合成建议${reason}`), 'accepted-with-edit', reason);
+    const eventKey = committed((db) => String(db.prepare('SELECT event_key FROM learning_material_events ORDER BY rowid DESC LIMIT 1').get()!.event_key));
+    const material = store.inspectLearningMaterial(book.bookId, readLearningMaterialEvent(host.authority, eventKey)!.version.materials[0]!.materialKey);
+    store.decideLearningMaterial({ bookId: book.bookId, materialKey: material.materialKey, materialDigest: material.digest, expectedDecisions: material.decisions, choice: 'house', note: null });
+    return { eventKey, version: readLearningMaterialEvent(host.authority, eventKey)!.version.version, weight: 'supporting' as const };
+  };
+  const refs = [observe('改正标点')];
+  book = await importSample1Book(store, roots.codeRoot, '自动学习第二本');
+  refs.push(observe('统一格式'), observe('只限本书，不要用于所有书'));
+  const remember = (scope: BackgroundLearningMemoryVersion['scope'], evidence: BackgroundLearningMemoryVersion['evidence']) => {
+    const version: BackgroundLearningMemoryVersion = { schema: 'ai7.global-editorial-memory/3', itemId: randomUUID(), versionId: randomUUID(), ordinal: 1, previousVersionId: null,
+      operationalScope: 'ordinary-production', rule: '统一全角标点', conditions: [], exceptions: [], editorialDimension: 'typos-and-usage', scope, origin: 'editor', state: 'inactive',
+      basis: { kind: 'editor-action', actionId: randomUUID() }, evidence, synthesisRunId: null, recordedAt: new Date().toISOString() };
+    host.transaction(host.authority, () => recordBackgroundMemoryVersion(host.authority, version));
+    return version;
+  };
+  const house = remember({ kind: 'house' }, refs);
+  const { provenance } = inspectMemory(host, { bookId: null });
+  expect(provenance[0]).toMatchObject({ observations: 3, counted: 2, independent: { supporting: 2, opposing: 0, books: 2 } });
+  const counted = provenance[0]!.sources.filter((source) => source.standing === 'counted');
+  expect(new Set(counted.map(({ book: owner }) => owner?.title))).toEqual(new Set(['自动学习样书', '自动学习第二本']));
+  expect(provenance[0]!.sources.filter(({ standing }) => standing === 'unavailable')).toEqual([{ origin: 'decision', weight: 'supporting', standing: 'unavailable', reason: 'book-only' }]);
+  // For one Book, the other Book stays unnamed and its material unreachable.
+  expect(inspectMemory(host, { bookId: first.bookId }).provenance[0]!.sources.filter((source) => source.standing === 'counted' && source.book === null && source.entrance === null)).toHaveLength(1);
+  expect(JSON.stringify(provenance)).not.toMatch(/合成建议|改正标点|统一格式|[a-f0-9]{64}/u);
+
+  // A rule that rests on fewer proved sources than it recorded is not restored as it stood.
+  expect(() => changeMemory(host, { itemId: house.itemId, expectedVersionId: house.versionId, action: 'restore' })).toThrowError(expect.objectContaining({ code: 'LEARNING_MEMORY_EVIDENCE_UNAVAILABLE' }));
+  const proved = remember({ kind: 'house' }, refs.slice(0, 2));
+  const restored = changeMemory(host, { itemId: proved.itemId, expectedVersionId: proved.versionId, action: 'restore' });
+  expect(restored).toMatchObject({ state: 'active', origin: 'editor' });
+
+  // The entrance a source names is the existing decision on exactly that material.
+  const own = counted.find(({ book: owner }) => owner?.bookId === first.bookId)!;
+  expect(own.entrance?.kind).toBe('material');
+  const material = store.inspectLearningMaterial(first.bookId, (own.entrance as { materialKey: string }).materialKey);
+  store.decideLearningMaterial({ bookId: first.bookId, materialKey: material.materialKey, materialDigest: material.digest, expectedDecisions: material.decisions, choice: 'excluded', note: null });
+  expect(memoryHistory(host, { itemId: proved.itemId }).provenance[1]).toMatchObject({ observations: 2, counted: 1 });
+  expect(() => changeMemory(host, { itemId: restored.itemId, expectedVersionId: restored.versionId, action: 'edit', rule: '统一标点写法', conditions: [], exceptions: [] }))
+    .toThrowError(expect.objectContaining({ code: 'LEARNING_MEMORY_EVIDENCE_UNAVAILABLE' }));
+
+  const direct = remember({ kind: 'book', bookId: first.bookId }, [{ eventKey: manualKey, version: 1, weight: 'supporting' }]);
+  const manual = memoryHistory(host, { itemId: direct.itemId }).provenance[0]!.sources[0]!;
+  expect(manual).toMatchObject({ origin: 'manual', standing: 'counted', decision: null, entrance: { kind: 'signal' } });
+  store.changeEditorialLearning({ kind: 'material', signalId: (manual as { entrance: { signalId: string } }).entrance.signalId });
+  expect(memoryHistory(host, { itemId: direct.itemId }).provenance[0]!.sources).toEqual([{ origin: 'manual', weight: 'supporting', standing: 'unavailable', reason: 'excluded' }]);
 });

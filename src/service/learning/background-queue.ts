@@ -146,16 +146,17 @@ export function recoverLearningBatches(db: DatabaseSync, at = new Date().toISOSt
  * that left nothing but its claim is either still running or returned its events unsent.
  */
 function passStatuses(db: DatabaseSync): LearningPassStatus[] {
-  return db.prepare(`WITH passes AS (SELECT r.rowid position, r.run_record_id, r.authorization_id, r.recorded_at,
-      (SELECT count(*) FROM learning_synthesis_events e WHERE e.synthesis_run_id = r.run_record_id) events,
-      (SELECT p.state FROM learning_material_event_processing p WHERE p.synthesis_run_id = r.run_record_id AND p.state <> 'processing'
-        ORDER BY p.state = 'outcome-unknown' DESC, p.state = 'processed' DESC LIMIT 1) left_state
-      FROM analysis_run_records r WHERE r.run_record_id IN (SELECT synthesis_run_id FROM learning_synthesis_events))
-    SELECT passes.*, (SELECT json_extract(a.canonical_json, '$.reservedTokens') FROM analysis_run_authorizations a WHERE a.authorization_id = passes.authorization_id) reserved,
-      (SELECT json_extract(o.canonical_json, '$.usage') FROM analysis_task_outcomes o WHERE o.run_record_id = passes.run_record_id) usage
-    FROM passes WHERE position IN (SELECT position FROM passes ORDER BY position DESC LIMIT 10)
-      OR position IN (SELECT position FROM passes WHERE left_state = 'outcome-unknown' ORDER BY position DESC LIMIT 10)
-    ORDER BY position DESC`).all().map((row) => {
+  return db.prepare(`WITH shown AS (SELECT * FROM (SELECT rowid position, * FROM analysis_run_records
+        WHERE run_record_id IN (SELECT synthesis_run_id FROM learning_synthesis_events) ORDER BY rowid DESC LIMIT 10)
+      UNION SELECT * FROM (SELECT rowid position, * FROM analysis_run_records
+        WHERE run_record_id IN (SELECT synthesis_run_id FROM learning_material_event_processing WHERE state = 'outcome-unknown') ORDER BY rowid DESC LIMIT 10))
+    SELECT shown.run_record_id, shown.recorded_at, (SELECT count(*) FROM learning_synthesis_events e WHERE e.synthesis_run_id = shown.run_record_id) events,
+      (SELECT p.state FROM learning_synthesis_events e JOIN learning_material_event_processing p ON p.event_key = e.event_key AND p.version = e.event_version
+        WHERE e.synthesis_run_id = shown.run_record_id AND p.synthesis_run_id = e.synthesis_run_id AND p.state <> 'processing'
+        ORDER BY p.state = 'outcome-unknown' DESC, p.state = 'processed' DESC LIMIT 1) left_state,
+      (SELECT json_extract(a.canonical_json, '$.reservedTokens') FROM analysis_run_authorizations a WHERE a.authorization_id = shown.authorization_id) reserved,
+      (SELECT json_extract(o.canonical_json, '$.usage') FROM analysis_task_outcomes o WHERE o.run_record_id = shown.run_record_id) usage
+    FROM shown ORDER BY position DESC`).all().map((row) => {
     const runId = String(row.run_record_id);
     const outcome = row.left_state === 'outcome-unknown' ? 'unknown' : row.left_state === 'processed' ? 'completed' : row.left_state === 'held' ? 'refused'
       : runInFlight(db) === runId ? 'running' : 'not-sent';
