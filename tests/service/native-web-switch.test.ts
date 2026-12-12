@@ -4,7 +4,8 @@ import { inspectNativeWebSwitch, pressNativeWebSwitch, reviewReport, type Native
 import { armPerTicketHostAdmission } from '../../src/shared/network-denial.js';
 import type { ServiceOperationMap } from '../../src/shared/protocol.js';
 import type { NativeWebAbility, NativeWebSwitchResult, RunReportNativeWebProjection } from '../../src/shared/protocol/native-web.js';
-import { claimText, claudeAnswer, claudeRead, claudeSearch, claudeText, NativeWebBook, PAGE, type SettledReview } from '../support/native-web-suite.js';
+import { claimText, claudeAnswer, claudeRead, claudeSearch, claudeText, NativeWebBook, ordinaryAnswer, PAGE, type SettledReview } from '../support/native-web-suite.js';
+import { finalizeAsJ11 } from '../support/readers-report.js';
 
 // #1771 W3 (ADR 0110 §3): after a failure only the editor sends an ability elsewhere, under a fresh plan. The real store, plan,
 // preview and launch on the admitted sample1; the transport is captured and every answer synthetic.
@@ -132,6 +133,48 @@ it('switches an evaluation as a Task of its own and names for each result only t
   book.reply = (_wire, _nth, kind) => kind === 'unit' ? { native: 'failed', text: '' } : null;
   const third = await book.evaluate();
   expect(initial()).toMatchObject({ task: { nativeWebRunRecordId: third }, latest: { nativeWebRunRecordId: again } });
+});
+
+/** Each Run brings its result although its own search failed twice. */
+async function resultsWithFailedSearch(): Promise<void> {
+  book = await NativeWebBook.open('anthropic-claude', { saved: true });
+  book.reply = (wire, _nth, kind) => kind === 'unit' ? { ...ordinaryAnswer(wire).ordinary, native: wire.native.length === 0 ? 'none' : 'failed' } : null;
+}
+/** A replaced result still tells what its web tools did, and nothing starts again from there. */
+function expectReplaced(runRecordId: string): void {
+  const { offers, report } = inspect({ runRecordId });
+  expect(offers).toEqual([]);
+  expect(report!.nativeWeb.search.state).toBe('failed');
+  expect(press({ runRecordId }, 'search', '0'.repeat(64))).toEqual({ outcome: 'stale' });
+}
+
+it('keeps the evaluation a version began from with its own Run after a later one', async () => {
+  await resultsWithFailedSearch();
+  const first = await book.evaluate();
+  const { offers: [seen] } = inspect({ runRecordId: first });
+  expect(seen).toMatchObject({ ability: 'search' });
+  const { recordId } = finalizeAsJ11(book.store, book.bookId);
+  const second = await book.evaluate();
+  expect(book.store.inspectEvaluation(book.bookId, recordId)).toMatchObject({ record: { initial: { nativeWebRunRecordId: first } }, initial: { latest: { nativeWebRunRecordId: second } } });
+  expectReplaced(first);
+  expect(press({ runRecordId: first }, 'search', seen!.digest)).toEqual({ outcome: 'stale' });
+  expect(inspect({ runRecordId: second }).offers).toMatchObject([{ ability: 'search' }]);
+
+  // 审稿意见 never uses the web, so neither its Task nor its draft names an account.
+  await book.report('author');
+  const { task, templates: [author] } = book.store.inspectEvaluation(book.bookId, recordId).readersReport;
+  const { draft } = book.store.createReadersReportDraft(book.bookId, author!.drafted!.revisionId).readersReport.templates[0]!;
+  for (const shown of [task!, author!.drafted!, draft!]) expect(shown).not.toHaveProperty('nativeWebRunRecordId');
+});
+
+it('names for each writing type the Run of its own result, whatever type was written last', async () => {
+  await resultsWithFailedSearch();
+  const article = await book.write('promotion-article'), points = await book.write('marketing-points');
+  const { task, types } = book.store.inspectWritingTask(book.bookId);
+  expect(task).toMatchObject({ typeId: 'marketing-points', nativeWebRunRecordId: points });
+  expect(types.filter((type) => type.drafted !== null).map((type) => [type.typeId, type.drafted!.nativeWebRunRecordId]).sort()).toEqual([['marketing-points', points], ['promotion-article', article]]);
+  expectReplaced(article);
+  expect(inspect({ runRecordId: points }).offers).toMatchObject([{ ability: 'search', starts: { task: 'writing' } }]);
 });
 
 it('offers nothing for a search that worked, found nothing or was never used', async () => {
