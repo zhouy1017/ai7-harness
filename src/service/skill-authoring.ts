@@ -219,8 +219,9 @@ export class SkillAuthoring {
       const snapshotId = edit?.snapshotId ?? this.skills.insertSnapshot(skillId, { ...pkg, sourcePath });
       const revisionId = this.skills.insertRevision({
         skillId, snapshotId, previousRevisionId: edit?.revisionId ?? null, files: pkg.files,
-        conversion: edit ? { ...convertFromSource(pkg.files, pkg.contentSha256, edit.name, source?.origin ?? null),
-          sourceRevision: edit.sourceRevision } : pkg.conversion,
+        // The name the preview showed: the converter keeps the escapes of a quoted one, which the assessment reads.
+        conversion: { ...(edit ? { ...convertFromSource(pkg.files, pkg.contentSha256, edit.name, source?.origin ?? null),
+          sourceRevision: edit.sourceRevision } : pkg.conversion), name: compatibility.name },
         provenance: { draftId: draft.draftId, draftVersion: draft.version, reviewDigest },
       });
       this.skills.appendSelection(skillId, revisionId, 'import', null, null);
