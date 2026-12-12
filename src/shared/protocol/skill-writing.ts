@@ -85,11 +85,11 @@ export type SkillWritingResult =
 
 // ---- The Chinese name and description shown beside a package that is not in Chinese ------------------------------------------------
 
-/** What a preview shows and the only words that go out for it. */
+/** What a preview shows. Of its name and description only the one that is not in Chinese goes out, and nothing else of it. */
 export type SkillLabelSubject = Pick<GitHubSkillPreviewView, 'previewId' | 'reviewDigest' | 'name' | 'description'>;
 /**
  * Shown beside `name` and `description` and kept nowhere: the package is installed exactly as it was read, under its own name.
- * Null is one the answer did not give.
+ * One that is in Chinese already is repeated here as it is. Null is one the answer did not give: show the original alone.
  */
 export interface SkillLabelTranslation extends SkillLabelSubject { readonly nameZh: string | null; readonly descriptionZh: string | null }
 export type SkillLabelResult =

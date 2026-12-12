@@ -4,7 +4,7 @@ import { normalizeLine } from '../analysis/canonical.js';
 import { assessSkillText, NOTICE } from '../imported-skill-compatibility.js';
 import { ImportedSkillError, isSkillFile, requireSkill } from '../imported-skills.js';
 import { textPackage, type SkillTextEntry } from '../skill-authoring.js';
-import type { SkillMaterial, SkillWritingAnswer } from './writing-contract.js';
+import { readsAsChinese, type SkillMaterial, type SkillWritingAnswer } from './writing-contract.js';
 
 /**
  * Issue #1772 (K5d): what an answer comes to as the text of a Skill. It is put together here and never taken over whole: every front-matter
@@ -175,11 +175,14 @@ export class SkillTextBase {
       admit(this.skillPath, this.#composed({ name, description, body, without }));
     }
 
+    // What is named as left over is only what was not Chinese to begin with.
+    const { description: described } = assessSkillText(textPackage(this.entries).files);
     for (const path of asked ?? []) {
       const skill = path === this.skillPath;
-      const untouched = skill ? body === null || body.trim() === this.body.trim() : next.get(path) === this.entries.find((entry) => entry.path === path)!.text;
-      if (skill && description === null) unfinished.push('简介没有译出，保留原文。');
-      if (untouched && !unfinished.some((line) => line.startsWith(`${this.#shownPath(path)}：`))) unfinished.push(`${this.#shownPath(path)}：没有译出，保留原文。`);
+      const before = skill ? this.body : this.entries.find((entry) => entry.path === path)!.text;
+      const untouched = skill ? body === null || body.trim() === before.trim() : next.get(path) === before;
+      if (skill && description === null && !readsAsChinese(described)) unfinished.push('简介没有译出，保留原文。');
+      if (untouched && !readsAsChinese(before) && !unfinished.some((line) => line.startsWith(`${this.#shownPath(path)}：`))) unfinished.push(`${this.#shownPath(path)}：没有译出，保留原文。`);
     }
     return { entries: this.entries.filter(({ path }) => next.has(path)).map(({ path }) => ({ path, text: next.get(path)! }))
       .concat([...next].filter(([path]) => !this.entries.some((entry) => entry.path === path)).map(([path, text]) => ({ path, text }))), unfinished, notes };

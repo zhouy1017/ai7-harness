@@ -7,7 +7,7 @@ import { reconcileFiles } from '../imported-skill-updates.js';
 import { entriesOf, isSkillText, textPackage, type SkillAuthoring, type SkillDraft, type SkillTextEntry } from '../skill-authoring.js';
 import { view } from './management.js';
 import { compatibilityView } from './views.js';
-import { readSkillWritingAnswer, SKILL_WRITING_CONTRACTS, skillWritingMessage, type SkillRequestContract } from './writing-contract.js';
+import { readsAsChinese, readSkillWritingAnswer, SKILL_WRITING_CONTRACTS, skillWritingMessage, type SkillRequestContract } from './writing-contract.js';
 import { namedPaths, newSkillEntries, SkillTextBase, type SkillTextProposal } from './writing-proposal.js';
 
 /** One request ready to send, and the only message it may send. The caller owns the recipient, the policy, the permit and the usage. */
@@ -37,12 +37,6 @@ function words(value: unknown, maximum: number): string {
   requireSkill(typeof value === 'string' && value.isWellFormed() && value.trim() !== '' && value.length <= maximum && !HIDDEN.test(value),
     'SKILL_REQUEST_INVALID', `请写明要求，每项最多 ${maximum} 字。`);
   return value.trim();
-}
-/** Chinese enough to be read as it is: more Chinese characters than words of another script, and no other East Asian one. */
-export function readsAsChinese(text: string): boolean {
-  if (/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text)) return false;
-  const han = text.match(/\p{Script=Han}/gu)?.length ?? 0;
-  return han > 0 && han >= (text.match(/[\p{L}--\p{Script=Han}]+/gv)?.length ?? 0);
 }
 
 /** The outcome of an answer that brought no text to read, or null when there is some. Nothing here asks again. */

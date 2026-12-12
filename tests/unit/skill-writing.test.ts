@@ -232,6 +232,8 @@ describe('translating the whole text', () => {
     expect(result.unfinished).toEqual([expect.stringMatching(/^SKILL\.md：.*style\.md/u)]);
     const partly = drafted(ask({ task: 'translate', target: { kind: 'copy', revisionId } }, { files: [ZH.files[0]] }));
     expect(partly.unfinished).toEqual(['简介没有译出，保留原文。', 'SKILL.md：没有译出，保留原文。']);
+    const described = author.start({ entries: [{ path: 'SKILL.md', text: '---\nname: check\ndescription: 核对引文。\n---\nRead it all.\n' }] });
+    expect(drafted(ask({ task: 'translate', target: { kind: 'draft', ...described } }, { instructions: '通读全文。' })).unfinished).toEqual([]);
   });
 
   it('sends only the files named, and nothing at all for text that is Chinese already or is data', () => {
@@ -260,6 +262,20 @@ describe('the Chinese name shown before an installation', () => {
     expect(prepareSkillLabels([preview('x', 'Hidden ‮ text')])).toBeNull();
   });
 
+  it('takes each of the two lines for itself: the one in Chinese is neither sent nor replaced', () => {
+    const named = preview('proofread', '校对稿件，含 PDF。');
+    const described = preview('幻灯片', 'Make slides.');
+    const prepared = prepareSkillLabels([named, described, { ...english, installable: false }])!;
+    expect(JSON.parse(prepared.message.split('\n')[1]!)).toEqual({ items: [{ n: 1, name: 'proofread' }, { n: 2, description: 'Make slides.' }] });
+    const digests = new Map<string, string>([named, described].map(({ previewId, reviewDigest }) => [previewId, reviewDigest]));
+    const settle = (items: unknown) => settleSkillLabels(prepared, { kind: 'answered', text: JSON.stringify({ items }) }, (id) => digests.get(id), live);
+    expect(settle([{ n: 1, name: '校对', description: '换掉的简介' }, { n: 2, name: '换掉的名称', description: '制作幻灯片。' }])).toMatchObject({ status: 'translated', labels: [
+      { name: 'proofread', nameZh: '校对', descriptionZh: '校对稿件，含 PDF。' }, { name: '幻灯片', nameZh: '幻灯片', descriptionZh: '制作幻灯片。' }] });
+    expect(settle([{ n: 1, description: '换掉的简介' }, { n: 2, name: '换掉的名称' }])).toMatchObject({ status: 'unusable-answer' });
+    expect(prepareSkillLabels([{ ...english, installable: false }])).toBeNull();
+    expect(written()).toEqual([0, 0, 0]);
+  });
+
   it('answers for the exact previews only, each still bound to what was shown', () => {
     const digests = new Map<string, string>([[english.previewId, english.reviewDigest], [other.previewId, 'changed']]);
     const settle = (items: unknown, signal = live) => settleSkillLabels(prepareSkillLabels([english, other])!, { kind: 'answered', text: JSON.stringify({ items }) }, (id) => digests.get(id), signal);
@@ -278,7 +294,7 @@ describe('what the editor asks for', () => {
     ['把比较两种引文格式的步骤加进去', 'skill', 'write'], ['删除第三步', 'skill', 'write'], ['语气再严格一点，改好后启用', 'skill', 'write'],
     ['请翻译成中文', 'skill', 'translate'], ['把全文译成中文，不要启用', 'skill', 'translate'],
     ['检查更新', 'skill', 'check-update'], ['有没有新版本？', 'skill', 'check-update'], ['和上一版有什么区别', 'skill', 'compare'], ['比较一下当前版本和上游', 'skill', 'compare'],
-    ['回退到上一版', 'skill', 'rollback'], ['恢复修改前的版本', 'skill', 'rollback'], ['停用', 'skill', 'use'], ['导出', 'skill', 'export'], ['删除这个技能', 'skill', 'retire'],
+    ['回退到上一版', 'skill', 'rollback'], ['恢复修改前的版本', 'skill', 'rollback'], ['撤销刚才的修改', 'skill', 'rollback'], ['停用', 'skill', 'use'], ['导出', 'skill', 'export'], ['删除这个技能', 'skill', 'retire'],
     ['安装 https://github.com/synthetic/skills，翻译成中文', null, 'install'],
   ] as const)('reads %s', (text, about, expected) => {
     const route = routeSkillRequest(text, about);

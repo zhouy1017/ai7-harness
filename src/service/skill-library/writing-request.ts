@@ -13,7 +13,7 @@ const VERSIONS = '(?:版|version|差异|区别|不同|上游|原来|原文|原�
 const HANDOFFS: ReadonlyArray<readonly [SkillHandoff, RegExp]> = [
   ['check-update', new RegExp(`^(?:(?:检查|查看|看看|看下|查一下|有没有|有无|是否有)(?:一下)?.{0,10}(?:更新|新版)|更新到|升级(?:到|${THIS}\\s*$)|${THIS}有(?:没有)?(?:更新|新版).{0,4}$|check .{0,20}updates?\\b|upgrade\\b)`, 'iu')],
   ['compare', new RegExp(`^(?:比较|对比|比对|看看|看下|compare|diff)(?:一下)?(?:.{0,16}${VERSIONS}.{0,10})?$|^${THIS}?和.{0,16}(?:有什么|有哪些|的)(?:差异|区别|不同)`, 'iu')],
-  ['rollback', /^(?:回退|回滚|roll ?back)|^(?:退回|恢复|还原|撤销|回到|revert|restore)(?:到|成|为|to)?.{0,10}(?:版|version|修改前|改动前|上次|之前|原样)/iu],
+  ['rollback', /^(?:回退|回滚|roll ?back)|^(?:退回|恢复|还原|撤销|回到|revert|restore)(?:到|成|为|to)?.{0,10}(?:版|version|修改前|改动前|上次|之前|刚才|刚刚|原样)/iu],
   ['use', new RegExp(`^(?:启用|停用|禁用|enable|disable)`, 'iu')],
   ['export', /^(?:导出|export\b)/iu],
   ['retire', new RegExp(`^(?:删除|删掉|移除|卸载|delete|remove|uninstall)\\s*${THIS}\\s*$|^${THIS}\\s*(?:删除|删掉|卸载)(?:了|吧)?$`, 'iu')],
