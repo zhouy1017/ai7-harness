@@ -25,7 +25,7 @@ const LINEAGE = `WITH RECURSIVE line(mark_id, depth) AS (SELECT ?, 0 UNION ALL
 
 // Follow the same lineage as Apply. S2 must count a shared finalDecision.decision.id only once,
 // even though each linked card retains its own dialogue and button target.
-function sourcesOfMark(db: DatabaseSync, markId: string): { identity: LearningEventIdentity; finding: Row | null }[] {
+export function sourcesOfMark(db: DatabaseSync, markId: string): { identity: LearningEventIdentity; finding: Row | null }[] {
   const findings = db.prepare(`${LINEAGE} SELECT f.review_run_id, f.finding_id, f.category_id, f.sha256 FROM line JOIN review_findings f ON f.mark_id = line.mark_id
     ORDER BY line.depth, f.rowid`).all(markId);
   if (findings.length) return findings.map(finding => ({ identity: findingIdentity(finding), finding }));

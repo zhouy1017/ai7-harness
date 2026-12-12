@@ -22,7 +22,7 @@ function ledgerOf(mutableEligibility = false): { db: DatabaseSync; ledger: House
 }
 
 describe('house review preference ledger', () => {
-  it('isolates production and development, bounds text, preserves attribution and appends immutable successors only on change', () => {
+  it('isolates production and development, keeps whole text, preserves attribution and appends immutable successors only on change', () => {
     const { db, ledger } = ledgerOf();
     try {
       const production = source();
@@ -44,10 +44,10 @@ describe('house review preference ledger', () => {
       expect(ledger.use('ordinary-production', production.bookId, production.categoryId)).toBeNull();
       expect(() => db.prepare('UPDATE house_review_preference_versions SET ordinal = 3').run()).toThrow('IMMUTABLE');
       expect(() => db.prepare('DELETE FROM house_review_preference_versions').run()).toThrow('IMMUTABLE');
-      const many = Array.from({ length: 30 }, (_, index) => source({ categoryId: `category-${index}`, categoryLabel: '类别', reason: '字'.repeat(300) }));
+      const many = Array.from({ length: 70 }, (_, index) => source({ categoryId: `category-${index}`, categoryLabel: '类别', reason: '字'.repeat(300) }));
       const lines = preferenceLines(many);
-      expect(lines.length).toBeLessThanOrEqual(64);
-      expect(lines.reduce((sum, line) => sum + Array.from(new Intl.Segmenter('zh-CN', { granularity: 'grapheme' }).segment(line.text)).length, 0)).toBeLessThanOrEqual(6000);
+      expect(lines).toHaveLength(70);
+      expect(lines.every((line) => line.text.includes('字'.repeat(300)))).toBe(true);
     } finally { db.close(); }
   });
 
@@ -88,8 +88,8 @@ describe('house review preference ledger', () => {
       expect(typos).not.toMatch(/采纳\d|未采纳|应用后常再改/u);
       expect(typos).toContain('校对认为应统一');
       expect(typos).not.toContain('王四');
-      expect(ledger.use('ordinary-production', bookId, 'typos-and-usage')!.lines).toEqual([version.lines[2]!.text, version.lines[0]!.text, typos]);
-      expect(ledger.use('ordinary-production', randomUUID(), 'typos-and-usage')!.lines).toEqual([version.lines[0]!.text, typos]);
+      expect(ledger.use('ordinary-production', bookId, 'typos-and-usage')!.lines).toEqual([version.lines[2]!.text, typos, version.lines[0]!.text]);
+      expect(ledger.use('ordinary-production', randomUUID(), 'typos-and-usage')!.lines).toEqual([typos, version.lines[0]!.text]);
       expect(ledger.use('ordinary-production', bookId, 'style-and-format')!).toMatchObject({ lines: [version.lines[0]!.text], sourceCount: 1 });
       expect(ledger.use('ordinary-production', bookId, 'literary-expression')!.lines).toEqual([version.lines[0]!.text]);
       // Only a changed material set, or lines that read differently, make a version: new lineage alone does not.

@@ -4,7 +4,8 @@ import { MODEL_SERVICE_ROUTE_BINDINGS, modelServiceChannelOf } from '../shared/p
 import { CONFIGURED_RUNTIME_MODEL_LABELS } from '../shared/provider-configuration.generated.js';
 import { sentReasoningEffort } from '../shared/runtime-execution-config.js';
 
-export interface MarkModelBinding { route: string; model: string; reasoningEffort?: string | null }
+/** `memoryVersionIds`: the editorial memory the producing request carried, for a task that keeps no plan of its own. */
+export interface MarkModelBinding { route: string; model: string; reasoningEffort?: string | null; memoryVersionIds?: readonly string[] }
 type ModelLabels = Pick<EditorialMarkSourceProjection, 'modelLabel' | 'modelTechnicalLabel'>;
 
 /** A launched run's display attribution survives settings changes and exported snapshot removal. */

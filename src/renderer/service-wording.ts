@@ -180,7 +180,6 @@ const EXACT: ReadonlyArray<ExactRule> = [
   exact('fast-role/fast-role-suggestions.ts', '重新生成的文字与原提议相同；没有改动解决草稿。这一处可以直接「采用提议内容」。', '重新生成的文字与原建议相同；没有改动解决草稿。这一处可以直接「采用修改建议」。'),
   exact('fast-role/fast-role-suggestions.ts', '已把重新生成的文字放进解决草稿的这一处；稿件和这条修改建议都没有改动，是否保存为新提案版本由你决定。', '已把重新生成的文字放进解决草稿的这一处；稿件和这条修改建议都没有改动，是否另存修改建议由你决定。'),
   exact('house-review-preference.ts', '本社审阅偏好记录与摘要不一致。', '审阅偏好记录与摘要不一致。'),
-  exact('house-review-preference.ts', '本社审阅偏好最多 64 条，合计最多 6,000 字；请先合并或停用已有条目。', '审阅偏好最多 64 条，合计最多 6,000 字；请先合并或停用已有条目。'),
   exact('house-review-preference.ts', '这条材料已经不在学习准入之列。', '这条材料已经不能用于学习。'),
   exact('house-review-preference.ts', '学习准入列表位置无效。', '可用于学习的材料列表位置无效。'),
   exact('house-review-preference.ts', '这份学习材料不在学习准入之列。', '这份材料不能用于学习。'),
