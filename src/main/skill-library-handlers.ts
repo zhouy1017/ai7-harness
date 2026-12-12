@@ -1,3 +1,4 @@
+import { saveSkillArchive } from './skill-export.js';
 import { ipcMain } from 'electron';
 import { setTimeout as delay } from 'node:timers/promises';
 import { IPC_CHANNELS, type SkillLibraryCommand, type WireServiceOperationMap } from '../shared/protocol.js';
@@ -17,12 +18,20 @@ export function registerSkillLibraryHandlers(context: Parameters<typeof register
   const { requireSender, requireAuthority, serializeEffect, service } = context;
   type Operation = WireServiceOperationMap['skillLibrary'];
   ipcMain.handle(IPC_CHANNELS.skillLibrary, (event, command: SkillLibraryCommand) => envelope(async () => {
-    requireSender(event);
+    const owned = requireSender(event);
     requireDesktop(command !== null && typeof command === 'object' && typeof command.action === 'string' && String(command.action) !== 'github-wait');
     const ask = (input: Operation['input']): Promise<Operation['output']> => {
       const call = async (): Promise<Operation['output']> => { requireAuthority(); return service.call('skillLibrary', input); };
       return EFFECTS.has(command.action) ? serializeEffect(call) : call();
     };
+    if (command.action === 'export') {
+      const check = () => { requireSender(event); requireAuthority(); };
+      return saveSkillArchive(owned, check, serializeEffect, async () => {
+        const result = await ask(command);
+        requireDesktop('archiveBase64' in result);
+        return result.archiveBase64;
+      });
+    }
     let answer = await ask(command);
     while ('status' in answer && answer.status === 'working') {
       const { workId } = answer;
@@ -34,6 +43,7 @@ export function registerSkillLibraryHandlers(context: Parameters<typeof register
         throw error;
       }
     }
+    requireDesktop(!('archiveBase64' in answer));
     return answer;
   }));
 }

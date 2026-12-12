@@ -18,7 +18,7 @@ import { canonicalJson, canonicalRecord, hasExactKeys, isRecord, parseCanonicalJ
 export const MAX_SKILL_PACKAGE_BYTES = 96 * 1024;
 export const MAX_SKILL_FILES = 32;
 export const MAX_SKILL_DECLARATION_CHARACTERS = 4096;
-const MAX_ARCHIVE_BYTES = 256 * 1024;
+export const MAX_ARCHIVE_BYTES = 256 * 1024;
 export const STATE_LABELS: Record<ImportedSkillState, string> = {
   'pending-validation': '待验证', validated: '验证通过（未安装）', restricted: '已拒绝（受限）', rejected: '已拒绝',
   'installed-disabled': '已安装（未启用）', enabled: '已启用',
