@@ -56,7 +56,7 @@ describe('the direct-search candidate in 联网检索', () => {
   it.each([
     [{ search: 'untested', read: 'untested' }, '搜索用所选模型自带的（未实测）；读网页用所选模型自带的（未实测）'],
     [{ search: 'verified', read: 'none' }, '搜索用所选模型自带的（已实测）；读网页由本机打开'],
-    [{ search: 'none', read: 'verified' }, '所选模型没有自带搜索，搜索用 TinyFish Search；读网页用所选模型自带的（已实测）'],
+    [{ search: 'none', read: 'verified' }, '搜索用 TinyFish Search；读网页用所选模型自带的（已实测）'],
   ] as const)('says search and page reading apart from the stated abilities %o', (nativeWeb, line) => {
     setTechnicalLayerVisible(false);
     const settings = projection();
@@ -92,7 +92,9 @@ describe('the direct-search candidate in 联网检索', () => {
     for (const backend of settings.searchBackends.backends) Object.assign(backend.connection, { credentialOperationState: 'missing', credentialReference: null });
     expect(effectiveSearchSourceLine(settings)).toBe('当前生效来源：搜索暂不可用 · 请在下面的检索服务里，为其中一个保存密钥');
     settings.searchBackends.nativeWeb = { search: 'none', read: 'none' };
-    expect(effectiveSearchSourceLine(settings)).toBe('当前生效来源：所选模型没有自带搜索，搜索暂不可用 · 请在下面的检索服务里，为其中一个保存密钥；读网页由本机打开');
+    // An ability the tasks do not use is never told as one the model lacks.
+    expect(effectiveSearchSourceLine(settings)).toBe('当前生效来源：搜索暂不可用 · 请在下面的检索服务里，为其中一个保存密钥；读网页由本机打开');
+    expect(draw(settings).textContent).not.toMatch(/没有自带搜索，|不自带|不能搜索/u);
   });
   it('saves the source override from its default-off checkbox and explains the effective source', async () => {
     setTechnicalLayerVisible(true);

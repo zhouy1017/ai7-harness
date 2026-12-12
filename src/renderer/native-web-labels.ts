@@ -1,5 +1,7 @@
 import type { NativeWebAbilityState, NativeWebCharges, NativeWebSourceRecord, NativeWebStepRecord, RunReportNativeAbility, RunReportNativeWebProjection } from '../shared/protocol/native-web.js';
 import { technicalWords } from './technical-layer.js';
+import { serviceWords } from './service-wording.js';
+import { checkBrowserAddress } from '../shared/browser-address.js';
 import { sourceDomain, webSourceName } from './source-link.js';
 
 /**
@@ -25,7 +27,7 @@ export const NATIVE_WEB_UNVERIFIED_NOTE = '下面这些部分没有得到联网�
 export const NATIVE_WEB_STEPS_HEADING = '各部分的搜索与来源';
 export const NATIVE_WEB_SOURCES_NOTE = '来源由模型服务商报告；网页原文只以本机留存的全文为准，见「来源与证据」。';
 export const NATIVE_WEB_SUGGESTIONS_MISSING = '这部分回答依据了 Google 搜索，服务商没有随回答提供搜索建议。';
-export const NATIVE_WEB_SUGGESTIONS_UNAVAILABLE = '这部分回答依据了 Google 搜索。Google 随回答提供了搜索建议，这个版本还不能显示它们。';
+export const NATIVE_WEB_SUGGESTIONS_NOT_SHOWN = '这部分回答依据了 Google 搜索。Google 随回答提供了搜索建议，这里没有显示它们。';
 
 const NOUN: Readonly<Record<NativeWebAbilityName, string>> = { search: '搜索', read: '读取网页' };
 const OWN: Readonly<Record<NativeWebAbilityName, string>> = { search: '模型自带的搜索', read: '模型自带的读网页能力' };
@@ -114,14 +116,23 @@ export function nativeUnreadPageLine(failure: NativeWebStepRecord['failures'][nu
   return `没能读取 ${sourceDomain(failure.address) ?? '一个网页'}：没有读到，不算已核实。`;
 }
 
-/** A source by its title, else its domain. A feed with no page has only the title the provider gave it. */
-export function nativeSourceName(source: NativeWebSourceRecord): string {
-  const title = source.title.trim();
-  return source.url === null || source.kind !== 'page' ? (title.length > 0 ? title : '没有名称的来源') : webSourceName(title, source.url);
+/** The one address a source may offer: a page's own, when it is an https address the browser rule admits. Anything else offers none. */
+export function nativePageAddress(source: NativeWebSourceRecord): string | null {
+  return source.kind === 'page' && source.url !== null && /^https:\/\//iu.test(source.url) && checkBrowserAddress(source.url).ok ? source.url : null;
 }
 
-export function nativeSourceKindNote(kind: NativeWebSourceRecord['kind']): string | null {
-  return kind === 'provider-redirect' ? '服务商的转接地址，不是网页原址，这里不提供链接' : kind === 'provider-feed' ? '数据来源，没有对应的网页' : null;
+/** A linkable page by its title, else its domain. Every other source has only the title the provider gave it. */
+export function nativeSourceName(source: NativeWebSourceRecord): string {
+  const title = source.title.trim();
+  const address = nativePageAddress(source);
+  return address === null ? (title.length > 0 ? title : '没有名称的来源') : webSourceName(title, address);
+}
+
+/** Why a source has no link, or `null` for a page that has one. */
+export function nativeSourceNote(source: NativeWebSourceRecord): string | null {
+  return source.kind === 'provider-redirect' ? '服务商的转接地址，不是网页原址，这里不提供链接'
+    : source.kind === 'provider-feed' ? '数据来源，没有对应的网页'
+    : nativePageAddress(source) === null ? '地址不是公开的网页地址，这里不提供链接' : null;
 }
 
 /** 「回答引用了这个来源 2 处」, with what cannot be placed said as such. */
@@ -134,15 +145,21 @@ export function nativeCitedLine(ranges: ReadonlyArray<{ readonly start: number; 
 
 /** The switch the editor may press after the model's own ability failed: never a setting, and only for a task of its own. */
 export const NATIVE_WEB_SWITCH = {
-  scope: '改用后会新开一项任务，用同一个模型重新做；审阅任务只重做没有核实成的那一类。原来的任务和设置都不变。',
-  search: { action: '改用检索服务重新核实', note: '搜索改用已保存的检索服务。' },
-  read: { action: '改由本机读取网页重新核实', note: '读取网页改由本机打开。' },
+  wholeTask: '按下后会新开一项任务，用同一个模型把整项任务从头重做一遍，不只是没有核实成的部分。原来的任务和设置都不变。',
+  category: '按下后会新开一项审阅任务，用同一个模型把这一类从头重做一遍，其他类别不重做。原来的任务和设置都不变。',
+  search: { action: '改用检索服务重新做', note: '搜索改用已保存的检索服务。' },
+  read: { action: '改由本机读取网页重新做', note: '读取网页改由本机打开。' },
   setup: '还没有保存可用的检索服务密钥，现在不能改用。',
   openSettings: '设置联网检索',
   unreadable: '暂时读不到可以改用的办法。',
   running: '正在记录你的决定…',
-  started: '已按你的决定新开任务，正在重新核实。',
+  started: '已按你的决定新开任务。',
   stale: '情况已有变化，没有改用。下面是现在可以选的办法。',
   notPermitted: '这次运行不能这样改用，没有新开任务，也没有发送任何内容。',
   failed: '没有记录下你的决定，没有改用。可以再按一次。',
 } as const;
+
+/** What the new task would cover, refer to, send and use, as its plan states them, shown before the press. */
+export function nativeSwitchPlanRows(starts: { readonly scope: string; readonly units: number; readonly reference: string; readonly send: string; readonly usage: string }): ReadonlyArray<readonly [string, string]> {
+  return [['处理', `${serviceWords(starts.scope)}（共 ${starts.units} 部分）`], ['参考', serviceWords(starts.reference)], ['发送', serviceWords(starts.send)], ['用量', serviceWords(starts.usage)]];
+}

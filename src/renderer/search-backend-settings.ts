@@ -36,8 +36,8 @@ const STANDING_WORDS = { verified: '（已实测）', untested: '（未实测）
 
 /**
  * Where a new task's search and page reading would come from, each said apart: the editor's forced service, the selected
- * model's own ability as the service states it for that exact model, or the saved service a model without its own search
- * falls to. Without that statement nothing is said about the model, and never that it has no ability.
+ * model's own ability as the service states it for that exact model, or the saved service and this computer. `none` means
+ * the ability is not used for these tasks, so the line names what is used instead and never says the model lacks it.
  */
 export function effectiveSearchSourceLine(projection: ModelServiceSettingsProjection): string {
   const { backends, selectedBackendId, alwaysUseSelectedBackend, nativeWeb } = projection.searchBackends;
@@ -50,8 +50,7 @@ export function effectiveSearchSourceLine(projection: ModelServiceSettingsProjec
       ? `搜索暂不可用 · 你指定的检索服务还没有保存密钥，${technicalWords('请在 设置 › 联网检索 保存这个后端的密钥，或关闭这一选项', '请为它保存密钥，或关闭「总是使用选定的检索服务」')}`
       : `搜索按你的指定用 ${chosen.name}`
     : nativeWeb !== undefined && nativeWeb.search !== 'none' ? `搜索用所选模型自带的${STANDING_WORDS[nativeWeb.search]}`
-    : `${nativeWeb === undefined ? '' : '所选模型没有自带搜索，'}${saved === undefined
-      ? `搜索暂不可用 · ${technicalWords('请在 设置 › 联网检索 保存一个后端密钥', '请在下面的检索服务里，为其中一个保存密钥')}` : `搜索用 ${saved.name}`}`;
+    : saved === undefined ? `搜索暂不可用 · ${technicalWords('请在 设置 › 联网检索 保存一个后端密钥', '请在下面的检索服务里，为其中一个保存密钥')}` : `搜索用 ${saved.name}`;
   const read = nativeWeb === undefined ? null : nativeWeb.read === 'none' ? '读网页由本机打开' : `读网页用所选模型自带的${STANDING_WORDS[nativeWeb.read]}`;
   return `当前生效来源：${read === null ? search : `${search}；${read}`}`;
 }

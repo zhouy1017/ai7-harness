@@ -6,7 +6,7 @@ import {
   NATIVE_WEB_SOURCES_NOTE,
   NATIVE_WEB_STEPS_HEADING,
   NATIVE_WEB_SUGGESTIONS_MISSING,
-  NATIVE_WEB_SUGGESTIONS_UNAVAILABLE,
+  NATIVE_WEB_SUGGESTIONS_NOT_SHOWN,
   NATIVE_WEB_SWITCH,
   NATIVE_WEB_UNVERIFIED,
   NATIVE_WEB_UNVERIFIED_NOTE,
@@ -14,10 +14,12 @@ import {
   nativeAbilityLine,
   nativeChargesLine,
   nativeCitedLine,
-  nativeSourceKindNote,
+  nativePageAddress,
   nativeSourceName,
+  nativeSourceNote,
   nativeStepPlace,
   nativeStepStates,
+  nativeSwitchPlanRows,
   nativeUnreadPageLine,
   nativeUnverifiedLine,
   type NativeWebAbilityName,
@@ -36,9 +38,23 @@ export type NativeWebSwitchTarget =
   | { readonly source: 'this-computer' }
   | { readonly source: 'setup-required'; readonly backendId: string | null };
 
+/** What one press would start, in the words of 先看计划: the same task from its beginning, or one review category of it. */
+export interface NativeWebSwitchScope {
+  readonly task: string;
+  /** The one review category the new Run covers; `null` for a task that runs whole. */
+  readonly categoryId: string | null;
+  readonly scope: string;
+  readonly units: number;
+  readonly reference: string;
+  readonly send: string;
+  readonly usage: string;
+}
+
 export interface NativeWebSwitchOffer {
   readonly ability: NativeWebAbilityName;
   readonly to: NativeWebSwitchTarget;
+  /** `null` only where setup comes first and a press starts nothing. */
+  readonly starts: NativeWebSwitchScope | null;
   /** The offer exactly as read; it goes back with the press. */
   readonly digest: string;
 }
@@ -58,18 +74,6 @@ export interface NativeWebSwitching {
   onStarted?(task: { readonly kind: string; readonly ref: string }): void;
 }
 
-/** Google's Search Suggestions for one step, handed whole to the owner of their isolated display. This module never parses or inserts `html`. */
-export interface SearchSuggestionsMountInput {
-  readonly html: string;
-  readonly runRecordId: string;
-  readonly stepIndex: number;
-  readonly unitOrdinal: number | null;
-  readonly claimId: string | null;
-  readonly attemptIndex: number;
-}
-/** Answers the element that shows the suggestions in isolation, or `null` when it cannot show them. */
-export type SearchSuggestionsMount = (input: SearchSuggestionsMountInput) => HTMLElement | null;
-
 export interface NativeWebReportOptions {
   /** The Run the report records: a review category's own ledger Run, never the review as a whole. */
   readonly runRecordId: string;
@@ -79,7 +83,6 @@ export interface NativeWebReportOptions {
     readonly steps: ReadonlyArray<NativeWebStep & { readonly retries?: ReadonlyArray<NativeWebAbilityName> }>;
   };
   readonly switching?: NativeWebSwitching;
-  readonly mountSearchSuggestions?: SearchSuggestionsMount;
   readonly api?: SourceLinkApi;
 }
 
@@ -108,13 +111,15 @@ const sameSource = (left: NativeWebSourceRecord, right: NativeWebSourceRecord): 
 function sourceItem(source: NativeWebSourceRecord, ranges: ReadonlyArray<{ readonly start: number; readonly end: number } | null>, api: SourceLinkApi | undefined): HTMLElement {
   const item = el('li', 'native-web-source');
   item.dataset['sourceKind'] = source.kind;
-  const kind = nativeSourceKindNote(source.kind);
+  // Only a public page's own address is offered, through the guarded controls. A redirect, a feed and any other address are
+  // named and nothing more: no link, nothing to copy.
+  const address = nativePageAddress(source);
+  const note = nativeSourceNote(source);
   const heading = el('p', 'native-web-source-heading');
   heading.append(el('strong', undefined, nativeSourceName(source)));
-  if (kind !== null) heading.append(' · ', el('span', 'field-note', kind));
+  if (note !== null) heading.append(' · ', el('span', 'field-note', note));
   item.append(heading);
-  // Only a page's own address is offered, through the guarded controls; a redirect or a feed is named and nothing more.
-  if (source.kind === 'page' && source.url !== null) item.append(sourceLinkControls({ address: source.url, identity: null, ...(api === undefined ? {} : { api }) }));
+  if (address !== null) item.append(sourceLinkControls({ address, identity: null, ...(api === undefined ? {} : { api }) }));
   if (ranges.length > 0) {
     const cited = el('p', 'native-web-cited', nativeCitedLine(ranges));
     cited.dataset['citationRanges'] = ranges.map((range) => range === null ? 'unplaced' : `${range.start}-${range.end}`).join(',');
@@ -143,21 +148,13 @@ function stepItem(step: NativeWebReportOptions['report']['steps'][number], stepI
     for (const source of sources) list.append(sourceItem(source, step.citations.filter((citation) => sameSource(citation.source, source)).map((citation) => citation.answer), options.api));
     item.append(list);
   }
-  const suggestions = step.searchSuggestions;
-  if (suggestions?.state === 'missing') {
-    const missing = el('p', 'field-note native-web-suggestions', NATIVE_WEB_SUGGESTIONS_MISSING);
-    missing.dataset['nativeWebSuggestions'] = 'missing';
-    item.append(missing);
-  } else if (suggestions?.state === 'provided') {
-    let shown: HTMLElement | null = null;
-    try {
-      shown = options.mountSearchSuggestions?.({ html: suggestions.html, runRecordId: options.runRecordId, stepIndex,
-        unitOrdinal: step.unitOrdinal, claimId: step.claimId, attemptIndex: step.attemptIndex }) ?? null;
-    } catch { shown = null; }
-    const holder = shown === null ? el('p', 'field-note native-web-suggestions', NATIVE_WEB_SUGGESTIONS_UNAVAILABLE) : el('div', 'native-web-suggestions');
-    holder.dataset['nativeWebSuggestions'] = shown === null ? 'unavailable' : 'provided';
-    if (shown !== null) holder.append(shown);
-    item.append(holder);
+  // Google's Search Suggestions are third-party markup: it is never read, parsed or put in the page here. Only whether the
+  // provider sent it is said.
+  if (step.searchSuggestions !== null) {
+    const state = step.searchSuggestions.state === 'provided' ? 'not-shown' : 'missing';
+    const line = el('p', 'field-note native-web-suggestions', state === 'missing' ? NATIVE_WEB_SUGGESTIONS_MISSING : NATIVE_WEB_SUGGESTIONS_NOT_SHOWN);
+    line.dataset['nativeWebSuggestions'] = state;
+    item.append(line);
   }
   return item;
 }
@@ -218,7 +215,7 @@ export function nativeWebReport(options: NativeWebReportOptions): { readonly nod
       for (const { step, index } of steps.slice(shown, shown + STEPS_PER_PAGE)) list.append(stepItem(step, index, options));
       shown = Math.min(steps.length, shown + STEPS_PER_PAGE);
       list.dataset['nativeWebStepsShown'] = String(shown);
-      more.textContent = `再看 ${Math.min(STEPS_PER_PAGE, steps.length - shown)} 部分（还有 ${steps.length - shown} 部分）`;
+      more.textContent = `再看 ${Math.min(STEPS_PER_PAGE, steps.length - shown)} 条（还有 ${steps.length - shown} 条）`;
       if (shown === steps.length) more.remove();
     };
     more.addEventListener('click', page);
@@ -242,8 +239,6 @@ export function nativeWebReport(options: NativeWebReportOptions): { readonly nod
       status.setAttribute('role', 'status');
       nodes.push(status);
     }
-    // What a press would start is said before the control that starts it.
-    if (offers.some((offer) => offer.to.source !== 'setup-required')) nodes.push(el('p', 'field-note native-web-switch-scope', NATIVE_WEB_SWITCH.scope));
     for (const offer of offers) nodes.push(offerControl(area, offers, offer));
     area.dataset['nativeWebSwitch'] = String(offers.length);
     area.replaceChildren(...nodes);
@@ -262,7 +257,8 @@ export function nativeWebReport(options: NativeWebReportOptions): { readonly nod
     const row = el('div', 'native-web-switch-offer');
     row.dataset['switchAbility'] = offer.ability;
     row.dataset['switchTo'] = offer.to.source;
-    if (offer.to.source === 'setup-required') {
+    const { starts } = offer;
+    if (offer.to.source === 'setup-required' || starts === null) {
       row.append(el('p', undefined, NATIVE_WEB_SWITCH.setup));
       if (switching!.openSearchSettings !== undefined) {
         const settings = el('button', 'quiet', NATIVE_WEB_SWITCH.openSettings);
@@ -273,7 +269,12 @@ export function nativeWebReport(options: NativeWebReportOptions): { readonly nod
       }
       return row;
     }
+    // What a press would start stands before the control that starts it: the whole task again, or one review category of it.
     const words = NATIVE_WEB_SWITCH[offer.ability];
+    row.dataset['switchScope'] = starts.categoryId === null ? 'whole-task' : 'category';
+    const plan = el('dl', 'native-web-switch-plan');
+    for (const [term, value] of nativeSwitchPlanRows(starts)) plan.append(el('dt', undefined, term), el('dd', undefined, value));
+    row.append(el('p', 'native-web-switch-scope', `${words.note}${starts.categoryId === null ? NATIVE_WEB_SWITCH.wholeTask : NATIVE_WEB_SWITCH.category}`), plan);
     const press = el('button', 'secondary', words.action);
     press.type = 'button';
     press.dataset['nativeWebAction'] = 'switch';
@@ -288,7 +289,7 @@ export function nativeWebReport(options: NativeWebReportOptions): { readonly nod
       // The offers are read again and shown; nothing is pressed for the editor.
       if (settled.outcome === 'stale') { void readOffers(area, NATIVE_WEB_SWITCH.stale); return; }
       if (settled.outcome === 'not-permitted') { drawOffers(area, others(), NATIVE_WEB_SWITCH.notPermitted); return; }
-      drawOffers(area, offers.map((entry) => entry === offer ? { ...offer, to: { source: 'setup-required' as const, backendId: settled.backendId } } : entry), null);
+      drawOffers(area, offers.map((entry) => entry === offer ? { ...offer, starts: null, to: { source: 'setup-required' as const, backendId: settled.backendId } } : entry), null);
     };
     const running = presses.get(key(offer.ability));
     if (started.has(key(offer.ability))) { press.disabled = true; status.textContent = NATIVE_WEB_SWITCH.started; }
@@ -311,7 +312,9 @@ export function nativeWebReport(options: NativeWebReportOptions): { readonly nod
       };
       void switching!.switchTo({ runRecordId, ability: offer.ability, digest: offer.digest, clientCommandId }).then(finish, () => finish({ outcome: 'failed' }));
     });
-    row.append(press, el('span', 'field-note', words.note), status);
+    const actions = el('div', 'button-row');
+    actions.append(press, status);
+    row.append(actions);
     return row;
   }
 

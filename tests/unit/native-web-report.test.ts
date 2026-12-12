@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nativeChargesLine } from '../../src/renderer/native-web-labels.js';
-import { nativeWebReport, type NativeWebReportOptions, type NativeWebSwitchOffer, type NativeWebSwitchResult, type NativeWebSwitching, type SearchSuggestionsMount } from '../../src/renderer/native-web-report.js';
+import { nativeWebReport, type NativeWebReportOptions, type NativeWebSwitchOffer, type NativeWebSwitchResult, type NativeWebSwitching } from '../../src/renderer/native-web-report.js';
 import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
 import { installMiniDom, miniDocument, type MiniElement } from '../support/mini-dom.js';
 import { expectNoTechnicalText } from '../support/technical-layer-scan.js';
@@ -38,7 +38,9 @@ function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: 
 const FAILED = report({ search: { source: 'model-native', state: 'failed' },
   unverified: [{ ability: 'search', reason: 'failed', retried: true, unitOrdinal: 2, claimId: null }],
   steps: [step({ states: { search: 'failed' }, failures: [{ ability: 'search', code: 'unavailable', address: null }] }), step({ states: { search: 'failed' }, retries: ['search'], attemptIndex: 2 })] });
-const OFFER: NativeWebSwitchOffer = { ability: 'search', to: { source: 'configured-backend', backendId: 'search-synthetic' }, digest: 'd'.repeat(64) };
+const CATEGORY = { task: 'review-run', categoryId: 'facts', scope: '当前章', units: 3, reference: '不带参考', send: '发送当前章正文', usage: '约 3 次模型调用' } as const;
+const WHOLE = { ...CATEGORY, task: 'writing', categoryId: null, scope: '全书', units: 12 } as const;
+const OFFER: NativeWebSwitchOffer = { ability: 'search', to: { source: 'configured-backend', backendId: 'search-synthetic' }, starts: CATEGORY, digest: 'd'.repeat(64) };
 function switching(offers: ReadonlyArray<NativeWebSwitchOffer>, answer: NativeWebSwitching['switchTo']) {
   return { inspect: vi.fn<NativeWebSwitching['inspect']>(async () => ({ offers })), switchTo: vi.fn<NativeWebSwitching['switchTo']>(answer), openSearchSettings: vi.fn(), onStarted: vi.fn() };
 }
@@ -98,9 +100,12 @@ describe('未能联网核实', () => {
     expect(stub.inspect).toHaveBeenCalledTimes(1);
     expect(stub.inspect).toHaveBeenCalledWith(`run-${run}`);
     const area = node.querySelector('[data-native-web-switch]')!;
-    // The scope of what a press starts stands before the control.
-    expect(area.children.map((child) => child.className)).toEqual(['field-note native-web-switch-scope', 'native-web-switch-offer']);
-    expect(area.textContent).toContain('改用后会新开一项任务，用同一个模型重新做；审阅任务只重做没有核实成的那一类。原来的任务和设置都不变。');
+    // What a press would start stands before the control: here one review category, with its plan as the service states it.
+    const offer = area.querySelector('.native-web-switch-offer')!;
+    expect(offer.dataset['switchScope']).toBe('category');
+    expect(offer.children.map((child) => child.className)).toEqual(['native-web-switch-scope', 'native-web-switch-plan', 'button-row']);
+    expect(offer.querySelector('.native-web-switch-scope')!.textContent).toBe('搜索改用已保存的检索服务。按下后会新开一项审阅任务，用同一个模型把这一类从头重做一遍，其他类别不重做。原来的任务和设置都不变。');
+    expect(offer.querySelector('.native-web-switch-plan')!.children.map((child) => child.textContent)).toEqual(['处理', '当前章（共 3 部分）', '参考', '不带参考', '发送', '发送当前章正文', '用量', '约 3 次模型调用']);
     expect(area.textContent).not.toContain('search-synthetic');
     expect(stub.switchTo).not.toHaveBeenCalled();
   });
@@ -120,7 +125,7 @@ describe('未能联网核实', () => {
     answer.resolve({ outcome: 'started', task: { kind: 'review-run', ref: 'task-1' } }); await flush();
     for (const drawn of [node, again.node]) {
       expect(drawn.querySelector('[data-native-web-action="switch"]')!.disabled).toBe(true);
-      expect(drawn.querySelector('.native-web-switch-offer .native-web-switch-status')!.textContent).toBe('已按你的决定新开任务，正在重新核实。');
+      expect(drawn.querySelector('.native-web-switch-offer .native-web-switch-status')!.textContent).toBe('已按你的决定新开任务。');
     }
     expect(stub.onStarted).toHaveBeenCalledTimes(1);
     const later = mount(FAILED, { switching: stub });
@@ -145,12 +150,17 @@ describe('未能联网核实', () => {
     expect(stub.switchTo.mock.calls[1]![0].clientCommandId).not.toBe(stub.switchTo.mock.calls[0]![0].clientCommandId);
   });
   it('withdraws a switch the service refuses and says nothing was sent', async () => {
-    const stub = switching([OFFER, { ability: 'read', to: { source: 'this-computer' }, digest: 'f'.repeat(64) }], async () => ({ outcome: 'not-permitted' }));
+    const stub = switching([OFFER, { ability: 'read', to: { source: 'this-computer' }, starts: WHOLE, digest: 'f'.repeat(64) }], async () => ({ outcome: 'not-permitted' }));
     const { node, view } = mount(FAILED, { switching: stub });
     view.opened(); await flush();
     node.querySelector('[data-switch-ability="search"] [data-native-web-action="switch"]')!.click(); await flush();
     expect(node.querySelector('[data-switch-ability="search"]')).toBeNull();
-    expect(node.querySelector('[data-switch-ability="read"] button')!.textContent).toBe('改由本机读取网页重新核实');
+    // A task that runs whole, a composite procedure included, says so: the press redoes all of it.
+    const whole = node.querySelector('[data-switch-ability="read"]')!;
+    expect(whole.dataset['switchScope']).toBe('whole-task');
+    expect(whole.querySelector('.native-web-switch-scope')!.textContent).toBe('读取网页改由本机打开。按下后会新开一项任务，用同一个模型把整项任务从头重做一遍，不只是没有核实成的部分。原来的任务和设置都不变。');
+    expect(whole.querySelector('dd')!.textContent).toBe('全书（共 12 部分）');
+    expect(whole.querySelector('button')!.textContent).toBe('改由本机读取网页重新做');
     expect(node.querySelector('[data-native-web-switch]')!.textContent).toContain('这次运行不能这样改用，没有新开任务，也没有发送任何内容。');
   });
   it('leads to settings instead of a switch when no search service is usable', async () => {
@@ -206,10 +216,15 @@ describe('each step’s sources, under the part of the work it answered', () => 
     expect(node.textContent).not.toContain('redirect.example.net');
     expect(open).not.toHaveBeenCalled();
   });
-  it('refuses an address that is no web page and names an unread page as unread', () => {
+  it.each(['file:///C:/synthetic.txt', 'http://museum.example.org/a', 'https://user:pw@museum.example.org/a', 'javascript:alert(1)'])('names a page at %s without a link or anything to copy', (url) => {
+    const { node } = mount(report({ steps: [step({ sources: [{ url, title: '合成来源', kind: 'page' }] })] }));
+    const source = node.querySelector('.native-web-source')!;
+    expect(source.textContent).toBe('合成来源 · 地址不是公开的网页地址，这里不提供链接');
+    expect(source.querySelectorAll('button, a, .source-link')).toHaveLength(0);
+  });
+  it('names a page the model could not read as unread and shows no provider code', () => {
     const { node } = mount(report({ read: { source: 'model-native', state: 'partly-failed' }, steps: [step({ states: { read: 'partly-failed' },
-      sources: [{ url: 'file:///C:/synthetic.txt', title: '本地文件', kind: 'page' }], failures: [{ ability: 'read', code: 'url_not_accessible', address: 'https://closed.example.org/a' }, { ability: 'search', code: 'unavailable', address: null }] })] }));
-    expect(node.querySelector('.source-link-refusal')!.textContent).toBe('这个地址不是网页地址，不能在浏览器中打开。');
+      failures: [{ ability: 'read', code: 'url_not_accessible', address: 'https://closed.example.org/a' }, { ability: 'search', code: 'unavailable', address: null }] })] }));
     expect(node.querySelectorAll('.native-web-unread').map((line) => line.textContent)).toEqual(['没能读取 closed.example.org：没有读到，不算已核实。']);
     expect(node.textContent).not.toMatch(/url_not_accessible|unavailable/u);
   });
@@ -219,7 +234,7 @@ describe('each step’s sources, under the part of the work it answered', () => 
     expect(node.querySelectorAll('[data-native-web-step]')).toHaveLength(30);
     expect(node.querySelector('[data-native-web-step]')!.dataset['nativeWebStep']).toBe('1');
     const more = node.querySelector('[data-native-web-action="more-steps"]')!;
-    expect(more.textContent).toBe('再看 5 部分（还有 5 部分）');
+    expect(more.textContent).toBe('再看 5 条（还有 5 条）');
     more.click();
     expect(node.querySelectorAll('[data-native-web-step]')).toHaveLength(35);
     expect(node.querySelector('[data-native-web-action="more-steps"]')).toBeNull();
@@ -228,27 +243,15 @@ describe('each step’s sources, under the part of the work it answered', () => 
 
 describe('Google’s Search Suggestions', () => {
   const HOSTILE = '<style>body{background:url(https://tracker.example.net/p)}</style><script>window.ai7.x()</script><a href="https://www.google.com/search?q=x" onclick="steal()">合成建议</a>';
-  const GROUNDED = report({ steps: [step({ searchSuggestions: { state: 'provided', html: HOSTILE } }), step({ unitOrdinal: 3, searchSuggestions: { state: 'missing' } })] });
-  it('hands the markup whole to the isolated display’s owner and never puts it in the page itself', () => {
-    const shown = miniDocument.createElement('div') as unknown as HTMLElement;
-    const mountSuggestions = vi.fn(() => shown);
-    const { node } = mount(GROUNDED, { mountSearchSuggestions: mountSuggestions });
-    expect(mountSuggestions).toHaveBeenCalledTimes(1);
-    expect(mountSuggestions).toHaveBeenCalledWith({ html: HOSTILE, runRecordId: `run-${run}`, stepIndex: 0, unitOrdinal: 2, claimId: null, attemptIndex: 1 });
-    const holder = node.querySelector('[data-native-web-suggestions="provided"]')!;
-    expect(holder.children).toEqual([shown]);
-    expect(holder.parentElement!.dataset['nativeWebStep']).toBe('0');
+  it('says whether the provider sent them and never puts their markup in the page', () => {
+    const { node } = mount(report({ steps: [step({ searchSuggestions: { state: 'provided', html: HOSTILE } }), step({ unitOrdinal: 3, searchSuggestions: { state: 'missing' } }), step({ unitOrdinal: 4, sources: [PAGE] })] }));
+    const lines = node.querySelectorAll('[data-native-web-suggestions]');
+    expect(lines.map((line) => [line.parentElement!.dataset['nativeWebStep'], line.dataset['nativeWebSuggestions'], line.textContent])).toEqual([
+      ['0', 'not-shown', '这部分回答依据了 Google 搜索。Google 随回答提供了搜索建议，这里没有显示它们。'],
+      ['1', 'missing', '这部分回答依据了 Google 搜索，服务商没有随回答提供搜索建议。']]);
     expect(node.textContent).not.toMatch(/<|tracker\.example\.net|合成建议|google\.com/u);
-    expect(node.querySelectorAll('script, style, a, iframe')).toHaveLength(0);
+    expect(node.querySelectorAll('script, style, a, iframe, img, form')).toHaveLength(0);
   });
-  const cannotShow: ReadonlyArray<readonly [string, SearchSuggestionsMount | undefined]> = [['no owner is there', undefined], ['the owner cannot show them', () => null], ['the owner fails', () => { throw new Error('refused'); }]];
-  it.each(cannotShow)(
-    'says the suggestions cannot be shown when %s, and says so when none was sent', (_name, mountSuggestions) => {
-      const { node } = mount(GROUNDED, mountSuggestions === undefined ? {} : { mountSearchSuggestions: mountSuggestions });
-      expect(node.querySelector('[data-native-web-suggestions="unavailable"]')!.textContent).toBe('这部分回答依据了 Google 搜索。Google 随回答提供了搜索建议，这个版本还不能显示它们。');
-      expect(node.querySelector('[data-native-web-suggestions="missing"]')!.textContent).toBe('这部分回答依据了 Google 搜索，服务商没有随回答提供搜索建议。');
-      expect(node.textContent).not.toMatch(/<|tracker\.example\.net|合成建议/u);
-    });
 });
 
 describe('the developer layer', () => {
