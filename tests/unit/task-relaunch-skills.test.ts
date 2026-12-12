@@ -101,6 +101,15 @@ function mount(relaunch: Recipe, overrides: Record<string, unknown> = {}, settle
   };
 }
 const choice = (skillId: string): string => `[data-task-skill-choice="${skillId}"]`;
+const HELD = '尚未开始，这项任务也没有取消。请先确认「取消任务」，查看计划后再开始。';
+const SKILLS_CANCEL_FIRST = '要先取消这项任务，才能核对本次任务的技能；取消后，这些技能仍可能不能使用。';
+/** The service's rule for a recipe that carries finished work (#1680): no plan while the source still runs, the real one afterwards. */
+function carriedPreview(cancel: () => { mock: { calls: unknown[] } }) {
+  return vi.fn(async ({ launch }: { launch: { operation: string; input: Launched } }) => {
+    if (cancel().mock.calls.length === 0) throw Object.freeze({ code: RELAUNCH_PREVIEW_CANCEL_REQUIRED, message: '先取消这项任务，才能查看重新开始后的计划。' });
+    return { ...SHOWN, ...(launch.input.skills === undefined ? {} : { skills: skillsUnder(launch.operation, launch.input) }) };
+  });
+}
 
 describe('重新开始… with the Skills of one task (#1772 K6)', () => {
   it('offers what this Book has enabled now on a 审阅 relaunch, and sends the plan and the start the same choice', async () => {
@@ -221,19 +230,79 @@ describe('重新开始… with the Skills of one task (#1772 K6)', () => {
     expect(api.previewTaskLaunch.mock.calls.at(-1)![0].launch).toEqual({ operation: 'launchBaselineAnalysis', input: launched });
   });
 
-  it('keeps the recipe\'s own order when its plan can be read only after the cancellation, with the exclusion still sent', async () => {
-    const automatic = await kept('checks/citations', 'automatic');
-    const previewTaskLaunch = vi.fn(async () => { throw Object.freeze({ code: RELAUNCH_PREVIEW_CANCEL_REQUIRED, message: '先取消这项任务，才能查看重新开始后的计划。' }); });
-    const { api, calls, one, ready, choose, start } = mount(analysisRecipe(true), { previewTaskLaunch });
+  it('cancels nothing from a start whose Skills can be checked only after the cancellation: it offers 取消任务 with the reason, then the plan', async () => {
+    const manual = await kept('checks/proofread', 'manual');
+    const { api, calls, host, one, ready, choose, start, refusal } = mount(analysisRecipe(true), { previewTaskLaunch: carriedPreview(() => api.cancelBaselineAnalysisRun) });
     await ready();
-    choose(choice(automatic.skillId), 'skip');
+    choose(choice(manual.skillId), 'use');
+    start();
+    await vi.waitFor(() => expect(refusal()).toBe(HELD));
+    expect(one('[data-task-relaunch-cancel-first]').hidden).toBe(false);
+    expect(one('[data-task-relaunch-cancel-first] p').textContent).toBe(SKILLS_CANCEL_FIRST);
+    expect([api.cancelBaselineAnalysisRun.mock.calls, api.launchBaselineAnalysis.mock.calls, calls.onStale.mock.calls]).toEqual([[], [], []]);
+    expect([one(choice(manual.skillId)).value, one('[data-task-drawer-control="launch"]').disabled]).toEqual(['use', false]);
+    // Pressed again without the step: the same answer, and still nothing is cancelled.
+    start();
+    await vi.waitFor(() => expect(api.previewTaskLaunch).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(one('[data-task-drawer-control="launch"]').disabled).toBe(false));
+    expect([api.cancelBaselineAnalysisRun.mock.calls, api.launchBaselineAnalysis.mock.calls]).toEqual([[], []]);
+
+    // The Skill is stopped in the library meanwhile. The editor, told why, cancels: the plan is read and says the refusal.
+    await bridge.skillLibrary<'withdraw'>({ action: 'withdraw', skillId: manual.skillId });
+    one('[data-task-drawer-control="relaunch-cancel-first"]').click();
+    await vi.waitFor(() => expect(one('[data-task-skills-preview]').dataset['taskSkillsPreview']).toBe('problem'));
+    expect(api.cancelBaselineAnalysisRun).toHaveBeenCalledExactlyOnceWith({ taskIntentId: SOURCE.ref });
+    expect(calls.setStatus).toHaveBeenCalledWith('已取消这项任务，可以查看重新开始后的计划。', 'success');
+    expect(host.textContent).toContain('这个 Skill 已停用。');
+    expect(one('[data-task-relaunch-cancel-first]').hidden).toBe(true);
+    // A refused plan starts nothing and leaves the choice as the editor made it.
+    expect([api.launchBaselineAnalysis.mock.calls, calls.openRun.mock.calls, one(choice(manual.skillId)).value]).toEqual([[], [], 'use']);
+    expect(api.previewTaskLaunch.mock.calls.at(-1)![0].launch.input).toMatchObject({ redoOf: SOURCE.runRecordId, skills: { requestedSkillIds: [manual.skillId], excludedSkillIds: [] } });
+
+    // The choice taken back, the start goes ahead: one cancellation in all, the finished work still carried.
+    choose(choice(manual.skillId), '');
     start();
     await vi.waitFor(() => expect(calls.openRun).toHaveBeenCalledOnce());
-    expect(previewTaskLaunch).toHaveBeenCalledOnce();
     expect(api.cancelBaselineAnalysisRun).toHaveBeenCalledOnce();
-    expect(api.launchBaselineAnalysis.mock.calls[0]![0]).toMatchObject({ redoOf: SOURCE.runRecordId, skills: { requestedSkillIds: [], excludedSkillIds: [automatic.skillId] } });
-    // The editor did not ask to see a plan: no 取消任务 step is raised for the question the start asked for itself.
-    expect(one('[data-task-relaunch-cancel-first]').hidden).toBe(true);
+    expect(api.launchBaselineAnalysis.mock.calls[0]![0]).toMatchObject({ redoOf: SOURCE.runRecordId, skills: { requestedSkillIds: [], excludedSkillIds: [] } });
+  });
+
+  it('leaves the Task running when that step is not taken, and starts as before where there is no Skill to choose', async () => {
+    const automatic = await kept('checks/citations', 'automatic');
+    // 审阅's own form takes the same route: held at the start, nothing sent while the form is left alone or closed.
+    const left = mount(reviewRecipe(true), { previewTaskLaunch: carriedPreview(() => left.api.cancelReviewRun) });
+    await left.ready();
+    left.choose(choice(automatic.skillId), 'skip');
+    left.start();
+    await vi.waitFor(() => expect(left.refusal()).toBe(HELD));
+    expect(left.one('[data-task-relaunch-cancel-first] p').textContent).toBe(SKILLS_CANCEL_FIRST);
+    await new Promise((resolve) => { setImmediate(resolve); });
+    left.mounted.bar.dispose();
+    await new Promise((resolve) => { setImmediate(resolve); });
+    expect([left.api.cancelReviewRun.mock.calls, left.api.launchReviewRun.mock.calls, left.calls.openRun.mock.calls]).toEqual([[], [], []]);
+    expect(left.one(choice(automatic.skillId)).value).toBe('skip');
+
+    // The step taken and then the form closed before the plan: the cancellation the editor asked for, and no new Task.
+    const closed = mount(analysisRecipe(true), { previewTaskLaunch: carriedPreview(() => closed.api.cancelBaselineAnalysisRun) });
+    await closed.ready();
+    closed.start();
+    await vi.waitFor(() => expect(closed.refusal()).toBe(HELD));
+    closed.one('[data-task-drawer-control="relaunch-cancel-first"]').click();
+    closed.mounted.bar.dispose();
+    await vi.waitFor(() => expect(closed.api.cancelBaselineAnalysisRun).toHaveBeenCalledOnce());
+    await new Promise((resolve) => { setImmediate(resolve); });
+    expect([closed.api.launchBaselineAnalysis.mock.calls, closed.calls.openRun.mock.calls, closed.api.previewTaskLaunch.mock.calls.length]).toEqual([[], [], 1]);
+
+    // No Skill is enabled for this Book: nothing about Skills is asked, and 开始 cancels and starts in the recipe's own order (#1680).
+    await bridge.skillLibrary<'withdraw'>({ action: 'withdraw', skillId: automatic.skillId });
+    const plain = mount(analysisRecipe(true), { previewTaskLaunch: carriedPreview(() => plain.api.cancelBaselineAnalysisRun) });
+    await plain.ready('none');
+    plain.start();
+    await vi.waitFor(() => expect(plain.calls.openRun).toHaveBeenCalledOnce());
+    expect(plain.api.previewTaskLaunch).not.toHaveBeenCalled();
+    expect(plain.api.cancelBaselineAnalysisRun.mock.invocationCallOrder[0]!).toBeLessThan(plain.api.launchBaselineAnalysis.mock.invocationCallOrder[0]!);
+    expect(Object.keys(plain.api.launchBaselineAnalysis.mock.calls[0]![0])).not.toContain('skills');
+    expect(plain.one('[data-task-relaunch-cancel-first]').hidden).toBe(true);
   });
 
   it('cancels and starts nothing when the form is closed, or its source moved, while the plan is being asked', async () => {

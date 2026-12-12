@@ -16,7 +16,8 @@ import type { RuntimeExecutionConfig } from '../shared/runtime-execution-config.
  * Issue #1772 (K6): a new 分析 or 审阅 started here offers the Skills this Book has enabled now, exactly as a fresh start does (the
  * shared launch bar for 分析, the same field below for 审阅). Nothing of the stopped Task's own choice is read or carried: each Skill
  * follows its current setting unless the editor names or turns it off for this one new Task. The plan preview and the start send the
- * same choice, and a start that names Skills asks the plan before it sends the cancellation the recipe needs.
+ * same choice, and a start that names Skills asks the plan before it sends the cancellation the recipe needs. Where that plan can be
+ * read only after the cancellation, the start cancels nothing: it raises the same 取消任务 step with the reason, and waits for it.
  */
 export const RELAUNCH_PREVIEW_CANCEL_REQUIRED = 'TASK_RELAUNCH_PREVIEW_CANCEL_REQUIRED';
 export const RELAUNCH_STALE = 'TASK_RELAUNCH_STALE';
@@ -24,6 +25,8 @@ export const TASK_RELAUNCH_START = '开始';
 export const TASK_RELAUNCH_KEPT_HEADING = '重新开始后';
 export const TASK_RELAUNCH_CANCEL_FIRST = '取消任务';
 export const TASK_RELAUNCH_CANCELLED = '已取消这项任务，可以查看重新开始后的计划。';
+export const TASK_RELAUNCH_SKILLS_CANCEL_FIRST = '要先取消这项任务，才能核对本次任务的技能；取消后，这些技能仍可能不能使用。';
+export const TASK_RELAUNCH_SKILLS_HELD = '尚未开始，这项任务也没有取消。请先确认「取消任务」，查看计划后再开始。';
 
 export type RelaunchApi = LaunchBarApi & Pick<RendererApi, 'launchReviewRun' | 'cancelReviewRun' | 'cancelBaselineAnalysisRun' | 'cancelWaitingBaselineAnalysis' | 'cancelWaitingTask' | 'controlTaskRun' | 'inspectTaskPlan'>;
 
@@ -110,14 +113,17 @@ export function mountRelaunch(options: MountRelaunchOptions): Relaunch {
   /**
    * Before the recipe's cancellation is sent for a start that names Skills: the plan is asked what this exact request comes to. A
    * choice the service refuses, a source that moved or a plan that cannot be read stops here, with the stopped Task as it was. A
-   * recipe that carries finished work is previewed only after its cancellation; there the start itself answers for the Skills.
+   * recipe that carries finished work is previewed only after its cancellation: the Skills cannot be checked while the Task runs,
+   * so this start stops too and raises the 取消任务 step with that reason. Only that step, pressed by the editor, cancels and reads
+   * the plan; a start pressed after it answers for the Skills itself.
    */
   const skillsProceed = async (launch: TaskLaunchPreviewInput['launch']): Promise<void> => {
     if (relaunch.cancelsFirst === null || cancelAccepted || !('skills' in launch.input) || launch.input.skills === undefined) return;
     let shown: Awaited<ReturnType<RelaunchApi['previewTaskLaunch']>>;
     try { shown = await api.previewTaskLaunch({ launch }); } catch (error) {
-      if (options.errorCode(error) === RELAUNCH_PREVIEW_CANCEL_REQUIRED) return;
-      throw error;
+      if (options.errorCode(error) !== RELAUNCH_PREVIEW_CANCEL_REQUIRED) throw error;
+      if (!disposed) { firstWhy.textContent = TASK_RELAUNCH_SKILLS_CANCEL_FIRST; first.hidden = false; }
+      throw new Error(TASK_RELAUNCH_SKILLS_HELD);
     }
     const problem = shown.skills?.problem ?? null;
     if (problem !== null) throw Object.assign(new Error(problem.message), { code: problem.code });
