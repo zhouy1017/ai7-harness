@@ -1228,6 +1228,10 @@ describe('ordinary production over exact sample1 with a stub transport (Issue #8
       if (Object.hasOwn(STRUCTURED_FLASH_TASKS, rule.taskKinds[0]!)) {
         const kind = rule.taskKinds[0] as keyof typeof STRUCTURED_FLASH_TASKS;
         expect(rule.outboundDataCategories).toEqual([STRUCTURED_FLASH_TASKS[kind].productionCategory]);
+      } else if (rule.taskKinds.includes('review-finding-dialogue')) {
+        expect(rule.taskKinds).toEqual(['review-finding-dialogue']);
+        expect(rule.modelRole).toBe('Main Editorial Role');
+        expect(rule.outboundDataCategories).toEqual(['editor-selected-manuscript-excerpt']);
       } else if (rule.taskKinds.includes('editorial-review/run-synthesis')) {
         expect(rule.outboundDataCategories).toEqual(expect.arrayContaining(['unpublished-metadata', 'unpublished-excerpts', 'book-metadata-and-synopsis']));
         expect(rule.outboundDataCategories).not.toContain('unpublished-full-content');
