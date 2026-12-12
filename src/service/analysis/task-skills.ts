@@ -28,7 +28,7 @@ export function taskSkillsPermitted(kind: string, scope: LaunchPolicyProjection[
 
 /** The stock 错别字与规范用语 review of a whole book hands each unit to a child session, and a child is given no Skill (#1785). */
 const usesSubtasks = (plan: Readonly<Record<string, unknown>>): boolean => plan.compositionVersion === 3 || plan.compositionVersion === 4;
-export const SUBTASKS_TAKE_NO_SKILLS = '检查整本书的“错别字与规范用语”时，会逐段交给子任务完成，不能使用 Skill。其他审阅类别可以使用。';
+export const WHOLE_BOOK_TYPOS_TAKES_NONE = '整书检查“错别字与规范用语”时不使用技能。';
 
 /** The tools a frozen plan gives its task; null for a plan that no task with a Skill can run under. */
 function planTools(plan: Readonly<Record<string, unknown>>): readonly string[] | null {
@@ -183,7 +183,7 @@ export function previewTaskSkills(db: DatabaseSync, bookId: string, planned: rea
     }
   };
   attempt(() => requireSkill(requestedOf(choices).size === 0 || planned.some((part) => plannedTaskTakesSkills(part, launch)), 'SKILL_TASK_NOT_AUTHORIZED',
-    planned.some(({ envelope }) => isRecord(envelope) && usesSubtasks(envelope)) ? SUBTASKS_TAKE_NO_SKILLS : '本次任务不能使用技能。'));
+    planned.some(({ envelope }) => isRecord(envelope) && usesSubtasks(envelope)) ? `${WHOLE_BOOK_TYPOS_TAKES_NONE}请去掉所选技能，或加选其他类别。` : '本次任务不能使用技能。'));
   for (const part of planned) {
     const { categoryId, kind, goal, envelope } = part;
     if (!plannedTaskTakesSkills(part, launch)) { tasks.push({ categoryId, usable: false, selected: [], characters: 0 }); continue; }

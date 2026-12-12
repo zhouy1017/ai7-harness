@@ -150,10 +150,10 @@ it('says before the launch that the whole-book typo review takes no Skill, and r
   configure();
   const skillId = await install('plain');
   const typos = 'typos-and-usage';
-  expect(await options(typos)).toMatchObject({ available: true, message: expect.stringContaining('子任务'), skills: [{ skillId }] });
+  expect(await options(typos)).toMatchObject({ available: true, message: '整书检查“错别字与规范用语”时不使用技能。其他已选类别可按预览使用。', skills: [{ skillId }] });
   const before = tasks();
   const preview = (categoryIds: readonly string[]) => store.previewTaskLaunch({ bookId: book.bookId, launch: { operation: 'launchReviewRun', input: review(choose([skillId]), categoryIds) } } as never, capture.policy).skills!;
-  expect(preview([typos])).toMatchObject({ problem: { code: 'SKILL_TASK_NOT_AUTHORIZED', message: expect.stringContaining('子任务') }, tasks: [{ categoryId: typos, usable: false }, {}] });
+  expect(preview([typos])).toMatchObject({ problem: { code: 'SKILL_TASK_NOT_AUTHORIZED', message: '整书检查“错别字与规范用语”时不使用技能。请去掉所选技能，或加选其他类别。' }, tasks: [{ categoryId: typos, usable: false }, {}] });
   expect(codeOf(() => store.launchReviewRun({ bookId: book.bookId, ...review(choose([skillId]), [typos]) } as never, capture.policy))).toBe('SKILL_TASK_NOT_AUTHORIZED');
   expect(tasks()).toEqual(before);
   // Beside a category that does take it, only that one is given the Skill.

@@ -4,7 +4,7 @@ import type {
 } from '../../shared/protocol/skill-library.js';
 import { BASELINE_ANALYSIS_KIND, reviewCategoryKindId, type ImportedSkillRevisionProjection } from '../../shared/protocol.js';
 import type { LaunchBinding } from '../analysis/baseline-analysis-types.js';
-import { previewTaskSkills, SUBTASKS_TAKE_NO_SKILLS, TASK_SKILL_LIMIT, taskSkillsPermitted, type PlannedSkillTask } from '../analysis/task-skills.js';
+import { previewTaskSkills, TASK_SKILL_LIMIT, taskSkillsPermitted, WHOLE_BOOK_TYPOS_TAKES_NONE, type PlannedSkillTask } from '../analysis/task-skills.js';
 import { ImportedSkillExecution, type SkillUsePreview } from '../imported-skill-execution.js';
 import { ImportedSkills, requireSkill } from '../imported-skills.js';
 import type { GitHubSkillReader } from '../skill-github/index.js';
@@ -179,7 +179,7 @@ export class SkillLibrary {
     });
     // Which plan this category gets depends on the rest of the launch, so it is said here and settled by the launch preview.
     const subtasks = launch.policy?.providerProcessing.subAgents !== undefined && kinds.some((kind) => kind === reviewCategoryKindId('typos-and-usage'));
-    return { available: true, message: subtasks ? SUBTASKS_TAKE_NO_SKILLS : null, skills: skills.slice(0, 64), limit: TASK_SKILL_LIMIT };
+    return { available: true, message: subtasks ? `${WHOLE_BOOK_TYPOS_TAKES_NONE}其他已选类别可按预览使用。` : null, skills: skills.slice(0, 64), limit: TASK_SKILL_LIMIT };
   }
 
   /** The `skills` of a launch preview (`previewTaskLaunch`), over the plan it shows. */

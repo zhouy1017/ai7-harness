@@ -1210,7 +1210,7 @@ export async function importSkillPackage(host: CapturedProcedureStoreHost, input
 
 /** The Skill library (#1772) inside the store's own boundary: open, and with every refusal in the store's error. */
 export function skillLibraryHost(host: CapturedProcedureStoreHost, launch: SkillLibraryHost['launch']): SkillLibraryHost {
-  return { get authority() { return host.authority; }, launch, call: (operation) => procedureCall(host, operation) };
+  return { get authority() { return host.authority; }, launch, call: (operation) => { host.assertAvailable(); return procedureCall(host, operation); } };
 }
 
 export function inspectImportedSkills(host: CapturedProcedureStoreHost, revisionId: string | null, before: string | null): ImportedSkillsProjection {
