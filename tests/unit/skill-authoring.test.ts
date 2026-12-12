@@ -142,7 +142,8 @@ it('retires across restart, withdraws pinned use, blocks regrant, rollback, upda
   expect(() => author.updates.rollback(skillId, base.revisionId)).toThrow();
   expect(() => author.updates.keep(skillId, external('new'), randomUUID())).toThrow();
   expect(() => author.skills.keep(external())).toThrow();
-  expect(() => use.optIn({ ...use.preview(skillId), ...grant })).toThrow('SKILL_RETIRED');
+  expect(() => use.preview(skillId)).toThrow(expect.objectContaining({ code: 'SKILL_RETIRED' }));
+  expect(() => use.optIn({ ...shown.current, ...grant })).toThrow(expect.objectContaining({ code: 'SKILL_RETIRED' }));
 });
 
 it.each(['../escape.md', 'C:/x.txt', 'NUL.txt', 'run.js', 'run.key.txt', 'STYLE.md'])('refuses unsafe or duplicate member %s', path => {

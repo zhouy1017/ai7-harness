@@ -60,7 +60,7 @@ function terms(query: string): string[] {
 /** Bounded summary search. Only current grants in this task's scope can appear. */
 function rankedSkills(use: ImportedSkillExecution, taskId: string, query: string) {
   const keywords = terms(query.slice(0, 512));
-  const rows = use.db.prepare("SELECT skill_id FROM imported_skill_execution_events e WHERE action='grant' AND mode='automatic' " +
+  const rows = use.db.prepare("SELECT skill_id FROM imported_skill_execution_events e WHERE action='grant' AND mode='automatic' AND NOT EXISTS (SELECT 1 FROM imported_skill_retirements r WHERE r.skill_id=e.skill_id) " +
     "AND sequence=(SELECT max(sequence) FROM imported_skill_execution_events WHERE skill_id=e.skill_id) ORDER BY recorded_at DESC, skill_id LIMIT 64").all();
   return rows.flatMap((row) => {
     const skillId = String(row.skill_id);
@@ -221,7 +221,7 @@ export function openTaskSkills(db: DatabaseSync, facts: Pick<ExecutionPlanFacts,
   const read = () => compose(use, frozen.selected);
   const loaded = read();
   requireSkill(loaded.digest === frozen.digest, 'SKILL_REVALIDATION_REQUIRED', '技能内容或可用条件已变化，请重新确认。');
-  const summaries = frozen.candidates.map((pin) => {
+  const summaries = frozen.candidates.filter(pin => use.skills.isLive(pin.skillId)).map((pin) => {
     const revision = use.skills.revision(pin.revisionId);
     const name = revision.name.toLowerCase();
     return { pin, name };

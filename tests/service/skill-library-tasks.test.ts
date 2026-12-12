@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { driveLaunchedLedgerRun, ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
 import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
@@ -208,4 +208,46 @@ it('sends nothing for a category whose Skill was withdrawn or updated between th
     expect(capture.wireRequests, change).toEqual([]);
     expect(JSON.stringify(store.inspectReviewWorkspace(book.bookId, reviewRunId).run!.categories[0]), change).toMatch(/Skill|技能/u);
   }
+});
+
+it('rechecks a selected Skill when a waiting baseline request gets its permit', async () => {
+  configure();
+  const skillId = await install('plain');
+  const acquire = governor.acquire.bind(governor);
+  const queued = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  vi.spyOn(governor, 'acquire').mockImplementationOnce(async (producer, signal) => {
+    queued.resolve();
+    await resume.promise;
+    return acquire(producer, signal);
+  });
+  driveLaunchedLedgerRun(capture.owner, store.launchBaselineAnalysis({ bookId: book.bookId, ...baseline(choose([skillId])) }, capture.policy));
+  try {
+    await queued.promise;
+    await api<'withdraw'>({ action: 'withdraw', skillId });
+  } finally { resume.resolve(); }
+  await capture.owner.whenIdle();
+  expect(capture.wireRequests).toEqual([]);
+});
+
+it('withdraws an authored Skill between review admission and dispatch without sending a request', async () => {
+  configure();
+  const { draftId, version } = await api<'draft-start'>({ action: 'draft-start', entries: [
+    { path: 'SKILL.md', text: '---\nname: synthetic-local\ndescription: Synthetic review.\n---\nLocal review instruction.' },
+  ] });
+  const grant = { mode: 'manual', scope: { kind: 'books', bookIds: [book.bookId] }, acceptedOmissions: [] } as const;
+  const preview = await api<'draft-preview'>({ action: 'draft-preview', draftId, version, grant });
+  if ('status' in preview) throw Error(preview.message);
+  const saved = await api<'draft-confirm'>({ action: 'draft-confirm', draftId, version, grant, reviewDigest: preview.reviewDigest });
+  if (saved.status !== 'confirmed') throw Error(saved.message);
+  const { skillId } = saved;
+  expect((await options(CATEGORY)).skills.map(skill => skill.skillId)).toEqual([skillId]);
+  const { reviewRunId } = store.launchReviewRun({ bookId: book.bookId, ...review(choose([skillId])) } as never, capture.policy).projection.run!;
+  const { reviewDigest } = await api<'retire-preview'>({ action: 'retire-preview', skillId });
+  expect(await api<'retire-confirm'>({ action: 'retire-confirm', skillId, reviewDigest })).toEqual({ status: 'retired' });
+  expect((await options(CATEGORY)).skills).toEqual([]);
+  await driver!.drive(reviewRunId);
+  await capture.owner.whenIdle();
+  expect(capture.wireRequests).toEqual([]);
+  expect(JSON.stringify(store.inspectReviewWorkspace(book.bookId, reviewRunId).run!.categories[0])).toMatch(/Skill|技能/u);
 });

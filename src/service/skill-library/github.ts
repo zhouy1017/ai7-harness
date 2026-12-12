@@ -68,6 +68,7 @@ export class GitHubSkillInstallations {
   /** A Skill's own directory on the default branch as it is now. Which branch it was first installed from is not recorded. */
   async checkUpdate(skillId: string, signal: AbortSignal): GitHubStep<GitHubSkillPreviews | GitHubSkillProblem> {
     const { skills } = this.#installer;
+    skills.requireLive(skillId);
     const { origin } = skills.snapshot(skills.revision(skills.currentRevisionId(skillId)).snapshotId);
     requireSkill(origin !== null, 'SKILL_NOT_FROM_GITHUB', '这个 Skill 不是从 GitHub 安装的。请用文件检查更新。');
     const { repository, directory } = origin;
@@ -119,6 +120,7 @@ export class GitHubSkillInstallations {
     const chosen = input.items.map((item) => {
       const shown = this.#shown.get(item.previewId);
       requireSkill(shown !== undefined && shown.view.reviewDigest === item.reviewDigest, 'SKILL_GITHUB_PREVIEW_GONE', '请重新查看要安装的内容，再确认。');
+      if (shown.view.skillId !== null) this.#installer.skills.requireLive(shown.view.skillId);
       const { name, installable, canOptIn, relation, message } = shown.view;
       requireSkill(installable, 'SKILL_NOT_INSTALLABLE', `「${name}」${message}`);
       requireSkill(item.use === null || canOptIn, 'SKILL_USE_NOT_OFFERED', relation === 'update'

@@ -16,8 +16,31 @@ const acceptedOmissions = z.array(text(96 * 1024)).max(4096);
 const use = z.object({ mode, scope, acceptedOmissions }).strict();
 const categoryIds = z.array(z.string().min(1).max(80)).min(1).max(32);
 
+const version = z.number().int().positive();
+const key = { draftId: uuid, version };
+const entries = z.array(z.object({
+  path: path.refine(value => !/[\\:\x00-\x1f]/u.test(value) && value.split('/').every(part => part && part !== '.' && part !== '..')),
+  text: text(96 * 1024),
+}).strict()).min(1).max(32);
+const source = z.object({ kind: z.enum(['copy', 'edit']), revisionId: uuid }).strict();
+
 export const skillLibraryInput = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('list'), filter: z.enum(['all', 'in-use', 'not-in-use', 'needs-review', 'unusable']).optional(), query: text(200).optional(), bookId: uuid.optional(), before: uuid.optional() }).strict(),
+  z.object({ action: z.literal('draft-list'), query: text(200).optional() }).strict(),
+  z.object({ action: z.literal('draft-start'), source: source.optional(), entries: entries.optional() }).strict()
+    .refine(input => (input.source === undefined) !== (input.entries === undefined)),
+  z.object({ action: z.literal('draft-view'), ...key }).strict(),
+  z.object({ action: z.literal('draft-compare'), ...key, earlierVersion: version }).strict(),
+  z.object({ action: z.literal('draft-revise'), ...key, change: z.enum(['translate', 'revise']), entries }).strict(),
+  z.object({ action: z.literal('draft-restore'), ...key, earlierVersion: version }).strict(),
+  z.object({ action: z.literal('draft-discard'), ...key }).strict(),
+  z.object({ action: z.literal('draft-preview'), ...key, grant: use.nullable() }).strict(),
+  z.object({ action: z.literal('draft-confirm'), ...key, grant: use.nullable(), reviewDigest: digest }).strict(),
+  z.object({ action: z.literal('update-preview'), candidateId: uuid }).strict(),
+  z.object({ action: z.literal('update-resolve'), candidateId: uuid, reviewDigest: digest, acceptItems: acceptedOmissions,
+    resolutions: z.array(z.object({ path, choice: z.enum(['local', 'upstream']) }).strict()).max(96) }).strict(),
+  z.object({ action: z.literal('retire-preview'), skillId: uuid }).strict(),
+  z.object({ action: z.literal('retire-confirm'), skillId: uuid, reviewDigest: digest }).strict(),
+  z.object({ action: z.literal('list'), collection: z.enum(['all', 'built-in', 'local', 'external']).optional(), filter: z.enum(['all', 'in-use', 'not-in-use', 'needs-review', 'unusable']).optional(), query: text(200).optional(), bookId: uuid.optional(), before: uuid.optional() }).strict(),
   z.object({ action: z.literal('inspect'), skillId: uuid }).strict(),
   z.object({ action: z.literal('read'), skillId: uuid, path }).strict(),
   z.object({ action: z.literal('opt-in'), skillId: uuid, revisionId: uuid, reviewDigest: digest, mode, scope, acceptedOmissions }).strict(),
