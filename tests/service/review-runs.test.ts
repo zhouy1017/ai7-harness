@@ -1,3 +1,5 @@
+import { canonicalRecord } from '../../src/service/analysis/canonical.js';
+import { readLearningMaterialEvent } from '../../src/service/learning/material-events.js';
 import { seedModelEfforts } from '../support/model-effort-catalogue.js';
 import { frozenReviewOptions, frozenReviewUnits, frozenReviewCeiling } from '../support/review-launch-inputs.js';
 import { sample1SynthesisAnswer } from '../support/review-synthesis-answer.js';
@@ -2986,6 +2988,143 @@ describe('house preference review consumption (#911)', () => {
   }, 300_000);
 });
 
+
+function learnedCard({ reviewRunId, findingId }: { reviewRunId: string; findingId: string }) {
+  const key = canonicalRecord({ kind: 'review-finding', reviewRunId, findingId }).digest;
+  return withDatabase(db => readLearningMaterialEvent(db, key)?.version);
+}
+
+async function pendingSuggestion(session: Session, book: Book) {
+  const run = await authorizeAndDrive(session, book, prepare(session, book, [TYPOS], WHOLE));
+  const finding = run.findings.find(f => f.status === 'pending' && f.replacement !== null && f.markId !== null)!;
+  return { card: { reviewRunId: run.reviewRunId, findingId: finding.findingId }, markId: finding.markId!, blockId: finding.blockId, fromGrapheme: finding.fromGrapheme };
+}
+
+async function askCard(session: Session, card: { reviewRunId: string; findingId: string }) {
+  const reply = await session.store.findingDialogue.follow({ ...card, question: '请说明', basedOnRevisionId: null, clientCommandId: randomUUID() },
+    async (binding, _message, beforeSend) => {
+      beforeSend();
+      return { kind: 'answered', binding: { kindId: 'review-finding-dialogue', promptContractDigest: 'a'.repeat(64),
+        route: binding.route, model: binding.model, operationalScope: 'ordinary-production', policyRuleId: 'ordinary-production-review-finding-dialogue', fixtureSha256: null },
+        text: JSON.stringify({ answer: '合成说明', revision: null }) };
+    });
+  return { kind: 'turn', turnId: reply.turns[0]!.turnId } as const;
+}
+
+it('keeps both cards on a shared mark through withdrawal, original Apply and undo (#1768)', async () => {
+  await withCapturedReviewBook(async (session, book) => {
+    const first = await pendingSuggestion(session, book);
+    const { card, markId } = await pendingSuggestion(session, book);
+    expect(markId).toBe(first.markId);
+    expect(card.reviewRunId).not.toBe(first.card.reviewRunId);
+    const { store } = session;
+    const targets = [await askCard(session, first.card), await askCard(session, card)];
+    const cards = [first.card, card];
+    cards.forEach((entry, i) => store.findingDialogue.remember({ ...entry, target: targets[i]! }));
+    const decisions = () => cards.map(entry => learnedCard(entry)!.finalDecision);
+    for (const disposition of ['rejected', 'withdrawn'] as const) {
+      store.recordChangeSuggestionDecision({ ...binding(session, book), markId, disposition, clientDecisionId: randomUUID(), editedText: null, reason: null });
+      expect(decisions().map(d => d?.kind ?? null)).toEqual(Array(2).fill(disposition === 'withdrawn' ? null : 'rejected'));
+    }
+    const adopted = store.findingDialogue.adopt({ ...card, revisionId: null, clientCommandId: randomUUID() });
+    expect(decisions()[0]?.kind).toBe('accepted');
+    expect(decisions()[1]).toEqual(decisions()[0]);
+    for (const entry of cards) expect(learnedCard(entry)!.originals).toContainEqual(expect.objectContaining({ kind: 'apply-effect', id: adopted.effectId }));
+    store.reverseAppliedChangeSuggestion({ ...binding(session, book), markId, clientEffectId: randomUUID() });
+    expect(decisions()).toEqual([null, null]);
+    cards.forEach((entry, i) => {
+      const event = learnedCard(entry)!;
+      expect(event.explicitIntent).toEqual({ kind: 'button', target: targets[i] });
+      expect(event.originals.filter(r => r.kind === 'finding-turn').map(r => r.id)).toEqual([targets[i]!.turnId]);
+    });
+  });
+});
+
+it('keeps the current text without learning a rejection from a later button (#1768)', async () => {
+  await withCapturedReviewBook(async (session, book) => {
+    const { card, markId, blockId, fromGrapheme } = await pendingSuggestion(session, book);
+    const target = await askCard(session, card);
+    const { store } = session;
+    const input = { ...binding(session, book), markId };
+    store.recordChangeSuggestionDecision({ ...input, disposition: 'accepted-with-edit', clientDecisionId: randomUUID(), editedText: '合成改定', reason: null });
+    expect(learnedCard(card)?.finalDecision?.kind).toBe('accepted-with-edit');
+    const at = store.getManuscriptWindowAt(book.manuscriptId, book.branchId, { kind: 'block', blockId });
+    const block = at.blocks.find(entry => entry.blockId === blockId)!;
+    store.flushJournalEdit({ clientEditId: randomUUID(), manuscriptId: book.manuscriptId, branchId: book.branchId, baseRevisionId: at.revisionId,
+      blockId, windowStartBlockId: at.blocks[0]!.blockId, baseBlockDigest: block.digest, expectedJournalSequence: at.journalSequence,
+      fromGrapheme, toGrapheme: fromGrapheme + 1, insertText: '合成冲突' });
+    store.resolveProposalConflict({ ...input, basisDigest: store.inspectProposalConflict(input).basisDigest, outcome: 'keep-current', draftOrdinal: null });
+    expect(learnedCard(card)?.finalDecision).toBeNull();
+    expect(store.findingDialogue.remember({ ...card, target }).state).toBe('recorded');
+    expect(learnedCard(card)?.finalDecision).toBeNull();
+    expect(store.findingDialogue.remember({ ...card, target }).state).toBe('already-recorded');
+  });
+});
+
+it('blocks button intake for excluded Books and disabled learning (#1768)', async () => {
+  await withCapturedReviewBook(async (session, book) => {
+    const { card } = await pendingSuggestion(session, book);
+    const { store } = session;
+    const target = await askCard(session, card);
+    const change = (input: { kind: 'switch'; enabled: boolean } | { kind: 'book'; bookId: string; excluded: boolean }) =>
+      store.changeEditorialLearning({ ...input, expectedEntries: store.backgroundLearning.inspect().controlEntries });
+    change({ kind: 'book', bookId: book.bookId, excluded: true });
+    expect(store.findingDialogue.remember({ ...card, target }).state).toBe('ineligible');
+    change({ kind: 'book', bookId: book.bookId, excluded: false });
+    change({ kind: 'switch', enabled: false });
+    expect(store.findingDialogue.remember({ ...card, target }).state).toBe('ineligible');
+    expect(learnedCard(card)?.explicitIntent).toBeNull();
+  });
+});
+
+it('answers only on request, retains versions and guards the original Apply after revised adoption (#1770)', async () => {
+  await withCapturedReviewBook(async (session, book) => {
+    const run = await authorizeAndDrive(session, book, prepare(session, book, [TYPOS], WHOLE));
+    const finding = run.findings.find(f => f.status === 'pending' && f.replacement !== null && f.markId !== null)!;
+    const card = { reviewRunId: run.reviewRunId, findingId: finding.findingId };
+    const original = workingText(session, book);
+    const questions: string[] = [];
+    const send: import('../../src/service/review/finding-operations.js').FindingSend = async (binding, message, beforeSend) => {
+      expect(binding.model === session.capture!.launch.live!.model).toBe(true);
+      const request = JSON.parse(message);
+      expect(request.original.quote === finding.quote && request.original.observation === finding.note).toBe(true);
+      expect(request.turns.length).toBe(questions.length);
+      questions.push(request.question);
+      beforeSend();
+      if (questions.length === 3) return { kind: 'failed', outcomeUnknown: true, code: 'OUTCOME_UNKNOWN', message: '' };
+      return { kind: 'answered', binding: { kindId: 'review-finding-dialogue', promptContractDigest: 'a'.repeat(64),
+        route: binding.route, model: binding.model, operationalScope: 'ordinary-production', policyRuleId: 'ordinary-production-review-finding-dialogue', fixtureSha256: null },
+        text: JSON.stringify({ answer: '说明', revision: questions.length === 1 ? null : { observation: '修正', replacement: '合成修正' } }) };
+    };
+    const first = { ...card, question: '为什么', basedOnRevisionId: null, clientCommandId: randomUUID() };
+    expect((await session.store.findingDialogue.follow(first, send)).revisions).toHaveLength(0);
+    await session.store.findingDialogue.follow(first, send);
+    const reply = await session.store.findingDialogue.follow({ ...first, question: '请修正', clientCommandId: randomUUID() }, send);
+    const revisionId = reply.revisions[0]!.revisionId;
+    const target = { kind: 'revision', revisionId } as const;
+    expect(session.store.findingDialogue.remember({ ...card, target }).state).toBe('recorded');
+    const version = learnedCard(card)!.version;
+    expect(session.store.findingDialogue.remember({ ...card, target }).state).toBe('already-recorded');
+    expect(learnedCard(card)!.version).toBe(version);
+    await session.store.findingDialogue.follow({ ...first, basedOnRevisionId: revisionId, clientCommandId: randomUUID() }, send);
+    expect(questions).toHaveLength(3);
+    expect(session.store.findingDialogue.inspect(card).turns.map(t => t.outcome)).toEqual(['explanation', 'revision', 'outcome-unknown']);
+    await session.store.findingDialogue.follow({ ...first, basedOnRevisionId: revisionId, clientCommandId: randomUUID() }, send);
+    expect(learnedCard(card)!.originals.filter(r => r.kind === 'finding-turn')).toHaveLength(4);
+    expect(learnedCard(card)?.explicitIntent).toEqual({ kind: 'button', target });
+    expect(workingText(session, book).get(finding.blockId) === original.get(finding.blockId)).toBe(true);
+    const command = { ...card, revisionId, clientCommandId: randomUUID() };
+    const adoption = session.store.findingDialogue.adopt(command);
+    expect(session.store.findingDialogue.adopt(command)).toEqual(adoption);
+    expect(learnedCard(card)?.finalDecision?.kind).toBe('accepted-with-edit');
+    expect(workingText(session, book).get(finding.blockId)?.includes('合成修正')).toBe(true);
+    session.store.reverseAppliedChangeSuggestion({ ...binding(session, book), markId: finding.markId!, clientEffectId: randomUUID() });
+    expect(() => session.store.applyChangeSuggestion({ ...binding(session, book), markId: finding.markId!, clientEffectId: randomUUID(),
+      interaction: 'accept-and-apply', editedText: null, reason: null })).toThrowError(expect.objectContaining({ code: 'REVIEW_FINDING_ALREADY_ADOPTED' }));
+    expect(session.store.findingDialogue.inspect(card).adoption).toEqual(adoption);
+    expect(learnedCard(card)).toMatchObject({ finalDecision: null, explicitIntent: { kind: 'button', target } });
+  });
+});
 
 describe('one-step review launch (#1455)', () => {
   it('explains a review cancellation refusal without naming only a series stop (#1656)', async () => {

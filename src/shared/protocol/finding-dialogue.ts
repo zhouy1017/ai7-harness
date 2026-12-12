@@ -11,6 +11,7 @@ interface ReviewFindingDialogueTurnBase extends ReviewFindingIdentity {
   readonly clientCommandId: string;
   readonly basedOnRevisionId: string | null;
   readonly binding: BaselineAnalysisExecutionBindingProjection;
+  readonly usage?: import('./model-roles.js').ModelTextAttemptProvenance['usage'];
   readonly question: string;
   readonly recordedAt: string;
 }
@@ -46,6 +47,9 @@ export interface ReviewFindingDialogueProjection {
   readonly turns: readonly ReviewFindingDialogueTurn[];
   readonly revisions: readonly ReviewFindingRevision[];
   readonly adoption: ReviewFindingAdoption | null;
+  readonly stale: boolean;
+  readonly pending: boolean;
+  readonly rememberUnavailable: string | null;
   readonly rememberedTarget: ReviewFindingFeedbackTarget | null;
   readonly nextTurnOrdinal: number | null;
 }

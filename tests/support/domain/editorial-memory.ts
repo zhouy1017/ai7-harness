@@ -4,6 +4,7 @@ import { BOOK_PEOPLE_SCHEMA_SQL } from '../../../src/service/book-people.js';
 import { LEARNING_ELIGIBILITY_SCHEMA_SQL } from '../../../src/service/learning-eligibility.js';
 import { HOUSE_REVIEW_PREFERENCE_SCHEMA_SQL } from '../../../src/service/house-review-preference.js';
 import { EDITORIAL_LEARNING_SCHEMA_SQL } from '../../../src/service/learning/ledger.js';
+import { LEARNING_EVENT_SCHEMA_SQL } from '../../../src/service/learning/material-events.js';
 import { SUPERVISION_SCHEMA_SQL } from '../../../src/service/learning/supervision-directives.js';
 import { DECISION_FEEDBACK_SCHEMA_SQL } from '../../../src/service/decision-feedback.js';
 import { MEMORY_SOURCE_PROJECTION_SQL } from './memory-projections.js';
@@ -11,7 +12,7 @@ export { transaction } from './transaction.js';
 
 export const MEMORY_DOMAIN_TABLES = [BOOK_PEOPLE_SCHEMA_SQL, LEARNING_ELIGIBILITY_SCHEMA_SQL,
   HOUSE_REVIEW_PREFERENCE_SCHEMA_SQL, EDITORIAL_LEARNING_SCHEMA_SQL, SUPERVISION_SCHEMA_SQL,
-  DECISION_FEEDBACK_SCHEMA_SQL].flatMap(schema => Object.keys(schema));
+  DECISION_FEEDBACK_SCHEMA_SQL, LEARNING_EVENT_SCHEMA_SQL].flatMap(schema => Object.keys(schema));
 export const memorySchemaTiming = { builds: 0, milliseconds: 0 };
 
 /** Only domain-owned initializers and a labelled Book projection; no store bootstrap or disk database. */
@@ -30,6 +31,7 @@ export function editorialMemoryDatabase(options: { mutableEligibility?: boolean 
     createBaselineRelations(db, EDITORIAL_LEARNING_SCHEMA_SQL);
     createBaselineRelations(db, SUPERVISION_SCHEMA_SQL);
     createBaselineRelations(db, DECISION_FEEDBACK_SCHEMA_SQL);
+    createBaselineRelations(db, LEARNING_EVENT_SCHEMA_SQL);
     memorySchemaTiming.builds += 1; memorySchemaTiming.milliseconds += performance.now() - started;
     return db;
   } catch (error) { db.close(); throw error; }

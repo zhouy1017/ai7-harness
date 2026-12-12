@@ -7,7 +7,7 @@ import { controlOverviewTasks } from './task-overview.js';
 import { SEARCH_BACKENDS } from './provider/search-backends.js';
 import { refreshModelServiceModels } from './provider/model-discovery.js';
 import { PROVIDER_ROUTE_PROFILES, providerModelsEndpoint } from './provider/deepseek-adapter.js';
-import type { ProxyProbeResult } from '../shared/protocol.js';
+import { modelServiceChannelOf, type ProxyProbeResult } from '../shared/protocol.js';
 import { randomUUID } from 'node:crypto';
 import { reviewFixtureContractVersion } from './provider/model-fixture.js';
 import { prepareGlobalAgentDisclosure, startGlobalAgentTurn } from './dialogue/global-agent-session.js';
@@ -153,6 +153,7 @@ function requireNothingRunning(
 
 /** 润色这段 and 基于当前稿件重新生成建议 (Issue #842): the launch's fast-role owner and the requests it has made. */
 interface FastRoleContext {
+  readonly sendFinding: import('./review/finding-operations.js').FindingSend;
   readonly owner: FastRoleExecutionOwner;
   readonly requests: FastRoleRequests;
   /** Whether the request loop's one temporary connection-test owner is registered (Issue #1131). */
@@ -194,9 +195,6 @@ async function dispatch(
   probeBackend: (input: Extract<ServiceRequest, { op: 'probeSearchBackend' }>['input']) => Promise<import('../shared/protocol.js').SearchBackendProbeProjection> = async () => { throw new Error('SEARCH_PROBE_UNAVAILABLE'); },
   refreshModels: (route: import('../shared/protocol.js').ModelServiceRouteId) => Promise<import('../shared/protocol.js').ModelDiscoveryResult> = async () => ({ status: 'failure', code: 'MODEL_DISCOVERY_UNAVAILABLE', reason: '模型列表暂不可用' }),
 ): Promise<ServiceSuccessResponse> {
-  if (isLearningFoundationOperation(request.op)) {
-    throw new StoreErrorClass(LEARNING_OPERATION_UNAVAILABLE, '此操作暂不可用。');
-  }
   // Wait before even the ordinary preflight reads can meet an idle checkpoint's lock.
   if (request.op === 'flushJournalEdit') await store.waitForJournalCheckpoint();
   const analysisProgress = (runRecordId: string) => analysisExecution.progressFor(runRecordId);
@@ -204,6 +202,19 @@ async function dispatch(
   // is lost with the data the replacement replaces — only reads, a search, and 取消替换 are taken.
   if (store.replacementWaiting() && !takenWhileReplacementWaits(request.op)) {
     throw new StoreErrorClass('DATABASE_REPLACEMENT_WAITING', REPLACEMENT_WAITING_MESSAGE);
+  }
+  switch (request.op) {
+    case 'inspectReviewFindingDialogue':
+      return { id: request.id, ok: true, op: request.op, result: store.findingDialogue.inspect(request.input) };
+    case 'followUpReviewFinding':
+      return { id: request.id, ok: true, op: request.op, result: await store.findingDialogue.follow(request.input, fastRole.sendFinding) };
+    case 'rememberReviewFindingFeedback':
+      return { id: request.id, ok: true, op: request.op, result: store.findingDialogue.remember(request.input) };
+    case 'adoptReviewFindingRevision':
+      return { id: request.id, ok: true, op: request.op, result: store.findingDialogue.adopt(request.input) };
+  }
+  if (request.op !== 'inspectLearningQueue' && request.op !== 'authorizeBackgroundLearning' && isLearningFoundationOperation(request.op)) {
+    throw new StoreErrorClass(LEARNING_OPERATION_UNAVAILABLE, '此操作暂不可用。');
   }
   const role = taskEffortRole(request.op);
   if (role !== null && launchPolicy.operationalScope === 'ordinary-production') store.requireCurrentModelRoleEffort(role);
@@ -946,6 +957,10 @@ async function dispatch(
       return { id: request.id, ok: true, op: request.op, result: await store.inspectWordTrackedEditSample(request.input) };
     case 'recordLearningReasonAsk':
       return { id: request.id, ok: true, op: request.op, result: store.recordLearningReasonAsk(request.input, request.input.frequency) };
+    case 'inspectLearningQueue':
+      return { id: request.id, ok: true, op: request.op, result: store.backgroundLearning.inspect() };
+    case 'authorizeBackgroundLearning':
+      return { id: request.id, ok: true, op: request.op, result: store.backgroundLearning.authorize(request.input) };
     case 'changeEditorialLearning':
       return { id: request.id, ok: true, op: request.op, result: store.changeEditorialLearning(request.input) };
     case 'createEditorialMemory':
@@ -2443,6 +2458,11 @@ async function run(): Promise<void> {
     // finished by the owner, sending nothing.
     const reconciled = store.reconcileStoppedBaselineAnalysisRuns();
     store.baselineAnalysisLedger.reconcileCuration();
+    try {
+      store.backgroundLearning.recover();
+    } catch {
+      // The pass stays in flight in the queue, so no other starts; 学习设置 reports the damaged record.
+    }
     for (const runRecordId of reconciled.cancelling) {
       try {
         analysisExecution.cancelRun(runRecordId, store.baselineAnalysisLedger);
@@ -2524,7 +2544,18 @@ async function run(): Promise<void> {
             () => productionState.fast?.reasoningEffort)
           : null,
     });
-    fastRole = { owner: fastRoleOwner, requests: new FastRoleRequestsClass(fastRoleOwner, store, () => new Date(), binding => {
+    fastRole = { owner: fastRoleOwner, sendFinding: async (binding, message, beforeSend) => {
+      const current = () => openedStore.getModelServiceConnections().find(c => c.credentialReference === binding.credentialReference &&
+        c.credentialOperationState === 'ready' && c.binding.providerId === modelServiceChannelOf(binding.route) && c.binding.credentialSlot === binding.credentialSlot);
+      if (!production || !current()) throw new StoreErrorClass('REVIEW_MODEL_UNAVAILABLE', '原审阅使用的模型目前不可用，请检查模型服务设置。');
+      const policy = resolveSourceCheckoutLaunchPolicySync(codeRoot, 'ordinary-production', binding, null);
+      const owner = fastRoleOwner.fork(productionFastRoleRoutes(production, () => policy, () => binding.credentialReference,
+        createKeyringSecretResolver(), (_, route) => !!current() && route.profile.route === binding.route &&
+          route.profile.endpoint === binding.endpoint && route.modelProfile.model === binding.model,
+        () => current()?.credentialUpdatedAt ?? null, () => binding.reasoningEffort), beforeSend);
+      try { return await owner.ask('review-finding-dialogue', message, 'review-finding-dialogue'); }
+      finally { owner.dispose(); }
+    }, requests: new FastRoleRequestsClass(fastRoleOwner, store, () => new Date(), binding => {
       if (production === null || binding === null) return fastRoleOwner;
       const policy = resolveSourceCheckoutLaunchPolicySync(codeRoot, 'ordinary-production', null, binding);
       const unchanged = (): boolean => openedStore.getModelServiceConnections().some(connection => connection.credentialReference === binding.credentialReference && connection.credentialOperationState === 'ready');

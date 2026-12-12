@@ -1301,6 +1301,7 @@ export function recordLearningRemediation(host: LearningSupervisionStoreHost, in
         remediationPreview: preview.previewDigest,
       });
     }
+    host.memoryFacade().reevaluateMaterials(input.bookId, preview.included.map((entry) => entry.materialKey));
     rebuildStoredHouseReviewPreference(host);
     // An approved Review Run category whose pinned version reads them and has not begun stops now (Issue #912; LAUD-008);
     // one reading now stops before its next range, at the execution owner's guard.
@@ -1563,6 +1564,7 @@ export function decideLearningMaterial(host: EditorialLearningStoreHost, input: 
         note: input.note,
         attribution: { peopleVersion: people.version, authors: people.authors, editors: people.editors },
       });
+      host.memoryFacade().reevaluateMaterials(input.bookId, [input.materialKey]);
       rebuildStoredHouseReviewPreference(host.learningSupervisionHost);
     });
   });
@@ -1602,7 +1604,7 @@ export function curationEnvelope(host: EditorialLearningStoreHost, budget: Learn
   const flash = launch.learningBinding ? launch.learningBinding('underlying-flash') : launch.live;
   const recording = launch.operationalScope === 'developer-live' && launch.liveForKind !== undefined;
   if (live === null || flash === null || identity === null ||
-      (!recording && (live.scope !== 'ordinary-production' || flash.scope !== 'ordinary-production' || identity.providerProcessingVersion !== 'v36')) ||
+      (!recording && (live.scope !== 'ordinary-production' || flash.scope !== 'ordinary-production' || !['v36', 'v37'].includes(identity.providerProcessingVersion))) ||
       learningCurationRule(policy, live) === null || learningCurationRule(policy, flash, 'learning-sample-tidying') === null) return null;
   const pin = (role: typeof live): EnabledLearningEnvelope['binding'] => ({ route: role.route, model: role.model, endpoint: role.endpoint,
     credentialSlot: role.credentialSlot, credentialReference: role.credentialReference,

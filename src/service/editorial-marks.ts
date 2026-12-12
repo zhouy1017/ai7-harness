@@ -49,6 +49,7 @@ import {
   type BatchProposalDecisionDraftInput,
   type ProposalDraftBatchProjection,
   type RecordProposalDecisionInput,
+  type TrustedOperationalScope,
 } from '../shared/protocol.js';
 import {
   ANCHOR_CONFLICT_STATE_SQL,
@@ -811,8 +812,12 @@ export class EditorialMarkStore {
   readonly #db: DatabaseSync;
   readonly #decisionFeedback: DecisionFeedbackLedger;
 
-  constructor(db: DatabaseSync) {
+  /** The launch's own scope, read as each decision is recorded. */
+  readonly #scope: () => TrustedOperationalScope;
+
+  constructor(db: DatabaseSync, scope: () => TrustedOperationalScope = () => 'development-ci') {
     this.#db = db;
+    this.#scope = scope;
     this.#decisionFeedback = new DecisionFeedbackLedger(db);
   }
 
@@ -1370,7 +1375,7 @@ export class EditorialMarkStore {
           "INSERT INTO proposal_decision_reasons(decision_id, reason, reason_source, recorded_at) VALUES (?, ?, 'reason-field', ?)",
         ).run(decisionId, reason, now);
       }
-      new EditorialMemoryFacade(this.#db).captureDecision(decisionId);
+      new EditorialMemoryFacade(this.#db).captureDecision(decisionId, this.#scope());
       this.#db.prepare('UPDATE editorial_marks SET status = ?, updated_at = ? WHERE mark_id = ?')
         .run(input.disposition === 'rejected' ? 'resolved' : 'open', now, input.markId);
       return this.#command(input, input.markId);
@@ -1402,7 +1407,7 @@ export class EditorialMarkStore {
       this.#db.prepare(
         'INSERT INTO proposal_decision_reasons(decision_id, reason, reason_source, recorded_at) VALUES (?, ?, ?, ?)',
       ).run(input.decisionId, reason, input.reasonSource, new Date().toISOString());
-      new EditorialMemoryFacade(this.#db).captureDecision(input.decisionId);
+      new EditorialMemoryFacade(this.#db).captureDecision(input.decisionId, this.#scope());
     });
     return this.#command(input, input.markId);
   }
@@ -1445,7 +1450,7 @@ export class EditorialMarkStore {
         reason,
         first: firstReasonOf(current),
       });
-      new EditorialMemoryFacade(this.#db).captureDecision(input.decisionId);
+      new EditorialMemoryFacade(this.#db).captureDecision(input.decisionId, this.#scope());
     });
     return this.#command(input, input.markId);
   }
@@ -1607,7 +1612,7 @@ export class EditorialMarkStore {
         'INSERT INTO proposal_decision_reasons(decision_id, reason, reason_source, recorded_at) VALUES (?, ?, ?, ?)',
       ).run(decisionId, this.#body(reason), reasonSource, now);
     }
-    new EditorialMemoryFacade(this.#db).captureDecision(decisionId);
+    new EditorialMemoryFacade(this.#db).captureDecision(decisionId, this.#scope());
     return decisionId;
   }
 
@@ -1641,6 +1646,9 @@ export class EditorialMarkStore {
    * ordinary rejection. It supersedes whatever decision stands — an accepted edit not yet applied included
    * — and the manuscript does not change.
    */
+  /** After 保留当前稿件 stands: an earlier acceptance of the suggestion no longer teaches anything. */
+  captureConflictRejection(decisionId: string): void { new EditorialMemoryFacade(this.#db).captureDecision(decisionId, this.#scope()); }
+
   rejectForConflict(binding: { manuscriptId: string; branchId: string }, markId: string, reason: string, now: string): string {
     const mark = this.#liveMark({ ...binding, markId });
     requireMark(mark.kind === 'change-suggestion' && mark.status === 'open', 'MARK_DECISION_INVALID', '这条修改建议已经处理过。');

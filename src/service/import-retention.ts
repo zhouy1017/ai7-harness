@@ -15,7 +15,8 @@ import {
   MAX_FRAME_BYTES,
   type FidelityCategoryProjection,
   type ManuscriptBlockProjection,
-  type ManuscriptConversionProjection
+  type ManuscriptConversionProjection,
+  type TrustedOperationalScope,
 } from '../shared/protocol.js';
 import { hasExactKeys, isRecord, sha256Hex, canonicalJson as wordCanonicalJson } from './analysis/canonical.js';
 import type { BoundedManuscriptStore } from './bounded-manuscript.js';
@@ -1784,6 +1785,7 @@ export interface ImportRetentionOperationsHost {
   boundedCall: <T>(operation: () => T) => T;
   readonly boundedAuthority: BoundedManuscriptStore;
   learningLedger: () => EditorialLearningLedger;
+  operationalScope: () => TrustedOperationalScope;
   readonly editorialMarks: EditorialMarkStore;
   learningCall: <T>(operation: () => T) => T;
   transaction: <T>(db: DatabaseSync, operation: () => T) => T;
@@ -2053,7 +2055,7 @@ export function commitWordEvidence(host: ImportRetentionOperationsHost, word: Wo
     host.retentionCall(() => retainWordManuscriptSourceSegments(host.authority, bookId, choice, word.reading));
     const importedMarks = host.importedMarkCall(() => host.createWordImportedMarks(host.authority, host.editorialMarks, bookId, commitId,
       word.compiled, input.branchId));
-    host.learningCall(() => ledger.retainWordImportSamples(bookId, commitId, word.compiled));
+    host.learningCall(() => ledger.captureWordImport(ledger.retainWordImportSamples(bookId, commitId, word.compiled).sources, host.operationalScope(), createdAt));
     host.importedMarkCall(() => host.validateWordImportedMarkSources(host.authority, bookId, commitId, word.compiled));
     host.learningCall(() => ledger.validateWordImportSamples(bookId, commitId, word.compiled));
     return importedMarks;

@@ -11,6 +11,7 @@ import { writeImportedManuscriptRows } from '../../../src/service/import-intake-
 import { IMPORT_RETENTION_SCHEMA_SQL } from '../../../src/service/import-retention.js';
 import { INLINE_EDITOR_REVISION_SCHEMA_SQL } from '../../../src/service/inline-editor-revisions.js';
 import { EDITORIAL_LEARNING_SCHEMA_SQL } from '../../../src/service/learning/ledger.js';
+import { LEARNING_EVENT_SCHEMA_SQL } from '../../../src/service/learning/material-events.js';
 import { LEARNING_ELIGIBILITY_SCHEMA_SQL } from '../../../src/service/learning-eligibility.js';
 import { MANUSCRIPT_EFFECT_SCHEMA_SQL, ManuscriptApplyStore } from '../../../src/service/manuscript-apply.js';
 import * as manuscriptOperations from '../../../src/service/manuscript/operations.js';
@@ -43,11 +44,17 @@ const READER_STUBS = {
   "editors_text" TEXT NOT NULL,
   UNIQUE ("book_id", "version")
 ) STRICT`,
+  // task-authorization.ts owns it: a learning event's processing entry may name the Run that took it.
+  analysis_run_records: `CREATE TABLE "analysis_run_records" (
+  "run_record_id" TEXT PRIMARY KEY
+) STRICT`,
   // review/review-runs.ts owns it: the workspace's Review Run filter reads which finding a mark answers.
   review_findings: `CREATE TABLE "review_findings" (
   "review_run_id" TEXT NOT NULL,
   "finding_id" TEXT NOT NULL,
+  "category_id" TEXT NOT NULL,
   "mark_id" TEXT,
+  "sha256" TEXT NOT NULL,
   PRIMARY KEY ("review_run_id", "finding_id")
 ) STRICT`,
 } as const;
@@ -81,7 +88,7 @@ export function manuscriptMarksDatabase(): DatabaseSync {
       'manuscript_entry_positions', EDITORIAL_MARK_SCHEMA_SQL, PROPOSAL_REVIEW_SCHEMA_SQL, MANUSCRIPT_EFFECT_SCHEMA_SQL,
       PROPOSAL_CONFLICT_SCHEMA_SQL, DECISION_FEEDBACK_SCHEMA_SQL, AI_EDIT_LOCK_SCHEMA_SQL, INLINE_EDITOR_REVISION_SCHEMA_SQL,
       // A Proposal Decision is captured as learning material inside the Apply transaction.
-      EDITORIAL_LEARNING_SCHEMA_SQL, LEARNING_ELIGIBILITY_SCHEMA_SQL,
+      EDITORIAL_LEARNING_SCHEMA_SQL, LEARNING_ELIGIBILITY_SCHEMA_SQL, LEARNING_EVENT_SCHEMA_SQL,
       // The relations whose presence the readers test (a mark set aside by a reimport, a comparison's group sets, the imported
       // structure's lineage), so every reader takes the branch an opened store takes, on a Book that was never reimported.
       REIMPORT_GROUP_SCHEMA_SQL, IMPORT_STRUCTURE_SCHEMA_SQL);

@@ -19,7 +19,8 @@ const curationPins: Record<'snapshots' | 'records', Record<string, string>> = {
     "curation": "61361f78bc6295687e90511de7b0557c61bc76f7ad9d133c0490aa5eb768a2d2"
   },
   "records": {
-    "learning_signals": "43605dfbfac08d9914e22e1ed0c2fc813980f0f56cb2a49739f394b43aa2e233",
+    // v37 changes only the two Word source admission digests and their enclosing signal hashes.
+    "learning_signals": "7f18bc9348c51bb6981bed70b02f4acd5c3b24dc4a88a344d4e1f0124817f6c3",
     "global_editorial_memory_items": "e5c6599617b862aede804309a5b5833098393691f49dc72e86e31d8b7b20130c",
     "global_editorial_memory_item_versions": "7859e699e0af070a8f06e4ab9502735ea60dec52644983ba7764276d19407c14",
     "learning_supervision_directives": "ff7ac56360c22d33ef52b926a52ad06bfb8b9e6ac965803fa5a1d007cc588935",
@@ -100,6 +101,15 @@ it('pins distinct memory read order and transaction placement (#1498)', () => {
   const [head, base] = [split(actual.timing), split(expected.timing)];
   expect(base.open).toHaveLength(8);
   expect(head.open).toEqual(base.open.slice(2));
-  expect(head.after).toEqual(base.after);
-  expect(digest(head.curation)).toBe('96392aa298a8b8339bb876a2cd9a2be5f3c714db8b63314b3b692036e253588c');
+  // Each writer's capture or control is now followed, in its own transaction, by the event intake's read of the controls (#1768 S1).
+  const intake: string[] = [];
+  let at = 0;
+  head.after.forEach((point, index) => {
+    if (point === base.after[at]) at += 1;
+    else intake.push(`${(JSON.parse(head.after[index - 1]!) as { operation: string }).operation} > ${point.replace(/"surface":"[^"]+",/u, '')}`);
+  });
+  expect(at).toBe(base.after.length);
+  expect(intake).toEqual(Array(8).fill('INSERT > {"operation":"SELECT","table":"editorial_learning_controls","inTransaction":true}'));
+  // Excluding a material reads the controls once as before, now after its signal: the read belongs to the events it suspends.
+  expect(digest(head.curation)).toBe('5194b69b5f2aa3c3c4d27baf862438f994ef488a7b31d0cf1db62c4c3397bb32');
 });

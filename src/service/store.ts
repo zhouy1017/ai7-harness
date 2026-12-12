@@ -14,6 +14,7 @@ import { type AbandonmentCleanupIntent, type CommitAttempt, type DraftSnapshot, 
 import { writeImportedManuscriptRows } from './import-intake-operations.js';
 import * as editorialMarkOperations from './editorial-mark-operations.js';
 import * as manuscriptOperations from './manuscript/operations.js';
+import { FindingOperations } from './review/finding-operations.js';
 import * as reviewOperations from './review/review-operations.js';
 import { EditorialMemoryFacade } from './learning/memory-facade.js';
 import { reviewCategoryDisplayLabel } from '../shared/review-synthesis-wording.js';
@@ -525,6 +526,7 @@ import { CustomAnalysisDocumentError } from './analysis/custom-analysis-contract
 import { customAnalysisPlan } from './analysis/custom-analysis-kind.js';
 import * as learningSupervision from './house-review-preference.js';
 import { HouseReviewPreferenceLedger } from './house-review-preference.js';
+import { BackgroundLearning } from './learning/background-operations.js';
 import { EditorialMarkError, EditorialMarkStore, followReimportedMarks, resolveBranchMarksAfterRewrite, workingBlockDigests, type ReimportMarkOutcome, type ReimportMarkRow, type ProducedEditorialMarkInput } from './editorial-marks.js';
 import {
   RetrievalIndex,
@@ -1088,7 +1090,7 @@ export class EditorialStore {
       retentionCall: this.#retentionCall.bind(this),
       importedMarkCall: this.#importedMarkCall.bind(this),
       contentObjectPath: this.#contentObjectPath.bind(this),
-      memoryFacade: this.#memoryFacade.bind(this),
+      memoryFacade: this.#memoryFacade.bind(this), operationalScope: () => store.#baselineAnalysis.launch.operationalScope,
       boundedCall: this.#boundedCall.bind(this),
       get boundedAuthority() { return store.#boundedAuthority; },
       learningLedger: this.#learningLedger.bind(this),
@@ -1612,7 +1614,7 @@ export class EditorialStore {
     this.#factualReview = factualReview;
     this.#initialEvaluation = initialEvaluation;
     this.#evaluationProfiles = new EvaluationProfiles(authority);
-    this.#editorialMarks = new EditorialMarkStore(authority);
+    this.#editorialMarks = new EditorialMarkStore(authority, () => baselineAnalysis.launch.operationalScope);
     this.#rules = new DefaultExecutionRuleLedger(authority);
     this.#enrollments = new BackgroundAnalysisEnrollmentLedger(authority);
     this.#manuscriptApply = new ManuscriptApplyStore(authority, boundedAuthority, this.#editorialMarks, lifetimeId);
@@ -2709,10 +2711,8 @@ export class EditorialStore {
     return reviewOperations.generateReviewReport(this.#reviewOperationsHost, bookId, reviewRunId, progress);
   }
 
-  /** The Review Run and finding a produced mark belongs to, for the Mark Card's `查看任务`; `null` for any other mark. */
-  reviewFindingOfMark(markId: string): { bookId: string; reviewRunId: string; findingId: string } | null {
-    return reviewOperations.reviewFindingOfMark(this.#reviewOperationsHost, markId);
-  }
+  get findingDialogue() { return new FindingOperations(this.#authority, (input, revision) => editorialMarkOperations.applyChangeSuggestion(this.#editorialMarkOperationsHost, input, revision)); }
+  reviewFindingOfMark(markId: string) { return reviewOperations.reviewFindingOfMark(this.#reviewOperationsHost, markId); }
 
   /**
    * Refuses a Review Run that is not this Book's. The drive loop is service-internal and knows no Book,
@@ -6500,9 +6500,8 @@ export class EditorialStore {
     return learningSupervision.inspectEditorialLearning(this.#editorialLearningHost, input);
   }
 
-  prepareLearningCuration(bookId: string, signalIds: readonly string[]): LearningCurationBundle {
-    return learningSupervision.prepareLearningCuration(this.#editorialLearningHost, bookId, signalIds);
-  }
+  prepareLearningCuration(bookId: string, signalIds: readonly string[]): LearningCurationBundle { return learningSupervision.prepareLearningCuration(this.#editorialLearningHost, bookId, signalIds); }
+  get backgroundLearning() { return new BackgroundLearning(this.#editorialLearningHost); }
 
   pendingLearningControl() { return learningSupervision.pendingLearningControl(this.#editorialLearningHost); }
 

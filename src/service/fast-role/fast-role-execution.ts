@@ -4,6 +4,7 @@ import type { EditorialMemorySnapshot } from '../learning/editorial-memory.js';
 import { randomUUID } from 'node:crypto';
 import { sha256Hex } from '../analysis/canonical.js';
 import { DEVELOPER_LIVE_TRANSMITTABLE_SOURCE_DIGESTS, type ModelRequestGovernor, type ModelRequestProducer } from '../analysis/execution.js';
+import { FINDING_TASK, findingContract } from '../review/finding-contract.js';
 import { admittedFastRoleRoute, type AdmittedFastRoleRoute } from '../dialogue/dialogue-route.js';
 import { describeComposition, prepareExecution, type HarnessTurnOutcome, type PrimaryAgentHarnessHandle } from '../harness/primary-agent-harness.js';
 import { CONNECTION_TEST_KIND, CONNECTION_TEST_POLICY, developerLiveBindingFor, modelServiceChannels, resolveSourceCheckoutLaunchPolicy, isOrdinaryProductionRuntime, type DeveloperLiveRuntime, type LiveRuntime, type OrdinaryProductionRuntime } from '../launch-policy.js';
@@ -62,7 +63,7 @@ export { FastRoleError };
  * captured answer and nothing is sent twice; a request whose answer may have been billed and never came back whole is
  * outcome-unknown as `transmitOnce` defines it. Outside one — actual business — the request reaches the transport itself.
  */
-export type FastRoleKindId = keyof typeof FLASH_TASK_REGISTRY | typeof EDITORIAL_POLISH_KIND | typeof CONFLICT_REGENERATE_KIND;
+export type FastRoleKindId = typeof FINDING_TASK | keyof typeof FLASH_TASK_REGISTRY | typeof EDITORIAL_POLISH_KIND | typeof CONFLICT_REGENERATE_KIND;
 
 /**
  * Another frozen contract on a kind's own route (Issue #1412): 就选中部分让 AI 修改 sends the editor's selected words under the
@@ -93,6 +94,7 @@ export interface FastRoleKindDefinition {
 export const FAST_ROLE_KINDS: Readonly<Record<FastRoleKindId, FastRoleKindDefinition>> = {
   ...Object.fromEntries<FastRoleKindDefinition>((Object.keys(FLASH_TASK_REGISTRY) as (keyof typeof FLASH_TASK_REGISTRY)[]).map(kindId =>
     [kindId, { ...FLASH_TASK_REGISTRY[kindId], kindId, category: FLASH_TASK_REGISTRY[kindId].outboundCategory }])) as Record<keyof typeof FLASH_TASK_REGISTRY, FastRoleKindDefinition>,
+  [FINDING_TASK]: { ...findingContract, kindId: FINDING_TASK, category: 'editor-selected-manuscript-excerpt', slice: 'S30' },
   [EDITORIAL_POLISH_KIND]: {
     kindId: EDITORIAL_POLISH_KIND,
     label: '润色这段',
@@ -184,6 +186,7 @@ export function productionFastRoleRoutes(
 }
 
 export interface FastRoleExecutionDeps {
+  readonly findingBeforeSend?: () => void;
   readonly localFixtureRuntime?: () => LocalFixtureRuntimeContext | null;
   readonly requestGovernor: ModelRequestGovernor;
   /** The service probe keeps this registration through its final publication/write cleanup. */
@@ -248,8 +251,8 @@ export type ExecutedFlashTaskResult<Output> = FlashTaskResult<Output> & { readon
 export class UnderlyingFlashService {
   readonly #children = new Set<UnderlyingFlashService>();
   #release: (() => void) | null = null;
-  fork(live: FastRoleLiveRoutes | null): UnderlyingFlashService {
-    const child = new UnderlyingFlashService({ ...this.#deps, live });
+  fork(live: FastRoleLiveRoutes | null, findingBeforeSend?: () => void): UnderlyingFlashService {
+    const child = new UnderlyingFlashService({ ...this.#deps, live, ...(findingBeforeSend ? { findingBeforeSend } : {}) });
     this.#children.add(child); child.#release = () => this.#children.delete(child); return child;
   }
   readonly #deps: FastRoleExecutionDeps;
@@ -326,6 +329,10 @@ export class UnderlyingFlashService {
     const live = this.#deps.live;
     // Pin the admitted binding when the request enters the queue. The send checks that it is still current.
     const route = live?.routes[kindId] ?? null;
+    if (kindId === FINDING_TASK && (!this.#deps.findingBeforeSend || route?.modelRole !== 'Main Editorial Role' ||
+        route.operationalScope !== 'ordinary-production' || route.providerProcessingVersion !== 'v37')) {
+      throw new FastRoleError('REVIEW_MODEL_UNAVAILABLE', '原审阅使用的模型目前不可用。');
+    }
     const credentialReference = live?.credentialReference ?? '';
     const credentialGeneration = live?.credentialGeneration?.();
     const previous = this.#tail;
@@ -403,7 +410,7 @@ export class UnderlyingFlashService {
           : { operationalScope: 'developer-live', providerProcessingVersion: route.providerProcessingVersion as DeveloperLiveProviderProcessingVersion, liveTransmissionAllowed: true, authorizedLiveTransmissionCount: 'bounded-by-run' },
       // The one message this request may send.
       admittedUserMessages: new Set([message]),
-      ...((route?.providerProcessingVersion === 'v36' || recording) && Object.hasOwn(FLASH_TASK_REGISTRY, kind.kindId)
+      ...((route?.providerProcessingVersion === 'v36' || route?.providerProcessingVersion === 'v37' || recording) && Object.hasOwn(FLASH_TASK_REGISTRY, kind.kindId)
         ? { structuredTaskMessageDigest: sha256Hex(message) } : {}),
       ...(memory === null ? {} : { contractCategories: new Set<OutboundDataCategory>(['house-review-preference-excerpt']) }),
       ...(route === null ? {} : { ruleOutboundCategories: route.outboundDataCategories }),
@@ -413,7 +420,7 @@ export class UnderlyingFlashService {
     let probeModel: ProbeModelEvidence | undefined;
     let adapter: DeepSeekOpenAiCompatibleAdapter | null = null;
     const provenance = (failureCode: string | null): FastRoleProvenance | undefined => route === null ? undefined : ({
-      role: 'Fast Interaction Role', route: executionRoute, model, credentialSlot: route.profile.credentialSlot, endpoint: route.profile.endpoint, credentialReference,
+      role: route.modelRole, route: executionRoute, model, credentialSlot: route.profile.credentialSlot, endpoint: route.profile.endpoint, credentialReference,
       policyVersion: route.providerProcessingVersion, bindingDigest,
       ...(credentialGeneration == null ? {} : { credentialUpdatedAt: credentialGeneration }),
       usage: adapter?.lastUsage ?? null, failureCode,
@@ -460,9 +467,10 @@ export class UnderlyingFlashService {
           };
           const send: DeepSeekTransport = async (url, init) => {
             requireRunning(init.signal);
+            if (kind.kindId === FINDING_TASK) this.#deps.findingBeforeSend!();
             return nativeFetch(url, init);
           };
-          const bounded = route.providerProcessingVersion === 'v36' || recording ? kind.budget : undefined;
+          const bounded = route.providerProcessingVersion === 'v36' || route?.providerProcessingVersion === 'v37' || recording ? kind.budget : undefined;
           const limit = bounded ? Math.min(bounded.maxOutputTokens, route.profile.maxOutputTokens ?? Infinity) : undefined;
           const profile = limit !== undefined ? { ...route.profile, maxOutputTokens: limit, taskOutputTokenLimit: limit }
             : kind.kindId === CONNECTION_TEST_KIND ? { ...route.profile, maxOutputTokens: CONNECTION_TEST_POLICY.maxOutputTokens } : route.profile;

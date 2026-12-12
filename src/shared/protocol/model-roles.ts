@@ -156,7 +156,7 @@ export interface ModelConnectionTestStatus {
 }
 
 export interface ModelTextAttemptProvenance {
-  readonly role: 'Fast Interaction Role';
+  readonly role: 'Fast Interaction Role' | 'Main Editorial Role';
   readonly route: string;
   readonly model: string;
   readonly endpoint: string;

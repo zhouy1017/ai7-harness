@@ -7,6 +7,7 @@ import type {
   LearningSignal, DecisionLearningSignal, WordTrackedEditLearningSignal, WordTrackedEditLearningSource, ManualEditLearningSignal, ManualCommandSource,
   LearningSignalStanding, LearningSourceReference, EditorialMemoryVersion, EditorialMemorySourceSnapshot,
   LearningCurationBundle, LearningCurationSource, QualifiedLearningExample, LearningExampleText,
+  BackgroundLearningGrant,
   EnabledLearningEnvelope,
   EditorialMemoryApplicability, EditorialMemoryAdmission, AcceptEditorialMemoryInput, LegacyEditorialMemoryVersion, ReviewPreferenceLifecycleInput, ReviewPreferenceRow,
   LearningReasonAskInput, LearningReasonAskProjection, LearningReasonAskFrequency, PreferenceAdoptionProjection, PreferenceAdoptionCursor, ReferencedRuleVersion,
@@ -150,6 +151,7 @@ interface Controls { enabled: boolean; entries: number; excludedBooks: Set<strin
 
 interface LearningControl {
   curation?: EnabledLearningEnvelope;
+  background?: BackgroundLearningGrant;
   schema: 'ai7.editorial-learning-control/1';
   entryId: string; ordinal: number; kind: 'switch' | 'book'; bookId: string | null;
   value: boolean; actor: 'editor'; recordedAt: string; basis: typeof LOCAL_LEARNING_POLICY_BASIS;
@@ -168,6 +170,11 @@ function controlRecord(record: unknown): LearningControl {
   if (record.curation !== undefined) {
     requireLearning(record.kind === 'switch' && record.value === true && isRecord(record.curation) && validCurationBudget(record.curation.budget));
     keys.push('curation');
+  }
+  if (record.background !== undefined) {
+    requireLearning(record.kind === 'switch' && record.value === true && record.curation === undefined && isRecord(record.background) &&
+      record.background.schema === 'ai7.enabled-learning-envelope/2' && validCurationBudget(record.background.budget));
+    keys.push('background');
   }
   if (record.importedFrom !== undefined) keys.push('importedFrom');
   requireLearning(Object.keys(record).length === keys.length && keys.every((key) => Object.hasOwn(record, key)));
@@ -318,6 +325,20 @@ export class EditorialLearningLedger {
     return record?.value === true && record.curation !== undefined ? { entryId: record.entryId, envelope: record.curation } : null;
   }
 
+  /** The renewed grant of the last switch entry; turning learning on any other way, or off, leaves none. */
+  backgroundGrant(): { entryId: string; grant: BackgroundLearningGrant } | null {
+    const record = this.#controlRows().map((row) => row.record).filter((row) => row.kind === 'switch').at(-1);
+    return record?.value === true && record.background !== undefined ? { entryId: record.entryId, grant: record.background } : null;
+  }
+
+  /** What became of one recorded manual edit since: its own signal, read against today's manuscript. */
+  manualEditStanding(bookId: string, materialKey: string): LearningSignalStanding | null {
+    return this.#read(() => {
+      const row = this.db.prepare('SELECT * FROM learning_signals WHERE source_key = ? AND book_id = ?').get(materialKey, bookId) as Row | undefined;
+      return row === undefined ? null : this.#currentEligibility(this.#provedSignal(row), this.controls());
+    });
+  }
+
   supervisionDigest(): string { return sha256Hex(canonicalJson(new SupervisionDirectives(this.db).history('ordinary-production'))); }
 
   curationBooks(): string[] {
@@ -374,6 +395,9 @@ export class EditorialLearningLedger {
       feedbackEntries: standing.feedbackEntries, recordedAt: standing.reasonRevisedAt ?? String(row.recorded_at), decidedAt: String(row.recorded_at),
     }, false) };
   }
+
+  /** One decision as material, with or without a reason; `null` when it decides nothing about the suggestion. */
+  decisionMaterial(decisionId: string): LearningMaterialCandidate | null { return this.#candidate(decisionId, true)?.candidate ?? null; }
 
   captureDecision(decisionId: string): void {
     const found = this.#candidate(decisionId);
@@ -549,7 +573,7 @@ export class EditorialLearningLedger {
     return this.#standing(source.bookId, signal.source.materialKey).choice;
   }
 
-  captureIgnoredFinding(bookId: string, reviewRunId: string, findingId: string): void {
+  captureIgnoredFinding(bookId: string, reviewRunId: string, findingId: string): LearningMaterialCandidate {
     const row = this.db.prepare(`SELECT * FROM quality_signals WHERE book_id = ? AND review_run_id = ? AND finding_id = ?
       ORDER BY rowid DESC LIMIT 1`).get(bookId, reviewRunId, findingId) as Row | undefined;
     requireLearning(row);
@@ -560,6 +584,7 @@ export class EditorialLearningLedger {
       decisionId: String(row.disposition_id), blockDigest: null, materialKey: candidate.materialKey, materialDigest: learningMaterialDigest(candidate),
       reasonRevision: 0, reviewRunId, findingId, resultSetRevisionId: original.binding.resultSetRevisionId };
     this.#capture(String(row.signal_id), 'review-finding-ignored', source, null, candidate.recordedAt);
+    return candidate;
   }
 
   /** Actual control/standing owners supply the complete reviewed capture vector. */
@@ -1123,8 +1148,7 @@ export class EditorialLearningLedger {
     return { preferenceAdoption, preferenceAdoptionNext: ordered.length <= 40 || last === undefined ? null : { bookId: last.bookId, versionId: last.versionId } };
   }
 
-  change(input: ChangeEditorialLearningInput, envelope?: EnabledLearningEnvelope): void {
-    const controls = this.controls();
+  change(input: ChangeEditorialLearningInput, envelope?: EnabledLearningEnvelope): { bookId: string; materialKey: string } | null {
     if (input.kind === 'material') {
       const signal = this.#signal(input.signalId);
       let candidate: LearningMaterialCandidate | null = null;
@@ -1141,19 +1165,30 @@ export class EditorialLearningLedger {
       const last = eligibility.history(signal.source.bookId, candidate.materialKey).at(-1);
       if (last?.choice !== 'excluded') eligibility.decide({ bookId: signal.source.bookId, candidate, expectedDecisions: last?.ordinal ?? 0,
         choice: 'excluded', note: null, attribution: this.#attribution(signal.source.bookId, new Date().toISOString()) });
-      return;
+      return { bookId: signal.source.bookId, materialKey: candidate.materialKey };
     }
-    requireLearning(input.expectedEntries === controls.entries);
     if (input.kind === 'book') requireLearning(this.db.prepare('SELECT 1 FROM books WHERE book_id = ?').get(input.bookId));
-    const entryId = randomUUID(); const recordedAt = new Date().toISOString();
-    const bookId = input.kind === 'book' ? input.bookId : null;
-    const value = input.kind === 'switch' ? input.enabled : input.excluded;
     if (input.kind === 'switch' && input.curation !== undefined) requireLearning(input.enabled && envelope !== undefined && validCurationBudget(input.curation));
-    const record = canonicalRecord({ schema: 'ai7.editorial-learning-control/1', entryId, ordinal: controls.entries + 1,
-      kind: input.kind, bookId, value, actor: 'editor', recordedAt, basis: LOCAL_LEARNING_POLICY_BASIS,
-      ...(input.kind === 'switch' && input.enabled && envelope !== undefined ? { curation: envelope } : {}) });
+    this.#appendControl(input.expectedEntries, input.kind, input.kind === 'book' ? input.bookId : null, input.kind === 'switch' ? input.enabled : input.excluded,
+      input.kind === 'switch' && input.enabled && envelope !== undefined ? { curation: envelope } : {});
+    return null;
+  }
+
+  /** Turns learning on with the renewed grant, replacing whatever the switch granted before. */
+  authorizeBackground(grant: BackgroundLearningGrant, expectedEntries: number): void {
+    requireLearning(validCurationBudget(grant.budget));
+    this.#appendControl(expectedEntries, 'switch', null, true, { background: grant });
+  }
+
+  #appendControl(expectedEntries: number, kind: LearningControl['kind'], bookId: string | null, value: boolean,
+    granted: Pick<LearningControl, 'curation' | 'background'>): void {
+    const { entries } = this.controls();
+    requireLearning(expectedEntries === entries);
+    const entryId = randomUUID(); const recordedAt = new Date().toISOString();
+    const record = canonicalRecord({ schema: 'ai7.editorial-learning-control/1', entryId, ordinal: entries + 1,
+      kind, bookId, value, actor: 'editor', recordedAt, basis: LOCAL_LEARNING_POLICY_BASIS, ...granted });
     this.db.prepare('INSERT INTO editorial_learning_controls VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(entryId, controls.entries + 1, input.kind, bookId, Number(value), recordedAt, record.json, record.digest);
+      .run(entryId, entries + 1, kind, bookId, Number(value), recordedAt, record.json, record.digest);
   }
 
   /** Relevant control identities only: another Book's control cannot invalidate this source. */

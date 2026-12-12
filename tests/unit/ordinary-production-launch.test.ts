@@ -196,7 +196,7 @@ describe('the configured binding the resolver reads (#853 v13, carried by #863 v
     const projection = await resolveSourceCheckoutLaunchPolicy(await checkout(), 'ordinary-production', null);
     expect(projection).toMatchObject({ integrityState: 'verified', denialReason: null, operationalScope: 'ordinary-production', activePolicySetVersion: 'no-policy-lock' });
     expect(projection.providerProcessing).toMatchObject({
-      version: 'v36', decision: 'eligible-only', liveTransmissionAllowed: false, bindingState: 'setup-required', admittedRules: [],
+      version: 'v37', decision: 'eligible-only', liveTransmissionAllowed: false, bindingState: 'setup-required', admittedRules: [],
     });
   });
 
@@ -210,7 +210,7 @@ describe('the configured binding the resolver reads (#853 v13, carried by #863 v
       expect(projection.providerProcessing.bindingState).toBe('configured');
       expect(projection.providerProcessing.liveTransmissionAllowed).toBe(true);
       expect(rules.map((rule) => rule.taskKinds).flat()).toEqual(expect.arrayContaining([
-        'baseline-manuscript-analysis', 'editorial-dialogue', 'editorial-review/typos-and-usage', 'writing', 'evaluation', 'editorial-polish', 'conflict-regenerate',
+        'baseline-manuscript-analysis', 'editorial-dialogue', 'editorial-review/typos-and-usage', 'writing', 'evaluation', 'review-finding-dialogue', 'editorial-polish', 'conflict-regenerate',
       ]));
       expect(new Set(rules.map((rule) => rule.modelRole))).toEqual(new Set(['Main Editorial Role', 'Fast Interaction Role']));
       for (const rule of rules) {

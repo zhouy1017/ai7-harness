@@ -1,4 +1,6 @@
 import { appendOnly } from './append-only.js';
+import { commitFindingAdoption } from './review/finding-apply.js';
+import type { ReviewFindingRevision } from '../shared/protocol.js';
 import { applyReceiptState, type InspectApplyReceiptInput, type ApplyReceiptProjection, type PrepareReverseApplyInput, type ReverseApplyPreparationProjection } from '../shared/protocol.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
@@ -167,7 +169,7 @@ export class ManuscriptApplyStore {
   }
 
   /** 接受并应用, 修改后接受, or applying a decision recorded before Apply existed. */
-  apply(input: ApplyChangeSuggestionInput, project = true): ManuscriptApplyCommandProjection {
+  apply(input: ApplyChangeSuggestionInput, project = true, revision?: ReviewFindingRevision): ManuscriptApplyCommandProjection {
     this.#requireIdentities(input, [input.markId], input.clientEffectId);
     const replayed = this.#replay(input, input.clientEffectId, input.markId);
     if (replayed) return replayed;
@@ -204,7 +206,7 @@ export class ManuscriptApplyStore {
     return this.#commit(input, 'apply', input.interaction, input.clientEffectId, null, [{
       markId: input.markId, itemId: target.itemId, blockId: target.blockId, fromGrapheme: target.fromGrapheme,
       toGrapheme: target.toGrapheme, expectedText: target.currentText, insertText, decision, standsAs: 'applied',
-    }], project ? input.markId : null);
+    }], project ? input.markId : null, revision);
   }
 
   /**
@@ -457,6 +459,7 @@ export class ManuscriptApplyStore {
     reversesEffectId: string | null,
     planned: ReadonlyArray<PlannedTarget>,
     projectedMarkId: string | null,
+    revision?: ReviewFindingRevision,
   ): ManuscriptApplyCommandProjection {
     // EREC-005: while an Effect identity of this branch stands 结果待确认, no other Apply could be told apart from it.
     requireApply(this.#db.prepare(`SELECT 1 FROM manuscript_outcome_recovery o WHERE o.manuscript_id = ? AND o.branch_id = ? AND o.state = 'unresolved'
@@ -519,6 +522,9 @@ export class ManuscriptApplyStore {
          ) VALUES (?, ?, ?, 'committed', ?, ?, ?, ?, ?, ?, ?)`,
       ).run(receiptId, effectId, dispatchId, commit.commandGroupId, commit.after.revisionId, commit.after.journalSequence,
         commit.after.workingDigest, planned.length, receiptDigest, now);
+      if (kind === 'apply' && interaction !== 'undo-step' && interaction !== 'redo-step') {
+        for (const target of planned) commitFindingAdoption(this.#db, target, effectId, now, revision);
+      }
       // One editor step's part (Issue #1654): a new slot of an Apply, the next generation of a reversed one, or — inside an undo
       // or redo — the replayed slot's next generation.
       recordEffectPart(this.#db, binding.branchId, { effectId, kind, reversesEffectId, batch: interaction === 'confirm-batch-apply', items: planned.length,

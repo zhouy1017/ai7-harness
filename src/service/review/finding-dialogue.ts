@@ -1,3 +1,4 @@
+import { canonicalJson } from '../analysis/canonical.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type {
   ReviewFindingAdoption, ReviewFindingDialogueTurn, ReviewFindingIdentity, ReviewFindingRevision,
@@ -90,4 +91,31 @@ export function recordReviewFindingAdoption(db: DatabaseSync, adoption: ReviewFi
   db.prepare('INSERT INTO review_finding_adoptions VALUES (?, ?, ?, ?, ?)')
     .run(adoption.reviewRunId, adoption.findingId, adoption.revisionId, adoption.effectId, adoption.recordedAt);
   return adoption;
+}
+
+// A send marker survives process death. Both records are immutable. Only the last record
+// for a command is a logical turn, so a completed answer supersedes its own marker.
+export function findingHistory(db: DatabaseSync, finding: ReviewFindingIdentity) {
+  const commands = new Map<string, ReviewFindingDialogueTurn>();
+  const rows = db.prepare(`SELECT canonical_json FROM review_finding_dialogue_turns
+    WHERE review_run_id=? AND finding_id=? ORDER BY ordinal`).all(finding.reviewRunId, finding.findingId);
+  for (const row of rows) {
+    const turn = JSON.parse(String(row.canonical_json)) as ReviewFindingDialogueTurn;
+    commands.set(turn.clientCommandId, turn);
+  }
+  const revisions = db.prepare(`SELECT canonical_json FROM review_finding_revisions
+    WHERE review_run_id=? AND finding_id=? ORDER BY ordinal`).all(finding.reviewRunId, finding.findingId)
+    .map(row => JSON.parse(String(row.canonical_json)) as ReviewFindingRevision);
+  return { turns: [...commands.values()], revisions, nextRecord: rows.length + 1 };
+}
+
+export function appendFindingTurn(db: DatabaseSync, turn: ReviewFindingDialogueTurn, record: number,
+  revision: ReviewFindingRevision | null, marker = false) {
+  db.prepare('INSERT INTO review_finding_dialogue_turns VALUES (?,?,?,?,?,?,?,?,?)').run(
+    turn.turnId, turn.reviewRunId, turn.findingId, record, marker ? 'sending:' + turn.clientCommandId : turn.clientCommandId,
+    turn.basedOnRevisionId, turn.outcome, turn.recordedAt, canonicalJson(turn));
+  if (revision) db.prepare(`INSERT INTO review_finding_revisions
+    (revision_id,review_run_id,finding_id,ordinal,turn_id,previous_revision_id,recorded_at,canonical_json)
+    VALUES (?,?,?,?,?,?,?,?)`).run(revision.revisionId, revision.reviewRunId, revision.findingId, revision.ordinal,
+      revision.turnId, revision.previousRevisionId, revision.recordedAt, canonicalJson(revision));
 }
