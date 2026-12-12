@@ -605,8 +605,14 @@ export class BaselineAnalysisExecutionOwner {
         const sessionId = tidying ? randomUUID() : proSession;
         const systemPrompt = automatic ? (tidying ? flashPrompt : proPrompt) : tidying ? learningTidying.systemPrompt : CURATION_CONTRACT.systemPrompt;
         const promptContractDigest = tidying ? flash.contractDigest : frozen.envelope.contractDigest;
-        const current = (): boolean => !signal.aborted && !this.#disposed && this.#backgroundIdle && store.learningCurationCurrent(frozen) &&
-          learningCurationRule(this.#policy(), binding, stage) !== null;
+        const current = (): boolean => {
+          const policy = this.#policy();
+          if (frozen.envelope.schema === 'ai7.learning-execution/2' && (policy.operationalScope !== 'ordinary-production' ||
+            policy.providerProcessing.version !== frozen.envelope.grant.policy.providerProcessingVersion ||
+            canonicalJson(policy.selectedPolicyIdentity ?? null) !== canonicalJson(frozen.envelope.grant.policy))) return false;
+          return !signal.aborted && !this.#disposed && this.#backgroundIdle && store.learningCurationCurrent(frozen) &&
+            learningCurationRule(policy, binding, stage) !== null;
+        };
         const requireCurrent = (): void => { if (!current()) throw new ExecutionAdmissionError('CURATION_STALE', '学习来源或启用范围已经变化。'); };
         const rule = learningCurationRule(this.#policy(), binding, stage);
         const inputBytes = Buffer.byteLength(message) + Buffer.byteLength(systemPrompt);

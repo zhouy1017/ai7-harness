@@ -59,11 +59,14 @@ export function startCuration(host: CurationRunsHost, bundle: import('../learnin
   const compositionDigest = describeComposition(envelope.binding.route, envelope.binding.model, envelope.contractDigest,
     { version: 2, learningCuration: { bundleDigest: bundle.digest, contractDigest: envelope.contractDigest } }).digest;
   const automatic = envelope.schema === 'ai7.learning-execution/2';
+  // Revision 118 fixes the task contract. The source manifest and execution envelope version the two-stage payload.
+  const contractVersion = 'ai7.qualified-learning-curation/1';
+  requireAnalysis(automatic === (bundle.schema === 'ai7.learning-synthesis/2'), 'ANALYSIS_PLAN_INVALID', '学习授权范围与来源不一致。');
   const goal = automatic ? '从已授权的学习事件归纳并核验偏好' : '从完整编辑样例整理待接受的偏好与记忆';
-  const intent = canonicalRecord({ taskIntentId, bookId: bundle.bookId, kind: 'learning-curation', contractVersion: bundle.schema,
+  const intent = canonicalRecord({ taskIntentId, bookId: bundle.bookId, kind: 'learning-curation', contractVersion,
     goal, expectedOutcome: automatic ? 'governed-memory' : 'reviewable-learning-proposals', mode: 'learning-curation', createdAt: instant });
   host.db.prepare(`INSERT INTO analysis_task_intents(task_intent_id,book_id,kind,contract_version,goal,created_at,canonical_json,sha256,mode)
-      VALUES (?,?,'learning-curation',?,?,?,?,?,'learning-curation')`).run(taskIntentId, bundle.bookId, bundle.schema,
+      VALUES (?,?,'learning-curation',?,?,?,?,?,'learning-curation')`).run(taskIntentId, bundle.bookId, contractVersion,
         goal, instant, intent.json, intent.digest);
   const plan = canonicalRecord({ schema: 'ai7.learning-curation-plan/1', taskIntentId, controlEntryId: control.entryId,
     envelope, sourceManifestDigest: bundle.digest, compositionDigest, operations: ['model-processing'], startWhen: 'idle', tools: [], retries: 0 });
@@ -108,7 +111,8 @@ export function settleCuration(host: CurationRunsHost, run: import('../learning/
     const outcomeId = randomUUID(), recordedAt = new Date().toISOString();
     const outcome = canonicalRecord({ schema: 'ai7.learning-curation-outcome/1', outcomeId, taskIntentId: run.taskIntentId,
       runRecordId: run.runRecordId, classification: state, resultSetRevisionId: null, sourceManifestDigest: run.bundle.digest,
-      summary: evidence.reason, safeNextAction: evidence.retryAfterCredential ? '恢复凭据后可重试。' : '查看候选记忆；本批来源不会自动重发。', ...evidence, recordedAt });
+      summary: evidence.reason, safeNextAction: run.bundle.schema === 'ai7.learning-synthesis/2'
+        ? (evidence.transmitted ? '查看后台学习任务和记忆。' : '条件满足后空闲时再处理。') : evidence.retryAfterCredential ? '恢复凭据后可重试。' : '查看候选记忆；本批来源不会自动重发。', ...evidence, recordedAt });
     host.db.prepare('INSERT INTO analysis_task_outcomes VALUES (?,?,?,?,NULL,?,?,?)')
       .run(outcomeId, run.taskIntentId, run.runRecordId, state, recordedAt, outcome.json, outcome.digest);
   });

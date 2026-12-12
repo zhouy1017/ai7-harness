@@ -41,7 +41,10 @@ export function learningCurationRule(policy: LaunchPolicyProjection | undefined,
   const envelope = rule?.enabledLearningEnvelope;
   return envelope?.disableStopsLaterDispatchAndUse === true && envelope.missingStaleRevokedOrExceededResult === 'refuse' &&
     envelope.extraPerPassClickRequired === false && rule !== null && (policy.providerProcessing.version !== 'v38' ||
-      policy.selectedPolicyIdentity?.providerProcessingVersion === 'v38' &&
+      policy.selectedPolicyIdentity?.providerProcessingVersion === 'v38' && rule.backgroundOrigin === true &&
+      rule.webSearchToolAllowed === false && rule.platformTools == null && rule.materialReferencesAllowed === false &&
+      rule.outboundDataCategories.every(category => (kind === 'learning-curation'
+        ? ['public-or-synthetic','editorial-learning-example','house-review-preference-excerpt'] : ['qualified-learning-example-bundle']).includes(category)) &&
       policy.providerProcessing.authorizedLiveTransmissionCount === 'bounded-by-run' &&
       ['eligibleSourceAndCategoryContract', 'scope', 'supervision', 'model', 'provider', 'policy', 'mandatoryBudget',
         'disableAndExclusionConsequences'].every(pin => envelope.pins.includes(pin))) && rule.taskKinds.length === 1 &&
