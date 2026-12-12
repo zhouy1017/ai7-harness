@@ -40,7 +40,8 @@ function unavailableReason(host: Host, memory: Memory, ref: LearningMemoryEviden
     if (!eligible.house) return 'book-only';
     try { if (!permitsHouse(resolveObservation(host, ref, event.bookId))) return 'book-only'; }
     catch (error) { if (sourceGone(error)) return 'unproven'; throw error; }
-  }
+  } else if (memory.scope.bookId !== event.bookId) return 'unproven';
+  // Eligible and in scope, so only governance's self-reinforcement check leaves an acceptance out.
   return version.finalDecision?.kind.startsWith('accepted') ? 'memory-prompted' : 'unproven';
 }
 

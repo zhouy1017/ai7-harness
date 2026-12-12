@@ -260,6 +260,11 @@ An inspectable, versioned editorial preference derived from eligible local decis
 _中文_: 全域审美记忆条目
 _Avoid_: Raw decision copy, model weights, factual evidence
 
+**Memory Provenance**:
+What one exact version of a learned memory rests on as it stands today, told in facts beside the version and never stored in it: each recorded source's origin, time, visible Book, support or opposition and whether it still counts. Observations that share one editor decision count as one independent piece of evidence. A source that was excluded, withdrawn or replaced is named only as unavailable, with the reason; no manuscript text, dialogue, decision reason or digest is part of it.
+_中文_: 记忆依据
+_Avoid_: Source excerpt, activation vote count, stored evidence copy
+
 **Editorial Exemplar**:
 A governed before/after editorial example linked to eligible decisions or imported revisions and retained to guide later review or polish. It remains distinct from a whole-document Exemplar and carries its own scope and lineage.
 _中文_: 精修范例
