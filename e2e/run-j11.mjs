@@ -1,5 +1,6 @@
 import { chooseImportTarget } from './import-page.mjs';
 import { inWindowPress } from './review-preferences.mjs';
+import { longCandidate, enterRule, editLongPreference, checkLongPreferences } from './j11-long-preferences.mjs';
 import { pointerClick } from './dispatch-chooser.mjs';
 import { launchTaskFromBar, popoverShownInside } from './launch-task-bar.mjs';
 import { launchReviewFromSheet } from './launch-review-sheet.mjs';
@@ -3758,7 +3759,7 @@ async function main() {
       let ordinaryPreference = null;
       await assertRenderer(renderer, `(() => { for(const id of ${JSON.stringify(memorySources.ids)}) { const checkbox=document.querySelector('[data-memory-source="'+id+'"]'); if(!(checkbox instanceof HTMLInputElement)||checkbox.disabled)return false; if(!checkbox.checked)checkbox.click(); }return true; })()`, `${name}-select`);
       await assertRenderer(renderer, `(() => { const composer=document.querySelector('details.memory-composer'); const summary=composer?.querySelector(':scope > summary'); if(!(composer instanceof HTMLDetailsElement)||!(summary instanceof HTMLElement))return false; if(!composer.open)summary.click(); return composer.open; })()`, `${name}-open-composer`);
-      await fill(renderer, '[data-memory-candidate-form] [name="candidate-title"]', title, `${name}-title`);
+      await enterRule(renderer, assertRenderer, '[data-memory-candidate-form] [name="candidate-title"]', title, `${name}-title`);
       // This Journey's memories are the house's, so it widens the scope from the sources' Book (the default since Issue #1410 item 28).
       await assertRenderer(renderer, `(() => { const scope=document.querySelector('[data-memory-candidate-form] select[name="candidate-scope"]'); if(!(scope instanceof HTMLSelectElement)||scope.value!=='book')return false; scope.value='house'; scope.dispatchEvent(new Event('change',{bubbles:true})); return scope.value==='house'; })()`, `${name}-scope-house`);
       await clickSelector(renderer, '[data-memory-candidate-form] button[type="submit"]', `${name}-create`);
@@ -3829,12 +3830,14 @@ async function main() {
     requireJourney(mergedMemoryId !== firstGovernedMemory && mergedMemoryId !== secondGovernedMemory, 'memory-governance-merged-owner');
     await governMemory([mergedMemoryId], 'supervise', '冻结这条合成记忆。', 'freeze', 'memory-governance-freeze');
     await openMemory('memory-governance-return');
-    const deactivatedMemoryId = await createCandidate('合成记忆：仅供停止使用回归。', 'memory-governance-third');
+    const deactivatedMemoryId = await createCandidate(longCandidate, 'memory-governance-third');
     await qualityMode(false, 'ordinary-memory-stop');
     await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('quality')), 'ordinary-memory-stop-quality');
     await waitFor(renderer, `document.querySelector('[data-memory-item="${deactivatedMemoryId}"]')`, 'ordinary-memory-stop-ready');
     await assertRenderer(renderer, `(() => {const item=document.querySelector('[data-memory-item="${deactivatedMemoryId}"]');const button=Array.from(item.querySelectorAll('button')).find(button=>button.textContent==='停用');if(!button||button.disabled)return false;button.click();return true;})()`, 'memory-governance-deactivate');
     await waitFor(renderer, `document.querySelector('[data-disabled-preferences] h4')?.textContent==='已停用的审阅偏好' && document.querySelector('[data-disabled-preferences] [data-memory-item="${deactivatedMemoryId}"]')!==null && document.querySelector('[data-learning-enabled]')?.disabled === false`, 'memory-governance-inactive');
+    const longRuleId = await editLongPreference(renderer, { assertRenderer, waitFor, choose, clickSelector });
+    await checkLongPreferences(renderer, assertRenderer, deactivatedMemoryId, longRuleId, 'long-rules-before-restart');
     await qualityMode(true, 'ordinary-memory-stop-restore');
     // returnToLibrary finishes with initializeStartup: only its landing list proves the leave before the page is reopened.
     await backToLibrary(renderer, 'memory-governance-leave');
@@ -3843,6 +3846,7 @@ async function main() {
     await close(); await launch();
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady === 'true' && document.querySelector('[data-screen="landing"]')`, 'memory-governance-restart');
     await openMemory('memory-governance-restarted');
+    await checkLongPreferences(renderer, assertRenderer, deactivatedMemoryId, longRuleId, 'long-rules-restarted');
     const governedRestart = await renderer.evaluate(`window.ai7.inspectEditorialLearning({signalOffset:0,itemOffset:0}).then(page=>({frozen:page.items.find(item=>item.current.itemId===${JSON.stringify(mergedMemoryId)})?.current.state,inactive:page.items.find(item=>item.current.itemId===${JSON.stringify(deactivatedMemoryId)})?.current.state,legacy:page.items.find(item=>item.current.itemId===${JSON.stringify(createdMemory.itemId)})?.history.map(version=>version.activation)}))`);
     requireJourney(governedRestart.frozen === 'frozen' && governedRestart.inactive === 'inactive' && JSON.stringify(governedRestart.legacy) === JSON.stringify(['active','inactive']), 'memory-governance-restart-persisted');
 
