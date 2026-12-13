@@ -65,7 +65,8 @@ export interface BoundedEditor {
   /** Adopt the browser caret before decorating a completed click, even before selectionchange reaches the model. */
   followNativeCaret(): EditorPoint | null;
   captureNavigationContinuity(): EditorContinuity;
-  loadWindow(windowProjection: ManuscriptWindowProjection, continuity?: EditorContinuity): boolean;
+  /** `keepFocus`: the arrival leaves the keyboard with the control that commanded it — the position rail's track (Issue #1767). */
+  loadWindow(windowProjection: ManuscriptWindowProjection, continuity?: EditorContinuity, keepFocus?: boolean): boolean;
   loadNavigationWindow(windowProjection: ManuscriptWindowProjection, continuity: EditorContinuity): boolean;
   selectRange(blockId: string, fromGrapheme: number, toGrapheme: number): boolean;
   highlightJump(blockId: string): void;
@@ -683,6 +684,7 @@ export function mountBoundedEditor(options: MountOptions): BoundedEditor {
     deferMissing: boolean,
     clampPresentPoints = false,
     arriving = false,
+    keepFocus = false,
   ): void => {
     let nextState = state;
     let selectionRestored = false;
@@ -745,7 +747,7 @@ export function mountBoundedEditor(options: MountOptions): BoundedEditor {
       // An explicit command can move focus while this arrival waits for its frame (for example, starting a document
       // phase just after saving a version). Restore the arrival, but do not reclaim focus from that later command.
       const focusUnchanged = document.activeElement === focusAtSchedule || view.hasFocus();
-      if (focusUnchanged && (continuity?.focused || (!continuity && focusBlockId !== null))) {
+      if (!keepFocus && focusUnchanged && (continuity?.focused || (!continuity && focusBlockId !== null))) {
         if (deferredNavigationContinuity) view.dom.focus({ preventScroll: true });
         else view.focus();
       }
@@ -1290,7 +1292,7 @@ export function mountBoundedEditor(options: MountOptions): BoundedEditor {
       return point;
     },
     captureNavigationContinuity: () => deferredNavigationContinuity ?? captureRenderedContinuity(),
-    loadWindow: (nextWindow, continuity) => {
+    loadWindow: (nextWindow, continuity, keepFocus = false) => {
       if (destroyed || interrupted || saving || retryRequired || changedBlocks(view.state.doc).length > 0 || composing) return false;
       revisionSessions.clear();
       windowProjection = nextWindow;
@@ -1304,6 +1306,8 @@ export function mountBoundedEditor(options: MountOptions): BoundedEditor {
         nextWindow.focusGrapheme,
         continuity !== undefined,
         true,
+        false,
+        keepFocus,
       );
       announceState();
       options.onWindowLoaded?.();

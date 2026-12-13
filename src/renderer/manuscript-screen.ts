@@ -1507,6 +1507,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
     continuity?: EditorContinuity,
     preserveOffWindowContinuity = false,
     onArrival?: () => boolean,
+    keepFocus = false,
   ): Promise<boolean> {
     if (authoritativeMutationBusy() || edgeNavigation || !editor) return false;
     edgeNavigation = true;
@@ -1539,7 +1540,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
       try {
         loaded = navigation.preserveOffWindowContinuity && navigation.continuity
           ? editor.loadNavigationWindow(next, navigation.continuity)
-          : editor.loadWindow(next, navigation.continuity);
+          : editor.loadWindow(next, navigation.continuity, keepFocus);
       } finally {
         windowLoadCause = 'unnamed';
       }
@@ -2664,7 +2665,8 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
     binding: () => ({ manuscriptId: currentWindow.manuscriptId, branchId: currentWindow.branchId }),
     // A marker's paragraph gone between the rail's read and the click is said as the service says it.
     jumpToBlock: (blockId) => void surface.jump({ blockId, markId: null }).catch((error: unknown) => setStatus(rendererErrorMessage(error, '无法移动到该稿件位置。'), 'error')),
-    jumpToProportion: (proportion) => navigate({ kind: 'proportion', proportion }),
+    // A jump commanded on the track leaves the keyboard there, so the next key moves the slider again (Issue #1767).
+    jumpToProportion: (proportion) => navigate({ kind: 'proportion', proportion }, undefined, false, undefined, document.activeElement === railTrack),
     onRead: (rail) => {
       railProjection = rail;
       paintOutline();
