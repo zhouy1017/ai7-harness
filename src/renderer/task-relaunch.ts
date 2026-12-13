@@ -1,5 +1,7 @@
 import { createLaunchBarPresentation, launchEstimateLines, mountLaunchBar, syncLaunchModelSettings, type LaunchBar, type LaunchBarApi, type MountLaunchBarOptions, type TaskLaunchRequest } from './components/launch-bar.js';
 import { createDispatchChooser } from './components/dispatch-chooser.js';
+import { createTaskSkillChoices } from './components/task-skill-choices.js';
+import { taskSkillPreviewLines } from './skill-library-labels.js';
 import { modelEffortWords } from './model-effort-labels.js';
 import type { RendererApi, TaskLaunchPreviewInput, TaskPlanKind, TaskPlanProjection } from '../shared/protocol.js';
 import type { TaskPlanRelaunchProjection, TaskRelaunchCancellation } from '../shared/protocol/task-plan.js';
@@ -10,13 +12,24 @@ import type { RuntimeExecutionConfig } from '../shared/runtime-execution-config.
  * 模型 / 思考强度 chooser, 选项 and 先看计划. The recipe's source is copied unchanged; its `cancelsFirst` request is sent only when
  * 开始 is pressed (once, also across a transport retry), and a recipe that carries finished work and is refused a preview before
  * that cancellation offers the cancellation first, then the preview. Nothing is cancelled before the editor asks.
+ *
+ * Issue #1772 (K6): a new 分析 or 审阅 started here offers the Skills this Book has enabled now, exactly as a fresh start does (the
+ * shared launch bar for 分析, the same field below for 审阅). Nothing of the stopped Task's own choice is read or carried: each Skill
+ * follows its current setting unless the editor names or turns it off for this one new Task. The plan preview and the start send the
+ * same choice. The 工序 of the new Task may name Skills too, whatever the editor chose, so every start of a 分析 or a 审阅 asks the plan
+ * before it sends the cancellation the recipe needs. Where that plan can be read only after the cancellation and Skills are in question,
+ * the start cancels nothing: it raises the same 取消任务 step with the reason, and waits for it.
  */
 export const RELAUNCH_PREVIEW_CANCEL_REQUIRED = 'TASK_RELAUNCH_PREVIEW_CANCEL_REQUIRED';
+/** The same refusal for a recipe whose 工序 names Skills: they can be checked only once the source Task is cancelled. */
+export const RELAUNCH_SKILLS_PREVIEW_CANCEL_REQUIRED = 'TASK_RELAUNCH_SKILLS_PREVIEW_CANCEL_REQUIRED';
 export const RELAUNCH_STALE = 'TASK_RELAUNCH_STALE';
 export const TASK_RELAUNCH_START = '开始';
 export const TASK_RELAUNCH_KEPT_HEADING = '重新开始后';
 export const TASK_RELAUNCH_CANCEL_FIRST = '取消任务';
 export const TASK_RELAUNCH_CANCELLED = '已取消这项任务，可以查看重新开始后的计划。';
+export const TASK_RELAUNCH_SKILLS_CANCEL_FIRST = '要先取消这项任务，才能核对本次任务的技能；取消后，这些技能仍可能不能使用。';
+export const TASK_RELAUNCH_SKILLS_HELD = '尚未开始，这项任务也没有取消。请先确认「取消任务」，查看计划后再开始。';
 
 export type RelaunchApi = LaunchBarApi & Pick<RendererApi, 'launchReviewRun' | 'cancelReviewRun' | 'cancelBaselineAnalysisRun' | 'cancelWaitingBaselineAnalysis' | 'cancelWaitingTask' | 'controlTaskRun' | 'inspectTaskPlan'>;
 
@@ -100,6 +113,29 @@ export function mountRelaunch(options: MountRelaunchOptions): Relaunch {
     return cancelling;
   };
   const stale = (error: unknown): void => { if (!disposed && options.errorCode(error) === RELAUNCH_STALE) options.onStale(options.errorMessage(error, '这项任务已经变化，请重新打开任务后再开始。')); };
+  /**
+   * Before the recipe's cancellation is sent for a 分析 or a 审阅: the plan is asked what this exact request comes to, also when the
+   * editor chose no Skill, because the 工序 of the new Task may name some. A Skill the service refuses, a source that moved or a plan
+   * that cannot be read stops here, with the stopped Task as it was. A recipe that carries finished work is previewed only after its
+   * cancellation. When Skills are in question there (the editor chose among them, or the service says the 工序 names some) they
+   * cannot be checked while the Task runs, so this start stops too and raises the 取消任务 step with that reason. Only that step,
+   * pressed by the editor, cancels and reads the plan; a start pressed after it answers for the Skills itself. With no choice and no
+   * Skill named, nothing is in question and 开始 cancels and starts in the recipe's own order (#1680). Other kinds take no Skills.
+   */
+  const skillsProceed = async (launch: TaskLaunchPreviewInput['launch']): Promise<void> => {
+    if (relaunch.cancelsFirst === null || cancelAccepted || (launch.operation !== 'launchBaselineAnalysis' && launch.operation !== 'launchReviewRun')) return;
+    const chosen = 'skills' in launch.input && launch.input.skills !== undefined;
+    let shown: Awaited<ReturnType<RelaunchApi['previewTaskLaunch']>>;
+    try { shown = await api.previewTaskLaunch({ launch }); } catch (error) {
+      const code = options.errorCode(error);
+      if (code === RELAUNCH_PREVIEW_CANCEL_REQUIRED && !chosen) return;
+      if (code !== RELAUNCH_PREVIEW_CANCEL_REQUIRED && code !== RELAUNCH_SKILLS_PREVIEW_CANCEL_REQUIRED) throw error;
+      if (!disposed) { firstWhy.textContent = TASK_RELAUNCH_SKILLS_CANCEL_FIRST; first.hidden = false; }
+      throw new Error(TASK_RELAUNCH_SKILLS_HELD);
+    }
+    const problem = shown.skills?.problem ?? null;
+    if (problem !== null) throw Object.assign(new Error(problem.message), { code: problem.code });
+  };
 
   const kept = el('section', 'task-relaunch-summary');
   kept.dataset['taskRelaunchSummary'] = '';
@@ -117,8 +153,10 @@ export function mountRelaunch(options: MountRelaunchOptions): Relaunch {
 
   const preview = async (input: Omit<TaskLaunchPreviewInput, 'bookId'>): Promise<Awaited<ReturnType<RelaunchApi['previewTaskLaunch']>>> => {
     try { return await api.previewTaskLaunch(input); } catch (error) {
-      if (!disposed && options.errorCode(error) === RELAUNCH_PREVIEW_CANCEL_REQUIRED && relaunch.cancelsFirst !== null && !cancelled) {
-        firstWhy.textContent = options.errorMessage(error, '先取消这项任务，才能查看重新开始后的计划。');
+      const code = options.errorCode(error);
+      if (!disposed && (code === RELAUNCH_PREVIEW_CANCEL_REQUIRED || code === RELAUNCH_SKILLS_PREVIEW_CANCEL_REQUIRED) && relaunch.cancelsFirst !== null && !cancelled) {
+        // 先看计划 raises the same step: with the service's own reason, or told that Skills wait on it and may still not be usable.
+        firstWhy.textContent = code === RELAUNCH_SKILLS_PREVIEW_CANCEL_REQUIRED ? TASK_RELAUNCH_SKILLS_CANCEL_FIRST : options.errorMessage(error, '先取消这项任务，才能查看重新开始后的计划。');
         first.hidden = false;
       }
       stale(error);
@@ -126,7 +164,7 @@ export function mountRelaunch(options: MountRelaunchOptions): Relaunch {
     }
   };
 
-  const bar = relaunch.operation === 'launchReviewRun' ? mountReviewRelaunch(options, relaunch, cancelFirst, preview, stale) : (() => {
+  const bar = relaunch.operation === 'launchReviewRun' ? mountReviewRelaunch(options, relaunch, cancelFirst, preview, stale, skillsProceed) : (() => {
     const launch = relaunch.operation;
     const launchApi = new Proxy(api, { get(target, key) {
       if (key === 'previewTaskLaunch') return preview;
@@ -134,6 +172,8 @@ export function mountRelaunch(options: MountRelaunchOptions): Relaunch {
       return async (input: unknown) => {
         if (disposed) throw new Error('发起栏已关闭。');
         try {
+          await skillsProceed({ operation: launch, input } as TaskLaunchPreviewInput['launch']);
+          if (disposed) throw new Error('发起栏已关闭。');
           await cancelFirst();
           if (disposed) throw new Error('发起栏已关闭。');
           return await (Reflect.get(target, key) as (value: unknown) => Promise<unknown>)(input);
@@ -166,9 +206,10 @@ export function mountRelaunch(options: MountRelaunchOptions): Relaunch {
 
 /** 审阅's relaunch: the same bar, composed from the shared presentation and chooser, for `launchReviewRun`. */
 function mountReviewRelaunch(options: MountRelaunchOptions, relaunch: Extract<TaskPlanRelaunchProjection, { operation: 'launchReviewRun' }>, cancelFirst: () => Promise<void>,
-  preview: (input: Omit<TaskLaunchPreviewInput, 'bookId'>) => ReturnType<RelaunchApi['previewTaskLaunch']>, stale: (error: unknown) => void): LaunchBar {
+  preview: (input: Omit<TaskLaunchPreviewInput, 'bookId'>) => ReturnType<RelaunchApi['previewTaskLaunch']>, stale: (error: unknown) => void,
+  skillsProceed: (launch: TaskLaunchPreviewInput['launch']) => Promise<void>): LaunchBar {
   const { api } = options;
-  let stopped = false, launching = false, settingsRead = false, previewVersion = 0;
+  let stopped = false, launching = false, settingsRead = false, previewVersion = 0, planShown = false;
   let executionConfig: RuntimeExecutionConfig = {}; let rememberedChoice = false; let commandId = crypto.randomUUID();
   const description = el('p', undefined, '开始时使用当前稿件，并固定本次任务的模型与思考强度。');
   const usage = el('div'); usage.textContent = '计划预览按当前稿件和本次选项计算，不记录任务；开始时固定当前稿件。';
@@ -177,14 +218,35 @@ function mountReviewRelaunch(options: MountRelaunchOptions, relaunch: Extract<Ta
   const timing = el('select'); timing.dataset['taskStartWhen'] = ''; timing.setAttribute('aria-label', '开始时间');
   for (const [value, label] of [['now', '立即'], ['when-online', '联网后开始任务']] as const) { const option = el('option', undefined, label); option.value = value; timing.append(option); }
   const timingRow = el('label', undefined, '开始时间'); timingRow.append(timing, el('small', undefined, '只安排这一次任务的开始时间。'));
-  const chooser = createDispatchChooser({ role: 'main-editorial', changed(config) { executionConfig = config; rememberedChoice = false; commandId = crypto.randomUUID(); previewVersion += 1; } });
+  /** An option changed: the plan on show, and what it said of the Skills, no longer answers for the request a start would send. */
+  const changed = (): void => {
+    commandId = crypto.randomUUID(); previewVersion += 1;
+    skills?.showPreview(undefined);
+    if (planShown) { planShown = false; usage.replaceChildren(el('p', 'task-launch-preview-stale', '选项已变化，请更新计划。')); }
+  };
+  // The Skills this Book has enabled now, for the recipe's own categories; the service says which of them this review may take.
+  const categoryIds = relaunch.input.categoryIds;
+  const skillLibrary = api.skillLibrary;
+  const skills = skillLibrary === undefined ? null : createTaskSkillChoices({ api: { skillLibrary }, bookId: options.plan.bookId, changed });
+  if (skills !== null) void skills.refresh({ kind: 'review', categoryIds });
+  /** A category as the stopped plan names it; a part the recipe does not name (the closing summary) is left unsaid. */
+  const categoryName = (categoryId: string): string | null => {
+    if (!categoryIds.includes(categoryId)) return null;
+    const label = options.plan.steps.find(step => step.id === `category:${categoryId}`)?.label ?? '';
+    return label.slice(label.indexOf('：') + 1).replace(/（[^（）]*）$/u, '');
+  };
+  const optionRows = el('div', 'task-launch-option-rows'); optionRows.append(timingRow, ...(skills === null ? [] : [skills.element]));
+  const chooser = createDispatchChooser({ role: 'main-editorial', changed(config) { executionConfig = config; rememberedChoice = false; changed(); } });
   const start = el('button', 'primary', TASK_RELAUNCH_START); start.dataset['taskDrawerControl'] = 'launch'; start.disabled = true;
   const problem = el('p', 'task-bar-refusal'); problem.setAttribute('role', 'status');
   const syncStart = (): void => { start.disabled = stopped || options.interrupted || !settingsRead || launching; };
-  timing.addEventListener('change', () => { commandId = crypto.randomUUID(); previewVersion += 1; });
+  timing.addEventListener('change', changed);
+  /** What the plan preview and the start both send: the recipe, this form's options and the Skills chosen in it, read at one moment. */
   const input = () => {
     const { bookId: _book, ...rest } = relaunch.input;
-    return { ...rest, ...(timing.value === 'when-online' ? { startWhen: 'when-online' as const } : {}), clientCommandId: commandId, executionConfig, rememberedChoice };
+    const chosen = skills?.read();
+    return { ...rest, ...(timing.value === 'when-online' ? { startWhen: 'when-online' as const } : {}), ...(chosen === undefined ? {} : { skills: chosen }),
+      clientCommandId: commandId, executionConfig, rememberedChoice };
   };
   const openPlan = async (): Promise<void> => {
     if (stopped || launching || refreshPreview.disabled) return;
@@ -197,7 +259,10 @@ function mountReviewRelaunch(options: MountRelaunchOptions, relaunch: Extract<Ta
       if (stopped || version !== previewVersion) return;
       const steps = el('ol'); for (const step of shown.steps) steps.append(el('li', undefined, step));
       usage.replaceChildren(el('p', undefined, `处理范围：${shown.scope}`), steps, ...shown.reference.map(line => el('p', undefined, `允许参考：${line}`)),
-        el('p', undefined, `会发送：${modelEffortWords(shown.send)}`), ...launchEstimateLines(shown), ...shown.adaptations.map(line => el('p', undefined, line)));
+        el('p', undefined, `会发送：${modelEffortWords(shown.send)}`), ...launchEstimateLines(shown), ...shown.adaptations.map(line => el('p', undefined, line)),
+        ...(shown.skills === undefined ? [] : taskSkillPreviewLines(shown.skills, categoryName).map(line => el('p', shown.skills!.problem === null ? 'task-launch-skills' : 'task-launch-skills attention-note', line))));
+      planShown = true;
+      skills?.showPreview(shown.skills, categoryName);
     } catch (error) { if (!stopped && version === previewVersion) usage.textContent = options.errorMessage(error, '计划暂时无法读取；仍可直接开始任务。'); }
     finally { refreshPreview.disabled = stopped || launching; }
   };
@@ -205,7 +270,8 @@ function mountReviewRelaunch(options: MountRelaunchOptions, relaunch: Extract<Ta
   const begin = async (): Promise<void> => {
     if (stopped || start.disabled) return;
     const request = input();
-    const controls = [timing, refreshPreview, ...chooser.element.querySelectorAll<HTMLSelectElement | HTMLButtonElement>('select,button,input')];
+    const controls = [timing, refreshPreview, ...chooser.element.querySelectorAll<HTMLSelectElement | HTMLButtonElement>('select,button,input'),
+      ...(skills === null ? [] : skills.element.querySelectorAll<HTMLSelectElement | HTMLInputElement>('select,input'))];
     const disabled = controls.map(control => control.disabled);
     for (const control of controls) control.disabled = true;
     launching = true; syncStart(); problem.textContent = '';
@@ -216,6 +282,8 @@ function mountReviewRelaunch(options: MountRelaunchOptions, relaunch: Extract<Ta
     };
     try {
       if (!(await options.settle())) { if (!stopped) restore(); return; }
+      if (stopped) return;
+      await skillsProceed({ operation: 'launchReviewRun', input: request });
       if (stopped) return;
       await cancelFirst();
       if (stopped) return;
@@ -232,7 +300,7 @@ function mountReviewRelaunch(options: MountRelaunchOptions, relaunch: Extract<Ta
     }
   };
   start.addEventListener('click', () => void begin());
-  const presentation = createLaunchBarPresentation(chooser.element, start, { title: '选项', content: timingRow }, planContent, options.openSettings);
+  const presentation = createLaunchBarPresentation(chooser.element, start, { title: '选项', content: optionRows }, planContent, options.openSettings);
   const estimate = presentation.querySelector<HTMLDetailsElement>('.task-launch-estimate')!;
   estimate.addEventListener('toggle', () => { if (estimate.open && !refreshPreview.disabled) void openPlan(); });
   void Promise.allSettled([api.getModelServiceSettings(), api.getPreferences()]).then(([settings, preferences]) => {

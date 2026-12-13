@@ -1,3 +1,4 @@
+import { withTaskSkillUsage } from './task-skill-usage.js';
 import { resolve as resolvePath } from 'node:path';
 import type { DatabaseSync, SQLOutputValue, StatementSync } from 'node:sqlite';
 import { RECOVERED_REDUCTION_REASON, RECOVERED_SAMPLING_MARK, RECOVERED_UNIT_REASON } from './analysis/request-admission-operations.js';
@@ -306,7 +307,7 @@ export class TaskWorkReader {
 
   /** The plan as every read gives it: its working time, and its estimate with a duration once one is measured. */
   planRead(plan: TaskPlanProjection, now = Date.now()): TaskPlanProjection {
-    return withMeasuredDuration({ ...plan, work: this.ofPlan(plan.kind, plan.ref) }, this.perPartMs(this.#kindOf(plan.kind, plan.ref), now));
+    return withMeasuredDuration({ ...plan, work: withTaskSkillUsage(this.#db, plan, this.ofPlan(plan.kind, plan.ref)) }, this.perPartMs(this.#kindOf(plan.kind, plan.ref), now));
   }
 
   /** A launch preview's estimate, measured on the ledger kind it would launch, or on reviews. */

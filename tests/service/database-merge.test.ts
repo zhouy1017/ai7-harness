@@ -338,6 +338,8 @@ describe('合并图书 over two real stores', () => {
         .map((row) => row.name).sort();
       expect(Object.keys(MERGE_TABLE_POLICY).sort()).toEqual(tables);
       expect(MERGE_TABLE_POLICY.imported_skill_execution_events).toBe('house');
+      expect(MERGE_TABLE_POLICY.imported_skill_drafts).toBe('house');
+      expect(MERGE_TABLE_POLICY.imported_skill_retirements).toBe('house');
     } finally {
       database.close();
     }

@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { ImportedSkillRevisionProjection } from '../shared/protocol.js';
+import type { ImportedSkillRevisionProjection, SkillUseMode, SkillUseScope, SkillUseStatus } from '../shared/protocol.js';
 import { canonicalJson, canonicalRecord, isRecord, sha256Hex, UUID_PATTERN } from './analysis/canonical.js';
 import {
   assessSkillText, SKILL_TEXT_CONTRACT, skillInstructions, skillReferenceText, type SkillCompatibility, type SkillTextFile, type SkillToolNeed,
@@ -20,19 +20,8 @@ import { ImportedSkillError, isSkillFile, recordOf, requireSkill, textsOf, type 
 const EVENT = 'ai7.imported-skill-execution/1';
 const MAX_SCOPE_BOOKS = 500;
 
-export type SkillUseMode = 'automatic' | 'manual';
-export type SkillUseScope = { readonly kind: 'all-books' } | { readonly kind: 'books'; readonly bookIds: readonly string[] };
-/** `revision-changed` and `revalidation-required` are opt-ins the Skill has moved past: new tasks do not use them. */
-export type SkillUseState = 'never' | 'active' | 'withdrawn' | 'revision-changed' | 'revalidation-required';
+export type { SkillUseMode, SkillUseScope, SkillUseState, SkillUseStatus } from '../shared/protocol.js';
 
-export interface SkillUseStatus {
-  readonly skillId: string;
-  readonly state: SkillUseState;
-  readonly revisionId: string | null;
-  readonly mode: SkillUseMode | null;
-  readonly scope: SkillUseScope | null;
-  readonly recordedAt: string | null;
-}
 export interface SkillUsePreview {
   readonly skillId: string;
   readonly revisionId: string;
@@ -130,6 +119,7 @@ export class ImportedSkillExecution {
 
   #current(skillId: string): ImportedSkillRevisionProjection {
     requireSkill(typeof skillId === 'string' && UUID_PATTERN.test(skillId), 'IMPORTED_SKILL_INVALID', 'Skill 标识无效。');
+    this.skills.requireLive(skillId);
     return this.skills.revision(this.skills.currentRevisionId(skillId));
   }
 
@@ -241,6 +231,7 @@ export class ImportedSkillExecution {
     const task = this.#task(taskId);
     if (task === null) return deny('SKILL_TASK_NOT_AUTHORIZED', '任务未获授权或已结束。');
     if (typeof skillId !== 'string' || !UUID_PATTERN.test(skillId) || this.db.prepare('SELECT 1 FROM imported_skills WHERE skill_id = ?').get(skillId) === undefined) return deny('SKILL_NOT_FOUND', '这个 Skill 不存在。');
+    if (!this.skills.isLive(skillId)) return deny('SKILL_WITHDRAWN', WITHDRAWN);
     const revision = this.#current(skillId);
     const compatibility = this.#assess(revision);
     const { state } = this.#status(revision, compatibility);
@@ -265,6 +256,7 @@ export class ImportedSkillExecution {
     if (task === null) return deny('SKILL_TASK_NOT_AUTHORIZED', '任务未获授权或已结束。');
     const invalid = deny('SKILL_PIN_INVALID', '任务固定的 Skill 版本对不上记录。');
     if (!UUID_PATTERN.test(pin.skillId) || !Number.isSafeInteger(pin.grantSequence)) return invalid;
+    if (!this.skills.isLive(pin.skillId)) return deny('SKILL_WITHDRAWN', WITHDRAWN);
     const rows = this.db.prepare('SELECT * FROM imported_skill_execution_events WHERE skill_id = ? AND sequence >= ? ORDER BY sequence').all(pin.skillId, pin.grantSequence) as Row[];
     const events = rows.map((row) => this.#event(row));
     const granted = events[0];
@@ -276,6 +268,14 @@ export class ImportedSkillExecution {
     const compatibility = this.#assess(revision);
     if (!confirms(granted.grant, compatibility)) return deny('SKILL_REVALIDATION_REQUIRED', '检查规则已更新，需要重新查看并启用这个 Skill。');
     return this.#refusal(task, pin.skillId, granted.grant.scope, granted.grant.mode, compatibility.tools) ?? { ok: true, task, revision, compatibility };
+  }
+
+  /** Only discovery metadata from the exact revision, under the same authority as a read. */
+  summary(pin: SkillPin) {
+    const opened = this.#open(pin);
+    if (!opened.ok) return opened;
+    const { name, description, references } = opened.compatibility;
+    return { ok: true, pin, name, description, references } as const;
   }
 
   #tooLong(file: SkillTextFile, maxCharacters: number | undefined): SkillDenial | null {

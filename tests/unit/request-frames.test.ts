@@ -1,4 +1,4 @@
-import { baselineProcedureDefinition } from '../../src/service/procedures/preinstalled.js';
+import { baselineProcedureDefinition, fullReviewProcedureDefinition } from '../../src/service/procedures/preinstalled.js';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -116,6 +116,16 @@ describe('editable procedure commands (#1170)', () => {
       { ...input, stages: [{ ...document.stages[0], run: true }] }]) {
       expect(() => decodeRequest(encoder.encode(JSON.stringify({ id: randomUUID(), op: 'procedureLibrary', input: { action: 'save', input: invalid } })))).toThrow(ProtocolError);
     }
+  });
+
+  it('carries 空闲时处理 as a stage’s literal true and nothing else (#1200)', () => {
+    const document = fullReviewProcedureDefinition();
+    const decode = (mark: object) => decodeRequest(encoder.encode(JSON.stringify({ id: randomUUID(), op: 'procedureLibrary', input: { action: 'save', input: {
+      procedureId: document.id, basedOn: { procedureId: document.id, version: 1, digest: 'a'.repeat(64) }, title: document.title, editorInstruction: document.editorInstruction,
+      stages: document.stages.map((stage, index) => index === 1 ? { ...stage, ...mark } : stage) } } }))) as { input: { input: { stages: readonly object[] } } };
+    expect(decode({ deferred: true }).input.input.stages[1]).toEqual({ ...document.stages[1], deferred: true });
+    expect(decode({}).input.input.stages).toEqual(document.stages);
+    for (const deferred of [false, null, 'true', 1]) expect(() => decode({ deferred }), String(deferred)).toThrow(ProtocolError);
   });
 });
 

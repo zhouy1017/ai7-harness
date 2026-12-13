@@ -1,7 +1,8 @@
-import { procedureStageUsesModel, type ProcedureDefinitionDocument, type ProcedureDefinitionPin, type ProcedureMemberDefinition } from '../../shared/protocol/procedures.js';
+import { procedureStageUsesModel, type ProcedureDefinitionDocument, type ProcedureDefinitionPin, type ProcedureMemberDefinition, type ProcedureSkillReference } from '../../shared/protocol/procedures.js';
 import { canonicalJson, requireAnalysis, sha256Hex } from '../analysis/canonical.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { allPreinstalledProcedureDefinitions, BASELINE_PROCEDURE_ID, FACTUAL_CLAIM_PROCEDURE_ID } from './preinstalled.js';
+import { memberSkills } from './skill-references.js';
 import { readProcedurePlanDocument, readProcedurePlanPin, resolveProcedureDefinition } from './definition-store.js';
 
 /** The kind executor a pre-installed version names by its identity alone. */
@@ -17,7 +18,7 @@ export interface CompositeMember {
   readonly executorKind: string;
   /** The member's own version, unchanged: what its executor runs under. */
   readonly executor: ProcedureDefinitionPin;
-  /** That version's stages carrying the composite's exemptions and shares, and the composite's instruction. */
+  /** That version's stages carrying the composite's exemptions and shares, the composite's instruction, and the Skills it names for this member. */
   readonly view: ProcedureDefinitionDocument;
   /** Every model stage of the member is marked 空闲时处理 (Issue #1200): it runs after the others, on the idle lane. */
   readonly deferred: boolean;
@@ -41,14 +42,15 @@ export function compositeMembers(document: ProcedureDefinitionDocument): readonl
       const { exemptionRules: _sourceRules, budgetShare: _sourceShare, ...expected } = source.stages[index] ?? stage;
       return source.stages[index] !== undefined && canonicalJson(fixed) === canonicalJson(expected);
     }), 'PROCEDURE_RECORD_INVALID', '组合工序的阶段与成员版本不一致。');
-    const view = { ...source, editorInstruction: document.editorInstruction, stages: source.stages.map((stage, index) =>
-      index < own.length ? { ...stage, exemptionRules: own[index]!.exemptionRules, budgetShare: own[index]!.budgetShare } : stage) };
     const marks = own.filter((stage) => procedureStageUsesModel(stage, own)).map((stage) => stage.deferred === true);
     requireAnalysis(own.every((stage) => stage.deferred === undefined || stage.deferred === true && procedureStageUsesModel(stage, own)),
       'PROCEDURE_DEFERRED_INVALID', `「${source.title}」：只有调用模型的阶段可以设为空闲时处理。`);
     requireAnalysis(marks.every((mark) => mark === marks[0]), 'PROCEDURE_DEFERRED_PARTIAL',
       `「${source.title}」的模型阶段须全部立即或全部空闲时处理：这个成员作为一次运行开始。`);
-    return { member, executorKind: preinstalledExecutorKind(member.procedureId),
+    const executorKind = preinstalledExecutorKind(member.procedureId), skills = memberSkills(document, member.categoryId, executorKind, marks[0] === true);
+    const view = { ...source, editorInstruction: document.editorInstruction, stages: source.stages.map((stage, index) =>
+      index < own.length ? { ...stage, exemptionRules: own[index]!.exemptionRules, budgetShare: own[index]!.budgetShare } : stage), ...(skills.length === 0 ? {} : { skills }) };
+    return { member, executorKind,
       executor: { procedureId: member.procedureId, version: member.version, digest: member.digest }, view, deferred: marks[0] === true };
   });
   requireAnalysis(offset === document.stages.length - 1 && document.stages.at(-1)?.stageType === 'derived-report' &&
@@ -74,6 +76,11 @@ export function resolveProcedureForKind(db: DatabaseSync, pin: ProcedureDefiniti
   const resolved = resolveProcedureDefinition(db, pin.procedureId, pin.version);
   requireAnalysis(resolved.pin.digest === pin.digest, 'PROCEDURE_VERSION_MOVED', '工序版本已变化，请重新选择。');
   return procedureForKind(resolved.document, pin, kind);
+}
+
+/** The Skills one kind's Task is given by the procedure version its Plan pins. */
+export function planProcedureSkills(db: DatabaseSync, envelopeDigest: string, kind: string): readonly ProcedureSkillReference[] {
+  return readProcedurePlanView(db, envelopeDigest, kind)?.document.skills ?? [];
 }
 
 /** What a Plan's procedure snapshot gives one kind's Task, or `null` for a Plan that pins none. */

@@ -9,6 +9,7 @@ import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BaselineAnalysisExecutionOwner } from '../../src/service/analysis/execution.js';
 import { BACKGROUND_AUTHORIZED_DETAIL, type LaunchBinding } from '../../src/service/analysis/baseline-analysis-store.js';
+import { acquireSkillFiles, ImportedSkills } from '../../src/service/imported-skills.js';
 import { BackgroundAnalysisDispatcher, type BackgroundAnalysisDispatcherDependencies } from '../../src/service/background-analysis.js';
 import { BACKGROUND_ANALYSIS_ENROLLMENT_SCHEMA_SQL, BACKGROUND_ANALYSIS_ENROLLMENT_TRIGGER_SQL, BACKGROUND_ATTEMPTED, BACKGROUND_CHECKPOINT_PREEMPTED, BACKGROUND_CURRENT, BACKGROUND_NO_RULE, BACKGROUND_EDITOR_TASK, BACKGROUND_ENROLL_NO_RULE, BACKGROUND_ENROLL_NO_ROUTE, BACKGROUND_ENROLL_NO_SHARE, BACKGROUND_NOT_ENROLLED, BACKGROUND_NOT_MOVED, BACKGROUND_NO_ROUTE, BACKGROUND_PLACE_BUSY, BACKGROUND_PREPARATION_IN_FLIGHT, BACKGROUND_EDITOR_JOB, BACKGROUND_RECOVERY_PENDING, BACKGROUND_REPLACEMENT_WAITING, BACKGROUND_RECORD_DAMAGED, BACKGROUND_REVOKED, BACKGROUND_START_SYNC, BACKGROUND_SUSPENDED, BACKGROUND_TASK_PREPARED, BACKGROUND_TASK_RUNNING, BackgroundAnalysisEnrollmentLedger, backgroundDriftReason, backgroundNotStartedReason, backgroundQuietReason, backgroundShareFullReason } from '../../src/service/background-analysis-enrollments.js';
 import { QUICK_START_PLAN_CHANGED } from '../../src/service/default-execution-rules.js';
@@ -728,6 +729,23 @@ describe('后台处理登记 over the real store on exact sample1', () => {
     } finally {
       store.close();
     }
+  }, 300_000);
+
+  it('runs the built-in procedure without any Skill on a Book whose chosen procedure names one (#1772)', async () => {
+    await withAnalysisStore(async (store, owner) => {
+      const book = await importedBook(store, 'L2 sample1 工序引用技能');
+      const skillId = withDatabase(false, (database) => new ImportedSkills(database).keep(acquireSkillFiles({ source: 'https://example.invalid/synthetic/background',
+        files: [{ path: 'SKILL.md', bytes: Buffer.from('---\nname: synthetic-method\ndescription: Synthetic.\n---\n\n合成方法。\n') }] })).skillId);
+      const read = () => store.procedureLibrary({ action: 'inspect' }).procedures.find((entry) => entry.procedureId === 'ai7-procedure/baseline-analysis')!;
+      const pin = ({ procedureId, version, digest }: ReturnType<typeof read>) => ({ procedureId, version, digest }), { document } = read();
+      store.procedureLibrary({ action: 'save', input: { procedureId: document.id, basedOn: pin(read()), title: document.title, editorInstruction: '', stages: document.stages, skills: [{ skillId }] } });
+      store.procedureLibrary({ action: 'select', bookId: book.bookId, procedure: pin(read()) });
+      enroll(store, book.bookId, 'backfill');
+      await pass(dispatcherOf(store, owner, { now: Date.now() + 2 * QUIET_MS }), owner);
+      expect(backgroundOrigins()).toBe(1);
+      expect(store.inspectBaselineAnalysis(book.bookId).run!.procedure).toMatchObject({ procedureId: document.id, version: document.version });
+      expect(withDatabase(true, (database) => database.prepare("SELECT count(*) AS n FROM analysis_run_states WHERE json_extract(canonical_json, '$.importedSkills') IS NOT NULL").get()!.n)).toBe(0);
+    });
   }, 300_000);
 
   it('a damaged enrollment record stops only its own Book, said as damaged', async () => {

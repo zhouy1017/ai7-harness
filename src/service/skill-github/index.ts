@@ -89,10 +89,16 @@ function parseSource(url: string) {
     // A slash can belong to a branch name or separate the ref from a directory.
     for (let i = 1; i <= parts.length; i++) {
       const name = parts.slice(0, i).join('/');
-      if (!name.includes(' ') && !name.includes('..')) refs.push({ kind: 'tree', name });
+      // HEAD is the default branch, whatever it is called: the address an update check reads again.
+      if (!name.includes(' ') && !name.includes('..')) refs.push({ kind: i === 1 && name === 'HEAD' ? 'default' : 'tree', name });
     }
   }
   if (refs.length) return { repository, refs, tail, single };
+}
+
+/** Whether an address names its commit directly. GitHub then also answers with a commit that only a fork of the repository has. */
+export function namesGitHubCommit(url: string): boolean {
+  return /^https:\/\/github\.com\/[^/]+\/[^/]+\/(?:commit|tree|blob)\/[a-f0-9]{40}(?:\/|$)/u.test(url);
 }
 
 /** The one typed refusal: a reader throws it to say why, and anything else it throws reads as `error`. */

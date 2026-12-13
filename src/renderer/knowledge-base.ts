@@ -25,7 +25,8 @@ import { PROCEDURES_HEADING, RULES_HEADING, artifactLine, EXEMPLARS_EMPTY, EXEMP
 import { mountCapturedProcedures } from './captured-procedures.js';
 import { mountCustomAnalysisDimensions } from './custom-analysis.js';
 import { mountHouseWordList } from './house-word-list.js';
-import { mountImportedSkills } from './imported-skills.js';
+import { mountSkillLibrary } from './skill-library.js';
+import { SKILL_LIBRARY_STATUS } from './skill-library-labels.js';
 import { localInstantLabel } from './plan-preview-labels.js';
 import type { ShellPlace } from './shell.js';
 import type { RecoveryReturnContext } from './import-review.js';
@@ -104,6 +105,18 @@ export function createKnowledgeBase(options: KnowledgeBaseOptions) {
     }
     const { content, panelNode } = knowledgeBasePage(tab, tabFocused);
     const page = navigation.read(content);
+    // 技能库 (Issue #1772, K3): `materialId` is then the Skill an installation elsewhere asked to show.
+    if (tab === 'skills') {
+      setStatus(SKILL_LIBRARY_STATUS.loading, 'busy');
+      try {
+        await mountSkillLibrary({ root: panelNode, api: rendererApi, focusSkillId: materialId,
+          setStatus: (message, tone) => { if (page.isCurrent()) setStatus(message, tone); }, errorMessage: rendererErrorMessage }).load();
+        if (page.isCurrent()) setStatus(SKILL_LIBRARY_STATUS.opened);
+      } catch (error) {
+        if (page.isCurrent()) setStatus(rendererErrorMessage(error, SKILL_LIBRARY_STATUS.unavailable), 'error');
+      }
+      return;
+    }
     if (tab === 'standard-tables') {
       setStatus('正在读取字表与词表…', 'busy');
       try {
@@ -597,11 +610,7 @@ export function createKnowledgeBase(options: KnowledgeBaseOptions) {
       // 自定义分析维度 (Issue #922, slice 7f; ADR 0090 item 4): the house's own per-unit questions, beside its 工序.
       const custom = element('div', 'knowledge-custom');
       const customSurface = mountCustomAnalysisDimensions({ root: custom, api: rendererApi, setStatus, errorMessage: rendererErrorMessage, technicalDetails, localInstantLabel });
-      const imported = element('section', 'knowledge-imported-skills');
-      panelNode.append(section, custom, imported, element('h3', undefined, RULES_HEADING));
-      void mountImportedSkills({ root: imported, api: rendererApi, setStatus, errorMessage: rendererErrorMessage }).load().catch((error: unknown) => {
-        if (imported.isConnected) imported.append(element('p', 'attention-note', rendererErrorMessage(error, '无法读取外部 Skill。')));
-      });
+      panelNode.append(section, custom, element('h3', undefined, RULES_HEADING));
       void surface.load().catch((error: unknown) => {
         if (captured.isConnected) captured.append(element('p', 'attention-note', rendererErrorMessage(error, '无法读取可复用工序。')));
       });

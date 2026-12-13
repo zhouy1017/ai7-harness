@@ -1,4 +1,4 @@
-import type { AnalysisProjection, TaskPlanProjection } from '../shared/protocol.js';
+import type { AnalysisProjection, TaskPlanProjection, TaskSkillChoices } from '../shared/protocol.js';
 import type { ManifestBlockInput } from './analysis/coverage-manifest.js';
 import type { BaselineAnalysisStore, BaselineAnalysisPrepareInput, BaselineAnalysisPreparationResult, LaunchBinding } from './analysis/baseline-analysis-store.js';
 import type { PlanEditsProjection } from '../shared/protocol/analysis-plan.js';
@@ -18,6 +18,8 @@ export interface TaskLaunchContext {
   readonly snapshotId: string;
   readonly execution: LaunchBinding;
   readonly planEdits?: PlanEditsProjection;
+  /** The editor's choice of imported Skills (Issue #1772), frozen with the Run this launch writes. */
+  readonly skills?: TaskSkillChoices;
   readonly startWhen?: 'now' | 'idle' | 'when-online';
   readonly previewAfterCancellation?: boolean;
   readonly preview?: (ledger: BaselineAnalysisStore, input: Extract<BaselineAnalysisPrepareInput, { phase: 'start' }>, describe?: TaskPlanDescription) => never;
@@ -29,7 +31,7 @@ export function launchedTaskPlan(context: TaskLaunchContext): TaskPlanCreator {
     const bound = ledger.forkForLaunch(context.execution);
     if (context.preview !== undefined) return context.preview(bound, input, describe);
     return { done: true, workId: null, completed: 1, total: 1,
-      projection: bound.launchTask({ ...input, launchStartWhen: context.startWhen ?? 'now' }, context.snapshotId, context.execution, false, context.planEdits) };
+      projection: bound.launchTask({ ...input, launchStartWhen: context.startWhen ?? 'now' }, context.snapshotId, context.execution, false, context.planEdits, context.skills) };
   };
   return Object.assign(create, { previewAfterCancellation: context.preview !== undefined && context.previewAfterCancellation === true });
 }
