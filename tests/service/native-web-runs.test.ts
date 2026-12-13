@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { runReportDigest, type RunReportRecord } from '../../src/service/analysis/run-report.js';
 import { BaselineAnalysisExecutionOwner, ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { parseFactualReviewUnitMessageHeader } from '../../src/service/analysis/factual-review-contract.js';
 import { INITIAL_EVALUATION_UNIT_RESULT_SCHEMA, parseInitialEvaluationUnitMessageHeader } from '../../src/service/evaluation/initial-evaluation-contract.js';
@@ -9,6 +10,8 @@ import { ORDINARY_PRODUCTION_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicy
 import { SEARCH_BACKENDS } from '../../src/service/provider/search-backends.js';
 import { parseReviewCategoryUnitMessageHeader } from '../../src/service/review/review-category-contract.js';
 import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
+import { inspectNativeWebSwitch } from '../../src/service/native-web-switch.js';
+import { inspectSearchSuggestions } from '../../src/service/search-suggestions.js';
 import { EditorialStore } from '../../src/service/store.js';
 import { armPerTicketHostAdmission } from '../../src/shared/network-denial.js';
 import type { LaunchPolicyProjection, RunReportProjection } from '../../src/shared/protocol.js';
@@ -31,9 +34,10 @@ let roots: ServiceTestRoots, store: EditorialStore, owner: BaselineAnalysisExecu
 let bookId: string, route: NativeRoute;
 let sent: Sent[], pages: string[], searchServices: string[];
 let outcome: NativeOutcome;
+let suggestions: string | undefined;
 let claimTurn: ((wire: WireRequest, ordinal: number) => WireAnswer | null) | null;
 
-beforeEach(() => { governor = new ModelRequestGovernor(); sent = []; pages = []; searchServices = []; outcome = 'found'; claimTurn = null; owner = undefined!; store = undefined!; });
+beforeEach(() => { governor = new ModelRequestGovernor(); sent = []; pages = []; searchServices = []; outcome = 'found'; suggestions = undefined; claimTurn = null; owner = undefined!; store = undefined!; });
 afterEach(async () => { await owner?.dispose(); store?.close(); governor.close(); await governor.whenIdle(); await roots?.dispose(); });
 
 /** One exact quotation from the unit's own blocks, cut while the case runs. */
@@ -63,7 +67,7 @@ function answerOf(wire: WireRequest): WireAnswer {
     const own = claimTurn?.(wire, ordinal) ?? null;
     if (own !== null) return own;
     const searched = wire.native.some((name) => /search/u.test(name));
-    return { ...(searched ? { native: outcome, page: PAGE } : {}), text: JSON.stringify({ schema: 'ai7.factual-claim-verification-result/1', claimId,
+    return { ...(searched ? { native: outcome, page: PAGE, ...(suggestions === undefined ? {} : { suggestions }) } : {}), text: JSON.stringify({ schema: 'ai7.factual-claim-verification-result/1', claimId,
       evidenceRelations: outcome === 'found' ? [{ sourceRef: PAGE, relation: '支持', excerptRef: HELD, lineage: 'original' }] : [], corrections: [] }) };
   }
   const evaluated = parseInitialEvaluationUnitMessageHeader(wire.user);
@@ -176,8 +180,42 @@ it.each([
 it('reports separate charges and the search suggestions Google requires', async () => {
   await open('google-gemini');
   const { report } = await check();
-  expect(report.nativeWeb!.steps[0]!.searchSuggestions).toEqual({ state: 'provided', html: '<div>合成建议</div>' });
+  expect(report.nativeWeb!.steps[0]!.searchSuggestions).toEqual({ state: 'provided' });
   expect(report.nativeWeb!.charges).toEqual({ searches: null, reads: null, basis: 'not-reported' });
+});
+
+// Issue #1771 W6: third-party HTML stays in the sealed record. Every reading of the Run that goes to a window has its state alone
+// and the record's own digest, and only the read the main process makes answers the markup.
+it('keeps Google\'s Search Suggestions in the sealed report and out of every reading a window gets', async () => {
+  const SENTINEL = 'ONLY-IN-THE-SEALED-RECORD', html = `<div><a href="https://www.example.com/search?q=1">${SENTINEL}</a></div>`;
+  await open('google-gemini');
+  suggestions = html;
+  const { report, runRecordId } = await check();
+  const kept = JSON.parse(read<string>('SELECT canonical_json FROM analysis_task_outcomes WHERE run_record_id = ?', runRecordId)) as { report: RunReportRecord; reportDigest: string };
+  const at = kept.report.nativeWeb!.steps.findIndex((step) => step.searchSuggestions?.state === 'provided');
+  expect(kept.report.nativeWeb!.steps[at]!.searchSuggestions).toEqual({ state: 'provided', html });
+  expect(runReportDigest(kept.report)).toBe(kept.reportDigest);
+
+  const reviewRunId = read<string>('SELECT review_run_id FROM review_runs');
+  const host = store.nativeWebSwitchHost(policy);
+  const usage = store.inspectUsage({ range: 'all', groupBy: 'book', runRecordId });
+  const readings = [store.executionLedgerForRun(runRecordId).inspect(bookId), store.inspectReviewWorkspace(bookId, reviewRunId), inspectNativeWebSwitch(host, { bookId, runRecordId }), usage,
+    store.inspectFactualVerification({ bookId, reviewRunId, after: null, chapterBlockId: null, outcome: null, severity: null, sourceCondition: null, actionNeed: null })];
+  for (const reading of readings) expect(JSON.stringify(reading)).not.toContain(SENTINEL);
+  for (const shown of [report, usage.detail!.report!]) {
+    expect(shown.reportDigest).toBe(kept.reportDigest);
+    expect(shown.nativeWeb!.steps).toHaveLength(kept.report.nativeWeb!.steps.length);
+    expect(shown.nativeWeb!.steps[at]!.searchSuggestions).toEqual({ state: 'provided' });
+  }
+
+  const identity = { bookId, runRecordId, reportDigest: usage.detail!.report!.reportDigest, step: at };
+  expect(inspectSearchSuggestions(host, identity)).toEqual({ html });
+  // The digest of what a window reads is not the record's: the missing HTML alone makes the difference.
+  const { reportDigest: _recorded, ...reading } = usage.detail!.report!;
+  const restored = { ...reading, nativeWeb: kept.report.nativeWeb } as RunReportRecord;
+  const ofReading = runReportDigest(reading as unknown as RunReportRecord);
+  expect([runReportDigest(restored) === kept.reportDigest, ofReading === kept.reportDigest]).toEqual([true, false]);
+  expect(() => inspectSearchSuggestions(host, { ...identity, reportDigest: ofReading })).toThrow('运行报告已经更新');
 });
 
 it.each([['empty', 'no-results', '没有找到结果'], ['failed', 'failed', '没有成功'], ['none', 'not-called', '未执行检索']] as const)(

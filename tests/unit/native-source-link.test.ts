@@ -2,9 +2,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { canonicalRecord } from '../../src/service/analysis/canonical.js';
 import { nativePageAddress } from '../../src/service/analysis/native-web-source.js';
-import { runReportDigest, type RunReportRecord } from '../../src/service/analysis/run-report.js';
+import { inspectSearchSuggestions } from '../../src/service/search-suggestions.js';
+import { runReportDigest, runReportProjection, type RunReportRecord } from '../../src/service/analysis/run-report.js';
 import { ANALYSIS_LEDGER_SCHEMA_SQL } from '../../src/service/task-authorization.js';
-import { nativePageIdentity, readNativePageIdentity } from '../../src/shared/native-source-link.js';
+import { nativePageIdentity, readNativePageIdentity, readRenderSearchSuggestions, readSearchSuggestionLink, readSearchSuggestionsIdentity } from '../../src/shared/native-source-link.js';
+import { MAX_FRAME_BYTES } from '../../src/shared/protocol.js';
 import type { NativeWebSourceRecord } from '../../src/shared/protocol/native-web.js';
 
 // #1771 S4: a page the model's own web tools listed is named by its place in one sealed Run Report, and only a public page of
@@ -73,6 +75,72 @@ describe('a page of a sealed Run Report', () => {
     db.exec('DELETE FROM analysis_task_outcomes');
     seal(null);
     expect(codeOf(identity)).toBe('NATIVE_WEB_REPORT_NOT_FOUND');
+  });
+});
+
+// W6: the markup of one sealed step, for the main process alone.
+describe('the Search Suggestions of a sealed Run Report', () => {
+  const HTML = '<div><a href="https://www.example.com/">合成建议</a></div>';
+  const suggested = (html: string): RunReportRecord => ({ runRecordId: RUN, nativeWeb: { steps: [{ sources: [], searchSuggestions: null }, { sources: [], searchSuggestions: { state: 'provided', html } },
+    { sources: [], searchSuggestions: { state: 'missing' } }] } }) as unknown as RunReportRecord;
+  const place = (report: RunReportRecord, step = 1) => ({ bookId: BOOK, runRecordId: RUN, reportDigest: runReportDigest(report), step });
+  const answerOf = (request: ReturnType<typeof place>): string => {
+    try { return inspectSearchSuggestions({ authority: db }, request).html; } catch (error) { return (error as { code: string }).code; }
+  };
+
+  it('are answered exactly as recorded, only for this Book, Run, report and step', () => {
+    const report = suggested(HTML);
+    seal(report);
+    expect(answerOf(place(report))).toBe(HTML);
+    expect(answerOf({ ...place(report), bookId: OTHER })).toBe('NATIVE_WEB_REPORT_NOT_FOUND');
+    expect(answerOf({ ...place(report), runRecordId: TASK })).toBe('NATIVE_WEB_REPORT_NOT_FOUND');
+    expect(answerOf({ ...place(report), reportDigest: 'f'.repeat(64) })).toBe('NATIVE_WEB_REPORT_STALE');
+    for (const step of [0, 2, 3]) expect(answerOf(place(report, step))).toBe('NATIVE_WEB_SUGGESTIONS_NOT_FOUND');
+  });
+
+  it.each([
+    ['an outcome whose digest differs', { digest: 'e'.repeat(64) }], ['a report whose digest differs', { reportDigest: 'e'.repeat(64) }],
+  ])('refuse %s from its record', (_name, change) => {
+    const report = suggested(HTML);
+    seal(report, change);
+    expect(answerOf(place(report))).toBe('ANALYSIS_RECORD_INVALID');
+  });
+
+  it('are refused whole when they are too large for a frame', () => {
+    const report = suggested(`<p>${'"'.repeat(MAX_FRAME_BYTES / 4)}</p>`);
+    seal(report);
+    expect(answerOf(place(report))).toBe('AI7_SUGGESTIONS_NOT_SHOWN');
+  });
+
+  it('reach a window by state alone, under the digest of the whole record', () => {
+    const report = suggested(HTML);
+    const shown = runReportProjection(report);
+    expect(shown.reportDigest).toBe(runReportDigest(report));
+    expect(shown.nativeWeb!.steps.map((step) => step.searchSuggestions)).toEqual([null, { state: 'provided' }, { state: 'missing' }]);
+    expect(JSON.stringify(shown)).not.toContain('合成建议');
+    expect(JSON.stringify(report)).toContain('合成建议');
+    // A report from before the model's own web tools reads as it did.
+    expect(runReportProjection({ runRecordId: RUN } as RunReportRecord)).not.toHaveProperty('nativeWeb');
+  });
+
+  const given = { bookId: BOOK, runRecordId: RUN, reportDigest: REPORT.reportDigest, step: 1 };
+  it('are named by exactly a step, a link of it, or a drawing of it', () => {
+    expect(readSearchSuggestionsIdentity({ ...given })).toEqual(given);
+    expect(readSearchSuggestionLink({ ...given, link: 2 })).toEqual({ ...given, link: 2 });
+    for (const [width, scale] of [[160, 0.5], [4096, 4], [701, 1.25]]) expect(readRenderSearchSuggestions({ ...given, width, scale })).toEqual({ ...given, width, scale });
+  });
+  it.each([
+    null, [], given.bookId, { ...given, html: HTML }, { ...given, step: -1 }, { ...given, step: 0.5 }, { ...given, reportDigest: 'latest' }, { ...given, runRecordId: 'latest' },
+  ])('are refused under any other name: %j', (input) => {
+    expect(readSearchSuggestionsIdentity(input)).toBeNull();
+    expect(readSearchSuggestionLink(input === null || typeof input !== 'object' ? input : { ...input, link: 0 })).toBeNull();
+    expect(readRenderSearchSuggestions(input === null || typeof input !== 'object' ? input : { ...input, width: 600, scale: 1 })).toBeNull();
+  });
+  it('take no link that is not a place and no size out of bounds', () => {
+    for (const link of [undefined, -1, 1.5, '0', 100_000]) expect(readSearchSuggestionLink({ ...given, link })).toBeNull();
+    expect(readSearchSuggestionLink({ ...given, link: 0, address: PAGE })).toBeNull();
+    for (const size of [{ width: 159, scale: 1 }, { width: 4097, scale: 1 }, { width: 600.5, scale: 1 }, { width: '600', scale: 1 }, { width: 600, scale: 0.4 }, { width: 600, scale: 4.1 }, { width: 600, scale: Number.NaN }, { width: 600 },
+      { width: 600, scale: 1, theme: 'dark' }]) expect(readRenderSearchSuggestions({ ...given, ...size })).toBeNull();
   });
 });
 

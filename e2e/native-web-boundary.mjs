@@ -42,6 +42,14 @@ export async function checkNoNativeWeb({ renderer, waitFor, assertRenderer, requ
   const codes = [];
   for (const input of [page, { ...page, runRecordId: unknown }, { ...page, bookId: unknown }, { ...page, address: 'https://example.org/' }]) codes.push((await ask('openSourceInBrowser', input)).code);
   requireJourney(JSON.stringify(codes) === JSON.stringify(['NATIVE_WEB_REPORT_STALE', 'NATIVE_WEB_REPORT_NOT_FOUND', 'AI7_SOURCE_NOT_IN_WINDOW', 'DESKTOP_REQUEST_FAILED']), 'factual-native-web-none-open', { codes });
+  // Google's Search Suggestions are named the same way (W6): no picture for a report that is not this Run's, an unknown Run or
+  // another Book; and a link nothing was drawn for opens nothing.
+  const place = { bookId, runRecordId, reportDigest: digest, step: 0 };
+  const size = { width: 600, scale: 1 };
+  const drawn = [];
+  for (const input of [{ ...place, ...size }, { ...place, ...size, runRecordId: unknown }, { ...place, ...size, bookId: unknown }]) drawn.push((await ask('renderSearchSuggestions', input)).code);
+  drawn.push((await ask('openSourceInBrowser', { ...place, link: 0 })).code);
+  requireJourney(JSON.stringify(drawn) === JSON.stringify(['NATIVE_WEB_REPORT_STALE', 'NATIVE_WEB_REPORT_NOT_FOUND', 'AI7_SOURCE_NOT_IN_WINDOW', 'AI7_SUGGESTIONS_LINK_UNKNOWN']), 'factual-native-web-none-suggestions', { drawn });
   requireJourney(await browserRecord() === opened, 'factual-native-web-none-record');
   requireJourney((await runs()).kept === before.kept, 'factual-native-web-none-no-start');
 }

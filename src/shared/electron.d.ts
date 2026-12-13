@@ -11,7 +11,9 @@ declare module 'electron' {
         filter: { urls: string[] },
         listener: (details: unknown, callback: (response: { cancel: boolean }) => void) => void,
       ): void;
+      onBeforeRequest(listener: (details: { url: string }, callback: (response: { cancel: boolean }) => void) => void): void;
     };
+    enableNetworkEmulation(options: { offline: boolean }): void;
     setPermissionCheckHandler(handler: () => boolean): void;
     setPermissionRequestHandler(handler: (webContents: unknown, permission: unknown, callback: (allowed: boolean) => void) => void): void;
     on(event: 'will-download', listener: (event: Event) => void): void;
@@ -32,6 +34,12 @@ declare module 'electron' {
       /** The PDF export's print of a staged page (Issue #500, S64b). */
       executeJavaScript<T = unknown>(code: string): Promise<T>;
       printToPDF(options: { pageSize: 'A4'; printBackground: boolean; preferCSSPageSize: boolean }): Promise<Uint8Array>;
+      /** The layout, the boxes and the picture of the script-free search suggestions surface (Issue #1771); no other window attaches it. */
+      readonly debugger: {
+        attach(protocolVersion: string): void;
+        sendCommand(method: string, parameters?: Record<string, unknown>): Promise<any>;
+        on(event: 'message', listener: (event: unknown, method: string, parameters: any) => void): void;
+      };
     };
     destroy(): void;
     focus(): void;
@@ -107,6 +115,6 @@ declare module 'electron' {
   };
   /** E2E-only: the primary display's size, for the maximised Journey window (src/main/e2e-window.ts). */
   export const screen: { getPrimaryDisplay(): { size: { width: number; height: number } } };
-  export const session: { defaultSession: Session; fromPartition(partition: string): Session };
+  export const session: { defaultSession: Session; fromPartition(partition: string, options?: { cache: boolean }): Session };
   export const shell: { showItemInFolder(path: string): void; openExternal(url: string): Promise<void> };
 }

@@ -294,7 +294,7 @@ function assembleRunReport(
  * rather than off the facts is what lets any reader — a unit case, the Journey — recompute the
  * digest a report claims and check that the wall times and instants beside it changed nothing.
  */
-export function runReportAccountingOf(report: RunReportRecord): RunReportAccounting {
+export function runReportAccountingOf(report: Omit<RunReportRecord, 'nativeWeb'>): RunReportAccounting {
   const { seed: _seed, ...assurance } = report.assurance;
   return {
     ...(report.usagePerStage['platform-tools']?.requests > 0 || (report.usagePerStage['platform-tools']?.refusedSearchCalls ?? 0) > 0 ||
@@ -343,9 +343,16 @@ export function runReportDigest(report: RunReportRecord): string {
   return sha256Hex(canonicalJson(record));
 }
 
-/** The report as a reader receives it: the recorded record with the digest of its own canonical JSON beside it. */
+/** A recorded report as a window may read it: Google's Search Suggestions keep their state and lose their HTML (Issue #1771). */
+export function runReportReading<Report extends Pick<RunReportRecord, 'nativeWeb'>>(report: Report): Omit<Report, 'nativeWeb'> & Pick<RunReportProjection, 'nativeWeb'> {
+  const { nativeWeb, ...rest } = report;
+  return { ...rest, ...(nativeWeb === undefined ? {} : { nativeWeb: { ...nativeWeb,
+    steps: nativeWeb.steps.map((step) => ({ ...step, searchSuggestions: step.searchSuggestions === null ? null : { state: step.searchSuggestions.state } })) } }) };
+}
+
+/** The report as a reader receives it: the record's reading, with the digest of the whole record's canonical JSON beside it. */
 export function runReportProjection(report: RunReportRecord): RunReportProjection {
-  return { ...report, reportDigest: runReportDigest(report) };
+  return { ...runReportReading(report), reportDigest: runReportDigest(report) };
 }
 
 /**
@@ -353,7 +360,7 @@ export function runReportProjection(report: RunReportRecord): RunReportProjectio
  * field by field. The owner increments both from the same three call sites, so this holds by
  * construction; it is stated as a function because that is what the unit case and the Journey assert.
  */
-export function runReportUsageReconciles(report: RunReportRecord, revisionUsage: RunReportUsage): boolean {
+export function runReportUsageReconciles(report: Pick<RunReportRecord, 'usagePerStage'>, revisionUsage: RunReportUsage): boolean {
   const summed = RUN_REPORT_REVISION_USAGE_STAGES.reduce<RunReportUsage>((total, stage) => ({
     requests: total.requests + report.usagePerStage[stage].requests,
     inputTokens: total.inputTokens + report.usagePerStage[stage].inputTokens,

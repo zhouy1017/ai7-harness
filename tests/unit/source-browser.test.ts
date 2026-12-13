@@ -26,7 +26,7 @@ const moveTo = (owned: FakeWindow, bookId: string | null): void => {
   owned.bookId = bookId; owned.route = bookId === null ? { kind: 'library' } : { kind: 'book', bookId }; owned.routeGeneration += 1;
 };
 
-function register(options: { answer?: SourceAddressProjection | Error; bookId?: string | null; route?: string; opener?: () => Promise<void> } = {}) {
+function register(options: { answer?: SourceAddressProjection | Error; bookId?: string | null; route?: string; opener?: () => Promise<void>; link?: string } = {}) {
   const owned: FakeWindow = { bookId: options.bookId === undefined ? BOOK : options.bookId, routeGeneration: 1,
     route: options.route === 'library' ? { kind: 'library' } : { kind: 'book', bookId: options.bookId === undefined ? BOOK : options.bookId } };
   const call = vi.fn(async () => {
@@ -42,10 +42,11 @@ function register(options: { answer?: SourceAddressProjection | Error; bookId?: 
   const requireCurrentRouteGeneration = (window: typeof owned, routeGeneration: number) => {
     if (window.routeGeneration !== routeGeneration) throw new ServiceCallError('AI7_SERVICE_ROUTE_STALE', '图书工作台路由已经更新；较早的本地结果未显示。');
   };
+  const linkAddress = vi.fn(async () => options.link ?? ADDRESS);
   registerSourceBrowserHandler({ requireSender: () => owned as never, requireAuthority: () => undefined, requireCurrentBookRoute: requireCurrentBookRoute as never,
-    requireCurrentRouteGeneration: requireCurrentRouteGeneration as never, service: { call } as never, opener });
+    requireCurrentRouteGeneration: requireCurrentRouteGeneration as never, service: { call } as never, opener, drawnSuggestions: { linkAddress } });
   const open = (input: unknown) => handlers.get(IPC_CHANNELS.openSourceInBrowser)!({}, input);
-  return { call, opener, open, owned };
+  return { call, opener, open, owned, linkAddress };
 }
 
 beforeEach(() => handlers.clear());
@@ -78,6 +79,40 @@ describe('在浏览器中打开', () => {
     'refuses a model-listed page whose recorded address is not a secure public one (%s)', async (address) => {
       const { opener, open } = register({ answer: { sourceKind: 'web', address } });
       await expect(open(PAGE)).resolves.toMatchObject({ ok: false, error: { code: 'AI7_SOURCE_ADDRESS_REFUSED' } });
+      expect(opener).not.toHaveBeenCalled();
+    });
+
+  // W6: a link of Google's Search Suggestions is named by its place; who drew it gives the address, and the same rules follow.
+  const LINK = { bookId: BOOK, runRecordId: RESULT, reportDigest: 'a1'.repeat(32), step: 1, link: 2 };
+  it('opens a link of drawn Search Suggestions through the same path, once, at the address main holds', async () => {
+    const { call, opener, open, owned, linkAddress } = register();
+    await expect(Promise.all([open(LINK), open({ ...LINK })])).resolves.toEqual(Array(2).fill({ ok: true, result: { host: 'museum.example.org' } }));
+    expect(linkAddress).toHaveBeenCalledExactlyOnceWith(owned, LINK, 1);
+    expect(opener).toHaveBeenCalledExactlyOnceWith(ADDRESS);
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it.each(['http://museum.example.org/', 'https://127.0.0.1/', 'https://nas.local/', 'https://museum.example.org:8443/', 'javascript:alert(1)'])(
+    'refuses a link whose address is not a secure public page, whoever gave it (%s)', async (link) => {
+      const { opener, open } = register({ link });
+      await expect(open(LINK)).resolves.toMatchObject({ ok: false, error: { code: 'AI7_SOURCE_ADDRESS_REFUSED' } });
+      expect(opener).not.toHaveBeenCalled();
+    });
+
+  it('opens no link once the window has left the Book, and none from a window of another Book', async () => {
+    const { opener, open, owned, linkAddress } = register();
+    linkAddress.mockImplementationOnce(async () => { moveTo(owned, null); moveTo(owned, BOOK); return ADDRESS; });
+    await expect(open(LINK)).resolves.toMatchObject({ ok: false, error: { code: 'AI7_SERVICE_ROUTE_STALE' } });
+    await expect(open({ ...LINK, bookId: OTHER_BOOK })).resolves.toMatchObject({ ok: false, error: { code: 'AI7_SOURCE_NOT_IN_WINDOW' } });
+    expect(linkAddress).toHaveBeenCalledOnce();
+    expect(opener).not.toHaveBeenCalled();
+  });
+
+  it.each([{ ...LINK, address: ADDRESS }, { ...LINK, source: 0 }, { ...LINK, link: -1 }, { ...LINK, link: '2' }, { ...LINK, reportDigest: 'latest' }, { link: 2, url: ADDRESS }])(
+    'refuses a link named in any other form: %j', async (input) => {
+      const { opener, open, linkAddress } = register();
+      await expect(open(input)).resolves.toMatchObject({ ok: false, error: { code: 'DESKTOP_REQUEST_FAILED' } });
+      expect(linkAddress).not.toHaveBeenCalled();
       expect(opener).not.toHaveBeenCalled();
     });
 

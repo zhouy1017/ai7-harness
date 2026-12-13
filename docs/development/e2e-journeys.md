@@ -45,6 +45,17 @@ No stage is added or removed. Three Journeys gain assertions inside existing sta
 
 Not proven in Electron: that the notice, its plan and 「改用检索服务重新做」 are laid out and reachable by a real pointer at each window size. No provider-free Run has a failed native search to show, and no test control was added to make one. J-12 `ordinary-native-source-disclosure` is unchanged.
 
+## 0.8.0 Google Search Suggestions: the surface they are drawn on (#1771 W6, `codex/integration-0.8.0`)
+
+The suggestions are third-party HTML inside one sealed Run Report. The main process alone reads them, draws them in a hidden, offline window without scripts, and gives a window a picture and the places of its links. No provider-free Run has any, so everything below uses synthetic markup, with no web request, model call or credential.
+
+| Evidence | What it proves | What it does not |
+| --- | --- | --- |
+| J-01 `search-suggestions-surface` (last but one, after the product has closed; `e2e/search-suggestions-surface.mjs`) | A second Electron, started by the runner with an empty profile and no product argument, runs the product's own drawing module. It names only the cases that hold: the picture's size at three scales, known colours at known places, a link's box, a sideways-scrolling row drawn whole, light and dark drawings that keep each link's number, markup refused whole for 15 reasons, a stopped drawing that ends at once, no window and no storage left. A listener on this computer answers Node and an ordinary Chromium session, and hears nothing from the markup or from the surface's own session, which also refuses a page and a file. | It is not the product's page, and not Google's markup. |
+| J-01 `search-suggestions-no-book` (inside `landing-action-ready`) and the exact list of bridge calls (397) | With no Book open, neither the picture nor a link is answered, and neither call takes markup or an address. | |
+| J-04 `factual-native-web-none-suggestions` (inside `factual-native-web-none`) | On a settled Run, a picture is refused for another report, an unknown Run and another Book, and a link nothing was drawn for opens nothing. The browser record stays unchanged. | No suggestions are shown. |
+| `tests/service/native-web-runs.test.ts`, `tests/unit/search-suggestions.test.ts`, `tests/unit/search-suggestions-surface.test.ts` | Over a real Book store, a marked suggestion stays in the sealed report and is in no reading a window gets; those readings carry the report's recorded digest. The registered calls give a picture without an address, and a link opens only from the window, the opening of the Book and the drawing that showed it. | Electron's own drawing. |
+
 ## #1517 synchronized deltas (0.7.3, `codex/integration-0.7.3`)
 
 **0.7.3 Alpha** (protocol **205**, schema **116**, Data Version **1**) is delivered at `dev@3031f87a` through [PR #1619](https://github.com/zhouy1017/ai7-harness/pull/1619), which records its exact closure verification at the closure tip `1b16f224`. The delivered 0.7.2 identity and its evidence remain historical below. The slice sections of #1526, #1543, #1506, #1529 and #1521 below keep their own detail; this table adds the slices that recorded their deltas only in their pull requests.

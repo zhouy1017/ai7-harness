@@ -92,6 +92,9 @@ export type NativeWebReviewStep = Omit<RunReportNativeWebProjection['steps'][num
   readonly searchSuggestions: { readonly state: 'provided' | 'missing' } | null;
 };
 
+/** The whole account of a Run Report as any window reads it: every step, and no third-party HTML in any of them. */
+export type RunReportNativeWebReading = Omit<RunReportNativeWebProjection, 'steps'> & { readonly steps: ReadonlyArray<NativeWebReviewStep> };
+
 /**
  * The same account a sealed Run Report keeps, for the reader of a review. Sources and citations stand in their sealed order; an
  * address that is no public `https` page is `null`. `unverified` is always whole, `steps` come in pages.

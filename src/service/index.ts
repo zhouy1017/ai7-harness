@@ -6,6 +6,7 @@ import { driveLaunchedLedgerRun } from './analysis/execution.js';
 import { prepareQuickTask } from './quick-tasks.js';
 import { controlOverviewTasks } from './task-overview.js';
 import { inspectNativeWebSwitch, pressNativeWebSwitch } from './native-web-switch.js';
+import { inspectSearchSuggestions } from './search-suggestions.js';
 import { SEARCH_BACKENDS } from './provider/search-backends.js';
 import { refreshModelServiceModels } from './provider/model-discovery.js';
 import { PROVIDER_ROUTE_PROFILES, providerModelsEndpoint } from './provider/deepseek-adapter.js';
@@ -1281,6 +1282,8 @@ async function dispatch(
     }
     case 'inspectNativeWebSwitch':
       return { id: request.id, ok: true, op: request.op, result: inspectNativeWebSwitch(store.nativeWebSwitchHost(launchPolicy), request.input) };
+    case 'inspectSearchSuggestions':
+      return { id: request.id, ok: true, op: request.op, result: inspectSearchSuggestions(store.nativeWebSwitchHost(launchPolicy), request.input) };
     case 'switchFailedNativeWeb': {
       // 改用 (ADR 0110 §3, Issue #1771): the press becomes the ordinary launch of the same Task, with its checks, its wait for the network and its record.
       const pressed = pressNativeWebSwitch(store.nativeWebSwitchHost(launchPolicy), request.input);

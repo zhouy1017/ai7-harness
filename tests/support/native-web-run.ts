@@ -27,6 +27,8 @@ export interface WireAnswer {
   readonly native?: NativeOutcome;
   readonly page?: string;
   readonly paused?: boolean;
+  /** Google's Search Suggestions, when not the ordinary synthetic ones. */
+  readonly suggestions?: string;
 }
 /** Every answer of these transports costs the same, so a whole Run's tokens are its requests times this. */
 export const WIRE_USAGE = { input: 40, output: 20 } as const;
@@ -62,7 +64,7 @@ export function readWire(route: NativeRoute, body: Json): WireRequest {
     continues: false, functionResults: messages.filter((entry) => entry.role === 'tool').length };
 }
 
-export function answerWire(route: NativeRoute, model: string, { text = '', call, native = 'none', page = '', paused = false }: WireAnswer): Response {
+export function answerWire(route: NativeRoute, model: string, { text = '', call, native = 'none', page = '', paused = false, suggestions = '<div>合成建议</div>' }: WireAnswer): Response {
   const { input, output } = WIRE_USAGE;
   const searches = native === 'none' ? 0 : 1;
   if (route === 'openai-platform') return Response.json({ model, status: 'completed', output: [
@@ -82,7 +84,7 @@ export function answerWire(route: NativeRoute, model: string, { text = '', call,
   if (route === 'google-gemini') return Response.json({ modelVersion: model, candidates: [{ finishReason: 'STOP',
     content: { role: 'model', parts: call === undefined ? [{ text }] : [{ functionCall: { id: call.id, name: call.name, args: call.arguments } }] },
     ...(native === 'none' ? {} : { groundingMetadata: { webSearchQueries: ['合成查询'], groundingChunks: native === 'found' ? [{ web: { uri: 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/synthetic', title: 'museum.example.org' } }] : [],
-      searchEntryPoint: { renderedContent: '<div>合成建议</div>' } } }),
+      searchEntryPoint: { renderedContent: suggestions } } }),
     ...(native === 'found' ? { urlContextMetadata: { urlMetadata: [{ retrievedUrl: page, urlRetrievalStatus: 'URL_RETRIEVAL_STATUS_SUCCESS' }] } } : {}) }],
   usageMetadata: { promptTokenCount: input, candidatesTokenCount: output, totalTokenCount: input + output } });
   return Response.json({ model, choices: [{ finish_reason: call === undefined ? 'stop' : 'tool_calls', message: { role: 'assistant', reasoning_content: '合成推理通道。',

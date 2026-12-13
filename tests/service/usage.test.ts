@@ -198,6 +198,16 @@ describe('用量 over the real store', () => {
       const byHour = store.inspectUsage({ range: 'day', groupBy: 'time' }, now);
       expect(byHour.rows[0]!.key).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}$/u);
 
+      // One Run's report comes under the digest the Run recorded for it, as its analysis page shows it (Issue #1771).
+      const recorded = new DatabaseSync(resolve(roots.dataRoot, 'store', 'ai7.sqlite'), { readOnly: true });
+      const digestOf = recorded.prepare("SELECT json_extract(canonical_json, '$.reportDigest') digest FROM analysis_task_outcomes WHERE run_record_id = ?");
+      for (const run of [baselineA, baselineB, factualA]) {
+        const { digest } = digestOf.get(run.runRecordId) as { digest: string };
+        expect(digest).toMatch(/^[0-9a-f]{64}$/u);
+        expect(store.inspectUsage({ range: 'all', groupBy: 'book', runRecordId: run.runRecordId }).detail?.report).toMatchObject({ runRecordId: run.runRecordId, reportDigest: digest });
+      }
+      recorded.close();
+
       // Ranges are rolling windows over the instant a Run settled.
       const settledAt = Date.parse(factualA.recordedAt);
       expect(store.inspectUsage({ range: 'day', groupBy: 'book' }, new Date(settledAt + 2 * DAY_MS)).emptyLabel).toBe(USAGE_EMPTY_LABEL);
