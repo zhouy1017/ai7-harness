@@ -289,7 +289,7 @@ async function run(store: EditorialStore, execution: BaselineAnalysisExecutionOw
 it.each(['v35', 'v36', 'v37', 'v38', 'v39', 'v40'] as const)('keeps the authorized %s policy through reopening, command replay and first dispatch', async (version) => {
   // The integration predecessor runs its own launch command and policy resolver against an empty store.
   const writer = version !== 'v40'
-    ? await (await legacySampleService(roots.dataRoot, roots.codeRoot, version === 'v39' ? '87b8ec58e50c583757a0dc9f125749fd064add1b' : version === 'v38' ? '7bea0e75d2c5de10484f0b0c0f981c051628b662' : version === 'v37' ? 'a5183b239606678d30ff05242b04d973344e6c5b' : version === 'v36' ? '985f4e10f4b155605f71a000877cd12fe3c91fcc' : '3b18a7512a6010e5f208db8f3396f158d763e71c'))(roots.dataRoot)
+    ? await (await legacySampleService(roots.dataRoot, roots.codeRoot, version === 'v39' ? '2f2d909c916f842afd5ba13f9a72ef9db8e1263a' : version === 'v38' ? '7bea0e75d2c5de10484f0b0c0f981c051628b662' : version === 'v37' ? 'a5183b239606678d30ff05242b04d973344e6c5b' : version === 'v36' ? '985f4e10f4b155605f71a000877cd12fe3c91fcc' : '3b18a7512a6010e5f208db8f3396f158d763e71c'))(roots.dataRoot)
     : await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   opened.push(writer);
   const launch = await productionLaunch();
