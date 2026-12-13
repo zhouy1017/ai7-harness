@@ -1,5 +1,5 @@
 import { posix } from 'node:path';
-import type { ImportedSkillFile } from '../shared/protocol.js';
+import type { ImportedSkillFile, SkillCompatibilityVerdict } from '../shared/protocol.js';
 import { canonicalJson, sha256Hex } from './analysis/canonical.js';
 import { type SkillOrigin, hasExecutableBytes, isCodePath, isSkillFile, MAX_SKILL_DECLARATION_CHARACTERS } from './imported-skills.js';
 
@@ -12,8 +12,7 @@ import { type SkillOrigin, hasExecutableBytes, isCodePath, isSkillFile, MAX_SKIL
  */
 export const SKILL_TEXT_CONTRACT = 'ai7.skill-text/2';
 
-/** Only `compatible` and `partial` may be opted in to; the other three name why not. */
-export type SkillCompatibilityVerdict = 'compatible' | 'partial' | 'needs-adaptation' | 'missing-core' | 'rejected';
+export type { SkillCompatibilityVerdict } from '../shared/protocol.js';
 
 export interface SkillFinding {
   readonly code:
@@ -51,9 +50,9 @@ export interface SkillCompatibility {
 }
 
 const TEXT_RESOURCE = /\.(?:md|markdown|txt|json|ya?ml|csv|tsv)$/iu;
-const NOTICE = /(?:^|\/)(?:LICENSE|NOTICE|COPYING)(?:\.[^/]*)?$/iu;
+export const NOTICE = /(?:^|\/)(?:LICENSE|NOTICE|COPYING)(?:\.[^/]*)?$/iu;
 /** Controls, bidirectional overrides and tag characters: text a reader cannot see as the model would read it. */
-const HIDDEN = /[\u0000-\u0008\u000b\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u{e0000}-\u{e007f}]/u;
+export const HIDDEN = /[\u0000-\u0008\u000b\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u{e0000}-\u{e007f}]/u;
 const SHELL_FENCE = /^[ \t]*(?:`{3,}|~{3,})[ \t]*(?:bash|sh|shell|zsh|console|shell-session|powershell|pwsh|ps1|cmd|bat)\b/imu;
 const INSTALL_COMMAND = /\b(?:pip3?|npm|pnpm|yarn|brew|apt|apt-get|uv|cargo|gem)[ \t]+(?:install|add|tool install)\b|\b(?:npx|uvx)[ \t]+\S/iu;
 const TOOL_FIELDS = /^(?:allowed-tools|tools)$/u;

@@ -28,6 +28,7 @@ describe('the role of each task kind (ADR 0107 §1–§2)', () => {
       // §1 前台 Flash
       'editorial-dialogue': 'foreground-flash', 'global-agent-dialogue': 'foreground-flash', 'global-agent-scoped-dialogue': 'foreground-flash',
       'editorial-polish': 'foreground-flash', 'scoped-edit': 'foreground-flash', 'conflict-regenerate': 'foreground-flash',
+      'skill-writing': 'foreground-flash', 'skill-label-translation': 'foreground-flash',
       // §2 底层 Flash
       'material-translation': 'underlying-flash', 'model-connection-test': 'underlying-flash', 'standards-table-formatting': 'underlying-flash',
       'learning-sample-tidying': 'underlying-flash', 'retrieval-query-expansion': 'underlying-flash', 'retrieval-rerank': 'underlying-flash',

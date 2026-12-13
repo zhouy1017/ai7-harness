@@ -64,6 +64,8 @@ export type ReviewExecutionLaunchInput = PrepareReviewRunInput & TaskExecutionLa
   readonly evidenceAssuranceLevel?: EvidenceAssuranceLevel;
   readonly planEdits?: Omit<PlanEditsProjection, 'evidenceAssuranceLevel'>;
   readonly startWhen?: 'now' | 'idle' | 'when-online';
+  /** The editor's choice of imported Skills for this review (Issue #1772). */
+  readonly skills?: import('./protocol/skill-library.js').TaskSkillChoices;
 };
 export type TaskLaunchPreviewOperation = LedgerTaskLaunchOperation | 'launchReviewRun' | 'startScopedAiEdit';
 export type TaskLaunchPreviewInput = { bookId: string; launch: { [K in TaskLaunchPreviewOperation]: {
@@ -80,6 +82,8 @@ export interface TaskLaunchPreviewProjection {
   readonly adaptations: ReadonlyArray<string>;
   /** 预计 (Issue #1670): the plan's estimate, with a duration only when measured. */
   readonly estimate?: import('./protocol/task-plan.js').TaskEstimateProjection;
+  /** What the `skills` of the launch come to under this plan (Issue #1772); present only when it names them. */
+  readonly skills?: import('./protocol/skill-library.js').TaskSkillsPreview;
 }
 
 export function validReasoningEffort(value: unknown): value is string {

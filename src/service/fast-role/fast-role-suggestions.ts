@@ -345,6 +345,9 @@ async function finishRegeneration(owner: FastRoleExecutionOwner, store: FastRole
     contractVersion: CONFLICT_REGENERATE_CONTRACT_VERSION,
     promptContractDigest: CONFLICT_REGENERATE_PROMPT_CONTRACT_DIGEST,
     requestDigest: conflictRegenerateRequestDigest(CONFLICT_REGENERATE_PROMPT_CONTRACT_DIGEST, conflictRegenerateRegionDigest(region)),
+    ...(answer.binding.operationalScope !== 'development-ci' ? {
+      requestId: prepared.pending.requestId, memoryVersionIds: answer.binding.memoryVersionIds ?? [],
+    } : {}),
     unitIndex,
     route: answer.binding.route,
     model: answer.binding.model,

@@ -1,12 +1,12 @@
 import { fileURLToPath } from 'node:url';
-import { freezeTaskSkills, openTaskSkills, type EditorSkillChoices } from '../../src/service/analysis/task-skills.js';
+import { freezeTaskSkills, openTaskSkills, previewTaskSkills, plannedTaskTakesSkills, type EditorSkillChoices } from '../../src/service/analysis/task-skills.js';
 import { resolveSourceCheckoutLaunchPolicySync, ORDINARY_PRODUCTION_ALLOWED_BINDINGS } from '../../src/service/launch-policy.js';
 import { BASELINE_PROMPT_CONTRACT, BASELINE_PROMPT_CONTRACT_DIGEST } from '../../src/service/analysis/contract.js';
 import { LOCAL_DETERMINISTIC_MODEL, LOCAL_DETERMINISTIC_ROUTE, evaluateEgress } from '../../src/service/provider/egress-gate.js';
 import { Ai7LocalDeterministicAdapter } from '../../src/service/provider/local-deterministic-adapter.js';
 import { lastUserMessageText } from '../../src/service/provider/payload.js';
 import { loadModelFixture } from '../../src/service/provider/model-fixture.js';
-import { prepareExecution } from '../../src/service/harness/primary-agent-harness.js';
+import { prepareExecution, STOCK_TYPOS_FANOUT } from '../../src/service/harness/primary-agent-harness.js';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -203,12 +203,16 @@ describe('loading a pinned Skill for an authorized task (#1772 K1)', () => {
 });
 
 describe('authorized Skill sources (#1772)', () => {
-  function run(choices?: EditorSkillChoices, policy = resolveSourceCheckoutLaunchPolicySync('')) {
+  function run(choices?: EditorSkillChoices, policy = resolveSourceCheckoutLaunchPolicySync(''), provider?: Record<string, unknown>) {
     const id = randomUUID();
-    const plan = canonicalRecord({ dispatchAllowed: true });
+    const resolution = provider && canonicalRecord(provider);
+    const backend = provider?.webToolsBackend as import('../../src/shared/protocol.js').FrozenWebToolsBackend | undefined;
+    const plan = canonicalRecord({ dispatchAllowed: true, providerResolutionPlanDigest: resolution?.digest,
+      webToolsBackendDigest: backend && canonicalRecord(backend).digest });
     db.exec('BEGIN');
     try {
       db.prepare("INSERT INTO analysis_task_intents(task_intent_id,book_id,kind,contract_version,goal,created_at,canonical_json,sha256,mode) VALUES (?,?,'baseline-manuscript-analysis','ai7.baseline-manuscript-analysis/1','Synthetic checking','now','{}',?,'first-baseline')").run(id, bookId, id.padEnd(64));
+      if (resolution) db.prepare("INSERT INTO analysis_plan_records VALUES (?,1,'provider-resolution-plan',?,?,'now')").run(id, resolution.json, resolution.digest);
       db.prepare("INSERT INTO analysis_plan_records VALUES (?,1,'plan-envelope',?,?,'now')").run(id, plan.json, plan.digest);
       db.prepare("INSERT INTO analysis_run_authorizations VALUES (?,?,?,'standard-direct','standard-direct-dispatch','now','{}',?,'now')").run(id, id, plan.digest, id.padEnd(64));
       db.prepare("INSERT INTO analysis_run_records VALUES (?,?,?,'now','{}',?)").run(id, id, id, id.padEnd(64));
@@ -218,8 +222,62 @@ describe('authorized Skill sources (#1772)', () => {
         .run(id, authorized.json, authorized.digest, id, id.padEnd(64));
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
-    return () => openTaskSkills(db, { runRecordId: id, bookId, runBudgetCeiling: 'unset' }, policy);
+    return () => openTaskSkills(db, { runRecordId: id, bookId, runBudgetCeiling: 'unset', ...(backend && { webToolsBackend: backend }) }, policy);
   }
+
+  it('matches preview, authorization and use to the two frozen AI7 functions separately', () => {
+    const policy = resolveSourceCheckoutLaunchPolicySync('', 'ordinary-production', { ...ORDINARY_PRODUCTION_ALLOWED_BINDINGS[0]!, credentialReference: randomUUID() });
+    const launch = { live: null, operationalScope: 'ordinary-production', policy } as const;
+    const backendId = 'search-tinyfish';
+    const configured = { source: 'configured-backend', backendId };
+    const native = { source: 'model-native' };
+    const local = { source: 'this-computer' };
+    const backend = { backendId, selectionSource: 'configured-backend' };
+    const channel = { backendId: 'synthetic-model', selectionSource: 'model-channel' };
+    const tools = ['WebSearch', 'WebFetch'].map(tool => {
+      const id = skills.keep({ ...acquired({ 'SKILL.md': text('先用 ' + tool + ' 核对。') }), sourcePath: randomUUID() }).skillId;
+      optIn(id, 'manual');
+      return id;
+    });
+    for (const [webToolsBackend, webAccess, version, expected] of [
+      [channel, { search: native, read: native }, 'v39', [false, false]],
+      [channel, { search: native, read: local }, 'v39', [false, true]],
+      [backend, { search: configured, read: native }, 'v39', [true, false]],
+      [backend, { search: configured, read: local }, 'v39', [true, true]],
+      [channel, undefined, 'v39', [false, false]],
+      [channel, { search: configured, read: local }, 'v39', [false, false]],
+      [backend, undefined, 'v39', [false, false]],
+      [backend, undefined, 'v38', [true, true]],
+      [undefined, undefined, 'v39', [false, false]],
+    ] as const) {
+      const provider = { webToolsBackend, webAccess, selectedPolicyIdentity: { providerProcessingVersion: version } };
+      const envelope = { dispatchAllowed: true, webToolsBackendDigest: webToolsBackend && canonicalRecord(webToolsBackend).digest };
+      tools.forEach((skillId, index) => {
+        const choices = { requestedSkillIds: [skillId], excludedSkillIds: [] };
+        const preview = previewTaskSkills(db, bookId, [{ categoryId: null, kind: 'baseline-manuscript-analysis', goal: '', envelope, provider, background: false }], launch, choices);
+        expect(preview.problem?.code).toBe(expected[index] ? undefined : 'SKILL_TOOL_UNAVAILABLE');
+        if (!expected[index]) expect(() => run(choices, policy, provider)).toThrow();
+        else {
+          const use = run(choices, policy, provider)()!;
+          use.message(1, 'unit');
+          expect(use.current(1)).toBe(true);
+          expect(use.categories(1).contractCategories?.has('imported-skill-reference')).toBe(true);
+          expect(use.usageFor(2)).toBeUndefined();
+        }
+      });
+    }
+  });
+
+  it('limits fanout to the stock version 4 ordinary foreground profile', () => {
+    const policy = resolveSourceCheckoutLaunchPolicySync('', 'ordinary-production', { ...ORDINARY_PRODUCTION_ALLOWED_BINDINGS[0]!, credentialReference: randomUUID() });
+    const launch = { live: null, operationalScope: 'ordinary-production', policy } as const;
+    const envelope = { dispatchAllowed: true, compositionVersion: 4, compositionOptions: { version: 4, subagents: STOCK_TYPOS_FANOUT } };
+    const part = { kind: 'editorial-review/typos-and-usage', envelope, background: false };
+    expect(plannedTaskTakesSkills(part, launch)).toBe(true);
+    for (const change of [{ background: true }, { kind: 'baseline-manuscript-analysis' }, { envelope: { ...envelope, compositionVersion: 3 } },
+      { envelope: { ...envelope, compositionVersion: 5 } }, { envelope: { ...envelope, compositionOptions: {} } }])
+      expect(plannedTaskTakesSkills({ ...part, ...change }, launch)).toBe(false);
+  });
 
   it('keeps opt-in distinct from procedure permission, priority, exclusion, conflict and budget', () => {
     const skillId = keep();

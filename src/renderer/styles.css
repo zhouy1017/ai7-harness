@@ -2536,6 +2536,114 @@ input, select, textarea { color: var(--text); background-color: var(--surface); 
 [data-skill-current="true"] > span:first-child {
   font-weight: 600;
 }
+/* 知识库 › 技能库 (Issue #1772): tokens only, so every appearance and the narrow window read alike. A Skill's own words wrap and never widen the page. */
+.skill-library, .skill-install, .skill-detail, .skill-preview, .task-skill-choices { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.skill-library { display: grid; gap: 1rem; }
+.skill-library > h3 { margin: .5rem 0 0; }
+.skill-library-install, .skill-library-conversation, .skill-detail, .skill-preview, .skill-acquisition, .skill-install-found, .skill-install-result { padding: 1rem; border: 1px solid var(--boundary); border-radius: 12px; background: var(--surface); }
+.skill-install > h4, .skill-detail h4, .skill-preview h5 { margin: 0; }
+.skill-install-entry { display: grid; gap: .35rem; margin-top: .6rem; }
+.skill-install-text { width: 100%; min-height: 4.5rem; resize: vertical; }
+.skill-install-stage { display: grid; gap: .75rem; margin-top: .6rem; }
+.skill-install-working { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; color: var(--status-progress); }
+.skill-install-question { font-weight: 600; }
+.skill-install-choices, .skill-library-list, .skill-install-installed, .skill-files, .task-skill-list { display: grid; gap: .5rem; margin: 0; padding: 0; list-style: none; }
+.skill-install-choices > li { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .5rem .75rem; padding: .6rem .75rem; border: 1px solid var(--boundary); border-radius: 9px; }
+.skill-install-choices label { display: flex; flex: 1 1 16rem; align-items: flex-start; gap: .6rem; min-width: 0; }
+.skill-install-choice-words, .skill-library-entry-words, .task-skill-words { display: grid; gap: .15rem; min-width: 0; }
+.skill-install-choice-words small, .skill-library-entry-words small, .task-skill-words small, .skill-use-choices small { color: var(--text-subdued); font-size: .84rem; }
+.skill-upstream-text { color: var(--text); white-space: pre-wrap; }
+.skill-library-entry-words .skill-upstream-text { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; color: var(--text-subdued); white-space: normal; }
+.skill-install-previews, .skill-install-found, .skill-install-result { display: grid; gap: .75rem; }
+.skill-preview-heading, .skill-detail-heading, .skill-library-entry-state { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; }
+.skill-preview h6, .skill-install-previews > h6, .skill-detail h5, .skill-detail legend { margin: .9rem 0 .3rem; font-size: .92rem; }
+.skill-findings, .skill-limits { margin: 0; padding-inline-start: 1.2rem; }
+.skill-limits { color: var(--text-subdued); }
+.skill-install-pick { display: flex; align-items: center; gap: .5rem; margin-top: .75rem; font-weight: 600; }
+.skill-use-form { display: grid; gap: .6rem; margin: .9rem 0 0; padding: .85rem 1rem; border: 1px solid var(--boundary); border-radius: 9px; background: var(--surface-subdued); }
+.skill-use-form legend { padding: 0 .35rem; font-weight: 600; }
+.skill-use-choices { display: grid; gap: .35rem; }
+.skill-use-choices label { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .5rem; }
+.skill-use-books { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: .3rem .9rem; max-height: 12rem; overflow: auto; }
+.skill-use-books label, .task-skill-references label { display: flex; align-items: center; gap: .45rem; min-width: 0; }
+.skill-library-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.skill-library-toolbar > input { flex: 1 1 14rem; min-width: 0; }
+.skill-library-toolbar > select { flex: 0 1 14rem; min-width: 0; }
+.skill-library-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: .5rem .9rem; padding: .7rem .9rem; border: 1px solid var(--boundary); border-radius: 9px; background: var(--surface); }
+.skill-library-entry[aria-current="true"] { border-color: var(--selection-boundary); }
+.skill-authorization { margin: .6rem 0 0; padding: .6rem .8rem; border-inline-start: 3px solid var(--boundary-strong); background: var(--surface-subdued); }
+.skill-authorization[data-skill-authorization="active"] { border-inline-start-color: var(--status-good); }
+.skill-authorization:is([data-skill-authorization="revision-changed"], [data-skill-authorization="revalidation-required"]) { border-inline-start-color: var(--status-attention); }
+.skill-files > li { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .75rem; }
+.skill-file-text { flex: 1 1 100%; max-height: 22rem; margin: .3rem 0 0; padding: .75rem; overflow: auto; border: 1px solid var(--boundary); border-radius: 9px; background: var(--surface-subdued); font-size: .85em; white-space: pre-wrap; overflow-wrap: anywhere; }
+.skill-library-update { margin-block: .5rem; }
+.global-agent-fold-body > .skill-install, .global-agent-fold-body > .skill-workbench { padding: .85rem 1rem; }
+.skill-install-books-note, .global-agent-install-question { display: grid; gap: .5rem; margin: 0; }
+.skill-install-books-note > p, .global-agent-install-question > p { margin: 0; }
+.skill-install-books-note > button { justify-self: start; }
+.task-skill-choices { display: grid; gap: .45rem; }
+.task-skill-list > li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(9rem, auto); align-items: center; gap: .35rem .75rem; padding: .5rem .65rem; border: 1px solid var(--boundary); border-radius: 9px; }
+.task-skill-references { display: flex; flex-wrap: wrap; grid-column: 1 / -1; gap: .3rem .9rem; }
+.task-skill-preview > p, .review-skill-plan > p { margin: .3rem 0 0; }
+/* 工序引用的技能 (Issue #1772, K6): beside a task's own Skills, and 引用的技能 on the 工序 form, cards and earlier versions. Tokens only. */
+.task-procedure-skills { display: grid; gap: .4rem; padding-top: .5rem; border-top: 1px solid var(--boundary); }
+.task-procedure-skills > p { margin: 0; }
+.procedure-skills { display: grid; gap: .4rem; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.procedure-skills > h5, .procedure-skills > p { margin: 0; }
+.procedure-skills small { color: var(--text-subdued); font-size: .84rem; }
+.task-procedure-skills .task-skill-words .attention-note, .procedure-skills .attention-note { margin-top: 0; padding: .3rem .5rem; color: var(--status-attention); }
+.procedure-editor > .procedure-skills { flex: 1 1 100%; }
+.procedure-editor .task-skill-references label { display: flex; flex: 0 1 auto; align-items: center; gap: .45rem; font-weight: 400; }
+.procedure-skills-add { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem .75rem; }
+/* Managing what is kept (Issue #1772, K5): a draft, the three texts of an update and a deletion reflow inside the page like the rest of it. */
+.skill-draft, .skill-retire, .skill-export, .skill-merge-texts, .skill-draft-file-edit { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.skill-library-draft:empty, .skill-retire-slot:empty, .skill-export-slot:empty { display: none; }
+.skill-draft-field { display: grid; gap: .3rem; min-width: 0; margin-top: .6rem; }
+.skill-draft-field > .ui-input { width: 100%; min-width: 0; }
+.skill-draft-text { min-height: 9rem; resize: vertical; }
+.skill-draft-file-edit { display: grid; gap: .4rem; margin: .9rem 0 0; padding: .75rem 1rem; border: 1px solid var(--boundary); border-radius: 9px; }
+.skill-draft-file-edit > legend { padding: 0 .35rem; font-weight: 600; }
+.skill-draft-file-edit > button { justify-self: start; }
+.skill-draft-versions, .skill-draft-changes { display: grid; gap: .35rem; margin: 0; padding: 0; list-style: none; }
+.skill-draft-versions > li, .imported-skill-update-files > li { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .75rem; }
+.skill-draft-changes > li[data-skill-draft-changed="true"] { font-weight: 600; }
+.skill-draft-earlier, .skill-retire, .skill-export, .skill-draft-discard { display: grid; gap: .5rem; margin-top: .75rem; padding: .75rem 1rem; border: 1px solid var(--boundary); border-radius: 9px; background: var(--surface-subdued); }
+.skill-draft-earlier > h5, .skill-retire > h5, .skill-export > h5, .skill-draft-discard > p { margin: 0; }
+.skill-draft-earlier > button, .skill-draft-discard > button { justify-self: start; }
+.skill-merge-outcome { color: var(--text-subdued); font-size: .84rem; }
+.skill-merge-choice { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: .3rem 1.1rem; }
+.skill-merge-choice label { display: flex; align-items: center; gap: .4rem; }
+.skill-merge-texts { display: grid; flex: 1 1 100%; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem; margin-top: .4rem; }
+.skill-merge-texts h6 { margin: 0 0 .25rem; font-size: .88rem; }
+.skill-merge-texts .skill-file-text { margin: 0; }
+/* A draft background learning proposed (Issue #1772, K7): its origin as one bounded block, and the kept text beside the suggested one. */
+.skill-draft-learned { display: grid; gap: .4rem; min-width: 0; margin: .6rem 0; padding: .75rem 1rem; border: 1px solid var(--boundary); border-radius: 9px; background: var(--surface-subdued); overflow-wrap: anywhere; }
+.skill-draft-learned > h5, .skill-draft-learned > p { margin: 0; }
+.skill-draft-learned-suggestion { font-weight: 600; }
+.skill-draft-changes > li[data-skill-draft-change-index] { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .75rem; }
+.skill-learned-texts { display: grid; flex: 1 1 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; min-width: 0; margin-top: .4rem; }
+.skill-learned-texts[data-skill-learned-texts="proposed"] { grid-template-columns: minmax(0, 1fr); }
+.skill-learned-texts h6 { margin: 0 0 .25rem; font-size: .88rem; }
+.skill-learned-texts .skill-file-text { margin: 0; }
+/* Writing, changing and translating a Skill in words (Issue #1772, K5f): one field, what would leave, and what came back. */
+.skill-conversation, .skill-workbench, .skill-conversation-head, .skill-conversation-stage, .skill-conversation-entry, .skill-conversation-said, .skill-conversation-question, .skill-conversation-disclosure, .skill-conversation-outcome, .skill-install-labels { display: grid; gap: .5rem; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.skill-conversation > h4, .skill-conversation :is(h5, h6, p, fieldset), .skill-install-labels > p, .skill-workbench-saved > p { margin: 0; }
+.skill-conversation-entry > .ui-input { width: 100%; min-width: 0; resize: vertical; }
+.skill-conversation-text { min-height: 4.5rem; }
+.skill-conversation-extras > .skill-conversation-entry { margin-top: .5rem; }
+.skill-conversation-targets { padding: 0; border: 0; }
+.skill-conversation-targets > legend { padding: 0; font-weight: 600; }
+.skill-conversation-disclosure, .skill-conversation-outcome, .skill-conversation-question, .skill-install-labels[data-skill-install-labels="disclosed"] { padding: .75rem 1rem; border: 1px solid var(--boundary); border-radius: 9px; background: var(--surface-subdued); }
+.skill-conversation-quote { max-height: 12rem; margin: 0; padding: .5rem .75rem; overflow: auto; border-inline-start: 3px solid var(--boundary-strong); background: var(--surface); }
+.skill-conversation-files label { display: flex; align-items: center; gap: .45rem; min-width: 0; }
+.skill-install-labels { justify-items: start; }
+.skill-preview-label { margin: .2rem 0 0; }
+@media (max-width: 760px) {
+  .skill-library-entry { grid-template-columns: minmax(0, 1fr); }
+  .task-skill-list > li { grid-template-columns: minmax(0, 1fr); }
+  .skill-merge-texts { grid-template-columns: minmax(0, 1fr); }
+  .skill-learned-texts { grid-template-columns: minmax(0, 1fr); }
+}
 [data-skill-file-change="conflict"] > span:first-child {
   text-decoration: underline;
 }

@@ -37,7 +37,11 @@ async function run(): Promise<void> {
 
 beforeEach(async () => {
   roots = await createServiceTestRoots('ai7-curation-');
-  store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+  store = undefined!;
+  owner = undefined!;
+});
+
+async function setupBook(): Promise<void> {
   book = await importSample1Book(store, roots.codeRoot, '学习整理样书');
   const connection = store.saveModelServiceConnection('Synthetic curation transport', null, 'needs-attention', 'opencode-go');
   store.saveModelServiceConnection(connection.connectionName, connection.credentialReference, 'ready', 'opencode-go');
@@ -45,8 +49,7 @@ beforeEach(async () => {
   tidy = examples => examples.map(({ exampleId, beforeDigest, afterDigest }) => ({ exampleId, beforeDigest, afterDigest, editorialDimension: 'typos-and-usage' }));
   credential = () => 'synthetic-curation-test-placeholder';
   sent = []; answer = async () => response();
-  bind();
-});
+}
 /** Opens the launch this store's chosen service gives, under the policy of the version that resolves it. */
 function bind(resolve: (...args: Parameters<typeof resolveSourceCheckoutLaunchPolicySync>) => LaunchPolicyProjection = resolveSourceCheckoutLaunchPolicySync): void {
   const allowed = ORDINARY_PRODUCTION_ALLOWED_BINDINGS.find((entry) => entry.route === 'opencode-go')!;
@@ -71,33 +74,39 @@ function bind(resolve: (...args: Parameters<typeof resolveSourceCheckoutLaunchPo
 }
 afterEach(async () => { await owner?.dispose(); store?.markCleanShutdown(); store?.close(); await roots.dispose(); });
 
-it('uses the real idle lane and both bound models, then rechecks evidence, usage and editor controls', async () => {
-  const learning = store.backgroundLearning;
-  const { controlEntries, offer } = learning.inspect();
-  learning.authorize({ expectedEntries: controlEntries, offerDigest: offer!.digest, budget });
-  edit('修改甲'); edit('修改乙', 1); edit('修改丙', 2);
-  await run();
-  expect(sent.length).toBe(0);
-  tidy = examples => examples.map(e => ({ id: Reflect.get(e,'id'), digest: Reflect.get(e,'digest'), dimension: 'typos-and-usage', weight: 'supporting' }));
-  answer = async () => response([{ rule: '统一标点格式', conditions: [], exceptions: [], dimension: 'typos-and-usage',
-    scope: 'book', sources: ['e1','e2','e3'], explicit: null, conflicts: [] }]);
-  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 25 * 3600_000);
-  try { await run(); } finally { clock.mockRestore(); }
-  expect(sent.map(s => s.model)).toEqual([learning.current()!.grant.tidying.model, learning.current()!.grant.synthesis.model]);
-  expect(sent.every(s => !s.tools?.length)).toBe(true);
-  expect(learning.inspect()).toMatchObject({ queued: 0, recentPasses: [{ state: 'completed', tokensUsed: 360 }] });
-  const { host } = learning;
-  const current = () => activeBackgroundMemories(host, book.bookId);
-  expect(current()).toMatchObject([{ origin: 'automatic', basis: { kind: 'behaviour', independentEvents: 3 } }]);
-  const memory = current()[0]!;
-  const frozen = changeMemory(host, { itemId: memory.itemId, expectedVersionId: memory.versionId, action: 'freeze' });
-  expect(current()).toEqual([]);
-  changeMemory(host, { itemId: memory.itemId, expectedVersionId: frozen.versionId, action: 'retire' });
-  expect(inspectMemory(host, { bookId: null }).items[0]?.state).toBe('retired');
-  expect(memoryHistory(host, { itemId: memory.itemId }).versions.map(v => v.state)).toEqual(['retired','frozen','active']);
-});
-
 describe('enabled learning curation through real Task/Run, DSH and final gate', () => {
+  beforeEach(async () => {
+    store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+    await setupBook();
+    bind();
+  });
+
+  it('uses the real idle lane and both bound models, then rechecks evidence, usage and editor controls', async () => {
+    const learning = store.backgroundLearning;
+    const { controlEntries, offer } = learning.inspect();
+    learning.authorize({ expectedEntries: controlEntries, offerDigest: offer!.digest, budget });
+    edit('修改甲'); edit('修改乙', 1); edit('修改丙', 2);
+    await run();
+    expect(sent.length).toBe(0);
+    tidy = examples => examples.map(e => ({ id: Reflect.get(e,'id'), digest: Reflect.get(e,'digest'), dimension: 'typos-and-usage', weight: 'supporting' }));
+    answer = async () => response([{ rule: '统一标点格式', conditions: [], exceptions: [], dimension: 'typos-and-usage',
+      scope: 'book', sources: ['e1','e2','e3'], explicit: null, conflicts: [] }]);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 25 * 3600_000);
+    try { await run(); } finally { clock.mockRestore(); }
+    expect(sent.map(s => s.model)).toEqual([learning.current()!.grant.tidying.model, learning.current()!.grant.synthesis.model]);
+    expect(sent.every(s => !s.tools?.length)).toBe(true);
+    expect(learning.inspect()).toMatchObject({ queued: 0, recentPasses: [{ state: 'completed', tokensUsed: 360 }] });
+    const { host } = learning;
+    const current = () => activeBackgroundMemories(host, book.bookId);
+    expect(current()).toMatchObject([{ origin: 'automatic', basis: { kind: 'behaviour', independentEvents: 3 } }]);
+    const memory = current()[0]!;
+    const frozen = changeMemory(host, { itemId: memory.itemId, expectedVersionId: memory.versionId, action: 'freeze' });
+    expect(current()).toEqual([]);
+    changeMemory(host, { itemId: memory.itemId, expectedVersionId: frozen.versionId, action: 'retire' });
+    expect(inspectMemory(host, { bookId: null }).items[0]?.state).toBe('retired');
+    expect(memoryHistory(host, { itemId: memory.itemId }).versions.map(v => v.state)).toEqual(['retired','frozen','active']);
+  });
+
   it('keeps old local learning capture inert until an explicit finite envelope exists', async () => {
     edit(); await run();
     expect(sent).toHaveLength(0);
@@ -267,16 +276,20 @@ describe('enabled learning curation through real Task/Run, DSH and final gate', 
   });
 });
 
-describe('a learning authorization given under the earlier policy (v38)', () => {
-  /** The last v38 service records the editor's authorization and one edit; this version then opens the same store. */
+describe.each([
+  ['v38', 'abe106ba3788e99ac83d9058776dceb640f5be49'],
+  ['v39', '8c53298114851800f94f094a0d16cf11841ce8b1'],
+] as const)('a learning authorization given under the earlier policy (%s)', (version, revision) => {
   async function authorizedEarlier(authorize: () => void): Promise<void> {
-    await owner.dispose(); store.markCleanShutdown(); store.close();
-    const earlier = await legacyFixtureService(roots.dataRoot, roots.codeRoot, 'abe106ba3788e99ac83d9058776dceb640f5be49');
+    // Only the historical service may initialize the root that records the earlier authorization.
+    const earlier = await legacyFixtureService(roots.dataRoot, roots.codeRoot, revision);
     store = await earlier.EditorialStore.open(roots.dataRoot, earlier.checkout) as unknown as EditorialStore;
+    await setupBook();
     bind((_root, ...args) => earlier.resolveSourceCheckoutLaunchPolicySync(earlier.checkout, ...args));
     authorize(); edit();
     expect(store.pendingLearningControl() ?? store.backgroundLearning.current()).not.toBeNull();
     await owner.dispose(); store.markCleanShutdown(); store.close();
+    store = undefined!; owner = undefined!;
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     bind();
   }
@@ -286,10 +299,10 @@ describe('a learning authorization given under the earlier policy (v38)', () => 
     await run();
     expect(sent).toEqual([]);
     const { curation } = inspect();
-    expect(curation).toMatchObject({ available: true, envelope: { policy: { providerProcessingVersion: 'v38' } }, passesUsed: 0, reservedTokens: 0 });
+    expect(curation).toMatchObject({ available: true, envelope: { policy: { providerProcessingVersion: version } }, passesUsed: 0, reservedTokens: 0 });
     expect(curation!.offerDigest).toMatch(/^[0-9a-f]{64}$/);
     enable(); await run();
-    expect(inspect().curation).toMatchObject({ envelope: { policy: { providerProcessingVersion: 'v39' } }, passesUsed: 1 });
+    expect(inspect().curation).toMatchObject({ envelope: { policy: { providerProcessingVersion: 'v40' } }, passesUsed: 1 });
     expect(sent).toHaveLength(2);
     const prompt = sent[1]!.messages.filter((entry) => entry.role === 'system').map((entry) => entry.content).join('\n');
     expect(prompt).not.toMatch(/标题不超过|160/);

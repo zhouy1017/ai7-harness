@@ -1432,6 +1432,8 @@ async function main() {
     at('coverage-manifest');
     cancellation.throwIfRequested();
     await clickSelector(renderer, '.baseline-analysis-card [data-analysis-action="prepare"]', 'prepare-click');
+    // Issue #1772 (K3): no Skill is enabled for this Book, so 选项 only says so, names none, and the start goes exactly as before.
+    await waitFor(renderer, `(() => { const field=document.querySelector('.task-launch-options [data-task-skills]'); return field?.dataset.taskSkills==='none' && !field.querySelector('[data-task-skill], [data-task-skills-preview]') && field.textContent.includes('这本书还没有启用的技能'); })()`, 'baseline-no-skills-said');
     await launchTaskFromBar(renderer, waitFor, 'baseline');
     await waitFor(renderer, `document.querySelector('.baseline-analysis-card')?.dataset.analysisState==='settled'`, 'prepared', 120_000);
     // A result still has a state pill, whose outline must survive forced colours as before.
@@ -2980,6 +2982,8 @@ async function main() {
     // 0.7.4 (I-2): 本地文字检查 is a switch above the categories, the nine categories take one line each, and 核查力度 sits under
     // 事实核查. Everything below is measured at the window's own size (no emulation), once the sheet has stopped loading.
     await waitFor(renderer, `(() => { const sheet=document.querySelector('dialog.review-sheet'); return sheet?.open===true && sheet.querySelector('.review-preparation-progress')?.hidden===true && sheet.querySelector('[data-review-action="start"]')?.disabled===false; })()`, 'review-form-settled');
+    // Issue #1772 (K3): the review sheet's 选项 says the same of this Book: no Skill enabled, none named, nothing added to the start.
+    await waitFor(renderer, `(() => { const field=document.querySelector('dialog.review-sheet [data-task-skills]'); return field?.dataset.taskSkills==='none' && !field.querySelector('[data-task-skill], [data-task-skills-preview]') && field.textContent.includes('这本书还没有启用的技能') && document.querySelectorAll('dialog.review-sheet .review-skill-plan p').length===0; })()`, 'review-form-no-skills-said');
     const formGeometry = await renderer.evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve((${reviewFormGeometry.toString()})()))))`);
     process.stderr.write(`REVIEW_FORM_GEOMETRY/${JSON.stringify(formGeometry)}\n`);
     requireJourney(formGeometry.scrollTop === 0 && formGeometry.rows === 9 && formGeometry.oneLine && formGeometry.switchIn && formGeometry.factualIn && formGeometry.startIn, 'review-form-geometry', formGeometry);

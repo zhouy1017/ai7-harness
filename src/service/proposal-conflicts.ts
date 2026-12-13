@@ -222,6 +222,8 @@ export interface ProposalConflictRegenerationLineage {
   readonly contractVersion: string;
   readonly promptContractDigest: string;
   readonly requestDigest: string;
+  readonly requestId?: string;
+  readonly memoryVersionIds?: readonly string[];
   readonly unitIndex: number;
   readonly route: string;
   readonly model: string;
@@ -241,6 +243,9 @@ function isRegenerationLineage(value: unknown, units: ReadonlyArray<StoredUnit>)
     typeof value.contractVersion === 'string' && value.contractVersion.length > 0 && value.contractVersion.length <= 64 &&
     typeof value.promptContractDigest === 'string' && DIGEST_PATTERN.test(value.promptContractDigest) &&
     typeof value.requestDigest === 'string' && DIGEST_PATTERN.test(value.requestDigest) &&
+    ((value.requestId === undefined && value.memoryVersionIds === undefined) ||
+      (typeof value.requestId === 'string' && UUID_PATTERN.test(value.requestId) && Array.isArray(value.memoryVersionIds) &&
+        value.memoryVersionIds.every((id) => typeof id === 'string' && UUID_PATTERN.test(id)))) &&
     unit !== undefined && unit.kind === 'conflict' && unit.resolution === 'edited' &&
     typeof value.route === 'string' && value.route.length > 0 && value.route.length <= 64 &&
     typeof value.model === 'string' && value.model.length > 0 && value.model.length <= 128 &&

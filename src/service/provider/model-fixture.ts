@@ -236,6 +236,8 @@ export interface ResolvedModelFixture {
   readonly sha256: string;
   /** Explicit test-transport aliases; the original fixture and request bytes remain immutable. */
   readonly replayCompatibility?: ReadonlyArray<ModelFixtureReplayCompatibility>;
+  /** In-process only, never read from a fixture file (Issue #1772, K8b): an authored answer as the requests so far make it; `null` refuses it. */
+  readonly skillEcho?: (requests: readonly string[], answer: string) => string | null;
 }
 
 export interface ModelFixtureReplayCompatibility {

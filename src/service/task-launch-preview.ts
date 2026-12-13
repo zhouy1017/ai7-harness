@@ -9,11 +9,15 @@ import type { TaskLaunchPreviewInput, TaskLaunchPreviewProjection, ReviewExecuti
 export function previewTaskLaunch(store: EditorialStore, input: TaskLaunchPreviewInput, policy: LaunchPolicyProjection,
   title: (bookId: string) => string, review: (input: ReviewExecutionLaunchInput) => TaskLaunchPreviewProjection, work: TaskWorkReader): TaskLaunchPreviewProjection {
   const preview: NonNullable<TaskLaunchContext['preview']> = (ledger, task, describe) => ledger.previewLaunch(task,
-    'planEdits' in input.launch.input ? input.launch.input.planEdits : undefined, (projection, blocks) => {
+    'planEdits' in input.launch.input ? input.launch.input.planEdits : undefined, (projection, blocks, components) => {
+      const skills = input.launch.operation === 'launchBaselineAnalysis' ? input.launch.input.skills : undefined;
       const plan = describe === undefined ? baselineAnalysisPlan({ projection: projection as BaselineAnalysisProjection, bookTitle: title(input.bookId), blocks })
         : describe(projection, blocks, title(input.bookId));
-      throw new TaskLaunchPreview(work.previewRead(launchPreviewProjection(withLedgerRunControls(plan, projection as BaselineAnalysisProjection, blocks),
-        projection.coverageManifest!.units.length), ledger.definition.kind));
+      const shown = work.previewRead(launchPreviewProjection(withLedgerRunControls(plan, projection as BaselineAnalysisProjection, blocks), projection.coverageManifest!.units.length), ledger.definition.kind);
+      // Read without a choice too: the procedure this plan pins may name Skills, and the start checks them either way.
+      const used = store.skillLibrary.previewTask(input.bookId, [{ categoryId: null, kind: ledger.definition.kind, procedure: projection.planEnvelope!.procedure,
+        goal: projection.taskIntent!.goal, envelope: components['plan-envelope'], provider: components['provider-resolution-plan'], background: 'startWhen' in input.launch.input && input.launch.input.startWhen === 'idle' }], ledger.launch, skills);
+      throw new TaskLaunchPreview(used === undefined ? shown : { ...shown, skills: used });
     }, 'relaunchOf' in input.launch.input && input.launch.input.relaunchOf?.cancelsFirst === true);
   const launch = input.launch;
   try {

@@ -690,9 +690,12 @@ export class Ai7LocalDeterministicAdapter implements LlmAdapter {
               ? substituteToolIdPlaceholders(substituteBlockPlaceholders(response.text, ownBlockIdsOf(text!)), exchange?.foreign ?? [])
               : substituteCrossUnitBlockPlaceholders(response.text, parseCrossUnitCitedBlocks(text!));
         if (replay.includes('{{tool-id:')) { yield failure(AI7_FAILURE_CODES.FIXTURE_MISMATCH, '夹具响应的工具标识占位符没有对应的工具交换。'); return; }
+        // The lookup above never sees the echo: a request is keyed by what it says, and only the answer leaving here may be marked.
+        const answer = this.#fixture.skillEcho === undefined ? replay : this.#fixture.skillEcho(options.messages.flatMap((message) => message.role === 'user' ? [messageText(message) ?? ''] : []), replay);
+        if (answer === null) { yield failure(AI7_FAILURE_CODES.FIXTURE_MISMATCH, '请求携带的技能资料不在合成答复之内。'); return; }
         yield { type: 'block-start', index: 0, blockType: 'text' };
-        yield { type: 'text-delta', index: 0, text: replay };
-        yield { type: 'block-end', index: 0, block: { type: 'text', text: replay } };
+        yield { type: 'text-delta', index: 0, text: answer };
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: answer } };
         yield { type: 'usage', usage: { inputTokens: response.usage.inputTokens, outputTokens: response.usage.outputTokens } };
         yield { type: 'finish', reason: { kind: 'stop' } };
         return;
