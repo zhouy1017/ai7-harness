@@ -1,4 +1,4 @@
-import { readNativePageIdentity } from '../shared/native-source-link.js';
+import { readNativePageIdentity, readSearchSuggestionsIdentity } from '../shared/native-source-link.js';
 import { standardTableInputs } from './standard-tables/schemas.js';
 import { isLearningFoundationOperation } from '../shared/protocol/learning.js';
 import { validBookFindingsFilters } from './book-findings.js';
@@ -1184,6 +1184,11 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
       const input = requireInput(value.input, byEvidence ? ['bookId', 'evidenceId'] : ['bookId', 'resultId', 'cardId'], tentativeId);
       if (!validUuid(input.bookId) || !(byEvidence ? validUuid(input.evidenceId)
         : validUuid(input.resultId) && typeof input.cardId === 'string' && /^src_[0-9a-f]{20}$/u.test(input.cardId))) throw new ProtocolError(tentativeId);
+      break;
+    }
+    // Google's Search Suggestions of one sealed step (Issue #1771), for the main process alone.
+    case 'inspectSearchSuggestions': {
+      if (readSearchSuggestionsIdentity(value.input) === null) throw new ProtocolError(tentativeId);
       break;
     }
     case 'recordVerificationReviewDecision': {

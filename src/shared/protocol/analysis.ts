@@ -31,7 +31,7 @@ import type {
 } from './analysis-plan.js';
 import type { FrozenWebToolsBackend, ServiceJobProjection, ServiceOperationMap } from '../protocol.js';
 import type { FactualRunAssuranceProjection } from './factual-verification.js';
-import type { RunReportNativeWebProjection } from './native-web.js';
+import type { RunReportNativeWebProjection, RunReportNativeWebReading } from './native-web.js';
 
 // ---- J-04 covered baseline manuscript analysis (Issue #92) ----------------------------------------
 
@@ -433,9 +433,13 @@ export interface RunReportRecordProjection {
   accountingDigest: string;
 }
 
-/** The report as a reader receives it: the recorded record with the digest of its own canonical JSON. */
-export interface RunReportProjection extends RunReportRecordProjection {
+/**
+ * The report as a reader receives it: the recorded record with the digest of its own canonical JSON. Of Google's Search
+ * Suggestions a reader gets only whether they came (Issue #1771), so the digest of a record that has them is the record's alone.
+ */
+export interface RunReportProjection extends Omit<RunReportRecordProjection, 'nativeWeb'> {
   reportDigest: string;
+  nativeWeb?: RunReportNativeWebReading;
   /** Frozen dispatch attribution, outside the recorded report's digest. */
   modelLabel?: string;
   /**

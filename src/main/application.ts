@@ -12,6 +12,8 @@ import { registerSeriesKnowledgeHandlers, registerSeriesHandlers } from './serie
 import { registerEvaluationHandlers } from './evaluation-handlers.js';
 import { createFilePickers } from './file-pickers.js';
 import { createSourceOpener, lockWindowNavigation, registerSourceBrowserHandler, type SourceOpener } from './source-browser.js';
+import { registerSearchSuggestionsHandler } from './search-suggestions.js';
+import { installChromiumDenial } from './session-denial.js';
 import { randomUUID } from 'node:crypto';
 import { registerModelConnectionTestHandler } from './model-connection-test-handler.js';
 import { MODEL_SELECTION_OPERATIONS, modelServiceSettingsProjection } from './model-service-settings-projection.js';
@@ -163,16 +165,6 @@ async function printStagedPage(stagingRoot: string, printSession: Session, pageP
   } finally {
     if (!printer.isDestroyed()) printer.destroy();
   }
-}
-
-function installChromiumDenial(productSession: Session): void {
-  productSession.webRequest.onBeforeRequest(
-    { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
-    (_details, callback) => callback({ cancel: true }),
-  );
-  productSession.setPermissionCheckHandler(() => false);
-  productSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
-  productSession.on('will-download', (event) => event.preventDefault());
 }
 
 async function announceProductReadiness(): Promise<void> {
@@ -2822,7 +2814,8 @@ export function registerRendererHandlers(
   registerKnowledgeBaseHandlers({ chooseDeveloperProposalFile, requireSender, requireAuthority, service, serializeEffect, requireCurrentBookRoute, requireCurrentRouteReadEpoch, requireCurrentRouteGeneration });
   registerEvaluationHandlers({ requireSender, requireAuthority, service, requireCurrentBookRoute, requireCurrentRouteReadEpoch, serializeEffect, requireCurrentRouteGeneration, rememberEditorResource });
   registerLibraryLearningHandlers({ chooseLibraryMaterialFile, requireSender, requireAuthority, service, serializeEffect, preferences });
-  registerSourceBrowserHandler({ requireSender, requireAuthority, requireCurrentBookRoute, requireCurrentRouteGeneration, service, opener: sourceOpener });
+  const drawnSuggestions = registerSearchSuggestionsHandler({ requireSender, requireAuthority, requireCurrentBookRoute, requireCurrentRouteGeneration, service });
+  registerSourceBrowserHandler({ requireSender, requireAuthority, requireCurrentBookRoute, requireCurrentRouteGeneration, service, opener: sourceOpener, drawnSuggestions });
   registerSeriesHandlers({ requireSender, requireAuthority, service, serializeEffect });
   registerDataStorageHandlers({ chooseDatabaseExportFile, chooseUsageCsvFile, chooseDatabaseImportFile, requireSender, serializeEffect, requireAuthority, service, preferences, requireNothingUnsaved, quitApplication, rollbackUpgrade });
   registerSeriesKnowledgeHandlers({ requireSender, serializeEffect, requireAuthority, requireManuscriptCapability, service });

@@ -654,6 +654,8 @@ export const JOURNEY_LOCATIONS = Object.freeze({
     ...J01_LAUNCH_LOCATIONS,
     'window-close',
     ...J01_COMPLETION_LOCATIONS,
+    // #1771 W6: the surface Google's Search Suggestions are drawn on, in an Electron of its own.
+    'search-suggestions-surface',
     'word-suggestions-new',
     'word-accepted-empty-book',
     'word-all-inserted-accepted',

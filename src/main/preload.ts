@@ -459,6 +459,8 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<ServiceOperationMap['inspectEvidenceWorkspace']['output']>(IPC_CHANNELS.inspectEvidenceWorkspace, input),
   openSourceInBrowser: (input: Parameters<RendererApi['openSourceInBrowser']>[0]) =>
     invoke<Awaited<ReturnType<RendererApi['openSourceInBrowser']>>>(IPC_CHANNELS.openSourceInBrowser, input),
+  renderSearchSuggestions: (input: Parameters<RendererApi['renderSearchSuggestions']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['renderSearchSuggestions']>>>(IPC_CHANNELS.renderSearchSuggestions, input),
   recordVerificationReviewDecision: (input: Parameters<RendererApi['recordVerificationReviewDecision']>[0]) =>
     invoke<ServiceOperationMap['recordVerificationReviewDecision']['output']>(IPC_CHANNELS.recordVerificationReviewDecision, input),
   prepareCorrectionProposal: (input: Parameters<RendererApi['prepareCorrectionProposal']>[0]) =>

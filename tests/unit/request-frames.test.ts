@@ -2417,6 +2417,15 @@ describe('decodeRequest rejects malformed frames', () => {
     }
   });
 
+  it('accepts the read of one step\'s Search Suggestions for exactly its place in one report (Issue #1771)', () => {
+    const place = { bookId: randomUUID(), runRecordId: randomUUID(), reportDigest: 'a1'.repeat(32), step: 2 };
+    expectAcceptedInputs([{ op: 'inspectSearchSuggestions', input: place }]);
+    for (const input of [null, { ...place, link: 0 }, { ...place, width: 600, scale: 1 }, { ...place, html: '<b>合成</b>' }, { ...place, step: -1 }, { ...place, reportDigest: 'latest' },
+      { ...place, bookId: 'book' }, { bookId: place.bookId, runRecordId: place.runRecordId, step: 2 }]) {
+      expect(rejectionFor(frameOf({ id: randomUUID(), op: 'inspectSearchSuggestions', input }))).toBeInstanceOf(ProtocolError);
+    }
+  });
+
   it('rejects a 待我处理 read that names a Book, a group, a filter or anything else', () => {
     const id = randomUUID();
     const refused: ReadonlyArray<unknown> = [

@@ -1253,7 +1253,7 @@ describe('Evidence Assurance Levels on 事实核查 (Issue #901)', () => {
     });
     store.factualReviewLedger.recordRunState(runRecordId, 'failed', { detail: '合成失败终态。' });
     store.factualReviewLedger.recordOutcome({ taskIntentId: run.taskIntent!.taskIntentId, runRecordId, classification: 'failed',
-      resultSetRevisionId: run.resultSetRevision!.revisionId, summary: '合成失败终态；保留实际缺口。', safeNextAction: '重新准备任务。', report: { ...run.taskOutcome!.report!, classification: 'failed' } });
+      resultSetRevisionId: run.resultSetRevision!.revisionId, summary: '合成失败终态；保留实际缺口。', safeNextAction: '重新准备任务。', report: { ...run.taskOutcome!.report!, classification: 'failed' } as import('../../src/shared/protocol.js').RunReportRecordProjection });
     const sendsBefore = structuredClone(sends);
     await reopen();
     expect(store.inspectReviewWorkspace(book.bookId, reviewRunId).run).toMatchObject({ state: 'partial', canContinue: false, categories: [{ state: 'failed', findingsCount: 1 }] });
