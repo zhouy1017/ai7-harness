@@ -37,11 +37,11 @@ const children = vi.hoisted(() => ({
   editors: [] as unknown[],
   /** Where the editor reads once the caret has scrolled out of sight (Issue #1703); the caret otherwise. */
   reading: null as { blockId: string; grapheme: number } | null,
-  editorSurfaces: [] as Array<{ selectRange: ReturnType<typeof vi.fn>; focus: ReturnType<typeof vi.fn>; setInputMode: ReturnType<typeof vi.fn>; selectedRange: ReturnType<typeof vi.fn>; flush: ReturnType<typeof vi.fn> }>,
+  editorSurfaces: [] as Array<{ loadWindow: ReturnType<typeof vi.fn>; selectRange: ReturnType<typeof vi.fn>; focus: ReturnType<typeof vi.fn>; setInputMode: ReturnType<typeof vi.fn>; selectedRange: ReturnType<typeof vi.fn>; flush: ReturnType<typeof vi.fn> }>,
   marks: [] as Array<{ recordAndApplyEditorRevision: ReturnType<typeof vi.fn>; bookPendingChanged: ReturnType<typeof vi.fn>; refreshComments: ReturnType<typeof vi.fn> }>,
   protections: [] as Array<{ update: ReturnType<typeof vi.fn> }>,
   writingStates: [] as Array<(state: { underWay: boolean; drafted: number }) => void>,
-  rails: [] as Array<{ onRead?: (rail: ManuscriptRailProjection) => void }>,
+  rails: [] as Array<{ track?: HTMLElement; jumpToProportion?: (proportion: number) => Promise<boolean>; onRead?: (rail: ManuscriptRailProjection) => void }>,
 }));
 
 vi.mock('../../src/renderer/editor-modes.js', async (importOriginal) => ({
@@ -301,6 +301,35 @@ describe('the Manuscript screen lifecycle', () => {
     await vi.advanceTimersByTimeAsync(80);
     expect(load).toHaveBeenCalledTimes(2);
     expect(load.mock.calls[1]?.[0].target).toEqual({ kind: 'block', blockId: initial.blocks[0]!.blockId });
+    app.showing?.destroy();
+  });
+
+  it('asks an arrival commanded from the focused rail track to leave the keyboard there, key after key, and no other arrival (#1767)', async () => {
+    vi.stubGlobal('requestAnimationFrame', (callback: () => void) => setTimeout(callback, 16));
+    const initial = windowOf('book-one');
+    const app = shell(new Proxy(api, { get: (target, key) => key === 'getManuscriptWindowAt' ? async () => ({ ...initial }) : Reflect.get(target, key) }));
+    app.open(initial);
+    const rail = children.rails.at(-1)!;
+    const editor = children.editorSurfaces.at(-1)!; editor.focus.mockClear();
+    const command = async (proportion: number): Promise<boolean> => {
+      const arrived = rail.jumpToProportion!(proportion);
+      await vi.advanceTimersByTimeAsync(80);
+      return arrived;
+    };
+    rail.track!.focus();
+    for (const proportion of [0, 0.5, 0]) expect(await command(proportion)).toBe(true);
+    expect(editor.loadWindow.mock.calls.map((call) => call[2])).toEqual([true, true, true]);
+    // The screen itself puts focus nowhere: not back on the track, not in the text.
+    expect(document.activeElement).toBe(rail.track);
+    expect(editor.focus).not.toHaveBeenCalled();
+    // Another navigation while the track still holds focus, and a rail command given from elsewhere, arrive as before.
+    const reference = document.createElement('sup'); reference.dataset['noteReference'] = initial.blocks[0]!.blockId;
+    app.screen.querySelector('.editor-window')!.children[0]!.append(reference);
+    reference.click();
+    await vi.advanceTimersByTimeAsync(80);
+    const elsewhere = document.createElement('input'); document.body.append(elsewhere); elsewhere.focus();
+    expect(await command(1)).toBe(true);
+    expect(editor.loadWindow.mock.calls.slice(3).map((call) => call[2])).toEqual([false, false]);
     app.showing?.destroy();
   });
 
