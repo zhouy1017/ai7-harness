@@ -5,7 +5,7 @@ import type {
 import type { EditableProcedureProjection } from '../shared/protocol/procedures.js';
 import { canonicalJson, sha256Hex } from './analysis/canonical.js';
 
-export const IMPORTED_SKILL_RECOMMENDATION_EXCLUSION = '外部 Skill 在此版本没有执行器，不参与工序推荐。';
+export const IMPORTED_SKILL_RECOMMENDATION_EXCLUSION = '外部 Skill 是工序可以引用的方法资料，不是可运行的工序，不参与工序推荐。';
 export interface RecommendationReading {
   readonly applicability: CapturedProcedureApplicabilityEntryProjection;
   readonly document: CapturedProcedureDocument;

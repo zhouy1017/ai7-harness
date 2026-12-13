@@ -209,14 +209,15 @@ function deferred<T>() { let resolve!: (value: T) => void; const promise = new P
 
 async function openSheet(launch: (input: unknown) => Promise<unknown> = async () => { throw new Error('synthetic refusal keeps the sheet'); },
   preview: RendererApi['previewTaskLaunch'] = async () => ({ steps: [], scope: '', units: 1, reference: [], send: '', usage: '', adaptations: [],
-    estimate: { parts: 1, fewestRequests: 1, more: [], ceiling: false, durationMs: null, sentence: '预计读 1 个部分，至少 1 次模型调用；用时暂无可靠估计。' } })) {
+    estimate: { parts: 1, fewestRequests: 1, more: [], ceiling: false, durationMs: null, sentence: '预计读 1 个部分，至少 1 次模型调用；用时暂无可靠估计。' } }),
+  skillLibrary?: RendererApi['skillLibrary']) {
   const root = new MiniElement('main');
   miniDocument.body.append(root);
   const ws = workspace({}, ['typos-and-usage', 'style-and-format', 'factual-review'].map((id) => category(id)));
   const launchReviewRun = vi.fn(launch);
   const unexpected = vi.fn(async () => { throw new Error('unexpected API operation'); });
   const previewTaskLaunch = vi.fn(preview);
-  const calls = { inspectReviewWorkspace: vi.fn(async () => ws), launchReviewRun, previewTaskLaunch };
+  const calls = { inspectReviewWorkspace: vi.fn(async () => ws), launchReviewRun, previewTaskLaunch, ...(skillLibrary === undefined ? {} : { skillLibrary }) };
   const api = new Proxy(calls, { get: (target, key) => Reflect.get(target, key) ?? unexpected }) as unknown as MountReviewWorkspaceOptions['api'];
   const surface = mountReviewWorkspace({ root: root as unknown as HTMLElement, bookId: BOOK, bookTitle: '公开合成图书', focus: null, api, procedureId: null,
     awaitServiceJob: async (initial) => initial, technicalDetails: () => miniDocument.createElement('div') as unknown as HTMLElement,
@@ -267,6 +268,51 @@ describe('the mounted new-review form', () => {
     }) } });
     expect(view.launchReviewRun).not.toHaveBeenCalled();
     expect(view.dialog().textContent).not.toContain('tokens');
+  });
+
+  it('carries this review\'s Skill choices into its plan and its start, and says a plan that cannot take them as a problem (#1772 K3)', async () => {
+    const limit = { skills: 4, characters: 8192 };
+    const option = { skillId: 'skill-1', name: '合成技能', description: '合成说明。', mode: 'manual', characters: 80, references: [], omissions: [], tools: [] };
+    const skillLibrary = vi.fn(async () => ({ available: true, message: null, skills: [option], limit })) as unknown as RendererApi['skillLibrary'];
+    const plan = { steps: [], scope: '', units: 1, reference: [], send: '', usage: '', adaptations: [], estimate: { parts: 1, fewestRequests: 1, more: [], ceiling: false, durationMs: null, sentence: '预计读 1 个部分。' } };
+    // The service's own answer: taken as named, and refused once the same Skill is asked for where no part takes it.
+    let refused = false;
+    const preview = (async (input: { launch: { input: { skills?: { requestedSkillIds: readonly string[] } } } }) => {
+      const requested = input.launch.input.skills?.requestedSkillIds ?? [];
+      const selected = requested.map((skillId) => ({ skillId, name: '合成技能', requested: true, references: [] }));
+      return { ...plan, skills: refused ? { problem: { code: 'SKILL_TASK_NOT_AUTHORIZED', message: '这项审阅会交给子任务完成，不能使用 Skill。' }, tasks: [], limit }
+        : { problem: null, limit, tasks: [{ categoryId: 'typos-and-usage', usable: true, selected, characters: selected.length * 80 }, { categoryId: 'run-synthesis', usable: false, selected: [], characters: 0 }] } };
+    }) as unknown as RendererApi['previewTaskLaunch'];
+    const view = await openSheet(undefined, preview, skillLibrary); await view.open();
+    expect(skillLibrary).toHaveBeenCalledWith({ action: 'task-options', bookId: BOOK, task: { kind: 'review', categoryIds: ['typos-and-usage'] } });
+    const lines = () => view.root.querySelectorAll('.review-skill-plan p').map((line) => line.textContent);
+    await view.press('[data-review-action="prepare"]');
+    expect(view.previewTaskLaunch.mock.calls.at(-1)![0].launch.input).toMatchObject({ skills: { requestedSkillIds: [], excludedSkillIds: [] } });
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]).toMatch(/^技能：.+：计划中暂未选定技能。$/u);
+
+    await view.change(view.root.querySelector('[data-task-skill-choice="skill-1"]')!, 'use');
+    expect(lines()).toEqual([]);
+    await view.press('[data-review-action="prepare"]');
+    expect(lines()[0]).toMatch(/^技能：.+：合成技能（你指定），共 80 字。$/u);
+    expect(view.root.querySelector('[data-task-skills-preview]')!.dataset['taskSkillsPreview']).toBe('ready');
+
+    refused = true;
+    await view.press('[data-review-action="prepare"]');
+    expect(lines()).toEqual(['技能：现在不能这样开始 · 这项审阅会交给子任务完成，不能使用 Skill。']);
+    expect(view.root.querySelector('[data-task-skills-preview]')!.getAttribute('role')).toBe('alert');
+    expect(view.dialog().textContent).not.toContain('合成技能（你指定）');
+    // The start names the same choice; the service refuses it in the same words and the sheet stays.
+    await view.press('[data-review-action="start"]');
+    expect(view.launchReviewRun.mock.calls[0]![0]).toMatchObject({ categoryIds: ['typos-and-usage'], skills: { requestedSkillIds: ['skill-1'], excludedSkillIds: [] } });
+    expect(view.dialog().open).toBe(true);
+  });
+
+  it('starts exactly as before when the Skills of this Book cannot be read (#1772 K3)', async () => {
+    const view = await openSheet(); await view.open();
+    expect(view.root.querySelector('[data-task-skills]')!.dataset['taskSkills']).toBe('unreadable');
+    await view.press('[data-review-action="start"]');
+    expect(Object.keys(view.launchReviewRun.mock.calls[0]![0] as object)).not.toContain('skills');
   });
 
   it('discards a slow estimate after the choices change', async () => {

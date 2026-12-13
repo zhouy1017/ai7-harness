@@ -70,6 +70,7 @@ Wave 23's remaining store groups use the same host pattern. Private callbacks st
 | [writing.ts](../../src/shared/protocol/writing.ts) | Writing results, tasks and drafts |
 | [task-plan.ts](../../src/shared/protocol/task-plan.ts) | Task drawer, run controls, clarification, default rules and enrollment |
 | [knowledge-base.ts](../../src/shared/protocol/knowledge-base.ts) | Guidelines, exemplars, imported skills and procedure recommendations |
+| [skill-library.ts](../../src/shared/protocol/skill-library.ts) | Skill library, the Skills of one task and installation from GitHub |
 | [captured-procedures.ts](../../src/shared/protocol/captured-procedures.ts) | Captured procedures and developer proposals |
 | [library-materials.ts](../../src/shared/protocol/library-materials.ts) | Library attribution, eligibility, indexing, vectors and translations |
 
@@ -82,6 +83,7 @@ Wave 23's remaining store groups use the same host pattern. Private callbacks st
 | [handler-guards.ts](../../src/main/handler-guards.ts) | Desktop assertion and typed result envelope |
 | [file-pickers.ts](../../src/main/file-pickers.ts) | Native open/save/folder choices and one-shot injected paths |
 | [knowledge-base-handlers.ts](../../src/main/knowledge-base-handlers.ts) | Guidelines, exemplars, skills, procedures, dimensions and developer proposals |
+| [skill-library-handlers.ts](../../src/main/skill-library-handlers.ts) | Skill library and GitHub installation |
 | [evaluation-handlers.ts](../../src/main/evaluation-handlers.ts) | Evaluation, reader-report, rewrite and writing IPC |
 | [library-learning-handlers.ts](../../src/main/library-learning-handlers.ts) | Library, research, factual, learning, global-agent and calibration IPC |
 | [series-handlers.ts](../../src/main/series-handlers.ts) | Series membership, knowledge and exclusions |

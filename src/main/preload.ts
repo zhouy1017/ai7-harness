@@ -383,6 +383,7 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
   // 可复用工序 and 开发建议 (Issue #65, S30; ADR 0087).
   inspectCapturedProcedures: () => invoke<ServiceOperationMap['inspectCapturedProcedures']['output']>(IPC_CHANNELS.inspectCapturedProcedures),
   // 外部 Skill and 工序推荐 (Issue #66; ADR 0090): the picker opens in main; nothing here names a path.
+  skillLibrary: ((command) => invoke(IPC_CHANNELS.skillLibrary, command)) as RendererApi['skillLibrary'],
   importSkillPackage: (input?: Parameters<RendererApi['importSkillPackage']>[0]) => invoke<Awaited<ReturnType<RendererApi['importSkillPackage']>>>(IPC_CHANNELS.importSkillPackage, input),
   validateImportedSkill: (input: Parameters<RendererApi['validateImportedSkill']>[0]) => invoke<ServiceOperationMap['validateImportedSkill']['output']>(IPC_CHANNELS.validateImportedSkill, input),
   installImportedSkill: (input: Parameters<RendererApi['installImportedSkill']>[0]) => invoke<ServiceOperationMap['installImportedSkill']['output']>(IPC_CHANNELS.installImportedSkill, input),

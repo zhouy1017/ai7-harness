@@ -20,8 +20,9 @@ describe('the model’s own web tools in the policy (v39, ADR 0110)', () => {
   });
 
   it('gives a plan of the version before every other rule unchanged and no native tool', () => {
-    const without = rulesOf(current).map(({ nativeWeb: _nativeWeb, ...rule }) => rule);
-    expect(rulesOf(retained('v39'))).toEqual(rulesOf(current));
+    const prior = rulesOf(current).filter(rule => !rule.taskKinds.some(kind => kind === 'skill-writing' || kind === 'skill-label-translation'));
+    const without = prior.map(({ nativeWeb: _nativeWeb, ...rule }) => rule);
+    expect(rulesOf(retained('v39'))).toEqual(prior);
     expect(rulesOf(retained('v38'))).toEqual(without);
     expect(rulesOf(retained('v37'))).toEqual(without);
     for (const version of ['v36', 'v35'] as const) expect(rulesOf(retained(version)).some((rule) => 'nativeWeb' in rule)).toBe(false);

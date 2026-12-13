@@ -3,6 +3,7 @@ import { PROCEDURE_STAGE_LABELS, procedureStageUsesModel } from '../shared/proto
 import type { EditableProcedureProjection, ProcedureDefinitionPin, SaveProcedureDefinitionInput } from '../shared/protocol/procedures.js';
 import type { RendererApi, BookSummaryProjection, BookSummaryCursor } from '../shared/protocol.js';
 import { mountProcedureRecommendation, ProcedureRecommendationSelection } from './procedure-choice.js';
+import { createProcedureSkillsField, procedureSkillsSummary, ProcedureSkillReadings, type ProcedureMemberNames } from './procedure-skill-references.js';
 
 /** The form owns only its unsaved values; the service owns versions and selections. */
 export async function mountEditableProcedureLibrary(root: HTMLElement, api: RendererApi,
@@ -24,6 +25,13 @@ export async function mountEditableProcedureLibrary(root: HTMLElement, api: Rend
   root.replaceChildren(status, body, formSlot);
   const label = (title: string, input: HTMLElement): HTMLLabelElement => { const result = node('label'); result.className = 'review-field'; result.append(node('span', title), input); return result; };
   const pinOf = ({ procedureId, version, digest }: ProcedureDefinitionPin): ProcedureDefinitionPin => ({ procedureId, version, digest });
+  let current: EditableProcedureProjection[] = [];
+  // 引用的技能 (Issue #1772, K6): each Skill is read once per reading of the library; a composite's members go by their 工序's names.
+  let skillReadings = new ProcedureSkillReadings(api);
+  const memberNames = (document: EditableProcedureProjection['document']): ProcedureMemberNames => document.members === undefined ? null : document.members.map((member, index) => ({
+    categoryId: member.categoryId, label: current.find((item) => item.procedureId === member.procedureId)?.document.title ?? `成员 ${index + 1}` }));
+  const skillsOf = (document: EditableProcedureProjection['document']): HTMLElement[] => document.skills === undefined || document.skills.length === 0 ? []
+    : [procedureSkillsSummary(document.skills, memberNames(document), skillReadings, errorMessage)];
   const edit = (entry: EditableProcedureProjection, create: boolean, captureRunId?: string): void => {
     const form = node('form'), title = node('input'), instruction = node('textarea');
     form.className = 'procedure-editor'; form.dataset['procedureEditor'] = ''; title.dataset['procedureField'] = 'title'; instruction.dataset['procedureField'] = 'instruction';
@@ -68,12 +76,18 @@ export async function mountEditableProcedureLibrary(root: HTMLElement, api: Rend
       });
     };
     renderStages();
+    const skills = createProcedureSkillsField({ api, saved: entry.document.skills ?? [], members: memberNames(entry.document), local, readings: skillReadings, errorMessage });
     const save = node('button', '保存为新版本'); save.type = 'submit'; save.className = 'btn ' + ('primary');
-    form.append(stageList, save, action('取消', () => formSlot.replaceChildren()));
+    form.append(stageList, skills.element, save, action('取消', () => formSlot.replaceChildren()));
     form.addEventListener('submit', (event) => {
-      event.preventDefault(); save.disabled = true;
+      event.preventDefault();
+      const unfinished = skills.problem();
+      if (unfinished !== null) { status.textContent = unfinished; return; }
+      save.disabled = true;
+      // Skills the editor did not touch are left out: the service keeps the version's own, also those this page could not read.
+      const named = skills.read();
       const input: SaveProcedureDefinitionInput = { procedureId: create ? null : entry.procedureId, basedOn: pinOf(entry),
-        title: title.value, editorInstruction: instruction.value, stages, ...(captureRunId === undefined ? {} : { captureRunId }) };
+        title: title.value, editorInstruction: instruction.value, stages, ...(captureRunId === undefined ? {} : { captureRunId }), ...(named === undefined ? {} : { skills: named }) };
       void api.procedureLibrary({ action: 'save', input }).then(async () => { formSlot.replaceChildren(); status.textContent = '新版本已保存，原版本保持不变。'; await load(); })
         .catch(showError).finally(() => { save.disabled = false; });
     });
@@ -104,7 +118,6 @@ export async function mountEditableProcedureLibrary(root: HTMLElement, api: Rend
   // 工序推荐 (ADR 0090 §1; Issue #1173): for one chosen Book, over this library's definitions and the house's Captured Procedures.
   const recommendationBook = node('select'); recommendationBook.dataset['procedureField'] = 'recommendation-book';
   const recommendationState = new ProcedureRecommendationSelection();
-  let current: EditableProcedureProjection[] = [];
   const recommendationSlot = node('section'); recommendationSlot.dataset['procedureLibraryRecommendation'] = '';
   const recommendation = mountProcedureRecommendation({
     root: recommendationSlot, state: recommendationState,
@@ -124,7 +137,7 @@ export async function mountEditableProcedureLibrary(root: HTMLElement, api: Rend
   const load = async (): Promise<void> => {
     const [projection, books] = await Promise.all([api.procedureLibrary({ action: 'inspect' }), readBooks()]);
     if (!page.isCurrent()) return;
-    current = [...projection.procedures];
+    current = [...projection.procedures]; skillReadings = new ProcedureSkillReadings(api);
     const nextBody = node('div'); nextBody.className = 'procedure-catalog';
     const template = node('select'); template.dataset['procedureField'] = 'template';
     for (const entry of projection.procedures) template.append(new Option(entry.document.title, entry.procedureId));
@@ -141,7 +154,7 @@ export async function mountEditableProcedureLibrary(root: HTMLElement, api: Rend
       const pill = node('span', entry.stopped ? '已停用' : '已启用'); pill.className = `state-term status-pill procedure-state-${entry.stopped ? 'stopped' : 'enabled'}`;
       const stages = node('span', entry.document.stages.map((stage) => PROCEDURE_STAGE_LABELS[stage.stageType]).join(' → ')); stages.className = 'procedure-stages';
       const context = node('p', `${entry.preInstalled ? '预装' : '本社工序'} · 已使用 ${entry.uses} 次 · `); context.append(stages);
-      card.append(pill, node('h4', `${entry.document.title} · 第 ${entry.version} 版`), context,
+      card.append(pill, node('h4', `${entry.document.title} · 第 ${entry.version} 版`), context, ...skillsOf(entry.document),
         action('改写为新版本', () => edit(entry, false)), label('运行版本', versions),
         action('运行此工序…', () => chooseBook(entry, entry.versions.find((version) => version.version === Number(versions.value))!)),
         action('停用所选版本', async () => { await api.procedureLibrary({ action: 'stop', procedure: entry.versions.find((version) => version.version === Number(versions.value))! }); await load(); }));
@@ -150,7 +163,7 @@ export async function mountEditableProcedureLibrary(root: HTMLElement, api: Rend
         for (const previous of [...entry.documents].reverse().filter((document) => document.version !== entry.version)) {
           const row = node('p', `第 ${previous.version} 版 · ${previous.stages.map((stage) => PROCEDURE_STAGE_LABELS[stage.stageType]).join(' → ')}`);
           row.dataset['procedurePreviousVersion'] = String(previous.version); row.dataset['procedureDigest'] = entry.versions.find((pin) => pin.version === previous.version)!.digest;
-          history.append(row);
+          history.append(row, ...skillsOf(previous));
         }
         card.append(history);
       }

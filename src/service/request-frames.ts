@@ -1,5 +1,7 @@
 import { readNativePageIdentity, readSearchSuggestionsIdentity } from '../shared/native-source-link.js';
 import { standardTableInputs } from './standard-tables/schemas.js';
+import { skillLibraryInput, validTaskSkillChoices } from './skill-library/schemas.js';
+import { validProcedureSkills } from './procedures/skill-references.js';
 import { isLearningFoundationOperation } from '../shared/protocol/learning.js';
 import { validBookFindingsFilters } from './book-findings.js';
 import { EVIDENCE_ASSURANCE_LEVELS } from '../shared/protocol/factual-verification.js';
@@ -478,7 +480,9 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
     case 'launchReadersReport':
     case 'launchEvaluationRewrite': {
       if (!isRecord(value.input)) throw new ProtocolError(tentativeId);
-      const { clientCommandId, executionConfig, rememberedChoice, planEdits, startWhen, relaunchOf, redoOf, ...task } = value.input;
+      const { clientCommandId, executionConfig, rememberedChoice, planEdits, startWhen, relaunchOf, redoOf, ...rest } = value.input;
+      const { skills, ...task } = op === 'launchBaselineAnalysis' ? rest : { ...rest, skills: undefined };
+      if (op === 'launchBaselineAnalysis' ? !validTaskSkillChoices(skills) : Object.hasOwn(rest, 'skills')) throw new ProtocolError(tentativeId);
       if (relaunchOf !== undefined && !validTaskRelaunchSource(relaunchOf) || redoOf !== undefined && redoOf !== null && !validUuid(redoOf)) throw new ProtocolError(tentativeId);
       if (startWhen !== undefined && startWhen !== 'now' && startWhen !== 'idle' && startWhen !== 'when-online') throw new ProtocolError(tentativeId);
       if (planEdits !== undefined && (!isRecord(planEdits) ||
@@ -1052,6 +1056,9 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
     case 'deleteStandardTable':
     case 'restorePreinstalledStandardTables':
       if (!standardTableInputs[value.op as keyof typeof standardTableInputs].safeParse(value.input).success) throw new ProtocolError(tentativeId);
+      break;
+    case 'skillLibrary':
+      if (!skillLibraryInput.safeParse(value.input).success) throw new ProtocolError(tentativeId);
       break;
     case 'inspectReviewGuidelines': {
       const input = requireInputWithOptional(value.input, [], ['page'], tentativeId);
@@ -1893,7 +1900,8 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
     case 'launchReviewRun':
     case 'prepareReviewRun': {
       // A sheet pre-filled from a Captured Procedure (Issue #65, S30) names the exact version and digest it was filled from.
-      const input = requireInputWithOptional(value.input, ['bookId', 'categoryIds', 'scope'], ['capturedProcedure', 'procedureDefinition', 'materialIds', 'seriesId', 'localCheck', 'decisionId', ...(value.op === 'launchReviewRun' ? ['clientCommandId', 'executionConfig', 'rememberedChoice', 'evidenceAssuranceLevel', 'startWhen', 'relaunchOf', 'planEdits'] : [])], tentativeId);
+      const input = requireInputWithOptional(value.input, ['bookId', 'categoryIds', 'scope'], ['capturedProcedure', 'procedureDefinition', 'materialIds', 'seriesId', 'localCheck', 'decisionId', ...(value.op === 'launchReviewRun' ? ['clientCommandId', 'executionConfig', 'rememberedChoice', 'evidenceAssuranceLevel', 'startWhen', 'relaunchOf', 'planEdits', 'skills'] : [])], tentativeId);
+      if (!validTaskSkillChoices(input.skills)) throw new ProtocolError(tentativeId);
       if (input.relaunchOf !== undefined && !validTaskRelaunchSource(input.relaunchOf)) throw new ProtocolError(tentativeId);
       if (input.rememberedChoice !== undefined && typeof input.rememberedChoice !== 'boolean') throw new ProtocolError(tentativeId);
       if (input.decisionId !== undefined && (!validUuid(input.decisionId) || !Array.isArray(input.categoryIds) || input.categoryIds.length !== 1 || input.categoryIds[0] !== 'factual-review')) throw new ProtocolError(tentativeId);
@@ -1929,8 +1937,7 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
       break;
     }
     case 'procedureLibrary': {
-      const input = value.input;
-      const pin = procedureDefinitionPin;
+      const input = value.input, pin = procedureDefinitionPin;
       if (!isRecord(input)) throw new ProtocolError(tentativeId);
       if (input.action === 'inspect' && hasExactKeys(input, ['action'])) break;
       // 工序推荐 in the library (Issue #1173): the same bounded intent the review sheet sends, read for one chosen Book.
@@ -1942,11 +1949,11 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
       if (input.action === 'select' && hasExactKeys(input, ['action', 'bookId', 'procedure']) && validUuid(input.bookId) && pin(input.procedure)) break;
       const edit = input.input;
       if (input.action !== 'save' || !hasExactKeys(input, ['action', 'input']) || !isRecord(edit) ||
-        !hasExactKeys(edit, ['procedureId', 'basedOn', 'title', 'editorInstruction', 'stages', ...(edit.captureRunId === undefined ? [] : ['captureRunId'])]) ||
+        !hasExactKeys(edit, ['procedureId', 'basedOn', 'title', 'editorInstruction', 'stages', ...['captureRunId', 'skills'].filter((key) => edit[key] !== undefined)]) || !validProcedureSkills(edit.skills) ||
         !(edit.procedureId === null || isBoundedString(edit.procedureId, 160)) || !pin(edit.basedOn) || !isBoundedString(edit.title, 1024) ||
         !isBoundedString(edit.editorInstruction, 12000, true) || (edit.captureRunId !== undefined && !validUuid(edit.captureRunId)) ||
         !Array.isArray(edit.stages) || edit.stages.length === 0 || edit.stages.length > 16 || !edit.stages.every((stage) => isRecord(stage) &&
-          hasExactKeys(stage, ['stageType', 'inputs', 'toolWhitelist', 'parallelism', 'outputTemplateId', 'exemptionRules', 'budgetShare', 'web']) &&
+          hasExactKeys(stage, ['stageType', 'inputs', 'toolWhitelist', 'parallelism', 'outputTemplateId', 'exemptionRules', 'budgetShare', 'web', ...(stage.deferred === true ? ['deferred'] : [])]) &&
           isBoundedString(stage.stageType, 80) && Array.isArray(stage.inputs) && stage.inputs.length <= 16 && stage.inputs.every((item) => isBoundedString(item, 160)) &&
           Array.isArray(stage.toolWhitelist) && stage.toolWhitelist.length <= 16 && stage.toolWhitelist.every((item) => isBoundedString(item, 80)) &&
           isSafeInteger(stage.parallelism, 1) && isBoundedString(stage.outputTemplateId, 160) && typeof stage.web === 'boolean' &&

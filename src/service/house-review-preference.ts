@@ -1,3 +1,4 @@
+import { draftLearnedSkill } from './learning/skill-drafts.js';
 import { checkedPacket, pendingSynthesis, publishSynthesis, startSynthesis } from './learning/synthesis.js';
 import { learningCurationRule } from './analysis/live-kind-admission.js';
 import { learningTidying } from './fast-role/flash-task-contract.js';
@@ -1542,7 +1543,7 @@ export function curationEnvelope(host: EditorialLearningStoreHost, budget: Learn
   const flash = launch.learningBinding ? launch.learningBinding('underlying-flash') : launch.live;
   const recording = launch.operationalScope === 'developer-live' && launch.liveForKind !== undefined;
   if (live === null || flash === null || identity === null ||
-      (!recording && (live.scope !== 'ordinary-production' || flash.scope !== 'ordinary-production' || !['v36', 'v37', 'v38', 'v39'].includes(identity.providerProcessingVersion))) ||
+      (!recording && (live.scope !== 'ordinary-production' || flash.scope !== 'ordinary-production' || !['v36', 'v37', 'v38', 'v39', 'v40'].includes(identity.providerProcessingVersion))) ||
       learningCurationRule(policy, live) === null || learningCurationRule(policy, flash, 'learning-sample-tidying') === null) return null;
   const pin = (role: typeof live): EnabledLearningEnvelope['binding'] => ({ route: role.route, model: role.model, endpoint: role.endpoint,
     credentialSlot: role.credentialSlot, credentialReference: role.credentialReference,
@@ -1593,13 +1594,11 @@ export function learningCurationCurrent(host: EditorialLearningStoreHost, run: C
       prepareLearningCuration(host, run.bundle.bookId, run.bundle.signalIds).digest === run.bundle.digest;
   } catch { return false; }
 }
-
 export function publishLearningCuration(host: EditorialLearningStoreHost, run: CurationRun, text: string, retainedIds: readonly string[], evidence: { usage: import('./provider/classification.js').UsageFacts | null; transmitted: boolean }): number {
-  return host.learningCall(() => host.transaction(host.authority, () => {
+  const count = host.learningCall(() => host.transaction(host.authority, () => {
     requireStore(learningCurationCurrent(host, run), 'LEARNING_SOURCE_CHANGED', '学习整理来源或范围已经变化；结果未发布。');
     if (run.bundle.schema === 'ai7.learning-synthesis/2') {
-      requireStore(evidence.transmitted && evidence.usage !== null &&
-        Object.values(evidence.usage).reduce((n, value) => n + value, 0) <= run.envelope.budget.perPassTokens,
+      requireStore(evidence.transmitted && evidence.usage !== null && Object.values(evidence.usage).reduce((n, value) => n + value, 0) <= run.envelope.budget.perPassTokens,
         'LEARNING_RESULT_INVALID', '无法核实后台学习用量。');
       const proposals = publishSynthesis(host, run, text, retainedIds);
       host.baselineAnalysis.settleCuration(run, 'completed', { ...evidence, proposals, reason: '后台归纳和证据核验完成。' });
@@ -1612,8 +1611,9 @@ export function publishLearningCuration(host: EditorialLearningStoreHost, run: C
       reason: proposals.length === 0 ? '整理完成；证据不足以提出新偏好。' : `已形成 ${proposals.length} 条待接受的偏好与记忆。` });
     return proposals.length;
   }));
+  if (run.bundle.schema === 'ai7.learning-synthesis/2') draftLearnedSkill(host, run);
+  return count;
 }
-
 export function recordLearningReasonAsk(host: EditorialLearningStoreHost, input: LearningReasonAskInput, frequency: import('../shared/protocol/learning.js').LearningReasonAskFrequency): LearningReasonAskProjection | null {
   return host.learningCall(() => host.transaction(host.authority, () => host.memoryFacade().reasonAsk(input, frequency)));
 }

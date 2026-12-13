@@ -14,7 +14,8 @@ import { fullReviewProcedureDefinition } from '../../src/service/procedures/prei
 import { assuranceContractMoved, type BaselineAnalysisStore } from '../../src/service/analysis/baseline-analysis-store.js';
 import { STYLE_AND_FORMAT } from '../support/review-categories.js';
 import type { LaunchPolicyProjection, ProcedureDefinitionPin } from '../../src/shared/protocol.js';
-import type { LocalCheckOptions } from '../../src/shared/protocol/procedures.js';
+import type { LocalCheckOptions, ProcedureLibraryCommand } from '../../src/shared/protocol/procedures.js';
+import { decodeRequest } from '../../src/service/request-frames.js';
 import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 
@@ -184,13 +185,17 @@ describe('composite procedures and 全文审校 (#1173)', () => {
     target.markCleanShutdown();
   });
 
+  /** The library as the workbench reaches it: the exact request frame first, then its owner. */
+  const framed = (target: EditorialStore, command: ProcedureLibraryCommand) =>
+    target.procedureLibrary((decodeRequest(new TextEncoder().encode(JSON.stringify({ id: randomUUID(), op: 'procedureLibrary', input: command }))) as { input: ProcedureLibraryCommand }).input);
+
   /** 全文审校 saved with 体例与格式's model stages marked 空闲时处理 (Issue #1200), chosen on the Book when one is named. */
   function deferStyle(target: EditorialStore, bookId: string | null, marks = ['chunked-review', 'cross-chapter-consistency']): ProcedureDefinitionPin {
     const original = target.procedureLibrary({ action: 'inspect' }).procedures.find((entry) => entry.procedureId === FULL_REVIEW)!;
     const styleFrom = original.document.members!.slice(0, 2).reduce((offset, member) => offset + member.stageCount, 0);
     const stages = original.document.stages.map(({ deferred: _deferred, ...stage }, index) => index >= styleFrom && index < styleFrom + 4 && marks.includes(stage.stageType)
       ? { ...stage, deferred: true as const } : stage);
-    const saved = target.procedureLibrary({ action: 'save', input: { procedureId: FULL_REVIEW, basedOn: pinOf(original), title: original.document.title,
+    const saved = framed(target, { action: 'save', input: { procedureId: FULL_REVIEW, basedOn: pinOf(original), title: original.document.title,
       editorInstruction: original.document.editorInstruction, stages } }).procedures.find((entry) => entry.procedureId === FULL_REVIEW)!;
     if (bookId !== null) target.procedureLibrary({ action: 'select', bookId, procedure: pinOf(saved) });
     return pinOf(saved);
@@ -218,11 +223,11 @@ describe('composite procedures and 全文审校 (#1173)', () => {
     expect(saved.document.stages.filter((stage) => stage.deferred === true).map((stage) => stage.stageType)).toEqual(['chunked-review', 'cross-chapter-consistency']);
     expect(() => deferStyle(target, null, ['chunked-review'])).toThrow(/的模型阶段须全部立即或全部空闲时处理/);
     const latest = target.procedureLibrary({ action: 'inspect' }).procedures.find((entry) => entry.procedureId === FULL_REVIEW)!;
-    expect(() => target.procedureLibrary({ action: 'save', input: { procedureId: FULL_REVIEW, basedOn: pinOf(latest), title: latest.document.title,
+    expect(() => framed(target, { action: 'save', input: { procedureId: FULL_REVIEW, basedOn: pinOf(latest), title: latest.document.title,
       editorInstruction: latest.document.editorInstruction, stages: latest.document.stages.map((stage, index) => index === 0 ? { ...stage, deferred: true as const } : stage) } }))
       .toThrow(/只有调用模型的阶段可以设为空闲时处理/);
     const typos = target.procedureLibrary({ action: 'inspect' }).procedures.find((entry) => entry.procedureId === 'ai7-procedure/review-typos-and-usage')!;
-    expect(() => target.procedureLibrary({ action: 'save', input: { procedureId: typos.procedureId, basedOn: pinOf(typos), title: typos.document.title,
+    expect(() => framed(target, { action: 'save', input: { procedureId: typos.procedureId, basedOn: pinOf(typos), title: typos.document.title,
       editorInstruction: '', stages: typos.document.stages.map((stage) => ({ ...stage, deferred: true as const })) } })).toThrow(/只有组合工序的成员阶段/);
     // 全文审校 v1 itself carries no mark: its bytes, and every plan that pinned it, are unchanged.
     expect(fullReviewProcedureDefinition().stages.some((stage) => stage.deferred !== undefined)).toBe(false);

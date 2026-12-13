@@ -10,6 +10,8 @@ import { technicalLayerVisible, identityWords } from '../technical-layer.js';
 import { modelEffortWords } from '../model-effort-labels.js';
 import { serviceWords } from '../service-wording.js';
 import { parseBudgetCeiling, TASK_PLAN_BUDGET_INVALID } from '../task-drawer-labels.js';
+import { createTaskSkillChoices } from './task-skill-choices.js';
+import { taskSkillPreviewLines } from '../skill-library-labels.js';
 
 /** New starts and relaunches read the same estimate; raw ceilings remain in developer mode. */
 export function launchEstimateLines(preview: TaskLaunchPreviewProjection): HTMLElement[] {
@@ -45,7 +47,9 @@ export type LaunchBarApi = Pick<
   | 'inspectEvaluation'
   | 'getModelServiceSettings'
   | 'searchReferableMaterials'
-> & Pick<PreferencesRendererApi, 'getPreferences'>;
+> & Pick<PreferencesRendererApi, 'getPreferences'>
+  /** 分析's own Skills for one task (Issue #1772); a surface without it offers no choice and sends none. */
+  & Partial<Pick<RendererApi, 'skillLibrary'>>;
 
 export interface MountLaunchBarOptions {
   readonly api: LaunchBarApi;
@@ -231,6 +235,7 @@ export function mountLaunchBar(options: MountLaunchBarOptions): LaunchBar {
 
   const invalidatePreview = (): void => {
     previewVersion += 1;
+    skillChoices?.showPreview(undefined);
     usage.replaceChildren(el('p', 'task-launch-preview-stale', '选项已变化，请更新计划。'));
   };
 
@@ -263,6 +268,11 @@ export function mountLaunchBar(options: MountLaunchBarOptions): LaunchBar {
   timing.value = request.input.startWhen ?? 'now';
   timing.addEventListener('change', () => { commandId = crypto.randomUUID(); });
   const timingLabel = el('label', undefined, '开始时间'); timingLabel.append(timing, el('small', undefined, '只安排这一次任务的开始时间。')); runOptions.append(timingLabel);
+  // 分析 with the Skills the editor enabled for this Book (Issue #1772): each follows its setting unless named here for this one task.
+  const skillApi = api.skillLibrary === undefined ? null : { skillLibrary: api.skillLibrary };
+  const skillChoices = baselineOptions && skillApi !== null ? createTaskSkillChoices({ api: skillApi, bookId: request.bookId, changed: () => { commandId = crypto.randomUUID(); invalidatePreview(); updateAdjusted(); } }) : null;
+  if (skillChoices !== null) { runOptions.append(skillChoices.element); void skillChoices.refresh({ kind: 'baseline-analysis' }); }
+  const skillsAdjusted = (): boolean => { const chosen = skillChoices?.read(); return chosen !== undefined && chosen.requestedSkillIds.length + chosen.excludedSkillIds.length > 0; };
 
   const references = el('div', 'task-launch-references');
   const readReferences = request.operation !== 'launchInitialEvaluation' && request.operation !== 'launchReadersReport' ? Promise.resolve() : (options.readEvaluationReferences ? options.readEvaluationReferences() : api.inspectEvaluation({ recordId: null })).then(page => {
@@ -320,6 +330,11 @@ export function mountLaunchBar(options: MountLaunchBarOptions): LaunchBar {
       ...(tokens === null ? {} : { runBudgetCeiling: { kind: 'tokens', maxTotalTokens: tokens } }),
     };
     request.input = { ...request.input, planEdits, startWhen: timing.value === 'idle' ? 'idle' : timing.value === 'when-online' ? 'when-online' : 'now' };
+    if (request.operation === 'launchBaselineAnalysis' && skillChoices !== null) {
+      const { skills: _earlier, ...rest } = request.input;
+      const skills = skillChoices.read();
+      request.input = skills === undefined ? rest : { ...rest, skills };
+    }
     return true;
   };
   const openPlan = async (): Promise<void> => {
@@ -338,7 +353,9 @@ export function mountLaunchBar(options: MountLaunchBarOptions): LaunchBar {
       const steps = el('ol'); for (const step of preview.steps) steps.append(el('li', undefined, serviceWords(step)));
       usage.replaceChildren(el('p', 'task-launch-scope', `处理范围：${serviceWords(preview.scope)}`), steps,
         ...preview.reference.map(line => el('p', undefined, `允许参考：${serviceWords(line)}`)), el('p', undefined, `会发送：${modelEffortWords(serviceWords(preview.send))}`), ...launchEstimateLines(preview),
-        ...preview.adaptations.map(line => el('p', 'task-launch-adaptation', serviceWords(line))));
+        ...preview.adaptations.map(line => el('p', 'task-launch-adaptation', serviceWords(line))),
+        ...(preview.skills === undefined ? [] : taskSkillPreviewLines(preview.skills, () => null).map(line => el('p', preview.skills!.problem === null ? 'task-launch-skills' : 'task-launch-skills attention-note', line))));
+      skillChoices?.showPreview(preview.skills);
     } catch (error) { if (!stopped && version === previewVersion) usage.textContent = errorMessage(error, '计划暂时无法读取；仍可直接开始任务。'); }
     finally { refreshPreview.disabled = false; }
   };
@@ -386,9 +403,9 @@ export function mountLaunchBar(options: MountLaunchBarOptions): LaunchBar {
   const estimate = presentation.querySelector<HTMLDetailsElement>('.task-launch-estimate')!;
   const optionsDisclosure = presentation.querySelector<HTMLDetailsElement>('.task-launch-options')!;
   const optionsSummary = optionsDisclosure.querySelector('summary')!;
-  const defaults = JSON.stringify([previousBudget, retry.value, sampling.checked, timing.value, 'materialIds' in request.input ? request.input.materialIds ?? [] : [], 'seriesId' in request.input ? request.input.seriesId ?? null : null]);
+  const defaults = JSON.stringify([previousBudget, retry.value, sampling.checked, timing.value, 'materialIds' in request.input ? request.input.materialIds ?? [] : [], 'seriesId' in request.input ? request.input.seriesId ?? null : null, false]);
   const updateAdjusted = (): void => {
-    const current = JSON.stringify([budget.value, retry.value, sampling.checked, timing.value, 'materialIds' in request.input ? request.input.materialIds ?? [] : [], 'seriesId' in request.input ? request.input.seriesId ?? null : null]);
+    const current = JSON.stringify([budget.value, retry.value, sampling.checked, timing.value, 'materialIds' in request.input ? request.input.materialIds ?? [] : [], 'seriesId' in request.input ? request.input.seriesId ?? null : null, skillsAdjusted()]);
     optionsSummary.textContent = `${withReferences ? '参考资料与选项' : '选项'}${current === defaults ? '' : ' · 已调整'}`;
   };
   optionContent.addEventListener('change', updateAdjusted);

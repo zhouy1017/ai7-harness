@@ -17,6 +17,7 @@ import { armPerTicketHostAdmission } from '../../src/shared/network-denial.js';
 import type { LaunchPolicyProjection, RunReportProjection } from '../../src/shared/protocol.js';
 import { researchStatusLine } from '../../src/shared/research-status.js';
 import { answerWire, readWire, WIRE_USAGE, type NativeOutcome, type NativeRoute, type WireAnswer, type WireRequest } from '../support/native-web-run.js';
+import { importSample1Book, pinEditorialWorkspaceProfileRevision2, requireExactSample1 } from '../support/sample1-baseline.js';
 import { sample1Seed } from '../support/sample1-seed.js';
 import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
 import { legacyFixtureService } from '../support/upgrade-sample1.js';
@@ -354,12 +355,16 @@ it.each([['anthropic-claude', ['web_search', 'web_fetch'], 'not-called'], ['deep
   });
 
 it('runs a plan authorized under v38 exactly as it was frozen, with the search service it named and no native tool', async () => {
-  await open('deepseek-open-platform');
-  await owner.dispose(); store.markCleanShutdown(); store.close();
-  // The last v38 service freezes and authorizes the plan; this version then opens the store and sends for it.
+  // The shared seed already has today's schema. Create its equivalent with v38, which must open this root first.
+  route = 'deepseek-open-platform';
+  roots = await createServiceTestRoots('ai7-native-web-');
+  await requireExactSample1(roots.codeRoot);
   const earlier = await legacyFixtureService(roots.dataRoot, roots.codeRoot, '7bea0e75d2c5de10484f0b0c0f981c051628b662');
   store = await earlier.EditorialStore.open(roots.dataRoot, earlier.checkout) as unknown as EditorialStore;
-  const credentialReference = store.getModelServiceRouteConnection(route)!.credentialReference!;
+  ({ bookId } = await importSample1Book(store, roots.codeRoot, 'sample1 模型自带联网'));
+  await pinEditorialWorkspaceProfileRevision2(store, bookId);
+  const { credentialReference } = store.saveModelServiceConnection('合成模型连接', null, 'ready', route);
+  store.selectModelServiceRoute(route);
   start(credentialReference, await earlier.resolveSourceCheckoutLaunchPolicy(earlier.checkout, 'ordinary-production', { ...allowed(), credentialReference }));
   let work = store.createReviewRunPreparationWork(bookId, ['factual-review'], { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null }, policy);
   while (!work.done) work = store.advanceReviewRunPreparationWork(work.workId!);
@@ -373,6 +378,7 @@ it('runs a plan authorized under v38 exactly as it was frozen, with the search s
   expect(JSON.parse(frozen)).toMatchObject({ remoteBinding: { providerProcessing: { version: 'v38' } }, webToolsBackend: { backendId: 'search-deepseek', selectionSource: 'model-channel' } });
   expect(frozen).not.toContain('webAccess');
   await owner.dispose(); store.markCleanShutdown(); store.close();
+  store = undefined!; owner = undefined!;
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   start(credentialReference);
   claimTurn = (wire) => wire.functionResults === 0 ? { call: { id: 'c1', name: 'websearch', arguments: { query: 'public museum collection fact' } } } : null;

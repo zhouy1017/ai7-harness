@@ -49,6 +49,8 @@ export type GitHubSkillConfirmation<T> =
   | { readonly status: 'changed' | 'not-installable'; readonly preview: GitHubSkillPreview }
   | GitHubSkillFailure;
 
+/** One directory as it was just read: the address it came from, the package and what it lacks. */
+export interface ReadGitHubSkill { readonly url: string; readonly acquired: AcquiredSkillPackage; readonly fetched: GitHubSkillPackage }
 
 export class GitHubSkillInstaller {
   constructor(readonly reader: GitHubSkillReader, readonly skills: ImportedSkills, readonly updates: ImportedSkillUpdates) {}
@@ -59,8 +61,14 @@ export class GitHubSkillInstaller {
   }
 
   async preview(catalog: GitHubSkillCatalog, directory: string, signal?: AbortSignal): Promise<GitHubSkillResult<{ preview: GitHubSkillPreview }>> {
+    const read = await this.read(catalog, directory, signal);
+    return read.status === 'ok' ? { status: 'ok', preview: this.describe(read) } : read;
+  }
+
+  /** The network half of a preview and of a confirmation: one directory's exact bytes, admitted as every package is. It reads no record and keeps nothing. */
+  async read(catalog: GitHubSkillCatalog, directory: string, signal?: AbortSignal): Promise<GitHubSkillResult<ReadGitHubSkill>> {
     const fetched = await catalog.acquire(directory, signal);
-    return fetched.status === 'ok' ? { status: 'ok', preview: this.#preview(catalog.url, this.#admit(fetched), fetched) } : fetched;
+    return fetched.status === 'ok' ? { status: 'ok', url: catalog.url, acquired: this.#admit(fetched), fetched } : fetched;
   }
 
   /** The fetched members under the admission every package has; their digest must come out as the one they were acquired with. */
@@ -68,7 +76,8 @@ export class GitHubSkillInstaller {
     return acquireSkillFiles({ source: gitHubSkillLocator(source), origin: { kind: 'github', ...source, gaps }, files: members });
   }
 
-  #preview(url: string, acquired: AcquiredSkillPackage, { source, gaps }: GitHubSkillPackage): GitHubSkillPreview {
+  /** What those bytes are to the library now. A read. */
+  describe({ url, acquired, fetched: { source, gaps } }: ReadGitHubSkill): GitHubSkillPreview {
     const { name, license, notices } = acquired.conversion;
     const compatibility = assessSkillText(acquired.files, acquired.origin);
     const standing = this.skills.standing(acquired);
@@ -88,15 +97,18 @@ export class GitHubSkillInstaller {
   } = {}): Promise<GitHubSkillConfirmation<T>> {
     const catalog = await this.discover(shown.url, options.signal);
     if (catalog.status !== 'ok') return catalog;
-    const fetched = await catalog.acquire(shown.source.directory, options.signal);
-    if (fetched.status !== 'ok') return fetched;
-    const acquired = this.#admit(fetched);
-    return this.skills.transaction((): GitHubSkillConfirmation<T> => {
-      const preview = this.#preview(catalog.url, acquired, fetched);
+    const read = await this.read(catalog, shown.source.directory, options.signal);
+    return read.status === 'ok' ? this.settle(shown, read, options.within) : read;
+  }
+
+  /** The local half of a confirmation, over bytes just read again: synchronous, and one transaction that joins the caller's. */
+  settle<T = undefined>(shown: Pick<GitHubSkillPreview, 'source' | 'reviewDigest'>, read: ReadGitHubSkill, within?: (kept: KeptGitHubSkill) => T): Exclude<GitHubSkillConfirmation<T>, GitHubSkillFailure> {
+    return this.skills.transaction(() => {
+      const preview = this.describe(read);
       if (!sameGitHubSkillSource(preview.source, shown.source) || preview.reviewDigest !== shown.reviewDigest) return { status: 'changed', preview };
       if (!preview.installable) return { status: 'not-installable', preview };
-      const kept = this.#keep(acquired, preview.standing);
-      return { status: 'kept', kept, within: options.within?.(kept) };
+      const kept = this.#keep(read.acquired, preview.standing);
+      return { status: 'kept', kept, within: within?.(kept) };
     });
   }
 
