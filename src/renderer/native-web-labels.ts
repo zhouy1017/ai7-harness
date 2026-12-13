@@ -35,6 +35,20 @@ export const NATIVE_WEB_STEPS_HEADING = '各部分的搜索与来源';
 export const NATIVE_WEB_SOURCES_NOTE = '来源由模型服务商报告；网页原文只以本机留存的全文为准，见「来源与证据」。';
 export const NATIVE_WEB_SUGGESTIONS_MISSING = '这部分回答依据了 Google 搜索，服务商没有随回答提供搜索建议。';
 export const NATIVE_WEB_SUGGESTIONS_NOT_SHOWN = '这部分回答依据了 Google 搜索。Google 随回答提供了搜索建议，这里没有显示它们。';
+/** Google's search suggestions where they stand beside the result (#1771): what is shown is said, and what is not is said as not shown. */
+export const NATIVE_WEB_SUGGESTIONS = {
+  lead: '这里的回答依据了 Google 搜索。下面是 Google 随回答提供的搜索建议，按下会在浏览器中打开。',
+  group: 'Google 搜索建议',
+  reading: '正在准备搜索建议…',
+  unshown: 'Google 随回答提供了搜索建议，这里没能照原样显示，所以没有显示。',
+  unreadable: '暂时读不出搜索建议。',
+  openFailed: '系统浏览器没有打开这条搜索建议，可以再按一次。',
+} as const;
+
+/** 「合成建议（在浏览器中打开 www.google.com）」: what one suggestion is called to a reader who cannot see the picture. */
+export function nativeSuggestionName(label: string, host: string): string {
+  return `${label}（在浏览器中打开 ${host}）`;
+}
 
 const NOUN: Readonly<Record<NativeWebAbility, string>> = { search: '搜索', read: '读取网页' };
 const OWN: Readonly<Record<NativeWebAbility, string>> = { search: '模型自带的搜索', read: '模型自带的读网页能力' };
