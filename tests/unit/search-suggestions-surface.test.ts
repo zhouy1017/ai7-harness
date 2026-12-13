@@ -29,11 +29,14 @@ vi.mock('electron', () => ({
     destroy() { this.own.gone = true; }
   },
 }));
-import { drawSearchSuggestions, suggestionsPage } from '../../src/main/search-suggestions-surface.js';
+import { attemptSearchSuggestions, drawSearchSuggestions, suggestionsPage } from '../../src/main/search-suggestions-surface.js';
 
 const LINK = '<a href="https://www.example.com/a">合成建议</a>';
 const never = new AbortController().signal;
 const draw = (html = LINK, stop = never) => drawSearchSuggestions(html, { width: 400, scale: 2 }, stop);
+const attempt = (html = LINK, stop = never) => attemptSearchSuggestions(html, { width: 400, scale: 2 }, stop);
+const methods = (): string[] => fake.asked.map(([method]) => method);
+const block = (): void => fake.speak!('Log.entryAdded', { entry: { source: 'security' } });
 /** A PNG's signature and header, as far as its size is read. */
 const png = (width: number, height: number): Buffer => { const bytes = Buffer.alloc(40); bytes.writeUInt32BE(width, 16); bytes.writeUInt32BE(height, 20); return bytes; };
 /** One page with one link at 10, 10, 100 × 20, on a content 400 × 60. */
@@ -113,6 +116,50 @@ describe('the window it is drawn in', () => {
     arrange();
     expect(await draw()).toBeNull();
     expect(fake.opened.map(({ gone }) => gone)).toEqual([true]);
+  });
+
+  it('is refused before a picture is asked for when something was already kept from loading', async () => {
+    // Log.enable hands over what was reported before it. A screenshot that would never come is not waited for.
+    fake.answers['Log.enable'] = () => { block(); return {}; };
+    fake.answers['Page.captureScreenshot'] = () => new Promise(() => undefined);
+    expect(await attempt()).toEqual({ kind: 'refused' });
+    expect(methods()).not.toContain('Page.captureScreenshot');
+    expect(fake.opened.map(({ gone }) => gone)).toEqual([true]);
+  });
+
+  it('is refused as well when that is reported only while the picture is made', async () => {
+    fake.answers['Page.captureScreenshot'] = () => { block(); return { data: png(800, 120).toString('base64') }; };
+    expect(await attempt()).toEqual({ kind: 'refused' });
+    expect(methods()).toContain('Page.captureScreenshot');
+    expect(fake.opened.map(({ gone }) => gone)).toEqual([true]);
+  });
+
+  it('tells a drawing that failed from markup that is refused, and gives no picture for either', async () => {
+    expect(await attempt(`${LINK}<script>`)).toEqual({ kind: 'refused' });
+    const { 'Page.captureScreenshot': answered } = fake.answers;
+    for (const broken of [() => { throw new Error('合成故障'); }, () => ({ data: png(800, 40).toString('base64') }), () => ({ data: '' })]) {
+      fake.answers['Page.captureScreenshot'] = broken;
+      expect(await attempt()).toEqual({ kind: 'failed', cause: 'error' });
+      expect(await draw()).toBeNull();
+    }
+    vi.useFakeTimers();
+    // Not even a block reported meanwhile makes a refusal of a picture that never came.
+    fake.answers['Page.captureScreenshot'] = () => { block(); return new Promise(() => undefined); };
+    const late = attempt();
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(await late).toEqual({ kind: 'failed', cause: 'deadline' });
+    expect(vi.getTimerCount()).toBe(0);
+    const stop = new AbortController();
+    const stopped = attempt(LINK, stop.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    stop.abort();
+    expect(await stopped).toEqual({ kind: 'failed', cause: 'stopped' });
+    expect(await attempt(LINK, stop.signal)).toEqual({ kind: 'failed', cause: 'stopped' });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(fake.opened.every(({ gone }) => gone)).toBe(true);
+    // The next one is drawn as if nothing had happened.
+    fake.answers['Page.captureScreenshot'] = answered!;
+    expect((await attempt()).kind).toBe('drawn');
   });
 
   it('is gone after eight seconds without a picture, and at once when the drawing is stopped', async () => {

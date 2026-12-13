@@ -1,6 +1,6 @@
 import { BrowserWindow, app, nativeImage, nativeTheme, session } from 'electron';
 import { createServer, get } from 'node:http';
-import { drawSearchSuggestions } from '../src/main/search-suggestions-surface.ts';
+import { attemptSearchSuggestions, drawSearchSuggestions } from '../src/main/search-suggestions-surface.ts';
 import { installChromiumDenial } from '../src/main/session-denial.ts';
 
 // The main process of `search-suggestions-surface.mjs`: the product's drawing module under the pinned Electron, with synthetic
@@ -95,7 +95,12 @@ async function prove() {
     ['covered', `<div style="position:relative">${plain}<p style="position:absolute;left:0;top:0;margin:0;width:60px;height:40px;background:#fff"></p></div>`],
     ['overlaid', `<div style="position:relative">${plain}<a href="https://other.example.net/" style="position:absolute;inset:0;opacity:0">合成</a></div>`],
     ['turned', `<div style="padding:80px">${link('turned', 'transform:rotate(20deg)')}</div>`],
-  ]) await holds(`refused-${name}`, async () => await draw(html) === null && await draw(plain) !== null);
+  ]) await holds(`refused-${name}`, async () => {
+    // A drawing that ran out of time or broke gives no picture either, and is not a refusal.
+    const { kind } = await attemptSearchSuggestions(html, { width: 400, scale: 1 }, never);
+    const control = await draw(plain);
+    return kind === 'refused' && control !== null && control.width === 400 && control.links.length === 1;
+  });
 
   await holds('stopped-at-once', async () => {
     const stop = new AbortController();

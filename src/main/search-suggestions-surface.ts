@@ -13,6 +13,12 @@ export interface SuggestionsDrawing extends Omit<SearchSuggestionsPicture, 'link
   readonly links: ReadonlyArray<SearchSuggestionsPicture['links'][number] & { readonly address: string }>;
 }
 
+/**
+ * How one drawing ended. `refused` is an answer about the markup; `failed` says nothing about it: the browser ran out of time or
+ * broke, or the drawing was stopped. A window is told the same of both. J-01 tells them apart, so that no failure passes for a refusal.
+ */
+export type SuggestionsAttempt = { readonly kind: 'drawn'; readonly drawing: SuggestionsDrawing } | { readonly kind: 'refused' } | { readonly kind: 'failed'; readonly cause: 'deadline' | 'stopped' | 'error' };
+
 export type DrawSearchSuggestions = (html: string, size: Pick<RenderSearchSuggestionsInput, 'width' | 'scale'>, stop: AbortSignal) => Promise<SuggestionsDrawing | null>;
 
 const DEADLINE_MS = 8_000;
@@ -58,26 +64,35 @@ function offlineSession(): Session {
 }
 
 export const drawSearchSuggestions: DrawSearchSuggestions = async (html, size, stop) => {
+  const attempt = await attemptSearchSuggestions(html, size, stop);
+  return attempt.kind === 'drawn' ? attempt.drawing : null;
+};
+
+export async function attemptSearchSuggestions(...[html, size, stop]: Parameters<DrawSearchSuggestions>): Promise<SuggestionsAttempt> {
   const page = suggestionsPage(html);
-  if (page === null || stop.aborted) return null;
+  if (page === null) return { kind: 'refused' };
+  if (stop.aborted) return { kind: 'failed', cause: 'stopped' };
   // A window that is never shown draws no frames of its own, and a picture is answered only with a frame. `offscreen` gives it the
   // compositor Electron has for that, which draws without showing anything.
   const surface = new BrowserWindow({ show: false, focusable: false, skipTaskbar: true, width: 800, height: 200,
     webPreferences: { offscreen: true, session: offlineSession(), sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false, devTools: false, spellcheck: false, webgl: false,
       backgroundThrottling: false, disableDialogs: true } });
   lockWindowNavigation(surface.webContents);
-  const stopped = Promise.withResolvers<null>();
-  const end = (): void => stopped.resolve(null);
-  const deadline = setTimeout(end, DEADLINE_MS);
+  const ended = Promise.withResolvers<SuggestionsAttempt>();
+  const end = (): void => ended.resolve({ kind: 'failed', cause: 'stopped' });
+  const deadline = setTimeout(() => ended.resolve({ kind: 'failed', cause: 'deadline' }), DEADLINE_MS);
   stop.addEventListener('abort', end, { once: true });
   try {
-    return await Promise.race([drawPage(surface, page, size).catch(() => null), stopped.promise]);
+    return await Promise.race([
+      drawPage(surface, page, size).then<SuggestionsAttempt, SuggestionsAttempt>((drawing) => drawing === null ? { kind: 'refused' } : { kind: 'drawn', drawing }, () => ({ kind: 'failed', cause: 'error' })),
+      ended.promise,
+    ]);
   } finally {
     clearTimeout(deadline);
     stop.removeEventListener('abort', end);
     if (!surface.isDestroyed()) surface.destroy();
   }
-};
+}
 
 /** A node of the DevTools protocol's document, as far as it is read here. */
 interface PageNode {
@@ -117,6 +132,7 @@ function readLinks(root: PageNode): { readonly links: ReadonlyArray<PageLink>; r
 const overlap = (left: SearchSuggestionsBox, right: SearchSuggestionsBox): boolean =>
   Math.min(left.x + left.width, right.x + right.width) - Math.max(left.x, right.x) > 0.5 && Math.min(left.y + left.height, right.y + right.height) - Math.max(left.y, right.y) > 0.5;
 
+/** The picture, or `null` for markup that is refused. Whatever else goes wrong is thrown. */
 async function drawPage(surface: BrowserWindow, page: string, asked: Pick<RenderSearchSuggestionsInput, 'width' | 'scale'>): Promise<SuggestionsDrawing | null> {
   await surface.loadURL(`data:text/html;charset=utf-8;base64,${Buffer.from(page, 'utf8').toString('base64')}`);
   const protocol = surface.webContents.debugger;
@@ -167,11 +183,14 @@ async function drawPage(surface: BrowserWindow, page: string, asked: Pick<Render
   if (drawn.length < links.length && (scrollsDown || drawn.length === 0)) return null;
   if (drawn.some((left, at) => drawn.slice(at + 1).some((right) => left.boxes.some((box) => right.boxes.some((other) => overlap(box, other)))))) return null;
 
+  // Already known to be refused: no picture is asked for. One reported only while the picture is made is caught after it.
+  if (blocked) return null;
   const { data } = await send('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width, height, scale: 1 }, captureBeyondViewport: false }) as { readonly data: string };
   const png = Buffer.from(data, 'base64');
-  // The picture is the whole page: its sides stand to each other as the page's do.
-  const pixels = png.length > 24 && png.length <= MAX_PNG_BYTES ? { width: png.readUInt32BE(16), height: png.readUInt32BE(20) } : null;
-  if (blocked || pixels === null || pixels.width === 0 || Math.abs(pixels.height - pixels.width * height / width) > 2) return null;
+  if (blocked || png.length > MAX_PNG_BYTES) return null;
+  // The picture is the whole page: its sides stand to each other as the page's do. Another shape is the browser's failure.
+  const pixels = png.length > 24 ? { width: png.readUInt32BE(16), height: png.readUInt32BE(20) } : null;
+  if (pixels === null || pixels.width === 0 || Math.abs(pixels.height - pixels.width * height / width) > 2) throw new Error('AI7_SUGGESTIONS_PICTURE_INVALID');
   return { png: new Uint8Array(png), width, height, theme, links: drawn };
 }
 
