@@ -7,6 +7,7 @@ import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js'
 import { BUILTIN_EVALUATION_PROFILE, emptyEvaluationContent } from '../../src/service/evaluation-records.js';
 import type { EvaluationWorkspaceProjection } from '../../src/shared/protocol.js';
 import { installMiniDom, miniDocument } from '../support/mini-dom.js';
+import { nativeWebRuns } from '../support/native-web-notice.js';
 import { copyPlainText } from '../../src/renderer/clipboard-text.js';
 import { readFileSync } from 'node:fs';
 import { activeRunReason } from '../../src/service/analysis/run-state.js';
@@ -305,4 +306,76 @@ it('disables 审稿意见\'s start while the page is busy opening a draft', asyn
   expect(view.launchReadersReport).not.toHaveBeenCalled();
   open();
   view.drawer.close(false);
+});
+
+// The model's own web tools on ②C (Issue #1771): each Run's record stands beside the output it produced, once, and only the
+// editor's press on an offer the service made starts anything. Synthetic Runs only.
+const settle = async (): Promise<void> => { for (let tick = 0; tick < 20; tick += 1) await Promise.resolve(); };
+const runOf = (node: { dataset: Record<string, string> } | null | undefined) => node?.dataset['nativeWebRun'];
+
+it('tells 初评 and 审稿意见 beside their own results, once each, and switches only on the press', async () => {
+  const web = nativeWebRuns('book', { 'run-initial': 'initial-evaluation', 'run-report': 'readers-report', 'run-report-older': null });
+  const base = readersReportPage([
+    { template: 'author', label: '给作者的修改意见', prepare: allowed, drafted: { revisionId: 'drafted', recordOrdinal: 2, createdAt: 'x', nativeWebRunRecordId: 'run-report' } as never, draft: null },
+    { template: 'editorial', label: '给编辑部 / 选题会的审读报告', prepare: allowed, drafted: null, draft: null }]);
+  const current = { ...base,
+    initial: { ...base.initial, task: { ...base.initial.task!, nativeWebRunRecordId: 'run-initial' }, latest: { ...base.initial.latest!, nativeWebRunRecordId: 'run-initial' } },
+    // The task line names another Run than the drafted result: a Task of this template that a newer one has since replaced.
+    readersReport: { ...base.readersReport, task: { taskIntentId: 'report-task', template: 'author', state: 'settled', label: '已完成', nativeWebRunRecordId: 'run-report-older' } } } as unknown as EvaluationWorkspaceProjection;
+  const view = await mountReadersReport(current, web);
+  await settle();
+  // The task line and the latest report name one Run: it is told once, beside the report, and read once.
+  const initial = view.root.querySelectorAll('.evaluation-initial [data-native-web-run]');
+  expect(initial.map(runOf)).toEqual(['run-initial']);
+  expect(initial[0]!.querySelector('.native-web-run-label')).toBeNull();
+  expect(initial[0]!.querySelector('[data-native-web-unverified] strong')!.textContent).toBe('未能联网核实');
+  expect(initial[0]!.querySelector('details')!.open).toBe(false);
+  const drafted = view.root.querySelector('li[data-template="author"] [data-native-web-run]')!;
+  expect([runOf(drafted), drafted.querySelector('.native-web-switch-offer')!.dataset['switchScope']]).toEqual(['run-report', 'whole-task']);
+  // The replaced Task's Run keeps its record and is offered nothing: the service's own answer, not the screen's guess.
+  const older = view.root.querySelector('.evaluation-readers-report > [data-native-web-run]')!;
+  expect([runOf(older), older.querySelector('.native-web-run-label')!.textContent]).toEqual(['run-report-older', '这项任务最近一次运行']);
+  expect(older.querySelector('[data-native-web-unverified]')).not.toBeNull();
+  expect(older.querySelector('[data-native-web-action="switch"]')).toBeNull();
+  expect(web.inspectNativeWebSwitch.mock.calls.map(([input]) => input.runRecordId).sort()).toEqual(['run-initial', 'run-report', 'run-report-older']);
+  expect(web.switchFailedNativeWeb).not.toHaveBeenCalled();
+  drafted.querySelector('[data-native-web-action="switch"]')!.click(); await settle();
+  expect(web.switchFailedNativeWeb.mock.calls.map(([input]) => [input.runRecordId, input.ability])).toEqual([['run-report', 'search']]);
+  initial[0]!.querySelector('[data-native-web-action="switch"]')!.click(); await settle();
+  expect(web.switchFailedNativeWeb.mock.calls.map(([input]) => input.runRecordId)).toEqual(['run-report', 'run-initial']);
+  view.drawer.close(false);
+});
+
+it('keeps an older version with the Run that wrote its own report, and 评估改写 with its own', async () => {
+  const web = nativeWebRuns('book', { 'run-latest': 'initial-evaluation', 'run-older': null, 'run-rewrite': 'evaluation-rewrite' });
+  const older = { ...record, initial: { ...latest, revisionId: 'report-0', nativeWebRunRecordId: 'run-older' } };
+  const shown = { ...page, records: [older, blank], recordCount: 2,
+    initial: { ...page.initial, latest: { ...latest, nativeWebRunRecordId: 'run-latest' } },
+    rewrite: { task: { taskIntentId: 'rewrite-task', recordId: 'report', recordOrdinal: 2, entryOrdinal: 1, state: 'settled', label: '已完成', nativeWebRunRecordId: 'run-rewrite' },
+      proposal: null, decided: null, prepare: { allowed: true, mode: 'evaluation-rewrite-first' } } };
+  const root = miniDocument.createElement('section'); miniDocument.body.append(root);
+  const status = vi.fn();
+  const inspectEvaluation = vi.fn(async (input?: { recordId: string | null }) => input?.recordId === 'report' ? { ...shown, record: older } : shown);
+  const surface = mountEvaluation({ root: root as unknown as HTMLElement, api: { inspectEvaluation, ...web }, bookId: 'book', technicalDetails: details, setStatus: status,
+    errorMessage: (_error: unknown, fallback: string) => fallback, openLaunch: mountLaunch, openRewritePlan: vi.fn() } as unknown as MountEvaluationOptions);
+  await surface.load();
+  root.querySelector('li[data-record-id="report"] [data-evaluation-action="open-version"]')!.click();
+  await vi.waitFor(() => expect(root.dataset['evaluationView']).toBe('record'));
+  await settle();
+  // The older version's report was written by its own Run, which a later one replaced: its record, and nothing to switch.
+  const version = root.querySelector('.evaluation-record [data-native-web-run]')!;
+  expect(runOf(version)).toBe('run-older');
+  expect(version.querySelector('[data-native-web-unverified]')).not.toBeNull();
+  expect(version.querySelector('[data-native-web-action="switch"]')).toBeNull();
+  expect(root.querySelectorAll('.evaluation-initial [data-native-web-run]').map(runOf)).toEqual(['run-latest']);
+  const rewrite = root.querySelector('.evaluation-rewrite [data-native-web-run]')!;
+  expect([runOf(rewrite), rewrite.querySelector('.native-web-run-label')!.textContent]).toEqual(['run-rewrite', '这项任务最近一次运行']);
+  const reads = inspectEvaluation.mock.calls.length;
+  rewrite.querySelector('[data-native-web-action="switch"]')!.click(); await settle();
+  expect(web.switchFailedNativeWeb.mock.calls.map(([input]) => input.runRecordId)).toEqual(['run-rewrite']);
+  expect(status).toHaveBeenCalledWith('已按你的决定新开任务。', 'success');
+  // The started switch makes the page read itself again; the version on show stays the one the editor opened.
+  expect(inspectEvaluation.mock.calls.length).toBeGreaterThan(reads);
+  expect(root.dataset['evaluationView']).toBe('record');
+  expect(root.textContent).not.toMatch(/search-synthetic|synthetic-route|synthetic-model/u);
 });

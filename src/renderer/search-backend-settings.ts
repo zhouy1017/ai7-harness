@@ -27,17 +27,32 @@ export const SEARCH_CANDIDATE_OUTCOME_LABELS: Readonly<Record<SearchCandidatePro
   'transport-unknown': '传输结果未知',
 });
 
-/** Explain the resolver's current source using the selected Main route and a ready model channel admitted by the selected policy. */
+/** The default rule of ADR 0110 in the editor's words: said once, above the services, in both layers. */
+export const SEARCH_RULE_NOTE = '原本不联网的任务仍然不联网。获准联网的任务，搜索和读网页分别判断：模型自带哪一项，就用自带的那一项；没有自带搜索时用已保存密钥的检索服务，没有自带读网页时由本机打开网页。自带的搜索或读网页出错时重试一次，仍不成功会标明「未能联网核实」，由你决定是否改用，不会自动切换。';
+export const SEARCH_OVERRIDE_NOTE = '默认关闭。打开后，搜索一律使用选定的检索服务；读网页不受影响。';
+export const SEARCH_FALLBACK_ORDINARY_NOTE = '可设一个备用来源：所用的检索服务出错时接替它，不接替模型自带的搜索。';
+
+const STANDING_WORDS = { verified: '（已实测）', untested: '（未实测）' } as const;
+
+/**
+ * Where a new task's search and page reading would come from, each said apart: the editor's forced service, the selected
+ * model's own ability as the service states it for that exact model, or the saved service and this computer. `none` means
+ * the ability is not used for these tasks, so the line names what is used instead and never says the model lacks it.
+ */
 export function effectiveSearchSourceLine(projection: ModelServiceSettingsProjection): string {
-  const ready = projection.searchBackends.backends.filter((backend) => backend.connection.credentialOperationState === 'ready');
-  const mainRoute = projection.routeChoice?.routes.find((route) => route.inUse);
-  const native = mainRoute?.connection?.credentialOperationState !== 'ready' || projection.searchBackends.alwaysUseSelectedBackend ? undefined
-    : projection.launchPolicy.providerProcessing.settingsSearchTools?.websearch.backends.find((backend) => mainRoute.route.startsWith(`${backend.id.slice('search-'.length)}-`));
-  if (native !== undefined) return `当前生效来源：随模型渠道 · ${mainRoute!.binding.providerLabel} 自带搜索${native.id === 'search-openai' || native.id === 'search-anthropic' ? '（未实测）' : ''}`;
-  const selected = ready.find((backend) => backend.backendId === projection.searchBackends.selectedBackendId) ?? ready[0];
-  return selected === undefined ? `当前生效来源：暂不可用 · 当前模型渠道不自带联网搜索，${technicalWords('请在 设置 › 联网检索 保存一个后端密钥。', '请在下面的检索服务里，为其中一个保存密钥。')}`
-    : projection.searchBackends.alwaysUseSelectedBackend ? `当前生效来源：编辑指定 · ${selected.name}`
-    : `当前生效来源：兜底 · ${selected.name}`;
+  const { backends, selectedBackendId, alwaysUseSelectedBackend, nativeWeb } = projection.searchBackends;
+  const ready = backends.filter((backend) => backend.connection.credentialOperationState === 'ready');
+  const chosen = ready.find((backend) => backend.backendId === selectedBackendId);
+  const saved = chosen ?? ready[0];
+  // A service the editor insisted on has no substitute (ADR 0110 §2), and it replaces the search only, never the reading.
+  const search = alwaysUseSelectedBackend === true
+    ? chosen === undefined
+      ? `搜索暂不可用 · 你指定的检索服务还没有保存密钥，${technicalWords('请在 设置 › 联网检索 保存这个后端的密钥，或关闭这一选项', '请为它保存密钥，或关闭「总是使用选定的检索服务」')}`
+      : `搜索按你的指定用 ${chosen.name}`
+    : nativeWeb !== undefined && nativeWeb.search !== 'none' ? `搜索用所选模型自带的${STANDING_WORDS[nativeWeb.search]}`
+    : saved === undefined ? `搜索暂不可用 · ${technicalWords('请在 设置 › 联网检索 保存一个后端密钥', '请在下面的检索服务里，为其中一个保存密钥')}` : `搜索用 ${saved.name}`;
+  const read = nativeWeb === undefined ? null : nativeWeb.read === 'none' ? '读网页由本机打开' : `读网页用所选模型自带的${STANDING_WORDS[nativeWeb.read]}`;
+  return `当前生效来源：${read === null ? search : `${search}；${read}`}`;
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -113,7 +128,11 @@ export function renderSearchBackendSettings(projection: ModelServiceSettingsProj
   section.dataset['searchBackends'] = 'true';
   const heading = element('h3', undefined, '联网检索');
   heading.tabIndex = -1;
-  section.append(heading, element('p', 'field-note', `${effectiveSearchSourceLine(projection).replace(/。$/u, '')}；${technicalLayerVisible ? `新任务优先用主编辑模型自带搜索，否则用已配置的检索服务；已开始的任务继续使用原来源；${SEARCH_FALLBACK_NOTE}` : '可设一个备用来源，出错时自动切换。'}`));
+  const rule = element('p', 'field-note', SEARCH_RULE_NOTE);
+  rule.dataset['searchRule'] = 'true';
+  const source = element('p', 'field-note', `${effectiveSearchSourceLine(projection)}；${technicalLayerVisible ? `已开始的任务继续使用原来源；${SEARCH_FALLBACK_NOTE}` : SEARCH_FALLBACK_ORDINARY_NOTE}`);
+  source.dataset['searchEffectiveSource'] = 'true';
+  section.append(heading, rule, source);
   const { selectedBackendId, fallbackBackendId } = projection.searchBackends;
   const override = element('input'); override.type = 'checkbox'; override.checked = projection.searchBackends.alwaysUseSelectedBackend ?? false;
   override.dataset['action'] = 'always-use-selected-search-backend';
@@ -124,7 +143,7 @@ export function renderSearchBackendSettings(projection: ModelServiceSettingsProj
     catch (error) { override.checked = projection.searchBackends.alwaysUseSelectedBackend ?? false; setStatus(errorMessage(error, '无法保存联网检索来源偏好。'), 'error'); }
     finally { override.disabled = false; }
   });
-  section.append(label);
+  section.append(label, element('p', 'field-note', SEARCH_OVERRIDE_NOTE));
 
   const saveFallback = (backendId: string | null, done: string): void => void (async () => {
     try { render(await api.selectSearchBackend({ backendId, role: 'fallback' })); setStatus(done, 'success'); }

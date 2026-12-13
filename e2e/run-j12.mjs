@@ -1445,7 +1445,7 @@ async function main() {
       const always=search.querySelector('[data-action="always-use-selected-search-backend"]')?.parentElement?.textContent;
       const source=text.slice(text.indexOf('当前生效来源：'));
       return !text.includes('后端') && !text.includes('设置 › 联网检索') && always==='总是使用选定的检索服务' &&
-        (!source.startsWith('当前生效来源：暂不可用') || source.includes('请在下面的检索服务里，为其中一个保存密钥'));
+        (!source.startsWith('当前生效来源：搜索暂不可用') || source.includes('请在下面的检索服务里，为其中一个保存密钥'));
     })()`, 'ordinary-search-says-search-service');
     // The 未实测 disclosure names hit rates; detailed measurement labels and numeric values remain technical-only.
     await assertRenderer(primary, `!/评测参考|p50|中文命中率|国际命中率|命中率[ ：:]*[0-9]/u.test(document.querySelector('[data-search-backends="true"]').textContent)`, 'ordinary-search-no-detailed-measurements');
@@ -1454,15 +1454,19 @@ async function main() {
     // Production admission/request construction is exercised by composed ordinary-production service tests; this Journey sends nothing.
     requireJourney(await primary.evaluate(`window.ai7.getModelServiceSettings().then(settings => settings.launchPolicy.activePolicySetVersion==='no-policy-lock' && settings.launchPolicy.providerProcessing.version==='v1')`), 'ordinary-search-selected-set');
     // #1547 retires candidate disclosure paragraphs in ordinary mode; the current source and short fallback rule stay visible.
+    // #1771: the default rule stands above them in plain words, and this launch, whose policy binds no model with web tools
+    // of its own, says nothing about any model's abilities.
     requireJourney((await primary.evaluate(`(async () => {
       const section=document.querySelector('[data-search-backends]');
-      const note=section?.querySelector(':scope > .field-note');
-      if(!(note instanceof HTMLElement))return false;
+      const note=section?.querySelector(':scope > [data-search-effective-source]');
+      const rule=section?.querySelector(':scope > [data-search-rule]');
+      if(!(note instanceof HTMLElement)||!(rule instanceof HTMLElement))return false;
+      if(!rule.textContent.startsWith('原本不联网的任务仍然不联网。')||!rule.textContent.includes('搜索和读网页分别判断')||!rule.textContent.endsWith('由你决定是否改用，不会自动切换。'))return false;
       note.scrollIntoView({block:'center',behavior:'instant'});
       await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
       const box=note.getBoundingClientRect();
       return box.width>0&&box.top>=document.querySelector('#context-header').getBoundingClientRect().bottom&&box.bottom<=innerHeight&&box.left>=0&&box.right<=innerWidth&&
-        note.textContent.includes('当前生效来源：暂不可用')&&note.textContent.includes('当前模型渠道不自带联网搜索')&&note.textContent.includes('可设一个备用来源，出错时自动切换。')&&
+        note.textContent==='当前生效来源：搜索暂不可用 · 请在下面的检索服务里，为其中一个保存密钥；可设一个备用来源：所用的检索服务出错时接替它，不接替模型自带的搜索。'&&
         section.querySelectorAll('[data-search-backend]').length===5&&['openai-native-search-v1','anthropic-native-search-v1'].every(id=>{
           const card=section.querySelector('[data-search-candidate="'+id+'"]');
           return card?.textContent.includes('未实测')&&!card.textContent.includes('自动用于随渠道检索');

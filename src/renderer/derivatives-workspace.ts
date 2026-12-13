@@ -8,6 +8,8 @@ import { DERIVATIVE_CREATE_WORDS, createDerivative, derivativeCreateForm, sugges
   droppedFileFormState, type DerivativeCreateFocus, type DerivativeCreateState } from './components/derivative-create.js';
 import { registerDerivativeImportForm } from './import-entry.js';
 import { mountWritingTask, type WritingTaskSurface } from './writing-task.js';
+import { NATIVE_WEB_SOURCE_DRAFT, NATIVE_WEB_SWITCH } from './native-web-labels.js';
+import { createNativeWebNotices } from './native-web-report.js';
 import type { TaskLaunchRequest } from './task-drawer.js';
 
 /** What the management page needs of the writing surface it hosts for AI 写作生成, as 稿件 hosts it. */
@@ -191,6 +193,18 @@ export function mountDerivativesWorkspace(options: WorkspaceOptions): { start():
   }
 
   let writing: WritingTaskSurface | null = null;
+  // The model's own web tools (ADR 0110, Issue #1771), beside the document whose writing result used them: one read per Run
+  // for this opening of this Book, shared with the writing surface below, and nothing started but by the editor's press.
+  const nativeWeb = createNativeWebNotices({ bookId: options.bookId, api,
+    onStarted: () => { if (stopped) return; options.setStatus(NATIVE_WEB_SWITCH.started, 'success'); void reload(); writing?.refresh(); },
+    onRecord: () => { if (!stopped) writing?.redraw(); } });
+  /**
+   * The Runs told on a row of the list as now drawn. A row's record is read when the row comes into sight or is focused, and
+   * never for a row out of sight: the list is not paged, and a Book may hold many written documents.
+   */
+  let toldRuns = new Set<string>();
+  let rowsInSight: IntersectionObserver | null = null;
+  let listDrawn = 0;
   /** 稿件's writing surface, mounted beside this page's form the first time AI 写作生成 asks for it. */
   function writingSurface(): WritingTaskSurface {
     if (writing === null) {
@@ -212,6 +226,7 @@ export function mountDerivativesWorkspace(options: WorkspaceOptions): { start():
           onStarted: () => { request.onStarted?.(); writing?.refresh(); } } as TaskLaunchRequest),
         openDocument: (document, type) => options.openDocument(document, type),
         documentsChanged: () => { void reload(); },
+        nativeWeb: { notices: nativeWeb, toldByHost: (runRecordId) => toldRuns.has(runRecordId) },
       });
     }
     return writing;
@@ -333,6 +348,12 @@ export function mountDerivativesWorkspace(options: WorkspaceOptions): { start():
     if (projection === null || stopped) return;
     list.replaceChildren();
     const rows = visibleRows(projection);
+    const drawn = ++listDrawn;
+    toldRuns = new Set();
+    rowsInSight?.disconnect();
+    const unread = new Map<Element, () => void>();
+    rowsInSight = typeof IntersectionObserver === 'undefined' ? null
+      : new IntersectionObserver((entries) => { for (const entry of entries) if (entry.isIntersecting) unread.get(entry.target)?.(); });
     resultCount.textContent = `显示 ${rows.length} 篇`;
     if (!rows.length) list.append(el('li', projection.unavailableReason ?? '暂无符合条件的衍生稿件。', 'derivatives-empty'));
     for (const { type, document: doc } of rows) {
@@ -443,8 +464,30 @@ export function mountDerivativesWorkspace(options: WorkspaceOptions): { start():
       moreSummary = moreMenu.querySelector('summary')!;
       moreSummary.setAttribute('aria-label', `更多操作：${doc.title}`);
       actions.append(open, exportMenu, moreMenu);
-      row.append(titleRow, meta, el('p', doc.preview ?? '', 'derivatives-preview'), actions); list.append(row);
+      row.append(titleRow, meta, el('p', doc.preview ?? '', 'derivatives-preview'), actions);
+      list.append(row);
+      const runRecordId = doc.nativeWebRunRecordId;
+      if (runRecordId === undefined) continue;
+      // Beside the row and never in the document: what its drafting Run looked up, not what the editor wrote since.
+      let done = false;
+      const tell = (): boolean => {
+        // A row of an earlier drawing, or of a closed page, asks nothing.
+        if (done || stopped || drawn !== listDrawn) return false;
+        done = true; unread.delete(row); rowsInSight?.unobserve(row);
+        const told = nativeWeb.notice(runRecordId, NATIVE_WEB_SOURCE_DRAFT);
+        if (told === null) return false;
+        row.append(told); toldRuns.add(runRecordId);
+        return true;
+      };
+      // A Run this opening already asked about is told at once from that read; any other waits for its row to be seen.
+      if (nativeWeb.asked(runRecordId)) { tell(); continue; }
+      const seen = (): void => { if (tell()) writing?.redraw(); };
+      unread.set(row, seen);
+      rowsInSight?.observe(row);
+      row.addEventListener('focusin', seen);
     }
+    // A Run told on a row here is not told again on the writing Task's line; until its row is told, that line tells it.
+    writing?.redraw();
   }
 
   /** A row's secondary actions in the shared disclosure menu, so Escape, an outside click and focus behave as elsewhere. */
@@ -489,5 +532,5 @@ export function mountDerivativesWorkspace(options: WorkspaceOptions): { start():
   const unregister = registerDerivativeImportForm(openImportedFile);
 
   return { start: () => { options.setStatus('衍生稿件'); void reload(); }, openImportedFile,
-    destroy: () => { stopped = true; unregister(); writing?.destroy(); } };
+    destroy: () => { stopped = true; rowsInSight?.disconnect(); unregister(); writing?.destroy(); } };
 }

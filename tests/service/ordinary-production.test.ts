@@ -286,10 +286,10 @@ async function run(store: EditorialStore, execution: BaselineAnalysisExecutionOw
   return store.inspectBaselineAnalysis(bookId, (runRecordId) => execution.progressFor(runRecordId));
 }
 
-it.each(['v35', 'v36', 'v37', 'v38'] as const)('keeps the authorized %s policy through reopening, command replay and first dispatch', async (version) => {
+it.each(['v35', 'v36', 'v37', 'v38', 'v39'] as const)('keeps the authorized %s policy through reopening, command replay and first dispatch', async (version) => {
   // The integration predecessor runs its own launch command and policy resolver against an empty store.
-  const writer = version !== 'v38'
-    ? await (await legacySampleService(roots.dataRoot, roots.codeRoot, version === 'v37' ? 'a5183b239606678d30ff05242b04d973344e6c5b' : version === 'v36' ? '985f4e10f4b155605f71a000877cd12fe3c91fcc' : '3b18a7512a6010e5f208db8f3396f158d763e71c'))(roots.dataRoot)
+  const writer = version !== 'v39'
+    ? await (await legacySampleService(roots.dataRoot, roots.codeRoot, version === 'v38' ? '7bea0e75d2c5de10484f0b0c0f981c051628b662' : version === 'v37' ? 'a5183b239606678d30ff05242b04d973344e6c5b' : version === 'v36' ? '985f4e10f4b155605f71a000877cd12fe3c91fcc' : '3b18a7512a6010e5f208db8f3396f158d763e71c'))(roots.dataRoot)
     : await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   opened.push(writer);
   const launch = await productionLaunch();
@@ -1100,7 +1100,7 @@ describe('ordinary production over exact sample1 with a stub transport (Issue #8
     const bookId = await sample1Book(store, 'L2 正式后台分析');
     const runtime = { routeExecutable: true, placeFree: true, capacity: 2, editorWorkBusy: false, now: Date.now() + 3_600_000, quietMs: 30_000 };
     const selected = production.policy;
-    expect(selected.providerProcessing.version).toBe('v38');
+    expect(selected.providerProcessing.version).toBe('v39');
     expect(liveKindRule(selected, 'baseline-manuscript-analysis', ['unpublished-excerpts'])?.backgroundOrigin).toBe(false);
     expect(liveKindRule(selected, 'baseline-manuscript-analysis', ['unpublished-excerpts'], 'background')?.ruleId)
       .toBe('enrolled-background-manuscript-analysis-processing');
@@ -1242,7 +1242,7 @@ describe('ordinary production over exact sample1 with a stub transport (Issue #8
     expect(prepared.planEnvelope).toMatchObject({ providerStatus: 'remote-eligible-ordinary-production', dispatchAllowed: true });
     expect(prepared.providerResolutionPlan).toMatchObject({
       remoteBinding: { providerId: 'deepseek-open-platform', modelId: 'deepseek-flash', credentialSlot: 'deepseek-api-key', credentialReference: reference,
-        providerProcessing: { operationalScope: 'ordinary-production', version: 'v38' } },
+        providerProcessing: { operationalScope: 'ordinary-production', version: 'v39' } },
       executionRoute: { kind: 'deepseek-open-platform', model: 'deepseek-flash', endpoint: OFFICIAL.endpoint },
       outboundDataCategory: 'unpublished-excerpts',
       runBudgetCeiling: 'unset',
@@ -1259,8 +1259,8 @@ describe('ordinary production over exact sample1 with a stub transport (Issue #8
     expect(Object.values(CONFIGURED_DEVELOPMENT_CREDENTIAL_REFERENCES)).not.toContain(reference);
     const binding = store.baselineAnalysisLedger.executionBindingOf(settled.run!.runRecordId)!;
     expect(binding.binding).toMatchObject({ route: 'deepseek-open-platform', model: 'deepseek-flash', outboundDataCategory: 'unpublished-excerpts',
-      policyPin: { operationalScope: 'ordinary-production', providerProcessingVersion: 'v38' } });
-    expect(settled.resultSetRevision?.policyPin).toMatchObject({ operationalScope: 'ordinary-production', providerProcessingVersion: 'v38' });
+      policyPin: { operationalScope: 'ordinary-production', providerProcessingVersion: 'v39' } });
+    expect(settled.resultSetRevision?.policyPin).toMatchObject({ operationalScope: 'ordinary-production', providerProcessingVersion: 'v39' });
   });
 
   it('restarts beside an exact seeded development response, reads no cache file, and sends identical Tasks twice', async () => {
@@ -1702,7 +1702,7 @@ describe('persisted OpenAI Fast text binding (Issue #1044)', () => {
       expect(result.kind).toBe('translated');
       if (result.kind !== 'translated') throw new Error('production translation failed');
       expect(result.made).toMatchObject({ model: fast.model, route: fast.route, policyRuleId: 'ordinary-production-material-translation',
-        provenance: { role: 'Fast Interaction Role', endpoint: fast.endpoint, credentialReference: fast.credentialReference, policyVersion: 'v38',
+        provenance: { role: 'Fast Interaction Role', endpoint: fast.endpoint, credentialReference: fast.credentialReference, policyVersion: 'v39',
           usage: { inputTokens: 12, outputTokens: 7 }, failureCode: null } });
       expect(calls).toEqual([{ url: fast.endpoint, model: 'gpt-5.6-sol', cap: 512 },
         { url: fast.endpoint, model: fast.model, cap: 512 }, { url: fast.endpoint, model: fast.model, cap: 8192 }]);
@@ -1725,7 +1725,7 @@ describe('persisted OpenAI Fast text binding (Issue #1044)', () => {
         const record = JSON.parse(String(translations[0]!.canonical_json));
         expect(record.provenance).toMatchObject({ role: 'Fast Interaction Role', route: fast.route, model: fast.model,
           endpoint: fast.endpoint, credentialSlot: fast.credentialSlot, credentialReference: fast.credentialReference,
-          policyVersion: 'v38', usage: { inputTokens: 12, outputTokens: 7, reasoningTokens: 2 }, failureCode: null });
+          policyVersion: 'v39', usage: { inputTokens: 12, outputTokens: 7, reasoningTokens: 2 }, failureCode: null });
         expect(record.label).toBe('来源译文');
         expect(JSON.stringify(record)).not.toContain('public-synthetic-opaque-reasoning');
       } finally { database.close(); }
@@ -1774,7 +1774,7 @@ describe('persisted OpenAI Fast text binding (Issue #1044)', () => {
     store.saveModelServiceConnection('Retained probe', null, 'ready', 'openai-platform');
     const status = await testModelServiceConnection(store, roots.codeRoot, { scope: 'ordinary-production', nativeFetch: responsesTransport([], 'AI7_OK') },
       { route: 'openai-platform', modelId: 'gpt-5.6-luna' }, { resolve: async () => 'public-placeholder' }, { requestGovernor });
-    expect(status).toMatchObject({ outcome: 'passed', provenance: { policyVersion: 'v38' } });
+    expect(status).toMatchObject({ outcome: 'passed', provenance: { policyVersion: 'v39' } });
     store.close();
     for (const policyVersion of ['v25', 'v26', 'v27', 'v32', 'v33', 'v34', 'v35', 'v24']) {
       const database = new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'));

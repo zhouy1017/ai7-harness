@@ -36,7 +36,7 @@ export async function legacyFixtureService(root: string, codeRoot: string, revis
     export { ModelRequestGovernor, BaselineAnalysisExecutionOwner } from './analysis/execution.ts';
     export { ReviewRunDriver } from './review/review-run-driver.ts';
     export { fixtureEntryKey } from './provider/model-fixture.ts';
-    export { resolveSourceCheckoutLaunchPolicy } from './launch-policy.ts';
+    export { resolveSourceCheckoutLaunchPolicy, resolveSourceCheckoutLaunchPolicySync } from './launch-policy.ts';
     export { initialEvaluationObservationSetDigest, initialEvaluationSynthesisRequestDigest } from './evaluation/initial-evaluation-contract.ts';
     export { taskSynopsisRequestDigest } from './analysis/baseline-synopsis.ts';
   ` });
@@ -47,7 +47,7 @@ export async function legacyFixtureService(root: string, codeRoot: string, revis
     Pick<typeof import('../../src/service/provider/model-fixture.js'), 'fixtureEntryKey'> &
     Pick<typeof import('../../src/service/evaluation/initial-evaluation-contract.js'), 'initialEvaluationObservationSetDigest' | 'initialEvaluationSynthesisRequestDigest'> &
     Pick<typeof import('../../src/service/analysis/baseline-synopsis.js'), 'taskSynopsisRequestDigest'> &
-    Pick<typeof import('../../src/service/launch-policy.js'), 'resolveSourceCheckoutLaunchPolicy'>;
+    Pick<typeof import('../../src/service/launch-policy.js'), 'resolveSourceCheckoutLaunchPolicy' | 'resolveSourceCheckoutLaunchPolicySync'>;
   return { ...service, checkout };
 }
 

@@ -1,5 +1,5 @@
 import type { SalvagedModelResult } from './analysis.js';
-import type { FrozenWebToolsFallback } from './search-backends.js';
+import type { FrozenWebAccess, FrozenWebToolsFallback } from './search-backends.js';
 import type { ProcedureDefinitionPin } from './procedures.js';
 import {
   BASELINE_ANALYSIS_CONTRACT_VERSION,
@@ -639,7 +639,7 @@ export interface BaselineAnalysisProjection {
   runSourceScope: null | TaskAuthorizationProjection['runSourceScope'];
   coverageManifest: null | CoverageManifestProjection;
   providerResolutionPlan: null | {
-    webToolsBackend?: FrozenWebToolsBackend; webToolsFallback?: FrozenWebToolsFallback;
+    webAccess?: FrozenWebAccess; webToolsBackend?: FrozenWebToolsBackend; webToolsFallback?: FrozenWebToolsFallback;
     selectedPolicyIdentity?: SelectedPolicyIdentity;
     localFixtureProfile?: LocalFixtureProfile;
     searchCredentialReference?: string;

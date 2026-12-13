@@ -4,6 +4,8 @@ import { ImportedSkillExecution, type SkillPin, type SkillTaskAuthority } from '
 import { ImportedSkillError, ImportedSkills, recordOf, requireSkill } from '../imported-skills.js';
 import { canonicalJson, sha256Hex } from './canonical.js';
 import { liveKindRule } from './live-kind-admission.js';
+import { frozenWebFunctions } from './native-web-plan.js';
+import type { NativeWebSwitchChoice, WebAccessChoice } from '../provider/web-access.js';
 import type { ExecutionPlanFacts, LaunchBinding } from './baseline-analysis-types.js';
 
 /** Supplied by the editor-facing authorization owner only. Model messages never enter this interface. */
@@ -27,6 +29,14 @@ function permitted(kind: string, scope: LaunchPolicyProjection['operationalScope
   return rule?.modelRole === 'Main Editorial Role' && rule.outboundDataCategories.includes(CATEGORY);
 }
 
+/** The web functions AI7 itself registers for the frozen plan. What the model searches or reads with by itself is the model's own and is never lent to a Skill (ADR 0110). */
+function webToolsOf(db: DatabaseSync, plan: ReturnType<typeof recordOf>): string[] {
+  if (typeof plan.webToolsBackendDigest !== 'string') return [];
+  const row = db.prepare("SELECT canonical_json, sha256 FROM analysis_plan_records WHERE component='provider-resolution-plan' AND sha256=?").get(String(plan.providerResolutionPlanDigest));
+  const choice = row && recordOf(row).webAccess as WebAccessChoice | undefined;
+  return [...(frozenWebFunctions(choice).webFunctions ?? ['websearch', 'webfetch'])];
+}
+
 // During authorization the Run and dispatch permission have just been inserted in the same transaction.
 // Afterwards only the active Run can open its pins. Tool access comes from the frozen composition.
 function resolve(db: DatabaseSync, taskId: string, choices: EditorSkillChoices, starting: boolean): (SkillTaskAuthority & { kind: string; goal: string }) | null {
@@ -39,8 +49,7 @@ function resolve(db: DatabaseSync, taskId: string, choices: EditorSkillChoices, 
   if (!row || (starting ? !db.isTransaction || row.state !== null : row.state !== 'executing' && row.state !== 'admitted')) return null;
   const plan = recordOf(row);
   if (!plan.dispatchAllowed || plan.compositionVersion === 3 || plan.compositionVersion === 4) return null;
-  const web = typeof plan.webToolsBackendDigest === 'string';
-  return { taskId, bookId: String(row.book_id), kind: String(row.kind), goal: String(row.goal), tools: web ? ['websearch', 'webfetch'] : [],
+  return { taskId, bookId: String(row.book_id), kind: String(row.kind), goal: String(row.goal), tools: webToolsOf(db, plan),
     requestedSkillIds: choices.requestedSkillIds, excludedSkillIds: choices.excludedSkillIds };
 }
 
@@ -98,7 +107,44 @@ function compose(use: ImportedSkillExecution, selections: readonly Selection[]) 
   return { suffix, digest: sha256Hex(suffix), usage: resources.map(({ pin, files }) => ({ pin, files })) };
 }
 
-export function freezeTaskSkills(db: DatabaseSync, taskId: string, launch: LaunchBinding, choices = NONE): { importedSkills?: FrozenSkills } {
+/**
+ * The Skills a switch (ADR 0110 §3) may start with. The press changes where a search or a page is read, never which Skills take
+ * part: the new Run keeps the choices the failed Run of the same kind froze and is matched by itself only to Skills that Run
+ * already had. `null` for every other launch. A category of the same review that never ran has had none.
+ */
+export function skillsBeforeSwitch(db: DatabaseSync, kind: string, switched: NativeWebSwitchChoice | undefined): { readonly choices: EditorSkillChoices | null; readonly skillIds: ReadonlySet<string> } | null {
+  if (switched === undefined) return null;
+  const run = db.prepare("SELECT r.run_record_id, s.canonical_json, s.sha256 FROM analysis_run_records r JOIN analysis_task_intents t USING(task_intent_id) " +
+    "LEFT JOIN analysis_run_states s ON s.run_record_id=r.run_record_id AND s.sequence=1 AND s.state='authorized' WHERE t.kind=? AND (r.run_record_id=? OR r.run_record_id IN " +
+    "(SELECT other.run_record_id FROM review_run_category_events e JOIN review_run_category_events other USING(review_run_id) WHERE e.run_record_id=?)) ORDER BY r.rowid DESC LIMIT 1")
+    .get(kind, switched.runRecordId, switched.runRecordId);
+  const frozen = run && run.canonical_json !== null ? recordOf(run).importedSkills as FrozenSkills | undefined : undefined;
+  return { choices: run === undefined ? null : frozen?.choices ?? NONE,
+    skillIds: new Set([...frozen?.selected.map(({ pin }) => pin.skillId) ?? [], ...frozen?.candidates.map((pin) => pin.skillId) ?? []]) };
+}
+
+/** What this launch names, or what the failed Run froze. A Skill named only now is refused, and one that Run needed is still required. */
+export function choicesBeforeSwitch(chosen: EditorSkillChoices, before: ReturnType<typeof skillsBeforeSwitch>): EditorSkillChoices {
+  const kept = before?.choices;
+  if (!kept) return chosen;
+  requireSkill(chosen.requestedSkillIds.every((id) => kept.requestedSkillIds.includes(id)), 'SKILL_SELECTION_INVALID', '改用联网来源时不能更换技能，请重新发起任务。');
+  return { ...chosen, requestedSkillIds: kept.requestedSkillIds, excludedSkillIds: [...new Set([...kept.excludedSkillIds, ...chosen.excludedSkillIds])],
+    ...(kept.references === undefined ? {} : { references: kept.references }) };
+}
+
+/** The switch one Run was launched with: its review's launch names it, since a category is authorized only at its turn. */
+function switchOf(db: DatabaseSync, taskId: string, launch: LaunchBinding): NativeWebSwitchChoice | undefined {
+  if (launch.nativeWebSwitch !== undefined) return launch.nativeWebSwitch;
+  const row = db.prepare("SELECT s.canonical_json, s.sha256 FROM analysis_run_records r JOIN analysis_run_authorizations a USING(authorization_id) " +
+    "JOIN task_launch_snapshots s ON s.snapshot_id=json_extract(a.canonical_json, '$.launchSnapshotId') WHERE r.run_record_id=?").get(taskId);
+  return row && recordOf(row).nativeWebSwitch as NativeWebSwitchChoice | undefined;
+}
+
+export function freezeTaskSkills(db: DatabaseSync, taskId: string, launch: LaunchBinding, chosen = NONE): { importedSkills?: FrozenSkills } {
+  const switched = switchOf(db, taskId, launch);
+  const before = switched === undefined ? null
+    : skillsBeforeSwitch(db, String(db.prepare('SELECT t.kind FROM analysis_run_records r JOIN analysis_task_intents t USING(task_intent_id) WHERE r.run_record_id=?').get(taskId)!.kind), switched);
+  const choices = choicesBeforeSwitch(chosen, before);
   const requested = new Set(choices.requestedSkillIds);
   requireSkill(requested.size <= MAX_SKILLS && (choices.references?.length ?? 0) <= 16 &&
     (choices.references ?? []).every(({ skillId }) => requested.has(skillId)), 'SKILL_SELECTION_INVALID', '请核对所选技能和参考文件。');
@@ -111,7 +157,7 @@ export function freezeTaskSkills(db: DatabaseSync, taskId: string, launch: Launc
   const use = new ImportedSkillExecution(db, new ImportedSkills(db), (id) => id === taskId ? resolve(db, id, choices, true) : null);
   const selected: Selection[] = [];
   const query = task.kind + ' ' + task.goal;
-  const ranked = rankedSkills(use, taskId, query);
+  const ranked = rankedSkills(use, taskId, query).filter((entry) => before === null || before.skillIds.has(entry.skillId));
   const automatic = ranked.filter((entry) => entry.score > 0);
   for (const skillId of new Set([...requested, ...automatic.map((entry) => entry.skillId)])) {
     if (selected.length >= MAX_SKILLS) break;

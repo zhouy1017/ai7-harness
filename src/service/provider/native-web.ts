@@ -51,6 +51,12 @@ export function nativeReadSteps(tool: NativeReadTool, addresses: ReadonlyArray<s
   return { steps, refused: addresses.filter((address) => canonicalPublicUrl(address) === null) };
 }
 
+/** The same request with only the abilities `keep` admits, or `null` when none is left. */
+export function narrowedRequest(request: NativeWebRequest, keep: (ability: NativeWebAbility) => boolean): NativeWebRequest | null {
+  const search = keep('search') ? request.search : null, read = keep('read') ? request.read : null;
+  return search === null && read === null ? null : { search, read, searchWithRead: search !== null && read !== null ? request.searchWithRead : null };
+}
+
 /** What a transmission ticket must name before a request may carry a native tool. */
 export function nativeWebDigest(route: RemoteExecutionRoute, model: string, request: NativeWebRequest): string {
   return sha256Hex(canonicalJson({ route, model, search: request.search?.definition ?? null, read: request.read?.definition ?? null }));
@@ -263,10 +269,13 @@ export function nativeWebReading(input: {
 /**
  * How one ability fared in one response, for the owner of the retry and of 「未能联网核实」. A search is judged by its search
  * calls: a page it could not open is in `calls` and does not make the search a failure. `not-used` says the model made no
- * such call, so nothing was checked, and an answer without one proves nothing about the web.
+ * such call, so nothing was checked, and an answer without one proves nothing about the web. A page that failed and was then read
+ * in the same answer has been read.
  */
 export function nativeAbilityState(reading: NativeWebReading, ability: NativeWebAbility): 'not-used' | 'worked' | 'partly-failed' | 'failed' | 'unfinished' {
-  const states = reading.calls.filter((call) => call.ability === ability && (ability === 'read' || call.action === 'search')).map((call) => call.outcome.state);
+  const calls = reading.calls.filter((call) => call.ability === ability && (ability === 'read' || call.action === 'search'));
+  const opened = new Set(calls.flatMap((call) => ability === 'read' && call.address !== null && call.outcome.state === 'succeeded' ? [call.address] : []));
+  const states = calls.filter((call) => call.outcome.state !== 'failed' || call.address === null || !opened.has(call.address)).map((call) => call.outcome.state);
   if (states.length === 0) return 'not-used';
   if (states.includes('pending')) return 'unfinished';
   const failed = states.filter((state) => state === 'failed').length;

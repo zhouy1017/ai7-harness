@@ -14,7 +14,7 @@ import type { RuntimeExecutionConfig, TaskExecutionLaunchInput, LedgerTaskExecut
 export type { RuntimeExecutionConfig, TaskExecutionLaunchInput, LedgerTaskExecutionLaunchInput, TaskExecutionLaunchResult } from './runtime-execution-config.js';
 import type { EditorialMarkCategoryKey } from './editorial-mark-category.js';
 import type { GlobalAgentOperations, GlobalAgentRendererApi } from './protocol/global-agent.js';
-import type { HouseWordListOperations, HouseWordListApi } from './protocol/house-word-list.js';
+import type { HouseWordListOperations, HouseWordListApi } from './protocol/house-word-list.js'; import type { NativeWebSwitchApi, NativeWebSwitchOperations } from './protocol/native-web.js';
 import type { JournalEditInput } from './protocol/manuscript-structure.js';
 import type { SelectionSpanBlockPin, SelectionSpanField } from './protocol/selection-span.js';
 import type { AiEditLocksProjection, InspectAiEditLocksInput, InspectScopedAiEditInput, ScopedAiEditProjection, SetAiEditLocksInput, StartScopedAiEditInput } from './protocol/scoped-edit.js';
@@ -685,7 +685,7 @@ export const IPC_CHANNELS = {
   continueReviewRun: 'ai7:j04:continue-review-run',
   recordReviewFindingDisposition: 'ai7:j04:record-review-finding-disposition',
   generateReviewReport: 'ai7:j04:generate-review-report',
-  generateReviewSynthesis: 'ai7:j04:generate-review-synthesis',
+  generateReviewSynthesis: 'ai7:j04:generate-review-synthesis', inspectNativeWebSwitch: 'ai7:inspect-native-web-switch', switchFailedNativeWeb: 'ai7:switch-failed-native-web',
   inspectReviewFindingOfMark: 'ai7:j04:inspect-review-finding-of-mark',
   listBooks: 'ai7:j01:list-books',
   updateBookPeople: 'ai7:j11:update-book-people',
@@ -1535,13 +1535,13 @@ export type TrustedOperationalScope = 'development-ci' | 'developer-live' | 'ord
 export type DeveloperLiveProviderProcessingVersion = 'v5' | 'v8' | 'v9' | 'v10' | 'v11' | 'v12' | 'v14' | 'v16' | 'v18' | 'v20' | 'v22' | 'v24';
 
 /** The ordinary-production version the active set selects: local production over the editor's own configured provider. */
-export type OrdinaryProductionProviderProcessingVersion = 'v13' | 'v15' | 'v17' | 'v19' | 'v21' | 'v23' | 'v25' | 'v26' | 'v27' | 'v30' | 'v31' | 'v32' | 'v33' | 'v34' | 'v35' | 'v36' | 'v37' | 'v38';
+export type OrdinaryProductionProviderProcessingVersion = 'v13' | 'v15' | 'v17' | 'v19' | 'v21' | 'v23' | 'v25' | 'v26' | 'v27' | 'v30' | 'v31' | 'v32' | 'v33' | 'v34' | 'v35' | 'v36' | 'v37' | 'v38' | 'v39';
 
 /** Historical v5, v7, v8, v9, v10, v11 and v12, the superseded web reservation v6, historical v13, v14 and v15, and selected v16. */
 export type ActivePolicySetVersion = 'no-policy-lock' | 'v5' | 'v6' | 'v7' | 'v8' | 'v9' | 'v10' | 'v11' | 'v12' | 'v13' | 'v14' | 'v15' | 'v16' | 'v17' | 'v18' | 'v19' | 'v21' | 'v22' | 'v23' | 'v24' | 'v25' | 'v26';
 
-export function supportsEditorialMemoryPolicy(version: unknown): version is 'v35' | 'v36' | 'v37' | 'v38' {
-  return version === 'v35' || version === 'v36' || version === 'v37' || version === 'v38';
+export function supportsEditorialMemoryPolicy(version: unknown): version is 'v35' | 'v36' | 'v37' | 'v38' | 'v39' {
+  return version === 'v35' || version === 'v36' || version === 'v37' || version === 'v38' || version === 'v39';
 }
 
 export type ProviderProcessingVersion = 'v1' | 'v29' | DeveloperLiveProviderProcessingVersion | OrdinaryProductionProviderProcessingVersion;
@@ -1565,13 +1565,13 @@ export const LOCAL_FIXTURE_MANIFEST_SHA256 = '2572c1b5aa05d6ccc9a60a2a8a03ba2cef
 export function isSupportedProviderProcessingVersion(scope: unknown, version: unknown): boolean {
   if (scope === 'development-ci') return version === 'v1' || version === 'v29';
   if (scope === 'developer-live') return ['v5', 'v8', 'v9', 'v10', 'v11', 'v12', 'v14', 'v16', 'v18', 'v20', 'v22', 'v24'].some((entry) => entry === version);
-  if (scope === 'ordinary-production') return ['v13', 'v15', 'v17', 'v19', 'v21', 'v23', 'v25', 'v26', 'v27', 'v30', 'v31', 'v32', 'v33', 'v34', 'v35', 'v36', 'v37', 'v38'].some((entry) => entry === version);
+  if (scope === 'ordinary-production') return ['v13', 'v15', 'v17', 'v19', 'v21', 'v23', 'v25', 'v26', 'v27', 'v30', 'v31', 'v32', 'v33', 'v34', 'v35', 'v36', 'v37', 'v38', 'v39'].some((entry) => entry === version);
   return false;
 }
 
 /** Identity of the actual verified selected documents; this metadata grants no execution authority. */
 export interface SelectedPolicyIdentity {
-  readonly providerProcessingVersion: 'v1' | 'v24' | 'v29' | 'v30' | 'v31' | 'v32' | 'v33' | 'v34' | 'v35' | 'v36' | 'v37' | 'v38';
+  readonly providerProcessingVersion: 'v1' | 'v24' | 'v29' | 'v30' | 'v31' | 'v32' | 'v33' | 'v34' | 'v35' | 'v36' | 'v37' | 'v38' | 'v39';
   readonly providerProcessingSha256: string;
   readonly activePolicySetVersion: 'no-policy-lock' | 'v21' | 'v22' | 'v23' | 'v24' | 'v25' | 'v26';
   readonly activePolicySetSha256: string;
@@ -1626,7 +1626,7 @@ export const LOCAL_FIXTURE_RULE_IDS: readonly LocalFixtureRuleId[] = [
 /** A closed persisted interpretation, without substituting today's selection for an absent historical field. */
 export function selectedPolicyIdentityOf(value: unknown): SelectedPolicyIdentity | null {
   if (!isPolicyIdentityRecord(value) || !hasPolicyIdentityKeys(value, ['providerProcessingVersion', 'providerProcessingSha256', 'activePolicySetVersion', 'activePolicySetSha256'])) return null;
-  if (value['activePolicySetVersion'] === 'no-policy-lock' && ['v1', 'v24', 'v35', 'v36', 'v37', 'v38'].includes(String(value['providerProcessingVersion'])) &&
+  if (value['activePolicySetVersion'] === 'no-policy-lock' && ['v1', 'v24', 'v35', 'v36', 'v37', 'v38', 'v39'].includes(String(value['providerProcessingVersion'])) &&
       value['providerProcessingSha256'] === '0'.repeat(64) && value['activePolicySetSha256'] === '0'.repeat(64))
     return value as unknown as SelectedPolicyIdentity;
   const version = value['providerProcessingVersion'];
@@ -1722,7 +1722,7 @@ const RECORDED_POLICY_PINS: Readonly<Record<TrustedOperationalScope, ReadonlyArr
   'developer-live': [['v4', 'v4'], ['v5', 'v5'], ['v9', 'v7'], ['v10', 'v8'], ['v11', 'v9'], ['v12', 'v10'], ['v14', 'v11'], ['v16', 'v12'],
     ['v18', 'v13'], ['v20', 'v14'], ['v22', 'v15'], ...['v16', 'v17', 'v18', 'v19', 'v21', 'v22', 'v23', 'v24', 'v25', 'v26'].map((set) => ['v24', set] as const)],
   'ordinary-production': [['v13', 'v10'], ['v15', 'v11'], ['v17', 'v12'], ['v19', 'v13'], ['v21', 'v14'], ['v23', 'v15'], ['v23', 'v16'],
-    ['v25', 'v17'], ['v26', 'v18'], ['v27', 'v19'], ['v30', 'v21'], ['v31', 'v22'], ['v32', 'v23'], ['v33', 'v24'], ['v34', 'v25'], ['v35', 'v26'], ['v36', 'no-policy-lock'], ['v37', 'no-policy-lock'], ['v38', 'no-policy-lock']],
+    ['v25', 'v17'], ['v26', 'v18'], ['v27', 'v19'], ['v30', 'v21'], ['v31', 'v22'], ['v32', 'v23'], ['v33', 'v24'], ['v34', 'v25'], ['v35', 'v26'], ['v36', 'no-policy-lock'], ['v37', 'no-policy-lock'], ['v38', 'no-policy-lock'], ['v39', 'no-policy-lock']],
 };
 
 /** A Provider Processing version some launch of this scope actually pinned (a frozen Plan names no set). */
@@ -2025,8 +2025,7 @@ export interface AdmittedProviderRule {
   readonly outboundDataCategories: readonly OutboundDataCategoryId[];
   /**
    * Whether the rule names the kind's one book-level synthesis turn (全书综合 / 综合) as a transmission (Provider Processing
-   * v11). Writing and evaluation name it; v26 also declares review eligibility. Review's bounded synthesis consumer
-   * arrives with F-19b and its successor transmission bound. A rule that does not name the turn carries `false`.
+   * v11). Writing and evaluation name it; v26 also declares review eligibility. A rule that does not name the turn carries `false`.
    */
   readonly crossUnitSynthesisAllowed: boolean;
   /**
@@ -2070,8 +2069,9 @@ export interface AdmittedProviderRule {
    * dialogue, baseline analysis, 润色, conflict regeneration and enrolled background analysis.
    */
   readonly webSearchToolAllowed: boolean;
-  /** The rule's platform tools as the launch verified them, or `null` exactly when `webSearchToolAllowed` is `false`. */
+  /** The rule's platform tools as the launch verified them, or `null` exactly when `webSearchToolAllowed` is `false`. `nativeWeb` (v39, #1771) names the kinds that may use the model's own web tools. */
   readonly platformTools: AdmittedPlatformTools | null;
+  readonly nativeWeb?: { readonly taskKinds: readonly string[]; readonly search: boolean; readonly read: boolean; readonly continuations: number };
   /**
    * The rule's local tools as the launch verified them (Provider Processing v18 and v19): present on every admitted rule, with
    * `targetedRetrieval.allowed` `false` for enrolled background analysis and material translation.
@@ -3791,7 +3791,7 @@ export interface UsageProjection {
 /** The result of 导出为 CSV…: a file of numbers and ids, written where the editor chose. */
 export type UsageCsvExportResult = { outcome: 'cancelled' } | { outcome: 'written'; rows: number };
 
-export interface ServiceOperationMap extends StandardTableOperations, GlobalAgentOperations, HouseWordListOperations, ReviewPreferenceLifecycleOperations, ImportReviewServiceOperations, BackgroundLearningOperations, FindingDialogueOperations {
+export interface ServiceOperationMap extends StandardTableOperations, GlobalAgentOperations, HouseWordListOperations, ReviewPreferenceLifecycleOperations, ImportReviewServiceOperations, BackgroundLearningOperations, FindingDialogueOperations, NativeWebSwitchOperations {
   getSearchBackendSettings: { input: Record<string, never>; output: SearchBackendSettingsProjection };
   selectSearchBackend: { input: SearchBackendSelectionInput; output: SearchBackendSettingsProjection };
   probeSearchBackend: { input: { backendId: string; candidateId?: SearchCandidateId }; output: SearchBackendProbeProjection };
@@ -4869,7 +4869,7 @@ export type PickerReselectResult =
   | { status: 'cancelled' }
   | { status: 'reselected'; continuation: ContinueImportProjection };
 
-export interface RendererApi extends StandardTableRendererApi, GlobalAgentRendererApi, HouseWordListApi, ReviewPreferenceLifecycleRendererApi, BackgroundLearningRendererApi, FindingDialogueRendererApi {
+export interface RendererApi extends StandardTableRendererApi, GlobalAgentRendererApi, HouseWordListApi, ReviewPreferenceLifecycleRendererApi, BackgroundLearningRendererApi, FindingDialogueRendererApi, NativeWebSwitchApi {
   selectSearchBackend(input: SearchBackendSelectionInput): Promise<ModelServiceSettingsProjection>;
   probeSearchBackend(input: { backendId: string; candidateId?: SearchCandidateId }): Promise<SearchBackendProbeProjection>;
   saveSearchBackendCredential(input: { backendId: string; secret: string } | { backendId: string; reuseModelCredential: true }): Promise<ModelServiceSettingsProjection>;

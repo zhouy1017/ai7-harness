@@ -4,7 +4,7 @@ import type { FactualVerificationLedger } from '../factual-verification.js';
 import type { EditorialMemoryFacade } from '../learning/memory-facade.js';
 import { withModelClarification } from '../provider/clarification-contract.js';
 import { runSynthesisKind } from './run-synthesis-kind.js';
-import { launchFromSnapshot, TaskLaunchError } from '../task-launch-snapshots.js';
+import { launchFromSnapshot, TaskLaunchError, type SwitchedLaunch } from '../task-launch-snapshots.js';
 import type { RuntimeExecutionConfig } from '../../shared/runtime-execution-config.js';
 import { type HouseReviewPreferenceUse, isReviewCategoryKindId, type CoverageManifestProjection, type InspectTaskPlanInput, type TaskPlanProjection, type ManuscriptExportReviewProjection, type ReviewManuscriptExportInput, type LaunchPolicyProjection, type DefaultExecutionRuleBinding, type TaskPlanDefaultRuleProjection, type ReviewCategoryGoal, type ReviewCategoryProjection, type ReviewCategoryTaskRequest, type ReviewFindingPageRequest, type ReviewRunScopeRequest, type ReviewWorkspaceProjection, MAX_WRITING_MATERIALS } from '../../shared/protocol.js';
 import { AnalysisError, BaselineAnalysisStore, type AnalysisPreparationResult, type ProgressReader, type ResendPlan } from '../analysis/baseline-analysis-store.js';
@@ -335,7 +335,7 @@ export function reviewRunRequest(host: ReviewOperationsHost,
   };
 }
 
-export function previewReviewRun(host: ReviewOperationsHost, input: import('../../shared/runtime-execution-config.js').ReviewExecutionLaunchInput,
+export function previewReviewRun(host: ReviewOperationsHost, input: import('../../shared/runtime-execution-config.js').ReviewExecutionLaunchInput & SwitchedLaunch,
   launchPolicy: LaunchPolicyProjection, bookTitle: string): import('../../shared/runtime-execution-config.js').TaskLaunchPreviewProjection {
   return host.reviewCall(() => {
     host.requireRelaunchSource(input.bookId, input.relaunchOf, true);
@@ -352,7 +352,7 @@ export function previewReviewRun(host: ReviewOperationsHost, input: import('../.
   });
 }
 
-export function launchReviewRun(host: ReviewOperationsHost, input: import('../../shared/protocol.js').ServiceOperationMap['launchReviewRun']['input'], launchPolicy: LaunchPolicyProjection,
+export function launchReviewRun(host: ReviewOperationsHost, input: import('../../shared/protocol.js').ServiceOperationMap['launchReviewRun']['input'] & SwitchedLaunch, launchPolicy: LaunchPolicyProjection,
   startWhen: 'now' | 'when-online' = 'now'): { projection: ReviewWorkspaceProjection; repeated: boolean } {
   try {
     const { clientCommandId, executionConfig = {}, ...request } = input;
@@ -370,7 +370,8 @@ export function launchReviewRun(host: ReviewOperationsHost, input: import('../..
           input.capturedProcedure ?? null, input.materialIds ?? [], null, null, input.seriesId ?? null, input.localCheck, input.decisionId, input.procedureDefinition ?? null);
         const run = host.reviewRuns.launch(planned, snapshotId, choice.binding, {
           ...(input.evidenceAssuranceLevel === undefined ? {} : { evidenceAssuranceLevel: input.evidenceAssuranceLevel }),
-          ...(input.planEdits === undefined ? {} : { planEdits: input.planEdits }), startWhen: input.startWhen ?? startWhen });
+          ...(input.planEdits === undefined ? {} : { planEdits: input.planEdits }), ...(input.nativeWebSwitch === undefined ? {} : { nativeWebSwitch: input.nativeWebSwitch }),
+          startWhen: input.startWhen ?? startWhen });
         return { runId: run.reviewRunId, manuscript: run.manuscript };
       });
     return { projection: { ...host.reviewRuns.workspace(input.bookId, launched.runId), ...(launched.notice === undefined ? {} : { launchNotice: launched.notice }) }, repeated: launched.repeated };

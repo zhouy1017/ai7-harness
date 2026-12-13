@@ -8,7 +8,7 @@ import { canonicalJson, requireAnalysis, sha256Hex } from './analysis/canonical.
 import { MAX_FRAME_BYTES } from '../shared/protocol.js';
 import type { BookTasksProjection, FrozenSeriesScope, ReviewWorkspaceProjection, TaskIntentDraftsProjection } from '../shared/protocol.js';
 
-import { researchDecisionLine } from '../shared/research-status.js';
+import { researchDecisionLine, researchModelChannelLabel } from '../shared/research-status.js';
 import { SEARCH_BACKENDS } from './provider/search-backends.js';
 import { materialSettledReason, taskMaterialReferenceLine, type TaskMaterialReading } from './task-material-references.js';
 
@@ -395,6 +395,12 @@ export function groupedCount(value: number): string {
 
 function roleLabel(role: string): string {
   return ROLE_LABELS[role] ?? role;
+}
+
+/** The frozen search source by name: a saved service, or the search the model brings itself. */
+function webSearchLabel(backend: import('../shared/protocol.js').FrozenWebToolsBackend): string {
+  return SEARCH_BACKENDS.find((entry) => entry.id === backend.backendId)?.displayName ??
+    (backend.selectionSource === 'model-channel' ? `${researchModelChannelLabel(backend)} 自带搜索` : backend.backendId);
 }
 
 function providerLabel(providerId: string): string {
@@ -1077,7 +1083,7 @@ export function baselineAnalysisPlan(input: {
     participation: { during: boundary !== null && boundary.participation.expected ? boundary.participation.statement : NO_PARTICIPATION, after: null },
     service: {
       role: roleLabel(provider.role),
-      provider: providerLabel(live ? route.kind : remote.providerId) + (provider.webToolsBackend === undefined ? '' : ` · 联网检索 · ${SEARCH_BACKENDS.find((entry) => entry.id === provider.webToolsBackend!.backendId)?.displayName ?? provider.webToolsBackend.backendId}`),
+      provider: providerLabel(live ? route.kind : remote.providerId) + (provider.webToolsBackend === undefined ? '' : ` · 联网检索 · ${webSearchLabel(provider.webToolsBackend)}`),
       decision: researchDecisionLine(live
         ? liveDecision(remote.providerProcessing)
         : route.kind === 'none'
@@ -1329,7 +1335,7 @@ export function initialEvaluationPlan(input: {
     participation: { during: boundary !== null && boundary.participation.expected ? boundary.participation.statement : NO_PARTICIPATION, after: '在「评估」中从 AI7 初评开始新的一版，再按你的判断定分' },
     service: {
       role: roleLabel(provider.role),
-      provider: providerLabel(live ? route.kind : remote.providerId) + (provider.webToolsBackend === undefined ? '' : ` · 联网检索 · ${SEARCH_BACKENDS.find((entry) => entry.id === provider.webToolsBackend!.backendId)?.displayName ?? provider.webToolsBackend.backendId}`),
+      provider: providerLabel(live ? route.kind : remote.providerId) + (provider.webToolsBackend === undefined ? '' : ` · 联网检索 · ${webSearchLabel(provider.webToolsBackend)}`),
       decision: researchDecisionLine(live
         ? liveDecision(remote.providerProcessing)
         : route.kind === 'none'
@@ -1489,7 +1495,7 @@ export function readersReportPlan(input: {
     participation: { during: boundary !== null && boundary.participation.expected ? boundary.participation.statement : NO_PARTICIPATION, after: '在「评估」中打开草稿，在稿件编辑面上修改，保存为版本后可导出为 DOCX' },
     service: {
       role: roleLabel(provider.role),
-      provider: providerLabel(live ? route.kind : remote.providerId) + (provider.webToolsBackend === undefined ? '' : ` · 联网检索 · ${SEARCH_BACKENDS.find((entry) => entry.id === provider.webToolsBackend!.backendId)?.displayName ?? provider.webToolsBackend.backendId}`),
+      provider: providerLabel(live ? route.kind : remote.providerId) + (provider.webToolsBackend === undefined ? '' : ` · 联网检索 · ${webSearchLabel(provider.webToolsBackend)}`),
       decision: researchDecisionLine(live
         ? liveDecision(remote.providerProcessing)
         : route.kind === 'none'
@@ -1780,7 +1786,7 @@ export function writingPlan(input: {
     },
     service: {
       role: roleLabel(provider.role),
-      provider: providerLabel(live ? route.kind : remote.providerId) + (provider.webToolsBackend === undefined ? '' : ` · 联网检索 · ${SEARCH_BACKENDS.find((entry) => entry.id === provider.webToolsBackend!.backendId)?.displayName ?? provider.webToolsBackend.backendId}`),
+      provider: providerLabel(live ? route.kind : remote.providerId) + (provider.webToolsBackend === undefined ? '' : ` · 联网检索 · ${webSearchLabel(provider.webToolsBackend)}`),
       decision: researchDecisionLine(live
         ? liveDecision(remote.providerProcessing)
         : route.kind === 'none'
@@ -1948,7 +1954,7 @@ export function evaluationRewritePlan(input: {
     participation: { during: boundary !== null && boundary.participation.expected ? boundary.participation.statement : NO_PARTICIPATION, after: '在「评估」中对照新旧报告，决定采用还是放弃' },
     service: {
       role: roleLabel(provider.role),
-      provider: providerLabel(live ? route.kind : remote.providerId) + (provider.webToolsBackend === undefined ? '' : ` · 联网检索 · ${SEARCH_BACKENDS.find((entry) => entry.id === provider.webToolsBackend!.backendId)?.displayName ?? provider.webToolsBackend.backendId}`),
+      provider: providerLabel(live ? route.kind : remote.providerId) + (provider.webToolsBackend === undefined ? '' : ` · 联网检索 · ${webSearchLabel(provider.webToolsBackend)}`),
       decision: researchDecisionLine(live
         ? liveDecision(remote.providerProcessing)
         : route.kind === 'none'
@@ -2620,7 +2626,7 @@ export function reviewRunPlan(input: {
   const needsModelConnection = routes.some((kind) => MODEL_SERVICE_ROUTES.some((remote) => remote === kind));
   const webSearchLabels = [...new Set(tasks.flatMap((category) => {
     const frozen = category.task!.components['web-tools-backend'] as import('../shared/protocol.js').FrozenWebToolsBackend | undefined;
-    return frozen === undefined ? [] : [SEARCH_BACKENDS.find((entry) => entry.id === frozen.backendId)?.displayName ?? frozen.backendId];
+    return frozen === undefined ? [] : [webSearchLabel(frozen)];
   }))];
   const start: TaskPlanStartProjection = facts.state !== 'prepared' || facts.authorizedAt !== null
     ? startedBar(needsModelConnection)

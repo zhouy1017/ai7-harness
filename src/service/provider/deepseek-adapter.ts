@@ -6,7 +6,7 @@ import { DISCOVERED_EFFORT_LEVELS, DISCOVERED_THINKING_MODES, validModelServiceM
   type DiscoveredEffortLevel, type DiscoveredModel, type DiscoveredModelReasoningEvidence } from '../../shared/protocol/model-service.js';
 import { AGENT_WORKSPACE_PROMPT_CONTRACT, AGENT_WORKSPACE_PROMPT_CONTRACT_DIGEST, AGENT_WORKSPACE_RETRIEVAL_PROMPT_CONTRACT, AGENT_WORKSPACE_RETRIEVAL_PROMPT_CONTRACT_DIGEST, DIALOGUE_PROMPT_CONTRACT, DIALOGUE_PROMPT_CONTRACT_DIGEST, DIALOGUE_RETRIEVAL_PROMPT_CONTRACT, DIALOGUE_RETRIEVAL_PROMPT_CONTRACT_DIGEST, parseDialogueMessage } from '../dialogue/contract.js';
 import { GLOBAL_AGENT_PROMPT_CONTRACT, GLOBAL_AGENT_PROMPT_CONTRACT_DIGEST } from '../dialogue/global-agent-session.js';
-import { AI7_FAILURE_CODES, retryBackoffMs, type DshFailureCodes } from './classification.js';
+import { AI7_FAILURE_CODES, isRetrySafeFailure, retryBackoffMs, type DshFailureCodes } from './classification.js';
 import type { CredentialBroker, CredentialSlotBinding } from './credential-broker.js';
 import {
   DEEPSEEK_ROUTE,
@@ -639,8 +639,23 @@ export interface DeepSeekAdapterDependencies extends Pick<import('../../shared/r
    * to `tickets`. `false`, or no such owner, leaves the turn unfinished under `NATIVE_WEB_TURN_PAUSED`.
    */
   readonly continueNativeWeb?: (payload: AssembledModelPayload) => boolean | Promise<boolean>;
+  /** The one retry of a native ability that failed inside an answered turn (ADR 0110 §3). Absent, an answer stands as it came. */
+  readonly retryNativeWeb?: NativeWebRetry;
   /** The execution owner's pause/cancel signal; combined with the harness signal and request deadline. */
   readonly signal?: AbortSignal;
+}
+
+/**
+ * The owner of a failed native ability's one retry. The answer that reported the failure is finished work: it is kept until the
+ * retry has brought something better, so a retry that fails as well costs the turn nothing it already had.
+ */
+export interface NativeWebRetry {
+  /** The payload of the retry for which a ticket is ready, or `null` when nothing failed, nothing is left to retry, or nothing may be sent. */
+  readonly next: (payload: AssembledModelPayload) => AssembledModelPayload | null;
+  /** The same for a request the provider refused whole, in a way that is safe to send again: its tools brought nothing at all. */
+  readonly afterRefusal: (payload: AssembledModelPayload) => AssembledModelPayload | null;
+  /** The retry is back: whether its answer takes the place of the kept one. */
+  readonly replaces: (answered: boolean) => boolean;
 }
 
 /** Two requests of one turn, added field by field; `null` only when neither reported any usage. */
@@ -750,21 +765,39 @@ export class DeepSeekOpenAiCompatibleAdapter implements LlmAdapter {
 
   /**
    * One turn. A request without the provider's own web tools is one request, streamed as it arrives. With them, a turn the
-   * provider pauses is continued only as often as `continueNativeWeb` obtains a decision, and reaches the caller once, whole.
+   * provider pauses is continued only as often as `continueNativeWeb` obtains a decision, and an answer whose own search or
+   * reading failed is asked for once more when `retryNativeWeb` obtains one. The turn reaches the caller once, whole.
    */
   async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     const nativeWeb = this.#deps.nativeWeb?.(options) ?? null;
     if (nativeWeb === null) { yield* this.#request(options, null); return; }
     let request = options;
     let earlier: ModelUsage | null = null;
+    let kept: { readonly chunks: StreamChunk[]; readonly result: CanonicalModelResult | null; readonly reading: NativeWebReading | null } | null = null;
     for (;;) {
-      const chunks: StreamChunk[] = [];
+      let chunks: StreamChunk[] = [];
       for await (const chunk of this.#request(request, nativeWeb)) chunks.push(chunk);
       const usage: ModelUsage | null = this.#lastUsage = addUsage(earlier, this.#lastUsage);
       const next = this.#continuation;
       if (next !== null && options.signal?.aborted !== true && this.#deps.signal?.aborted !== true && await this.#deps.continueNativeWeb?.(next) === true) {
         earlier = usage;
         request = next as unknown as GenerateOptions;
+        continue;
+      }
+      const retry = this.#deps.retryNativeWeb;
+      const whole = (kind: 'answer' | 'tool-calls'): boolean => this.#lastResult?.kind === kind && !('truncated' in this.#lastResult && this.#lastResult.truncated === true);
+      if (kept !== null) {
+        if (!retry!.replaces(whole('answer') || whole('tool-calls'))) ({ chunks, result: this.#lastResult, reading: this.#lastNativeWeb } = kept);
+        kept = null;
+      }
+      // An answer that asks for a function goes on by itself: the next request of its loop still carries the native tools.
+      const end = chunks.at(-1);
+      const refused = !this.#lastRequestNotSent && end?.type === 'finish' && end.reason.kind === 'error' && isRetrySafeFailure(end.reason.failure);
+      const again = retry === undefined ? null : whole('answer') ? retry.next(options) : refused ? retry.afterRefusal(options) : null;
+      if (again !== null) {
+        kept = { chunks, result: this.#lastResult, reading: this.#lastNativeWeb };
+        earlier = usage;
+        request = again as unknown as GenerateOptions;
         continue;
       }
       if (request === options) { yield* chunks; return; }
