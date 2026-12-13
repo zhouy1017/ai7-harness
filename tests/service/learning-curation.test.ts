@@ -278,8 +278,8 @@ describe('enabled learning curation through real Task/Run, DSH and final gate', 
 });
 
 describe.each([
-  ['v38', 'abe106ba3788e99ac83d9058776dceb640f5be49'],
-  ['v39', '8c53298114851800f94f094a0d16cf11841ce8b1'],
+  ['v38', '7bea0e75d2c5de10484f0b0c0f981c051628b662'],
+  ['v39', '87b8ec58e50c583757a0dc9f125749fd064add1b'],
 ] as const)('a learning authorization given under the earlier policy (%s)', (version, revision) => {
   async function authorizedEarlier(authorize: () => void): Promise<void> {
     // Only the historical service may initialize the root that records the earlier authorization.

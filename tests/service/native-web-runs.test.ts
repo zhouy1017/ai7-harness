@@ -321,7 +321,7 @@ it('runs a plan authorized under v38 exactly as it was frozen, with the search s
   route = 'deepseek-open-platform';
   roots = await createServiceTestRoots('ai7-native-web-');
   await requireExactSample1(roots.codeRoot);
-  const earlier = await legacyFixtureService(roots.dataRoot, roots.codeRoot, 'abe106ba3788e99ac83d9058776dceb640f5be49');
+  const earlier = await legacyFixtureService(roots.dataRoot, roots.codeRoot, '7bea0e75d2c5de10484f0b0c0f981c051628b662');
   store = await earlier.EditorialStore.open(roots.dataRoot, earlier.checkout) as unknown as EditorialStore;
   ({ bookId } = await importSample1Book(store, roots.codeRoot, 'sample1 模型自带联网'));
   await pinEditorialWorkspaceProfileRevision2(store, bookId);
