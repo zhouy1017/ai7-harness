@@ -18,14 +18,17 @@ import { inflateSync } from 'node:zlib';
 const STAGE = '__suggestionsSynthetic';
 const SHIPPED = '__suggestionsShipped';
 const HOSTNAME = 'www.example.com';
-const GROUNDS = { light: [255, 255, 255], dark: [31, 31, 31] };
+// The stand-in's opaque grounds, unlike any surface of the application: a place left clear in the picture shows the strip's own
+// frame through it, as the main process's transparent picture does everywhere, and the two cannot be mistaken for each other.
+const GROUNDS = { light: [255, 236, 179], dark: [10, 30, 90] };
 const CHIPS = [[194, 24, 91], [21, 101, 192], [46, 125, 50]];
 /** The field and link colours of the main process's own synthetic example. */
 const FIELD = { ground: [0, 0, 255], link: [255, 0, 0] };
 // A box is [x, y, width, height] in CSS pixels; a negative x is counted from the picture's right edge. `width: null` is the asked
-// width, and `beyond` makes the picture that much wider than was asked, whatever the window.
+// width, and `beyond` makes the picture that much wider than was asked, whatever the window. `clear` is left transparent: it lies
+// off every link, every focus ring and every other place the checks read.
 const LAYOUTS = {
-  chips: { width: null, height: 76, links: [[0, '合成建议甲', [12, 10, 120, 28]], [2, '合成建议乙', [144, 10, 160, 28], [12, 42, 90, 28]], [5, '合成建议丙', [-132, 42, 120, 28]]] },
+  chips: { width: null, height: 76, clear: [112, 46, 24, 20], links: [[0, '合成建议甲', [12, 10, 120, 28]], [2, '合成建议乙', [144, 10, 160, 28], [12, 42, 90, 28]], [5, '合成建议丙', [-132, 42, 120, 28]]] },
   // One link at (24, 14), 100 × 40, in a 300 × 60 field at (4, 4): the picture the main process's synthetic surface measures.
   field: { width: 400, height: 68, field: [4, 4, 300, 60], links: [[0, '合成甲', [24, 14, 100, 40]]] },
   wide: { width: null, beyond: 900, height: 44, links: [] },
@@ -49,7 +52,7 @@ const KEYS = {
 /** One layout for one asked width: what the stand-in answers and what the checks expect. The page gets this function by its text. */
 function laid(layout, asked) {
   const width = (layout.width ?? asked) + (layout.beyond ?? 0);
-  return { width, height: layout.height, field: layout.field ?? null, links: layout.links.map(([link, label, ...boxes]) => ({ link, label,
+  return { width, height: layout.height, field: layout.field ?? null, clear: layout.clear ?? null, links: layout.links.map(([link, label, ...boxes]) => ({ link, label,
     boxes: boxes.map(([x, y, wide, high]) => ({ x: x < 0 ? width + x : x, y, width: wide, height: high })) })) };
 }
 
@@ -105,6 +108,7 @@ function installStage({ stage, shipped, layouts, bookId, runA, runB, digest, hos
     pen.fillStyle = paint(ground); pen.fillRect(0, 0, picture.width, picture.height);
     if (picture.field !== null) { pen.fillStyle = paint(field.ground); pen.fillRect(...picture.field); }
     picture.links.forEach((entry, at) => { pen.fillStyle = paint(picture.field !== null ? field.link : chips[at]); for (const box of entry.boxes) pen.fillRect(box.x, box.y, box.width, box.height); });
+    if (picture.clear !== null) pen.clearRect(...picture.clear);
     const blob = await new Promise((done) => canvas.toBlob(done, 'image/png'));
     return new Uint8Array(await blob.arrayBuffer());
   }
@@ -258,10 +262,18 @@ export async function checkSuggestionsStrip({ renderer, waitFor, requireJourney 
     const scale = image.width / (right - left);
     return (x, y) => image.at(Math.round((picture.x + x - left) * scale), Math.round((picture.y + y - top) * scale));
   }
-  /** Every link's every box shows that link's colour, and the place between the first two shows the ground. */
-  async function chipsPainted(strip, ground) {
-    const colour = await painted(strip), picture = laid(LAYOUTS.chips, strip.picture.width);
-    return picture.links.every((entry, at) => entry.boxes.every((box) => near(colour(box.x + box.width / 2, box.y + box.height / 2), CHIPS[at]))) && near(colour(138, 24), ground);
+  /**
+   * Every link's every box shows that link's colour and the place between the first two shows the picture's own ground. The
+   * place the picture leaves clear shows the strip's frame instead — the surface of the appearance shown, unless the frame's
+   * ground is `fixed` by forced colours — and never the picture's ground.
+   */
+  async function chipsPainted(strip, ground, fixed = null) {
+    const colour = await painted(strip), picture = laid(LAYOUTS.chips, strip.picture.width), [x, y, wide, high] = picture.clear;
+    const frame = await page(`(() => { const probe = document.createElement('i'); probe.style.backgroundColor = 'var(--surface)'; S.root.append(probe); const surface = getComputedStyle(probe).backgroundColor; probe.remove();
+      return { surface, ground: getComputedStyle(S.strip(${A}, 1).querySelector('.native-web-strip-scroll')).backgroundColor }; })()`);
+    const through = colour(x + wide / 2, y + high / 2);
+    return picture.links.every((entry, at) => entry.boxes.every((box) => near(colour(box.x + box.width / 2, box.y + box.height / 2), CHIPS[at]))) && near(colour(138, 24), ground) &&
+      frame.ground === (fixed ?? frame.surface) && near(through, rgb(frame.ground)) && !near(through, ground);
   }
   /** The picture stands at its own size, the image fills it unscaled, and one button lies exactly over each link's first box. */
   function faithful(strip, layout, scale = sharpness) {
@@ -317,7 +329,8 @@ export async function checkSuggestionsStrip({ renderer, waitFor, requireJourney 
     requireJourney(placed.before && placed.closed && placed.inFold === 0 && placed.state === 'recorded' && same(placed.steps, ['1', '3']) && placed.lead === LEAD && same(placed.missing, [['missing', MISSING]]) &&
       placed.foreign === 0 && placed.wide === before.wide, 'suggestions-synthetic-beside-closed-fold', placed);
     requireJourney(faithful(first, LAYOUTS.chips) && faithful(example, LAYOUTS.field), 'suggestions-synthetic-own-size-and-links', { first: first.picture, example: example.picture });
-    // What is painted is what the buttons lie over: each link's colour under its boxes, the main process's example likewise.
+    // What is painted is what the buttons lie over: each link's colour under its boxes, the main process's example likewise;
+    // where the picture is clear the strip's own frame shows, in 默认 here and in 深色, 素玉 and forced colours below.
     requireJourney(await chipsPainted(first, GROUNDS.light), 'suggestions-synthetic-painted-under-links');
     const exampleColour = await painted(example);
     requireJourney(near(exampleColour(74, 34), FIELD.link) && near(exampleColour(250, 34), FIELD.ground) && near(exampleColour(350, 34), GROUNDS.light), 'suggestions-synthetic-example-painted');
@@ -414,7 +427,7 @@ export async function checkSuggestionsStrip({ renderer, waitFor, requireJourney 
       return { active: S.active(), edge: style.borderTopColor === system('ButtonText') && style.borderTopStyle === 'solid', ring: style.outlineStyle === 'solid' && style.outlineColor === system('Highlight'), highlight: system('Highlight'), ground: frame.backgroundColor }; })()`);
     const inForced = await read(A, 1);
     const forcedColour = await painted(inForced);
-    requireJourney(same(forced.active, [runA, '1', '2', true]) && forced.edge && forced.ring && forced.ground === 'rgb(255, 255, 255)' && await chipsPainted(inForced, GROUNDS.light) &&
+    requireJourney(same(forced.active, [runA, '1', '2', true]) && forced.edge && forced.ring && forced.ground === 'rgb(255, 255, 255)' && await chipsPainted(inForced, GROUNDS.light, 'rgb(255, 255, 255)') &&
       near(forcedColour(chips.links[1].boxes[0].x - 2.5, 24), rgb(forced.highlight)), 'suggestions-synthetic-forced-colours-keep-picture', forced);
     await renderer.send('Emulation.setEmulatedMedia', { features: [] });
     await waitFor(renderer, `!matchMedia('(forced-colors: active)').matches`, 'suggestions-synthetic-forced-colours-off');
