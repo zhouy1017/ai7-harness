@@ -432,6 +432,51 @@ describe('Google’s Search Suggestions', () => {
     expect(node.textContent).not.toMatch(/<|tracker\.example\.net|合成建议|google\.com/u);
     expect(node.querySelectorAll('script, style, a, iframe, img, form')).toHaveLength(0);
   });
+
+  // The main process, stood in for: it never answers here, so no picture is drawn and nothing is opened.
+  const drawing = () => ({ renderSearchSuggestions: vi.fn(() => new Promise<never>(() => undefined)), openSourceInBrowser: vi.fn(async () => undefined) });
+  const DIGEST = 'c'.repeat(64);
+  const strips = (root: MiniElement) => root.querySelectorAll('.native-web-suggestions-item').map((item) =>
+    [item.querySelector('.native-web-suggestions-place')!.textContent, item.querySelector('.native-web-strip')!.dataset['nativeWebStep']]);
+
+  it('hands one strip a step out to stand beside the result, by the step’s place in the report, and says nothing of it twice', () => {
+    const steps = [step({ sources: [PAGE] }), step({ unitOrdinal: 3, searchSuggestions: { state: 'provided' } }),
+      step({ unitOrdinal: 4, searchSuggestions: { state: 'missing' } }), step({ unitOrdinal: 5, step: 'search', searchSuggestions: { state: 'provided' } })];
+    const { node, view } = mount(report({ steps }), { page: { bookId: BOOK, reportDigest: DIGEST }, suggestions: drawing() });
+    const beside = view.suggestions as unknown as MiniElement;
+    expect(node.contains(beside)).toBe(false);
+    expect(strips(beside)).toEqual([['正文第 3 部分', '1'], ['正文第 5 部分 · 单独搜索', '3']]);
+    // Under the fold only the step whose suggestions never came says so.
+    expect(node.querySelectorAll('[data-native-web-suggestions]').map((line) => [line.parentElement!.dataset['nativeWebStep'], line.dataset['nativeWebSuggestions']])).toEqual([['2', 'missing']]);
+    expect(node.querySelectorAll('.native-web-strip')).toHaveLength(0);
+  });
+
+  it('asks for no picture on a page that holds no Book, and says in words that none is shown', () => {
+    const api = drawing();
+    const { node, view } = mount(report({ steps: [step({ searchSuggestions: { state: 'provided' } })] }), { suggestions: api });
+    expect(view.suggestions).toBeNull();
+    expect(node.querySelector('[data-native-web-suggestions="not-shown"]')!.textContent).toBe('这部分回答依据了 Google 搜索。Google 随回答提供了搜索建议，这里没有显示它们。');
+    expect(api.renderSearchSuggestions).not.toHaveBeenCalled();
+  });
+
+  it('stands the strips of a Run in the open before its closed fold, and keeps each step’s place when a later page is joined', async () => {
+    const stub = switching([], async () => ({ outcome: 'stale' }));
+    const read = (steps: Step[], pages: { firstStep: number; nextStep: number | null }): NativeWebSwitchProjection => ({ bookId: BOOK, runRecordId: `run-${run}`, offers: [],
+      report: { runRecordId: `run-${run}`, reportDigest: DIGEST, ...pages, nativeWeb: { ...report(), unverified: [], steps } } });
+    stub.inspectNativeWebSwitch.mockResolvedValueOnce(read([step({ searchSuggestions: { state: 'provided' } }), step({ unitOrdinal: 3 })], { firstStep: 0, nextStep: 2 }));
+    const node = nativeWebRunNotice({ bookId: BOOK, runRecordId: `run-${run}`, reads: new Map(), switching: stub, suggestions: drawing() }) as unknown as MiniElement;
+    miniDocument.body.append(node);
+    await flush();
+    const fold = node.querySelector('details.native-web-run-details')!;
+    const first = node.querySelector('.native-web-strip')!;
+    expect([node.children.map((child) => child.className), fold.open, fold.contains(first)]).toEqual([['native-web-suggestions-block', 'native-web-run-details'], false, false]);
+    stub.inspectNativeWebSwitch.mockResolvedValueOnce(read([step({ unitOrdinal: 4, searchSuggestions: { state: 'provided' } })], { firstStep: 2, nextStep: null }));
+    node.querySelector('[data-native-web-action="later-steps"]')!.click(); await flush();
+    expect(node.querySelectorAll('.native-web-suggestions-block')).toHaveLength(1);
+    expect(strips(node)).toEqual([['正文第 2 部分', '0'], ['正文第 4 部分', '2']]);
+    // The first page's strip is the one already standing, not a second one.
+    expect(node.querySelector('.native-web-strip')).toBe(first);
+  });
 });
 
 describe('the developer layer', () => {

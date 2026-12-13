@@ -12,6 +12,7 @@ import type {
   RunReportNativeWebProjection,
 } from '../shared/protocol/native-web.js';
 import { sourceLinkControls, type SourceLinkApi } from './source-link.js';
+import { forgetNativeWebSuggestions, nativeWebSuggestionsBlock, windowSuggestionsApi, type NativeWebSuggestionsApi } from './native-web-suggestions.js';
 import { technicalDisclosure } from './technical-layer.js';
 import {
   NATIVE_WEB_HEADING,
@@ -69,6 +70,12 @@ export interface NativeWebReportOptions {
   /** The steps come from the service page by page: every step in hand is listed, and `more` reads the next page; `null` at the end. */
   readonly pages?: { readonly more: (() => void) | null };
   readonly api?: SourceLinkApi;
+  /** The calls Google's search suggestions are drawn and opened through: the window's own unless given; `null` draws none. */
+  readonly suggestions?: NativeWebSuggestionsApi | null;
+  /** The part of the page this report is drawn into again and again: a strip standing in it is kept, one standing elsewhere is left there. */
+  readonly home?: HTMLElement;
+  /** Which of the page's places this is, where one screen shows the same Run in more than one: each keeps its own strips. */
+  readonly slot?: string | undefined;
 }
 
 const STEPS_PER_PAGE = 30;
@@ -113,7 +120,7 @@ function sourceItem(source: NativeWebSourceRecord, ranges: ReadonlyArray<{ reado
   return item;
 }
 
-function stepItem(step: NativeWebReportOptions['report']['steps'][number], stepIndex: number, options: NativeWebReportOptions): HTMLElement {
+function stepItem(step: NativeWebReportOptions['report']['steps'][number], stepIndex: number, options: NativeWebReportOptions, suggestionsBeside: boolean): HTMLElement {
   const item = el('li', 'native-web-step');
   item.dataset['nativeWebStep'] = String(stepIndex);
   if (step.unitOrdinal !== null) item.dataset['unitOrdinal'] = String(step.unitOrdinal);
@@ -140,9 +147,10 @@ function stepItem(step: NativeWebReportOptions['report']['steps'][number], stepI
     }
     item.append(list);
   }
-  // Google's Search Suggestions are third-party markup: it is never read, parsed or put in the page here. Only whether the
-  // provider sent it is said.
-  if (step.searchSuggestions !== null) {
+  // Google's Search Suggestions are third-party markup: it is never read, parsed or put in the page here. Where the window can
+  // show them they stand once, in the open beside the result, and nothing is said of them again here; elsewhere only whether
+  // the provider sent them is said.
+  if (step.searchSuggestions !== null && !(suggestionsBeside && step.searchSuggestions.state === 'provided')) {
     const state = step.searchSuggestions.state === 'provided' ? 'not-shown' : 'missing';
     const line = el('p', 'field-note native-web-suggestions', state === 'missing' ? NATIVE_WEB_SUGGESTIONS_MISSING : NATIVE_WEB_SUGGESTIONS_NOT_SHOWN);
     line.dataset['nativeWebSuggestions'] = state;
@@ -157,7 +165,12 @@ function worthListing(step: NativeWebReportOptions['report']['steps'][number]): 
     ABILITIES.some((name) => step.states[name] !== undefined && step.states[name] !== 'worked');
 }
 
-export function nativeWebReport(options: NativeWebReportOptions): { readonly node: HTMLElement; readonly unverified: HTMLElement | null; opened(): void } {
+/**
+ * `suggestions` is Google's search suggestions for the steps in hand, one strip a step. It belongs in the open beside the
+ * result the Run produced, outside this section and any fold around it: the caller places it. `null` when no step came with
+ * any, or when this page cannot show them and each step says so itself.
+ */
+export function nativeWebReport(options: NativeWebReportOptions): { readonly node: HTMLElement; readonly unverified: HTMLElement | null; readonly suggestions: HTMLElement | null; opened(): void } {
   const { report, runRecordId, switching } = options;
   const section = el('section', 'native-web-report');
   section.dataset['nativeWebReport'] = runRecordId;
@@ -194,6 +207,13 @@ export function nativeWebReport(options: NativeWebReportOptions): { readonly nod
   const charges = nativeChargesLine(report);
   if (charges !== null) section.append(el('p', 'native-web-charges', charges));
 
+  // A step is named by its place in the sealed report, so a strip stays the same step's however many pages were joined on.
+  const { page } = options;
+  const provided = page === undefined ? [] : report.steps.flatMap((step, index) => step.searchSuggestions?.state !== 'provided' ? []
+    : [{ identity: { bookId: page.bookId, runRecordId, reportDigest: page.reportDigest, step: index }, place: nativeStepPlace(step) }]);
+  const drawing = provided.length === 0 ? null : options.suggestions === undefined ? windowSuggestionsApi() : options.suggestions;
+  const beside = drawing === null ? null : nativeWebSuggestionsBlock(provided, drawing, { home: options.home, slot: options.slot });
+
   const steps = report.steps.map((step, index) => ({ step, index })).filter(({ step }) => worthListing(step));
   if (steps.length > 0) {
     section.append(el('p', 'native-web-steps-heading', NATIVE_WEB_STEPS_HEADING));
@@ -206,7 +226,7 @@ export function nativeWebReport(options: NativeWebReportOptions): { readonly nod
     more.dataset['nativeWebAction'] = 'more-steps';
     const perPage = options.pages === undefined ? STEPS_PER_PAGE : steps.length;
     const page = (): void => {
-      for (const { step, index } of steps.slice(shown, shown + perPage)) list.append(stepItem(step, index, options));
+      for (const { step, index } of steps.slice(shown, shown + perPage)) list.append(stepItem(step, index, options, drawing !== null));
       shown = Math.min(steps.length, shown + perPage);
       list.dataset['nativeWebStepsShown'] = String(shown);
       more.textContent = `再看 ${Math.min(STEPS_PER_PAGE, steps.length - shown)} 条（还有 ${steps.length - shown} 条）`;
@@ -323,7 +343,7 @@ export function nativeWebReport(options: NativeWebReportOptions): { readonly nod
 
   let read = options.offers !== undefined;
   if (switchArea !== null && options.offers !== undefined) drawOffers(switchArea, options.offers, null);
-  return { node: section, unverified, opened: () => {
+  return { node: section, unverified, suggestions: beside, opened: () => {
     if (read || switchArea === null) return;
     read = true;
     void readOffers(switchArea, null);
@@ -363,12 +383,13 @@ export interface NativeWebRunNoticeOptions {
   /** Called when the Run's record is in hand or changed, so findings already drawn can be marked. */
   readonly onRecord?: () => void;
   readonly api?: SourceLinkApi;
+  readonly suggestions?: NativeWebSuggestionsApi | null;
 }
 
 /**
- * One Run's web record on a surface that holds no Run Report (a review category): 未能联网核实 and what the editor may switch
- * stand in the open, the rest under a fold. It draws nothing for a Run that recorded no web use, and nothing from an answer
- * that is not this Book's and this Run's.
+ * One Run's web record on a surface that holds no Run Report (a review category): 未能联网核实, what the editor may switch and
+ * Google's search suggestions stand in the open, the rest under a fold. It draws nothing for a Run that recorded no web use,
+ * and nothing from an answer that is not this Book's and this Run's.
  */
 export function nativeWebRunNotice(options: NativeWebRunNoticeOptions): HTMLElement {
   const { bookId, runRecordId, reads } = options;
@@ -420,14 +441,15 @@ export function nativeWebRunNotice(options: NativeWebRunNoticeOptions): HTMLElem
       }, () => { draw(answer); });
     };
     const view = nativeWebReport({ runRecordId, report: record.nativeWeb, switching, offers: answer.offers, page: { bookId, reportDigest: record.reportDigest },
-      apart: true, pages: { more }, ...(options.api === undefined ? {} : { api: options.api }) });
+      apart: true, home: node, pages: { more }, ...(options.api === undefined ? {} : { api: options.api }), ...(options.suggestions === undefined ? {} : { suggestions: options.suggestions }) });
     const fold = el('details', 'native-web-run-details');
     // The fold stays as the editor left it however often the workspace draws this Run again.
     fold.open = reads.get(runRecordId)?.open ?? false;
     fold.addEventListener('toggle', () => { const kept = reads.get(runRecordId); if (kept !== undefined) kept.open = fold.open; });
     fold.append(el('summary', undefined, NATIVE_WEB_HEADING), view.node);
     const named = options.label === undefined ? [] : [el('p', 'native-web-run-label', options.label)];
-    if (view.unverified === null) show('recorded', ...named, fold); else show('unverified', ...named, view.unverified, fold);
+    const beside = view.suggestions === null ? [] : [view.suggestions];
+    if (view.unverified === null) show('recorded', ...named, ...beside, fold); else show('unverified', ...named, view.unverified, ...beside, fold);
   };
   function load(kept: NativeWebRunKept): void {
     show('reading');
@@ -478,6 +500,8 @@ export interface NativeWebNotices {
 }
 
 export function createNativeWebNotices(options: NativeWebNoticesOptions): NativeWebNotices {
+  // A new opening draws its search suggestions again before any of them can be pressed.
+  forgetNativeWebSuggestions();
   const reads: NativeWebReads = new Map();
   const none: ReadonlySet<string> = new Set();
   return {
