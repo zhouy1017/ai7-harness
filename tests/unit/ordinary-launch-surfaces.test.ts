@@ -22,6 +22,9 @@ import { finalizeAsJ11, runInitialEvaluationToEnd } from '../support/readers-rep
 import { CUSTOM_DIMENSION_TITLE, CUSTOM_DIMENSION_TEMPLATE } from '../support/custom-analysis.js';
 import { WRITING_REQUEST } from '../support/writing-task.js';
 import { installMiniDom, miniDocument } from '../support/mini-dom.js';
+import { createGitHubSkillReader } from '../../src/service/skill-github/reader.js';
+import { FakeGitHub } from '../support/fake-github.js';
+import { serveSkillLibrary } from '../support/skill-library-bridge.js';
 
 vi.mock('../../src/renderer/task-panel.js', () => ({ mountTaskPanel: () => ({ element: document.createElement('div'), stop: vi.fn() }), mountTaskComposer: () => ({ element: document.createElement('div'), stop: vi.fn() }) }));
 vi.mock('../../src/renderer/dialogue.js', () => ({ mountDialogue: () => ({ element: document.createElement('div'), stop: vi.fn() }) }));
@@ -162,6 +165,8 @@ async function ordinaryRedo() {
       driveLaunchedLedgerRun(capture.owner, launched); return launched;
     }),
     previewTaskLaunch: async () => { throw new Error('no preview'); },
+    // The store's own Skill library through the shipped handler and parser (Issue #1772); it reads only a synthetic repository in memory.
+    skillLibrary: await serveSkillLibrary(() => store.skillLibrary),
     inspectTaskOverview: async () => ({ groups: [] }),
     getPreferences: async () => ({ values: preferenceDefaults() }),
     getModelServiceSettings: async () => {
@@ -211,6 +216,41 @@ it('lets an ordinary baseline 重新开始… open on its stopped ceiling, chang
     // The drawer then shows the new Task, started.
     await vi.waitFor(() => expect(view.root.dataset['taskPlanRef']).not.toBe(view.ref));
     expect(view.root.dataset['taskPlanStart']).toBe('started');
+  } finally { await view.close(); }
+}, 60_000);
+
+it('offers the Skills this Book has enabled now on an ordinary baseline 重新开始…, and the new Run is sent the one the editor names (Issue #1772 K6)', async () => {
+  const view = await ordinaryRedo();
+  const one = (selector: string) => { const found = miniDocument.querySelector(selector); expect(found, selector).not.toBeNull(); return found!; };
+  try {
+    // Installed and enabled for this Book only after the stopped Task ran: that Task never named it, and nothing of its choice exists to carry.
+    view.store.skillLibrary.connect(createGitHubSkillReader(new FakeGitHub({ 'plain/SKILL.md': '---\nname: plain\ndescription: Synthetic plain.\n---\n\n合成方法甲：先看主语。\n' })));
+    const found = await view.api.skillLibrary<'github-find'>({ action: 'github-find', workId: randomUUID(), address: { repository: 'Synthetic/Skills', directory: 'plain' } });
+    if (found.status !== 'found') throw Error(found.status);
+    const shown = await view.api.skillLibrary<'github-preview'>({ action: 'github-preview', workId: randomUUID(), findId: found.findId, directories: ['plain'] });
+    if (shown.status !== 'previewed') throw Error(shown.status);
+    const { previewId, reviewDigest } = shown.previews[0]!;
+    const installed = await view.api.skillLibrary<'github-install'>({ action: 'github-install', workId: randomUUID(), items: [{ previewId, reviewDigest, use: { mode: 'manual', scope: { kind: 'books', bookIds: [view.bookId] }, acceptedOmissions: [] } }] });
+    if (installed.status !== 'installed') throw Error(installed.status);
+    const { skillId } = installed.items[0]!;
+    const recipe = view.store.inspectTaskPlan({ bookId: view.bookId, kind: 'baseline-analysis', ref: view.ref }).relaunch!;
+    await vi.waitFor(() => expect(one('[data-task-drawer-control="redo"]').disabled).toBe(false)); one('[data-task-drawer-control="redo"]').click();
+    await vi.waitFor(() => expect(one('[data-task-skills]').dataset['taskSkills']).toBe('ready'));
+    await vi.waitFor(() => expect(one('[data-task-drawer-control="launch"]').disabled).toBe(false));
+    const select = one(`[data-task-skill-choice="${skillId}"]`);
+    expect(select.querySelectorAll('option').map(option => option.value)).toEqual(['', 'use']);
+    select.value = 'use'; select.dispatchEvent({ type: 'change', bubbles: true });
+    const before = view.capture.wireRequests.length;
+    one('[data-task-drawer-control="launch"]').click();
+    await vi.waitFor(() => expect(view.capture.wireRequests.length).toBeGreaterThan(before));
+    const input = view.api.launchBaselineAnalysis.mock.calls[0]![0];
+    expect(input.skills).toEqual({ requestedSkillIds: [skillId], excludedSkillIds: [] });
+    expect(input).toMatchObject({ relaunchOf: recipe.input.relaunchOf, redoOf: (recipe.input as { redoOf?: string }).redoOf });
+    const frame = { id: randomUUID(), op: 'launchBaselineAnalysis', input: { ...input, bookId: view.bookId } };
+    expect(decodeRequest(new TextEncoder().encode(JSON.stringify(frame)))).toEqual(frame);
+    // The new Run's own request carries the Skill; the stopped Task's requests never did.
+    expect(JSON.stringify(view.capture.wireRequests.slice(0, before))).not.toContain('合成方法甲');
+    expect(JSON.stringify(view.capture.wireRequests.slice(before))).toContain('合成方法甲');
   } finally { await view.close(); }
 }, 60_000);
 

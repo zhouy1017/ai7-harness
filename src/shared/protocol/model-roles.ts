@@ -40,6 +40,8 @@ export const MODEL_ROLE_OF_TASK_KIND: Readonly<Record<string, ModelRoleId>> = {
   'editorial-dialogue': 'foreground-flash',
   'global-agent-dialogue': 'foreground-flash',
   'global-agent-scoped-dialogue': 'foreground-flash',
+  'skill-writing': 'foreground-flash',
+  'skill-label-translation': 'foreground-flash',
   'editorial-polish': 'foreground-flash',
   'scoped-edit': 'foreground-flash',
   'conflict-regenerate': 'foreground-flash',

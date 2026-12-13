@@ -33,6 +33,7 @@ import {
 } from './import-retention.js';
 import { IMPORTED_EXEMPLAR_SCHEMA_SQL, IMPORTED_EXEMPLAR_TRIGGER_SQL } from './imported-exemplars.js';
 import { IMPORTED_MARK_SCHEMA_SQL } from './imported-marks.js';
+import { SKILL_AUTHORING_SQL } from './skill-authoring-schema.js';
 import { IMPORTED_SKILL_EXECUTION_SCHEMA_SQL, IMPORTED_SKILL_EXECUTION_TRIGGER_SQL, IMPORTED_SKILL_SCHEMA_SQL, IMPORTED_SKILL_TRIGGER_SQL, IMPORTED_SKILL_UPDATE_SCHEMA_SQL, IMPORTED_SKILL_UPDATE_TRIGGER_SQL } from './imported-skill-schema.js';
 import { INLINE_EDITOR_REVISION_SCHEMA_SQL } from './inline-editor-revisions.js';
 import { LEARNING_ELIGIBILITY_SCHEMA_SQL, LEARNING_ELIGIBILITY_TRIGGER_SQL } from './learning-eligibility.js';
@@ -99,8 +100,8 @@ import { WRITING_TASK_SCHEMA_SQL, WRITING_TASK_TRIGGER_SQL } from './writing-tas
  * `BASELINE_SCHEMA_REVISION`, and writes the small step that brings a 117 store to it; `requireBaselineSchema` then checks the
  * whole list, so the step and the list can never disagree. The converter uses the unchanged revision-117 shape.
  */
-export const BASELINE_SCHEMA_REVISION = 119;
-export type BaselineSchemaRevision = 117 | 118 | typeof BASELINE_SCHEMA_REVISION;
+export const BASELINE_SCHEMA_REVISION = 120;
+export type BaselineSchemaRevision = 117 | 118 | 119 | typeof BASELINE_SCHEMA_REVISION;
 
 type Definitions = Readonly<Record<string, string>>;
 
@@ -168,6 +169,7 @@ const REVISION_118: ReadonlyArray<Definitions> = [
 const additions = [
   { revision: 118, definitions: REVISION_118 },
   { revision: 119, definitions: [IMPORTED_SKILL_EXECUTION_SCHEMA_SQL, IMPORTED_SKILL_EXECUTION_TRIGGER_SQL] },
+  { revision: 120, definitions: [SKILL_AUTHORING_SQL] },
 ] as const;
 
 export function isBaselineRevision(revision: number | null): revision is BaselineSchemaRevision {

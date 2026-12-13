@@ -371,6 +371,8 @@ export function launchReviewRun(host: ReviewOperationsHost, input: import('../..
         const run = host.reviewRuns.launch(planned, snapshotId, choice.binding, {
           ...(input.evidenceAssuranceLevel === undefined ? {} : { evidenceAssuranceLevel: input.evidenceAssuranceLevel }),
           ...(input.planEdits === undefined ? {} : { planEdits: input.planEdits }), ...(input.nativeWebSwitch === undefined ? {} : { nativeWebSwitch: input.nativeWebSwitch }),
+          // Check every category before a switch starts, even when only the previous Run named Skills.
+          ...(input.skills === undefined && input.nativeWebSwitch === undefined ? {} : { skills: input.skills ?? { requestedSkillIds: [], excludedSkillIds: [] } }),
           startWhen: input.startWhen ?? startWhen });
         return { runId: run.reviewRunId, manuscript: run.manuscript };
       });

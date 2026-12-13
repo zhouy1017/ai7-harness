@@ -1,4 +1,5 @@
 import { StandardTableLibrary, type StandardTableFormatter } from './standard-tables/library.js';
+import { SkillLibrary } from './skill-library/library.js';
 import { ReviewGuidelineFormatting, type EditorialStoreGuidelineFormatter } from './review-guideline-formatting.js';
 import { repeatTaskRequest, redoTaskRequest, withTaskRelaunch, requireTaskRelaunchSource, type TaskRelaunchHost } from './task-relaunch.js';
 import * as importEditingOperations from './import-editing-operations.js';
@@ -2610,7 +2611,7 @@ export class EditorialStore {
       const ledger = this.#baselineAnalysis.forkForLaunch(context.execution);
       const task = {
       phase: 'start', bookId: input.bookId, goal: input.goal, update: input.update ?? null, redoOf: input.redoOf ?? null, reconfirm: false, launchPolicy, launchStartWhen: context.startWhen ?? 'now' } as const;
-      return launchedTaskPlan(context)(ledger, task).projection!;
+      return launchedTaskPlan(input.skills === undefined ? context : { ...context, skills: input.skills })(ledger, task).projection!;
     }, startWhen, preview);
   }
 
@@ -5250,6 +5251,9 @@ export class EditorialStore {
     };
   }
 
+  /** The Skill library and the installation from GitHub (Issue #1772). */
+  readonly skillLibrary = new SkillLibrary(capturedProcedureOperations.skillLibraryHost(this.#capturedProcedureHost, () => this.#baselineAnalysis.launch, () => this.#editorialLearningHost));
+
   inspectCapturedProcedures(): CapturedProceduresProjection {
     return capturedProcedureOperations.inspectCapturedProcedures(this.#capturedProcedureHost);
   }
@@ -5266,13 +5270,9 @@ export class EditorialStore {
     return capturedProcedureOperations.checkImportedSkillUpdate(this.#capturedProcedureHost, input);
   }
 
-  inspectImportedSkillUpdate(candidateId: string): ImportedSkillUpdateCandidateProjection {
-    return capturedProcedureOperations.inspectImportedSkillUpdate(this.#capturedProcedureHost, candidateId);
-  }
+  inspectImportedSkillUpdate(candidateId: string): ImportedSkillUpdateCandidateProjection { return capturedProcedureOperations.inspectImportedSkillUpdate(this.#capturedProcedureHost, candidateId); }
 
-  adoptImportedSkillUpdate(input: { candidateId: string; reviewDigest: string; acceptItems: readonly string[]; upstreamPaths: readonly string[] }): ImportedSkillUpdateCandidateProjection {
-    return capturedProcedureOperations.adoptImportedSkillUpdate(this.#capturedProcedureHost, input);
-  }
+  adoptImportedSkillUpdate(input: { candidateId: string; reviewDigest: string; acceptItems: readonly string[]; upstreamPaths: readonly string[] }): ImportedSkillUpdateCandidateProjection { return capturedProcedureOperations.adoptImportedSkillUpdate(this.#capturedProcedureHost, input); }
 
   dismissImportedSkillUpdate(candidateId: string): ImportedSkillUpdateCandidateProjection {
     return capturedProcedureOperations.dismissImportedSkillUpdate(this.#capturedProcedureHost, candidateId);

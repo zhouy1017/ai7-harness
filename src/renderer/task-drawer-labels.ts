@@ -16,7 +16,7 @@ import type {
   UnconfirmedStageId,
 } from '../shared/protocol.js';
 import { OFFLINE_START_LATER } from '../shared/offline-wording.js';
-import { modelEffortWords } from './model-effort-labels.js';
+import { modelEffortWords } from './model-effort-labels.js'; import { taskSkillUsageLines } from './task-skill-usage-labels.js';
 import { RUN_BUDGET_CEILING_PATTERN } from '../shared/protocol.js';
 import { RUN_LIVENESS_STAGE_LABELS, attemptStateLabel, elapsedLabel, localInstantLabel, runStepIsStale } from './plan-preview-labels.js';
 import type { ReviewPill } from './review-labels.js';
@@ -1300,8 +1300,8 @@ export interface TaskStatusLines {
   readonly ceiling: string | null;
   /** `模型 名称@思考强度`, the level in the editor's word (developer mode: the record's own level name). */
   readonly model: string | null;
-  /** Whether 查看结果 has a result to open: the Task ended and formed one. */
-  readonly resultReady: boolean;
+  /** Whether 查看结果 has a result to open: the Task ended and formed one. `sent`: the Skills an ended Task's records say were sent (#1772). */
+  readonly resultReady: boolean; readonly sent?: readonly string[] | null;
 }
 
 /** The one sentence of a Task that ended: what it formed when its row says, otherwise only that it ended. */
@@ -1350,7 +1350,7 @@ export function taskStatusLines(plan: TaskPlanProjection, facts: TaskStatusFacts
   const ended = taskStatusEnded(plan);
   return {
     progress, sentence: taskStatusSentence(plan, facts), stale: null, line: work, ceiling: ended ? null : ceiling, model,
-    resultReady: ended && facts.outcome?.kind === 'result',
+    resultReady: ended && facts.outcome?.kind === 'result', sent: taskSkillUsageLines(plan.work?.finished?.skillUsage),
   };
 }
 

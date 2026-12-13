@@ -4,17 +4,15 @@ import type {
   ImportedSkillUpdateCheckProjection, ImportedSkillUpdateDisposition, ImportedSkillUpdateFileChange,
 } from '../shared/protocol.js';
 
-export const IMPORTED_SKILLS_HEADING = '外部 Skill';
-export const IMPORTED_SKILLS_NO_EXECUTOR = '外部 Skill 在此版本没有执行器，不参与工序推荐。';
-export const IMPORTED_SKILL_NO_AUTHORITY = '安装或启用不会发起任务，也不授予稿件访问、模型调用、密钥、联网、外部操作、后台分析或应用修改的权限。';
+/** What keeping or using a Skill never does (ADR 0045, ADR 0090 as amended for #1772): it is text handed to a task the editor starts. */
+export const IMPORTED_SKILL_NO_AUTHORITY = '保存或启用技能不会发起任务，也不增加稿件访问、模型调用、密钥、联网、外部操作、后台分析或应用修改的权限。';
 export function importedSkillIdentityLine(skill: Pick<ImportedSkillRevisionProjection, 'name' | 'sourceRevision' | 'ordinal' | 'stateLabel'>): string {
   return `${skill.name} · DSH Skill${technicalWords(` · 来源 ${skill.sourceRevision} · 本地修订 ${skill.ordinal}`)} · ${skill.stateLabel}`;
 }
 export function importedSkillCeilingLines(ceiling: ImportedSkillCeiling): string[] {
   return [
     `请求的能力：${ceiling.requestedCapabilities.length === 0 ? '未声明' : ceiling.requestedCapabilities.join('；')}`,
-    '此版本不提供执行器；Run 可读范围：无；模型服务：无；外部操作：无',
-    '密钥：无；联网：无；后台分析：无；应用修改：无',
+    '启用后只作为文字参考交给你开始的任务；不运行其中的脚本、命令或插件。',
     IMPORTED_SKILL_NO_AUTHORITY,
   ];
 }
@@ -22,8 +20,8 @@ export function importedSkillCeilingLines(ceiling: ImportedSkillCeiling): string
 // 外部 Skill 的更新 (Issue #89; ADR 0090 §3): a local file, an inert candidate, an explicit adoption.
 export const IMPORTED_SKILL_UPDATE_CHECK_LABEL = '检查更新（从文件）…';
 export const IMPORTED_SKILL_UPDATE_CHECK_DIRECTORY_LABEL = '从目录检查更新…';
-export const IMPORTED_SKILL_UPDATE_BOUNDARY = '检查更新只读取你选的本地文件或目录：不联网，不读取任何图书内容，不运行任何内容。保留后生成更新候选；只有你亲自采纳，或此 Skill 的自动采纳规则接受无冲突、校验通过、未扩权的更新，才生成新修订，不会安装或启用。';
-export const IMPORTED_SKILL_UPDATE_NOT_ENABLED = '采纳只生成一个待验证的新修订，不会安装或启用；启用仍要另行逐本图书确认。';
+export const IMPORTED_SKILL_UPDATE_BOUNDARY = '从文件检查更新只读取你选的本机文件或文件夹，不联网，不读取图书内容，不运行任何内容。读到的新版本先放在一旁，你采纳后才换版本；换版本后需要重新启用。';
+export const IMPORTED_SKILL_UPDATE_NOT_ENABLED = '采纳只是换到新版本，不会沿用原来的启用；换版本后请重新启用。';
 export const IMPORTED_SKILL_UPDATE_NONE = '还没有检查过更新。';
 export function importedSkillUpdateRelationLine(relation: ImportedSkillUpdateCheckProjection['relation']): string {
   return relation === 'newer' ? '这是一个新的版本：保留后生成一个更新，待处理。'
@@ -47,11 +45,18 @@ export function importedSkillUpdateCandidateLine(candidate: ImportedSkillUpdateC
   return `${candidate.incomingName}${technicalWords(` · 来源 ${candidate.incomingSourceRevision}`)} · ${IMPORTED_SKILL_UPDATE_DISPOSITION_LABELS[candidate.disposition]} · ${importedSkillUpdateStatusLine(candidate)}`;
 }
 export const IMPORTED_SKILL_UPDATE_ACCEPT_LABEL = '我已逐项查看并接受以上事项';
-export const IMPORTED_SKILL_UPDATE_UPSTREAM_LABEL = '以上游为准';
-export const IMPORTED_SKILL_UPDATE_CONFLICT_NOTE = '冲突的文件默认保留你本地的版本；勾选「以上游为准」才改用上游的。不会自动合并。';
+/**
+ * A change of authority as an editor reads it. The record of a file of this machine put in place of a GitHub source names both
+ * sources, the second a place on this machine: ordinary reading says what changed, in the words of the reviewed reading
+ * (`update-preview`), and the recorded line is the technical layer's.
+ */
+export function importedSkillAuthorityLine(recorded: string): string {
+  return recorded.startsWith('来源改变：') ? technicalWords(recorded, '来源改变：从 GitHub 改为本机文件') : recorded;
+}
+export const IMPORTED_SKILL_UPDATE_CONFLICT_NOTE = '冲突的文件不会自动合并，也不替你选：请逐个文件选定保留你现在的版本，还是改用新的来源。';
 
 export const IMPORTED_SKILL_RULE_HEADING = '自动采纳规则';
-export const IMPORTED_SKILL_RULE_SCOPE = '这条规则只管这一个外部 Skill。它只自动采纳无冲突、校验通过、未扩权的更新，其余仍回到你面前；它不会安装或启用任何东西。';
+export const IMPORTED_SKILL_RULE_SCOPE = '这条规则只管这一个技能。它只自动采纳无冲突、校验通过、未扩权的更新，其余仍回到你面前；它不会启用任何东西。';
 export const IMPORTED_SKILL_RULE_CREATE_LABEL = '创建自动采纳规则';
 export const IMPORTED_SKILL_RULE_REVOKE_LABEL = '撤销';
 export function importedSkillRuleActiveLine(since: string | null): string {
@@ -59,11 +64,19 @@ export function importedSkillRuleActiveLine(since: string | null): string {
 }
 export const IMPORTED_SKILL_RULE_INACTIVE = '没有生效的规则：每个更新都由你逐项审阅。';
 
-export const IMPORTED_SKILL_HISTORY_HEADING = '修订历史';
-export const IMPORTED_SKILL_HISTORY_NOT_RESTORED = '回到此版本只把它设为当前修订；不改写历史，也不恢复它之前的启用，需要时请重新启用。';
+export const IMPORTED_SKILL_HISTORY_HEADING = '版本历史';
+export const IMPORTED_SKILL_HISTORY_NOT_RESTORED = '回到此版本只把它设为当前版本；不改写历史，也不恢复它之前的启用，需要时请重新启用。';
+/** How a version was made, in the history's own words: the act that made it, never where the Skill came from. */
+const IMPORTED_SKILL_HISTORY_ORIGINS: Readonly<Record<ImportedSkillHistoryEntry['origin'], string>> = {
+  import: '导入', draft: '从草稿保存', adopt: '由你采纳', rule: '由更新规则采纳',
+};
+/** A version by its number alone, for where its history row is not at hand: how it was made is then left unsaid, never guessed. */
+export function importedSkillRevisionLine(revision: Pick<ImportedSkillHistoryEntry, 'ordinal' | 'sourceRevision' | 'stateLabel'>): string {
+  // The stored lifecycle word (待验证, 已安装…) is the import record's own and says nothing of use: the developer layer's alone.
+  return `第 ${revision.ordinal} 版${technicalWords(` · 来源 ${revision.sourceRevision} · ${revision.stateLabel}`)}`;
+}
 export function importedSkillHistoryLine(entry: ImportedSkillHistoryEntry): string {
-  const origin = entry.origin === 'rule' ? '由更新规则采纳' : entry.origin === 'adopt' ? '由你采纳' : '导入';
-  return `${technicalWords(`本地修订 ${entry.ordinal} · 来源 ${entry.sourceRevision} · `)}${entry.stateLabel} · ${origin}${entry.current ? ' · 当前' : ''}`;
+  return `${importedSkillRevisionLine(entry)} · ${IMPORTED_SKILL_HISTORY_ORIGINS[entry.origin]}${entry.current ? ' · 当前' : ''}`;
 }
 
 // The update card's own words: actions, headings, the status line each act answers, and the sentences built from a candidate.
@@ -87,18 +100,17 @@ export function importedSkillUpdateValidatorLine(state: ImportedSkillUpdateCandi
 export const IMPORTED_SKILL_UPDATE_STATUS = {
   disclosed: '已读取所选更新，尚未保留',
   keptOpen: '已保留更新，等你处理；没有改动任何现有修订',
-  keptAdopted: '已保留更新，并由更新规则采纳为新修订（尚未验证、未启用）',
+  keptAdopted: '已保留更新，并由更新规则采纳为新版本（需要重新启用）',
   discarded: '已放弃所选更新，没有保留任何内容',
-  adopted: '已采纳为新的待验证修订；没有安装或启用',
+  adopted: '已采纳为新版本；原来的启用不再沿用，请重新启用',
   dismissed: '已忽略这个更新；记录仍然保留',
   ruleCreated: '已创建自动采纳规则',
   ruleRevoked: '已撤销自动采纳规则；记录仍然保留',
-  rolledBack: '已回到所选修订；没有恢复它之前的启用',
+  rolledBack: '已回到所选版本；没有恢复它之前的启用',
 } as const;
-export const IMPORTED_SKILL_NOT_CURRENT_NOTE = '这不是当前修订：先在修订历史里「回到此版本」，才能继续验证、安装或启用。';
-export const IMPORTED_SKILL_REPAIR_NOTE = '这一修订保持可查看。修复后请用「检查更新（从文件）…」；若原包未声明 Skill 名称，请在原目录修复后重新导入。旧记录不改写。';
 export function importedSkillUpdateSourceLines(read: ImportedSkillAcquisitionProjection): string[] {
-  return [`来源：${read.sourcePath}`, `许可：${read.license ?? '未提供'}`, technicalWords(`内容 SHA-256 ${read.contentSha256}`)];
+  // Where the file lies on this machine is the developer layer's alone.
+  return [technicalWords(`来源：${read.sourcePath}`), `许可：${read.license ?? '未提供'}`, technicalWords(`内容 SHA-256 ${read.contentSha256}`)];
 }
 export function importedSkillUpdateSourceFileLine(file: ImportedSkillAcquisitionProjection['files'][number]): string {
   return `${file.path}${technicalWords(` · ${file.bytes} 字节 · SHA-256 ${file.sha256}`)}`;

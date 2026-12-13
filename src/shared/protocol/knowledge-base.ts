@@ -383,7 +383,8 @@ export interface ImportedSkillHistoryEntry {
   readonly previousRevisionId: string | null;
   readonly createdAt: string;
   readonly current: boolean;
-  readonly origin: 'import' | 'adopt' | 'rule';
+  /** How this version was made, never where the Skill came from: `draft` is one the editor saved from a draft — new, copied or edited. */
+  readonly origin: 'import' | 'adopt' | 'rule' | 'draft';
   /** Why the current revision is current; `null` on every other entry. */
   readonly selectedReason: ImportedSkillSelectionReason | null;
 }
