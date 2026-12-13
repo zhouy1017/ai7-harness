@@ -31,6 +31,7 @@ import type {
 } from './analysis-plan.js';
 import type { FrozenWebToolsBackend, ServiceJobProjection, ServiceOperationMap } from '../protocol.js';
 import type { FactualRunAssuranceProjection } from './factual-verification.js';
+import type { RunReportNativeWebProjection } from './native-web.js';
 
 // ---- J-04 covered baseline manuscript analysis (Issue #92) ----------------------------------------
 
@@ -402,6 +403,8 @@ export interface RunReportRecordProjection {
   /** The factual Run's frozen level and its disclosed offline-at-start downgrade, absent on predecessor reports. */
   factualAssurance?: FactualRunAssuranceProjection;
   webToolsBackend?: FrozenWebToolsBackend;
+  /** What the model's own web tools did (ADR 0110); absent when the plan uses none of them. */
+  nativeWeb?: RunReportNativeWebProjection;
   /** Editorial choices only; no question or answer content enters the Run Report. */
   modelClarifications?: ReadonlyArray<{ unitOrdinal: number; outcome: 'answered' | 'no-answer' | 'timed-out' | 'unanswered'; line: string }>;
   schema: 'ai7.analysis.run-report/1';

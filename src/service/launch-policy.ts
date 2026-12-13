@@ -295,13 +295,20 @@ export interface SearchFallbackTerms {
 /** Compatibility version fields describe the existing record format, never a selected policy. */
 export const ACTIVE_SET_VERSION = 'no-policy-lock' as const;
 export const DEVELOPER_LIVE_PROVIDER_PROCESSING_VERSION = 'v24' as const;
-export const ORDINARY_PRODUCTION_PROVIDER_PROCESSING_VERSION = 'v38' as const;
+export const ORDINARY_PRODUCTION_PROVIDER_PROCESSING_VERSION = 'v39' as const;
 
 export function searchFallbackTermsOf(projection: LaunchPolicyProjection | null | undefined): SearchFallbackTerms | null {
   return projection?.operationalScope === 'ordinary-production' ? structuredClone(defaults.searchFallback) as unknown as SearchFallbackTerms : null;
 }
 
 const NEW_FLASH_TASK_KINDS = new Set(Object.keys(STRUCTURED_FLASH_TASKS));
+
+/** One rule recipe without the model's own web tools: every earlier version, and every recording, states none. */
+function withoutNativeWeb<T extends object>(rule: T): T {
+  if (!('nativeWeb' in rule)) return rule;
+  const { nativeWeb: _nativeWeb, ...earlier } = rule;
+  return earlier as T;
+}
 
 interface UnderlyingBindings { pro: ConfiguredProviderBinding | null; flash: ConfiguredProviderBinding | null }
 
@@ -322,7 +329,7 @@ function recipes(scope: TrustedOperationalScope, binding: ConfiguredProviderBind
         const dialogue = kind === caseId && (kind === 'global-agent-dialogue' || kind === 'global-agent-scoped-dialogue');
         const factualRecheck = caseId === 'factual-recheck' && kind === caseId;
         if (!recordingOnly && !learning && !dialogue && !factualRecheck && !review) return [];
-        return [{ ...rule, ruleId: review ? 'recording-080-review' : rule.ruleId.replace('ordinary-production', 'recording-080'),
+        return [{ ...withoutNativeWeb(rule), ruleId: review ? 'recording-080-review' : rule.ruleId.replace('ordinary-production', 'recording-080'),
           taskKinds: [kind], ...(factualRecheck ? { platformTools: 1 } : {}),
           outboundDataCategories: recordingOnly || factualRecheck || review ? ['public-or-synthetic'] : rule.outboundDataCategories }];
       })];
@@ -354,10 +361,10 @@ export function resolveSourceCheckoutLaunchPolicySync(_codeRoot: string,
   const configured = !ci && admittedRules.length > 0;
   return {
     integrityState: 'verified', denialReason: null, operationalScope: requestedScope, activePolicySetVersion: ACTIVE_SET_VERSION,
-    selectedPolicyIdentity: { providerProcessingVersion: ci ? 'v1' : ordinary ? 'v38' : 'v24',
+    selectedPolicyIdentity: { providerProcessingVersion: ci ? 'v1' : ordinary ? ORDINARY_PRODUCTION_PROVIDER_PROCESSING_VERSION : 'v24',
       providerProcessingSha256: '0'.repeat(64), activePolicySetVersion: ACTIVE_SET_VERSION, activePolicySetSha256: '0'.repeat(64) },
     providerProcessing: {
-      version: ci ? 'v1' : ordinary ? 'v38' : 'v24', decision: ci ? 'deny' : 'eligible-only',
+      version: ci ? 'v1' : ordinary ? ORDINARY_PRODUCTION_PROVIDER_PROCESSING_VERSION : 'v24', decision: ci ? 'deny' : 'eligible-only',
       authorizedLiveTransmissionCount: ci ? 0 : 'bounded-by-run', liveTransmissionAllowed: configured,
       crossUnitReductionAllowed: !ci, assuranceSamplingAllowed: !ci, runReportReflectionAllowed: !ci, admittedRules,
       ...(ordinary ? { bindingState: configured ? 'configured' : 'setup-required',
@@ -387,11 +394,15 @@ export function readRetainedBoundAnalysisPolicySync(codeRoot: string, pin: impor
   binding: ConfiguredProviderBinding): LaunchPolicyProjection | null {
   if (pin.operationalScope !== 'ordinary-production') return null;
   const projection = resolveSourceCheckoutLaunchPolicySync(codeRoot, 'ordinary-production', binding);
-  if (pin.providerProcessingVersion !== 'v38' && pin.providerProcessingVersion !== 'v37') {
+  // The model's own web tools are v39's (#1771): a plan frozen under an earlier version never gains them.
+  if (pin.providerProcessingVersion !== 'v39') {
+    projection.providerProcessing = { ...projection.providerProcessing, admittedRules: projection.providerProcessing.admittedRules?.map(withoutNativeWeb) ?? [] };
+  }
+  if (!['v37', 'v38', 'v39'].includes(pin.providerProcessingVersion)) {
     projection.providerProcessing = { ...projection.providerProcessing, admittedRules: projection.providerProcessing.admittedRules?.filter(rule =>
       !rule.taskKinds.includes('review-finding-dialogue')) ?? [] };
   }
-  if (pin.providerProcessingVersion !== 'v38' && pin.providerProcessingVersion !== 'v37' && pin.providerProcessingVersion !== 'v36') {
+  if (!['v36', 'v37', 'v38', 'v39'].includes(pin.providerProcessingVersion)) {
     projection.providerProcessing = { ...projection.providerProcessing, admittedRules: projection.providerProcessing.admittedRules?.filter(rule =>
       !NEW_FLASH_TASK_KINDS.has(rule.taskKinds[0]!)) ?? [] };
   }

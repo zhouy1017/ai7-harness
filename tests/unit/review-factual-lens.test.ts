@@ -1544,3 +1544,69 @@ describe('the fact card decision row (#1683)', () => {
     expect(inspectEvidenceWorkspace).toHaveBeenCalledOnce();
   });
 });
+
+describe('a category Run’s own web tools on the review workspace (#1771)', () => {
+  const WEB_RUN = '55555555-5555-4555-8555-555555555551';
+  const STARTS = { task: 'review-run', categoryId: 'factual-review', scope: '全书', units: 1, reference: '不带参考', send: '发送全书正文', usage: '约 1 次模型调用' } as const;
+  function told(): ReviewWorkspaceProjection {
+    const page = workspace(RUN, 'settled');
+    page.run!.categories[0]!.nativeWebRunRecordId = WEB_RUN;
+    return page;
+  }
+  function record(findingId: string | null): Awaited<ReturnType<RendererApi['inspectNativeWebSwitch']>> {
+    return { bookId: BOOK, runRecordId: WEB_RUN, offers: [{ ability: 'search', to: { source: 'configured-backend', backendId: 'search-synthetic' }, starts: STARTS, digest: 'd'.repeat(64) }],
+      report: { runRecordId: WEB_RUN, reportDigest: 'a'.repeat(64), firstStep: 0, nextStep: null, nativeWeb: { route: 'synthetic-route', model: 'synthetic-model',
+        search: { source: 'model-native', state: 'failed' }, read: { source: 'this-computer', state: null }, charges: { searches: null, reads: null, basis: 'provider-reported' }, continuations: 0, steps: [],
+        unverified: [{ ability: 'search', reason: 'failed', retried: true, unitOrdinal: null, claimId: 'claim-synthetic', findingId }] } } };
+  }
+
+  it('says 未能联网核实 on the category and on the matching folded fact card from one read, and starts nothing by itself', async () => {
+    setTechnicalLayerVisible(false);
+    // Every read brings a changed page, so each refresh draws the workspace again.
+    let reads = 0;
+    const view = mount('settled', 1, null, false, () => { const page = told(); page.run!.usage = { requests: reads += 1, inputTokens: 0, outputTokens: 0 }; return page; });
+    const inspectNativeWebSwitch = vi.fn<RendererApi['inspectNativeWebSwitch']>().mockResolvedValue(record(result().findingId));
+    const switchFailedNativeWeb = vi.fn<RendererApi['switchFailedNativeWeb']>().mockResolvedValue({ outcome: 'started', task: { kind: 'review-run', ref: RUN } });
+    Object.assign(view.api, { inspectNativeWebSwitch, switchFailedNativeWeb });
+    await flush();
+    const notice = view.root.querySelector('.review-native-web [data-native-web-run]')!;
+    expect([notice.dataset['reviewCategory'], notice.dataset['nativeWebRun'], notice.dataset['nativeWebRead']]).toEqual(['factual-review', WEB_RUN, 'unverified']);
+    expect(notice.querySelector('.native-web-run-label')!.textContent).toBe('事实核查');
+    expect(notice.querySelector('details')!.open).toBe(false);
+    expect(notice.querySelector('[data-native-web-unverified] strong')!.textContent).toBe('未能联网核实');
+    // The claim's own card says it while folded; the Run was read once, for the category, and never per card.
+    const card = view.root.querySelector('article.fact-card')!;
+    expect(card.dataset['factCard']).toBe('collapsed');
+    expect(card.querySelector('.fact-card-head .review-web-unverified')!.textContent).toBe('未能联网核实');
+    view.surface.refresh(); await flush();
+    expect(reads).toBeGreaterThan(1);
+    expect(view.root.querySelectorAll('.review-web-unverified')).toHaveLength(1);
+    expect(inspectNativeWebSwitch.mock.calls).toEqual([[{ runRecordId: WEB_RUN }]]);
+    expect(switchFailedNativeWeb).not.toHaveBeenCalled();
+    expect(view.unexpected).not.toHaveBeenCalled();
+    // Only the editor's press starts the category again, and what it would start is said before the button.
+    const offer = view.root.querySelector('.native-web-switch-offer')!;
+    expect(offer.dataset['switchScope']).toBe('category');
+    expect(offer.children.map((child) => child.className).indexOf('native-web-switch-plan')).toBeLessThan(offer.children.map((child) => child.className).indexOf('button-row'));
+    offer.querySelector('[data-native-web-action="switch"]')!.click(); await flush();
+    expect(switchFailedNativeWeb).toHaveBeenCalledWith(expect.objectContaining({ runRecordId: WEB_RUN, ability: 'search', digest: 'd'.repeat(64) }));
+    expect(view.status).toHaveBeenCalledWith('已按你的决定新开任务。', 'success');
+    // The started switch dropped this opening's read: the redraw asks what may be offered now.
+    expect(inspectNativeWebSwitch).toHaveBeenCalledTimes(2);
+  });
+
+  it('marks no card for a part that checks no claim, and reads nothing for a category whose Run told of no web tool', async () => {
+    const view = mount('settled', 1, null, false, told);
+    const inspectNativeWebSwitch = vi.fn<RendererApi['inspectNativeWebSwitch']>().mockResolvedValue(record(null));
+    Object.assign(view.api, { inspectNativeWebSwitch });
+    await flush();
+    expect(view.root.querySelector('[data-native-web-run]')!.dataset['nativeWebRead']).toBe('unverified');
+    expect(view.root.querySelector('.review-web-unverified')).toBeNull();
+    const plain = mount('settled');
+    const never = vi.fn<RendererApi['inspectNativeWebSwitch']>();
+    Object.assign(plain.api, { inspectNativeWebSwitch: never });
+    await flush();
+    expect(plain.root.querySelector('.review-native-web')).toBeNull();
+    expect(never).not.toHaveBeenCalled();
+  });
+});

@@ -1,3 +1,4 @@
+import { readNativePageIdentity } from '../shared/native-source-link.js';
 import { standardTableInputs } from './standard-tables/schemas.js';
 import { isLearningFoundationOperation } from '../shared/protocol/learning.js';
 import { validBookFindingsFilters } from './book-findings.js';
@@ -1172,8 +1173,13 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
       if (!validUuid(input.bookId) || !validUuid(input.resultId) || !(input.sourcesAfter === null || isSafeInteger(input.sourcesAfter, 0))) throw new ProtocolError(tentativeId);
       break;
     }
-    // 在浏览器中打开 (Issue #1641): exactly one identity form — a result's source card, or a retained source — and nothing else.
+    // 在浏览器中打开 (Issue #1641): exactly one identity form — a result's source card, a retained source, or a page a sealed Run
+    // Report lists (Issue #1771) — and nothing else.
     case 'inspectSourceAddress': {
+      if (isRecord(value.input) && Object.hasOwn(value.input, 'reportDigest')) {
+        if (readNativePageIdentity(value.input) === null) throw new ProtocolError(tentativeId);
+        break;
+      }
       const byEvidence = isRecord(value.input) && Object.hasOwn(value.input, 'evidenceId');
       const input = requireInput(value.input, byEvidence ? ['bookId', 'evidenceId'] : ['bookId', 'resultId', 'cardId'], tentativeId);
       if (!validUuid(input.bookId) || !(byEvidence ? validUuid(input.evidenceId)
@@ -2146,6 +2152,18 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
       if (!validUuid(input.bookId) || !validUuid(input.reviewRunId) || !validUuid(input.clientCommandId) ||
           (input.executionConfig !== undefined && !validRuntimeExecutionConfig(input.executionConfig)) ||
           (input.rememberedChoice !== undefined && typeof input.rememberedChoice !== 'boolean')) throw new ProtocolError(tentativeId);
+      break;
+    }
+    case 'inspectNativeWebSwitch': {
+      const input = requireInputWithOptional(value.input, ['bookId', 'runRecordId'], ['fromStep'], tentativeId);
+      if (!validUuid(input.bookId) || !validUuid(input.runRecordId) ||
+          (input.fromStep !== undefined && !(Number.isSafeInteger(input.fromStep) && (input.fromStep as number) >= 0))) throw new ProtocolError(tentativeId);
+      break;
+    }
+    case 'switchFailedNativeWeb': {
+      const input = requireInput(value.input, ['bookId', 'runRecordId', 'ability', 'digest', 'clientCommandId'], tentativeId);
+      if (!validUuid(input.bookId) || !validUuid(input.runRecordId) || !validUuid(input.clientCommandId) || (input.ability !== 'search' && input.ability !== 'read') ||
+          !isBoundedString(input.digest, 64) || !HEX_DIGEST_PATTERN.test(input.digest)) throw new ProtocolError(tentativeId);
       break;
     }
     case 'continueReviewRun':

@@ -53,6 +53,8 @@ import {
 } from '../shared/protocol.js';
 import { findingResearchLines, readFindingResearch, readFindingSources, type FindingSourceEntry } from './research-evidence-labels.js';
 import { findingEvidenceList, findingRetainedSources } from './research-evidence.js';
+import { NATIVE_WEB_SWITCH, NATIVE_WEB_UNVERIFIED } from './native-web-labels.js';
+import { createNativeWebNotices } from './native-web-report.js';
 import { mountEvidenceWorkspace, type EvidenceWorkspaceSurface } from './evidence-workspace.js';
 import { FACT_SEVERITY_LABELS } from './evidence-workspace-labels.js';
 import { renderFactCard, renderFactLens as factLens } from './fact-card.js';
@@ -237,6 +239,8 @@ type ReviewApi = Partial<Pick<RendererApi, 'inspectBookSeries' | 'inspectHouseWo
   RendererApi,
   'getModelServiceSettings' | 'previewTaskLaunch' | 'launchReviewRun' | 'inspectReviewWorkspace' | 'prepareReviewRun' | 'continueReviewRun' | 'cancelReviewRun' | 'recordReviewFindingDisposition' | 'recordLearningReasonAsk' |
   'getTaskPlanPage' | 'searchReferableMaterials' |
+  // 模型自带的联网搜索与读取网页：一次运行的记录，以及编辑按下的改用 (Issue #1771).
+  'inspectNativeWebSwitch' | 'switchFailedNativeWeb' |
   'generateReviewReport' | 'generateReviewSynthesis' | 'applyChangeSuggestion' | 'applyChangeSuggestionBatch' | 'getManuscriptApplyOutcome' | 'inspectApplyReceipt' |
   'recordChangeSuggestionDecision' | 'updateEditorialMark' | 'getEditorialMarkCard' | 'reverseAppliedChangeSuggestion' |
   // 撤销本批应用 as the batch's editor step (Issue #1654).
@@ -723,6 +727,12 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
   let excludedPages = retained?.excludedPages ?? 1;
   let excludedOpen = retained?.excluded ?? false;
   let synthesisDisclosure: { runId: string; open: boolean } | null = null;
+  // What this opening has read of each category Run's own web tools (Issue #1771), for the one Review Run on screen. Nothing
+  // here starts a task; only the editor's press on an offer the service made does.
+  const nativeWeb = createNativeWebNotices({ bookId, api, openSearchSettings: options.openSearchSettings,
+    onStarted: () => { options.setStatus(NATIVE_WEB_SWITCH.started, 'success'); refresh(true); },
+    onRecord: () => { if (!destroyed && projection?.run != null && projection.run.reviewRunId === nativeWebRunId) markWebUnverified(projection.run); } });
+  let nativeWebRunId: string | null = null;
   // 生成统合总结 (Issue #1506): one chooser per Run across redraws, and the command a retry repeats until it is answered.
   let synthesisGenerate: { runId: string; row: HTMLElement } | null = null;
   let synthesisCommand: { runId: string; input: string; id: string } | null = null;
@@ -1509,6 +1519,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         section.append(synthesisGenerate.row);
       }
     }
+    const nativeWeb = renderNativeWeb(run);
+    if (nativeWeb !== null) section.append(nativeWeb);
     const leading = runHasResults(run);
     if (leading) section.append(renderResults(next, run));
     if (run.localCheck !== undefined) {
@@ -1722,6 +1734,37 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
   /** The choices a prepared Run was made from, for 返回修改. */
   function prefillOf(run: ReviewRunProjection): ReviewRunPrefill {
     return reviewRunPrefill(run, projection?.scopeOptions.chapters.chapters ?? []);
+  }
+
+  /** What each category's Run did with the model's own web tools (ADR 0110, Issue #1771), with 未能联网核实 in the open. */
+  function renderNativeWeb(run: ReviewRunProjection): HTMLElement | null {
+    // Another Review Run's reads and offers are never carried over.
+    if (nativeWebRunId !== run.reviewRunId) { nativeWeb.forget(); nativeWebRunId = run.reviewRunId; }
+    const section = el('section', 'review-native-web');
+    for (const category of run.categories) {
+      const notice = nativeWeb.notice(category.nativeWebRunRecordId, category.label);
+      if (notice === null) continue;
+      notice.dataset['reviewCategory'] = category.categoryId;
+      section.append(notice);
+    }
+    return section.childElementCount === 0 ? null : section;
+  }
+
+  /**
+   * 未能联网核实 for one factual result, when its claim stays so in its category's Run as far as this opening has read that
+   * Run. The Run's record names the result's own `findingId`, not the review finding's.
+   */
+  function webUnverifiedPill(run: ReviewRunProjection, findingId: string): HTMLElement | null {
+    return run.categories.some((category) => nativeWeb.unverifiedFindings(category.nativeWebRunRecordId).has(findingId))
+      ? el('span', 'state-term status-pill review-pill review-pill-attention review-web-unverified', NATIVE_WEB_UNVERIFIED) : null;
+  }
+
+  /** The fact cards already on screen when a Run's record arrives: each matching one says 未能联网核实 in its head, folded or open. */
+  function markWebUnverified(run: ReviewRunProjection): void {
+    for (const row of card?.querySelectorAll<HTMLElement>('li.fact-lens-row[data-fact-finding-id]') ?? []) {
+      const pill = row.querySelector('.review-web-unverified') !== null ? null : webUnverifiedPill(run, row.dataset['factFindingId']!);
+      if (pill !== null) row.querySelector('.fact-card-head')?.append(pill);
+    }
   }
 
   function progressList(run: ReviewRunProjection): HTMLElement {
@@ -1970,9 +2013,14 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       el('dt', undefined, '标记'), el('dd', 'technical-identity', finding.markId === null ? '无（原文已变）' : `${finding.markId} · ${finding.markStatus ?? '—'} · ${finding.anchorState}`),
       el('dt', undefined, '段落'), el('dd', 'technical-identity', `${finding.blockId} · 字素 ${finding.fromGrapheme}–${finding.toGrapheme}`)));
     const ignorable = finding !== undefined && finding.status === 'pending' && (finding.output === 'annotation' || finding.markId === null);
-    return renderFactCard({ result, finding, quote: reviewQuote(result.quote), workspace: fact.open.get(result.resultId), toggle: () => toggleFact(run, result, jump),
+    const row = renderFactCard({ result, finding, quote: reviewQuote(result.quote), workspace: fact.open.get(result.resultId), toggle: () => toggleFact(run, result, jump),
       actions, hooks: { lead, note, translation: (cardId) => translations.get(cardId) ?? null }, openIgnore: ignorable ? () => openIgnore(finding) : null,
       busy: () => working, hold: holdForWork, after });
+    // The claim's own card says it, folded or open, from the category's one read (Issue #1771).
+    row.dataset['factFindingId'] = result.findingId;
+    const unverified = webUnverifiedPill(run, result.findingId);
+    if (unverified !== null) row.querySelector('.fact-card-head')?.append(unverified);
+    return row;
   }
 
   function renderGroup(run: ReviewRunProjection, category: ReviewRunCategoryProjection, findings: ReadonlyArray<ReviewFindingProjection>): HTMLElement {

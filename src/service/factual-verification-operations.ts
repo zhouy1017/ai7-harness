@@ -3,6 +3,9 @@ import { SAMPLE1_PUBLIC_SAMPLEBOOK } from '../shared/public-samplebooks.js';
 import { CONFIGURED_DEVELOPMENT_CREDENTIAL_REFERENCES } from '../shared/provider-configuration.generated.js';
 import type { RetrievalSource } from './retrieval/index.js';
 import { randomUUID } from 'node:crypto';
+import { AnalysisError } from './analysis/canonical.js';
+import { nativePageAddress } from './analysis/native-web-source.js';
+import { evidenceServiceOf, freezeSearchPlan } from './analysis/native-web-plan.js';
 import { selectedPolicyIdentityOf, type ConfiguredProviderBinding } from './launch-policy.js';
 import { factualClaimVerificationInput } from './analysis/factual-claim-ledger.js';
 import { factualClaimVerificationPrompt } from './analysis/factual-claim-contract.js';
@@ -12,6 +15,7 @@ import { searchBackend, searchBackendConfigurationDigest } from './provider/sear
 import { DatabaseSync } from 'node:sqlite';
 import { StoreError, UUID_PATTERN, asNumber, asString, canonicalJson, requireStore, type SqlRow } from './store-records.js';
 import {
+  type AdmittedProviderRule,
   type CoverageManifestProjection,
   type ServiceOperationMap,
   CORRECTION_ASSURANCE_INCOMPLETE_LABEL,
@@ -138,6 +142,28 @@ export function recordResearchEvidence(host: FactualVerificationOperationsHost, 
   }));
 }
 
+/** What one check searches with: the model's own ability or the saved service, as every web task of its policy; `null` while neither is ready. */
+function recheckSearch(host: FactualVerificationOperationsHost, live: NonNullable<FactualVerificationOperationsHost['baselineAnalysis']['launch']['live']>,
+  admitted: AdmittedProviderRule, recording: boolean): Pick<FactualRecheckCandidate, 'search' | 'webAccess'> | null {
+  if (!recording) {
+    try {
+      const { webAccess, webToolsBackend, searchCredentialReference } = freezeSearchPlan(host.authority, {
+        model: { route: live.route, model: live.model, endpoint: live.endpoint, credentialReference: live.credentialReference, scope: 'ordinary-production' },
+        rule: admitted, taskKind: 'factual-recheck', fallbackTerms: null });
+      return { search: { ...webToolsBackend!, credentialReference: searchCredentialReference! }, ...(webAccess === undefined ? {} : { webAccess }) };
+    } catch (error) { if (error instanceof AnalysisError && error.code === 'SEARCH_CREDENTIAL_MISSING') return null; throw error; }
+  }
+  const search = host.getSearchBackendConnections().find((entry) => entry.selected && entry.credentialOperationState === 'ready' && entry.credentialReference !== null);
+  if (search === undefined) return null;
+  const { declaration } = searchBackend(search.backendId);
+  const searchRule = platformToolsFromProjection(admitted)?.websearch;
+  const credentialReference = (CONFIGURED_DEVELOPMENT_CREDENTIAL_REFERENCES as Readonly<Record<string, string>>)[declaration.credentialSlot];
+  if (credentialReference === undefined || searchRule === undefined || !('backends' in searchRule) || !searchRule.backends.some((candidate) =>
+    candidate.id === search.backendId && candidate.host === declaration.host && candidate.credentialSlot === declaration.credentialSlot)) return null;
+  return { search: { backendId: search.backendId, host: declaration.host!, selectedAt: search.selectedAt,
+    configurationDigest: searchBackendConfigurationDigest(search.backendId), credentialReference } };
+}
+
 export function internalFactualRecheckCandidate(host: FactualVerificationOperationsHost, enrollment: BackgroundAnalysisEnrollmentRecord, decisionId: string): FactualRecheckCandidate | null {
   const launch = host.baselineAnalysis.launch;
   const live = launch.live;
@@ -176,15 +202,8 @@ export function internalFactualRecheckCandidate(host: FactualVerificationOperati
     WHERE r.run_record_id = ? AND p.component = 'provider-resolution-plan'
     AND json_extract(p.canonical_json, '$.remoteBinding.providerProcessing.operationalScope') = 'developer-live'`)
     .get(selection.originalRunRecordId)) return null;
-  const search = host.getSearchBackendConnections().find((entry) => entry.selected && entry.credentialOperationState === 'ready' && entry.credentialReference !== null);
-  if (search === undefined) return null;
-  const backend = searchBackend(search.backendId);
-  const searchRule = platformToolsFromProjection(admitted)?.websearch;
-  const searchReference = recording
-    ? (CONFIGURED_DEVELOPMENT_CREDENTIAL_REFERENCES as Readonly<Record<string, string>>)[backend.declaration.credentialSlot]
-    : search.credentialReference!;
-  if (searchReference === undefined || recording && (searchRule === undefined || !('backends' in searchRule) || !searchRule.backends.some(candidate =>
-    candidate.id === search.backendId && candidate.host === backend.declaration.host && candidate.credentialSlot === backend.declaration.credentialSlot))) return null;
+  const web = recheckSearch(host, live, admitted, recording);
+  if (web === null) return null;
   const ledger = host.factualVerification.claims(selection.originalRunRecordId)!;
   const message = factualClaimVerificationInput(ledger, selection.claimId, rule.verificationContract.maximumMetadataUtf8Bytes);
   const prompt = factualClaimVerificationPrompt(selection.level);
@@ -193,8 +212,7 @@ export function internalFactualRecheckCandidate(host: FactualVerificationOperati
     onceKey: canonicalRecord({ enrollmentId: enrollment.enrollmentId, ledgerDigest: ledger.digest, claimId: selection.claimId, decisionId }).digest,
     selection, ledger, policy, binding: { route: live.route, endpoint: live.endpoint, model: live.model, credentialSlot: live.credentialSlot,
       credentialReference: live.credentialReference, ...(recording && live.reasoningEffort !== undefined ? { reasoningEffort: live.reasoningEffort } : {}) },
-    search: { backendId: search.backendId, host: backend.declaration.host!, selectedAt: search.selectedAt,
-      configurationDigest: searchBackendConfigurationDigest(search.backendId), credentialReference: searchReference },
+    ...web,
     procedure: pin, maximumTokens: enrollment.version.share.maxTotalTokens, message: message.message,
     prompt: prompt.systemPrompt, promptDigest: canonicalRecord(prompt).digest,
     limits: { model: rule.verificationContract.maximumModelRequestsPerSession, tool: rule.verificationContract.maximumPlatformToolRoundsPerSession,
@@ -230,7 +248,7 @@ export function factualRecheckCurrent(host: FactualVerificationOperationsHost, r
     const current = enrollment === null ? null : internalFactualRecheckCandidate(host, enrollment, run.selection.decisionId);
     return current !== null && current.enrollmentVersionId === run.enrollmentVersionId && current.onceKey === run.onceKey &&
       canonicalJson(current.selection) === canonicalJson(run.selection) && canonicalJson(current.binding) === canonicalJson(run.binding) &&
-      canonicalJson(current.policy) === canonicalJson(run.policy) && canonicalJson(current.search) === canonicalJson(run.search) && current.message === run.message;
+      canonicalJson(current.policy) === canonicalJson(run.policy) && canonicalJson(current.search) === canonicalJson(run.search) && canonicalJson(current.webAccess ?? null) === canonicalJson(run.webAccess ?? null) && current.message === run.message;
   } catch { return false; }
 }
 
@@ -239,7 +257,7 @@ export function publishFactualRecheck(host: FactualVerificationOperationsHost, r
     requireStore(host.factualRecheckCurrent(run) && round.result !== null, 'FACTUAL_RECHECK_STALE', '复核来源或决定已经变化，未发布结果。');
     const claim = host.factualVerification.claims(run.runRecordId)!.claims.find((entry) => entry.claimId === run.selection.claimId)!;
     host.researchEvidence.record({ bookId: run.selection.bookId, runRecordId: run.runRecordId,
-      unitOrdinal: claim.producers[0]!.sourceUnitOrdinal, backendId: run.search.backendId, unit: round.evidence });
+      unitOrdinal: claim.producers[0]!.sourceUnitOrdinal, backendId: evidenceServiceOf(run.search), unit: round.evidence });
     host.factualVerification.materializeRecheck(run, round.result!);
     host.factualReview.settleFactualRecheck(run, 'completed', usage);
   }));
@@ -477,8 +495,9 @@ export function inspectEvidenceWorkspace(host: FactualVerificationOperationsHost
   });
 }
 
-/** 在浏览器中打开 (Issue #1641): the recorded address of one source card or one retained source of this Book; a read. */
+/** 在浏览器中打开 (Issue #1641): the recorded address of one source card, one retained source or one page the model's own web tools listed; a read. */
 export function inspectSourceAddress(host: FactualVerificationOperationsHost, input: SourceIdentityInput): SourceAddressProjection {
+  if ('reportDigest' in input) return host.analysisCall(() => ({ sourceKind: 'web', address: nativePageAddress(host.authority, input) }));
   if ('evidenceId' in input) return host.evidenceCall(() => ({ sourceKind: 'web', address: host.researchEvidence.recordedAddress(input.bookId, input.evidenceId) }));
   return internalVerificationCall(host, () => host.factualVerification.sourceAddress(input.bookId, input.resultId, input.cardId));
 }

@@ -1,3 +1,4 @@
+import type { NativeWebPageIdentity } from '../native-source-link.js';
 import type { SalvagedModelResult } from './analysis.js';
 import type { ReviewCategoryUpdateProjection, ReviewCategoryUpdateControlsProjection } from './review-runs.js';
 import {
@@ -549,11 +550,13 @@ export interface InspectEvidenceWorkspaceInput {
 
 /**
  * 在浏览器中打开 (Issue #1641): a source named by its identity, never by an address — a source card of one factual
- * verification result, or one retained row of 来源与证据. The service answers what it recorded for it, refusing another Book's.
+ * verification result, one retained row of 来源与证据, or one page a sealed Run Report lists (Issue #1771). The service answers
+ * what it recorded for it, refusing another Book's.
  */
 export type SourceIdentityInput =
   | { bookId: string; resultId: string; cardId: string }
-  | { bookId: string; evidenceId: string };
+  | { bookId: string; evidenceId: string }
+  | NativeWebPageIdentity;
 
 /** The recorded address of one source and its kind; an in-Book source has none. */
 export type SourceAddressProjection =
@@ -691,6 +694,9 @@ export type ResearchEvidenceTranslation =
   }
   | { state: 'refused'; reason: string };
 
+/** Which search really ran: the model's own, or a saved search service. Recorded with the evidence, never read from today's settings. */
+export type ResearchSearchSource = 'model-native' | 'configured-backend';
+
 export interface ResearchEvidenceProjection {
   evidenceId: string;
   bookId: string;
@@ -699,6 +705,8 @@ export interface ResearchEvidenceProjection {
   /** The finding the source was retained for; `null` for a page the model fetched that no finding named. */
   findingId: string | null;
   backendId: string | null;
+  /** The search behind this source's unit; `null` when no search ran for it. */
+  searchSource: ResearchSearchSource | null;
   queryClass: ResearchEvidenceQueryClass;
   url: string;
   sourceTitle: string | null;
@@ -728,6 +736,8 @@ export interface ResearchEvidenceUnitProjection {
   runRecordId: string;
   unitOrdinal: number;
   backendId: string | null;
+  /** `null` when no search ran for the unit, whatever its plan allowed. */
+  searchSource: ResearchSearchSource | null;
   state: ResearchEvidenceUnitState;
   label: string;
   searchCalls: number;

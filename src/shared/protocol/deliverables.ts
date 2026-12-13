@@ -1,3 +1,4 @@
+import type { NativeWebRunReference } from './native-web.js';
 import type {
   MilestonePurposeKind,
 } from './series.js';
@@ -391,7 +392,8 @@ export interface UpdateProductionDocumentMetaInput {
   bookId: string; documentId: string; typeId?: string; finalized?: boolean; deleted?: boolean;
 }
 
-export interface ProductionDocumentProjection {
+/** Its web account is that of the writing result it began as; a document begun any other way has none. */
+export interface ProductionDocumentProjection extends NativeWebRunReference {
   preview?: string;
   characterCount?: number;
   updatedAt?: string;

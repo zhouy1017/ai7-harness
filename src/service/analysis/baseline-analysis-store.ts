@@ -59,11 +59,9 @@ import {
   FACTUAL_REVIEW_KIND,
   MODEL_SERVICE_CONNECTION_IDS,
   modelServiceChannelOf,
-  MODEL_SERVICE_ROUTE_BINDINGS,
   type EvidenceAssuranceLevel,
   type ProcedureDefinitionPin,
   type FrozenWebToolsBackend,
-  type FrozenWebToolsFallback,
   isResultSetPolicyPin,
   selectedPolicyIdentityOf,
   BASELINE_ANALYSIS_KIND,
@@ -111,10 +109,9 @@ import {
 
 import { factualReviewUnitResultOfRecordV2 } from './factual-review-contract-v2.js';
 import { platformToolsFromProjection } from '../provider/search-service.js';
-import { searchBackend, searchBackendConfigurationDigest } from '../provider/search-backends/index.js';
-import { SEARCH_BACKENDS } from '../provider/search-backends.js';
-import { CONFIGURED_DEVELOPMENT_CREDENTIAL_REFERENCES } from '../../shared/provider-configuration.generated.js';
-import { freezeSearchFallback, readSearchOverride } from '../provider/search-backend-settings.js';
+import type { WebAccessChoice } from '../provider/web-access.js';
+import { freezeSearchPlan, frozenWebFunctions, type FrozenSearchPlan } from './native-web-plan.js';
+import { readNativeWebReport, type TurnNativeWeb } from './native-web-record.js';
 import {
   STOCK_TYPOS_LEAF_FIXTURE,
   STOCK_TYPOS_LEAF_LOCAL_TOOLS,
@@ -472,7 +469,7 @@ export class BaselineAnalysisStore {
     const session = { sessionId: randomUUID(), runRecordId, stage: 'web-verification' as const, scopeId: candidate.selection.claimId,
       ledgerDigest: ledger.digest, sourceMessageDigest: sha256Hex(candidate.message), promptContractDigest: candidate.promptDigest, limits };
     const compositionDigest = describeComposition(candidate.binding.route, candidate.binding.model, candidate.promptDigest, {
-      version: 2, procedure: candidate.procedure, platformTools: true, localTools: false,
+      version: 2, procedure: candidate.procedure, platformTools: true, ...frozenWebFunctions(candidate.webAccess), localTools: false,
       researchDeclaration: { webSearch: true, searchEngine: 'user-selected-backend' } }).digest;
     const intent = canonicalRecord({ taskIntentId, bookId: candidate.selection.bookId, kind: 'factual-recheck',
       contractVersion: 'ai7.factual-claim-verification/1', mode: 'factual-recheck', goal: '核查编辑要求补充证据的一条冻结断言',
@@ -1558,7 +1555,7 @@ export class BaselineAnalysisStore {
 
   #selectedPlanMetadata(policy = this.#launch.policy): Pick<MaterialPlanInputsProjection, 'selectedPolicyIdentity' | 'localFixtureProfile'> {
     if (policy?.selectedPolicyIdentity === undefined) {
-      requireAnalysis(!['v21', 'v22', 'v23', 'v24', 'v25', 'v26'].includes(policy?.activePolicySetVersion ?? '') && !['v29', 'v30', 'v31', 'v32', 'v33', 'v34', 'v35', 'v36', 'v37', 'v38'].includes(policy?.providerProcessing.version ?? ''),
+      requireAnalysis(!['v21', 'v22', 'v23', 'v24', 'v25', 'v26'].includes(policy?.activePolicySetVersion ?? '') && !['v29', 'v30', 'v31', 'v32', 'v33', 'v34', 'v35', 'v36', 'v37', 'v38', 'v39'].includes(policy?.providerProcessing.version ?? ''),
         'ANALYSIS_POLICY_UNAVAILABLE', '当前计划缺少已选处理策略身份。');
       return {};
     }
@@ -2209,7 +2206,7 @@ export class BaselineAnalysisStore {
       requireAnalysis(row !== undefined, 'ANALYSIS_RECORD_INVALID', '任务计划记录图不完整。');
       const record = parseCanonicalJson(asString(row.canonical_json));
       requireAnalysis(isRecord(record), 'ANALYSIS_RECORD_INVALID', '任务计划记录图不完整。');
-      const { webToolsBackend: _backend, searchCredentialReference: _reference, webToolsFallback: _fallback, ...rest } = record as Record<string, unknown>;
+      const { webAccess: _access, webToolsBackend: _backend, searchCredentialReference: _reference, webToolsFallback: _fallback, ...rest } = record as Record<string, unknown>;
       const kept = tools ? rest : record;
       return canonicalJson(ceiling ? { ...kept, runBudgetCeiling: null } : kept);
     };
@@ -3159,9 +3156,9 @@ export class BaselineAnalysisStore {
     return ledger;
   }
 
-  withExecutionChoice(binding: import('../launch-policy.js').ConfiguredProviderBinding | null, policy: LaunchPolicyProjection): BaselineAnalysisStore {
+  withExecutionChoice(binding: import('../launch-policy.js').ConfiguredProviderBinding | null, policy: LaunchPolicyProjection, nativeWebSwitch?: LaunchBinding['nativeWebSwitch']): BaselineAnalysisStore {
     const route = allowedProductionBindingOf(binding);
-    return this.forkForLaunch({ ...this.#launch, policy, live: this.#launch.operationalScope === 'ordinary-production' && binding !== null && route !== null
+    return this.forkForLaunch({ ...this.#launch, policy, ...(nativeWebSwitch === undefined ? {} : { nativeWebSwitch }), live: this.#launch.operationalScope === 'ordinary-production' && binding !== null && route !== null
       ? { ...binding, route: route.route, credentialSlot: route.credentialSlot, scope: 'ordinary-production', runBudgetCeiling: 'unset' } : this.#launch.live });
   }
 
@@ -3405,6 +3402,7 @@ export class BaselineAnalysisStore {
     // Search is not part of the model material-input comparison; reusing that Task would silently send to its old backend.
     const priorProvider = existing.providerResolutionPlan;
     const searchCurrent = priorProvider === null || existing.run !== null || canonicalJson({
+      ...(priorProvider.webAccess === undefined ? {} : { webAccess: priorProvider.webAccess }),
       ...(priorProvider.webToolsBackend === undefined ? {} : { webToolsBackend: priorProvider.webToolsBackend, searchCredentialReference: priorProvider.searchCredentialReference }),
       ...(priorProvider.webToolsFallback === undefined ? {} : { webToolsFallback: priorProvider.webToolsFallback }),
     }) === canonicalJson(this.#currentSearchPlan(currentDefinition, latestIntent?.preparedByEnrollmentVersionId ?? null, input.launchPolicy));
@@ -3546,38 +3544,13 @@ export class BaselineAnalysisStore {
       planRevisionId: null, instant, edits: launchEdits ?? this.#redoPlanEdits(intent), policy: launchPolicy });
   }
 
-  /** Derive the search pins for both fresh preparation reuse and plan freezing. */
-  #currentSearchPlan(definition: AnalysisKindDefinition, enrollmentVersionId: string | null, policy = this.#launch.policy): {
-    webToolsBackend?: FrozenWebToolsBackend; searchCredentialReference?: string; webToolsFallback?: FrozenWebToolsFallback;
-  } {
-    const admitted = definition.kind === BASELINE_ANALYSIS_KIND || enrollmentVersionId !== null ? null : liveKindRule(this.#launch.policy, definition.kind);
-    if (this.#launch.live === null || admitted === null || !kindResearchDeclaration(this.#launch.policy, definition.kind, definition.researchDeclaration).webSearch) return {};
-    const production = this.#launch.live.scope === 'ordinary-production';
-    const rows = this.#db.prepare('SELECT * FROM search_backend_connections').all() as SqlRow[];
-    const selected = rows.find((entry) => entry.selected === 1);
-    const channel = modelServiceChannelOf(this.#launch.live.route);
-    const native = SEARCH_BACKENDS.find((entry) => channel?.startsWith(`${entry.service}-`));
-    const modelConnection = production ? this.#db.prepare("SELECT credential_updated_at FROM model_service_connections WHERE credential_reference = ? AND credential_operation_state = 'ready'").get(this.#launch.live.credentialReference) : undefined;
-    const nativeAdmitted = native !== undefined && platformToolsFromProjection(admitted) !== null &&
-      admitted.platformTools?.websearch.backends.some((backend) => backend.id === native.id) === true;
-    const usingNative = !readSearchOverride(this.#db) && nativeAdmitted && modelConnection !== undefined;
-    const selectedRow = selected !== undefined && (!production || (selected.credential_operation_state === 'ready' && typeof selected.credential_reference === 'string')) ? selected : undefined;
-    const configuredRows = rows.filter((entry) => !production || (entry.credential_operation_state === 'ready' && typeof entry.credential_reference === 'string'));
-    const row = selectedRow ?? configuredRows[0];
-    const adapterId = usingNative ? native.id : asString(row?.backend_id ?? '');
-    requireAnalysis(adapterId.length > 0, 'SEARCH_CREDENTIAL_MISSING', native === undefined
-      ? '当前模型渠道不自带联网搜索，请在 设置 › 联网检索 保存一个后端密钥。'
-      : nativeAdmitted ? '当前模型渠道自带联网搜索，可一键启用；请前往 设置 › 联网检索。'
-      : '当前模型渠道的原生搜索为候选接口 · 未实测；请前往 设置 › 联网检索 的后端列表，保存一个可用后端的密钥。');
-    const adapter = searchBackend(adapterId);
-    const webToolsBackend = { backendId: adapter.declaration.id, host: adapter.declaration.host!, configurationDigest: searchBackendConfigurationDigest(adapter.declaration.id),
-      selectedAt: usingNative ? asString(modelConnection!.credential_updated_at) : asString(row!.selected_at),
-      selectionSource: usingNative ? 'model-channel' as const : 'configured-backend' as const,
-      ...(usingNative ? { sourceLabel: channel === null ? native.displayName : MODEL_SERVICE_ROUTE_BINDINGS[channel].providerLabel } : {}) };
-    const searchCredentialReference = usingNative ? this.#launch.live.credentialReference
-      : production ? asString(row!.credential_reference) : CONFIGURED_DEVELOPMENT_CREDENTIAL_REFERENCES[adapter.declaration.credentialSlot];
-    const webToolsFallback = production && !usingNative ? freezeSearchFallback(this.#db, searchFallbackTermsOf(policy), adapter.declaration.id) : undefined;
-    return { webToolsBackend, searchCredentialReference, ...(webToolsFallback === undefined ? {} : { webToolsFallback }) };
+  /** Derive the web pins for both fresh preparation reuse and plan freezing. */
+  #currentSearchPlan(definition: AnalysisKindDefinition, enrollmentVersionId: string | null, policy = this.#launch.policy): FrozenSearchPlan {
+    const { live } = this.#launch;
+    const rule = definition.kind === BASELINE_ANALYSIS_KIND || enrollmentVersionId !== null ? null : liveKindRule(this.#launch.policy, definition.kind);
+    if (live === null || rule === null || !kindResearchDeclaration(this.#launch.policy, definition.kind, definition.researchDeclaration).webSearch) return {};
+    const switched = this.#launch.nativeWebSwitch?.kind === definition.kind ? this.#launch.nativeWebSwitch : undefined;
+    return freezeSearchPlan(this.#db, { model: live, rule, taskKind: definition.kind, fallbackTerms: searchFallbackTermsOf(policy), switched });
   }
 
   /**
@@ -3739,7 +3712,8 @@ export class BaselineAnalysisStore {
     // A Task a 后台分析登记 prepared declares no research, as before the declaration existed (#744 keeps #887's guard).
     const researchDeclaration = admittedToolRule === null ? { webSearch: false, searchEngine: null } as const
       : kindResearchDeclaration(this.#launch.policy, definition.kind, definition.researchDeclaration);
-    const { webToolsBackend, searchCredentialReference, webToolsFallback } = this.#currentSearchPlan(definition, intent.preparedByEnrollmentVersionId, input.policy);
+    const searchPlan = this.#currentSearchPlan(definition, intent.preparedByEnrollmentVersionId, input.policy);
+    const { webToolsBackend } = searchPlan;
     const leafMode = intent.mode === 'review-first' && intent.selectedRange === null && intent.preparedByEnrollmentVersionId === null;
     const planComposition = this.#newCompositionOptions(checkpoint.bookId, leafMode, definition, selected);
     const localTools = live === null ? planComposition.localTools ?? false
@@ -3747,12 +3721,12 @@ export class BaselineAnalysisStore {
     const toolSchemaPin = toolSchemaPinForNewPlan(localTools);
     const composition = describeComposition(live?.route ?? LOCAL_DETERMINISTIC_ROUTE, live?.model ?? LOCAL_DETERMINISTIC_MODEL, promptContractDigest,
       { ...planComposition, ...toolSchemaPin, localTools, ...(live === null ? {} : {
-        platformTools: webToolsBackend !== undefined && definition.factualClaims === undefined,
+        platformTools: webToolsBackend !== undefined && definition.factualClaims === undefined, ...frozenWebFunctions(searchPlan.webAccess),
         researchDeclaration: definition.factualClaims === undefined ? researchDeclaration : { webSearch: false, searchEngine: null },
       }) });
     const providerPlan = {
       ...this.#selectedPlanMetadata(input.policy),
-      ...(webToolsBackend === undefined ? {} : { webToolsBackend, searchCredentialReference }), ...(webToolsFallback === undefined ? {} : { webToolsFallback }),
+      ...searchPlan,
       role: 'Main Editorial Role',
       capabilities: [],
       remoteBinding: live === null
@@ -4874,6 +4848,7 @@ export class BaselineAnalysisStore {
       }),
       planEnvelopeDigest: asString(run.plan_envelope_sha256),
       runSourceScopeDigest: asString(digests['run-source-scope']),
+      ...(providerPlan.webAccess === undefined ? {} : { webAccess: providerPlan.webAccess as WebAccessChoice }),
       ...(providerPlan.webToolsBackend === undefined ? {} : { webToolsBackend: providerPlan.webToolsBackend, searchCredentialReference: providerPlan.searchCredentialReference! }), ...(providerPlan.webToolsFallback === undefined ? {} : { webToolsFallback: providerPlan.webToolsFallback }),
       providerResolutionPlanDigest: asString(digests['provider-resolution-plan']),
       credentialReference: providerPlan.remoteBinding.credentialReference,
@@ -5017,6 +4992,8 @@ export class BaselineAnalysisStore {
     return asNumber(row.submitted);
   }
 
+  nativeWebReport(runRecordId: string, choice: WebAccessChoice, route: string, model: string) { return readNativeWebReport(this.#db, { runRecordId, choice, route, model }); }
+
   taskSkills(facts: ExecutionPlanFacts, policy: LaunchPolicyProjection) { return openTaskSkills(this.#db, facts, policy); }
 
   /** The admitted turn by digest with exact Skill resource pins and any retry adaptation. */
@@ -5025,13 +5002,13 @@ export class BaselineAnalysisStore {
     ordinal: number,
     span: { sessionId: string; startSeq: number; endSeq: number },
     unitOrdinal: number | null,
-    turn: { attemptIndex: number; payloadDigest: string | null; unitMessageDigest: string; adaptationId: string | null; skillUsage?: NonNullable<ReturnType<typeof openTaskSkills>>['usage'] | undefined },
+    turn: { attemptIndex: number; payloadDigest: string | null; unitMessageDigest: string; adaptationId: string | null; skillUsage?: NonNullable<ReturnType<typeof openTaskSkills>>['usage'] | undefined; nativeWeb?: TurnNativeWeb | undefined },
   ): void {
     const recordedAt = new Date().toISOString();
     const record = canonicalRecord({
       spanId: randomUUID(), attemptId, ordinal, harnessSessionId: span.sessionId, startSeq: span.startSeq, endSeq: span.endSeq, unitOrdinal, recordedAt,
       attemptIndex: turn.attemptIndex, payloadDigest: turn.payloadDigest, unitMessageDigest: turn.unitMessageDigest,
-      ...(turn.payloadDigest && turn.skillUsage ? { skillUsage: turn.skillUsage } : {}),
+      ...(turn.payloadDigest && turn.skillUsage ? { skillUsage: turn.skillUsage } : {}), ...(turn.nativeWeb === undefined ? {} : { nativeWeb: turn.nativeWeb }),
       ...(turn.adaptationId === null ? {} : { adaptationId: turn.adaptationId }),
     });
     const spanId = (parseCanonicalJson(record.json) as { spanId: string }).spanId;

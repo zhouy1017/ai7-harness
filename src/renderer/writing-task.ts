@@ -14,6 +14,8 @@ import type {
 import { localInstantLabel } from './plan-preview-labels.js';
 import { taskPlanQuickStartFellBack } from './task-drawer-labels.js';
 import { acknowledgeTaskMaterialRemovals, reconcileTaskMaterialSelection, similarMaterialsField } from './task-material-selection.js';
+import { NATIVE_WEB_SWITCH, NATIVE_WEB_TASK_RUN } from './native-web-labels.js';
+import { createNativeWebNotices, type NativeWebNotices } from './native-web-report.js';
 import {
   WRITING_ACTIONS,
   WRITING_EXEMPLAR_PICK_TYPE,
@@ -60,6 +62,8 @@ export interface WritingTaskSurface {
   refresh(): void;
   /** The sheet for one type, its 稿件题目 already written when the editor wrote it first (Issue #1404). */
   open(typeId: string | null, title?: string): void;
+  /** Draw again from what was last read: the host's own list changed what this surface tells. */
+  redraw(): void;
   destroy(): void;
 }
 
@@ -71,7 +75,7 @@ const rememberedTitles = new Map<string, string>();
 const titleKey = (bookId: string, typeId: string): string => `${bookId}:${typeId}`;
 const MAX_DOCUMENT_TITLE = 80;
 
-type WritingApi = Partial<Pick<RendererApi, 'inspectTaskPlan' | 'authorizeWritingTask'>> & Pick<RendererApi, 'inspectWritingTask' | 'prepareWritingTask' | 'quickStartWritingTask' | 'createWritingDraft'> & Partial<Pick<RendererApi, 'searchReferableMaterials'>>;
+type WritingApi = Partial<Pick<RendererApi, 'inspectTaskPlan' | 'authorizeWritingTask' | 'inspectNativeWebSwitch' | 'switchFailedNativeWeb'>> & Pick<RendererApi, 'inspectWritingTask' | 'prepareWritingTask' | 'quickStartWritingTask' | 'createWritingDraft'> & Partial<Pick<RendererApi, 'searchReferableMaterials'>>;
 
 export interface MountWritingTaskOptions {
   root: HTMLElement;
@@ -92,6 +96,11 @@ export interface MountWritingTaskOptions {
   embedded?: boolean;
   /** Whether a Task is under way or a draft waits to be opened, for the host's own line. */
   onState?(state: { underWay: boolean; drafted: number }): void;
+  /**
+   * The host's own notices of the model's web tools (Issue #1771), where the host tells a Run beside a result of its own:
+   * the two share one read per Run, and a Run the host tells is not told a second time on the Task's line.
+   */
+  nativeWeb?: { notices: NativeWebNotices; toldByHost(runRecordId: string): boolean };
 }
 
 /** A Run of the writing kind still going on: the page reads again until it settles. */
@@ -151,6 +160,9 @@ export function mountWritingTask(options: MountWritingTaskOptions): WritingTaskS
     autoOpen.set(typeId, projection?.types.find((type) => type.typeId === typeId)?.drafted?.revisionId ?? null);
   };
   let poll: number | null = null;
+  // The model's own web tools, beside the draft whose Run used them (ADR 0110, Issue #1771), for this opening and this Book.
+  // Nothing starts here but by the editor's press on an offer the service made.
+  let nativeWeb: NativeWebNotices | null = options.nativeWeb?.notices ?? null;
   const section = el('section', 'writing-task');
   section.hidden = options.embedded === true;
   if (options.embedded === true) section.classList.add('writing-task-embedded');
@@ -199,8 +211,12 @@ export function mountWritingTask(options: MountWritingTaskOptions): WritingTaskS
     const draftedCount = page.types.filter((type) => type.drafted !== null).length;
     options.onState?.({ underWay: UNDER_WAY.has(page.task?.state ?? ''), drafted: draftedCount });
     const task = page.task;
+    nativeWeb ??= createNativeWebNotices({ bookId: page.bookId, api, onStarted: () => { options.setStatus(NATIVE_WEB_SWITCH.started, 'success'); refresh(); },
+      onRecord: () => { if (!destroyed && projection !== null && options.embedded === true && section.hidden) paint(null); } });
     // Keep unfinished tasks and failures reachable; a completed task without drafts no longer occupies the editor (#1539, 10.2).
-    const needsAttention = task !== null && (!['available', 'settled', 'cancelled'].includes(task.state) || task.refusal !== null);
+    // A Task whose Run left something 未能联网核实 stays reachable as well, once that Run's record has been read.
+    const toldByHost = task?.nativeWebRunRecordId !== undefined && options.nativeWeb?.toldByHost(task.nativeWebRunRecordId) === true;
+    const needsAttention = task !== null && (!['available', 'settled', 'cancelled'].includes(task.state) || task.refusal !== null || (!toldByHost && nativeWeb.unverified(task.nativeWebRunRecordId)));
     section.hidden = options.embedded === true && !needsAttention && draftedCount === 0 && sheet === null;
     const summary = options.embedded === true ? el('div', 'writing-task-summary') : section;
     if (summary !== section) section.append(summary);
@@ -224,6 +240,10 @@ export function mountWritingTask(options: MountWritingTaskOptions): WritingTaskS
       open.disabled = busy;
       row.append(open);
       summary.append(line, row);
+      // The Task's own Run is told here only when no drafted result below, and no document of the host's, names the same Run.
+      const told = toldByHost || page.types.some((type) => type.drafted !== null && type.drafted.nativeWebRunRecordId === task.nativeWebRunRecordId) ? null
+        : nativeWeb.notice(task.nativeWebRunRecordId, NATIVE_WEB_TASK_RUN);
+      if (told !== null) summary.append(told);
     }
     // Each drafted result not yet made its type's document.
     const drafted = page.types.filter((type): type is WritingTaskTypeProjection & { drafted: NonNullable<WritingTaskTypeProjection['drafted']> } => type.drafted !== null);
@@ -246,6 +266,9 @@ export function mountWritingTask(options: MountWritingTaskOptions): WritingTaskS
         const open = action(WRITING_ACTIONS.openDraft, 'primary', 'open-draft', () => void openDraft(type, title.value));
         open.disabled = busy;
         item.append(open);
+        // Beside the drafted result in the Book's own page, never inside the draft's text.
+        const told = nativeWeb.notice(type.drafted.nativeWebRunRecordId);
+        if (told !== null) item.append(told);
         list.append(item);
       }
       section.append(list);
@@ -642,6 +665,7 @@ export function mountWritingTask(options: MountWritingTaskOptions): WritingTaskS
       if (projection !== null) paint('[data-writing-field="title"]');
       else refresh();
     },
+    redraw: () => paint(null),
     destroy: () => {
       destroyed = true;
       generation += 1;

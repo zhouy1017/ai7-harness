@@ -152,6 +152,7 @@ async function openUsageRun(run: import('../shared/protocol.js').UsageRunLinkPro
       element('p', undefined, run.bookTitle), element('p', 'technical-identity', usageRunIdentity(run.runRecordId)));
     if (run.report === null) content.append(element('p', 'field-note', USAGE_RUN_REPORT_ABSENT));
     else {
+      // This page is not a Book's own: no listed page is opened and nothing is switched from here.
       const report = renderRunReport(run.report);
       report.setAttribute('open', '');
       content.append(report);
