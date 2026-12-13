@@ -2,6 +2,7 @@
 @import './learning-management.css';
 @import './manuscript-source.css';
 @import './finding-feedback.css';
+@import './native-web-suggestions.css';
 @import './fonts.css';
 
 :root {
@@ -421,6 +422,18 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .analysis-run-report > summary { cursor: pointer; font-weight: 800; overflow-wrap: anywhere; }
 .analysis-run-report h5 { margin-top: .8rem; font-size: .86rem; color: var(--text-subdued); }
 .analysis-run-report p { margin: .35rem 0 0; overflow-wrap: anywhere; }
+.native-web-report .native-web-unverified { margin-top: .6rem; }
+.native-web-unverified ul, .native-web-steps, .native-web-sources { margin: .35rem 0 0; padding-left: 1.2rem; }
+.native-web-steps > li + li, .native-web-sources > li + li { margin-top: .45rem; }
+.native-web-steps-heading { font-weight: 700; }
+.native-web-switch-offer { margin-top: .6rem; }
+.native-web-switch-plan { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .25rem .7rem; margin: .4rem 0 0; }
+.native-web-switch-plan dd { margin: 0; overflow-wrap: anywhere; }
+.native-web-switch-offer .button-row { gap: .35rem .6rem; margin-top: .45rem; }
+.native-web-run-notice { margin-top: .6rem; }
+.native-web-run-label { margin: 0 0 .3rem; font-weight: 700; }
+.native-web-run-details { margin-top: .45rem; }
+.native-web-run-details > summary { cursor: pointer; color: var(--text-subdued); }
 .analysis-update-choice { margin-top: .6rem; padding: .7rem; border: 1px dashed var(--boundary); border-radius: 9px; background: var(--surface-subdued); }
 .book-analysis-summary { margin-top: 1.3rem; padding: 1rem 1.15rem; border: 1px solid var(--boundary); border-radius: 12px; background: var(--surface-subdued); }
 .book-analysis-summary h3 { margin: 0; }

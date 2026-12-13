@@ -3,8 +3,11 @@ import { lstat, open, writeFile, type FileHandle } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { ensureCanonicalDataDirectory } from '../shared/data-root.js';
 import { IPC_CHANNELS, type ResolvedBookWorkbenchRoute, type SourceIdentityInput, type SourceOpenedProjection } from '../shared/protocol.js';
-import { checkBrowserAddress } from '../shared/browser-address.js';
+import { BROWSER_ADDRESS_REFUSALS, checkBrowserAddress } from '../shared/browser-address.js';
+import { readNativePageIdentity, readSearchSuggestionLink } from '../shared/native-source-link.js';
+import type { SearchSuggestionLinkIdentity } from '../shared/protocol/search-suggestions.js';
 import { ServiceCallError, type ServiceClient } from './service-client.js';
+import { isPublicHostName } from '../shared/network-denial.js';
 import { UUID_PATTERN, envelope, requireDesktop } from './handler-guards.js';
 import type { OwnedRendererWindow } from './application-types.js';
 
@@ -73,9 +76,19 @@ async function openRecordFile(path: string): Promise<FileHandle> {
   return handle;
 }
 
-function sourceIdentity(input: unknown): SourceIdentityInput {
+function sourceIdentity(input: unknown): SourceIdentityInput | SearchSuggestionLinkIdentity {
   requireDesktop(input !== null && typeof input === 'object' && !Array.isArray(input), 'AI7_RENDERER_BOUNDARY_INVALID');
   const value = input as Record<string, unknown>;
+  if (Object.hasOwn(value, 'link')) {
+    const link = readSearchSuggestionLink(value);
+    requireDesktop(link !== null, 'AI7_RENDERER_BOUNDARY_INVALID');
+    return link;
+  }
+  if (Object.hasOwn(value, 'reportDigest')) {
+    const page = readNativePageIdentity(value);
+    requireDesktop(page !== null, 'AI7_RENDERER_BOUNDARY_INVALID');
+    return page;
+  }
   const keys = Object.keys(value).sort().join(',');
   if (keys === 'bookId,evidenceId') {
     requireDesktop(typeof value.bookId === 'string' && UUID_PATTERN.test(value.bookId) && typeof value.evidenceId === 'string' &&
@@ -88,6 +101,12 @@ function sourceIdentity(input: unknown): SourceIdentityInput {
   return { bookId: value.bookId, resultId: value.resultId, cardId: value.cardId };
 }
 
+/** A secure page of the public web at its ordinary port: what a page or a link a provider named must be to be opened. */
+export const isPublicPage = (address: string): boolean => {
+  const { protocol, hostname, port } = new URL(address);
+  return protocol === 'https:' && port === '' && isPublicHostName(hostname);
+};
+
 const refuse = (code: keyof typeof SOURCE_BROWSER_REFUSALS): never => {
   throw new ServiceCallError(code, SOURCE_BROWSER_REFUSALS[code]);
 };
@@ -99,19 +118,24 @@ export function registerSourceBrowserHandler(context: {
   requireCurrentRouteGeneration: (owned: OwnedRendererWindow, routeGeneration: number) => void;
   service: Pick<ServiceClient, 'call'>;
   opener: SourceOpener;
+  /** The links of Google's Search Suggestions as this window was last shown them (Issue #1771). */
+  drawnSuggestions: { linkAddress(owned: OwnedRendererWindow, link: SearchSuggestionLinkIdentity, routeGeneration: number): Promise<string> };
 }): void {
-  const { requireSender, requireAuthority, requireCurrentBookRoute, requireCurrentRouteGeneration, service, opener } = context;
+  const { requireSender, requireAuthority, requireCurrentBookRoute, requireCurrentRouteGeneration, service, opener, drawnSuggestions } = context;
   // One opening per window, route generation and source while it is in flight: a second identical press joins the first.
   const inFlight = new WeakMap<OwnedRendererWindow, Map<string, Promise<SourceOpenedProjection>>>();
-  const open = async (owned: OwnedRendererWindow, identity: SourceIdentityInput, routeGeneration: number): Promise<SourceOpenedProjection> => {
+  const open = async (owned: OwnedRendererWindow, identity: ReturnType<typeof sourceIdentity>, routeGeneration: number): Promise<SourceOpenedProjection> => {
     requireAuthority();
-    const recorded = await service.call('inspectSourceAddress', identity);
+    const recorded = 'link' in identity ? { sourceKind: 'web' as const, address: await drawnSuggestions.linkAddress(owned, identity, routeGeneration) }
+      : await service.call('inspectSourceAddress', identity);
     // Still the same opening of the same Book: leaving and reopening it, or moving to another, opens nothing.
     requireCurrentRouteGeneration(owned, routeGeneration);
     if (requireCurrentBookRoute(owned).bookId !== identity.bookId) refuse('AI7_SOURCE_NOT_IN_WINDOW');
     if (recorded.sourceKind !== 'web') return refuse('AI7_SOURCE_NO_ADDRESS');
     const checked = checkBrowserAddress(recorded.address);
     if (!checked.ok) throw new ServiceCallError('AI7_SOURCE_ADDRESS_REFUSED', checked.sentence);
+    // The record calls this one a public page, so anything but a secure public address is refused here as well.
+    if ('reportDigest' in identity && !isPublicPage(checked.address)) throw new ServiceCallError('AI7_SOURCE_ADDRESS_REFUSED', BROWSER_ADDRESS_REFUSALS['not-web']);
     try {
       await opener(checked.address);
     } catch {
@@ -125,7 +149,7 @@ export function registerSourceBrowserHandler(context: {
       const identity = sourceIdentity(input);
       if (requireCurrentBookRoute(owned).bookId !== identity.bookId) refuse('AI7_SOURCE_NOT_IN_WINDOW');
       const routeGeneration = owned.routeGeneration;
-      const key = `${routeGeneration}:${'evidenceId' in identity ? `evidence:${identity.evidenceId}` : `card:${identity.resultId}:${identity.cardId}`}`;
+      const key = `${routeGeneration}:${JSON.stringify(identity)}`;
       const pending = inFlight.get(owned) ?? new Map<string, Promise<SourceOpenedProjection>>();
       inFlight.set(owned, pending);
       const joined = pending.get(key);

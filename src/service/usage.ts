@@ -1,5 +1,7 @@
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import { DialogueLedger } from './dialogue/dialogue-ledger.js';
+import { runReportProjection, type RunReportRecord } from './analysis/run-report.js';
+import { requireStore } from './store-records.js';
 import { readHarnessSessionLog } from './harness/session-log.js';
 import {
   USAGE_EMPTY_LABEL,
@@ -113,6 +115,17 @@ export class UsageLedger {
     return { calls, elapsed };
   }
 
+  /** One Run's recorded report under the digest recorded beside it, which must be the digest of exactly that report. */
+  #sealedReport(runRecordId: string, taskIntentId: string): RunReportProjection | null {
+    const stored = this.#db.prepare(`SELECT json_extract(canonical_json, '$.report') report, json_extract(canonical_json, '$.reportDigest') digest
+      FROM analysis_task_outcomes WHERE run_record_id = ?`).get(runRecordId) as SqlRow;
+    const report = typeof stored.report === 'string' ? parseUsage(stored.report) as RunReportRecord | null : null;
+    if (report === null || report.runRecordId !== runRecordId || report.taskIntentId !== taskIntentId) return null;
+    const projection = runReportProjection(report);
+    requireStore(projection.reportDigest === stored.digest, 'ANALYSIS_RECORD_INVALID', '运行报告与其记录的摘要不一致。');
+    return projection;
+  }
+
   inspect(range: UsageRange, groupBy: UsageGrouping, now: Date = new Date(), runOffset = 0, runRecordId?: string): UsageProjection {
     const since = range === 'all' ? null : new Date(now.getTime() - RANGE_MS[range]).toISOString();
     const outcomes = this.#db.prepare(
@@ -176,9 +189,7 @@ export class UsageLedger {
         };
         if (row.runCount > runOffset && row.runs.length < USAGE_ROW_RUN_LINKS) row.runs.push(link);
         if (runRecordId !== undefined && outcome.run_record_id === runRecordId) {
-          const stored = this.#db.prepare("SELECT json_extract(canonical_json, '$.report') report FROM analysis_task_outcomes WHERE run_record_id = ?").get(runRecordId) as SqlRow;
-          const report = typeof stored.report === 'string' ? parseUsage(stored.report) as RunReportProjection | null : null;
-          detail = { ...link, report: report !== null && report.runRecordId === runRecordId && report.taskIntentId === taskIntentId ? report : null };
+          detail = { ...link, report: this.#sealedReport(runRecordId, taskIntentId) };
         }
       }
       totals.runCount += runCount;

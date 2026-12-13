@@ -5,6 +5,8 @@ import { inspectMemoryUse } from './learning/memory-use.js';
 import { driveLaunchedLedgerRun } from './analysis/execution.js';
 import { prepareQuickTask } from './quick-tasks.js';
 import { controlOverviewTasks } from './task-overview.js';
+import { inspectNativeWebSwitch, pressNativeWebSwitch } from './native-web-switch.js';
+import { inspectSearchSuggestions } from './search-suggestions.js';
 import { SEARCH_BACKENDS } from './provider/search-backends.js';
 import { refreshModelServiceModels } from './provider/model-discovery.js';
 import { PROVIDER_ROUTE_PROFILES, providerModelsEndpoint } from './provider/deepseek-adapter.js';
@@ -1277,6 +1279,19 @@ async function dispatch(
       else if (!launched.repeated && !reviewRuns.isDriving(request.input.reviewRunId)) driveReviewRun(reviewRuns, request.input.reviewRunId);
       return { id: request.id, ok: true, op: request.op, result: { ...store.inspectReviewWorkspace(request.input.bookId, request.input.reviewRunId, analysisProgress),
         connectivity: connectivity.planConnectivity.reading(), ...(launched.projection.launchNotice === undefined ? {} : { launchNotice: launched.projection.launchNotice }) } };
+    }
+    case 'inspectNativeWebSwitch':
+      return { id: request.id, ok: true, op: request.op, result: inspectNativeWebSwitch(store.nativeWebSwitchHost(launchPolicy), request.input) };
+    case 'inspectSearchSuggestions':
+      return { id: request.id, ok: true, op: request.op, result: inspectSearchSuggestions(store.nativeWebSwitchHost(launchPolicy), request.input) };
+    case 'switchFailedNativeWeb': {
+      // 改用 (ADR 0110 §3, Issue #1771): the press becomes the ordinary launch of the same Task, with its checks, its wait for the network and its record.
+      const pressed = pressNativeWebSwitch(store.nativeWebSwitchHost(launchPolicy), request.input);
+      if (pressed.outcome !== 'launch') return { id: request.id, ok: true, op: request.op, result: pressed };
+      const launched = await dispatch(store, harness, jobs, analysisExecution, reviewRuns, dialogues, fastRole, agentWorkspace,
+        { id: request.id, op: pressed.launch.operation, input: { ...pressed.launch.input, bookId: request.input.bookId } } as Parameters<typeof dispatch>[8], importControl, launchPolicy, connectivity, background);
+      const ref = launched.op === 'launchReviewRun' ? launched.result.run!.reviewRunId : (launched.result as { readonly taskIntentId: string }).taskIntentId;
+      return { id: request.id, ok: true, op: request.op, result: { outcome: 'started', task: { kind: pressed.kind, ref } } };
     }
     case 'prepareReviewRun':
       return {

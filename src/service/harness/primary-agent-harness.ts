@@ -94,9 +94,10 @@ export interface HarnessCompositionDescriptor {
   /**
    * Present only on a composition that registers AI7's platform tools (ADR 0080 §7.1, Issue #473): their names and the
    * digest of their exact schemas. A composition without them — every composition a plan can freeze today, since no
-   * selected Provider Processing rule names them — keeps its descriptor and its digest byte-identical.
+   * selected Provider Processing rule names them — keeps its descriptor and its digest byte-identical. A plan that uses the
+   * model's own web tools (ADR 0110) records only the functions it still registers.
    */
-  readonly platformTools?: { readonly names: typeof PLATFORM_TOOL_NAMES; readonly schemaDigest: string };
+  readonly platformTools?: { readonly names: typeof PLATFORM_TOOL_NAMES | ReadonlyArray<string>; readonly schemaDigest: string };
   /**
    * v2 records the bound's derivation beside the resolved `maxParallelToolCalls` (Issue #1090 revision 4): the rule's
    * `parallelCallsAllowed` permission resolves to its `callsPerUnit` cap, and its absence or `false` to 1.
@@ -124,6 +125,8 @@ export interface CompositionOptions {
   readonly sessionLog?: boolean;
   /** The composition registers the two platform tools (Issue #473); only for a Run whose rule names them and whose plan declares web search. */
   readonly platformTools?: boolean;
+  /** Only for a plan that uses the model's own web tools (ADR 0110 §2): the web functions it still registers. It narrows `platformTools` and adds nothing. */
+  readonly webFunctions?: ReadonlyArray<'webfetch' | 'websearch'>;
   readonly localTools?: boolean | LocalToolsRule;
   /** A frozen plan without this pin uses the original tool declarations. */
   readonly toolSchemaVersion?: ToolSchemaVersion;
@@ -137,7 +140,9 @@ export function describeComposition(route: ExecutionRoute, model: string, prompt
   const withTools = options.platformTools === true;
   const version = options.version ?? 1;
   const local = version === 1 ? options.localTools !== undefined && options.localTools !== false : options.localTools ?? false;
-  const schemas = ruleNamedToolSchemas(withTools, local, options.toolSchemaVersion);
+  const web = withTools ? options.webFunctions ?? true : false;
+  const schemas = ruleNamedToolSchemas(web, local, options.toolSchemaVersion);
+  const webSchemas = typeof web === 'boolean' ? null : ruleNamedToolSchemas(web, false);
   const localSchemas = ruleNamedToolSchemas(false, local, options.toolSchemaVersion);
   const parallel = version !== 1 && typeof local === 'object' ? localToolParallelBound(local) : 1;
   const declaration = CHILD_DECLARATIONS[version];
@@ -167,7 +172,8 @@ export function describeComposition(route: ExecutionRoute, model: string, prompt
     ...(options.sessionLog === true
       ? { sessionLog: { package: { '@deepseek-ai/dsh-session-persistence': SESSION_LOG_PACKAGE_PIN }, storage: 'agent-data-root-jsonl' as const } }
       : {}),
-    ...(withTools ? { platformTools: { names: PLATFORM_TOOL_NAMES, schemaDigest: PLATFORM_TOOL_SCHEMA_DIGEST } } : {}),
+    ...(withTools ? { platformTools: webSchemas === null ? { names: PLATFORM_TOOL_NAMES, schemaDigest: PLATFORM_TOOL_SCHEMA_DIGEST }
+      : { names: webSchemas.map((schema) => schema.name), schemaDigest: sha256Hex(canonicalJson(webSchemas)) } } : {}),
     ...(localSchemas.length > 0 ? { localTools: { names: localSchemas.map((schema) => schema.name), schemaDigest: sha256Hex(canonicalJson(localSchemas)),
         ...(typeof local === 'object' ? { callsPerUnit: local.targetedRetrieval.callsPerUnit, parallelCallsAllowed: local.parallelCallsAllowed === true } : {}) } } : {}),
   };
@@ -362,7 +368,7 @@ export async function prepareExecution(request: HarnessExecutionRequest): Promis
   const toolOwner = request.platformTools ?? request.localTools ?? null;
   const selectedLocal = request.localTools === undefined ? false : (request.compositionOptions?.version ?? 1) >= 2
     ? request.localToolsRule ?? request.compositionOptions?.localTools ?? true : true;
-  const schemas = ruleNamedToolSchemas(request.platformTools !== undefined, selectedLocal, request.compositionOptions?.toolSchemaVersion);
+  const schemas = ruleNamedToolSchemas(request.platformTools === undefined ? false : request.compositionOptions?.webFunctions ?? true, selectedLocal, request.compositionOptions?.toolSchemaVersion);
   const composition = describeComposition(request.route, request.model, request.promptContractDigest, {
     ...request.compositionOptions,
     sessionLog: request.sessionLogRoot !== undefined,

@@ -20,6 +20,7 @@ import {
   runReportAccountingOf,
   runReportDigest,
   runReportUsageReconciles,
+  type RunReportRecord,
 } from '../../src/service/analysis/run-report.js';
 import { RUN_REPORT_STAGES } from '../../src/shared/protocol.js';
 import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
@@ -410,7 +411,7 @@ describe('baseline manuscript analysis over the real store on exact sample1', ()
       for (const finding of revision.crossUnitFindings) expect(JSON.stringify(report)).not.toContain(finding.description);
       // The report's own digest, and the accounting digest that excludes its clocks.
       const { reportDigest, ...body } = report;
-      expect(reportDigest).toBe(runReportDigest(body));
+      expect(reportDigest).toBe(runReportDigest(body as RunReportRecord));
       expect(report.accountingDigest).toBe(runReportAccountingDigest(runReportAccountingOf(body)));
       expect(JSON.stringify(runReportAccountingOf(body))).not.toContain('wallMs');
       // The reflection turn closed from its fixture entry, and cost the report alone: it dispatched

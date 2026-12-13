@@ -19,6 +19,7 @@ import {
   type SourceFormat,
 } from '../shared/protocol.js';
 import { UUID_PATTERN, canonicalJson, canonicalRecord, sha256Hex, isRecord } from './analysis/canonical.js';
+import { nativeWebRunOfDraft } from './analysis/native-web-record.js';
 import type { PackageDeliveryReading, PackageDocumentReading } from './book-delivery-packages.js';
 import { ProductionDocumentOriginError, productionDocumentOriginMarks } from './production-document-origins.js';
 import { WRITING_DRAFT_PARSER_IDENTITY } from './writing-tasks.js';
@@ -340,6 +341,7 @@ export class ProductionDocuments {
       branchId: row.branchId,
       createdAt: row.createdAt,
       origin: { sourceVersionId: row.originSourceVersionId, displayName: text(state.display_name), marksNotCarried: this.#originMarks(row), drafted: row.drafted, ...(row.blank ? { blank: true } : {}) },
+      ...(row.drafted ? nativeWebRunOfDraft(this.#db, row.bookId, row.documentId) : {}),
       versions: versions.slice(0, MAX_PRODUCTION_DOCUMENT_VERSIONS_LISTED),
       versionsTruncated: versions.length > MAX_PRODUCTION_DOCUMENT_VERSIONS_LISTED,
       preview: text(facts.preview ?? ''),

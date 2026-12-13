@@ -386,7 +386,7 @@ describe('retaining one research unit', () => {
 describe('the words the editor reads', () => {
   const record: ResearchEvidenceProjection = {
     evidenceId: '00000000-0000-4000-8000-000000000001', bookId: '00000000-0000-4000-8000-000000000002', runRecordId: '00000000-0000-4000-8000-000000000003',
-    unitOrdinal: 2, findingId: FINDING.findingId, backendId: 'search-tinyfish', queryClass: '机构', url: 'https://museum.example.org/zun', sourceTitle: '馆藏',
+    unitOrdinal: 2, findingId: FINDING.findingId, backendId: 'search-tinyfish', searchSource: 'configured-backend', queryClass: '机构', url: 'https://museum.example.org/zun', sourceTitle: '馆藏',
     capturedAt: '2026-07-01T00:00:00.000Z', captureState: 'full-text', captureLabel: '来源全文', contentSha256: digest(CAPTURE), pageSha256: digest('p'),
     snapshotDigest: digest('s'), claim: { text: '现藏湖北省博物馆', origin: 'basis-quotation' }, alignment: 'aligned', alignmentLabel: '对应',
     anchors: [{ from: 25, to: 33, sentence: 2 }], passage: '它由尊与盘两件器物组成，现藏湖北省博物馆。', translation: null,
@@ -422,7 +422,7 @@ describe('the words the editor reads', () => {
   it('lists a finding’s sources, or says its search found none or was cut short', () => {
     const projection: ResearchEvidenceBookProjection = {
       bookId: record.bookId, staleAfterDays: 90, records: [record], next: null, statement: '',
-      units: [{ runRecordId: record.runRecordId, unitOrdinal: 2, backendId: 'search-tinyfish', state: 'incomplete', label: '联网核查未完成', searchCalls: 1, retentionFetches: 1, failedRetrievals: 1, unsupportedFindings: 1 }],
+      units: [{ runRecordId: record.runRecordId, unitOrdinal: 2, backendId: 'search-tinyfish', searchSource: 'configured-backend', state: 'incomplete', label: '联网核查未完成', searchCalls: 1, retentionFetches: 1, failedRetrievals: 1, unsupportedFindings: 1 }],
       findings: [
         { findingId: FINDING.findingId, runRecordId: record.runRecordId, unitOrdinal: 2, blockId: FINDING.blockId, quote: FINDING.quote, state: 'sourced', label: '已留存外部来源', sources: 1 },
         { findingId: `fnd_${'d'.repeat(24)}`, runRecordId: record.runRecordId, unitOrdinal: 2, blockId: FINDING.blockId, quote: '别处', state: 'incomplete', label: '联网核查未完成', sources: 0 },
@@ -431,7 +431,11 @@ describe('the words the editor reads', () => {
     expect(findingResearchLines(projection, { blockId: FINDING.blockId, quote: FINDING.quote }, instant)).toEqual([findingSourceLine(record, 90, instant)]);
     expect(findingResearchLines(projection, { blockId: FINDING.blockId, quote: '别处' }, instant)).toEqual(['联网核查未完成']);
     expect(findingResearchLines(projection, { blockId: FINDING.blockId, quote: '没有研究的发现' }, instant)).toBeNull();
-    expect(researchUnitLine(projection.units[0]!)).toBe('阅读范围 2 · 联网核查未完成 · 检索 1 次 · 留存取回 1 次 · 1 个来源未能取回全文 · 1 条发现没有可留存的外部来源');
+    expect(researchUnitLine(projection.units[0]!)).toBe('阅读范围 2 · 联网核查未完成 · 检索 1 次 · 用的是已保存的检索服务 · 留存取回 1 次 · 1 个来源未能取回全文 · 1 条发现没有可留存的外部来源');
+    // The search that really ran is said as recorded (#1771): the model's own, or nothing at all where none ran; never a backend identifier.
+    expect(researchUnitLine({ ...projection.units[0]!, backendId: null, searchSource: 'model-native' })).toContain(' · 检索 1 次 · 用的是模型自带的搜索 · 留存取回 1 次');
+    expect(researchUnitLine({ ...projection.units[0]!, backendId: null, searchSource: null, searchCalls: 0 })).toContain(' · 检索 0 次 · 留存取回 1 次');
+    expect(researchUnitLine(projection.units[0]!)).not.toContain('search-tinyfish');
     expect(findingResearchLines({ ...projection, records: [{ ...record, runRecordId: '00000000-0000-4000-8000-000000000099' }, record] }, FINDING, instant))
       .toEqual([findingSourceLine(record, 90, instant)]);
   });

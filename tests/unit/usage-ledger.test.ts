@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { runReportDigest, type RunReportRecord } from '../../src/service/analysis/run-report.js';
 import { UsageLedger } from '../../src/service/usage.js';
 import { USAGE_EMPTY_LABEL, USAGE_ROW_RUN_LINKS } from '../../src/shared/protocol.js';
 
@@ -35,6 +36,10 @@ interface RunSeed {
   usage?: unknown;
   /** `false` writes an outcome with no report at all; `'null'` one whose report is explicitly null. */
   report?: boolean | 'null';
+  /** The model's own web tool account, as a sealed report holds it. */
+  nativeWeb?: unknown;
+  /** The digest recorded beside the report, when it is not the report's own. */
+  reportDigest?: string;
 }
 
 /** One settled Run: its Book, Task intent, outcome and (when bound) Execution Binding. */
@@ -46,7 +51,8 @@ function run(seed: RunSeed = {}): { runRecordId: string; taskIntentId: string } 
   const runRecordId = `run-${counter}`;
   db.prepare('INSERT INTO analysis_task_intents(task_intent_id, book_id, kind) VALUES (?, ?, ?)').run(taskIntentId, bookId, seed.kind ?? 'baseline-manuscript-analysis');
   const usage = seed.usage ?? { units: stage(100, 20), 'cross-unit-reduction': stage(10, 2), 'assurance-sampling': stage(5, 1), 'run-report-reflection': stage(3, 1) };
-  const report = seed.report === false ? {} : { report: seed.report === 'null' ? null : { runRecordId, taskIntentId, usagePerStage: usage } };
+  const record = { runRecordId, taskIntentId, usagePerStage: usage, ...(seed.nativeWeb === undefined ? {} : { nativeWeb: seed.nativeWeb }) };
+  const report = seed.report === false ? {} : seed.report === 'null' ? { report: null } : { report: record, reportDigest: seed.reportDigest ?? runReportDigest(record as unknown as RunReportRecord) };
   db.prepare('INSERT INTO analysis_task_outcomes(outcome_id, task_intent_id, run_record_id, recorded_at, canonical_json) VALUES (?, ?, ?, ?, ?)')
     .run(`outcome-${counter}`, taskIntentId, runRecordId, seed.at ?? '2026-10-10T12:00:00.000Z', JSON.stringify(report));
   if (seed.route !== null) {
@@ -180,6 +186,27 @@ describe('UsageLedger', () => {
       expect(detail?.report).toMatchObject({ runRecordId: link.runRecordId, taskIntentId: link.taskIntentId });
     }
     expect(ledger.inspect('all', 'book', NOW, row.runCount).rows[0]!.runs).toEqual([]);
+  });
+
+  // Issue #1771: the report and its digest are recorded side by side, and Google's HTML stays in the record.
+  it('gives one Run report under its recorded digest, with Search Suggestions by state alone', () => {
+    const html = '<a href="https://example.com/">ONLY-IN-THE-SEALED-RECORD</a>';
+    const step = (searchSuggestions: unknown) => ({ stage: 'units', outcome: 'completed', sources: [], searchSuggestions });
+    const nativeWeb = { schema: 'synthetic', steps: [step(null), step({ state: 'provided', html }), step({ state: 'missing' })] };
+    const { runRecordId, taskIntentId } = run({ nativeWeb });
+    const stored = JSON.parse(String((db.prepare('SELECT canonical_json json FROM analysis_task_outcomes').get() as { json: string }).json)) as { report: RunReportRecord; reportDigest: string };
+    expect(JSON.stringify(stored.report)).toContain('ONLY-IN-THE-SEALED-RECORD');
+    const usage = ledger.inspect('all', 'book', NOW, 0, runRecordId);
+    expect(usage.detail?.report).toMatchObject({ runRecordId, taskIntentId, reportDigest: stored.reportDigest });
+    expect(stored.reportDigest).toBe(runReportDigest(stored.report));
+    expect(usage.detail?.report?.nativeWeb?.steps.map((entry) => entry.searchSuggestions)).toEqual([null, { state: 'provided' }, { state: 'missing' }]);
+    expect(JSON.stringify(usage)).not.toContain('ONLY-IN-THE-SEALED-RECORD');
+  });
+
+  it('refuses one Run report whose recorded digest is not its own, and still reads the page', () => {
+    const { runRecordId } = run({ reportDigest: 'a'.repeat(64) });
+    expect(() => ledger.inspect('all', 'book', NOW, 0, runRecordId)).toThrow('运行报告与其记录的摘要不一致。');
+    expect(ledger.inspect('all', 'book', NOW).totals.runCount).toBe(1);
   });
 
   it('writes nothing', () => {

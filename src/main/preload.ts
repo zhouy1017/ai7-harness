@@ -459,6 +459,8 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<ServiceOperationMap['inspectEvidenceWorkspace']['output']>(IPC_CHANNELS.inspectEvidenceWorkspace, input),
   openSourceInBrowser: (input: Parameters<RendererApi['openSourceInBrowser']>[0]) =>
     invoke<Awaited<ReturnType<RendererApi['openSourceInBrowser']>>>(IPC_CHANNELS.openSourceInBrowser, input),
+  renderSearchSuggestions: (input: Parameters<RendererApi['renderSearchSuggestions']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['renderSearchSuggestions']>>>(IPC_CHANNELS.renderSearchSuggestions, input),
   recordVerificationReviewDecision: (input: Parameters<RendererApi['recordVerificationReviewDecision']>[0]) =>
     invoke<ServiceOperationMap['recordVerificationReviewDecision']['output']>(IPC_CHANNELS.recordVerificationReviewDecision, input),
   prepareCorrectionProposal: (input: Parameters<RendererApi['prepareCorrectionProposal']>[0]) =>
@@ -522,6 +524,10 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<ServiceOperationMap['generateReviewReport']['output']>(IPC_CHANNELS.generateReviewReport, input),
   generateReviewSynthesis: (input: Omit<ServiceOperationMap['generateReviewSynthesis']['input'], 'bookId'>) =>
     invoke<ServiceOperationMap['generateReviewSynthesis']['output']>(IPC_CHANNELS.generateReviewSynthesis, input),
+  inspectNativeWebSwitch: (input: Omit<ServiceOperationMap['inspectNativeWebSwitch']['input'], 'bookId'>) =>
+    invoke<ServiceOperationMap['inspectNativeWebSwitch']['output']>(IPC_CHANNELS.inspectNativeWebSwitch, input),
+  switchFailedNativeWeb: (input: Omit<ServiceOperationMap['switchFailedNativeWeb']['input'], 'bookId'>) =>
+    invoke<ServiceOperationMap['switchFailedNativeWeb']['output']>(IPC_CHANNELS.switchFailedNativeWeb, input),
   inspectReviewFindingOfMark: (input: InspectReviewFindingOfMarkRendererInput) =>
     invoke<ServiceOperationMap['inspectReviewFindingOfMark']['output']>(IPC_CHANNELS.inspectReviewFindingOfMark, input),
   // The review card's feedback (#1770 C2): the four finding-dialogue operations as typed; the Book is the window's route.

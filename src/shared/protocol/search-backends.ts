@@ -36,6 +36,17 @@ export interface SearchBackendCandidateProjection {
 }
 
 /**
+ * Where one plan's search and page reading come from (ADR 0110, Issue #1771), frozen apart. `model-native` is the selected
+ * model's own ability, `configured-backend` the saved service `webToolsBackend` names, `this-computer` AI7's own page reading.
+ * `originalPages` says who keeps a cited page's text: never the provider. Absent in every plan older than policy v39.
+ */
+export interface FrozenWebAccess {
+  readonly search: { readonly source: 'not-permitted' | 'model-native' | 'configured-backend' | 'setup-required' };
+  readonly read: { readonly source: 'not-permitted' | 'model-native' | 'this-computer' };
+  readonly originalPages: 'this-computer' | 'none';
+}
+
+/**
  * The 备用来源 a Plan froze beside `webToolsBackend` under Provider Processing v32 (Issue #1226; ADR 0094 §2): the one fallback
  * the Run's search binding may send the same canonical query to after the default failed twice on an admitted class.
  */
@@ -71,7 +82,15 @@ export interface SearchBackendSettingsProjection {
     connection: SearchBackendConnectionProjection;
   }>;
   candidates: readonly SearchBackendCandidateProjection[];
+  /**
+   * What the model the main roles now use can do on the web by itself under the active policy (ADR 0110, Issue #1771), stated
+   * per exact model. An ability, not the source in use: `alwaysUseSelectedBackend` still sends every search to the selected
+   * service. `untested` is known from the vendor's documentation only. Absent when no usable model or no such policy is bound.
+   */
+  nativeWeb?: { readonly search: NativeWebStanding; readonly read: NativeWebStanding };
 }
+
+export type NativeWebStanding = 'verified' | 'untested' | 'none';
 
 /**
  * What one candidate connection test ended as, sanitized: a valid answer with results or with none, a body that is not the

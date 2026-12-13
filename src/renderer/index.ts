@@ -43,7 +43,7 @@ import { J03_TASK_GOAL } from '../shared/protocol.js';
 import { mountDeliverables, type DeliverablesSurface } from './deliverables.js';
 
 import { mountEvaluation } from './evaluation.js';
-import { mountResearchEvidence } from './research-evidence.js';
+import { mountResearchEvidence } from './research-evidence.js'; import { lendNativeWebSettingsRoute } from './native-web-report.js';
 import { SOURCES_STATUS, SOURCES_TITLE } from './research-evidence-labels.js';
 import type { AnalysisFeedbackDimension } from '../shared/analysis-feedback.js';
 import type { LearningMaterialTarget } from '../shared/protocol.js';
@@ -3450,7 +3450,7 @@ const { renderKnowledgeBase, renderQualityLearning } = createKnowledgeBase({
 
 const { renderModelServiceSettings } = createModelServiceSettings({
   element, button, setStatus, rendererErrorMessage, panel, initializeStartup, replaceScreen,
-});
+}); lendNativeWebSettingsRoute(() => { void leaveThen(() => renderModelServiceSettings('search')); }); // 改用's setup route from any Book screen (#1771).
 
 const { configureBookTask, openGlobalAttention, renderGlobalAttention, openOverviewTask, openTaskNotification, openResult, openResultWindow, renderTaskOverview, openGlobalAttentionItem, openGlobalAttentionTarget } = createGlobalPages({
   technicalDetails,
