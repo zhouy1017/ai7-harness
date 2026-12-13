@@ -656,16 +656,17 @@ describe('a press on the review card while a read arrives (#1592: 查看计划 l
 
   it('draws 在专用工作区审阅 with the Run\'s row, never into a row already on screen', async () => {
     const answers: Answer[] = [];
-    const state = asked(answers);
-    const view = mount(state); await flush();
-    // Until the answer is read there is no row whose controls it could move.
+    const view = mount(asked(answers)); await flush();
+    // Until the first answer is read there is no row whose controls it could move.
     expect(view.root.querySelector('.review-workspace-card')).toBeNull();
     answers[0]!(true); await flush();
+    expect(offered(view.root)).toBe(true);
+    expect(answers).toHaveLength(1);
+    // A later draw asks again behind the card. A changed answer draws the whole card, which waits for a press like any other.
+    view.surface.refresh(); await flush();
     const drawn = controls(view.root);
     expect(offered(view.root)).toBe(true);
-    // A later answer changes the row only with a whole-card draw, which waits for a press like any other.
     pointer(drawn[0]!, 'pointerdown');
-    view.surface.refresh(); await flush();
     answers[1]!(false); await flush();
     expect(untouched(view.root, drawn)).toBe(true);
     pointer(drawn[0]!, 'pointerup'); nextFrame(); await flush();
@@ -678,29 +679,78 @@ describe('a press on the review card while a read arrives (#1592: 查看计划 l
     // A second read begins before the first is answered: the newer says yes, then the older says no.
     view.surface.refresh(); await flush();
     answers[1]!(true); await flush();
-    const drawn = controls(view.root);
+    const first = controls(view.root);
     expect(offered(view.root)).toBe(true);
     answers[0]!(false); await flush();
-    expect(untouched(view.root, drawn)).toBe(true);
+    expect(untouched(view.root, first)).toBe(true);
     // A refused read keeps the answer the Run had.
     view.surface.refresh(); await flush();
+    const second = controls(view.root);
     answers[2]!(new Error('refused')); await flush();
+    expect(untouched(view.root, second)).toBe(true);
     expect(offered(view.root)).toBe(true);
     // Refused from the first read on, the Run is on the page without the offer.
     const bare = mount({ ...asked([]), offer: async () => { throw new Error('refused'); } }); await flush();
-    expect(controls(bare.root).length).toBe(drawn.length - 1);
+    expect(controls(bare.root).length).toBe(first.length - 1);
     expect(offered(bare.root)).toBe(false);
     expect(bare.status).not.toHaveBeenCalled();
   });
 
-  it('keeps the answer it has through the repeated reads of a Run being worked', async () => {
-    const state: Stub = { ...running(), offer: async () => true };
-    const view = mount(state); await flush();
-    moved(state);
+  it('draws the newest read\'s row from an answer read for it, whichever workspace read comes back first', async () => {
+    const reads: Array<() => void> = [];
+    const held = (answers: Answer[]): Stub => { const state = asked(answers);
+      return { ...state, read: () => new Promise((resolve) => { reads.push(() => resolve(reviewWorkspaceWire(structuredClone(state.full), state.budget))); }) }; };
+    // The newer read comes back first and asks; the older one, back late, neither asks again nor takes that answer away.
+    const first: Answer[] = [];
+    const view = mount(held(first)); await flush();
     view.surface.refresh(); await flush();
-    expect(shown(view.root)).toContain(MOVED);
-    expect(card(view.root).textContent).toContain('在专用工作区审阅');
-    expect(view.inspectProposalWorkspace).toHaveBeenCalledTimes(1);
+    reads[1]!(); await flush();
+    reads[0]!(); await flush();
+    expect(first).toHaveLength(1);
+    expect(view.root.querySelector('.review-workspace-card')).toBeNull();
+    first[0]!(true); await flush();
+    expect(offered(view.root)).toBe(true);
+    // The older read asked before the newer one began: its answer, back in between, is not the newer read's.
+    reads.length = 0;
+    const second: Answer[] = [];
+    const other = mount(held(second)); await flush();
+    reads[0]!(); await flush();
+    other.surface.refresh(); await flush();
+    second[0]!(true); await flush();
+    reads[1]!(); await flush();
+    expect(other.root.querySelector('.review-workspace-card')).toBeNull();
+    second[1]!(false); await flush();
+    expect(offered(other.root)).toBe(false);
+    expect(second).toHaveLength(2);
+  });
+
+  // J-05 at 1008×681, 5 of 5 while every read waited for the answer: R pressed during a read that was still waiting was followed by
+  // a whole-card draw, and focus stayed on the decided finding.
+  it('makes no later read wait for the answer: a finding decided meanwhile settles in place and hands focus on', async () => {
+    const answers: Answer[] = [];
+    const state = asked(answers);
+    const category = { categoryId: 'typos-and-usage', label: '错别字与用法', position: 1, output: 'change-suggestion', riskPointsOnly: false, batchApply: true,
+      basis: { categoryId: 'typos-and-usage', executor: 'review-category-contract', searchEngine: false, guidelineDocuments: [], procedure: { title: '审阅', version: '1' } },
+      state: 'settled', stateLabel: '已完成', detail: null, taskIntentId: null, planEnvelopeDigest: DIGEST, modeLabel: null, plan: null, progress: null, findingsCount: 2, excludedCount: 0 };
+    const finding = (ordinal: number) => ({ findingId: `f-${ordinal}`, categoryId: 'typos-and-usage', categoryLabel: '错别字与用法', ordinal, severity: 'must', severityLabel: '必须处理',
+      output: 'change-suggestion', riskPoint: false, status: 'pending', statusLabel: '待处理', statusDetail: '公开合成状态', blockId: 'blk_777777777777777777777777',
+      fromGrapheme: 0, toGrapheme: 8, blockPosition: 0, chapterBlockId: null, chapterTitle: null, quote: '公开合成文字', note: '公开合成问题',
+      replacement: '公开合成替换', clauseRefs: [], stateLine: null, markId: `m-${ordinal}`, markStatus: 'open', anchorState: 'exact', ignoreReason: null, historicalMarker: null });
+    state.full = { ...state.full, run: { ...state.full.run!, categories: [category], findings: [finding(1), finding(2)], findingsTotal: 2 } } as ReviewWorkspaceProjection;
+    const view = mount(state); await flush();
+    answers[0]!(false); await flush();
+    const reject = vi.fn(async () => ({ card: { status: 'rejected', suggestion: null } }));
+    Object.assign(view.api, { recordChangeSuggestionDecision: reject });
+    const article = (id: string): MiniElement => view.root.querySelector(`article[data-finding-id="${id}"]`)!;
+    // A read begins, as when a filter is chosen, and its card is drawn; the question asked behind it has no answer yet.
+    view.surface.refresh(); await flush();
+    expect(answers).toHaveLength(2);
+    article('f-1').focus();
+    article('f-1').dispatchEvent({ type: 'keydown', key: 'r' }); await flush();
+    expect(reject).toHaveBeenCalledTimes(1);
+    expect(view.inspectReviewWorkspace).toHaveBeenCalledTimes(2);
+    expect(article('f-1').dataset['status']).toBe('handled');
+    expect(miniDocument.activeElement).toBe(article('f-2'));
   });
 });
 

@@ -665,25 +665,39 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
   };
 
   /**
-   * Whether 在专用工作区审阅 is offered, by Run, read with the Run before its card is drawn (Issue #1767): the button used to arrive
-   * after the draw, take the end of the Run's row, and move 开始审阅, 更多 and the export entry out from under the pointer. A Run
-   * being worked keeps its answer through its own repeated reads; a refused read keeps the answer the Run had, and an answer
-   * that comes back after a newer read began changes nothing.
+   * Whether 在专用工作区审阅 is offered, by Run (Issue #1767). The button used to arrive after the card was drawn, take the end of
+   * the Run's row, and move 开始审阅, 更多 and the export entry out from under the pointer. Now only a Run whose answer is not
+   * known yet waits for it, before its first card; every later draw shows the answer it has and asks again behind the card, as
+   * before, so no later read waits. Only the newest answer counts, and a read that a newer one has overtaken neither asks nor
+   * is answered: the card on screen is drawn from an answer read for it. A changed answer draws the card again, and a refused
+   * read offers nothing new.
    */
-  const workspaceOffers = new Map<string, boolean>();
-  const loadOffer = async (run: ReviewWorkspaceProjection['run'], ticket: number): Promise<void> => {
-    if (run === null || !options.openProposalWorkspace) return;
-    if (workspaceOffers.has(run.reviewRunId) && (run.state === 'running' || run.state === 'waiting')) return;
-    let offered: boolean | undefined;
+  const workspaceOffers = new Map<string, { offered: boolean; drawn: boolean }>();
+  let offerAsk = 0;
+  const askOffer = async (run: ReviewRunProjection, current: () => boolean = () => true): Promise<boolean> => {
+    const ask = ++offerAsk;
+    let offered = workspaceOffers.get(run.reviewRunId)?.offered ?? false;
     try {
       offered = (await api.inspectProposalWorkspace({ manuscriptId: run.manuscript.manuscriptId, branchId: run.manuscript.branchId, resultId: run.reviewRunId })).offerWorkspace;
     } catch { /* Nothing new is offered. */ }
-    if (destroyed || ticket !== generation) return;
-    const known = workspaceOffers.get(run.reviewRunId) ?? false;
-    offered ??= known;
-    workspaceOffers.set(run.reviewRunId, offered);
-    // A card on screen was drawn with the other answer: this read draws it whole.
-    if (known !== offered) stableKey = '';
+    if (destroyed || ask !== offerAsk || !current()) return false;
+    const known = workspaceOffers.get(run.reviewRunId);
+    if (known?.offered === offered) return false;
+    workspaceOffers.set(run.reviewRunId, { offered, drawn: false });
+    return (known?.offered ?? false) !== offered;
+  };
+  const loadOffer = async (run: ReviewWorkspaceProjection['run'], ticket: number): Promise<void> => {
+    const current = (): boolean => !destroyed && ticket === generation;
+    if (run === null || !options.openProposalWorkspace || workspaceOffers.has(run.reviewRunId) || !current()) return;
+    // A card of this Run that is already on screen (a Run just started) is drawn again with the answer.
+    if (await askOffer(run, current)) stableKey = '';
+  };
+  /** A draw of the Run's card: an answer it is the first to show was only just read; any other is asked again behind it. */
+  const followOffer = (run: ReviewRunProjection): void => {
+    if (!options.openProposalWorkspace) return;
+    const offer = workspaceOffers.get(run.reviewRunId);
+    if (offer !== undefined && !offer.drawn) { offer.drawn = true; return; }
+    void askOffer(run).then((changed) => { if (changed && projection?.run?.reviewRunId === run.reviewRunId) renderCard(projection); });
   };
 
   /** The workspace with as many pages of findings as the editor has asked to see, read one after another. */
@@ -1430,6 +1444,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     }
     heading.append(renderHeaderExport(run, hasFindings));
     appendProposalOffer(heading, run);
+    followOffer(run);
     section.append(heading);
     if (run.synthesis !== undefined) {
       const summary = reviewSynthesisNode(run.synthesis, run.synthesis.modelLabel ?? run.modelLabel, (evidence) => {
@@ -2187,9 +2202,9 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     return wrap;
   }
 
-  /** 在专用工作区审阅 at the end of its row, drawn with the row: `loadOffer` read the answer. */
+  /** 在专用工作区审阅 at the end of its row, drawn with the row from the answer the Run has. */
   function appendProposalOffer(host: HTMLElement, run: ReviewRunProjection): void {
-    if (!options.openProposalWorkspace || workspaceOffers.get(run.reviewRunId) !== true) return;
+    if (!options.openProposalWorkspace || workspaceOffers.get(run.reviewRunId)?.offered !== true) return;
     const input = { manuscriptId: run.manuscript.manuscriptId, branchId: run.manuscript.branchId, resultId: run.reviewRunId };
     const offer = el('button', 'secondary', '在专用工作区审阅'); offer.type = 'button'; offer.dataset['proposalWorkspaceOffer'] = 'true';
     offer.addEventListener('click', () => options.openProposalWorkspace?.(input)); host.append(offer);
