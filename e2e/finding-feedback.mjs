@@ -598,20 +598,35 @@ export function findingFeedbackJourney(io, context) {
         await settle();
         requireJourney((await facts()).status === 'pending' && await blockText() === textWith(authoredPassage), 'feedback-undone-mark-card-key-writes-nothing');
       }
-      // The mark's menu reads the mark's place in the window alone: a real left press puts the caret in the words, a real right press opens it.
+      // The mark's menu reads the mark's place in the window alone: a real left press puts the caret in the words, a real right press
+      // opens it. Each press goes where the words are when it is made: where there is no 批注栏 the left press opens the card under the
+      // paragraph, and showing that card may scroll the text.
+      const WORDS_POINT = `new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => { const node=document.querySelector(${JSON.stringify(markWords)}); const rect=node?.getClientRects()[0]; if(!rect) return resolve(null);
+        const x=rect.left+Math.min(rect.width/2,8), y=rect.top+rect.height/2; resolve(x>=0 && y>=0 && x<=innerWidth && y<=innerHeight && node.contains(document.elementFromPoint(x,y)) ? { x, y } : null); })))`;
+      const wordsPoint = async (name) => {
+        await page().evaluate(`document.querySelector(${JSON.stringify(markWords)})?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })`);
+        const at = await page().evaluate(WORDS_POINT);
+        requireJourney(at !== null, name);
+        return at;
+      };
+      const wordsMiddle = () => page().evaluate(`(() => { const rect=document.querySelector(${JSON.stringify(markWords)})?.getClientRects()[0]; return rect ? rect.top+rect.height/2 : null; })()`);
       await pressEscape(page());
-      await page().evaluate(`document.querySelector(${JSON.stringify(markWords)})?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })`);
-      const point = await page().evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => { const node=document.querySelector(${JSON.stringify(markWords)}); const rect=node?.getClientRects()[0]; if(!rect) return resolve(null);
-        const x=rect.left+Math.min(rect.width/2,8), y=rect.top+rect.height/2; resolve(x>=0 && y>=0 && x<=innerWidth && y<=innerHeight && node.contains(document.elementFromPoint(x,y)) ? { x, y } : null); })))`);
-      requireJourney(point !== null, 'feedback-undone-mark-under-pointer');
+      const point = await wordsPoint('feedback-undone-mark-under-pointer');
       await page().send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point, button: 'none', buttons: 0 });
       await page().send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', buttons: 1, clickCount: 1 });
       await page().send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', buttons: 0, clickCount: 1 });
       await settle();
+      const floated = await page().evaluate(`document.querySelector('.editorial-mark-layer [data-mark-card]')!==null`);
       await pressEscape(page());
-      await page().send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'right', buttons: 2, clickCount: 1 });
-      await page().send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'right', buttons: 0, clickCount: 1 });
-      await waitFor(page(), `document.querySelector('.editorial-mark-menu-layer [data-mark-menu]')?.dataset.markMenu==='mark'`, 'feedback-undone-mark-menu');
+      // Geometry only: how far the words stood from the first press when the second is made, and whether a card floated between them.
+      const middle = await wordsMiddle();
+      console.log(`FEEDBACK_MARK_WORDS/${JSON.stringify({ window: await page().evaluate('[innerWidth, innerHeight]'), pane: rail.pane, floated, movedBy: middle === null ? null : Math.round(middle - point.y) })}`);
+      const again = await wordsPoint('feedback-undone-mark-under-pointer-again');
+      await page().send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...again, button: 'none', buttons: 0 });
+      await page().send('Input.dispatchMouseEvent', { type: 'mousePressed', ...again, button: 'right', buttons: 2, clickCount: 1 });
+      await page().send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...again, button: 'right', buttons: 0, clickCount: 1 });
+      await waitFor(page(), `document.querySelector('.editorial-mark-menu-layer [data-mark-menu]')!==null`, 'feedback-undone-menu-open');
+      requireJourney(await page().evaluate(`document.querySelector('.editorial-mark-menu-layer [data-mark-menu]')?.dataset.markMenu`) === 'mark', 'feedback-undone-mark-menu');
       const menu = await page().evaluate(`(() => { const item=(action)=>document.querySelector('.editorial-mark-menu-layer [data-mark-menu] [data-mark-action="'+action+'"]'); const apply=item('accept-and-apply');
         return { apply: apply instanceof HTMLButtonElement ? apply.disabled : null, why: apply?.querySelector('small')?.textContent ?? null, openCard: item('open-card')?.disabled ?? null }; })()`);
       requireJourney(menu.apply === true && menu.why === BLOCKED && menu.openCard === false, 'feedback-undone-mark-menu-says-why', { apply: menu.apply, openCard: menu.openCard });
