@@ -18,10 +18,10 @@ import { assess, inspectMemory, sameRule, sourceGuard } from '../../src/service/
 import { synthesize, startSynthesis, checkedPacket, publishSynthesis, fitBatch } from '../../src/service/learning/synthesis.js';
 import { FINDING_TASK } from '../../src/service/review/finding-contract.js';
 
-it('uses the original review model under v38 and still checks the finding immediately before a tool-free send', async () => {
+it('uses the original review model under v39 and still checks the finding immediately before a tool-free send', async () => {
   const binding = { ...ORDINARY_PRODUCTION_ALLOWED_BINDINGS.find(b => b.route === 'opencode-go')!, credentialReference: randomUUID() };
   const policy = resolveSourceCheckoutLaunchPolicySync(process.cwd(), 'ordinary-production', binding, null);
-  expect(policy.providerProcessing.version).toBe('v38');
+  expect(policy.providerProcessing.version).toBe('v39');
   const requests: Array<{model: string; tools?: unknown}> = [];
   let current = true, checked = 0;
   const live = productionFastRoleRoutes({ scope: 'ordinary-production', nativeFetch: async (_url, init) => {

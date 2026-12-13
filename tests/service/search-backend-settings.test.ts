@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
 import { createServiceTestRoots } from '../support/temp-data-root.js';
-import { resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
+import { ORDINARY_PRODUCTION_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicy, resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
+import type { ModelServiceRouteId } from '../../src/shared/protocol.js';
 import { probeConfiguredSearchBackend } from '../../src/service/provider/search-service.js';
 import { CredentialBroker } from '../../src/service/provider/credential-broker.js';
 
@@ -104,4 +105,46 @@ describe('the persisted search settings and schema 74', () => {
     } finally { store?.close(); await roots.dispose(); }
   });
 
+});
+
+describe('what the selected model can do on the web by itself (ADR 0110, #1771)', () => {
+  /** The store with one saved model connection, chosen for the main roles and bound the way the service binds it. */
+  async function selected(route: ModelServiceRouteId, model?: string) {
+    const roots = await createServiceTestRoots();
+    const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+    const { credentialReference } = store.saveModelServiceConnection('合成模型连接', null, 'ready', route);
+    const allowed = ORDINARY_PRODUCTION_ALLOWED_BINDINGS.find((entry) => entry.route === route)!;
+    const binding = { ...allowed, model: model ?? allowed.model, credentialReference };
+    const policy = resolveSourceCheckoutLaunchPolicySync(roots.codeRoot, 'ordinary-production', binding);
+    const bind = (admitted = policy) => store.baselineAnalysisLedger.bindLaunch({ operationalScope: 'ordinary-production', policy: admitted,
+      live: { ...binding, scope: 'ordinary-production', runBudgetCeiling: 'unset' } });
+    bind();
+    return { store, policy, bind, credentialReference, close: async () => { store.close(); await roots.dispose(); } };
+  }
+
+  it.each([
+    ['openai-platform', undefined, 'untested', 'none'], ['anthropic-claude', undefined, 'untested', 'untested'],
+    ['google-gemini', undefined, 'untested', 'untested'], ['deepseek-open-platform', undefined, 'untested', 'untested'],
+    ['opencode-go', undefined, 'none', 'none'], ['google-gemini', 'gemini-synthetic-unlisted', 'none', 'none'],
+  ] as const)('reads it for %s with model %s from that exact model', async (route, model, search, read) => {
+    const { store, close } = await selected(route, model);
+    try { expect(store.getSearchBackendSettings().nativeWeb).toEqual({ search, read }); } finally { await close(); }
+  });
+
+  it('stays an ability when the editor forces a service, and is unstated without a usable model or policy', async () => {
+    const { store, policy, bind, credentialReference, close } = await selected('google-gemini');
+    try {
+      store.saveSearchBackendCredential('search-brave', null, 'ready');
+      store.selectSearchBackend('search-brave', undefined, true);
+      expect(store.getSearchBackendSettings()).toMatchObject({ alwaysUseSelectedBackend: true, selectedBackendId: 'search-brave', nativeWeb: { search: 'untested', read: 'untested' } });
+      const rules = policy.providerProcessing.admittedRules.map(({ nativeWeb: _nativeWeb, ...rule }) => rule);
+      bind({ ...policy, providerProcessing: { ...policy.providerProcessing, admittedRules: rules } });
+      expect(store.getSearchBackendSettings()).not.toHaveProperty('nativeWeb');
+      bind();
+      store.setModelServiceCredentialState(credentialReference, 'needs-attention');
+      expect(store.getSearchBackendSettings()).not.toHaveProperty('nativeWeb');
+      store.baselineAnalysisLedger.bindLaunch({ operationalScope: 'ordinary-production', policy, live: null });
+      expect(store.getSearchBackendSettings()).not.toHaveProperty('nativeWeb');
+    } finally { await close(); }
+  });
 });

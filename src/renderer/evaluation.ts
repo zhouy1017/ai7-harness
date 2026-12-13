@@ -146,6 +146,9 @@ import {
 } from './evaluation-labels.js';
 import { taskMaterialSelection, taskMaterialSelectionReason, taskMaterialSendLine, taskMaterialSizeText, reconcileTaskMaterialSelection, acknowledgeTaskMaterialRemovals, similarMaterialsField } from './task-material-selection.js';
 import { localInstantLabel } from './plan-preview-labels.js';
+import { NATIVE_WEB_SWITCH, NATIVE_WEB_TASK_RUN } from './native-web-labels.js';
+import { createNativeWebNotices } from './native-web-report.js';
+import type { NativeWebRunReference, NativeWebSwitchApi } from '../shared/protocol/native-web.js';
 
 /**
  * ②C 评估 (Issue #429, plan slice S81a; editor-surfaces §5, V2-UX-EVAL-001 to EVAL-005, EVAL-007, EVAL-012): the Book's
@@ -158,7 +161,9 @@ import { localInstantLabel } from './plan-preview-labels.js';
 export interface MountEvaluationOptions {
   readonly root: HTMLElement;
   readonly api: Pick<RendererApi, 'searchReferableMaterials' | 'inspectEvaluation' | 'startEvaluation' | 'saveEvaluation' | 'prepareInitialEvaluation' | 'prepareReadersReport' |
-    'createReadersReportDraft' | 'prepareEvaluationRewrite' | 'decideEvaluationRewrite' | 'reviewManuscriptExport' | 'chooseManuscriptExportDestination' | 'approveManuscriptExport' | 'revealManuscriptExport' | 'runEditorClipboardCommand'>;
+    'createReadersReportDraft' | 'prepareEvaluationRewrite' | 'decideEvaluationRewrite' | 'reviewManuscriptExport' | 'chooseManuscriptExportDestination' | 'approveManuscriptExport' | 'revealManuscriptExport' | 'runEditorClipboardCommand'> &
+    // The record of a Run's own web tools and the editor's switch after a failed one (Issue #1771): a host without them shows neither.
+    Partial<NativeWebSwitchApi>;
   readonly setStatus: (message: string, tone?: 'busy' | 'success' | 'error') => void;
   readonly errorMessage: (error: unknown, fallback: string) => string;
   readonly technicalDetails: (key: string, ...rows: HTMLElement[]) => HTMLElement;
@@ -367,6 +372,18 @@ export function mountEvaluation(options: MountEvaluationOptions): { load(): Prom
    * on that version while this report is the latest — `'none'` when there was none — and a newer report leads again.
    */
   let pickedOver: string | null = null;
+  // The model's own web tools, beside the output whose Run used them (ADR 0110, Issue #1771). A Run is drawn once per drawing:
+  // a result is placed before the task line that names the same Run. Nothing starts here but by the editor's press.
+  const nativeWeb = createNativeWebNotices({ bookId: options.bookId, api,
+    onStarted: () => { setStatus(NATIVE_WEB_SWITCH.started, 'success'); surface.refresh(); } });
+  const placedRuns = new Set<string>();
+  const placeNativeWeb = (parent: HTMLElement, reference: NativeWebRunReference | null | undefined, label?: string): void => {
+    const runRecordId = reference?.nativeWebRunRecordId;
+    const notice = runRecordId === undefined || placedRuns.has(runRecordId) ? null : nativeWeb.notice(runRecordId, label);
+    if (notice === null) return;
+    placedRuns.add(runRecordId!);
+    parent.append(notice);
+  };
   const pick = (): void => { pickedOver = workspace?.initial.latest?.revisionId ?? 'none'; };
 
   /** Copy the report on show, including unsaved form values, through the editor's existing clipboard path. */
@@ -523,9 +540,12 @@ export function mountEvaluation(options: MountEvaluationOptions): { load(): Prom
         row.append(open);
       }
       if (row.childElementCount > 0) item.append(row);
+      // Beside the result it belongs to, in the Book's own page: never inside the draft document's text.
+      placeNativeWeb(item, entry.draft ?? entry.drafted);
       list.append(item);
     }
     section.append(list, exportSlot);
+    placeNativeWeb(section, task, NATIVE_WEB_TASK_RUN);
     return section;
   };
 
@@ -596,6 +616,8 @@ export function mountEvaluation(options: MountEvaluationOptions): { load(): Prom
       section.dataset['initialCurrent'] = String(latest.current);
       section.append(el('p', 'evaluation-initial-latest', evaluationAi7LatestLine(latest.profile ?? page.profile, latest)));
     }
+    placeNativeWeb(section, latest);
+    placeNativeWeb(section, initial.task, NATIVE_WEB_TASK_RUN);
     const row = el('div', 'button-row evaluation-initial-actions');
     const task = initial.task;
     const canStart = initial.prepare.allowed || (task?.state === 'prepared' && !initialBlocked);
@@ -845,6 +867,7 @@ export function mountEvaluation(options: MountEvaluationOptions): { load(): Prom
       discard.disabled = busy;
       actions.append(accept, discard);
       card.append(actions);
+      placeNativeWeb(card, proposal);
       section.append(card);
     } else if (rewrite.decided !== null) {
       heading.append(' · ', el('span', 'evaluation-rewrite-decided', evaluationRewriteDecidedLine(rewrite.decided)));
@@ -866,6 +889,7 @@ export function mountEvaluation(options: MountEvaluationOptions): { load(): Prom
       row.append(open);
     }
     actionBar.append(row);
+    placeNativeWeb(section, task, NATIVE_WEB_TASK_RUN);
     return section;
   };
 
@@ -938,6 +962,8 @@ export function mountEvaluation(options: MountEvaluationOptions): { load(): Prom
     const reportFirst = latest !== null && !holdsLatest && pickedOver !== latest.revisionId;
     const record = reportFirst ? null : workspace.record;
     const keptForm = preserveForm && record !== null ? root.querySelector<HTMLElement>('.evaluation-record') : null;
+    placedRuns.clear();
+    for (const kept of keptForm?.querySelectorAll<HTMLElement>('[data-native-web-run]') ?? []) placedRuns.add(kept.dataset['nativeWebRun']!);
     root.dataset['evaluationRecords'] = String(workspace.recordCount);
     root.dataset['evaluationView'] = reportFirst ? 'report' : record === null ? 'none' : 'record';
     const offerEdit = !reportFirst && latest !== null && evaluationReportEditReason(workspace.start, latest) === null;
@@ -1117,6 +1143,8 @@ export function mountEvaluation(options: MountEvaluationOptions): { load(): Prom
     heading.append(' · ', el('span', 'evaluation-revision', evaluationRevisionLine(record)));
     node.append(heading);
     if (record.initial?.modelLabel) node.append(el('p', 'evaluation-report-model', `评估报告模型 ${modelEffortWords(record.initial.modelLabel)}`));
+    // An older version keeps the record of the Run that wrote its own report, never a later one's.
+    placeNativeWeb(node, record.initial);
     // Preserve the notices about attribution and damaged versions with the record they qualify.
     const skipped = evaluationSkippedRecordsLine(record);
     if (record.ai7WordsNotice !== null || skipped !== null) {
@@ -1584,7 +1612,7 @@ export function mountEvaluation(options: MountEvaluationOptions): { load(): Prom
     if (paintDeferred && workspace !== null && root.isConnected && !busy && !pollControlEngaged(root, false)) paint(null, true);
   });
 
-  return {
+  const surface = {
     /** The drawer's bar started AI7's 初评: read it again now, keeping the form the editor is filling in. */
     refresh(): void {
       if (busy || workspace === null || !root.isConnected) return;
@@ -1609,4 +1637,5 @@ export function mountEvaluation(options: MountEvaluationOptions): { load(): Prom
       }
     },
   };
+  return surface;
 }

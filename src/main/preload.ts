@@ -522,6 +522,10 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<ServiceOperationMap['generateReviewReport']['output']>(IPC_CHANNELS.generateReviewReport, input),
   generateReviewSynthesis: (input: Omit<ServiceOperationMap['generateReviewSynthesis']['input'], 'bookId'>) =>
     invoke<ServiceOperationMap['generateReviewSynthesis']['output']>(IPC_CHANNELS.generateReviewSynthesis, input),
+  inspectNativeWebSwitch: (input: Omit<ServiceOperationMap['inspectNativeWebSwitch']['input'], 'bookId'>) =>
+    invoke<ServiceOperationMap['inspectNativeWebSwitch']['output']>(IPC_CHANNELS.inspectNativeWebSwitch, input),
+  switchFailedNativeWeb: (input: Omit<ServiceOperationMap['switchFailedNativeWeb']['input'], 'bookId'>) =>
+    invoke<ServiceOperationMap['switchFailedNativeWeb']['output']>(IPC_CHANNELS.switchFailedNativeWeb, input),
   inspectReviewFindingOfMark: (input: InspectReviewFindingOfMarkRendererInput) =>
     invoke<ServiceOperationMap['inspectReviewFindingOfMark']['output']>(IPC_CHANNELS.inspectReviewFindingOfMark, input),
   // The review card's feedback (#1770 C2): the four finding-dialogue operations as typed; the Book is the window's route.

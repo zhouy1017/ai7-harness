@@ -1,5 +1,6 @@
 import { writingPlan } from './task-plan.js';
 import { launchedTaskModelLabels, launchedRevisionModelLabels } from './editorial-mark-source.js';
+import { nativeWebRunOfRevision, nativeWebRunOfTask } from './analysis/native-web-record.js';
 import { launchedTaskPlan, type TaskLaunchContext, type TaskPlanCreator } from './task-plan-creation.js';
 import { taskDeliverableStale } from './task-deliverable-target.js';
 import { TASK_MATERIAL_OFFER_DAMAGED, type TaskMaterialSource } from './task-material-references.js';
@@ -702,12 +703,12 @@ export function inspectWritingTask(host: WritingTaskOperationsHost, bookId: stri
         label: type.label,
         prepare,
         exemplars: { count: exemplars.length, statement: writingExemplarStatement(writingExemplarLine(type.label, exemplars), exemplars.length, unread) },
-        drafted: drafted.has(type.typeId) ? { ...drafted.get(type.typeId)!, ...launchedRevisionModelLabels(host.authority, drafted.get(type.typeId)!.revisionId) } : null,
+        drafted: drafted.has(type.typeId) ? { ...drafted.get(type.typeId)!, ...launchedRevisionModelLabels(host.authority, drafted.get(type.typeId)!.revisionId), ...nativeWebRunOfRevision(host.authority, drafted.get(type.typeId)!.revisionId) } : null,
         quickStart: internalWritingQuickStart(host, bookId, type.typeId, prepare, facts),
       };
     }),
     task: latest === null || latest.projection.taskIntent === null ? null : {
-      ...launchedTaskModelLabels(host.authority, latest.projection.taskIntent.taskIntentId),
+      ...launchedTaskModelLabels(host.authority, latest.projection.taskIntent.taskIntentId), ...nativeWebRunOfTask(host.authority, latest.projection.taskIntent.taskIntentId),
       taskIntentId: latest.projection.taskIntent.taskIntentId,
       typeId: latest.task.typeId,
       typeLabel: latest.task.input.type.label,

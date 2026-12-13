@@ -3,9 +3,11 @@ import { join } from 'node:path';
 import { inspectMemory, activeBackgroundMemories, changeMemory, memoryHistory } from '../../src/service/learning/governance.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
+import type { LaunchPolicyProjection } from '../../src/shared/protocol.js';
 import { BaselineAnalysisExecutionOwner, ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { allowedProductionBindingOf, ORDINARY_PRODUCTION_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
 import { importSample1Book } from '../support/sample1-baseline.js';
+import { legacyFixtureService } from '../support/upgrade-sample1.js';
 import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
 import { ADMITTED_BASELINE_DOCX, composeRevisedDocx, sourceSpanText } from '../support/composed-fixture.js';
 
@@ -37,20 +39,24 @@ beforeEach(async () => {
   roots = await createServiceTestRoots('ai7-curation-');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   book = await importSample1Book(store, roots.codeRoot, '学习整理样书');
-  const allowed = ORDINARY_PRODUCTION_ALLOWED_BINDINGS.find((entry) => entry.route === 'opencode-go')!;
   const connection = store.saveModelServiceConnection('Synthetic curation transport', null, 'needs-attention', 'opencode-go');
   store.saveModelServiceConnection(connection.connectionName, connection.credentialReference, 'ready', 'opencode-go');
   store.selectModelServiceRoute('opencode-go');
-  const binding = { ...allowed, credentialReference: connection.credentialReference };
-  const flash = { ...binding, model: 'deepseek-v4-flash', reasoningEffort: 'low' };
-  const pro = { ...binding, reasoningEffort: 'high' };
-  const policy = resolveSourceCheckoutLaunchPolicySync(roots.codeRoot, 'ordinary-production', binding, binding, { pro, flash });
-  store.baselineAnalysisLedger.bindLaunch({ operationalScope: 'ordinary-production', policy,
-    learningBinding: role => ({ ...(role === 'underlying-flash' ? flash : pro), scope: 'ordinary-production', runBudgetCeiling: 'unset' }),
-    live: { ...binding, scope: 'ordinary-production', runBudgetCeiling: 'unset' } });
   tidy = examples => examples.map(({ exampleId, beforeDigest, afterDigest }) => ({ exampleId, beforeDigest, afterDigest, editorialDimension: 'typos-and-usage' }));
   credential = () => 'synthetic-curation-test-placeholder';
   sent = []; answer = async () => response();
+  bind();
+});
+/** Opens the launch this store's chosen service gives, under the policy of the version that resolves it. */
+function bind(resolve: (...args: Parameters<typeof resolveSourceCheckoutLaunchPolicySync>) => LaunchPolicyProjection = resolveSourceCheckoutLaunchPolicySync): void {
+  const allowed = ORDINARY_PRODUCTION_ALLOWED_BINDINGS.find((entry) => entry.route === 'opencode-go')!;
+  const binding = { ...allowed, credentialReference: store.getModelServiceRouteConnection('opencode-go')!.credentialReference! };
+  const flash = { ...binding, model: 'deepseek-v4-flash', reasoningEffort: 'low' };
+  const pro = { ...binding, reasoningEffort: 'high' };
+  const policy = resolve(roots.codeRoot, 'ordinary-production', binding, binding, { pro, flash });
+  store.baselineAnalysisLedger.bindLaunch({ operationalScope: 'ordinary-production', policy,
+    learningBinding: role => ({ ...(role === 'underlying-flash' ? flash : pro), scope: 'ordinary-production', runBudgetCeiling: 'unset' }),
+    live: { ...binding, scope: 'ordinary-production', runBudgetCeiling: 'unset' } });
   owner = new BaselineAnalysisExecutionOwner({ ledger: store.baselineAnalysisLedger, requestGovernor: new ModelRequestGovernor(),
     launchPolicy: policy, currentLaunchPolicy: () => policy, fixture: null,
     secretResolver: { resolve: async () => credential() },
@@ -62,7 +68,7 @@ beforeEach(async () => {
         usage: { prompt_tokens: 100, completion_tokens: 80 } }));
       return answer();
     } } });
-});
+}
 afterEach(async () => { await owner?.dispose(); store?.markCleanShutdown(); store?.close(); await roots.dispose(); });
 
 it('uses the real idle lane and both bound models, then rechecks evidence, usage and editor controls', async () => {
@@ -260,4 +266,51 @@ describe('enabled learning curation through real Task/Run, DSH and final gate', 
       recentRuns: [expect.objectContaining({ runRecordId: pending.runRecordId, state: 'interrupted' })] });
     expect(store.nextLearningCuration()).toBeNull(); expect(sent).toEqual([]);
   });
+});
+
+describe('a learning authorization given under the earlier policy (v38)', () => {
+  /** The last v38 service records the editor's authorization and one edit; this version then opens the same store. */
+  async function authorizedEarlier(authorize: () => void): Promise<void> {
+    await owner.dispose(); store.markCleanShutdown(); store.close();
+    const earlier = await legacyFixtureService(roots.dataRoot, roots.codeRoot, 'abe106ba3788e99ac83d9058776dceb640f5be49');
+    store = await earlier.EditorialStore.open(roots.dataRoot, earlier.checkout) as unknown as EditorialStore;
+    bind((_root, ...args) => earlier.resolveSourceCheckoutLaunchPolicySync(earlier.checkout, ...args));
+    authorize(); edit();
+    expect(store.pendingLearningControl() ?? store.backgroundLearning.current()).not.toBeNull();
+    await owner.dispose(); store.markCleanShutdown(); store.close();
+    store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+    bind();
+  }
+
+  it('sends nothing for organizing until the editor confirms again, then asks without a title length limit', async () => {
+    await authorizedEarlier(enable);
+    await run();
+    expect(sent).toEqual([]);
+    const { curation } = inspect();
+    expect(curation).toMatchObject({ available: true, envelope: { policy: { providerProcessingVersion: 'v38' } }, passesUsed: 0, reservedTokens: 0 });
+    expect(curation!.offerDigest).toMatch(/^[0-9a-f]{64}$/);
+    enable(); await run();
+    expect(inspect().curation).toMatchObject({ envelope: { policy: { providerProcessingVersion: 'v39' } }, passesUsed: 1 });
+    expect(sent).toHaveLength(2);
+    const prompt = sent[1]!.messages.filter((entry) => entry.role === 'system').map((entry) => entry.content).join('\n');
+    expect(prompt).not.toMatch(/标题不超过|160/);
+    for (const kept of ['最多三项', 'exampleIds 必须引用实际样例', '不要复制姓名、稿件原句或内部备注到通用偏好', '不得启用或修改稿件']) expect(prompt).toContain(kept);
+  }, 120_000);
+
+  it('keeps automatic learning collecting and offers the same authorization again before anything is sent', async () => {
+    const authorize = () => { const { controlEntries, offer } = store.backgroundLearning.inspect();
+      store.backgroundLearning.authorize({ expectedEntries: controlEntries, offerDigest: offer!.digest, budget }); };
+    await authorizedEarlier(authorize);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 25 * 3600_000);
+    try {
+      await run();
+      expect(sent).toEqual([]);
+      const waiting = store.backgroundLearning.inspect();
+      expect(waiting).toMatchObject({ state: 'awaiting-authorization', queued: 1, recentPasses: [] });
+      expect(waiting.offer).not.toBeNull();
+      authorize(); await run();
+    } finally { clock.mockRestore(); }
+    expect(sent.length).toBeGreaterThan(0);
+    expect(store.backgroundLearning.inspect()).toMatchObject({ queued: 0, grant: { passesUsed: 1 } });
+  }, 120_000);
 });

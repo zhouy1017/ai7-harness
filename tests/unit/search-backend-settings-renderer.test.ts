@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { searchBackendSettingsProjection } from '../../src/service/provider/search-backend-settings.js';
-import { SEARCH_CANDIDATE_PROBE_LABEL, candidateProbeLines, effectiveSearchSourceLine, renderSearchBackendSettings, type SearchBackendSettingsApi } from '../../src/renderer/search-backend-settings.js';
+import { SEARCH_CANDIDATE_PROBE_LABEL, SEARCH_FALLBACK_ORDINARY_NOTE, SEARCH_RULE_NOTE, candidateProbeLines, effectiveSearchSourceLine, renderSearchBackendSettings, type SearchBackendSettingsApi } from '../../src/renderer/search-backend-settings.js';
 import type { ModelServiceSettingsProjection, SearchBackendProbeProjection } from '../../src/shared/protocol.js';
 import { installMiniDom, type MiniElement } from '../support/mini-dom.js';
 import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
@@ -33,22 +33,39 @@ function section(probe: SearchBackendSettingsApi['probeSearchBackend']) {
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+const draw = (settings: ModelServiceSettingsProjection) => renderSearchBackendSettings(settings, { api: { probeSearchBackend: vi.fn(), selectSearchBackend: vi.fn(), saveSearchBackendCredential: vi.fn(), removeSearchBackendCredential: vi.fn() }, render: vi.fn(), setStatus: vi.fn(), errorMessage: (_error, fallback) => fallback }) as unknown as MiniElement;
 
 describe('the direct-search candidate in 联网检索', () => {
-  it.each(['openai-platform', 'anthropic-claude'] as const)('shows %s admitted native source in ordinary mode and restores it after an override round trip', (route) => {
+  it.each(['openai-platform', 'google-gemini', 'opencode-go'] as const)('states the rule in ordinary mode and claims nothing about what %s has when the service states nothing', (route) => {
     setTechnicalLayerVisible(false);
     const settings = projection();
     Object.assign(settings, { routeChoice: { routes: [{ route, inUse: true, binding: { providerLabel: '官方渠道' }, connection: { credentialOperationState: 'ready' } }] } });
-    const render = () => renderSearchBackendSettings(settings, { api: { probeSearchBackend: vi.fn(), selectSearchBackend: vi.fn(), saveSearchBackendCredential: vi.fn(), removeSearchBackendCredential: vi.fn() }, render: vi.fn(), setStatus: vi.fn(), errorMessage: (_error, fallback) => fallback }) as unknown as MiniElement;
     for (const override of [false, true, false]) {
       settings.searchBackends.alwaysUseSelectedBackend = override;
-      const node = render();
-      expect(node.textContent).toContain(override ? '编辑指定 · TinyFish' : '随模型渠道 · 官方渠道 自带搜索（未实测）');
-      expect(node.textContent).toContain('；可设一个备用来源，出错时自动切换。');
-      expect(node.textContent).not.toContain('自动用于随渠道检索');
+      const node = draw(settings);
+      expect(node.querySelector('[data-search-rule]')!.textContent).toBe(SEARCH_RULE_NOTE);
+      expect(node.querySelector('[data-search-effective-source]')!.textContent).toBe(
+        `当前生效来源：${override ? '搜索按你的指定用 TinyFish Search' : '搜索用 TinyFish Search'}；${SEARCH_FALLBACK_ORDINARY_NOTE}`);
+      expect(node.textContent).not.toMatch(/官方渠道|所选模型|出错时自动切换|兜底/u);
+      expect(node.querySelector('[data-action="always-use-selected-search-backend"]')!.parentElement!.textContent).toBe('总是使用选定的检索服务');
+      expect(node.textContent).toContain('默认关闭。打开后，搜索一律使用选定的检索服务；读网页不受影响。');
       expectNoTechnicalText(node);
       expect(node.querySelectorAll('[data-search-backend]')).toHaveLength(5);
     }
+  });
+  it.each([
+    [{ search: 'untested', read: 'untested' }, '搜索用所选模型自带的（未实测）；读网页用所选模型自带的（未实测）'],
+    [{ search: 'verified', read: 'none' }, '搜索用所选模型自带的（已实测）；读网页由本机打开'],
+    [{ search: 'none', read: 'verified' }, '搜索用 TinyFish Search；读网页用所选模型自带的（已实测）'],
+  ] as const)('says search and page reading apart from the stated abilities %o', (nativeWeb, line) => {
+    setTechnicalLayerVisible(false);
+    const settings = projection();
+    settings.searchBackends.nativeWeb = nativeWeb;
+    expect(effectiveSearchSourceLine(settings)).toBe(`当前生效来源：${line}`);
+    // The forced service replaces the search only: what the model reads pages with stays as stated.
+    settings.searchBackends.alwaysUseSelectedBackend = true;
+    expect(effectiveSearchSourceLine(settings)).toBe(`当前生效来源：搜索按你的指定用 TinyFish Search；${line.split('；')[1]}`);
+    expectNoTechnicalText(draw(settings));
   });
   it('keeps candidate decisions and test outcomes without technical identifiers in ordinary mode', async () => {
     setTechnicalLayerVisible(false);
@@ -64,11 +81,20 @@ describe('the direct-search candidate in 联网检索', () => {
     expectNoTechnicalText(node);
     expect(node.textContent).not.toContain(SUCCESS.candidate!.configurationDigest);
   });
-  it('shows the effective source and why it is selected', () => {
+  it('names the saved service a search falls to, and no substitute for a service the editor insisted on', () => {
+    setTechnicalLayerVisible(false);
     const settings = projection();
-    expect(effectiveSearchSourceLine(settings)).toContain('兜底 · TinyFish');
-    Object.assign(settings, { routeChoice: { routes: [{ route: 'deepseek-open-platform', inUse: true, binding: { providerLabel: 'DeepSeek 开放平台（官方）' }, connection: { credentialOperationState: 'ready' } }] } });
-    expect(effectiveSearchSourceLine(settings)).toContain('随模型渠道 · DeepSeek 开放平台（官方） 自带搜索');
+    Object.assign(settings.searchBackends.backends[0]!.connection, { credentialOperationState: 'missing', credentialReference: null });
+    expect(effectiveSearchSourceLine(settings)).toBe(`当前生效来源：搜索用 ${settings.searchBackends.backends[1]!.name}`);
+    settings.searchBackends.alwaysUseSelectedBackend = true;
+    expect(effectiveSearchSourceLine(settings)).toBe('当前生效来源：搜索暂不可用 · 你指定的检索服务还没有保存密钥，请为它保存密钥，或关闭「总是使用选定的检索服务」');
+    settings.searchBackends.alwaysUseSelectedBackend = false;
+    for (const backend of settings.searchBackends.backends) Object.assign(backend.connection, { credentialOperationState: 'missing', credentialReference: null });
+    expect(effectiveSearchSourceLine(settings)).toBe('当前生效来源：搜索暂不可用 · 请在下面的检索服务里，为其中一个保存密钥');
+    settings.searchBackends.nativeWeb = { search: 'none', read: 'none' };
+    // An ability the tasks do not use is never told as one the model lacks.
+    expect(effectiveSearchSourceLine(settings)).toBe('当前生效来源：搜索暂不可用 · 请在下面的检索服务里，为其中一个保存密钥；读网页由本机打开');
+    expect(draw(settings).textContent).not.toMatch(/没有自带搜索，|不自带|不能搜索/u);
   });
   it('saves the source override from its default-off checkbox and explains the effective source', async () => {
     setTechnicalLayerVisible(true);
@@ -80,7 +106,7 @@ describe('the direct-search candidate in 联网检索', () => {
     checkbox.checked = true; checkbox.dispatchEvent({ type: 'change' }); await settle();
     expect(api.selectSearchBackend).toHaveBeenCalledWith({ backendId: 'search-tinyfish', alwaysUseSelectedBackend: true });
     settings.searchBackends.alwaysUseSelectedBackend = true;
-    expect(effectiveSearchSourceLine(settings)).toContain('编辑指定 · TinyFish');
+    expect(effectiveSearchSourceLine(settings)).toContain('搜索按你的指定用 TinyFish');
   });
   it.each([false, true])('says 检索服务 in ordinary mode and keeps 后端 in developer mode, with technical mode %s (#1547 rework)', (technical) => {
     setTechnicalLayerVisible(technical);
@@ -213,7 +239,7 @@ describe('the 备用来源 control in 联网检索 (#1226)', () => {
     const node = renderSearchBackendSettings(settings, { api, render: vi.fn(), setStatus: vi.fn(), errorMessage: (_error, fallback) => fallback }) as unknown as MiniElement;
     const control = (id: string) => node.querySelector(`[data-search-backend="${id}"]`)!.querySelectorAll('button').find((item) => item.dataset['action']?.endsWith('search-fallback'))!;
     expect(node.textContent).not.toContain('设置备用来源后');
-    expect(node.textContent).toContain('可设一个备用来源，出错时自动切换。');
+    expect(node.textContent).toContain(SEARCH_FALLBACK_ORDINARY_NOTE);
     expect(node.textContent).not.toContain('余额或套餐额度不足时，直接切换一次');
     expect(node.textContent).not.toContain('其他认证错误不会切换');
     expect(control('search-tinyfish').disabled).toBe(true);

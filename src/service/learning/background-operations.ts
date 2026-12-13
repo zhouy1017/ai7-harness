@@ -21,7 +21,7 @@ export class BackgroundLearning {
   /** The grant the current models and policy would give, at the same two roles the organizing already uses. */
   #offer(budget: LearningCurationBudget): BackgroundLearningGrant | null {
     const roles = curationEnvelope(this.host, budget);
-    if (roles?.tidying === undefined || roles.policy.providerProcessingVersion !== 'v38' ||
+    if (roles?.tidying === undefined || !BACKGROUND_LEARNING.synthesisPolicies.includes(roles.policy.providerProcessingVersion) ||
       this.host.baselineAnalysis.launch.operationalScope !== 'ordinary-production' ||
       this.host.baselineAnalysis.launch.policy?.providerProcessing.version !== roles.policy.providerProcessingVersion) return null;
     const { binding: synthesis, tidying: { binding: tidying }, policy } = roles;
