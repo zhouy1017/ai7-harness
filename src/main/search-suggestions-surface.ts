@@ -60,8 +60,10 @@ function offlineSession(): Session {
 export const drawSearchSuggestions: DrawSearchSuggestions = async (html, size, stop) => {
   const page = suggestionsPage(html);
   if (page === null || stop.aborted) return null;
+  // A window that is never shown draws no frames of its own, and a picture is answered only with a frame. `offscreen` gives it the
+  // compositor Electron has for that, which draws without showing anything.
   const surface = new BrowserWindow({ show: false, focusable: false, skipTaskbar: true, width: 800, height: 200,
-    webPreferences: { session: offlineSession(), sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false, devTools: false, spellcheck: false, webgl: false,
+    webPreferences: { offscreen: true, session: offlineSession(), sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false, devTools: false, spellcheck: false, webgl: false,
       backgroundThrottling: false, disableDialogs: true } });
   lockWindowNavigation(surface.webContents);
   const stopped = Promise.withResolvers<null>();

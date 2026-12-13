@@ -16,7 +16,7 @@ import { journeyCheckFailure } from './controller.mjs';
  */
 const CASES = Object.freeze([
   'surface-started', 'picture-scale-1', 'picture-scale-1-5', 'picture-scale-2', 'picture-colours', 'picture-link-box', 'sideways-row-whole',
-  'light-links', 'dark-links', 'inert-handler',
+  'light-links', 'dark-links', 'inert-handler', 'drawn-every-time',
   'refused-script', 'refused-form', 'refused-frame', 'refused-refresh', 'refused-remote-image', 'refused-remote-background', 'refused-remote-style', 'refused-remote-font', 'refused-remote-symbol',
   'refused-script-address', 'refused-insecure-address', 'refused-local-address', 'refused-covered', 'refused-overlaid', 'refused-turned',
   'stopped-at-once', 'no-window-left', 'nothing-stored',

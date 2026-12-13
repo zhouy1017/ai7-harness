@@ -74,6 +74,11 @@ async function prove() {
 
   const plain = link('plain');
   await holds('inert-handler', async () => (await draw(`<a onclick="location='${base}/handler'" onfocus="1" ping="${base}/ping" href="https://www.example.com/a">合成</a>`)).links.length === 1);
+  // A hidden window that draws only now and then would pass any one case by luck: 24 in a row, of changing size and sharpness.
+  await holds('drawn-every-time', async () => {
+    for (let at = 0; at < 24; at += 1) if (!await sized([1, 1.5, 2][at % 3]) || (await draw(plain, 300 + at * 20)).width !== 300 + at * 20) return false;
+    return true;
+  });
   for (const [name, html] of [
     ['script', `${plain}<script>new Image().src='${base}/script'</script>`],
     ['form', `${plain}<form action="${base}/form"><button>合成</button></form>`],

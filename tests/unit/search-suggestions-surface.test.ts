@@ -75,7 +75,8 @@ describe('the window it is drawn in', () => {
       links: [{ link: 0, label: '合成建议', host: 'www.example.com', boxes: [{ x: 10, y: 10, width: 100, height: 20 }], address: 'https://www.example.com/a' }] });
     const [{ options, url, gone, denied }] = fake.opened as [(typeof fake.opened)[number]];
     expect(options.show).toBe(false);
-    expect(options.webPreferences).toMatchObject({ javascript: false, sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false, disableDialogs: true });
+    // Without `offscreen` a hidden window answers a screenshot only now and then (J-01 proves it draws every time).
+    expect(options.webPreferences).toMatchObject({ offscreen: true, javascript: false, sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false, disableDialogs: true });
     expect(options.webPreferences).not.toHaveProperty('preload');
     expect(url).toMatch(/^data:text\/html;charset=utf-8;base64,/u);
     expect(denied).toEqual(expect.arrayContaining(['open', 'will-navigate', 'will-attach-webview']));
