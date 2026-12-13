@@ -4,6 +4,7 @@ import { findingFeedbackJourney } from './finding-feedback.mjs';
 import { pressReachable } from './task-card-reach.mjs';
 import { findingsTextReturnsToFindings } from './return-places.mjs';
 import { checkNoNativeWeb } from './native-web-boundary.mjs';
+import { checkSuggestionsStrip } from './native-web-suggestions-ui.mjs';
 import { capturePointerFailure, chooseDispatch, frozenModelWords, pointerClick, EFFORT_UNKNOWN_SENTENCE } from './dispatch-chooser.mjs';
 import { ORDINARY_VIEWPORTS, atBothSizes, buttonRowsAtOneEdge, setDeveloperMode, typeInto } from './ordinary-pages.mjs';
 import { launchTaskFromBar, chooseLaunchOption, openLaunchOptions } from './launch-task-bar.mjs';
@@ -3811,6 +3812,8 @@ async function main() {
     } finally { await renderer.evaluate(`document.removeEventListener('copy',window.__j04CopyListener,true)`); }
     at('factual-native-web-none');
     await checkNoNativeWeb({ renderer, waitFor, assertRenderer, requireJourney }, { bookId: factualBook.bookId, reviewRunId: factualPrepared.reviewRunId, result: sourced }, browserRecord);
+    at('native-web-suggestions-ui');
+    await checkSuggestionsStrip({ renderer, waitFor, requireJourney }, { codeRoot: ROOT, bookId: factualBook.bookId }, browserRecord);
     await setDeveloperMode(renderer, waitFor, true, 'factual-card-developer-mode', pressInWindow);
     await pressInWindow(renderer, SIDEBAR.section('review'), 'factual-card-developer-review');
     await waitFor(renderer, `document.querySelectorAll('section.review-group[data-review-category="factual-review"] .fact-lens .fact-lens-row').length > 0`, 'factual-card-developer-lens', 60_000);

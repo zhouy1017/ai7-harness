@@ -1210,6 +1210,8 @@ export const JOURNEY_LOCATIONS = Object.freeze({
     'factual-card-source-open',
     // #1771 W5: a Run without the model's own web tools claims nothing of them and starts or opens nothing.
     'factual-native-web-none',
+    // #1771 W6: Google 搜索建议 as the shipped strip shows them, over a synthetic picture (e2e/native-web-suggestions-ui.mjs).
+    'native-web-suggestions-ui',
     'factual-review-decision',
     'factual-correction-proposal',
     // Issue #922 (slice 7f): a 自定义分析维度 written in 知识库 › 工序与规则, run from ②A's 自定义 tab, its answers read there.
