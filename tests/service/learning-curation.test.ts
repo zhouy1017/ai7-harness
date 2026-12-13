@@ -272,7 +272,7 @@ describe('a learning authorization given under the earlier policy (v38)', () => 
   /** The last v38 service records the editor's authorization and one edit; this version then opens the same store. */
   async function authorizedEarlier(authorize: () => void): Promise<void> {
     await owner.dispose(); store.markCleanShutdown(); store.close();
-    const earlier = await legacyFixtureService(roots.dataRoot, roots.codeRoot, 'abe106ba3788e99ac83d9058776dceb640f5be49');
+    const earlier = await legacyFixtureService(roots.dataRoot, roots.codeRoot, '7bea0e75d2c5de10484f0b0c0f981c051628b662');
     store = await earlier.EditorialStore.open(roots.dataRoot, earlier.checkout) as unknown as EditorialStore;
     bind((_root, ...args) => earlier.resolveSourceCheckoutLaunchPolicySync(earlier.checkout, ...args));
     authorize(); edit();

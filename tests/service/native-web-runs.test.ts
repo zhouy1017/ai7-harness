@@ -319,7 +319,7 @@ it('runs a plan authorized under v38 exactly as it was frozen, with the search s
   await open('deepseek-open-platform');
   await owner.dispose(); store.markCleanShutdown(); store.close();
   // The last v38 service freezes and authorizes the plan; this version then opens the store and sends for it.
-  const earlier = await legacyFixtureService(roots.dataRoot, roots.codeRoot, 'abe106ba3788e99ac83d9058776dceb640f5be49');
+  const earlier = await legacyFixtureService(roots.dataRoot, roots.codeRoot, '7bea0e75d2c5de10484f0b0c0f981c051628b662');
   store = await earlier.EditorialStore.open(roots.dataRoot, earlier.checkout) as unknown as EditorialStore;
   const credentialReference = store.getModelServiceRouteConnection(route)!.credentialReference!;
   start(credentialReference, await earlier.resolveSourceCheckoutLaunchPolicy(earlier.checkout, 'ordinary-production', { ...allowed(), credentialReference }));
