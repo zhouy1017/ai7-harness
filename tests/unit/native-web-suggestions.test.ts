@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NATIVE_WEB_SUGGESTIONS } from '../../src/renderer/native-web-labels.js';
-import { forgetNativeWebSuggestions, nativeWebSuggestionsBlock, nativeWebSuggestionsStrip, type NativeWebSuggestionsApi,
-  type NativeWebSuggestionsIdentity, type NativeWebSuggestionsPicture } from '../../src/renderer/native-web-suggestions.js';
+import { forgetNativeWebSuggestions, nativeWebSuggestionsBlock, nativeWebSuggestionsStrip, type NativeWebSuggestionsApi } from '../../src/renderer/native-web-suggestions.js';
+import type { SearchSuggestionsIdentity, SearchSuggestionsPicture } from '../../src/shared/protocol/search-suggestions.js';
 import { installMiniDom, miniDocument, MiniElement } from '../support/mini-dom.js';
 
 // Google's Search Suggestions as a window shows them (ADR 0110, #1771), over a synthetic picture: no provider, no markup, no
@@ -10,7 +10,7 @@ import { installMiniDom, miniDocument, MiniElement } from '../support/mini-dom.j
 const BOOK = '11111111-1111-4111-8111-111111111111';
 const RUN = '22222222-2222-4222-8222-222222222222';
 const PNG = new Uint8Array([137, 80, 78, 71]);
-const PICTURE: NativeWebSuggestionsPicture = { png: PNG, width: 640, height: 48, theme: 'light', links: [
+const PICTURE: SearchSuggestionsPicture = { png: PNG, width: 640, height: 48, theme: 'light', links: [
   { link: 0, label: '合成建议一', host: 'www.google.com', boxes: [{ x: 60, y: 8, width: 120, height: 32 }] },
   { link: 2, label: '合成建议二 <script>x()</script>', host: 'www.google.com', boxes: [{ x: 190, y: 8, width: 200, height: 16 }, { x: 60, y: 28, width: 90, height: 16 }] }] };
 
@@ -45,7 +45,7 @@ afterEach(async () => {
 /** The application changed to dark or back, as its root is redecorated. */
 async function themed(theme: 'light' | 'dark'): Promise<void> { page.documentElement!.dataset['theme'] = theme; told(Appearance, page.documentElement); await vi.advanceTimersByTimeAsync(300); }
 
-const identity = (): NativeWebSuggestionsIdentity => ({ bookId: BOOK, runRecordId: RUN, reportDigest: 'a'.repeat(64), step });
+const identity = (): SearchSuggestionsIdentity => ({ bookId: BOOK, runRecordId: RUN, reportDigest: 'a'.repeat(64), step });
 function stub(render: NativeWebSuggestionsApi['renderSearchSuggestions'] = async () => PICTURE, open: NativeWebSuggestionsApi['openSourceInBrowser'] = async () => undefined) {
   return { renderSearchSuggestions: vi.fn(render), openSourceInBrowser: vi.fn(open) };
 }
@@ -81,7 +81,7 @@ describe('asking for the picture', () => {
   });
 
   it('asks again for a changed width and drops the answer to the width no longer asked', async () => {
-    const answers: Array<(picture: NativeWebSuggestionsPicture) => void> = [];
+    const answers: Array<(picture: SearchSuggestionsPicture) => void> = [];
     const api = stub(() => new Promise((answer) => { answers.push(answer); }));
     const strip = mount(api);
     await strip.see();

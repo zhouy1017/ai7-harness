@@ -1,3 +1,5 @@
+import { SEARCH_SUGGESTIONS_MAX_SCALE, SEARCH_SUGGESTIONS_MAX_WIDTH, SEARCH_SUGGESTIONS_MIN_SCALE, SEARCH_SUGGESTIONS_MIN_WIDTH, type SearchSuggestionLinkIdentity,
+  type SearchSuggestionsApi, type SearchSuggestionsIdentity, type SearchSuggestionsPicture } from '../shared/protocol/search-suggestions.js';
 import { NATIVE_WEB_RUN_READ_AGAIN, NATIVE_WEB_SUGGESTIONS, nativeSuggestionName } from './native-web-labels.js';
 import { rendererApi } from './navigation-generation.js';
 import { SOURCE_OPENED } from './source-link.js';
@@ -9,48 +11,26 @@ import { SOURCE_OPENED } from './source-link.js';
  * link's place, never an address. The picture is asked for only while its strip is on screen, and again when the width at hand,
  * the display's sharpness or the application's light or dark theme changed. Nothing of it is stored, logged or counted.
  */
-export interface NativeWebSuggestionsIdentity {
-  readonly bookId: string;
-  readonly runRecordId: string;
-  readonly reportDigest: string;
-  /** The step's place in the sealed report, from 0, whichever page of steps it was read in. */
-  readonly step: number;
-}
-
-interface Box { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
-
-/** What the main process answers: the picture, its size in CSS pixels, and each link's boxes in the same pixels. */
-export interface NativeWebSuggestionsPicture {
-  readonly png: Uint8Array;
-  readonly width: number;
-  readonly height: number;
-  /** The application theme the picture was drawn for. */
-  readonly theme: 'light' | 'dark';
-  /** `link` is the link's place among all links of the sealed step, and is what a press sends back. */
-  readonly links: ReadonlyArray<{ readonly link: number; readonly label: string; readonly host: string; readonly boxes: ReadonlyArray<Box> }>;
-}
-
 /** The window's two calls this module makes. A window without the first shows no picture and asks nothing. */
 export interface NativeWebSuggestionsApi {
-  renderSearchSuggestions(input: NativeWebSuggestionsIdentity & { readonly width: number; readonly scale: number }): Promise<NativeWebSuggestionsPicture>;
-  openSourceInBrowser(input: NativeWebSuggestionsIdentity & { readonly link: number }): Promise<unknown>;
+  renderSearchSuggestions: SearchSuggestionsApi['renderSearchSuggestions'];
+  openSourceInBrowser(input: SearchSuggestionLinkIdentity): Promise<unknown>;
 }
 
 /** The calls of the window itself, or `null` where it has none: then nothing is asked and the caller says so in words. */
 export function windowSuggestionsApi(): NativeWebSuggestionsApi | null {
-  const api = rendererApi as unknown as Partial<NativeWebSuggestionsApi>;
   try {
-    return typeof api.renderSearchSuggestions !== 'function' || typeof api.openSourceInBrowser !== 'function' ? null
-      : { renderSearchSuggestions: (input) => api.renderSearchSuggestions!(input), openSourceInBrowser: (input) => api.openSourceInBrowser!(input) };
+    // A page with no window behind it, as in a test, has neither call, whatever the bridge's type says.
+    return typeof rendererApi.renderSearchSuggestions !== 'function' || typeof rendererApi.openSourceInBrowser !== 'function' ? null
+      : { renderSearchSuggestions: (input) => rendererApi.renderSearchSuggestions(input), openSourceInBrowser: (input) => rendererApi.openSourceInBrowser(input) };
   } catch {
-    // No window stands behind the page at all.
     return null;
   }
 }
 
 // The bounds the main process accepts for the asked width and sharpness.
-const WIDTH = [160, 4096] as const;
-const SCALE = [0.5, 4] as const;
+const WIDTH = [SEARCH_SUGGESTIONS_MIN_WIDTH, SEARCH_SUGGESTIONS_MAX_WIDTH] as const;
+const SCALE = [SEARCH_SUGGESTIONS_MIN_SCALE, SEARCH_SUGGESTIONS_MAX_SCALE] as const;
 const SETTLE_MS = 200;
 const BUSY_WAIT_MS = 800;
 const BUSY_TRIES = 2;
@@ -131,7 +111,7 @@ interface Asked { readonly width: number; readonly scale: number; readonly theme
 /** The theme the application shows now, as its root says it: what a picture must have been drawn for to be on the page. */
 const shownTheme = (): 'light' | 'dark' => (document as Partial<Document>).documentElement?.dataset['theme'] === 'dark' ? 'dark' : 'light';
 
-function createStrip(identity: NativeWebSuggestionsIdentity, api: NativeWebSuggestionsApi): Strip {
+function createStrip(identity: SearchSuggestionsIdentity, api: NativeWebSuggestionsApi): Strip {
   const node = el('div', 'native-web-strip');
   node.dataset['nativeWebStrip'] = 'reading';
   node.dataset['nativeWebStep'] = String(identity.step);
@@ -190,7 +170,7 @@ function createStrip(identity: NativeWebSuggestionsIdentity, api: NativeWebSugge
     });
   }
 
-  function draw(answer: NativeWebSuggestionsPicture): void {
+  function draw(answer: SearchSuggestionsPicture): void {
     const box = el('div', 'native-web-strip-picture');
     box.setAttribute('role', 'group');
     box.setAttribute('aria-label', NATIVE_WEB_SUGGESTIONS.group);
@@ -276,7 +256,7 @@ function createStrip(identity: NativeWebSuggestionsIdentity, api: NativeWebSugge
     dropPending();
     if (picture !== null && picture.theme !== want.theme) clear();
     if (picture === null) say('reading', NATIVE_WEB_SUGGESTIONS.reading);
-    const read = async (): Promise<NativeWebSuggestionsPicture | null> => {
+    const read = async (): Promise<SearchSuggestionsPicture | null> => {
       for (let tries = 0; ; tries += 1) {
         // An ask the strip has moved on from is not sent at all.
         if (!current()) return null;
@@ -352,7 +332,7 @@ export interface NativeWebSuggestionsPlace { readonly home?: HTMLElement | undef
  * draws it; a strip of another Book is ended first. One drawing never gets the same strip twice, and a strip of another slot,
  * or one standing outside `home`, is never taken from where it stands: a step shown in two places has a strip in each.
  */
-export function nativeWebSuggestionsStrip(identity: NativeWebSuggestionsIdentity, api: NativeWebSuggestionsApi, { home, slot }: NativeWebSuggestionsPlace = {}): HTMLElement {
+export function nativeWebSuggestionsStrip(identity: SearchSuggestionsIdentity, api: NativeWebSuggestionsApi, { home, slot }: NativeWebSuggestionsPlace = {}): HTMLElement {
   endWhere((key) => !key.startsWith(`${identity.bookId}\n`));
   const key = [identity.bookId, identity.runRecordId, identity.reportDigest, identity.step, slot ?? ''].join('\n');
   const now = thisPass();
@@ -376,7 +356,7 @@ export function nativeWebSuggestionsStrip(identity: NativeWebSuggestionsIdentity
  * The suggestions of one Run as they stand in the open beside its result: one strip for each step that came with them, under
  * the part of the work the step answered. `null` when no step has any.
  */
-export function nativeWebSuggestionsBlock(entries: ReadonlyArray<{ readonly identity: NativeWebSuggestionsIdentity; readonly place: string }>, api: NativeWebSuggestionsApi, where?: NativeWebSuggestionsPlace): HTMLElement | null {
+export function nativeWebSuggestionsBlock(entries: ReadonlyArray<{ readonly identity: SearchSuggestionsIdentity; readonly place: string }>, api: NativeWebSuggestionsApi, where?: NativeWebSuggestionsPlace): HTMLElement | null {
   if (entries.length === 0) return null;
   const block = el('div', 'native-web-suggestions-block');
   block.dataset['nativeWebSuggestionsBlock'] = String(entries.length);
