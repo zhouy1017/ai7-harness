@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { DiagnosticsApi } from './diagnostics.js';
 import {
+  FINDING_DIALOGUE_CHANNELS,
   IPC_CHANNELS,
   isNonActivatingBookOpen,
   MAIN_EVENTS,
@@ -523,6 +524,15 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<ServiceOperationMap['generateReviewSynthesis']['output']>(IPC_CHANNELS.generateReviewSynthesis, input),
   inspectReviewFindingOfMark: (input: InspectReviewFindingOfMarkRendererInput) =>
     invoke<ServiceOperationMap['inspectReviewFindingOfMark']['output']>(IPC_CHANNELS.inspectReviewFindingOfMark, input),
+  // The review card's feedback (#1770 C2): the four finding-dialogue operations as typed; the Book is the window's route.
+  inspectReviewFindingDialogue: (input: ServiceOperationMap['inspectReviewFindingDialogue']['input']) =>
+    invoke<ServiceOperationMap['inspectReviewFindingDialogue']['output']>(FINDING_DIALOGUE_CHANNELS.inspectReviewFindingDialogue, input),
+  followUpReviewFinding: (input: ServiceOperationMap['followUpReviewFinding']['input']) =>
+    invoke<ServiceOperationMap['followUpReviewFinding']['output']>(FINDING_DIALOGUE_CHANNELS.followUpReviewFinding, input),
+  adoptReviewFindingRevision: (input: ServiceOperationMap['adoptReviewFindingRevision']['input']) =>
+    invoke<ServiceOperationMap['adoptReviewFindingRevision']['output']>(FINDING_DIALOGUE_CHANNELS.adoptReviewFindingRevision, input),
+  rememberReviewFindingFeedback: (input: ServiceOperationMap['rememberReviewFindingFeedback']['input']) =>
+    invoke<ServiceOperationMap['rememberReviewFindingFeedback']['output']>(FINDING_DIALOGUE_CHANNELS.rememberReviewFindingFeedback, input),
   listBooks: (input: ServiceOperationMap['listBooks']['input']) =>
     invoke<ServiceOperationMap['listBooks']['output']>(IPC_CHANNELS.listBooks, input),
   updateBookPeople: (input: Parameters<RendererApi['updateBookPeople']>[0]) =>
@@ -580,6 +590,11 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
   deactivateEditorialMemory: (input: ServiceOperationMap['deactivateEditorialMemory']['input']) => invoke<ServiceOperationMap['deactivateEditorialMemory']['output']>(IPC_CHANNELS.deactivateEditorialMemory, input),
   reenableReviewPreference: (input: ServiceOperationMap['reenableReviewPreference']['input']) => invoke<ServiceOperationMap['reenableReviewPreference']['output']>(IPC_CHANNELS.reenableReviewPreference, input),
   deleteReviewPreference: (input: ServiceOperationMap['deleteReviewPreference']['input']) => invoke<ServiceOperationMap['deleteReviewPreference']['output']>(IPC_CHANNELS.deleteReviewPreference, input),
+  inspectLearningQueue: () => invoke<ServiceOperationMap['inspectLearningQueue']['output']>(IPC_CHANNELS.inspectLearningQueue, {}),
+  authorizeBackgroundLearning: (input: ServiceOperationMap['authorizeBackgroundLearning']['input']) => invoke<ServiceOperationMap['authorizeBackgroundLearning']['output']>(IPC_CHANNELS.authorizeBackgroundLearning, input),
+  inspectBackgroundLearningMemory: (input: Parameters<RendererApi['inspectBackgroundLearningMemory']>[0]) => invoke<ServiceOperationMap['inspectBackgroundLearningMemory']['output']>(IPC_CHANNELS.inspectBackgroundLearningMemory, input),
+  inspectBackgroundLearningMemoryHistory: (input: ServiceOperationMap['inspectBackgroundLearningMemoryHistory']['input']) => invoke<ServiceOperationMap['inspectBackgroundLearningMemoryHistory']['output']>(IPC_CHANNELS.inspectBackgroundLearningMemoryHistory, input),
+  changeBackgroundLearningMemory: (input: ServiceOperationMap['changeBackgroundLearningMemory']['input']) => invoke<ServiceOperationMap['changeBackgroundLearningMemory']['output']>(IPC_CHANNELS.changeBackgroundLearningMemory, input),
   inspectHouseReviewPreference: () => invoke<ServiceOperationMap['inspectHouseReviewPreference']['output']>(IPC_CHANNELS.inspectHouseReviewPreference, {}),
   rebuildHouseReviewPreference: () => invoke<ServiceOperationMap['rebuildHouseReviewPreference']['output']>(IPC_CHANNELS.rebuildHouseReviewPreference, {}),
   inspectEditQualitySignals: (input: ServiceOperationMap['inspectEditQualitySignals']['input']) => invoke<ServiceOperationMap['inspectEditQualitySignals']['output']>(IPC_CHANNELS.inspectEditQualitySignals, input),

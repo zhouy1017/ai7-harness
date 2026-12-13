@@ -62,6 +62,7 @@ import { DecisionFeedbackLedger } from './decision-feedback.js';
 import { aiLocksOfWindow } from './ai-edit-locks.js';
 import { requireBounded } from './manuscript/bounded-kernel.js';
 import { schemaHas } from './statement-cache.js';
+import { marksHeldByRevision } from './review/finding-dialogue.js';
 
 /**
  * Editorial Marks and the Proposal Change Items behind 修改建议 (Issue #407, schema revision 22).
@@ -674,6 +675,12 @@ function anchorProjection(row: SqlRow): EditorialMarkAnchorProjection {
   };
 }
 
+/** A page of anchors, with the open 修改建议 an adopted correction holds read once for all of them. */
+function anchorProjections(db: DatabaseSync, rows: readonly SqlRow[]): EditorialMarkAnchorProjection[] {
+  const held = marksHeldByRevision(db, rows.filter((row) => row.kind === 'change-suggestion' && row.status === 'open').map((row) => text(row.mark_id)));
+  return rows.map((row) => ({ ...anchorProjection(row), ...(held.has(text(row.mark_id)) ? { originalApplyBlockedByRevision: true } : {}) }));
+}
+
 /**
  * The marks standing in the window that starts at `startPosition`, in reading order. The window is
  * the manuscript window's own — `MAX_WINDOW_BLOCKS` working blocks — so a projection and the marks
@@ -699,7 +706,7 @@ export function marksOfWindow(
      ${where}
      ${order}
      LIMIT ?`).all(...window, MAX_WINDOW_MARKS + 1) as SqlRow[] : undefined;
-  if (first !== undefined && first.length <= MAX_WINDOW_MARKS) return { marks: first.map(anchorProjection), marksTruncated: false };
+  if (first !== undefined && first.length <= MAX_WINDOW_MARKS) return { marks: anchorProjections(db, first), marksTruncated: false };
   const ids = (db.prepare(`SELECT em.mark_id FROM editorial_marks em JOIN working_blocks wb ON wb.branch_id = em.branch_id AND wb.block_id = em.block_id
      ${where} ${order}`).all(...window) as SqlRow[]).map((row) => text(row.mark_id));
   const digest = sha256(JSON.stringify(ids));
@@ -711,7 +718,7 @@ export function marksOfWindow(
   // A later page projects only its own marks, read by identity: the window's order is the identities' order above.
   const rows = first?.slice(0, MAX_WINDOW_MARKS) ?? db.prepare(`${select} WHERE em.mark_id IN (SELECT value FROM json_each(?)) ${order}`)
     .all(JSON.stringify(ids.slice(afterOrdinal, afterOrdinal + MAX_WINDOW_MARKS))) as SqlRow[];
-  const marks = rows.map(anchorProjection);
+  const marks = anchorProjections(db, rows);
   const nextOrdinal = afterOrdinal + marks.length < ids.length ? afterOrdinal + marks.length : null;
   return { marks, marksTruncated: marks.length < ids.length, marksPage: { shown: marks.length, total: ids.length, nextOrdinal, digest } };
 }
@@ -932,6 +939,8 @@ export class EditorialMarkStore {
       .all(input.manuscriptId, input.branchId, input.resultId, input.resultId, input.resultId) as SqlRow[];
     // Every listed paragraph number in one pass over the pages (ADR 0105 §6's batch rank).
     const places = placesOfKeys(this.#db, input.branchId, rows.flatMap((row) => row.order_key === null ? [] : [integer(row.order_key)]));
+    // An accepted draft left on a 修改建议 whose correction was adopted since is no choice any more: kept, it would fail every peer.
+    const held = marksHeldByRevision(this.#db, rows.filter((row) => row.status === 'open').map((row) => text(row.mark_id)));
     const items: ProposalNavigatorItem[] = rows.slice(0, 10000).map((row) => ({
       markId: text(row.mark_id), itemId: text(row.item_id), blockId: text(row.block_id),
       position: row.order_key === null ? 0 : places.get(integer(row.order_key))!.position, fromGrapheme: integer(row.from_grapheme), toGrapheme: integer(row.to_grapheme),
@@ -941,9 +950,10 @@ export class EditorialMarkStore {
       anchorState: text(row.anchor_state) as ProposalNavigatorItem['anchorState'], conflict: row.anchor_state !== 'exact',
       loaded: row.order_key !== null, otherVersion: false,
       atomicGroupId: nullableText(row.atomic_group_id), atomicReason: nullableText(row.atomic_reason),
-      draft: nullableText(row.draft) as ProposalNavigatorItem['draft'], draftOrdinal: Number(row.draft_ordinal ?? 0),
+      draft: row.draft === 'accepted' && held.has(text(row.mark_id)) ? null : nullableText(row.draft) as ProposalNavigatorItem['draft'], draftOrdinal: Number(row.draft_ordinal ?? 0),
       decisionId: nullableText(row.item_decision_id), disposition: row.disposition === 'withdrawn' ? null : nullableText(row.disposition) as ProposalNavigatorItem['disposition'],
       appliedRevisionId: row.status === 'applied' ? nullableText(row.applied_revision) : null,
+      ...(held.has(text(row.mark_id)) ? { originalApplyBlockedByRevision: true } : {}),
     }));
     const recorded = this.#db.prepare('SELECT canonical_json FROM proposal_decisions WHERE branch_id = ? AND result_id IS ? ORDER BY rowid DESC LIMIT 1').get(input.branchId, input.resultId);
     const decision = recorded ? JSON.parse(String(recorded.canonical_json)) as ProposalDecisionProjection : null;
@@ -970,6 +980,7 @@ export class EditorialMarkStore {
       requireMark(selected.every((item) => item.appliedRevisionId === null && item.loaded && !item.otherVersion), 'PROPOSAL_SCOPE_MOVED', '范围中有已应用、未加载或其他版本的项。');
       requireMark(input.disposition === null || input.disposition === 'accepted' || input.disposition === 'rejected' || input.disposition === 'deferred', 'MARK_INVALID', '草稿处理无效。');
       if (input.disposition === 'accepted') requireMark(selected.every((item) => !item.conflict), 'PROPOSAL_CONFLICT', '冲突项不能拟采纳。');
+      if (input.disposition === 'accepted') requireMark(selected.every((item) => !item.originalApplyBlockedByRevision), 'REVIEW_FINDING_ALREADY_ADOPTED', '这条发现已经采纳过修正，不能再拟采纳原建议。');
       const now = new Date().toISOString();
       for (const item of selected) this.#db.prepare("INSERT INTO proposal_decision_drafts(draft_id, item_id, ordinal, disposition, actor, updated_at) VALUES (?, ?, ?, ?, 'editor', ?)")
         .run(randomUUID(), item.itemId, item.draftOrdinal + 1, input.disposition, now);
@@ -995,7 +1006,7 @@ export class EditorialMarkStore {
       const itemRationale = this.#db.prepare('SELECT rationale FROM proposal_change_items WHERE item_id = ?');
       for (const item of scope) {
         const guessed = input.disposition === 'accepted' && reviewFindingHasGuessedAnchor(text(itemRationale.get(item.itemId)!.rationale));
-        const reason = item.atomicGroupId !== null ? 'atomic-group' : item.otherVersion ? 'other-version' : !item.loaded ? 'unloaded'
+        const reason = item.atomicGroupId !== null ? 'atomic-group' : item.otherVersion || input.disposition === 'accepted' && item.originalApplyBlockedByRevision ? 'other-version' : !item.loaded ? 'unloaded'
           : item.anchorState === 'detached' ? 'unclassified-stale' : item.conflict ? 'conflict' : item.appliedRevisionId !== null ? 'applied' : guessed ? 'guessed-anchor' : null;
         if (reason === null) included.push(item.markId); else excluded.push({ markId: item.markId, reason });
       }
@@ -1120,7 +1131,7 @@ export class EditorialMarkStore {
       markId, clientMarkId: randomUUID(), state, manuscriptId: input.manuscriptId, branchId: input.branchId,
       blockId: input.blockId, blockDigest: digest, fromGrapheme: input.fromGrapheme, toGrapheme: input.toGrapheme,
       pinnedText: pinned, kind: input.kind, highlightColor: null, body: content.body, source,
-      basis: input.basis, convertedFrom: null, anchorState: 'exact', now, status,
+      basis: input.basis, memoryVersionIds: input.sourceModelBinding?.memoryVersionIds, convertedFrom: null, anchorState: 'exact', now, status,
     });
     if (input.atomicGroupId !== null) {
       requireMark(input.kind === 'change-suggestion' && UUID_PATTERN.test(input.atomicGroupId) && typeof input.atomicReason === 'string' && input.atomicReason.trim().length > 0 && input.atomicReason.length <= 2000,
@@ -1229,6 +1240,7 @@ export class EditorialMarkStore {
       ...(schemaHas(this.#db, 'editor_inline_revision_marks') && this.#db.prepare('SELECT 1 FROM editor_inline_revision_marks WHERE mark_id = ?').get(markId) ? { inlineRevision: true } : {}),
       kind,
       status: text(row.status) as EditorialMarkStatus,
+      ...(kind === 'change-suggestion' && row.status === 'open' && marksHeldByRevision(this.#db, [markId]).has(markId) ? { originalApplyBlockedByRevision: true } : {}),
       anchorState,
       highlightColor: row.highlight_color === null ? null : integer(row.highlight_color) as PersonalHighlightColor,
       blockId: text(row.block_id),
@@ -1343,6 +1355,7 @@ export class EditorialMarkStore {
       } else {
         requireMark(!decided, 'MARK_DECISION_INVALID', '这条修改建议已经处理过，请先撤回。');
         if (input.disposition === 'accepted-with-edit') {
+          requireMark(!marksHeldByRevision(this.#db, [input.markId]).has(input.markId), 'REVIEW_FINDING_ALREADY_ADOPTED', '这条发现已经采纳过修正，不能再接受原建议。');
           requireMark(mark.anchor_state === 'exact', 'MARK_ANCHOR_CHANGED', '原文已变，无法接受这条修改建议。');
           requireMark(
             typeof input.editedText === 'string' && input.editedText.isWellFormed() && input.editedText.length <= MAX_MARK_BODY_CODE_UNITS &&
@@ -1836,7 +1849,7 @@ export class EditorialMarkStore {
     markId: string; clientMarkId: string; state: BranchState; manuscriptId: string; branchId: string; blockId: string;
     blockDigest: string; fromGrapheme: number; toGrapheme: number; pinnedText: string; kind: EditorialMarkKind;
     highlightColor: PersonalHighlightColor | null; body: string; source: EditorialMarkSourceProjection;
-    basis: ReadonlyArray<EditorialMarkBasisProjection>; convertedFrom: string | null; anchorState: 'exact'; now: string;
+    basis: ReadonlyArray<EditorialMarkBasisProjection>; memoryVersionIds?: readonly string[] | undefined; convertedFrom: string | null; anchorState: 'exact'; now: string;
     live?: { fromGrapheme: number; toGrapheme: number; followed: number };
     status?: 'open' | 'resolved';
   }): void {
@@ -1855,7 +1868,7 @@ export class EditorialMarkStore {
       input.live?.toGrapheme ?? input.toGrapheme, input.anchorState, input.live?.followed ?? input.state.journalSequence,
       input.body, input.source.kind, input.source.origin, input.source.label, input.source.taskId,
       JSON.stringify(input.source.modelLabel === undefined ? input.basis : { basis: input.basis,
-        source: { modelLabel: input.source.modelLabel, modelTechnicalLabel: input.source.modelTechnicalLabel } }),
+        source: { modelLabel: input.source.modelLabel, modelTechnicalLabel: input.source.modelTechnicalLabel }, memoryVersionIds: input.memoryVersionIds }),
       EXPORT_DISPOSITION[input.kind], input.status ?? 'open', input.convertedFrom, input.now, input.now,
     );
   }

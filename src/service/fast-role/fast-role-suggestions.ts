@@ -178,7 +178,7 @@ function polishProjection(prepared: Pick<PreparedPolish, 'bookId' | 'taskId'>, s
 async function finishPolish(owner: FastRoleExecutionOwner, store: FastRoleStore, prepared: PreparedPolish): Promise<EditorialPolishProjection> {
   const { selection, words, taskId } = prepared;
   const answer = await owner.ask(EDITORIAL_POLISH_KIND, buildEditorialPolishMessage({ before: words.before, selection: words.text, after: words.after }), 'ask',
-    () => store.editorialMemory?.(...fastRoleMemoryContext(prepared.bookId)) ?? null);
+    (frozen) => store.editorialMemory?.(...fastRoleMemoryContext(prepared.bookId), frozen) ?? null);
   if (answer.kind === 'failed') return polishProjection(prepared, 'failed', answer.message, { outcomeUnknown: answer.outcomeUnknown });
   const reading = readEditorialPolishAnswer(answer.text, words.text);
   if (reading.kind === 'withheld') return polishProjection(prepared, 'withheld', `${reading.reason}；没有新建修改建议。`);
@@ -230,7 +230,8 @@ function placePolishMarks(store: FastRoleStore, selection: DialogueSelectionInpu
         ...(groups[index] === null ? {} : { atomicReason: EDITORIAL_POLISH_SPAN_ATOMIC_REASON }),
         source: { kind: 'ai7' as const, origin: 'task' as const, label: EDITORIAL_POLISH_MARK_SOURCE_LABEL, taskId },
         sourceModelBinding: { route: binding.route, model: binding.model,
-          ...(binding.reasoningEffort === undefined ? {} : { reasoningEffort: binding.reasoningEffort }) },
+          ...(binding.reasoningEffort === undefined ? {} : { reasoningEffort: binding.reasoningEffort }),
+          ...(binding.memoryVersionIds === undefined ? {} : { memoryVersionIds: binding.memoryVersionIds }) },
         basis: [{ label: EDITORIAL_POLISH_MARK_SOURCE_LABEL, blockId: part.blockId, fromGrapheme: part.fromGrapheme, toGrapheme: part.toGrapheme, quote }],
       };
     }));
@@ -321,7 +322,7 @@ async function finishRegeneration(owner: FastRoleExecutionOwner, store: FastRole
   const settled = (outcome: ProposalConflictRegenerationProjection['outcome'], label: string, outcomeUnknown = false): ProposalConflictRegenerationProjection =>
     ({ ...prepared.pending, outcome, outcomeUnknown, label });
   const answer = await owner.ask(CONFLICT_REGENERATE_KIND, buildConflictRegenerateMessage(region), 'unit',
-    () => store.editorialMemory?.(...fastRoleMemoryContext(conflict.bookId)) ?? null);
+    (frozen) => store.editorialMemory?.(...fastRoleMemoryContext(conflict.bookId), frozen) ?? null);
   if (answer.kind === 'failed') return settled('failed', answer.message, answer.outcomeUnknown);
   const reading = readConflictRegenerateAnswer(answer.text);
   if (reading.kind === 'withheld') return settled('withheld', `${reading.reason}；没有改动解决草稿。`);
@@ -344,6 +345,9 @@ async function finishRegeneration(owner: FastRoleExecutionOwner, store: FastRole
     contractVersion: CONFLICT_REGENERATE_CONTRACT_VERSION,
     promptContractDigest: CONFLICT_REGENERATE_PROMPT_CONTRACT_DIGEST,
     requestDigest: conflictRegenerateRequestDigest(CONFLICT_REGENERATE_PROMPT_CONTRACT_DIGEST, conflictRegenerateRegionDigest(region)),
+    ...(answer.binding.operationalScope !== 'development-ci' ? {
+      requestId: prepared.pending.requestId, memoryVersionIds: answer.binding.memoryVersionIds ?? [],
+    } : {}),
     unitIndex,
     route: answer.binding.route,
     model: answer.binding.model,

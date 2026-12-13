@@ -287,3 +287,19 @@ it('scans an ordinary dialogue with a tool call, a proposal, a directive and an 
     expect(view.root.querySelector('.global-agent-directives')).toBeNull();
   } finally { setTechnicalLayerVisible(true); }
 });
+
+it('sends a preference of any length whole from the governance form, and keeps it there when refused (#1768)', async () => {
+  const { api, find } = harness(); await settle();
+  const content = '保留作者有意使用的短句，不为通顺而合并。'.repeat(30);
+  expect(content.length).toBeGreaterThan(400);
+  expect(find('[data-global-agent-text]').maxLength).toBe(-1);
+  find('[data-global-agent-text]').value = content;
+  const record = vi.mocked(api.recordLearningSupervision);
+  record.mockRejectedValueOnce(Object.assign(new Error('学习指令无效。'), { code: 'LEARNING_SUPERVISION_INVALID' }));
+  find('[data-global-agent-governance]').dispatchEvent({ type: 'submit' }); await settle();
+  expect(find('[data-global-agent-text]').value).toBe(content);
+  find('[data-global-agent-governance]').dispatchEvent({ type: 'submit' }); await settle();
+  expect(record).toHaveBeenCalledTimes(2);
+  for (const call of record.mock.calls) expect(call[0].text).toBe(content);
+  expect(find('[data-global-agent-text]').value).toBe('');
+});

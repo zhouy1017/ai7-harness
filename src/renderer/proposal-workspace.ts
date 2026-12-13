@@ -10,6 +10,7 @@ import { DECISION_REASON_CHIPS } from './editorial-mark-labels.js';
 import { proposalIdentityRows } from './technical-layer-labels.js';
 import { serviceWords } from './service-wording.js';
 import { localInstantLabel } from './plan-preview-labels.js';
+import { FEEDBACK_GROUP_APPLY_BLOCKED, feedbackProposalLockedLine, originalApplyBlock } from './finding-feedback-labels.js';
 
 const dispositions = { accepted: '拟采纳', rejected: '拟拒绝', deferred: '暂不决定' } as const;
 const exclusionLabels = { 'guessed-anchor': '位置待确认，请逐条采纳', conflict: '未解决冲突', get 'unclassified-stale'() { return technicalWords('旧基准尚未分类', '原文已变化，尚未核对'); }, unloaded: '未加载', 'other-version': '其他版本',
@@ -42,6 +43,24 @@ export async function readProposalWorkspace(api: Pick<RendererApi, 'inspectPropo
     offset = page.nextOffset;
   }
   return { ...first, items, decision, nextOffset: null };
+}
+
+/** Why this item, or the group one 处理 covers, cannot be 拟采纳 (#1770); `null` when it can. Rejecting and deferring are never held. */
+export function proposalAcceptBlock(group: ReadonlyArray<ProposalNavigatorItem>): string | null {
+  const held = group.find((member) => originalApplyBlock(member) !== null);
+  return held === undefined ? null : group.length > 1 ? FEEDBACK_GROUP_APPLY_BLOCKED : originalApplyBlock(held);
+}
+/**
+ * What 应用已采纳修改 sends from the recorded decision: its accepted items that can be written now. An item accepted before its
+ * passage adopted a 修正 keeps its place in the decision and is counted as `locked` with the rest of its group, never sent.
+ */
+export function proposalApplyReady(workspace: Pick<ProposalWorkspaceProjection, 'items' | 'decision'>): { ready: string[]; locked: number } {
+  const standing = (workspace.decision?.items ?? []).filter((entry) => entry.disposition === 'accepted').flatMap((entry) => workspace.items.filter((item) =>
+    item.markId === entry.markId && item.decisionId === entry.decisionId && item.disposition === 'accepted' && !item.conflict && item.loaded && item.appliedRevisionId === null).slice(0, 1));
+  // One 处理 covers a whole group, so a held member holds its group here as it does at 拟采纳.
+  const heldGroups = new Set(workspace.items.filter((item) => item.atomicGroupId !== null && originalApplyBlock(item) !== null).map((item) => item.atomicGroupId));
+  const ready = standing.filter((item) => originalApplyBlock(item) === null && !heldGroups.has(item.atomicGroupId)).map((item) => item.markId);
+  return { ready, locked: standing.length - ready.length };
 }
 
 /** Dedicated work workspace; only active comparison/card text is fetched. Navigation never decides. */
@@ -138,6 +157,7 @@ export function mountProposalWorkspace(options: {
     const proposed = el('div'); proposed.append(el('h5', '修改建议（未应用）'), el('ins', suggestion.proposedText || '（删去）'));
     content.append(before, now, proposed);
     const yours = region('你的处理'); const group = item.atomicGroupId === null ? [item] : workspace!.items.filter((entry) => entry.atomicGroupId === item.atomicGroupId);
+    const held = item.appliedRevisionId === null ? proposalAcceptBlock(group) : null;
     if (item.atomicGroupId !== null) {
       const members = el('ul'); for (const member of group) members.append(el('li', `${member.chapter} · 第 ${member.position} 段${technicalWords(` ${member.fromGrapheme}–${member.toGrapheme}`)}`));
       yours.append(el('p', technicalWords(`原子组依赖与部分采纳后果：${item.atomicReason ?? '依赖说明缺失，不能处理'}`, `这些修改需要一起处理${item.atomicReason === null ? '' : `：${item.atomicReason}`}`)), members,
@@ -149,8 +169,9 @@ export function mountProposalWorkspace(options: {
         workspace = await api.saveProposalDecisionDraft({ ...input, markIds: group.map((entry) => entry.markId), disposition, atomicGroupId: item.atomicGroupId, expectedScopeDigest: workspace!.scopeDigest });
         await refresh();
         if (autoAdvance) { const index = filtered().findIndex((entry) => entry.draft === null && entry.disposition === null && entry.appliedRevisionId === null); if (index >= 0) list.activate(index); }
-      })); control.disabled = disposition === 'accepted' && group.some((member) => member.conflict || !member.loaded); yours.append(control);
+      })); control.disabled = disposition === 'accepted' && (held !== null || group.some((member) => member.conflict || !member.loaded)); yours.append(control);
     }
+    if (held !== null) { const why = el('p', held, 'proposal-apply-blocked'); why.dataset['proposalApplyBlocked'] = 'true'; yours.append(why); }
     if (item.conflict) yours.append(button('解决冲突…', 'conflict', () => options.openConflict(item.markId)));
     yours.append(el('p', item.appliedRevisionId !== null ? '已接受 · 已写入稿件' : item.disposition === 'accepted' || item.disposition === 'accepted-with-edit' ? '已采纳 · 尚未应用' : item.draft !== null ? `${dispositions[item.draft]} · 草稿已保存，尚未记录决定` : '尚未选择处理。'));
     const decision = suggestion.decision;
@@ -246,9 +267,9 @@ export function mountProposalWorkspace(options: {
       await refresh();
     }
     workspace = await readProposalWorkspace(api, input); preparedDecision = workspace.decision?.decisionId ?? null;
-    const ready = workspace.decision?.items.filter((entry) => entry.disposition === 'accepted' && workspace!.items.some((item) => item.markId === entry.markId && item.decisionId === entry.decisionId && item.disposition === 'accepted' && !item.conflict && item.loaded && item.appliedRevisionId === null)).map((entry) => entry.markId) ?? [];
+    const { ready, locked } = proposalApplyReady(workspace), lockedLine = feedbackProposalLockedLine(locked);
     renderControls();
-    if (preparedDecision === null || ready.length === 0) { message.textContent = '决定已记录；没有可应用的已采纳修改，稿件未发生变化。'; return; }
+    if (preparedDecision === null || ready.length === 0) { message.textContent = `决定已记录；没有可应用的已采纳修改，稿件未发生变化。${lockedLine}`; return; }
     // One Effect carries at most the existing batch bound; the line says so instead of sending what would be refused.
     if (ready.length > MAX_BATCH_APPLY_SUGGESTIONS) { message.textContent = `一次应用最多 ${MAX_BATCH_APPLY_SUGGESTIONS} 项；请按章节或筛选分开应用。`; return; }
     const fresh = await readProposalWorkspace(api, input);
@@ -260,8 +281,8 @@ export function mountProposalWorkspace(options: {
         const status = el('p', state === 'confirming' ? '正在确认应用结果' : '结果待确认'); status.dataset['applyReceiptState'] = state; controls.replaceChildren(status);
         const receipt = await api.inspectApplyReceipt({ ...binding, clientEffectId, recovery: state }); if (!destroyed) controls.replaceChildren(receiptCard(receipt));
       });
-    if (result.acknowledged) { const receipt = await api.inspectApplyReceipt({ ...binding, clientEffectId: result.result.application.effectId, recovery: 'settled' }); await refresh(); controls.prepend(receiptCard(receipt)); message.textContent = `已接受并写入 ${ready.length} 项修改。`; }
-    else if (result.outcome !== null) { const receipt = await api.inspectApplyReceipt({ ...binding, clientEffectId: effectIdentity, recovery: 'settled' }); await refresh(); controls.prepend(receiptCard(receipt)); message.textContent = result.outcome.state === 'committed' ? '已接受并写入，结果从记录确认。' : '没有写入，请再试一次。'; }
+    if (result.acknowledged) { const receipt = await api.inspectApplyReceipt({ ...binding, clientEffectId: result.result.application.effectId, recovery: 'settled' }); await refresh(); controls.prepend(receiptCard(receipt)); message.textContent = `已接受并写入 ${ready.length} 项修改。${lockedLine}`; }
+    else if (result.outcome !== null) { const receipt = await api.inspectApplyReceipt({ ...binding, clientEffectId: effectIdentity, recovery: 'settled' }); await refresh(); controls.prepend(receiptCard(receipt)); message.textContent = result.outcome.state === 'committed' ? `已接受并写入，结果从记录确认。${lockedLine}` : '没有写入，请再试一次。'; }
   }
   return { start() { void act(async () => { workspace = await readProposalWorkspace(api, input); position = workspace.returnPosition ?? position; renderToolbar(); refreshList(); renderControls(); rail.refresh();
       const first = filtered().find((item) => item.markId === position.activeMarkId) ?? filtered()[0]; if (first) list.activate(filtered().indexOf(first), false); }); },

@@ -6,6 +6,7 @@ import { reviewLaunchEdits, type ReviewLaunchOptions } from './review-launch-opt
 import { reviewSynthesisOmissionLabel, reviewSynthesisOrdinalRanges } from '../../shared/review-synthesis-wording.js';
 import { readClosedBaselineSynopses, reviewSynthesisRequestBytes } from '../analysis/baseline-synopsis.js';
 import { REVIEW_UNCHECKED_DISCLOSURE } from '../../shared/review-basis.js';
+import { marksHeldByRevision } from './finding-dialogue.js';
 import { reviewFindingHasGuessedAnchor, standingBatchSuggestions } from '../../shared/review-basis.js';
 import type { BookFindingProjection } from '../../shared/protocol/review.js';
 import { RUN_SYNTHESIS_CATEGORY, RUN_SYNTHESIS_ENTRY } from './run-synthesis-kind.js';
@@ -699,7 +700,7 @@ export interface ReviewRunLedgers {
    * The house's 本社审阅偏好 for one category of one Book (Issue #911): its use when the category has lines and the kind's one rule
    * names the outbound category, `'closed'` when it has lines and the rule does not, `null` when it has none.
    */
-  housePreference?(bookId: string, categoryId: string, kind: string, policy: LaunchPolicyProjection): HouseReviewPreferenceUse | 'closed' | null;
+  housePreference?(bookId: string, categoryId: string, ledger: Pick<BaselineAnalysisStore, 'definition' | 'launch'>, policy: LaunchPolicyProjection): HouseReviewPreferenceUse | 'closed' | null;
   materialReadings?(boundary: TaskMaterialBoundary): ReadonlyArray<TaskMaterialReading>;
   materialOffers?(bookId: string): NonNullable<ReviewWorkspaceProjection['materials']>;
   /** The model connection a frozen plan's credential reference names now, for 生成统合总结's default choice (Issue #1506). */
@@ -890,6 +891,7 @@ interface FindingView {
   readonly originMarkId: string | null;
   readonly markStatus: ReviewMarkStatus | null;
   readonly anchorState: ReviewFindingProjection['anchorState'];
+  readonly originalApplyBlockedByRevision?: true;
   readonly blockPosition: number | null;
   readonly ignoreReason: string | null;
   readonly status: ReviewFindingStatus;
@@ -1572,8 +1574,8 @@ export class ReviewRunStore {
     // 本社审阅偏好 (Issue #911): each model-backed category reads its own lines when its rule names the outbound category.
     const offeredPreferences = planned.filter((category) => category.entry.executor === 'review-category-contract' &&
       (category.entry.synthesisSource === undefined || category.entry.synthesisSource.kind.startsWith('editorial-review/'))).map((category) => {
-      const kind = this.#ledgers.ledgerOf(category.entry).definition.kind;
-      return [kind, this.#ledgers.housePreference?.(bookId, category.entry.synthesisSource?.categoryId ?? category.entry.categoryId, kind, input.launchPolicy) ?? null] as const;
+      const ledger = this.#ledgers.ledgerOf(category.entry);
+      return [ledger.definition.kind, this.#ledgers.housePreference?.(bookId, category.entry.synthesisSource?.categoryId ?? category.entry.categoryId, ledger, input.launchPolicy) ?? null] as const;
     });
     const usedPreferences = offeredPreferences.flatMap(([kind, offer]) => offer === null || offer === 'closed' ? [] : [[kind, offer] as const]);
     const housePreferences = usedPreferences.length > 0 ? Object.fromEntries(usedPreferences)
@@ -5361,7 +5363,7 @@ export class ReviewRunStore {
         decision: currentBlock !== undefined
           ? { kind: 'reject', input: { manuscriptId, branchId, windowStartBlockId: text(currentBlock.block_id), markId: finding.markId!, disposition: 'rejected', editedText: null, reason: null } }
           : canIgnore ? { kind: 'ignore', input: { bookId, reviewRunId, findingId: finding.findingId, disposition: 'ignored', reason: '编辑决定忽略' } } : null,
-        ...(standing && finding.output === 'change-suggestion' && finding.anchorState === 'exact' && finding.replacement !== null ? {
+        ...(finding.originalApplyBlockedByRevision ? { originalApplyBlockedByRevision: true } : standing && finding.output === 'change-suggestion' && finding.anchorState === 'exact' && finding.replacement !== null ? {
           suggestion: { manuscriptId, branchId, markId: finding.markId!, blockId: finding.blockId, batchAllowed: !reviewFindingHasGuessedAnchor(finding.note) && category?.entry.batchApply === true,
             quote: finding.quote, replacement: finding.replacement },
         } : {}),
@@ -5402,6 +5404,7 @@ export class ReviewRunStore {
     // mark, never the finding's own record. The paragraph numbers come in one pass over the pages.
     const placeOf = (view: typeof views[number]): string => view.mark.markId !== null && view.mark.blockId !== null ? view.mark.blockId : text(view.row.finding_block);
     const positions = positionsOfBlocks(this.#db, branchId, views.map(placeOf));
+    const held = marksHeldByRevision(this.#db, views.flatMap(({ row, mark }) => row.output === 'change-suggestion' && mark.markStatus === 'open' ? [mark.markId!] : []));
     const localPlan = snapshot.localPlan;
     const legacyTables = { 'C01/v1': 'tgh-2013', 'C02/v1': 'tgh-2013-annex-1', 'V01/v1': 'gf-1001-2001' } as const;
     const pins = !localPlan || !isLocalTablePlan(localPlan) ? [] : localPlan.schema === 'ai7.review.local-plan/5'
@@ -5449,6 +5452,7 @@ export class ReviewRunStore {
         originMarkId,
         markStatus,
         anchorState: markId === null ? 'anchor-changed' : mark.anchor as FindingView['anchorState'],
+        ...(markId !== null && held.has(markId) ? { originalApplyBlockedByRevision: true } : {}),
         blockPosition: positions.get(blockId) ?? null,
         ignoreReason,
         status,
@@ -5615,6 +5619,7 @@ export class ReviewRunStore {
         markId: finding.markId,
         markStatus: finding.markStatus,
         anchorState: finding.anchorState,
+        ...(finding.originalApplyBlockedByRevision ? { originalApplyBlockedByRevision: true } : {}),
         ignoreReason: finding.ignoreReason,
         historicalMarker: view.historicallyAffected.get(finding.categoryId) ?? null,
       };

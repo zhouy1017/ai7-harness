@@ -1187,6 +1187,18 @@ export const JOURNEY_LOCATIONS = Object.freeze({
     'review-synthesis-only-gate',
     // Issue #1430: 导出审阅报告（DOCX） in one click on the overlap Book, its published DOCX read back.
     'review-report-docx-one-step',
+    // #1770 C2: 审阅卡片的反馈 on the overlap Book — a second Run's pending finding, a really refused send, the seeded record read
+    // a page at a time, 记为长期偏好, restart, both themes, the stale refusals and the one Apply.
+    'finding-feedback-review',
+    'finding-feedback-refused-send',
+    'finding-feedback-seed',
+    'finding-feedback-history',
+    'finding-feedback-remember',
+    'finding-feedback-restart',
+    'finding-feedback-themes',
+    'finding-feedback-stale',
+    'finding-feedback-apply',
+    'finding-feedback-undone',
     // Issue #901: 事实核查 at its levels on a fresh sample1 Book — the selector, the Evidence Workspace, a review decision, a
     // Correction Proposal that keeps 证据核查未完成.
     'factual-level-plan',

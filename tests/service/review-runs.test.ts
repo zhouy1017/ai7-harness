@@ -1,4 +1,7 @@
 import { canonicalRecord } from '../../src/service/analysis/canonical.js';
+import { resolveObservation } from '../../src/service/learning/synthesis-sources.js';
+import { assess, evidenceFor } from '../../src/service/learning/governance.js';
+import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import { readLearningMaterialEvent } from '../../src/service/learning/material-events.js';
 import { seedModelEfforts } from '../support/model-effort-catalogue.js';
 import { frozenReviewOptions, frozenReviewUnits, frozenReviewCeiling } from '../support/review-launch-inputs.js';
@@ -3000,16 +3003,62 @@ async function pendingSuggestion(session: Session, book: Book) {
   return { card: { reviewRunId: run.reviewRunId, findingId: finding.findingId }, markId: finding.markId!, blockId: finding.blockId, fromGrapheme: finding.fromGrapheme };
 }
 
-async function askCard(session: Session, card: { reviewRunId: string; findingId: string }) {
-  const reply = await session.store.findingDialogue.follow({ ...card, question: '请说明', basedOnRevisionId: null, clientCommandId: randomUUID() },
+async function askCard(session: Session, card: { reviewRunId: string; findingId: string }, question = '请说明', answer = '合成说明') {
+  const reply = await session.store.findingDialogue.follow({ ...card, question, basedOnRevisionId: null, clientCommandId: randomUUID() },
     async (binding, _message, beforeSend) => {
       beforeSend();
       return { kind: 'answered', binding: { kindId: 'review-finding-dialogue', promptContractDigest: 'a'.repeat(64),
         route: binding.route, model: binding.model, operationalScope: 'ordinary-production', policyRuleId: 'ordinary-production-review-finding-dialogue', fixtureSha256: null },
-        text: JSON.stringify({ answer: '合成说明', revision: null }) };
+        text: JSON.stringify({ answer, revision: null }) };
     });
-  return { kind: 'turn', turnId: reply.turns[0]!.turnId } as const;
+  return { kind: 'turn', turnId: reply.turns.at(-1)!.turnId } as const;
 }
+
+it('respects later editor restrictions while ignoring restrictions in AI answers', async () => {
+  await withCapturedReviewBook(async (session, book) => {
+    const { store } = session;
+    const { card, markId } = await pendingSuggestion(session, book);
+    await askCard(session, card, '以后全社统一检查错别字', '这次只改这本书，不要跨书使用');
+    const check = (reason: string) => {
+      store.recordChangeSuggestionDecision({ ...binding(session, book), markId, disposition: 'rejected', clientDecisionId: randomUUID(), editedText: null, reason });
+      const key = learnedCard(card)!.materials.find(m => m.materialKey.startsWith('proposal-decision:'))!.materialKey;
+      const material = store.inspectLearningMaterial(book.bookId, key);
+      store.decideLearningMaterial({ bookId: book.bookId, materialKey: key, materialDigest: material.digest, expectedDecisions: material.decisions, choice: 'house', note: null });
+      const version = learnedCard(card)!;
+      expect(version.admission.scope).toBe('house');
+      return resolveObservation(store.backgroundLearning.host, { eventKey: version.eventKey, version: version.version }, book.bookId);
+    };
+    expect(check('合成理由')).toMatchObject({ house: true, explicit: { kind: 'editor-words', field: 'editor-question' } });
+    store.recordChangeSuggestionDecision({ ...binding(session, book), markId, disposition: 'withdrawn', clientDecisionId: randomUUID(), editedText: null, reason: null });
+    expect(check('只限本书，不要用于所有书').house).toBe(false);
+  });
+});
+
+it('holds a long marked dialogue intact and splits the other complete events across idle passes', async () => {
+  await withCapturedReviewBook(async (session, book) => {
+    const { store } = session;
+    const { offer, controlEntries } = store.backgroundLearning.inspect();
+    store.backgroundLearning.authorize({ expectedEntries: controlEntries, offerDigest: offer!.digest,
+      budget: { maxPasses: 3, totalTokens: 600000, perPassTokens: 200000 } });
+    const marked = [];
+    for (const rounds of [6, 3, 3]) {
+      const { card } = await pendingSuggestion(session, book);
+      let target;
+      for (let i = 0; i < rounds; i++) target = await askCard(session, card, '甲'.repeat(1500), '乙'.repeat(1500));
+      expect(store.findingDialogue.remember({ ...card, target: target! }).state).toBe('recorded');
+      marked.push({ card, target, key: learnedCard(card)!.eventKey });
+    }
+    for (const selected of marked.slice(1)) {
+      const run = store.nextLearningCuration()!;
+      expect(store.learningCurationCurrent(run)).toBe(true);
+      expect(run.bundle).toMatchObject({ events: [{ eventKey: selected.key }] });
+      store.baselineAnalysisLedger.settleCuration(run, 'failed', { transmitted: true, usage: null, proposals: 0, reason: '合成拒绝' });
+    }
+    expect(store.nextLearningCuration()).toBeNull();
+    expect(store.backgroundLearning.inspect()).toMatchObject({ held: 3, queued: 0 });
+    expect(learnedCard(marked[0]!.card)?.explicitIntent).toEqual({ kind: 'button', target: marked[0]!.target });
+  });
+}, 300_000);
 
 it('keeps both cards on a shared mark through withdrawal, original Apply and undo (#1768)', async () => {
   await withCapturedReviewBook(async (session, book) => {
@@ -3030,7 +3079,32 @@ it('keeps both cards on a shared mark through withdrawal, original Apply and und
     expect(decisions()[0]?.kind).toBe('accepted');
     expect(decisions()[1]).toEqual(decisions()[0]);
     for (const entry of cards) expect(learnedCard(entry)!.originals).toContainEqual(expect.objectContaining({ kind: 'apply-effect', id: adopted.effectId }));
+    const host = store.backgroundLearning.host;
+    const refs = cards.map(entry => {
+      const { eventKey, version } = learnedCard(entry)!;
+      return { eventKey, version, weight: 'supporting' as const };
+    });
+    const rule = { scope: { kind: 'book' as const, bookId: book.bookId }, rule: '统一标点格式', editorialDimension: TYPOS, conditions: [], exceptions: [] };
+    const assessNow = () => assess(rule.scope, evidenceFor(host, rule, refs, 'new'));
+    const independentAcceptance = (offset: number) => {
+      const view = store.getManuscriptWindow(book.manuscriptId, book.branchId, null);
+      const block = view.blocks.find(b => b.blockId !== first.blockId && b.kind === 'paragraph' && graphemesOf(b.text).length > 10)!;
+      store.createEditorialMark({ ...binding(session, book), clientMarkId: randomUUID(), baseRevisionId: view.revisionId,
+        expectedJournalSequence: view.journalSequence, blockId: block.blockId, baseBlockDigest: block.digest,
+        fromGrapheme: offset, toGrapheme: offset+1, selectedText: graphemesOf(block.text)[offset]!, kind: 'change-suggestion',
+        highlightColor: null, body: '', proposedText: '合成建议', rationale: '合成理由' });
+      const independent = String(host.authority.prepare('SELECT mark_id FROM editorial_marks ORDER BY rowid DESC LIMIT 1').get()!.mark_id);
+      store.recordChangeSuggestionDecision({ ...binding(session, book), markId: independent, disposition: 'accepted-with-edit',
+        clientDecisionId: randomUUID(), editedText: '合成改定', reason: null });
+      const key = String(host.authority.prepare("SELECT event_key FROM learning_material_events WHERE kind='proposal-decision' ORDER BY rowid DESC LIMIT 1").get()!.event_key);
+      refs.push({ eventKey: key, version: readLearningMaterialEvent(host.authority, key)!.version.version, weight: 'supporting' });
+    };
+    independentAcceptance(0);
+    expect(assessNow()).toMatchObject({ state: 'held', basis: { independentEvents: 2 } });
+    independentAcceptance(4);
+    expect(assessNow()).toMatchObject({ state: 'active', basis: { independentEvents: 3 } });
     store.reverseAppliedChangeSuggestion({ ...binding(session, book), markId, clientEffectId: randomUUID() });
+    expect(assessNow()).toMatchObject({ state: 'held', basis: { independentEvents: 2 } });
     expect(decisions()).toEqual([null, null]);
     cards.forEach((entry, i) => {
       const event = learnedCard(entry)!;
@@ -3113,8 +3187,37 @@ it('answers only on request, retains versions and guards the original Apply afte
     expect(learnedCard(card)!.originals.filter(r => r.kind === 'finding-turn')).toHaveLength(4);
     expect(learnedCard(card)?.explicitIntent).toEqual({ kind: 'button', target });
     expect(workingText(session, book).get(finding.blockId) === original.get(finding.blockId)).toBe(true);
+    const cancellation = new AbortController();
+    const expired = Promise.withResolvers<void>();
+    const unsent = session.store.findingDialogue.follow({ ...first, clientCommandId: randomUUID() },
+      async (binding, message, beforeSend) => {
+        await expired.promise;
+        beforeSend();
+        return send(binding, message, beforeSend);
+      }, { signal: cancellation.signal, beforeSend: () => {}, settle: async operation => operation() });
+    cancellation.abort();
+    const delayed = Promise.withResolvers<void>();
+    const pending = { ...first, clientCommandId: randomUUID() };
+    const late = session.store.findingDialogue.follow(pending, async (...args) => {
+      const answer = await send(...args);
+      await delayed.promise;
+      return answer;
+    });
+    expired.resolve();
+    await expect(unsent).rejects.toMatchObject({ name: 'AbortError' });
+    const inFlight = session.store.findingDialogue.inspect(card).turns;
+    expect(inFlight).toHaveLength(5);
+    expect(inFlight.at(-1)?.outcome).toBe('outcome-unknown');
     const command = { ...card, revisionId, clientCommandId: randomUUID() };
     const adoption = session.store.findingDialogue.adopt(command);
+    const adoptedVersion = learnedCard(card)!.version;
+    delayed.resolve();
+    const stale = await late;
+    expect(stale.turns).toMatchObject([{ outcome: 'outcome-unknown', answer: null }]);
+    expect(stale.revisions).toEqual([]);
+    expect(learnedCard(card)!.version).toBe(adoptedVersion);
+    await session.store.findingDialogue.follow(pending, send);
+    expect(questions).toHaveLength(5);
     expect(session.store.findingDialogue.adopt(command)).toEqual(adoption);
     expect(learnedCard(card)?.finalDecision?.kind).toBe('accepted-with-edit');
     expect(workingText(session, book).get(finding.blockId)?.includes('合成修正')).toBe(true);

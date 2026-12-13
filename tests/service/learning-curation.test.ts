@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { inspectMemory, activeBackgroundMemories, changeMemory, memoryHistory } from '../../src/service/learning/governance.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
 import { BaselineAnalysisExecutionOwner, ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { allowedProductionBindingOf, ORDINARY_PRODUCTION_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
@@ -63,6 +64,33 @@ beforeEach(async () => {
     } } });
 });
 afterEach(async () => { await owner?.dispose(); store?.markCleanShutdown(); store?.close(); await roots.dispose(); });
+
+it('uses the real idle lane and both bound models, then rechecks evidence, usage and editor controls', async () => {
+  const learning = store.backgroundLearning;
+  const { controlEntries, offer } = learning.inspect();
+  learning.authorize({ expectedEntries: controlEntries, offerDigest: offer!.digest, budget });
+  edit('修改甲'); edit('修改乙', 1); edit('修改丙', 2);
+  await run();
+  expect(sent.length).toBe(0);
+  tidy = examples => examples.map(e => ({ id: Reflect.get(e,'id'), digest: Reflect.get(e,'digest'), dimension: 'typos-and-usage', weight: 'supporting' }));
+  answer = async () => response([{ rule: '统一标点格式', conditions: [], exceptions: [], dimension: 'typos-and-usage',
+    scope: 'book', sources: ['e1','e2','e3'], explicit: null, conflicts: [] }]);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 25 * 3600_000);
+  try { await run(); } finally { clock.mockRestore(); }
+  expect(sent.map(s => s.model)).toEqual([learning.current()!.grant.tidying.model, learning.current()!.grant.synthesis.model]);
+  expect(sent.every(s => !s.tools?.length)).toBe(true);
+  expect(learning.inspect()).toMatchObject({ queued: 0, recentPasses: [{ state: 'completed', tokensUsed: 360 }],
+    passStatus: [{ outcome: 'completed', events: 3, reservedTokens: 20_000, usedTokens: 360, automaticRetry: false }] });
+  const { host } = learning;
+  const current = () => activeBackgroundMemories(host, book.bookId);
+  expect(current()).toMatchObject([{ origin: 'automatic', basis: { kind: 'behaviour', independentEvents: 3 } }]);
+  const memory = current()[0]!;
+  const frozen = changeMemory(host, { itemId: memory.itemId, expectedVersionId: memory.versionId, action: 'freeze' });
+  expect(current()).toEqual([]);
+  changeMemory(host, { itemId: memory.itemId, expectedVersionId: frozen.versionId, action: 'retire' });
+  expect(inspectMemory(host, { bookId: null }).items[0]?.state).toBe('retired');
+  expect(memoryHistory(host, { itemId: memory.itemId }).versions.map(v => v.state)).toEqual(['retired','frozen','active']);
+});
 
 describe('enabled learning curation through real Task/Run, DSH and final gate', () => {
   it('keeps old local learning capture inert until an explicit finite envelope exists', async () => {

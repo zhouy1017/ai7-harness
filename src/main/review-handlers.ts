@@ -13,6 +13,7 @@ import {
 import { ServiceCallError, ServiceClient } from './service-client.js';
 import { envelope, requireDesktop } from './handler-guards.js';
 import type { EditorResourceCapability, ManuscriptCapability, OwnedRendererWindow } from './application-types.js';
+import { registerFindingDialogueHandlers } from './finding-dialogue-handlers.js';
 
 export function registerReviewHandlers(context: {
   rememberDispatchChoice(kind: DispatchTaskKind, choice: RuntimeExecutionConfig | undefined, notice?: string): void;
@@ -252,4 +253,14 @@ export function registerReviewHandlers(context: {
     }),
   );
 
+  // 审阅卡片的反馈 (#1770 C2): the Run is read within the route's Book as an empty page of its findings, which names its manuscript.
+  registerFindingDialogueHandlers<IpcMainInvokeEvent, OwnedRendererWindow>({
+    ipc: ipcMain, envelope, requireSender, requireAuthority, serializeEffect, requireCurrentRouteGeneration, requireCurrentRouteReadEpoch, requireManuscriptCapability,
+    requireBook: (owned) => requireCurrentBookRoute(owned).bookId,
+    readRun: async (bookId, reviewRunId) => {
+      const workspace = await service.call('inspectReviewWorkspace', { bookId, reviewRunId, findingsAfterOrdinal: Number.MAX_SAFE_INTEGER, categoryId: null, severity: null, status: null, chapterBlockId: null });
+      return workspace.bookId === bookId && workspace.run?.reviewRunId === reviewRunId ? workspace.run.manuscript : null;
+    },
+    call: (operation, input) => service.call(operation, input),
+  });
 }

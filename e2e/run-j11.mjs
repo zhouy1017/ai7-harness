@@ -1,5 +1,6 @@
 import { chooseImportTarget } from './import-page.mjs';
 import { inWindowPress } from './review-preferences.mjs';
+import { longCandidate, enterRule, editLongPreference, checkLongPreferences } from './j11-long-preferences.mjs';
 import { pointerClick } from './dispatch-chooser.mjs';
 import { launchTaskFromBar, popoverShownInside } from './launch-task-bar.mjs';
 import { launchReviewFromSheet } from './launch-review-sheet.mjs';
@@ -3660,6 +3661,12 @@ async function main() {
     await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('knowledge')), 'editorial-memory-knowledge');
     await click(renderer, '社级编辑记忆', 'editorial-memory-tab');
     await waitFor(renderer, `document.querySelector('[data-editorial-memory] [data-learning-enabled]')`, 'editorial-memory-ready');
+    // #1768 S4: 自动学习 stands above the switch. This scope has no offer to grant, so the section says the model is unavailable,
+    // offers no grant, and the bridge names no Book: a read that tries to is refused before the service is asked.
+    await waitFor(renderer, `document.querySelector('[data-learning-management] [data-learning-queue]')?.dataset.queueState === 'awaiting-authorization' && document.querySelector('[data-learning-management] [data-background-memories] [data-learning-empty]')`, 'learning-management-ready');
+    await assertRenderer(renderer, `(() => { const queue=document.querySelector('[data-learning-management] [data-learning-queue]'); return queue.querySelector('[data-learning-unavailable]') && !queue.querySelector('[data-learning-terms]') && queue.querySelectorAll('button').length===0; })()`, 'learning-management-no-offer');
+    const learningBridge = await renderer.evaluate(`Promise.all([window.ai7.inspectLearningQueue(), window.ai7.inspectBackgroundLearningMemory({}), window.ai7.inspectBackgroundLearningMemory({bookId:null}).then(()=>'answered',error=>error.code), window.ai7.changeBackgroundLearningMemory({itemId:'00000000-0000-4000-8000-000000000001',expectedVersionId:'00000000-0000-4000-8000-000000000002',action:'activate'}).then(()=>'answered',error=>error.code)]).then(([queue,rules,foreign,change])=>({state:queue.state,offer:queue.offer===null,grant:queue.grant===null,rules:rules.items.length,next:rules.nextCursor,foreign,change,use:typeof window.ai7.inspectLearningMemoryUse}))`);
+    requireJourney(learningBridge.state === 'awaiting-authorization' && learningBridge.offer && learningBridge.grant && learningBridge.rules === 0 && learningBridge.next === null && learningBridge.foreign === 'DESKTOP_REQUEST_FAILED' && learningBridge.change === 'DESKTOP_REQUEST_FAILED' && learningBridge.use === 'undefined', 'learning-management-bridge');
     const signalForMemory = await renderer.evaluate(`window.ai7.inspectEditorialLearning({signalOffset:0,itemOffset:0}).then(page => ({enabled:page.enabled,items:page.items.length,signal:page.signals.find(signal => signal.currentEligibility === 'house')?.signalId ?? null}))`);
     requireJourney(signalForMemory.enabled && signalForMemory.items === 0 && typeof signalForMemory.signal === 'string', 'editorial-memory-local-signals');
     const signalSelector = `[data-learning-signal="${signalForMemory.signal}"]`;
@@ -3685,6 +3692,7 @@ async function main() {
     await waitForMemoryControl(`document.querySelector('[data-learning-enabled]')`, 'editorial-memory-switch-ready', true);
     await assertRenderer(renderer, `(() => { const input=document.querySelector('[data-learning-enabled]'); if(!(input instanceof HTMLInputElement)||!input.checked||input.disabled)return false;input.click();return true; })()`, 'editorial-memory-switch-off');
     await waitFor(renderer, `document.querySelector('[data-learning-enabled]')?.checked === false && document.querySelector('[data-learning-enabled]')?.disabled === false`, 'editorial-memory-switch-off-saved');
+    await waitFor(renderer, `document.querySelector('[data-learning-management] [data-learning-queue]')?.dataset.queueState === 'disabled'`, 'learning-management-follows-switch-off');
 
     at('learning-ask-frequency');
     // The 关闭 proof above changed the persisted setting; the default it read there is restored so the control reads it again.
@@ -3716,6 +3724,7 @@ async function main() {
     await waitForMemoryControl(`document.querySelector('[data-learning-enabled]')`, 'memory-governance-enable-ready', false);
     await assertRenderer(renderer, `(() => { const input=document.querySelector('[data-learning-enabled]'); if(!(input instanceof HTMLInputElement)||input.checked||input.disabled)return false;input.click();return true; })()`, 'memory-governance-enable');
     await waitFor(renderer, `document.querySelector('[data-learning-enabled]')?.checked === true && document.querySelector('[data-learning-enabled]')?.disabled === false`, 'memory-governance-enabled');
+    await waitFor(renderer, `document.querySelector('[data-learning-management] [data-learning-queue]')?.dataset.queueState === 'awaiting-authorization'`, 'learning-management-follows-switch-on');
     await close(); modelFixtureIdentity = 'sample1-review-authored'; await launch();
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady === 'true' && document.querySelector('[data-screen="landing"]')`, 'memory-governance-source-launch');
     const memorySourceBook = await importSample1(renderer, '编辑记忆来源旅程', sample1, 'memory-governance-source', true);
@@ -3750,7 +3759,7 @@ async function main() {
       let ordinaryPreference = null;
       await assertRenderer(renderer, `(() => { for(const id of ${JSON.stringify(memorySources.ids)}) { const checkbox=document.querySelector('[data-memory-source="'+id+'"]'); if(!(checkbox instanceof HTMLInputElement)||checkbox.disabled)return false; if(!checkbox.checked)checkbox.click(); }return true; })()`, `${name}-select`);
       await assertRenderer(renderer, `(() => { const composer=document.querySelector('details.memory-composer'); const summary=composer?.querySelector(':scope > summary'); if(!(composer instanceof HTMLDetailsElement)||!(summary instanceof HTMLElement))return false; if(!composer.open)summary.click(); return composer.open; })()`, `${name}-open-composer`);
-      await fill(renderer, '[data-memory-candidate-form] [name="candidate-title"]', title, `${name}-title`);
+      await enterRule(renderer, assertRenderer, '[data-memory-candidate-form] [name="candidate-title"]', title, `${name}-title`);
       // This Journey's memories are the house's, so it widens the scope from the sources' Book (the default since Issue #1410 item 28).
       await assertRenderer(renderer, `(() => { const scope=document.querySelector('[data-memory-candidate-form] select[name="candidate-scope"]'); if(!(scope instanceof HTMLSelectElement)||scope.value!=='book')return false; scope.value='house'; scope.dispatchEvent(new Event('change',{bubbles:true})); return scope.value==='house'; })()`, `${name}-scope-house`);
       await clickSelector(renderer, '[data-memory-candidate-form] button[type="submit"]', `${name}-create`);
@@ -3766,6 +3775,15 @@ async function main() {
         await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('quality')), 'ordinary-memory-quality');
         await waitFor(renderer, `document.querySelector('[data-memory-candidates] [data-memory-item="${itemId}"]') && !document.querySelector('[data-memory-candidate-form]')`, 'ordinary-memory-candidate-first');
         await assertRenderer(renderer, `(() => { const root=document.querySelector('[data-editorial-memory]'); return root.querySelector('[data-learning-enabled]') && root.querySelector('[data-preference-editor="new"]') && !root.querySelector('[data-memory-candidate-form]') && !/tokens|日志|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64}/iu.test(root.textContent) && root.textContent.includes('来源与历史'); })()`, 'ordinary-memory-private-labels');
+        // #1768 S4: the ordinary page shows the same section in the editor's words — no identifier, no technical unit — with the Books
+        // left out of learning, and its state filter reads through the real bridge.
+        await waitFor(renderer, `document.querySelector('[data-screen="quality-learning"] [data-learning-management]')?.querySelector('[data-learning-queue]')?.dataset.queueState === 'awaiting-authorization' && document.querySelector('[data-screen="quality-learning"] [data-learning-management]').querySelector('[data-learning-empty]')?.textContent === '还没有 AI 归纳的审阅偏好。自动学习开启并积累到足够的证据后，会列在这里。'`, 'ordinary-learning-management-ready');
+        await assertRenderer(renderer, `(() => { const root=document.querySelector('[data-screen="quality-learning"] [data-learning-management]'); return root.querySelector('[data-learning-unavailable]') && !root.querySelector('[data-learning-manage="authorize"]') && root.querySelector('[data-learning-exclusions] > summary')?.textContent === '不参与学习的图书' && root.querySelectorAll('form').length===0 && !/tokens|词元|日志|记忆|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64}/iu.test(root.textContent); })()`, 'ordinary-learning-management-private-labels');
+        const excludedFromLearning = await renderer.evaluate(`window.ai7.inspectEditorialLearning({signalOffset:0,itemOffset:0}).then(page=>page.excludedBooks.map(book=>book.bookId).sort().join(','))`);
+        await assertRenderer(renderer, `(() => { const block=document.querySelector('[data-screen="quality-learning"] [data-learning-management]').querySelector('[data-learning-exclusions]'); if(!(block instanceof HTMLDetailsElement)||block.dataset.exclusionsState!=='unread')return false; block.querySelector(':scope > summary').click(); return true; })()`, 'ordinary-learning-management-exclusions-open');
+        await waitFor(renderer, `(() => { const block=document.querySelector('[data-screen="quality-learning"] [data-learning-management]')?.querySelector('[data-learning-exclusions]'); return block?.open === true && block.dataset.exclusionsState === 'ready' && Array.from(block.querySelectorAll('[data-excluded-book]'), node=>node.dataset.excludedBook).sort().join(',') === ${JSON.stringify(excludedFromLearning)}; })()`, 'ordinary-learning-management-exclusions');
+        await clickSelector(renderer, '[data-screen="quality-learning"] [data-background-memories] [data-filter-value="retired"]', 'ordinary-learning-management-filter');
+        await waitFor(renderer, `(() => { const rules=document.querySelector('[data-screen="quality-learning"] [data-learning-management]')?.querySelector('[data-background-memories]'); return rules?.dataset.memoryFilter === 'retired' && rules.querySelector('[data-filter-value="retired"]')?.disabled === false && rules.querySelector('[data-learning-empty]')?.textContent === '没有这一类的审阅偏好。'; })()`, 'ordinary-learning-management-filtered');
       }
       const acceptLabel = name === 'memory-governance-first' ? '接受' : '接受记忆';
       await assertRenderer(renderer, `(() => {const item=document.querySelector('[data-memory-item="${itemId}"]');const button=Array.from(item.querySelectorAll('button')).find(button=>button.textContent===${JSON.stringify(acceptLabel)});if(!button||button.disabled)return false;button.click();return true;})()`, `${name}-accept`);
@@ -3812,12 +3830,14 @@ async function main() {
     requireJourney(mergedMemoryId !== firstGovernedMemory && mergedMemoryId !== secondGovernedMemory, 'memory-governance-merged-owner');
     await governMemory([mergedMemoryId], 'supervise', '冻结这条合成记忆。', 'freeze', 'memory-governance-freeze');
     await openMemory('memory-governance-return');
-    const deactivatedMemoryId = await createCandidate('合成记忆：仅供停止使用回归。', 'memory-governance-third');
+    const deactivatedMemoryId = await createCandidate(longCandidate, 'memory-governance-third');
     await qualityMode(false, 'ordinary-memory-stop');
     await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('quality')), 'ordinary-memory-stop-quality');
     await waitFor(renderer, `document.querySelector('[data-memory-item="${deactivatedMemoryId}"]')`, 'ordinary-memory-stop-ready');
     await assertRenderer(renderer, `(() => {const item=document.querySelector('[data-memory-item="${deactivatedMemoryId}"]');const button=Array.from(item.querySelectorAll('button')).find(button=>button.textContent==='停用');if(!button||button.disabled)return false;button.click();return true;})()`, 'memory-governance-deactivate');
     await waitFor(renderer, `document.querySelector('[data-disabled-preferences] h4')?.textContent==='已停用的审阅偏好' && document.querySelector('[data-disabled-preferences] [data-memory-item="${deactivatedMemoryId}"]')!==null && document.querySelector('[data-learning-enabled]')?.disabled === false`, 'memory-governance-inactive');
+    const longRuleId = await editLongPreference(renderer, { assertRenderer, waitFor, choose, clickSelector });
+    await checkLongPreferences(renderer, assertRenderer, deactivatedMemoryId, longRuleId, 'long-rules-before-restart');
     await qualityMode(true, 'ordinary-memory-stop-restore');
     // returnToLibrary finishes with initializeStartup: only its landing list proves the leave before the page is reopened.
     await backToLibrary(renderer, 'memory-governance-leave');
@@ -3826,6 +3846,7 @@ async function main() {
     await close(); await launch();
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady === 'true' && document.querySelector('[data-screen="landing"]')`, 'memory-governance-restart');
     await openMemory('memory-governance-restarted');
+    await checkLongPreferences(renderer, assertRenderer, deactivatedMemoryId, longRuleId, 'long-rules-restarted');
     const governedRestart = await renderer.evaluate(`window.ai7.inspectEditorialLearning({signalOffset:0,itemOffset:0}).then(page=>({frozen:page.items.find(item=>item.current.itemId===${JSON.stringify(mergedMemoryId)})?.current.state,inactive:page.items.find(item=>item.current.itemId===${JSON.stringify(deactivatedMemoryId)})?.current.state,legacy:page.items.find(item=>item.current.itemId===${JSON.stringify(createdMemory.itemId)})?.history.map(version=>version.activation)}))`);
     requireJourney(governedRestart.frozen === 'frozen' && governedRestart.inactive === 'inactive' && JSON.stringify(governedRestart.legacy) === JSON.stringify(['active','inactive']), 'memory-governance-restart-persisted');
 

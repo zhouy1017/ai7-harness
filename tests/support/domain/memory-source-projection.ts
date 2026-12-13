@@ -8,7 +8,7 @@ import { LearningEligibilityLedger } from '../../../src/service/learning-eligibi
 import * as memoryOperations from '../../../src/service/house-review-preference.js';
 import * as globalOperations from '../../../src/service/global-agent-operations.js';
 import { SupervisionDirectives } from '../../../src/service/learning/supervision-directives.js';
-import type { CreateEditorialMemoryInput, EditorialMemoryVersion, RecordLearningSupervisionInput, ChangeEditorialLearningInput, DeactivateEditorialMemoryInput, DecideLearningMaterialInput, AcceptEditorialMemoryInput, EditorialLearningProjection } from '../../../src/shared/protocol.js';
+import type { CreateEditorialMemoryInput, EditorialMemoryVersion, RecordLearningSupervisionInput, ChangeEditorialLearningInput, DeactivateEditorialMemoryInput, DecideLearningMaterialInput, AcceptEditorialMemoryInput, EditorialLearningProjection, InspectEditorialLearningInput } from '../../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, sourceSpanText } from '../composed-fixture.js';
 import { editorialMemoryDatabase } from './editorial-memory.js';
 import { initializeMemorySourceProjections } from './memory-projections.js';
@@ -68,7 +68,7 @@ export async function memoryDomainFixture(admitLegacy = true) {
     get authority() { return db; }, get baselineAnalysis() { return baseline; }, memoryFacade: facade, learningCall: call,
     getConfiguredModelRoleBinding: () => null, dialogues: { globalTasks: () => [] },
   } as unknown as globalOperations.GlobalAgentOperationsHost;
-  const inspect = (): EditorialLearningProjection => memoryOperations.inspectEditorialLearning(editorialHost, { signalOffset: 0, itemOffset: 0 });
+  const inspect = (input: InspectEditorialLearningInput = { signalOffset: 0, itemOffset: 0 }): EditorialLearningProjection => memoryOperations.inspectEditorialLearning(editorialHost, input);
   const current = (itemId: string): EditorialMemoryVersion => {
     const version = learning().version(itemId);
     if (version.schema !== 'ai7.global-editorial-memory/2') throw new Error('Expected governed memory');
@@ -84,6 +84,7 @@ export async function memoryDomainFixture(admitLegacy = true) {
     changeEditorialLearning: (input: ChangeEditorialLearningInput) => memoryOperations.changeEditorialLearning(editorialHost, input),
     recordLearningSupervision: (input: RecordLearningSupervisionInput) => memoryOperations.recordLearningSupervision(supervisionHost, input),
     inspectGlobalAgent: () => globalOperations.inspectGlobalAgent(globalHost),
+    inspectEditorialLearning: inspect,
     inspectHouseReviewPreference: () => memoryOperations.inspectHouseReviewPreference(supervisionHost),
     inspectLearningMaterial: (bookId: string, key: string) => memoryOperations.inspectLearningMaterial(editorialHost, bookId, key),
     decideLearningMaterial: (input: DecideLearningMaterialInput) => memoryOperations.decideLearningMaterial(editorialHost, input),
@@ -132,7 +133,7 @@ export async function memoryDomainFixture(admitLegacy = true) {
   const seedPreferences = (texts: readonly string[]) => write(() => {
     for (const text of texts) new SupervisionDirectives(db).record('ordinary-production', { operation: 'create', targets: [],
       scope: { kind: 'house' }, categoryId: 'style-and-format', text, effect: 'guide' }, []);
-    facade().refreshGovernance('ordinary-production', memoryOperations.housePreferencePeopleNames(supervisionHost), true);
+    facade().refreshGovernance('ordinary-production', memoryOperations.housePreferencePeopleNames(supervisionHost));
   });
   // Fixture setup creates/accepts real rows and publishes the completed setup once.
   // The cases use the facade for each admission/refusal they assert at the boundary.
@@ -144,7 +145,7 @@ export async function memoryDomainFixture(admitLegacy = true) {
       learning().accept({ itemId: created.itemId, expectedVersionId: created.versionId, actionId: randomUUID() }, 'ordinary-production');
       return current(created.itemId);
     });
-    facade().refreshGovernance('ordinary-production', memoryOperations.housePreferencePeopleNames(supervisionHost), 'memory');
+    facade().refreshGovernance('ordinary-production', memoryOperations.housePreferencePeopleNames(supervisionHost));
     return versions;
   });
   const { book, signals } = await sourceBook('合成记忆来源');

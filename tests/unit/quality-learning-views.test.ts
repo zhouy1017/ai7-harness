@@ -217,7 +217,7 @@ it('ignores a late refusal after leaving the preference page', async () => {
 });
 
 it.each([
-  ['reenable', 'GLOBAL_AGENT_MEMORY_LIMIT', '本社审阅偏好最多 64 条，合计最多 6,000 字；请先合并或停用已有条目。', '审阅偏好最多 64 条，合计最多 6,000 字；请先合并或停用已有条目。'],
+  ['reenable', 'LEARNING_SUPERVISION_STALE', '这条审阅偏好刚在别处改过，请重新查看后再操作。', '这条审阅偏好刚在别处改过，请重新查看后再操作。'],
   ['stop', 'LEARNING_SUPERVISION_STALE', '这条审阅偏好刚在别处改过，请重新查看后再操作。', '这条审阅偏好刚在别处改过，请重新查看后再操作。'],
 ])('shows a %s refusal and reads both owners', async (operation, code, message, displayed) => {
   const setup = learning(); const root = host(); await mountEditorialMemory(root, setup.renderer, vi.fn());
@@ -377,4 +377,156 @@ it('scopes a developer memory candidate to its sources\' Book, and refuses sourc
   tick('s2');
   form.dispatchEvent({ type: 'submit' }); await settle();
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ signalIds: ['s1', 's2'], applicability: { kind: 'book', bookId: BOOK_A } }));
+});
+
+// #1768: a preference's own content is never capped or cut by the page, and a refusal leaves it where the editor wrote it.
+const refusedBy = (code: string, message: string) => Object.assign(new Error(message), { code });
+const submit = async (form: Element) => { (form as unknown as { reportValidity(): boolean }).reportValidity = () => true; (form as unknown as MiniElement).dispatchEvent({ type: 'submit' }); await settle(); };
+const field = <T extends HTMLInputElement | HTMLSelectElement = HTMLInputElement>(root: Element, name: string): T =>
+  Array.from(root.querySelectorAll<T>('input, select')).find((node) => node.name === name)!;
+
+it('sends a rule longer than 1,200 characters whole when it is created and when it is edited, and keeps it in its editor when refused', async () => {
+  const root = host(); const { api, renderer, setPage, getPage } = learning(); await mountEditorialMemory(root, renderer, vi.fn());
+  const fresh = () => root.querySelector('[data-preference-editor="new"]')!;
+  const created = '书名、篇名一律用书名号，不用引号。'.repeat(80);
+  expect(created.length).toBeGreaterThan(1_200);
+  expect(fresh().querySelector('textarea')!.maxLength).toBe(-1);
+  fresh().querySelector('textarea')!.value = created;
+  fresh().querySelector<HTMLSelectElement>('select[aria-label="适用维度"]')!.value = 'typos-and-usage';
+  api.recordLearningSupervision.mockRejectedValueOnce(refusedBy('LEARNING_SUPERVISION_INVALID', '学习指令无效。'));
+  await submit(fresh());
+  expect(root.querySelector('[role="status"]')!.textContent).toBe('无法更新学习记录，请重新查看。');
+  expect(fresh().querySelector('textarea')!.value).toBe(created);
+  expect(fresh().querySelector<HTMLSelectElement>('select[aria-label="适用维度"]')!.value).toBe('typos-and-usage');
+  expect(document.activeElement).toBe(fresh().querySelector('textarea'));
+  await submit(fresh());
+  expect(api.recordLearningSupervision).toHaveBeenCalledTimes(2);
+  for (const call of api.recordLearningSupervision.mock.calls as unknown as Array<[Parameters<RendererApi['recordLearningSupervision']>[0]]>) {
+    expect(call[0]).toMatchObject({ operation: 'create', targets: [], categoryId: 'typos-and-usage', scope: { kind: 'house' }, text: created });
+  }
+  expect(root.querySelector('[role="status"]')!.textContent).toBe('学习记录已更新。');
+  expect(fresh().querySelector('textarea')!.value).toBe('');
+
+  const row = () => root.querySelector('[data-memory-item="active"]')!;
+  const editor = () => row().querySelector('[data-preference-editor="active"]')!;
+  const edited = '统一术语：全书同一概念只用一个译名，首次出现时括注原文。'.repeat(60);
+  expect(edited.length).toBeGreaterThan(1_200);
+  row().querySelector<HTMLButtonElement>('[data-preference-edit]')!.click();
+  expect(editor().querySelector('textarea')!.maxLength).toBe(-1);
+  editor().querySelector('textarea')!.value = edited;
+  api.recordLearningSupervision.mockRejectedValueOnce(refusedBy('LEARNING_SUPERVISION_INVALID', '学习指令无效。'));
+  await submit(editor());
+  // Refused: the row's editor is open again over the rule as it now stands, with every character the editor wrote.
+  expect(root.querySelector('[role="status"]')!.textContent).toBe('无法更新学习记录，请重新查看。');
+  expect(editor().querySelector('textarea')!.value).toBe(edited);
+  expect(document.activeElement).toBe(editor().querySelector('textarea'));
+  expect(editor().querySelector('[data-preference-draft-note]')).toBeNull();
+  // Refused because the rule moved meanwhile: the row shows what it says now, the draft is kept beside a sentence saying so, and
+  // only the next deliberate save names the new version.
+  api.recordLearningSupervision.mockImplementationOnce(async () => {
+    setPage({ ...getPage(), items: getPage().items.map((item) => item.current.itemId !== 'active' ? item
+      : { ...item, current: { ...item.current, versionId: 'active-version-2', title: '别处改过的规则' }, row: { ...item.row!, pin: 'active-version-2' } }) });
+    throw refusedBy('LEARNING_SUPERVISION_INVALID', '学习指令无效。');
+  });
+  await submit(editor());
+  expect(api.recordLearningSupervision).toHaveBeenLastCalledWith(expect.objectContaining({ targets: [{ itemId: 'active', revisionId: 'active-version' }], text: edited }));
+  expect(row().textContent).toContain('别处改过的规则');
+  expect(editor().querySelector('[data-preference-draft-note]')!.textContent).toBe('这条审阅偏好在你编辑时有了变化，上面是它现在的内容；你写的内容仍在这里，请核对后再保存。');
+  expect(editor().querySelector('textarea')!.value).toBe(edited);
+  await submit(editor());
+  expect(api.recordLearningSupervision).toHaveBeenLastCalledWith(expect.objectContaining({ operation: 'correct', targets: [{ itemId: 'active', revisionId: 'active-version-2' }], text: edited }));
+});
+
+it('never widens a refused rule to 本社 when its Book is gone after the refusal: the text stays and the scope is chosen again', async () => {
+  const books = [{ bookId: BOOK_A, title: '甲书' }, { bookId: BOOK_B, title: '乙书' }];
+  const root = host(); const { api, renderer } = scoped(books, { bookId: BOOK_B }); await mountEditorialMemory(root, renderer, vi.fn());
+  const fresh = () => root.querySelector('[data-preference-editor="new"]')!;
+  const written = '本书人名、地名一律从原书译法。'.repeat(90);
+  fresh().querySelector('textarea')!.value = written;
+  fresh().querySelector<HTMLSelectElement>('select[aria-label="适用维度"]')!.value = 'typos-and-usage';
+  expect(scopeOf(root).value).toBe(BOOK_B);
+  api.recordLearningSupervision.mockImplementationOnce(async () => { books.splice(1); throw refusedBy('LEARNING_SUPERVISION_INVALID', '学习指令无效。'); });
+  await submit(fresh());
+  expect(api.recordLearningSupervision).toHaveBeenLastCalledWith(expect.objectContaining({ scope: { kind: 'book', bookId: BOOK_B }, text: written }));
+  // 乙书 is no longer offered. The scope is neither 本社 nor another Book: it asks, and saving waits for the answer.
+  expect(Array.from(scopeOf(root).querySelectorAll('option'), (option) => option.textContent)).toEqual(['请重新选择适用范围', '本社', '本书：《甲书》']);
+  expect(scopeOf(root).value).not.toBe(''); expect(scopeOf(root).value).not.toBe(BOOK_A);
+  expect(scopeOf(root).getAttribute('aria-invalid')).toBe('true');
+  expect(fresh().querySelector('[data-preference-draft-note]')!.textContent).toBe('原来选的适用范围已不在列表里，请重新选择后再保存。');
+  expect(fresh().querySelector('textarea')!.value).toBe(written);
+  expect(fresh().querySelector<HTMLSelectElement>('select[aria-label="适用维度"]')!.value).toBe('typos-and-usage');
+  expect(document.activeElement).toBe(scopeOf(root));
+  await submit(fresh());
+  expect(api.recordLearningSupervision).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(scopeOf(root));
+  scopeOf(root).value = BOOK_A; (scopeOf(root) as unknown as MiniElement).dispatchEvent({ type: 'change' });
+  expect(scopeOf(root).getAttribute('aria-invalid')).toBeNull();
+  await submit(fresh());
+  expect(api.recordLearningSupervision).toHaveBeenLastCalledWith(expect.objectContaining({ operation: 'create', scope: { kind: 'book', bookId: BOOK_A }, text: written }));
+});
+
+const candidateSource = (over: Record<string, unknown> = {}) => ({ signalId: 'signal-1', bookTitle: '公开合成图书', kind: 'accepted', recordedAt: AT, attribution: { authors: [], editors: [] },
+  source: { bookId: 'book-a', decisionId: 'decision-1', revisionId: 'revision-1', journalSequence: 1 }, eligibility: { decisionId: null }, currentEligibility: 'house',
+  rewriteDistance: null, memoryCandidate: { editorialDimension: 'typos-and-usage', operationalScope: 'development-ci' }, ...over });
+
+it('sends a candidate and a memory longer than 160 characters whole, and keeps the form and its chosen sources when refused', async () => {
+  setTechnicalLayerVisible(true); const root = host(); const setup = learning();
+  setup.setPage({ ...setup.getPage(), signals: [candidateSource()] } as unknown as EditorialLearningProjection);
+  const create = vi.fn(async (_input: Parameters<RendererApi['createEditorialMemory']>[0]) => setup.getPage());
+  await mountEditorialMemory(root, { ...setup.renderer, createEditorialMemory: create } as unknown as RendererApi, vi.fn());
+  const content = '数字用法：公历世纪、年代、年、月、日用阿拉伯数字，夏历和干支纪年用汉字。'.repeat(6);
+  expect(content.length).toBeGreaterThan(160);
+
+  const form = () => root.querySelector('[data-memory-candidate-form]')!;
+  const source = () => root.querySelector<HTMLInputElement>('[data-memory-source="signal-1"]')!;
+  expect(field(form(), 'candidate-title').maxLength).toBe(-1);
+  source().checked = true; (source() as unknown as MiniElement).dispatchEvent({ type: 'change' });
+  field(form(), 'candidate-title').value = content; field<HTMLSelectElement>(form(), 'candidate-scope').value = 'house'; field(form(), 'candidate-confidence').value = '70';
+  create.mockRejectedValueOnce(refusedBy('EDITORIAL_LEARNING_INVALID', '学习记录已变化或不可用，请重新查看。'));
+  await submit(form());
+  expect(root.querySelector('[role="status"]')!.textContent).toBe('学习记录已变化或不可用，请重新查看。');
+  expect(field(form(), 'candidate-title').value).toBe(content);
+  expect(field<HTMLSelectElement>(form(), 'candidate-scope').value).toBe('house');
+  expect(field(form(), 'candidate-confidence').value).toBe('70');
+  expect((form().closest('details') as HTMLDetailsElement).open).toBe(true);
+  expect(source().checked).toBe(true);
+  await submit(form());
+  expect(create).toHaveBeenCalledTimes(2);
+  for (const call of create.mock.calls) expect(call[0]).toMatchObject({ schema: 'ai7.global-editorial-memory/2', signalIds: ['signal-1'], applicability: { kind: 'house' }, title: content, confidence: .7 });
+
+  // 记忆标题 is that memory's whole rule: it goes whole too. 编辑维度 is a label and keeps its limit.
+  const row = () => root.querySelector('[data-learning-signal="signal-1"]')!;
+  row().querySelector<HTMLButtonElement>('[data-memory-action="new"]')!.click();
+  expect(field(row(), 'memory-title').maxLength).toBe(-1);
+  expect(field(row(), 'memory-dimension').maxLength).toBe(80);
+  field(row(), 'memory-title').value = content; field(row(), 'memory-dimension').value = '数字用法'; field(row(), 'memory-confidence').value = '60';
+  create.mockRejectedValueOnce(refusedBy('EDITORIAL_LEARNING_INVALID', '学习记录已变化或不可用，请重新查看。'));
+  await submit(row().querySelector('.memory-create-form')!);
+  expect(root.querySelector('[role="status"]')!.textContent).toBe('学习记录已变化或不可用，请重新查看。');
+  expect([field(row(), 'memory-title').value, field(row(), 'memory-dimension').value, field(row(), 'memory-confidence').value]).toEqual([content, '数字用法', '60']);
+  await submit(row().querySelector('.memory-create-form')!);
+  expect(create).toHaveBeenLastCalledWith({ clientMemoryId: expect.any(String), signalId: 'signal-1', title: content, editorialDimension: '数字用法', confidence: .6 });
+});
+
+it('unchecks a chosen source that changed while a candidate was refused, says so, and sends nothing for it', async () => {
+  setTechnicalLayerVisible(true); const root = host(); const setup = learning();
+  setup.setPage({ ...setup.getPage(), signals: [candidateSource()] } as unknown as EditorialLearningProjection);
+  const create = vi.fn(async (_input: Parameters<RendererApi['createEditorialMemory']>[0]) => setup.getPage());
+  await mountEditorialMemory(root, { ...setup.renderer, createEditorialMemory: create } as unknown as RendererApi, vi.fn());
+  const form = () => root.querySelector('[data-memory-candidate-form]')!;
+  const source = root.querySelector<HTMLInputElement>('[data-memory-source="signal-1"]')!;
+  source.checked = true; (source as unknown as MiniElement).dispatchEvent({ type: 'change' });
+  field(form(), 'candidate-title').value = '统一数字用法';
+  // Between the submit and its refusal the source was excluded elsewhere: the list read again no longer offers it.
+  create.mockImplementationOnce(async () => {
+    setup.setPage({ ...setup.getPage(), signals: [candidateSource({ currentEligibility: 'excluded', memoryCandidate: null })] } as unknown as EditorialLearningProjection);
+    throw refusedBy('EDITORIAL_LEARNING_INVALID', '学习记录已变化或不可用，请重新查看。');
+  });
+  await submit(form());
+  expect(root.querySelector('[role="status"]')!.textContent).toBe('学习记录已变化或不可用，请重新查看。 有 1 条所选来源已有变化或不在当前列表里，已取消勾选，请重新确认。');
+  expect(root.querySelector('[data-memory-source="signal-1"]')).toBeNull();
+  expect(field(form(), 'candidate-title').value).toBe('统一数字用法');
+  await submit(form());
+  expect(create).toHaveBeenCalledOnce();
+  expect(root.querySelector('[role="status"]')!.textContent).toBe('请选择 1–10 条同一审阅类别、符合适用范围的来源。');
 });

@@ -97,7 +97,9 @@ const refusal = (code: string, message: string): Error & { code: string } => Obj
  * `getTaskPlanPage` answers `reviewWorkspacePage(full, …)`, so a page of a list that changed meanwhile is refused by digest.
  */
 type Stub = { full: ReviewWorkspaceProjection; budget: number; refuse?: Error | null; gate?: Promise<void> | null;
-  read?: (input: Parameters<RendererApi['inspectReviewWorkspace']>[0]) => Promise<ReviewWorkspaceProjection>; focusFinding?: string; opened?: string[] };
+  read?: (input: Parameters<RendererApi['inspectReviewWorkspace']>[0]) => Promise<ReviewWorkspaceProjection>; focusFinding?: string; opened?: string[];
+  /** Whether 在专用工作区审阅 is offered; without it the page has no proposal workspace to open. */
+  offer?: () => Promise<boolean> };
 
 function mount(state: Stub, status: StatusSetter = Object.assign(vi.fn(), { settle: vi.fn() })) {
   const root = new MiniElement('main');
@@ -122,13 +124,15 @@ function mount(state: Stub, status: StatusSetter = Object.assign(vi.fn(), { sett
   const unexpected = vi.fn(async () => { throw new Error('unexpected API operation'); });
   // The steps Ctrl+Z would take (Issue #1654): none in these cases.
   const inspectEditorHistory = vi.fn(async (input: { branchId: string }) => ({ branchId: input.branchId, undo: null, redo: null }));
-  const calls = { inspectReviewWorkspace, getTaskPlanPage, inspectFactualVerification, inspectEditorHistory };
+  const inspectProposalWorkspace = vi.fn(async () => ({ offerWorkspace: await state.offer!() }));
+  const calls = { inspectReviewWorkspace, getTaskPlanPage, inspectFactualVerification, inspectEditorHistory, inspectProposalWorkspace };
   const api = new Proxy(calls, { get: (target, key) => Reflect.get(target, key) ?? unexpected }) as unknown as MountReviewWorkspaceOptions['api'];
   const surface = mountReviewWorkspace({ root: root as unknown as HTMLElement, bookId: BOOK, bookTitle: '公开合成图书', focus: { reviewRunId: RUN, findingId: state.focusFinding ?? null }, api,
     awaitServiceJob: async (initial) => initial,
     technicalDetails: (_className, ...rows) => { const node = new MiniElement('dl'); node.append(...rows as unknown as MiniElement[]); return technicalDisclosure(node as unknown as HTMLElement); },
     setStatus: status, errorMessage: (error, fallback) => (error as { message?: string })?.message || fallback, errorCode: (error) => (error as { code?: string })?.code ?? null,
-    openManuscript: async () => undefined, goToText: async () => undefined, openPlan: (reviewRunId) => { state.opened?.push(reviewRunId); }, openSearchSettings: () => undefined, planChanged: () => undefined });
+    openManuscript: async () => undefined, goToText: async () => undefined, openPlan: (reviewRunId) => { state.opened?.push(reviewRunId); }, openSearchSettings: () => undefined, planChanged: () => undefined,
+    ...(state.offer ? { openProposalWorkspace: () => undefined } : {}) });
   surfaces.push(surface);
   surface.start();
   return { root, surface, api, status: status as StatusSetter & ReturnType<typeof vi.fn>, unexpected, ...calls };
@@ -640,6 +644,114 @@ describe('a press on the review card while a read arrives (#1592: 查看计划 l
     expect(() => nextFrame()).not.toThrow();
     expect(view.unexpected).not.toHaveBeenCalled();
   });
+
+  // #1767 (J-05 at 1008×681, 1 of 8): 在专用工作区审阅 arrived after the card, at the end of the Run's row, and moved 更多 out from
+  // under a press between its down and its up.
+  const controls = (root: MiniElement): MiniElement[] => root.querySelector('.review-run-heading')!.querySelectorAll('button, summary');
+  const offered = (root: MiniElement): boolean => controls(root).at(-1)!.dataset['proposalWorkspaceOffer'] === 'true';
+  const untouched = (root: MiniElement, drawn: MiniElement[]): boolean => controls(root).length === drawn.length && controls(root).every((node, index) => node === drawn[index]);
+  type Answer = (offer: boolean | Error) => void;
+  const asked = (answers: Answer[]): Stub => ({ full: workspace(3), budget: 4 * 1024 * 1024,
+    offer: () => new Promise((resolve, reject) => { answers.push((offer) => { if (typeof offer === 'boolean') resolve(offer); else reject(offer); }); }) });
+
+  it('draws 在专用工作区审阅 with the Run\'s row, never into a row already on screen', async () => {
+    const answers: Answer[] = [];
+    const view = mount(asked(answers)); await flush();
+    // Until the first answer is read there is no row whose controls it could move.
+    expect(view.root.querySelector('.review-workspace-card')).toBeNull();
+    answers[0]!(true); await flush();
+    expect(offered(view.root)).toBe(true);
+    expect(answers).toHaveLength(1);
+    // A later draw asks again behind the card. A changed answer draws the whole card, which waits for a press like any other.
+    view.surface.refresh(); await flush();
+    const drawn = controls(view.root);
+    expect(offered(view.root)).toBe(true);
+    pointer(drawn[0]!, 'pointerdown');
+    answers[1]!(false); await flush();
+    expect(untouched(view.root, drawn)).toBe(true);
+    pointer(drawn[0]!, 'pointerup'); nextFrame(); await flush();
+    expect(offered(view.root)).toBe(false);
+  });
+
+  it('lets neither an older answer nor a refused read change the row the newest answer drew', async () => {
+    const answers: Answer[] = [];
+    const view = mount(asked(answers)); await flush();
+    // A second read begins before the first is answered: the newer says yes, then the older says no.
+    view.surface.refresh(); await flush();
+    answers[1]!(true); await flush();
+    const first = controls(view.root);
+    expect(offered(view.root)).toBe(true);
+    answers[0]!(false); await flush();
+    expect(untouched(view.root, first)).toBe(true);
+    // A refused read keeps the answer the Run had.
+    view.surface.refresh(); await flush();
+    const second = controls(view.root);
+    answers[2]!(new Error('refused')); await flush();
+    expect(untouched(view.root, second)).toBe(true);
+    expect(offered(view.root)).toBe(true);
+    // Refused from the first read on, the Run is on the page without the offer.
+    const bare = mount({ ...asked([]), offer: async () => { throw new Error('refused'); } }); await flush();
+    expect(controls(bare.root).length).toBe(first.length - 1);
+    expect(offered(bare.root)).toBe(false);
+    expect(bare.status).not.toHaveBeenCalled();
+  });
+
+  it('draws the newest read\'s row from an answer read for it, whichever workspace read comes back first', async () => {
+    const reads: Array<() => void> = [];
+    const held = (answers: Answer[]): Stub => { const state = asked(answers);
+      return { ...state, read: () => new Promise((resolve) => { reads.push(() => resolve(reviewWorkspaceWire(structuredClone(state.full), state.budget))); }) }; };
+    // The newer read comes back first and asks; the older one, back late, neither asks again nor takes that answer away.
+    const first: Answer[] = [];
+    const view = mount(held(first)); await flush();
+    view.surface.refresh(); await flush();
+    reads[1]!(); await flush();
+    reads[0]!(); await flush();
+    expect(first).toHaveLength(1);
+    expect(view.root.querySelector('.review-workspace-card')).toBeNull();
+    first[0]!(true); await flush();
+    expect(offered(view.root)).toBe(true);
+    // The older read asked before the newer one began: its answer, back in between, is not the newer read's.
+    reads.length = 0;
+    const second: Answer[] = [];
+    const other = mount(held(second)); await flush();
+    reads[0]!(); await flush();
+    other.surface.refresh(); await flush();
+    second[0]!(true); await flush();
+    reads[1]!(); await flush();
+    expect(other.root.querySelector('.review-workspace-card')).toBeNull();
+    second[1]!(false); await flush();
+    expect(offered(other.root)).toBe(false);
+    expect(second).toHaveLength(2);
+  });
+
+  // J-05 at 1008×681, 5 of 5 while every read waited for the answer: R pressed during a read that was still waiting was followed by
+  // a whole-card draw, and focus stayed on the decided finding.
+  it('makes no later read wait for the answer: a finding decided meanwhile settles in place and hands focus on', async () => {
+    const answers: Answer[] = [];
+    const state = asked(answers);
+    const category = { categoryId: 'typos-and-usage', label: '错别字与用法', position: 1, output: 'change-suggestion', riskPointsOnly: false, batchApply: true,
+      basis: { categoryId: 'typos-and-usage', executor: 'review-category-contract', searchEngine: false, guidelineDocuments: [], procedure: { title: '审阅', version: '1' } },
+      state: 'settled', stateLabel: '已完成', detail: null, taskIntentId: null, planEnvelopeDigest: DIGEST, modeLabel: null, plan: null, progress: null, findingsCount: 2, excludedCount: 0 };
+    const finding = (ordinal: number) => ({ findingId: `f-${ordinal}`, categoryId: 'typos-and-usage', categoryLabel: '错别字与用法', ordinal, severity: 'must', severityLabel: '必须处理',
+      output: 'change-suggestion', riskPoint: false, status: 'pending', statusLabel: '待处理', statusDetail: '公开合成状态', blockId: 'blk_777777777777777777777777',
+      fromGrapheme: 0, toGrapheme: 8, blockPosition: 0, chapterBlockId: null, chapterTitle: null, quote: '公开合成文字', note: '公开合成问题',
+      replacement: '公开合成替换', clauseRefs: [], stateLine: null, markId: `m-${ordinal}`, markStatus: 'open', anchorState: 'exact', ignoreReason: null, historicalMarker: null });
+    state.full = { ...state.full, run: { ...state.full.run!, categories: [category], findings: [finding(1), finding(2)], findingsTotal: 2 } } as ReviewWorkspaceProjection;
+    const view = mount(state); await flush();
+    answers[0]!(false); await flush();
+    const reject = vi.fn(async () => ({ card: { status: 'rejected', suggestion: null } }));
+    Object.assign(view.api, { recordChangeSuggestionDecision: reject });
+    const article = (id: string): MiniElement => view.root.querySelector(`article[data-finding-id="${id}"]`)!;
+    // A read begins, as when a filter is chosen, and its card is drawn; the question asked behind it has no answer yet.
+    view.surface.refresh(); await flush();
+    expect(answers).toHaveLength(2);
+    article('f-1').focus();
+    article('f-1').dispatchEvent({ type: 'keydown', key: 'r' }); await flush();
+    expect(reject).toHaveBeenCalledTimes(1);
+    expect(view.inspectReviewWorkspace).toHaveBeenCalledTimes(2);
+    expect(article('f-1').dataset['status']).toBe('handled');
+    expect(miniDocument.activeElement).toBe(article('f-2'));
+  });
 });
 
 describe('the new-review sheet over a paged workspace (#1526)', () => {
@@ -939,5 +1051,101 @@ describe('the control under a resting pointer stays where it stands when the car
       await poll();
       expect(floor()).toBe('100px');
     });
+  });
+});
+
+// #1770: a passage whose adopted 修正 was undone keeps that adoption, so the service says 原建议 can no longer be applied
+// (`originalApplyBlockedByRevision`). The card and the category's batch follow that fact, whether or not 反馈 was ever opened.
+describe('原建议 locked by an adopted 修正 that was undone (#1770)', () => {
+  const LOCKED_REASON = '这处文字采纳过一个修正，原建议不能再应用。';
+  const category = { categoryId: 'typos-and-usage', label: '错别字与用法', position: 1, output: 'change-suggestion', riskPointsOnly: false, batchApply: true,
+    basis: { categoryId: 'typos-and-usage', executor: 'review-category-contract', searchEngine: false, guidelineDocuments: [], procedure: { title: '审阅', version: '1' } },
+    state: 'settled', stateLabel: '已完成', detail: null, taskIntentId: '44444444-4444-4444-8444-444444444444', planEnvelopeDigest: DIGEST, modeLabel: null, plan: null, progress: null,
+    findingsCount: 3, excludedCount: 0 };
+  const suggestion = (name: string, ordinal: number, extra: Record<string, unknown> = {}) => ({ findingId: `f-${name}`, categoryId: 'typos-and-usage', categoryLabel: '错别字与用法',
+    ordinal, severity: 'must', severityLabel: '必须处理', output: 'change-suggestion', riskPoint: false, status: 'pending', statusLabel: '待处理', statusDetail: '公开合成状态',
+    blockId: `blk_${String(ordinal).repeat(24)}`, fromGrapheme: 0, toGrapheme: 6, blockPosition: ordinal, chapterBlockId: null, chapterTitle: null, quote: '公开合成文字', note: '公开合成问题',
+    replacement: '公开合成替换', clauseRefs: [], stateLine: null, markId: `m-${name}`, markStatus: 'open', anchorState: 'exact', ignoreReason: null, historicalMarker: null, ...extra });
+  const free = () => suggestion('free', 1);
+  const locked = (name = 'locked', ordinal = 2) => suggestion(name, ordinal, { originalApplyBlockedByRevision: true });
+  // Its words changed: left for the editor one by one, as before.
+  const manual = () => suggestion('manual', 3, { anchorState: 'anchor-changed' });
+  const open = async (findings: ReadonlyArray<ReturnType<typeof suggestion>>) => {
+    const state = PAGED();
+    state.full = { ...state.full, run: { ...state.full.run!, state: 'settled', stateLabel: '已完成', categories: [category], findings, findingsTotal: findings.length } } as unknown as ReviewWorkspaceProjection;
+    const view = mount(state); await flush();
+    const applyBatch = vi.fn(async (_input: { markIds: string[] }) => ({ application: { effectId: 'effect-1' } }));
+    const applyOne = vi.fn(async () => ({ card: { status: 'applied', suggestion: null } }));
+    const decide = vi.fn(async () => ({ card: { status: 'resolved', suggestion: null } }));
+    Object.assign(view.api, { applyChangeSuggestionBatch: applyBatch, applyChangeSuggestion: applyOne, recordChangeSuggestionDecision: decide });
+    const article = (name: string): MiniElement => view.root.querySelector(`article[data-finding-id="f-${name}"]`)!;
+    const action = (name: string, which: string): MiniElement | null => article(name).querySelector(`[data-review-action="${which}"]`);
+    const strip = (): MiniElement | null => view.root.querySelector('section.review-batch-strip');
+    const said = (): string[] => view.status.mock.calls.map((call) => String(call[0]));
+    return { view, applyBatch, applyOne, decide, article, action, strip, said };
+  };
+
+  it('draws 接受并应用 unavailable with its reason, ignores the A key, and keeps 回到原文 and 拒绝', async () => {
+    const page = await open([free(), locked()]);
+    const apply = page.action('locked', 'accept-apply')!;
+    expect(apply.disabled).toBe(true);
+    expect(apply.textContent).toBe(`接受并应用 · ${LOCKED_REASON}`);
+    expect(page.action('locked', 'go-to-text')!.disabled).toBe(false);
+    expect(page.action('locked', 'reject')!.disabled).toBe(false);
+    // 反馈 was never opened: the card alone decides.
+    expect(page.article('locked').querySelector('[data-finding-feedback="region"]')!.hidden).toBe(true);
+    page.article('locked').dispatchEvent({ type: 'keydown', key: 'a' }); await flush();
+    expect(page.applyOne).not.toHaveBeenCalled();
+    expect(page.applyBatch).not.toHaveBeenCalled();
+    expect(page.view.unexpected).not.toHaveBeenCalled();
+    // The same key on a suggestion that is not locked applies it, as ever.
+    expect(page.action('free', 'accept-apply')!.disabled).toBe(false);
+    expect(page.action('free', 'accept-apply')!.textContent).toBe('接受并应用');
+    page.article('free').dispatchEvent({ type: 'keydown', key: 'a' }); await flush();
+    expect(page.applyOne).toHaveBeenCalledTimes(1);
+    expect(page.applyOne.mock.calls[0]).toEqual([expect.objectContaining({ markId: 'm-free', interaction: 'accept-and-apply' })]);
+    // 拒绝 stays the locked finding's own decision.
+    page.article('locked').dispatchEvent({ type: 'keydown', key: 'r' }); await flush();
+    expect(page.decide).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes a mixed batch without the locked suggestion and counts it apart from the ones left for the editor', async () => {
+    const page = await open([free(), locked(), manual()]);
+    page.view.root.querySelector('[data-review-action="batch-prepare"]')!.click(); await flush();
+    expect(page.applyBatch).toHaveBeenCalledTimes(1);
+    expect(page.applyBatch.mock.calls[0]![0].markIds).toEqual(['m-free']);
+    const result = '已把 1 条修改建议写入稿件。另有 1 条需要逐条确认，不在其中；请在稿件上逐条处理。另有 1 条所在的文字采纳过修正，原建议不能再应用，不在其中。';
+    expect(page.said()).toContain(result);
+    expect(page.strip()!.dataset['reviewBatchState']).toBe('applied');
+    expect(page.strip()!.querySelector('.review-batch-scope')!.textContent).toBe(result);
+  });
+
+  it('offers no 确认应用 when every suggestion is locked, and does not say they were handled', async () => {
+    const page = await open([locked('locked', 1), locked('second', 2)]);
+    page.view.root.querySelector('[data-review-action="batch-prepare"]')!.click(); await flush();
+    const nothing = '没有可以一起应用的修改建议。有 2 条所在的文字采纳过修正，原建议不能再应用。';
+    expect(page.strip()!.dataset['reviewBatchState']).toBe('empty');
+    expect(page.strip()!.dataset['reviewBatchCount']).toBe('0');
+    expect(page.strip()!.querySelector('.review-batch-scope')!.textContent).toBe(nothing);
+    expect(page.strip()!.querySelector('[data-review-action="batch-confirm"]')).toBeNull();
+    expect(page.said()).toContain(nothing);
+    expect(page.said().join('')).not.toContain('已经都处理过了');
+    expect(page.applyBatch).not.toHaveBeenCalled();
+    // With one more left for the editor, both are said, each in its own sentence.
+    const mixed = await open([locked('locked', 1), manual()]);
+    mixed.view.root.querySelector('[data-review-action="batch-prepare"]')!.click(); await flush();
+    expect(mixed.strip()!.querySelector('.review-batch-scope')!.textContent)
+      .toBe('没有可以一起应用的修改建议。有 1 条所在的文字采纳过修正，原建议不能再应用。另有 1 条需要逐条确认，不在其中；请在稿件上逐条处理。');
+    expect(mixed.applyBatch).not.toHaveBeenCalled();
+  });
+
+  it('leaves a category with no locked suggestion reading exactly as before', async () => {
+    const page = await open([manual()]);
+    page.view.root.querySelector('[data-review-action="batch-prepare"]')!.click(); await flush();
+    expect(page.strip()!.querySelector('.review-batch-scope')!.textContent).toBe('没有可以一起应用的修改建议：本类待处理、原文未变的修改建议已经都处理过了。');
+    const plain = await open([free(), manual()]);
+    plain.view.root.querySelector('[data-review-action="batch-prepare"]')!.click(); await flush();
+    expect(plain.applyBatch.mock.calls[0]![0].markIds).toEqual(['m-free']);
+    expect(plain.strip()!.querySelector('.review-batch-scope')!.textContent).toBe('已把 1 条修改建议写入稿件。另有 1 条需要逐条确认，不在其中；请在稿件上逐条处理。');
   });
 });

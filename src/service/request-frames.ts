@@ -17,6 +17,7 @@ import { validCurationBudget } from './learning/curation.js';
 import { AnalysisError } from './analysis/canonical.js';
 import { baselineAnalysisOutbound } from './analysis/baseline-analysis-wire.js';
 import { taskPlanOutbound } from './task-plan.js';
+import { oversizedResponsePayloads } from './response-parts.js';
 import type { ServiceResponse } from '../shared/protocol.js';
 import { isAbsolute } from 'node:path';
 import { MAX_SKILL_PACKAGE_BYTES } from './imported-skills.js';
@@ -106,25 +107,24 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3
 const HEX_DIGEST_PATTERN = /^[0-9a-f]{64}$/;
 const textDecoder = new TextDecoder('utf-8', { fatal: true });
 
-/** Outbound mapping precedes the unchanged hard frame guard. */
-export function encodeServiceResponse(response: ServiceResponse): Buffer {
+/** Outbound mapping precedes the unchanged hard frame guard. Only an oversized memory-library answer has more than one frame. */
+export function* serviceResponseFrames(response: ServiceResponse): Generator<Buffer> {
   let mapped: unknown;
   try { mapped = taskPlanOutbound(baselineAnalysisOutbound(response)); }
   catch (error) {
     if (!(error instanceof AnalysisError)) throw error;
     mapped = { id: response.id, ok: false, error: { code: error.code, message: error.message } };
   }
-  let payload = Buffer.from(JSON.stringify(mapped), 'utf8');
-  if (payload.length > MAX_FRAME_BYTES && response.ok) {
-    payload = Buffer.from(JSON.stringify({ id: response.id, ok: false,
-      error: { code: 'RESPONSE_TOO_LARGE', message: '服务响应超出安全范围。' } }), 'utf8');
+  const whole = Buffer.from(JSON.stringify(mapped), 'utf8');
+  for (const payload of whole.length > MAX_FRAME_BYTES && response.ok ? oversizedResponsePayloads(response, whole) : [whole]) {
+    if (payload.length === 0 || payload.length > MAX_FRAME_BYTES) throw new ProtocolError(response.id);
+    const frame = Buffer.allocUnsafe(4 + payload.length);
+    frame.writeUInt32BE(payload.length, 0);
+    payload.copy(frame, 4);
+    yield frame;
   }
-  if (payload.length === 0 || payload.length > MAX_FRAME_BYTES) throw new ProtocolError(response.id);
-  const frame = Buffer.allocUnsafe(4 + payload.length);
-  frame.writeUInt32BE(payload.length, 0);
-  payload.copy(frame, 4);
-  return frame;
 }
+export const encodeServiceResponse = (response: ServiceResponse): Buffer => Buffer.concat([...serviceResponseFrames(response)]);
 
 export class ProtocolError extends Error {
   readonly code = 'PROTOCOL_INVALID';
@@ -1660,12 +1660,12 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
         if (!validUuid(input.actionId) || !Array.isArray(input.signalIds) || input.signalIds.length < 1 || input.signalIds.length > 10 ||
           !input.signalIds.every(validUuid) || new Set(input.signalIds).size !== input.signalIds.length ||
           !isRecord(scope) || !(scope.kind === 'house' && hasExactKeys(scope, ['kind']) || scope.kind === 'book' && hasExactKeys(scope, ['kind', 'bookId']) && validUuid(scope.bookId)) ||
-          !isBoundedString(input.title, 160) || !isBoundedString(input.editorialDimension, 80) || typeof input.confidence !== 'number' ||
+          !isBoundedString(input.title, MAX_FRAME_BYTES) || !isBoundedString(input.editorialDimension, 80) || typeof input.confidence !== 'number' ||
           !Number.isFinite(input.confidence) || input.confidence < 0 || input.confidence > 1) throw new ProtocolError(tentativeId);
         break;
       }
       const input = requireInput(value.input, ['clientMemoryId', 'signalId', 'title', 'editorialDimension', 'confidence'], tentativeId);
-      if (!validUuid(input.clientMemoryId) || !validUuid(input.signalId) || !isBoundedString(input.title, 160) || !isBoundedString(input.editorialDimension, 80) ||
+      if (!validUuid(input.clientMemoryId) || !validUuid(input.signalId) || !isBoundedString(input.title, MAX_FRAME_BYTES) || !isBoundedString(input.editorialDimension, 80) ||
           typeof input.confidence !== 'number' || !Number.isFinite(input.confidence) || input.confidence < 0 || input.confidence > 1) throw new ProtocolError(tentativeId);
       break;
     }

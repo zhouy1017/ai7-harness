@@ -24,6 +24,7 @@ import { recordedReviewBasisWords, reviewBasisWords } from './review-basis.js';
 import { reviewExcludedHeading, reviewConsequenceEstimate, reviewReadFailedLine, reviewPartMoreName,
   REVIEW_STATISTICS_TOTALS_WHOLE, REVIEW_PART_MORE, REVIEW_PART_REREAD, REVIEW_PAGE_FAILED, REVIEW_REREAD } from './review-labels.js';
 import { learningReasonAskCard } from './analysis-feedback.js';
+import { createFindingFeedback, feedbackBatchLockedLine, feedbackBatchNothingLocked, originalApplyBlock } from './finding-feedback.js';
 import { appendTaskPlanPage, retainTaskPlanPages } from './analysis-paging.js';
 import { TASK_PAGE_FAILED, TASK_SELECTED_CHAPTER_NOT_LOADED, taskPageMore } from './analysis-paging-labels.js';
 import { LEARNING_AUDIT_KIND_LABELS } from './learning-audit-labels.js';
@@ -248,7 +249,9 @@ type ReviewApi = Partial<Pick<RendererApi, 'inspectBookSeries' | 'inspectHouseWo
   // The Fact-check Lens and the Evidence Workspace (Issue #901).
   'inspectFactualVerification' | 'inspectEvidenceWorkspace' | 'recordVerificationReviewDecision' | 'prepareCorrectionProposal' | 'saveCorrectionProposal' |
   // A source's 复制链接 and 在浏览器中打开 (Issue #1683).
-  'openSourceInBrowser' | 'runEditorClipboardCommand'
+  'openSourceInBrowser' | 'runEditorClipboardCommand' |
+  // 审阅卡片的反馈 (#1770 C2).
+  'inspectReviewFindingDialogue' | 'followUpReviewFinding' | 'adoptReviewFindingRevision' | 'rememberReviewFindingFeedback'
 >;
 
 export interface MountReviewWorkspaceOptions {
@@ -317,7 +320,7 @@ interface BatchItem {
 interface BatchStrip {
   readonly categoryId: string;
   readonly items: ReadonlyArray<BatchItem>;
-  readonly excluded: number;
+  readonly excluded: number; readonly locked: number; readonly nothing: string;
   readonly capped: boolean;
   /** 批量采纳机械修正 alone: how many of the listed suggestions rest on a table of each strength (ADR 0106 §7). */
   readonly strengths: ReadonlyArray<{ readonly label: string; readonly count: number }>;
@@ -501,7 +504,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
   /** Whether 历史 is open: as the fold on screen shows it, or as last kept while none is drawn. */
   const historyShown = (): boolean => card?.querySelector<HTMLDetailsElement>('details.review-history-fold')?.open ?? historyOpen;
   const ui: { ignore: IgnoreForm | null; convert: ConvertForm | null; batch: BatchStrip | null; capabilityFindingId: string | null;
-    applied?: { categoryId: string; count: number; skipped: number } | null; } = {
+    applied?: { categoryId: string; count: number; skipped: number; locked?: number } | null; } = {
     ignore: null,
     convert: null,
     batch: null,
@@ -592,6 +595,22 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       if (projection?.run) paintFinding(projection.run, findingId);
     }).catch(() => {});
   };
+  // 审阅卡片的反馈 (#1770 C2): a model-reviewed finding's dialogue, its versions and the one explicit Apply (finding-feedback.ts).
+  // Applying is one of this page's actions, so the manuscript is written by one at a time; sending is not, and holds nothing.
+  const findingFeedback = createFindingFeedback({
+    api, setStatus: options.setStatus, errorMessage: options.errorMessage, working: () => working,
+    workspaceReports: (error) => isCapabilityRefusal(error),
+    adopt: (finding, perform) => {
+      const shown = projection?.run?.findings.find((entry) => entry.findingId === finding.findingId);
+      if (shown === undefined) return Promise.resolve();
+      ui.capabilityFindingId = null;
+      return act(REVIEW_STATUS_LINES.applying, REVIEW_STATUS_LINES.applyUnknown, async () => {
+        if (!await perform()) return false;
+        settleFinding(shown, { status: 'handled', statusLabel: REVIEW_FINDING_STATUS_LABELS.handled, statusDetail: REVIEW_SETTLED_DETAILS.applied, markStatus: 'applied' });
+        return true;
+      }, capabilityRefusal(shown), shown);
+    },
+  });
   /**
    * The Fact-check Lens (Issue #901; FACT-004/005/007): the 事实核查 category's Versioned Verification Results, a bounded page at a
    * time over the service's cursor, with its own filters; and the Evidence Workspace each open row holds, kept across repaints.
@@ -664,6 +683,42 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     evidence = run === null || task == null ? new Map() : await readFindingSources(api, bookId, run.reviewRunId, next);
   };
 
+  /**
+   * Whether 在专用工作区审阅 is offered, by Run (Issue #1767). The button used to arrive after the card was drawn, take the end of
+   * the Run's row, and move 开始审阅, 更多 and the export entry out from under the pointer. Now only a Run whose answer is not
+   * known yet waits for it, before its first card; every later draw shows the answer it has and asks again behind the card, as
+   * before, so no later read waits. Only the newest answer counts, and a read that a newer one has overtaken neither asks nor
+   * is answered: the card on screen is drawn from an answer read for it. A changed answer draws the card again, and a refused
+   * read offers nothing new.
+   */
+  const workspaceOffers = new Map<string, { offered: boolean; drawn: boolean }>();
+  let offerAsk = 0;
+  const askOffer = async (run: ReviewRunProjection, current: () => boolean = () => true): Promise<boolean> => {
+    const ask = ++offerAsk;
+    let offered = workspaceOffers.get(run.reviewRunId)?.offered ?? false;
+    try {
+      offered = (await api.inspectProposalWorkspace({ manuscriptId: run.manuscript.manuscriptId, branchId: run.manuscript.branchId, resultId: run.reviewRunId })).offerWorkspace;
+    } catch { /* Nothing new is offered. */ }
+    if (destroyed || ask !== offerAsk || !current()) return false;
+    const known = workspaceOffers.get(run.reviewRunId);
+    if (known?.offered === offered) return false;
+    workspaceOffers.set(run.reviewRunId, { offered, drawn: false });
+    return (known?.offered ?? false) !== offered;
+  };
+  const loadOffer = async (run: ReviewWorkspaceProjection['run'], ticket: number): Promise<void> => {
+    const current = (): boolean => !destroyed && ticket === generation;
+    if (run === null || !options.openProposalWorkspace || workspaceOffers.has(run.reviewRunId) || !current()) return;
+    // A card of this Run that is already on screen (a Run just started) is drawn again with the answer.
+    if (await askOffer(run, current)) stableKey = '';
+  };
+  /** A draw of the Run's card: an answer it is the first to show was only just read; any other is asked again behind it. */
+  const followOffer = (run: ReviewRunProjection): void => {
+    if (!options.openProposalWorkspace) return;
+    const offer = workspaceOffers.get(run.reviewRunId);
+    if (offer !== undefined && !offer.drawn) { offer.drawn = true; return; }
+    void askOffer(run).then((changed) => { if (changed && projection?.run?.reviewRunId === run.reviewRunId) renderCard(projection); });
+  };
+
   /** The workspace with as many pages of findings as the editor has asked to see, read one after another. */
   let excludedPages = retained?.excludedPages ?? 1;
   let excludedOpen = retained?.excluded ?? false;
@@ -689,7 +744,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       first = { ...first, run: { ...first.run, excluded, excludedNextOrdinal: nextOrdinal ?? null, excludedTruncated: nextOrdinal != null } };
     }
     const run = first.run;
-    if (run === null || query.pages <= 1 || !run.findingsTruncated) { await loadResearch(run); await loadFactual(run, ticket); return first; }
+    if (run === null || query.pages <= 1 || !run.findingsTruncated) { await loadOffer(run, ticket); await loadResearch(run); await loadFactual(run, ticket); return first; }
     const findings = [...run.findings];
     let truncated: boolean = run.findingsTruncated;
     for (let page = 2; page <= query.pages && truncated && findings.length > 0; page += 1) {
@@ -699,6 +754,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       truncated = next.run.findingsTruncated;
     }
     const result = { ...first, run: { ...run, findings, findingsTruncated: truncated } };
+    await loadOffer(result.run, ticket);
     await loadResearch(result.run);
     await loadFactual(result.run, ticket);
     return result;
@@ -1366,7 +1422,6 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const title = el('h4', undefined, reviewRunHeading(run.label));
     title.tabIndex = -1;
     heading.append(pillElement(serviceWords(run.stateLabel), REVIEW_RUN_STATE_PILLS[run.state]), title);
-    appendProposalOffer(heading, run);
     const meta = el('span', 'review-run-meta', `${reviewRunMetaLine(run.scope.label, run.manuscript.revisionLabel)} · ${reviewCreatedLine(reviewMinuteLabel(run.createdAt))}`);
     meta.append(el('span', 'technical-identity', run.createdAt));
     if (run.authorization !== null) {
@@ -1407,6 +1462,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       heading.append(renderNewReview(next, reasonId));
     }
     heading.append(renderHeaderExport(run, hasFindings));
+    appendProposalOffer(heading, run);
+    followOffer(run);
     section.append(heading);
     if (run.synthesis !== undefined) {
       const summary = reviewSynthesisNode(run.synthesis, run.synthesis.modelLabel ?? run.modelLabel, (evidence) => {
@@ -2034,6 +2091,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       actions.append(more);
     }
     article.append(main, actions);
+    // 反馈 continues what a model said: a local check's finding has no such dialogue, and its card is as it was.
+    if (category.taskIntentId !== null) findingFeedback.attach(article, actions, run.reviewRunId, finding);
     const reasonAsk = reasonAsks.get(finding.findingId);
     if (reasonAsk !== undefined && reasonAsk.dataset['learningAskState'] !== 'dismissed') article.append(reasonAsk);
     if (ui.capabilityFindingId === finding.findingId) article.append(capabilityNote());
@@ -2060,9 +2119,9 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     if (finding.status === 'pending') {
       const standing = finding.markId !== null && finding.markStatus === 'open';
       if (finding.output === 'change-suggestion') {
-        add(standing && finding.anchorState === 'exact'
+        add(standing && finding.anchorState === 'exact' && originalApplyBlock(finding) === null
           ? actionButton('accept-apply', 'primary', () => void acceptApply(run, finding))
-          : unavailableAction('accept-apply', REVIEW_CANNOT_APPLY));
+          : unavailableAction('accept-apply', originalApplyBlock(finding) ?? REVIEW_CANNOT_APPLY));
         if (standing) add(actionButton('reject', 'secondary', () => void rejectFinding(run, finding)));
       } else if (standing) {
         add(actionButton('mark-handled', 'secondary', () => void markHandled(run, finding)));
@@ -2164,14 +2223,12 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     return wrap;
   }
 
+  /** 在专用工作区审阅 at the end of its row, drawn with the row from the answer the Run has. */
   function appendProposalOffer(host: HTMLElement, run: ReviewRunProjection): void {
-    if (!options.openProposalWorkspace) return;
+    if (!options.openProposalWorkspace || workspaceOffers.get(run.reviewRunId)?.offered !== true) return;
     const input = { manuscriptId: run.manuscript.manuscriptId, branchId: run.manuscript.branchId, resultId: run.reviewRunId };
-    void api.inspectProposalWorkspace(input).then((answer) => {
-      if (!host.isConnected || !answer.offerWorkspace) return;
-      const offer = el('button', 'secondary', '在专用工作区审阅'); offer.type = 'button'; offer.dataset['proposalWorkspaceOffer'] = 'true';
-      offer.addEventListener('click', () => options.openProposalWorkspace?.(input)); host.append(offer);
-    }).catch(() => {});
+    const offer = el('button', 'secondary', '在专用工作区审阅'); offer.type = 'button'; offer.dataset['proposalWorkspaceOffer'] = 'true';
+    offer.addEventListener('click', () => options.openProposalWorkspace?.(input)); host.append(offer);
   }
 
   /** The batch just applied: how many were written and left out, and 撤销本批应用. */
@@ -2180,7 +2237,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     node.dataset['reviewCategory'] = applied.categoryId;
     node.dataset['reviewBatchState'] = 'applied';
     node.setAttribute('role', 'status');
-    node.append(el('p', 'review-batch-scope', `${reviewBatchAppliedLine(applied.count, false)}${applied.skipped > 0 ? reviewBatchExcludedLine(applied.skipped) : ''}`));
+    node.append(el('p', 'review-batch-scope', `${reviewBatchAppliedLine(applied.count, false)}${applied.skipped > 0 ? reviewBatchExcludedLine(applied.skipped) : ''}${feedbackBatchLockedLine(applied.locked ?? 0)}`));
     const row = el('div', 'button-row');
     const undo = actionButton('batch-undo', 'secondary', () => void undoBatch(run));
     const close = actionButton('batch-cancel', 'quiet', () => { ui.applied = null; batchDismissed = true; if (projection !== null) renderCard(projection); }, REVIEW_BATCH_DONE);
@@ -2196,19 +2253,18 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     node.dataset['reviewBatchCount'] = String(strip.items.length);
     node.dataset['reviewBatchState'] = strip.refused ? 'refused' : strip.items.length === 0 ? 'empty' : 'ready';
     node.setAttribute('role', 'group');
-    appendProposalOffer(node, run);
     const scopeId = uid('batch-scope');
     node.setAttribute('aria-labelledby', scopeId);
     const row = el('div', 'button-row');
     const cancel = actionButton('batch-cancel', 'quiet', () => closeBatch(strip.categoryId));
     if (strip.items.length === 0) {
-      const nothing = el('p', 'review-batch-scope', REVIEW_BATCH_NOTHING);
+      const nothing = el('p', 'review-batch-scope', strip.nothing);
       nothing.id = scopeId;
       node.append(nothing);
     } else {
       // Whole sentences, one after another: what will be written (and of which strength), that it is all or none, what is left out.
       const scopeParts = [reviewBatchScopeLine(strip.items.length, strip.strengths), REVIEW_BATCH_ALL_OR_NONE];
-      if (strip.excluded > 0) scopeParts.push(reviewBatchExcludedLine(strip.excluded));
+      scopeParts.push(strip.excluded > 0 ? reviewBatchExcludedLine(strip.excluded) : '', feedbackBatchLockedLine(strip.locked));
       if (strip.capped) scopeParts.push(reviewBatchCappedLine(MAX_BATCH_APPLY_SUGGESTIONS));
       const scope = el('p', 'review-batch-scope', scopeParts.join(''));
       scope.id = scopeId;
@@ -2241,6 +2297,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     row.append(cancel);
     holdForWork(...row.querySelectorAll('button'));
     node.append(row);
+    appendProposalOffer(node, run);
     node.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
@@ -2801,13 +2858,13 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         if (!opened.findingsTruncated || opened.findings.length === 0) break;
         after = opened.findings.at(-1)!.ordinal;
       }
-      const suggestions = pending.filter((finding) => finding.status === 'pending' && finding.output === 'change-suggestion');
-      const standing = standingBatchSuggestions(suggestions, mechanical);
+      const suggestions = pending.filter((finding) => finding.status === 'pending' && finding.output === 'change-suggestion'), free = suggestions.filter((finding) => originalApplyBlock(finding) === null);
+      const standing = standingBatchSuggestions(free, mechanical), locked = suggestions.length - free.length, excluded = free.length - standing.length;
       const listed = standing.slice(0, MAX_BATCH_APPLY_SUGGESTIONS);
       ui.batch = {
         categoryId: category.categoryId,
         items: listed.map((finding) => ({ findingId: finding.findingId, markId: finding.markId!, blockId: finding.blockId, quote: finding.quote, replacement: finding.replacement! })),
-        excluded: suggestions.length - standing.length,
+        excluded, locked, nothing: feedbackBatchNothingLocked(locked, excluded > 0 ? reviewBatchExcludedLine(excluded) : '') ?? REVIEW_BATCH_NOTHING,
         capped: standing.length > listed.length,
         strengths,
         problem: null,
@@ -2815,7 +2872,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         capability: false,
         unknown: false,
       };
-      options.setStatus(listed.length === 0 ? REVIEW_BATCH_NOTHING : reviewBatchReadyLine(listed.length), 'success');
+      options.setStatus(listed.length === 0 ? ui.batch.nothing : reviewBatchReadyLine(listed.length), 'success');
       pendingFocus = { findingId: null, field: 'batch' };
     });
     // 接受并应用全部 applies in the same step (Issue #1410 item 5): what was left out is counted in the result, and
@@ -2876,8 +2933,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       );
       if (applied.acknowledged || applied.outcome?.state === 'committed') {
         ui.batch = null;
-        ui.applied = { categoryId: strip.categoryId, count: strip.items.length, skipped: strip.excluded };
-        options.setStatus(`${reviewBatchAppliedLine(strip.items.length, !applied.acknowledged)}${strip.excluded > 0 ? reviewBatchExcludedLine(strip.excluded) : ''}`, 'success');
+        ui.applied = { categoryId: strip.categoryId, count: strip.items.length, skipped: strip.excluded, locked: strip.locked };
+        options.setStatus(`${reviewBatchAppliedLine(strip.items.length, !applied.acknowledged)}${strip.excluded > 0 ? reviewBatchExcludedLine(strip.excluded) : ''}${feedbackBatchLockedLine(strip.locked)}`, 'success');
         // The Apply is finished. Read its decisions in bounded pages; optional asks never hold the batch or its next action.
         void (async () => {
           const remaining = new Set(strip.items.map((item) => item.markId));
@@ -2916,7 +2973,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
   function closeBatch(categoryId: string): void {
     const strip = ui.batch;
     ui.batch = null;
-    if (strip !== null) hideToast(serviceWords(strip.items.length === 0 ? REVIEW_BATCH_NOTHING : reviewBatchReadyLine(strip.items.length)));
+    if (strip !== null) hideToast(serviceWords(strip.items.length === 0 ? strip.nothing : reviewBatchReadyLine(strip.items.length)));
     if (projection !== null) renderCard(projection);
     card?.querySelector<HTMLElement>(`section.review-group[data-review-category="${categoryId}"] [data-review-action="batch-prepare"]`)?.focus();
   }
@@ -3637,6 +3694,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         scroll: leaveScroll ?? pageScroll(), findingId: focusFindingId, anchor: leaveAnchor });
       releaseAnchor();
       destroyed = true;
+      findingFeedback.destroy();
       if (toastShown) hideToast();
       unregisterCommands?.();
       document.removeEventListener('keydown', escapeFromPage);
