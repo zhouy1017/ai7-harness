@@ -1,5 +1,31 @@
 # E2E journeys: what each admitted runner proves
 
+## Evidence at the integrated 0.7.9 baseline
+
+This section says which results exist for `dev@80e21ec698d0a9e3d762d4ab7b668fda6d3dd2da` (service protocol 207, database revision 120, Data Version 2) and what they leave open. The sections below describe what each stage proves. A section that names a version, commit or branch keeps the evidence of that version only; it is not a result for 0.7.9. [PROGRESS](../../PROGRESS.md) owns the project state.
+
+The admitted set is the 15 Journeys of `ADMITTED_JOURNEYS` in `e2e/controller.mjs`, and the hosted pull-request subset is `GATE_JOURNEYS`: J-08, J-12, J-15, J-03 and J-04. Both stay as they are until [#1831](https://github.com/zhouy1017/ai7-harness/issues/1831) records the switch to the new test rules.
+
+| Evidence | Exact object | Result | Limit |
+| --- | --- | --- | --- |
+| Guest ladder `20261213-062418`, split over three guests | Candidate `c5b698584`, whose tree `60682e3b` is also the tree of `dev@80e21ec69` | Every layer exited 0: check, unit, build, 15 of 15 Journeys, 3 of 3 service shards | Provider-free. Model answers are fixtures or synthetic; inputs are admitted public samples or synthetic text |
+| Guest ladder `20261213-055941`, split over three guests | `9cc55abdd`, the same tree | The same layers, each exited 0 | As above |
+| Feature runs at the three window sizes | The heads recorded in #1776 (素玉), #1793 (review feedback), #1827 (search suggestions) and #1823 (Skill versions) | The named Journeys passed at each size | They ran before the final merge and belong to their own heads. The final ladder is not a three-size run |
+| Hosted `E2E Functional Gate` on the candidate | `c5b698584`, runs 49076446889, 49078137569, 49224201667 and 49224668026 | `startup_failure` each time, no job started | No Journey ran. The result is missing, not passed and not failed |
+| Nightly Full Gate over the merged `dev` | `80e21ec69`, run [49243214861](https://github.com/zhouy1017/ai7-harness/actions/runs/49243214861), started 2026-12-14 | No conclusion when this was written; read it at the run | It is a different event from the PR Gate and would not turn the four start failures into a pass |
+| Earlier hosted full pass | Run [45640595621](https://github.com/zhouy1017/ai7-harness/actions/runs/45640595621), which PR #1754 records for `be2bf936e` (protocol 206, revision 117) | 15 of 15 Journeys | An older tree without the 2026-12 review round. It does not carry over |
+
+No Journey or run above proves any of the following for 0.7.9:
+
+- the quality or even the arrival of a real model answer, or a real web search;
+- installing a Skill from an actual public repository (J-13 uses a reader held in memory);
+- the system save dialog from end to end (the native picker is simulated);
+- Google search suggestions from the real answer through display, switching and the press;
+- the unified recording and the reduced live test, which were not run;
+- the installer and the portable package: no install, first start, upgrade or recovery was run on them.
+
+Two known defects also pass this whole set: a report may print the model's wording as the original text when a quotation cannot be located, and a Book's own general exception may be pushed out of the 20 remembered preferences by house rules of the dimension under review. A green ladder is therefore no proof of either behaviour. Their counterexamples are part of the front stage; their repair comes after it.
+
 ## Window baseline: 1080p maximised and an ordinary window (Owner decision, 2026-11-25)
 
 The Owner changed the assumed resolution of UI tests and layout acceptance on 2026-11-25: a standard 1080p screen (1920×1080) with the window maximised and with an ordinary, non-fullscreen window. The old 1280×800 and the narrow hosted window are no longer the only main baseline; the hosted Gate's 1008×681 stays as the compatibility form, because the hosted runner's desktop cannot be changed. [CI and test boundaries](../agents/ci-test-boundaries.md#where-the-ladder-runs) owns the rule — which sizes a slice, the merged tip and a stage acceptance use.
@@ -112,7 +138,7 @@ No stage is added or removed. Three Journeys gain assertions inside existing sta
 | J-07 `writing-sheet` | `writing-retrieval-note`, `writing-retrieval-mode`: the Task's 相似段落检索 says what a search may send, and after real typing and a real press on 检索相似段落 the answer says nothing was sent. |
 | J-12 ordinary preferences | `ordinary-preference-edit-cancelled` (取消 by real pointer), `ordinary-preference-edit-sentence-focus`, `ordinary-preference-edit-escaped` (Escape by real key after real typing) and `ordinary-preference-edit-left-unsaved`: the rule's controls return with 编辑偏好 in focus and nothing is saved. |
 
-## 0.8.0 native web switch: what is proven where (#1771 W5, `codex/integration-0.8.0`)
+## 0.7.9 native web switch: what is proven where (#1771 W5, `codex/integration-0.8.0`)
 
 [ADR 0110](../adr/0110-use-the-model-s-own-web-search-and-page-reading-first.md) lets a failed model search become one new task, on the editor's press alone. The two pieces of evidence below are separate, and neither stands for the other. Neither made a web request or a model call, used a credential or opened a browser.
 
@@ -123,7 +149,7 @@ No stage is added or removed. Three Journeys gain assertions inside existing sta
 
 Not proven in Electron: that the notice, its plan and 「改用检索服务重新做」 are laid out and reachable by a real pointer at each window size. No provider-free Run has a failed native search to show, and no test control was added to make one. J-12 `ordinary-native-source-disclosure` is unchanged.
 
-## 0.8.0 Google Search Suggestions: the surface they are drawn on (#1771 W6, `codex/integration-0.8.0`)
+## 0.7.9 Google Search Suggestions: the surface they are drawn on (#1771 W6, `codex/integration-0.8.0`)
 
 The suggestions are third-party HTML inside one sealed Run Report. The main process alone reads them, draws them in a hidden, off-screen rendered, offline window without scripts, and gives a window a picture and the places of its links. No provider-free Run has any, so everything below uses synthetic markup, with no external web request, model call or credential.
 
@@ -266,7 +292,7 @@ J-07's `writing-preview-material` and J-11's `readers-report-preview-basis` asse
 
 ## #1453 PR B synchronized delta
 
-J-12 saves distinct main/fast reasoning defaults by real clicks, reopens 模型服务 and checks the persisted summaries at both 1280×800 and 1008×681 (`model-effort-defaults-wide`, `model-effort-defaults-gate`), then restores the defaults and native viewport (rewritten for 0.8.0 stage one: see “0.8.0 effort lists” below). Its ordinary-model reachability stage also covers 1280×800. J-04 continues to exercise retained model-authored cards. Provider-free protocol fixtures exercise buffered and streamed two-round tool continuation on Chat Completions, Responses, Messages and Gemini, and reject changed native replay bytes or effort at the send gate. The shared database cleanup now expects schema 114, so this slice runs guest `e2e:all`, plus the required unbound hosted control run at its final head. Neither run calls a provider.
+J-12 saves distinct main/fast reasoning defaults by real clicks, reopens 模型服务 and checks the persisted summaries at both 1280×800 and 1008×681 (`model-effort-defaults-wide`, `model-effort-defaults-gate`), then restores the defaults and native viewport (rewritten for 0.7.9 stage one: see “0.7.9 effort lists” below). Its ordinary-model reachability stage also covers 1280×800. J-04 continues to exercise retained model-authored cards. Provider-free protocol fixtures exercise buffered and streamed two-round tool continuation on Chat Completions, Responses, Messages and Gemini, and reject changed native replay bytes or effort at the send gate. The shared database cleanup now expects schema 114, so this slice runs guest `e2e:all`, plus the required unbound hosted control run at its final head. Neither run calls a provider.
 
 ## #1400 synchronized deltas (Batches 1–4, `codex/integration-1400`)
 
@@ -1007,7 +1033,7 @@ Issue #1684 extends #1549: J-12 presses「学习回溯 · 停止今后使用」;
 
 Issue #1711 adds J-13 `review-plan-rapid-reopen`: real close and immediate reopen with in-window centre-hit checks, stable open panel, outside-pointer dismissal, Enter toggling and Tab focus dismissal before starting the review. J-13 awaits promise-valued renderer checks so its frame checks finish before assertions. Existing viewport plan checks remain; no stage is removed.
 
-## 0.8.0 effort lists (stage one, Refs #1540)
+## 0.7.9 effort lists (stage one, Refs #1540)
 
 The editor sees only the 思考强度 a model supports. No stage was added or removed; these existing stages changed what they assert. In a provider-free run the levels come from the documented record of `deepseek-open-platform/deepseek-flash` (低 / 高 / 最高); a hand-typed model id has none on record.
 

@@ -1,143 +1,145 @@
-# AI7 development plan — #1516 · R4 → 0.7.3, the interface and pages round → 0.7.4, R5 → 0.7.9
+# AI7 development plan — Gate 0 front stage first, then the work that depends on it
+
+This is the delivery-order owner under [ADR 0089](../adr/0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md). The development baseline is `80e21ec698d0a9e3d762d4ab7b668fda6d3dd2da` (0.7.9 Alpha, [PR #1754](https://github.com/zhouy1017/ai7-harness/pull/1754)). [PROGRESS](../../PROGRESS.md) owns what is delivered and what is still unproven, and the [version ledger](versioning.md) owns version numbers. This plan states order and dependencies only. It names no version for the work below: a number is given when the Owner decides it.
+
+The Owner approved the 2026-12-14 redesign with its ten decisions and authorized the start of the Gate 0 front stage ([#1831](https://github.com/zhouy1017/ai7-harness/issues/1831)). That authorization covers test, tool and governance work. It is not the acceptance of the front stage, and it releases no product work.
+
+## Current stage: the Gate 0 front stage (#1831)
+
+The front stage is the only stage open for implementation. Its three steps run in order, on `codex/integration-bc-g0`, and reach `dev` through a pull request.
+
+| Step | Allowed work | Done when |
+| --- | --- | --- |
+| 1 · Rules | Correct the recorded facts; the test decision and its single trigger table; dispatch, Ready and brief rules; release rules. Documents only | One valid trigger table exists, the task dependencies are stated, and the moment and method of the switch, its evidence and the way back are defined. The new text is not yet in force |
+| 2 · Framework | Test selection and shards, the short guest path, the PR smoke run, separate candidate and final runs, the package checks and the refusal of early tags. Tests, tools and workflows only | Good samples pass and deliberately broken ones are refused, with the right reason, at every layer |
+| 3 · Proof of the switch | Check the governance change itself with the present trusted controls, rehearse in isolation, then run a test-only change through the real control path | Every exit item of #1831 has a real result: guest, pull request, candidate, final full run, and both packages in isolation. The result is integrated in `dev` and accepted on #1831 |
+
+Step 1 is four slices with one writer each. They start from the same base and are accepted and merged in this order:
+
+| Order | Slice | Documents it owns |
+| --- | --- | --- |
+| 01 | [#1832](https://github.com/zhouy1017/ai7-harness/issues/1832) · the 0.7.9 facts and this order | PROGRESS, this plan, [E2E journeys](e2e-journeys.md) |
+| 02 | [#1833](https://github.com/zhouy1017/ai7-harness/issues/1833) · the four test layers and the switch conditions | The test ADRs, [CI and test boundaries](../agents/ci-test-boundaries.md) |
+| 03 | [#1834](https://github.com/zhouy1017/ai7-harness/issues/1834) · dispatch, Ready and briefs depend on #1831 | [Orca dispatch](../agents/orca-dispatch.md), [Change Brief](../agents/change-brief.md) and their entry points |
+| 04 | [#1835](https://github.com/zhouy1017/ai7-harness/issues/1835) · both packages checked before a tag; how a stable version reaches `main` | The release ADRs, [releasing](releasing.md), [versioning](versioning.md), [development lines](../agents/development-lines.md), [Git conventions](../agents/git-conventions.md) |
+
+**What stays in force.** The present test, dispatch and release rules govern all work, including the front stage, until #1831 is accepted. Merging new rule text, building a tool, or seeing a green status does not switch them.
+
+**What stays closed.** No product code changes in the front stage, not even for the two known defects. A known bad version may be used as a case that the new checks must refuse. That refusal shows the check works. It does not show the product is fixed. If evidence is missing or a required path cannot run, the stage stays open and product work stays closed.
+
+## After #1831 is accepted
+
+Each row starts only when the row above it has met its condition. The rows are delivery batches, not versions.
+
+| Order | Outcome | Depends on | Moves on when |
+| --- | --- | --- | --- |
+| Gate 0 back stage | First the two P0 repairs: text shown as the original is taken from the manuscript, and a Book's explicit exception is not pushed out by house preferences. Then the book brief at the start of work, the first bundled content, and measured baselines for save, undo and daily use | #1831 accepted on `dev` | The two repairs fail before and pass after, through the real entry points and the exported file; the brief can be read back from a run; the old version's baselines are repeatable |
+| Wave A · whole-book review and light correction | One full review of a new manuscript, read by scan and by chapter, into one record of findings and decisions. Corrections beside the text, and batch handling of mechanical items | The back stage, and the amendment of [ADR 0095](../adr/0095-make-procedures-the-central-object-govern-concurrent-execution-and-use-dsh-as-the-complex-task-harness.md) for the second reading track written before its code | An editor can produce one usable outline for the author; gaps in coverage are shown; nothing internal leaks; no important finding is lost to quieter output |
+| Wave B · the returned manuscript | Carry decisions to the next draft, notice a changed premise far from the passage, take in Word replies and settled compromises, and refresh an outline without losing hand edits | Wave A's findings, decisions and deliverables having versions | A two-round comparison with real editors shows less total work, and earlier agreements and hand edits survive |
+| Wave C · across Books | Stable identity of authors and editors, rule precedence, learning from rework, comparison across deliverables, and long-manuscript performance | Wave B | Same-name and cross-Book counterexamples are refused, withdrawal works, and long histories stay correct |
+
+**One record until delivery.** A new manuscript gets the full review first, without choosing a purpose. Its results form one record. Only when the editor prepares a delivery is that record shown in three views: 初审 outline, chapter-by-chapter 精编, and final 核红. Changing the view starts no new review and drops no item. This fixes the order of Wave A's slices: the record comes before the views.
+
+The product definitions behind these rows belong to their own owners (ADRs, the PRD, domain contexts and editor surfaces) and are amended by the slice that needs them, before its code. This plan adds no product rule. The approved directions for the workbench also wait for their slices after the front stage: a small, reversible trial of a component layer, and eight navigation items with every old destination still reachable.
+
+**Separate authorizations.** Changing branch protection, the one-time joining of `dev` and `main`, tags, releases, promotion of `main`, recordings and live-model runs are not part of any row. Each needs the Owner's own authorization when its time comes. A rehearsal in the front stage does not count as the acceptance of a package that will be released.
+
+## The eight open items
+
+These keep their Issue numbers, scope and closing conditions. The stage column limits what may start; it does not move an item into another scope.
+
+| Item | Front stage | After #1831 |
+| --- | --- | --- |
+| [#1621](https://github.com/zhouy1017/ai7-harness/issues/1621) service-test time | Yes: tests only, three alternating pairs on one idle guest, no coverage removed | — |
+| [#1662](https://github.com/zhouy1017/ai7-harness/issues/1662) visible before pressed | The check itself, with a case that must fail | Product repairs it uncovers: back stage |
+| [#1702](https://github.com/zhouy1017/ai7-harness/issues/1702) save and undo speed | Baseline measurement only | The product change: back stage |
+| [#1829](https://github.com/zhouy1017/ai7-harness/issues/1829) recording preparation | Offline test preparation only; no recording, no product change | Product entries it needs: back stage. The recording needs its own authorization |
+| [#1033](https://github.com/zhouy1017/ai7-harness/issues/1033) model capability records | — | Back stage, before Wave A's model routing |
+| [#1673](https://github.com/zhouy1017/ai7-harness/issues/1673) start and import diagnosis | — | Back stage |
+| [#1616](https://github.com/zhouy1017/ai7-harness/issues/1616) technical words | — | Back stage, the rest with Wave A |
+| [#1075](https://github.com/zhouy1017/ai7-harness/issues/1075) four largest files | — | By file, beside the slice that owns it; behaviour first, line count second |
+
+## Delivered 0.7.4 round and R5 → 0.7.9 Alpha (#1516, #1539, #1540)
+
+Delivered at `dev@80e21ec69` through [PR #1754](https://github.com/zhouy1017/ai7-harness/pull/1754). The interface and pages round integrated under its working number 0.7.4 and was never released by itself; R5 and the Owner's review round of 2026-12 ([#1769](https://github.com/zhouy1017/ai7-harness/issues/1769), [#1770](https://github.com/zhouy1017/ai7-harness/issues/1770), [#1768](https://github.com/zhouy1017/ai7-harness/issues/1768), [#1771](https://github.com/zhouy1017/ai7-harness/issues/1771), [#1772](https://github.com/zhouy1017/ai7-harness/issues/1772)) joined it on `codex/integration-0.8.0`. The final figures are protocol 207, database revision 120 and Data Version 2. The session rules, batches and schedule of those rounds are finished and are kept in Git and on the wave Issues; they direct no current work.
 
 > Owner 2026-11-24：本轮作为 0.7.9 交付，0.8.0 待 Owner 额外审阅后再定
 
-This is the delivery-order owner under [ADR 0089](../adr/0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md). The current dev baseline is `3031f87a1b7cf01899ff25e99fba94867d4ad31c` (0.7.3 Alpha, #1517, PR #1619). The Owner's 2026-11-16 / 17 decisions in [#1516](https://github.com/zhouy1017/ai7-harness/issues/1516) replaced the earlier order: R4 → 0.7.3 Alpha, the interface and pages round → 0.7.4 Alpha, R5 → 0.8.0 Alpha, and one human test after all of it with no human test between rounds. R4 is delivered as 0.7.3 Alpha. The interface and pages round ([#1539](https://github.com/zhouy1017/ai7-harness/issues/1539)) on `codex/integration-0.7.4` and R5 ([#1540](https://github.com/zhouy1017/ai7-harness/issues/1540)) on `codex/integration-0.8.0` were developed side by side under the schedule the Owner approved on 2026-11-20. The [historical Initial v1.0.0 Development Milestone](milestone-1.0.0-scope.md) remains a historical boundary reference. [PROGRESS](../../PROGRESS.md) owns actual capability/evidence status; this plan does not make candidate features dev-delivered.
+Not done in these rounds, although planned in them:
 
-The Owner's 2026-10-23 direction is recorded in [ADR 0095](../adr/0095-make-procedures-the-central-object-govern-concurrent-execution-and-use-dsh-as-the-complex-task-harness.md) (procedures as the central object, the execution governor and idle lane, DSH as the complex-task harness, review contract v2 with evidence on cards, one production policy with a runtime model table, the learning agent's reason asks) and [ADR 0096](../adr/0096-edit-manuscript-structure-recognize-structure-and-remove-editor-facing-ceremony.md) (structural editing, structure recognition, import fidelity, less ceremony). They build on [ADR 0094](../adr/0094-unified-multi-provider-runtime-global-learning-agent-and-word-track-changes-intake.md); F-05 and F-06 keep their design and their core priority. The plan was revised through [#1065](https://github.com/zhouy1017/ai7-harness/issues/1065). The Owner's 2026-10-24 platform decision is [ADR 0097](../adr/0097-defer-the-macos-platform-indefinitely-and-deliver-windows-only.md): Windows is the only delivery platform, and every macOS gate and target is deferred indefinitely (revised through [#1098](https://github.com/zhouy1017/ai7-harness/issues/1098)). The programme is versioned under [ADR 0098](../adr/0098-adopt-one-x-y-z-version-across-releases-and-internal-management.md): one `x.y.z` in `package.json` names the software in releases and in this plan — Wave 21 → 0.2.0, Wave 22 → 0.3.0, its follow-up integration Wave 22b → 0.4.0 (the Owner's 2026-10-31 maintenance sub-wave carrying the policy successor and the admitted channels), Wave 23 → 0.5.0 — and the former "v3.2" planning name is retired (revised through [#1100](https://github.com/zhouy1017/ai7-harness/issues/1100)).
+- **R5 batch E**, the developer-live session, did not run. The recordings, the proof of the Responses route, the first real answers of the underlying Flash tasks and the two remaining SampleBook measurements are still owed and need their own authorization ([#1829](https://github.com/zhouy1017/ai7-harness/issues/1829) prepares them offline).
+- **The service-test target** was not met ([#1621](https://github.com/zhouy1017/ai7-harness/issues/1621)).
+- **The hosted Gate** gave no conclusion for the final candidate. The Owner allowed that one merge; the exception has ended.
+- **The human test and the real-editor evaluation** have no recorded conclusion.
 
-## After 0.7.3: the combined 0.7.9 Alpha delivery (#1516, #1539, #1540)
+The slice names below stay because ADRs and Issues use them. PR #1754 records how each item ended, including the partial ones.
 
-The interface and pages round integrated under its 0.7.4 identifier. The combined 0.7.9 Alpha delivery includes that round, R5, reasoning-effort discovery, multi-query retrieval and the unified recording. Closure includes the guest ladder, the hosted Full Gate, integration into `dev`, the fixed human-test folder refresh and data-retention check, and the PROGRESS and plan updates.
+### The interface and pages round (#1539)
 
-| Round | Version | Scope | Issues |
-| --- | --- | --- | --- |
-| R4 | 0.7.3 Alpha — delivered | The service-layer domain split and faster service tests; in parallel, the interface lane (39 review items plus the review's additions); the #1504 remainder, #1506 and a bounded #1152 check; the networking session (re-recording and the #1074 re-measurement). [Delivered below](#delivered-r4--073-alpha-1517) | [#1517](https://github.com/zhouy1017/ai7-harness/issues/1517) |
-| Interface and pages round | 0.7.4 Alpha — integrated into the 0.7.9 candidate | Interface lane two (9 items) and the rarely used pages (17 items); 学习回溯 cleaned up and opened; the review's additions; the styled icon set; and, carried or brought forward on 2026-11-20, #1604, #1616, the four-role interface M1 and the test-speed slice T1 | [#1539](https://github.com/zhouy1017/ai7-harness/issues/1539) |
-| R5 | 0.7.9 Alpha — in progress | The storage rearrangement and the in-app upgrade tool, trustworthy undo and the real version list ([ADR 0105](../adr/0105-fold-the-storage-baseline-undo-by-editor-step-and-upgrade-in-app.md)); the 字表与词表 library ([ADR 0106](../adr/0106-keep-standards-tables-as-an-importable-library-and-check-standard-usage-against-it.md)); the Underlying Flash Service and lightweight hybrid retrieval ([ADR 0107](../adr/0107-rename-fast-interaction-to-underlying-flash-role-and-unify-low-level-model-services.md)); #1598 and #1585 | [#1540](https://github.com/zhouy1017/ai7-harness/issues/1540), [#1152](https://github.com/zhouy1017/ai7-harness/issues/1152), [#1608](https://github.com/zhouy1017/ai7-harness/issues/1608) |
-| One human test | — | Arranged by the Owner after 0.7.9 is delivered; the real-editor evaluation (the second half of #1074) happens here too | — |
-
-R5-7 closes the combined 0.7.9 delivery. The sections below retain the slice order, batches and dependencies. The wave Issues carry the per-slice Issue numbers and records. [PROGRESS](../../PROGRESS.md) owns what is delivered.
-
-### Working rules (Owner, 2026-11-17 and 2026-11-20)
-
-These are the Owner's session rules for the two rounds; they take precedence over the repository defaults of [Orca dispatch](../agents/orca-dispatch.md) where they differ.
-
-- **One Commander** runs both rounds and merges both integration branches. It writes each slice's Issue with a code guide before the slice is dispatched.
-- **Coding agents.** Claude Opus for service, protocol, storage, main-process and hard slices; Claude Sonnet for standard interface and test slices; DeepSeek v4.1 flash, one at a time, only for single-file renderer slices that add no Journey stage. ChatGPT stays paused. Each slice's actual agent, model and review rounds are recorded on its wave Issue.
-- **Review of every pull request.** A blind review by a separate Fable 5.2 session that did not write the change. T3 slices — M1, R5-2, R5-3 + R5-4, R5-6, R5-F1, R5-L2 — get a second reviewer on Opus.
-- **Stage acceptance of interface work.** At the merged tip of each interface batch of 0.7.4, a Fable 5.2 reviewer accepts the batch as a whole: real clicks against every item the batch covers, at the window sizes of [CI and test boundaries](../agents/ci-test-boundaries.md#where-the-ladder-runs) — since the Owner's decision of 2026-11-25 a 1080p screen with the window at full size and with an ordinary window, the hosted Gate's 1008×681 as the compatibility form (before that: 1164×781 and 1008×681). Rework is sent back and re-checked; the next interface batch starts only after the batch is accepted. Service-only slices are not held by it.
-- **Verification.** [CI and test boundaries](../agents/ci-test-boundaries.md) owns the ladder. A slice's final evidence includes one run at each window size; merges go in batches of three or four followed by one lane verification; the full ladder and the hosted Full Gate run at each round's closure.
-- **Live model calls.** None in 0.7.4. R5 has one developer-live session (batch E) that needs the Owner's authorization at that time.
-
-### Coordination between the two rounds
-
-- **Model Roles ([ADR 0107](../adr/0107-rename-fast-interaction-to-underlying-flash-role-and-unify-low-level-model-services.md)) are built in two steps, with nothing built twice.** Model choice is stored today in two fixed column groups of a connection, one for the main model and one for the fast model, each with its 思考强度. **M1** (0.7.4, batch 1) brings the four role ids, their labels and projection, the cascading defaults, the legacy aliases, the recommended Pro / Flash model records in the provider configuration (records, never source constants) and the local refusal of [#1582](https://github.com/zhouy1017/ai7-harness/issues/1582) onto those two groups: the Pro tier is the main group, the Flash tier is the fast group, and a Flash role without a Flash model falls back to the Pro tier. M1 changes no schema, and a store whose models are already chosen sends every task to the same model as before. **#1547** then builds the settings page once on M1. Storage of its own for 前台 Flash and 底层 Pro enters only with revision 117 on the R5-2 train, and R5-6 maps the two old groups onto it. **R5-F1** keeps the `FlashTaskContract` registry, the six underlying task kinds, two-stage learning, the policy successor that admits the new task kinds, and the advanced per-role binding added to #1547's page.
-- **One protocol bump.** The 0.7.4 closure slice raises the protocol once, 205 → 206. The interface changes of M1, #1604 with 一·3, I-7 (13.3), I-12 (5.8) and S-imp (11.2, 11.4) all ride it; no slice raises the version itself.
-- **One schema revision.** 0.7.4 adds none. Revision 117 (Data Version 2) is R5's only one and carries three things in final form: the 字表与词表 relations (R5-L1), the removal of `material_index_vectors` (R5-F2) and the four-role storage (R5-F1).
-- **Merge direction.** `codex/integration-0.8.0` merges `codex/integration-0.7.4` after each 0.7.4 batch lands.
-- **Shared code, in order.** Marks: #1604 lands in 0.7.4 and is merged over before R5-3 + R5-4 start rewriting how marks follow the text. Learning: #1549 and I-7 land before R5-F1's two-stage learning. 知识库: #1552 lands before R5-L4 adds the 字表与词表 category.
-- **No overlap.** R5-1 changes the service's split and join; 0.7.4's N.1 changes the shared inline-revision diff and the renderer's edit cards. R5-F2a changes retrieval, which 0.7.4 does not touch.
-- **Model requests.** 0.7.4 changes nothing that is sent to a model: role names are neither in request content nor in cache keys.
-
-## The interface and pages round (0.7.4 Alpha, #1539)
-
-0.7.4 builds on `codex/integration-0.7.4`, cut from delivered `dev@3031f87a`. Its scope is the 26 review items and the review's additions listed in [#1539](https://github.com/zhouy1017/ai7-harness/issues/1539) (item numbers below are that Issue's), plus [#1604](https://github.com/zhouy1017/ai7-harness/issues/1604), [#1616](https://github.com/zhouy1017/ai7-harness/issues/1616), M1 and T1. Interface changes are allowed and ride the one closure bump; nothing sent to a model changes; no schema revision is added. Hub files do not grow. Each interface batch ends with its stage acceptance before the next begins.
-
-| Batch | Slice | Covers | Owner files | Lane | Depends on / relay |
-| --- | --- | --- | --- | --- | --- |
-| 0 | Opening documents | 0.7.3 recorded as delivered; this schedule; the new Issues and code guides | PROGRESS, this plan, the version ledger, #1539, #1540, #1608 | Commander | — |
-| 0 | #1551, #1553 catch-up | 10.3, 13.6 | The two parked branches: [PR #1588](https://github.com/zhouy1017/ai7-harness/pull/1588) merges 0.7.3's final tip without conflict; [PR #1590](https://github.com/zhouy1017/ai7-harness/pull/1590) has three conflicts to resolve (`global-agent.ts`, its test, J-16). Each reruns its Journeys at both window sizes | interface | — |
-| 1 | **M1** — four-role interface and cascading defaults, with #1582 | The interface part of 7.2 | `shared/protocol.ts` (roles and selection), `service/model-search-settings.ts`, `service/launch-policy.ts`, the role ids in `service/fast-role/*`, `config/providers/*.json` and its generated file, the main-process preload and application, the `e2e/run-j01` allowlist | service | none |
-| 1 | #1604 service half, with 一·3 | #1604, 一·3 | `service/editorial-marks.ts`, `service/bounded-manuscript.ts`, `shared/protocol/editorial-marks.ts` | service | none |
-| 1 | **T1** — service-test speed | The #1537 / #1033 remainder | `vitest.config.ts`, `tests/service/*` and its helpers; the guests' scheduling weights stay outside the repository | service | none |
-| 1 | #1548 — help and F1 | 7.3 | `settings-screens.ts`, `commands.ts`, `help.ts`, `help-text.ts` | interface | none |
-| 1 | #1549 — 学习回溯 | 一·2 | `learning-audit*.ts` | interface | none |
-| 1 | #1554 — icon set | Icons | `shell.ts`, the icons, their documents | interface | none |
-| 2 | #1547 — 模型服务 | 7.2, N.3 | `model-service-flow.ts`, `model-service-settings.ts`, `search-backend-settings.ts` | interface | **M1** |
-| 2 | #1604 interface half | #1604, 一·3 | The renderer's `editorial-marks.ts`, `manuscript-screen.ts` | interface | The service half; both halves merge in one batch |
-| 2 | #1550 — 交付物, with its service sub-slice | 11.6, N.4 | `deliverables.ts`; `service/book-delivery-packages.ts`; the main-process `saveMilestone` | interface + service | none |
-| 2 | #1552 — 知识库 | 13.4 | `knowledge-base*.ts` | interface | none |
-| 2 | I-5a — main-process "open external link" | The main-process part of 12.1 | `main/application.ts`, `preload.ts`; http / https only | interface | Serial, alone |
-| 3 | I-1a — mark drafts and the context menu | 2.6, 8.6 | The renderer's `editorial-marks.ts` | interface | Relay on the #1604 interface half |
-| 3 | I-3 — task cards and 待我处理 | 5.6, 8.2, 8.5 | `task-drawer.ts`, `tasks-overview.ts`, `global-attention.ts`, `components/dispatch-chooser.ts` | interface | M1 |
-| 3 | I-2 — 新建审阅 | 6.2 | The review launch panel | interface | none |
-| 3 | S-imp — import re-review (service) | 11.2, 11.4 | The service's import-review operations and `#invalidateReview`, where #1535 left them | service | none |
-| 3 | I-4a — the 导入新版本 entry and the import page | 11.1, 11.3, N.5, N.10 | `import-review.ts`, `import-fidelity-labels.ts`, the drop on `manuscript-switcher.ts` | interface | none |
-| 3 | I-5b — factual-check sources and cards | 12.1, 12.2 | `research-evidence.ts`, the fact cards of `review-workspace.ts` | interface | I-5a |
-| 3 | I-7 — 审阅偏好 re-enable and delete | 13.3 | `service/learning/ledger.ts`, `shared/protocol/learning.ts`, `knowledge-base-memory.ts` | service + interface | Relay on #1549 |
-| 4 | I-1b — the AI entries gathered | 8.4 | The renderer's `editorial-marks.ts`, `scoped-ai-edit.ts` | interface | I-1a, M1 |
-| 4 | I-12 — the cost statement | 5.8 | `service/task-plan.ts`, the task card | service + interface | Relay on I-3 |
-| 4 | I-4b — import re-review interface | 11.2, 11.4 | `import-review.ts` | interface | S-imp, I-4a |
-| 4 | I-6 — the 评估 and 分析 pages | 13.1, 13.2 | `evaluation.ts`, `baseline-analysis-card.ts` | interface | none |
-| 4 | I-8 — 书库 | 8.3 | `library-screen.ts` | interface | none |
-| 4 | I-9 — the 衍生稿件 page | 10.2 | `manuscript-switcher.ts`, `writing-task.ts` | interface | #1551 |
-| 4 | I-10 — other trims | 13.8 | `data-storage.ts`, `proposal-conflict.ts`, the batch workspace | interface | none |
-| 4 | I-11 — 待办汇总 | The second half of 6.5, N.6 | `findings-center.ts`; the service's cross-run de-duplication and incremental reads | service + interface | none |
-| 5 | N.1 — adjacent edits as one card | N.1 | `shared/inline-revision-diff.ts`, the edit cards | interface | Reproduced on a test guest first; relay on I-1b |
-| 5 | #1616 — service sentences reworded | #1616 | `service-wording.ts` and its test | interface | M1, #1547, I-3 |
-| 5 | Closure | Protocol 205 → 206; every item of #1539 reconciled as done, moved or dropped with its reason | The documents, the wave pull request | Commander | Everything |
-
-Closure needs the full ladder with all 15 Journeys at both window sizes and the hosted Full Gate, then the merge into `dev` and the human-test refresh. No human test is arranged.
-
-## R5 → 0.7.9 Alpha (#1540, ADR 0105, 0106, 0107)
-
-The storage design of [#1555](https://github.com/zhouy1017/ai7-harness/issues/1555) is accepted in [ADR 0105](../adr/0105-fold-the-storage-baseline-undo-by-editor-step-and-upgrade-in-app.md). The Owner answered all 13 of its decisions as recommended: 「R5按照推荐」, 2026-11-18, recorded on [#1540](https://github.com/zhouy1017/ai7-harness/issues/1540#issuecomment-6975379870).
-
-0.7.9 introduces schema revision 117, a single baseline that raises the store to **Data Version 2**; 0.7.4 adds no schema revision. All 408 `RAISE(ABORT)` triggers stay, including the 12 import abandonment-cleanup blockers and their 2 validators. Every Data Version 1 store, from 0.7.2 on, reaches 0.7.9 only through the in-app upgrade tool, and the old store is kept until the editor deletes it.
-
-R5 builds on `codex/integration-0.8.0`, cut from delivered `dev@3031f87a`, and merges `codex/integration-0.7.4` after each 0.7.4 batch. R5-2 through R5-6 travel as one train, so the fold never lands without its converter.
-
-| Batch | Slices | When |
+| Batch | Slice | Covers (item numbers of #1539) |
 | --- | --- | --- |
-| A | R5-1, [#1598](https://github.com/zhouy1017/ai7-harness/issues/1598), [#1585](https://github.com/zhouy1017/ai7-harness/issues/1585), R5-F2a | Beside 0.7.4's batch 1; none of them depends on storage |
-| B — the train, serial | R5-2 → R5-L1 → R5-3 + R5-4 → R5-5 → R5-6 | R5-3 + R5-4 start after R5-1 and after #1604 has landed in 0.7.4 and been merged over. The train lands whole when R5-6 merges |
-| C | R5-F1, R5-L3, R5-L5 | After the train lands; R5-F1 also after 0.7.4's #1547 |
-| D | R5-L2, R5-F2b, R5-L4 | After R5-F1; R5-L4 after R5-L2 and R5-L3 |
-| E | One developer-live session | After R5-F1, R5-F2b and R5-L2; needs the Owner's authorization at that time |
-| F | R5-7 → 0.7.9 | After the 0.7.4 interface round is integrated and everything above |
+| 0 | #1551, #1553 catch-up | 10.3, 13.6 |
+| 1 | **M1** — four-role interface and cascading defaults, with #1582 | The interface part of 7.2 |
+| 1 | #1604 service half, with 一·3 | #1604, 一·3 |
+| 1 | **T1** — service-test speed | The #1537 / #1033 remainder |
+| 1 | #1548 — help and F1 | 7.3 |
+| 1 | #1549 — 学习回溯 | 一·2 |
+| 1 | #1554 — icon set | Icons |
+| 2 | #1547 — 模型服务 | 7.2, N.3 |
+| 2 | #1604 interface half | #1604, 一·3 |
+| 2 | #1550 — 交付物, with its service sub-slice | 11.6, N.4 |
+| 2 | #1552 — 知识库 | 13.4 |
+| 2 | I-5a — main-process "open external link" | The main-process part of 12.1 |
+| 3 | I-1a — mark drafts and the context menu | 2.6, 8.6 |
+| 3 | I-3 — task cards and 待我处理 | 5.6, 8.2, 8.5 |
+| 3 | I-2 — 新建审阅 | 6.2 |
+| 3 | S-imp — import re-review (service) | 11.2, 11.4 |
+| 3 | I-4a — the 导入新版本 entry and the import page | 11.1, 11.3, N.5, N.10 |
+| 3 | I-5b — factual-check sources and cards | 12.1, 12.2 |
+| 3 | I-7 — 审阅偏好 re-enable and delete | 13.3 |
+| 4 | I-1b — the AI entries gathered | 8.4 |
+| 4 | I-12 — the cost statement | 5.8 |
+| 4 | I-4b — import re-review interface | 11.2, 11.4 |
+| 4 | I-6 — the 评估 and 分析 pages | 13.1, 13.2 |
+| 4 | I-8 — 书库 | 8.3 |
+| 4 | I-9 — the 衍生稿件 page | 10.2 |
+| 4 | I-10 — other trims | 13.8 |
+| 4 | I-11 — 待办汇总 | The second half of 6.5, N.6 |
+| 5 | N.1 — adjacent edits as one card | N.1 |
+| 5 | #1616 — service sentences reworded | #1616 |
 
-| Slice | What the editor can newly do | Order |
-| --- | --- | --- |
-| R5-1 | A suggestion moved whole by 分段 / 合段 keeps its 撤销本次修改 | Batch A |
-| #1598 | (internal) Recorded answers that contain tool calls convert into test model answers, keyed by the tool exchange inside the answer instead of the turn's position, because R5-F2 changes the tool | Batch A; code only, no live call |
-| #1585 | (internal) Re-recording only a final result no longer fails on changed block identities: identities are normalised in developer-live replay only and the product is unchanged (the Owner's option 1, 2026-11-20). The slice writes the amendment to [ADR 0067](../adr/0067-authorize-the-opencode-go-development-credential-with-live-once-testing.md) and takes the three items carried from the #1583 review | Batch A; before the live session |
-| R5-2 | (internal) One baseline at revision 117 / Data Version 2, with the 字表与词表 relations, without `material_index_vectors` and with the four-role storage in final form; the migration chain and its old-revision tests are deleted; the 0.7.1 review compatibility store is rebuilt at 0.7.2 or becomes a refusal case | First on the train |
-| R5-3 + R5-4 | Structural edits on a 46,000-paragraph manuscript stop rewriting every later paragraph; Ctrl+Z undoes accepted suggestions, replace-all and AI edits as one step each, says where, survives a restart and never gets stuck | After R5-2 and R5-1, one train |
-| R5-5 | A real version list in 工作概览: view, export as DOCX, restore (undoable once) | After R5-3 + R5-4 |
-| R5-6 | One-click upgrade to 0.7.9 with a before/after comparison, the old data kept, and 「回到升级前的数据」; `.ai7db` from 0.7.2 on imports directly. The converter installs the pre-installed tables, maps the two old model column groups onto the four roles and treats the vector table as an expected difference; each converter test file builds its store once | After R5-5 and #1556; lands the train |
-| R5-7 | Acceptance on real 0.7.x stores built from `SampleBooks/`, interrupted at every phase, with rollback drills, DOCX round trip, 15 Journeys, the full guest ladder and the hosted Full Gate; the closing service-test measurement as interleaved pairs; 0.7.9 | Batch F |
+### R5 (#1540; ADRs [0105](../adr/0105-fold-the-storage-baseline-undo-by-editor-step-and-upgrade-in-app.md), [0106](../adr/0106-keep-standards-tables-as-an-importable-library-and-check-standard-usage-against-it.md), [0107](../adr/0107-rename-fast-interaction-to-underlying-flash-role-and-unify-low-level-model-services.md))
 
-Measured targets, against the [#1557](https://github.com/zhouy1017/ai7-harness/issues/1557) baseline:
-- a split or join at 46,000 paragraphs writes under 1 % of today's write-ahead bytes;
-- reads stay within 10 % of the baseline;
-- undoing a 2,000-place replace-all holds the write lock at most 2 s.
+The folded storage baseline began at database revision 117; the review round raised it to 120 in place. A Data Version 1 library from 0.7.2 on reaches 0.7.9 only through the in-app upgrade, and the old library is kept until the editor deletes it.
 
-The live session of batch E takes what needs a real service in one sitting: the recordings [#1538](https://github.com/zhouy1017/ai7-harness/issues/1538) left, the proof of the Responses route of [#1582](https://github.com/zhouy1017/ai7-harness/issues/1582), the first recordings of the Underlying Flash task kinds, and the two classical Public SampleBooks that [#1074](https://github.com/zhouy1017/ai7-harness/issues/1074) could not measure before #1599. The real-editor half of #1074 stays with the single human test.
+| Slice | Planned outcome |
+| --- | --- |
+| R5-1 | A suggestion moved whole by 分段 / 合段 keeps its 撤销本次修改 |
+| #1598 | (internal) Recorded answers that contain tool calls convert into test model answers, keyed by the tool exchange inside the answer instead of the turn's position, because R5-F2 changes the tool |
+| #1585 | (internal) Re-recording only a final result no longer fails on changed block identities: identities are normalised in developer-live replay only and the product is unchanged (the Owner's option 1, 2026-11-20). The slice writes the amendment to [ADR 0067](../adr/0067-authorize-the-opencode-go-development-credential-with-live-once-testing.md) and takes the three items carried from the #1583 review |
+| R5-2 | (internal) One baseline at revision 117 / Data Version 2, with the 字表与词表 relations, without `material_index_vectors` and with the four-role storage in final form; the migration chain and its old-revision tests are deleted; the 0.7.1 review compatibility store is rebuilt at 0.7.2 or becomes a refusal case |
+| R5-3 + R5-4 | Structural edits on a 46,000-paragraph manuscript stop rewriting every later paragraph; Ctrl+Z undoes accepted suggestions, replace-all and AI edits as one step each, says where, survives a restart and never gets stuck |
+| R5-5 | A real version list in 工作概览: view, export as DOCX, restore (undoable once) |
+| R5-6 | One-click upgrade to 0.7.9 with a before/after comparison, the old data kept, and 「回到升级前的数据」; `.ai7db` from 0.7.2 on imports directly. The converter installs the pre-installed tables, maps the two old model column groups onto the four roles and treats the vector table as an expected difference; each converter test file builds its store once |
+| R5-7 | Acceptance on real 0.7.x stores built from `SampleBooks/`, interrupted at every phase, with rollback drills, DOCX round trip, 15 Journeys, the full guest ladder and the hosted Full Gate; the closing service-test measurement as interleaved pairs; 0.7.9 |
 
-### The 字表与词表 library (#1152, ADR 0106)
+The 字表与词表 library ([#1152](https://github.com/zhouy1017/ai7-harness/issues/1152)):
 
-The Owner's three directions of 2026-11-19 replace the hard-coded standards tables with a library in 知识库 › 字表与词表. An editor imports, updates, disables or deletes 字表 and 词表 there, and 规范用语核查 reads the enabled ones, pinned by version. A corrected or newer standard needs no program release. Pre-installed: 《通用规范汉字表》, its 附表1, GF 1001-2001 and, as the default 常用词表, 《现代汉语常用词表（第2版）》 (the Owner's later directions of the same day). Other dictionary tables are imported by the house.
+| Slice | Planned outcome |
+| --- | --- |
+| R5-L1 | (internal) The library's relations in the revision-117 baseline; the four pre-installed tables in every new and every upgraded store: the three national ones with content equal to today's, and the default 常用词表 (words and ranks); inventory and merge class |
+| R5-L2 | Import any table file: the AI7 format and regular tables convert directly; anything else with text is formatted by the Underlying Flash Service (`standards-table-formatting`, [ADR 0107](../adr/0107-rename-fast-interaction-to-underlying-flash-role-and-unify-low-level-model-services.md), R5-F1) after a usage estimate and confirmation, every entry traced to the file and doubtful rows held for confirmation; a new version shows what changed; delete removes the source and its data together |
+| R5-L3 | 规范用语核查 checks against the enabled tables, says each suggestion's strength (国家规范 / 辞书推荐 / 本社要求) and basis, shows disagreeing tables instead of choosing, notes a possibly uncommon spelling 「可能是不常用的写法，请核对」 from the 常用词表, and keeps past results readable with 「依据的字表已删除」 |
+| R5-L4 | 知识库 › 字表与词表: one item per imported table with its conversion and application status, open to view, confirm and edit rows, 导入新版本, 删除, 恢复预装字表 |
+| R5-L5 | (internal) The tables leave the program code; the pre-installed seed is their only copy |
 
-| Slice | What the editor can newly do | Order |
-| --- | --- | --- |
-| R5-L1 | (internal) The library's relations in the revision-117 baseline; the four pre-installed tables in every new and every upgraded store: the three national ones with content equal to today's, and the default 常用词表 (words and ranks); inventory and merge class | Batch B, on the train after R5-2; R5-6 calls its install function |
-| R5-L2 | Import any table file: the AI7 format and regular tables convert directly; anything else with text is formatted by the Underlying Flash Service (`standards-table-formatting`, [ADR 0107](../adr/0107-rename-fast-interaction-to-underlying-flash-role-and-unify-low-level-model-services.md), R5-F1) after a usage estimate and confirmation, every entry traced to the file and doubtful rows held for confirmation; a new version shows what changed; delete removes the source and its data together | Batch D, after R5-F1 |
-| R5-L3 | 规范用语核查 checks against the enabled tables, says each suggestion's strength (国家规范 / 辞书推荐 / 本社要求) and basis, shows disagreeing tables instead of choosing, notes a possibly uncommon spelling 「可能是不常用的写法，请核对」 from the 常用词表, and keeps past results readable with 「依据的字表已删除」 | Batch C, after the train lands |
-| R5-L4 | 知识库 › 字表与词表: one item per imported table with its conversion and application status, open to view, confirm and edit rows, 导入新版本, 删除, 恢复预装字表 | Batch D, after R5-L2, R5-L3 and 0.7.4's #1552 |
-| R5-L5 | (internal) The tables leave the program code; the pre-installed seed is their only copy | Batch C, after R5-L3; before R5-7 |
+The Underlying Flash Service and lightweight retrieval ([#1608](https://github.com/zhouy1017/ai7-harness/issues/1608), which replaced the closed [#1027](https://github.com/zhouy1017/ai7-harness/issues/1027)):
 
-### The Underlying Flash Service and lightweight hybrid retrieval (#1608, ADR 0107; superseding #1027)
-
-The Owner's directions of 2026-11-19 ([ADR 0107](../adr/0107-rename-fast-interaction-to-underlying-flash-role-and-unify-low-level-model-services.md), [#1608](https://github.com/zhouy1017/ai7-harness/issues/1608)) close [#1027](https://github.com/zhouy1017/ai7-harness/issues/1027) and retire the local ONNX embedding candidate, replace the four legacy Model Roles with the 2×2 matrix 前台 Pro / 前台 Flash / 底层 Pro / 底层 Flash, and put every low-level, non-user-facing, deterministically verified model call behind one extensible `FlashTaskContract` registry. ADR 0107 owns the roles, the task kinds and their checks. The role ids, cascading defaults and recommended-model records are brought forward to 0.7.4 as M1 (see the coordination rules above); R5 keeps the rest, and R5-F2 is split so that its local half does not wait for storage.
-
-| Slice | What the editor can newly do | Order |
-| --- | --- | --- |
-| R5-F1 | Underlying work runs on the Underlying Flash Service through the `FlashTaskContract` registry with its six task kinds (`standards-table-formatting`, `learning-sample-tidying`, `retrieval-query-expansion` and `retrieval-rerank`, `material-translation`, `guideline-clause-formatting`, `model-connection-test`); learning runs in two stages, samples tidied on 底层 Flash before 底层 Pro proposes 审阅偏好; the policy successor admits the new task kinds; advanced mode binds each of the four roles on its own, on the storage revision 117 gives them | Batch C, after the train lands and after 0.7.4's #1547, #1549 and I-7 |
-| R5-F2a | Search across manuscripts, materials and retained sources finds synonyms, shared-morpheme phrases, supplementary-plane Han characters and the baseline's character and term aliases with no local vector index: word, bigram and single-morpheme tokens under `NFKC`, alias expansion, several queries fused in one `retrieve` call, and ranked manuscript search (`service/retrieval/index.ts`, `service/provider/platform-tool-session.ts`) | Batch A; does not depend on storage |
-| R5-F2b | 底层 Flash widens a search query and reranks the candidates, with the local search as the fallback when it is unconfigured or offline | Batch D, after R5-F1 |
-
-`StubEmbeddingProvider` and `material_index_vectors` leave with the revision-117 baseline on the train (R5-2, with the R5-6 converter and the inventory), together with the 构建相似索引 step.
+| Slice | Planned outcome |
+| --- | --- |
+| R5-F1 | Underlying work runs on the Underlying Flash Service through the `FlashTaskContract` registry with its six task kinds (`standards-table-formatting`, `learning-sample-tidying`, `retrieval-query-expansion` and `retrieval-rerank`, `material-translation`, `guideline-clause-formatting`, `model-connection-test`); learning runs in two stages, samples tidied on 底层 Flash before 底层 Pro proposes 审阅偏好; the policy successor admits the new task kinds; advanced mode binds each of the four roles on its own, on the storage revision 117 gives them |
+| R5-F2a | Search across manuscripts, materials and retained sources finds synonyms, shared-morpheme phrases, supplementary-plane Han characters and the baseline's character and term aliases with no local vector index: word, bigram and single-morpheme tokens under `NFKC`, alias expansion, several queries fused in one `retrieve` call, and ranked manuscript search (`service/retrieval/index.ts`, `service/provider/platform-tool-session.ts`) |
+| R5-F2b | 底层 Flash widens a search query and reranks the candidates, with the local search as the fallback when it is unconfigured or offline |
 
 ## Delivered R4 → 0.7.3 Alpha (#1517)
 
@@ -172,9 +174,9 @@ R4 is delivered at `dev@3031f87a` through [PR #1619](https://github.com/zhouy101
 | #1556, #1557 | (internal, prepared for R5) A read-only inventory of every business entity of a store; a large-manuscript read and write baseline on `SampleBooks/` | [#1581](https://github.com/zhouy1017/ai7-harness/pull/1581), [#1591](https://github.com/zhouy1017/ai7-harness/pull/1591) / `71b48498`, `a11eec59` |
 | #1518, #1544, #1545, #1546 | (internal) The owners record 0.7.2 and the R4 vocabulary; `index.ts` is split into page modules; the launch bar is a component; `words:report` lists banned ordinary-mode terms | [#1559](https://github.com/zhouy1017/ai7-harness/pull/1559), [#1563](https://github.com/zhouy1017/ai7-harness/pull/1563), [#1560](https://github.com/zhouy1017/ai7-harness/pull/1560), [#1574](https://github.com/zhouy1017/ai7-harness/pull/1574) / `e2d43e4a`, `79b70a24`, `76bbba5a`, `a6ef7710` |
 | Verification (#1602, #1614) | (internal) Any test guest can run a Journey in the hosted Gate's 1008×681 window (`AI7_E2E_WINDOW`); the type check of `check` and `build` has an explicit heap limit, after the project outgrew the default of the 4 GB guests | [#1603](https://github.com/zhouy1017/ai7-harness/pull/1603), [#1615](https://github.com/zhouy1017/ai7-harness/pull/1615) / `f1e0c52f`, `54ed6def` |
-| ADR 0105, 0106, 0107 | (documents) Accepted designs — the storage rearrangement and in-app upgrade, the 字表与词表 library, the Model Role matrix. None of them is implemented in 0.7.3; their slices are scheduled in the two open rounds above | [#1580](https://github.com/zhouy1017/ai7-harness/pull/1580), [#1607](https://github.com/zhouy1017/ai7-harness/pull/1607), [#1610](https://github.com/zhouy1017/ai7-harness/pull/1610), [#1609](https://github.com/zhouy1017/ai7-harness/pull/1609), [#1611](https://github.com/zhouy1017/ai7-harness/pull/1611) / `8844d036`, `a3781499`, `02bc0264`, `f08c4cc9`, `3c814e21` |
+| ADR 0105, 0106, 0107 | (documents) Accepted designs — the storage rearrangement and in-app upgrade, the 字表与词表 library, the Model Role matrix. None of them was implemented in 0.7.3; all three were built in 0.7.9 | [#1580](https://github.com/zhouy1017/ai7-harness/pull/1580), [#1607](https://github.com/zhouy1017/ai7-harness/pull/1607), [#1610](https://github.com/zhouy1017/ai7-harness/pull/1610), [#1609](https://github.com/zhouy1017/ai7-harness/pull/1609), [#1611](https://github.com/zhouy1017/ai7-harness/pull/1611) / `8844d036`, `a3781499`, `02bc0264`, `f08c4cc9`, `3c814e21` |
 
-Carried out of R4, with the disposition the Owner approved on 2026-11-20:
+Carried out of R4, with the disposition the Owner approved on 2026-11-20. The table keeps that decision as it was made. #1604, #1582, #1585 and #1598 were closed with 0.7.9; #1616, #1621 and #1033 are still open; the live session did not run:
 
 | Item | Disposition |
 | --- | --- |
@@ -207,7 +209,7 @@ R3 is delivered at `dev@790acbcb` through [PR #1515](https://github.com/zhouy101
 
 The Owner's [2026-11-14 decisions](https://github.com/zhouy1017/ai7-harness/issues/1458#issuecomment-6870691052) remain in force: keep SampleBook-based samples without new fixture fingerprints, use real ordinary-production captured transports, and preserve the independent safety boundaries. No live model call was made in R3; the invalidated recordings and the carried R2 lists are re-recorded in R4 by the Owner-authorized networking session ([#1538](https://github.com/zhouy1017/ai7-harness/issues/1538), then the [#1074](https://github.com/zhouy1017/ai7-harness/issues/1074) re-measurement).
 
-R4 followed on its two lanes and is delivered above. What R3 carried forward:
+What R3 carried forward, as decided then:
 
 | Carried special item | Disposition |
 | --- | --- |
@@ -217,7 +219,7 @@ R4 followed on its two lanes and is delivered above. What R3 carried forward:
 
 ## Delivered R2 → 0.7.1 Alpha (#1472)
 
-R2 and its slices are closed and delivered at `dev@1654f386` through [PR #1495](https://github.com/zhouy1017/ai7-harness/pull/1495): protocol 203, schema 115, Data Version 1. Hosted Full Gate [43747897180](https://github.com/zhouy1017/ai7-harness/actions/runs/43747897180) passed 15 of 15; the fixed human-test folder was refreshed on 2026-11-16 with the tester's data preserved. [PROGRESS](../../PROGRESS.md) retains the delivered slice outcomes and known limits. Write amplification remains deferred to R5; human acceptance and re-record authorization remain pending.
+R2 and its slices are closed and delivered at `dev@1654f386` through [PR #1495](https://github.com/zhouy1017/ai7-harness/pull/1495): protocol 203, schema 115, Data Version 1. Hosted Full Gate [43747897180](https://github.com/zhouy1017/ai7-harness/actions/runs/43747897180) passed 15 of 15; the fixed human-test folder was refreshed on 2026-11-16 with the tester's data preserved. [PROGRESS](../../PROGRESS.md) retains the delivered slice outcomes and known limits. Write amplification was deferred to R5 and reduced in 0.7.9. No human acceptance of 0.7.1 is recorded.
 
 ## Delivered R1 → 0.7.0 Alpha (#1459)
 
@@ -277,7 +279,11 @@ A 组的 portable 原型检查点与后续 B / C 交付记录保留在 #1313 / P
 
 AI7 is the local workbench of a literary publishing house's editor: the manuscript is the center, an agent harness takes on the complex reading, checking and drafting labour, and every manuscript change and every 发稿 is the editor's decision with an exact record. The service mainline is: import with revisions, comments and recognized structure → the editor starts a procedure (工序) with one action, with their own instructions and the house's preferences → the harness reads the whole book with a ledger, reviews chunks in parallel, extracts and verifies claims, reconciles across chapters, synthesizes, uses tools to look back, and runs non-urgent parts in idle time → results return as exactly anchored cards with their evidence, reports being derived views → the editor reviews card by card → milestones, 发稿版本, Production Documents, DOCX export and the 图书交付包 → decisions, rewrites and Word revision samples become house memory, the learning agent asks why when useful, and procedures are captured and reused. Value accrues in three layers: daily review work saved, deliverables and workflow, and the house's growing assets (procedure library, memory and preferences, exemplars, Series knowledge).
 
-## Order and integration contracts
+## Order and integration contracts of Waves 19c to 23 (delivered)
+
+This section records how the delivered waves were ordered and which files they shared. It is lineage for the Issues and ADRs that cite it, not a queue. Current order is at the [top of this plan](#current-stage-the-gate-0-front-stage-1831).
+
+The Owner's 2026-10-23 direction is recorded in [ADR 0095](../adr/0095-make-procedures-the-central-object-govern-concurrent-execution-and-use-dsh-as-the-complex-task-harness.md) (procedures as the central object, the execution governor and idle lane, DSH as the complex-task harness, review contract v2 with evidence on cards, one production policy with a runtime model table, the learning agent's reason asks) and [ADR 0096](../adr/0096-edit-manuscript-structure-recognize-structure-and-remove-editor-facing-ceremony.md) (structural editing, structure recognition, import fidelity, less ceremony). They build on [ADR 0094](../adr/0094-unified-multi-provider-runtime-global-learning-agent-and-word-track-changes-intake.md); F-05 and F-06 keep their design and their core priority. The plan was revised through [#1065](https://github.com/zhouy1017/ai7-harness/issues/1065). The Owner's 2026-10-24 platform decision is [ADR 0097](../adr/0097-defer-the-macos-platform-indefinitely-and-deliver-windows-only.md): Windows is the only delivery platform, and every macOS gate and target is deferred indefinitely (revised through [#1098](https://github.com/zhouy1017/ai7-harness/issues/1098)). The programme is versioned under [ADR 0098](../adr/0098-adopt-one-x-y-z-version-across-releases-and-internal-management.md): one `x.y.z` in `package.json` names the software in releases and in this plan — Wave 21 → 0.2.0, Wave 22 → 0.3.0, its follow-up integration Wave 22b → 0.4.0 (the Owner's 2026-10-31 maintenance sub-wave carrying the policy successor and the admitted channels), Wave 23 → 0.5.0 — and the former "v3.2" planning name is retired (revised through [#1100](https://github.com/zhouy1017/ai7-harness/issues/1100)).
 
 1. **Wave 19c — prerequisite order:** #1053–#1059, #1062 and #1064 use `codex/integration-19c`; their exact state belongs to PROGRESS and their PRs. #1059 and the #1065 documentation slice both touch ADR 0094's clauses table and are serialized.
 2. **Wave 20 — foundations, the procedure backbone, and the start of the core:** F-16 governor and throughput; F-17 idle-time background lane; F-18a tool-using turns, parallel tool calls, versioned composition and tool scripting for the development-ci fixture adapter; F-19a review contract v2; F-21 the single policy successor v26 / active set v18 that carries every policy byte this wave needs; F-26a the Procedure Definition with pre-installed procedures v1 re-expressing the nine review categories and baseline analysis without behavior change; F-05 part 1 and F-06 part 1; F-25's first extraction (`src/shared/protocol.ts`).
@@ -329,7 +335,7 @@ Baseline history and validation belong to [PROGRESS](../../PROGRESS.md) and PRs 
 
 ## Feature outcomes and lineage
 
-Feature Issues own the scope below; each implementation slice needs a current bounded brief and exact assignment. Child references record lineage and dependencies; PROGRESS and the tracker own completion status.
+The wave numbers below are those of the delivered programme. Of these Issues only [#1033](https://github.com/zhouy1017/ai7-harness/issues/1033) and [#1075](https://github.com/zhouy1017/ai7-harness/issues/1075) are open, and [the eight open items](#the-eight-open-items) says when they may run. Feature Issues own the scope below; each implementation slice needs a current bounded brief and exact assignment. Child references record lineage and dependencies; PROGRESS and the tracker own completion status.
 
 | Feature | Wave / outcome | Dependencies and acceptance boundary | Legacy scope retained |
 | --- | --- | --- | --- |
@@ -362,14 +368,14 @@ Feature Issues own the scope below; each implementation slice needs a current bo
 
 ## Method-alignment acceptance
 
-At the end of Wave 22 the Owner runs the pre-installed 全文审校 procedure on an Owner-held review manuscript in ordinary production with the Owner's own credential and data location. The record kept is counts by category, source completeness of factual cards, duration and cost, compared with the external cowork result; it carries no manuscript text and enters no repository, guest, CI input, log or Issue attachment. Public SampleBooks remain the only admitted development inputs.
+This Owner-run acceptance was planned for the end of Wave 22, and no result is recorded in the repository. It runs the pre-installed 全文审校 procedure on an Owner-held review manuscript in ordinary production with the Owner's own credential and data location. The record to keep is counts by category, source completeness of factual cards, duration and cost, compared with the external cowork result; it carries no manuscript text and enters no repository, guest, CI input, log or Issue attachment. Public SampleBooks remain the only admitted development inputs.
 
 ## Tracker and evidence discipline
 
 Feature Issues retain predecessor links and closure evidence; [#1065](https://github.com/zhouy1017/ai7-harness/issues/1065) owns the R2 tracker alignment. Supersession changes ownership, not delivery status.
 
-Use provider-free protocol fixtures and existing admitted development evidence first. Repository dispatch follows [Orca dispatch](../agents/orca-dispatch.md): the Owner may manually dispatch coding tasks one Issue at a time to a single coding agent, or dispatch via an Orca wave coordinator. **Mandatory cross-provider review is permanently retired**: review/repair is triggered **only when E2E tests or CI tests fail**. All slices enforce the anti-defensive coding and test-proportionality rules in [incremental development](../agents/incremental-development.md) (no startup full-database JSON/hash scans, no empty schema bumps, no policy-version churn, and focused public-API behavioral tests instead of raw SQL/corruption test bloat). Live-test reuse follows ADR 0089/0067; new business tasks perform their real model steps, while product continuation and reuse keep their own semantics.
+Use provider-free protocol fixtures and existing admitted development evidence first. [Orca dispatch](../agents/orca-dispatch.md) owns assignment, repair, review and integration; [incremental development](../agents/incremental-development.md) owns code and test proportion; [CI and test boundaries](../agents/ci-test-boundaries.md) owns which checks a change runs, where Journeys run and what the Gate decides. This plan repeats none of their rules. Their present text applies until #1831 records the switch. Live-test reuse follows ADR 0089/0067; new business tasks perform their real model steps, while product continuation and reuse keep their own semantics.
 
-Every product slice follows [CI and test boundaries](../agents/ci-test-boundaries.md), including the attested ladder and Electron Journeys on background guests, exact current head/base and synchronized runner deltas. Keep the existing provider-free Gate. Documentation-only slices use local links, root wrappers, directive consistency, scenario walkthroughs, `pnpm run docs:check` and `git diff --check`; no unrelated build, model call or hosted Gate is added.
+Documentation-only slices use `pnpm run docs:check` and `git diff --check` with a review of links and conflicting directives; no unrelated build, model call or hosted Gate is added.
 
 **Windows is the only delivery platform.** Under [ADR 0097](../adr/0097-defer-the-macos-platform-indefinitely-and-deliver-windows-only.md) every macOS gate and target — the macOS job of the full Gate and of each nightly candidate, the nightly macOS inspection package, macOS releases and the consolidated Windows/macOS re-entry — is deferred indefinitely with no scheduled date; only a new explicit Owner request recorded as an ADR resumes any of it. The full Gate, the nightly queue and native packaging run on Windows Server 2025 only, and the macOS code paths stay in the tree unverified. Signing, publication, version tags and `main` promotion retain their distinct authorizations. A slice merged into a wave is not integrated into dev; the Commander accepts cumulative behavior and updates PROGRESS at final integration.
