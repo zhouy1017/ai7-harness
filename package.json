@@ -1,0 +1,146 @@
+{
+  "name": "ai7-harness",
+  "version": "0.7.9",
+  "ai7": {
+    "dataVersion": 2
+  },
+  "private": true,
+  "description": "AI7 Chinese-first editorial desktop application",
+  "type": "module",
+  "main": "dist/main/index.cjs",
+  "engines": {
+    "node": "24.18.1",
+    "pnpm": "11.24.0"
+  },
+  "packageManager": "pnpm@11.24.0+sha512.bd27e345e976dcb0be0b7a1228217b049a817e21b1f355c90dbe7dc46671895a8bc1e6d06c24554505ea93ea0b45f489a27ec1bfbc8de6a9659fca0f16fa0000",
+  "scripts": {
+    "doctor": "node tools/doctor.mjs",
+    "bootstrap": "node tools/bootstrap.mjs",
+    "check": "node tools/check.mjs",
+    "validate:policies": "node tools/validate-policies.mjs",
+    "docs:check": "node tools/check-docs.mjs",
+    "words:report": "node tools/words-report.mjs",
+    "test": "vitest run tests/unit",
+    "test:service": "vitest run tests/service --maxWorkers=3",
+    "test:service:weights": "node tools/refresh-service-weights.mjs",
+    "build": "node tools/build-controller.mjs",
+    "version:identity": "node tools/build-identity.mjs",
+    "inspect": "node tools/inspect.mjs",
+    "inspect:build": "node tools/inspect.mjs --build-only",
+    "release:prepare": "node tools/release.mjs prepare",
+    "start-built": "node tools/start-built.mjs",
+    "start:production": "node tools/start-production.mjs",
+    "e2e": "node e2e/run.mjs",
+    "e2e:all": "node e2e/run-all.mjs",
+    "e2e:gate": "node e2e/run-gate.mjs",
+    "e2e:diagnose": "node e2e/diagnose.mjs",
+    "e2e:debug": "node e2e/debug.mjs",
+    "e2e:repeat": "node e2e/repeat.mjs",
+    "generate:licenses": "node tools/generate-licenses.mjs",
+    "evidence:replay": "node tools/editorial-evidence.mjs --replay fixtures",
+    "package": "node tools/package.mjs",
+    "test:domain": "vitest run tests/unit/domain"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.0.1",
+    "@deepseek-ai/dsh-agent": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-agent-loop": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-attachment": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-brand": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-code-runtime": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-invariants": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-llm": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-scope": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-session": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-session-persistence": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-settings": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-subagent": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-subagent-in-process-driver": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-subagent-spawn-in-process": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-system-prompt": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-timeout": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-tools": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-typert-protocol": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-user-approval": "0.1.0-rc.6",
+    "@deepseek-ai/schemastery": "3.18.1",
+    "@napi-rs/keyring": "1.3.0",
+    "fflate": "0.8.3",
+    "pdfjs-dist": "6.4.299",
+    "prosemirror-commands": "1.7.2",
+    "prosemirror-history": "1.5.0",
+    "prosemirror-keymap": "1.2.3",
+    "prosemirror-model": "1.25.11",
+    "prosemirror-state": "1.4.4",
+    "prosemirror-transform": "1.12.0",
+    "prosemirror-view": "1.42.3",
+    "saxes": "6.0.0",
+    "undici": "7.30.0",
+    "word-extractor": "1.0.4",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "electron-builder": "26.15.3",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.62.1",
+    "typescript": "6.0.3",
+    "vitest": "4.1.11"
+  },
+  "build": {
+    "appId": "io.github.zhouy1017.ai7",
+    "productName": "AI7",
+    "asar": false,
+    "npmRebuild": false,
+    "nodeGypRebuild": false,
+    "buildDependenciesFromSource": false,
+    "files": [
+      "dist/**",
+      "package.json",
+      "node_modules/**"
+    ],
+    "publish": null,
+    "toolsets": {
+      "nsis": "1.2.1"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "signExecutable": false,
+      "artifactName": "AI7-${version}-win-x64-setup.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "packElevateHelper": false,
+      "allowToChangeInstallationDirectory": false,
+      "createDesktopShortcut": false,
+      "runAfterFinish": false,
+      "differentialPackage": false
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "identity": null,
+      "hardenedRuntime": false,
+      "notarize": false,
+      "artifactName": "AI7-${version}-mac-arm64.dmg"
+    },
+    "dmg": {
+      "sign": false,
+      "writeUpdateInfo": false
+    }
+  }
+}

@@ -1,0 +1,273 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { LIBRARY_MATERIAL_TRIGGER_SQL, LIBRARY_OBJECT_DIRECTORY, identifyLibraryMaterialFormat } from '../../src/service/library-materials.js';
+import { EditorialStore, StoreError } from '../../src/service/store.js';
+import {
+  MAX_LIBRARY_MATERIAL_DECISIONS_SHOWN,
+  MAX_LIBRARY_MATERIALS_PAGE,
+  MAX_FRAME_BYTES,
+  type GlobalAttentionItemProjection,
+  type LibraryMaterialProjection,
+  type LibraryMaterialsProjection,
+} from '../../src/shared/protocol.js';
+import { sample1Path } from '../support/sample1-baseline.js';
+import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+
+// Service-integration suite (L2) for 知识库 › 资料库 (Issue #427, plan slice S79c; V2-UX-KB-007, KB-002, ATTN-009,
+// LEARN-004 to LEARN-007) over the real store on a temporary Agent Data Root. The collected item is exact `sample1` — an
+// admitted Public SampleBook an editor keeps as a reference book — and the other files are the suite's own words, never a
+// manuscript. An item arrives whole and decides nothing; the editor's attribution and Learning Eligibility decisions are
+// appended to its chain, a later one superseding an earlier one; a Task may list it under 允许参考 only once both stand; and
+// 待我处理 lists it in 等待你的决定 until they do. Schema revision 46 holds the arrival records and the chains.
+
+let roots: ServiceTestRoots;
+
+beforeEach(async () => {
+  roots = await createServiceTestRoots('ai7-service-library-materials-');
+});
+
+afterEach(async () => {
+  await roots.dispose();
+});
+
+async function refusal(operation: () => unknown): Promise<string> {
+  try {
+    await operation();
+  } catch (error) {
+    if (error instanceof StoreError) return `${error.code}:${error.message}`;
+    throw error;
+  }
+  return 'no-error';
+}
+
+function emptyBook(store: EditorialStore, title: string): string {
+  const creation = store.prepareBookCreation(title, null);
+  return store.commitBookCreation({ ...creation.proposed, reviewDigest: creation.reviewDigest }).overview.book.bookId;
+}
+
+function file(name: string, content: string | Uint8Array): string {
+  const directory = join(roots.inputRoot, 'library');
+  mkdirSync(directory, { recursive: true });
+  const path = join(directory, name);
+  writeFileSync(path, content);
+  return path;
+}
+
+function only(projection: LibraryMaterialsProjection): LibraryMaterialProjection {
+  expect(projection.materials).toHaveLength(1);
+  return projection.materials[0]!;
+}
+
+/** The 资料库 items 待我处理 lists, as its group, state, Book, object, next step and target. */
+function attention(store: EditorialStore): Array<[string, GlobalAttentionItemProjection['state'], string | null, unknown, string, unknown]> {
+  return store.inspectGlobalAttention(() => null, false).groups.flatMap((group) => group.items
+    .filter((item) => item.object.kind === 'library-material')
+    .map((item) => [group.key, item.state, item.book.title, item.object, item.nextStep, item.target] as [string, GlobalAttentionItemProjection['state'], string | null, unknown, string, unknown]));
+}
+
+function keptObjects(): string[] {
+  const root = join(roots.dataRoot, LIBRARY_OBJECT_DIRECTORY);
+  if (!existsSync(root)) return [];
+  return readdirSync(root, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name).sort();
+}
+
+describe('知识库 › 资料库 over the real store', () => {
+  it('keeps the file whole and immediately references it in the current Book, or house without a Book', async () => {
+    const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+    try {
+      const bookId = emptyBook(store, '资料库之书甲');
+      const preview = await store.previewLibraryMaterial(sample1Path(roots.codeRoot));
+      const added = await store.addLibraryMaterial({ previewId: preview.previewId, title: '样书一', kind: 'book', bookId });
+      expect(added.attribution).toMatchObject({ scope: 'book', bookId });
+      expect(added.reference).toMatchObject({ state: 'available', scope: 'book' });
+      expect(attention(store)).toEqual([]);
+      expect(keptObjects()).toEqual([`${preview.source.sha256}.docx`]);
+      expect(store.inspectLibraryMaterial(added.materialId)).toEqual(added);
+      const another = await store.previewLibraryMaterial(file('house.txt', 'AI7 资料库社级参考。'));
+      const house = await store.addLibraryMaterial({ previewId: another.previewId, title: '社级资料', kind: 'document' });
+      expect(house.attribution).toMatchObject({ scope: 'house' });
+      expect(house.reference).toEqual({ state: 'available', scope: 'house' });
+      const changed = store.decideLibraryMaterial({ materialId: house.materialId, expectedDecisions: house.decisionCount,
+        decision: { kind: 'eligibility', choice: 'deferred', reason: null } });
+      expect(changed.reference.state).toBe('pending');
+      expect(changed.decisionCount).toBe(house.decisionCount + 1);
+    } finally { store.close(); }
+  });
+
+  it('names a file from its content, suggests a web page for HTML, and keeps nothing it cannot keep as the editor saw it', async () => {
+    // What a file is, from its first window: a Word file by its part, an EPUB by its stored media type, HTML by its opening,
+    // Markdown by its name, and a ZIP that is none of these as a file nothing here reads.
+    const localHeader = (name: string, data: string): Uint8Array => {
+      const header = new Uint8Array(30 + name.length + data.length);
+      header.set([0x50, 0x4b, 0x03, 0x04]);
+      header[26] = name.length;
+      header.set(new TextEncoder().encode(name + data), 30);
+      return header;
+    };
+    const text = (value: string): Uint8Array => new TextEncoder().encode(value);
+    expect(identifyLibraryMaterialFormat(readFileSync(sample1Path(roots.codeRoot)).subarray(0, 65_536), 'sample1.docx')).toBe('DOCX');
+    expect(identifyLibraryMaterialFormat(localHeader('mimetype', 'application/epub+zip'), 'a.epub')).toBe('EPUB');
+    expect(identifyLibraryMaterialFormat(localHeader('data/part.xml', '<x/>'), 'a.zip')).toBe('UNKNOWN');
+    // Only an entry named under `word/` is a Word part: not `foreword/`, and not stored text that mentions `/word/`.
+    expect(identifyLibraryMaterialFormat(localHeader('word/document.xml', '<w:document/>'), 'a.docx')).toBe('DOCX');
+    expect(identifyLibraryMaterialFormat(localHeader('foreword/chapter.xml', '<x/>'), 'chapters.zip')).toBe('UNKNOWN');
+    expect(identifyLibraryMaterialFormat(localHeader('notes.txt', 'see /word/document.xml'), 'notes.zip')).toBe('UNKNOWN');
+    expect(identifyLibraryMaterialFormat(text('﻿<!-- 保存的网页 -->\n<!DOCTYPE html><html><body>页</body></html>'), 'page.htm')).toBe('HTML');
+    expect(identifyLibraryMaterialFormat(text('资料库里的一段说明。'), 'note.txt')).toBe('TXT');
+    // Many comments before what follows are read in one pass (ADR 0072's hostile input), whatever follows them.
+    const comments = '<!-- 注释 -->\n'.repeat(26);
+    const started = Date.now();
+    expect(identifyLibraryMaterialFormat(text(`${comments}# 资料说明`), 'notes.md')).toBe('MD');
+    expect(identifyLibraryMaterialFormat(text(`${comments}<!doctype html><html></html>`), 'notes.htm')).toBe('HTML');
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(identifyLibraryMaterialFormat(text('# 资料库说明'), 'note.md')).toBe('MD');
+    expect(identifyLibraryMaterialFormat(text('%PDF-1.7\n'), 'paper.pdf')).toBe('PDF');
+    expect(identifyLibraryMaterialFormat(Uint8Array.of(0, 1, 2, 3, 0xff), 'data.bin')).toBe('UNKNOWN');
+
+    const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+    try {
+      const page = await store.previewLibraryMaterial(file('资料库网页.html', '<!doctype html>\n<html><head><title>资料库网页</title></head><body>AI7 资料库的网页快照。</body></html>'));
+      expect([page.source.format, page.suggestedTitle, page.suggestedKind]).toEqual(['HTML', '资料库网页', 'web']);
+      expect(await refusal(() => store.previewLibraryMaterial(file('empty.txt', '')))).toBe('LIBRARY_MATERIAL_FILE_EMPTY:所选文件是空的。');
+      expect(await refusal(() => store.previewLibraryMaterial(join(roots.inputRoot, 'library')))).toBe('LIBRARY_MATERIAL_FILE_INVALID:所选的不是文件。');
+      expect(await refusal(() => store.previewLibraryMaterial(join(roots.inputRoot, 'library', 'missing.pdf')))).toBe('LIBRARY_MATERIAL_FILE_UNREADABLE:无法读取所选文件。');
+
+      // The file changed after the editor saw it: nothing is kept and nothing recorded.
+      const notePath = file('资料说明.txt', 'AI7 资料库说明，第一稿。');
+      const note = await store.previewLibraryMaterial(notePath);
+      writeFileSync(notePath, 'AI7 资料库说明，改过之后。');
+      expect(await refusal(() => store.addLibraryMaterial({ previewId: note.previewId, title: '资料说明', kind: 'document' })))
+        .toBe('LIBRARY_MATERIAL_CHANGED:所选文件在预览之后变了；请重新选择。');
+      expect(store.inspectLibraryMaterials(null).materials).toEqual([]);
+      expect(keptObjects()).toEqual([]);
+
+      // The web page, kept as a web page: its original under its own extension.
+      const kept = (await store.addLibraryMaterial({ previewId: page.previewId, title: page.suggestedTitle, kind: 'web' }));
+      expect([kept.kind, kept.source.format, keptObjects()]).toEqual(['web', 'HTML', [`${page.source.sha256}.html`]]);
+      store.markCleanShutdown();
+    } finally {
+      store.close();
+    }
+  }, 120_000);
+
+  it('bounds a full page of long accepted notes and reads every immutable note without loss', async () => {
+    const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+    try {
+      const reason = '👨‍👩‍👧‍👦'.repeat(300);
+      let materialId = '';
+      for (let index = 0; index < MAX_LIBRARY_MATERIALS_PAGE; index += 1) {
+        const preview = await store.previewLibraryMaterial(file(`note-${index}.txt`, `Library test reference ${index}`));
+        const item = await store.addLibraryMaterial({ previewId: preview.previewId, title: `资料${index}`, kind: 'document' });
+        materialId = item.materialId;
+        for (let ordinal = 3; ordinal <= 12; ordinal += 1) {
+          store.decideLibraryMaterial({ materialId, expectedDecisions: ordinal - 1,
+            decision: { kind: 'eligibility', choice: ordinal % 2 === 0 ? 'house' : 'excluded', reason } });
+        }
+      }
+      const projection = store.inspectLibraryMaterials(null);
+      expect(projection.materials).toHaveLength(20);
+      expect(Buffer.byteLength(JSON.stringify({ id: randomUUID(), ok: true, op: 'inspectLibraryMaterials', result: projection }))).toBeLessThan(MAX_FRAME_BYTES);
+      expect(projection.materials.every((item) => item.eligibility?.reasonHasMore && item.decisions.length === 10)).toBe(true);
+      const readAll = (ordinal: number): string => {
+        let offset: number | null = 0;
+        let full = '';
+        while (offset !== null) {
+          const page = store.readLibraryDecisionReason({ materialId, ordinal, offset });
+          expect(page.text.isWellFormed()).toBe(true);
+          expect(page.text.length).toBeLessThanOrEqual(1025);
+          if (page.previousOffset !== null) expect(store.readLibraryDecisionReason({ materialId, ordinal, offset: page.previousOffset }).nextOffset).toBe(offset);
+          full += page.text;
+          offset = page.nextOffset;
+        }
+        return full;
+      };
+      expect(readAll(3)).toBe(reason);
+      const combining = 'a' + '\u0301'.repeat(8_000);
+      store.decideLibraryMaterial({ materialId, expectedDecisions: 12, decision: { kind: 'eligibility', choice: 'house', reason: combining } });
+      expect(readAll(13)).toBe(combining);
+      expect(readAll(3)).toBe(reason); // still the exact old note after a newer decision
+      expect(await refusal(() => store.readLibraryDecisionReason({ materialId, ordinal: 1, offset: 0 }))).toContain('LIBRARY_MATERIAL_CURSOR_INVALID');
+      expect(await refusal(() => store.readLibraryDecisionReason({ materialId, ordinal: 2, offset: 99_328 }))).toContain('LIBRARY_MATERIAL_CURSOR_INVALID');
+      store.markCleanShutdown();
+    } finally {
+      store.close();
+    }
+  });
+
+  it('reads the items a page at a time, newest first, and an item by itself, its decisions counted past the latest ten', async () => {
+    const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+    try {
+      const bookA = emptyBook(store, '分页之书');
+      // More items than one page holds, each its own small file of the suite's words.
+      const added: LibraryMaterialProjection[] = [];
+      for (let index = 1; index <= MAX_LIBRARY_MATERIALS_PAGE + 1; index += 1) {
+        const preview = await store.previewLibraryMaterial(file(`资料${index}.txt`, `AI7 资料库分页用的第 ${index} 份资料。`));
+        added.push(await store.addLibraryMaterial({ previewId: preview.previewId, title: `资料 ${index}`, kind: 'document' }));
+      }
+      const newest = [...added].reverse();
+      const first = store.inspectLibraryMaterials(null);
+      expect(first.materials.map((material) => material.materialId)).toEqual(newest.slice(0, MAX_LIBRARY_MATERIALS_PAGE).map((material) => material.materialId));
+      const last = first.materials.at(-1)!;
+      expect(first.nextCursor).toEqual({ recordedAt: last.recordedAt, materialId: last.materialId });
+      const second = store.inspectLibraryMaterials(first.nextCursor);
+      expect([second.materials.map((material) => material.materialId), second.nextCursor]).toEqual([[added[0]!.materialId], null]);
+      // The oldest, not on the first page, read by itself as 待我处理 opens it.
+      expect(store.inspectLibraryMaterial(added[0]!.materialId)).toEqual(second.materials[0]);
+      expect(await refusal(() => store.inspectLibraryMaterial(randomUUID()))).toBe('LIBRARY_MATERIAL_NOT_FOUND:资料库里没有这份资料。');
+      expect(await refusal(() => store.inspectLibraryMaterials({ recordedAt: 'yesterday', materialId: 'first' })))
+        .toBe('LIBRARY_MATERIAL_CURSOR_INVALID:资料库列表位置无效。');
+
+      // Twelve decisions on one item: the card counts them all and names the latest ten.
+      const material = added[0]!.materialId;
+      const decisions = MAX_LIBRARY_MATERIAL_DECISIONS_SHOWN + 2;
+      let now = added[0]!;
+      for (let index = 0; index < decisions; index += 1) {
+        const attribution = index % 2 === 0 ? { scope: 'book' as const, bookId: bookA } : { scope: 'house' as const };
+        now = store.decideLibraryMaterial({ materialId: material, expectedDecisions: index + 2, decision: { kind: 'attribution', attribution } });
+      }
+      expect([now.decisionCount, now.decisions.map((entry) => entry.ordinal)])
+        .toEqual([decisions + 2, Array.from({ length: MAX_LIBRARY_MATERIAL_DECISIONS_SHOWN }, (_, index) => decisions + 2 - MAX_LIBRARY_MATERIAL_DECISIONS_SHOWN + index + 1)]);
+      now = store.decideLibraryMaterial({ materialId: material, expectedDecisions: now.decisionCount, decision: { kind: 'eligibility', choice: 'excluded', reason: null } });
+      for (let index = 0; index < decisions; index += 1) {
+        now = store.decideLibraryMaterial({ materialId: material, expectedDecisions: now.decisionCount,
+          decision: { kind: 'attribution', attribution: index % 2 === 0 ? { scope: 'book', bookId: bookA } : { scope: 'house' } } });
+      }
+      // The old eligibility has left the displayed page but still explains why attribution reset it.
+      expect([now.decisionCount, now.eligibility, now.eligibilityReset, now.decisions.length]).toEqual([decisions * 2 + 3, null, true, MAX_LIBRARY_MATERIAL_DECISIONS_SHOWN]);
+      store.markCleanShutdown();
+    } finally {
+      store.close();
+    }
+  }, 300_000);
+
+  it('removes at open what an interrupted 放入资料库 left beside the kept originals, and keeps every original on record', async () => {
+    const first = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+    let digest: string;
+    try {
+      const preview = await first.previewLibraryMaterial(file('留存.txt', 'AI7 资料库留存的一份资料。'));
+      digest = preview.source.sha256;
+      await first.addLibraryMaterial({ previewId: preview.previewId, title: '留存', kind: 'document' });
+      first.markCleanShutdown();
+    } finally {
+      first.close();
+    }
+    // A copy written aside and an original whose arrival was never recorded, as a service stopped mid-way leaves them.
+    const directory = join(roots.dataRoot, LIBRARY_OBJECT_DIRECTORY, 'sha256', digest.slice(0, 2));
+    writeFileSync(join(directory, `.partial-${randomUUID()}`), 'half a copy');
+    const orphan = 'e'.repeat(64);
+    mkdirSync(join(roots.dataRoot, LIBRARY_OBJECT_DIRECTORY, 'sha256', orphan.slice(0, 2)), { recursive: true });
+    writeFileSync(join(roots.dataRoot, LIBRARY_OBJECT_DIRECTORY, 'sha256', orphan.slice(0, 2), `${orphan}.pdf`), 'never recorded');
+    expect(keptObjects()).toHaveLength(3);
+    const reopened = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+    try {
+      expect(keptObjects()).toEqual([`${digest}.txt`]);
+      expect(only(reopened.inspectLibraryMaterials(null)).title).toBe('留存');
+      reopened.markCleanShutdown();
+    } finally {
+      reopened.close();
+    }
+  }, 120_000);
+
+});
