@@ -38,7 +38,11 @@ Wave 23 integrated **0.5.0 Beta** under [#1279](https://github.com/zhouy1017/ai7
 
 On 2026-12-14 the Owner's one-time decision brought candidate `c5b698584340aa5aaf6b66b0d4b5159ac510fdaa` (build 1321) unchanged to `dev` via #1754 (build 494) and separately to `main@7adc61b30cb7ca305d3c2e5d9e3d1cc3ef8949bb` via [PR #1830](https://github.com/zhouy1017/ai7-harness/pull/1830) (build 21). All three share tree `60682e3b3b847993b27e680010f538fbeb86c36e`. Their histories, build identities and verification evidence remain distinct. This is the editor trial and development baseline. There was no version tag or GitHub Release. The exception ended with those integrations. The historical branch name `codex/integration-0.8.0` did not reserve a future version.
 
-[#1767](https://github.com/zhouy1017/ai7-harness/issues/1767) records the candidate's offline pass (`20261213-062418`, checks, units, build, 15 desktop Journeys and three service groups). Both #1754 hosted Gate attempts (`49224201667`, `49224668026`) failed at startup for an undetermined reason. Neither produced a product verdict. Trial use and offline checks do not establish a hosted pass, live model quality, unified recording or acceptance of a release batch.
+[#1767](https://github.com/zhouy1017/ai7-harness/issues/1767) records the candidate's offline pass (`20261213-062418`, checks, units, build, 15 desktop Journeys and three service groups).
+
+Four hosted PR Gate runs for candidate `c5b698584` ended in `startup_failure` with zero jobs each ([49076446889](https://github.com/zhouy1017/ai7-harness/actions/runs/49076446889), [49078137569](https://github.com/zhouy1017/ai7-harness/actions/runs/49078137569), [49224201667](https://github.com/zhouy1017/ai7-harness/actions/runs/49224201667), [49224668026](https://github.com/zhouy1017/ai7-harness/actions/runs/49224668026)). Each run's annotation identifies [GitHub's default restriction on `pull_request_target` in public repositories](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution). The API returned no linked PR for any of the four, so the evidence is attributed to the candidate SHA. None produced a product verdict.
+
+Verification of the integrated `dev` commit requires its own completed Gate results at `80e21ec69`. Neither the candidate's offline pass nor editor trials establish that result, live model quality, unified recording or acceptance of a release batch.
 
 ### Earlier integrations
 
