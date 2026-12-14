@@ -8,6 +8,8 @@ status: accepted
 
 # Adopt a local verification ladder with CI as the delivery gate
 
+> [ADR 0111](0111-adopt-four-layers-of-verification-after-gate-0-evidence.md) changes local completion, selection and test replacement at the [Gate 0 switch](../agents/ci-test-boundaries.md#gate-0-cutover). The L0–L4 labels below identify commands in the original ladder. They do not name the new four layers. Existing controls govern until then.
+
 On 2026-09-04 the Owner reviewed the development test process and found it inverted: the only automated surface was the fourteen-minute Hosted E2E Functional Gate, local runs discarded every error detail, and the Gate had become the debugger (43 of the last 100 runs failed, one branch ran it 22 times, and five consecutive Issues added diagnostic markers for one intermittent Windows-only J-02 failure without a root cause). This decision amends [ADR 0027](./0027-concentrate-ci-on-e2e-functionality.md)'s engineering-rigor trade-off for local development, amends [ADR 0049](./0049-bound-hosted-actions-consumption-inside-the-e2e-gate.md)'s local feedback loop and [ADR 0053](./0053-preserve-local-first-development-through-a-bounded-ci-degraded-mode.md)'s Local diagnostic clause, and leaves the Gate itself unchanged as the per-Ready-pull-request delivery gate.
 
 ## Decision
@@ -36,7 +38,7 @@ On the developer host, `e2e:debug` and `e2e:repeat` may emit complete errors, st
 
 ### Ready precondition and red-Gate handling
 
-A product pull request records `Local Verification Ladder` in its Change closure with the exact head, host, and the outcome of every existing layer before the responsible integration role releases the candidate under [Orca dispatch](../agents/orca-dispatch.md). A missing attestation blocks Ready.
+Record exact head, host, outcomes and disclosed skips for the checks required by [CI and test boundaries](../agents/ci-test-boundaries.md) and the active dispatch. [Orca dispatch](../agents/orca-dispatch.md) owns Ready decisions.
 
 A red Gate returns the pull request to Draft. The change is reproduced locally with `e2e:debug` and `e2e:repeat`. When a failure does not reproduce locally, the next step is reproduction in a CI-parity environment (a Windows Server 2025 virtual machine or sandbox, or a resource-constrained local run), not another diagnostic-marker Issue; marker-only changes are the last resort after that. Only a clearly external runner, network, or infrastructure transient may be rerun once without a code change, as before.
 

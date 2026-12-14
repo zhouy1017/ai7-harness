@@ -49,6 +49,21 @@ async function roundTrip(renderer, waitFor, check, name) {
   await waitFor(renderer, `document.querySelector('[data-screen="editor"] [data-testid="manuscript-editor"] > [data-block-id]') !== null`, `${name}-manuscript`);
 }
 
+/**
+ * What was wrong with the second return, as the words of its check label, or `null` when nothing was (Issue #1843). The
+ * paragraph is on screen, the caret is on it and it is within two pixels of where it was; `no-creep` is that last one failing
+ * alone. Every word is written here and no value read from the page is in one, so the hosted Gate may print the label.
+ */
+function secondReturnFailure(blockId, back, again) {
+  if (again === null || again === undefined) return 'again-unread';
+  const near = Math.abs(again.top - back.top) <= 2;
+  if (again.shows && again.caretBlockId === blockId && near) return null;
+  const screen = again.shows ? '' : '-off-screen';
+  const caret = again.caretBlockId === blockId ? '' : '-caret-elsewhere';
+  const top = !Number.isFinite(again.top) || !Number.isFinite(back.top) ? '-top-unreadable' : near ? '' : '-moved';
+  return screen === '' && caret === '' && top === '-moved' ? 'no-creep' : `again${screen}${caret}${top}`;
+}
+
 export async function readingPlaceSurvivesOverview(renderer, waitFor, check, name) {
   await waitFor(renderer, rested(null), `${name}-ready`);
   // The wheel, a notch at a time, until the caret's paragraph has left the pane: what the editor reads is no longer the caret.
@@ -62,26 +77,23 @@ export async function readingPlaceSurvivesOverview(renderer, waitFor, check, nam
   }
   await waitFor(renderer, rested(null), `${name}-read`);
   const read = await renderer.evaluate(place());
-  console.log(`READING_PLACE/${name}/read/${JSON.stringify(read)}`);
   check(read !== null && typeof read.blockId === 'string' && read.shows && read.scrollTop >= read.height && !read.caretShows && read.caretBlockId !== read.blockId, `${name}-caret-out-of-sight`, read);
 
   await roundTrip(renderer, waitFor, check, `${name}-first`);
   await waitFor(renderer, rested(read.blockId), `${name}-arrived`);
   const back = await renderer.evaluate(place(read.blockId));
-  console.log(`READING_PLACE/${name}/back/${JSON.stringify(back)}`);
   check(back !== null && back.blockId === read.blockId && back.shows && back.scrollTop > 0 && back.caretBlockId === read.blockId, `${name}-paragraph-on-screen`, { read, back });
   // The Issue saw the same wrong place two frames and one second after the return: read it again a second on.
   await waitFor(renderer, `new Promise((resolve) => setTimeout(() => resolve(true), 1000))`, `${name}-a-second-on`);
   const later = await renderer.evaluate(place(read.blockId));
-  console.log(`READING_PLACE/${name}/later/${JSON.stringify(later)}`);
   check(later !== null && later.shows && later.scrollTop === back.scrollTop, `${name}-paragraph-stays`, { back, later });
 
   // Untouched, a second round trip opens on the same paragraph at the same place: the remembered position does not creep.
   await roundTrip(renderer, waitFor, check, `${name}-second`);
   await waitFor(renderer, rested(read.blockId), `${name}-arrived-again`);
   const again = await renderer.evaluate(place(read.blockId));
-  console.log(`READING_PLACE/${name}/again/${JSON.stringify(again)}`);
-  check(again !== null && again.shows && again.caretBlockId === read.blockId && Math.abs(again.top - back.top) <= 2, `${name}-no-creep`, { back, again });
+  const wrong = secondReturnFailure(read.blockId, back, again);
+  check(wrong === null, `${name}-${wrong ?? 'no-creep'}`, { back, again });
 }
 
 /** F1 and 返回 (Alt+←; ⌘[ on macOS) as real key presses. */

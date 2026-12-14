@@ -6,6 +6,8 @@ status: accepted
 
 # Concentrate engineering verification on E2E functionality
 
+> [ADR 0111](0111-adopt-four-layers-of-verification-after-gate-0-evidence.md) amends the complete-Journey restriction and CI exclusions only at the [verified switch](../agents/ci-test-boundaries.md#gate-0-cutover). Static checks, fast contracts and shorter real desktop paths then run inside this Gate. The separate acceptance of actual release files creates no hosted gate. Existing controls apply until then.
+
 The Owner-accepted [Source Checkout Buildability Contract](../agents/source-checkout-buildability.md) is part of the current `dev` design baseline. It defines setup inside the one applicable product journey and grants no implementation, release, or `main`-promotion authority by itself.
 
 The owner accepts lower engineering rigor in exchange for faster design and delivery. AI7 therefore keeps one logical automated verification surface, executed on both supported product platforms: one provider-free E2E Functional Gate covering complete supported user journeys and regressions for observed user-visible bugs. Windows and macOS run the same supported journey IDs; any failure fails the logical gate. Platform-native setup and launch mechanics may differ inside it, but supported function, domain meaning, authority transitions, data outcomes, and user-visible results may not.
