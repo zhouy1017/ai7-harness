@@ -14,7 +14,7 @@ status: accepted
 
 ## Retained verification boundaries
 
-- Before cutover the PR lane runs the Windows `GATE_JOURNEYS` subset and each candidate and final run covers all admitted Journeys on Windows. Afterwards use [the trigger table](../agents/ci-test-boundaries.md#four-layer-triggers). Each result names its occurrence and tree. A local or short result never proves a full Gate.
+- Before cutover the configured Windows PR subset is `GATE_JOURNEYS`. While the PR event is blocked, the [trusted exact-PR full run](../agents/ci-test-boundaries.md#pr-startup-and-trusted-full-verification) remains available subject to its admission and result checks. Candidate and final runs cover all admitted Journeys on Windows. Afterwards use [the trigger table](../agents/ci-test-boundaries.md#four-layer-triggers). Each result names its occurrence and tree. A local or short result never proves a full Gate.
 - A failed or conflicting candidate remains unintegrated, with payload-safe attribution to its platform and Journey. A failure is not relabeled green; a clearly external transient follows the existing single rerun allowance.
 - CI receives no Provider credentials and calls no LLM. Public-test-material, network denial, diagnostics and scenario admission rules remain unchanged.
 - The queue grants no release or `main` authorization and is not an Actions-usage instrument. No unit, lint, type-check, coverage, packaging or release gate is created.

@@ -38,8 +38,8 @@ The two expensive Journeys are also the two unreliable ones. [`PROGRESS.md`](../
 
 The hosted surface becomes two workflows over one unchanged admitted Journey set:
 
-- **`E2E Functional Gate`** (`.github/workflows/e2e.yml`) stays bound to the pull request on the same `opened`, `reopened`, `ready_for_review`, and `synchronize` triggers behind the same complete-pull-request-diff router. It now runs **Windows Server 2025 only**, and only the **bounded pull-request Journey set** J-08 → J-12 → J-15 → J-03 → J-04, through `pnpm run e2e:gate`. Its budget is three minutes.
-- **`E2E Nightly Full Gate`** (`.github/workflows/e2e-nightly.yml`) runs on a daily `schedule` at 19:00 UTC and on `workflow_dispatch`, on **Windows and macOS**, over **every admitted Journey** through `pnpm run e2e:all`.
+- **`E2E Functional Gate`** (`.github/workflows/e2e.yml`) defines the Windows Server 2025 bounded set J-08 → J-12 → J-15 → J-03 → J-04, through `pnpm run e2e:gate`. The design target is three minutes. The configured PR event is currently blocked before jobs start. See the [trusted exact-PR full run](../agents/ci-test-boundaries.md#pr-startup-and-trusted-full-verification) for the pre-cutover procedure.
+- **`E2E Nightly Full Gate`** (`.github/workflows/e2e-nightly.yml`) runs every admitted Journey through `pnpm run e2e:all` on Windows. The queue owns the daily 19:00 UTC schedule. Manual dispatch remains available.
 
 `ADMITTED_JOURNEYS` does not change. `GATE_JOURNEYS` in `e2e/controller.mjs` is a subset of it, never a second admission list: a Journey enters the pull-request set only after it is admitted, and admission still requires an explicit Owner routing decision.
 
@@ -47,7 +47,7 @@ The hosted surface becomes two workflows over one unchanged admitted Journey set
 
 The pull-request occurrence answers a narrower question than before, and its name must not outrun it. It is evidence that the production-shaped subject still builds, launches, and completes five supported Journeys on Windows. Because every member launches the same subject through the same renderer, Electron main, service, composed Harness runtime, and private IPC, a broken build, launch, data root, IPC, service, or authority boundary still fails the pull request. It is **not** evidence about manuscript import or reimport, about anything only J-01 or J-02 reaches, or about macOS.
 
-The nightly occurrence is the full Gate: every then-current executable admitted Journey on both platforms. It is the successor to what the paired pull-request Gate proved, moved from once per change to once per day.
+A complete nightly result covers every then-current executable admitted Journey on Windows under ADR 0097.
 
 A pull-request pass is never reported as a full or paired-platform Gate. `run-gate.mjs` emits `GATE_COMPLETION/…` markers, distinct from `run-all.mjs`'s `LOCAL_COMPLETION/…`, so the two cannot be confused in a log or a Change closure.
 
@@ -57,7 +57,7 @@ Before the Gate 0 switch, coverage follows these surfaces.
 
 - The [applicable local ladder](../agents/ci-test-boundaries.md#where-the-ladder-runs) covers affected paths under the current dispatch and guest rules.
 - The **nightly** runs every currently admitted Journey on Windows under ADR 0097.
-- The responsible integration role under Orca dispatch may dispatch the nightly workflow against an exact ref before integrating a change that touches manuscript import, reimport, the J-01 or J-02 runners, or the renderer, service, or domain paths they alone reach. `workflow_dispatch` exists for that judgment and for re-running a red nightly; it is not a per-pull-request step and does not become one.
+- The responsible integration role under Orca dispatch may dispatch the nightly workflow against an exact ref before integrating a change that touches manuscript import, reimport, the J-01 or J-02 runners, or the renderer, service, or domain paths they alone reach. Ref-only dispatches also support rerunning a failed nightly. Only a successful PR-bound dispatch with verified publication can supply the required PR status through this workflow.
 
 ### 4 · A red nightly
 
