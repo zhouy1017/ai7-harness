@@ -16,7 +16,7 @@ The Owner approved the four-layer verification design and its order on 2026-12-1
 - **Separate records.** Record a rule's approval, the framework correctly rejecting a known-bad sample, the product defect being repaired, and a release as four different facts. None implies another.
 - **Control failure after the cutover.** Pause the affected business dispatch, merges and distribution. Restore a trusted control version and the affected full assertions under CI and test boundaries, revalidate, and record the recovery in #1831. The earlier pipeline is not a route for continuing business work.
 
-This order is itself an Owner instruction, so a delegated Commander dispatch cannot waive it; only a later Owner instruction that names it can. The alternating assignment in #1831 applies to that round and changes no default below.
+This order is itself an Owner instruction, so a delegated Commander dispatch cannot waive it. Alternating Claude and Codex assignment applies throughout the BC redesign implementation, from Gate 0 through its waves, and changes no repository default below.
 
 ## 1. Choose the outcome and dispatch mode
 
@@ -71,7 +71,8 @@ Each step has its own condition. Passing one does not grant the next:
 | Issue work-ready | Complete brief and landed dependencies; for business work, the Gate 0 exit | Predecessor records; #1831 | Commander, or the Owner in manual dispatch |
 | PR Ready | Checks selected before hosted verification completed at the committed head, with the closure filled in | The writer's local runs; guest runs through the host runner | Assigned writer, unless the dispatch reserves it; #1831 slices stay Draft until the Commander accepts them |
 | Merge | Required hosted results for the current head/base and, where the table asks for it, the actual merged tree | Trusted hosted control, never a candidate's own claim | Session merge owner, serially |
-| Package, tag, release, `main` | [Releasing](../development/releasing.md) conditions | Release verification | Separate exact Owner authorization |
+| Nightly package | The final `dev` tip passed the Full Gate; the packages are built from that same source in the same run ([ADR 0093](../adr/0093-automate-nightly-packages-and-windows-version-tag-releases.md)) | Trusted nightly workflow | Automatic under ADR 0093's standing scope; no request per night, and no authority to tag, release or promote |
+| Protection change, two-parent `dev`/`main` convergence, tag, release, `main` promotion | [Releasing](../development/releasing.md) and [development lines](development-lines.md) conditions for that action | The verification those owners name | A separate exact Owner authorization for each action; one never covers another |
 
 Ready lets the nightly queue test and merge a PR, so mark it only when that is intended. A check that never started, was cancelled, failed to start or ran on an older head/base has no result and is not a pass.
 
