@@ -32,11 +32,26 @@ All four implemented protocol families support text, streaming and function tool
 | structuredOutput | supported | unsupported | unsupported | unsupported |
 | reasoningControl | supported | supported | supported | supported |
 | reasoningContinuation | supported | supported | supported | supported |
-| providerTools | unsupported | unsupported | unsupported | unsupported |
+| providerTools | supported | supported | supported | supported |
 
 ### Transport bounds (#1599)
 
 A model request is bounded by what it is waiting for, never by how long its answer is. The three bounds are the `transport` record of [`config/runtime-execution-defaults.json`](../../config/runtime-execution-defaults.json), the same for every route and model: `firstByteSeconds` (600) from the send to the first byte of the answer body, `idleSeconds` (90) of silence between received bytes after that, and `totalCeilingSeconds` (3600) as a far larger safety net; `connectionTestSeconds` (60) is the one bound of a model connection test. A streamed answer (the dialogue stream) keeps its request alive for as long as bytes keep arriving, reasoning frames and keep-alive comments included. A whole-answer request (every Review, analysis and writing unit) is not streamed and has no byte before its answer is finished: `firstByteSeconds` is the longest generation tolerated, and a unit whose answer takes minutes, such as a dense chapter at a high reasoning effort, settles inside it. A request that reaches a bound after it was sent is an unknown outcome and is never resent on its own.
+
+## Native web tools
+
+The search and page-reading tools a provider runs itself, under [ADR 0110](../adr/0110-use-the-model-s-own-web-search-and-page-reading-first.md). Search and reading are declared apart, for one route and exact model ids. Any other model or route, every OpenCode gateway route among them, counts as having neither. A declaration activates nothing. The adapter can send these tools and read their results (`providerTools` above), and it does so only for a request whose transmission ticket admits them. No policy issues such a ticket yet, so current Runs keep the search path described under [Search backends](#search-backends) until a production policy successor admits these tools.
+
+| Route | Tool | Definition | Models | Beside AI7 function tools | Evidence |
+| --- | --- | --- | --- | --- | --- |
+| `anthropic-claude` | search | `{"type":"web_search_20250305","name":"web_search"}` | `claude-mythos-5-2`, `claude-mythos-5-1`, `claude-mythos-5`, `claude-mythos-preview`, `claude-fable-5-2`, `claude-fable-5-1`, `claude-fable-5`, `claude-opus-5-5`, `claude-opus-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-opus-4-6`, `claude-opus-4-5-20251101`, `claude-sonnet-5-5`, `claude-sonnet-5`, `claude-sonnet-4-6`, `claude-haiku-5-5`, `claude-haiku-4-5`, `claude-haiku-4-5-20251001` | in the same request | documented 2026-12-12, not tested live |
+| `anthropic-claude` | read | `{"type":"web_fetch_20250910","name":"web_fetch"}` | `claude-mythos-5-2`, `claude-mythos-5-1`, `claude-mythos-5`, `claude-mythos-preview`, `claude-fable-5-2`, `claude-fable-5-1`, `claude-fable-5`, `claude-opus-5-5`, `claude-opus-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-opus-4-6`, `claude-opus-4-5-20251101`, `claude-sonnet-5-5`, `claude-sonnet-5`, `claude-sonnet-4-6`, `claude-haiku-5-5`, `claude-haiku-4-5`, `claude-haiku-4-5-20251001` | in the same request | documented 2026-12-12, not tested live |
+| `deepseek-open-platform` | search | `{"type":"deepseek_web_search"}` | `deepseek-flash` | in its own request | documented 2026-12-12, not tested live |
+| `deepseek-open-platform` | read | `{"type":"deepseek_read_url"}` | `deepseek-flash` | in its own request | documented 2026-12-12, not tested live |
+| `google-gemini` | search | `{"google_search":{}}` | `gemini-4-carbon`, `gemini-4-argon`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, `gemini-3.1-flash-lite`, `gemini-3-flash-preview` | in the same request | documented 2026-12-12, not tested live |
+| `google-gemini` | read | `{"url_context":{}}` | `gemini-4-carbon`, `gemini-4-argon`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, `gemini-3.1-flash-lite`, `gemini-3-flash-preview` | in the same request | documented 2026-12-12, not tested live |
+| `openai-platform` | search | `{"type":"web_search"}` | `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna` | in the same request | documented 2026-12-12, not tested live |
+| `openai-platform` | read | none declared | | | |
 
 ## 阿里云百炼 Qwen
 
@@ -101,33 +116,40 @@ Open:
 | DSH attribution headers | not sent — `unverified` |
 | OpenCode session header | not sent — `unverified` |
 | Per-turn output cap | 32,768 |
-| Reasoning control / suggestions | `anthropic-messages` / `low`, `medium`, `high`, `xhigh`, `max` |
+| Reasoning encoding / route hints | `anthropic-messages` / `low`, `medium`, `high`, `xhigh`, `max` |
 | Reasoning protocol source | https://platform.claude.com/docs/en/build-with-claude/effort, read 2026-11-14 |
 
 The shape requires a per-turn output cap; the route declares the same 32,768 as the OpenCode Go `/messages` route for the same reason — headroom above the largest unit output observed (24,225 tokens), one turn only — and below every listed model's output limit.
 
 | Model id | Display name | Context | Tool calling | Web search tool |
 | --- | --- | --- | --- | --- |
+| `claude-opus-5-5` | Claude Opus 5.5 | none | `none` | `provider-tool` |
+| `claude-sonnet-5-5` | Claude Sonnet 5.5 | none | `none` | `provider-tool` |
 | `claude-opus-5` | Claude Opus 5 | 1,000,000 | `none` | `provider-tool` |
 | `claude-fable-5-1` | Claude Fable 5.1 | 1,000,000 | `none` | `provider-tool` |
 | `claude-sonnet-5` | Claude Sonnet 5 | 1,000,000 | `none` | `provider-tool` |
 | `claude-haiku-4-5` | Claude Haiku 4.5 | 200,000 | `none` | `provider-tool` |
 
-Dispositions (`anthropic-messages`): text supported for `claude-opus-5`, `claude-fable-5-1`, `claude-sonnet-5`, `claude-haiku-4-5`; stream supported for `claude-opus-5`, `claude-fable-5-1`, `claude-sonnet-5`, `claude-haiku-4-5`; functionTools supported for `claude-opus-5`, `claude-fable-5-1`, `claude-sonnet-5`, `claude-haiku-4-5`.
+Dispositions (`anthropic-messages`): text supported for `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-opus-5`, `claude-fable-5-1`, `claude-sonnet-5`, `claude-haiku-4-5`; stream supported for `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-opus-5`, `claude-fable-5-1`, `claude-sonnet-5`, `claude-haiku-4-5`; functionTools supported for `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-opus-5`, `claude-fable-5-1`, `claude-sonnet-5`, `claude-haiku-4-5`.
 
-Inert: 0 of 4 (no declared answer channel). Established:
+Inert: 2 of 6 (no declared answer channel). Established:
 
 - every model · `requestShape: anthropic-messages` — `vendor-documentation`, Claude Platform documentation, platform.claude.com (docs.claude.com redirects there) — Messages API, models overview, read 2026-09-10
-- every model · `answerChannel: content-text-blocks` — `vendor-documentation`, https://platform.claude.com/docs/en/about-claude/models/overview ; https://platform.claude.com/docs/en/models/opus-5/overview ; https://platform.claude.com/docs/en/models/sonnet-5/overview ; https://platform.claude.com/docs/en/models/haiku-4-5/overview ; https://platform.claude.com/docs/en/build-with-claude/working-with-messages, read 2026-10-31
 - every model · `webSearchTool: provider-tool` — `vendor-documentation`, Claude Platform documentation, web search tool, platform.claude.com, read 2026-09-10
+- `claude-opus-5-5`, `claude-sonnet-5-5` · reasoning control anthropic-messages; documented choices low, medium, high, xhigh, max — https://platform.claude.com/docs/en/build-with-claude/effort#recommended-effort-levels, read 2026-11-24
+- `claude-opus-5`, `claude-fable-5-1`, `claude-sonnet-5`, `claude-haiku-4-5` · `answerChannel: content-text-blocks` — `vendor-documentation`, https://platform.claude.com/docs/en/about-claude/models/overview ; https://platform.claude.com/docs/en/models/opus-5/overview ; https://platform.claude.com/docs/en/models/sonnet-5/overview ; https://platform.claude.com/docs/en/models/haiku-4-5/overview ; https://platform.claude.com/docs/en/build-with-claude/working-with-messages, read 2026-10-31
 - `claude-opus-5`, `claude-fable-5-1`, `claude-sonnet-5` · context 1,000,000 — `vendor-documentation`, Claude Platform documentation, platform.claude.com (docs.claude.com redirects there) — Messages API, models overview, read 2026-09-10
 - `claude-haiku-4-5` · context 200,000 — `vendor-documentation`, Claude Platform documentation, platform.claude.com (docs.claude.com redirects there) — Messages API, models overview, read 2026-09-10
+- `claude-opus-5-5`: Listed by the test account's model discovery on 2026-11-24 (ADR 0108). The documented levels are the fallback when the account reports no usable effort list.
+- `claude-sonnet-5-5`: Listed by the test account's model discovery on 2026-11-24 (ADR 0108). The documented levels are the fallback when the account reports no usable effort list.
 
 Readings:
 
 - `claude-platform-docs` — `vendor-documentation`, Claude Platform documentation, platform.claude.com (docs.claude.com redirects there) — Messages API, models overview, read 2026-09-10. Endpoint `https://api.anthropic.com/v1/messages`, `x-api-key` with `anthropic-version: 2023-06-01`; models `claude-opus-5`, `claude-fable-5-1`, `claude-sonnet-5` (1M context / 128K output) and `claude-haiku-4-5` (200K / 64K) (ADR 0080 §3).
 - `claude-web-search-tool` — `vendor-documentation`, Claude Platform documentation, web search tool, platform.claude.com, read 2026-09-10. A server-side tool executed on Anthropic's infrastructure: `web_search_20250305`, `web_search_20260209`, `web_search_20260318`, $10 per 1,000 searches; the page names no per-model support list and no model restriction, so the tool is read as route-wide, every model on the route (ADR 0080 §3).
 - `claude-text-answer-docs` — `vendor-documentation`, https://platform.claude.com/docs/en/about-claude/models/overview ; https://platform.claude.com/docs/en/models/opus-5/overview ; https://platform.claude.com/docs/en/models/sonnet-5/overview ; https://platform.claude.com/docs/en/models/haiku-4-5/overview ; https://platform.claude.com/docs/en/build-with-claude/working-with-messages, read 2026-10-31. The overview says all current models (Claude Fable 5.1 among them, `claude-fable-5-1`) support text output; the Claude Opus 5 (`claude-opus-5`), Claude Sonnet 5 (`claude-sonnet-5`) and Claude Haiku 4.5 (alias `claude-haiku-4-5` of `claude-haiku-4-5-20251001`) pages each state Input → output `Text and images → text`. The Messages guide lists all four as supported models and shows the answer as `content: [{"type": "text", "text": ...}]` with `usage.input_tokens`/`output_tokens`. No page read says whether `output_tokens` includes thinking, so usage attribution stays undeclared. Claude Opus 5, Sonnet 5 and Haiku 4.5 are marked legacy; the Haiku 4.5 page states retirement not sooner than 2026-10-15 and status Active (legacy). Documentation is not per-account availability or live proof.
+- `claude-native-search` — `vendor-documentation`, https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool ; https://platform.claude.com/docs/en/agents-and-tools/tool-use/server-tools ; https://platform.claude.com/docs/en/build-with-claude/structured-outputs, read 2026-12-12. The page lists its supported models by id and three tool versions. `web_search_20250305` is the basic one: it runs no code, and the examples send no beta header. Server and client tools may be declared in one request; when Claude calls both in one group, the API answers `tool_use` first and runs the search in the next request. Search citations are always on, and citations are refused with `output_config.format`. A failed search is an HTTP 200 whose `web_search_tool_result` holds an error object; `pause_turn` continues a long turn. $10 per 1,000 searches plus tokens. `claude-haiku-4-5` is the alias of the listed dated id.
+- `claude-native-read` — `vendor-documentation`, https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-fetch-tool ; https://platform.claude.com/docs/en/agents-and-tools/tool-use/server-tools, read 2026-12-12. The same supported models. `web_fetch_20250910` is the basic version. It reads only addresses already in the conversation (a user message, a client tool result, or an earlier search or fetch result), each at most 250 characters, and renders no JavaScript. It returns the page text, and a failure is an HTTP 200 with `web_fetch_tool_result_error`. No charge beyond tokens. Search and fetch may be enabled in one request. Structured output beside it is not stated.
 
 Open:
 
@@ -200,7 +222,7 @@ Open:
 | DSH attribution headers | sent — `frozen-request-baseline`, since adapter revision 1 |
 | OpenCode session header | not sent — `frozen-request-baseline`, since adapter revision 1 |
 | Per-turn output cap | none |
-| Reasoning control / suggestions | `deepseek-thinking` / `low`, `high`, `max` |
+| Reasoning encoding / route hints | `deepseek-thinking` / `low`, `high`, `max` |
 | Reasoning protocol source | https://api-docs.deepseek.com/guides/thinking_mode/, read 2026-11-14 |
 
 The production connection's route, unchanged: the one route that sends the DSH attribution headers and reads a 429 as a retryable rate limit. Chat completions names no output cap, so the route sends no such field.
@@ -208,7 +230,7 @@ The production connection's route, unchanged: the one route that sends the DSH a
 | Model id | Display name | Context | Tool calling | Web search tool |
 | --- | --- | --- | --- | --- |
 | `deepseek-v4-pro` | DeepSeek V4 Pro High | 1,000,000 | `function` | `none` |
-| `deepseek-flash` | DeepSeek V4.1 Flash | 1,000,000 | `none` | `none` |
+| `deepseek-flash` | DeepSeek V4.1 Flash | 1,000,000 | `none` | `provider-tool` |
 
 Dispositions (`openai-chat-completions`): text supported for `deepseek-v4-pro`, `deepseek-flash`; stream supported for `deepseek-v4-pro`, `deepseek-flash`; functionTools supported for `deepseek-v4-pro`, `deepseek-flash`.
 
@@ -218,12 +240,14 @@ Inert: 0 of 2 (no declared answer channel). Established:
 - `deepseek-v4-pro` · `reasoningControl: deepseek-thinking` — `frozen-request-baseline`, since adapter revision 1
 - `deepseek-v4-pro` · `answerChannel: message-content-string` — `frozen-request-baseline`, since adapter revision 1
 - `deepseek-v4-pro` · `toolCalling: function` — `vendor-documentation`, DeepSeek official Tool Calls guide, api-docs.deepseek.com/guides/tool_calls, read 2026-09-11
-- every model · `webSearchTool: none` — `vendor-documentation`, DeepSeek official — Tool Calls guide, Chat Completions reference, Responses API guide (api-docs.deepseek.com), read 2026-09-10
+- `deepseek-v4-pro` · `webSearchTool: none` — `vendor-documentation`, DeepSeek official — Tool Calls guide, Chat Completions reference, Responses API guide (api-docs.deepseek.com), read 2026-09-10
 - every model · context 1,000,000 — `vendor-documentation`, DeepSeek official API documentation, models and pricing pages (api-docs.deepseek.com), as ADR 0080 §3 records them, read 2026-09-10
+- every model · reasoning control deepseek-thinking; documented choices low, high, max — https://api-docs.deepseek.com/guides/thinking_mode/, read 2026-11-14
 - `deepseek-v4-pro` · pre-114 selected-role effective effort high; retained during upgrade only
 - `deepseek-flash` · `requestShape: openai-chat-completions` — `vendor-documentation`, DeepSeek official API documentation, models and pricing pages (api-docs.deepseek.com), as ADR 0080 §3 records them, read 2026-09-10
 - `deepseek-flash` · `answerChannel: message-content-string` — `vendor-documentation`, DeepSeek official Create Chat Completion reference, api-docs.deepseek.com/api/create-chat-completion, read 2026-10-15
 - `deepseek-flash` · `reasoningChannel: message-reasoning-content` — `vendor-documentation`, DeepSeek official Create Chat Completion reference, api-docs.deepseek.com/api/create-chat-completion, read 2026-10-15
+- `deepseek-flash` · `webSearchTool: provider-tool` — `vendor-documentation`, https://api-docs.deepseek.com/guides/web_tools/, read 2026-12-12
 - `deepseek-v4-pro`: The production model. Its request side is exactly what adapter revision 1 has always sent; its response side has never been observed, so every other read-side capability is absent. By the vendor's notice, from 12:00 Beijing time on 2026-09-14 requests for this id are routed to V4.1 Flash (ADR 0080 §3); the id is not moved here (ADR 0080 §5.3).
 - `deepseek-flash`: The vendor's current id for V4.1 Flash, named by Provider Processing v19's ordinary-production binding for the DeepSeek 开放平台（官方） route (Issue #811). Answer and reasoning channels are the vendor's documented response contract, which the #811 ordinary-production observation of 2026-10-15 (one baseline Task, recorded on the Issue, no ledger line by design) agreed with; it sends no unverified format, reasoning-control or tool parameters.
 
@@ -233,6 +257,7 @@ Readings:
 - `tool-calls-guide` — `vendor-documentation`, DeepSeek official Tool Calls guide, api-docs.deepseek.com/guides/tool_calls, read 2026-09-11. Documents function tools with `strict` JSON-schema parameters and states "From DeepSeek-V3.2, the API supports tool use in the thinking mode." The `tool_choice` values and the thinking-mode round-trip rules are not on that page and remain for the first live item (ADR 0080 §2).
 - `no-web-search` — `vendor-documentation`, DeepSeek official — Tool Calls guide, Chat Completions reference, Responses API guide (api-docs.deepseek.com), read 2026-09-10. The Tool Calls guide admits only `"type": "function"`, the Chat Completions reference states "Currently, only functions are supported as a tool", and the Responses API guide marks `web_search` `Ignored` (ADR 0080 §3).
 - `chat-completions-reference` — `vendor-documentation`, DeepSeek official Create Chat Completion reference, api-docs.deepseek.com/api/create-chat-completion, read 2026-10-15. Lists `deepseek-flash` and `deepseek-v4-pro` as the request's model ids; the non-streaming response carries the answer as the string `choices[0].message.content` and, in thinking mode (the `thinking` parameter defaults to enabled), the reasoning as the string `choices[0].message.reasoning_content`.
+- `deepseek-native-web` — `vendor-documentation`, https://api-docs.deepseek.com/guides/web_tools/, read 2026-12-12. Server tools on Chat Completions, Messages and Responses for the model `deepseek-flash` only: `{"type": "deepseek_web_search"}` and `{"type": "deepseek_read_url"}`. Any other tool declared beside them is refused with 400, and so is a `response_format` other than `text`. `deepseek_read_url` reads addresses in the last user message only, the first 10 different ones; with thinking enabled and search declared beside it, links are not read separately. Page text is never returned (it stays encrypted in `signature`), and a citation's `cited_text` is the answer's own sentence, not a quotation of the source. A failed call completes with an error entry. Only tokens are billed.
 - `models-and-pricing` — `vendor-documentation`, DeepSeek official API documentation, models and pricing pages (api-docs.deepseek.com), as ADR 0080 §3 records them, read 2026-09-10. Prints `deepseek-flash` (DeepSeek-V4.1-Flash) and `deepseek-v4-pro` (DeepSeek-V4-Pro-0813), each with a 1M context.
 
 Open:
@@ -263,19 +288,27 @@ The endpoint is the models collection: the shape addresses the model in the path
 
 | Model id | Display name | Context | Tool calling | Web search tool |
 | --- | --- | --- | --- | --- |
-| `gemini-3.8-flash` | Gemini 3.8 Flash | 1,048,576 | `none` | `none` |
-| `gemini-3.1-pro-preview` | Gemini 3.1 Pro Preview | 1,048,576 | `none` | `none` |
+| `gemini-3.8-flash` | Gemini 3.8 Flash | 1,048,576 | `none` | `provider-tool` |
+| `gemini-3.1-pro-preview` | Gemini 3.1 Pro Preview | 1,048,576 | `none` | `provider-tool` |
 | `gemini-2.5-pro` | Gemini 2.5 Pro | 1,048,576 | `none` | `none` |
+| `gemini-4-argon` | Gemini 4 Argon | none | `none` | `provider-tool` |
+| `gemini-4-hydrogen` | Gemini 4 Hydrogen | none | `none` | `provider-tool` |
 
-Dispositions (`google-generate-content`): text supported for `gemini-3.8-flash`, `gemini-3.1-pro-preview`, `gemini-2.5-pro`; stream supported for `gemini-3.8-flash`, `gemini-3.1-pro-preview`, `gemini-2.5-pro`; functionTools supported for `gemini-3.8-flash`, `gemini-3.1-pro-preview`, `gemini-2.5-pro`.
+Dispositions (`google-generate-content`): text supported for `gemini-3.8-flash`, `gemini-3.1-pro-preview`, `gemini-2.5-pro`, `gemini-4-argon`, `gemini-4-hydrogen`; stream supported for `gemini-3.8-flash`, `gemini-3.1-pro-preview`, `gemini-2.5-pro`, `gemini-4-argon`, `gemini-4-hydrogen`; functionTools supported for `gemini-3.8-flash`, `gemini-3.1-pro-preview`, `gemini-2.5-pro`, `gemini-4-argon`, `gemini-4-hydrogen`.
 
-Inert: 0 of 3 (no declared answer channel). Established:
+Inert: 2 of 5 (no declared answer channel). Established:
 
-- every model · `requestShape: google-generate-content` — `vendor-documentation`, Gemini API documentation, models, ai.google.dev/gemini-api/docs, read 2026-09-10
-- every model · `answerChannel: candidate-parts-text` — `vendor-documentation`, https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash ; https://ai.google.dev/gemini-api/docs/models/gemini-3.1-pro-preview ; https://ai.google.dev/gemini-api/docs/models/gemini-2.5-pro ; https://ai.google.dev/api/generate-content, read 2026-10-31
-- every model · context 1,048,576 — `vendor-documentation`, Gemini API documentation, models, ai.google.dev/gemini-api/docs, read 2026-09-10
-- `gemini-3.8-flash`, `gemini-3.1-pro-preview` · reasoning control google-generate-content; suggestions low, medium, high — https://ai.google.dev/gemini-api/docs/generate-content/thinking, read 2026-11-14
-- `gemini-2.5-pro` · reasoning control google-thinking-budget; suggestions 128, 1024, 8192, 32768 — https://ai.google.dev/gemini-api/docs/generate-content/thinking, read 2026-11-14
+- `gemini-3.8-flash`, `gemini-3.1-pro-preview`, `gemini-2.5-pro` · `requestShape: google-generate-content` — `vendor-documentation`, Gemini API documentation, models, ai.google.dev/gemini-api/docs, read 2026-09-10
+- `gemini-3.8-flash`, `gemini-3.1-pro-preview`, `gemini-2.5-pro` · `answerChannel: candidate-parts-text` — `vendor-documentation`, https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash ; https://ai.google.dev/gemini-api/docs/models/gemini-3.1-pro-preview ; https://ai.google.dev/gemini-api/docs/models/gemini-2.5-pro ; https://ai.google.dev/api/generate-content, read 2026-10-31
+- `gemini-3.8-flash`, `gemini-3.1-pro-preview`, `gemini-4-argon`, `gemini-4-hydrogen` · `webSearchTool: provider-tool` — `vendor-documentation`, https://aistudio.google.com/docs/google-search?generate-content=true ; https://aistudio.google.com/docs/tool-combination?generate-content=true ; https://aistudio.google.com/docs/structured-output?generate-content=true, read 2026-12-12
+- `gemini-3.8-flash`, `gemini-3.1-pro-preview`, `gemini-2.5-pro` · context 1,048,576 — `vendor-documentation`, Gemini API documentation, models, ai.google.dev/gemini-api/docs, read 2026-09-10
+- `gemini-3.8-flash`, `gemini-3.1-pro-preview` · reasoning control google-generate-content; documented choices low, medium, high — https://ai.google.dev/gemini-api/docs/generate-content/thinking, read 2026-11-14
+- `gemini-2.5-pro` · reasoning control google-thinking-budget; documented choices 128, 1024, 8192, 32768 — https://ai.google.dev/gemini-api/docs/generate-content/thinking, read 2026-11-14
+- `gemini-4-argon`, `gemini-4-hydrogen` · `requestShape: google-generate-content` — `vendor-documentation`, https://ai.google.dev/api/generate-content · googleapis/js-genai src/types.ts@3e1d923ef914812c1d209aa2e5461a717d03a081, read 2026-09-08
+- `gemini-4-argon` · reasoning control google-generate-content; documented choices low, medium, high — https://aistudio.google.com/docs/thinking?generate-content=true, read 2026-11-24
+- `gemini-4-hydrogen` · reasoning control google-generate-content; documented choices low, medium, high, xhigh — https://aistudio.google.com/docs/thinking?generate-content=true, read 2026-11-24
+- `gemini-4-argon`: Gemini API model discovery listed this generateContent model for the test account on 2026-11-24 (ADR 0108).
+- `gemini-4-hydrogen`: Gemini API model discovery listed this generateContent model for the test account on 2026-11-24 (ADR 0108).
 
 Readings:
 
@@ -283,13 +316,15 @@ Readings:
 - `generate-content-contract` — `vendor-documentation`, https://ai.google.dev/api/generate-content · googleapis/js-genai src/types.ts@3e1d923ef914812c1d209aa2e5461a717d03a081, read 2026-09-08. The `:generateContent` request the implemented shape assembles (S54d): `POST .../{model=models/*}:generateContent` with `{ systemInstruction?, contents, generationConfig? }`.
 - `gemini-models-page` — `vendor-documentation`, Gemini API documentation, models, ai.google.dev/gemini-api/docs, read 2026-09-10. `gemini-3.8-flash`, `gemini-3.1-pro-preview` and `gemini-2.5-pro`, each 1,048,576 context / 65,536 output (ADR 0080 §3).
 - `gemini-text-answer-docs` — `vendor-documentation`, https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash ; https://ai.google.dev/gemini-api/docs/models/gemini-3.1-pro-preview ; https://ai.google.dev/gemini-api/docs/models/gemini-2.5-pro ; https://ai.google.dev/api/generate-content, read 2026-10-31. Each model page states Supported data types Output `Text` (1,048,576 input / 65,536 output tokens). The generateContent reference states `POST https://generativelanguage.googleapis.com/v1beta/{model=models/*}:generateContent` (not marked deprecated), `Candidate.content` "Generated content returned from the model", `Content.parts` "Ordered Parts that constitute a single message" and `Part.text` "Inline text". It names `usageMetadata.thoughtsTokenCount` but not whether `candidatesTokenCount` includes it, so usage attribution stays undeclared. Documentation is not per-account availability or live proof.
+- `gemini-native-search` — `vendor-documentation`, https://aistudio.google.com/docs/google-search?generate-content=true ; https://aistudio.google.com/docs/tool-combination?generate-content=true ; https://aistudio.google.com/docs/structured-output?generate-content=true, read 2026-12-12. Grounding with Google Search on `:generateContent`: `tools: [{"google_search": {}}]`. The supported-model table lists the Gemini 4 and Gemini 3 models and omits `gemini-2.5-pro`. Gemini 4 and 3 combine it with custom functions (preview; the request sets `include_server_side_tool_invocations`) and with structured output (preview). Sources come back in `groundingMetadata`, and a surface that shows the answer shows its `searchEntryPoint` Search Suggestions under the vendor terms. 5,000 searches a month free, then $14 per 1,000; every query the model runs is billed, and the response states no billed count.
+- `gemini-native-read` — `vendor-documentation`, https://aistudio.google.com/docs/url-context?generate-content=true ; https://aistudio.google.com/docs/tool-combination?generate-content=true ; https://aistudio.google.com/docs/structured-output?generate-content=true, read 2026-12-12. URL context on `:generateContent`: `tools: [{"url_context": {}}]`, usable beside `google_search`. It reads only the addresses given in the prompt, at most 20 per request and 34 MB each, and not the links inside them. The response names each address with a retrieval status and does not return the page text. Billed as input tokens. The supported-model table omits `gemini-2.5-pro`.
 
 Open:
 
 - The limit reading is not established: no page read states the shape of this endpoint's rate-limit or account-limit response, so a 429 is read as a retryable rate limit (`rate-limit-retryable`, `unverified`) until a page or a named live item says otherwise.
 - A shape discrepancy, recorded rather than resolved (ADR 0080 §3): the pages read on 2026-09-10 describe an Interactions-style API (`https://generativelanguage.googleapis.com/v1beta/interactions`, `response_format`, typed `steps`), while the implemented `google-generate-content` shape assembles the older `:generateContent` request, which the vendor documentation no longer states. This document binds nothing until a shape review establishes which API the endpoint serves today, and no Gemini binding carries a web-search-enabled rule before it.
-- Read again on 2026-10-31 (Issue #1225): https://ai.google.dev/api/generate-content states `POST https://generativelanguage.googleapis.com/v1beta/{model=models/*}:generateContent`, not marked deprecated, and its response's `candidates[].content.parts[].text`; the text answer is declared on that reading. The Interactions-style shape question above stays recorded for tools, structured output and search.
-- Grounding with Google Search (`google_search`) is documented on the Interactions-style pages; it is declared absent here because the shape it is documented on is not the one this route speaks.
+- Read again on 2026-10-31 (Issue #1225): https://ai.google.dev/api/generate-content states `POST https://generativelanguage.googleapis.com/v1beta/{model=models/*}:generateContent`, not marked deprecated, and its response's `candidates[].content.parts[].text`; the text answer is declared on that reading. The Interactions-style shape question above stays recorded for structured output.
+- Read again on 2026-12-12 (Issue #1771): the `generate-content` form of the Google Search and URL context pages documents both tools on this route's `:generateContent` shape, so they are declared. No live item has exercised either one.
 
 ## MiniMax
 
@@ -402,32 +437,39 @@ Open:
 | DSH attribution headers | not sent — `unverified` |
 | OpenCode session header | not sent — `unverified` |
 | Per-turn output cap | 8,192 |
-| Reasoning control / suggestions | `openai-responses` / `none`, `minimal`, `low`, `medium`, `high`, `xhigh` |
+| Reasoning encoding / route hints | `openai-responses` / `none`, `minimal`, `low`, `medium`, `high`, `xhigh` |
 | Reasoning protocol source | https://developers.openai.com/api/docs/guides/reasoning, read 2026-11-14 |
 
 Buffered text only with max_output_tokens 8192. The explicit synthetic connection test narrows this to 512; neither probe nor saved credential proves tools or native streaming.
 
 | Model id | Display name | Context | Tool calling | Web search tool |
 | --- | --- | --- | --- | --- |
+| `gpt-6.2-sol` | GPT-6.2 Sol | none | `none` | `provider-tool` |
+| `gpt-6.1-terra` | GPT-6.1 Terra | none | `none` | `provider-tool` |
 | `gpt-6-astra` | GPT-6 Astra | 1,050,000 | `none` | `provider-tool` |
 | `gpt-5.6-sol` | GPT-5.6 Sol | 1,050,000 | `none` | `provider-tool` |
 | `gpt-5.6-terra` | GPT-5.6 Terra | 1,050,000 | `none` | `provider-tool` |
 | `gpt-5.6-luna` | GPT-5.6 Luna | 1,050,000 | `none` | `provider-tool` |
 
-Dispositions (`openai-responses`): text supported for `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`; stream supported for `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`; functionTools supported for `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`.
+Dispositions (`openai-responses`): text supported for `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`; stream supported for `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`; functionTools supported for `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`.
 
-Inert: 2 of 4 (no declared answer channel). Established:
+Inert: 4 of 6 (no declared answer channel). Established:
 
 - every model · `requestShape: openai-responses` — `vendor-documentation`, https://developers.openai.com/api/docs/models/gpt-5.6-sol ; https://developers.openai.com/api/docs/models/gpt-5.6-luna ; https://developers.openai.com/api/reference/overview ; https://developers.openai.com/api/reference/resources/responses/methods/create, read 2026-10-22
 - every model · `webSearchTool: provider-tool` — `vendor-documentation`, OpenAI API documentation, web search tool guide and models page, developers.openai.com/api/docs, read 2026-09-10
-- every model · context 1,050,000 — `vendor-documentation`, https://developers.openai.com/api/docs/models/gpt-5.6-sol ; https://developers.openai.com/api/docs/models/gpt-5.6-luna ; https://developers.openai.com/api/reference/overview ; https://developers.openai.com/api/reference/resources/responses/methods/create, read 2026-10-22
+- `gpt-6.2-sol` · reasoning control openai-responses; documented choices low, medium, high, xhigh, max — https://developers.openai.com/api/docs/guides/deployment-checklist#set-up-reasoningeffort, read 2026-11-24
+- `gpt-6.1-terra` · reasoning control openai-responses; documented choices none, low, medium, high, xhigh, max — https://developers.openai.com/api/docs/models/gpt-6.1-terra, read 2026-11-24
+- `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna` · context 1,050,000 — `vendor-documentation`, https://developers.openai.com/api/docs/models/gpt-5.6-sol ; https://developers.openai.com/api/docs/models/gpt-5.6-luna ; https://developers.openai.com/api/reference/overview ; https://developers.openai.com/api/reference/resources/responses/methods/create, read 2026-10-22
 - `gpt-5.6-sol`, `gpt-5.6-luna` · `answerChannel: output-message-text` — `vendor-documentation`, https://developers.openai.com/api/docs/models/gpt-5.6-sol ; https://developers.openai.com/api/docs/models/gpt-5.6-luna ; https://developers.openai.com/api/reference/overview ; https://developers.openai.com/api/reference/resources/responses/methods/create, read 2026-10-22
 - `gpt-5.6-sol`, `gpt-5.6-luna` · `usageAttribution: includes-reasoning` — `vendor-documentation`, https://developers.openai.com/api/docs/models/gpt-5.6-sol ; https://developers.openai.com/api/docs/models/gpt-5.6-luna ; https://developers.openai.com/api/reference/overview ; https://developers.openai.com/api/reference/resources/responses/methods/create, read 2026-10-22
+- `gpt-6.2-sol`: Listed by the test account's model discovery on 2026-11-24 (ADR 0108).
+- `gpt-6.1-terra`: Listed by the test account's model discovery on 2026-11-24 (ADR 0108).
 
 Readings:
 
 - `openai-api-docs` — `vendor-documentation`, https://developers.openai.com/api/docs/models/gpt-5.6-sol ; https://developers.openai.com/api/docs/models/gpt-5.6-luna ; https://developers.openai.com/api/reference/overview ; https://developers.openai.com/api/reference/resources/responses/methods/create, read 2026-10-22. Official docs confirm exact gpt-5.6-sol and gpt-5.6-luna text input/output, 1,050,000 context, 128,000 maximum output, POST https://api.openai.com/v1/responses and Authorization: Bearer. Responses output message output_text and input_tokens/output_tokens with reasoning token details. Documentation is not per-account availability or live proof. This build admits buffered text only; tools, native streaming, structured output and reasoning control remain absent.
 - `openai-web-search-tool` — `vendor-documentation`, OpenAI API documentation, web search tool guide and models page, developers.openai.com/api/docs, read 2026-09-10. Server-side in the Responses API — `"tools": [{"type": "web_search"}]` — with `url_citation` annotations and a `sources` list; the models page lists Web search in every flagship's tools row (ADR 0080 §3).
+- `openai-native-search` — `vendor-documentation`, https://developers.openai.com/api/docs/guides/tools-web-search ; https://developers.openai.com/api/docs/guides/function-calling ; https://developers.openai.com/api/docs/models (each listed model's own page), read 2026-12-12. Responses `tools: [{"type": "web_search"}]`; each listed model page marks Web search Supported. A `web_search_call` may search, open a page or find text in one, and the answer carries `url_citation` annotations. There is no separate tool for reading a given address, so page reading is not declared. Functions may be declared beside built-in tools, though one parallel batch never mixes them. Structured output beside it is not stated. Each search action is billed per call beside its tokens.
 
 Open:
 
@@ -486,9 +528,10 @@ Inert: 9 of 11 (no declared answer channel). Established:
 - `deepseek-v4.1-flash` · `reasoningChannel: message-reasoning-content` — `live-test-item` `S40/first-baseline/9`, `S40/first-baseline/10`, `S40/first-baseline/11`, `S40/first-baseline/12`, `S40/first-baseline/13`, `S40/first-baseline/14`, `S40/first-baseline/15`, `S40/first-baseline/16`, `S40/first-baseline/17`, `S40/first-baseline/18`, `S40/first-baseline/19`, `S40/first-baseline/20`, observed 2026-10-12
 - `deepseek-v4.1-flash` · `toolCalling: function` — `live-test-item` `S40/whole-manuscript/1`, `S40/whole-manuscript/2`, observed 2026-10-15
 - `deepseek-v4.1-flash` · `streaming: chat-completions-sse` — `live-test-item` `S17c/editorial-dialogue/1`, `S17c/editorial-dialogue/3`, observed 2026-10-14
+- `deepseek-v4.1-flash` · reasoning control openai-chat-completions; documented choices low, high, max — https://github.com/anomalyco/models.dev/blob/dev/providers/opencode-go/models/deepseek-v4.1-flash.toml ; https://api-docs.deepseek.com/api/create-chat-completion/ (documented; acceptance on the Go gateway is unverified), read 2026-11-24
 - `glm-5.3-flash`, `glm-5.3`, `glm-5.2`, `glm-5.1`, `kimi-k3`, `kimi-k2.7-code`, `kimi-k2.6`, `deepseek-v4-flash-vision-exp` · `requestShape: openai-chat-completions` — `vendor-documentation`, OpenCode Go https://opencode.ai/docs/go/ · Zen model table https://opencode.ai/docs/zen/, read 2026-09-08
 - `deepseek-v4-flash`: Historical V4 profile, retained with its original evidence; no current product binding selects it. It sends no DeepSeek-specific parameter. Its toolCalling stays none: the Owner's own session observed a client tool call through this gateway (ADR 0080 §5.3), which is not yet a recorded live-test item.
-- `deepseek-v4.1-flash`: The developer-live product binding of Provider Processing v18 for baseline analysis, editorial dialogue, review (cross-deliverable consistency, 事实核查 and 学术道德与引用 included), writing, the three evaluation contracts, and 润色 and conflict-regeneration Suggestions eligibility; review, writing and evaluation may also name AI7's platform tools under v18. Request shape is a declared vendor wire contract; answer, reasoning channels and the client function-tool loop have their own named V4.1 product observations. Sends no unverified format or reasoning-control parameters. Old V4 items establish none of this model's capabilities.
+- `deepseek-v4.1-flash`: The developer-live product binding of Provider Processing v18 for baseline analysis, editorial dialogue, review (cross-deliverable consistency, 事实核查 and 学术道德与引用 included), writing, the three evaluation contracts, and 润色 and conflict-regeneration Suggestions eligibility; review, writing and evaluation may also name AI7's platform tools under v18. Request shape is a declared vendor wire contract; answer, reasoning channels and the client function-tool loop have their own named V4.1 product observations. Explicit reasoning_effort is documented in the exact catalogue row and vendor API. Gateway acceptance of the field is unverified. Old V4 items establish none of this model's capabilities.
 - `deepseek-v4-pro`: The same model id as the production route's, behind a different route: a different profile, and no capability carries across.
 
 ### `opencode-go-messages`
@@ -546,6 +589,33 @@ Inert: 2 of 2 (no declared answer channel). Established:
 - every model · `requestShape: openai-responses` — `vendor-documentation`, OpenCode Go https://opencode.ai/docs/go/ · Zen model table https://opencode.ai/docs/zen/ · OpenAI Node SDK src/resources/responses/responses.ts@eecbebe294be7e657c99a34eb104a6a4b507335c, read 2026-09-08
 - every model · `webSearchTool: none` — `vendor-documentation`, OpenCode Go https://opencode.ai/docs/go/ · Zen https://opencode.ai/docs/zen/ · Tools https://opencode.ai/docs/tools/, read 2026-09-11
 
+### `opencode-go-gemini`
+
+| | |
+| --- | --- |
+| Endpoint | `https://opencode.ai/inference/go/google/v1beta/models` |
+| Request shape | `google-generate-content` |
+| Display name | OpenCode Go · generateContent |
+| Limit reading | `account-limit-terminal` — `vendor-documentation`, ADR 0067 · OpenCode Go documentation, read 2026-09-06 |
+| DSH attribution headers | not sent — `unverified` |
+| OpenCode session header | not sent — `unverified` |
+| Per-turn output cap | none |
+
+| Model id | Display name | Context | Tool calling | Web search tool |
+| --- | --- | --- | --- | --- |
+| `gemini-4-argon` | Gemini 4 Argon（OpenCode Go） | none | `function` | `none` |
+
+Dispositions (`google-generate-content`): text supported for `gemini-4-argon`; stream supported for `gemini-4-argon`; functionTools supported for `gemini-4-argon`.
+
+Inert: 0 of 1 (no declared answer channel). Established:
+
+- `gemini-4-argon` · `requestShape: google-generate-content` — `vendor-documentation`, https://opencode.ai/docs/console/go/#endpoints ; https://opencode.ai/docs/console/api/inference/#gemini ; https://github.com/anomalyco/models.dev/blob/dev/providers/opencode-go/models/gemini-4-argon.toml, read 2026-11-24
+- `gemini-4-argon` · `answerChannel: candidate-parts-text` — `vendor-documentation`, https://opencode.ai/docs/console/go/#endpoints ; https://opencode.ai/docs/console/api/inference/#gemini ; https://github.com/anomalyco/models.dev/blob/dev/providers/opencode-go/models/gemini-4-argon.toml, read 2026-11-24
+- `gemini-4-argon` · `toolCalling: function` — `vendor-documentation`, https://opencode.ai/docs/console/go/#endpoints ; https://opencode.ai/docs/console/api/inference/#gemini ; https://github.com/anomalyco/models.dev/blob/dev/providers/opencode-go/models/gemini-4-argon.toml, read 2026-11-24
+- `gemini-4-argon` · `streaming: generate-content-sse` — `vendor-documentation`, https://opencode.ai/docs/console/go/#endpoints ; https://opencode.ai/docs/console/api/inference/#gemini ; https://github.com/anomalyco/models.dev/blob/dev/providers/opencode-go/models/gemini-4-argon.toml, read 2026-11-24
+- `gemini-4-argon` · reasoning control google-generate-content; documented choices low, medium, high — https://github.com/anomalyco/models.dev/blob/dev/providers/opencode-go/models/gemini-4-argon.toml, read 2026-11-24
+- `gemini-4-argon`: The native path selected for Go Argon in ADR 0108. AI7 appends the model and method to the configured collection endpoint.
+
 Readings:
 
 - `adr-0067-go-docs` — `vendor-documentation`, ADR 0067 · OpenCode Go documentation, read 2026-09-06. ADR 0067's facts about the Go gateway. The gateway pages name no header form for any path; the form is the one ADR 0067 records, and the `/messages` and `/responses` paths wait for a live item to observe it.
@@ -558,6 +628,7 @@ Readings:
 - `v41-product-channels` — `live-test-item` `S40/first-baseline/9`, `S40/first-baseline/10`, `S40/first-baseline/11`, `S40/first-baseline/12`, `S40/first-baseline/13`, `S40/first-baseline/14`, `S40/first-baseline/15`, `S40/first-baseline/16`, `S40/first-baseline/17`, `S40/first-baseline/18`, `S40/first-baseline/19`, `S40/first-baseline/20`, observed 2026-10-12. Actual built AI7 baseline analysis under v9/v7 on exact Public sample1, code head 39c5ac4113d5b5c09e96e23585ddca8f7b4959c0 (#807). All 12 responses name deepseek-v4.1-flash and contain message.content and reasoning_content strings. Seven of eight unit contracts closed; unit 1 retained a schema-invalid gap. Cross-unit reduction, assurance sampling and reflection closed. This observes response channels only, not a format guarantee, usage attribution, tools, context or universal editorial quality. Protected captures and durable business result remain in the original external cache root.
 - `v41-dialogue-sse` — `live-test-item` `S17c/editorial-dialogue/1`, `S17c/editorial-dialogue/3`, observed 2026-10-14. Issue #833: one minimal frozen-dialogue-contract probe on exact sample1 through the repository gate, broker and durable pre-send claim returned HTTP 200 text/event-stream with deepseek-v4.1-flash, 69 events, finish_reason stop and DONE. The completed live continuation after a mid-stream stop also observed SSE; the aborted ask /2 remains outcome-unknown and is not mirrored as a transmitted result. This establishes SSE transport capability only. External protected capture root: 833-stream/probe-cache.
 - `v41-platform-tools-loop` — `live-test-item` `S40/whole-manuscript/1`, `S40/whole-manuscript/2`, observed 2026-10-15. Issue #473, ADR 0080 §7.7: one exact-sample1 factual-review unit at 65d361aa74e3fd9e495c490d1aefe2ba4cdceb42 under developer-live v16, policy-selection/wave6-tool-evidence-bootstrap. Exact Go deepseek-v4.1-flash emitted an AI7 websearch call, received one TinyFish result and closed the unit; reasoning was present. A different second query was refused; no webfetch was sent. The remaining seven units were deliberately cancelled. Query class only: public background fact derived from exact sample1. Two model calls cost 6802 input and 7442 output tokens; Go subscription monetary amount was not returned; TinyFish search cost USD 0. Ledger SHA-256: S40/whole-manuscript/1 7c03d9ba993f7dd82ce437f7aad6d327ce95ef5cb96ff893e20803523257fa34; S87/whole-manuscript/1 cff7dad7496618a7a38e1067d6b6808dce2deeb3a3867ec16c9fc3ea2b340d72; S40/whole-manuscript/2 df205304ea856bf12f847c8cf5012badbb04d41da09674615d099b8a20eb5e5c. Protected responses and Research Snapshots remain in the external development cache. This observes the client function-tool loop only, not server-side search, structured-output guarantees or editorial quality.
+- `go-native-gemini-docs` — `vendor-documentation`, https://opencode.ai/docs/console/go/#endpoints ; https://opencode.ai/docs/console/api/inference/#gemini ; https://github.com/anomalyco/models.dev/blob/dev/providers/opencode-go/models/gemini-4-argon.toml, read 2026-11-24. The Go prefix and exact Argon models.dev base URL identify the native Gemini route. The inference documentation gives the bearer header, model-in-path generateContent method and streaming method. The catalogue documents function tools and low, medium and high thinking levels. These records are documentation, not a Go account inference result.
 
 Open:
 
@@ -879,7 +950,7 @@ Open:
 | `minimax` | `minimax` | `3250a08e-e2ba-40aa-93b4-04290ac96deb` |
 | `moonshot-kimi` | `moonshot-kimi` | `a6a309a9-7cd5-4cd2-ae31-ba421182af35` |
 | `openai-platform` | `openai-platform` | `c8c4e0f8-27dd-45ad-8c60-580a5d58b799` |
-| `opencode-go` | `opencode-go`, `opencode-go-messages`, `opencode-go-responses` | `a7c0de00-5040-4f27-9e13-6b1f2c8d4a55` |
+| `opencode-go` | `opencode-go`, `opencode-go-messages`, `opencode-go-responses`, `opencode-go-gemini` | `a7c0de00-5040-4f27-9e13-6b1f2c8d4a55` |
 | `opencode-zen` | `opencode-zen`, `opencode-zen-messages`, `opencode-zen-responses` | `faecf1c0-7946-4de0-87b7-abd84f0e1883` |
 | `tencent-hunyuan` | `tencent-hunyuan` | `ed50a5e5-47d7-4477-bac6-6eb0237f3327` |
 | `xiaomi-mimo` | `xiaomi-mimo` | `e03b8ea8-2a10-4c60-909e-82a5976e2810` |

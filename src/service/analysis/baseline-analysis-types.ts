@@ -46,6 +46,7 @@ import type { OrdinaryProductionAllowedBinding } from '../launch-policy.js';
 import type { AnalysisReductionResult } from './kind-definition.js';
 import type { CrossUnitOutcome } from './reducers.js';
 import type { AssuranceSampleDraw } from './assurance-sampling-contract.js';
+import type { WebAccessChoice } from '../provider/web-access.js';
 import { CARRIED_STAGES, MODEL_SERVICE_SETUP_REQUIRED } from './run-state.js';
 
 export type SqlRow = Record<string, SQLOutputValue>;
@@ -399,6 +400,8 @@ export interface ExecutionPlanFacts {
   readonly selectedPolicyIdentity?: SelectedPolicyIdentity;
   readonly localFixtureProfile?: LocalFixtureProfile;
   readonly localFixtureRuntime?: LocalFixtureRuntimeContext;
+  /** Where search and page reading come from (ADR 0110, policy v39); absent in every earlier plan. */
+  readonly webAccess?: WebAccessChoice;
   readonly webToolsBackend?: FrozenWebToolsBackend; readonly webToolsFallback?: FrozenWebToolsFallback;
   readonly searchCredentialReference?: string;
   readonly bookId: string;
@@ -542,6 +545,7 @@ export type AnalysisAuthorizationOrigin =
  * authorization, not chosen at dispatch.
  */
 export interface LaunchBinding {
+  readonly learningBinding?: (role: 'underlying-pro' | 'underlying-flash') => OrdinaryProductionLaunchBinding | DeveloperLiveLaunchBinding | null;
   /** Current editor-confirmed rules, frozen by new plans; never a startup scan or a second ledger. */
   readonly editorialMemory?: (bookId: string, taskKind: string) => import('../learning/editorial-memory.js').EditorialMemorySnapshot | null;
   readonly retainedPolicyFor?: (pin: ResultSetPolicyPin, binding: import('../launch-policy.js').ConfiguredProviderBinding) => LaunchPolicyProjection | null;
@@ -554,16 +558,19 @@ export interface LaunchBinding {
    * model-calling action says 模型服务需设置 — read when each plan freezes, so a route switch reaches the next Task only.
    */
   readonly live: DeveloperLiveLaunchBinding | OrdinaryProductionLaunchBinding | null;
+  readonly liveForKind?: (kind: string) => DeveloperLiveLaunchBinding;
+  /** 改用 of one failed native ability (ADR 0110 §3): only this launch's plan of that kind is frozen with it. */
+  readonly nativeWebSwitch?: import('../provider/web-access.js').NativeWebSwitchChoice;
 }
 
-/** The developer-live binding: the one Go route, its fixed development Credential Reference, and the launch's ceiling. */
+/** The developer-live binding on a fixed development Credential Reference and the launch's ceiling. */
 export interface DeveloperLiveLaunchBinding {
   readonly reasoningEffort?: string;
   readonly scope?: undefined;
-  readonly route: 'opencode-go';
-  readonly model: 'deepseek-v4.1-flash';
+  readonly route: OrdinaryProductionAllowedBinding['route'];
+  readonly model: string;
   readonly endpoint: string;
-  readonly credentialSlot: 'opencode-go';
+  readonly credentialSlot: OrdinaryProductionAllowedBinding['credentialSlot'];
   readonly credentialReference: string;
   readonly runBudgetCeiling: DeveloperLiveCeiling;
 }

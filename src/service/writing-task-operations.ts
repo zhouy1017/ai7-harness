@@ -1,5 +1,6 @@
 import { writingPlan } from './task-plan.js';
 import { launchedTaskModelLabels, launchedRevisionModelLabels } from './editorial-mark-source.js';
+import { nativeWebRunOfRevision, nativeWebRunOfTask } from './analysis/native-web-record.js';
 import { launchedTaskPlan, type TaskLaunchContext, type TaskPlanCreator } from './task-plan-creation.js';
 import { taskDeliverableStale } from './task-deliverable-target.js';
 import { TASK_MATERIAL_OFFER_DAMAGED, type TaskMaterialSource } from './task-material-references.js';
@@ -487,7 +488,7 @@ function buildWritingTask(host: WritingTaskOperationsHost, bookId: string, reque
   requireStore(!host.documentCall(() => host.productionDocuments.notForThisBook(bookId, type.typeId)),
       'WRITING_NOT_FOR_THIS_BOOK', writingNotForThisBook(type.label));
   const latest = internalLatestWriting(host, bookId);
-  requireStore(!runIsActive(latest?.projection.run?.state ?? null), 'WRITING_UNAVAILABLE', activeRunReason(latest?.projection.run?.state ?? null, WRITING_KIND));
+  requireStore(createPlan.previewAfterCancellation === true || !runIsActive(latest?.projection.run?.state ?? null), 'WRITING_UNAVAILABLE', activeRunReason(latest?.projection.run?.state ?? null, WRITING_KIND));
   const synopsis = internalWritingSynopsis(host, bookId);
   const evaluation = internalWritingEvaluation(host, bookId);
   const exemplars = internalWritingExemplars(host, bookId, type.typeId);
@@ -702,12 +703,12 @@ export function inspectWritingTask(host: WritingTaskOperationsHost, bookId: stri
         label: type.label,
         prepare,
         exemplars: { count: exemplars.length, statement: writingExemplarStatement(writingExemplarLine(type.label, exemplars), exemplars.length, unread) },
-        drafted: drafted.has(type.typeId) ? { ...drafted.get(type.typeId)!, ...launchedRevisionModelLabels(host.authority, drafted.get(type.typeId)!.revisionId) } : null,
+        drafted: drafted.has(type.typeId) ? { ...drafted.get(type.typeId)!, ...launchedRevisionModelLabels(host.authority, drafted.get(type.typeId)!.revisionId), ...nativeWebRunOfRevision(host.authority, drafted.get(type.typeId)!.revisionId) } : null,
         quickStart: internalWritingQuickStart(host, bookId, type.typeId, prepare, facts),
       };
     }),
     task: latest === null || latest.projection.taskIntent === null ? null : {
-      ...launchedTaskModelLabels(host.authority, latest.projection.taskIntent.taskIntentId),
+      ...launchedTaskModelLabels(host.authority, latest.projection.taskIntent.taskIntentId), ...nativeWebRunOfTask(host.authority, latest.projection.taskIntent.taskIntentId),
       taskIntentId: latest.projection.taskIntent.taskIntentId,
       typeId: latest.task.typeId,
       typeLabel: latest.task.input.type.label,
@@ -904,7 +905,7 @@ export function createWritingDraft(host: WritingTaskOperationsHost, bookId: stri
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const insertWorking = host.authority.prepare(
-        `INSERT INTO working_blocks(branch_id, block_id, position, kind, level, text, digest, grapheme_length)
+        `INSERT INTO working_blocks(branch_id, block_id, order_key, kind, level, text, digest, grapheme_length)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     let offset = 0;

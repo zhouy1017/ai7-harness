@@ -1,10 +1,18 @@
+import { guidelineClauses, standardsTable, queryExpansion, retrievalRerank } from './fast-role/flash-task-contract.js';
+import { bookFindingsChunk } from './book-findings-wire.js';
+import { inspectMemory, memoryHistory, changeMemory } from './learning/governance.js';
+import { inspectMemoryUse } from './learning/memory-use.js';
 import { driveLaunchedLedgerRun } from './analysis/execution.js';
 import { prepareQuickTask } from './quick-tasks.js';
 import { controlOverviewTasks } from './task-overview.js';
+import { inspectNativeWebSwitch, pressNativeWebSwitch } from './native-web-switch.js';
+import { inspectSearchSuggestions } from './search-suggestions.js';
 import { SEARCH_BACKENDS } from './provider/search-backends.js';
+import { skillJourney } from './skill-github/journey.js';
+import { createGitHubSkillReader } from './skill-github/reader.js';
 import { refreshModelServiceModels } from './provider/model-discovery.js';
 import { PROVIDER_ROUTE_PROFILES, providerModelsEndpoint } from './provider/deepseek-adapter.js';
-import type { ProxyProbeResult } from '../shared/protocol.js';
+import { modelServiceChannelOf, type ProxyProbeResult } from '../shared/protocol.js';
 import { randomUUID } from 'node:crypto';
 import { reviewFixtureContractVersion } from './provider/model-fixture.js';
 import { prepareGlobalAgentDisclosure, startGlobalAgentTurn } from './dialogue/global-agent-session.js';
@@ -41,9 +49,10 @@ import {
   type TrustedLaunchForm,
 } from '../shared/protocol.js';
 import { armHostAllowanceSet, armSingleHostAllowance, armPerTicketHostAdmission, admitTicketHost, installNodeNetworkDenial } from '../shared/network-denial.js';
-import { DEVELOPMENT_OPENCODE_GO_CREDENTIAL_REFERENCE } from '../shared/protected-secret-identity.js';
+import { recordingHostAllowances } from './recording-launch.js';
 import {
   DEVELOPER_LIVE_POLICY_BINDING,
+  developerLiveBindingFor,
   ORDINARY_PRODUCTION_ALLOWED_BINDINGS,
   allowedProductionBindingOf,
   ordinaryProductionHostAllowances,
@@ -138,9 +147,9 @@ function requireNothingRunning(
 ): void {
   // A dialogue answering writes its outcome when it settles (Issue #52, S17a), so it holds a replacement back as a Run does;
   // so does a 润色这段 or 重新生成建议 request in flight, which writes its marks or draft when its answer arrives (Issue #842).
-  // A detached connection probe writes its result when it settles, as it did when it ran inside dispatch.
+  // Connection probes and finding replies can still write after their model owners finish.
   const blocked = replacementBlockedBy({
-    runsIdle: analysisExecution.idle && !dialogues.answering && !fastRole.owner.busy && fastRole.connectionTesting?.() !== true,
+    runsIdle: analysisExecution.idle && !dialogues.answering && !fastRole.owner.busy && fastRole.detachedWork?.() !== true,
     reviewRunsDriving: reviewRuns.driving, jobsBusy: jobs.busy,
     exportRunning: store.databaseExportRunning(), backgroundBusy: background.busy, indexing: store.materialIndexing(),
   });
@@ -149,10 +158,23 @@ function requireNothingRunning(
 
 /** 润色这段 and 基于当前稿件重新生成建议 (Issue #842): the launch's fast-role owner and the requests it has made. */
 interface FastRoleContext {
+  readonly sendFinding: import('./review/finding-operations.js').FindingSend;
   readonly owner: FastRoleExecutionOwner;
   readonly requests: FastRoleRequests;
-  /** Whether the request loop's one temporary connection-test owner is registered (Issue #1131). */
-  readonly connectionTesting?: () => boolean;
+  readonly detachedWork?: () => boolean;
+}
+
+/** New plans and turns resolve a current default, while starts and resumes of frozen plans keep their original effort. */
+function taskEffortRole(operation: ServiceRequest['op']): 'foreground-pro' | 'foreground-flash' | 'underlying-flash' | null {
+  switch (operation) {
+    case 'prepareBaselineAnalysis': case 'prepareCustomAnalysis': case 'prepareInitialEvaluation':
+    case 'prepareReadersReport': case 'prepareEvaluationRewrite': case 'prepareWritingTask': case 'prepareReviewRun':
+    case 'startQuickTasks': case 'promoteTaskIntentDraft': case 'redoTaskPlan': return 'foreground-pro';
+    case 'askAboutSelection': case 'continueDialogueAnswer': case 'regenerateDialogueAnswer':
+    case 'prepareGlobalAgentTurn': case 'regenerateProposalConflictUnit': case 'polishSelection': return 'foreground-flash';
+    case 'requestMaterialTranslation': return 'underlying-flash';
+    default: return null;
+  }
 }
 
 async function dispatch(
@@ -176,6 +198,7 @@ async function dispatch(
   modelServiceChanged: () => Promise<LaunchPolicyProjection> = async () => launchPolicy,
   probeBackend: (input: Extract<ServiceRequest, { op: 'probeSearchBackend' }>['input']) => Promise<import('../shared/protocol.js').SearchBackendProbeProjection> = async () => { throw new Error('SEARCH_PROBE_UNAVAILABLE'); },
   refreshModels: (route: import('../shared/protocol.js').ModelServiceRouteId) => Promise<import('../shared/protocol.js').ModelDiscoveryResult> = async () => ({ status: 'failure', code: 'MODEL_DISCOVERY_UNAVAILABLE', reason: '模型列表暂不可用' }),
+  findingExecution?: import('./review/finding-operations.js').FindingExecution,
 ): Promise<ServiceSuccessResponse> {
   // Wait before even the ordinary preflight reads can meet an idle checkpoint's lock.
   if (request.op === 'flushJournalEdit') await store.waitForJournalCheckpoint();
@@ -185,6 +208,26 @@ async function dispatch(
   if (store.replacementWaiting() && !takenWhileReplacementWaits(request.op)) {
     throw new StoreErrorClass('DATABASE_REPLACEMENT_WAITING', REPLACEMENT_WAITING_MESSAGE);
   }
+  switch (request.op) {
+    case 'inspectBackgroundLearningMemory':
+      return { id: request.id, ok: true, op: request.op, result: inspectMemory(store.backgroundLearning.host, request.input) };
+    case 'inspectBackgroundLearningMemoryHistory':
+      return { id: request.id, ok: true, op: request.op, result: memoryHistory(store.backgroundLearning.host, request.input) };
+    case 'changeBackgroundLearningMemory':
+      return { id: request.id, ok: true, op: request.op, result: changeMemory(store.backgroundLearning.host, request.input) };
+    case 'inspectLearningMemoryUse':
+      return { id: request.id, ok: true, op: request.op, result: inspectMemoryUse(store.backgroundLearning.host.authority, request.input) };
+    case 'inspectReviewFindingDialogue':
+      return { id: request.id, ok: true, op: request.op, result: store.findingDialogue.inspect(request.input) };
+    case 'followUpReviewFinding':
+      return { id: request.id, ok: true, op: request.op, result: await store.findingDialogue.follow(request.input, fastRole.sendFinding, findingExecution) };
+    case 'rememberReviewFindingFeedback':
+      return { id: request.id, ok: true, op: request.op, result: store.findingDialogue.remember(request.input) };
+    case 'adoptReviewFindingRevision':
+      return { id: request.id, ok: true, op: request.op, result: store.findingDialogue.adopt(request.input) };
+  }
+  const role = taskEffortRole(request.op);
+  if (role !== null && launchPolicy.operationalScope === 'ordinary-production') store.requireCurrentModelRoleEffort(role);
   switch (request.op) {
     case 'ready':
       return { id: request.id, ok: true, op: request.op, result: harness.readiness };
@@ -223,18 +266,34 @@ async function dispatch(
       store.selectBothRoleModels(request.input.route, request.input.modelId, request.input.reasoningEffort, request.input.fastReasoningEffort);
       await modelServiceChanged();
       return { id: request.id, ok: true, op: request.op, result: undefined };
+    case 'selectUnderlyingModel':
+      store.selectUnderlyingModel(request.input);
+      await modelServiceChanged();
+      return { id: request.id, ok: true, op: request.op, result: undefined };
     case 'selectMainRoleModel':
+    case 'selectProModel':
       store.selectMainRoleModel(request.input.route, request.input.modelId, request.input.reasoningEffort);
       await modelServiceChanged();
       return { id: request.id, ok: true, op: request.op, result: undefined };
-    case 'refreshModelServiceModels':
-      return { id: request.id, ok: true, op: request.op, result: await refreshModels(request.input.route) };
+    case 'selectFlashModel':
+      store.selectForegroundFlashModel(request.input.route, request.input.modelId, request.input.reasoningEffort);
+      await modelServiceChanged();
+      return { id: request.id, ok: true, op: request.op, result: undefined };
+    case 'clearFlashModel':
+      store.clearFlashModel();
+      await modelServiceChanged();
+      return { id: request.id, ok: true, op: request.op, result: undefined };
+    case 'refreshModelServiceModels': {
+      const result = await refreshModels(request.input.route);
+      if (result.status === 'success') await modelServiceChanged();
+      return { id: request.id, ok: true, op: request.op, result };
+    }
     case 'getModelServiceStoredState':
       return {
         id: request.id,
         ok: true,
         op: request.op,
-        result: { connection: store.getModelServiceConnection(), connections: store.getModelServiceConnections(), launchPolicy, proxy: await store.getModelServiceProxy(), lastProxyProbe: proxyProbes.get(store) ?? null, channels: modelServiceChannels((route) => store.getModelServiceModels(route)) },
+        result: { connection: store.getModelServiceConnection(), connections: store.getModelServiceConnections(), launchPolicy, proxy: await store.getModelServiceProxy(), lastProxyProbe: proxyProbes.get(store) ?? null, channels: modelServiceChannels((route) => store.getModelServiceModels(route)), modelRoles: store.getModelRoles() },
       };
     case 'saveModelServiceProxy': {
       const { probeRoute, ...input } = request.input;
@@ -262,7 +321,7 @@ async function dispatch(
         id: request.id,
         ok: true,
         op: request.op,
-        result: { connection: store.getModelServiceConnection(), connections: store.getModelServiceConnections(), launchPolicy: policy, proxy: await store.getModelServiceProxy(), channels: modelServiceChannels((route) => store.getModelServiceModels(route)) },
+        result: { connection: store.getModelServiceConnection(), connections: store.getModelServiceConnections(), launchPolicy: policy, proxy: await store.getModelServiceProxy(), channels: modelServiceChannels((route) => store.getModelServiceModels(route)), modelRoles: store.getModelRoles() },
       };
     }
     case 'setModelServiceCredentialState': {
@@ -312,6 +371,8 @@ async function dispatch(
         op: request.op,
         result: await store.stageSelectedManuscript(request.input.selectionToken, request.input.selectedPath),
       };
+    case 'returnImportToEditing':
+      return { id: request.id, ok: true, op: request.op, result: store.returnImportToEditing(request.input.draftId, request.input.expectedDraftVersion) };
     case 'continueImportDraft':
       return {
         id: request.id,
@@ -463,11 +524,15 @@ async function dispatch(
         result: store.inspectBaselineAnalysis(request.input.bookId, analysisProgress, request.input.revisionId),
       };
     case 'inspectBookFindings':
-      return { id: request.id, ok: true, op: request.op, result: store.inspectBookFindings(request.input.bookId, request.input.offset) };
+      return { id: request.id, ok: true, op: request.op, result: bookFindingsChunk(store.inspectBookFindings(request.input.bookId, request.input), request.input.whole === true) };
     case 'inspectParagraphAnalysis':
       return { id: request.id, ok: true, op: request.op, result: store.inspectParagraphAnalysis(request.input.bookId, request.input.manuscriptId, request.input.blockId, request.input.radius) };
-    case 'previewTaskLaunch':
-      return { id: request.id, ok: true, op: request.op, result: store.previewTaskLaunch(request.input, launchPolicy) };
+    case 'previewTaskLaunch': {
+      const launch = request.input.launch;
+      return { id: request.id, ok: true, op: request.op, result: launch.operation === 'startScopedAiEdit'
+        ? fastRoleCall(() => fastRole.requests.previewScopedEdit(request.input.bookId, launch.input))
+        : store.previewTaskLaunch(request.input, launchPolicy) };
+    }
     case 'launchBaselineAnalysis':
     case 'launchCustomAnalysis':
     case 'launchWritingTask':
@@ -625,7 +690,7 @@ async function dispatch(
           }
         }
         if (request.input.kind === 'review-run' && request.input.action === 'cancel') {
-          void analysisExecution.whenDone(runRecordId).then(() => store.finishCancelledReviewRun(runRecordId)).catch(() => undefined);
+          void store.finishCancelledReviewRunWhenDone(analysisExecution, runRecordId);
         }
       }
       return { id: request.id, ok: true, op: request.op, result: store.inspectTaskPlan(request.input, analysisProgress) };
@@ -750,12 +815,28 @@ async function dispatch(
     case 'inspectDefaultExecutionRules':
       return { id: request.id, ok: true, op: request.op, result: store.inspectDefaultExecutionRules() };
     // 知识库 › 审阅规范文件 (Issue #427, S79a).
+    case 'inspectStandardTables':
+      return { id: request.id, ok: true, op: request.op, result: await store.standardTables.inspectStandardTables(request.input) };
+    case 'inspectStandardTable':
+      return { id: request.id, ok: true, op: request.op, result: await store.standardTables.inspectStandardTable(request.input) };
+    case 'previewStandardTableImport':
+      return { id: request.id, ok: true, op: request.op, result: await store.standardTables.previewStandardTableImport(request.input) };
+    case 'commitStandardTableImport':
+      return { id: request.id, ok: true, op: request.op, result: await store.standardTables.commitStandardTableImport(request.input) };
+    case 'saveStandardTable':
+      return { id: request.id, ok: true, op: request.op, result: await store.standardTables.saveStandardTable(request.input) };
+    case 'setStandardTableEnabled':
+      return { id: request.id, ok: true, op: request.op, result: await store.standardTables.setStandardTableEnabled(request.input) };
+    case 'deleteStandardTable':
+      return { id: request.id, ok: true, op: request.op, result: await store.standardTables.deleteStandardTable(request.input) };
+    case 'restorePreinstalledStandardTables':
+      return { id: request.id, ok: true, op: request.op, result: await store.standardTables.restorePreinstalledStandardTables(request.input) };
     case 'inspectReviewGuidelines':
       return { id: request.id, ok: true, op: request.op, result: store.inspectReviewGuidelines(request.input.page) };
     case 'previewReviewGuidelineVersion':
       return { id: request.id, ok: true, op: request.op, result: request.input.previewId !== undefined
         ? store.readReviewGuidelinePreview(request.input.documentId, request.input.previewId, request.input.clausePage)
-        : await store.previewReviewGuidelineVersion(request.input.documentId, request.input.path) };
+        : await store.previewReviewGuidelineVersion(request.input.documentId, request.input.path, request.input.formatConfirmed) };
     case 'importReviewGuidelineVersion':
       return { id: request.id, ok: true, op: request.op, result: store.importReviewGuidelineVersion(request.input.previewId) };
     // 知识库 › 范例 (Issue #427, S79b).
@@ -769,6 +850,8 @@ async function dispatch(
       return { id: request.id, ok: true, op: request.op, result: store.inspectExemplars(request.input.after) };
     case 'admitReadersReportExemplar':
       return { id: request.id, ok: true, op: request.op, result: store.admitReadersReportExemplar(request.input) };
+    case 'skillLibrary':
+      return { id: request.id, ok: true, op: request.op, result: store.skillLibrary.run(request.input) };
     case 'procedureLibrary':
       return { id: request.id, ok: true, op: request.op, result: store.procedureLibrary(request.input) };
     case 'inspectKnowledgeProcedures':
@@ -852,9 +935,7 @@ async function dispatch(
       return { id: request.id, ok: true, op: request.op, result: await store.searchReferableMaterials(request.input) };
     case 'inspectLibraryMaterialSegments':
       return { id: request.id, ok: true, op: request.op, result: store.inspectLibraryMaterialSegments(request.input) };
-    // 构建相似索引, 相似段落检索 and 生成来源译文 (Issue #892).
-    case 'buildMaterialVectors':
-      return { id: request.id, ok: true, op: request.op, result: store.buildMaterialVectors(request.input.materialId) };
+    // 相似段落检索 and 生成来源译文 (Issue #892).
     case 'queryMaterialVectors':
       return { id: request.id, ok: true, op: request.op, result: await store.searchLibraryMaterialVectors(request.input) };
     case 'requestMaterialTranslation':
@@ -872,6 +953,8 @@ async function dispatch(
       return { id: request.id, ok: true, op: request.op, result: store.inspectFactualVerification(request.input) };
     case 'inspectEvidenceWorkspace':
       return { id: request.id, ok: true, op: request.op, result: store.inspectEvidenceWorkspace(request.input) };
+    case 'inspectSourceAddress':
+      return { id: request.id, ok: true, op: request.op, result: store.inspectSourceAddress(request.input) };
     case 'recordVerificationReviewDecision':
       return { id: request.id, ok: true, op: request.op, result: store.recordVerificationReviewDecision(request.input) };
     case 'prepareCorrectionProposal':
@@ -886,6 +969,10 @@ async function dispatch(
       return { id: request.id, ok: true, op: request.op, result: await store.inspectWordTrackedEditSample(request.input) };
     case 'recordLearningReasonAsk':
       return { id: request.id, ok: true, op: request.op, result: store.recordLearningReasonAsk(request.input, request.input.frequency) };
+    case 'inspectLearningQueue':
+      return { id: request.id, ok: true, op: request.op, result: store.backgroundLearning.inspect() };
+    case 'authorizeBackgroundLearning':
+      return { id: request.id, ok: true, op: request.op, result: store.backgroundLearning.authorize(request.input) };
     case 'changeEditorialLearning':
       return { id: request.id, ok: true, op: request.op, result: store.changeEditorialLearning(request.input) };
     case 'createEditorialMemory':
@@ -894,6 +981,10 @@ async function dispatch(
       return { id: request.id, ok: true, op: request.op, result: store.acceptEditorialMemory(request.input) };
     case 'deactivateEditorialMemory':
       return { id: request.id, ok: true, op: request.op, result: store.deactivateEditorialMemory(request.input) };
+    case 'reenableReviewPreference':
+      return { id: request.id, ok: true, op: request.op, result: store.reviewPreferenceLifecycle(request.input, 'reactivate') };
+    case 'deleteReviewPreference':
+      return { id: request.id, ok: true, op: request.op, result: store.reviewPreferenceLifecycle(request.input, 'retire') };
     case 'inspectHouseReviewPreference':
       return { id: request.id, ok: true, op: request.op, result: store.inspectHouseReviewPreference() };
     case 'rebuildHouseReviewPreference':
@@ -944,7 +1035,7 @@ async function dispatch(
         result: store.inspectSeriesHistory({ seriesId: request.input.seriesId, bookId: request.input.bookId }, request.input.after),
       };
     case 'inspectDataVersion':
-      return { id: request.id, ok: true, op: request.op, result: store.inspectDataVersion() };
+      return { id: request.id, ok: true, op: request.op, result: { ...store.inspectDataVersion(), canRollbackUpgrade: await store.hasLocalUpgradeSource() } };
     // Only under this launch's verified External Export Policy, as every other export (Issue #434, S86a review), and off the
     // request: each answers at once with the export's activity, which the window follows (Issue #434 review, V2-UX-EXP-011).
     case 'prepareDatabaseExport':
@@ -1174,6 +1265,11 @@ async function dispatch(
       return { id: request.id, ok: true, op: request.op, result: store.saveHouseWordList(request.input) };
     case 'launchReviewRun': {
       const launched = store.launchReviewRun(request.input, launchPolicy, connectivity.planConnectivity.reading() === 'offline' ? 'when-online' : 'now');
+      if (request.input.startWhen === 'idle' && launched.projection.run?.state === 'waiting') {
+        background.nudge();
+        const reviewRunId = launched.projection.run.reviewRunId;
+        void analysisExecution.whenBackgroundIdle().then(() => store.admitIdleReview(reviewRunId, () => driveReviewRun(reviewRuns, reviewRunId))).catch(() => {});
+      }
       driveReviewRun(reviewRuns, launched.projection.run!.reviewRunId, false, launched);
       if (launched.projection.run?.state === 'waiting') queueMicrotask(() => void connectivity.preflight().catch(() => undefined));
       return { id: request.id, ok: true, op: request.op, result: { ...store.inspectReviewWorkspace(request.input.bookId, launched.projection.run!.reviewRunId, analysisProgress),
@@ -1187,6 +1283,19 @@ async function dispatch(
       else if (!launched.repeated && !reviewRuns.isDriving(request.input.reviewRunId)) driveReviewRun(reviewRuns, request.input.reviewRunId);
       return { id: request.id, ok: true, op: request.op, result: { ...store.inspectReviewWorkspace(request.input.bookId, request.input.reviewRunId, analysisProgress),
         connectivity: connectivity.planConnectivity.reading(), ...(launched.projection.launchNotice === undefined ? {} : { launchNotice: launched.projection.launchNotice }) } };
+    }
+    case 'inspectNativeWebSwitch':
+      return { id: request.id, ok: true, op: request.op, result: inspectNativeWebSwitch(store.nativeWebSwitchHost(launchPolicy), request.input) };
+    case 'inspectSearchSuggestions':
+      return { id: request.id, ok: true, op: request.op, result: inspectSearchSuggestions(store.nativeWebSwitchHost(launchPolicy), request.input) };
+    case 'switchFailedNativeWeb': {
+      // 改用 (ADR 0110 §3, Issue #1771): the press becomes the ordinary launch of the same Task, with its checks, its wait for the network and its record.
+      const pressed = pressNativeWebSwitch(store.nativeWebSwitchHost(launchPolicy), request.input);
+      if (pressed.outcome !== 'launch') return { id: request.id, ok: true, op: request.op, result: pressed };
+      const launched = await dispatch(store, harness, jobs, analysisExecution, reviewRuns, dialogues, fastRole, agentWorkspace,
+        { id: request.id, op: pressed.launch.operation, input: { ...pressed.launch.input, bookId: request.input.bookId } } as Parameters<typeof dispatch>[8], importControl, launchPolicy, connectivity, background);
+      const ref = launched.op === 'launchReviewRun' ? launched.result.run!.reviewRunId : (launched.result as { readonly taskIntentId: string }).taskIntentId;
+      return { id: request.id, ok: true, op: request.op, result: { outcome: 'started', task: { kind: pressed.kind, ref } } };
     }
     case 'prepareReviewRun':
       return {
@@ -1421,6 +1530,8 @@ async function dispatch(
       return { id: request.id, ok: true, op: request.op, result: store.reverseAppliedChangeSuggestion(request.input) };
     case 'getManuscriptRail':
       return { id: request.id, ok: true, op: request.op, result: store.getManuscriptRail(request.input.manuscriptId, request.input.branchId) };
+    case 'findPendingMark':
+      return { id: request.id, ok: true, op: request.op, result: store.findPendingMark(request.input) };
     case 'inspectProposalWorkspace':
       return { id: request.id, ok: true, op: request.op, result: store.inspectProposalWorkspace(request.input) };
     case 'saveProposalDecisionDraft':
@@ -1465,7 +1576,7 @@ async function dispatch(
         id: request.id,
         ok: true,
         op: request.op,
-        result: store.getManuscriptWindowAt(request.input.manuscriptId, request.input.branchId, request.input.target),
+        result: store.getManuscriptWindowAt(request.input.manuscriptId, request.input.branchId, request.input.target, request.input.marks),
       };
     case 'getOutline':
       return {
@@ -1546,6 +1657,12 @@ async function dispatch(
     // ⑥ 交付物 · 发稿 (Issue #414, plan slice S65): a Book-scoped read and one deterministic, local command.
     case 'inspectDeliverables':
       return { id: request.id, ok: true, op: request.op, result: store.inspectDeliverables(request.input.bookId) };
+    case 'listBookVersions':
+      return { id: request.id, ok: true, op: request.op, result: store.listBookVersions(request.input) };
+    case 'viewBookVersion':
+      return { id: request.id, ok: true, op: request.op, result: store.viewBookVersion(request.input) };
+    case 'restoreBookVersion':
+      return { id: request.id, ok: true, op: request.op, result: store.restoreBookVersion(request.input) };
     case 'designatePublicationVersion':
       return { id: request.id, ok: true, op: request.op, result: store.designatePublicationVersion(request.input) };
     case 'inspectProductionDocuments':
@@ -1795,8 +1912,11 @@ async function dispatch(
           request.input.manuscriptId,
           request.input.branchId,
           request.input.expectedWorkingDigest,
+          request.input.expectedStepId,
         ),
       };
+    case 'inspectEditorHistory':
+      return { id: request.id, ok: true, op: request.op, result: store.inspectEditorHistory(request.input.manuscriptId, request.input.branchId) };
     case 'redoManuscript':
       return {
         id: request.id,
@@ -2022,8 +2142,8 @@ function configuredRoleBindingOf(store: EditorialStore): ConfiguredProviderBindi
 }
 
 /** The launch binding a configured route gives the ledgers: its exact facts, and a Run ceiling left to the editor (S16a). */
-function productionLaunchBindingOf(configured: ConfiguredProviderBinding | null): OrdinaryProductionLaunchBinding | null {
-  const allowed = allowedProductionBindingOf(configured);
+function productionLaunchBindingOf(configured: ConfiguredProviderBinding | null, flash = false): OrdinaryProductionLaunchBinding | null {
+  const allowed = flash ? allowedProductionBindingOf(configured, 'fast-interaction') : allowedProductionBindingOf(configured);
   return allowed === null || configured === null ? null : {
     scope: 'ordinary-production',
     route: allowed.route,
@@ -2077,14 +2197,22 @@ function reachServiceStartup(step: 'process' | 'store' | 'owners' | 'serving'): 
 }
 
 async function run(): Promise<void> {
+  if (process.argv[2] === '--storage-maintenance') {
+    installNodeNetworkDenial();
+    const { runStorageMaintenance } = await import('./storage-maintenance.js');
+    await runStorageMaintenance(process.argv.slice(3), fileURLToPath(new URL('../', import.meta.url)));
+    return;
+  }
   // The native `fetch` is captured before the denial replaces the global; only the developer-live
   // `opencode-go` transport ever receives it, and only through the adapter's transmit step.
   const nativeFetch: typeof fetch = globalThis.fetch;
   const { dataRoot, parentPid, launchForm, importControl, foregroundExecutionControl, recoveryControl, modelAdapterControl, connectivityPath, unitHoldPath, answerHoldPath,
     backgroundQuietMs, calibrationMinBooks, journalFaultArmed } = parseArguments(process.argv.slice(2));
-  if (launchForm.trustedOperationalScope === 'developer-live') {
-    // The single-host allowance (settlement l): armed before the denial so its gates admit exactly the
-    // policy's endpoint host and port; Node's own fetch resolves `tls.connect` and `dns.lookup` at call time.
+  const liveLaunch = launchForm.trustedOperationalScope === 'developer-live'
+    ? resolveDeveloperLiveLaunch(launchForm, fileURLToPath(new URL('../../', import.meta.url))) : null;
+  if (liveLaunch?.recordingProvider !== undefined) {
+    armHostAllowanceSet(recordingHostAllowances(liveLaunch.recordingProvider));
+  } else if (liveLaunch !== null) {
     const endpoint = new URL(DEVELOPER_LIVE_POLICY_BINDING.endpoint);
     armSingleHostAllowance({ host: endpoint.hostname, port: endpoint.port === '' ? 443 : Number(endpoint.port) });
   } else if (launchForm.trustedOperationalScope === 'ordinary-production') {
@@ -2099,17 +2227,17 @@ async function run(): Promise<void> {
     { EditorialStore, StoreError, StoreFatalError },
     { mountDormantHarness },
     { CooperativeJobOwner },
-    { resolveSourceCheckoutLaunchPolicy, resolveSourceCheckoutLaunchPolicySync },
+    { resolveSourceCheckoutLaunchPolicySync },
     { BaselineAnalysisExecutionOwner, ModelRequestGovernor },
     { loadLaunchFixture },
     { createKeyringSecretResolver },
     { ReviewRunDriver },
     { DialogueExecutionOwner, dialogueLiveRoute, productionDialogueRoute },
-    { FastRoleExecutionOwner, fastRoleLiveRoutes, productionFastRoleRoutes, testModelServiceConnection },
+    { FastRoleExecutionOwner, fastRoleLiveRoutes, productionFastRoleRoutes, recordModelConnectionTest, testModelServiceConnection },
     { FastRoleRequests: FastRoleRequestsClass, fastInteractionRoutes },
     { BackgroundAnalysisDispatcher: BackgroundAnalysisDispatcherClass },
     { baselinePromptContractForLaunch },
-    { materialTranslator, MATERIAL_TRANSLATION_KIND, buildMaterialTranslationMessage, readMaterialTranslationAnswer },
+    { materialTranslator, evidenceTranslator, MATERIAL_TRANSLATION_KIND },
     { AgentWorkspace: AgentWorkspaceClass },
     { ServiceRequestLoop },
   ] =
@@ -2169,6 +2297,7 @@ async function run(): Promise<void> {
     ownersStopped ??= (async () => {
       if (preflightTimer !== undefined) clearInterval(preflightTimer);
       if (backupTimer !== undefined) clearInterval(backupTimer);
+      store?.skillLibrary.stop();
       const backupsStopped = store?.stopScheduledBackups();
       // A database export under way stops as 取消导出 stops it, and leaves no package it was writing (Issue #434 review).
       const exportsStopped = store?.stopDatabaseExports();
@@ -2200,29 +2329,27 @@ async function run(): Promise<void> {
     if (buildIdentity.dataVersion !== DATA_VERSION) throw new Error('AI7_BUILD_IDENTITY_MISMATCH');
     // Under ordinary-production the policy is resolved again with the editor's configured binding once the store is open, and
     // again after every model-service settings change (Issue #811); under every other scope it is the launch's, once.
-    let launchPolicy = await resolveSourceCheckoutLaunchPolicy(codeRoot, launchForm.trustedOperationalScope);
+    let launchPolicy = resolveSourceCheckoutLaunchPolicySync(codeRoot, launchForm.trustedOperationalScope, null, null, undefined, liveLaunch ?? undefined);
     // The developer-live runtime exists only when the requested scope actually verified; a denied policy
     // keeps the product provider-free exactly like development-ci, and the ceiling is never `unset` under
     // v5. The captured `fetch` travels with the launch facts and reaches no other owner. Either live scope reaches it through
     // the device's 网络代理 setting (Issue #854), read again for every request.
     const modelServiceFetch = proxyAwareFetch(nativeFetch, () => store!.getModelServiceProxy(), undefined, (failure) => { transportFailure = failure; });
-    const developerLive: DeveloperLiveRuntime | null = launchPolicy.operationalScope === 'developer-live'
-      ? { launch: resolveDeveloperLiveLaunch(launchForm, resolve(codeRoot, '..')), nativeFetch: modelServiceFetch }
+    const developerLive: DeveloperLiveRuntime | null = launchPolicy.operationalScope === 'developer-live' && liveLaunch !== null
+      ? { launch: liveLaunch, nativeFetch: modelServiceFetch }
       : null;
     // Ordinary production (Issue #811): the captured transport and nothing of development — no Provider Result Cache, no
     // Provider Test Ledger and no validation intent is ever constructed under this scope.
     const production: OrdinaryProductionRuntime | null = launchPolicy.operationalScope === 'ordinary-production'
       ? { scope: 'ordinary-production', nativeFetch: modelServiceFetch }
       : null;
-    // The J-04-only control resolves the hand-written synthetic fixture before the store opens, so the
-    // frozen plan can pin the exact fixture identity, lineage, and digest; every other launch binds no route.
-    // Fixtures are test inputs that never enter the built carrier, so they resolve from the source checkout
-    // that contains `dist/`, never from the carrier itself.
-    const fixture = modelAdapterControl === undefined
+    // Resolve the source checkout's replay before opening the store. Only the dedicated J-13 preset adds an offline reader.
+    const skills = skillJourney(modelAdapterControl, process.env.AI7_E2E_JOURNEY, launchForm.trustedOperationalScope);
+    const fixture = skills.adapter === undefined
       ? null
       // 结果待确认's stimulus (Issue #51, S16c): a fixture that ends a turn ambiguously binds only J-10's launch, and every
       // other launch naming one is refused here, before the store opens.
-      : await loadLaunchFixture(resolve(codeRoot, '..', 'tests', 'fixtures', 'model'), modelAdapterControl, process.env.AI7_E2E_JOURNEY);
+      : skills.replay(await loadLaunchFixture(resolve(codeRoot, '..', 'tests', 'fixtures', 'model'), skills.adapter, process.env.AI7_E2E_JOURNEY));
     // The baseline prompt contract this launch asks under (Issue #826): the current one, unless J-04 binds the recorded /1
     // Run's fixture, whose replay asks /1's questions; a fixture carrying /1 captures any other way is refused here.
     const baselinePromptContract = baselinePromptContractForLaunch({
@@ -2255,8 +2382,9 @@ async function run(): Promise<void> {
     const modelServiceChanged = async (): Promise<LaunchPolicyProjection> => {
       if (production === null) return launchPolicy;
       const configured = configuredRoleBindingOf(openedStore);
-      productionState.fast = openedStore.getConfiguredModelRoleBinding('fast-interaction');
-      launchPolicy = await resolveSourceCheckoutLaunchPolicy(codeRoot, 'ordinary-production', configured, productionState.fast);
+      productionState.fast = openedStore.getConfiguredModelRoleBinding('foreground-flash');
+      launchPolicy = resolveSourceCheckoutLaunchPolicySync(codeRoot, 'ordinary-production', configured, productionState.fast,
+        { pro: openedStore.getConfiguredModelRoleBinding('underlying-pro'), flash: openedStore.getConfiguredModelRoleBinding('underlying-flash') });
       productionState.live = launchPolicy.operationalScope === 'ordinary-production' && launchPolicy.providerProcessing.bindingState === 'configured'
         ? productionLaunchBindingOf(configured)
         : null;
@@ -2270,20 +2398,18 @@ async function run(): Promise<void> {
           operationalScope: 'ordinary-production',
           get policy() { return launchPolicy; },
           get live() { return productionState.live; },
+          learningBinding: role => productionLaunchBindingOf(openedStore.getConfiguredModelRoleBinding(role), role === 'underlying-flash'),
         }
       : developerLive === null
       ? { operationalScope: 'development-ci', live: null, policy: launchPolicy, localFixtureRuntime: () => openedStore.localFixtureRuntime() }
       : {
           operationalScope: 'developer-live',
           policy: launchPolicy,
-          live: {
-            route: DEVELOPER_LIVE_POLICY_BINDING.route,
-            model: DEVELOPER_LIVE_POLICY_BINDING.model,
-            endpoint: DEVELOPER_LIVE_POLICY_BINDING.endpoint,
-            credentialSlot: DEVELOPER_LIVE_POLICY_BINDING.credentialSlot,
-            credentialReference: DEVELOPMENT_OPENCODE_GO_CREDENTIAL_REFERENCE,
-            runBudgetCeiling: developerLive.launch.runBudgetCeiling,
-          },
+          live: developerLiveBindingFor(developerLive.launch),
+          ...(developerLive.launch.recordingProvider === undefined ? {} : {
+            liveForKind: (kind: string) => developerLiveBindingFor(developerLive.launch, kind),
+            learningBinding: role => developerLiveBindingFor(developerLive.launch, role === 'underlying-pro' ? 'learning-curation' : 'learning-sample-tidying'),
+          }),
         };
     store.baselineAnalysisLedger.bindLaunch(launch);
     // 事实核查 is a Review Category executed on the factual kind's own ledger (Issue #417), which the one
@@ -2344,16 +2470,7 @@ async function run(): Promise<void> {
       retrievalIndex: (runRecordId, ledger) => guardedStore.retrievalIndexForRun(runRecordId, ledger),
       // External Evidence Retention (Issue #425, S70): each research unit's retained sources, kept as the unit settles.
       researchEvidence: (input) => { guardedStore.recordResearchEvidence(input); },
-      sourceTranslator: async ({ text }) => {
-        const owner = fastRole?.owner;
-        if (owner === undefined || owner.refusal(MATERIAL_TRANSLATION_KIND) !== null) return null;
-        try {
-          const result = await owner.ask(MATERIAL_TRANSLATION_KIND, buildMaterialTranslationMessage([text]), `evidence-translation-${randomUUID()}`);
-          if (result.kind !== 'answered') return null;
-          const translated = readMaterialTranslationAnswer(result.text, 1)?.[0];
-          return translated == null ? null : { text: translated, route: result.binding.route, model: result.binding.model };
-        } catch { return null; }
-      },
+      sourceTranslator: evidenceTranslator(() => underlyingOwner),
       // The level a 事实核查 Run executes under, decided once as it starts (Issue #901; EASSURE-002, D9).
       factualRunStart: (input) => {
         guardedStore.recordFactualRunAssurance({ ...input,
@@ -2365,6 +2482,11 @@ async function run(): Promise<void> {
     // finished by the owner, sending nothing.
     const reconciled = store.reconcileStoppedBaselineAnalysisRuns();
     store.baselineAnalysisLedger.reconcileCuration();
+    try {
+      store.backgroundLearning.recover();
+    } catch {
+      // The pass stays in flight in the queue, so no other starts; 学习设置 reports the damaged record.
+    }
     for (const runRecordId of reconciled.cancelling) {
       try {
         analysisExecution.cancelRun(runRecordId, store.baselineAnalysisLedger);
@@ -2401,13 +2523,8 @@ async function run(): Promise<void> {
     } catch {
       // Reported where ②A's 自定义 tab reads the dimension.
     }
-    for (const runRecordId of store.cancellingLedgerRuns()) {
-      try {
-        analysisExecution.cancelRun(runRecordId, store.executionLedgerForRun(runRecordId));
-        void analysisExecution.whenDone(runRecordId).then(() => store!.finishCancelledReviewRun(runRecordId)).catch(() => undefined);
-      }
-      catch { /* The drawer keeps offering cancellation when the frozen contract cannot be read. */ }
-    }
+    // A Run of any other kind left cancelling is finished the same way, and its review category settles.
+    void store.finishStoppedReviewCancellations(analysisExecution);
     try {
       for (const launched of store.pendingLaunchedLedgerRuns()) {
         try { driveLaunchedLedgerRun(analysisExecution, launched); }
@@ -2444,27 +2561,65 @@ async function run(): Promise<void> {
         ? fastRoleLiveRoutes(developerLive, launchPolicy, createKeyringSecretResolver())
         : production !== null
           ? productionFastRoleRoutes(production, () => launchPolicy, () => productionState.fast?.credentialReference ?? null, createKeyringSecretResolver(),
-            (reference, route) => { const current = openedStore.getConfiguredModelRoleBinding('fast-interaction');
+            (reference, route) => { const current = openedStore.getConfiguredModelRoleBinding('foreground-flash');
               return current?.credentialReference === reference && current.route === route.profile.route && current.model === route.modelProfile.model &&
                   current.endpoint === route.profile.endpoint && current.credentialSlot === route.profile.credentialSlot; },
             () => openedStore.getModelServiceConnections().find((connection) => connection.credentialReference === productionState.fast?.credentialReference)?.credentialUpdatedAt ?? null,
             () => productionState.fast?.reasoningEffort)
           : null,
     });
-    fastRole = { owner: fastRoleOwner, requests: new FastRoleRequestsClass(fastRoleOwner, store, () => new Date(), binding => {
+    fastRole = { owner: fastRoleOwner, sendFinding: async (binding, message, beforeSend, signal) => {
+      const current = () => signal?.aborted || openedStore.replacementFrozen() ? undefined : openedStore.getModelServiceConnections().find(c => c.credentialReference === binding.credentialReference &&
+        c.credentialOperationState === 'ready' && c.binding.providerId === modelServiceChannelOf(binding.route) && c.binding.credentialSlot === binding.credentialSlot);
+      const generation = current()?.credentialUpdatedAt; if (!production || !generation) throw new StoreErrorClass('REVIEW_MODEL_UNAVAILABLE', '原审阅使用的模型目前不可用，请检查模型服务设置。');
+      const policy = resolveSourceCheckoutLaunchPolicySync(codeRoot, 'ordinary-production', binding, null);
+      const owner = fastRoleOwner.fork(productionFastRoleRoutes(production, () => policy, () => binding.credentialReference,
+        createKeyringSecretResolver(), (_, route) => !!current() && route.profile.route === binding.route &&
+          route.profile.endpoint === binding.endpoint && route.modelProfile.model === binding.model,
+        () => current()?.credentialUpdatedAt ?? null, () => binding.reasoningEffort), () => beforeSend(() => current()?.credentialUpdatedAt === generation));
+      const stop = () => owner.dispose(); signal?.addEventListener('abort', stop, { once: true });
+      try { return await owner.ask('review-finding-dialogue', message, 'review-finding-dialogue'); }
+      finally { signal?.removeEventListener('abort', stop); owner.dispose(); }
+    }, requests: new FastRoleRequestsClass(fastRoleOwner, store, () => new Date(), binding => {
       if (production === null || binding === null) return fastRoleOwner;
       const policy = resolveSourceCheckoutLaunchPolicySync(codeRoot, 'ordinary-production', null, binding);
       const unchanged = (): boolean => openedStore.getModelServiceConnections().some(connection => connection.credentialReference === binding.credentialReference && connection.credentialOperationState === 'ready');
       return fastRoleOwner.fork(productionFastRoleRoutes(production, () => policy, () => binding.credentialReference, createKeyringSecretResolver(),
         () => unchanged(), () => openedStore.getModelServiceConnections().find(connection => connection.credentialReference === binding.credentialReference)?.credentialUpdatedAt ?? null,
         () => binding.reasoningEffort));
-    }), connectionTesting: () => requestLoop?.probing === true };
+    }), detachedWork: () => requestLoop?.detached === true };
     // Agent 工作区 (Issue #90, slice 13a): its rounds run on the dialogue's owner and are held in this service's memory only.
     agentWorkspace = new AgentWorkspaceClass(store, dialogues);
     // 生成来源译文 (Issue #892): the same owner, under the rule the selected policy names for the kind — none, under every
     // policy before one names it, which refuses it with 「当前策略未开放来源译文」.
+    const recording = developerLive?.launch.recordingProvider !== undefined;
+    const underlyingFlash = () => recording ? developerLiveBindingFor(developerLive!.launch, MATERIAL_TRANSLATION_KIND) : openedStore.getConfiguredModelRoleBinding('underlying-flash');
+    const underlyingOwner = production === null ? fastRoleOwner : fastRoleOwner.fork(productionFastRoleRoutes(production, () => launchPolicy,
+        () => underlyingFlash()?.credentialReference ?? null, createKeyringSecretResolver(),
+        (reference, route) => { const now = underlyingFlash(); return now?.credentialReference === reference && now.route === route.profile.route && now.model === route.modelProfile.model; },
+        () => openedStore.getModelServiceConnections().find(entry => entry.credentialReference === underlyingFlash()?.credentialReference)?.credentialUpdatedAt ?? null,
+        () => openedStore.getConfiguredModelRoleBinding('underlying-flash')?.reasoningEffort));
+    store.skillLibrary.connectModel(skills.author ?? fastRoleOwner);
+    if (skills.reader) store.skillLibrary.connect(skills.reader);
+    else if (launchForm.trustedOperationalScope !== 'development-ci') store.skillLibrary.connect(createGitHubSkillReader({ fetch: proxyAwareFetch(nativeFetch, () => openedStore.getModelServiceProxy()), admitHost: admitTicketHost }));
+    if (production !== null || recording) store.useStandardTableFormatter({
+      model: () => { const selected = underlyingFlash(); return selected && underlyingOwner.refusal('standards-table-formatting') === null ? selected.route + ' / ' + selected.model : null; },
+      format: paragraphs => underlyingOwner.execute(standardsTable, paragraphs, 'standard-table-preview'),
+    });
+    if (production !== null || recording) store.useGuidelineFormatter({
+      model: () => { const selected = underlyingFlash(); return selected && underlyingOwner.refusal('guideline-clause-formatting') === null ? selected.route + ' / ' + selected.model : null; },
+      format: paragraphs => underlyingOwner.execute(guidelineClauses, paragraphs, 'guideline-preview'),
+    });
+    store.useRetrievalAssist({
+      expand: async query => underlyingFlash() && underlyingOwner.refusal('retrieval-query-expansion') === null
+        ? underlyingOwner.execute(queryExpansion, query, 'material-search-expansion')
+        : null, // Not asked: nothing left the machine.
+      rerank: async input => underlyingFlash() && underlyingOwner.refusal('retrieval-rerank') === null
+        ? underlyingOwner.execute(retrievalRerank, input, 'material-search-rerank')
+        : null,
+    });
     store.useMaterialTranslator(materialTranslator(
-      fastRoleOwner,
+      underlyingOwner,
       developerLive !== null ? 'developer-live' : production !== null ? 'ordinary-production' : 'development-ci',
       () => (launchPolicy.providerProcessing.admittedRules ?? []).filter((rule) => rule.taskKinds.includes(MATERIAL_TRANSLATION_KIND)).length,
     ));
@@ -2476,6 +2631,7 @@ async function run(): Promise<void> {
     const reading = connectivityPath === undefined ? hostConnectivity : () => controlledConnectivity(connectivityPath);
     const reachesNetwork = (routeKind: string): boolean =>
       routeKind === DEVELOPER_LIVE_POLICY_BINDING.route ||
+      (recording && launchPolicy.providerProcessing.admittedRules?.some(rule => rule.route === routeKind) === true) ||
       (production !== null && ORDINARY_PRODUCTION_ALLOWED_BINDINGS.some((binding) => binding.route === routeKind)) ||
       (connectivityPath !== undefined && routeKind === LOCAL_DETERMINISTIC_ROUTE);
     let preflightInFlight: Promise<ReconnectPreflightProjection> | null = null;
@@ -2558,7 +2714,6 @@ async function run(): Promise<void> {
     });
     background.start();
     reachServiceStartup('serving');
-    // Only the guarded connection probe may wait outside the ordinary effect lane.
     const serving = { store, harness, jobs, analysisExecution, reviewRuns, dialogues, fastRole, agentWorkspace, background };
     requestLoop = new ServiceRequestLoop({
       input: process.stdin, output: process.stdout, requestGovernor,
@@ -2567,20 +2722,22 @@ async function run(): Promise<void> {
         return failureResponse(id, error, StoreError);
       },
       onFatal: () => stop(),
-      probe: (input, execution) => testModelServiceConnection(openedStore, codeRoot, production, input, createKeyringSecretResolver(), execution),
+      probe: (input, execution) => recording
+        ? recordModelConnectionTest(developerLive!, launchPolicy, input, createKeyringSecretResolver(), execution)
+        : testModelServiceConnection(openedStore, codeRoot, production, input, createKeyringSecretResolver(), execution),
       probeCompleted: async () => { await modelServiceChanged(); },
       // 替换本机全部数据 waits for AI7's next start (Issue #434 review): the probe writes its result, so it is refused as dispatch refuses it.
       admitProbe: () => {
         if (serving.store.replacementWaiting()) throw new StoreErrorClass('DATABASE_REPLACEMENT_WAITING', REPLACEMENT_WAITING_MESSAGE);
       },
-      dispatch: async (request) => {
+      dispatch: async (request, findingExecution) => {
         if (request.op === 'shutdown') await prepareCleanShutdown(serving.store, stopOwners);
         let response: ServiceResponse;
         try {
           response = await dispatch(serving.store, serving.harness, serving.jobs, serving.analysisExecution, serving.reviewRuns,
             serving.dialogues, serving.fastRole, serving.agentWorkspace, request, importControl, launchPolicy, connectivity,
             serving.background, modelServiceChanged, probeBackend,
-            (route) => refreshModelServiceModels(openedStore, production, route, createKeyringSecretResolver()));
+            (route) => refreshModelServiceModels(openedStore, production, route, createKeyringSecretResolver()), findingExecution);
         } catch (error) {
           if (error instanceof StoreFatalError) throw error;
           response = failureResponse(request.id, error, StoreError);

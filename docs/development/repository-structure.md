@@ -30,7 +30,7 @@ Generated `node_modules/`, `.pnpm-store/`, `.cache/`, `.runtime/`, `dist/`, `rel
 
 [model-service-settings.ts](../../src/renderer/model-service-settings.ts) holds 模型服务; the shell supplies its existing helpers and routes through one factory.
 
-[store-records.ts](../../src/service/store-records.ts) holds the authority store's record primitives (its errors, assertion, canonical JSON, SHA-256, patterns and typed row reads). [model-service-connections.ts](../../src/service/model-service-connections.ts) owns `model_service_connections`: every text the relation has had and the rebuilds between them. [store.ts](../../src/service/store.ts) keeps transactions, authoritative state, error boundaries and public delegates; its operation groups live with their feature owners as functions over a typed store host: 书系 in [series.ts](../../src/service/series.ts), 可复用工序 in [captured-procedures.ts](../../src/service/captured-procedures.ts), 按我的评分重写评语 in [evaluation-rewrites.ts](../../src/service/evaluation-rewrites.ts), 学习监督 and 学习素材/学习整理 in [house-review-preference.ts](../../src/service/house-review-preference.ts), 自定义分析维度 in [custom-analysis-dimensions.ts](../../src/service/custom-analysis-dimensions.ts), 后台分析登记 in [background-analysis-enrollments.ts](../../src/service/background-analysis-enrollments.ts) and 审稿意见 in [readers-reports.ts](../../src/service/readers-reports.ts).
+[store-records.ts](../../src/service/store-records.ts) holds the authority store's record primitives (its errors, assertion, canonical JSON, SHA-256, patterns and typed row reads). [model-service-connections.ts](../../src/service/model-service-connections.ts) owns `model_service_connections` (connection identity and remembered channel defaults), `model_role_choices` (explicit choices; absent roles follow), and the revision-116 choice mapping used by the upgrade. [store.ts](../../src/service/store.ts) keeps transactions, authoritative state, error boundaries and public delegates; its operation groups live with their feature owners as functions over a typed store host: 书系 in [series.ts](../../src/service/series.ts), 可复用工序 in [captured-procedures.ts](../../src/service/captured-procedures.ts), 按我的评分重写评语 in [evaluation-rewrites.ts](../../src/service/evaluation-rewrites.ts), 学习监督 and 学习素材/学习整理 in [house-review-preference.ts](../../src/service/house-review-preference.ts), 自定义分析维度 in [custom-analysis-dimensions.ts](../../src/service/custom-analysis-dimensions.ts), 后台分析登记 in [background-analysis-enrollments.ts](../../src/service/background-analysis-enrollments.ts) and 审稿意见 in [readers-reports.ts](../../src/service/readers-reports.ts).
 
 Wave 23's remaining store groups use the same host pattern. Private callbacks stay bound to the store; public callbacks are looked up when called so overrides and test spies retain their behavior.
 
@@ -70,6 +70,7 @@ Wave 23's remaining store groups use the same host pattern. Private callbacks st
 | [writing.ts](../../src/shared/protocol/writing.ts) | Writing results, tasks and drafts |
 | [task-plan.ts](../../src/shared/protocol/task-plan.ts) | Task drawer, run controls, clarification, default rules and enrollment |
 | [knowledge-base.ts](../../src/shared/protocol/knowledge-base.ts) | Guidelines, exemplars, imported skills and procedure recommendations |
+| [skill-library.ts](../../src/shared/protocol/skill-library.ts) | Skill library, the Skills of one task and installation from GitHub |
 | [captured-procedures.ts](../../src/shared/protocol/captured-procedures.ts) | Captured procedures and developer proposals |
 | [library-materials.ts](../../src/shared/protocol/library-materials.ts) | Library attribution, eligibility, indexing, vectors and translations |
 
@@ -82,6 +83,7 @@ Wave 23's remaining store groups use the same host pattern. Private callbacks st
 | [handler-guards.ts](../../src/main/handler-guards.ts) | Desktop assertion and typed result envelope |
 | [file-pickers.ts](../../src/main/file-pickers.ts) | Native open/save/folder choices and one-shot injected paths |
 | [knowledge-base-handlers.ts](../../src/main/knowledge-base-handlers.ts) | Guidelines, exemplars, skills, procedures, dimensions and developer proposals |
+| [skill-library-handlers.ts](../../src/main/skill-library-handlers.ts) | Skill library and GitHub installation |
 | [evaluation-handlers.ts](../../src/main/evaluation-handlers.ts) | Evaluation, reader-report, rewrite and writing IPC |
 | [library-learning-handlers.ts](../../src/main/library-learning-handlers.ts) | Library, research, factual, learning, global-agent and calibration IPC |
 | [series-handlers.ts](../../src/main/series-handlers.ts) | Series membership, knowledge and exclusions |
@@ -89,9 +91,7 @@ Wave 23's remaining store groups use the same host pattern. Private callbacks st
 | [review-handlers.ts](../../src/main/review-handlers.ts) | Review workspace, execution, findings and reports |
 | [deliverables-handlers.ts](../../src/main/deliverables-handlers.ts) | Deliverables, maintenance, production documents and delivery packages |
 
-[bounded-schema-sql.ts](../../src/service/manuscript/bounded-schema-sql.ts) holds the bounded manuscript store's existing schema SQL, expected historical shapes and foreign-key signatures; [bounded-manuscript.ts](../../src/service/bounded-manuscript.ts) re-exports its public SQL constants.
-
-[bounded-schema-check.ts](../../src/service/manuscript/bounded-schema-check.ts) holds the same store's exact table, index, trigger and search-schema checks, including its existing column-signature cache; initialization, migrations and the store class remain in the hub.
+[bounded-schema-sql.ts](../../src/service/manuscript/bounded-schema-sql.ts) holds the manuscript core's final-shape SQL (#1634). [baseline-schema.ts](../../src/service/baseline-schema.ts) is the one creation path and exact check of the whole store: it lists every owner module's final-shape definitions once, builds a new store at revision 117 from them, and checks a store at that revision object by object. [append-only.ts](../../src/service/append-only.ts) writes every ledger's two refusal triggers. There is no migration chain.
 
 ## Tooling ownership
 

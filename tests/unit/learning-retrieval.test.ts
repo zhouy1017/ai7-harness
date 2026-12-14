@@ -19,7 +19,7 @@ function line(lineIndex: number, overrides: Partial<PreferenceLineCandidate> = {
   return { versionId: 'version', ordinal: 1, lineIndex, text: `规则${lineIndex}`, bookId: null, categoryId: 'style',
     active: true, confidence: 0, recordedAt: '2026-10-01T00:00:00Z', ...overrides };
 }
-describe('Top-15 preference retrieval', () => {
+describe('Top-20 preference retrieval', () => {
   it('keeps pinned /1–/3 and their pre-2a preference pins byte-identical, admits the /4 selected identity, refuses an unknown digest', async () => {
     const policy = await resolveSourceCheckoutLaunchPolicy(fileURLToPath(new URL('../../', import.meta.url)), 'developer-live');
     const input = reviewCategoryContractInput(reviewCategoryEntry('typos-and-usage')!);
@@ -67,12 +67,11 @@ describe('Top-15 preference retrieval', () => {
     const attributed = { ...line(0), sources: [{ author: '本机人员' }] };
     expect(selectPreferenceLines([attributed], unit)[0]).not.toHaveProperty('sources');
   });
-  it('keeps complete grapheme-bounded lines, skips an oversized line, and never drops its identity', () => {
+  it('keeps every line whole whatever its length, and bounds graphemes only for the recorded developer-live selection', () => {
     const emoji = '👨‍👩‍👦';
-    const selected = selectPreferenceLines([line(0, { text: '字'.repeat(1201) }),
-      line(1, { text: emoji.repeat(1199) }), line(2, { text: '好' }), line(3)], unit);
-    expect(selected.map((entry) => entry.lineIndex)).toEqual([1, 2]);
-    expect(selected[0]!.text).toBe(emoji.repeat(1199));
+    const lines = [line(0, { text: '字'.repeat(1201) }), line(1, { text: emoji.repeat(1199) }), line(2, { text: '好' }), line(3)];
+    expect(selectPreferenceLines(lines, unit).map((entry) => entry.text)).toEqual(lines.map((entry) => entry.text));
+    expect(selectPreferenceLines(lines, unit, { lines: 5, graphemes: 1_200 }).map((entry) => entry.lineIndex)).toEqual([1, 2]);
     expect(selectPreferenceLines([], unit)).toEqual([]);
   });
 });

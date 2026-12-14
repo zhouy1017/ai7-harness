@@ -607,6 +607,8 @@ export interface ReviewRunCategoryProjection {
   planEnvelopeDigest: string | null;
   modeLabel: string | null;
   plan: ReviewRunCategoryPlanProjection | null;
+  /** This category's settled Run, only when its sealed report tells what the model's own web tools did: what `inspectNativeWebSwitch` reads (Issue #1771). */
+  nativeWebRunRecordId?: string;
   /** Measured Run Progress while this category's Run executes; `null` otherwise. */
   progress: NonNullable<BaselineAnalysisProjection['run']>['progress'];
   findingsCount: number;
@@ -650,6 +652,8 @@ export interface ReviewFindingProjection {
   markId: string | null;
   markStatus: 'open' | 'resolved' | 'applied' | 'removed' | 'converted' | null;
   anchorState: 'exact' | 'drifted' | 'detached' | 'anchor-changed';
+  /** Why an open 修改建议 takes no ordinary Apply: a correction was adopted on its mark or one it was converted from, then undone. */
+  originalApplyBlockedByRevision?: true;
   ignoreReason: string | null;
   /**
    * `此结果使用的材料后来被排除` when the finding's category read Series material later excluded (Issue #64, S29b; SER-026):
@@ -824,11 +828,12 @@ export interface ReviewRunProjection {
   /** Existing repeat preparation input for optional references before authorization. */
   referenceInput?: Omit<PrepareReviewRunInput, 'bookId'>;
   localCheck?: {
+    strengths?: readonly { label: string; count: number }[];
     planDigest: string;
     options: import('./procedures.js').LocalCheckOptions;
     state: string;
     paragraphs: number;
-    counts: Readonly<Record<string, { checked: number; exempt: number; skipped: number; error: number; findings: number; disabled: number; outOfApplicability: number; notRecognized: number; noFinding: number }>> | null;
+    counts: Readonly<Record<string, { version: number; checked: number; exempt: number; skipped: number; error: number; findings: number; disabled: number; outOfApplicability: number; notRecognized: number; noFinding: number }>> | null;
     excluded: readonly { candidateId: string; reason: string }[];
   };
   reviewRunId: string;
@@ -909,6 +914,7 @@ export interface ReviewWorkspaceProjection {
   /** Own ranges of the current coverage units, without manuscript text. */
   scopeUnitCounts?: { whole: number; units: ReadonlyArray<{ startPosition: number; endPosition: number }> };
   /** Latest editor-declared Book table, carried by its existing local ReviewRun. */
+  standardTables?: readonly { tableId: string; kind: string; name: string; label: string }[];
   localBookTerms?: readonly import('./procedures.js').BookTermEntry[];
   listPages?: TaskPlanProjection['listPages'];
   /** Eligible local references offered separately from manuscript scope (Issue #428). */

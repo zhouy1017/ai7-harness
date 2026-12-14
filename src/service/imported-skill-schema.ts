@@ -1,5 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
-import { IMPORTED_SKILL_SCHEMA_VERSION, IMPORTED_SKILL_UPDATE_SCHEMA_VERSION } from './task-authorization.js';
+import { appendOnly } from './append-only.js';
 
 /** ADR 0090: sibling ledgers; the sole native_artifact_installations carrier CHECK never changes. */
 export const IMPORTED_SKILL_SCHEMA_SQL = {
@@ -47,10 +46,7 @@ export const IMPORTED_SKILL_SCHEMA_SQL = {
 } as const;
 
 export const IMPORTED_SKILL_TRIGGER_SQL: Readonly<Record<string, string>> = {
-  ...Object.fromEntries(Object.keys(IMPORTED_SKILL_SCHEMA_SQL).flatMap((table) => ['update', 'delete'].map((op) => [
-    `${table}_no_${op}`, `CREATE TRIGGER ${table}_no_${op} BEFORE ${op.toUpperCase()} ON ${table}
-    BEGIN SELECT RAISE(ABORT, 'IMPORTED_SKILL_IMMUTABLE'); END`,
-  ]))),
+  ...appendOnly(Object.fromEntries(Object.keys(IMPORTED_SKILL_SCHEMA_SQL).map((table) => [table, 'IMPORTED_SKILL_IMMUTABLE']))),
   imported_skill_states_transition: `CREATE TRIGGER imported_skill_states_transition BEFORE INSERT ON imported_skill_states
     WHEN NEW.sequence != (SELECT coalesce(max(sequence), 0) + 1 FROM imported_skill_states WHERE revision_id = NEW.revision_id)
       OR (NEW.state IN ('validated', 'restricted', 'rejected') AND EXISTS (SELECT 1 FROM imported_skill_states WHERE revision_id = NEW.revision_id))
@@ -58,39 +54,6 @@ export const IMPORTED_SKILL_TRIGGER_SQL: Readonly<Record<string, string>> = {
       OR (NEW.state = 'enabled' AND coalesce((SELECT state FROM imported_skill_states WHERE revision_id = NEW.revision_id ORDER BY sequence DESC LIMIT 1), '') NOT IN ('installed-disabled', 'enabled'))
     BEGIN SELECT RAISE(ABORT, 'IMPORTED_SKILL_TRANSITION_INVALID'); END`,
 };
-
-export const IMPORTED_SKILL_FOREIGN_KEYS = {
-  imported_skill_snapshots: ['skill_id>imported_skills.skill_id:NO ACTION/NO ACTION/NONE'],
-  imported_skill_revisions: [
-    'skill_id>imported_skills.skill_id:NO ACTION/NO ACTION/NONE',
-    'previous_revision_id>imported_skill_revisions.revision_id:NO ACTION/NO ACTION/NONE',
-    // A revision names a snapshot of its own Skill only: the pair is one reference.
-    'snapshot_id>imported_skill_snapshots.snapshot_id:NO ACTION/NO ACTION/NONE',
-    'skill_id>imported_skill_snapshots.skill_id:NO ACTION/NO ACTION/NONE',
-  ],
-  imported_skill_states: [
-    'revision_id>imported_skill_revisions.revision_id:NO ACTION/NO ACTION/NONE',
-    'book_id>books.book_id:NO ACTION/NO ACTION/NONE',
-  ],
-};
-
-/**
- * Revision 81 adds the four relations to an earlier store. A store already at 81 or later is never given them anew: one that
- * lacks them is refused by the exact schema check, as every revision's missing relations are.
- */
-export function initializeImportedSkillSchema(db: DatabaseSync, version: number): void {
-  if (version >= IMPORTED_SKILL_SCHEMA_VERSION ||
-    Object.keys(IMPORTED_SKILL_SCHEMA_SQL).some((name) => db.prepare('SELECT 1 FROM sqlite_schema WHERE name = ?').get(name) !== undefined)) return;
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    for (const sql of Object.values(IMPORTED_SKILL_SCHEMA_SQL)) db.exec(sql);
-    for (const sql of Object.values(IMPORTED_SKILL_TRIGGER_SQL)) db.exec(sql);
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
-}
 
 /**
  * The line the editor confirms to create the Artifact Update Rule (ADR 0045 § Update and rollback; REUSE-034). The rule relation's
@@ -158,10 +121,7 @@ export const IMPORTED_SKILL_UPDATE_SCHEMA_SQL = {
 } as const;
 
 export const IMPORTED_SKILL_UPDATE_TRIGGER_SQL: Readonly<Record<string, string>> = {
-  ...Object.fromEntries(Object.keys(IMPORTED_SKILL_UPDATE_SCHEMA_SQL).flatMap((table) => ['update', 'delete'].map((op) => [
-    `${table}_no_${op}`, `CREATE TRIGGER ${table}_no_${op} BEFORE ${op.toUpperCase()} ON ${table}
-    BEGIN SELECT RAISE(ABORT, 'IMPORTED_SKILL_UPDATE_IMMUTABLE'); END`,
-  ]))),
+  ...appendOnly(Object.fromEntries(Object.keys(IMPORTED_SKILL_UPDATE_SCHEMA_SQL).map((table) => [table, 'IMPORTED_SKILL_UPDATE_IMMUTABLE']))),
   imported_skill_update_rules_transition: `CREATE TRIGGER imported_skill_update_rules_transition BEFORE INSERT ON imported_skill_update_rules
     WHEN NEW.sequence != (SELECT coalesce(max(sequence), 0) + 1 FROM imported_skill_update_rules WHERE skill_id = NEW.skill_id)
       OR (NEW.action = 'create' AND coalesce((SELECT action FROM imported_skill_update_rules WHERE skill_id = NEW.skill_id ORDER BY sequence DESC LIMIT 1), 'revoke') != 'revoke')
@@ -194,40 +154,40 @@ export const IMPORTED_SKILL_UPDATE_TRIGGER_SQL: Readonly<Record<string, string>>
     BEGIN SELECT RAISE(ABORT, 'IMPORTED_SKILL_SELECTION_INVALID'); END`,
 };
 
-export const IMPORTED_SKILL_UPDATE_FOREIGN_KEYS = {
-  imported_skill_update_rules: [
-    'skill_id>imported_skills.skill_id:NO ACTION/NO ACTION/NONE',
-    'revokes_rule_id>imported_skill_update_rules.rule_id:NO ACTION/NO ACTION/NONE',
-  ],
-  imported_skill_update_candidates: [
-    'skill_id>imported_skills.skill_id:NO ACTION/NO ACTION/NONE',
-    'from_snapshot_id>imported_skill_snapshots.snapshot_id:NO ACTION/NO ACTION/NONE',
-    'to_snapshot_id>imported_skill_snapshots.snapshot_id:NO ACTION/NO ACTION/NONE',
-    'base_revision_id>imported_skill_revisions.revision_id:NO ACTION/NO ACTION/NONE',
-    'adopted_revision_id>imported_skill_revisions.revision_id:NO ACTION/NO ACTION/NONE',
-    'rule_id>imported_skill_update_rules.rule_id:NO ACTION/NO ACTION/NONE',
-  ],
-  imported_skill_current_selections: [
-    'skill_id>imported_skills.skill_id:NO ACTION/NO ACTION/NONE',
-    'revision_id>imported_skill_revisions.revision_id:NO ACTION/NO ACTION/NONE',
-  ],
-};
-
 /**
- * Revision 83 adds the three relations to an earlier store, whatever revision it stood at; the revision-81 relations they refer to
- * are created first by `initializeImportedSkillSchema`. A store already at 83 or later is never given them anew: one that lacks
- * them is refused by the exact schema check, as every revision's missing relations are.
+ * Issue #1772 (K0): the execution ledger, beside the two above and leaving both as they are. An earlier installation or enablement
+ * was recorded when no Skill could run, so it is never read as permission to run: only a `grant` here is, bound to the exact
+ * revision, to the selection it was current in, and to the assessment the editor was shown. A `revoke` withdraws it at once.
+ * Revision 119 creates this ledger empty, including on upgrade.
  */
-export function initializeImportedSkillUpdateSchema(db: DatabaseSync, version: number): void {
-  if (version >= IMPORTED_SKILL_UPDATE_SCHEMA_VERSION ||
-    Object.keys(IMPORTED_SKILL_UPDATE_SCHEMA_SQL).some((name) => db.prepare('SELECT 1 FROM sqlite_schema WHERE name = ?').get(name) !== undefined)) return;
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    for (const sql of Object.values(IMPORTED_SKILL_UPDATE_SCHEMA_SQL)) db.exec(sql);
-    for (const sql of Object.values(IMPORTED_SKILL_UPDATE_TRIGGER_SQL)) db.exec(sql);
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
-}
+export const IMPORTED_SKILL_EXECUTION_SCHEMA_SQL = {
+  imported_skill_execution_events: `CREATE TABLE imported_skill_execution_events (
+  skill_id TEXT NOT NULL REFERENCES imported_skills(skill_id),
+  sequence INTEGER NOT NULL CHECK(sequence >= 1),
+  revision_id TEXT NOT NULL REFERENCES imported_skill_revisions(revision_id),
+  selection_sequence INTEGER NOT NULL CHECK(selection_sequence >= 0),
+  action TEXT NOT NULL CHECK(action IN ('grant', 'revoke')),
+  mode TEXT CHECK(mode IN ('automatic', 'manual')),
+  scope TEXT CHECK(scope IN ('all-books', 'books')),
+  assessment_sha256 TEXT CHECK(length(assessment_sha256) = 64),
+  recorded_at TEXT NOT NULL,
+  canonical_json TEXT NOT NULL,
+  sha256 TEXT NOT NULL UNIQUE CHECK(length(sha256) = 64),
+  CHECK((action = 'grant') = (mode IS NOT NULL)),
+  CHECK((action = 'grant') = (scope IS NOT NULL)),
+  CHECK((action = 'grant') = (assessment_sha256 IS NOT NULL)),
+  PRIMARY KEY(skill_id, sequence)
+) STRICT`,
+} as const;
+
+export const IMPORTED_SKILL_EXECUTION_TRIGGER_SQL: Readonly<Record<string, string>> = {
+  ...appendOnly({ imported_skill_execution_events: 'IMPORTED_SKILL_EXECUTION_IMMUTABLE' }),
+  imported_skill_execution_events_transition: `CREATE TRIGGER imported_skill_execution_events_transition BEFORE INSERT ON imported_skill_execution_events
+    WHEN NEW.sequence != (SELECT coalesce(max(sequence), 0) + 1 FROM imported_skill_execution_events WHERE skill_id = NEW.skill_id)
+      OR (SELECT skill_id FROM imported_skill_revisions WHERE revision_id = NEW.revision_id) IS NOT NEW.skill_id
+      OR (NEW.action = 'grant' AND NEW.selection_sequence != (SELECT coalesce(max(sequence), 0) FROM imported_skill_current_selections WHERE skill_id = NEW.skill_id))
+      OR (NEW.action = 'grant' AND NEW.selection_sequence > 0 AND
+        (SELECT revision_id FROM imported_skill_current_selections WHERE skill_id = NEW.skill_id ORDER BY sequence DESC LIMIT 1) IS NOT NEW.revision_id)
+      OR (NEW.action = 'revoke' AND (SELECT action FROM imported_skill_execution_events WHERE skill_id = NEW.skill_id ORDER BY sequence DESC LIMIT 1) IS NOT 'grant')
+    BEGIN SELECT RAISE(ABORT, 'IMPORTED_SKILL_EXECUTION_TRANSITION_INVALID'); END`,
+};

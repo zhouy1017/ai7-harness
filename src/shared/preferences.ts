@@ -9,9 +9,10 @@ import type { GlobalAttentionTarget } from './protocol.js';
 // `PREFERENCE_KEYS` is the one registry of keys, and it is append-only: a later slice adds its keys here with their
 // validators and defaults, and never changes or removes one another slice declared.
 
-import { isThemePreference, type ThemePreference } from './appearance.js';
+import { isPalettePreference, isThemePreference, type PalettePreference, type ThemePreference } from './appearance.js';
 import { MODEL_SERVICE_CHANNELS, validModelServiceModelId, type ModelServiceChannelId } from './protocol/model-service.js';
 import { DISPATCH_TASK_KINDS, validRuntimeExecutionConfig, type DispatchTaskKind, type RuntimeExecutionConfig } from './runtime-execution-config.js';
+import { EVIDENCE_ASSURANCE_DEFAULT_LEVEL, EVIDENCE_ASSURANCE_LEVELS, type EvidenceAssuranceLevel } from './protocol/factual-verification.js';
 
 /** Last dispatch choice on this instance, separately for each task kind. */
 export type DispatchChoices = Readonly<Partial<Record<DispatchTaskKind, RuntimeExecutionConfig>>>;
@@ -338,6 +339,8 @@ export const PREFERENCE_KEYS = Object.freeze({
   'shell.recentBooks': preference(isBookList(MAX_RECENT_BOOKS, isRecentEntry), [] as ReadonlyArray<ShellRecentBookEntry>),
   // 11b: 外观 — 跟随系统 (default) / 浅色 / 深色 (VIS-004); decoration only, read by no record, export or model context (VIS-009).
   'appearance.theme': preference(isThemePreference, 'system' as ThemePreference),
+  // #1769: 配色 — 默认 (default) / 素玉, independent of the theme; 素玉 shows only while the theme resolves to light.
+  'appearance.palette': preference(isPalettePreference, 'default' as PalettePreference),
   // 11d: 设置 › 本机 › 通知 — four switches, all off by default (decision 16; NOTIF-005 to 007).
   'notifications.enabled': preference(isBoolean, false),
   'notifications.completions': preference(isBoolean, false),
@@ -355,6 +358,8 @@ export const PREFERENCE_KEYS = Object.freeze({
   'learning.askFrequency': preference((value: unknown): value is LearningAskFrequency => value === 'often' || value === 'occasionally' || value === 'off', 'occasionally' as LearningAskFrequency),
   'model.favourites': preference(isModelFavourites, {} as ModelFavourites),
   'model.dispatchChoices': preference(isDispatchChoices, {} as DispatchChoices),
+  // 0.7.4 (I-2): the 核查力度 the editor last started or planned a 事实核查 with, for every Book; a stored value that is no level reads as the default.
+  'review.evidenceAssuranceLevel': preference((value: unknown): value is EvidenceAssuranceLevel => EVIDENCE_ASSURANCE_LEVELS.some((level) => level === value), EVIDENCE_ASSURANCE_DEFAULT_LEVEL as EvidenceAssuranceLevel),
 });
 
 export type PreferenceKey = keyof typeof PREFERENCE_KEYS;

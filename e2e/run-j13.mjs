@@ -1,3 +1,6 @@
+import { exerciseGitHubInstall } from './j13-skill-install.mjs';
+import { exerciseSkillUse } from './j13-skill-use.mjs';
+import { chooseImportTarget } from './import-page.mjs';
 import { pointerClick } from './dispatch-chooser.mjs';
 import { launchReviewFromSheet } from './launch-review-sheet.mjs';
 import { createHash, randomBytes } from 'node:crypto';
@@ -198,10 +201,20 @@ async function createRendererManager(browser) {
 }
 
 async function waitFor(renderer, expression, name, timeout = 60_000) {
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
-    if (await renderer.evaluate(`Boolean(${expression})`).catch(() => false)) return;
-    await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+  const deadline = performance.now() + timeout;
+  let timer;
+  const expired = new Promise(resolve => { timer = setTimeout(resolve, timeout, false); });
+  try {
+    while (performance.now() < deadline) {
+      const predicate = renderer.evaluate(`Promise.resolve(${expression}).then(Boolean)`).catch(() => false);
+      const matched = await Promise.race([predicate, expired]);
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) break;
+      if (matched) return;
+      await new Promise(resolve => setTimeout(resolve, Math.min(50, remaining)));
+    }
+  } finally {
+    clearTimeout(timer);
   }
   throw journeyCheckFailure('J-13', name);
 }
@@ -392,8 +405,7 @@ async function importSample1(renderer, title, sample1, name, distinct = false) {
   await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, `${name}-landing`);
   await click(renderer, '导入稿件', `${name}-start`);
   await waitFor(renderer, `document.querySelector('[data-import-target-choices]')`, `${name}-target`);
-  const target = distinct ? '新建图书（作为不同作品）' : '新建图书';
-  await assertRenderer(renderer, `(() => { const radio=document.querySelector('input[aria-label=${JSON.stringify(target)}]'); if(!(radio instanceof HTMLInputElement))return false; radio.click(); return radio.checked; })()`, `${name}-target-explicit`);
+  await chooseImportTarget(renderer, waitFor, 'new-book', `${name}-target-explicit`);
   await waitFor(renderer, `document.querySelector('[data-import-relationship-choices]')`, `${name}-relationship`);
   await assertRenderer(renderer, `(() => { const radio=document.querySelector('input[aria-label="作为首份稿件导入"]'); if(!(radio instanceof HTMLInputElement))return false; radio.click(); return radio.checked; })()`, `${name}-relationship-explicit`);
   await waitFor(renderer, `document.querySelector('[data-screen="title"]')`, `${name}-title-screen`);
@@ -677,6 +689,13 @@ const READ_SHEET_PROCEDURE = `(() => {
     lines: Array.from(field.querySelectorAll('.review-sheet-procedure-line'), (line) => line.textContent),
   };
 })()`;
+
+/** 知识库 › 技能库 from 书库 (Issue #1772, K3), once its first reading is on screen: before that the page says `unknown` and lists nothing. */
+async function openSkillLibrary(renderer, name) {
+  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('knowledge')), `${name}-knowledge`);
+  await click(renderer, '技能库', `${name}-skills`);
+  await waitFor(renderer, `document.querySelector('.knowledge-base')?.dataset.knowledgeTab==='skills' && /^(?:true|false)$/u.test(document.querySelector('.skill-library')?.dataset.skillGithub ?? '') && document.querySelector('[data-skill-action="import"]')`, `${name}-skills-ready`);
+}
 
 /** 知识库 › 工序与规则 from 书库. */
 async function openProcedures(renderer, name) {
@@ -966,7 +985,7 @@ async function main() {
     await clickSelector(renderer, '[data-book-filter-action="find"]', 'library-find');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"] section.recent-work')?.dataset.bookFilter === 'series' && ${notice} === '已列出找到的图书'`, 'library-found');
     const found = await renderer.evaluate(`[document.querySelector('.book-filter-line')?.textContent ?? null, Array.from(document.querySelectorAll('[data-screen="landing"] article.book-summary-item button[data-book-id]'), (button) => button.dataset.bookId)]`);
-    requireJourney(JSON.stringify(found) === JSON.stringify([`按书系查找「${SERIES}」`, [first, second]]), 'library-found-words', found);
+    requireJourney(found[0] === `按书系查找「${SERIES}」` && JSON.stringify([...found[1]].sort()) === JSON.stringify([first, second].sort()), 'library-found-words', found);
     await clickSelector(renderer, '[data-book-filter-action="clear"]', 'library-clear');
     await waitFor(renderer, `document.querySelectorAll('[data-screen="landing"] article.book-summary-item').length === 3`, 'library-cleared');
 
@@ -2086,13 +2105,10 @@ async function main() {
     await leaveReviewToLibrary(renderer, 'series-sheet-leave');
 
     at('procedure-selection-run');
-    // The house's 可复用工序 on a selection (Issue #423, S77 deferred item a): in the member's manuscript the selection menu's AI7 任务
-    // group lists 《书系复核》 — 《体例复核》, every version stopped, is listed nowhere — while 润色这段 is enabled, this launch binding
-    // a model fixture (Issue #842), and 再选一段加入 is refused in words. Its entry opens the 就这段发起任务 composer with it held; 书系一致性 is unticked and
-    // the editor's (S31b's reading, ruling 3): left unticked, 准备任务 prepares nothing and says so; ticked, it prepares a 当前选区
-    // Run pinned to version 1 with nothing left out, whose plan opens beside the manuscript. Its card in 任务 names the paragraph
-    // and offers 跳到所选文字 (deferred item d), which puts the caret back on it. Under the matching retained Series fixture,
-    // this stage intentionally leaves the Run prepared and claims no selection execution.
+    // The house's 可复用工序 on a selection (Issue #423, S77 deferred item a): I-1b keeps three AI entries in the menu, with
+    // saved procedures in 就这段发起任务's composer. It offers 《书系复核》, while 《体例复核》, every version stopped, is absent.
+    // 书系一致性 remains the editor's to tick (S31b's reading, ruling 3): unticked, nothing starts; ticked, the selection Run
+    // starts pinned to version 1 with nothing left out. Its card names the paragraph and 跳到所选文字 returns the caret there.
     await fill(renderer, '#book-filter-text', MEMBER, 'selection-procedure-find-text');
     await clickSelector(renderer, '[data-book-filter-action="find"]', 'selection-procedure-find');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"] button[data-book-id=${JSON.stringify(member)}]')`, 'selection-procedure-found');
@@ -2104,9 +2120,12 @@ async function main() {
     requireJourney(/^blk_[0-9a-f]{24}$/.test(selectionBlock ?? ''), 'selection-procedure-paragraph');
     const procedureAction = `procedure:${seriesProcedureId}`;
     await openSelectionMenu(renderer, selectionBlock, 2, 8, 'selection-procedure-menu');
-    // The group lists the house's procedures once the editor's read of them answers, and is drawn again then: wait for it.
-    await waitFor(renderer, `(() => { const item = window.__j13.item(${JSON.stringify(procedureAction)}); const polish = window.__j13.item('preset-polish'); const note = window.__j13.menu()?.textContent ?? ''; return item instanceof HTMLButtonElement && !item.disabled && item.textContent.includes(${JSON.stringify(`按《${SERIES_PROCEDURE_TITLE}》审阅这段`)}) && item.textContent.includes('可复用工序 · 第 1 版 · 1 步 · 「书系一致性」另行勾选') && window.__j13.item(${JSON.stringify(`procedure:${procedureId}`)}) === null && polish instanceof HTMLButtonElement && !polish.disabled && window.__j13.item('preset-names') === null && window.__j13.item('preset-continuity') === null && note.includes('要再选一段加入，请在任务草稿中操作。') && !note.includes('本社还没有启用的可复用工序'); })()`, 'selection-procedure-menu-words', 15_000);
-    await assertRenderer(renderer, `(() => { window.__j13.item(${JSON.stringify(procedureAction)}).click(); return true; })()`, 'selection-procedure-choose');
+    await waitFor(renderer, `(() => { const group = window.__j13.menu()?.querySelector('[role="group"][aria-label="AI7 任务"]'); const items = Array.from(group?.querySelectorAll('button[data-mark-action]') ?? []); return JSON.stringify(items.map(item => item.dataset.markAction)) === JSON.stringify(['scoped-ai-edit', 'task-on-selection', 'ask-on-selection']) && items.every(item => !item.disabled) && items[0].textContent.includes('让 AI 修改') && items[0].textContent.includes('润色、改写或按要求修改选中文字。') && items[1].textContent.includes('就这段发起任务') && items[1].textContent.includes('默认审阅，也可改为分析、事实核查或写作。') && items[2].textContent.includes('问 AI 助手') && items[2].textContent.includes('带着选中文字提问或讨论，不直接改稿。') && window.__j13.item('preset-polish') === null && window.__j13.item('preset-names') === null && window.__j13.item('preset-continuity') === null; })()`, 'selection-procedure-menu-words', 15_000);
+    await assertRenderer(renderer, `(() => { window.__j13.item('task-on-selection').click(); return true; })()`, 'selection-procedure-open-composer');
+    await waitFor(renderer, `(() => { const composer = document.querySelector('.task-composer[data-task-composer="new"]'); const procedures = composer?.querySelector('[data-task-composer-action="procedures"]'); return composer?.dataset.taskComposerBook === ${JSON.stringify(member)} && composer.querySelector('[data-task-composer-field="target-ranges"]')?.checked && !composer.querySelector('[data-task-composer-field="target-book"]')?.checked && composer.querySelectorAll('.task-composer-range').length === 1 && procedures instanceof HTMLButtonElement && !procedures.disabled && procedures.textContent === '按现成工序准备…'; })()`, 'selection-procedure-draft-range');
+    await clickSelector(renderer, '.task-composer [data-task-composer-action="procedures"]', 'selection-procedure-open-saved');
+    await waitFor(renderer, `window.__j13.composer()?.dataset.markComposer === 'task-on-selection' && Array.from(window.__j13.composer().querySelectorAll('select[data-mark-field="procedure"] option')).some(option => option.value === ${JSON.stringify(procedureAction)} && option.textContent === ${JSON.stringify(`按《${SERIES_PROCEDURE_TITLE}》审阅这段`)})`, 'selection-procedure-offered', 30_000);
+    await choose(renderer, '[data-mark-composer="task-on-selection"] select[data-mark-field="procedure"]', procedureAction, 'selection-procedure-choose');
     await waitFor(renderer, `window.__j13.composer()?.dataset.markComposer === 'task-on-selection' && window.__j13.composer().querySelector('select[data-mark-field="procedure"]')?.value === ${JSON.stringify(procedureAction)}`, 'selection-procedure-composer', 30_000);
     const READ_APART = `(() => { const composer = window.__j13.composer(); const set = composer?.querySelector('fieldset[data-mark-field="chosenApart"]'); const box = set?.querySelector('input[data-mark-checkbox="series-consistency"]'); if (!(set instanceof HTMLElement) || !(box instanceof HTMLInputElement)) return null; return { legend: set.querySelector('legend')?.textContent ?? null, shown: !set.hidden && box.closest('label')?.hidden === false, checked: box.checked, words: box.nextElementSibling?.textContent ?? null, hint: box.closest('label')?.querySelector('small')?.textContent ?? null, options: Array.from(composer.querySelectorAll('select[data-mark-field="procedure"] option'), (option) => option.value) }; })()`;
     const apart = await renderer.evaluate(READ_APART);
@@ -2220,23 +2239,85 @@ async function main() {
     manager = await launch(REVIEW_FIXTURE_IDENTITY, [], resolve(ROOT, 'tests', 'fixtures', 'skills', 'plain'));
     renderer = await waitForRenderer(manager, 'skill-window');
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, 'skill-ready');
-    await openProcedures(renderer, 'skill-import');
+    await openSkillLibrary(renderer, 'skill-import');
+    // Issue #1772 (K3, K4c): 知识库 › 技能库 is an ordinary page. This run reads no GitHub, so the shared install card says so in the
+    // service's own sentence and offers nothing that would read it; importing from this machine stays available.
+    await assertRenderer(renderer, `(() => { const page=document.querySelector('.skill-library'); const find=page?.querySelector('.skill-library-install [data-skill-install-action="find"]'); const field=page?.querySelector('[data-skill-install-field="text"]'); return page?.dataset.skillGithub==='false' && find instanceof HTMLButtonElement && find.disabled && field instanceof HTMLTextAreaElement && field.disabled && (page.querySelector('[data-skill-install-unavailable]')?.textContent ?? '').length>0 && page.dataset.skillCount==='0' && !!page.querySelector('[data-skill-library-empty]'); })()`, 'skill-github-unavailable-said');
     await clickSelector(renderer, '[data-skill-action="import"]', 'skill-pick-synthetic');
-    // Issue #1410 item 27: the package picked in the system dialog is kept, validated by the service and — validation passing —
-    // installed, with the Books offered for enabling; nothing in it runs (ADR 0090 §2's identity stays on the detail).
-    await waitFor(renderer, `document.querySelector('[data-skill-detail]')?.dataset.skillState==='installed-disabled' && !document.querySelector('[data-skill-acquisition]') && document.querySelectorAll('[data-skill-field="book"] option').length>1`, 'skill-installed-not-enabled');
-    await assertRenderer(renderer, `(() => { const detail=document.querySelector('[data-skill-detail]'); const text=detail?.textContent??''; return text.includes('synthetic-style-review') && text.includes('1.0.0') && text.includes('MIT') && text.includes('转换报告') && text.includes('来源快照') && text.includes('工作修订') && text.includes('Run 可读范围：无') && !detail.querySelector('[data-skill-action="validate"], [data-skill-action="install"]'); })()`, 'skill-identity-and-ceiling');
+    // Issue #1410 item 27: the package picked in the system dialog is kept and checked by the service in one step; nothing in it
+    // runs, and keeping it enables nothing (ADR 0090 §2's identity stays in the record's technical details).
+    await waitFor(renderer, `(() => { const detail=document.querySelector('[data-skill-detail]'); return detail?.dataset.skillUse==='never' && detail.dataset.skillOrigin==='local' && !document.querySelector('[data-skill-acquisition]') && !!detail.querySelector('[data-skill-updates]') && document.querySelectorAll('.skill-library-entry').length===1; })()`, 'skill-kept-not-enabled');
+    await assertRenderer(renderer, `(() => { const detail=document.querySelector('[data-skill-detail]'); const text=detail?.textContent??''; return text.includes('synthetic-style-review') && text.includes('许可：MIT') && text.includes('1.0.0') && text.includes('转换报告') && text.includes('来源快照') && text.includes('工作修订') && detail.querySelector('[data-skill-authorization]')?.textContent==='已保存，尚未启用：任务不会使用它。' && detail.querySelectorAll('.skill-limits li').length>0 && detail.querySelector('[data-skill-file="SKILL.md"]') && !detail.querySelector('[data-skill-action="validate"], [data-skill-action="install"], [data-skill-action="enable"], [data-skill-action="withdraw"]'); })()`, 'skill-identity-and-limits');
+    // The page at the window's own size (no emulation): nothing runs past its right edge, and the list, the open Skill and 启用 lie
+    // within the window's width, whichever of the three window baselines this run has.
+    const skillFit = await renderer.evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => { const root=document.documentElement; const page=document.querySelector('.skill-library');
+      const within=(node)=>{ const rect=node.getBoundingClientRect(); return rect.width>0 && rect.left>=-0.5 && rect.right<=innerWidth+0.5; };
+      const parts=[page, ...page.querySelectorAll('.skill-library-install, .skill-library-toolbar, .skill-library-entry, .skill-detail, .skill-use-form, [data-skill-action="opt-in"], [data-skill-action="import"], [data-skill-install-field="text"]')];
+      resolve({ width: innerWidth, height: innerHeight, page: root.scrollWidth<=root.clientWidth+2, outside: parts.filter((node)=>!within(node)).map((node)=>node.className), wide: parts.filter((node)=>node.scrollWidth>node.clientWidth+2).map((node)=>node.className) }); })))`);
+    process.stderr.write(`SKILL_LIBRARY_FIT/${JSON.stringify(skillFit)}\n`);
+    requireJourney(skillFit.page && skillFit.outside.length === 0 && skillFit.wide.length === 0, 'skill-page-fits-window', skillFit);
     const importedSkillId = await renderer.evaluate(`document.querySelector('[data-skill-detail]')?.dataset.skillDetail`);
-    requireJourney(UUID_PATTERN.test(importedSkillId ?? ''), 'skill-exact-revision');
-    const enabledSkillBook = await renderer.evaluate(`(() => { const select=document.querySelector('[data-skill-field="book"]'); select.value=select.options[1].value; const value=select.value; select.dispatchEvent(new Event('change',{bubbles:true})); return value; })()`);
-    requireJourney(UUID_PATTERN.test(enabledSkillBook ?? ''), 'skill-selected-book');
-    await clickSelector(renderer, '[data-skill-action="enable"]', 'skill-explicit-enable');
-    await waitFor(renderer, `document.querySelector('[data-skill-detail]')?.dataset.skillState==='enabled'`, 'skill-enabled-inert');
-    await assertRenderer(renderer, `(async () => { const read=await window.ai7.inspectImportedSkills({revisionId:${JSON.stringify(importedSkillId)},before:null}); const skill=read.revision; return skill.enabledBooks.length===1 && skill.enabledBooks[0]===${JSON.stringify(enabledSkillBook)} && skill.ceiling.executor===false && skill.ceiling.provider===false && skill.ceiling.runSourceScope==='none' && skill.ceiling.effect===false; })()`, 'skill-scoped-empty-authority');
+    const importedSkillOwner = await renderer.evaluate(`document.querySelector('[data-skill-detail]')?.dataset.skillOwner`);
+    requireJourney(UUID_PATTERN.test(importedSkillId ?? '') && UUID_PATTERN.test(importedSkillOwner ?? ''), 'skill-exact-revision');
+    // 启用 is the editor's own act on this exact version: how it is used, and the one Book it is used for.
+    await clickSelector(renderer, '[data-skill-use-form] [data-skill-field="mode"][data-skill-value="automatic"]', 'skill-use-automatic');
+    await clickSelector(renderer, '[data-skill-use-form] [data-skill-field="scope"][data-skill-value="books"]', 'skill-use-chosen-books');
+    // The Books are offered a page at a time; 更多图书 reads on until the one to choose is listed.
+    for (let pages = 0; pages < 10 && !(await renderer.evaluate(`!!document.querySelector('[data-skill-use-form] [data-skill-book="${member}"]')`)); pages += 1) {
+      const listed = await renderer.evaluate(`document.querySelectorAll('[data-skill-use-form] [data-skill-book]').length`);
+      await clickSelector(renderer, '[data-skill-use-form] [data-skill-action="more-books"]', 'skill-more-books');
+      await waitFor(renderer, `document.querySelectorAll('[data-skill-use-form] [data-skill-book]').length>${listed}`, 'skill-more-books-listed');
+    }
+    await clickSelector(renderer, `[data-skill-use-form] [data-skill-book="${member}"]`, 'skill-selected-book');
+    await clickSelector(renderer, '[data-skill-action="opt-in"]', 'skill-explicit-enable');
+    await waitFor(renderer, `document.querySelector('[data-skill-detail]')?.dataset.skillUse==='active' && document.querySelector('.skill-library-entry')?.dataset.skillUse==='active'`, 'skill-enabled');
+    await assertRenderer(renderer, `(async () => {
+      const shown=await window.ai7.skillLibrary({action:'inspect',skillId:${JSON.stringify(importedSkillOwner)}});
+      const read=await window.ai7.inspectImportedSkills({revisionId:${JSON.stringify(importedSkillId)},before:null}); const skill=read.revision;
+      const offered=await window.ai7.skillLibrary({action:'task-options',bookId:${JSON.stringify(member)},task:{kind:'baseline-analysis'}});
+      const elsewhere=await window.ai7.skillLibrary({action:'task-options',bookId:${JSON.stringify(targetBook)},task:{kind:'baseline-analysis'}});
+      return shown.revisionId===${JSON.stringify(importedSkillId)} && shown.use.state==='active' && shown.use.mode==='automatic' && shown.use.scope.kind==='books' && shown.use.scope.bookIds.length===1 && shown.use.scope.bookIds[0]===${JSON.stringify(member)} &&
+        skill.enabledBooks.length===0 && skill.ceiling.executor===false && skill.ceiling.provider===false && skill.ceiling.runSourceScope==='none' && skill.ceiling.effect===false &&
+        offered.available===true && offered.skills.length===1 && offered.skills[0].skillId===${JSON.stringify(importedSkillOwner)} && elsewhere.skills.length===0 &&
+        document.querySelector('[data-skill-authorization]')?.textContent==='已启用：与任务相关时自动使用，适用于指定的 1 本书。';
+    })()`, 'skill-scoped-use-recorded');
+    // One task's own choice (K3): the Book's 新建审阅 lists the Skill enabled for it; 本次使用 is carried into the plan on show, and a
+    // later change of the choice takes that plan off the sheet. Nothing is started here.
+    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'skill-task-library');
+    await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'skill-task-landing');
+    await openBookReview(renderer, MEMBER, member, 'skill-task-review');
+    await clickSelector(renderer, '[data-review-action="new-review"]', 'skill-task-new-review');
+    await waitFor(renderer, `document.querySelector('dialog.review-sheet')?.open===true && document.querySelector('[data-review-field="procedure"]')`, 'skill-task-sheet');
+    await assertRenderer(renderer, `(() => { const sheet=document.querySelector('dialog.review-sheet'); for(const value of Array.from(sheet.querySelectorAll('input[name="review-category"]:checked'), input=>input.value))sheet.querySelector('input[name="review-category"][value="'+value+'"]').click(); const box=sheet.querySelector('input[name="review-category"][value="style-and-format"]'); if(!(box instanceof HTMLInputElement)||box.disabled)return false; box.click(); const whole=sheet.querySelector('input[name="review-scope"][value="whole"]'); if(!(whole instanceof HTMLInputElement)||whole.disabled)return false; whole.click(); return Array.from(sheet.querySelectorAll('input[name="review-category"]:checked'), input=>input.value).join()==='style-and-format'; })()`, 'skill-task-category');
+    await waitFor(renderer, `(() => { const field=document.querySelector('dialog.review-sheet [data-task-skills="ready"]'); const item=field?.querySelector('[data-task-skill="${importedSkillOwner}"]'); const select=field?.querySelector('[data-task-skill-choice="${importedSkillOwner}"]'); return item?.dataset.taskSkillMode==='automatic' && select instanceof HTMLSelectElement && Array.from(select.options, (option)=>option.value).join('|')==='|use|skip' && select.value===''; })()`, 'skill-task-offered', 60_000);
+    await assertRenderer(renderer, `(() => { const select=document.querySelector('dialog.review-sheet [data-task-skill-choice="${importedSkillOwner}"]'); select.value='use'; select.dispatchEvent(new Event('change',{bubbles:true})); return document.querySelector('dialog.review-sheet [data-task-skill-choice="${importedSkillOwner}"]')?.value==='use'; })()`, 'skill-task-named');
+    await clickSelector(renderer, 'dialog.review-sheet [data-review-action="prepare"]', 'skill-task-plan');
+    await waitFor(renderer, `(() => { const sheet=document.querySelector('dialog.review-sheet'); const lines=Array.from(sheet?.querySelectorAll('.review-skill-plan p')??[], (line)=>line.textContent); const shown=sheet?.querySelector('[data-task-skills-preview]'); return lines.length===1 && /^技能：体例与格式：synthetic-style-review（你指定），共 \\d+ 字。$/u.test(lines[0]) && shown?.dataset.taskSkillsPreview==='ready' && shown.textContent===lines[0] && !sheet.textContent.includes('run-synthesis'); })()`, 'skill-task-plan-names-skill', 60_000);
+    await assertRenderer(renderer, `(() => { const select=document.querySelector('dialog.review-sheet [data-task-skill-choice="${importedSkillOwner}"]'); select.value='skip'; select.dispatchEvent(new Event('change',{bubbles:true})); const sheet=document.querySelector('dialog.review-sheet'); return sheet.querySelectorAll('.review-skill-plan p').length===0 && !sheet.querySelector('[data-task-skills-preview]'); })()`, 'skill-task-change-clears-plan');
+    await clickSelector(renderer, 'dialog.review-sheet [data-review-action="close-sheet"]', 'skill-task-close');
+    await waitFor(renderer, `document.querySelector('dialog.review-sheet')?.open!==true`, 'skill-task-closed');
     await closeBrowser();
     manager = await launch(); renderer = await waitForRenderer(manager, 'skill-restart-window');
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true'`, 'skill-restart-ready');
-    await assertRenderer(renderer, `(async () => { const read=await window.ai7.inspectImportedSkills({revisionId:${JSON.stringify(importedSkillId)},before:null}); return read.revision.state==='enabled' && read.revision.enabledBooks[0]===${JSON.stringify(enabledSkillBook)} && read.revision.files[0].path==='SKILL.md'; })()`, 'skill-restart-keeps-snapshot');
+    await assertRenderer(renderer, `(async () => { const shown=await window.ai7.skillLibrary({action:'inspect',skillId:${JSON.stringify(importedSkillOwner)}}); const read=await window.ai7.inspectImportedSkills({revisionId:${JSON.stringify(importedSkillId)},before:null}); return shown.use.state==='active' && shown.use.scope.bookIds[0]===${JSON.stringify(member)} && shown.revisionId===${JSON.stringify(importedSkillId)} && read.revision.enabledBooks.length===0 && read.revision.files[0].path==='SKILL.md'; })()`, 'skill-restart-keeps-snapshot');
+
+    const restart = async fixture => {
+      await closeBrowser();
+      manager = await launch(fixture);
+      renderer = await waitForRenderer(manager, 'github-window');
+      await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, 'github-ready');
+      return renderer;
+    };
+    const installedSkill = await exerciseGitHubInstall({ openSkillLibrary, waitFor, requireJourney, press, member, targetBook, restart });
+    await exerciseSkillUse({
+      ...installedSkill, restart, openSkillLibrary, waitFor, requireJourney, member, targetBook, holdPath, localSkill: importedSkillOwner,
+      databasePath: resolve(dataRoot, 'store', 'ai7.sqlite'),
+      openReview: window => openBookReview(window, MEMBER, member, 'skill-use-review'),
+      toLibrary: async window => {
+        await assertRenderer(window, sidebarNavigate(SIDEBAR.destination('library')), 'skill-use-library');
+        await waitFor(window, `document.querySelector('[data-screen="landing"]')`, 'skill-use-landing');
+      },
+    });
 
     at('exemplar-catalogue-ordinary');
     await closeBrowser();

@@ -5,6 +5,7 @@ import { PROVIDER_ROUTE_PROFILES, type ProviderRouteProfile } from '../provider/
 import { type OutboundDataCategory, type RemoteExecutionRoute } from '../provider/egress-gate.js';
 import { CONFIGURED_RUNTIME_MODEL_TABLE } from '../../shared/provider-configuration.generated.js';
 import { modelProfileFor, type ProviderModelProfile } from '../provider/model-profile.js';
+import { RECORDING_ROUTES } from '../recording-launch.js';
 
 /**
  * Which live route an Interactive Editorial Dialogue may take (Issue #52, plan slice S17c; ADR 0088; ADR 0089): exactly the
@@ -44,12 +45,12 @@ export type AdmittedDialogueRoute = AdmittedFastRoleRoute;
  * routes an editor may configure (Issue #811). A rule naming any other route admits nothing.
  */
 const LIVE_ROUTES: Readonly<Record<'developer-live' | 'ordinary-production', ReadonlyArray<RemoteExecutionRoute>>> = {
-  'developer-live': [CONFIGURED_RUNTIME_MODEL_TABLE.developerLive.route],
+  'developer-live': [CONFIGURED_RUNTIME_MODEL_TABLE.developerLive.route, ...RECORDING_ROUTES],
   'ordinary-production': [...new Set(CONFIGURED_RUNTIME_MODEL_TABLE.policyBaseline.fast.map((binding) => binding.route))],
 };
 
 /** The categories the Egress Gate reads; a rule naming any other carries it to no binding. */
-const OUTBOUND_CATEGORIES: ReadonlyArray<OutboundDataCategory> = ['public-or-synthetic', 'house-review-preference-excerpt', 'editor-selected-manuscript-excerpt', 'manuscript-conflict-region-excerpt'];
+const OUTBOUND_CATEGORIES: ReadonlyArray<OutboundDataCategory> = ['frozen-material-reference-excerpt', 'house-review-guideline-clause', 'public-or-synthetic', 'house-review-preference-excerpt', 'editor-selected-manuscript-excerpt', 'manuscript-conflict-region-excerpt'];
 
 /** The roles the Credential Broker binds a slot for; a rule naming any other cannot release a credential. */
 const BINDABLE_ROLES: ReadonlyArray<CredentialSlotBinding['modelRole']> = ['Fast Interaction Role', 'Main Editorial Role'];
@@ -87,6 +88,18 @@ export function admittedFastRoleRoute(policy: LaunchPolicyProjection, kindId: st
   if (kindRules.length !== 1) return null;
   const rule = kindRules[0] as Record<string, unknown>;
   const { ruleId, modelRole, route, endpoint, model, credentialSlot } = rule;
+  const skill = kindId === 'skill-writing' || kindId === 'skill-label-translation';
+  if (!skill && (category === 'editor-selected-skill-text' || category === 'github-skill-labels')) return null;
+  if (skill && (rules.filter(entry => isRecord(entry) && strings(entry.taskKinds)?.includes(kindId)).length !== 1 || scope !== 'ordinary-production' || processing.bindingState !== 'configured' || processing.version !== 'v40' ||
+      policy.selectedPolicyIdentity?.providerProcessingVersion !== 'v40' || processing.authorizedLiveTransmissionCount !== 'bounded-by-run' ||
+      ruleId !== 'ordinary-production-' + kindId || modelRole !== 'Fast Interaction Role' ||
+      category !== (kindId === 'skill-writing' ? 'editor-selected-skill-text' : 'github-skill-labels') ||
+      strings(rule.taskKinds)?.length !== 1 || strings(rule.outboundDataCategories)?.length !== 1 ||
+      rule.webSearchToolAllowed !== false || rule.platformTools !== null || rule.nativeWeb !== undefined ||
+      !isRecord(rule.localTools) || !isRecord(rule.localTools.targetedRetrieval) || rule.localTools.targetedRetrieval.allowed !== false ||
+      rule.localTools.declarations !== undefined || rule.backgroundOrigin !== false || rule.materialReferencesAllowed !== false ||
+      rule.editorialDeliverablesAllowed !== false || rule.crossUnitSynthesisAllowed !== false || rule.sourceTranslationAllowed !== false ||
+      rule.matchingActiveDefaultExecutionRuleAllowed !== false || rule.clarificationQuestionAllowed !== false)) return null;
   if (typeof ruleId !== 'string' || ruleId.length === 0 || ruleId.length > 128 || typeof route !== 'string' ||
       typeof endpoint !== 'string' || typeof model !== 'string' || typeof credentialSlot !== 'string') return null;
   if (!BINDABLE_ROLES.includes(modelRole as CredentialSlotBinding['modelRole'])) return null;
@@ -106,6 +119,6 @@ export function admittedFastRoleRoute(policy: LaunchPolicyProjection, kindId: st
     profile,
     modelProfile,
     localTools: modelProfile.capabilities.toolCalling === 'function' ? localToolsFromProjection(rule) : null,
-    outboundDataCategories: new Set(OUTBOUND_CATEGORIES.filter((category) => strings(rule['outboundDataCategories'])!.includes(category))),
+    outboundDataCategories: skill ? new Set([category]) : new Set(OUTBOUND_CATEGORIES.filter((category) => strings(rule['outboundDataCategories'])!.includes(category))),
   };
 }

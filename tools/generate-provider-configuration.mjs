@@ -132,7 +132,7 @@ const SHAPE_RULES = Object.freeze({
     toolCalling: ['none', 'function'],
     streaming: 'generate-content-sse',
     requiresOutputCap: false,
-    headerForms: ['x-goog-api-key'],
+    headerForms: ['x-goog-api-key', 'authorization-bearer'],
   },
 });
 
@@ -142,7 +142,8 @@ const SHAPE_RULES = Object.freeze({
  * `supported` for `text`, `stream` or `functionTools` only where its own capability is declared on evidence, and
  * `untested` otherwise (`src/service/provider/family-dispositions.ts` refuses every demand that is not `supported`).
  * Structured output retains the chat-completions spelling. Reasoning control and native opaque continuation are
- * implemented by each family's encoder; no family exposes a provider's own server tools.
+ * implemented by each family's encoder. `providerTools` is the provider's own web search and page reading, which a family
+ * carries only for a tool its route declares (ADR 0110).
  */
 const FAMILY_ASPECTS = Object.freeze(['text', 'stream', 'functionTools', 'usage', 'cancellation', 'accountLimit', 'rateLimit',
   'structuredOutput', 'reasoningControl', 'reasoningContinuation', 'providerTools']);
@@ -150,11 +151,42 @@ const MODEL_ASPECTS = Object.freeze(['text', 'stream', 'functionTools']);
 const CHAT_ONLY_ASPECTS = new Set(['structuredOutput']);
 export const FAMILY_DISPOSITIONS = Object.freeze(Object.fromEntries(Object.keys(SHAPE_RULES).map((shape) => [shape,
   Object.freeze(Object.fromEntries(FAMILY_ASPECTS.map((aspect) => [aspect,
-    aspect === 'providerTools' || (CHAT_ONLY_ASPECTS.has(aspect) && shape !== 'openai-chat-completions') ? 'unsupported' : 'supported'])))])));
+    CHAT_ONLY_ASPECTS.has(aspect) && shape !== 'openai-chat-completions' ? 'unsupported' : 'supported'])))])));
 
 /** Whether one resolved model declares a per-model aspect: the same rule `family-dispositions.ts` applies at runtime. */
 function declaresAspect(_model, shape, aspect) {
   return FAMILY_DISPOSITIONS[shape][aspect] === 'supported';
+}
+
+/**
+ * The provider's own web search and page reading on one route (ADR 0110), or `null` where the document declares none.
+ * Search and reading are separate declarations over exact model ids, each cited to a page or a live item. Where a declared
+ * model row says whether a search tool exists (`webSearchTool`), the two must agree, so the support page cannot contradict
+ * what a Run would choose.
+ */
+function resolveNativeWeb(route, models, where, cite) {
+  if (route.nativeWeb === undefined) return null;
+  const resolve = (kind) => {
+    const tool = route.nativeWeb[kind];
+    if (tool === undefined) return null;
+    const at = `${where} nativeWeb.${kind}`;
+    refuse(Object.keys(tool.definition).length > 0, `PROVIDER_CONFIGURATION/native-web-definition: ${at} (the tool object is empty)`);
+    // Every listed model answers for the evidence: a live item proves the one model it was sent to and no other.
+    const [evidence] = tool.models.map((model) => cite(tool.evidence, at, { route: route.routeId, model }));
+    refuse(evidence.kind === 'vendor-documentation' || evidence.kind === 'live-test-item',
+      `PROVIDER_CONFIGURATION/native-web-unverified: ${at} (a tool no page or item establishes is left undeclared)`);
+    return { ...tool, evidence };
+  };
+  const search = resolve('search');
+  const read = resolve('read');
+  refuse(search !== null || read !== null, `PROVIDER_CONFIGURATION/native-web-empty: ${where}`);
+  refuse((search !== null && read !== null) === (route.nativeWeb.searchWithRead !== undefined),
+    `PROVIDER_CONFIGURATION/native-web-combination: ${where} (searchWithRead is stated exactly when both tools are declared)`);
+  for (const model of models) {
+    refuse((model.capabilities.webSearchTool === 'provider-tool') === (search !== null && search.models.includes(model.model)),
+      `PROVIDER_CONFIGURATION/native-web-disagrees: ${where} model ${model.model} (webSearchTool=${model.capabilities.webSearchTool})`);
+  }
+  return { search, read, searchWithRead: route.nativeWeb.searchWithRead ?? null };
 }
 
 /** Route ids the product owns itself and no document may take. */
@@ -575,7 +607,9 @@ export function resolveProviderConfiguration({ schema, documents, recordedEviden
         refuse(model.context.tokens === null || contextEvidence.kind === 'vendor-documentation',
           `PROVIDER_CONFIGURATION/context-evidence: ${modelWhere} (a context size names the vendor page that states it)`);
         if (model.reasoning !== undefined) {
-          refuse(model.reasoning.control === route.requestShape || route.requestShape === 'google-generate-content' && model.reasoning.control === 'google-thinking-budget', `PROVIDER_CONFIGURATION/model-reasoning-family: ${modelWhere}`);
+          refuse(model.reasoning.control === route.requestShape || model.reasoning.control === route.reasoning?.control ||
+            route.requestShape === 'google-generate-content' && model.reasoning.control === 'google-thinking-budget',
+          `PROVIDER_CONFIGURATION/model-reasoning-family: ${modelWhere}`);
           refuse(isCalendarDay(model.reasoning.readOn), `PROVIDER_CONFIGURATION/model-reasoning-day: ${modelWhere}`);
         }
         refuse(model.pre114ReasoningEffort === undefined || capabilities.reasoningControl === 'deepseek-thinking', `PROVIDER_CONFIGURATION/pre114-reasoning: ${modelWhere}`);
@@ -609,6 +643,7 @@ export function resolveProviderConfiguration({ schema, documents, recordedEviden
           displayName: route.displayName,
         },
         requestShape: route.requestShape,
+        nativeWeb: resolveNativeWeb(route, models, where, cite),
         routeEvidence: { limitPolicy: limitEvidence, dshAttribution: attributionEvidence, sessionHeader: sessionEvidence },
         dispositions: {
           family: route.requestShape,
@@ -637,6 +672,7 @@ export function resolveProviderConfiguration({ schema, documents, recordedEviden
         .map(([key, entry]) => ({ key, record: evidence[key], note: entry.note ?? null })),
       openQuestions: [...data.openQuestions],
       notes: [...(data.notes ?? [])],
+      recommendedModels: data.recommendedModels ?? null,
     });
   }
   refuse(providers.length > 0, 'PROVIDER_CONFIGURATION/no-documents');
@@ -653,15 +689,52 @@ export function resolveProviderConfiguration({ schema, documents, recordedEviden
   // And the converse: the marker says the row left the documents, so a row a document still declares carries none.
   const withdrawnDeclared = [...recorded.items].filter(([, item]) => item.withdrawn !== null && declaredRows.has(rowText(item))).map(([itemId]) => itemId);
   refuse(withdrawnDeclared.length === 0, `PROVIDER_CONFIGURATION/recorded-evidence-withdrawn-declared: ${RECORDED_EVIDENCE_FILE} marks ${withdrawnDeclared.join(', ')} withdrawn, but a document still declares its row`);
+  const runtimeModelTable = resolveRuntimeBindings(runtimeBindings, providers);
+  refuseUnservedRecommendations(providers, runtimeModelTable);
   return {
     providers,
-    runtimeModelTable: resolveRuntimeBindings(runtimeBindings, providers),
+    runtimeModelTable,
     searchBackends: resolvedSearchBackends,
     recordedEvidence: {
       liveTestItems: [...recorded.items].map(([itemId, item]) => ({ itemId, ...item })),
       frozenRequestBaselines: [...recorded.baselines].map(([since, baseline]) => ({ since, ...baseline })),
     },
   };
+}
+
+/**
+ * The models a channel declares on a further route only (Issue #1582), by that route: a model id the channel's first route
+ * does not list. Such a model is sent on its own route when the runtime table serves that route, and is otherwise refused.
+ */
+function alternateRouteModels(providers) {
+  return Object.fromEntries(providers.flatMap((provider) => {
+    const primary = new Set(provider.routes[0].models.map((model) => model.model));
+    return provider.routes.slice(1).map((route) => [route.profile.route, route.models.map((model) => model.model).filter((model) => !primary.has(model))]);
+  }));
+}
+
+/** A recommended model is one the document lists, on a route the runtime table serves (Issue #1620): never one #1582 refuses. */
+function refuseUnservedRecommendations(providers, runtimeModelTable) {
+  const alternate = alternateRouteModels(providers);
+  // A model on two further routes of one channel has no one route to be sent on (#1582).
+  for (const provider of providers) {
+    const further = provider.routes.slice(1).flatMap((route) => alternate[route.profile.route]);
+    const twice = further.filter((model, index) => further.indexOf(model) !== index);
+    refuse(twice.length === 0, `PROVIDER_CONFIGURATION/alternate-route-ambiguous: ${provider.providerId}.json declares ${[...new Set(twice)].join(', ')} on two further routes and not on its first`);
+  }
+  for (const provider of providers) {
+    if (provider.recommendedModels === null) continue;
+    for (const [tier, role] of [['pro', 'main'], ['flash', 'fast']]) {
+      const rows = runtimeModelTable.policyBaseline[role];
+      for (const model of provider.recommendedModels[tier]) {
+        const own = provider.routes.find((route) => route.models.some((entry) => entry.model === model));
+        const served = own !== undefined && (rows.some((row) => row.model === model && provider.routes.some((route) => route.profile.route === row.route)) ||
+          (own === provider.routes[0] ? rows.some((row) => row.route === provider.providerId)
+            : !(alternate[own.profile.route] ?? []).includes(model) || rows.some((row) => row.route === own.profile.route)));
+        refuse(served, `PROVIDER_CONFIGURATION/recommended-unserved: ${provider.providerId}.json recommends ${model} for ${tier}, which it does not list on a route the runtime table serves`);
+      }
+    }
+  }
 }
 
 /** Resolve only reviewed, readable rows; no endpoint or credential slot is independently configurable here. */
@@ -675,8 +748,22 @@ function resolveRuntimeBindings(input, providers) {
     return { route, endpoint: declared.profile.endpoint, model, credentialSlot: declared.profile.credentialSlot };
   };
   const resolveRoles = (roles, readableRequired = true) => Object.fromEntries(Object.entries(roles).map(([role, bindings]) => [role, bindings.map((binding) => resolveBinding(binding, readableRequired))]));
+  const recordingProviders = Object.fromEntries(Object.entries(input.data.recordingProviders).map(([id, tiers]) => {
+    const provider = providers.find((entry) => entry.providerId === id);
+    refuse(provider?.credential.developmentCredentialReference != null, `PROVIDER_CONFIGURATION/recording-credential: ${id}`);
+    return [id, Object.fromEntries(Object.entries(tiers).map(([tier, binding]) => {
+      const route = provider.routes.find((route) => route.profile.route === binding.route);
+      refuse(route !== undefined, `PROVIDER_CONFIGURATION/recording-route: ${id}/${tier}`);
+      const { reasoningEffort } = binding;
+      const reasoning = route.models.find(model => model.model === binding.model)?.reasoning;
+      refuse(reasoningEffort === undefined || reasoning?.efforts.includes(reasoningEffort) === true,
+        `PROVIDER_CONFIGURATION/recording-effort: ${id}/${tier}`);
+      return [tier, { ...resolveBinding(binding, false), ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }];
+    }))];
+  }));
   const result = {
     developerLive: resolveBinding(input.data.developerLive),
+    recordingProviders,
     legacyDeepSeek: resolveBinding(input.data.legacyDeepSeek),
     policyBaseline: resolveRoles(input.data.policyBaseline, false),
     ordinaryProduction: resolveRoles(input.data.ordinaryProduction),
@@ -762,6 +849,7 @@ function renderValue(value, indent, named = new Map()) {
     return `[\n${value.map((item) => `${pad}${renderValue(item, indent + 1, named)},`).join('\n')}\n${close}]`;
   }
   const entries = Object.entries(value);
+  if (entries.length === 0) return '{}';
   const key = (entry) => (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(entry) ? entry : literal(entry));
   const inline = `{ ${entries.map(([entry, item]) => `${key(entry)}: ${renderValue(item, indent + 1, named)}`).join(', ')} }`;
   if (entries.every(([, item]) => scalar(item)) && inline.length + indent * 2 <= 120) return inline;
@@ -799,6 +887,12 @@ function renderShared({ providers, searchBackends = [], runtimeModelTable }) {
         .models.find((entry) => entry.model === key.slice(key.indexOf('/') + 1)).displayName)},`),
     '};',
     '',
+    '/** The recommended Pro and Flash models of each channel (ADR 0107 §1; Issue #1620), by provider: listed first, never bound by themselves. */',
+    `export const CONFIGURED_RECOMMENDED_MODELS: Readonly<Record<string, { readonly pro: readonly string[]; readonly flash: readonly string[] }>> = ${renderValue(Object.fromEntries(providers.filter((provider) => provider.recommendedModels !== null).map((provider) => [provider.providerId, provider.recommendedModels])), 0)};`,
+    '',
+    '/** The models a channel declares on a further route only (Issue #1582), by route: never sent on the first route of the channel. */',
+    `export const CONFIGURED_ALTERNATE_ROUTE_MODELS: Readonly<Record<string, readonly string[]>> = ${renderValue(alternateRouteModels(providers), 0)};`,
+    '',
     '/** One credential slot per configured provider (ADR 0073 §4): the members of `CredentialSlotId`, and the Credential Broker\'s closed set. */',
     'export const CONFIGURED_CREDENTIAL_SLOTS = [',
     ...slots.map((slot) => `  ${literal(slot.slot)},`),
@@ -819,8 +913,7 @@ function renderShared({ providers, searchBackends = [], runtimeModelTable }) {
     '/**',
     ' * The fixed development Credential Reference of each such slot (ADR 0067, ADR 0073 §4): the Protected Secret Store entry the',
     ' * enrollment helper writes under on a developer host. A reference names a store entry and is not a secret, and it is a',
-    ' * place for a key, not a permission to enrol one: only `opencode-go` enrolment is authorized (ADR 0067; ADR 0073 §5',
-    ' * authorizes no credential).',
+    ' * place for a key. Enrollment requires separate authorization, as in ADR 0067 and ADR 0108.',
     ' */',
     'export const CONFIGURED_DEVELOPMENT_CREDENTIAL_REFERENCES: Readonly<Record<ConfiguredDevelopmentSlot, string>> = {',
     ...developmentSlots.map((slot) => `  ${literal(slot.slot)}: ${literal(slot.developmentCredentialReference)},`),
@@ -843,6 +936,8 @@ function renderProfiles({ providers }) {
     for (const record of Object.values(model.evidence)) cite(record);
     cite(model.context.evidence);
   }
+  const nativeWeb = routes.filter((route) => route.nativeWeb !== null);
+  for (const { nativeWeb: { search, read } } of nativeWeb) for (const tool of [search, read]) if (tool !== null) cite(tool.evidence);
   return [
     ...HEADER('The route and model profiles the adapter reads.'),
     '',
@@ -850,6 +945,7 @@ function renderProfiles({ providers }) {
     "import type { ProviderRouteProfile } from './deepseek-adapter.js';",
     "import type { FamilyDispositions, RouteDispositions } from './family-dispositions.js';",
     "import type { CapabilityEvidence, ProviderModelProfile, RequestShape } from './model-profile.js';",
+    "import type { NativeWebDeclaration } from './web-access.js';",
     '',
     '/* Every evidence record the documents cite, written once. */',
     ...[...named].map(([text, name]) => `const ${name}: CapabilityEvidence = ${renderValue(JSON.parse(text), 0)};`),
@@ -863,6 +959,11 @@ function renderProfiles({ providers }) {
     'export const GENERATED_MODEL_PROFILES: ReadonlyArray<ProviderModelProfile> = [',
     ...models.map((model) => `  ${renderValue(model, 1, named)},`),
     '];',
+    '',
+    '/** The provider\'s own web search and page reading, by route (ADR 0110). A route that is absent declares neither. */',
+    'export const GENERATED_NATIVE_WEB: Readonly<Partial<Record<ConfiguredRouteId, NativeWebDeclaration>>> = {',
+    ...nativeWeb.map((route) => `  ${literal(route.profile.route)}: ${renderValue(route.nativeWeb, 1, named)},`),
+    '};',
     '',
     '/** What the adapter implements for each protocol family (Issue #1180): `supported` or `unsupported`, per aspect. */',
     `export const GENERATED_FAMILY_DISPOSITIONS: Readonly<Record<RequestShape, FamilyDispositions>> = ${renderValue(FAMILY_DISPOSITIONS, 0)};`,
@@ -881,8 +982,7 @@ function renderSlots({ providers, searchBackends = [] }) {
     '',
     '/**',
     ' * [slot, development Credential Reference], one per configured provider whose document fixes one (ADR 0073 §4). A slot',
-    ' * here is a place for a key, not a permission to enrol one: only `opencode-go` enrolment is authorized (ADR 0067), and',
-    ' * every other slot waits for a record that names it (ADR 0073 §5 authorizes no credential; ADR 0080 §5 「先支持后添加key」).',
+    ' * here is a place for a key. Enrollment requires separate authorization, as in ADR 0067 and ADR 0108.',
     ' */',
     'export const DEVELOPMENT_CREDENTIAL_SLOTS = Object.freeze([',
     ...providers
@@ -991,6 +1091,28 @@ function renderFamilyDispositions() {
   ];
 }
 
+const COMBINATION_TEXT = Object.freeze({ 'same-request': 'in the same request', 'separate-request': 'in its own request', unverified: 'in its own request (combination unverified)' });
+
+/** The support page's account of native web tools (ADR 0110): what a declaration means, and which routes have one. */
+function renderNativeWebSupport(providers) {
+  const declared = providers.flatMap((provider) => provider.routes).filter((route) => route.nativeWeb !== null);
+  const line = (route, kind) => {
+    const tool = route.nativeWeb[kind];
+    if (tool === null) return `| \`${route.profile.route}\` | ${kind} | none declared | | | |`;
+    return `| \`${route.profile.route}\` | ${kind} | \`${JSON.stringify(tool.definition)}\` | ${tool.models.map((model) => `\`${model}\``).join(', ')} | ${COMBINATION_TEXT[tool.withFunctionTools]} | ${tool.evidence.kind === 'live-test-item' ? 'live item' : `documented ${tool.evidence.readOn}, not tested live`} |`;
+  };
+  return [
+    '## Native web tools',
+    '',
+    'The search and page-reading tools a provider runs itself, under [ADR 0110](../adr/0110-use-the-model-s-own-web-search-and-page-reading-first.md). Search and reading are declared apart, for one route and exact model ids. Any other model or route, every OpenCode gateway route among them, counts as having neither. A declaration activates nothing. The adapter can send these tools and read their results (`providerTools` above), and it does so only for a request whose transmission ticket admits them. No policy issues such a ticket yet, so current Runs keep the search path described under [Search backends](#search-backends) until a production policy successor admits these tools.',
+    '',
+    '| Route | Tool | Definition | Models | Beside AI7 function tools | Evidence |',
+    '| --- | --- | --- | --- | --- | --- |',
+    ...declared.flatMap((route) => [line(route, 'search'), line(route, 'read')]),
+    '',
+  ];
+}
+
 /** One route's per-model disposition for one aspect, as the support page states it. */
 function dispositionText(route, aspect) {
   if (FAMILY_DISPOSITIONS[route.requestShape][aspect] === 'unsupported') return 'unsupported';
@@ -1021,6 +1143,7 @@ function renderSupport({ providers, recordedEvidence, searchBackends = [] }) {
     'Optional model-specific capabilities a document does not declare remain unknown. A context size is the one the vendor page states, in tokens (an input limit where the page states one separately; a page\'s "1M" is read as 1,000,000), and `none` where no page read states one.',
     '',
     ...renderFamilyDispositions(),
+    ...renderNativeWebSupport(providers),
   ];
   for (const provider of providers) {
     lines.push(`## ${provider.displayName}`, '');
@@ -1043,7 +1166,7 @@ function renderSupport({ providers, recordedEvidence, searchBackends = [] }) {
       lines.push(`| Per-turn output cap | ${route.profile.maxOutputTokens === null ? 'none' : grouped(route.profile.maxOutputTokens)} |`);
       if (route.profile.reasoning !== undefined) {
         const reasoning = route.profile.reasoning;
-        lines.push(`| Reasoning control / suggestions | \`${reasoning.control}\` / ${reasoning.efforts.map((effort) => `\`${effort}\``).join(', ')} |`);
+        lines.push(`| Reasoning encoding / route hints | \`${reasoning.control}\` / ${reasoning.efforts.map((effort) => `\`${effort}\``).join(', ')} |`);
         lines.push(`| Reasoning protocol source | ${reasoning.source}, read ${reasoning.readOn} |`);
       }
       lines.push('');
@@ -1071,7 +1194,7 @@ function renderSupport({ providers, recordedEvidence, searchBackends = [] }) {
           record(model.model, `\`${capability}: ${model.capabilities[capability]}\` — ${describeEvidence(evidence)}`);
         }
         if (model.context.tokens !== null) record(model.model, `context ${grouped(model.context.tokens)} — ${describeEvidence(model.context.evidence)}`);
-        if (model.reasoning !== undefined) record(model.model, `reasoning control ${model.reasoning.control}; suggestions ${model.reasoning.efforts.join(', ')} — ${model.reasoning.source}, read ${model.reasoning.readOn}`);
+        if (model.reasoning !== undefined) record(model.model, `reasoning control ${model.reasoning.control}; documented choices ${model.reasoning.efforts.join(', ')} — ${model.reasoning.source}, read ${model.reasoning.readOn}`);
         if (model.pre114ReasoningEffort !== undefined) record(model.model, `pre-114 selected-role effective effort ${model.pre114ReasoningEffort}; retained during upgrade only`);
       }
       const every = route.models.length;

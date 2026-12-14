@@ -10,7 +10,7 @@ export type ProcedureStageType = (typeof PROCEDURE_STAGE_TYPES)[number];
 
 /** Closed local formats; declaring v2 does not select or activate it. */
 export type LocalCheckProcedureVersion = 1 | 2 | 3;
-export type LocalCheckPlanSchema = 'ai7.review.local-plan/1' | 'ai7.review.local-plan/2' | 'ai7.review.local-plan/3' | 'ai7.review.local-plan/4';
+export type LocalCheckPlanSchema = 'ai7.review.local-plan/1' | 'ai7.review.local-plan/2' | 'ai7.review.local-plan/3' | 'ai7.review.local-plan/4' | 'ai7.review.local-plan/5';
 export type LocalCheckResultSchema = 'ai7.review.local-result/1' | 'ai7.review.local-result/2' | 'ai7.review.local-result/3';
 export type LocalCheckArtifactSchema = 'ai7.review.local-stage-artifact/1' | 'ai7.review.local-stage-artifact/2' | 'ai7.review.local-stage-artifact/3';
 
@@ -35,6 +35,7 @@ export interface BookTermEntry {
 export interface LocalCheckTables {
   readonly characters: boolean;
   readonly variantWords: boolean;
+  readonly tableIds?: readonly string[];
   readonly bookTerms: readonly BookTermEntry[];
   readonly houseWordList: import('./house-word-list.js').HouseWordListPin | null;
 }
@@ -67,6 +68,26 @@ export interface ProcedureDefinitionDocument {
   readonly outputKinds: readonly ('change-suggestion' | 'annotation' | 'record' | 'document')[];
   /** A composite version's member executions, in run order; absent on a version that binds one executor. */
   readonly members?: readonly ProcedureMemberDefinition[];
+  /** The imported Skills this version names as its methods (Issue #1772); absent when it names none. */
+  readonly skills?: readonly ProcedureSkillReference[];
+}
+
+/** One imported Skill a new version names. It opts in to nothing: the Skill's own opt-in decides at each task. */
+export interface ProcedureSkillInput {
+  readonly skillId: string;
+  /** A composite's members it is for, by review category; absent for every member that can take Skills. */
+  readonly categoryIds?: readonly string[] | undefined;
+  /** Files of the Skill to hand over with it, by the path its `references` list. */
+  readonly references?: readonly string[] | undefined;
+}
+
+/**
+ * A named Skill as the version keeps it. `revisionId` and `name` say what it was when the version was saved; a task uses the revision
+ * the editor has opted in to when it starts, and its preview says when that is another one.
+ */
+export interface ProcedureSkillReference extends ProcedureSkillInput {
+  readonly revisionId: string;
+  readonly name: string;
 }
 
 /**
@@ -112,6 +133,8 @@ export interface SaveProcedureDefinitionInput {
   readonly editorInstruction: string;
   readonly stages: readonly ProcedureStageDefinition[];
   readonly captureRunId?: string;
+  /** Absent keeps the edited version's Skills, an empty list names none. */
+  readonly skills?: readonly ProcedureSkillInput[];
 }
 
 export interface ProcedureLibraryProjection {

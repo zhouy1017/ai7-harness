@@ -20,9 +20,21 @@ export function mountKnowledgeBaseHome(root: HTMLElement, api: RendererApi, deve
       changes.sort((a, b) => b.at.localeCompare(a.at));
       return { count: `${page.documents.length} 份`, latest: changes[0]?.title ?? '内置规范', changes };
     },
+    'standard-tables': async () => {
+      const page = await api.inspectStandardTables({});
+      const changes = page.tables.map((table) => ({ title: table.name, at: table.recordedAt }))
+        .sort((a, b) => b.at.localeCompare(a.at));
+      return { count: page.tables.length === 0 ? '尚未添加' : `${page.tables.length} 份`, latest: changes[0]?.title ?? '预装字表', changes };
+    },
     evaluation: async () => {
       const page = await api.inspectEvaluationProfiles();
       return { count: `${page.profiles.length}${page.nextBefore == null ? '' : '+'} 个`, latest: page.profiles[0]?.title ?? '暂无方案' };
+    },
+    skills: async () => {
+      const page = await api.skillLibrary({ action: 'list' });
+      const changes = page.skills.flatMap((skill) => skill.use.recordedAt === null ? [] : [{ title: skill.name, at: skill.use.recordedAt }]).sort((a, b) => b.at.localeCompare(a.at));
+      const inUse = page.skills.filter((skill) => skill.use.state === 'active').length;
+      return { count: page.skills.length === 0 ? '尚未添加' : `${page.skills.length}${page.nextBefore === null ? '' : '+'} 个`, latest: changes[0]?.title ?? (inUse === 0 ? '暂无启用的技能' : `${inUse} 个使用中`), changes };
     },
     rules: async () => {
       const page = await api.procedureLibrary({ action: 'inspect' });

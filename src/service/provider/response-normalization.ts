@@ -1,4 +1,5 @@
 import { canonicalJson, isRecord, sha256Hex } from '../analysis/canonical.js';
+import { MESSAGES_NATIVE_WEB_BLOCKS } from './family-anthropic-messages.js';
 import { GEMINI_SYNTHETIC_CALL_PREFIX } from './family-gemini.js';
 import type { ProviderModelProfile } from './model-profile.js';
 
@@ -217,6 +218,9 @@ export function normalizeModelResponse(profile: ProviderModelProfile, body: unkn
     const parts: unknown[] = isRecord(candidate.content) && Array.isArray(candidate.content.parts) ? candidate.content.parts : [];
     text = parts.filter(isRecord).filter((part) => part.thought !== true && typeof part.text === 'string').map((part) => part.text as string).join('');
     usage = candidateUsageOf(body);
+    // What Google's own tools read is input beside the prompt count, never inside it: the vendor's total adds the two.
+    const toolInput = options.nativeWeb === true && isRecord(body.usageMetadata) ? nonNegativeInteger(body.usageMetadata.toolUsePromptTokenCount) : null;
+    if (usage !== null && toolInput !== null) usage = { ...usage, inputTokens: usage.inputTokens + toolInput };
     truncated = candidate.finishReason !== undefined && candidate.finishReason !== 'STOP';
     entries = parts.filter((part) => isRecord(part) && part.functionCall !== undefined);
     reasoningPresent = profile.capabilities.reasoningChannel === 'candidate-thought-parts' && parts.some((part) => isRecord(part) && part.thought === true);
@@ -246,7 +250,7 @@ export function normalizeModelResponse(profile: ProviderModelProfile, body: unkn
   const { calls, salvaged } = readableCalls(entries, read, options, executable);
   if (channel === 'content-text-blocks' && Array.isArray(body.content)) {
     for (const [index, part] of body.content.entries()) {
-      if (!isRecord(part) || !['text', 'tool_use', 'thinking', 'redacted_thinking'].includes(String(part.type))) {
+      if (!isRecord(part) || !['text', 'tool_use', 'thinking', 'redacted_thinking', ...(options.nativeWeb === true ? MESSAGES_NATIVE_WEB_BLOCKS : [])].includes(String(part.type))) {
         salvaged.push({ section: 'content', index, reason: 'content-block-rejected' });
       }
     }
@@ -267,4 +271,6 @@ export interface NormalizeOptions {
   readonly toolCallsOffered?: boolean;
   readonly offeredToolNames?: ReadonlyArray<string>;
   readonly callIdSeed?: string;
+  /** This exact request offered the provider's own web tools (ADR 0110). */
+  readonly nativeWeb?: boolean;
 }

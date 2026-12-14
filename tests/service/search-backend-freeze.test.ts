@@ -38,6 +38,8 @@ describe('a review Run freezes its search backend', () => {
       expect(store.inspectTaskPlan({ bookId: book.bookId, kind: 'review-run', ref: second.reviewRunId }).start.readiness).toBe('ready');
       expect(store.factualReviewLedger.frozenPlan(original.taskIntent!.taskIntentId, original.planEnvelope!.digest)).toEqual(frozen);
       expect(store.inspectTaskPlan({ bookId: book.bookId, kind: 'review-run', ref: first.reviewRunId }).service.provider).toContain('Brave');
+      // 预计 (#1670): a 事实核查 with a frozen search backend may add lookups and searches.
+      expect(store.inspectTaskPlan({ bookId: book.bookId, kind: 'review-run', ref: first.reviewRunId }).estimate!.sentence).toContain('查找资料、联网检索或复盘时会更多');
     } finally { store.close(); await roots.dispose(); }
   });
 
@@ -48,7 +50,7 @@ describe('a review Run freezes its search backend', () => {
       const configured = { ...ORDINARY_PRODUCTION_ALLOWED_BINDINGS.find((entry) => entry.route === route)!, credentialReference: randomUUID() };
       store.saveModelServiceConnection('合成 Go 连接', configured.credentialReference, 'ready', route);
       const policy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot, 'ordinary-production', configured);
-      expect(policy.providerProcessing.version).toBe('v35');
+      expect(policy.providerProcessing.version).toBe('v40');
       const launch = { operationalScope: 'ordinary-production' as const, policy, live: { ...configured, scope: 'ordinary-production' as const, runBudgetCeiling: 'unset' as const } };
       store.baselineAnalysisLedger.bindLaunch(launch); store.factualReviewLedger.bindLaunch(launch);
       const book = await importSample1Book(store, roots.codeRoot, '生产检索密钥回归');
@@ -58,7 +60,7 @@ describe('a review Run freezes its search backend', () => {
       expect(() => {
         let work = store.createReviewRunPreparationWork(book.bookId, ['factual-review'], { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null }, policy);
         while (!work.done) work = store.advanceReviewRunPreparationWork(work.workId!);
-      }).toThrow(/当前模型渠道不自带联网搜索.*联网检索.*保存一个后端密钥/u);
+      }).toThrow(/当前模型渠道不自带联网搜索.*联网检索.*检索服务保存密钥/u);
     } finally { store.close(); await roots.dispose(); }
   });
 
@@ -77,9 +79,9 @@ describe('a review Run freezes its search backend', () => {
       const category = workspace.categories.find((entry) => entry.categoryId === 'factual-review')!;
       expect(workspace.categories.find((entry) => entry.categoryId === 'academic-integrity')!.available).toBe(true);
       expect(category.available).toBe(true);
-      expect(category.basis.modelChannelSearchLabel).toBe(store.getModelServiceRouteConnection(route)!.binding.providerLabel + (route === 'deepseek-open-platform' ? '' : '（未实测）'));
-      expect(technicalReviewBasis(category.basis).includes('（未实测）')).toBe(route !== 'deepseek-open-platform');
-      const backendId = `search-${route.split('-')[0]}`;
+      expect(category.basis.modelChannelSearchLabel).toBe(store.getModelServiceRouteConnection(route)!.binding.providerLabel + '（未实测）');
+      expect(technicalReviewBasis(category.basis).includes('（未实测）')).toBe(true);
+      const backendId = route;
       const connections = store.getSearchBackendConnections();
       const prepare = () => {
         let work = store.createReviewRunPreparationWork(book.bookId, ['factual-review'], { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null }, policy);
@@ -231,7 +233,7 @@ describe('a review Run freezes its search backend', () => {
       let progress = store.createInitialEvaluationPreparationWork(book.bookId, policy);
       while (!progress.done) progress = store.advanceInitialEvaluationPreparationWork(progress.workId!);
       expect(store.initialEvaluationLedger.inspect(book.bookId).providerResolutionPlan).toMatchObject({
-        webToolsBackend: { backendId: 'search-deepseek', selectionSource: 'model-channel' }, searchCredentialReference: configured.credentialReference,
+        webToolsBackend: { backendId: 'deepseek-open-platform', selectionSource: 'model-channel' }, searchCredentialReference: configured.credentialReference,
       });
     } finally { store.close(); await roots.dispose(); }
   });

@@ -8,9 +8,11 @@ import type {
   EditorialMarkCardProjection,
   EditorialMarkCommandProjection,
   FactualCorrectionLineageProjection,
+  FindPendingMarkInput,
   InspectApplyReceiptInput,
   ManuscriptApplyCommandProjection,
   ManuscriptApplyOutcomeProjection,
+  PendingMarkPlace,
   PrepareReverseApplyInput,
   ProposalConflictBindingInput,
   ProposalConflictDraftSaveProjection,
@@ -78,6 +80,11 @@ export function getEditorialMarkCard(host: EditorialMarkOperationsHost, manuscri
   return lineage === null ? card : { ...card, factualCorrection: lineage };
 }
 
+/** 上一条 / 下一条待处理 under a filter (Issue #1604): a read of the Book's open marks, outside any write. */
+export function findPendingMark(host: EditorialMarkOperationsHost, input: FindPendingMarkInput): { mark: PendingMarkPlace | null } {
+  return host.markCall(() => host.editorialMarks.findPending(input));
+}
+
 export function updateEditorialMark(host: EditorialMarkOperationsHost, input: UpdateEditorialMarkInput): EditorialMarkCommandProjection {
   if (input.action === 'apply-inline-revision' || input.action === 'revert-inline-revision') {
     return host.markCall(() => host.boundedCall(() => decideInlineEditorRevision(host.authority, host.boundedAuthority, host.lifetimeId, input)));
@@ -103,9 +110,9 @@ export function recordProposalDecisionFeedback(host: EditorialMarkOperationsHost
  * the manuscript, each commit written with its Effect Receipt in one transaction on the authority
  * connection.
  */
-export function applyChangeSuggestion(host: EditorialMarkOperationsHost, input: ApplyChangeSuggestionInput): ManuscriptApplyCommandProjection {
+export function applyChangeSuggestion(host: EditorialMarkOperationsHost, input: ApplyChangeSuggestionInput, revision?: import('../shared/protocol.js').ReviewFindingRevision): ManuscriptApplyCommandProjection {
   refuseAiLocked(host, input.branchId, [input.markId]);
-  return host.markCall(() => host.boundedCall(() => host.manuscriptApply.apply(input)));
+  return host.markCall(() => host.boundedCall(() => host.manuscriptApply.apply(input, true, revision)));
 }
 
 export function applyChangeSuggestionBatch(host: EditorialMarkOperationsHost, input: ApplyChangeSuggestionBatchInput): ManuscriptApplyCommandProjection {

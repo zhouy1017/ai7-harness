@@ -8,7 +8,7 @@ import type {
 import { canonicalJson, canonicalRecord, sha256Hex, UUID_PATTERN } from './analysis/canonical.js';
 import { IMPORTED_SKILL_UPDATE_RULE_CONFIRMATION } from './imported-skill-schema.js';
 import {
-  convertSkillFiles, ImportedSkills, isSkillFile, MAX_SKILL_FILES, MAX_SKILL_PACKAGE_BYTES, recordOf, requireSkill, validationVerdict,
+  convertFromSource, convertSkillFiles, ImportedSkills, isSkillFile, MAX_SKILL_FILES, MAX_SKILL_PACKAGE_BYTES, recordOf, requireSkill, validationVerdict,
   type AcquiredSkillPackage, type Conversion, type Row,
 } from './imported-skills.js';
 
@@ -129,14 +129,20 @@ export class ImportedSkillUpdates {
 
   #base(skillId: string): ImportedSkillRevisionProjection {
     requireSkill(typeof skillId === 'string' && UUID_PATTERN.test(skillId), 'IMPORTED_SKILL_INVALID', 'Skill 标识无效。');
+    this.skills.requireLive(skillId);
     return this.skills.revision(this.skills.currentRevisionId(skillId));
   }
 
   /** How the picked package stands to the Skill it would update; a package that is not that Skill is refused before anything is staged or kept. */
   #relation(base: ImportedSkillRevisionProjection, acquired: AcquiredSkillPackage): ImportedSkillUpdateCheckProjection['relation'] {
     requireSkill(acquired.files.some(isSkillFile), 'SKILL_NOT_A_PACKAGE', '所选内容里没有 SKILL.md，不是 Skill 包；不会保留。');
-    const identity = skillIdentity(acquired.files, acquired.contentSha256);
-    requireSkill(identity !== null && identity === skillIdentity(base.files, base.snapshotSha256), 'SKILL_UPDATE_IDENTITY_DIFFERS', NOT_THE_SAME);
+    if (acquired.origin !== undefined) {
+      // A public repository and directory are the identity themselves: a fork or a copy that declares the same name is another Skill.
+      requireSkill(this.skills.isFromSourceOf(base.skillId, acquired), 'SKILL_UPDATE_IDENTITY_DIFFERS', NOT_THE_SAME);
+    } else {
+      const identity = skillIdentity(acquired.files, acquired.contentSha256);
+      requireSkill(identity !== null && identity === skillIdentity(base.files, base.snapshotSha256), 'SKILL_UPDATE_IDENTITY_DIFFERS', NOT_THE_SAME);
+    }
     const existing = this.db.prepare('SELECT snapshot_id, skill_id FROM imported_skill_snapshots WHERE content_sha256 = ?').get(acquired.contentSha256);
     if (existing === undefined) return 'newer';
     requireSkill(existing.skill_id === base.skillId, 'SKILL_UPDATE_IDENTITY_DIFFERS', NOT_THE_SAME);
@@ -180,11 +186,20 @@ export class ImportedSkillUpdates {
     });
   }
 
+  /** What a package says of itself that no file comparison shows: another declared name, or a local file in place of the repository. Both go to the editor. */
+  #sourceChanges(base: ImportedSkillRevisionProjection, acquired: AcquiredSkillPackage): string[] {
+    const items: string[] = [];
+    const [from, to] = [skillIdentity(base.files, base.snapshotSha256), skillIdentity(acquired.files, acquired.contentSha256)];
+    if (from !== to) items.push(`名称改变：${(from ?? '未写明').slice(0, 120).toWellFormed()} → ${(to ?? '未写明').slice(0, 120).toWellFormed()}`);
+    if (acquired.origin === undefined && this.skills.snapshot(base.snapshotId).origin !== null) items.push(`来源改变：${base.sourcePath} → ${acquired.sourcePath}`);
+    return items;
+  }
+
   #create(base: ImportedSkillRevisionProjection, snapshotId: string, acquired: AcquiredSkillPackage): string {
     const files = reconcileFiles(base.files, base.workingFiles, acquired.files);
     // The validator is today's, over the incoming snapshot exactly as kept (REUSE-023); it records nothing here.
     const verdict = validationVerdict(acquired.conversion);
-    const authority = authorityChanges(base, acquired.conversion, acquired.files);
+    const authority = [...this.#sourceChanges(base, acquired), ...authorityChanges(base, acquired.conversion, acquired.files)];
     const conflicts = files.filter((file) => file.change === 'conflict').map((file) => file.path);
     const disposition = dispositionOf(authority, verdict.state, conflicts);
     // What an explicit adoption of a candidate that is not clean names, so no finding is accepted unseen.
@@ -208,6 +223,7 @@ export class ImportedSkillUpdates {
     const rows = this.db.prepare('SELECT * FROM imported_skill_update_candidates WHERE candidate_id = ? ORDER BY sequence').all(candidateId) as Row[];
     requireSkill(rows.length > 0, 'IMPORTED_SKILL_UPDATE_NOT_FOUND', '这个更新候选不存在。');
     const created = rows[0]!;
+    this.skills.requireLive(String(created.skill_id));
     const data = recordOf(created);
     requireSkill(data.schema === CREATED && data.candidateId === candidateId && data.skillId === created.skill_id && data.fromSnapshotId === created.from_snapshot_id &&
       data.toSnapshotId === created.to_snapshot_id && data.baseRevisionId === created.base_revision_id && data.disposition === created.disposition && created.event === 'created',
@@ -264,6 +280,7 @@ export class ImportedSkillUpdates {
   #adopt(candidateId: string, by: Adopter, input: { reviewDigest: string; acceptItems: readonly string[]; upstreamPaths: readonly string[] } | null): Candidate {
     const candidate = this.#read(candidateId);
     const { record, created } = candidate;
+    this.skills.requireLive(record.skillId);
     requireSkill(candidate.status === 'open', 'IMPORTED_SKILL_UPDATE_RESOLVED', '这个更新已经处理过了。');
     requireSkill(!candidate.stale, 'IMPORTED_SKILL_UPDATE_STALE', '这个 Skill 已经换了修订，这个更新不再对得上；请重新检查更新。');
     let upstream = new Set<string>();
@@ -289,7 +306,7 @@ export class ImportedSkillUpdates {
     const bytes = files.reduce((sum, file) => sum + file.bytes, 0);
     requireSkill(files.length > 0 && files.length <= MAX_SKILL_FILES && bytes <= MAX_SKILL_PACKAGE_BYTES, 'IMPORTED_SKILL_UPDATE_SIZE', '采纳后的文件数量或总量超过上限。');
     const workingSha256 = sha256Hex(canonicalJson(files));
-    const converted = convertSkillFiles(files, workingSha256, base.name);
+    const converted = convertFromSource(files, workingSha256, base.name, incoming.origin);
     // The source revision a revision names is the upstream's, whichever files it kept.
     const conversion: Conversion = { ...converted, sourceRevision: convertSkillFiles(incoming.files, incoming.contentSha256, base.name).sourceRevision };
     const revisionId = this.skills.insertRevision({
@@ -305,6 +322,7 @@ export class ImportedSkillUpdates {
   dismiss(candidateId: string): ImportedSkillUpdateCandidateProjection {
     return this.skills.transaction(() => {
       const candidate = this.#read(candidateId);
+      this.skills.requireLive(candidate.record.skillId);
       requireSkill(candidate.status === 'open', 'IMPORTED_SKILL_UPDATE_RESOLVED', '这个更新已经处理过了。');
       this.#resolve(candidate, 'dismissed', { kind: 'editor' }, null, [], []);
       return this.#projection(this.#read(candidateId));
@@ -327,6 +345,7 @@ export class ImportedSkillUpdates {
   /** The Artifact Update Rule of one Skill: its confirmation line, whether it is active, and every creation and revocation. A read. */
   rule(skillId: string): ImportedSkillUpdateRuleProjection {
     requireSkill(typeof skillId === 'string' && UUID_PATTERN.test(skillId), 'IMPORTED_SKILL_INVALID', 'Skill 标识无效。');
+    this.skills.requireLive(skillId);
     const rows = this.db.prepare('SELECT * FROM imported_skill_update_rules WHERE skill_id = ? ORDER BY sequence').all(skillId) as Row[];
     const history = rows.map((row) => {
       const data = recordOf(row);

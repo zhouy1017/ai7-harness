@@ -1,5 +1,6 @@
 import { initialEvaluationPlan, evaluationMaterialPlan, seriesScopePlan } from './task-plan.js';
 import { launchedTaskModelLabels, launchedRevisionModelLabels } from './editorial-mark-source.js';
+import { nativeWebRunOfRevision, nativeWebRunOfTask } from './analysis/native-web-record.js';
 import { launchedTaskPlan, type TaskLaunchContext, type TaskPlanCreator } from './task-plan-creation.js';
 import { procedureBasePromptDigest } from './procedures/execution.js';
 import {
@@ -179,8 +180,8 @@ export function evaluationManuscript(host: Pick<InitialEvaluationOperationsHost,
 }
 
 export function internalWithEvaluationMaterials(host: InitialEvaluationOperationsHost, page: EvaluationWorkspaceProjection): EvaluationWorkspaceProjection {
-  const task = <T extends { taskIntentId: string }>(value: T | null): T | null => value === null ? null : { ...value, ...launchedTaskModelLabels(host.authority, value.taskIntentId) };
-  const revision = <T extends { revisionId: string }>(value: T | null): T | null => value === null ? null : { ...value, ...launchedRevisionModelLabels(host.authority, value.revisionId) };
+  const task = <T extends { taskIntentId: string }>(value: T | null): T | null => value === null ? null : { ...value, ...launchedTaskModelLabels(host.authority, value.taskIntentId), ...nativeWebRunOfTask(host.authority, value.taskIntentId) };
+  const revision = <T extends { revisionId: string }>(value: T | null): T | null => value === null ? null : { ...value, ...launchedRevisionModelLabels(host.authority, value.revisionId), ...nativeWebRunOfRevision(host.authority, value.revisionId) };
   page = { ...page, initial: { ...page.initial, task: task(page.initial.task), latest: revision(page.initial.latest) },
     record: page.record === null ? null : { ...page.record, initial: revision(page.record.initial) },
     rewrite: { ...page.rewrite, task: task(page.rewrite.task), proposal: revision(page.rewrite.proposal) },
@@ -322,7 +323,7 @@ function buildInitialEvaluationTask(host: InitialEvaluationOperationsHost, bookI
   internalRequireEvaluationMaterialScope(host, materialIds.length > 0, INITIAL_EVALUATION_KIND);
   internalRequireInitialEvaluationScope(host);
   const current = host.inspectInitialEvaluation(bookId);
-  requireStore(!runIsActive(current.run?.state ?? null), 'ANALYSIS_TASK_ACTIVE', activeRunReason(current.run?.state ?? null, INITIAL_EVALUATION_KIND));
+  requireStore(createPlan.previewAfterCancellation === true || !runIsActive(current.run?.state ?? null), 'ANALYSIS_TASK_ACTIVE', activeRunReason(current.run?.state ?? null, INITIAL_EVALUATION_KIND));
   // One reading of the house profile gives both the contract the Task is prepared under and the snapshot it keeps (Issue #427).
   const profile = host.evaluationProfiles.current();
   const ledger = internalInitialLedger(host, profile, { bookId, references: host.prepareTaskMaterials(bookId, materialIds) }, undefined, scopes);

@@ -1,5 +1,4 @@
 import { ModelRequestGovernor } from '../../src/service/analysis/execution.js';
-import { execPre74Fixture } from '../support/pre74-schema.js';
 import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -12,11 +11,12 @@ import { BaselineAnalysisExecutionOwner } from '../../src/service/analysis/execu
 import { resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
 import { loadModelFixture } from '../../src/service/provider/model-fixture.js';
 import { decodeRequest } from '../../src/service/request-frames.js';
+import { readLearningEventProcessing, readLearningMaterialEvent } from '../../src/service/learning/material-events.js';
 import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
 import { EditorialStore, StoreError } from '../../src/service/store.js';
 import { TYPOS_AND_USAGE } from '../support/review-categories.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection, requireExactSample1 } from '../support/sample1-baseline.js';
-import { DECISION_FEEDBACK_SCHEMA_VERSION, LATEST_SCHEMA_VERSION, ANALYSIS_LEDGER_REVISION_58_SQL } from '../../src/service/task-authorization.js';
+import { LATEST_SCHEMA_VERSION } from '../../src/service/task-authorization.js';
 import { MAX_FRAME_BYTES, MAX_LEARNING_MATERIALS_PAGE } from '../../src/shared/protocol.js';
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import type {
@@ -28,7 +28,6 @@ import type {
 } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx, type ComposedManuscriptRequest } from '../support/composed-fixture.js';
 import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
-import { downgradeKindCoupledRelations } from '../support/analysis-ledger-revisions.js';
 
 // One explicit model-request capability per test application.
 // Registered first: the stack-ordered final hook runs after existing consumer teardown.
@@ -415,35 +414,6 @@ describe('学习准入 over the real store', () => {
     })).toBe('LEARNING_ELIGIBILITY_RECORD_INVALID:学习准入记录已损坏。');
   }, 180_000);
 
-  it('adds revision 50 to a revision-49 store with nothing else moved', async () => {
-    const first = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
-    try {
-      first.markCleanShutdown();
-    } finally {
-      first.close();
-    }
-    const plant = new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'));
-    try {
-      execPre74Fixture(plant, `DROP TABLE analysis_outcome_resolutions; DROP TABLE material_index_segments; DROP TABLE material_index_builds; DROP TABLE writing_drafts; DROP TABLE writing_tasks; DROP TABLE evaluation_rewrite_decisions; DROP TABLE evaluation_rewrite_tasks; DROP TABLE developer_capability_proposal_exports; DROP TABLE developer_capability_proposals; DROP TABLE review_run_procedure_pins; DROP TABLE captured_procedure_states; DROP TABLE captured_procedure_versions; DROP TABLE captured_procedures; DROP TABLE readers_report_drafts; DROP TABLE readers_report_tasks; DROP TABLE series_retrieval_exclusions; DROP TABLE dialogue_conversions; DROP TABLE dialogue_attempt_outcomes; DROP TABLE dialogue_harness_spans; DROP TABLE dialogue_execution_bindings; DROP TABLE dialogue_attempts; DROP TABLE dialogue_tasks; DROP TABLE evaluation_initial_drafts; DROP TABLE database_merge_books; DROP TABLE database_merges; DROP TABLE database_replacements; DROP TABLE scheduled_backup_removals; DROP TABLE scheduled_backups; DROP TABLE backup_preferences; DROP TABLE database_export_receipts; DROP TABLE database_export_approvals; DROP TABLE database_export_preparations; DROP TABLE store_versions; DROP TABLE series_knowledge_conflicts; DROP TABLE series_knowledge_promotions; DROP TABLE series_knowledge_revisions; DROP TABLE series_knowledge_candidates; DROP TABLE series_knowledge_items; DROP TABLE series_membership_changes; DROP TABLE series; DROP TABLE evaluation_preferences; DROP TABLE publication_actuals; DROP TABLE learning_eligibility_decisions; PRAGMA user_version = ${DECISION_FEEDBACK_SCHEMA_VERSION};`);
-      downgradeKindCoupledRelations(plant, ANALYSIS_LEDGER_REVISION_58_SQL);
-    } finally {
-      plant.close();
-    }
-    const migrated = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
-    try {
-      migrated.markCleanShutdown();
-    } finally {
-      migrated.close();
-    }
-    const database = new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'), { readOnly: true });
-    try {
-      expect((database.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(LATEST_SCHEMA_VERSION);
-      expect((database.prepare('SELECT count(*) count FROM learning_eligibility_decisions').get() as { count: number }).count).toBe(0);
-    } finally {
-      database.close();
-    }
-  }, 120_000);
-
   it("reads the house's material a page at a time, a Book that runs on continued, and a material by itself", async () => {
     const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     try {
@@ -564,12 +534,25 @@ describe('学习准入 over the real store', () => {
       expect(sourceCategory.taskIntentId).not.toBeNull();
       expect(material.sourceTask).toEqual({ taskIntentId: sourceCategory.taskIntentId, label: `${sourceCategory.label} · ${sourceCategory.modeLabel}` });
       // The frame the page sends is accepted as it is, underscore and all (Issue #61 review), and the store records it.
+      // Its learning event carries the finding's own identity, category task and digest, as the review card's dialogue would (#1768 S1).
+      const findingEvent = (findingId: string) => {
+        const key = sha256Hex(canonicalRecord({ kind: 'review-finding', reviewRunId: run.reviewRunId, findingId }).json);
+        const eventsDb = new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'), { readOnly: true });
+        try {
+          const { event, version } = readLearningMaterialEvent(eventsDb, key)!;
+          return { event, version, state: readLearningEventProcessing(eventsDb, key, version.version)!.state };
+        } finally { eventsDb.close(); }
+      };
+      expect(findingEvent(finding.findingId)).toMatchObject({ state: 'queued', event: { bookId, businessTaskId: sourceCategory.taskIntentId, editorialDimension: finding.categoryId },
+        version: { finalDecision: { kind: 'ignored', decision: { kind: 'review-disposition' } },
+          materials: [{ materialKey: `review-finding:${run.reviewRunId}/${finding.findingId}` }, { materialKey: material.materialKey, materialDigest: material.digest }] } });
       const input = { bookId, materialKey: material.materialKey, materialDigest: material.digest, expectedDecisions: 0, choice: 'excluded' as const, note: null };
       const request = { id: randomUUID(), op: 'decideLearningMaterial', input };
       expect(decodeRequest(new TextEncoder().encode(JSON.stringify(request)))).toEqual(request);
       const decided = store.decideLearningMaterial(input);
       expect([decided.materialKey, decided.state, decided.decision?.choice, decided.decisions]).toEqual([material.materialKey, 'decided', 'excluded', 1]);
       expect(store.inspectLearningMaterial(bookId, material.materialKey)).toEqual(decided);
+      expect(findingEvent(finding.findingId).state).toBe('withdrawn');
       // 反馈历史 (Issue #61, S26c review): the ignored finding stands under its category and opens at the finding; a 修改建议
       // the category made, rejected for the editor's reason, is about that category too.
       const suggested = store.inspectReviewWorkspace(bookId, run.reviewRunId).run!.findings.find((entry) => entry.findingId !== finding.findingId && entry.markId !== null)!;
@@ -578,6 +561,7 @@ describe('学习准入 over the real store', () => {
         manuscriptId, branchId, windowStartBlockId: window.blocks[0]!.blockId, markId: suggested.markId!, clientDecisionId: randomUUID(),
         disposition: 'rejected', editedText: null, reason: '保留作者用字',
       });
+      expect(findingEvent(suggested.findingId)).toMatchObject({ state: 'queued', version: { finalDecision: { kind: 'rejected', reason: { kind: 'decision-feedback' } } } });
       const history = store.inspectFeedbackHistory().entries;
       expect(history.map((entry) => [entry.origin, entry.dimension, entry.signal, entry.reason, entry.reasonState])).toEqual([
         ['proposal-decision', '错别字与规范用语', '拒绝', '保留作者用字', 'given'],

@@ -1,18 +1,25 @@
+import { unitMessageReader } from './unit-skills.js';
 import { editorialMemoryDefinition } from '../learning/editorial-memory.js';
 import { appendTaskBaselineSynopses, taskSynopsisRequestDigest, taskSynopsisMessageRequestDigest, taskSynopsisStageInputDigest } from './baseline-synopsis.js';
 import { majorityGapReason } from '../../shared/analysis-run-summary.js';
 import { procedureStageBudget } from '../procedures/execution.js';
+import { evidenceServiceOf, frozenWebFunctions, usesNativeWeb } from './native-web-plan.js';
+import { NativeWebRun } from './native-web-run.js';
+import type { AssembledModelPayload } from '../provider/payload.js';
 import { PlatformToolSession, bindSearchFallback, type SearchFallbackAttribution } from '../provider/platform-tool-session.js';
 import { excerptLocated, independenceGroups, mapVerificationOutcome, registrableDomain, type FactualClaimSession } from '../factual-verification.js';
 import { factualClaimVerificationInput, freezeFactualClaimLedger } from './factual-claim-ledger.js';
 import { parseFactualClaimVerification } from './factual-claim-contract.js';
 import { withProviderResponseSalvage } from '../provider/response-normalization.js';
 import type { FactualRecheckCandidate, FactualRecheckRun } from './factual-recheck.js';
-import { CURATION_CONTRACT, CURATION_CONTRACT_DIGEST, type CurationRun } from '../learning/curation.js';
+import { learningTidying, runStructuredFlashTask } from '../fast-role/flash-task-contract.js';
+import { isSyntheticLearningRecording } from '../fast-role/recording-inputs.js';
+import { CURATION_CONTRACT, type CurationRun } from '../learning/curation.js';
+import { flashPrompt, proPrompt, synthesize } from '../learning/synthesis.js';
 import { learningCurationRule } from './live-kind-admission.js';
 import type { EditorialStore } from '../store.js';
 import { ResearchSnapshotCache } from '../provider/research-snapshot-cache.js';
-import { mergeClaimEvidenceUnits, researchSnapshotDigest, retainUnitEvidence, retainedPageOf, searchHitsOf, type RetainedPage, type RetainedUnit, type SourceTranslator } from './factual-review-evidence.js';
+import { mergeClaimEvidenceUnits, researchSnapshotDigest, retainUnitEvidence, retainedPageFetch, retainedPageOf, searchHitsOf, unitSourcesOf, type RetainedPage, type RetainedUnit, type SourceTranslator } from './factual-review-evidence.js';
 import { factualFindingId, locatedUnitFindings } from './factual-review-reducers.js';
 import { FACTUAL_REVIEW_KIND, type FactualReviewUnitResult } from './factual-review-contract.js';
 import { FACTUAL_REVIEW_UNIT_RESULT_V2_SCHEMA, markInBookExactFetch, type FactualReviewUnitResultV2 } from './factual-review-contract-v2.js';
@@ -29,31 +36,31 @@ import { prepareRetrievalResult, markRetrievalResult } from '../retrieval/result
 import { liveMaterialContract } from '../task-material-references.js';
 import { buildClarificationAnswerMessage } from '../provider/clarification-contract.js';
 import type { AnalysisAssuranceSampleDispositionProjection, AnalysisGapProjection, AnalysisReusePlanUnitProjection, CoverageManifestProjection, CoverageManifestUnitProjection, ExecutionRouteId, LaunchPolicyProjection, ReviewScopePlanUnitProjection, RunAttemptState, RunReportStageId } from '../../shared/protocol.js';
-import { PLATFORM_TOOL_CALL_PROGRESS, STOCK_TYPOS_FANOUT, describeComposition, prepareExecution, type HarnessSignal, type HarnessTurnOutcome, type PrimaryAgentHarnessHandle } from '../harness/primary-agent-harness.js';
-import { DEVELOPMENT_OPENCODE_GO_CREDENTIAL_REFERENCE } from '../../shared/protected-secret-identity.js';
+import { PLATFORM_TOOL_CALL_PROGRESS, STOCK_TYPOS_FANOUT, describeComposition, prepareExecution, type HarnessRequestIdentity, type HarnessSignal, type HarnessTurnOutcome, type PrimaryAgentHarnessHandle } from '../harness/primary-agent-harness.js';
 import {
   ACTIVE_SET_VERSION,
   DEVELOPER_LIVE_PROVIDER_PROCESSING_VERSION,
   ORDINARY_PRODUCTION_PROVIDER_PROCESSING_VERSION,
   allowedProductionBindingOf,
-  isOrdinaryProductionRuntime, searchFallbackTermsOf,
+  developerLiveBindingFor, isOrdinaryProductionRuntime, searchFallbackTermsOf,
   type DeveloperLiveRuntime,
   type LiveRuntime,
   type OrdinaryProductionRuntime,
   type ConfiguredProviderBinding,
 } from '../launch-policy.js';
-import { CredentialBroker, type CredentialSlotBinding, type SecretResolver } from '../provider/credential-broker.js';
-import { classifyModelFailure, evaluateRunBudgetCeiling, totalTokens, type ClassifiedModelFailure, type RunBudgetCeiling, type UsageFacts } from '../provider/classification.js';
-import { DeepSeekOpenAiCompatibleAdapter, modelRequestNotSent, OPENCODE_GO_ROUTE_PROFILE, PROVIDER_ROUTE_PROFILES, type ProviderRouteProfile } from '../provider/deepseek-adapter.js';
+import { CredentialBroker, CredentialBrokerError, type CredentialSlotBinding, type SecretResolver } from '../provider/credential-broker.js';
+import { classifyModelFailure, evaluateRunBudgetCeiling, totalTokens, type ClassifiedModelFailure, type DshFailureCodes, type RunBudgetCeiling, type UsageFacts } from '../provider/classification.js';
+import { DeepSeekOpenAiCompatibleAdapter, type DeepSeekAdapterDependencies, modelRequestNotSent, OPENCODE_GO_ROUTE_PROFILE, PROVIDER_ROUTE_PROFILES, type ProviderRouteProfile } from '../provider/deepseek-adapter.js';
 import { transmitOnce } from '../provider/live-transmission.js';
 import { OPENCODE_GO_V41_FLASH_PROFILE, modelProfileFor, type ProviderModelProfile } from '../provider/model-profile.js';
 import {
   LOCAL_DETERMINISTIC_MODEL,
   LOCAL_DETERMINISTIC_ROUTE,
-  OPENCODE_GO_ROUTE,
   evaluateEgress,
   type EgressBindingFacts,
   type EgressCeilingState,
+  type EgressDecision,
+  type NativeWebStep,
   type TransmitTicket,
 } from '../provider/egress-gate.js';
 import { Ai7LocalDeterministicAdapter } from '../provider/local-deterministic-adapter.js';
@@ -67,7 +74,7 @@ import {
   parseAssuranceSamplingResult,
   type AssuranceSamplingParseFailureCode,
 } from './assurance-sampling-contract.js';
-import { canonicalRecord, isRecord, sha256Hex } from './canonical.js';
+import { canonicalJson, canonicalRecord, isRecord, sha256Hex } from './canonical.js';
 import { assuranceContractMoved, CARRIED_STAGES, OUTCOME_UNKNOWN_NO_RESUME, RUN_IDLE_YIELD_LABEL, type AnalysisRequestIdentity, type BaselineAnalysisStore, type CarriedStages, type StageContinuation, type ExecutionBindingRecord, type ExecutionPlanFacts, type PredecessorUnitResult, type RunProgress, type RunProgressStage, type UnitCheckpoint, type UnitResultRecord } from './baseline-analysis-store.js';
 import type { BaselineUnitResult } from './contract.js';
 import type { ManifestBlockInput } from './coverage-manifest.js';
@@ -555,95 +562,174 @@ export class BaselineAnalysisExecutionOwner {
   #curation: { abort: AbortController; done: Promise<void> } | null = null;
 
   /** One tool-free turn on the existing F17 lane, using the same broker, physical governor and final gate. */
-  startLearningCuration(store: Pick<EditorialStore, 'nextLearningCuration' | 'learningCurationCurrent' | 'publishLearningCuration'>): void {
-    if (this.#disposed || this.#curation !== null || !this.#idleConfirmed || !this.#placeForOrigin('background-analysis-enrollment') ||
-      !isOrdinaryProductionRuntime(this.#live())) return;
+  startLearningCuration(store: Pick<EditorialStore, 'pendingLearningControl' | 'nextLearningCuration' | 'learningCurationCurrent' | 'publishLearningCuration'>): void {
+    if (this.#disposed || this.#curation !== null || !this.#idleConfirmed || !this.#placeForOrigin('background-analysis-enrollment')) return;
+    const live = this.#live();
+    if (live === null || !isOrdinaryProductionRuntime(live) && (live.launch.recordingProvider === undefined || live.launch.validation?.case !== 'learning-curation')) return;
     const active = { abort: new AbortController(), done: Promise.resolve() };
     this.#curation = active;
     active.done = this.#executeCuration(store, active.abort.signal).finally(() => { this.#curation = null; this.#drain(); this.#changed(); });
   }
 
-  async #executeCuration(store: Pick<EditorialStore, 'nextLearningCuration' | 'learningCurationCurrent' | 'publishLearningCuration'>,
+  async #executeCuration(store: Pick<EditorialStore, 'pendingLearningControl' | 'nextLearningCuration' | 'learningCurationCurrent' | 'publishLearningCuration'>,
     signal: AbortSignal): Promise<void> {
     const live = this.#live();
-    if (!isOrdinaryProductionRuntime(live)) return;
+    if (live === null) return;
+    const production = isOrdinaryProductionRuntime(live);
+    const validation = production ? null : live.launch.validation;
+    if (!production && (live.launch.recordingProvider === undefined || validation?.case !== 'learning-curation')) return;
     const ledger = this.#deps.ledger;
     let run: CurationRun | null = null, harness: PrimaryAgentHarnessHandle | null = null;
     let adapter: DeepSeekOpenAiCompatibleAdapter | null = null, producer: ModelRequestProducer | null = null;
-    let usage: UsageFacts | null = null, sent = false;
+    let usage: UsageFacts | null = null, sent = false, missingCredential = false, uncertain = false;
     try {
-      if (await this.liveCredentialReadiness() !== 'present' || !this.#backgroundIdle || signal.aborted) return;
-      run = store.nextLearningCuration();
+      if (!this.#backgroundIdle || signal.aborted) return;
+      const control = store.pendingLearningControl();
+      if (!control?.envelope.tidying) return;
+      for (const binding of [control.envelope.tidying.binding, control.envelope.binding]) {
+        if (await this.#broker.checkPlanReadiness(binding.credentialSlot, binding.credentialReference) !== 'present') return;
+      }
+      if (!this.#backgroundIdle || signal.aborted) return;
+      run = store.nextLearningCuration(control.entryId);
       if (run === null) return;
       const frozen = run;
-      const binding = frozen.envelope.binding;
-      const sessionId = randomUUID();
-      const bound = ledger.bindCuration(frozen, sessionId);
-      const current = (): boolean => !signal.aborted && !this.#disposed && store.learningCurationCurrent(frozen) &&
-        learningCurationRule(this.#policy(), binding) !== null;
-      const requireCurrent = (): void => { if (!current()) throw new ExecutionAdmissionError('CURATION_STALE', '学习来源或启用范围已变化。'); };
-      const rule = learningCurationRule(this.#policy(), binding);
-      if (rule === null || frozen.bundle.emittedText === null || frozen.bundle.emittedDigest === null) throw new ExecutionAdmissionError('CURATION_STALE', '学习整理来源或策略不可用。');
+      if (!production && (frozen.bundle.schema === 'ai7.learning-synthesis/2' || !isSyntheticLearningRecording(frozen.bundle))) throw new ExecutionAdmissionError('RECORDING_SOURCE_NOT_ADMITTED', '录制任务只接受固定公开测试材料。');
+      const cache = production ? null : new ProviderResultCache(live.launch.providerCacheRoot);
+      if (cache !== null) await cache.open();
+      const flash = frozen.envelope.tidying;
+      const automatic = frozen.bundle.schema === 'ai7.learning-synthesis/2';
+      if (!flash || flash.contractDigest !== (automatic ? sha256Hex(flashPrompt) : learningTidying.promptContractDigest) || !frozen.bundle.emittedText) {
+        throw new ExecutionAdmissionError('CURATION_STALE', '学习整理范围已变化。');
+      }
+      const proSession = randomUUID();
+      const bound = ledger.bindCuration(frozen, proSession);
       producer = this.#deps.requestGovernor.registerProducer({ key: `curation:${frozen.runRecordId}`, kind: 'analysis-stage', lane: 'background' });
-      let ticket: TransmitTicket | null = null, admitted = false;
-      const facts: EgressBindingFacts = { bindingDigest: bound.bindingDigest, route: binding.route, model: binding.model,
-        ...(binding.reasoningEffort === undefined ? {} : { reasoningEffort: binding.reasoningEffort }),
-        systemPrompt: CURATION_CONTRACT.systemPrompt, outboundDataCategory: 'editorial-learning-example',
-        policy: { operationalScope: 'ordinary-production', providerProcessingVersion: ORDINARY_PRODUCTION_PROVIDER_PROCESSING_VERSION, liveTransmissionAllowed: true, authorizedLiveTransmissionCount: 'bounded-by-run' },
-        admittedUserMessages: new Set([frozen.bundle.emittedText]), ruleOutboundCategories: new Set(rule.outboundDataCategories),
-        contractCategories: new Set(['editorial-learning-example', 'house-review-preference-excerpt']),
-        learningCurationScope: { messageDigest: frozen.bundle.emittedDigest, current } };
-      harness = await prepareExecution({ sessionId, route: binding.route, model: binding.model,
-        ...(binding.reasoningEffort === undefined ? {} : { reasoningEffort: binding.reasoningEffort }),
-        systemPrompt: CURATION_CONTRACT.systemPrompt, promptContractDigest: CURATION_CONTRACT_DIGEST,
-        compositionOptions: { version: 2, learningCuration: { bundleDigest: frozen.bundle.digest, contractDigest: CURATION_CONTRACT_DIGEST } },
-        acquireRequest: async (_payload, requestSignal) => {
-          const permit = await this.#deps.requestGovernor.acquire(producer!, AbortSignal.any([signal, requestSignal]));
-          try {
-            requireCurrent();
-            if (!this.#backgroundIdle) throw new ExecutionAdmissionError('CURATION_NOT_IDLE', '学习整理等待空闲时停止；未发送。');
-            return { release: () => { ticket = null; permit.release(); }, admit: (decision) => {
+      let spent = 0;
+      const turn = async (stage: 'learning-sample-tidying' | 'learning-curation', message: string): Promise<string> => {
+        const tidying = stage === 'learning-sample-tidying';
+        const binding = tidying ? flash.binding : frozen.envelope.binding;
+        const sessionId = tidying ? randomUUID() : proSession;
+        const systemPrompt = automatic ? (tidying ? flashPrompt : proPrompt) : tidying ? learningTidying.systemPrompt : CURATION_CONTRACT.systemPrompt;
+        const promptContractDigest = tidying ? flash.contractDigest : frozen.envelope.contractDigest;
+        const current = (): boolean => {
+          const policy = this.#policy();
+          if (frozen.envelope.schema === 'ai7.learning-execution/2' && (policy.operationalScope !== 'ordinary-production' ||
+            policy.providerProcessing.version !== frozen.envelope.grant.policy.providerProcessingVersion ||
+            canonicalJson(policy.selectedPolicyIdentity ?? null) !== canonicalJson(frozen.envelope.grant.policy))) return false;
+          return !signal.aborted && !this.#disposed && this.#backgroundIdle && store.learningCurationCurrent(frozen) &&
+            learningCurationRule(policy, binding, stage) !== null;
+        };
+        const requireCurrent = (): void => { if (!current()) throw new ExecutionAdmissionError('CURATION_STALE', '学习来源或启用范围已经变化。'); };
+        const rule = learningCurationRule(this.#policy(), binding, stage);
+        const inputBytes = Buffer.byteLength(message) + Buffer.byteLength(systemPrompt);
+        const remaining = frozen.envelope.budget.perPassTokens - spent - inputBytes;
+        if (!rule || remaining <= 0 || inputBytes > learningTidying.budget.maxInputBytes) throw new ExecutionAdmissionError('CURATION_BOUND', '学习整理超过本次预算或范围。');
+        const routeProfile = productionRouteProfile(binding.route);
+        const maxOutputTokens = Math.min(remaining, routeProfile.maxOutputTokens ?? remaining, tidying ? learningTidying.budget.maxOutputTokens : remaining);
+        const messageDigest = sha256Hex(message);
+        let ticket: TransmitTicket | null = null, admitted = false;
+        const category = tidying ? 'qualified-learning-example-bundle' : 'editorial-learning-example';
+        const stageDigest = canonicalRecord({ bindingDigest: bound.bindingDigest, stage, sessionId, binding, messageDigest, promptContractDigest }).digest;
+        const facts: EgressBindingFacts = { bindingDigest: stageDigest, route: binding.route, model: binding.model,
+          ...(binding.reasoningEffort === undefined ? {} : { reasoningEffort: binding.reasoningEffort }),
+          systemPrompt, outboundDataCategory: category,
+          policy: production
+            ? { operationalScope: 'ordinary-production', providerProcessingVersion: ORDINARY_PRODUCTION_PROVIDER_PROCESSING_VERSION, liveTransmissionAllowed: true, authorizedLiveTransmissionCount: 'bounded-by-run' }
+            : { operationalScope: 'developer-live', providerProcessingVersion: DEVELOPER_LIVE_PROVIDER_PROCESSING_VERSION, liveTransmissionAllowed: true, authorizedLiveTransmissionCount: 'bounded-by-run' },
+          admittedUserMessages: new Set([message]), ruleOutboundCategories: new Set(rule.outboundDataCategories),
+          contractCategories: new Set(tidying ? [category] : [category, 'house-review-preference-excerpt']),
+          structuredTaskMessageDigest: messageDigest, learningCurationScope: { messageDigest, current } };
+        harness = await prepareExecution({ sessionId, route: binding.route, model: binding.model,
+          ...(binding.reasoningEffort === undefined ? {} : { reasoningEffort: binding.reasoningEffort }),
+          systemPrompt, promptContractDigest,
+          compositionOptions: { version: 2, learningCuration: { bundleDigest: frozen.bundle.digest, contractDigest: promptContractDigest } },
+          acquireRequest: async (_payload, requestSignal) => {
+            const permit = await this.#deps.requestGovernor.acquire(producer!, AbortSignal.any([signal, requestSignal]));
+            try {
               requireCurrent();
-              if (decision.decision !== 'transmit-remote' || admitted) throw new ExecutionAdmissionError('CURATION_REQUEST_BOUND', '学习整理只允许一次请求。');
-              admitted = true;
-              ledger.recordRunState(frozen.runRecordId, 'executing', { detail: '完整编辑样例已通过最终发送检查。',
-                curationRequest: { requestId: randomUUID(), sessionId, payloadDigest: decision.payloadDigest, messageDigest: frozen.bundle.emittedDigest,
-                  sourceManifestDigest: frozen.bundle.digest, reservedTokens: frozen.envelope.budget.perPassTokens } });
-            } };
-          } catch (error) { permit.release(); throw error; }
-        },
-        gate: (payload) => evaluateEgress(payload, facts, { currentBindingDigest: () => current() ? bound.bindingDigest : null,
-          acceptedOutputDigests: new Set(), ceilingState: () => admitted ? 'reached' : 'within' }),
-        onTransmitTicket: (value) => { ticket = value; },
-        adapterFactory: (codes) => {
-          adapter = new DeepSeekOpenAiCompatibleAdapter({ broker: this.#broker,
-            ...(binding.reasoningEffort === undefined ? {} : { reasoningEffort: binding.reasoningEffort }),
-            slotBinding: { bindingDigest: bound.bindingDigest, modelRole: 'Main Editorial Role', slot: binding.credentialSlot, credentialReference: binding.credentialReference },
-            tickets: { take: () => { const value = ticket; ticket = null; return value; } }, attribution: () => ({}),
-            promptContractDigest: CURATION_CONTRACT_DIGEST, codes, signal, beforeSend: requireCurrent,
-            profile: productionRouteProfile(binding.route), modelProfile: productionModelProfile(binding.route, binding.model),
-            ...(this.#policy().providerProcessing.transport === undefined ? {} : { transportSettings: this.#policy().providerProcessing.transport }),
-            sessionId: () => sessionId, transport: (url, init) => { requireCurrent(); sent = true; return live.nativeFetch(url, init); } });
-          return adapter;
-        },
-      });
-      if (harness.composition.digest !== frozen.compositionDigest) throw new ExecutionAdmissionError('CURATION_COMPOSITION_CHANGED', '整理组合与固定计划不一致。');
-      harness.bindExecution({ harnessSessionId: sessionId, behaviorCompositionDigest: frozen.compositionDigest, promptContractDigest: CURATION_CONTRACT_DIGEST });
-      const outcome = await harness.submitUnit(frozen.bundle.emittedText);
-      const result = (adapter as DeepSeekOpenAiCompatibleAdapter | null)?.lastCanonicalResult;
-      usage = result !== undefined && result !== null && 'usage' in result ? result.usage : null;
-      if (outcome.terminal !== 'completed' || result?.kind !== 'answer') throw new ExecutionAdmissionError('CURATION_UNCERTAIN', '整理未获得完整可核对的回答；不会自动重发。');
-      requireCurrent();
-      store.publishLearningCuration(frozen, result.text, { usage, transmitted: sent });
+                return { release: () => { ticket = null; permit.release(); }, admit: (decision) => {
+                requireCurrent();
+                if (decision.decision !== 'transmit-remote' || admitted) throw new ExecutionAdmissionError('CURATION_REQUEST_BOUND', '学习整理只允许一次请求。');
+                admitted = true;
+                ledger.recordRunState(frozen.runRecordId, 'executing', { detail: '完整编辑样例已通过最终发送检查。',
+                  curationRequest: { stage, stageDigest, route: binding.route, model: binding.model, promptContractDigest, requestId: randomUUID(), sessionId, payloadDigest: decision.payloadDigest, messageDigest,
+                    sourceManifestDigest: frozen.bundle.digest, reservedTokens: frozen.envelope.budget.perPassTokens } });
+              } };
+            } catch (error) { permit.release(); throw error; }
+          },
+          gate: (payload) => evaluateEgress(payload, facts, { currentBindingDigest: () => current() ? stageDigest : null,
+            acceptedOutputDigests: new Set(), ceilingState: () => admitted ? 'reached' : 'within' }),
+          onTransmitTicket: (value) => { ticket = value; },
+          adapterFactory: (codes) => {
+            adapter = new DeepSeekOpenAiCompatibleAdapter({ broker: this.#broker,
+              ...(binding.reasoningEffort === undefined ? {} : { reasoningEffort: binding.reasoningEffort }),
+              slotBinding: { bindingDigest: stageDigest, modelRole: tidying ? 'Fast Interaction Role' : 'Main Editorial Role', isCurrent: current, slot: binding.credentialSlot, credentialReference: binding.credentialReference },
+              tickets: { take: () => { const value = ticket; ticket = null; return value; } }, attribution: () => ({}),
+              promptContractDigest, codes, signal, beforeSend: requireCurrent,
+              onRequestNotSent: error => { missingCredential = error instanceof CredentialBrokerError && error.code === 'CREDENTIAL_MISSING'; },
+              profile: { ...routeProfile, maxOutputTokens, taskOutputTokenLimit: maxOutputTokens }, modelProfile: productionModelProfile(binding.route, binding.model),
+              ...(this.#policy().providerProcessing.transport === undefined ? {} : { transportSettings: this.#policy().providerProcessing.transport }),
+              sessionId: () => sessionId, transport: (url, init) => {
+                const send: import('../provider/deepseek-adapter.js').DeepSeekTransport = (target, request) => {
+                  requireCurrent(); sent = true; uncertain = true; return live.nativeFetch(target, request);
+                };
+                if (cache === null || validation === null) return send(url, init);
+                requireCurrent();
+                return transmitOnce(cache, send,
+                  { purpose: stage, slice: 'S80', promptContractDigest, taskPromptContractDigest: promptContractDigest },
+                  { intent: validation, step: stage, requestShape: productionModelProfile(binding.route, binding.model).capabilities.requestShape },
+                  routeProfile, binding.model, url, init);
+              } });
+            return adapter;
+          },
+        });
+        if (!tidying && harness.composition.digest !== frozen.compositionDigest) throw new ExecutionAdmissionError('CURATION_COMPOSITION_CHANGED', '整理组合与固定计划不一致。');
+        harness.bindExecution({ harnessSessionId: sessionId, behaviorCompositionDigest: harness.composition.digest, promptContractDigest });
+        const outcome = await harness.submitUnit(message);
+        const result = (adapter as DeepSeekOpenAiCompatibleAdapter | null)?.lastCanonicalResult;
+        const reported = result && 'usage' in result ? result.usage : null;
+        if (reported) {
+          spent += totalTokens([reported]);
+          usage = { ...addUsage(usage, reported)!, cacheReadTokens: (usage?.cacheReadTokens ?? 0) + (reported.cacheReadTokens ?? 0),
+            reasoningTokens: (usage?.reasoningTokens ?? 0) + (reported.reasoningTokens ?? 0) };
+        }
+        else spent = frozen.envelope.budget.perPassTokens + 1;
+        if (outcome.terminal !== 'completed' || result?.kind !== 'answer') throw new ExecutionAdmissionError('CURATION_UNCERTAIN', '整理未获得完整可核对的回答；不会自动重发。');
+        uncertain = false;
+        requireCurrent();
+        await harness.finish();
+        harness = null;
+        return result.text;
+      };
+      if (frozen.bundle.schema === 'ai7.learning-synthesis/2') {
+        const { text, retained } = await synthesize(frozen.bundle.emittedText, turn);
+        if (spent > frozen.envelope.budget.perPassTokens || !usage) throw new ExecutionAdmissionError('CURATION_BOUND', '学习整理超过本次预算。');
+        store.publishLearningCuration(frozen, text, retained, { usage, transmitted: sent });
+        return;
+      }
+      const tidied = await runStructuredFlashTask(learningTidying, frozen.bundle.examples, message => turn('learning-sample-tidying', message));
+      if (tidied.state !== 'checked') throw new ExecutionAdmissionError('CURATION_INVALID_SAMPLES', tidied.reason);
+      const kept = tidied.value;
+      const examples = kept.map(item => item.example);
+      let text = '{"proposals":[]}';
+      if (examples.length) {
+        const packet = JSON.parse(frozen.bundle.emittedText) as Record<string, unknown>;
+        const message = canonicalJson({ ...packet, examples, classifications: kept.map(({ example, editorialDimension }) => ({ exampleId: example.exampleId, editorialDimension })) });
+        text = await turn('learning-curation', message);
+      }
+      store.publishLearningCuration(frozen, text, examples.map(example => example.exampleId), { usage, transmitted: sent });
     } catch {
-      if (run !== null) ledger.settleCuration(run, sent ? 'interrupted' : 'failed', { usage, proposals: 0, transmitted: sent,
-        reason: sent ? '学习整理结果未发布或结果不确定；保留预算与来源，不自动重发。' : '学习整理在发送前停止；没有发布候选。' });
+      if (run !== null) ledger.settleCuration(run, uncertain || (sent && run.bundle.schema !== 'ai7.learning-synthesis/2') ? 'interrupted' : 'failed', { usage, proposals: 0, transmitted: sent,
+        retryAfterCredential: !sent && missingCredential,
+        reason: !sent && missingCredential ? '学习整理所需的凭据已不可用，恢复后可重试。' : sent ? '学习整理结果未发布或结果不确定；保留预算与来源，不自动重发。' : '学习整理在发送前停止；没有发布候选。' });
     } finally {
-      try { await harness?.finish(); } finally { if (producer !== null) this.#deps.requestGovernor.unregisterProducer(producer); }
+      try { await (harness as PrimaryAgentHarnessHandle | null)?.finish(); } finally { if (producer !== null) this.#deps.requestGovernor.unregisterProducer(producer); }
     }
   }
   startFactualRecheck(store: Pick<EditorialStore, 'nextFactualRecheck' | 'startFactualRecheck' | 'factualRecheckCurrent' | 'publishFactualRecheck' | 'factualReviewLedger'>): void {
-    if (this.#disposed || this.#curation !== null || !this.#idleConfirmed || !this.#placeForOrigin('background-analysis-enrollment') || !isOrdinaryProductionRuntime(this.#live())) return;
+    if (this.#disposed || this.#curation !== null || !this.#idleConfirmed || !this.#placeForOrigin('background-analysis-enrollment')) return;
+    const live = this.#live();
+    if (live === null || !isOrdinaryProductionRuntime(live) && (live.launch.recordingProvider === undefined || live.launch.validation?.case !== 'factual-recheck')) return;
     const candidate = store.nextFactualRecheck();
     if (candidate === null) return;
     const active = { abort: new AbortController(), done: Promise.resolve() };
@@ -655,7 +741,10 @@ export class BaselineAnalysisExecutionOwner {
   async #executeFactualRecheck(store: Pick<EditorialStore, 'startFactualRecheck' | 'factualRecheckCurrent' | 'publishFactualRecheck' | 'factualReviewLedger'>,
     candidate: FactualRecheckCandidate, signal: AbortSignal): Promise<void> {
     const live = this.#live();
-    if (!isOrdinaryProductionRuntime(live)) return;
+    if (live === null) return;
+    const production = isOrdinaryProductionRuntime(live);
+    const validation = production ? null : live.launch.validation;
+    if (!production && (live.launch.recordingProvider === undefined || validation?.case !== 'factual-recheck')) return;
     const ledger = store.factualReviewLedger;
     const owner = ledger.factualVerification;
     let run: FactualRecheckRun | null = null, harness: PrimaryAgentHarnessHandle | null = null, producer: ModelRequestProducer | null = null;
@@ -664,15 +753,21 @@ export class BaselineAnalysisExecutionOwner {
     try {
       const admitted = liveKindRule(this.#policy(), 'factual-recheck', [], 'background');
       const profile = productionModelProfile(candidate.binding.route, candidate.binding.model);
-      const backend = searchBackend(candidate.search.backendId);
+      const routeProfile = productionRouteProfile(candidate.binding.route);
+      // The model searches by itself under this plan: no saved service takes part, so none needs a key.
+      const backend = candidate.webAccess?.search.source === 'model-native' ? null : searchBackend(candidate.search.backendId);
       if (admitted?.factualRecheck === undefined || platformToolsFromProjection(admitted) === null ||
         admitted.route !== candidate.binding.route || admitted.model !== candidate.binding.model ||
         admitted.endpoint !== candidate.binding.endpoint || admitted.credentialSlot !== candidate.binding.credentialSlot ||
-        profile.capabilities.toolCalling !== 'function' || backend.declaration.host !== candidate.search.host ||
+        profile.capabilities.toolCalling !== 'function' || backend !== null && backend.declaration.host !== candidate.search.host ||
         await this.liveCredentialReadiness(candidate.binding) !== 'present' ||
-        await this.#broker.checkPlanReadiness(backend.declaration.credentialSlot, candidate.search.credentialReference) !== 'present' ||
+        backend !== null && await this.#broker.checkPlanReadiness(backend.declaration.credentialSlot, candidate.search.credentialReference) !== 'present' ||
         !this.#backgroundIdle || signal.aborted) return;
       run = store.startFactualRecheck(candidate);
+      const cache = production ? null : new ProviderResultCache(live.launch.providerCacheRoot);
+      const snapshots = production ? null : new ResearchSnapshotCache(live.launch.providerCacheRoot);
+      if (cache !== null) await cache.open();
+      if (snapshots !== null) await snapshots.open();
       const frozen = run;
       const binding = frozen.binding;
       const bound = ledger.bindFactualRecheck(frozen);
@@ -694,70 +789,113 @@ export class BaselineAnalysisExecutionOwner {
       };
       const facts: EgressBindingFacts = { bindingDigest: bound.bindingDigest, route: binding.route, model: binding.model,
         ...(binding.reasoningEffort === undefined ? {} : { reasoningEffort: binding.reasoningEffort }),
-        systemPrompt: frozen.prompt, outboundDataCategory: 'unpublished-excerpts',
-        policy: { operationalScope: 'ordinary-production', providerProcessingVersion: ORDINARY_PRODUCTION_PROVIDER_PROCESSING_VERSION, liveTransmissionAllowed: true, authorizedLiveTransmissionCount: 'bounded-by-run' },
+        systemPrompt: frozen.prompt, outboundDataCategory: production ? 'unpublished-excerpts' : 'public-or-synthetic',
+        policy: production
+          ? { operationalScope: 'ordinary-production', providerProcessingVersion: ORDINARY_PRODUCTION_PROVIDER_PROCESSING_VERSION, liveTransmissionAllowed: true, authorizedLiveTransmissionCount: 'bounded-by-run' }
+          : { operationalScope: 'developer-live', providerProcessingVersion: DEVELOPER_LIVE_PROVIDER_PROCESSING_VERSION, liveTransmissionAllowed: true, authorizedLiveTransmissionCount: 'bounded-by-run' },
         admittedUserMessages: new Set([frozen.message]), ruleOutboundCategories: new Set(rule!.outboundDataCategories),
-        factualClaimScope: { stage: 'web-verification', current }, platformTools: tools,
-        searchBackend: { backendId: frozen.search.backendId, host: frozen.search.host, endpoint: backend.declaration.endpoint!,
-          credentialSlot: backend.declaration.credentialSlot, credentialReference: frozen.search.credentialReference } };
+        factualClaimScope: { stage: 'web-verification', current }, platformTools: tools, ...frozenWebFunctions(frozen.webAccess),
+        ...(backend === null ? {} : { searchBackend: { backendId: frozen.search.backendId, host: frozen.search.host, endpoint: backend.declaration.endpoint!,
+          credentialSlot: backend.declaration.credentialSlot, credentialReference: frozen.search.credentialReference } }) };
       const platform = new PlatformToolSession({ binding: facts, scope: { currentBindingDigest: () => current() ? bound.bindingDigest : null, acceptedOutputDigests, ceilingState },
-        fetch: live.nativeFetch, admitHost: admitTicketHost, broker: this.#broker, purpose: 'factual-recheck', onUsage: (value) => spent.push(value),
+        fetch: live.nativeFetch, admitHost: admitTicketHost, broker: this.#broker, cache, snapshots, purpose: 'factual-recheck', onUsage: (value) => spent.push(value),
         factualClaimAccounting: { sourceExcluded: (url) => frozen.selection.excludedSources.includes(url),
           reserveTool: (id) => owner.reserveClaimCall(frozen.session.sessionId, 'tool', id),
           reserveSearch: (digest) => owner.reserveClaimCall(frozen.session.sessionId, 'search', digest),
           searchResult: (digest) => owner.claimSearchResult(frozen.session.sessionId, digest),
           recordSearchResult: (digest, value) => owner.recordClaimSearchResult(frozen.session.sessionId, digest, value) } });
+      let native: NativeWebRun | null = null;
+      const acquireRequest = async (_payload: AssembledModelPayload, requestSignal: AbortSignal) => {
+        await this.whenBackgroundIdle();
+        const permit = await this.#deps.requestGovernor.acquire(producer!, AbortSignal.any([signal, requestSignal]));
+        try { requireCurrent(); return { release: () => { ticket = null; permit.release(); }, admit: admitRequest }; }
+        catch (error) { permit.release(); throw error; }
+      };
+      const admitRequest = (decision: EgressDecision): void => {
+        requireCurrent();
+        if (decision.decision !== 'transmit-remote' || !owner.reserveClaimCall(frozen.session.sessionId, 'model', randomUUID())) throw new ExecutionAdmissionError('FACTUAL_CLAIM_MODEL_LIMIT', '单条复核模型额度已用尽。');
+        ledger.recordRunState(frozen.runRecordId, 'executing', { detail: '单条事实复核请求已通过最终发送检查。',
+          factualRecheckRequest: { sessionId: frozen.session.sessionId, ordinal: ++requestOrdinal, payloadDigest: decision.payloadDigest,
+            ledgerDigest: frozen.selection.ledgerDigest, claimId: frozen.selection.claimId } });
+      };
+      const decide = (payload: AssembledModelPayload, step: NativeWebStep | null): EgressDecision => {
+        const decision = evaluateEgress(payload, facts, platform.egressScope, step);
+        admittedPayloadDigest = decision.decision === 'refuse' ? null : decision.payloadDigest;
+        return decision;
+      };
+      const adapterOf = (codes: DshFailureCodes, web: Pick<DeepSeekAdapterDependencies, 'nativeWeb' | 'continueNativeWeb' | 'retryNativeWeb'>, modelProfile = profile) =>
+        new DeepSeekOpenAiCompatibleAdapter({ broker: this.#broker, ...web,
+          ...(binding.reasoningEffort === undefined ? {} : { reasoningEffort: binding.reasoningEffort }),
+          slotBinding: { bindingDigest: bound.bindingDigest, modelRole: 'Main Editorial Role', slot: binding.credentialSlot, credentialReference: binding.credentialReference },
+          tickets: { take: () => { const value = ticket; ticket = null; return value; } }, attribution: () => ({}),
+          promptContractDigest: frozen.promptDigest, codes, signal, beforeSend: requireCurrent,
+          profile: routeProfile, modelProfile,
+          sessionId: () => frozen.session.sessionId, transport: (url, init) => {
+            requireCurrent();
+            const send: import('../provider/deepseek-adapter.js').DeepSeekTransport = (target, request) => {
+              requireCurrent(); return live.nativeFetch(target, request);
+            };
+            return cache === null || validation === null ? send(url, init) : transmitOnce(cache, send,
+              { purpose: 'factual-recheck', promptContractDigest: frozen.promptDigest },
+              { intent: validation, step: 'factual-recheck/verification', requestShape: profile.capabilities.requestShape },
+              routeProfile, binding.model, url, init);
+          } });
       harness = await prepareExecution({ sessionId: frozen.session.sessionId, route: binding.route, model: binding.model,
         ...(binding.reasoningEffort === undefined ? {} : { reasoningEffort: binding.reasoningEffort }),
         systemPrompt: frozen.prompt, promptContractDigest: frozen.promptDigest,
-        compositionOptions: { version: 2, procedure: frozen.procedure, platformTools: true, localTools: false, researchDeclaration: { webSearch: true, searchEngine: 'user-selected-backend' } },
-        platformTools: platform,
-        acquireRequest: async (_payload, requestSignal) => {
-          await this.whenBackgroundIdle();
-          const permit = await this.#deps.requestGovernor.acquire(producer!, AbortSignal.any([signal, requestSignal]));
-          try {
-            requireCurrent();
-            return { release: () => { ticket = null; permit.release(); }, admit: (decision) => {
-              requireCurrent();
-              if (decision.decision !== 'transmit-remote' || !owner.reserveClaimCall(frozen.session.sessionId, 'model', randomUUID())) throw new ExecutionAdmissionError('FACTUAL_CLAIM_MODEL_LIMIT', '单条复核模型额度已用尽。');
-              ledger.recordRunState(frozen.runRecordId, 'executing', { detail: '单条事实复核请求已通过最终发送检查。',
-                factualRecheckRequest: { sessionId: frozen.session.sessionId, ordinal: ++requestOrdinal, payloadDigest: decision.payloadDigest,
-                  ledgerDigest: frozen.selection.ledgerDigest, claimId: frozen.selection.claimId } });
-            } };
-          } catch (error) { permit.release(); throw error; }
-        },
-        gate: (payload) => { const decision = evaluateEgress(payload, facts, platform.egressScope); admittedPayloadDigest = decision.decision === 'refuse' ? null : decision.payloadDigest; return decision; },
+        compositionOptions: { version: 2, procedure: frozen.procedure, platformTools: true, ...frozenWebFunctions(frozen.webAccess), localTools: false, researchDeclaration: { webSearch: true, searchEngine: 'user-selected-backend' } },
+        platformTools: { execute: (...args) => { native?.settle(); return platform.execute(...args); }, admit: (result) => platform.admit(result),
+          acceptToolCallMessage: (digest) => platform.acceptToolCallMessage(digest) },
+        acquireRequest,
+        gate: (payload) => { native?.beginRequest(); return decide(payload, native?.withTask ?? null); },
         onTransmitTicket: (value) => { ticket = value; }, onRequestError: async () => false,
         adapterFactory: (codes) => {
-          adapter = new DeepSeekOpenAiCompatibleAdapter({ broker: this.#broker,
-            ...(binding.reasoningEffort === undefined ? {} : { reasoningEffort: binding.reasoningEffort }),
-            slotBinding: { bindingDigest: bound.bindingDigest, modelRole: 'Main Editorial Role', slot: binding.credentialSlot, credentialReference: binding.credentialReference },
-            tickets: { take: () => { const value = ticket; ticket = null; return value; } }, attribution: () => ({}),
-            promptContractDigest: frozen.promptDigest, codes, signal, beforeSend: requireCurrent,
-            profile: productionRouteProfile(binding.route), modelProfile: productionModelProfile(binding.route, binding.model),
-            sessionId: () => frozen.session.sessionId, transport: (url, init) => { requireCurrent(); return live.nativeFetch(url, init); } });
+          adapter = adapterOf(codes, { nativeWeb: () => native?.withTask?.request ?? null, continueNativeWeb: (next) => native?.continueTask(next) ?? false,
+            retryNativeWeb: { next: (payload) => native?.retryTask.next(payload) ?? null, afterRefusal: (payload) => native?.retryTask.afterRefusal(payload) ?? null, replaces: (answered) => native?.retryTask.replaces(answered) ?? false } });
           return adapter;
         } });
       requireCompositionMatch(harness.composition.digest, frozen.compositionDigest);
       harness.bindExecution({ harnessSessionId: frozen.session.sessionId, behaviorCompositionDigest: frozen.compositionDigest, promptContractDigest: frozen.promptDigest });
-      const turn = await harness.submitStage(frozen.message);
-      ledger.recordSpan(bound.attemptId, 1, turn.span, null, { attemptIndex: 1, payloadDigest: admittedPayloadDigest, unitMessageDigest: sha256Hex(frozen.message), adaptationId: null });
+      if (usesNativeWeb(frozen.webAccess)) {
+        const { failureCodes, composition } = harness;
+        native = new NativeWebRun({ choice: frozen.webAccess, rule: rule!, taskKind: 'factual-recheck', binding: facts, scope: platform.egressScope,
+          functionTools: composition.tools.registeredTools > 0, structuredOutput: profile.capabilities.structuredOutput !== 'none', pendingUsage: spent,
+          session: () => platform, adapter: () => adapter, claimId: frozen.selection.claimId, searchesLeft: () => owner.claimAllowance(frozen.session.sessionId).search,
+          transport: { acquire: acquireRequest, gate: (payload, _identity, step) => decide(payload, step), signal,
+            admitContinuation: (payload, step) => {
+              try {
+                const decision = decide(payload, step);
+                if (decision.decision !== 'transmit-remote') return false;
+                admitRequest(decision);
+                ticket = decision.ticket;
+                return true;
+              } catch { return false; }
+            },
+            ticket: (decision) => { ticket = decision.decision === 'transmit-remote' ? decision.ticket : null; },
+            adapter: (web) => adapterOf(failureCodes, web, { ...profile, capabilities: { ...profile.capabilities, structuredOutput: 'none' } }),
+            identity: () => ({ sessionId: frozen.session.sessionId, parentSessionId: frozen.session.sessionId, child: false }) } });
+      }
+      const sentBefore = adapter!.transmissions;
+      const turn = await harness.submitStage(await native?.prepare('round-1', frozen.message) ?? frozen.message);
+      const web = native?.endTurn(turn, adapter!.transmissions > sentBefore);
+      ledger.recordSpan(bound.attemptId, 1, turn.span, null, { attemptIndex: 1, payloadDigest: admittedPayloadDigest, unitMessageDigest: sha256Hex(frozen.message), adaptationId: null, nativeWeb: web?.record });
       const usageSignal = turn.signals.find((entry) => entry.kind === 'usage');
-      usage = usageSignal?.kind === 'usage' ? usageSignal.usage : null;
+      usage = web !== undefined ? web.usage : usageSignal?.kind === 'usage' ? usageSignal.usage : null;
       const claim = candidate.ledger.claims.find((entry) => entry.claimId === frozen.selection.claimId)!;
       const content = turn.signals.find((entry) => entry.kind === 'contentCandidate');
       const parsed = turn.terminal === 'completed' && content?.kind === 'contentCandidate' ? withProviderResponseSalvage(parseFactualClaimVerification(content.text, { claimId: claim.claimId, assertion: claim.producers[0]!.assertion }), canonicalResult()) : null;
       const result = parsed?.ok === true ? parsed.result : null;
       const captures = platform.unitCaptures;
       const pages = new Map(captures.fetches.flatMap((snapshot) => { const page = retainedPageOf(snapshot); return page === null ? [] : [[page.url, page] as const]; }));
+      const unverified = result !== null && native?.leavesUnverified(result.evidenceRelations.map((entry) => entry.sourceRef), pages.keys()) === true;
       const evidence = await retainUnitEvidence({ findings: [{ findingId: `fnd_${claim.claimId.slice(0, 24)}`, blockId: claim.occurrence.block,
         quote: claim.occurrence.quote, category: claim.producers[0]!.assertion.category, basis: (result?.evidenceRelations ?? []).map((entry) => entry.sourceRef).join('\n') }],
-        sources: captures.searches.flatMap(searchHitsOf), pages, searchSnapshotDigest: captures.searches.at(-1) === undefined ? null : researchSnapshotDigest(captures.searches.at(-1)!),
-        searchState: result === null ? 'incomplete' : 'completed', searchCalls: captures.searchCalls, fetchAllowed: false, fetch: null,
+        sources: unitSourcesOf(captures), pages, searchSnapshotDigest: captures.searches.at(-1) === undefined ? null : researchSnapshotDigest(captures.searches.at(-1)!),
+        searchState: result === null || unverified ? 'incomplete' : 'completed', searchSource: captures.searchSource, searchCalls: captures.searchCalls, fetchAllowed: () => native !== null && current() && ceilingState() !== 'reached', fetch: native === null ? null : retainedPageFetch(platform),
         rule: { operationalScope: 'ordinary-production', sourceTranslationAllowed: liveKindRule(this.#policy(), FACTUAL_REVIEW_KIND)?.sourceTranslationAllowed === true },
         translator: current() ? this.#deps.sourceTranslator ?? null : null, now: () => new Date() });
       const round = owner.recordClaimVerification({ sessionId: frozen.session.sessionId, result, evidence,
-        state: ambiguousTurnReason(turn.signals) !== null ? 'unknown' : result === null ? 'incomplete' : 'closed' });
+        state: ambiguousTurnReason(turn.signals) !== null ? 'unknown' : result === null || unverified ? 'incomplete' : 'closed' });
       requireCurrent();
       if (result === null) ledger.settleFactualRecheck(frozen, turn.terminal === 'interrupted' ? 'interrupted' : 'failed', usage);
       else store.publishFactualRecheck(frozen, round, usage);
@@ -899,9 +1037,9 @@ export class BaselineAnalysisExecutionOwner {
     }
     const rule = liveKindRule(policy, definition.kind, [production ? 'unpublished-excerpts' : 'public-or-synthetic'],
       facts.origin === 'background-analysis-enrollment' ? 'background' : 'foreground');
-    const binding = routeFactsOf(facts, live);
+    const binding = routeFactsOf(facts, live, definition.kind);
     if (rule === null || rule.modelRole !== 'Main Editorial Role' || rule.route !== binding.route || rule.model !== binding.model ||
-        rule.credentialSlot !== binding.credentialSlot || rule.endpoint !== (production ? facts.productionBinding!.endpoint : OPENCODE_GO_ROUTE_PROFILE.endpoint) ||
+        rule.credentialSlot !== binding.credentialSlot || rule.endpoint !== productionRouteProfile(binding.route).endpoint ||
         production && definition.kind !== BASELINE_ANALYSIS_KIND && liveKindAdmission(policy, definition, facts.productionBinding!) === null) {
       throw new ExecutionAdmissionError('EXECUTION_KIND_NOT_ADMITTED', '当前策略未唯一准许本任务固定连接的实际执行规则。');
     }
@@ -1164,7 +1302,7 @@ export class BaselineAnalysisExecutionOwner {
     const production = isOrdinaryProductionRuntime(live);
     const rule = ledger.definition.kind !== BASELINE_ANALYSIS_KIND ? null
       : liveKindRule(policy, BASELINE_ANALYSIS_KIND, [production ? 'unpublished-excerpts' : 'public-or-synthetic'], 'background');
-    const { route, model, credentialSlot } = routeFactsOf(facts, live);
+    const { route, model, credentialSlot } = routeFactsOf(facts, live, ledger.definition.kind);
     if (rule === null || rule.route !== route || rule.model !== model || rule.credentialSlot !== credentialSlot) {
       throw new ExecutionAdmissionError('EXECUTION_ORIGIN_NOT_ADMITTED', '当前策略没有准许后台分析登记开始的运行发送内容；什么都没有发送。');
     }
@@ -1195,7 +1333,8 @@ export class BaselineAnalysisExecutionOwner {
       const allowed = allowedProductionBindingOf(configured);
       return configured === null || allowed === null ? 'missing' : this.#broker.checkPlanReadiness(allowed.credentialSlot, configured.credentialReference);
     }
-    return this.#broker.checkPlanReadiness(OPENCODE_GO_ROUTE_PROFILE.credentialSlot, DEVELOPMENT_OPENCODE_GO_CREDENTIAL_REFERENCE);
+    const configured = developerLiveBindingFor(live.launch);
+    return this.#broker.checkPlanReadiness(configured.credentialSlot, configured.credentialReference);
   }
 
   /**
@@ -1334,7 +1473,7 @@ export class BaselineAnalysisExecutionOwner {
     // The composition this launch would execute under — its harness pins included — as `prepareExecution` will
     // describe it, never the one the plan froze: a harness a later release pins differently is seen here, before a
     // summary promises what the Run kept, and not first when the execution refuses it.
-    const { route, model } = routeFactsOf(facts, live);
+    const { route, model } = routeFactsOf(facts, live, ledger.definition.kind);
     // A factual plan executes under the level it froze (Issue #901): 快速整理 declares no local tool.
     const definition = ledger.definitionForRun(facts.runRecordId, facts.promptContractDigest);
     const webTools = definition.factualClaims === undefined && definition.evidenceAssuranceLevel !== 'quick' && facts.webToolsBackend !== undefined;
@@ -1747,11 +1886,12 @@ export class BaselineAnalysisExecutionOwner {
     // The route the plan froze, resolved once — the deterministic fixture, or the live route profile — and the
     // ceiling it carries, already resolved: an explicit launch total, or the policy's per-frozen-unit default
     // against this Run's own frozen unit count. Never re-derived at dispatch.
-    const { route, model, credentialSlot, credentialReference, runBudgetCeiling } = routeFactsOf(facts, live);
-    const effortConfig = facts.productionBinding?.reasoningEffort === undefined ? {} : { reasoningEffort: facts.productionBinding.reasoningEffort };
+    const { route, model, credentialSlot, credentialReference, runBudgetCeiling, reasoningEffort } = routeFactsOf(facts, live, definition.kind);
+    const effortConfig = reasoningEffort === undefined ? {} : { reasoningEffort };
     // The live route's profiles: the Go route's under developer-live, the frozen route's under ordinary production.
-    const routeProfile: ProviderRouteProfile = production === null ? OPENCODE_GO_ROUTE_PROFILE : productionRouteProfile(route);
-    let liveModelProfile: ProviderModelProfile = production === null ? OPENCODE_GO_V41_FLASH_PROFILE : productionModelProfile(route, model);
+    const routeProfile: ProviderRouteProfile = live === null ? OPENCODE_GO_ROUTE_PROFILE : productionRouteProfile(route);
+    let liveModelProfile: ProviderModelProfile = live === null || (!isOrdinaryProductionRuntime(live) && live.launch.recordingProvider === undefined)
+      ? OPENCODE_GO_V41_FLASH_PROFILE : productionModelProfile(route, model);
     // Under ordinary production the rule that admits the kind names the editor's unpublished words (Issue #811): the
     // baseline's own rule included, read for its categories as any other kind's is.
     // A Run a 后台分析登记 started is read under the enrolled-background rule, checked again here against the policy it executes under (Issue #864).
@@ -1796,19 +1936,17 @@ export class BaselineAnalysisExecutionOwner {
     const blocksById = new Map(blocks.map((block) => [block.blockId, block] as const));
     const manifest = facts.manifest;
     const update = facts.update;
-    // The plan's units in one shape: the baseline's reuse plan knows two dispositions and a scope plan
-    // a third, `unreviewed`, which the owner neither submits nor copies.
+    // Never submit or copy unreviewed units.
     const planUnits: ReadonlyArray<AnalysisReusePlanUnitProjection | ReviewScopePlanUnitProjection> = definition.structuredOnly === true
       ? manifest.units.map((unit) => ({ unitOrdinal: unit.ordinal, startPosition: unit.startPosition, endPosition: unit.endPosition,
         contentKey: unit.digest, disposition: 'unreviewed', reason: 'out-of-scope', reusedFrom: null }))
       : update === null ? [] : update.reusePlan.units;
-    // Only recomputed units form unit messages; the Run Source Scope admits exactly those.
+    const skills = ledger.taskSkills(facts, policy);
     const recomputedOrdinals = new Set(definition.structuredOnly === true ? [] : update === null
       ? manifest.units.map((unit) => unit.ordinal)
       : planUnits.filter((unit) => unit.disposition === 'recomputed').map((unit) => unit.unitOrdinal));
     const submittedUnits = manifest.units.filter((unit) => recomputedOrdinals.has(unit.ordinal));
-    const unitMessages = new Map(submittedUnits.map((unit) => [unit.ordinal, definition.buildUnitMessage(unit, manifest.units.length, blocksById)] as const));
-    // A range-bound first Task has a plan and no predecessor, so there is nothing to load or to reuse.
+    const unitMessages = unitMessageReader(submittedUnits, manifest.units.length, blocksById, definition, skills);
     const predecessorFacts = update?.predecessor ?? null;
     const predecessorResults: ReadonlyMap<number, PredecessorUnitResult> = predecessorFacts === null
       ? new Map()
@@ -1867,11 +2005,11 @@ export class BaselineAnalysisExecutionOwner {
       const perUnitSession = claimSession === undefined && (live !== null || facts.localFixtureProfile?.kind === 'rule');
       const webTools = claimSession?.stage === 'web-verification' || (claimSession === undefined && definition.factualClaims === undefined && facts.webToolsBackend !== undefined && definition.evidenceAssuranceLevel !== 'quick');
       const compositionOptions = claimSession === undefined ? facts.compositionOptions : {
-        ...facts.compositionOptions, platformTools: webTools, localTools: false,
+        ...facts.compositionOptions, platformTools: webTools, localTools: false as const,
         researchDeclaration: webTools ? { webSearch: true, searchEngine: 'user-selected-backend' as const } : { webSearch: false, searchEngine: null },
       };
       const broker = new CredentialBroker(this.#deps.secretResolver, { developmentReferences: production === null ? 'admitted' : 'refused' });
-      const admittedUserMessages = new Set(claimMessage !== undefined ? [claimMessage] : unitOrdinal === undefined ? unitMessages.values() : [unitMessages.get(unitOrdinal)!]);
+      const admittedUserMessages = new Set<string>(claimMessage === undefined ? [] : [claimMessage]);
       const acceptedOutputDigests = new Set<string>();
       let currentBindingDigest: string | null = null;
       let validationStep = '';
@@ -1883,6 +2021,7 @@ export class BaselineAnalysisExecutionOwner {
       let currentRequestId: string | null = null;
       let clarificationRequestId: string | null = null;
       let turnIdentity: AnalysisTurnIdentity | null = null;
+      let requestPayload: AssembledModelPayload | null = null;
       let recoverPreSend: ((failure: ClassifiedModelFailure) => Promise<boolean>) | null = null;
       let nextUnitSessionId = firstUnitSessionId;
       let firstTurn = true;
@@ -1905,6 +2044,7 @@ export class BaselineAnalysisExecutionOwner {
             lane: facts.origin === 'background-analysis-enrollment' || facts.startWhen === 'idle' ? 'background' : 'foreground'
           });
         }
+        requestPayload = null;
         turnIdentity = identity;
         clarificationRequestId = claim;
         if (live !== null && identity.stage === 'units' && identity.unitOrdinal !== null) active.unitActivities.set(identity.unitOrdinal, {
@@ -1914,7 +2054,7 @@ export class BaselineAnalysisExecutionOwner {
       };
       const requireRequestCurrent = (): void => {
         active.requestAbort.signal.throwIfAborted();
-        if (active.cancelRequested || active.interrupted || currentBindingDigest === null || requestScopeChanged()) {
+        if (active.cancelRequested || active.interrupted || currentBindingDigest === null || requestScopeChanged() || skills?.requestCurrent(turnIdentity, requestPayload) === false) {
           throw new ExecutionAdmissionError('EXECUTION_BINDING_STALE', '运行或固定来源已变化；没有发送本次请求。');
         }
       };
@@ -1925,7 +2065,7 @@ export class BaselineAnalysisExecutionOwner {
           digest: facts.checkpoint.revisionDigest, segments: ledger.readRevisionBlocks(facts.checkpoint.manuscriptId, facts.checkpoint.revisionId)
             .filter((block) => (facts.compositionOptions?.version ?? 1) < 2 || readableBlocks.has(block.blockId)).map((block) => ({ blockId: block.blockId, text: block.text }))
         }),
-      }], null, null, ledger.pinnedToolSourcesForRun(facts.runRecordId));
+      }], ledger.pinnedToolSourcesForRun(facts.runRecordId));
       const validationContractOf = (): string => {
         if (validationStep === 'reflection') return RUN_REPORT_REFLECTION_PROMPT_CONTRACT_DIGEST;
         if (validationStep === 'reduction') return definition.crossUnit!.promptContractDigest;
@@ -1939,9 +2079,13 @@ export class BaselineAnalysisExecutionOwner {
       // Every tool-call result counted once for the whole Run, even when a unit ended on one (a tripped breaker).
       const seenLoopResults = new Set<object>();
       let platformSession: PlatformToolSession | null = null;
+      let nativeWeb: NativeWebRun | null = null;
+      // Only the turns that research may carry the model's own web tools: never extraction, reduction, sampling or reflection.
+      const webTurn = (): NativeWebRun | null => turnIdentity?.stage === 'units' || turnIdentity?.stage === 'web-verification' ? nativeWeb : null;
       const crossChapterTurn = () => definition.reviewCrossChapter !== undefined && turnIdentity?.stage === 'cross-unit-reduction';
       const executeTool = (call: import('../harness/primary-agent-harness.js').PlatformToolExecution) => {
         if (crossChapterTurn()) throw new ExecutionAdmissionError('REVIEW_SYNTHESIS_TOOL_REFUSED', '跨章综合只使用冻结证据，不执行工具调用。');
+        nativeWeb?.settle();
         return platformSession!.execute(call);
       };
       // The tool loop's model turns spend tokens before the unit's turn ends: each is counted the moment anything asks the ceiling —
@@ -1980,66 +2124,137 @@ export class BaselineAnalysisExecutionOwner {
           sourceDigest: facts.sourceDigest, frozenPromptContractDigest: facts.promptContractDigest, frozenCompositionDigest: facts.behaviorCompositionDigest,
           composition: describeComposition(route, model, promptContractDigest, { ...facts.compositionOptions,
             ...(localRule === null ? {} : { localTools: localRule }) }) } : null;
+      let requestIdentityInFlight: HarnessRequestIdentity | null = null;
+      const admitRequest = (decision: EgressDecision, requestIdentity: HarnessRequestIdentity): void => {
+        if (decision.decision !== 'transmit-remote') return;
+        requireRequestCurrent();
+        const { message, ...identity } = turnIdentity!;
+        const activity = unitActivity();
+        currentRequestId = randomUUID();
+        if (claimSession !== undefined && (requestIdentity.sessionId !== claimSession.sessionId ||
+          !ledger.factualVerification.reserveClaimCall(claimSession.sessionId, 'model', currentRequestId))) {
+          throw new ExecutionAdmissionError('FACTUAL_CLAIM_MODEL_LIMIT', '断言会话不匹配或模型额度已用尽；未发送。');
+        }
+        ledger.admitModelRequest(facts.runRecordId, {
+          ...identity, requestId: currentRequestId, producerId,
+          requestOrdinal: ++requestOrdinal, sessionId: requestIdentity.sessionId, payloadDigest: decision.payloadDigest, messageDigest: sha256Hex(message)
+        }, clarificationRequestId);
+        if (crossChapterTurn()) crossChapterRequestAdmitted = true;
+        clarificationRequestId = null;
+        const admittedAt = new Date().toISOString();
+        if (activity !== undefined) { activity.requestState = 'admitted'; activity.admittedRequestStartedAt = admittedAt; }
+        else active.progress.currentUnitStartedAt = admittedAt;
+      };
+      const acquireRequest = async (payload: AssembledModelPayload, signal: AbortSignal, requestIdentity: HarnessRequestIdentity) => {
+        requestPayload = null;
+        if (producer === null || turnIdentity === null) throw new ExecutionAdmissionError('EXECUTION_REQUEST_IDENTITY_ABSENT', '模型请求没有当前单元或阶段标识。');
+        if (crossChapterTurn() && crossChapterRequestAdmitted) throw new ExecutionAdmissionError('REVIEW_SYNTHESIS_TURN_LIMIT', '跨章综合仅允许一次模型请求；没有发送后续回合。');
+        const combined = AbortSignal.any([active.requestAbort.signal, signal]);
+        const activity = unitActivity();
+        if (activity !== undefined) { activity.requestState = 'waiting-for-capacity'; activity.admittedRequestStartedAt = null; }
+        else active.progress.currentUnitStartedAt = null;
+        const permit = await this.#deps.requestGovernor.acquire(producer, combined);
+        try {
+          requestPayload = payload;
+          combined.throwIfAborted(); requireRequestCurrent();
+          requestIdentityInFlight = requestIdentity;
+          return {
+            admit: (decision: EgressDecision) => admitRequest(decision, requestIdentity),
+            release: () => {
+              requestPayload = null; currentRequestId = null; pendingTicket = null;
+              if (activity !== undefined) { activity.requestState = 'between-requests'; activity.admittedRequestStartedAt = null; activity.attemptState = turnIdentity!.attemptIndex > 1 ? 'retrying' : 'dispatched'; }
+              else active.progress.currentUnitStartedAt = null;
+              permit.release();
+            },
+          };
+        } catch (error) { requestPayload = null; permit.release(); throw error; }
+      };
+      const decide = (payload: AssembledModelPayload, identity: HarnessRequestIdentity, step: NativeWebStep | null): EgressDecision => {
+        requestPayload = payload;
+        if (bindingFacts === null || skills?.requestCurrent(turnIdentity, requestPayload) === false) return { decision: 'refuse', reason: 'binding-stale', detail: '执行绑定或技能授权无效；未发送任何内容。' };
+        if (childProfile && (turnIdentity === null || identity.child !== (turnIdentity.stage === 'units')))
+          return { decision: 'refuse', reason: 'binding-stale', detail: '子代理只能执行当前已授权单元。' };
+        capturePendingLoopUsage();
+        const decision = evaluateEgress(payload, {
+          ...bindingFacts, ...skills?.categories(turnIdentity?.unitOrdinal, bindingFacts.contractCategories), seriesScopeGuard: () => this.#deps.seriesScopeGuard === undefined || this.#deps.seriesScopeGuard === null
+            ? definition.seriesScopes === undefined ? null : '无法核对书系检索范围'
+            : this.#deps.seriesScopeGuard(facts.runRecordId)
+        }, platformSession?.egressScope ?? { currentBindingDigest: () => currentBindingDigest, acceptedOutputDigests, ceilingState }, step);
+        admittedPayloadDigest = decision.decision === 'refuse' ? null : decision.payloadDigest;
+        return decision;
+      };
+      // A paused turn's next request keeps the slot its turn holds and passes every other check again (ADR 0110 §5).
+      const admitContinuation = (payload: AssembledModelPayload, step: NativeWebStep): boolean => {
+        try {
+          requestPayload = payload;
+          requireRequestCurrent();
+          const decision = decide(payload, requestIdentityInFlight!, step);
+          if (decision.decision !== 'transmit-remote') return false;
+          admitRequest(decision, requestIdentityInFlight!);
+          pendingTicket = decision.ticket;
+          return true;
+        } catch { return false; }
+      };
+      const liveAdapterOf = (codes: DshFailureCodes, native: Pick<DeepSeekAdapterDependencies, 'nativeWeb' | 'continueNativeWeb' | 'retryNativeWeb'>, modelProfile = liveModelProfile) => new DeepSeekOpenAiCompatibleAdapter({
+        ...effortConfig, ...native,
+        broker: broker,
+        get slotBinding(): CredentialSlotBinding {
+          return { bindingDigest: bindingDigestForSlot, modelRole, slot: credentialSlot, credentialReference };
+        },
+        tickets: { take: () => { const current = pendingTicket; pendingTicket = null; return current; } },
+        attribution: () => ({}),
+        promptContractDigest,
+        codes,
+        signal: active.requestAbort.signal,
+        beforeSend: () => { requireRequestCurrent(); const activity = unitActivity(); if (activity !== undefined) activity.attemptState = 'awaiting-response'; },
+        onRequestNotSent: () => {
+          if (currentRequestId !== null) ledger.recordModelRequestNotSent(facts.runRecordId, currentRequestId);
+        },
+        ...(policy.providerProcessing.transport === undefined ? {} : { transportSettings: policy.providerProcessing.transport }),
+        profile: routeProfile,
+        modelProfile,
+        sessionId: (request) => {
+          if (request.sessionId === undefined) throw new ExecutionAdmissionError('EXECUTION_REQUEST_IDENTITY_ABSENT', '请求缺少已核对的会话身份。');
+          return request.sessionId;
+        },
+        // Under development validation the captured native `fetch` is reached only through the cache: an identical request
+        // replays without transmitting, evidence that already answers the purpose refuses the send, and a live call happens
+        // at most once. The bound route profile travels with the call, so the cache step reads a limit the way this route
+        // declares limits are read rather than by knowing which route it is serving. Outside it, the call goes straight out.
+        transport: async (url, init) => {
+          requireRequestCurrent();
+          if (validation === null && production && turnIdentity?.stage === 'units') skills?.sent(turnIdentity.unitOrdinal, currentRequestId, admittedPayloadDigest, turnIdentity.message);
+          if (validation === null) return live!.nativeFetch(url, init);
+          let nativeEntered = false;
+          const send: import('../provider/deepseek-adapter.js').DeepSeekTransport = (target, request) => {
+            requireRequestCurrent(); nativeEntered = true; return live!.nativeFetch(target, request);
+          };
+          try {
+            return await transmitOnce(cache!, send, {
+              // S40 unless the kind names its own slice (S84 for writing, #810).
+              purpose: testItemPurpose, ...(definition.liveItemSlice === undefined ? {} : { slice: definition.liveItemSlice }),
+              promptContractDigest: validationContractOf(), taskPromptContractDigest: promptContractDigest,
+            }, {
+              intent: validation,
+              step: `${testItemPurpose}/${validationStep}`,
+              requestShape: liveModelProfile.capabilities.requestShape,
+            }, routeProfile, model, url, init);
+          }
+          catch (error) { if (!nativeEntered) throw modelRequestNotSent(init, error); throw error; }
+        },
+      });
+      const tools = {
+        execute: executeTool,
+        admit: (result: Parameters<PlatformToolSession['admit']>[0]) => platformSession!.admit(result),
+        acceptToolCallMessage: (digest: string) => platformSession!.acceptToolCallMessage(digest),
+      };
       try {
         harness = await prepareExecution({
           ...effortConfig,
-          ...(live === null ? {} : {
-            acquireRequest: async (_payload: import('../provider/payload.js').AssembledModelPayload, signal: AbortSignal, requestIdentity: import('../harness/primary-agent-harness.js').HarnessRequestIdentity) => {
-              if (producer === null || turnIdentity === null) throw new ExecutionAdmissionError('EXECUTION_REQUEST_IDENTITY_ABSENT', '模型请求没有当前单元或阶段标识。');
-              if (crossChapterTurn() && crossChapterRequestAdmitted) throw new ExecutionAdmissionError('REVIEW_SYNTHESIS_TURN_LIMIT', '跨章综合仅允许一次模型请求；没有发送后续回合。');
-              const combined = AbortSignal.any([active.requestAbort.signal, signal]);
-              const activity = unitActivity();
-              if (activity !== undefined) { activity.requestState = 'waiting-for-capacity'; activity.admittedRequestStartedAt = null; }
-              else active.progress.currentUnitStartedAt = null;
-              const permit = await this.#deps.requestGovernor.acquire(producer, combined);
-              try {
-                combined.throwIfAborted(); requireRequestCurrent();
-                return {
-                  admit: (decision: import('../provider/egress-gate.js').EgressDecision) => {
-                    if (decision.decision !== 'transmit-remote') return;
-                    requireRequestCurrent();
-                    const { message, ...identity } = turnIdentity!;
-                    currentRequestId = randomUUID();
-                    if (claimSession !== undefined && (requestIdentity.sessionId !== claimSession.sessionId ||
-                      !ledger.factualVerification.reserveClaimCall(claimSession.sessionId, 'model', currentRequestId))) {
-                      throw new ExecutionAdmissionError('FACTUAL_CLAIM_MODEL_LIMIT', '断言会话不匹配或模型额度已用尽；未发送。');
-                    }
-                    ledger.admitModelRequest(facts.runRecordId, {
-                      ...identity, requestId: currentRequestId, producerId,
-                      requestOrdinal: ++requestOrdinal, sessionId: requestIdentity.sessionId, payloadDigest: decision.payloadDigest, messageDigest: sha256Hex(message)
-                    }, clarificationRequestId);
-                    if (crossChapterTurn()) crossChapterRequestAdmitted = true;
-                    clarificationRequestId = null;
-                    const admittedAt = new Date().toISOString();
-                    if (activity !== undefined) { activity.requestState = 'admitted'; activity.admittedRequestStartedAt = admittedAt; }
-                    else active.progress.currentUnitStartedAt = admittedAt;
-                  },
-                  release: () => {
-                    currentRequestId = null; pendingTicket = null;
-                    if (activity !== undefined) { activity.requestState = 'between-requests'; activity.admittedRequestStartedAt = null; activity.attemptState = turnIdentity!.attemptIndex > 1 ? 'retrying' : 'dispatched'; }
-                    else active.progress.currentUnitStartedAt = null;
-                    permit.release();
-                  },
-                };
-              } catch (error) { permit.release(); throw error; }
-            }
-          }),
-          compositionOptions: { ...compositionOptions, ...(localRule === null ? {} : { localTools: localRule }) },
-          ...(localRule === null ? {} : { localToolsRule: localRule }),
-          ...(localRule === null ? {} : {
-            localTools: {
-              execute: executeTool,
-              admit: (result: Parameters<PlatformToolSession['admit']>[0]) => platformSession!.admit(result),
-              acceptToolCallMessage: (digest: string) => platformSession!.acceptToolCallMessage(digest),
-            }
-          }),
-          ...(!webTools ? {} : {
-            platformTools: {
-              execute: executeTool,
-              admit: (result: Parameters<PlatformToolSession['admit']>[0]) => platformSession!.admit(result),
-              acceptToolCallMessage: (digest: string) => platformSession!.acceptToolCallMessage(digest),
-            }
-          }),
+          ...(live === null ? {} : { acquireRequest }),
+          compositionOptions: { ...compositionOptions, ...(webTools ? frozenWebFunctions(facts.webAccess) : {}), ...(localRule === null ? {} : { localTools: localRule }) },
+          ...(localRule === null ? {} : { localToolsRule: localRule, localTools: tools }),
+          ...(webTools ? { platformTools: tools } : {}),
           sessionId: technicalSessionId,
           route,
           model,
@@ -2059,53 +2274,8 @@ export class BaselineAnalysisExecutionOwner {
               return new Ai7LocalDeterministicAdapter(fixture!, promptContractDigest, codes,
                 { ...assurance, ...profile, ...(definition.crossUnit === null ? {} : { crossUnitPromptContractDigest: definition.crossUnit.promptContractDigest }), sourceDigest: facts.sourceDigest, ...(continuation === null ? {} : { attemptsBefore: ledger.unitAttemptsOf(facts.runRecordId) }) });
             }
-            liveAdapter.instance = new DeepSeekOpenAiCompatibleAdapter({
-              ...effortConfig,
-              broker: broker,
-              get slotBinding(): CredentialSlotBinding {
-                return { bindingDigest: bindingDigestForSlot, modelRole, slot: credentialSlot, credentialReference };
-              },
-              tickets: { take: () => { const current = pendingTicket; pendingTicket = null; return current; } },
-              attribution: () => ({}),
-              promptContractDigest,
-              codes,
-              signal: active.requestAbort.signal,
-              beforeSend: () => { requireRequestCurrent(); const activity = unitActivity(); if (activity !== undefined) activity.attemptState = 'awaiting-response'; },
-              onRequestNotSent: () => {
-                if (currentRequestId !== null) ledger.recordModelRequestNotSent(facts.runRecordId, currentRequestId);
-              },
-              ...(policy.providerProcessing.transport === undefined ? {} : { transportSettings: policy.providerProcessing.transport }),
-              profile: routeProfile,
-              modelProfile: liveModelProfile,
-              sessionId: (request) => {
-                if (request.sessionId === undefined) throw new ExecutionAdmissionError('EXECUTION_REQUEST_IDENTITY_ABSENT', '请求缺少已核对的会话身份。');
-                return request.sessionId;
-              },
-              // Under development validation the captured native `fetch` is reached only through the cache: an identical request
-              // replays without transmitting, evidence that already answers the purpose refuses the send, and a live call happens
-              // at most once. The bound route profile travels with the call, so the cache step reads a limit the way this route
-              // declares limits are read rather than by knowing which route it is serving. Outside it, the call goes straight out.
-              transport: async (url, init) => {
-                requireRequestCurrent();
-                if (validation === null) return live.nativeFetch(url, init);
-                let nativeEntered = false;
-                const send: import('../provider/deepseek-adapter.js').DeepSeekTransport = (target, request) => {
-                  requireRequestCurrent(); nativeEntered = true; return live.nativeFetch(target, request);
-                };
-                try {
-                  return await transmitOnce(cache!, send, {
-                    // S40 unless the kind names its own slice (S84 for writing, #810).
-                    purpose: testItemPurpose, ...(definition.liveItemSlice === undefined ? {} : { slice: definition.liveItemSlice }),
-                    promptContractDigest: validationContractOf(), taskPromptContractDigest: promptContractDigest,
-                  }, {
-                    intent: validation,
-                    step: `${testItemPurpose}/${validationStep}`,
-                    requestShape: OPENCODE_GO_V41_FLASH_PROFILE.capabilities.requestShape,
-                  }, routeProfile, model, url, init);
-                }
-                catch (error) { if (!nativeEntered) throw modelRequestNotSent(init, error); throw error; }
-              },
-            });
+            liveAdapter.instance = liveAdapterOf(codes, { nativeWeb: () => webTurn()?.withTask?.request ?? null, continueNativeWeb: (next) => webTurn()?.continueTask(next) ?? false,
+              retryNativeWeb: { next: (payload) => webTurn()?.retryTask.next(payload) ?? null, afterRefusal: (payload) => webTurn()?.retryTask.afterRefusal(payload) ?? null, replaces: (answered) => webTurn()?.retryTask.replaces(answered) ?? false } });
             return liveAdapter.instance;
           },
           onRequestError: async (failure) => {
@@ -2114,17 +2284,9 @@ export class BaselineAnalysisExecutionOwner {
             return recoverPreSend(classifyModelFailure(failure, harness.failureCodes));
           },
           gate: (payload, identity) => {
-            if (bindingFacts === null) return { decision: 'refuse', reason: 'binding-stale', detail: '执行绑定尚未持久化；未发送任何内容。' };
-            if (childProfile && (turnIdentity === null || identity.child !== (turnIdentity.stage === 'units')))
-              return { decision: 'refuse', reason: 'binding-stale', detail: '子代理只能执行当前已授权单元。' };
-            capturePendingLoopUsage();
-            const decision = evaluateEgress(payload, {
-              ...bindingFacts, seriesScopeGuard: () => this.#deps.seriesScopeGuard === undefined || this.#deps.seriesScopeGuard === null
-                ? definition.seriesScopes === undefined ? null : '无法核对书系检索范围'
-                : this.#deps.seriesScopeGuard(facts.runRecordId)
-            }, platformSession?.egressScope ?? { currentBindingDigest: () => currentBindingDigest, acceptedOutputDigests, ceilingState });
-            admittedPayloadDigest = decision.decision === 'refuse' ? null : decision.payloadDigest;
-            return decision;
+            const native = webTurn();
+            native?.beginRequest();
+            return decide(payload, identity, native?.withTask ?? null);
           },
           onTransmitTicket: (ticket) => {
             if (live === null) {
@@ -2145,18 +2307,18 @@ export class BaselineAnalysisExecutionOwner {
           const selectedRule = liveKindRule(policy, definition.kind);
           const tools = platformToolsFromProjection(selectedRule);
           if (tools === null) throw new ExecutionAdmissionError('PLATFORM_TOOLS_NOT_NAMED', '本任务的规则未声明联网工具。');
-          const backend = searchBackend(facts.webToolsBackend.backendId);
-          if (backend.declaration.host !== facts.webToolsBackend.host || searchBackendConfigurationDigest(backend.declaration.id) !== facts.webToolsBackend.configurationDigest || facts.searchCredentialReference === undefined) throw new ExecutionAdmissionError('PLATFORM_TOOL_BACKEND_DRIFT', '冻结的联网检索配置无效。');
+          // The model searches by itself under this plan: no saved service is bound, so none can be reached (ADR 0110 §3).
+          const backend = facts.webAccess?.search.source === 'model-native' ? null : searchBackend(facts.webToolsBackend.backendId);
+          if (facts.searchCredentialReference === undefined || backend !== null && (backend.declaration.host !== facts.webToolsBackend.host || searchBackendConfigurationDigest(backend.declaration.id) !== facts.webToolsBackend.configurationDigest)) throw new ExecutionAdmissionError('PLATFORM_TOOL_BACKEND_DRIFT', '冻结的联网检索配置无效。');
           bindingFacts = {
-            ...bindingFacts, platformTools: tools, searchBackend: {
+            ...bindingFacts, platformTools: tools, ...frozenWebFunctions(facts.webAccess), ...(backend === null ? {} : { searchBackend: {
               backendId: facts.webToolsBackend.backendId,
               host: facts.webToolsBackend.host, endpoint: backend.declaration.endpoint!, credentialSlot: backend.declaration.credentialSlot, credentialReference: facts.searchCredentialReference
-            }
+            } })
           };
           const snapshots = cache === null ? null : new ResearchSnapshotCache((live as DeveloperLiveRuntime).launch.providerCacheRoot);
           if (snapshots !== null) await snapshots.open();
-          const ready = await broker.checkPlanReadiness(backend.declaration.credentialSlot, facts.searchCredentialReference);
-          if (ready !== 'present') throw new ExecutionAdmissionError('SEARCH_CREDENTIAL_MISSING', `${backend.declaration.displayName} 缺少密钥；请在 设置 › 模型服务 › 联网检索 配置。`); const fallback = facts.webToolsFallback === undefined ? undefined : await bindSearchFallback(facts.webToolsFallback, searchFallbackTermsOf(policy), bindingFacts.searchBackend!, broker); if (fallback !== undefined && 'refused' in fallback) throw new ExecutionAdmissionError(fallback.refused.code, fallback.refused.message); if (fallback !== undefined) bindingFacts = { ...bindingFacts, searchFallback: fallback.backend };
+          if (backend !== null && await broker.checkPlanReadiness(backend.declaration.credentialSlot, facts.searchCredentialReference) !== 'present') throw new ExecutionAdmissionError('SEARCH_CREDENTIAL_MISSING', `${backend.declaration.displayName} 缺少密钥；请在 设置 › 模型服务 › 联网检索 配置。`); const fallback = facts.webToolsFallback === undefined ? undefined : await bindSearchFallback(facts.webToolsFallback, searchFallbackTermsOf(policy), bindingFacts.searchBackend!, broker); if (fallback !== undefined && 'refused' in fallback) throw new ExecutionAdmissionError(fallback.refused.code, fallback.refused.message); if (fallback !== undefined) bindingFacts = { ...bindingFacts, searchFallback: fallback.backend };
           platformSession = new PlatformToolSession({
             sourceExcluded: (url) => facts.factualDecision?.excludedSources.includes(url) ?? false,
             ...(claimSession?.stage !== 'web-verification' ? {} : { factualClaimAccounting: {
@@ -2170,6 +2332,15 @@ export class BaselineAnalysisExecutionOwner {
             ...(retrieval === null ? {} : { retrieval }),
             fetch: live.nativeFetch, admitHost: admitTicketHost, broker: broker, cache, snapshots, purpose: testItemPurpose, evidenceSearchRoundTripOnly: bootstrap,
             onUsage: (usage) => accumulated.push(usage), ...(fallback === undefined ? {} : { searchFallback: fallback }),
+          });
+          if (usesNativeWeb(facts.webAccess)) nativeWeb = new NativeWebRun({
+            choice: facts.webAccess, rule: selectedRule!, taskKind: definition.kind, binding: bindingFacts, scope: { currentBindingDigest: () => currentBindingDigest },
+            functionTools: harness.composition.tools.registeredTools > 0, structuredOutput: liveModelProfile.capabilities.structuredOutput !== 'none', pendingUsage: pendingLoopUsage,
+            session: () => platformSession, adapter: () => liveAdapter.instance, ...(claimSession === undefined ? {} : { claimId: claimSession.scopeId, searchesLeft: () => ledger.factualVerification.claimAllowance(claimSession.sessionId).search }),
+            transport: { acquire: acquireRequest, gate: decide, admitContinuation, signal: active.requestAbort.signal,
+              ticket: (decision) => { pendingTicket = decision.decision === 'transmit-remote' ? decision.ticket : null; },
+              adapter: (native) => liveAdapterOf(harness.failureCodes, native, { ...liveModelProfile, capabilities: { ...liveModelProfile.capabilities, structuredOutput: 'none' } }),
+              identity: () => ({ sessionId: nextUnitSessionId ?? technicalSessionId, parentSessionId: technicalSessionId, child: false }) },
           });
         }
         if (platformSession === null && retrieval !== null) platformSession = new PlatformToolSession({
@@ -2190,6 +2361,7 @@ export class BaselineAnalysisExecutionOwner {
         get bindingFacts() { return bindingFacts; },
         set bindingFacts(value: EgressBindingFacts | null) { bindingFacts = value; },
         get platformSession() { return platformSession; },
+        get nativeWeb() { return nativeWeb; },
         get admittedPayloadDigest() { return admittedPayloadDigest; },
         set admittedPayloadDigest(value: string | null) { admittedPayloadDigest = value; },
         get validationStep() { return validationStep; },
@@ -2285,8 +2457,7 @@ export class BaselineAnalysisExecutionOwner {
         systemPrompt: definition.systemPrompt,
         // The editor's own words under ordinary production (Issue #811): its units are unpublished excerpts, never public.
         outboundDataCategory: production === null ? 'public-or-synthetic' : 'unpublished-excerpts',
-        // The admitted rule's categories, and those the kind's contract carries beside the SampleBook (Issue #429): the gate
-        // sends an evaluation's editor-authored record or house exemplars only where the rule names them.
+        // Include only the extra categories the selected task uses.
         ...(admitted === null ? {} : {
           ruleOutboundCategories: new Set(admitted.outboundDataCategories),
           contractCategories: new Set(liveKindContractCategories(definition.kind, definition.procedureBinding === undefined ? definition.clarificationBase ?? definition : definition)),
@@ -2309,8 +2480,9 @@ export class BaselineAnalysisExecutionOwner {
           : production !== null
             ? { operationalScope: 'ordinary-production', providerProcessingVersion: policy.providerProcessing.version as import('../../shared/protocol.js').OrdinaryProductionProviderProcessingVersion, liveTransmissionAllowed: true, authorizedLiveTransmissionCount: 'bounded-by-run' }
             : { operationalScope: 'developer-live', providerProcessingVersion: DEVELOPER_LIVE_PROVIDER_PROCESSING_VERSION, liveTransmissionAllowed: true, authorizedLiveTransmissionCount: 'bounded-by-run' },
-        admittedUserMessages: new Set(unitMessages.values()),
+        admittedUserMessages: new Set<string>(),
         ...(localRule === null ? {} : { localTools: localRule }),
+        ...(facts.compositionOptions?.toolSchemaVersion === undefined ? {} : { toolSchemaVersion: facts.compositionOptions.toolSchemaVersion }),
       };
       if (!settlingLocally()) await context.bind(bindingDigest, bindingFactsForRun);
       // 取消任务 before the Run kept any unit (CTRL-008): nothing of it is left to gather, so it ends here without
@@ -2346,8 +2518,8 @@ export class BaselineAnalysisExecutionOwner {
       // sum to the revision's own usage by construction rather than by subtracting one from another.
 
       // A turn whose model asked for platform tools made one request per step of its loop, and the Run Report counts each (#473).
-      const countTurn = (stage: RunReportRevisionUsageStageId, turnUsage: { inputTokens: number; outputTokens: number } | null, signals: ReadonlyArray<HarnessSignal> = []): void => {
-        const requests = 1 + signals.filter((signal) => signal.kind === 'progress' && signal.label === PLATFORM_TOOL_CALL_PROGRESS).length;
+      const countTurn = (stage: RunReportRevisionUsageStageId, turnUsage: { inputTokens: number; outputTokens: number } | null, signals: ReadonlyArray<HarnessSignal> = [], extraRequests = 0): void => {
+        const requests = 1 + extraRequests + signals.filter((signal) => signal.kind === 'progress' && signal.label === PLATFORM_TOOL_CALL_PROGRESS).length;
         usage.requests += requests;
         stageUsage[stage].requests += requests;
         if (turnUsage === null) return;
@@ -2540,6 +2712,7 @@ export class BaselineAnalysisExecutionOwner {
         if (live === null) active.progress.attemptState = attemptState;
         context.validationStep = `unit-${unit.ordinal}${answerMessage === undefined ? '' : '-clarification-answer'}`;
         const message = answerMessage ?? unitMessages.get(unit.ordinal)!;
+        admittedUserMessages.clear();
         admittedUserMessages.add(message);
         const unitMessageDigest = sha256Hex(message);
         context.beginTurn({ stage: 'units', unitOrdinal: unit.ordinal, attemptIndex, adaptationId, message,
@@ -2575,8 +2748,13 @@ export class BaselineAnalysisExecutionOwner {
         // cached contract retry). Its tool receipts must start with it; single-session claims retain theirs.
         context.platformSession?.startUnit(context.freshToolSession);
         let turn: HarnessTurnOutcome;
-        try { turn = await harness.submitUnit(message); } finally { context.recoverPreSend = null; }
+        try {
+          const prompt = await context.nativeWeb?.prepare(`unit-${unit.ordinal}`, message, answerMessage === undefined) ?? message;
+          skills?.noteSubmission(unit.ordinal, prompt);
+          turn = await harness.submitUnit(prompt);
+        } finally { context.recoverPreSend = null; }
         if (context.platformSession?.evidenceNeedsCommander === true) throw new ExecutionAdmissionError('PLATFORM_TOOL_EVIDENCE_MORE_SEARCH_REQUIRED', '本证据项需要第二次新检索；等待 Commander。');
+        const native = context.nativeWeb?.endTurn(turn, (liveAdapter.instance?.transmissions ?? 0) > context.transmissionsAtDispatch);
         pendingLoopUsage.length = 0;
         // Read before anything else can start a turn: the adapter clears this at the start of every
         // stream, so it is this attempt's result or nothing.
@@ -2587,10 +2765,11 @@ export class BaselineAnalysisExecutionOwner {
         const payloadDigest = context.admittedPayloadDigest;
         ledger.recordSpan(attemptId, recordedSpanOrdinal, recovery.startSeq === null ? turn.span : { ...turn.span, startSeq: recovery.startSeq },
           unit.ordinal, { attemptIndex: recovery.failure === null ? attemptIndex : 2, payloadDigest, unitMessageDigest,
-            adaptationId: recovery.adaptationId ?? adaptationId });
+            ...skills?.receipt(unit.ordinal, payloadDigest), adaptationId: recovery.adaptationId ?? adaptationId, nativeWeb: native?.record });
         const usageSignal = turn.signals.find((signal) => signal.kind === 'usage');
-        const unitUsage = usageSignal?.kind === 'usage' ? (context.platformSession === null ? { inputTokens: usageSignal.usage.inputTokens, outputTokens: usageSignal.usage.outputTokens } : { ...usageSignal.usage }) : null;
-        countTurn('units', unitUsage, turn.signals);
+        const turnUsage = native !== undefined ? native.usage : usageSignal?.kind === 'usage' ? usageSignal.usage : null;
+        const unitUsage = turnUsage === null ? null : context.platformSession === null ? { inputTokens: turnUsage.inputTokens, outputTokens: turnUsage.outputTokens } : { ...turnUsage };
+        countTurn('units', unitUsage, turn.signals, native?.extraRequests);
         // One model turn came back. It counts whether it transmitted, replayed from the Provider Result
         // Cache, or read the deterministic fixture: what the reader learns is that the Run is moving.
         active.progress.completedAttempts += 1;
@@ -2800,27 +2979,25 @@ export class BaselineAnalysisExecutionOwner {
           const lastSearch = captures.searches.at(-1);
           const retained = await retainUnitEvidence({
             findings,
-            sources: [...captures.searches.flatMap(searchHitsOf), ...captures.fetches.map((snapshot) => ({ url: snapshot.url, title: null, snippet: null, via: 'fetch' as const }))],
+            sources: unitSourcesOf(captures),
             pages,
             searchSnapshotDigest: lastSearch === undefined ? null : researchSnapshotDigest(lastSearch),
             searchState: session.breakerState === 'tripped' || session.unitDisclosure === '联网核查未完成' ? 'incomplete' : captures.searchCalls > 0 ? 'completed' : 'not-searched',
+            searchSource: captures.searchSource,
             searchCalls: captures.searchCalls,
             fetchAllowed: () => !active.cancelRequested && !active.interrupted && liveInterruption === null && ceilingState() !== 'reached',
-            fetch: async (url) => {
-              const got = await session.retain(url);
-              return 'failed' in got ? got : retainedPageOf(got) ?? { failed: '取回的页面没有可读的正文。' };
-            },
+            fetch: retainedPageFetch(session),
             rule: { operationalScope: policy.operationalScope ?? 'unbound', sourceTranslationAllowed: liveKindRule(policy, FACTUAL_REVIEW_KIND)?.sourceTranslationAllowed === true },
             translator: active.cancelRequested || active.interrupted ? null : this.#deps.sourceTranslator ?? null,
             now: () => new Date(),
           });
           retentionFailure = 'storage';
-          sink({ bookId: facts.manifest.manuscript.bookId, runRecordId: facts.runRecordId, unitOrdinal: unit.ordinal, backendId: facts.webToolsBackend?.backendId ?? null, unit: retained });
+          sink({ bookId: facts.manifest.manuscript.bookId, runRecordId: facts.runRecordId, unitOrdinal: unit.ordinal, backendId: evidenceServiceOf(facts.webToolsBackend), unit: retained });
         } catch {
           // Keep a payload-free failure class, never the exception or a page body. This remains a partial Run result.
           sink({ bookId: facts.manifest.manuscript.bookId, runRecordId: facts.runRecordId, unitOrdinal: unit.ordinal,
-            backendId: facts.webToolsBackend?.backendId ?? null, unit: {
-              state: 'incomplete', searchCalls: session.unitCaptures.searchCalls, retentionFetches: 0, failedRetrievals: 0,
+            backendId: evidenceServiceOf(facts.webToolsBackend), unit: {
+              state: 'incomplete', searchSource: session.unitCaptures.searchSource, searchCalls: session.unitCaptures.searchCalls, retentionFetches: 0, failedRetrievals: 0,
               findings: findings.map(({ findingId, blockId, quote, category }) => ({ findingId, blockId, quote, category, sources: 0 })), evidence: [], retentionFailure,
             } });
         }
@@ -3426,14 +3603,16 @@ export class BaselineAnalysisExecutionOwner {
               isolated.beginTurn({ stage: 'web-verification', unitOrdinal: null, attemptIndex: rounds.length + 1, adaptationId: null,
                 message: input.message, requestDigest: canonicalRecord({ ledger: claims.digest, claimId: claim.claimId, round: rounds.length + 1 }).digest,
                 inputDigest: claims.digest, contractDigest: session.promptContractDigest });
-              const turn = await isolated.harness.submitStage(input.message);
+              const sentBefore = isolated.liveAdapter.instance?.transmissions ?? 0;
+              const turn = await isolated.harness.submitStage(await isolated.nativeWeb?.prepare(`round-${rounds.length + 1}`, input.message) ?? input.message);
+              const native = isolated.nativeWeb?.endTurn(turn, (isolated.liveAdapter.instance?.transmissions ?? 0) > sentBefore);
               isolated.pendingLoopUsage.length = 0;
               ledger.recordSpan(attemptId, ++spanOrdinal, turn.span, null, { attemptIndex: rounds.length + 1,
-                payloadDigest: isolated.admittedPayloadDigest, unitMessageDigest: input.digest, adaptationId: null });
+                payloadDigest: isolated.admittedPayloadDigest, unitMessageDigest: input.digest, adaptationId: null, nativeWeb: native?.record });
               const usageSignal = turn.signals.find((signal) => signal.kind === 'usage');
-              const claimUsage = usageSignal?.kind === 'usage' ? usageSignal.usage : null;
+              const claimUsage = native !== undefined ? native.usage : usageSignal?.kind === 'usage' ? usageSignal.usage : null;
               webUsage.inputTokens += claimUsage?.inputTokens ?? 0; webUsage.outputTokens += claimUsage?.outputTokens ?? 0;
-              countTurn('units', claimUsage, turn.signals);
+              countTurn('units', claimUsage, turn.signals, native?.extraRequests);
               active.progress.completedAttempts += 1;
               const candidate = turn.signals.find((signal) => signal.kind === 'contentCandidate');
               const parsed = turn.terminal === 'completed' && candidate?.kind === 'contentCandidate'
@@ -3442,23 +3621,28 @@ export class BaselineAnalysisExecutionOwner {
               const result = parsed?.ok === true ? parsed.result : null;
               const captures = isolated.platformSession!.unitCaptures;
               const pages = new Map(captures.fetches.flatMap((snapshot) => { const page = retainedPageOf(snapshot); return page === null ? [] : [[page.url, page] as const]; }));
+              // Decided before this computer opens anything: an original kept later never clears a failed search or reading.
+              const unverified = result !== null && isolated.nativeWeb?.leavesUnverified(result.evidenceRelations.map((relation) => relation.sourceRef), pages.keys()) === true;
               const evidence = await retainUnitEvidence({ findings: [{ findingId: `fnd_${claim.claimId.slice(0, 24)}`,
                 blockId: claim.occurrence.block, quote: claim.occurrence.quote, category: producer.assertion.category,
                 basis: (result?.evidenceRelations ?? []).map((relation) => relation.sourceRef).join('\n') }],
-                sources: [...captures.searches.flatMap(searchHitsOf), ...captures.fetches.map((snapshot) => ({ url: snapshot.url, title: null, snippet: null, via: 'fetch' as const }))],
+                sources: unitSourcesOf(captures),
                 pages, searchSnapshotDigest: captures.searches.at(-1) === undefined ? null : researchSnapshotDigest(captures.searches.at(-1)!),
-                searchState: result === null ? 'incomplete' : 'completed', searchCalls: captures.searchCalls - rounds.reduce((sum, round) => sum + round.evidence.searchCalls, 0), fetchAllowed: false,
-                fetch: null, rule: { operationalScope: policy.operationalScope, sourceTranslationAllowed: liveKindRule(policy, FACTUAL_REVIEW_KIND)?.sourceTranslationAllowed === true },
+                searchState: result === null || unverified ? 'incomplete' : 'completed', searchSource: captures.searchSource, searchCalls: captures.searchCalls - rounds.reduce((sum, round) => sum + round.evidence.searchCalls, 0),
+                // The model's own tools keep no page: this computer opens each cited one, while the Run may still send (ADR 0110 §4).
+                fetchAllowed: () => isolated.nativeWeb !== null && !active.cancelRequested && !active.interrupted && ceilingState('web-verification') !== 'reached',
+                fetch: isolated.nativeWeb === null ? null : retainedPageFetch(isolated.platformSession!, pages), rule: { operationalScope: policy.operationalScope, sourceTranslationAllowed: liveKindRule(policy, FACTUAL_REVIEW_KIND)?.sourceTranslationAllowed === true },
                 translator: active.cancelRequested || active.interrupted ? null : this.#deps.sourceTranslator ?? null, now: () => new Date() });
               const relations = result?.evidenceRelations ?? [];
               const groups = independenceGroups(relations.map((relation) => ({ domain: registrableDomain(relation.sourceRef), publisher: null, lineage: relation.lineage })));
               const mapped = mapVerificationOutcome({ level: definition.factualClaims.level, relationsStated: true,
-                research: result === null ? 'incomplete' : 'researched', relations: relations.map((relation, index) => ({ relation: relation.relation,
+                research: result === null || unverified ? 'incomplete' : 'researched', relations: relations.map((relation, index) => ({ relation: relation.relation,
                   exact: relation.excerptRef !== null && pages.has(relation.sourceRef) && excerptLocated(pages.get(relation.sourceRef)!.text, relation.excerptRef), group: groups[index] ?? null })) });
-              const pending = result !== null && !['证据支持', '疑似错误', '证据冲突'].includes(mapped.outcome) && rounds.length === 0 && claimOwner.claimAllowance(session.sessionId).search > 0;
+              const pending = result !== null && !['证据支持', '疑似错误', '证据冲突'].includes(mapped.outcome) && rounds.length === 0 && isolated.nativeWeb?.searchSpent !== true &&
+                claimOwner.claimAllowance(session.sessionId).search > 0;
               const round = claimOwner.recordClaimVerification({ sessionId: session.sessionId, result, evidence,
                 ...(isolated.platformSession!.fallbackSources.size === 0 ? {} : { fallbackSources: [...isolated.platformSession!.fallbackSources] }),
-                state: ambiguousTurnReason(turn.signals) !== null ? 'unknown' : result === null ? 'incomplete' : pending ? 'pending' : 'closed' });
+                state: ambiguousTurnReason(turn.signals) !== null ? 'unknown' : result === null ? 'incomplete' : pending ? 'pending' : unverified ? 'incomplete' : 'closed' });
               ledger.checkpointFactualRequests(facts.runRecordId, round);
               rounds = claimOwner.claimRounds(session.sessionId);
             }
@@ -3476,7 +3660,7 @@ export class BaselineAnalysisExecutionOwner {
         if (stopWithoutEnding()) return;
         for (const [unitOrdinal, retained] of retainedByUnit) {
           this.#deps.researchEvidence?.({ bookId: facts.bookId, runRecordId: facts.runRecordId, unitOrdinal, ...(fallbackSources.size === 0 ? {} : { fallbackSources }),
-            backendId: facts.webToolsBackend!.backendId, unit: mergeClaimEvidenceUnits(retained) });
+            backendId: evidenceServiceOf(facts.webToolsBackend), unit: mergeClaimEvidenceUnits(retained) });
         }
       }
       const closedOutcomes = outcomes
@@ -3777,6 +3961,7 @@ export class BaselineAnalysisExecutionOwner {
         ...(context.platformSession === null && facts.webToolsBackend === undefined ? {} : {
           platformTools: foldClaimToolCounters(context.platformSession?.usage ?? null, claimTools),
           ...(facts.webToolsBackend === undefined ? {} : { webToolsBackend: facts.webToolsBackend }) }),
+        ...(usesNativeWeb(facts.webAccess) ? { nativeWeb: ledger.nativeWebReport(facts.runRecordId, facts.webAccess, route, model) } : {}),
         unitRows: runReportUnitRows(unitRecords, unitObservations),
         submitted: submittedUnits.length,
         // Exactly the three fields decision 4 names; the adaptation's own digests, codes, and
@@ -4055,12 +4240,13 @@ function liveRuleOf(ledger: BaselineAnalysisStore): LiveKindRule | null {
 }
 
 /** The route facts a Run's Execution Binding names, from its frozen plan and the launch the owner runs under. */
-function routeFactsOf(facts: ExecutionPlanFacts, live: LiveRuntime | null): {
+function routeFactsOf(facts: ExecutionPlanFacts, live: LiveRuntime | null, kind: string): {
   route: ExecutionRouteId;
   model: string;
   credentialSlot: CredentialSlotBinding['slot'];
   credentialReference: string;
   runBudgetCeiling: RunBudgetCeiling;
+  reasoningEffort?: string;
 } {
   // Ordinary production (Issue #811): the binding the plan froze, on the connection's own Credential Reference it named.
   if (isOrdinaryProductionRuntime(live)) {
@@ -4071,16 +4257,14 @@ function routeFactsOf(facts: ExecutionPlanFacts, live: LiveRuntime | null): {
       model: binding.model,
       credentialSlot: binding.credentialSlot,
       credentialReference: facts.credentialReference,
+      ...(binding.reasoningEffort === undefined ? {} : { reasoningEffort: binding.reasoningEffort }),
       runBudgetCeiling: facts.runBudgetCeiling === 'unset' ? { kind: 'unset' } : facts.runBudgetCeiling,
     };
   }
-  return {
-    route: live === null ? LOCAL_DETERMINISTIC_ROUTE : OPENCODE_GO_ROUTE,
-    model: live === null ? LOCAL_DETERMINISTIC_MODEL : OPENCODE_GO_V41_FLASH_PROFILE.model,
-    credentialSlot: live === null ? 'deepseek-api-key' : OPENCODE_GO_ROUTE_PROFILE.credentialSlot,
-    credentialReference: live === null ? facts.credentialReference : DEVELOPMENT_OPENCODE_GO_CREDENTIAL_REFERENCE,
-    runBudgetCeiling: facts.runBudgetCeiling === 'unset' ? { kind: 'unset' } : facts.runBudgetCeiling,
-  };
+  const binding = live === null
+    ? { route: LOCAL_DETERMINISTIC_ROUTE, model: LOCAL_DETERMINISTIC_MODEL, credentialSlot: 'deepseek-api-key' as const, credentialReference: facts.credentialReference }
+    : developerLiveBindingFor(live.launch, kind);
+  return { ...binding, runBudgetCeiling: facts.runBudgetCeiling === 'unset' ? { kind: 'unset' } : facts.runBudgetCeiling };
 }
 
 /**
@@ -4099,7 +4283,7 @@ function executionBindingRecordOf(input: {
   compositionDigest: string;
 }): ExecutionBindingRecord {
   const { facts, definition, live, fixture } = input;
-  const { route, model, credentialSlot, credentialReference, runBudgetCeiling } = routeFactsOf(facts, live);
+  const { route, model, credentialSlot, credentialReference, runBudgetCeiling } = routeFactsOf(facts, live, definition.kind);
   const update = facts.update;
   return {
     attemptId: input.attemptId,

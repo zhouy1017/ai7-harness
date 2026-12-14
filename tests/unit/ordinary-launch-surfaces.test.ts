@@ -22,6 +22,9 @@ import { finalizeAsJ11, runInitialEvaluationToEnd } from '../support/readers-rep
 import { CUSTOM_DIMENSION_TITLE, CUSTOM_DIMENSION_TEMPLATE } from '../support/custom-analysis.js';
 import { WRITING_REQUEST } from '../support/writing-task.js';
 import { installMiniDom, miniDocument } from '../support/mini-dom.js';
+import { createGitHubSkillReader } from '../../src/service/skill-github/reader.js';
+import { FakeGitHub } from '../support/fake-github.js';
+import { serveSkillLibrary } from '../support/skill-library-bridge.js';
 
 vi.mock('../../src/renderer/task-panel.js', () => ({ mountTaskPanel: () => ({ element: document.createElement('div'), stop: vi.fn() }), mountTaskComposer: () => ({ element: document.createElement('div'), stop: vi.fn() }) }));
 vi.mock('../../src/renderer/dialogue.js', () => ({ mountDialogue: () => ({ element: document.createElement('div'), stop: vi.fn() }) }));
@@ -72,6 +75,7 @@ function commit(store: EditorialStore, launch: TaskLaunchPreviewInput['launch'],
     case 'launchInitialEvaluation': return store.launchInitialEvaluation({ ...launch.input, bookId }, policy);
     case 'launchReadersReport': return store.launchReadersReport({ ...launch.input, bookId }, policy);
     case 'launchEvaluationRewrite': return store.launchEvaluationRewrite({ ...launch.input, bookId }, policy);
+    default: throw new Error('expected a ledger task launch');
   }
 }
 
@@ -155,6 +159,20 @@ async function ordinaryRedo() {
       if (result.dispatchRunRecordId !== null) capture.owner.admitAndDispatch(result.dispatchRunRecordId, result.ledger);
       return result.projection;
     }),
+    // 重新开始… (Issue #1680): the plan's relaunch recipe goes through the ordinary launch, with the launch bar's own reads.
+    launchBaselineAnalysis: vi.fn(async (input: Parameters<RendererApi['launchBaselineAnalysis']>[0]) => {
+      const launched = commit(store, { operation: 'launchBaselineAnalysis', input }, bookId, capture.policy);
+      driveLaunchedLedgerRun(capture.owner, launched); return launched;
+    }),
+    previewTaskLaunch: async () => { throw new Error('no preview'); },
+    // The store's own Skill library through the shipped handler and parser (Issue #1772); it reads only a synthetic repository in memory.
+    skillLibrary: await serveSkillLibrary(() => store.skillLibrary),
+    inspectTaskOverview: async () => ({ groups: [] }),
+    getPreferences: async () => ({ values: preferenceDefaults() }),
+    getModelServiceSettings: async () => {
+      const channels = modelServiceChannels(); const connection = store.getModelServiceRouteConnection('opencode-go')!;
+      return { channels, roles: [{ roleId: 'main-editorial', connection: { ...connection, credentialOperationState: 'ready' }, binding: { modelId: channels.find(channel => channel.route === 'opencode-go')!.models[0]!.modelId } }], routeChoice: { routes: [{ route: 'opencode-go', connection }] } };
+    },
     cancelBaselineAnalysisRun: async (input: Parameters<RendererApi['cancelBaselineAnalysisRun']>[0]) => {
       const runRecordId = store.requestBaselineAnalysisCancel(bookId, input.taskIntentId);
       if (runRecordId !== null) capture.owner.cancelRun(runRecordId, store.executionLedgerForRun(runRecordId));
@@ -162,43 +180,77 @@ async function ordinaryRedo() {
     },
   };
   const root = document.createElement('aside'); document.body.append(root);
-  const drawer = mountTaskDrawer({ root, shell: document.body, api, setStatus: vi.fn(), onOpen: vi.fn(), onRecorded: vi.fn(),
+  const drawer = mountTaskDrawer({ root, shell: document.body, api, setStatus: vi.fn(), onOpen: vi.fn(), onRecorded: vi.fn(), settle: async () => true,
     errorCode: () => null, errorMessage: (_error: unknown, fallback: string) => fallback, technicalDetails: () => document.createElement('details'),
     awaitServiceJob: async (initial: unknown) => initial } as never);
   drawer.open({ bookId, kind: 'baseline-analysis', ref: launched.taskIntentId }, () => null);
   const close = async () => { drawer.close(false); timers.forEach(clearInterval); await capture.owner.dispose(); governor.close(); await governor.whenIdle(); capture.assertMatched(); store.close(); uninstall(); await roots.dispose(); };
-  return { root, api, capture, bookId, close };
+  return { root, api, capture, bookId, store, ref: launched.taskIntentId, close };
 }
 
-it('lets an ordinary baseline redo change its budget tier, revising the plan and then authorizing it', async () => {
+it('lets an ordinary baseline 重新开始… open on its stopped ceiling, change the tier and launch once from the copied source (Issue #1680)', async () => {
   const view = await ordinaryRedo();
   const button = (name: string) => miniDocument.querySelector(`[data-task-drawer-control="${name}"]`);
   try {
-    for (let iteration = 0; iteration < 2; iteration += 1) {
-      await vi.waitFor(() => expect(button('redo')?.disabled).toBe(false)); button('redo')!.click();
-      await vi.waitFor(() => expect(miniDocument.querySelector('[data-task-launch-option="budget"]')).not.toBeNull());
-      const budget = miniDocument.querySelector('[data-task-launch-option="budget"]')!;
-      // #1573 joined: the ordinary redo plan takes a budget edit; the tier goes through the existing revise-plan request.
-      const [retained, chosen] = iteration === 0 ? ['50000', 100_000] : ['100000', 200_000];
-      expect(budget.disabled).toBe(false); expect(budget.value).toBe(retained);
-      expect(view.root.querySelector('.task-launch-budget-reason')).toBeNull();
-      budget.value = String(chosen); budget.dispatchEvent({ type: 'change', bubbles: true });
-      const before = view.capture.wireRequests.length; button('start')!.click();
-      await vi.waitFor(() => expect(view.capture.wireRequests.length).toBeGreaterThan(before));
-      expect(view.api.editBaselineAnalysisPlan).toHaveBeenCalledTimes(iteration + 1);
-      const edit = view.api.editBaselineAnalysisPlan.mock.calls[iteration]![0];
-      expect(edit.runBudgetCeiling).toEqual({ kind: 'tokens', maxTotalTokens: chosen });
-      const editFrame = { id: randomUUID(), op: 'editBaselineAnalysisPlan', input: { ...edit, bookId: view.bookId } };
-      expect(decodeRequest(new TextEncoder().encode(JSON.stringify(editFrame)))).toEqual(editFrame);
-      const input = view.api.authorizeBaselineAnalysis.mock.calls[iteration]![0];
-      expect(input.planEnvelopeDigest).not.toBe(edit.planEnvelopeDigest);
-      const frame = { id: randomUUID(), op: 'authorizeBaselineAnalysis', input: { ...input, bookId: view.bookId } };
-      expect(decodeRequest(new TextEncoder().encode(JSON.stringify(frame)))).toEqual(frame);
-      await vi.waitFor(() => expect(button('cancel-run')?.disabled).toBe(false));
-      button('cancel-run')!.click(); button('confirm-cancel-run')!.click();
-      await vi.waitFor(() => expect(button('redo')?.disabled).toBe(false));
-    }
+    const recipe = view.store.inspectTaskPlan({ bookId: view.bookId, kind: 'baseline-analysis', ref: view.ref }).relaunch!;
+    expect(recipe.operation).toBe('launchBaselineAnalysis');
+    await vi.waitFor(() => expect(button('redo')?.disabled).toBe(false)); button('redo')!.click();
+    await vi.waitFor(() => expect(button('launch')?.disabled).toBe(false));
+    expect(button('launch')!.textContent).toBe('开始');
+    // What the new Task keeps is the recipe's own sentence; nothing was cancelled or launched by opening the bar.
+    for (const line of recipe.summary) expect(view.root.querySelector('[data-task-relaunch-summary]')!.textContent).toContain(line);
+    expect(view.api.launchBaselineAnalysis).not.toHaveBeenCalled();
+    const budget = miniDocument.querySelector('[data-task-launch-option="budget"]')!;
+    expect(budget.value).toBe('50000');
+    budget.value = '100000'; budget.dispatchEvent({ type: 'change', bubbles: true });
+    const before = view.capture.wireRequests.length;
+    button('launch')!.click(); button('launch')!.click();
+    await vi.waitFor(() => expect(view.capture.wireRequests.length).toBeGreaterThan(before));
+    expect(view.api.launchBaselineAnalysis).toHaveBeenCalledOnce();
+    const input = view.api.launchBaselineAnalysis.mock.calls[0]![0];
+    const { bookId: _book, ...copied } = recipe.input as typeof recipe.input & { bookId: string };
+    expect(input).toMatchObject({ ...copied, planEdits: { runBudgetCeiling: { kind: 'tokens', maxTotalTokens: 100000 } } });
+    expect(input.relaunchOf).toEqual(recipe.input.relaunchOf);
+    const frame = { id: randomUUID(), op: 'launchBaselineAnalysis', input: { ...input, bookId: view.bookId } };
+    expect(decodeRequest(new TextEncoder().encode(JSON.stringify(frame)))).toEqual(frame);
+    // The drawer then shows the new Task, started.
+    await vi.waitFor(() => expect(view.root.dataset['taskPlanRef']).not.toBe(view.ref));
+    expect(view.root.dataset['taskPlanStart']).toBe('started');
+  } finally { await view.close(); }
+}, 60_000);
 
+it('offers the Skills this Book has enabled now on an ordinary baseline 重新开始…, and the new Run is sent the one the editor names (Issue #1772 K6)', async () => {
+  const view = await ordinaryRedo();
+  const one = (selector: string) => { const found = miniDocument.querySelector(selector); expect(found, selector).not.toBeNull(); return found!; };
+  try {
+    // Installed and enabled for this Book only after the stopped Task ran: that Task never named it, and nothing of its choice exists to carry.
+    view.store.skillLibrary.connect(createGitHubSkillReader(new FakeGitHub({ 'plain/SKILL.md': '---\nname: plain\ndescription: Synthetic plain.\n---\n\n合成方法甲：先看主语。\n' })));
+    const found = await view.api.skillLibrary<'github-find'>({ action: 'github-find', workId: randomUUID(), address: { repository: 'Synthetic/Skills', directory: 'plain' } });
+    if (found.status !== 'found') throw Error(found.status);
+    const shown = await view.api.skillLibrary<'github-preview'>({ action: 'github-preview', workId: randomUUID(), findId: found.findId, directories: ['plain'] });
+    if (shown.status !== 'previewed') throw Error(shown.status);
+    const { previewId, reviewDigest } = shown.previews[0]!;
+    const installed = await view.api.skillLibrary<'github-install'>({ action: 'github-install', workId: randomUUID(), items: [{ previewId, reviewDigest, use: { mode: 'manual', scope: { kind: 'books', bookIds: [view.bookId] }, acceptedOmissions: [] } }] });
+    if (installed.status !== 'installed') throw Error(installed.status);
+    const { skillId } = installed.items[0]!;
+    const recipe = view.store.inspectTaskPlan({ bookId: view.bookId, kind: 'baseline-analysis', ref: view.ref }).relaunch!;
+    await vi.waitFor(() => expect(one('[data-task-drawer-control="redo"]').disabled).toBe(false)); one('[data-task-drawer-control="redo"]').click();
+    await vi.waitFor(() => expect(one('[data-task-skills]').dataset['taskSkills']).toBe('ready'));
+    await vi.waitFor(() => expect(one('[data-task-drawer-control="launch"]').disabled).toBe(false));
+    const select = one(`[data-task-skill-choice="${skillId}"]`);
+    expect(select.querySelectorAll('option').map(option => option.value)).toEqual(['', 'use']);
+    select.value = 'use'; select.dispatchEvent({ type: 'change', bubbles: true });
+    const before = view.capture.wireRequests.length;
+    one('[data-task-drawer-control="launch"]').click();
+    await vi.waitFor(() => expect(view.capture.wireRequests.length).toBeGreaterThan(before));
+    const input = view.api.launchBaselineAnalysis.mock.calls[0]![0];
+    expect(input.skills).toEqual({ requestedSkillIds: [skillId], excludedSkillIds: [] });
+    expect(input).toMatchObject({ relaunchOf: recipe.input.relaunchOf, redoOf: (recipe.input as { redoOf?: string }).redoOf });
+    const frame = { id: randomUUID(), op: 'launchBaselineAnalysis', input: { ...input, bookId: view.bookId } };
+    expect(decodeRequest(new TextEncoder().encode(JSON.stringify(frame)))).toEqual(frame);
+    // The new Run's own request carries the Skill; the stopped Task's requests never did.
+    expect(JSON.stringify(view.capture.wireRequests.slice(0, before))).not.toContain('合成方法甲');
+    expect(JSON.stringify(view.capture.wireRequests.slice(before))).toContain('合成方法甲');
   } finally { await view.close(); }
 }, 60_000);
 

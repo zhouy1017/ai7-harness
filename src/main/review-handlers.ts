@@ -13,6 +13,7 @@ import {
 import { ServiceCallError, ServiceClient } from './service-client.js';
 import { envelope, requireDesktop } from './handler-guards.js';
 import type { EditorResourceCapability, ManuscriptCapability, OwnedRendererWindow } from './application-types.js';
+import { registerFindingDialogueHandlers } from './finding-dialogue-handlers.js';
 
 export function registerReviewHandlers(context: {
   rememberDispatchChoice(kind: DispatchTaskKind, choice: RuntimeExecutionConfig | undefined, notice?: string): void;
@@ -237,6 +238,32 @@ export function registerReviewHandlers(context: {
       });
     }));
 
+  // 改用 after a failed native search or reading (ADR 0110 §3, Issue #1771). The Run is named by the renderer and the Book by the
+  // window's route alone: the service answers for a Run of that Book or not at all. The press goes out as it was read.
+  ipcMain.handle(IPC_CHANNELS.inspectNativeWebSwitch, (event, input: Omit<ServiceOperationMap['inspectNativeWebSwitch']['input'], 'bookId'>) =>
+    envelope(async () => {
+      const owned = requireSender(event);
+      requireAuthority();
+      const route = requireCurrentBookRoute(owned);
+      const { routeGeneration, routeRequestSequence } = owned;
+      const result = await service.call('inspectNativeWebSwitch', { ...input, bookId: route.bookId });
+      requireCurrentRouteReadEpoch(owned, routeGeneration, routeRequestSequence);
+      if (result.bookId !== route.bookId || result.runRecordId !== input.runRecordId) throw new ServiceCallError('AI7_SERVICE_ROUTE_INVALID', '运行记录不属于当前图书工作台。');
+      return result;
+    }));
+  ipcMain.handle(IPC_CHANNELS.switchFailedNativeWeb, (event, input: Omit<ServiceOperationMap['switchFailedNativeWeb']['input'], 'bookId'>) =>
+    envelope(async () => {
+      const owned = requireSender(event);
+      return serializeEffect(async () => {
+        requireAuthority();
+        const route = requireCurrentBookRoute(owned);
+        const generation = owned.routeGeneration;
+        const result = await service.call('switchFailedNativeWeb', { ...input, bookId: route.bookId });
+        requireCurrentRouteGeneration(owned, generation);
+        return result;
+      });
+    }));
+
   // 查看任务 lives on the Mark Card, which was opened on this manuscript: the window proves that
   // capability within the route, and a mark of any other Book is answered as no Review Run's mark.
   ipcMain.handle(IPC_CHANNELS.inspectReviewFindingOfMark, (event, input: InspectReviewFindingOfMarkRendererInput) =>
@@ -252,4 +279,14 @@ export function registerReviewHandlers(context: {
     }),
   );
 
+  // 审阅卡片的反馈 (#1770 C2): the Run is read within the route's Book as an empty page of its findings, which names its manuscript.
+  registerFindingDialogueHandlers<IpcMainInvokeEvent, OwnedRendererWindow>({
+    ipc: ipcMain, envelope, requireSender, requireAuthority, serializeEffect, requireCurrentRouteGeneration, requireCurrentRouteReadEpoch, requireManuscriptCapability,
+    requireBook: (owned) => requireCurrentBookRoute(owned).bookId,
+    readRun: async (bookId, reviewRunId) => {
+      const workspace = await service.call('inspectReviewWorkspace', { bookId, reviewRunId, findingsAfterOrdinal: Number.MAX_SAFE_INTEGER, categoryId: null, severity: null, status: null, chapterBlockId: null });
+      return workspace.bookId === bookId && workspace.run?.reviewRunId === reviewRunId ? workspace.run.manuscript : null;
+    },
+    call: (operation, input) => service.call(operation, input),
+  });
 }

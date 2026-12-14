@@ -2,7 +2,7 @@
 import { navigation, type NavigationCheckpoint } from './navigation-generation.js';
 import { AUTO_RESULT_KEY, reportResult } from './notifications.js';
 import { technicalLayerVisible } from './technical-layer.js';
-import { APPEARANCE_CHOICES, APPEARANCE_LEDE, APPEARANCE_LEGEND, APPEARANCE_SAVED, APPEARANCE_SAVE_FAILED, APPEARANCE_STATUS, APPEARANCE_TITLE } from './appearance-labels.js';
+import { APPEARANCE_CHOICES, APPEARANCE_LEDE, APPEARANCE_LEGEND, APPEARANCE_SAVED, APPEARANCE_SAVE_FAILED, APPEARANCE_STATUS, APPEARANCE_TITLE, PALETTE_CHOICES, PALETTE_LEGEND, PALETTE_NOTE } from './appearance-labels.js';
 import { mountLearningAskFrequency } from './learning-settings.js';
 import { NOTIFICATION_SETTINGS_WORDS } from './notification-labels.js';
 import { mountEvaluationCalibration } from './evaluation-calibration.js';
@@ -15,7 +15,7 @@ import { CALIBRATION_PAGE_TITLE, CALIBRATION_STATUS } from './evaluation-calibra
 import { ViewPreferences, renderViewSettings } from './layout.js';
 import { localInstantLabel } from './plan-preview-labels.js';
 import { type ShellPlace } from './shell.js';
-import { mountHelp } from './help.js';
+import { focusFirstReview, mountHelp, type HelpCommands } from './help.js';
 import { HELP_OPENED } from './help-labels.js';
 import { SETTINGS_HUB_GROUPS, type SettingsRoute } from './shell-labels.js';
 import type { RendererApi } from '../shared/protocol.js';
@@ -35,8 +35,10 @@ interface Options {
   renderModelServiceSettings: (focus?: "search") => Promise<void>;
   renderDataAndStorage: () => Promise<void>;
   renderDiagnostics: () => void;
-  appearance: { ready: Promise<void>; readonly preference: import("../shared/appearance.js").ThemePreference; subscribe(listener: () => void): () => boolean; choose(value: import("../shared/appearance.js").ThemePreference): Promise<void>; };
+  appearance: ReturnType<typeof import("./appearance.js").createAppearance>;
   viewPreferences: ViewPreferences;
+  /** What 帮助's 第一次审稿 buttons press: the command registry the palette and F1 share. */
+  commands: HelpCommands;
 }
 
 export function createSettingsScreens(state: Options) {
@@ -150,6 +152,7 @@ async function openUsageRun(run: import('../shared/protocol.js').UsageRunLinkPro
       element('p', undefined, run.bookTitle), element('p', 'technical-identity', usageRunIdentity(run.runRecordId)));
     if (run.report === null) content.append(element('p', 'field-note', USAGE_RUN_REPORT_ABSENT));
     else {
+      // This page is not a Book's own: no listed page is opened and nothing is switched from here.
       const report = renderRunReport(run.report);
       report.setAttribute('open', '');
       content.append(report);
@@ -216,9 +219,24 @@ function settingsPages(): Partial<Record<SettingsRoute, () => void>> {
   };
 }
 
-/** A settings page with the navigation beside it; any other page is itself. */
+/** The screen last laid out; every screen passes through `settingsLayout`, so this is the one the editor is leaving. */
+let laidOut: string | undefined;
+
+/**
+ * A settings page with the navigation beside it; any other page is itself. The window's document is the one scroll container
+ * every page shares, so a page keeps whatever offset the screen before it had left (模型服务 opened from the middle of 帮助 began
+ * at its second step). A settings page that follows another screen therefore opens at the top, whether it is reached from a
+ * 帮助 step, the settings navigation or a command; a repaint of the page on show (a saved key, a refreshed list) keeps the
+ * editor's place. 返回 re-opens the page it came from through this same path, so it opens at the top as well.
+ */
 function settingsLayout(state: string, content: HTMLElement): HTMLElement {
+  const leaving = laidOut;
+  laidOut = state;
   if (!SETTINGS_HUB_GROUPS.some((group) => group.rows.some((row) => row.route === state))) return content;
+  if (leaving !== state) {
+    const page = document.scrollingElement;
+    if (page) page.scrollTop = 0;
+  }
   const layout = element('div', 'settings-layout');
   layout.append(settingsNavigation(state), content);
   return layout;
@@ -261,19 +279,21 @@ function renderSettingsHome(notice?: string): void {
  * 使用帮助 · 隐私说明 · 第三方许可 tab set and the 关于 line. Its versions come from the same service read 设置 › 数据与存储
  * uses, so the two screens cannot disagree.
  */
-function renderHelp(): void {
+function renderHelp(focus?: 'first-review'): void {
   const content = panel();
   content.classList.add('help-screen');
   mountHelp({
     root: content,
     loadVersions: () => api.inspectDataVersion(),
+    commands: state.commands,
     modeChanged: () => {
       renderHelp();
       screen.querySelector<HTMLInputElement>('.help-developer-mode input')?.focus();
     },
   });
   replaceScreen('help', content);
-  content.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus();
+  if (focus === 'first-review') focusFirstReview(content);
+  else content.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus();
   setStatus(HELP_OPENED);
 }
 
@@ -281,35 +301,40 @@ function renderAppearance(): void {
   const content = panel();
   content.classList.add('appearance-settings');
   content.append(element('h2', undefined, APPEARANCE_TITLE), element('p', 'lede', APPEARANCE_LEDE));
-  const choices = element('fieldset', 'appearance-choices');
-  choices.append(element('legend', undefined, APPEARANCE_LEGEND));
-  const radios: HTMLInputElement[] = [];
-  for (const choice of APPEARANCE_CHOICES) {
-    const label = element('label', 'appearance-choice');
-    const input = element('input');
-    input.type = 'radio'; input.name = 'appearance-theme'; input.value = choice.value;
-    input.dataset['appearanceTheme'] = choice.value;
-    input.checked = appearance.preference === choice.value;
-    // The radios stay enabled while saving: disabling the focused one would drop keyboard focus (KEY-013).
-    input.addEventListener('change', () => {
-      if (!input.checked) return;
-      void appearance.choose(choice.value).then(() => { setStatus(APPEARANCE_SAVED, 'success'); }, () => {
-        for (const radio of radios) radio.checked = radio.value === appearance.preference;
-        setStatus(APPEARANCE_SAVE_FAILED, 'error');
+  // 明暗 and 配色 are two independent choices (Issue #1769); each is one group of radios saved on its own.
+  const group = <Value extends string>(legend: string, name: string, mark: 'appearanceTheme' | 'appearancePalette', options: ReadonlyArray<{ value: Value; label: string }>, held: () => Value, choose: (value: Value) => Promise<void>) => {
+    const choices = element('fieldset', 'appearance-choices');
+    choices.append(element('legend', undefined, legend));
+    const radios: HTMLInputElement[] = [];
+    const sync = (): void => { for (const radio of radios) radio.checked = radio.value === held(); };
+    for (const choice of options) {
+      const label = element('label', 'appearance-choice');
+      const input = element('input');
+      input.type = 'radio'; input.name = name; input.value = choice.value;
+      input.dataset[mark] = choice.value;
+      // The radios stay enabled while saving: disabling the focused one would drop keyboard focus (KEY-013).
+      input.addEventListener('change', () => {
+        if (!input.checked) return;
+        void choose(choice.value).then(() => { setStatus(APPEARANCE_SAVED, 'success'); }, () => { sync(); setStatus(APPEARANCE_SAVE_FAILED, 'error'); });
       });
-    });
-    radios.push(input);
-    label.append(input, element('strong', undefined, choice.label));
-    choices.append(label);
-  }
-  const unsubscribe = appearance.subscribe(() => { for (const radio of radios) radio.checked = radio.value === appearance.preference; });
+      radios.push(input);
+      label.append(input, element('strong', undefined, choice.label));
+      choices.append(label);
+    }
+    sync();
+    return { choices, sync };
+  };
+  const theme = group(APPEARANCE_LEGEND, 'appearance-theme', 'appearanceTheme', APPEARANCE_CHOICES, () => appearance.preference, appearance.choose);
+  const palette = group(PALETTE_LEGEND, 'appearance-palette', 'appearancePalette', PALETTE_CHOICES, () => appearance.palette, appearance.choosePalette);
+  palette.choices.append(element('p', 'field-note', PALETTE_NOTE));
+  const unsubscribe = appearance.subscribe(() => { theme.sync(); palette.sync(); });
   const observer = new MutationObserver(() => { if (!content.isConnected) { unsubscribe(); observer.disconnect(); } });
   observer.observe(screen, { childList: true });
   // 工作区密度, 稿件阅读预设, 稿件排版 and 区域宽度 (Issue #951, wave 12 slice 12a; VIEW-001 to VIEW-009) share this page.
   const viewSettings = renderViewSettings(viewPreferences, setStatus);
   const viewObserver = new MutationObserver(() => { if (!content.isConnected) { viewSettings.destroy(); viewObserver.disconnect(); } });
   viewObserver.observe(screen, { childList: true });
-  content.append(choices, viewSettings.element);
+  content.append(theme.choices, palette.choices, viewSettings.element);
   replaceScreen('appearance', content);
   setStatus(APPEARANCE_STATUS);
 }

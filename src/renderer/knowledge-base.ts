@@ -14,6 +14,7 @@ import { exemplarImportButton, exemplarEligibility } from './imported-exemplars.
 import type { DefaultExecutionRulesProjection, ExemplarBookProjection, ExemplarsProjection, KnowledgeProceduresProjection } from '../shared/protocol.js';
 import { MAX_EXEMPLAR_BOOKS_PAGE } from '../shared/protocol.js';
 import { mountReviewGuidelines } from './review-guidelines.js';
+import { mountStandardTables } from './standard-tables.js';
 import { mountLibraryMaterials } from './library-materials.js';
 import { mountLearningMaterials } from './quality-learning.js';
 import { mountFeedbackHistory } from './feedback-history.js';
@@ -24,7 +25,8 @@ import { PROCEDURES_HEADING, RULES_HEADING, artifactLine, EXEMPLARS_EMPTY, EXEMP
 import { mountCapturedProcedures } from './captured-procedures.js';
 import { mountCustomAnalysisDimensions } from './custom-analysis.js';
 import { mountHouseWordList } from './house-word-list.js';
-import { mountImportedSkills } from './imported-skills.js';
+import { mountSkillLibrary } from './skill-library.js';
+import { SKILL_LIBRARY_STATUS } from './skill-library-labels.js';
 import { localInstantLabel } from './plan-preview-labels.js';
 import type { ShellPlace } from './shell.js';
 import type { RecoveryReturnContext } from './import-review.js';
@@ -103,10 +105,33 @@ export function createKnowledgeBase(options: KnowledgeBaseOptions) {
     }
     const { content, panelNode } = knowledgeBasePage(tab, tabFocused);
     const page = navigation.read(content);
+    // 技能库 (Issue #1772, K3): `materialId` is then the Skill an installation elsewhere asked to show.
+    if (tab === 'skills') {
+      setStatus(SKILL_LIBRARY_STATUS.loading, 'busy');
+      try {
+        await mountSkillLibrary({ root: panelNode, api: rendererApi, focusSkillId: materialId,
+          setStatus: (message, tone) => { if (page.isCurrent()) setStatus(message, tone); }, errorMessage: rendererErrorMessage }).load();
+        if (page.isCurrent()) setStatus(SKILL_LIBRARY_STATUS.opened);
+      } catch (error) {
+        if (page.isCurrent()) setStatus(rendererErrorMessage(error, SKILL_LIBRARY_STATUS.unavailable), 'error');
+      }
+      return;
+    }
+    if (tab === 'standard-tables') {
+      setStatus('正在读取字表与词表…', 'busy');
+      try {
+        await mountStandardTables({ root: panelNode, api: rendererApi,
+          setStatus: (message, tone) => { if (page.isCurrent()) setStatus(message, tone); }, errorMessage: rendererErrorMessage }).load();
+        if (page.isCurrent()) setStatus('字表与词表已打开');
+      } catch (error) {
+        if (page.isCurrent()) setStatus(rendererErrorMessage(error, '无法读取字表与词表。'), 'error');
+      }
+      return;
+    }
     // 评估方案 (Issue #429, S81a; KB-001, EVAL-003, EVAL-005): the profile each 评估 version snapshots, and its use.
     if (tab === 'memory') {
       try {
-        await mountReviewPreferences(panelNode, rendererApi, openWordSourceVersion);
+        await mountReviewPreferences(panelNode, rendererApi, openWordSourceVersion, openLearningTrace);
         if (page.isCurrent()) setStatus(REVIEW_PREFERENCES_STATUS.opened);
       } catch (error) { if (!page.isCurrent()) return; setStatus(rendererErrorMessage(error, REVIEW_PREFERENCES_STATUS.unavailable), 'error'); }
       return;
@@ -373,6 +398,9 @@ export function createKnowledgeBase(options: KnowledgeBaseOptions) {
    * ordinary preferences and feedback records (#1377); developer mode also retains eligibility and lineage audit.
    * A Book's 学习准入待处理 deep link still opens that exact Book in the developer eligibility view.
    */
+  /** A learned rule's source opens where a piece of learning material is already inspected and decided: 学习回溯, at that material. */
+  const openLearningTrace = (bookId: string, materialKey: string): void => { void renderQualityLearning('audit', null, false, { bookId, materialKey }); };
+
   async function renderQualityLearning(tab: QualityLearningTab = technicalLayerVisible ? 'learning' : 'preferences', bookId: string | null = null, tabFocused = false,
     openMaterial: { readonly bookId: string; readonly materialKey: string } | null = null, returnToReview: (() => void) | null = null, current: NavigationCheckpoint = navigation.begin(), notice?: string): Promise<void> {
     if (!technicalLayerVisible && QUALITY_LEARNING_TABS.find((entry) => entry.tab === tab)?.developerOnly === true) {
@@ -438,7 +466,7 @@ export function createKnowledgeBase(options: KnowledgeBaseOptions) {
     if (tabFocused) content.querySelector<HTMLElement>(`#quality-tab-${tab}`)?.focus();
     const status = tab === 'preferences' ? REVIEW_PREFERENCES_STATUS : tab === 'feedback' ? FEEDBACK_HISTORY_STATUS : tab === 'learning' ? LEARNING_STATUS : LEARNING_AUDIT_STATUS;
     setStatus(status.loading, 'busy');
-    const surface = tab === 'preferences' ? { load: () => mountReviewPreferences(host, rendererApi, openWordSourceVersion) } : tab === 'feedback'
+    const surface = tab === 'preferences' ? { load: () => mountReviewPreferences(host, rendererApi, openWordSourceVersion, openLearningTrace) } : tab === 'feedback'
       ? mountFeedbackHistory({ root: host, api: rendererApi, open: openFeedbackTarget, setStatus, errorMessage: rendererErrorMessage })
       : tab === 'learning'
         ? mountLearningMaterials({ root: host, bookId, api: rendererApi, openSource: openLearningMaterialSource, openSourceVersion: openWordSourceVersion, setStatus, errorMessage: rendererErrorMessage, technicalDetails })
@@ -582,11 +610,7 @@ export function createKnowledgeBase(options: KnowledgeBaseOptions) {
       // 自定义分析维度 (Issue #922, slice 7f; ADR 0090 item 4): the house's own per-unit questions, beside its 工序.
       const custom = element('div', 'knowledge-custom');
       const customSurface = mountCustomAnalysisDimensions({ root: custom, api: rendererApi, setStatus, errorMessage: rendererErrorMessage, technicalDetails, localInstantLabel });
-      const imported = element('section', 'knowledge-imported-skills');
-      panelNode.append(section, custom, imported, element('h3', undefined, RULES_HEADING));
-      void mountImportedSkills({ root: imported, api: rendererApi, setStatus, errorMessage: rendererErrorMessage }).load().catch((error: unknown) => {
-        if (imported.isConnected) imported.append(element('p', 'attention-note', rendererErrorMessage(error, '无法读取外部 Skill。')));
-      });
+      panelNode.append(section, custom, element('h3', undefined, RULES_HEADING));
       void surface.load().catch((error: unknown) => {
         if (captured.isConnected) captured.append(element('p', 'attention-note', rendererErrorMessage(error, '无法读取可复用工序。')));
       });

@@ -80,7 +80,7 @@ describe('the production framed service loop', () => {
   let blocker: ModelRequestProducer | undefined;
   let held: ModelRequestPermit | undefined;
   let native: (signal: AbortSignal) => Promise<unknown>;
-  let dispatch: (operation: string) => Promise<void>;
+  let dispatch: (operation: string, finding?: import('../../src/service/review/finding-operations.js').FindingExecution) => Promise<void>;
   let responseFinished: () => void;
   let completion: () => Promise<void>;
   let refused: (wire: string) => void;
@@ -126,8 +126,8 @@ describe('the production framed service loop', () => {
       }, selection, { resolve: async () => { secretReads += 1; return 'public-synthetic-placeholder'; } }, execution),
       probeCompleted: async () => { events.push('refresh'); await completion(); },
       ...(admitProbe === undefined ? {} : { admitProbe }),
-      dispatch: async (request) => {
-        events.push(request.op); await dispatch(request.op);
+      dispatch: async (request, finding) => {
+        events.push(request.op); await dispatch(request.op, finding);
         return { id: request.id, ok: true, op: request.op, result: undefined } as ServiceResponse;
       },
       failure: (id, error) => {
@@ -157,6 +157,35 @@ describe('the production framed service loop', () => {
   }
 
   function send(id: string, op: string, value: unknown = {}): void { input.write(frame({ id, op, input: value })); }
+
+  it.each(['shutdown', 'EOF'])('cancels a finding on %s without awaiting an uncooperative sender', async mode => {
+    const answer = deferred();
+    const started = deferred();
+    const finished = deferred();
+    let writes = 0;
+    dispatch = async (op, finding) => {
+      if (op !== 'followUpReviewFinding') return;
+      finding!.beforeSend();
+      started.resolve();
+      await answer.promise;
+      expect(finding!.signal.aborted).toBe(true);
+      expect(() => finding!.beforeSend()).toThrow();
+      await expect(finding!.settle(() => ++writes)).rejects.toThrow();
+      finished.resolve();
+    };
+    start();
+    send('f', 'followUpReviewFinding');
+    await started.promise;
+    expect(loop!.detached).toBe(true);
+    if (mode === 'shutdown') send('s', 'shutdown');
+    else input.end();
+    await running;
+    expect(await output.response('f')).toMatchObject({ ok: false, error: { code: 'REVIEW_DIALOGUE_INTERRUPTED' } });
+    answer.resolve();
+    await finished.promise;
+    expect(writes).toBe(0);
+    expect(output.frames.filter(frame => frame.id === 'f')).toHaveLength(1);
+  });
 
   it('serves settings and cancellation while a real probe waits, then holds capacity through JSON cleanup', async () => {
     await occupy(); const queued = nextAdmission(); const body = deferred<unknown>(); const consuming = deferred();

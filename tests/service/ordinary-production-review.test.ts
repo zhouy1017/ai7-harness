@@ -22,6 +22,7 @@ import { graphemeCount, parseFactualReviewUnitMessageHeader } from '../../src/se
 import { CredentialBroker } from '../../src/service/provider/credential-broker.js';
 import { modelRequestNotSent } from '../../src/service/provider/deepseek-adapter.js';
 import * as harnessExecution from '../../src/service/harness/primary-agent-harness.js';
+import * as platformTools from '../../src/service/provider/platform-tools.js';
 import { reviewCategoryEntry, reviewCategoryContractInput } from '../../src/service/review/category-configuration.js';
 import { reviewCategoryKindDefinition } from '../../src/service/review/review-category-kind.js';
 import { HouseReviewPreferenceLedger } from '../../src/service/house-review-preference.js';
@@ -142,7 +143,7 @@ async function productionReview(
   answer: (category: string, ordinal: number, prior: number) => 'valid' | 'invalid' | 'stall' | 'tools' | 'repeated',
   project: (policy: LaunchPolicyProjection) => LaunchPolicyProjection = (policy) => policy,
   useMaterial = false,
-  usePreferences: boolean | 'over-cap' = false,
+  usePreferences: boolean | 'library' = false,
   control: ProductionReviewControl = {},
 ) {
   roots = await createServiceTestRoots('ai7-production-review-');
@@ -234,11 +235,12 @@ async function productionReview(
   await pinEditorialWorkspaceProfileRevision2(store, book.bookId);
   if (usePreferences) store.recordLearningSupervision({ operation: 'create', targets: [], scope: { kind: 'house' },
     categoryId: categories.includes('academic-integrity') ? 'academic-integrity' : 'typos-and-usage', text: '统一编辑用语，保留有意的节奏。', effect: 'guide' });
-  // Seventeen editor rules made at distinct instants: recency, not ledger order, decides which fifteen a request reads (#1408).
-  if (usePreferences === 'over-cap') for (let index = 2; index <= 17; index += 1) {
-    await new Promise((resolveWait) => setTimeout(resolveWait, 5));
+  // Seventy editor rules made at distinct instants, more than 6,000 characters in all and one of them alone more than 1,200:
+  // recency, not ledger order, decides which twenty a request reads (#1408, #1768).
+  if (usePreferences === 'library') for (let index = 2; index <= 70; index += 1) {
+    await new Promise((resolveWait) => setTimeout(resolveWait, 2));
     store.recordLearningSupervision({ operation: 'create', targets: [], scope: { kind: 'house' },
-      categoryId: 'typos-and-usage', text: `合成偏好${index}：统一用语。`, effect: 'guide' });
+      categoryId: 'typos-and-usage', text: `合成偏好${index}：${'统一用语'.repeat(index === 69 ? 400 : 25)}。`, effect: 'guide' });
   }
   const materialIds = useMaterial ? [await sample1DerivedLibraryItem(store, roots, book)] : [];
   const seriesId = control.series === true ? makeJ13Series(store, book.bookId) : null;
@@ -254,6 +256,30 @@ async function productionReview(
 }
 
 const typosDefinition = () => reviewCategoryKindDefinition(reviewCategoryContractInput(reviewCategoryEntry('typos-and-usage')!));
+
+it.each([1, 2] as const)('sends the exact retrieve declaration from a frozen version %s review plan', async (version) => {
+  // Create the version 1 plan through the same writer, with the pre-versioning choice at the freeze boundary.
+  const legacyFreeze = version === 1 ? vi.spyOn(platformTools, 'toolSchemaPinForNewPlan').mockReturnValue({}) : undefined;
+  let preparedDigest: string | null | undefined;
+  try {
+    const result = await productionReview(['style-and-format'], () => 'valid', undefined, false, false, { ready: ({ store, bookId, reviewRunId }) => {
+      if (legacyFreeze !== undefined) {
+        expect(legacyFreeze).toHaveBeenCalled();
+        legacyFreeze.mockRestore();
+      }
+      preparedDigest = store.inspectReviewWorkspace(bookId, reviewRunId).run?.categories[0]?.planEnvelopeDigest;
+    } });
+    const { ledger, runRecordId } = latestReviewExecution(result.store);
+    const facts = ledger.loadExecutionPlan(runRecordId);
+    expect(facts.planEnvelopeDigest).toBe(preparedDigest);
+    expect(facts.compositionOptions?.toolSchemaVersion).toBe(version === 1 ? undefined : 2);
+    const request = JSON.parse(result.requests.find((entry) => entry.ordinal === 1)!.body) as { tools: Array<{ function: platformTools.PlatformToolSchema }> };
+    expect(request.tools.find((tool) => tool.function.name === 'retrieve')?.function)
+      .toEqual(platformTools.ruleNamedToolSchemas(false, true, version).find(({ name }) => name === 'retrieve'));
+  } finally {
+    legacyFreeze?.mockRestore();
+  }
+});
 
 it.each(['style-and-format', 'plot-consistency'])('runs one bounded %s synthesis and materializes its exact anchored card', async (category) => {
   let evidence: ReviewCrossChapterInput['evidence'][number] | undefined;
@@ -507,7 +533,7 @@ async function sharedCapacityScenario() {
   void working.catch(() => undefined);
   const bodies = await Promise.all([held.at(1), held.at(2), held.at(3)]); const application = await ready.promise;
   const firstExecution = latestReviewExecution(application.store);
-  const reference = application.store.getConfiguredModelRoleBinding('fast-interaction')!.credentialReference;
+  const reference = application.store.getConfiguredModelRoleBinding('foreground-flash')!.credentialReference;
   const resolver = { resolve: async () => 'public-synthetic-placeholder' };
   const { dialogues, streamEntered, finishStream } = heldGlobalAnswer(application, reference);
   const fastEntered = deferred(); const probeEntered = deferred();
@@ -1068,22 +1094,22 @@ it('offers a local ask only on the third same-category accepted edit within a Ru
 
 it('sends only selected preference lines, records exact unit/finding versions, exports them and measures adoption from decisions', async () => {
   const { store: opened, bookId, reviewRunId, requests } = await productionReview(['typos-and-usage', 'publication-risk'],
-    (category, ordinal, prior) => category === 'typos-and-usage' && ordinal === 1 && prior === 0 ? 'tools' : 'valid', (policy) => policy, false, 'over-cap');
+    (category, ordinal, prior) => category === 'typos-and-usage' && ordinal === 1 && prior === 0 ? 'tools' : 'valid', (policy) => policy, false, 'library');
   const result = opened.inspectReviewWorkspace(bookId, reviewRunId).run!;
   const finding = result.findings.find((entry) => entry.categoryId === 'typos-and-usage')!;
   expect(finding).toBeDefined();
   const version = opened.inspectHouseReviewPreference().current!;
-  expect(version.lines).toHaveLength(17);
-  // The newest fifteen rules, newest first; the two oldest (ledger lines 0 and 1) are left out.
-  expect(finding.referencedRuleVersions).toEqual(Array.from({ length: 15 }, (_, offset) => 16 - offset).map((lineIndex) =>
+  expect(version.lines).toHaveLength(70);
+  expect(version.lines.reduce((sum, line) => sum + line.text.length, 0)).toBeGreaterThan(6_000);
+  // The twenty newest rules, newest first and each whole, the longest one of 1,608 characters included.
+  expect(finding.referencedRuleVersions).toEqual(Array.from({ length: 20 }, (_, offset) => 69 - offset).map((lineIndex) =>
     ({ versionId: version.versionId, ordinal: version.ordinal, lineIndex, text: version.lines[lineIndex]!.text })));
   const selected = finding.referencedRuleVersions!;
-  expect(selected).toHaveLength(15);
-  const segmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' });
-  expect(selected.reduce((sum, line) => sum + [...segmenter.segment(line.text)].length, 0)).toBeLessThanOrEqual(1_200);
+  expect(selected).toHaveLength(20);
+  expect(selected[1]!.text).toHaveLength(1_608);
   const rule = finding.referencedRuleVersions![0]!;
   expect(requests.filter((entry) => entry.category === 'typos-and-usage').every((entry) =>
-    selected.every((line) => entry.body.includes(line.text)) && version.lines.slice(0, 2).every((line) => !entry.body.includes(line.text)))).toBe(true);
+    selected.every((line) => entry.body.includes(line.text)) && version.lines.slice(0, 50).every((line) => !entry.body.includes(line.text)))).toBe(true);
   expect(requests.filter((entry) => entry.category === 'publication-risk').every((entry) =>
     version.lines.every((line) => !entry.body.includes(line.text)))).toBe(true);
   const report = opened.generateReviewReport(bookId, reviewRunId).run!.report!;
@@ -1106,7 +1132,7 @@ it('sends only selected preference lines, records exact unit/finding versions, e
   expect(opened.inspectHouseReviewPreference().current?.versionId).toBe(rule.versionId);
 }, 60_000);
 
-it('dates a derived line by its verified admitting decision, so fifteen later editor rules outrank it', async () => {
+it('dates a derived line by its verified admitting decision, so twenty later editor rules outrank it', async () => {
   const { store: opened, bookId, reviewRunId } = await productionReview(['typos-and-usage'], () => 'repeated');
   // One judged finding admitted for the house first: its derived line is the oldest fact in the ledger.
   const finding = opened.inspectReviewWorkspace(bookId, reviewRunId).run!.findings[0]!;
@@ -1115,7 +1141,7 @@ it('dates a derived line by its verified admitting decision, so fifteen later ed
   opened.decideLearningMaterial({ bookId, materialKey: material.materialKey, materialDigest: material.digest, expectedDecisions: 0, choice: 'house', note: null });
   const derived = opened.inspectHouseReviewPreference().current!.lines.find((line) => line.sources.length > 0)!;
   expect(derived).toMatchObject({ categoryId: 'typos-and-usage', bookId: null });
-  for (let index = 1; index <= 15; index += 1) {
+  for (let index = 1; index <= 20; index += 1) {
     await new Promise((resolveWait) => setTimeout(resolveWait, 5));
     opened.recordLearningSupervision({ operation: 'create', targets: [], scope: { kind: 'house' }, categoryId: 'typos-and-usage', text: `合成规则${index}：统一用语。`, effect: 'guide' });
   }
@@ -1125,7 +1151,7 @@ it('dates a derived line by its verified admitting decision, so fifteen later ed
   try {
     // Dated by the version's own (newest) instant the derived line would lead; dated by its admission it is the one left out.
     const use = new HouseReviewPreferenceLedger(db).use('ordinary-production', bookId, 'typos-and-usage')!;
-    expect(use.lines).toEqual(Array.from({ length: 15 }, (_, offset) => `合成规则${15 - offset}：统一用语。`));
+    expect(use.lines).toEqual(Array.from({ length: 20 }, (_, offset) => `合成规则${20 - offset}：统一用语。`));
     expect(use.lines).not.toContain(derived.text);
   } finally { db.close(); }
 }, 60_000);

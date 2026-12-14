@@ -7,8 +7,12 @@ import type { ConfiguredCredentialSlot, ConfiguredRouteId } from '../../shared/p
 import { CONFIGURED_RUNTIME_MODEL_TABLE } from '../../shared/provider-configuration.generated.js';
 import type { OutboundDataCategoryId } from '../../shared/protocol.js';
 import { DIGEST_PATTERN, canonicalJson, sha256Hex, isRecord } from '../analysis/canonical.js';
-import { assistantToolCalls, messageText, toolResultOf, seriesScopeRefusal, type AssembledContentBlock, type AssembledModelPayload } from './payload.js';
+import { assistantToolCalls, messageText, toolResultOf, seriesScopeRefusal, type AssembledContentBlock, type AssembledMessage, type AssembledModelPayload } from './payload.js';
 import type { QualifiedGlobalAttemptMetadata } from '../dialogue/dialogue-ledger.js';
+import { nativeWebCombines, nativeWebDigest, type NativeWebRequest } from './native-web.js';
+import { admittedNativeWeb } from './native-web-rule.js';
+import type { ModelUsage } from './response-normalization.js';
+import type { WebAccessChoice } from './web-access.js';
 import {
   PLATFORM_TOOL_NAMES,
   ruleNamedToolSchemas,
@@ -17,6 +21,7 @@ import {
   toolSetEqualsPlatformSchemas,
   type PlatformToolArguments,
   type PlatformToolName,
+  type ToolSchemaVersion,
   type PlatformToolsRule as LegacyPlatformToolsRule,
 } from './platform-tools.js';
 
@@ -133,6 +138,8 @@ export interface SearchBackendBinding {
 export interface EgressBindingFacts {
   readonly reasoningEffort?: string | null;
   readonly factualClaimScope?: { readonly stage: 'claim-extraction' | 'web-verification'; readonly current: () => boolean };
+  /** Exact user packet built by a bounded Flash contract or its Pro learning continuation. */
+  readonly structuredTaskMessageDigest?: string;
   readonly learningCurationScope?: { readonly messageDigest: string; readonly current: () => boolean };
   /** Book-less dialogue's exact listed revisions, disclosure and retained redaction, rechecked at the final gate. */
   readonly globalAgentScope?: {
@@ -176,7 +183,13 @@ export interface EgressBindingFacts {
    * and then every tool, tool call, tool result, search call, and fetch is refused exactly as before.
    */
   readonly platformTools?: PlatformToolsRule | null;
+  /**
+   * The web functions the frozen choice still offers when the model searches or reads by itself (`webFunctionsOf`, ADR 0110
+   * §2); absent on every earlier plan, which offers both. It narrows `platformTools` and admits nothing without them.
+   */
+  readonly webFunctions?: ReadonlyArray<(typeof PLATFORM_TOOL_NAMES)[number]>;
   readonly localTools?: LocalToolsRule | null;
+  readonly toolSchemaVersion?: ToolSchemaVersion;
 }
 
 /**
@@ -233,12 +246,20 @@ export type EgressRefusalReason =
   | 'ticket-book-foreign'
   | 'circuit-breaker-tripped'
   | 'fetch-target-invalid'
-  | 'fetch-target-not-cited';
+  | 'fetch-target-not-cited'
+  | 'native-web-not-admitted'
+  | 'native-web-continuation-invalid'
+  | 'native-web-continuation-limit';
 
 export interface TransmitTicket {
   readonly decision: 'transmit-remote';
   readonly bindingDigest: string;
   readonly payloadDigest: string;
+  /**
+   * The provider's own web tools this ticket admits (`nativeWebDigest`, ADR 0110), absent for a request without any. The digest
+   * alone admits nothing: a native request is sent only after `redeemNativeWebTicket` finds the ticket the gate issued.
+   */
+  readonly nativeWebDigest?: string;
 }
 
 /**
@@ -467,6 +488,133 @@ function searchBackendAdmitted(binding: EgressBindingFacts, rule: PlatformToolsR
     search['backends'].some((entry: unknown) => isRecord(entry) && entry['id'] === backend.backendId && entry['host'] === backend.host && entry['credentialSlot'] === backend.credentialSlot);
 }
 
+/** One request's native web tools and the authority that may admit them. */
+export interface NativeWebStep {
+  readonly authority: NativeWebAuthority;
+  readonly request: NativeWebRequest;
+}
+
+/** What the gate keeps for one native web authority: at most one unredeemed ticket and one paused turn, by digest only. */
+interface NativeWebAuthorityState {
+  readonly bindingDigest: string;
+  readonly route: RemoteExecutionRoute;
+  readonly model: string;
+  readonly tools: NativeWebRequest;
+  readonly continuations: number;
+  readonly currentBindingDigest: () => string | null;
+  readonly onPausedUsage: (usage: ModelUsage | null) => void;
+  outstanding: TransmitTicket | null;
+  /** The last ticket issued: an earlier turn that answers late can no longer leave a pause. */
+  latest: TransmitTicket | null;
+  /** The only payload that may continue the paused turn, and how many of its last messages are that turn's own. */
+  paused: { readonly payloadDigest: string; readonly continued: number } | null;
+}
+
+const nativeWebAuthorities = new WeakMap<NativeWebAuthority, NativeWebAuthorityState>();
+const nativeWebTickets = new WeakMap<TransmitTicket, { readonly state: NativeWebAuthorityState; readonly continued: number }>();
+const NATIVE_WEB_AUTHORITY_KEY: unique symbol = Symbol('native-web-authority');
+
+/** Learning, book-less dialogue and claim extraction never use the web, whatever a rule beside them names. */
+function nativeWebModeRefused(binding: EgressBindingFacts): boolean {
+  return binding.policy.operationalScope === 'development-ci' || binding.learningCurationScope !== undefined ||
+    binding.globalAgentScope !== undefined || binding.factualClaimScope?.stage === 'claim-extraction';
+}
+
+/**
+ * The right of one attempt to send the model's own web tools (ADR 0110 §6, Issue #1771). Like a ticket book it is opened only
+ * here, and its state is this module's: holding one does not admit a request, `evaluateEgress` does, one request at a time.
+ * One authority serves one turn after another, as the adapter does; a new request ends whatever an earlier turn left paused.
+ */
+export class NativeWebAuthority {
+  private constructor(key: typeof NATIVE_WEB_AUTHORITY_KEY, state: NativeWebAuthorityState) {
+    if (key !== NATIVE_WEB_AUTHORITY_KEY) throw new Error('NATIVE_WEB_AUTHORITY_NOT_OPENED_BY_GATE');
+    nativeWebAuthorities.set(this, state);
+  }
+
+  /**
+   * Open the authority of one attempt from the selected policy's one rule for the task kind (`liveKindRule`) and the plan's
+   * frozen choice. Throws when the rule names no native web for the kind, when the choice uses none or more than the rule
+   * names, and for a scope or mode that never uses the web.
+   *
+   * `onPausedUsage` receives what each paused request used before its turn can be continued, so that the ceiling the gate
+   * reads for the continuation already counts it.
+   */
+  static open(input: { readonly rule: AdmittedProviderRule; readonly taskKind: string; readonly choice: WebAccessChoice; readonly onPausedUsage: (usage: ModelUsage | null) => void },
+    binding: EgressBindingFacts, scope: Pick<EgressAttemptScope, 'currentBindingDigest'>): NativeWebAuthority {
+    const admitted = admittedNativeWeb({ ...input, route: binding.route, model: binding.model });
+    if (admitted === null || nativeWebModeRefused(binding) || !DIGEST_PATTERN.test(binding.bindingDigest)) throw new Error('NATIVE_WEB_NOT_ADMITTED');
+    return new NativeWebAuthority(NATIVE_WEB_AUTHORITY_KEY, { bindingDigest: binding.bindingDigest, route: binding.route as RemoteExecutionRoute, model: binding.model,
+      tools: admitted.tools, continuations: admitted.continuations, currentBindingDigest: scope.currentBindingDigest, onPausedUsage: input.onPausedUsage,
+      outstanding: null, latest: null, paused: null });
+  }
+}
+
+/** One native request the gate has checked, before its ticket exists. `continued` counts the paused turn's messages at its end. */
+interface AdmittedNativeStep { readonly state: NativeWebAuthorityState; readonly digest: string; readonly continued: number }
+
+/**
+ * Check one request's native tools: the authority is the gate's own for this binding, every tool is one it holds, the vendor
+ * states the combination, the unit's breaker is intact and the Run has a ceiling that can apply. A payload that ends in the
+ * model's own message is admitted only when it is, to the byte, the payload the last paused turn left to be continued.
+ */
+function admitNativeStep(payload: AssembledModelPayload, binding: EgressBindingFacts, scope: EgressAttemptScope, step: NativeWebStep): AdmittedNativeStep | EgressDecision {
+  const state = nativeWebAuthorities.get(step.authority);
+  if (state === undefined || nativeWebModeRefused(binding) || state.bindingDigest !== binding.bindingDigest || state.route !== binding.route || state.model !== binding.model)
+    return refuse('native-web-not-admitted', '本次任务未获准使用模型自带的联网工具；未发送任何内容。');
+  const { search, read } = step.request;
+  const tools = { search: search === null ? null : state.tools.search, read: read === null ? null : state.tools.read,
+    searchWithRead: search === null || read === null ? null : state.tools.searchWithRead };
+  const digest = nativeWebDigest(state.route, state.model, tools);
+  if ((search === null && read === null) || digest !== nativeWebDigest(state.route, state.model, step.request))
+    return refuse('native-web-not-admitted', '请求所带的模型自带联网工具超出本次任务的准许；未发送任何内容。');
+  if (!nativeWebCombines(tools, { functionTools: (payload.tools ?? []).length > 0, structuredOutput: false }))
+    return refuse('native-web-not-admitted', '模型服务不支持在同一请求中同时使用这些工具，需要分步发送；未发送任何内容。');
+  if (scope.breakerState?.() === 'tripped')
+    return refuse('circuit-breaker-tripped', '联网核查未完成：工具往返已达到熔断上限；未发送任何内容。');
+  if (scope.ceilingState?.() === 'not-applicable')
+    return refuse('run-budget-ceiling-unset', '联网工具要求任务运行预算上限；未发送任何内容。');
+  if (payload.messages.at(-1)?.role !== 'assistant') return { state, digest, continued: 0 };
+  if (state.paused === null || state.paused.payloadDigest !== payloadDigest(payload, digest))
+    return refuse('native-web-continuation-invalid', '没有与本请求一致的已暂停回合可以继续；未发送任何内容。');
+  if (state.paused.continued > state.continuations)
+    return refuse('native-web-continuation-limit', '本回合的联网查找已达到继续次数上限；未发送任何内容。');
+  return { state, digest, continued: state.paused.continued };
+}
+
+/** One sent native request, in the hands of the adapter that sent it. */
+export interface NativeWebTurn {
+  /** How many messages at the end of the payload are this turn's earlier, paused answers. */
+  readonly continued: number;
+  /**
+   * Record that the provider paused this turn, once, and return the one payload that continues it. Its usage is reported
+   * first. The payload is only eligible: it is sent after its own gate decision, under its own ticket.
+   */
+  pause(continuation: AssembledMessage, usage: ModelUsage | null): AssembledModelPayload;
+}
+
+/**
+ * Redeem a native web ticket exactly once, for exactly the payload and tools it was issued for. `null` — and nothing may be
+ * sent — for a ticket the gate did not issue (a copy included), one already redeemed or overtaken by a later decision, another
+ * payload, other tools, or a binding that is no longer current. A refused ticket is spent.
+ */
+export function redeemNativeWebTicket(ticket: TransmitTicket, payload: AssembledModelPayload, request: NativeWebRequest): NativeWebTurn | null {
+  const issued = nativeWebTickets.get(ticket);
+  if (issued === undefined || issued.state.outstanding !== ticket) return null;
+  const { state, continued } = issued;
+  state.outstanding = null;
+  const digest = nativeWebDigest(state.route, state.model, request);
+  if (state.currentBindingDigest() !== state.bindingDigest || ticket.payloadDigest !== payloadDigest(payload, digest)) return null;
+  let open = true;
+  return { continued, pause(continuation, usage) {
+    if (!open) throw new Error('NATIVE_WEB_TURN_ALREADY_SETTLED');
+    open = false;
+    state.onPausedUsage(usage);
+    const next = { ...payload, messages: [...payload.messages, continuation] };
+    if (state.latest === ticket) state.paused = { payloadDigest: payloadDigest(next, digest), continued: continued + 1 };
+    return next;
+  } };
+}
+
 export type EgressDecision =
   | { readonly decision: 'transmit-local'; readonly payloadDigest: string }
   | { readonly decision: 'transmit-remote'; readonly payloadDigest: string; readonly ticket: TransmitTicket }
@@ -481,14 +629,16 @@ function refuse(reason: EgressRefusalReason, detail: string): EgressDecision {
 /**
  * A digest over the whole payload; recorded, never the payload itself. A text-only message contributes its text, exactly
  * as it always has; a message with any other block — a tool call or a tool result, admitted only under a rule naming the
- * platform tools — contributes its canonical blocks, so two different tool exchanges never share a digest.
+ * platform tools — contributes its canonical blocks, so two different tool exchanges never share a digest. A request that
+ * carries the provider's own web tools names them too (`nativeWebDigest`), so it never shares a digest with the same words
+ * sent without them.
  */
-export function payloadDigest(payload: AssembledModelPayload): string {
+export function payloadDigest(payload: AssembledModelPayload, nativeWeb?: string): string {
   // Never rewrite historical result digests. New controlled/tool transmissions additionally bind every wire-affecting
   // assembled field, including the adapter-private native items that replace canonical blocks during family encoding.
-  if (sentReasoningEffort(payload.reasoningEffort) !== null || (payload.tools?.length ?? 0) > 0 ||
+  if (nativeWeb !== undefined || sentReasoningEffort(payload.reasoningEffort) !== null || (payload.tools?.length ?? 0) > 0 ||
       payload.messages.some((message) => message.source.replayState !== undefined)) {
-    return sha256Hex(canonicalJson({ version: 2, provider: payload.provider, model: payload.model, system: payload.system ?? null,
+    return sha256Hex(canonicalJson({ ...(nativeWeb === undefined ? { version: 2 } : { version: 3, nativeWeb }), provider: payload.provider, model: payload.model, system: payload.system ?? null,
       reasoningEffort: sentReasoningEffort(payload.reasoningEffort), tools: payload.tools ?? [],
       messages: payload.messages.map((message) => ({ role: message.role, content: message.content,
         replayState: message.source.replayState ?? null })) }));
@@ -519,6 +669,11 @@ function platformToolsOf(binding: EgressBindingFacts): PlatformToolsRule | null 
   return rule !== null && (scope === 'developer-live' || scope === 'ordinary-production') ? rule : null;
 }
 
+/** Exactly the functions this binding registers: the rule's web tools, narrowed by the frozen choice, and its local tools. */
+function bindingToolSchemas(binding: EgressBindingFacts, rule: PlatformToolsRule | null): ReturnType<typeof ruleNamedToolSchemas> {
+  return ruleNamedToolSchemas(rule === null ? false : binding.webFunctions ?? true, binding.localTools, binding.toolSchemaVersion);
+}
+
 /**
  * The tool branch of the message walk: an assistant message carrying tool calls, or a user-role tool result. Reached only
  * under a rule naming the platform tools; every other binding keeps refusing both as the non-text messages they are.
@@ -535,7 +690,7 @@ function evaluateToolMessage(
   const toolCalls = assistantToolCalls(message);
   if (toolCalls !== null) {
     if (message.source.kind !== 'model' || message.source.provider !== binding.route || message.source.model !== binding.model ||
-        !toolCalls.calls.every((call) => ruleNamedToolSchemas(rule !== null, binding.localTools).some((schema) => schema.name === call.name)) ||
+        !toolCalls.calls.every((call) => bindingToolSchemas(binding, rule).some((schema) => schema.name === call.name)) ||
         !(scope.acceptedToolCallDigests?.has(assistantToolCallDigest(message.content, message.source.replayState)) ?? false)) {
       return refuse('payload-out-of-scope', `第 ${index + 1} 条模型工具调用不是本次尝试已接受的输出；未发送任何内容。`);
     }
@@ -567,7 +722,7 @@ export function toolResultKey(callId: string, tool: PlatformToolName): string {
 
 /** Whether a tool result's URL is one its tool may have read: the rule's search host, or a cited public page. */
 function toolResultSourceAdmitted(admitted: AdmittedToolResult, rule: PlatformToolsRule | null, scope: EgressAttemptScope, binding: EgressBindingFacts): boolean {
-  if (ruleNamedToolSchemas(false, binding.localTools).some((schema) => schema.name === admitted.tool)) {
+  if (ruleNamedToolSchemas(false, binding.localTools, binding.toolSchemaVersion).some((schema) => schema.name === admitted.tool)) {
     return admitted.sourceUrl === null && admitted.byteCount <= LOCAL_TOOL_RESULT_MAX_BYTES;
   }
   if (admitted.sourceUrl === null) return true;
@@ -584,10 +739,15 @@ function toolResultSourceAdmitted(admitted: AdmittedToolResult, rule: PlatformTo
   return canonical !== null && canonical === admitted.sourceUrl && (scope.citationAdmits?.(canonical) ?? false);
 }
 
+/**
+ * The final decision for one assembled payload. `nativeWeb` names the provider's own web tools the request is about to carry
+ * (ADR 0110); every request without it is decided exactly as before.
+ */
 export function evaluateEgress(
   payload: AssembledModelPayload,
   binding: EgressBindingFacts,
   scope: EgressAttemptScope,
+  nativeWeb?: NativeWebStep | null,
 ): EgressDecision {
   if (!DIGEST_PATTERN.test(binding.bindingDigest) || scope.currentBindingDigest() !== binding.bindingDigest ||
       binding.factualClaimScope?.current() === false || binding.learningCurationScope?.current() === false ||
@@ -603,18 +763,29 @@ export function evaluateEgress(
     return refuse('payload-out-of-scope', '请求思考强度与冻结的执行配置不一致；未发送任何内容。');
   if ((payload.system ?? '') !== binding.systemPrompt)
     return refuse('system-prompt-mismatch', '系统提示与冻结的任务契约不一致；未发送任何内容。');
-  const last = payload.messages.at(-1);
+  const native = nativeWeb === undefined || nativeWeb === null ? null : admitNativeStep(payload, binding, scope, nativeWeb);
+  if (native !== null && 'decision' in native) return native;
+  // A paused turn's own messages are admitted as the whole payload they were recorded in. What precedes them is read again.
+  const messages = native === null || native.continued === 0 ? payload.messages : payload.messages.slice(0, -native.continued);
+  if (binding.structuredTaskMessageDigest !== undefined) {
+    if (!binding.ruleOutboundCategories?.has(binding.outboundDataCategory))
+      return refuse('outbound-category-mismatch', '处理规则不包含此任务的数据类别。');
+    const packet = messages.length === 1 && messages[0]!.role === 'user' ? messageText(messages[0]!) : null;
+    if (packet === null || sha256Hex(packet) !== binding.structuredTaskMessageDigest)
+      return refuse('payload-out-of-scope', '结构化请求与已经核对的输入不一致。');
+  }
+  const last = messages.at(-1);
   if (last?.source.kind === 'tool' && scope.breakerState?.() === 'tripped')
     return refuse('circuit-breaker-tripped', '联网核查未完成：工具往返已达到熔断上限；未发送任何内容。');
   if (last?.source.kind === 'tool' && scope.localBreakerState?.() === 'tripped')
     return refuse('circuit-breaker-tripped', '检索未完成：工具往返已达到熔断上限；未发送任何内容。');
   // Validate the actual registered tool exchange and retained provenance, independent of any policy version/category.
   const rule = platformToolsOf(binding);
-  const schemas = ruleNamedToolSchemas(rule !== null, binding.localTools);
+  const schemas = bindingToolSchemas(binding, rule);
   if (payload.tools?.length && !toolSetEqualsPlatformSchemas(payload.tools, schemas))
     return refuse('tools-present', '工具声明与本次运行注册的工具不一致；未发送任何内容。');
   const calls = { open: new Map<string, PlatformToolName>(), seen: new Set<string>() };
-  for (const [index, message] of payload.messages.entries()) {
+  for (const [index, message] of messages.entries()) {
     if (message.role !== 'user' && message.role !== 'assistant')
       return refuse('unknown-message-role', `第 ${index + 1} 条消息角色不在闭合集合内；未发送任何内容。`);
     if (message.source.replayState !== undefined && (message.role !== 'assistant' || message.source.kind !== 'model' ||
@@ -635,7 +806,7 @@ export function evaluateEgress(
     }
   }
   if (last?.role !== 'user') return refuse('payload-out-of-scope', '请求末尾缺少用户消息或工具结果；未发送任何内容。');
-  const digest = payloadDigest(payload);
+  const digest = payloadDigest(payload, native?.digest);
   if (binding.route === LOCAL_DETERMINISTIC_ROUTE) return { decision: 'transmit-local', payloadDigest: digest };
   if (binding.policy.operationalScope === 'development-ci')
     return refuse('remote-route-denied-under-v1', '开发与持续集成禁止实时传输；未发送任何内容。');
@@ -643,8 +814,15 @@ export function evaluateEgress(
   if (ceiling === 'unset' && binding.policy.operationalScope !== 'ordinary-production')
     return refuse('run-budget-ceiling-unset', '请先设置任务运行预算；未发送任何内容。');
   if (ceiling === 'reached') return refuse('run-budget-ceiling-reached', '任务运行预算上限已达到；未发送任何内容。');
-  return { decision: 'transmit-remote', payloadDigest: digest,
-    ticket: { decision: 'transmit-remote', bindingDigest: binding.bindingDigest, payloadDigest: digest } };
+  const ticket: TransmitTicket = { decision: 'transmit-remote', bindingDigest: binding.bindingDigest, payloadDigest: digest };
+  if (native === null) return { decision: 'transmit-remote', payloadDigest: digest, ticket };
+  // Issuing consumes the pause and overtakes any ticket still open: one native request at a time, and none of them twice.
+  const issued: TransmitTicket = Object.freeze({ ...ticket, nativeWebDigest: native.digest });
+  native.state.outstanding = issued;
+  native.state.latest = issued;
+  native.state.paused = null;
+  nativeWebTickets.set(issued, { state: native.state, continued: native.continued });
+  return { decision: 'transmit-remote', payloadDigest: digest, ticket: issued };
 }
 
 function refuseTool(reason: EgressRefusalReason, detail: string): PlatformToolRefusal {
@@ -702,6 +880,8 @@ export function evaluateSearchServiceCall(
 ): SearchServiceDecision {
   const admitted = platformToolPreconditions(binding, scope, book);
   if ('decision' in admitted) return admitted;
+  // The model searches by itself under this plan: no saved service is reached beside it (ADR 0110 §3).
+  if (binding.webFunctions?.includes('websearch') === false) return refuseTool('platform-tools-not-named', '本次计划使用模型自带的搜索，不向其他检索服务发送请求。');
   if (!searchBackendAdmitted(binding, admitted.rule)) return refuseTool('platform-tools-not-named', '冻结的联网检索后端不在本规则中；未发送任何内容。');
   const ticket = issueTicket<SearchServiceTicket>(admitted.state, {
     ...(binding.searchBackend === undefined ? {} : { backend: binding.searchBackend }),

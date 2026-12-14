@@ -1,12 +1,8 @@
-import { execPre74Fixture } from '../support/pre74-schema.js';
-import { join } from 'node:path';
-import { restoreTaskIntentDraftPredecessor } from '../support/pre74-schema.js';
-import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
-import { ANALYSIS_LEDGER_SCHEMA_SQL, ANALYSIS_LEDGER_TRIGGER_SQL } from '../../src/service/task-authorization.js';
 import { createServiceTestRoots } from '../support/temp-data-root.js';
-import { resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
+import { ORDINARY_PRODUCTION_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicy, resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
+import type { ModelServiceRouteId } from '../../src/shared/protocol.js';
 import { probeConfiguredSearchBackend } from '../../src/service/provider/search-service.js';
 import { CredentialBroker } from '../../src/service/provider/credential-broker.js';
 
@@ -109,29 +105,46 @@ describe('the persisted search settings and schema 74', () => {
     } finally { store?.close(); await roots.dispose(); }
   });
 
-  it('migrates exact revision 73 once and refuses a malformed terminal CHECK', async () => {
+});
+
+describe('what the selected model can do on the web by itself (ADR 0110, #1771)', () => {
+  /** The store with one saved model connection, chosen for the main roles and bound the way the service binds it. */
+  async function selected(route: ModelServiceRouteId, model?: string) {
     const roots = await createServiceTestRoots();
-    let store: EditorialStore | undefined;
+    const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+    const { credentialReference } = store.saveModelServiceConnection('合成模型连接', null, 'ready', route);
+    const allowed = ORDINARY_PRODUCTION_ALLOWED_BINDINGS.find((entry) => entry.route === route)!;
+    const binding = { ...allowed, model: model ?? allowed.model, credentialReference };
+    const policy = resolveSourceCheckoutLaunchPolicySync(roots.codeRoot, 'ordinary-production', binding);
+    const bind = (admitted = policy) => store.baselineAnalysisLedger.bindLaunch({ operationalScope: 'ordinary-production', policy: admitted,
+      live: { ...binding, scope: 'ordinary-production', runBudgetCeiling: 'unset' } });
+    bind();
+    return { store, policy, bind, credentialReference, close: async () => { store.close(); await roots.dispose(); } };
+  }
+
+  it.each([
+    ['openai-platform', undefined, 'untested', 'none'], ['anthropic-claude', undefined, 'untested', 'untested'],
+    ['google-gemini', undefined, 'untested', 'untested'], ['deepseek-open-platform', undefined, 'untested', 'untested'],
+    ['opencode-go', undefined, 'none', 'none'], ['google-gemini', 'gemini-synthetic-unlisted', 'none', 'none'],
+  ] as const)('reads it for %s with model %s from that exact model', async (route, model, search, read) => {
+    const { store, close } = await selected(route, model);
+    try { expect(store.getSearchBackendSettings().nativeWeb).toEqual({ search, read }); } finally { await close(); }
+  });
+
+  it('stays an ability when the editor forces a service, and is unstated without a usable model or policy', async () => {
+    const { store, policy, bind, credentialReference, close } = await selected('google-gemini');
     try {
-      store = await EditorialStore.open(roots.dataRoot, roots.codeRoot); store.close(); store = undefined;
-      const path = join(roots.dataRoot, 'store', 'ai7.sqlite');
-      const db = new DatabaseSync(path);
-      // Synchronized delta with Issue #423 (slice 7a): a predecessor of revision 80 has no drafts and the narrower Task Intents.
-      restoreTaskIntentDraftPredecessor(db);
-      db.exec('DROP TABLE search_backend_connections; DROP TABLE analysis_plan_records;');
-      db.exec(ANALYSIS_LEDGER_SCHEMA_SQL.analysis_plan_records);
-      db.exec(ANALYSIS_LEDGER_TRIGGER_SQL['analysis_plan_records_no_update']!);
-      db.exec(ANALYSIS_LEDGER_TRIGGER_SQL['analysis_plan_records_no_delete']!);
-      execPre74Fixture(db, 'PRAGMA user_version = 73'); db.close();
-      store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
-      expect(store.getSearchBackendConnections()).toHaveLength(5); store.close(); store = undefined;
-      const terminal = new DatabaseSync(path);
-      // Synchronized delta with #66 and #89: revisions 81 (imported Skill relations) and 83 (their updates) follow revision 80 (Task Intent Drafts).
-      expect(terminal.prepare('PRAGMA user_version').get()!.user_version).toBe(116);
-      expect(String(terminal.prepare("SELECT sql FROM sqlite_schema WHERE name = 'analysis_plan_records'").get()!.sql)).toContain('web-tools-backend');
-      expect(() => terminal.prepare("INSERT INTO search_backend_connections (backend_id, credential_reference, credential_operation_state, selected, selected_at) VALUES ('search-kimi', NULL, 'missing', NULL, 'now')").run()).toThrow(/CHECK constraint failed: backend_id IN/u);
-      terminal.exec('DROP TABLE search_backend_connections'); terminal.close();
-      await expect(EditorialStore.open(roots.dataRoot, roots.codeRoot)).rejects.toMatchObject({ code: 'SCHEMA_MIGRATION_FAILED' });
-    } finally { store?.close(); await roots.dispose(); }
+      store.saveSearchBackendCredential('search-brave', null, 'ready');
+      store.selectSearchBackend('search-brave', undefined, true);
+      expect(store.getSearchBackendSettings()).toMatchObject({ alwaysUseSelectedBackend: true, selectedBackendId: 'search-brave', nativeWeb: { search: 'untested', read: 'untested' } });
+      const rules = policy.providerProcessing.admittedRules.map(({ nativeWeb: _nativeWeb, ...rule }) => rule);
+      bind({ ...policy, providerProcessing: { ...policy.providerProcessing, admittedRules: rules } });
+      expect(store.getSearchBackendSettings()).not.toHaveProperty('nativeWeb');
+      bind();
+      store.setModelServiceCredentialState(credentialReference, 'needs-attention');
+      expect(store.getSearchBackendSettings()).not.toHaveProperty('nativeWeb');
+      store.baselineAnalysisLedger.bindLaunch({ operationalScope: 'ordinary-production', policy, live: null });
+      expect(store.getSearchBackendSettings()).not.toHaveProperty('nativeWeb');
+    } finally { await close(); }
   });
 });

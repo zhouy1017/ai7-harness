@@ -1,3 +1,4 @@
+import type { NativeWebRunReference } from './native-web.js';
 import type {
   MilestonePurposeKind,
 } from './series.js';
@@ -391,7 +392,8 @@ export interface UpdateProductionDocumentMetaInput {
   bookId: string; documentId: string; typeId?: string; finalized?: boolean; deleted?: boolean;
 }
 
-export interface ProductionDocumentProjection {
+/** Its web account is that of the writing result it began as; a document begun any other way has none. */
+export interface ProductionDocumentProjection extends NativeWebRunReference {
   preview?: string;
   characterCount?: number;
   updatedAt?: string;
@@ -696,7 +698,7 @@ export interface BookDeliveryPackageConditionProjection {
   stateLabel: string;
   notice: string | null;
   /** Where the row's route leads, when it is unmet or carries a notice; `null` when there is nothing to do. */
-  route: 'publication' | 'document' | 'review' | null;
+  route: 'publication' | 'review' | null;
   routeLabel: string | null;
 }
 

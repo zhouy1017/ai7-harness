@@ -260,6 +260,11 @@ An inspectable, versioned editorial preference derived from eligible local decis
 _中文_: 全域审美记忆条目
 _Avoid_: Raw decision copy, model weights, factual evidence
 
+**Memory Provenance**:
+What one exact version of a learned memory rests on as it stands today, told in facts beside the version and never stored in it: each recorded source's origin, time, visible Book, support or opposition and whether it still counts. Observations that share one editor decision count as one independent piece of evidence. A source that was excluded, withdrawn or replaced is named only as unavailable, with the reason; no manuscript text, dialogue, decision reason or digest is part of it.
+_中文_: 记忆依据
+_Avoid_: Source excerpt, activation vote count, stored evidence copy
+
 **Editorial Exemplar**:
 A governed before/after editorial example linked to eligible decisions or imported revisions and retained to guide later review or polish. It remains distinct from a whole-document Exemplar and carries its own scope and lineage.
 _中文_: 精修范例
@@ -596,7 +601,7 @@ _中文_: 资料条目
 _Avoid_: Source Version of a Book, Working Corpus entry, Run Source Scope, factual evidence by itself
 
 **Material Index**:
-The locally built five-layer index of a Materials Library Item or a retained external source: the original, metadata, extracted text with recognition and a labeled Source Translation, segments with page or position anchors citable at sentence level, and similarity vectors for 相似段落检索 ([ADR 0077](../../adr/0077-adopt-the-editor-facing-surface-specification-as-the-execution-standard.md)).
+The locally built five-layer index of a Materials Library Item or a retained external source: the original, metadata, extracted text with recognition and a labeled Source Translation, segments with page or position anchors citable at sentence level; 相似段落检索 ranks those segments on this machine by words, with no layer of its own to build, optionally widened and re-ordered by the Underlying Flash Role — which receives the search words and candidate snippets, as the search's own surface states ([ADR 0077](../../adr/0077-adopt-the-editor-facing-surface-specification-as-the-execution-standard.md); since R5-F2c, [ADR 0107](../../adr/0107-rename-fast-interaction-to-underlying-flash-role-and-unify-low-level-model-services.md) §4 point 5).
 _中文_: 资料索引
 _Avoid_: Manuscript Retrieval Chunk, a model context, a Run Source Scope grant, a cloud index
 

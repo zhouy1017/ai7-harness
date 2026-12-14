@@ -15,7 +15,7 @@ afterEach(() => { vi.unstubAllGlobals(); setTechnicalLayerVisible(true); restore
 function mount(timed = false) {
   // Public synthetic settings; all effects are stubbed and no provider is contacted.
   const settings = {
-    channels: modelServiceChannels(), roles: [], routeChoice: { routes: [], unsupportedProviders: [] },
+    channels: modelServiceChannels(), roles: [], modelRoles: [], routeChoice: { routes: [], unsupportedProviders: [] },
     searchBackends: searchBackendSettingsProjection(['search-tinyfish', 'search-deepseek', 'search-brave', 'search-parallel', 'search-bochaai'].map((backendId) => ({
       backendId, credentialReference: null, credentialOperationState: 'missing', selected: backendId === 'search-tinyfish', selectedAt: '2026-11-06T00:00:00.000Z',
     }))),
@@ -86,7 +86,7 @@ it('lands the review search-settings route on the visible, focused search headin
   expect(search.querySelector('h3')!.dataset['developerOnly']).toBeUndefined();
   expect(document.activeElement).toBe(search.querySelector('h3'));
   expect(scroll).toHaveBeenCalledWith({ block: 'start' });
-  expect(search.textContent).toContain('当前生效来源：暂不可用');
+  expect(search.textContent).toContain('当前生效来源：搜索暂不可用 · 请在下面的检索服务里，为其中一个保存密钥');
   expect(search.querySelectorAll('input').filter((node) => node.type === 'password')).toHaveLength(5);
   expectNoTechnicalText(search);
   scroll.mockRestore();

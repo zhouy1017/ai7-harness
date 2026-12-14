@@ -906,11 +906,12 @@ Added by [ADR 0076](../adr/0076-align-editor-facing-surfaces-to-the-owner-s-sept
 ├─ 字表与词表 · ADR 0106 · one item per imported table · 规范字 / 字形对照 / 词形 / 常用词 · conversion and application status · 导入新版本 / 删除 · pinned by every 规范用语核查
 ├─ 评估方案 · items, shares, anchors, conclusion options
 ├─ 工序与规则 · expert 工序 by professional outcome · 快速开始 Default Execution Rules
+├─ 技能库 · #1772 · kept Skills by name / state / Book · origin (GitHub or this machine) · 启用 per exact version (automatic or named, all or chosen Books) · versions, updates, way back · K5: collections 全部 / 官方内置 / 我的技能 / 外部导入 / 待确认草稿 with counts · typed, edited or copied drafts with versions → reviewed save (never enabling unless chosen) · per-file choice on a conflicting update · 导出 of a usable version as a ZIP after saying what leaves · 删除 after an impact preview
 ├─ 社级编辑记忆 · attributed by author / editor
 ├─ 范例 · by Book, mirroring the deliverable structure · auto-archived at Publication Version · 仅本社 default
 ├─ 资料库 · editor-collected books / papers / documents / web captures · attribution + Learning Eligibility
 └─ 外部来源留存 · cross-Book index of SRC-013 retained sources · 有效 / 需复核 / 失效
-   └─ Material Index (资料库 and 外部来源留存) · 原件 · 元数据 · 提取全文 + 译文 · 分段与锚点 · 相似段落检索（向量）
+   └─ Material Index (资料库 and 外部来源留存) · 原件 · 元数据 · 提取全文 + 译文 · 分段与锚点 · 相似段落检索（按字词，无需构建）
 ```
 
 `字表与词表` is house-wide: every enabled table is offered to each Book's 规范用语核查, which pins the versions it used ([ADR 0106](../adr/0106-keep-standards-tables-as-an-importable-library-and-check-standard-usage-against-it.md)). Books, Review Runs, Evaluation Records and Tasks select from `知识库` and snapshot the versions they use. The seven classes, the five-layer index and the automatic archiving of Exemplars follow [ADR 0077](../adr/0077-adopt-the-editor-facing-surface-specification-as-the-execution-standard.md) (KB-006 to 010).

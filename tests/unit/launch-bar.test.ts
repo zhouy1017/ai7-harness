@@ -70,6 +70,36 @@ function tick(materialId: string): void {
   node.dispatchEvent({ type: 'change', bubbles: true });
 }
 
+it.each([false, true])('shows the service estimate before launching, keeping tokens only in developer mode (%s)', async developer => {
+  setTechnicalLayerVisible(developer);
+  try {
+    const { api, launch } = launchApi('launchWritingTask');
+    const sentence = '预计读 12 个部分，至少 13 次模型调用（重试时会更多）；按最近同类任务，约 6 分钟。';
+    const previewTaskLaunch = vi.fn(async () => ({ steps: [], scope: '', units: 12, reference: [], send: '', usage: '上限 50000 tokens', adaptations: [],
+      estimate: { parts: 12, fewestRequests: 13, more: ['retry'], ceiling: true, durationMs: 360000, sentence } }));
+    const { bar } = await mount({ ...api, previewTaskLaunch }, { bookId: 'book', operation: 'launchWritingTask', title: '写作', input: WRITING_REQUEST });
+    await bar.openPlan();
+    expect(miniDocument.querySelector('.task-launch-estimate-sentence')?.textContent).toBe(sentence);
+    expect(miniDocument.querySelector('.task-launch-estimate')?.textContent.includes('50000 tokens')).toBe(developer);
+    expect(launch).not.toHaveBeenCalled();
+  } finally { setTechnicalLayerVisible(true); }
+});
+
+it.each([false, true])('reads the scope and adaptation lines of the plan preview in ordinary words, and as the service wrote them in developer mode (%s)', async developer => {
+  setTechnicalLayerVisible(developer);
+  try {
+    const { api } = launchApi('launchWritingTask');
+    const scope = '《合成书》全书 · 8,289 字 · 8 个阅读范围', adaptation = '模型服务暂时出错时，同一个阅读范围安全地再试一次：允许';
+    const previewTaskLaunch = vi.fn(async () => ({ steps: ['逐章读取（重新读取 2 个阅读范围，沿用 6 个）'], scope, units: 8, reference: [], send: '', usage: '', adaptations: [adaptation] }));
+    const { bar } = await mount({ ...api, previewTaskLaunch }, { bookId: 'book', operation: 'launchWritingTask', title: '写作', input: WRITING_REQUEST });
+    await bar.openPlan();
+    const plan = miniDocument.querySelector('.task-launch-estimate')!.textContent;
+    expect(miniDocument.querySelector('.task-launch-scope')?.textContent).toBe(developer ? `处理范围：${scope}` : '处理范围：《合成书》全书 · 8,289 字 · 8 个部分');
+    expect(miniDocument.querySelector('.task-launch-adaptation')?.textContent).toBe(developer ? adaptation : '模型服务暂时出错时，同一部分安全地再试一次：允许');
+    expect(plan.includes('阅读范围')).toBe(developer);
+  } finally { setTechnicalLayerVisible(true); }
+});
+
 it.each(OPERATIONS)('builds the %s input from the run options and the remembered choice, with a fresh clientCommandId after a change', async operation => {
   const kind = LEDGER_TASK_LAUNCH_KINDS[operation];
   const remembered = { modelConnectionId: 'connection', modelId: 'model', reasoningEffort: 'high' };
@@ -207,6 +237,42 @@ it('reads the baseline-only options 先问我, no sampling and 联网后开始 i
   expect(miniDocument.querySelector('[data-task-launch-option="sampling"]')!.checked).toBe(false);
   expect(miniDocument.querySelector('[data-task-launch-option="budget"]')!.value).toBe('500');
   expect(miniDocument.querySelector('[data-task-start-when]')!.value).toBe('when-online');
+});
+
+it('offers the Book\'s enabled Skills on the analysis start only, and sends the editor\'s choice with the plan and the start (#1772 K3)', async () => {
+  const limit = { skills: 4, characters: 8192 };
+  const option = { skillId: 'skill-1', name: '合成技能', description: '合成说明。', mode: 'automatic', characters: 80, references: [{ path: 'style.md', characters: 12 }], omissions: [], tools: [] };
+  const skillLibrary = vi.fn(async () => ({ available: true, message: null, skills: [option], limit }));
+  const { api, launch, previewTaskLaunch } = launchApi('launchBaselineAnalysis');
+  previewTaskLaunch.mockImplementation(async () => ({ steps: [], scope: '', units: 0, reference: [], send: '', usage: '', adaptations: [],
+    skills: { problem: { code: 'SKILL_TASK_OVER_BUDGET', message: '所选技能超过了一次任务的字数上限。' }, tasks: [], limit } }) as never);
+  const { bar } = await mount({ ...api, skillLibrary }, { operation: 'launchBaselineAnalysis', bookId: 'book', title: '分析', input: inputFor('launchBaselineAnalysis') });
+  await vi.waitFor(() => expect(miniDocument.querySelector('[data-task-skills]')!.dataset['taskSkills']).toBe('ready'));
+  expect(skillLibrary).toHaveBeenCalledWith({ action: 'task-options', bookId: 'book', task: { kind: 'baseline-analysis' } });
+  choose('[data-task-skill-choice="skill-1"]', 'use', 'change');
+  const reference = miniDocument.querySelector('[data-task-skill-reference="style.md"]')!;
+  reference.checked = true; reference.dispatchEvent({ type: 'change', bubbles: true });
+  const skills = { requestedSkillIds: ['skill-1'], excludedSkillIds: [], references: [{ skillId: 'skill-1', path: 'style.md' }] };
+  await bar.openPlan();
+  expect(previewTaskLaunch.mock.calls.at(-1)![0].launch.input).toMatchObject({ skills });
+  // A plan the choice cannot start under is said as a problem, in the plan and beside the choice.
+  const problem = miniDocument.querySelector('[data-task-skills-preview]')!;
+  expect([problem.dataset['taskSkillsPreview'], problem.textContent]).toEqual(['problem', '技能：现在不能这样开始 · 所选技能超过了一次任务的字数上限。']);
+  expect(miniDocument.querySelector('.task-launch-skills')!.textContent).toBe(problem.textContent);
+  await bar.start();
+  expect(launch.mock.calls[0]![0]).toMatchObject({ skills });
+
+  // No other task offers them, and an analysis whose Book has none enabled sends nothing about Skills.
+  document.body.replaceChildren();
+  const writing = launchApi('launchWritingTask');
+  await mount({ ...writing.api, skillLibrary }, { operation: 'launchWritingTask', bookId: 'book', title: '写作', input: inputFor('launchWritingTask') });
+  expect(miniDocument.querySelector('[data-task-skills]')).toBeNull();
+  document.body.replaceChildren();
+  const plain = launchApi('launchBaselineAnalysis');
+  const none = await mount({ ...plain.api, skillLibrary: async () => ({ available: true, message: null, skills: [], limit }) }, { operation: 'launchBaselineAnalysis', bookId: 'book', title: '分析', input: inputFor('launchBaselineAnalysis') });
+  await vi.waitFor(() => expect(miniDocument.querySelector('[data-task-skills]')!.dataset['taskSkills']).toBe('none'));
+  await none.bar.start();
+  expect(Object.keys(plain.launch.mock.calls[0]![0] as object)).not.toContain('skills');
 });
 
 it('keeps 去设置 available beside a missing model after a refused start', async () => {
@@ -431,5 +497,50 @@ it('lets go of the page once a launch popover is removed while it is open (#1526
     bar.remove();
     document.body.dispatchEvent({ type: 'scroll', bubbles: true } as never);
     expect(listeners.has('resize')).toBe(false);
+  } finally { restore(); }
+});
+
+
+it.each(['button', 'programmatic'] as const)('keeps a later %s opening when the previous native panel close arrives late (#1711)', opening => {
+  let flushOpenAttribute = (_wasOpen: boolean) => {};
+  vi.stubGlobal('MutationObserver', class {
+    constructor(changed: (records: Array<{ oldValue: string | null }>) => void) { flushOpenAttribute = wasOpen => changed([{ oldValue: wasOpen ? '' : null }]); }
+    observe(): void {}
+    disconnect(): void {}
+  });
+  const { plan, panel, restore } = popoverBar(382);
+  const button = plan.querySelector<HTMLButtonElement>('summary button')!;
+  const setOpen = (value: boolean): void => {
+    const wasOpen = plan.open;
+    if (opening === 'button') button.click(); else plan.open = value;
+    // Native attribute mutation delivery precedes the queued toggle task, as in the captured browser sequence.
+    flushOpenAttribute(wasOpen);
+  };
+  const panelClosing = (): void => {
+    panel.dispatchEvent({ type: 'beforetoggle', oldState: 'open', newState: 'closed' } as never);
+    panel.hidePopover();
+  };
+  const closedEvent = (): void => { panel.dispatchEvent({ type: 'toggle', oldState: 'open', newState: 'closed' } as never); };
+  try {
+    setOpen(true); plan.dispatchEvent({ type: 'toggle' } as never);
+    panelClosing();
+    setOpen(false);
+    setOpen(true);
+    // The old close is delivered after the latest opening, before that opening's own toggle work.
+    closedEvent();
+    expect(plan.open).toBe(true);
+    plan.dispatchEvent({ type: 'toggle' } as never);
+    expect(panel.matches(':popover-open')).toBe(true);
+    // Normal closing still closes both controls.
+    setOpen(false); panelClosing(); plan.dispatchEvent({ type: 'toggle' } as never); closedEvent();
+    expect(plan.open).toBe(false); expect(panel.matches(':popover-open')).toBe(false);
+    // A new external close after an opening remains authoritative.
+    setOpen(true); plan.dispatchEvent({ type: 'toggle' } as never);
+    panelClosing(); closedEvent();
+    expect(plan.open).toBe(false);
+    // Another automatic popover closes this panel in the same task, before a redundant open write is delivered.
+    setOpen(true); plan.dispatchEvent({ type: 'toggle' } as never);
+    plan.open = true; panelClosing(); flushOpenAttribute(true); closedEvent();
+    expect(plan.open).toBe(false);
   } finally { restore(); }
 });

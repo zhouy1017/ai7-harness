@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { DiagnosticsApi } from './diagnostics.js';
 import {
+  FINDING_DIALOGUE_CHANNELS,
   IPC_CHANNELS,
   isNonActivatingBookOpen,
   MAIN_EVENTS,
@@ -12,6 +13,9 @@ import {
   type PickerReselectResult,
   type PickerStageResult,
   type RendererApi,
+  type TaskOverviewCall,
+  type TaskOverviewCallResult,
+  type ServiceWireOutput,
   type RendererCallResult,
   type WireServiceOperationMap as ServiceOperationMap,
 } from '../shared/protocol.js';
@@ -23,7 +27,7 @@ import {
   type NotificationNavigation,
   type SavePreferenceInput,
 } from '../shared/preferences.js';
-import { APPEARANCE_IPC_CHANNEL, type AppearanceRendererApi, type AppearanceState } from '../shared/appearance.js';
+import { APPEARANCE_IPC_CHANNEL, appearanceFromArguments, decorateRoot, type AppearanceRendererApi, type AppearanceState } from '../shared/appearance.js';
 
 function markServiceInterrupted(): void {
   const mark = (): void => {
@@ -172,6 +176,19 @@ const observeCloseRisk = (): void => {
 if (document.documentElement) observeCloseRisk();
 else window.addEventListener('DOMContentLoaded', observeCloseRisk, { once: true });
 
+// Issue #1769: the appearance this window was created with decorates the root as soon as the parser has made it — before
+// the stylesheet applies and anything is painted — so no window opens in another palette's colours. The appearance event
+// that follows is the authority from then on.
+const openingAppearance = appearanceFromArguments(process.argv);
+if (openingAppearance) {
+  const decorate = (): boolean => {
+    if (!document.documentElement) return false;
+    decorateRoot(document.documentElement, openingAppearance);
+    return true;
+  };
+  if (!decorate()) new MutationObserver((_records, observer) => { if (decorate()) observer.disconnect(); }).observe(document, { childList: true });
+}
+
 async function invoke<Result>(channel: string, input?: unknown): Promise<Result> {
   const observedOperation = J02_OBSERVED_CHANNELS.get(channel);
   if (observedOperation && j02ObservationEnabled) {
@@ -217,6 +234,7 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<ServiceOperationMap['getImportStartup']['output']>(IPC_CHANNELS.getImportStartup),
   selectAndStageManuscript: () => invoke<PickerStageResult>(IPC_CHANNELS.selectAndStageManuscript),
   stageDroppedManuscript: (file: File) => invoke<PickerStageResult>(IPC_CHANNELS.selectAndStageManuscript, { droppedPath: webUtils.getPathForFile(file) }),
+  returnImportToEditing: (input: ServiceOperationMap['returnImportToEditing']['input']) => invoke<ServiceOperationMap['returnImportToEditing']['output']>(IPC_CHANNELS.returnImportToEditing, input),
   continueImportDraft: (input: ServiceOperationMap['continueImportDraft']['input']) =>
     invoke<ServiceOperationMap['continueImportDraft']['output']>(IPC_CHANNELS.continueImportDraft, input),
   reselectImportDraft: (input: { draftId: string; expectedDraftVersion: number }) =>
@@ -261,7 +279,7 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
   getBaselineAnalysisRangePlan: (input: Omit<ServiceOperationMap['getBaselineAnalysisRangePlan']['input'], 'bookId'>) => invoke<ServiceOperationMap['getBaselineAnalysisRangePlan']['output']>(IPC_CHANNELS.getBaselineAnalysisRangePlan, input),
   inspectBaselineAnalysis: (input?: Omit<ServiceOperationMap['inspectBaselineAnalysis']['input'], 'bookId'>) =>
     invoke<ServiceOperationMap['inspectBaselineAnalysis']['output']>(IPC_CHANNELS.inspectBaselineAnalysis, input ?? { revisionId: null }),
-  inspectBookFindings: (input?: { offset: number }) =>
+  inspectBookFindings: (input?: Parameters<RendererApi['inspectBookFindings']>[0]) =>
     invoke<ServiceOperationMap['inspectBookFindings']['output']>(IPC_CHANNELS.inspectBookFindings, input ?? { offset: 0 }),
   inspectParagraphAnalysis: (input: Omit<ServiceOperationMap['inspectParagraphAnalysis']['input'], 'bookId'>) =>
     invoke<ServiceOperationMap['inspectParagraphAnalysis']['output']>(IPC_CHANNELS.inspectParagraphAnalysis, input),
@@ -329,6 +347,22 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<ServiceOperationMap['revokeBackgroundAnalysisEnrollment']['output']>(IPC_CHANNELS.revokeBackgroundAnalysisEnrollment, input),
   holdBackgroundAnalysisEnrollment: (input: Omit<ServiceOperationMap['holdBackgroundAnalysisEnrollment']['input'], 'bookId'>) =>
     invoke<ServiceOperationMap['holdBackgroundAnalysisEnrollment']['output']>(IPC_CHANNELS.holdBackgroundAnalysisEnrollment, input),
+  inspectStandardTables: (input: Parameters<RendererApi['inspectStandardTables']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['inspectStandardTables']>>>(IPC_CHANNELS.inspectStandardTables, input),
+  inspectStandardTable: (input: Parameters<RendererApi['inspectStandardTable']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['inspectStandardTable']>>>(IPC_CHANNELS.inspectStandardTable, input),
+  previewStandardTableImport: (input: Parameters<RendererApi['previewStandardTableImport']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['previewStandardTableImport']>>>(IPC_CHANNELS.previewStandardTableImport, input),
+  commitStandardTableImport: (input: Parameters<RendererApi['commitStandardTableImport']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['commitStandardTableImport']>>>(IPC_CHANNELS.commitStandardTableImport, input),
+  saveStandardTable: (input: Parameters<RendererApi['saveStandardTable']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['saveStandardTable']>>>(IPC_CHANNELS.saveStandardTable, input),
+  setStandardTableEnabled: (input: Parameters<RendererApi['setStandardTableEnabled']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['setStandardTableEnabled']>>>(IPC_CHANNELS.setStandardTableEnabled, input),
+  deleteStandardTable: (input: Parameters<RendererApi['deleteStandardTable']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['deleteStandardTable']>>>(IPC_CHANNELS.deleteStandardTable, input),
+  restorePreinstalledStandardTables: (input: Parameters<RendererApi['restorePreinstalledStandardTables']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['restorePreinstalledStandardTables']>>>(IPC_CHANNELS.restorePreinstalledStandardTables, input),
   inspectReviewGuidelines: (input?: ServiceOperationMap['inspectReviewGuidelines']['input']) =>
     invoke<ServiceOperationMap['inspectReviewGuidelines']['output']>(IPC_CHANNELS.inspectReviewGuidelines, input ?? {}),
   previewReviewGuidelineVersion: (input: { documentId: string; previewId?: string; clausePage?: number }) =>
@@ -349,6 +383,7 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
   // 可复用工序 and 开发建议 (Issue #65, S30; ADR 0087).
   inspectCapturedProcedures: () => invoke<ServiceOperationMap['inspectCapturedProcedures']['output']>(IPC_CHANNELS.inspectCapturedProcedures),
   // 外部 Skill and 工序推荐 (Issue #66; ADR 0090): the picker opens in main; nothing here names a path.
+  skillLibrary: ((command) => invoke(IPC_CHANNELS.skillLibrary, command)) as RendererApi['skillLibrary'],
   importSkillPackage: (input?: Parameters<RendererApi['importSkillPackage']>[0]) => invoke<Awaited<ReturnType<RendererApi['importSkillPackage']>>>(IPC_CHANNELS.importSkillPackage, input),
   validateImportedSkill: (input: Parameters<RendererApi['validateImportedSkill']>[0]) => invoke<ServiceOperationMap['validateImportedSkill']['output']>(IPC_CHANNELS.validateImportedSkill, input),
   installImportedSkill: (input: Parameters<RendererApi['installImportedSkill']>[0]) => invoke<ServiceOperationMap['installImportedSkill']['output']>(IPC_CHANNELS.installImportedSkill, input),
@@ -407,8 +442,6 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<ServiceOperationMap['inspectLibraryMaterialSegments']['output']>(IPC_CHANNELS.inspectLibraryMaterialSegments, input),
   searchReferableMaterials: (input: ServiceOperationMap['searchReferableMaterials']['input']) =>
     invoke<ServiceOperationMap['searchReferableMaterials']['output']>(IPC_CHANNELS.searchReferableMaterials, input),
-  buildMaterialVectors: (input: ServiceOperationMap['buildMaterialVectors']['input']) =>
-    invoke<ServiceOperationMap['buildMaterialVectors']['output']>(IPC_CHANNELS.buildMaterialVectors, input),
   queryMaterialVectors: (input: ServiceOperationMap['queryMaterialVectors']['input']) =>
     invoke<ServiceOperationMap['queryMaterialVectors']['output']>(IPC_CHANNELS.queryMaterialVectors, input),
   requestMaterialTranslation: (input: ServiceOperationMap['requestMaterialTranslation']['input']) =>
@@ -425,6 +458,10 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<ServiceOperationMap['inspectFactualVerification']['output']>(IPC_CHANNELS.inspectFactualVerification, input),
   inspectEvidenceWorkspace: (input: Parameters<RendererApi['inspectEvidenceWorkspace']>[0]) =>
     invoke<ServiceOperationMap['inspectEvidenceWorkspace']['output']>(IPC_CHANNELS.inspectEvidenceWorkspace, input),
+  openSourceInBrowser: (input: Parameters<RendererApi['openSourceInBrowser']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['openSourceInBrowser']>>>(IPC_CHANNELS.openSourceInBrowser, input),
+  renderSearchSuggestions: (input: Parameters<RendererApi['renderSearchSuggestions']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['renderSearchSuggestions']>>>(IPC_CHANNELS.renderSearchSuggestions, input),
   recordVerificationReviewDecision: (input: Parameters<RendererApi['recordVerificationReviewDecision']>[0]) =>
     invoke<ServiceOperationMap['recordVerificationReviewDecision']['output']>(IPC_CHANNELS.recordVerificationReviewDecision, input),
   prepareCorrectionProposal: (input: Parameters<RendererApi['prepareCorrectionProposal']>[0]) =>
@@ -488,8 +525,21 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<ServiceOperationMap['generateReviewReport']['output']>(IPC_CHANNELS.generateReviewReport, input),
   generateReviewSynthesis: (input: Omit<ServiceOperationMap['generateReviewSynthesis']['input'], 'bookId'>) =>
     invoke<ServiceOperationMap['generateReviewSynthesis']['output']>(IPC_CHANNELS.generateReviewSynthesis, input),
+  inspectNativeWebSwitch: (input: Omit<ServiceOperationMap['inspectNativeWebSwitch']['input'], 'bookId'>) =>
+    invoke<ServiceOperationMap['inspectNativeWebSwitch']['output']>(IPC_CHANNELS.inspectNativeWebSwitch, input),
+  switchFailedNativeWeb: (input: Omit<ServiceOperationMap['switchFailedNativeWeb']['input'], 'bookId'>) =>
+    invoke<ServiceOperationMap['switchFailedNativeWeb']['output']>(IPC_CHANNELS.switchFailedNativeWeb, input),
   inspectReviewFindingOfMark: (input: InspectReviewFindingOfMarkRendererInput) =>
     invoke<ServiceOperationMap['inspectReviewFindingOfMark']['output']>(IPC_CHANNELS.inspectReviewFindingOfMark, input),
+  // The review card's feedback (#1770 C2): the four finding-dialogue operations as typed; the Book is the window's route.
+  inspectReviewFindingDialogue: (input: ServiceOperationMap['inspectReviewFindingDialogue']['input']) =>
+    invoke<ServiceOperationMap['inspectReviewFindingDialogue']['output']>(FINDING_DIALOGUE_CHANNELS.inspectReviewFindingDialogue, input),
+  followUpReviewFinding: (input: ServiceOperationMap['followUpReviewFinding']['input']) =>
+    invoke<ServiceOperationMap['followUpReviewFinding']['output']>(FINDING_DIALOGUE_CHANNELS.followUpReviewFinding, input),
+  adoptReviewFindingRevision: (input: ServiceOperationMap['adoptReviewFindingRevision']['input']) =>
+    invoke<ServiceOperationMap['adoptReviewFindingRevision']['output']>(FINDING_DIALOGUE_CHANNELS.adoptReviewFindingRevision, input),
+  rememberReviewFindingFeedback: (input: ServiceOperationMap['rememberReviewFindingFeedback']['input']) =>
+    invoke<ServiceOperationMap['rememberReviewFindingFeedback']['output']>(FINDING_DIALOGUE_CHANNELS.rememberReviewFindingFeedback, input),
   listBooks: (input: ServiceOperationMap['listBooks']['input']) =>
     invoke<ServiceOperationMap['listBooks']['output']>(IPC_CHANNELS.listBooks, input),
   updateBookPeople: (input: Parameters<RendererApi['updateBookPeople']>[0]) =>
@@ -545,6 +595,13 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
   createEditorialMemory: (input: ServiceOperationMap['createEditorialMemory']['input']) => invoke<ServiceOperationMap['createEditorialMemory']['output']>(IPC_CHANNELS.createEditorialMemory, input),
   acceptEditorialMemory: (input: ServiceOperationMap['acceptEditorialMemory']['input']) => invoke<ServiceOperationMap['acceptEditorialMemory']['output']>(IPC_CHANNELS.acceptEditorialMemory, input),
   deactivateEditorialMemory: (input: ServiceOperationMap['deactivateEditorialMemory']['input']) => invoke<ServiceOperationMap['deactivateEditorialMemory']['output']>(IPC_CHANNELS.deactivateEditorialMemory, input),
+  reenableReviewPreference: (input: ServiceOperationMap['reenableReviewPreference']['input']) => invoke<ServiceOperationMap['reenableReviewPreference']['output']>(IPC_CHANNELS.reenableReviewPreference, input),
+  deleteReviewPreference: (input: ServiceOperationMap['deleteReviewPreference']['input']) => invoke<ServiceOperationMap['deleteReviewPreference']['output']>(IPC_CHANNELS.deleteReviewPreference, input),
+  inspectLearningQueue: () => invoke<ServiceOperationMap['inspectLearningQueue']['output']>(IPC_CHANNELS.inspectLearningQueue, {}),
+  authorizeBackgroundLearning: (input: ServiceOperationMap['authorizeBackgroundLearning']['input']) => invoke<ServiceOperationMap['authorizeBackgroundLearning']['output']>(IPC_CHANNELS.authorizeBackgroundLearning, input),
+  inspectBackgroundLearningMemory: (input: Parameters<RendererApi['inspectBackgroundLearningMemory']>[0]) => invoke<ServiceOperationMap['inspectBackgroundLearningMemory']['output']>(IPC_CHANNELS.inspectBackgroundLearningMemory, input),
+  inspectBackgroundLearningMemoryHistory: (input: ServiceOperationMap['inspectBackgroundLearningMemoryHistory']['input']) => invoke<ServiceOperationMap['inspectBackgroundLearningMemoryHistory']['output']>(IPC_CHANNELS.inspectBackgroundLearningMemoryHistory, input),
+  changeBackgroundLearningMemory: (input: ServiceOperationMap['changeBackgroundLearningMemory']['input']) => invoke<ServiceOperationMap['changeBackgroundLearningMemory']['output']>(IPC_CHANNELS.changeBackgroundLearningMemory, input),
   inspectHouseReviewPreference: () => invoke<ServiceOperationMap['inspectHouseReviewPreference']['output']>(IPC_CHANNELS.inspectHouseReviewPreference, {}),
   rebuildHouseReviewPreference: () => invoke<ServiceOperationMap['rebuildHouseReviewPreference']['output']>(IPC_CHANNELS.rebuildHouseReviewPreference, {}),
   inspectEditQualitySignals: (input: ServiceOperationMap['inspectEditQualitySignals']['input']) => invoke<ServiceOperationMap['inspectEditQualitySignals']['output']>(IPC_CHANNELS.inspectEditQualitySignals, input),
@@ -613,7 +670,7 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<ServiceOperationMap['rollBackDatabaseReplacement']['output']>(IPC_CHANNELS.rollBackDatabaseReplacement, input),
   prepareDatabaseMerge: (input: Parameters<RendererApi['prepareDatabaseMerge']>[0]) =>
     invoke<ServiceOperationMap['prepareDatabaseMerge']['output']>(IPC_CHANNELS.prepareDatabaseMerge, input),
-  quitApplication: () => invoke<Awaited<ReturnType<RendererApi['quitApplication']>>>(IPC_CHANNELS.quitApplication, {}),
+  quitApplication: (action?: 'rollback-upgrade') => invoke<Awaited<ReturnType<RendererApi['quitApplication']>>>(IPC_CHANNELS.quitApplication, action === 'rollback-upgrade' ? { rollbackUpgrade:true } : {}),
   cancelDatabaseExport: (input: Parameters<RendererApi['cancelDatabaseExport']>[0]) =>
     invoke<ServiceOperationMap['cancelDatabaseExport']['output']>(IPC_CHANNELS.cancelDatabaseExport, input),
   proposeSeriesKnowledge: (input: ServiceOperationMap['proposeSeriesKnowledge']['input']) =>
@@ -666,6 +723,8 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<ServiceOperationMap['regenerateProposalConflictUnit']['output']>(IPC_CHANNELS.regenerateProposalConflictUnit, input),
   getManuscriptRail: (input: ServiceOperationMap['getManuscriptRail']['input']) =>
     invoke<ServiceOperationMap['getManuscriptRail']['output']>(IPC_CHANNELS.getManuscriptRail, input),
+  findPendingMark: (input: ServiceOperationMap['findPendingMark']['input']) =>
+    invoke<ServiceOperationMap['findPendingMark']['output']>(IPC_CHANNELS.findPendingMark, input),
   runEditorClipboardCommand: (input: { command: EditorClipboardCommand }) =>
     invoke<{ state: 'done' }>(IPC_CHANNELS.runEditorClipboardCommand, input),
   recordManuscriptEntryPosition: (input: ServiceOperationMap['recordManuscriptEntryPosition']['input']) =>
@@ -699,6 +758,9 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<ServiceOperationMap['saveMilestone']['output']>(IPC_CHANNELS.saveMilestone, input),
   inspectDeliverables: () =>
     invoke<ServiceOperationMap['inspectDeliverables']['output']>(IPC_CHANNELS.inspectDeliverables),
+  listBookVersions: (input: ServiceOperationMap['listBookVersions']['input']) => invoke<ServiceOperationMap['listBookVersions']['output']>(IPC_CHANNELS.listBookVersions, input),
+  viewBookVersion: (input: ServiceOperationMap['viewBookVersion']['input']) => invoke<ServiceOperationMap['viewBookVersion']['output']>(IPC_CHANNELS.viewBookVersion, input),
+  restoreBookVersion: (input: ServiceOperationMap['restoreBookVersion']['input']) => invoke<ServiceOperationMap['restoreBookVersion']['output']>(IPC_CHANNELS.restoreBookVersion, input),
   designatePublicationVersion: (input: Omit<ServiceOperationMap['designatePublicationVersion']['input'], 'bookId'>) =>
     invoke<ServiceOperationMap['designatePublicationVersion']['output']>(IPC_CHANNELS.designatePublicationVersion, input),
   inspectProductionDocuments: () =>
@@ -805,7 +867,7 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
   prepareGlobalAgentTurn: (input: ServiceOperationMap['prepareGlobalAgentTurn']['input']) => invoke<ServiceOperationMap['prepareGlobalAgentTurn']['output']>(IPC_CHANNELS.prepareGlobalAgentTurn, input),
   inspectGlobalAttention: () =>
     invoke<ServiceOperationMap['inspectGlobalAttention']['output']>(IPC_CHANNELS.inspectGlobalAttention, {}),
-  taskOverviewCall: (input: Parameters<RendererApi['taskOverviewCall']>[0]) => invoke<Awaited<ReturnType<RendererApi['taskOverviewCall']>>>(IPC_CHANNELS.taskOverviewCall, input),
+  taskOverviewCall: <C extends TaskOverviewCall>(input: C) => invoke<ServiceWireOutput<TaskOverviewCallResult<C>>>(IPC_CHANNELS.taskOverviewCall, input),
   controlAllTasks: (input: { action: 'pause' | 'resume' }) => invoke<ServiceOperationMap['controlAllTasks']['output']>(IPC_CHANNELS.controlAllTasks, input),
   inspectTaskOverview: () =>
     invoke<ServiceOperationMap['inspectTaskOverview']['output']>(IPC_CHANNELS.inspectTaskOverview, {}),
@@ -825,6 +887,8 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<ServiceOperationMap['undoManuscript']['output']>(IPC_CHANNELS.undoManuscript, input),
   redoManuscript: (input: ServiceOperationMap['redoManuscript']['input']) =>
     invoke<ServiceOperationMap['redoManuscript']['output']>(IPC_CHANNELS.redoManuscript, input),
+  inspectEditorHistory: (input: ServiceOperationMap['inspectEditorHistory']['input']) =>
+    invoke<ServiceOperationMap['inspectEditorHistory']['output']>(IPC_CHANNELS.inspectEditorHistory, input),
   openBookWorkbench: (input: Parameters<RendererApi['openBookWorkbench']>[0]) => {
     isNonActivatingBookOpen(input);
     return invoke<Awaited<ReturnType<RendererApi['openBookWorkbench']>>>(IPC_CHANNELS.openBookWorkbench, input);
@@ -855,7 +919,7 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     void invoke<AppearanceState>(APPEARANCE_IPC_CHANNEL).then((state) => {
       if (active && generation === initialGeneration) listener(state);
     }).catch(() => {
-      if (active && generation === initialGeneration) listener({ preference: 'system', systemDark: window.matchMedia('(prefers-color-scheme: dark)').matches });
+      if (active && generation === initialGeneration) listener({ preference: 'system', palette: 'default', systemDark: window.matchMedia('(prefers-color-scheme: dark)').matches });
     });
     return () => { active = false; ipcRenderer.removeListener(APPEARANCE_IPC_CHANNEL, changed); };
   },
@@ -869,6 +933,10 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
   selectBothRoleModels: (input: Parameters<RendererApi['selectBothRoleModels']>[0]) => invoke<Awaited<ReturnType<RendererApi['selectBothRoleModels']>>>(IPC_CHANNELS.selectBothRoleModels, input),
   refreshModelServiceModels: (input: Parameters<RendererApi['refreshModelServiceModels']>[0]) => invoke<Awaited<ReturnType<RendererApi['refreshModelServiceModels']>>>(IPC_CHANNELS.refreshModelServiceModels, input),
   selectFastRoleModel: (input: Parameters<RendererApi['selectFastRoleModel']>[0]) => invoke<Awaited<ReturnType<RendererApi['selectFastRoleModel']>>>(IPC_CHANNELS.selectFastRoleModel, input),
+  selectUnderlyingModel: (input: Parameters<RendererApi['selectUnderlyingModel']>[0]) => invoke<Awaited<ReturnType<RendererApi['selectUnderlyingModel']>>>(IPC_CHANNELS.selectUnderlyingModel, input),
+  selectProModel: (input: Parameters<RendererApi['selectProModel']>[0]) => invoke<Awaited<ReturnType<RendererApi['selectProModel']>>>(IPC_CHANNELS.selectProModel, input),
+  selectFlashModel: (input: Parameters<RendererApi['selectFlashModel']>[0]) => invoke<Awaited<ReturnType<RendererApi['selectFlashModel']>>>(IPC_CHANNELS.selectFlashModel, input),
+  clearFlashModel: () => invoke<Awaited<ReturnType<RendererApi['clearFlashModel']>>>(IPC_CHANNELS.clearFlashModel, {}),
   testModelServiceConnection: (input: Parameters<RendererApi['testModelServiceConnection']>[0]) => invoke<Awaited<ReturnType<RendererApi['testModelServiceConnection']>>>(IPC_CHANNELS.testModelServiceConnection, input),
   getModelServiceSettings: () =>
     invoke<Awaited<ReturnType<RendererApi['getModelServiceSettings']>>>(IPC_CHANNELS.getModelServiceSettings),

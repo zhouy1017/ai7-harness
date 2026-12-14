@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { RESEARCH_EVIDENCE_SCHEMA_SQL, RESEARCH_EVIDENCE_TRIGGER_SQL, RESEARCH_EVIDENCE_UNIT_REVISION_SCHEMA_SQL, RESEARCH_EVIDENCE_UNIT_REVISION_TRIGGER_SQL } from './research-evidence-schema.js';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import {
   MAX_RESEARCH_EVIDENCE_PAGE,
@@ -19,6 +18,7 @@ import {
   type ResearchEvidenceTranslation,
   type ResearchEvidenceUnitProjection,
   type ResearchEvidenceUnitState,
+  type ResearchSearchSource,
 } from '../shared/protocol.js';
 import { UUID_PATTERN, canonicalJson, canonicalRecord, isRecord, sha256Hex } from './analysis/canonical.js';
 import {
@@ -54,58 +54,6 @@ export const MAX_RESEARCH_EVIDENCE_UNITS = 64;
 export const MAX_RESEARCH_EVIDENCE_FINDINGS = 400;
 const PROJECTION_SECTION_BYTES = 192 * 1024;
 
-const fold = (sql: string): string => sql.trim().replace(/\s+/gu, ' ');
-
-/**
- * Revision 75's relations, created once on a store below it; a store that has them is checked against their exact text,
- * never rebuilt. A store stamped 75 or later without them is refused.
- */
-export function initializeResearchEvidenceSchema(db: DatabaseSync, version: number): void {
-  const present = Object.keys(RESEARCH_EVIDENCE_SCHEMA_SQL).filter((table) =>
-    db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table) !== undefined);
-  if (present.length > 0) {
-    validateResearchEvidenceSchema(db);
-    return;
-  }
-  requireEvidence(version < 75, 'SCHEMA_INVALID', '外部来源留存表缺失。');
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    for (const sql of Object.values(RESEARCH_EVIDENCE_SCHEMA_SQL)) db.exec(sql);
-    for (const sql of Object.values(RESEARCH_EVIDENCE_TRIGGER_SQL)) db.exec(sql);
-    db.exec('COMMIT');
-  } catch (error) {
-    try { db.exec('ROLLBACK'); } catch (rollbackError) {
-      throw new AggregateError([error, rollbackError], 'Research evidence schema rollback failed.');
-    }
-    throw error;
-  }
-}
-
-/** Every relation and trigger of revision 75 exactly as written, and nothing of it missing. */
-export function validateResearchEvidenceSchema(db: DatabaseSync): void {
-  for (const [name, sql] of [...Object.entries(RESEARCH_EVIDENCE_SCHEMA_SQL), ...Object.entries(RESEARCH_EVIDENCE_TRIGGER_SQL)]) {
-    const row = db.prepare('SELECT sql FROM sqlite_schema WHERE name = ?').get(name) as SqlRow | undefined;
-    requireEvidence(row !== undefined && typeof row.sql === 'string' && fold(row.sql) === fold(sql), 'SCHEMA_INVALID', '外部来源留存表结构不兼容。');
-  }
-}
-
-export function initializeResearchEvidenceUnitRevisionSchema(db: DatabaseSync, version: number): void {
-  const tables = RESEARCH_EVIDENCE_UNIT_REVISION_SCHEMA_SQL;
-  const triggers = RESEARCH_EVIDENCE_UNIT_REVISION_TRIGGER_SQL;
-  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='research_evidence_unit_revisions'").get() === undefined) {
-    requireEvidence(version < 107, 'SCHEMA_INVALID', '外部来源留存修订表缺失。');
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      for (const sql of [...Object.values(tables), ...Object.values(triggers)]) db.exec(sql);
-      db.exec('COMMIT');
-    } catch (error) { db.exec('ROLLBACK'); throw error; }
-  }
-  for (const [name, sql] of [...Object.entries(tables), ...Object.entries(triggers)]) {
-    const row = db.prepare('SELECT sql FROM sqlite_schema WHERE name=?').get(name);
-    requireEvidence(typeof row?.sql === 'string' && fold(row.sql) === fold(sql), 'SCHEMA_INVALID', '外部来源留存修订表结构不兼容。');
-  }
-}
-
 /** One retained citation as the ledger reads it back, its record verified against its digest and its columns. */
 interface StoredEvidence {
   readonly rowid: number;
@@ -115,6 +63,7 @@ interface StoredEvidence {
   readonly unitOrdinal: number;
   readonly findingId: string | null;
   readonly backendId: string | null;
+  readonly searchSource: ResearchSearchSource | null;
   readonly queryClass: ResearchEvidenceQueryClass;
   readonly url: string;
   readonly sourceTitle: string | null;
@@ -159,6 +108,16 @@ export interface RetainedSourceForMaterial {
  * `research_evidence_materials` the 资料库 item 保存为来源材料 made of a retained source. Nothing here sends, publishes or
  * exports anything, and a row grants no Run Source Scope.
  */
+/** The one answer of 在浏览器中打开's read for a retained source this Book does not hold, whether or not it exists elsewhere. */
+export const RESEARCH_EVIDENCE_NOT_IN_BOOK = '这本书里没有这条外部来源留存。';
+
+/** The search a record names. Before the model's own search existed, every search was the one the record's backend names. */
+function recordedSearch(source: unknown, backendId: unknown): ResearchSearchSource | null {
+  if (source === undefined) return backendId === null ? null : 'configured-backend';
+  requireEvidence(source === null || source === 'model-native' || source === 'configured-backend', 'RESEARCH_EVIDENCE_RECORD_INVALID', '外部来源留存记录已损坏。');
+  return source as ResearchSearchSource | null;
+}
+
 export class ResearchEvidenceLedger {
   readonly #db: DatabaseSync;
 
@@ -203,7 +162,7 @@ export class ResearchEvidenceLedger {
     const previousRecord = previous === null ? null : JSON.parse(String(previous.canonical_json)) as Record<string, unknown>;
     const identity = (record: Record<string, unknown>): string => {
       const { schema: _schema, evidenceId: _id, bookId: _book, runRecordId: _run, unitOrdinal: _unit,
-        backendId: _backend, recordedAt: _at, stalenessState: _stale, fallbackFrom: _from, fallbackFailure: _failure, ...content } = record;
+        backendId: _backend, searchSource: _search, recordedAt: _at, stalenessState: _stale, fallbackFrom: _from, fallbackFailure: _failure, ...content } = record;
       return canonicalJson(content);
     };
     const kept = new Map<string, string[]>();
@@ -234,7 +193,7 @@ export class ResearchEvidenceLedger {
       const backendId = source?.backendId ?? input.backendId;
       const record = canonicalRecord({ ...researchEvidenceRecord({
         evidenceId, bookId: input.bookId, runRecordId: input.runRecordId, unitOrdinal: input.unitOrdinal,
-        backendId, stalenessState, recordedAt, evidence,
+        backendId, searchSource: input.unit.searchSource, stalenessState, recordedAt, evidence,
       }), ...(source === undefined ? {} : { fallbackFrom: source.fallbackFrom, fallbackFailure: source.failureClass }) });
       insertEvidence.run(evidenceId, input.bookId, input.runRecordId, input.unitOrdinal, evidence.findingId, backendId, evidence.queryClass,
         evidence.url, evidence.capturedAt, evidence.captureState, evidence.contentSha256, evidence.pageSha256, evidence.snapshotDigest,
@@ -255,7 +214,7 @@ export class ResearchEvidenceLedger {
       schema: RESEARCH_EVIDENCE_UNIT_SCHEMA, runRecordId: input.runRecordId, unitOrdinal: input.unitOrdinal, bookId: input.bookId,
       ...(fallbackLines.length === 0 ? previousRecord?.fallbackFrom === undefined ? {} : { fallbackFrom: previousRecord.fallbackFrom, fallbackFailures: previousRecord.fallbackFailures }
         : { fallbackFrom: fallbackLines[0]!.fallbackFrom, fallbackFailures: [...new Set(fallbackLines.map((line) => line.failureClass))] }),
-      backendId: unitBackendId, state: input.unit.state, searchCalls: input.unit.searchCalls, retentionFetches: input.unit.retentionFetches,
+      backendId: unitBackendId, ...(input.unit.searchSource === undefined ? {} : { searchSource: input.unit.searchSource }), state: input.unit.state, searchCalls: input.unit.searchCalls, retentionFetches: input.unit.retentionFetches,
       failedRetrievals: input.unit.failedRetrievals, findings: input.unit.findings, evidenceIds: ids, recordedAt,
       ...(input.unit.retentionFailure === undefined ? {} : { retentionFailure: input.unit.retentionFailure }),
     });
@@ -321,7 +280,7 @@ export class ResearchEvidenceLedger {
     return {
       rowid: Number(row.rowid), evidenceId: String(row.evidence_id), bookId: String(row.book_id), runRecordId: String(row.run_record_id),
       unitOrdinal: Number(row.unit_ordinal), findingId: row.finding_id === null ? null : String(row.finding_id),
-      backendId: row.backend_id === null ? null : String(row.backend_id), queryClass: String(row.query_class) as ResearchEvidenceQueryClass,
+      backendId: row.backend_id === null ? null : String(row.backend_id), searchSource: recordedSearch(record.searchSource, row.backend_id), queryClass: String(row.query_class) as ResearchEvidenceQueryClass,
       url: String(row.url), sourceTitle: typeof record.sourceTitle === 'string' ? record.sourceTitle : null, capturedAt: String(row.captured_at),
       captureState: String(row.capture_state) as ResearchEvidenceCaptureState,
       contentSha256: row.content_sha256 === null ? null : String(row.content_sha256), pageSha256: row.page_sha256 === null ? null : String(row.page_sha256),
@@ -359,6 +318,19 @@ export class ResearchEvidenceLedger {
       runRecordId: stored.runRecordId, content: this.#content(stored.contentSha256), savedMaterialId: this.#savedMaterial(stored.evidenceId),
       backendId: stored.backendId, fallback: stored.fallback,
     };
+  }
+
+  /**
+   * 在浏览器中打开 (Issue #1641): the address one retained source of this Book was captured from. The row is selected by the Book
+   * and the evidence together, so a source that does not exist and one of another Book answer the same sentence.
+   */
+  recordedAddress(bookId: string, evidenceId: string): string {
+    requireEvidence(UUID_PATTERN.test(evidenceId), 'RESEARCH_EVIDENCE_INVALID', '外部来源标识无效。');
+    const row = this.#present()
+      ? this.#db.prepare('SELECT rowid, * FROM research_evidence WHERE evidence_id = ? AND book_id = ?').get(evidenceId, bookId) as SqlRow | undefined
+      : undefined;
+    requireEvidence(row !== undefined, 'RESEARCH_EVIDENCE_NOT_FOUND', RESEARCH_EVIDENCE_NOT_IN_BOOK);
+    return this.#evidence(row).url;
   }
 
   /** Link the 资料库 item 保存为来源材料 made of a retained source, inside the caller's transaction; once per source. */
@@ -400,7 +372,7 @@ export class ResearchEvidenceLedger {
       const savedMaterialId = this.#savedMaterial(stored.evidenceId);
       return {
         evidenceId: stored.evidenceId, bookId: stored.bookId, runRecordId: stored.runRecordId, unitOrdinal: stored.unitOrdinal,
-        findingId: stored.findingId, backendId: stored.backendId, queryClass: stored.queryClass, url: stored.url, sourceTitle: stored.sourceTitle?.slice(0, 2_000) ?? null,
+        findingId: stored.findingId, backendId: stored.backendId, searchSource: stored.searchSource, queryClass: stored.queryClass, url: stored.url, sourceTitle: stored.sourceTitle?.slice(0, 2_000) ?? null,
         capturedAt: stored.capturedAt, captureState: stored.captureState, captureLabel: RESEARCH_EVIDENCE_CAPTURE_LABELS[stored.captureState],
         contentSha256: stored.contentSha256, pageSha256: stored.pageSha256, snapshotDigest: stored.snapshotDigest, claim: stored.claim,
         alignment: stored.alignment, alignmentLabel: RESEARCH_EVIDENCE_ALIGNMENT_LABELS[stored.alignment], anchors: stored.anchors,
@@ -434,13 +406,13 @@ export class ResearchEvidenceLedger {
       const row = this.#latestUnit(original);
       const json = String(row.canonical_json);
       requireEvidence(sha256Hex(json) === String(row.sha256), 'RESEARCH_EVIDENCE_RECORD_INVALID', '外部来源留存记录已损坏。');
-      const record = JSON.parse(json) as { schema?: unknown; findings?: unknown; retentionFailure?: 'capture-processing' | 'storage' };
+      const record = JSON.parse(json) as { schema?: unknown; findings?: unknown; retentionFailure?: 'capture-processing' | 'storage'; searchSource?: unknown };
       requireEvidence(record.schema === RESEARCH_EVIDENCE_UNIT_SCHEMA && Array.isArray(record.findings), 'RESEARCH_EVIDENCE_RECORD_INVALID', '外部来源留存记录已损坏。');
       const state = String(row.search_state) as ResearchEvidenceUnitState;
       units.push({
         ...(record.retentionFailure === undefined ? {} : { retentionFailure: record.retentionFailure }),
         runRecordId: String(row.run_record_id), unitOrdinal: Number(row.unit_ordinal), backendId: row.backend_id === null ? null : String(row.backend_id),
-        state, label: RESEARCH_EVIDENCE_UNIT_LABELS[state], searchCalls: Number(row.search_calls), retentionFetches: Number(row.retention_fetches),
+        searchSource: recordedSearch(record.searchSource, Number(row.search_calls) > 0 ? row.backend_id : null), state, label: RESEARCH_EVIDENCE_UNIT_LABELS[state], searchCalls: Number(row.search_calls), retentionFetches: Number(row.retention_fetches),
         failedRetrievals: Number(row.failed_retrievals), unsupportedFindings: Number(row.unsupported_findings),
       });
       for (const finding of record.findings as Array<{ findingId: string; blockId: string; quote: string; sources: number }>) {

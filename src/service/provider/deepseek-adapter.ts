@@ -2,30 +2,34 @@ import { editorialMemoryDigest, editorialMemoryPrompt, type EditorialMemorySnaps
 import { CONFIGURED_ROUTE_REASONING, CONFIGURED_MODEL_REASONING } from '../../shared/provider-configuration.generated.js';
 import type { CallId, GenerateOptions, LlmAdapter, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm';
 import { isRecord, sha256Hex } from '../analysis/canonical.js';
-import { validModelServiceModelId, type DiscoveredModel } from '../../shared/protocol/model-service.js';
+import { DISCOVERED_EFFORT_LEVELS, DISCOVERED_THINKING_MODES, validModelServiceModelId,
+  type DiscoveredEffortLevel, type DiscoveredModel, type DiscoveredModelReasoningEvidence } from '../../shared/protocol/model-service.js';
 import { AGENT_WORKSPACE_PROMPT_CONTRACT, AGENT_WORKSPACE_PROMPT_CONTRACT_DIGEST, AGENT_WORKSPACE_RETRIEVAL_PROMPT_CONTRACT, AGENT_WORKSPACE_RETRIEVAL_PROMPT_CONTRACT_DIGEST, DIALOGUE_PROMPT_CONTRACT, DIALOGUE_PROMPT_CONTRACT_DIGEST, DIALOGUE_RETRIEVAL_PROMPT_CONTRACT, DIALOGUE_RETRIEVAL_PROMPT_CONTRACT_DIGEST, parseDialogueMessage } from '../dialogue/contract.js';
 import { GLOBAL_AGENT_PROMPT_CONTRACT, GLOBAL_AGENT_PROMPT_CONTRACT_DIGEST } from '../dialogue/global-agent-session.js';
-import { AI7_FAILURE_CODES, retryBackoffMs, type DshFailureCodes } from './classification.js';
+import { AI7_FAILURE_CODES, isRetrySafeFailure, retryBackoffMs, type DshFailureCodes } from './classification.js';
 import type { CredentialBroker, CredentialSlotBinding } from './credential-broker.js';
 import {
   DEEPSEEK_ROUTE,
   OPENCODE_GO_ROUTE,
+  redeemNativeWebTicket,
   type CredentialSlot,
+  type NativeWebTurn,
   type RemoteExecutionRoute,
   type TransmitTicket,
 } from './egress-gate.js';
-import { anthropicMessagesBody, anthropicMessagesStreamBody, messagesReplayItems, messagesSseEvents } from './family-anthropic-messages.js';
-import { chatCompletionsBody, chatCompletionsStreamBody, chatReplayItems, dialogueSseEvents } from './family-chat-completions.js';
+import { anthropicMessagesBody, anthropicMessagesStreamBody, messagesNativeWeb, messagesReplayItems, messagesSseEvents } from './family-anthropic-messages.js';
+import { chatCompletionsBody, chatCompletionsStreamBody, chatNativeWeb, chatReplayItems, dialogueSseEvents } from './family-chat-completions.js';
 import { providerPreflight, streamingDeclared } from './family-dispositions.js';
 import { DEFAULT_TRANSPORT_SETTINGS, RequestDeadlines, observeRequestActivity } from './request-deadlines.js';
-import { geminiReplayItems, generateContentSseEvents, googleGenerateContentBody, googleGenerateContentUrl } from './family-gemini.js';
-import { openaiResponsesBody, openaiResponsesStreamBody, responsesReplayItems, responsesSseEvents } from './family-openai-responses.js';
+import { geminiReplayItems, generateContentSseEvents, geminiNativeWeb, googleGenerateContentBody, googleGenerateContentUrl } from './family-gemini.js';
+import { openaiResponsesBody, openaiResponsesStreamBody, responsesNativeWeb, responsesReplayItems, responsesSseEvents } from './family-openai-responses.js';
 import {
   DEEPSEEK_V4_PRO_PROFILE,
   type CapabilityEvidence,
   type ProviderModelProfile,
 } from './model-profile.js';
-import { assistantToolCalls, messageText, toolResultOf, type AssembledModelPayload } from './payload.js';
+import { nativeWebDefinitions, nativeWebReading, type NativeWebReading, type NativeWebRequest, type NativeWebWire } from './native-web.js';
+import { assistantToolCalls, familyReplayItems, messageText, toolResultOf, type AssembledModelPayload } from './payload.js';
 import { GENERATED_ROUTE_PROFILES } from './provider-profiles.generated.js';
 import { LOCAL_TOOL_NAMES, LEGACY_LOCAL_TOOL_SCHEMAS, toolSetEqualsPlatformSchemas } from './platform-tools.js';
 import { normalizeModelResponse, type CanonicalModelResult, type ModelUsage, type NormalizeOptions } from './response-normalization.js';
@@ -54,7 +58,8 @@ export { streamingDeclared } from './family-dispositions.js';
  * transport is touched. This module keeps the one loop: preflight, assembly, the ticket, the broker's
  * release, the transport, classification and the canonical result, the same for every family.
  *
- * No route exposes provider-native tools. The adapter assembles a deterministic request from the
+ * The provider's own web tools (`native-web.ts`, ADR 0110) travel only when the caller names them and the gate's own ticket
+ * was issued for exactly them and this payload; every other request exposes none. The adapter assembles a deterministic request from the
  * frozen prompt contract, records the request digest, and transmits only after a `transmit-remote`
  * decision the gate issued for the same binding. The credential enters only the one header the route's
  * declared form names, inside the broker's release callback; the assembled request and its digest
@@ -97,6 +102,8 @@ export interface ProviderRouteProfile {
    * declaring `null` refuses to assemble rather than inventing a number.
    */
   readonly maxOutputTokens: number | null;
+  /** Explicit cap of a bounded structured task. Omitted on retained request shapes. */
+  readonly taskOutputTokenLimit?: number;
   readonly statelessReasoning?: boolean;
   readonly reasoning?: { readonly control: string; readonly efforts: readonly string[]; readonly source: string; readonly readOn: string };
   /**
@@ -145,6 +152,8 @@ export interface DeepSeekRequestAssembly {
 }
 
 export interface ProviderRequestContext {
+  /** The provider's own web tools of this request (ADR 0110); absent for every request that carries none. */
+  readonly nativeWeb?: NativeWebRequest | null;
   readonly editorialMemory?: EditorialMemorySnapshot;
   readonly attribution: Readonly<Record<string, string>>;
   readonly promptContractDigest: string;
@@ -160,22 +169,25 @@ export interface ProviderRequestContext {
  * endpoint a row in the profile table rather than a branch above the provider layer. Each family
  * refuses what it does not implement; the `default` still stands, because a profile is data.
  */
-function providerRequestBody(profile: ProviderRouteProfile, model: ProviderModelProfile, payload: AssembledModelPayload, stream: boolean): string {
+function providerRequestBody(profile: ProviderRouteProfile, model: ProviderModelProfile, payload: AssembledModelPayload, stream: boolean, nativeWeb: NativeWebRequest | null): string {
+  const native = nativeWebDefinitions(model, payload, nativeWeb);
+  // Only the frozen dialogue contracts stream, and none of them may use the web.
+  if (stream && native.length > 0) throw new Error('PROVIDER_NATIVE_WEB_STREAM_UNSUPPORTED');
   switch (model.capabilities.requestShape) {
     case 'openai-chat-completions': {
-      const body = chatCompletionsBody(model, payload);
+      const body = chatCompletionsBody(model, payload, profile.taskOutputTokenLimit, native);
       return stream ? chatCompletionsStreamBody(body) : body;
     }
     case 'anthropic-messages': {
-      const body = anthropicMessagesBody(profile, model, payload);
+      const body = anthropicMessagesBody(profile, model, payload, native);
       return stream ? anthropicMessagesStreamBody(body) : body;
     }
     case 'openai-responses': {
-      const body = openaiResponsesBody(profile, model, payload);
+      const body = openaiResponsesBody(profile, model, payload, native);
       return stream ? openaiResponsesStreamBody(body) : body;
     }
     // This family streams by method, not by a body field.
-    case 'google-generate-content': return googleGenerateContentBody(profile, model, payload);
+    case 'google-generate-content': return googleGenerateContentBody(profile, model, payload, native);
     default: throw new Error('PROVIDER_REQUEST_SHAPE_UNSUPPORTED');
   }
 }
@@ -191,12 +203,23 @@ function providerRequestUrl(profile: ProviderRouteProfile, model: ProviderModelP
 }
 
 /** The stream reader of one model's family, aggregating to that family's buffered body. */
-function familyStreamEvents(response: DeepSeekTransportResponse, model: ProviderModelProfile, preserveReasoning = false): AsyncIterable<DialogueStreamEvent> {
+export function familyStreamEvents(response: DeepSeekTransportResponse, model: ProviderModelProfile, preserveReasoning = false): AsyncIterable<DialogueStreamEvent> {
   switch (model.capabilities.requestShape) {
     case 'openai-responses': return responsesSseEvents(response);
     case 'anthropic-messages': return messagesSseEvents(response);
     case 'google-generate-content': return generateContentSseEvents(response);
     default: return dialogueSseEvents(response, model.model, preserveReasoning);
+  }
+}
+
+/** The reader of one family's own web tools, over that family's buffered body. */
+function familyNativeWeb(model: ProviderModelProfile, body: unknown, earlier: ReadonlyArray<Record<string, unknown>>): NativeWebWire {
+  const record = isRecord(body) ? body : {};
+  switch (model.capabilities.requestShape) {
+    case 'openai-responses': return responsesNativeWeb(record);
+    case 'anthropic-messages': return messagesNativeWeb(record, earlier);
+    case 'google-generate-content': return geminiNativeWeb(record);
+    default: return chatNativeWeb(record);
   }
 }
 
@@ -271,7 +294,7 @@ export function assembleProviderRequest(
   const dialogueStream = context.requestShape === 'editorial-dialogue-sse';
   // The address before the payload: a model that cannot be reached has no request to assemble.
   const url = providerRequestUrl(profile, model, dialogueStream);
-  const body = providerRequestBody(profile, model, payload, dialogueStream);
+  const body = providerRequestBody(profile, model, payload, dialogueStream, context.nativeWeb ?? null);
   if (dialogueStream && (!streamingDeclared(model) || !isStreamedDialogue(payload, context))) throw new Error('PROVIDER_DIALOGUE_STREAM_SHAPE_INVALID');
   if (profile.sessionHeader && (context.sessionId === undefined || context.sessionId.length === 0)) {
     throw new Error('PROVIDER_REQUEST_SESSION_ABSENT');
@@ -326,10 +349,63 @@ export function providerModelsEndpoint(profile: ProviderRouteProfile): string {
     : profile.endpoint.replace(/\/(?:chat\/completions|responses|messages)\/?$/u, '/models');
 }
 
+function supportedFlag(value: unknown): boolean | undefined {
+  return isRecord(value) && typeof value.supported === 'boolean' ? value.supported : undefined;
+}
+
+function catalogueReasoningEvidence(profile: ProviderRouteProfile, model: Record<string, unknown>,
+  observedAt: string): DiscoveredModelReasoningEvidence | undefined {
+  const base = { source: 'provider-model-list', observedAt, completeness: 'partial' } as const;
+  if (profile.credentialHeader === 'x-goog-api-key') {
+    return typeof model.thinking === 'boolean' ? { ...base, thinking: { supported: model.thinking } } : undefined;
+  }
+  if (!isRecord(model.capabilities)) return undefined;
+  if (profile.route === OPENCODE_GO_ROUTE) {
+    const reasoning = model.capabilities.reasoning;
+    if (!isRecord(reasoning)) return undefined;
+    const supported = supportedFlag(reasoning);
+    const raw = Array.isArray(reasoning.effort) ? reasoning.effort as unknown[] : undefined;
+    const normalized = raw?.map((level) => typeof level === 'string' ? level.toLowerCase() : level);
+    const levels = normalized === undefined ? undefined : DISCOVERED_EFFORT_LEVELS.filter((level) => normalized.includes(level));
+    const validList = normalized?.every((level) => DISCOVERED_EFFORT_LEVELS.includes(level as DiscoveredEffortLevel)) === true;
+    if (supported === undefined && (!levels?.length && !validList)) return undefined;
+    const complete = supported === false
+      ? reasoning.effort === undefined || validList && levels?.length === 0
+      : validList;
+    return { ...base, completeness: complete ? 'complete' : 'partial', effort: {
+      ...(supported === undefined ? {} : { supported }),
+      ...(levels === undefined ? {} : { levels }),
+    } };
+  }
+  if (profile.credentialHeader !== 'x-api-key') return undefined;
+  const effort = isRecord(model.capabilities.effort) ? model.capabilities.effort : {};
+  const supported = supportedFlag(effort);
+  const knownLevels = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+  const levels = knownLevels.filter((level) => supportedFlag(effort[level]) === true);
+  const unsupportedLevels = knownLevels.filter((level) => supportedFlag(effort[level]) === false);
+  const thinking = isRecord(model.capabilities.thinking) ? model.capabilities.thinking : {};
+  const thinkingSupported = supportedFlag(thinking);
+  const types = isRecord(thinking.types) ? thinking.types : {};
+  const modes = Object.fromEntries(DISCOVERED_THINKING_MODES.flatMap((mode) => {
+    const flag = supportedFlag(types[mode]);
+    return flag === undefined ? [] : [[mode, flag]];
+  }));
+  const hasEffort = supported !== undefined || levels.length > 0 || unsupportedLevels.length > 0;
+  const hasThinking = thinkingSupported !== undefined || Object.keys(modes).length > 0;
+  if (!hasEffort && !hasThinking) return undefined;
+  const knownReport = Object.keys(effort).every((field) => field === 'supported' || knownLevels.some((level) => level === field));
+  const complete = knownReport && (supported === false ? levels.length === 0 : levels.length + unsupportedLevels.length === knownLevels.length);
+  return { ...base, completeness: complete ? 'complete' : 'partial',
+    ...(hasEffort ? { effort: { ...(supported === undefined ? {} : { supported }), levels, unsupportedLevels } } : {}),
+    ...(hasThinking ? { thinking: { ...(thinkingSupported === undefined ? {} : { supported: thinkingSupported }), ...(Object.keys(modes).length === 0 ? {} : { modes }) } } : {}),
+  };
+}
+
 export async function listProviderModels(profile: ProviderRouteProfile, send: typeof fetch, secret: string): Promise<DiscoveredModel[]> {
   const url = new URL(providerModelsEndpoint(profile));
   const result = new Map<string, DiscoveredModel>();
   const signal = AbortSignal.timeout(10_000);
+  const observedAt = new Date().toISOString();
   const pages = new Set<string>();
   for (;;) {
     if (pages.has(url.href)) throw Object.assign(new Error('MODEL_DISCOVERY_INVALID'), { code: 'MODEL_DISCOVERY_INVALID' });
@@ -365,7 +441,9 @@ export async function listProviderModels(profile: ProviderRouteProfile, send: ty
       const id = google && typeof model.name === 'string' ? model.name.replace(/^models\//u, '') : model.id;
       if (typeof id !== 'string' || !validModelServiceModelId(id)) continue;
       const label = model.displayName ?? model.display_name ?? id;
-      result.set(id, { modelId: id, modelLabel: typeof label === 'string' && label.trim().length > 0 ? label.trim().slice(0, 200) : id });
+      const reasoningEvidence = catalogueReasoningEvidence(profile, model, observedAt);
+      result.set(id, { modelId: id, modelLabel: typeof label === 'string' && label.trim().length > 0 ? label.trim().slice(0, 200) : id,
+        ...(reasoningEvidence === undefined ? {} : { reasoningEvidence }) });
     }
     if (google && typeof body.nextPageToken === 'string' && body.nextPageToken.length > 0) url.searchParams.set('pageToken', body.nextPageToken);
     else if (profile.credentialHeader === 'x-api-key' && body.has_more === true && typeof body.last_id === 'string') url.searchParams.set('after_id', body.last_id);
@@ -438,6 +516,11 @@ export function parseProviderResponse(
   if (status >= 500) return { kind: 'failure', code: AI7_FAILURE_CODES.PROVIDER_ERROR, message: '模型服务返回服务端错误。', status };
   if (status < 200 || status >= 300) return { kind: 'failure', code: AI7_FAILURE_CODES.INVALID_RESPONSE, message: '模型服务返回了无法分类的状态。', status };
   const normalized = normalizeModelResponse(model, body, options);
+  if (options.nativeWeb === true && isRecord(body) && isRecord(body.error) && (normalized.kind === 'malformed' || normalized.kind === 'empty-answer')) {
+    // A generation that breaks off while the provider searches is an HTTP 200 whose body is an error and the billed usage.
+    const spent = normalizeModelResponse(model, { content: [], output: [], choices: [{ message: { content: '' } }], candidates: [{}], ...body }, options);
+    return { kind: 'failure', code: AI7_FAILURE_CODES.PROVIDER_ERROR, message: '模型服务未能完成本次回答。', status, usage: 'usage' in spent ? spent.usage ?? null : null };
+  }
   if (model.route === 'openai-platform' && model.capabilities.requestShape === 'openai-responses' && isRecord(body)) {
     // A malformed output may still report billed usage. Reuse the existing usage reader without retaining its body.
     const usageOnly = normalized.kind === 'malformed' ? normalizeModelResponse(model, { ...body, output: [] }, options) : normalized;
@@ -480,6 +563,9 @@ export function classifyTransportError(error: unknown, sent = false, request?: o
   }
   return { code: AI7_FAILURE_CODES.TRANSPORT_FAILED, message: '模型服务传输失败。' };
 }
+
+/** The turn's finish code when the provider paused its own search and the turn was not continued to its end. Never retry-safe. */
+export const NATIVE_WEB_TURN_PAUSED = 'AI7_NATIVE_WEB_TURN_PAUSED' as const;
 
 export interface TransmitTicketSource {
   /** Take the single-use `transmit-remote` ticket the gate issued for this exact step, or `null`. */
@@ -534,8 +620,10 @@ export interface DeepSeekAdapterDependencies extends Pick<import('../../shared/r
   readonly transport?: DeepSeekTransport;
   /** Recheck the consumer/source generation inside the broker callback, before transport admission. */
   readonly beforeSend?: () => void;
+  /** Observe the buffered response's own model identity during an explicit connection probe. */
+  readonly onProbeModel?: (model: string | undefined, family: ProviderModelProfile['capabilities']['requestShape']) => void;
   /** Exact-call observation from inside the adapter, before any native sender was entered. */
-  readonly onRequestNotSent?: () => void;
+  readonly onRequestNotSent?: (error?: unknown) => void;
   /** The route this adapter serves; the unchanged production route when absent. */
   readonly profile?: ProviderRouteProfile;
   /** The model this adapter speaks to; the production model when absent. Must belong to the bound route. */
@@ -543,8 +631,39 @@ export interface DeepSeekAdapterDependencies extends Pick<import('../../shared/r
   /** The technical Session id of the turn in flight; required by a profile that sends the Session header. */
   readonly sessionId?: (request: GenerateOptions) => string;
   readonly requestShape?: 'editorial-dialogue-sse';
+  /** The native web tools the frozen plan gives this exact request (ADR 0110); `null` or absent for a request without any. */
+  readonly nativeWeb?: (request: GenerateOptions) => NativeWebRequest | null;
+  /**
+   * Decide the next request of a turn the provider paused (ADR 0110). The owner runs its whole admission again for exactly
+   * this payload — stop, quota, ledger and `evaluateEgress` with the same native tools — and makes the new ticket available
+   * to `tickets`. `false`, or no such owner, leaves the turn unfinished under `NATIVE_WEB_TURN_PAUSED`.
+   */
+  readonly continueNativeWeb?: (payload: AssembledModelPayload) => boolean | Promise<boolean>;
+  /** The one retry of a native ability that failed inside an answered turn (ADR 0110 §3). Absent, an answer stands as it came. */
+  readonly retryNativeWeb?: NativeWebRetry;
   /** The execution owner's pause/cancel signal; combined with the harness signal and request deadline. */
   readonly signal?: AbortSignal;
+}
+
+/**
+ * The owner of a failed native ability's one retry. The answer that reported the failure is finished work: it is kept until the
+ * retry has brought something better, so a retry that fails as well costs the turn nothing it already had.
+ */
+export interface NativeWebRetry {
+  /** The payload of the retry for which a ticket is ready, or `null` when nothing failed, nothing is left to retry, or nothing may be sent. */
+  readonly next: (payload: AssembledModelPayload) => AssembledModelPayload | null;
+  /** The same for a request the provider refused whole, in a way that is safe to send again: its tools brought nothing at all. */
+  readonly afterRefusal: (payload: AssembledModelPayload) => AssembledModelPayload | null;
+  /** The retry is back: whether its answer takes the place of the kept one. */
+  readonly replaces: (answered: boolean) => boolean;
+}
+
+/** Two requests of one turn, added field by field; `null` only when neither reported any usage. */
+function addUsage(left: ModelUsage | null, right: ModelUsage | null): ModelUsage | null {
+  if (left === null || right === null) return left ?? right;
+  const sum: Record<string, number> = {};
+  for (const [key, value] of [...Object.entries(left), ...Object.entries(right)] as Array<[string, number]>) sum[key] = (sum[key] ?? 0) + value;
+  return sum as unknown as ModelUsage;
 }
 
 /** A replayed outcome as this turn incurred it: the same answer, and no usage spent sending it. */
@@ -561,13 +680,24 @@ export class DeepSeekOpenAiCompatibleAdapter implements LlmAdapter {
   #transmissions = 0;
   #lastResult: CanonicalModelResult | null = null;
   #lastUsage: ModelUsage | null = null;
+  #lastNativeWeb: NativeWebReading | null = null;
   #lastRetryDelayMs: number | null = null;
   #lastRequestNotSent = false;
+  /** The payload that continues the turn the last request left paused. */
+  #continuation: AssembledModelPayload | null = null;
 
+  /** What the turn in flight used, every continued request of it included. `lastCanonicalResult` carries its last request's alone. */
   get lastUsage(): ModelUsage | null { return this.#lastUsage; }
   get lastRetryDelayMs(): number | null { return this.#lastRetryDelayMs; }
   /** Transport-local observation for the exact last request; server responses never set it. */
   get lastRequestNotSent(): boolean { return this.#lastRequestNotSent; }
+
+  /**
+   * What the provider's own web tools did in the turn in flight, beside the answer and cleared with it. `null` for a request
+   * that carried none and for a turn that brought no readable response. After a continued turn it covers the whole turn, except
+   * `usage`, which counts the last response's own calls.
+   */
+  get lastNativeWeb(): NativeWebReading | null { return this.#lastNativeWeb; }
 
   constructor(deps: DeepSeekAdapterDependencies) {
     this.#deps = deps;
@@ -633,7 +763,54 @@ export class DeepSeekOpenAiCompatibleAdapter implements LlmAdapter {
       ...(efforts.length === 0 ? {} : { reasoning: { efforts: efforts.map((id) => ({ id: id as NonNullable<GenerateOptions['reasoningEffort']>, name: id })) } }) });
   }
 
+  /**
+   * One turn. A request without the provider's own web tools is one request, streamed as it arrives. With them, a turn the
+   * provider pauses is continued only as often as `continueNativeWeb` obtains a decision, and an answer whose own search or
+   * reading failed is asked for once more when `retryNativeWeb` obtains one. The turn reaches the caller once, whole.
+   */
   async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    const nativeWeb = this.#deps.nativeWeb?.(options) ?? null;
+    if (nativeWeb === null) { yield* this.#request(options, null); return; }
+    let request = options;
+    let earlier: ModelUsage | null = null;
+    let kept: { readonly chunks: StreamChunk[]; readonly result: CanonicalModelResult | null; readonly reading: NativeWebReading | null } | null = null;
+    for (;;) {
+      let chunks: StreamChunk[] = [];
+      for await (const chunk of this.#request(request, nativeWeb)) chunks.push(chunk);
+      const usage: ModelUsage | null = this.#lastUsage = addUsage(earlier, this.#lastUsage);
+      const next = this.#continuation;
+      if (next !== null && options.signal?.aborted !== true && this.#deps.signal?.aborted !== true && await this.#deps.continueNativeWeb?.(next) === true) {
+        earlier = usage;
+        request = next as unknown as GenerateOptions;
+        continue;
+      }
+      const retry = this.#deps.retryNativeWeb;
+      const whole = (kind: 'answer' | 'tool-calls'): boolean => this.#lastResult?.kind === kind && !('truncated' in this.#lastResult && this.#lastResult.truncated === true);
+      if (kept !== null) {
+        if (!retry!.replaces(whole('answer') || whole('tool-calls'))) ({ chunks, result: this.#lastResult, reading: this.#lastNativeWeb } = kept);
+        kept = null;
+      }
+      // An answer that asks for a function goes on by itself: the next request of its loop still carries the native tools.
+      const end = chunks.at(-1);
+      const refused = !this.#lastRequestNotSent && end?.type === 'finish' && end.reason.kind === 'error' && isRetrySafeFailure(end.reason.failure);
+      const again = retry === undefined ? null : whole('answer') ? retry.next(options) : refused ? retry.afterRefusal(options) : null;
+      if (again !== null) {
+        kept = { chunks, result: this.#lastResult, reading: this.#lastNativeWeb };
+        earlier = usage;
+        request = again as unknown as GenerateOptions;
+        continue;
+      }
+      if (request === options) { yield* chunks; return; }
+      // An earlier request of this turn was sent, so the turn is never reported as unsent and its usage is never dropped.
+      this.#lastRequestNotSent = false;
+      yield* chunks.filter((chunk) => chunk.type !== 'usage' && chunk.type !== 'finish');
+      if (usage !== null) yield { type: 'usage', usage: { ...usage } };
+      yield* chunks.filter((chunk) => chunk.type === 'finish');
+      return;
+    }
+  }
+
+  async *#request(options: GenerateOptions, nativeWeb: NativeWebRequest | null): AsyncIterable<StreamChunk> {
     const fail = (code: string, message: string, status?: number): StreamChunk => ({
       type: 'finish',
       reason: { kind: code === AI7_FAILURE_CODES.INTERRUPTED ? 'aborted' : 'error', failure: { code, message, ...(status === undefined ? {} : { status }) } },
@@ -643,14 +820,16 @@ export class DeepSeekOpenAiCompatibleAdapter implements LlmAdapter {
     this.#lastResult = null;
     this.#lastRequestNotSent = false;
     this.#lastUsage = null;
+    this.#lastNativeWeb = null;
     this.#lastRetryDelayMs = null;
+    this.#continuation = null;
     if (options.provider !== this.#profile.route || options.model !== this.#modelProfile.model) {
       this.#deps.onRequestNotSent?.();
       yield fail(AI7_FAILURE_CODES.INVALID_RESPONSE, '适配器只服务其绑定路由与模型。');
       return;
     }
     // Preflight: a demand this family or this model is not `supported` for is refused by name and never attempted.
-    const refusal = providerPreflight(this.#modelProfile, { stream: this.#deps.requestShape === 'editorial-dialogue-sse', functionTools: (options.tools ?? []).length > 0 });
+    const refusal = providerPreflight(this.#modelProfile, { stream: this.#deps.requestShape === 'editorial-dialogue-sse', functionTools: (options.tools ?? []).length > 0, nativeWeb: nativeWeb !== null });
     if (refusal !== null) {
       this.#deps.onRequestNotSent?.();
       yield fail(AI7_FAILURE_CODES.INVALID_RESPONSE, refusal.message);
@@ -664,6 +843,7 @@ export class DeepSeekOpenAiCompatibleAdapter implements LlmAdapter {
         ...(this.#deps.editorialMemory === undefined ? {} : { editorialMemory: this.#deps.editorialMemory }),
         ...(this.#deps.sessionId === undefined ? {} : { sessionId: this.#deps.sessionId(options) }),
         ...(this.#deps.requestShape === undefined ? {} : { requestShape: this.#deps.requestShape }),
+        nativeWeb,
       });
     } catch {
       this.#deps.onRequestNotSent?.();
@@ -675,6 +855,12 @@ export class DeepSeekOpenAiCompatibleAdapter implements LlmAdapter {
     if (ticket === null || ticket.bindingDigest !== this.#deps.slotBinding.bindingDigest) {
       this.#deps.onRequestNotSent?.();
       yield fail(AI7_FAILURE_CODES.TRANSMIT_TICKET_ABSENT, '没有本步骤的 transmit-remote 决定；未发送任何内容。');
+      return;
+    }
+    const nativeTurn: NativeWebTurn | null = nativeWeb === null ? null : redeemNativeWebTicket(ticket, options, nativeWeb);
+    if (nativeWeb === null ? ticket.nativeWebDigest !== undefined : nativeTurn === null) {
+      this.#deps.onRequestNotSent?.();
+      yield fail(AI7_FAILURE_CODES.TRANSMIT_TICKET_ABSENT, '本步骤的 transmit-remote 决定与所带的模型自带联网工具不一致；未发送任何内容。');
       return;
     }
     let outcome: ProviderResponseOutcome;
@@ -749,17 +935,37 @@ export class DeepSeekOpenAiCompatibleAdapter implements LlmAdapter {
       }
       // Tool calls are read only for a request that offered tools (Issue #473); to any other the response reads as before.
       const shape = this.#modelProfile.capabilities.requestShape;
-      const parsed = parseProviderResponse(bodyStatus, body, this.#deps.codes, this.#profile, this.#modelProfile,
+      if (this.#deps.onProbeModel) {
+        const reported = isRecord(body) ? body[shape === 'google-generate-content' ? 'modelVersion' : 'model'] : undefined;
+        this.#deps.onProbeModel(typeof reported === 'string' ? reported : undefined, shape);
+      }
+      // The answer to a continued turn is the whole turn: the paused answers this request sent back, then this response.
+      const earlier = nativeTurn === null || nativeTurn.continued === 0 ? [] : options.messages.slice(-nativeTurn.continued).flatMap((message) => familyReplayItems(message, shape) ?? []);
+      const turnBody = earlier.length > 0 && isRecord(body) && Array.isArray(body.content) ? { ...body, content: [...earlier, ...body.content as unknown[]] } : body;
+      const parsed = parseProviderResponse(bodyStatus, turnBody, this.#deps.codes, this.#profile, this.#modelProfile,
         { toolCallsOffered: (options.tools ?? []).length > 0,
           offeredToolNames: (options.tools ?? []).map((tool) => tool.name),
           ...(shape === 'google-generate-content' ? { callIdSeed: assembly.requestDigest.slice(0, 16) } : {}),
+          ...(nativeWeb === null ? {} : { nativeWeb: true }),
         });
       outcome = response.replayed === true ? withoutIncurredUsage(parsed) : parsed;
+      if (nativeWeb !== null && bodyStatus >= 200 && bodyStatus < 300) {
+        const text = 'text' in outcome ? outcome.text : '';
+        this.#lastNativeWeb = nativeWebReading({ wire: familyNativeWeb(this.#modelProfile, body, earlier), request: nativeWeb, model: this.#modelProfile,
+          requestDigest: assembly.requestDigest, answerText: text, replayed: response.replayed === true });
+        // A paused turn is unfinished, whatever it has written so far. Continuing it is another request with its own ticket.
+        const { turn, continuation } = this.#lastNativeWeb;
+        if (turn === 'paused') {
+          const usage = 'usage' in outcome ? outcome.usage ?? null : null;
+          outcome = { kind: 'partial', text, code: NATIVE_WEB_TURN_PAUSED, message: '模型仍在联网查找，本回合尚未完成。', usage, status: response.status };
+          if (nativeTurn !== null && continuation !== null) this.#continuation = nativeTurn.pause(continuation, usage);
+        }
+      }
       if ((options.tools ?? []).length > 0 && (parsed.kind === 'tool-calls' || parsed.kind === 'answer' || parsed.kind === 'empty-answer')) {
         const ids = new Set(parsed.kind === 'tool-calls' ? parsed.calls.map((call) => call.id) : []);
-        const items = shape === 'openai-chat-completions' ? chatReplayItems(body, ids)
-          : shape === 'openai-responses' ? responsesReplayItems(body, ids)
-            : shape === 'anthropic-messages' ? messagesReplayItems(body, ids) : geminiReplayItems(body, ids, assembly.requestDigest.slice(0, 16));
+        const items = shape === 'openai-chat-completions' ? chatReplayItems(turnBody, ids)
+          : shape === 'openai-responses' ? responsesReplayItems(turnBody, ids)
+            : shape === 'anthropic-messages' ? messagesReplayItems(turnBody, ids) : geminiReplayItems(turnBody, ids, assembly.requestDigest.slice(0, 16));
         if (items !== null) replayState = { family: shape, items };
       }
       if ((outcome.kind === 'failure' || outcome.kind === 'malformed') && streamed.length > 0) {
@@ -773,7 +979,7 @@ export class DeepSeekOpenAiCompatibleAdapter implements LlmAdapter {
       }
     } catch (error) {
       this.#lastRequestNotSent = !sent || error instanceof Error && MODEL_REQUEST_NO_SEND.get(error)?.request === transportRequest;
-      if (this.#lastRequestNotSent) this.#deps.onRequestNotSent?.();
+      if (this.#lastRequestNotSent) this.#deps.onRequestNotSent?.(error);
       const classified = error instanceof Error && error.message === 'AI7_OUTCOME_UNKNOWN'
         ? { code: AI7_FAILURE_CODES.OUTCOME_UNKNOWN, message: '模型服务已接受请求，但回答没有完整传回。' }
         : classifyTransportError(signal.aborted && !(error instanceof Error && MODEL_REQUEST_NO_SEND.get(error)?.request === transportRequest)
