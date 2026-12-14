@@ -25,7 +25,7 @@ Step 1 is four slices with one writer each. They start from the same base and ar
 
 **What stays in force.** The present test, dispatch and release rules govern all work, including the front stage, until #1831 is accepted. Merging new rule text, building a tool, or seeing a green status does not switch them.
 
-**What stays closed.** No product code changes in the front stage, not even for the two known defects. A known bad version may be used as a case that the new checks must refuse. That refusal shows the check works. It does not show the product is fixed. If evidence is missing or a required path cannot run, the stage stays open and product work stays closed.
+**What stays closed.** No product code changes in the front stage, not even for the two known defects. A known bad version may be used as a case that the new checks must refuse. That refusal shows the check works. It does not show the product is fixed. If evidence is missing or a required path cannot run, the stage stays open and product work stays closed. The hosted PR Gate is such a path today: [PROGRESS](../../PROGRESS.md#remaining-risks) records why it cannot start.
 
 ## After #1831 is accepted
 
@@ -33,7 +33,7 @@ Each row starts only when the row above it has met its condition. The rows are d
 
 | Order | Outcome | Depends on | Moves on when |
 | --- | --- | --- | --- |
-| Gate 0 back stage | First the two P0 repairs: text shown as the original is taken from the manuscript, and a Book's explicit exception is not pushed out by house preferences. Then the book brief at the start of work, the first bundled content, and measured baselines for save, undo and daily use | #1831 accepted on `dev` | The two repairs fail before and pass after, through the real entry points and the exported file; the brief can be read back from a run; the old version's baselines are repeatable |
+| Gate 0 back stage | First the P0 repair: text shown as the original is taken from the manuscript. In the same batch, the ordering regression: a Book's explicit exception is not pushed out by house preferences. Then the book brief at the start of work, the first bundled content, and measured baselines for save, undo and daily use | #1831 accepted on `dev` | The two repairs fail before and pass after, through the real entry points and the exported file; the brief can be read back from a run; the old version's baselines are repeatable |
 | Wave A · whole-book review and light correction | One full review of a new manuscript, read by scan and by chapter, into one record of findings and decisions. Corrections beside the text, and batch handling of mechanical items | The back stage, and the amendment of [ADR 0095](../adr/0095-make-procedures-the-central-object-govern-concurrent-execution-and-use-dsh-as-the-complex-task-harness.md) for the second reading track written before its code | An editor can produce one usable outline for the author; gaps in coverage are shown; nothing internal leaks; no important finding is lost to quieter output |
 | Wave B · the returned manuscript | Carry decisions to the next draft, notice a changed premise far from the passage, take in Word replies and settled compromises, and refresh an outline without losing hand edits | Wave A's findings, decisions and deliverables having versions | A two-round comparison with real editors shows less total work, and earlier agreements and hand edits survive |
 | Wave C · across Books | Stable identity of authors and editors, rule precedence, learning from rework, comparison across deliverables, and long-manuscript performance | Wave B | Same-name and cross-Book counterexamples are refused, withdrawal works, and long histories stay correct |
@@ -69,7 +69,7 @@ Not done in these rounds, although planned in them:
 
 - **R5 batch E**, the developer-live session, did not run. The recordings, the proof of the Responses route, the first real answers of the underlying Flash tasks and the two remaining SampleBook measurements are still owed and need their own authorization ([#1829](https://github.com/zhouy1017/ai7-harness/issues/1829) prepares them offline).
 - **The service-test target** was not met ([#1621](https://github.com/zhouy1017/ai7-harness/issues/1621)).
-- **The hosted Gate** gave no conclusion for the final candidate. The Owner allowed that one merge; the exception has ended.
+- **The hosted PR Gate** gave no conclusion for the final candidate, because GitHub restricts its `pull_request_target` trigger on public repositories by default. The Owner allowed that one merge; the exception has ended.
 - **The human test and the real-editor evaluation** have no recorded conclusion.
 
 The slice names below stay because ADRs and Issues use them. PR #1754 records how each item ended, including the partial ones.
