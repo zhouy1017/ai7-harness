@@ -17,7 +17,10 @@ function scene({ covered = false, moveOnPress = false, neverSettles = false, mov
   const left = () => moveOnPress && pressed || moveOnHover && hovered ? 900 : neverSettles ? 640 + frame * 5 : [640, 650, 700, 770][Math.min(frame, 3)]!;
   const node = { tagName: 'SUMMARY', id: 'summary-toggle', className: 'summary', getAttributeNames: () => ['data-toggle'], scrollIntoView() {}, getBoundingClientRect: () => ({ left: left(), top: 300, right: left() + 110, bottom: 334, width: 110, height: 34 }), contains: (other: unknown) => other === node };
   const blocker = { tagName: 'DIV', id: 'sticky-bar', className: 'sticky overlay', getAttributeNames: () => ['data-overlay'], get textContent(): never { throw new Error('Text must never be read'); }, getAttribute(): never { throw new Error('Attribute values must never be read'); } };
-  const document = { querySelector: () => node, elementFromPoint: (x: number) => covered ? blocker : x >= left() && x <= left() + 110 ? node : null };
+  const document = {
+    scrollingElement: { getBoundingClientRect: () => ({}), clientWidth: 1280, clientHeight: 800 },
+    querySelector: (): typeof node | null => node, elementFromPoint: (x: number) => covered ? blocker : x >= left() && x <= left() + 110 ? node : null,
+  };
   const renderer: Renderer = {
     evaluate: async expression => await Function('document', 'requestAnimationFrame', 'innerWidth', 'innerHeight', `return (${expression})`)(document, (callback: () => void) => queueMicrotask(() => { frame++; callback(); }), 1280, 800),
     send: async (_method, input) => { events.push({ type: input.type, frame, x: input.x }); if (input.type === 'mousePressed') pressed = true; if (input.type === 'mouseMoved') hovered = true; },
@@ -26,7 +29,7 @@ function scene({ covered = false, moveOnPress = false, neverSettles = false, mov
     for (let attempt = 0; attempt < 10; attempt++) if (await target.evaluate(expression)) return;
     throw new Error(name);
   };
-  return { renderer, waitFor, events, blocker, node };
+  return { renderer, waitFor, events, blocker, node, document };
 }
 
 it('waits for a moving target to settle across animation frames before pressing (#1490)', async () => {
@@ -75,6 +78,122 @@ it('rests the pointer on a target the page moves before the press, follows it, a
   expect(target.events.map(event => event.type)).toEqual(['mouseMoved', 'mouseMoved', 'mousePressed', 'mouseReleased']);
   expect(target.events.slice(1).every(event => event.x === 955)).toBe(true);
 });
+
+const { pressReviewControl, launchReviewFromSheet } = await import(pathToFileURL(resolve('e2e/launch-review-sheet.mjs')).href);
+const controller = await import(pathToFileURL(resolve('e2e/controller.mjs')).href);
+const viewPlan = '.review-run-heading > [data-review-action="view-plan"]';
+const planName = 'review-sheet-view-plan';
+
+function pressPlan(target: ReturnType<typeof scene>, waitFor = target.waitFor, name = planName) {
+  return pressReviewControl(target.renderer, waitFor, viewPlan, name, null, { wheel: true, rest: true });
+}
+
+function collectedCheck(error: unknown) {
+  const location = 'sample1-import-completed';
+  const stderr = controller.formatJourneyCheckLine('J-04', location, error) ?? '';
+  return controller.collectJourneyCheck({ stderr }, 'J-04', { location, errorClass: 'journey-failure' });
+}
+
+it.each(['opens', 'times out'])('presses and releases once when the run plan %s (#1844)', async outcome => {
+  const target = scene();
+  const { evaluate } = target.renderer;
+  target.renderer.evaluate = async expression => {
+    if (expression.includes('review-sheet-problem')) return '';
+    if (expression.includes('inspectReviewWorkspace')) return 'synthetic-run';
+    if (expression.includes('taskPlanState')) return false;
+    return evaluate(expression);
+  };
+  const boxes = vi.spyOn(target.node, 'getBoundingClientRect');
+  const hits = vi.spyOn(target.document, 'elementFromPoint');
+  const reads = vi.spyOn(target.renderer, 'evaluate');
+  const waitFor: WaitFor = async (renderer, expression, name) => {
+    if (name === 'review-sheet-view-plan-in-header') {
+      target.events.length = 0;
+      reads.mockClear();
+      boxes.mockClear();
+      hits.mockClear().mockReturnValueOnce(null); // Reveal by wheel first.
+    } else if (name.startsWith(planName)) await target.waitFor(renderer, expression, name);
+    else if (name === 'review-sheet-run-plan' && outcome === 'times out') throw controller.journeyCheckFailure('J-04', name);
+  };
+  const result = await launchReviewFromSheet(target.renderer, waitFor, { width: 1280, height: 800 }).catch((failure: Error) => failure);
+  if (outcome === 'opens') expect(result).toBe('synthetic-run');
+  else expect(collectedCheck(result)).toBe('review-sheet-run-plan');
+  expect(target.events.map(event => event.type)).toEqual(['mouseWheel', 'mouseMoved', 'mouseMoved', 'mouseMoved', 'mousePressed', 'mouseReleased']);
+  // Thirteen reads through release, then the drawer state only if the plan opened.
+  expect(reads).toHaveBeenCalledTimes(outcome === 'opens' ? 14 : 13);
+  expect(boxes).toHaveBeenCalledTimes(9);
+  expect(hits).toHaveBeenCalledTimes(12);
+});
+
+it.each(['reachable', 'pointer-target'])('retains the original view-plan %s wait and pointer detail (#1844)', async check => {
+  const target = scene();
+  const name = `${planName}-${check}`;
+  const primary = controller.journeyCheckFailure('J-04', name);
+  await expect(pressPlan(target, async (renderer, expression, label) => {
+    if (label === name) throw primary;
+    await target.waitFor(renderer, expression, label);
+  })).rejects.toBe(primary);
+  expect(collectedCheck(primary)).toBe(name);
+  expect(primary.pointerFailure.frames).toHaveLength(4);
+  expect(target.events.every(event => event.type === 'mouseMoved')).toBe(true);
+});
+
+it.each([
+  ['outside', 'miss-after-press-outside'], ['missing', 'miss-after-press-missing'], ['inside', 'miss-after-press-inside'],
+  ['unreadable', 'miss-after-press'], ['foreign result', 'pointer-unknown'],
+])('names only the view-plan miss at press time (%s) even when all four later frames hit (#1844)', async (fault, check) => {
+  const target = scene({ moveOnPress: fault === 'outside' });
+  const { send } = target.renderer;
+  target.renderer.send = async (method, input) => {
+    await send(method, input);
+    if (input.type !== 'mousePressed') return;
+    if (fault === 'missing') vi.spyOn(target.document, 'querySelector').mockReturnValueOnce(null);
+    if (fault === 'inside' || fault === 'unreadable') vi.spyOn(target.document, 'elementFromPoint').mockReturnValueOnce(null);
+    if (fault === 'unreadable') vi.spyOn(target.node, 'getBoundingClientRect').mockImplementationOnce(() => { throw Error('private'); });
+    if (fault === 'foreign result') vi.spyOn(target.renderer, 'evaluate').mockResolvedValueOnce('private-run-id');
+  };
+  const error = await pressPlan(target).catch((failure: Error) => failure);
+  expect(error.message).toBe('review-sheet-view-plan-target-moved-after-press');
+  expect(target.events.map(event => event.type)).toEqual(['mouseMoved', 'mouseMoved', 'mouseMoved', 'mouseMoved', 'mousePressed']);
+  expect(error.pointerFailure.frames.map((frame: { contains: boolean }) => frame.contains)).toEqual([true, true, true, true]);
+  expect(collectedCheck(error)).toBe(`${planName}-${check}`);
+});
+
+it.each([['target-moved-before-press', 0], ['pointer-rest', 20]] as const)(
+  'stops before pressing when view-plan fails at %s (#1844)', async (fault, moves) => {
+    const target = scene();
+    const error = await pressPlan(target, async (renderer, expression, name) => {
+      await target.waitFor(renderer, expression, name);
+      if (name !== `${planName}-pointer-target`) return;
+      const hit = vi.spyOn(target.document, 'elementFromPoint');
+      if (!moves) hit.mockReturnValueOnce(null);
+      else {
+        hit.mockReturnValueOnce(target.node);
+        for (let i = 0; i < moves; i++) hit.mockReturnValueOnce(null).mockReturnValueOnce(target.node);
+      }
+    }).catch((failure: Error) => failure);
+    expect(target.events.map(event => event.type)).toEqual(Array(3 + moves).fill('mouseMoved'));
+    expect(error.message).toBe(`${planName}-${fault}`);
+    expect(collectedCheck(error)).toBe(moves ? 'review-sheet-view-plan-pointer-rest' : 'review-sheet-view-plan-point-lost-before-press');
+  });
+
+it.each(['mouseWheel', 'mouseMoved', 'mousePressed', 'mouseReleased', 'evaluate', 'other control'])(
+  'preserves the original error and stops sending on %s (#1844)', async fault => {
+    const target = scene({ covered: fault === 'mouseWheel' });
+    const primary = new Error('review-sheet-view-plan-pointer-rest\nprivate-run-id');
+    const { send } = target.renderer;
+    target.renderer.send = async (method, input) => {
+      await send(method, input);
+      if (fault === input.type || (fault === 'other control' && input.type === 'mousePressed')) throw primary;
+      if (fault === 'evaluate' && input.type === 'mousePressed') vi.spyOn(target.renderer, 'evaluate').mockRejectedValueOnce(primary);
+    };
+    const unrelated = fault === 'other control';
+    await expect(pressPlan(target, target.waitFor, unrelated ? 'review-first-card-open-drawer' : planName)).rejects.toBe(primary);
+    const events = target.events.map(event => event.type);
+    expect(events).toEqual(fault === 'mouseWheel' || fault === 'mouseMoved' ? [fault] :
+      [...Array(4).fill('mouseMoved'), 'mousePressed', ...(fault === 'mouseReleased' ? ['mouseReleased'] : [])]);
+    expect(collectedCheck(primary)).toBe(unrelated ? null : fault === 'evaluate' ? 'review-sheet-view-plan-pointer-unknown' : 'review-sheet-view-plan-input-send');
+  });
 
 it('makes the J-11 caller await a false asynchronous actionability predicate', async () => {
   const source = readFileSync(new URL('../../e2e/run-j11.mjs', import.meta.url), 'utf8').match(/async function waitFor\(renderer,[\s\S]*?\n\}/u)?.[0];

@@ -51,8 +51,23 @@ export async function capturePointerFailure(renderer, selector, { includeTargetA
   } catch { return { unavailable: true }; }
 }
 
+// One hit test at the pressed point. Only a miss may read the box, before the later diagnostic frames.
+function pressedPointHit(selector, x, y) {
+  const node = document.querySelector(selector);
+  if (!node) return 'missing';
+  if (node.contains(document.elementFromPoint(x, y)) === true) return true;
+  try {
+    const { left, top, right, bottom } = node.getBoundingClientRect();
+    if ([x, y, left, top, right, bottom].every(Number.isFinite)) {
+      return x >= left && x < right && y >= top && y < bottom ? 'inside' : 'outside';
+    }
+  } catch { /* The miss is still established. */ }
+  return false;
+}
+
 /** Real pointer interaction: wait for layout motion, then require a visible, topmost target. */
-export async function pointerClick(renderer, waitFor, selector, name, { rest = false, scroll = true } = {}) {
+export async function pointerClick(renderer, waitFor, selector, name, { rest = false, scroll = true, onFailure } = {}) {
+  let stage = 'unknown';
   try {
     const query = JSON.stringify(selector);
     const reposition = scroll ? "node.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});" : '';
@@ -72,7 +87,10 @@ export async function pointerClick(renderer, waitFor, selector, name, { rest = f
     // bar follows only on the scroll event of the next frame — measured in that instant the panel covers the control (J-11
     // `evaluation-rewrite-run`, 选项 under the open 先看计划 panel). No editor scrolls and presses within one frame.
     const ready = await renderer.evaluate(measure(''));
-    if (ready === null) throw new Error(`${name}-target-moved-before-press`);
+    if (ready === null) {
+      stage = 'before-press';
+      throw new Error(`${name}-target-moved-before-press`);
+    }
     let point = { x: ready.x, y: ready.y };
     if (rest) {
       // As an editor's pointer does, it comes to rest on the control first, following it while the page still moves it; the page
@@ -81,21 +99,37 @@ export async function pointerClick(renderer, waitFor, selector, name, { rest = f
         const before=under();requestAnimationFrame(()=>resolve(before&&under()));}))`;
       let rested = false;
       for (let moves = 0; moves < 20 && !rested; moves += 1) {
+        stage = 'send';
         await renderer.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point, button: 'none', buttons: 0 });
+        stage = 'unknown';
         rested = (await renderer.evaluate(resting(point))) === true;
         if (!rested) {
           const moved = await renderer.evaluate(pointExpression);
           if (moved !== null) point = { x: moved.x, y: moved.y };
         }
       }
-      if (!rested) throw new Error(`${name}-pointer-rest`);
+      if (!rested) {
+        stage = 'rest';
+        throw new Error(`${name}-pointer-rest`);
+      }
     }
+    stage = 'send';
     await renderer.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', buttons: 1, clickCount: 1 });
-    if (!(await renderer.evaluate(`document.querySelector(${query})?.contains(document.elementFromPoint(${point.x},${point.y}))===true`))) throw new Error(`${name}-target-moved-after-press`);
+    stage = 'unknown';
+    const hit = await renderer.evaluate(onFailure
+      ? `(${pressedPointHit.toString()})(${query},${point.x},${point.y})`
+      : `document.querySelector(${query})?.contains(document.elementFromPoint(${point.x},${point.y}))===true`);
+    if (onFailure ? hit !== true : !hit) {
+      if (hit === 'missing' || hit === 'outside' || hit === 'inside') stage = hit;
+      else if (hit === false) stage = 'miss';
+      throw new Error(`${name}-target-moved-after-press`);
+    }
+    stage = 'send';
     await renderer.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', buttons: 0, clickCount: 1 });
   } catch (error) {
     const detail = await capturePointerFailure(renderer, selector);
     if (error && typeof error === 'object') Object.defineProperty(error, 'pointerFailure', { value: detail, configurable: true });
+    onFailure?.(error, stage);
     throw error;
   }
 }

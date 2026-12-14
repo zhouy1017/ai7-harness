@@ -152,10 +152,10 @@ describe('the error a failed check throws', () => {
  * module `c`) at `location`. It runs in its own process: the report closes the process's controller channel and sets its
  * exit code, which a test worker must not do to itself.
  */
-function reported(location: string, error: string): { status: number | null; stderr: string } {
+function reported(location: string, error: string, journey = 'J-07'): { status: number | null; stderr: string } {
   const script = [
     `const c = await import(${JSON.stringify(pathToFileURL(resolve(E2E, 'controller.mjs')).href)});`,
-    `c.reportJourneyFailure('J-07', ${JSON.stringify(location)}, ${error});`,
+    `c.reportJourneyFailure(${JSON.stringify(journey)}, ${JSON.stringify(location)}, ${error});`,
   ].join('\n');
   const env = { ...process.env };
   delete env.AI7_E2E_LOCAL_DEBUG;
@@ -190,6 +190,21 @@ describe('reportJourneyFailure prints the check beside the location line', () =>
 });
 
 describe('the controller reads the check a failed child named', () => {
+  it('reports the view-plan send failure and bounded pointer detail without the original exception text (#1844)', () => {
+    const location = 'sample1-import-completed';
+    const sheet = JSON.stringify(pathToFileURL(resolve(E2E, 'launch-review-sheet.mjs')).href);
+    const child = reported(location, `await (await import(${sheet})).pressReviewControl({
+      evaluate: async () => ({ x: 1, y: 1, unavailable: true, textContent: 'private-text' }),
+      send: async () => { throw new Error('private-event\\nJ-04/${location}/check/private-run-id'); },
+    }, async () => {}, 'button', 'review-sheet-view-plan', null).catch(error => error)`, 'J-04');
+    expect(child.status).toBe(1);
+    expect(child.stderr).not.toContain('private');
+    const result = childResult(child.stderr), failure = controller.classifyJourneyResult(result, 'J-04');
+    expect(failure).toEqual({ location, errorClass: 'journey-failure' });
+    expect(controller.collectJourneyCheck(result, 'J-04', failure)).toBe('review-sheet-view-plan-input-send');
+    expect(controller.collectJourneyPointerFailure(result, 'J-04', failure)).toBe('{"unavailable":true}');
+  });
+
   it('reads it from a real child, and the classification still finds exactly one location line', () => {
     const child = reported(J07_LOCATION, `c.journeyCheckFailure('J-07', 'exclusion-select-3')`);
     expect(child.status).toBe(1);
