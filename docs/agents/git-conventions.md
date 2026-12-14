@@ -4,7 +4,7 @@
 
 ## Branches
 
-Protected `dev` and `main` receive changes through PRs; direct pushes remain prohibited. Use the session-assigned target and slice names; Orca dispatch names are defaults. A slice targets its wave; final development integration targets dev. The [Change Brief](change-brief.md) fixes the bounded outcome and hint paths.
+Protected `dev` and `main` require PRs and prohibit direct pushes in ordinary work. Use the session-assigned target and slice names. Orca dispatch names are defaults. A slice targets its wave and final development integration targets `dev`. The [Change Brief](change-brief.md) fixes the bounded outcome and hint paths. See [Development lines](development-lines.md#promotion-boundary) for the separately authorized history join and stable fast-forward after cutover.
 
 ## Commits
 
@@ -34,7 +34,7 @@ Use truthful tool attribution for agent-authored commits. A Codex session may us
 - [ADR 0058](../adr/0058-remove-actions-usage-observation-from-development-gating.md) excludes Actions usage, billing, balances and estimates from development gating. Read check conclusions needed for validation, not usage views.
 - Existing workflow behavior is a runtime fact, not role authorization. The rulebook's runtime/CI readiness task owns adaptation to wave branches and released final candidates.
 
-Use squash merges so each slice and final integration has a bounded closure record. The PR body carries its outcome and validation. A green check does not grant publication or `main` promotion authority.
+Use squash merges for ordinary slices and final integration. The PR body carries the outcome and validation. A squash cannot produce the required two-parent history join or preserve the tagged SHA during promotion. A green check grants neither publication nor `main` promotion authority.
 
 ## Branch and workspace retirement
 
@@ -44,9 +44,11 @@ Run the scoped [document lifecycle](document-lifecycle.md) sweep at completion. 
 
 ## Tags and releases
 
-Reserved syntax is `vX.Y.Z` and `vX.Y.Z-rc.N`. Under [ADR 0098](../adr/0098-adopt-one-x-y-z-version-across-releases-and-internal-management.md) the tagged version equals root `package.json` at that commit, which the Commander raises in each wave's integration PR (minor per integrated wave, patch for a fix-only integration or hotfix, major for a new generation or Data Version break); `main` is the release line that fast-forwards to each stable tag under the Owner's promotion authority. [ADR 0093](../adr/0093-automate-nightly-packages-and-windows-version-tag-releases.md) supplies the Owner's standing scope for automatic native packaging after the Windows nightly Gate and Windows-only publication of those exact artifacts when a matching version tag exists. Stable tags produce normal releases; RC tags produce prereleases, with unsigned Windows status disclosed in both. The whole macOS platform — Gate job, nightly package and release — is deferred indefinitely under [ADR 0097](../adr/0097-defer-the-macos-platform-indefinitely-and-deliver-windows-only.md); no macOS package is built, and only a new explicit Owner request resumes it. [Versioning](../development/versioning.md) owns identity; [releasing](../development/releasing.md) owns the workflow. Creating/moving tags, signing/notarization, macOS publication and promotion to `main` remain separately scoped actions. No additional hosted Gate is created.
+Reserve `vX.Y.Z` and `vX.Y.Z-rc.N` for the exact root `package.json` version at the tagged commit. [ADR 0098](../adr/0098-adopt-one-x-y-z-version-across-releases-and-internal-management.md) and [Versioning](../development/versioning.md) own increments and identity. [ADR 0093](../adr/0093-automate-nightly-packages-and-windows-version-tag-releases.md) retains automatic Windows packaging after the final full Gate. [Releasing](../development/releasing.md#current-controls) distinguishes existing automation from the accepted [ADR 0112](../adr/0112-verify-both-windows-packages-before-tagging-and-promote-the-published-commit.md) rules pending [Gate 0 cutover](../development/releasing.md#gate-0-cutover).
 
-The Initial v1.0.0 Development Milestone Boundary remains the exact record defined by [ADR 0054](../adr/0054-defer-macos-evidence-until-after-initial-v1-0-0-development-milestone.md); its consolidated platform re-entry is deferred with the macOS platform under [ADR 0097](../adr/0097-defer-the-macos-platform-indefinitely-and-deliver-windows-only.md); ADR 0093's native nightly packaging and Windows publication proceed after the Windows nightly Gate. Earlier PRs receive no retrospective evidence.
+After cutover, require both original packages to pass before any tag. Preflight the stable fast-forward before tagging. Obtain separate exact tag and publication grants. Only the bound creation push may publish. Never reconcile an early tag or select a later batch. Stable versions produce normal Releases and RCs produce prereleases. Disclose unsigned Windows status for both. Only a verified, published stable release can seek a separate [promotion](development-lines.md#stable-promotion) to the same commit. Changing protection, joining histories, moving tags and signing each require their own scope.
+
+The Initial v1.0.0 Development Milestone Boundary remains the exact record defined by [ADR 0054](../adr/0054-defer-macos-evidence-until-after-initial-v1-0-0-development-milestone.md). [ADR 0097](../adr/0097-defer-the-macos-platform-indefinitely-and-deliver-windows-only.md) defers macOS verification, packaging, notarization, publication and re-entry until explicit Owner resumption. Earlier PRs receive no retrospective evidence. No additional hosted Gate is created.
 
 ## Protected material and fixtures
 
