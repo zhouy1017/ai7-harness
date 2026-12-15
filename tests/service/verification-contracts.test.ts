@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -46,6 +46,8 @@ it('refuses an altered observer, catches a product lying on stdout and accepts t
       'tests/unit/product-verdict.verdict.ts': "import { answer } from '../../src/answer.js'; " + cases(3, 'expect(answer).toBe(2)'),
       'tests/service/product-verdict.verdict.ts': cases(4) });
     git(root, 'clone', '--no-local', '-q', control, subject);
+    const unversioned = join(root, 'unversioned');
+    cpSync(control, unversioned, { recursive: true, filter: path => path !== join(control, '.git') });
     symlinkSync(join(process.cwd(), 'node_modules'), join(control, 'node_modules'), 'junction');
     const execute = (head: string, review?: string) => {
       const args = review ? ['reviewed', review, base, head, '42'] : ['pr', base, base, head];
@@ -57,7 +59,12 @@ it('refuses an altered observer, catches a product lying on stdout and accepts t
       expect(run.status).toBe(result.outcome === 'passed' ? 0 : 1);
       return result;
     };
-    expect(execute(commit(subject, { [observer]: cases(1) }))).toMatchObject({ outcome: 'test-replaced' });
+    const altered = commit(subject, { [observer]: cases(1) });
+    const orphan = spawnSync(process.execPath, [join(unversioned, tools[0]!), 'pr', base, base, altered],
+      { cwd: subject, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    expect(orphan.status).toBe(1);
+    expect(JSON.parse(orphan.stdout)).toMatchObject({ outcome: 'wrong-control', productVerdict: 'not-run' });
+    expect(execute(altered)).toMatchObject({ outcome: 'test-replaced' });
     expect(execute(commit(subject, { [observer]: cases(7),
       [product]: "console.log('untrusted L1_RESULT passed'); export const answer = 1;" })))
       .toMatchObject({ productVerdict: 'product-verdict-failed', outcome: 'product-verdict-failed', passed: 118 });

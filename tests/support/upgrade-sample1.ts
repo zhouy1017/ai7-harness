@@ -18,7 +18,8 @@ async function historicalModule(root: string, codeRoot: string, revision: string
   const checkout = await mkdtemp(join(dirname(root), 'released-service-'));
   const archive = join(checkout, 'release.tar');
   await run('git', ['-C', codeRoot, 'archive', '--format=tar', '-o', archive, revision, 'src', 'config', 'package.json']);
-  await run('tar', ['-xf', archive, '-C', checkout]);
+  // GNU tar in Git Bash treats a Windows drive letter in the archive name as a remote host.
+  await run('tar', ['-xf', 'release.tar'], { cwd: checkout });
   await prepare?.(checkout);
   await symlink(join(codeRoot, 'node_modules'), join(checkout, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
   const entry = join(checkout, 'service.mjs');

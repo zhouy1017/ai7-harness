@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { verifyReview } from './reviewed.mjs';
@@ -155,6 +155,54 @@ function readBlob(source, oid) {
   return data;
 }
 
+// The migration tests execute specific historical services. Supply only the Git
+// objects needed by their normal archive commands, without a working repository's
+// configuration, refs, parent history, hooks or alternates.
+const released = '790acbcbde8ca268217b152194f83241d1f13d10';
+const learning = ['2f2d909c916f842afd5ba13f9a72ef9db8e1263a',
+  '7bea0e75d2c5de10484f0b0c0f981c051628b662'];
+const history = new Map([
+  ['upgrade-rehearsal', [released, '3031f87a1b7cf01899ff25e99fba94867d4ad31c']],
+  ['review-synthesis', [released]],
+  ['native-web-runs', [learning[1]]],
+  ['learning-curation', learning],
+  ['ordinary-production', [...learning, 'a5183b239606678d30ff05242b04d973344e6c5b',
+    '985f4e10f4b155605f71a000877cd12fe3c91fcc', '3b18a7512a6010e5f208db8f3396f158d763e71c']],
+  ['in-app-upgrade', [released, 'da44971a048719e18cbaa7f59436f3ea477d8309',
+    '416adb15a9dcf76b2f49e202775597645286c18e', '19d26391cab7393251fea4b8dfeb9c3492569459',
+    '2a49562074529baf25f5073a22d561d6eaecf132', '75b616b3d9979cacebc419c573fa264d73782457']],
+]);
+
+function packObjects(source, root, ids) {
+  const pack = spawnSync('git', ['--no-replace-objects', '--no-optional-locks', '-C', source,
+    'pack-objects', '--quiet', '--threads=1', join(root, '.git', 'objects', 'pack', 'pack')], {
+    cwd: controlRoot, windowsHide: true, input: [...ids].join('\n') + '\n', stdio: ['pipe', 'ignore', 'ignore'],
+  });
+  if (pack.error || pack.status !== 0) throw new Error('git-input');
+}
+
+function copyUpgradeInputs(cwd, root, step) {
+  const revisions = new Set();
+  for (const [suite, ids] of history) {
+    if (step.files?.includes('tests/service/' + suite + '.test.ts')) for (const id of ids) revisions.add(id);
+  }
+  if (!revisions.size) return;
+  git(root, 'init', '--quiet', '--template=');
+  const objects = new Set(revisions);
+  for (const id of revisions) {
+    objects.add(git(controlRoot, 'rev-parse', '--verify', id + '^{tree}').trim());
+    // git archive traverses directory entries even for a path-limited export.
+    for (const oid of git(controlRoot, 'ls-tree', '-rd', '--format=%(objectname)', id).trim().split('\n')) objects.add(oid);
+    const blobs = git(controlRoot, 'ls-tree', '-r', '--format=%(objectname)', id, '--', 'src', 'config', 'package.json', '.gitattributes');
+    for (const oid of blobs.trim().split('\n')) objects.add(oid);
+  }
+  packObjects(controlRoot, root, objects);
+  // The maintenance build reads only the exact source commit as its build identity.
+  const head = git(cwd, 'rev-parse', 'HEAD').trim();
+  packObjects(cwd, root, [head]);
+  git(root, 'update-ref', '--no-deref', 'HEAD', head);
+}
+
 // A fresh tracked copy per step prevents one shard planting inputs for another.
 // The runner, config, reporter and restored dependencies come from the control checkout.
 function runInCopy(cwd, files, step, runStep) {
@@ -165,6 +213,7 @@ function runInCopy(cwd, files, step, runStep) {
       mkdirSync(dirname(dest), { recursive: true });
       writeFileSync(dest, readBlob(join(cwd, path), oid), { flag: 'wx' });
     }
+    copyUpgradeInputs(cwd, root, step);
     symlinkSync(join(controlRoot, 'node_modules'), join(root, 'node_modules'), 'junction');
     const run = runStep(step, root, controlRoot);
     for (const [path, oid] of files) readBlob(join(root, path), oid);
@@ -208,7 +257,9 @@ export async function contractResult(plan, runs) {
 }
 
 function checkControl(control, cwd) {
-  if (cwd === controlRoot || git(controlRoot, 'rev-parse', 'HEAD') !== control + '\n' ||
+  // An isolated test copy lacks its own checkout. Never let Git discover an enclosing repository.
+  if (cwd === controlRoot || !existsSync(join(controlRoot, '.git')) ||
+      git(controlRoot, 'rev-parse', 'HEAD') !== control + '\n' ||
       git(controlRoot, 'status', '--porcelain', '--untracked-files=all')) throw new Error('wrong-control');
 }
 

@@ -61,7 +61,10 @@ const PR_GATE_STEPS = {
     [DOCUMENTATION_STEPS[0]]: inSubject('node ../control/tools/ci/check-prose.mjs'),
     [DOCUMENTATION_STEPS[1]]: inSubject('git --no-pager diff --no-ext-diff --no-textconv --check "$BASE_SHA...$HEAD_SHA" > /dev/null', { BASE_SHA: '${{ needs.route.outputs.base }}', HEAD_SHA: SIDES.HEAD_SHA }),
     'Activate repository-pinned pnpm': forProduct({ ...runs('corepack enable\npnpm --version'), 'working-directory': 'control' }),
-    'Restore the control dependencies': forProduct({ ...runs('pnpm run bootstrap'), 'working-directory': 'control' }),
+    'Restore the control dependencies': forProduct({
+      ...runs('git fetch --quiet --no-tags --no-write-fetch-head --no-recurse-submodules --no-auto-maintenance origin 2f2d909c916f842afd5ba13f9a72ef9db8e1263a && pnpm run bootstrap'),
+      'working-directory': 'control',
+    }),
     'Run the fixed counterexamples and affected fast contracts': forProduct(inSubject(
       `${CANDIDATE} node ../control/${CONTRACT_TOOL} pr "$CONTROL_SHA" "$BASE_SHA" "$HEAD_SHA"`, { ...SIDES, BASE_SHA: '${{ needs.route.outputs.base }}' })),
     'Check supported host and closed inputs': forProduct(inSubject(`${CANDIDATE} pnpm run doctor`)),

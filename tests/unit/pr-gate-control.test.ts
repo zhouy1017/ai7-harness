@@ -628,6 +628,15 @@ describe('the workflow files the control reads', () => {
   };
   const gateFaults = (text: string) => gate.workflowFaults({ ...files, gate: text });
 
+  it('restores the pinned migration source before starting any contract worker', () => {
+    const restore = 'git fetch --quiet --no-tags --no-write-fetch-head --no-recurse-submodules --no-auto-maintenance origin 2f2d909c916f842afd5ba13f9a72ef9db8e1263a && pnpm run bootstrap';
+    for (const workflow of [files.gate, files.full, text('e2e-candidate.yml')]) {
+      expect(workflow.split('        run: ' + restore + '\n')).toHaveLength(2);
+    }
+    expect(gateFaults(inJob('gate', restore, 'pnpm run bootstrap'))).toEqual(['gate-command']);
+    expect(gateFaults(inJob('gate', restore, restore.replace('2f2d909c916f842afd5ba13f9a72ef9db8e1263a', 'dev')))).toEqual(['gate-command']);
+  });
+
   it('refuses a step that keeps its name and does something else', () => {
     expect(gateFaults(files.gate)).toEqual([]);
     for (const command of ['bootstrap', 'doctor', 'check', 'build']) {
