@@ -8,7 +8,7 @@ import { selectTests } from './l1-selection.mjs';
 
 export function steps(plan) {
   const list = [];
-  if (plan.stage !== 'edit') list.push({ id: 'check', files: [] });
+  if (plan.stage !== 'edit' && plan.stage !== 'contracts') list.push({ id: 'check', files: [] });
   if (plan.units.length) list.push({ id: 'unit', files: plan.units });
   plan.shards.forEach((files, i) => list.push({ id: 'service-' + (i + 1), files }));
   return list;
@@ -43,7 +43,7 @@ export function verifyResults(plan, runs) {
 }
 
 // Run the already weighted members directly. Never apply a second --shard to a different input.
-export function runStep({ id, files }, cwd = process.cwd()) {
+export function runStep({ id, files }, cwd = process.cwd(), control) {
   const start = performance.now();
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'ai7-l1-'));
   try {
@@ -52,8 +52,10 @@ export function runStep({ id, files }, cwd = process.cwd()) {
       if (process.env[key]) env[key] = process.env[key];
     }
     const check = id === 'check';
-    const args = check ? ['tools/check.mjs'] : ['node_modules/vitest/vitest.mjs', 'run', '--maxWorkers=3',
-      '--includeTaskLocation', '--reporter=./tools/l1-reporter.mjs', ...files];
+    const args = check ? ['tools/check.mjs'] : [control ? join(control, 'node_modules/vitest/vitest.mjs') : 'node_modules/vitest/vitest.mjs',
+      'run', '--maxWorkers=3', '--includeTaskLocation',
+      ...(control ? ['--no-cache', '--pool=forks', '--config', join(control, 'vitest.config.ts'), '--reporter=' + join(control, 'tools/l1-reporter.mjs')]
+        : ['--reporter=./tools/l1-reporter.mjs']), ...files];
     const child = spawnSync(process.execPath, args, {
       cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
     });
