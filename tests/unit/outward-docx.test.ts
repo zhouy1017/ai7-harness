@@ -1,5 +1,6 @@
 import { strToU8, unzipSync, zipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
+import { fixedArchiveTime } from '../../src/shared/archive-time.js';
 import { readDocx, refuseOutwardDocx, type OutwardDocxExpectation } from '../support/outward-docx.js';
 
 // The independent DOCX check of Issue #1847 against packages authored here, every word of them a neutral marker. The product has no
@@ -29,7 +30,7 @@ function author({ body = VISIBLE, parts = {}, relationships = '', title = 'ä½œè€
   };
   for (const [name, value] of Object.entries(parts)) files[name] = typeof value === 'string' ? strToU8(value) : value;
   if (omit !== undefined) delete files[omit];
-  return zipSync(files);
+  return zipSync(files, { mtime: fixedArchiveTime() });
 }
 
 describe('the independent outward DOCX check', () => {

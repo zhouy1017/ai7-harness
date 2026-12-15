@@ -1,5 +1,6 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
+import { fixedArchiveTime } from '../../src/shared/archive-time.js';
 import { refuseOutwardDocx } from '../support/outward-docx.js';
 import { EARLIER_TEXTS, PINNED_TEXTS, QUOTATION_CASES, founded, printQuotations } from '../support/quotation-chain.js';
 import { KNOWN_QUOTATION_DEFECT, refuseQuotations, standingOccurrences } from '../support/quotation-trail.js';
@@ -14,7 +15,7 @@ function altered(bytes: Uint8Array, change: (xml: string) => string): Uint8Array
   const parts = unzipSync(bytes), before = strFromU8(parts['word/document.xml']!), after = change(before);
   // An alteration that altered nothing would prove nothing.
   if (after === before) throw new Error('ALTERATION_MISSED');
-  return zipSync({ ...parts, 'word/document.xml': strToU8(after) });
+  return zipSync({ ...parts, 'word/document.xml': strToU8(after) }, { mtime: fixedArchiveTime() });
 }
 
 describe('the verbatim column of a published report', () => {
