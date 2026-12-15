@@ -41,21 +41,29 @@ export function refuseCarried(carried: readonly string[], binding: readonly Name
 const toldOmitted = (binding: readonly NamedRule[], notices: readonly string[]): ReadonlySet<string> => new Set(binding.filter(({ text }) =>
   notices.some((notice) => notice.includes(text) && /(?:未|没有|没能|未能)(?:带入|纳入|采用)/u.test(notice))).map(({ name }) => name));
 
-/** The instructions of every review-unit request among these bodies: what the model was told, and no other field of the body. */
-function unitInstructions(bodies: readonly string[]): string[] {
+interface UnitRequest { readonly ordinal: number; readonly total: number; readonly instructions: string }
+/** This dimension's review-unit requests among these bodies, each with what the model was told and no other field of the body. */
+function unitRequests(bodies: readonly string[]): UnitRequest[] {
   return bodies.flatMap((body) => {
     const { messages } = JSON.parse(body) as { messages: ReadonlyArray<{ role: string; content: string }> };
-    const question = messages.findLast(({ role }) => role === 'user')?.content;
-    return question === undefined || parseReviewCategoryUnitMessageHeader(question) === null ? []
-      : [messages.filter(({ role }) => role === 'system').map(({ content }) => content).join('\n')];
+    const header = parseReviewCategoryUnitMessageHeader(messages.findLast(({ role }) => role === 'user')?.content ?? '');
+    return header?.categoryId !== DIMENSION ? []
+      : [{ ordinal: header.ordinal, total: header.total, instructions: messages.filter(({ role }) => role === 'system').map(({ content }) => content).join('\n') }];
   });
 }
 
-/** Every unit request on its own: one that carries the exceptions answers for no other, and a Run that asked about no unit proves nothing. */
+/**
+ * Every unit request on its own, and the batch as a whole: one that carries the exceptions answers for no other, and the units must be
+ * each of 1 to their one shared total, once, in any order. No case here provokes a retry, so a second request for a unit is a fault.
+ */
 export function refuseRequests(bodies: readonly string[], binding: readonly NamedRule[], foreign: readonly string[] = []): string[] {
-  const units = unitInstructions(bodies);
-  const refusals = new Set(units.flatMap((instructions) => refuseCarried([instructions], binding, [])));
+  const units = unitRequests(bodies), totals = new Set(units.map(({ total }) => total));
+  const refusals = new Set(units.flatMap(({ instructions }) => refuseCarried([instructions], binding, [])));
+  const asked = new Set<number>();
+  for (const { ordinal } of units) { if (asked.has(ordinal)) refusals.add(`UNIT_REPEATED:${ordinal}`); asked.add(ordinal); }
   if (units.length === 0) refusals.add('NO_REVIEW_UNIT');
+  else if (totals.size > 1) refusals.add('UNIT_TOTALS_DIFFER');
+  else for (let ordinal = 1; ordinal <= units[0]!.total; ordinal += 1) if (!asked.has(ordinal)) refusals.add(`UNIT_MISSING:${ordinal}`);
   if (bodies.some((body) => foreign.some((text) => body.includes(text)))) refusals.add('FOREIGN_BOOK_RULE');
   return [...refusals].sort();
 }
@@ -90,7 +98,7 @@ export interface TrailSession<Book extends { readonly bookId: string }, R extend
 
 /**
  * One Book's exception followed down the layers of one Run beside `house` 本社规则: frozen task, each sent unit request, then Apply,
- * every layer by its own evidence. `units` is how many review units were really asked. An unrelated failure is thrown, never judged.
+ * every layer by its own evidence. `units` is how many different review units were really asked. An unrelated failure is thrown, never judged.
  */
 export async function exceptionTrail<Book extends { readonly bookId: string }, R extends Run>(session: TrailSession<Book, R>, name: ExceptionName, house: number,
   overflowCodes = EXPLICIT_OVERFLOW_REFUSALS): Promise<{ refusals: string[]; sent: number; units: number }> {
@@ -125,7 +133,7 @@ export async function exceptionTrail<Book extends { readonly bookId: string }, R
     } else if (written) refusals.push('apply:WRITTEN_AFTER_REFUSAL');
     else if (!overflowCodes.includes(outcome)) refusals.push(`apply:REFUSED:${outcome}`);
   }
-  return { refusals, sent: bodies.length, units: unitInstructions(bodies).length };
+  return { refusals, sent: bodies.length, units: new Set(unitRequests(bodies).map(({ ordinal }) => ordinal)).size };
 }
 
 const line = (versionId: string, index: number, text: string, overrides: Partial<PreferenceLineCandidate> = {}): PreferenceLineCandidate => ({ versionId, ordinal: 1, lineIndex: index,

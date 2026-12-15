@@ -40,8 +40,8 @@ describe('本书例外 beside 19, 20 and 21 same-dimension 本社规则', () => 
 
 /** A review that is sound in every layer, all of it in memory. `broken` replaces what one case is about; the words are authored here. */
 const RULE = bookRule('合成例外链', 'same-dimension');
-const unitBody = (ordinal: number, rules = RULE, extra: object = {}): string => JSON.stringify({ ...extra, messages: [{ role: 'system', content: `合成系统说明\n- [规则] ${rules}` },
-  { role: 'user', content: `审阅单元 ${ordinal}/2 · 类别 typos-and-usage · 单元摘要 ${'a'.repeat(64)}\n[1] 合成段落` }] });
+const unitBody = (ordinal: number, rules = RULE, extra: object = {}, total = 2, category = 'typos-and-usage'): string => JSON.stringify({ ...extra, messages: [{ role: 'system', content: `合成系统说明\n- [规则] ${rules}` },
+  { role: 'user', content: `审阅单元 ${ordinal}/${total} · 类别 ${category} · 单元摘要 ${'a'.repeat(64)}\n[1] 合成段落` }] });
 const otherBody = JSON.stringify({ messages: [{ role: 'system', content: `- [规则] ${RULE}` }, { role: 'user', content: '合成抽样请求' }] });
 interface StandIn { frozen: string[]; sent: string[]; found: string[]; apply: () => void; writes: boolean; prepare: () => void; notices?: string[]; metadata?: string }
 function standIn(broken: Partial<StandIn> = {}) {
@@ -60,6 +60,8 @@ describe('one exception through task, requests and Apply, over a stand-in review
   it('passes a sound review and counts the units it really asked', async () => {
     expect(await standIn()).toEqual({ refusals: [], sent: 2, units: 2 });
     expect(await standIn({ sent: [unitBody(1), unitBody(2), otherBody] })).toEqual({ refusals: [], sent: 3, units: 2 });
+    // Units are read at the same time and may arrive in any order.
+    expect(await standIn({ sent: [unitBody(2), otherBody, unitBody(1)] })).toEqual({ refusals: [], sent: 3, units: 2 });
   });
 
   it.each<[string, Partial<StandIn>, string[]]>([
@@ -67,6 +69,11 @@ describe('one exception through task, requests and Apply, over a stand-in review
     ['the frozen task alone', { frozen: [] }, ['task:EXCEPTION_DROPPED:same-dimension']],
     ['one of two unit requests', { sent: [unitBody(1), unitBody(2, '社规')] }, ['request:EXCEPTION_DROPPED:same-dimension']],
     ['two requests that ask about no unit', { sent: [otherBody, otherBody] }, ['request:NO_REVIEW_UNIT']],
+    ['a unit never asked', { sent: [unitBody(1)] }, ['request:UNIT_MISSING:2']],
+    ['the first unit asked twice for the second', { sent: [unitBody(1), unitBody(1)] }, ['request:UNIT_MISSING:2', 'request:UNIT_REPEATED:1']],
+    ['a unit asked once more than it should be', { sent: [unitBody(1), unitBody(2), unitBody(2)] }, ['request:UNIT_REPEATED:2']],
+    ['units of two different totals', { sent: [unitBody(1), unitBody(2, RULE, {}, 3)] }, ['request:UNIT_TOTALS_DIFFER']],
+    ['the second unit asked for another dimension', { sent: [unitBody(1), unitBody(2, RULE, {}, 2, 'style-and-format')] }, ['request:UNIT_MISSING:2']],
     ['nothing sent', { sent: [] }, ['request:NO_REVIEW_UNIT']],
     ['a rule only in a request’s unseen fields', { sent: [unitBody(1), unitBody(2, '社规', { metadata: RULE })] }, ['request:EXCEPTION_DROPPED:same-dimension']],
     ['a rule only in the Run’s unseen fields', { frozen: [], metadata: RULE }, ['task:EXCEPTION_DROPPED:same-dimension']],
@@ -81,7 +88,7 @@ describe('one exception through task, requests and Apply, over a stand-in review
   });
 
   it('lets only a notice naming the omission, or the listed refusal before anything is sent, explain a missing exception', async () => {
-    const missing = { frozen: [], sent: [unitBody(1, '社规')], found: [] };
+    const missing = { frozen: [], sent: [unitBody(1, '社规'), unitBody(2, '社规')], found: [] };
     expect((await standIn({ ...missing, notices: [`本次未带入：${RULE}`] })).refusals).toEqual([]);
     expect((await standIn({ ...missing, apply: refuse('MEMORY_OVERFLOW') })).refusals).toEqual(['task:EXCEPTION_DROPPED:same-dimension', 'request:EXCEPTION_DROPPED:same-dimension']);
     expect(await standIn({ prepare: refuse('MEMORY_OVERFLOW') })).toEqual({ refusals: [], sent: 0, units: 0 });
