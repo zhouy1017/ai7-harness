@@ -6,7 +6,7 @@ This is the default implementation loop under [Orca dispatch](orca-dispatch.md),
 
 Work starts from one plan slice in the [development plan](../development/development-plan.md), one GitHub Issue carrying the one-page [Change Brief](./change-brief.md), one slice branch and pull request under [Orca dispatch](orca-dispatch.md). That rulebook owns assignments, handoff, review and integration. Product work states one user-visible outcome or one observed defect; documentation, dependency, and repository work states one exact decision or operational outcome. Layer-only activity ("rewrite the service", "port all tests", "clean the architecture") is not an outcome.
 
-Before dispatch the Commander resolves design authority and action authorization. T0 ambiguity, an unaccepted dependency, or a missing Owner decision stays with the Commander or Owner. The assigned writer verifies the Issue, exact baseline and current branch ownership before editing.
+Before dispatch the Commander resolves design authority and action authorization. Business work also needs the [Gate 0 exit](orca-dispatch.md#gate-0-precondition-for-business-work); before it, only separate governance, counterexample, test-framework and tooling slices proceed. T0 ambiguity, an unaccepted dependency, or a missing Owner decision stays with the Commander or Owner. The assigned writer verifies the Issue, exact baseline and current branch ownership before editing.
 
 ## 2. Map the existing state narrowly
 
@@ -49,13 +49,13 @@ Escalate only a real unresolved outcome/dependency or action beyond current auth
 
 ## 6. Verify the outcome
 
-Follow [CI and test boundaries](./ci-test-boundaries.md) for applicable checks, supported Journeys and guest execution. [Orca dispatch](orca-dispatch.md) owns validation of each slice candidate and the cumulative final candidate. Repair is required **only when E2E tests or CI tests fail**; mandatory cross-provider review is retired. Documentation-only work uses documentation checks; product checks stay provider-free.
+Follow [CI and test boundaries](./ci-test-boundaries.md) for applicable checks, supported Journeys and guest execution, and recompute the brief's verification selection from the complete diff before each commit and PR. A change with no mapped test needs a new test or a wider run; it is not a pass. [Orca dispatch](orca-dispatch.md) owns validation of each slice candidate and the cumulative final candidate. Repair is required **only when E2E tests or CI tests fail**; mandatory cross-provider review is retired. Documentation-only work uses documentation checks; product checks stay provider-free.
 
 Research answers one named blocking question; a spike is allowed only when the current seams cannot answer it and has a stated exit and deletion disposition. Issue-specific probes are deleted before integration; full-fidelity debug output stays under ignored `test-results/` and, for a guest run, in the runner's results directories outside every repository.
 
 ## 7. Return a finished unit
 
-Record the outcome, planned versus actual change, owners reused or added, migration and authority impact, exact checks and disclosed skips, cleanup and unresolved matters in the existing Issue/PR. [Orca dispatch](orca-dispatch.md) owns the assigned writer and serial slice/final integration. Report each state truthfully; a slice in a wave is not yet integrated into dev.
+Record the outcome, planned versus actual change, owners reused or added, migration and authority impact, exact checks, their head/base and disclosed skips, cleanup and unresolved matters in the existing Issue/PR. [Orca dispatch](orca-dispatch.md) owns the assigned writer and serial slice/final integration. Report each state truthfully; a slice in a wave is not yet integrated into dev.
 
 At completion run the scoped [document lifecycle](document-lifecycle.md) sweep. Keep payloads, secrets and protected material out of reports.
 

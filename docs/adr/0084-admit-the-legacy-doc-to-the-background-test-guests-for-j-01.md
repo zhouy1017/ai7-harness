@@ -4,6 +4,8 @@ status: accepted
 
 # Admit the legacy `.doc` to the background test guests for J-01's `.doc` scenario
 
+> [ADR 0111](0111-adopt-four-layers-of-verification-after-gate-0-evidence.md) changes only the invocation that may attest §4 after the [verified switch](../agents/ci-test-boundaries.md#gate-0-cutover). Until the replacement demonstrates the same real action and missing-input refusal, keep the existing evidence requirement. [Guest rules](../agents/ci-test-boundaries.md#where-the-ladder-runs) retain the Owner-only placement, skip disclosure, Draft hold and artifact restrictions.
+
 On 2026-09-19, minutes after [ADR 0083](./0083-run-every-agent-s-electron-journeys-on-the-background-test-guests.md) landed (#477), the Owner decided: 「DOC场景中允许doc文件进入客机」 — for the DOC scenario, the `.doc` file is allowed into the guests. The Owner's direction is this record's acceptance, as it was for ADR 0083.
 
 ADR 0083 moved every agent's Electron Journeys to the background test guests and forbade copying any local-only SampleBook there. J-01's `doc-manuscript` scenario is the only Journey coverage of legacy binary `.doc` intake, and no generator for the format exists, so under ADR 0083 every guest run disclosed that scenario as skipped and its end-to-end coverage came to depend on an Owner-run J-01 on the development host. The Owner removes that gap for the one file the scenario needs.

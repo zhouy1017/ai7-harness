@@ -1,3 +1,4 @@
+import { attachJourneyCheck } from './controller.mjs';
 import { capturePointerFailure, pointerClick } from './dispatch-chooser.mjs';
 import { popoverShownInside } from './launch-task-bar.mjs';
 
@@ -17,33 +18,59 @@ function reviewControlGeometry(selector, containerSelector) {
   return { ready, x: Math.min(right - 1, Math.max(left + 1, x)), y, wheelY: (top + bottom) / 2 };
 }
 
+// Other flows click the same selector. Only the post-launch check opts in.
+const VIEW_PLAN_CHECK = 'review-sheet-view-plan';
+
+function nameViewPlanFailure(error, stage) {
+  switch (stage) {
+    case 'before-press': return attachJourneyCheck(error, 'review-sheet-view-plan-point-lost-before-press');
+    case 'rest': return attachJourneyCheck(error, 'review-sheet-view-plan-pointer-rest');
+    case 'send': return attachJourneyCheck(error, 'review-sheet-view-plan-input-send');
+    case 'missing': return attachJourneyCheck(error, 'review-sheet-view-plan-miss-after-press-missing');
+    case 'outside': return attachJourneyCheck(error, 'review-sheet-view-plan-miss-after-press-outside');
+    case 'inside': return attachJourneyCheck(error, 'review-sheet-view-plan-miss-after-press-inside');
+    case 'miss': return attachJourneyCheck(error, 'review-sheet-view-plan-miss-after-press');
+    default: return attachJourneyCheck(error, 'review-sheet-view-plan-pointer-unknown');
+  }
+}
+
 export async function pressReviewControl(renderer, waitFor, selector, name, container, { wheel = false, rest = false, reachable = `${name}-reachable` } = {}) {
+  const onFailure = name === VIEW_PLAN_CHECK ? nameViewPlanFailure : undefined;
   const geometry = `(${reviewControlGeometry.toString()})(${JSON.stringify(selector)},${JSON.stringify(container)})`;
-  if (wheel) {
-    const deadline = Date.now() + 10_000;
-    const nextPaint = 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))';
-    while (Date.now() < deadline) {
-      const point = await renderer.evaluate(geometry);
-      if (point?.ready) {
-        if (rest) await renderer.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y, button: 'none', buttons: 0 });
-        await renderer.evaluate(nextPaint);
-        const after = await renderer.evaluate(geometry);
-        if (after?.ready && after.x === point.x && after.y === point.y) break;
-      } else {
-        if (point && Math.abs(point.y - point.wheelY) >= 1) {
-          await renderer.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: point.x, y: point.wheelY, deltaX: 0, deltaY: Math.round(point.y - point.wheelY) });
+  let stage = 'unknown';
+  try {
+    if (wheel) {
+      const deadline = Date.now() + 10_000;
+      const nextPaint = 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))';
+      while (Date.now() < deadline) {
+        const point = await renderer.evaluate(geometry);
+        if (point?.ready) {
+          if (rest) {
+            stage = 'send';
+            await renderer.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y, button: 'none', buttons: 0 });
+            stage = 'unknown';
+          }
+          await renderer.evaluate(nextPaint);
+          const after = await renderer.evaluate(geometry);
+          if (after?.ready && after.x === point.x && after.y === point.y) break;
+        } else {
+          if (point && Math.abs(point.y - point.wheelY) >= 1) {
+            stage = 'send';
+            await renderer.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: point.x, y: point.wheelY, deltaX: 0, deltaY: Math.round(point.y - point.wheelY) });
+            stage = 'unknown';
+          }
+          await renderer.evaluate(nextPaint);
         }
-        await renderer.evaluate(nextPaint);
       }
     }
-  }
-  try {
+    stage = 'reachable';
     await waitFor(renderer, `${geometry}?.ready===true`, reachable);
   } catch (error) {
-    if (error instanceof Error) Object.defineProperty(error, 'pointerFailure', { value: await capturePointerFailure(renderer, selector, { includeTargetAncestors: true }), configurable: true });
+    if (stage === 'reachable' && error instanceof Error) Object.defineProperty(error, 'pointerFailure', { value: await capturePointerFailure(renderer, selector, { includeTargetAncestors: true }), configurable: true });
+    onFailure?.(error, stage);
     throw error;
   }
-  await pointerClick(renderer, waitFor, selector, name, {rest, scroll:false});
+  await pointerClick(renderer, waitFor, selector, name, { rest, scroll: false, onFailure });
 }
 
 /** Start exactly as the editor does, then open the resulting run's read-only plan. */
@@ -78,7 +105,7 @@ export async function launchReviewFromSheet(renderer, waitFor, viewport) {
     const bottom=button.getBoundingClientRect().bottom;let below=0;
     for(let node=button.parentElement.nextElementSibling;node;node=node.nextElementSibling){const box=node.getBoundingClientRect();if(box.height===0)continue;below+=1;if(box.top<bottom-.5)return false;}
     return below>0;})()`, 'review-sheet-view-plan-in-header');
-  await pressReviewControl(renderer, waitFor, viewPlan, 'review-sheet-view-plan', null, { wheel: true, rest: true });
+  await pressReviewControl(renderer, waitFor, viewPlan, VIEW_PLAN_CHECK, null, { wheel: true, rest: true });
   await waitFor(renderer, `document.querySelector('#task-drawer')?.dataset.taskPlanRef === ${JSON.stringify(runId)}`, 'review-sheet-run-plan');
   if (await renderer.evaluate(`document.querySelector('#task-drawer')?.dataset.taskPlanState==='waiting'`)) {
     try {

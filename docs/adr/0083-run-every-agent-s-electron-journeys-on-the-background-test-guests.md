@@ -8,6 +8,8 @@ status: accepted
 
 # Run every agent's Electron Journeys on the background test guests
 
+> [ADR 0111](0111-adopt-four-layers-of-verification-after-gate-0-evidence.md) changes §§1, 3–6 only for selection and evidence at the [verified switch](../agents/ci-test-boundaries.md#gate-0-cutover). Existing [guest rules](../agents/ci-test-boundaries.md#where-the-ladder-runs) apply until then. Every agent-run Electron action, including isolated package acceptance, keeps the background guest, host runner, self-check, authorized inputs and failure isolation.
+
 On 2026-09-19 the Owner directed: 「把 e2e 测试使用后台 VM 完成的规则写入并合并进入项目，要求 agents 严格遵守」 — write into the project, and merge, the rule that E2E tests are completed on the background virtual machines, and require agents to follow it strictly. The Owner's direction to write and land this record is its acceptance, as it was for [ADR 0081](./0081-run-the-nightly-full-gate-over-every-open-pull-request-merge-the-ones-that-pass-and-then-over-dev.md) and [ADR 0082](./0082-hold-the-dispatch-rules-for-implementation-work.md).
 
 Until now the Electron layer of the Local Verification Ladder ran on the development host's own desktop. Every Journey opens a real window (`headless: false`), so a run took the foreground from the Owner for minutes at a time, and the host admits one Electron Journey at a time, so [ADR 0069](./0069-bind-the-parallel-closeout-wave.md) had to queue parallel attempts behind a single E2E slot. Between 2026-09-17 and 2026-09-19 the Owner built two Hyper-V guests on the development host, `ai7-testbed-01` and `ai7-testbed-02`: Windows 11 Pro 10.0.26200 x64, 6 vCPU, Dynamic Memory 4–8 GB, accepted by `pnpm run doctor` and by a 35-check guest self-check, reached over SSH on a host-only network. At `dev@3329ce3` (PR #439), the head the guests were accepted on, a complete ladder takes about four and a half minutes on a guest (`e2e:all` 227–233 s, against 656 s for the same step on the hosted Windows runner in the full-gate dispatch of 2026-09-09), and with both guests running the same head at once — a complete ladder on one, the gate set on the other — the complete ladder was no slower (`e2e:all` 227 s); two complete ladders side by side have not yet been measured. This decision makes the guests the place where an agent's Journeys run.
@@ -16,9 +18,9 @@ Until now the Electron layer of the Local Verification Ladder ran on the develop
 
 ### 1. The rule
 
-An agent — a Commander, a Worker or a Reviewer — **never launches an Electron Journey on the development host's own desktop**. Every command that starts the product under the E2E controller (`pnpm run e2e`, `e2e:all`, `e2e:gate`, `e2e:debug`, `e2e:repeat`, `e2e:diagnose`) runs on a background test guest through the host runner of §3. The Local Verification Ladder that a Change closure attests is **one guest run of every available layer at the exact committed head**.
+An agent — a Commander, a Worker or a Reviewer — **never launches an Electron Journey on the development host's own desktop**. Every command that starts the product under the E2E controller (`pnpm run e2e`, `e2e:all`, `e2e:gate`, `e2e:debug`, `e2e:repeat`, `e2e:diagnose`) runs on a background test guest through the host runner of §3. The attested guest checks run at the exact committed head. The applicable scope and any split ladder follow [CI and test boundaries](../agents/ci-test-boundaries.md#where-the-ladder-runs).
 
-The layers that open no window (`check`, `test`, `test:service`, `build`) may also be run in the worktree on the host while authoring. That is feedback for the author; it is not the attestation.
+The layers that open no window (`check`, `test`, `test:service`, `build`) may also be run in the worktree on the host while authoring. Before cutover these results are authoring feedback and cannot replace a required guest attestation.
 
 The rule binds agents. The Owner runs what the Owner chooses, anywhere, and only the Owner's word, given in that session, admits an agent-started Journey on the host desktop. Such a run holds the host's single Journey slot, and the closure says that it happened and why.
 
