@@ -14,7 +14,7 @@ The front stage is the only stage open for implementation. Its three steps run i
 | 2 · Framework | Test selection and shards, the short guest path, the PR smoke run, separate candidate and final runs, the package checks and the refusal of early tags. Tests, tools and workflows only | Good samples pass and deliberately broken ones are refused, with the right reason, at every layer |
 | 3 · Proof of the switch | Check the governance change itself with the present trusted controls, rehearse in isolation, then run a test-only change through the real control path | Every exit item of #1831 has a real result: guest, pull request, candidate, final full run, and both packages in isolation. The result is integrated in `dev` and accepted on #1831 |
 
-**Transition.** The Owner waived all Gate requirements from 2026-12-15 12:00 UTC until the next wave of substantive development starts. The tools are delivered and merged under that waiver, so the last column of step 3 is waived and not met. [#1831](https://github.com/zhouy1017/ai7-harness/issues/1831) owns its terms, evidence gaps and end; [PROGRESS](../../PROGRESS.md#current-checkpoint) shows which tools exist, were tried or are in use.
+**Transition.** The Owner waived all Gate requirements from 2026-12-15 12:00 UTC until the next wave of substantive development starts. The tools are delivered and merged under that waiver, so the last column of step 3 is waived and not met. [Orca dispatch](../agents/orca-dispatch.md#owner-transition-of-2026-12-15) owns its scope and end, and #1831 holds its records; [PROGRESS](../../PROGRESS.md#current-checkpoint) shows which tools exist, were tried or are in use.
 
 Step 1 was four slices with one writer each, merged in this order:
 

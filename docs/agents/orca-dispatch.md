@@ -1,6 +1,6 @@
 # Orca repository dispatch
 
-Status: Owner-approved on 2026-10-12 and amended on 2026-10-26 under [ADR 0089](../adr/0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md); the Gate 0 precondition was added under the Owner's approval of 2026-12-14. This is the single current owner of repository-development dispatch (both manual per-Issue dispatch by the Owner and Orca wave dispatch), test-gated repair and integration. It does not define AI7 product Tasks or grant manuscript publication authority.
+Status: Owner-approved on 2026-10-12 and amended on 2026-10-26 under [ADR 0089](../adr/0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md); the Gate 0 precondition was added under the Owner's approval of 2026-12-14, with one [time-limited transition](#owner-transition-of-2026-12-15). This is the single current owner of repository-development dispatch (both manual per-Issue dispatch by the Owner and Orca wave dispatch), test-gated repair and integration. It does not define AI7 product Tasks or grant manuscript publication authority.
 
 ## Session precedence
 
@@ -10,13 +10,22 @@ These dispatch modes, model recommendations, branch names and verification seque
 
 The Owner approved the four-layer verification design and its order on 2026-12-14: test rules and framework first, then evidence that they work, then business work. [#1831](https://github.com/zhouy1017/ai7-harness/issues/1831) owns the front-stage exit list and its evidence. ADR 0111 records the test decision ([#1833](https://github.com/zhouy1017/ai7-harness/issues/1833)), and [CI and test boundaries](ci-test-boundaries.md) holds the only trigger table. This section owns what may be dispatched.
 
-- **Closed until the exit.** Every task that changes product behavior, performance or shipped content depends on #1831, including P0 defects and the preference regression. Until every exit item has real evidence and the new rules and controls are in effect on `dev`, such an Issue is not work-ready, is not dispatched in either mode, and any existing PR for it stays Draft and unmerged.
+- **Closed until the exit.** Every task that changes product behavior, performance or shipped content depends on #1831, including P0 defects and the preference regression. Until every exit item has real evidence and the new rules and controls are in effect on `dev`, or the transition below is recorded as ended, such an Issue is not work-ready, is not dispatched in either mode, and any existing PR for it stays Draft and unmerged.
 - **Open now.** Governance, counterexample, test-framework and tooling slices within the #1831 scope, including the baseline measurement and offline test preparation it names. They are separate from business slices and carry no product repair, even to turn a test green.
 - **Cutover.** When the exit is demonstrated, the Commander records the cutover in #1831 with the `dev` commit, the trusted control version and the evidence for each exit item. Until then the controls currently in force keep binding, including the relevant ladder part for each slice and the full guest ladder at each merged integration tip. Trial runs of the new controls are evidence for #1831 and replace no required result. From the cutover the trigger table alone selects verification, and those per-slice and per-tip defaults end. The [development plan](../development/development-plan.md) owns the order in which business work then opens.
 - **Separate records.** Record a rule's approval, the framework correctly rejecting a known-bad sample, the product defect being repaired, and a release as four different facts. None implies another.
 - **Control failure after the cutover.** Pause the affected business dispatch, merges and distribution. Restore a trusted control version and the affected full assertions under CI and test boundaries, revalidate, and record the recovery in #1831. The earlier pipeline is not a route for continuing business work.
 
 This order is itself an Owner instruction, so a delegated Commander dispatch cannot waive it. Alternating Claude and Codex assignment applies throughout the BC redesign implementation, from Gate 0 through its waves, and changes no repository default below.
+
+### Owner transition of 2026-12-15
+
+From 2026-12-15 12:00 UTC the Owner temporarily waived all Gate requirements for this one governance delivery. [#1831](https://github.com/zhouy1017/ai7-harness/issues/1831) holds the decision and its records.
+
+- **Scope.** Governance, test and tool slices of the front stage may become Ready and merge without passing tests or checks. The Commander alone merges them, under the separate merge grant on #1831. Product work stays closed, apart from the already approved [#1845](https://github.com/zhouy1017/ai7-harness/issues/1845).
+- **End.** The waiver ends before the next substantive development starts. The Commander first records on #1831 the exact `dev` delivery, the end of the waiver, the controls then in force and every unverified item. That record stands in for the full exit evidence once, for the step from governance into the Gate 0 back stage.
+- **Afterwards.** The back stage and every later wave need their own real results under the [trigger table](ci-test-boundaries.md#four-layer-triggers) and the controls recorded as in force. A control that is missing or unproven gives no result, and no result is not a pass.
+- **Unchanged.** Failed, unrun and older-baseline results stay as recorded. Once the waiver ends, the rules that a failed check blocks and is repaired, and that a control failure pauses the affected work, apply in full. Package acceptance, protection changes, tags, releases and promotion keep their own conditions and grants. This waiver sets no default and no precedent.
 
 ## 1. Choose the outcome and dispatch mode
 
@@ -101,7 +110,7 @@ Coding-agent model recommendations do not register models in AI7's product runti
 
 ## 7. Summary of active gate rules
 
-- **Gate 0:** No business task is work-ready, dispatched or merged before the #1831 exit is demonstrated.
+- **Gate 0:** No business task is work-ready, dispatched or merged before the #1831 exit is demonstrated, or the [one-time transition](#owner-transition-of-2026-12-15) is recorded as ended.
 - **Manual per-Issue dispatch:** Allowed at any time within that precondition; the Owner may dispatch one Issue at a time to any coding agent.
 - **Cross-provider check:** Not required; single-writer delivery and same-channel completion are valid.
 - **When to fix:** Only when E2E tests or CI checks fail, or when a merge conflict occurs.
