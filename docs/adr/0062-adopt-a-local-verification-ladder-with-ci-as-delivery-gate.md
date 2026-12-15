@@ -2,13 +2,13 @@
 status: accepted
 ---
 
-> Amended by [ADR 0083](./0083-run-every-agent-s-electron-journeys-on-the-background-test-guests.md): for an agent, the "actual supported development host" on which the ladder runs is a background test guest reached through the host runner, never the development host's own desktop, and the full-fidelity artifacts of a guest `e2e:debug` or `e2e:repeat` run are also kept, zipped, in the runner's results directories outside every repository. The layers, their order and what each is evidence of are unchanged.
+> Amended by [ADR 0083](./0083-run-every-agent-s-electron-journeys-on-the-background-test-guests.md): for an agent, the host for local Electron Journeys is a background test guest reached through the host runner, never the development host's own desktop, and the full-fidelity artifacts of a guest `e2e:debug` or `e2e:repeat` run are also kept, zipped, in the runner's results directories outside every repository.
 
 > Amended by [ADR 0084](./0084-admit-the-legacy-doc-to-the-background-test-guests-for-j-01.md): "The E2E inputs remain public synthetic material or admitted Public SampleBooks" has one exception, J-01's `doc-manuscript` scenario where the local-only legacy `.doc` is held. Its full-fidelity artifacts may render that manuscript's content; they stay under ignored `test-results/` and the runner's results directories, and no agent opens, quotes or uploads them.
 
 # Adopt a local verification ladder with CI as the delivery gate
 
-> [ADR 0111](0111-adopt-four-layers-of-verification-after-gate-0-evidence.md) changes local completion, selection and test replacement at the [Gate 0 switch](../agents/ci-test-boundaries.md#gate-0-cutover). The L0–L4 labels below identify commands in the original ladder. They do not name the new four layers. Existing controls govern until then.
+> [ADR 0111](0111-adopt-four-layers-of-verification-after-gate-0-evidence.md) governs local selection, completion and test replacement through the [four-layer triggers](../agents/ci-test-boundaries.md#four-layer-triggers).
 
 On 2026-09-04 the Owner reviewed the development test process and found it inverted: the only automated surface was the fourteen-minute Hosted E2E Functional Gate, local runs discarded every error detail, and the Gate had become the debugger (43 of the last 100 runs failed, one branch ran it 22 times, and five consecutive Issues added diagnostic markers for one intermittent Windows-only J-02 failure without a root cause). This decision amends [ADR 0027](./0027-concentrate-ci-on-e2e-functionality.md)'s engineering-rigor trade-off for local development, amends [ADR 0049](./0049-bound-hosted-actions-consumption-inside-the-e2e-gate.md)'s local feedback loop and [ADR 0053](./0053-preserve-local-first-development-through-a-bounded-ci-degraded-mode.md)'s Local diagnostic clause, and leaves the Gate itself unchanged as the per-Ready-pull-request delivery gate.
 
@@ -16,21 +16,11 @@ On 2026-09-04 the Owner reviewed the development test process and found it inver
 
 ### Local Verification Ladder
 
-Development runs a **Local Verification Ladder** on the actual supported development host. Its layers are required developer-run surfaces, maintained with the code, and do not create additional hosted gates. The final candidate records this local validation under [Orca dispatch](../agents/orca-dispatch.md):
+The [local command inventory](../agents/ci-test-boundaries.md#local-verification-ladder) supports targeted development and diagnosis. Record the selected checks, actual results and omissions for the candidate. Unit and service checks can run on the host. Use the [guest rules](../agents/ci-test-boundaries.md#where-the-ladder-runs) for local Electron work.
 
-| Layer | Command | Content |
-| --- | --- | --- |
-| L0 | `check` | Type check only (`tsc --noEmit`, including `tests/**`) |
-| L1 | `test` | vitest unit tests over pure modules such as DOCX parsing, protocol validation, canonical data roots, network denial, launch policy, recovery objects, and Task authorization schema/trigger immutability on in-memory `node:sqlite` |
-| L2 | `test:service` | vitest service-integration tests over the Editorial, bounded-manuscript, and Task authorization stores on a temporary data root and temporary SQLite database, without Electron |
-| L3 | `build` | Unchanged |
-| L4 | `e2e -- --journey <id>` / `e2e:all` | Unchanged admitted Journeys with CI-identical payload-safe output |
-| Debug | `e2e:debug -- --journey <id>` | Full-fidelity local run: complete error and `cause` chain, stack, product stdout/stderr, failure screenshot, written only to ignored `test-results/` |
-| Repeat | `e2e:repeat -- --journey <id> --times N` | Bounded repetition of one Journey that stops at the first failure and keeps that run's full-fidelity artifacts |
+For the history of the command surface see [#236](https://github.com/zhouy1017/ai7-harness/pull/236) for static checks and unit tests, [#238](https://github.com/zhouy1017/ai7-harness/pull/238) for local diagnostics and [#254](https://github.com/zhouy1017/ai7-harness/pull/254) for service integration.
 
-`build`, `e2e`, `e2e:all`, `e2e:diagnose`, `check`, `test`, `test:service`, `e2e:debug`, and `e2e:repeat` all exist and are available under the ladder table above. `check` and `test` landed through PR #236 (#235, `dev@abcb6989`), `e2e:debug` and `e2e:repeat` landed through PR #238 (#237, `dev@16fd4d01`), and `test:service` landed through PR #254 (#243, `dev@17402d70`).
-
-ADR 0027's exclusion list continues to govern hosted CI: no unit, integration, coverage, lint, type-check, or other standing gate is added to the hosted workflow. ADR 0027's statement that the Owner accepts lower engineering rigor no longer applies to local development. vitest is the accepted local test runner and is admitted through its own dependency Issue under the exact-pin and provenance rules.
+ADR 0027 excludes separate hosted gates. The existing Gate may include static checks and fast unit and service contracts. Vitest remains the local runner under the exact-pin and provenance rules.
 
 ### Local debug fidelity
 
@@ -40,11 +30,11 @@ On the developer host, `e2e:debug` and `e2e:repeat` may emit complete errors, st
 
 Record exact head, host, outcomes and disclosed skips for the checks required by [CI and test boundaries](../agents/ci-test-boundaries.md) and the active dispatch. [Orca dispatch](../agents/orca-dispatch.md) owns Ready decisions.
 
-A red Gate returns the pull request to Draft. The change is reproduced locally with `e2e:debug` and `e2e:repeat`. When a failure does not reproduce locally, the next step is reproduction in a CI-parity environment (a Windows Server 2025 virtual machine or sandbox, or a resource-constrained local run), not another diagnostic-marker Issue; marker-only changes are the last resort after that. Only a clearly external runner, network, or infrastructure transient may be rerun once without a code change, as before.
+Reproduce a failure of an applicable check at the nearest layer under [CI and test boundaries](../agents/ci-test-boundaries.md#observed-failures-and-diagnostics). Use guest diagnostics for selected desktop failures. Only a clearly external transient permits one rerun without a code change.
 
 ### Test maintenance
 
-A new owner ships with its unit tests in the same Issue. An observed bug first receives the smallest regression at the nearest unit or service layer; an E2E variation is added only when the user-visible outcome requires it. Tests are removed only when the behavior they protect is explicitly changed.
+A new owner ships with unit tests in the same Issue. An observed bug first receives the smallest regression at the nearest unit or service layer. Add an E2E variation when the user-visible outcome requires one. Preserve each assertion until the intended behavior changes or [equivalent coverage](../agents/ci-test-boundaries.md#local-evidence) is demonstrated.
 
 ### Model-dependent testing
 

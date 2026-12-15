@@ -4,7 +4,7 @@ status: accepted
 
 # Admit the legacy `.doc` to the background test guests for J-01's `.doc` scenario
 
-> [ADR 0111](0111-adopt-four-layers-of-verification-after-gate-0-evidence.md) changes only the invocation that may attest §4 after the [verified switch](../agents/ci-test-boundaries.md#gate-0-cutover). Until the replacement demonstrates the same real action and missing-input refusal, keep the existing evidence requirement. [Guest rules](../agents/ci-test-boundaries.md#where-the-ladder-runs) retain the Owner-only placement, skip disclosure, Draft hold and artifact restrictions.
+> [ADR 0111](0111-adopt-four-layers-of-verification-after-gate-0-evidence.md) changes the invocation that may attest §4. [Guest rules](../agents/ci-test-boundaries.md#where-the-ladder-runs) retain the real action, missing-input refusal, Owner-only placement, skip disclosure, Draft hold and artifact restrictions.
 
 On 2026-09-19, minutes after [ADR 0083](./0083-run-every-agent-s-electron-journeys-on-the-background-test-guests.md) landed (#477), the Owner decided: 「DOC场景中允许doc文件进入客机」 — for the DOC scenario, the `.doc` file is allowed into the guests. The Owner's direction is this record's acceptance, as it was for ADR 0083.
 
@@ -38,18 +38,18 @@ For this one file a background test guest on the development host counts as a lo
 
 ### 4. What changes in ADR 0083
 
-- **The attestation (§4).** The ladder line repeats every disclosed-skip marker the run printed. A guest that holds the file prints none for J-01; the trailing `disclosed skip: J-01 doc-manuscript-local-only-absent` of that section's example belongs only to a run on a guest without the file, which still discloses the skip rather than losing the scenario silently.
-- **Legacy `.doc` changes (§5).** A change that touches legacy `.doc` intake is covered by its guest ladder when the attested `e2e:all` printed no `doc-manuscript-local-only-absent` marker; the Owner-run J-01 on the development host and the Draft wait are then withdrawn. When the marker was printed they stand: the agent uses the other guest or tells the Owner, and the pull request stays Draft until the closure records a guest `e2e:all` without the marker or an Owner-run J-01. `e2e:all` prints the marker as `LOCAL_COMPLETION/J-01/disclosed-skip/…` and a single-Journey layer as `DISCLOSED_SKIP/J-01/…`; `e2e:debug` and `e2e:repeat` print no disclosure and are never evidence that the scenario ran.
+- **The attestation (§4).** Record each disclosed skip. An absent file produces `doc-manuscript-local-only-absent`. Neither silence nor a diagnostic run proves completion.
+- **Legacy `.doc` changes (§5).** Require attested completion of the actual J-01 `doc-manuscript` scenario on the admitted file. A shorter invocation must demonstrate explicit completion and refusal on missing input. If the file is missing use another authorized guest or tell the Owner. Keep the PR Draft until the closure records the required guest evidence or an Owner-run J-01.
 - **Protected material (§5).** "No … manuscript … is ever copied there" now excepts this one file, placed as §2 says and by nobody else.
 
 ### 5. Clauses amended
 
 | Owner | Clause | Now |
 | --- | --- | --- |
-| ADR 0083 §4 | "on a guest J-01's `doc-manuscript-local-only-absent` is always one of them" | Only on a guest without the file |
-| ADR 0083 §5, Local-only SampleBooks | "No agent copies a local-only SampleBook … to a guest"; the Owner-run J-01 and the Draft wait for a change that touches legacy `.doc` intake | Still binds every agent and every file; the one legacy `.doc` is placed on a guest as an Owner action (§1–§2); the Owner-run J-01 and the Draft wait are withdrawn only for an attested `e2e:all` that printed no such marker (§4) |
+| ADR 0083 §4 | Guest skip disclosure | Applies when the file is absent |
+| ADR 0083 §5, Local-only SampleBooks | Owner-run J-01 and the Draft hold | Only the Owner may place the legacy file. The hold ends on the evidence in §4. |
 | ADR 0083 §5, Protected material | "No credential, `*.key.txt`, manuscript, private sample Book or derivative is ever copied there" | Excepts this one file; the history objects a bundle carries are named in §3 |
-| ADR 0083, Consequences and Rejected alternatives | The `.doc` scenario "loses its routine local run"; "Copy the local-only `.doc` to a guest … Rejected" | The scenario runs on every guest ladder; the alternative is adopted by this decision, by materializing from history rather than copying |
+| ADR 0083, Consequences and Rejected alternatives | Legacy intake | A guest may exercise the scenario on the one Owner-placed file. Agents never copy it. |
 | ADR 0079 §5.1 | "keeps them as local-only test material in the untracked source directory" | A background test guest additionally holds the one legacy `.doc`, outside its checkout |
 | [ADR 0062](./0062-adopt-a-local-verification-ladder-with-ci-as-delivery-gate.md), local debug fidelity; [CI and test boundaries](../agents/ci-test-boundaries.md), Local debug artifacts | "E2E inputs remain public synthetic material or admitted Public SampleBooks" | Except J-01's `doc-manuscript` scenario where the local-only `.doc` is held; no agent opens, quotes or uploads that scenario's artifacts (§3) |
 | [CI and test boundaries](../agents/ci-test-boundaries.md), Where the ladder runs | the local-only bullet, the "A run sends a guest only …" bullet, the example ladder line and the Owner-actions sentence | Rewritten to this decision |
