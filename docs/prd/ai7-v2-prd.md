@@ -1,6 +1,6 @@
 # AI7 V2 PRD
 
-Status: **frozen requirements index as of 2026-09-06 (moved from GitHub Issue #28 under ADR 0064)**. It grants no implementation, Provider, export, release, or `main` authority. Implementation status lives in [`PROGRESS.md`](../../PROGRESS.md) and [E2E journeys](../development/e2e-journeys.md); the delivery order and the mapping of user stories to plan slices live in [`docs/development/development-plan.md`](../development/development-plan.md). Changes to requirements enter through an ADR or a plan revision, never by editing this file silently.
+Status: **frozen requirements index as of 2026-09-06 (moved from GitHub Issue #28 under ADR 0064)**. It grants no implementation, Provider, export, release, or `main` authority. Implementation status lives in [`PROGRESS.md`](../../PROGRESS.md) and [E2E journeys](../development/e2e-journeys.md); the delivery order and the mapping of user stories to plan slices live in [`docs/development/development-plan.md`](../development/development-plan.md). Changes to requirements enter through an ADR or a plan revision, never by editing this file silently. The BC requirements below entered through [ADR 0113](../adr/0113-review-before-delivery.md) on 2026-12-15 and are planned work; new authors start at the [BC design index](bc-redesign.md).
 
 ## Problem Statement
 
@@ -12,6 +12,8 @@ Editors need a Chinese-first desktop product that remains responsive on manuscri
 ## Solution
 
 AI7 is a Chinese-first Standalone editorial desktop product organized around exact Books and their authoritative editorial records. It combines a bounded ProseMirror manuscript surface with a separate Node service that owns Books, manuscripts, revisions, journals, AI7 authority/compatibility sidecars and projections, durable Workflow Instances and business state, tasks, policies, Effects, receipts, retrieval, analysis Result Sets, Enrollment, quality signals, and learning lineage. Native DSH Skill/Plugin/Bundle/Profile/Agent Preset artifacts retain their identity, versioned Workflow definitions and eligible technical logic; AI7 owns exact pins, compatibility and authority crossings rather than copying those definitions into a competing owner. A thin Electron main process owns native lifecycle and user-chosen file dialogs; an isolated renderer owns presentation; the service composes the pinned DeepSeek Harness runtime behind an AI7-owned `PrimaryAgentHarness` boundary and presents a Book-bound DSH-composed Agent Workspace.
+
+A new manuscript follows one path. The editor confirms a five-field Book brief, AI7 reviews the whole manuscript, every check and decision enters one review ledger, and only then does the editor prepare a delivery. The author outline (初审提纲), chapter edit (逐章精编) and proofreading list (终校核红) are views of that ledger and need no second review ([ADR 0113](../adr/0113-review-before-delivery.md); accepted, not yet implemented).
 
 The product supports sixteen coherent editorial journeys: safe import and reimport; very-long-manuscript editing; exact task authorization; evidence-bearing factual review; proposal review and Apply; conflict resolution; deliverable workflow and local export; recovery; concurrent Runs; explicit continuation semantics; governed feedback and learning; data/model-service setup; Series knowledge and restrictions; cross-platform accessibility; reusable procedures; and Book-bound interactive editorial dialogue.
 
@@ -168,7 +170,23 @@ AI7 keeps authority explicit. The Manuscript Revision is authoritative; windows,
 147. As an editorial leader, I want immutable Result Set-bound Quality Signals and a separate versioned Analysis Quality Metric, so that feedback is not treated as truth, learning authority, Policy activation, or cross-Book permission.
 148. As an auditor, I want every Run to record its exact foreground, Default Execution Rule, or Background Analysis Enrollment origin and allow inheritance only for declared generation, embedding, reranking, subagent, analysis, and reducer suboperations, so that hidden work cannot borrow authority.
 
+Stories 149–158 come from ADR 0113 and the [BC design index](bc-redesign.md). None is implemented as of `dev@80e21ec69`.
+
+149. As a responsible editor, I want every new manuscript to start with the same full review, so that I never have to guess the delivery purpose or lose a check because of it.
+150. As a responsible editor, I want to confirm a Book brief of five optional fields (作品体裁, 年代与语体尺度, 作者风格禁区, 当前阶段, 关联作者／责编档案), so that I state the Book's standards once and an empty field is treated as undecided.
+151. As a responsible editor, I want mechanical checks over the whole text and a separate read-through that returns to the source and looks for counterexamples, so that local errors and whole-book problems are both found and neither result is mistaken for the other.
+152. As a responsible editor, I want each required check shown as done, done without findings, not applicable, 待核 or unfinished, so that a gap or a summary never appears as a completed reading.
+153. As a responsible editor, I want every finding, judgement, premise, counterexample, exception and decision kept in one review ledger, so that hiding, merging or rejecting an item never loses it.
+154. As a responsible editor, I want an author outline, a chapter edit and a proofreading list prepared from that ledger without new model requests, so that one review serves several readers and a merge can be undone.
+155. As a responsible editor, I want my hand edits protected inside each delivery draft, so that refreshing a draft shows me a comparison and never overwrites my wording.
+156. As a responsible editor, I want every passage shown as 原文 fetched from the stated manuscript version, so that an unverified quotation never reaches a report or an author.
+157. As a responsible editor, I want author-facing wording stored and exported separately from internal analysis, so that private risks and unselected opinions cannot leave with a file.
+158. As a responsible editor, I want a returned manuscript compared with earlier decisions and the passages they relied on, so that only affected items come back and agreements with the author stay protected.
+
 ## Implementation Decisions
+
+- Full review runs as one procedure with two tracks, a full-coverage scan and a bounded read-through, under one launch snapshot, budget ledger and egress gate. The reading ledger, review ledger and delivery drafts are separate records with separate writers. A missing required check blocks any claim of a complete review and any formal delivery of it (ADR 0113 §§2–4).
+- An interrupted review keeps its saved work and continues only the missing parts. A request with an unknown outcome is reconciled first and never resent automatically. A manuscript change marks dependent results for checking and leaves the old ledger with its own version (ADR 0113 §§3, 5).
 
 - AI7 is one Chinese-first Standalone desktop product for professional literary publishing on Windows and macOS; Microsoft Word integration is excluded from V1.
 - The accepted runtime topology remains three processes: thin Electron main, context-isolated renderer with Node integration off, and a separate Node service as sole local product authority.
@@ -201,9 +219,10 @@ AI7 keeps authority explicit. The Manuscript Revision is authoritative; windows,
 
 ## Testing Decisions
 
-- The Owner-confirmed highest seam is the existing launchable-product E2E Functional Gate. A test starts through the built Electron product and observes user-visible, domain, authority, and durable-data outcomes across renderer, main, service, composed Harness, and persistence boundaries.
+- [ADR 0111](../adr/0111-adopt-four-layers-of-verification-after-gate-0-evidence.md) divides verification into four layers: unit and service checks for logic and delivered content, background guests for real desktop interaction, the one hosted Gate for pull-request and integration risk, and isolated acceptance of the actual Windows packages. [CI and test boundaries](../agents/ci-test-boundaries.md) owns when each applies.
+- The launchable-product E2E Functional Gate stays the only hosted required check. Its Journeys start the built Electron product and observe user-visible, domain, authority, and durable-data outcomes across renderer, main, service, composed Harness, and persistence boundaries.
 - Supported journey IDs are the scenario vocabulary. Windows and macOS execute the same admitted IDs; native mechanics may differ but supported meaning and outcome may not.
-- The ideal seam count is one. Functions, modules, IPC edges, service methods, databases, package closure, platform mechanics, and Harness adapters do not receive independent standing gates.
+- Put each check at the cheapest layer that can show the failure. No layer adds another standing hosted gate.
 - A new supported scenario is admitted only when a separately authorized Change Brief names the exact Journey ID and bounded outcome. A regression variation additionally names an observed bug Issue.
 - E2E product execution is provider-free, credential-free, outbound-network-denied, and based only on authorized public synthetic inputs or exact Owner-designated Public SampleBooks. Logs and artifacts expose scenario identity/state/failure location, never manuscript payload.
 - A deterministic model fixture may exist only inside the same journey boundary when a later authorized journey requires model-facing turns; it is not a provider emulator, conformance suite, cassette programme, or separate proof surface.
@@ -228,7 +247,7 @@ AI7 keeps authority explicit. The Manuscript Revision is authoritative; windows,
 - Copying private manuscripts or derivatives into a repository, hosted CI, logs, artifacts, fixtures, corpora, or distribution.
 - Inspecting or reproducing Public SampleBooks content during this PRD refresh; the refresh uses only integrated authority, manifest metadata, and existing scenario evidence.
 - Training or fine-tuning a language model or storing Professional Editorial Knowledge in model weights.
-- Inventing new proof programmes, separate test gates, test catalogs, coverage inventories, quarantine registries, or platform certification lanes.
+- Inventing new proof programmes, separate hosted gates, test catalogs, coverage inventories, quarantine registries, or platform certification lanes.
 - Replacing current architecture, domain owners, policy documents, or UI/UX authority with this summary.
 
 ## Further Notes
@@ -241,7 +260,7 @@ AI7 keeps authority explicit. The Manuscript Revision is authoritative; windows,
 - The product display name is exactly **AI7**. Harness remains third-party execution infrastructure and is never user-facing branding.
 - Preferred Simplified Chinese labels belong on product surfaces; stable English domain terms remain architecture and record identifiers.
 - [ADR 0076](../adr/0076-align-editor-facing-surfaces-to-the-owner-s-september-decisions.md) and [ADR 0077](../adr/0077-adopt-the-editor-facing-surface-specification-as-the-execution-standard.md) (2026-09-09) specify every editor-facing surface in [`docs/ui-ux-v2/editor-surfaces.md`](../ui-ux-v2/editor-surfaces.md); stories 44, 88, 90 and 94 and the delivery decision above were re-read under them on 2026-09-10 ([ADR 0078](../adr/0078-align-the-remaining-references-the-plan-and-the-tracker-to-the-editor-facing-specification.md)). Capabilities the specification adds without a story here — editorial marks, categorized 审阅, 评估 and 审稿意见, the seven Knowledge Base classes with a local Material Index, Book People, the Data Version with database export, import and backup, Production Documents and writing tasks — are requirements by those ADRs; the story list gains them in a later PRD revision the Owner authorizes.
-- Human review should focus on product boundary, native-artifact versus AI7 authority ownership, Run/Enrollment/Apply separations, targeted retrieval versus covered analysis, current-versus-future implementation truth, the single E2E seam, and the exact `sample1`-versus-other-Public-SampleBooks consumption boundary under ADRs 0043–0044.
+- Human review should focus on product boundary, native-artifact versus AI7 authority ownership, Run/Enrollment/Apply separations, targeted retrieval versus covered analysis, current-versus-future implementation truth, the four verification layers of ADR 0111, and the exact `sample1`-versus-other-Public-SampleBooks consumption boundary under ADRs 0043–0044.
 
 ### Original publication Change Brief (historical)
 

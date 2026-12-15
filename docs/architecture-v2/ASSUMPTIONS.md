@@ -59,9 +59,21 @@ Exact final names/schemas remain deliberately unresolved for the AI7 artifact si
 | Manuscript scale and durability remain independent of model context and harness memory. | The paging store, bounded editor, retrieval, and Exact Fetch carry long-document work. | Reduce model context further and stream through AI7 capabilities; never place a whole manuscript in the renderer or one model turn. |
 | Structure-aware bounded Analysis Units plus typed hierarchical reduction can cover exact long-manuscript revisions without one model turn. | Comprehensive analysis can evidence range coverage, persist reusable results, and expose gaps independently from semantic assurance. | Split units further, preserve bounded overlap and exact ranges/digests, and use missing-only continuation. Never replace deterministic coverage with top-K retrieval or free-text recursive summaries. |
 
+## Full review and delivery
+
+These assumptions belong to [ADR 0113](../adr/0113-review-before-delivery.md), which is accepted and not yet implemented. The comparisons happen inside the implementation slices.
+
+| Assumption | Consequence if true | Design response if false |
+| --- | --- | --- |
+| A bounded read-through finds whole-book problems that the ordered units and bounded synthesis miss, at an acceptable cost and checking time. | Track 2 supplies cross-chapter judgements with premises and counterexamples. | Stop extending the dynamic stage. Keep direct long-context reading with the same ledger, anchors and gaps. |
+| Chapter-sized windows derived from real model capacity keep full coverage and reduce fragments. | Fewer, more coherent units under one Coverage Manifest. | Shrink or split windows, or report the gap. Never carry progress over from a manifest with another algorithm. |
+| Premises recorded while reading let a returned manuscript reopen only the affected judgements. | Wave B asks about changed premises and leaves the rest alone. | Show 「未记录依据」 and let the editor pair items by hand. Do not widen automatic carry-over. |
+| One full ledger can serve the three delivery views without another review request. | Switching and merging stay local and reversible. | Name the missing evidence and continue that check in the review. A delivery view never runs its own review. |
+| Old review records can be read into the new ledger through a projection. | Existing owners keep writing while the ledger is introduced. | Leave those records in their old view with their real scope shown. Do not invent missing premises. |
+
 ## Accepted implementation risks
 
-These risks are consciously accepted under the design-first/E2E-only policy. Their responses are runtime fail-closed behavior, not new validation, audit, review, probe, or proof tasks.
+These risks are consciously accepted. Their responses are runtime fail-closed behavior, not new validation, audit, review, probe, or proof tasks.
 
 | Accepted risk | What may go wrong | Fail-closed response |
 | --- | --- | --- |
@@ -70,7 +82,7 @@ These risks are consciously accepted under the design-first/E2E-only policy. The
 | Background authority drift | Provider setup, import, enabled artifacts, or a stale Enrollment projection could be mistaken for permission to start new model work. | Require a current exact matching Background Analysis Enrollment for every new autonomous manuscript-analysis dispatch and create an exact Run. Without it, keep import/manuscript success and mark analysis pending with no Provider call or cost. |
 | Covered-analysis partial failure | Units or reducers may fail, be skipped, cancelled, invalid, stale, or semantically weak. | Persist exact successful partials and gap/conflict state, expose coverage/closure/freshness/assurance independently, and continue only missing/invalid closure under a newly eligible exact Run. Never claim generic completeness. |
 | Inherited harness defaults | A DSH default preset, prompt, tool, or provider setting may reach an editorial Run because it shipped rather than because it was chosen. | Exclude the contributing package where possible, justify every remaining default in AI7-owned composition, and let the Capability Facade and egress gate refuse anything the Plan Envelope does not cover. |
-| E2E-only CI blind spots | Performance, security, provider, packaging, protocol, or rare edge-case regressions may escape CI. | At runtime, refuse any execution whose binding, composition identity, scope, payload egress, capability authority, or Effect outcome cannot be established. When a user-visible bug is observed, fix it and add the applicable E2E regression; do not create a separate gate. |
+| Verification blind spots | Performance, security, provider, packaging, protocol, or rare edge-case regressions may escape the four layers of [ADR 0111](../adr/0111-adopt-four-layers-of-verification-after-gate-0-evidence.md). | At runtime, refuse any execution whose binding, composition identity, scope, payload egress, capability authority, or Effect outcome cannot be established. When a user-visible bug is observed, fix it and add the regression at the cheapest layer that can show it; do not create a separate hosted gate. |
 | Long-manuscript cursor and selection drift | A bounded editor cursor or selection may become stale or ambiguous after revision, window, block, or structure changes. | Bind every consequential cursor/range to branch, Manuscript Revision, stable block identity, offsets/range, and digest as applicable. If exact re-resolution is stale or ambiguous, refuse mutation/apply and require refresh or explicit reselection. |
 | Agent interaction drift | Task/progress/history patterns may slide into a generic coding chat, hide Book/scope/authority, or make the harness thread appear authoritative. | Keep Book, manuscript, workflow, evidence, proposal, and named AI7 decisions as the visible anchors. If exact target, scope, or authority is not visible at a consequential action, disable the action until AI7 context is restored. |
 
