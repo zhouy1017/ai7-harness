@@ -44,10 +44,12 @@ function sourceReads(path, text) {
 }
 
 // Follow the repository's relative NodeNext imports, including re-exports, types and test helpers.
-function importers(cwd, includeReads) {
+function importers(cwd, includeReads, adjacent) {
   const consumers = new Map();
   const readers = new Map();
-  for (const path of files(cwd, '{src,tests}/**/*.ts')) {
+  // For hosted fast contracts, follow direct test imports through test helpers, without
+  // traversing the entire product via shared composition roots such as EditorialStore.
+  for (const path of files(cwd, adjacent ? 'tests/**/*.ts' : '{src,tests}/**/*.ts')) {
     const text = readFileSync(join(cwd, path), 'utf8');
     // A shared reader can take its path from another file. Count explicit source arguments
     // conservatively even when the filesystem call itself is behind an import.
@@ -82,6 +84,15 @@ function affectedTests(paths, consumers, focused) {
 // Takes the complete readChanges().changes, never just a list of surviving paths.
 export function selectTests(stage, changes, cwd = process.cwd()) {
   if (!['edit', 'commit', 'pr'].includes(stage)) throw new Error('invalid-stage');
+  return select(stage, changes, cwd);
+}
+
+// Use the reviewed test graph. New tests may add work, never replace an existing consumer.
+export function selectAdjacentTests(changes, cwd, fixed) {
+  return select('pr', changes, cwd, fixed);
+}
+
+function select(stage, changes, cwd, fixed) {
   if (!changes.length) throw new Error('empty-diff');
   const units = files(cwd, 'tests/unit/**/*.test.ts');
   const services = files(cwd, 'tests/service/**/*.test.ts');
@@ -100,13 +111,21 @@ export function selectTests(stage, changes, cwd = process.cwd()) {
     add(reason, units);
     if (stage === 'pr') add(reason, services);
   }
+  if (fixed) add('fixed-counterexamples', fixed);
   for (const { status, paths } of changes) {
     if (!['A', 'M', 'D', 'T', 'R'].includes(status) || paths.length !== (status === 'R' ? 2 : 1) ||
       !paths.every(path => typeof path === 'string' && path.length)) throw new Error('incomplete-diff');
     if (!['A', 'M'].includes(status)) widen('rename-delete-or-type-change');
     for (const path of paths) {
-      if (/^tests\/(unit|service)\/.*\.test\.ts$/.test(path)) add('changed-test', [path]);
-      else if (/^docs\/agents\/(?:git-conventions|issue-tracker|document-lifecycle)\.md$/.test(path)) {
+      if (/^tests\/(unit|service)\/.*\.test\.ts$/.test(path)) {
+        if (fixed && status === 'A' && !inventory.has(path)) {
+          inventory.add(path);
+          (path.startsWith('tests/unit/') ? units : services).push(path);
+        }
+        add('changed-test', [path]);
+      } else if (fixed && path === 'tools/ci/fast-contracts.mjs') {
+        add('fast-contracts', [unit('fast-contracts')]);
+      } else if (/^docs\/agents\/(?:git-conventions|issue-tracker|document-lifecycle)\.md$/.test(path)) {
         add('documentation-contract', [unit('check-docs')]);
       } else if (path === 'THIRD_PARTY_NOTICES.md') widen('bundled-notices');
       else if (/^tools\/l1(?:-diff|-selection|-reporter)?\.mjs$/.test(path) ||
@@ -116,14 +135,17 @@ export function selectTests(stage, changes, cwd = process.cwd()) {
       } else if (/^src\/shared\/|(?:^|\/)(?:store|storage|database|data-version|migrations?|.*schema|types)(?:[./-]|$)/.test(path)) {
         widen('shared-or-storage');
       } else if (status !== 'D' && status !== 'R' && /^src\/.*\.ts$/.test(path)) {
-        graph ??= importers(cwd, stage !== 'edit');
+        graph ??= importers(cwd, stage !== 'edit', Boolean(fixed));
         const affected = affectedTests([path], graph.consumers, stage === 'edit');
         if (stage !== 'edit') affected.push(...(contracts.get(path) ?? []));
         const relatedUnits = affected.filter(test => test.startsWith('tests/unit/'));
         const relatedServices = affected.filter(test => test.startsWith('tests/service/'));
-        if (!relatedUnits.length) add('unmapped-unit', units);
+        if (fixed) {
+          if (!affected.length && !affectedTests(graph.readers.get(path) ?? [], graph.consumers, false).length) widen('unmapped-source');
+          else add('adjacent-contracts', affected);
+        } else if (!relatedUnits.length) add('unmapped-unit', units);
         else add(stage === 'edit' ? 'nearest-unit' : 'consumers-and-contracts', relatedUnits);
-        if (stage === 'pr') {
+        if (!fixed && stage === 'pr') {
           if (!relatedServices.length) add('unmapped-service', services);
           else add('service-consumers', relatedServices);
         }
@@ -144,7 +166,7 @@ export function selectTests(stage, changes, cwd = process.cwd()) {
   const shards = chosenServices.length
     ? planServiceShards(chosenServices, loadServiceWeights(), Math.min(3, chosenServices.length)) : [];
   return {
-    stage, units: chosenUnits, services: chosenServices, shards, reasons: [...reasons],
+    stage: fixed ? 'contracts' : stage, units: chosenUnits, services: chosenServices, shards, reasons: [...reasons],
     excluded: { units: units.length - chosenUnits.length, services: services.length - chosenServices.length,
       reason: stage === 'pr' ? 'outside-affected-contracts' : 'outside-stage-or-deferred-to-pr' },
   };
