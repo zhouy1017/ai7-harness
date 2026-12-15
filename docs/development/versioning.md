@@ -42,7 +42,7 @@ On 2026-12-14 the Owner's one-time decision brought candidate `c5b698584340aa5aa
 
 Four hosted PR Gate runs for candidate `c5b698584` ended in `startup_failure` with zero jobs each ([49076446889](https://github.com/zhouy1017/ai7-harness/actions/runs/49076446889), [49078137569](https://github.com/zhouy1017/ai7-harness/actions/runs/49078137569), [49224201667](https://github.com/zhouy1017/ai7-harness/actions/runs/49224201667), [49224668026](https://github.com/zhouy1017/ai7-harness/actions/runs/49224668026)). Each run's annotation identifies [GitHub's default restriction on `pull_request_target` in public repositories](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution). The API returned no linked PR for any of the four, so the evidence is attributed to the candidate SHA. None produced a product verdict.
 
-Verification of the integrated `dev` commit requires its own completed Gate results at `80e21ec69`. Neither the candidate's offline pass nor editor trials establish that result, live model quality, unified recording or acceptance of a release batch.
+The [nightly result for `dev@80e21ec69`](e2e-journeys.md#evidence-at-the-integrated-079-baseline) covers the merged commit separately. That result, the candidate's offline pass and editor trials leave live model quality, unified recording and release acceptance unproven.
 
 ### Earlier integrations
 

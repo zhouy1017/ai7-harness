@@ -2,7 +2,7 @@
 
 This is the delivery-order owner under [ADR 0089](../adr/0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md). The development baseline is `80e21ec698d0a9e3d762d4ab7b668fda6d3dd2da` (0.7.9 Alpha, [PR #1754](https://github.com/zhouy1017/ai7-harness/pull/1754)). [PROGRESS](../../PROGRESS.md) owns what is delivered and what is still unproven, and the [version ledger](versioning.md) owns version numbers. This plan states order and dependencies only. It names no version for the work below: a number is given when the Owner decides it.
 
-The Owner approved the 2026-12-14 redesign with its ten decisions and authorized the start of the Gate 0 front stage ([#1831](https://github.com/zhouy1017/ai7-harness/issues/1831)). That authorization covers test, tool and governance work. It is not the acceptance of the front stage, and it releases no product work.
+The Owner approved the 2026-12-14 redesign with its ten decisions and authorized the start of the Gate 0 front stage ([#1831](https://github.com/zhouy1017/ai7-harness/issues/1831)). That authorization covers test, tool and governance work. The [single Owner exception for #1845](../../PROGRESS.md#current-checkpoint) leaves the rest of the product freeze in place.
 
 ## Current stage: the Gate 0 front stage (#1831)
 
@@ -23,9 +23,11 @@ Step 1 is four slices with one writer each. They start from the same base and ar
 | 03 | [#1834](https://github.com/zhouy1017/ai7-harness/issues/1834) · dispatch, Ready and briefs depend on #1831 | [Orca dispatch](../agents/orca-dispatch.md), [Change Brief](../agents/change-brief.md) and their entry points |
 | 04 | [#1835](https://github.com/zhouy1017/ai7-harness/issues/1835) · both packages checked before a tag; how a stable version reaches `main` | The release ADRs, [releasing](releasing.md), [versioning](versioning.md), [development lines](../agents/development-lines.md), [Git conventions](../agents/git-conventions.md) |
 
-**What stays in force.** The present test, dispatch and release rules govern all work, including the front stage, until #1831 is accepted. Merging new rule text, building a tool, or seeing a green status does not switch them.
+**What stays in force.** Existing trusted checks and dispatch rules apply until #1831 records acceptance on `dev`. Keep the [publication pause](releasing.md#current-controls) in place. Merging rule text, building a tool or seeing a green status cannot activate the new controls.
 
-**What stays closed.** No product code changes in the front stage, not even for the two known defects. A known bad version may be used as a case that the new checks must refuse. That refusal shows the check works. It does not show the product is fixed. If evidence is missing or a required path cannot run, the stage stays open and product work stays closed. The hosted PR Gate is such a path today: [PROGRESS](../../PROGRESS.md#remaining-risks) records why it cannot start.
+**PR verification.** Until [#1841](https://github.com/zhouy1017/ai7-harness/issues/1841) restores automatic startup, the automatic event yields no verdict. The [trusted manual Full Gate](../agents/ci-test-boundaries.md#pr-startup-and-trusted-full-verification) can verify a Ready PR at its exact current head and base. Cutover still requires a real automatic PR smoke run.
+
+**What stays closed.** The front stage authorizes no product fixes, including the P0 and preference defects. Correctly rejecting a known bad version proves the check works. The defect stays open. Missing evidence or an unavailable required path keeps the front stage open and product work blocked.
 
 ## After #1831 is accepted
 
@@ -69,7 +71,7 @@ Not done in these rounds, although planned in them:
 
 - **R5 batch E**, the developer-live session, did not run. The recordings, the proof of the Responses route, the first real answers of the underlying Flash tasks and the two remaining SampleBook measurements are still owed and need their own authorization ([#1829](https://github.com/zhouy1017/ai7-harness/issues/1829) prepares them offline).
 - **The service-test target** was not met ([#1621](https://github.com/zhouy1017/ai7-harness/issues/1621)).
-- **The hosted PR Gate** gave no conclusion for the final candidate, because GitHub restricts its `pull_request_target` trigger on public repositories by default. The Owner allowed that one merge; the exception has ended.
+- **The final candidate** had [no hosted PR verdict](../../PROGRESS.md#current-checkpoint). The one-time merge exception has ended.
 - **The human test and the real-editor evaluation** have no recorded conclusion.
 
 The slice names below stay because ADRs and Issues use them. PR #1754 records how each item ended, including the partial ones.
