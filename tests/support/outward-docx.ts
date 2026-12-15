@@ -13,14 +13,20 @@ export type DocxChannel = 'visible' | 'header' | 'footer' | 'note' | 'comment' |
 
 export interface NamedText { readonly name: string; readonly text: string }
 
+/** A text the recipient must be able to read, and the one place it must stand. Found anywhere else it is still missing. */
+export interface RequiredText extends NamedText {
+  /** The main document's own words unless said otherwise; a comment or an inserted suggestion only where the caller asks for one. */
+  readonly channel?: 'visible' | 'comment' | 'inserted';
+}
+
 export interface OutwardDocxExpectation {
   /** What the recipient must be able to read, character for character. An empty list is itself refused. */
-  readonly required: readonly NamedText[];
+  readonly required: readonly RequiredText[];
   /** What must be in no part, channel, property, attribute or name of the package. */
   readonly internal: readonly NamedText[];
   /** Parts this document may hold beyond the minimum, by exact name. Every other part is unexpected. */
   readonly parts?: readonly string[];
-  /** Reviewer content this document was asked to carry. */
+  /** Reviewer content this document was asked to carry. It never stands in for words required of the document itself. */
   readonly allow?: { readonly comments?: true; readonly revisions?: true };
 }
 
@@ -42,10 +48,16 @@ const MAIN = 'word/document.xml', TYPES = '[Content_Types].xml', ROOT = '_rels/.
 const MINIMUM_PARTS: readonly string[] = [TYPES, ROOT, 'docProps/core.xml', MAIN, 'word/_rels/document.xml.rels', 'word/styles.xml'];
 /** Word's vocabulary in the two forms an export may carry. A prefix is the writer's choice, so elements are told apart by this, never by `w:`. */
 const WORD: readonly string[] = ['http://schemas.openxmlformats.org/wordprocessingml/2006/main', 'http://purl.oclc.org/ooxml/wordprocessingml/main'];
+const PACKAGE = 'http://schemas.openxmlformats.org/package/2006';
+const MAIN_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml';
+/** The relationship to the main document, again in both forms. */
+const MAIN_RELATIONSHIP: readonly string[] = ['http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument',
+  'http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument'];
 const REVISION = /^(?:ins|del|moveFrom|moveTo|cellIns|cellDel|cellMerge|\w+Change)$/u;
 
-const local = (name: string): string => name.slice(name.indexOf(':') + 1);
-const named = (name: string, uri: string): string => WORD.includes(uri) ? name : `:${name}`;
+/** The vocabulary a part is read in. */
+const vocabularyOf = (part: string): readonly string[] =>
+  part === TYPES ? [`${PACKAGE}/content-types`] : part.endsWith('.rels') ? [`${PACKAGE}/relationships`] : WORD;
 const on = (value: string | undefined): boolean => value === undefined || !['0', 'false', 'off'].includes(value);
 
 function channelOf(part: string): DocxChannel {
@@ -83,14 +95,15 @@ function targetPart(part: string, target: string): string | null | undefined {
  * leads to it and to no other document, and in it one body under a Word document element. Anything finer is an Office conformance
  * check, which this is not.
  */
-function structureProblems({ parts, relationships }: Pick<DocxReading, 'parts' | 'relationships'>, mainType: string | undefined,
+function structureProblems({ parts, relationships }: Pick<DocxReading, 'parts' | 'relationships'>, mainTypes: readonly (string | undefined)[],
   main: { readonly document: boolean; readonly bodies: number } | undefined): string[] {
   const held = new Set(parts), problems: string[] = [];
   if (!held.has(MAIN)) problems.push('DOCUMENT_MISSING');
   for (const part of [TYPES, ROOT]) if (!held.has(part)) problems.push(`PART_MISSING:${part}`);
-  if (held.has(TYPES) && mainType?.endsWith('wordprocessingml.document.main+xml') !== true) problems.push('DOCUMENT_UNTYPED');
+  if (held.has(TYPES) && (mainTypes.length !== 1 || mainTypes[0] !== MAIN_TYPE)) problems.push('DOCUMENT_UNTYPED');
   const leads = relationships.filter((entry) => entry.part === ROOT && entry.type.endsWith('/officeDocument'));
-  if (held.has(ROOT) && (leads.length !== 1 || leads[0]!.external || targetPart(ROOT, leads[0]!.target) !== MAIN)) problems.push('DOCUMENT_UNRELATED');
+  if (held.has(ROOT) && (leads.length !== 1 || !MAIN_RELATIONSHIP.includes(leads[0]!.type) || leads[0]!.external ||
+    targetPart(ROOT, leads[0]!.target) !== MAIN)) problems.push('DOCUMENT_UNRELATED');
   if (main?.document === false) problems.push('DOCUMENT_ELEMENT_MISSING');
   else if (main !== undefined && main.bodies !== 1) problems.push(main.bodies === 0 ? 'BODY_MISSING' : 'BODY_REPEATED');
   return problems;
@@ -102,7 +115,7 @@ export function readDocx(bytes: Uint8Array): DocxReading {
   const tables: string[][][] = [];
   const relationships: Array<{ part: string; type: string; target: string; external: boolean }> = [];
   const problems: string[] = [];
-  let mainType: string | undefined;
+  const mainTypes: Array<string | undefined> = [];
   let main: { document: boolean; bodies: number } | undefined;
   const found = { revisions: false, comments: false, hidden: false };
   const reading = (parts: readonly string[]): DocxReading => ({ parts, text, tables, relationships, ...found, problems });
@@ -120,7 +133,9 @@ export function readDocx(bytes: Uint8Array): DocxReading {
     let source: string;
     try { source = new TextDecoder('utf-8', { fatal: true }).decode(archive[part]); } catch { problems.push(`PART_UNREADABLE:${part}`); continue; }
     const base = channelOf(part);
-    // Open elements by local name, one of another vocabulary marked with a colon: what only shares a name with Word's is never taken for it.
+    // Open elements by local name, one of another vocabulary marked with a colon: what only shares a name with the part's own is never taken for it.
+    const vocabulary = vocabularyOf(part);
+    const named = (name: string, uri: string): string => vocabulary.includes(uri) ? name : `:${name}`;
     const stack: string[] = [];
     const outline = { document: false, bodies: 0 };
     const open = { hidden: false, inserted: 0, deleted: 0 };
@@ -148,21 +163,25 @@ export function readDocx(bytes: Uint8Array): DocxReading {
     parser.on('doctype', () => { problems.push(`PART_DOCTYPE:${part}`); });
     parser.on('opentag', ({ local: name, uri, attributes }) => {
       const element = named(name, uri);
-      const values = Object.fromEntries(Object.entries(attributes).map(([key, { value }]) => [local(key), value]));
+      // An attribute is its name and its vocabulary: the package's are in none, Word's in Word's, and a namesake never answers for one.
+      const attribute = (key: string, uris: readonly string[] = ['']): string | undefined =>
+        Object.values(attributes).find((entry) => entry.local === key && uris.includes(entry.uri))?.value;
+      const entry = (container: string): boolean => stack.length === 1 && stack[0] === container;
       for (const [key, { value }] of Object.entries(attributes)) if (!key.startsWith('xmlns')) text.push({ part, channel: 'attribute', text: value });
       if (stack.length === 0) outline.document = element === 'document';
       if (stack.length === 1 && element === 'body') outline.bodies += 1;
-      if (part === TYPES && name === 'Override' && values.PartName === `/${MAIN}`) mainType = values.ContentType;
-      if (name === 'Relationship') {
-        const target = values.Target ?? '';
-        relationships.push({ part, type: values.Type ?? '', target, external: values.TargetMode === 'External' || targetPart(part, target) === null });
+      if (part === TYPES && element === 'Override' && entry('Types') && attribute('PartName') === `/${MAIN}`) mainTypes.push(attribute('ContentType'));
+      if (part.endsWith('.rels') && name === 'Relationship') {
+        const target = attribute('Target') ?? '';
+        if (element !== name || !entry('Relationships')) problems.push(`RELATIONSHIP_UNRECOGNIZED:${part}`);
+        else relationships.push({ part, type: attribute('Type') ?? '', target, external: attribute('TargetMode') === 'External' || targetPart(part, target) === null });
       }
       // These refuse by name alone, in whatever vocabulary.
       if (REVISION.test(name)) found.revisions = true;
       if (name === 'commentReference' || name === 'commentRangeStart' || base === 'comment') found.comments = true;
       if (element === 'r') open.hidden = false;
       // A run's own property hides its words; one in a style hides every run of that style, which this reading cannot resolve.
-      if (['vanish', 'specVanish', 'webHidden'].includes(name) && on(values.val)) {
+      if (['vanish', 'specVanish', 'webHidden'].includes(name) && on(attribute('val', WORD))) {
         found.hidden = true;
         if (stack.at(-1) === 'rPr' && stack.at(-2) === 'r') open.hidden = true;
       }
@@ -200,7 +219,7 @@ export function readDocx(bytes: Uint8Array): DocxReading {
     if (failed) problems.push(`PART_UNREADABLE:${part}`);
     else if (part === MAIN) main = outline;
   }
-  problems.push(...structureProblems({ parts, relationships }, mainType, main));
+  problems.push(...structureProblems({ parts, relationships }, mainTypes, main));
   return reading(parts);
 }
 
@@ -226,10 +245,10 @@ export function refuseOutwardDocx(bytes: Uint8Array, expected: OutwardDocxExpect
   if (reading.hidden) refusals.add('HIDDEN_TEXT');
   if (reading.revisions && expected.allow?.revisions !== true) refusals.add('REVISION_MARKS');
   if (reading.comments && expected.allow?.comments !== true) refusals.add('COMMENTS');
-  const readable = new Set<DocxChannel>(['visible', ...(expected.allow?.revisions === true ? ['inserted' as const] : []), ...(expected.allow?.comments === true ? ['comment' as const] : [])]);
-  const shown = reading.text.filter((entry) => readable.has(entry.channel)).map((entry) => entry.text).join('\n');
   if (!reading.text.some((entry) => entry.channel === 'visible' && entry.text.trim() !== '')) refusals.add('BODY_EMPTY');
-  for (const { name, text } of expected.required) if (!shown.includes(text)) refusals.add(`REQUIRED_MISSING:${name}`);
+  for (const { name, text, channel = 'visible' } of expected.required) {
+    if (!reading.text.filter((entry) => entry.channel === channel).map((entry) => entry.text).join('\n').includes(text)) refusals.add(`REQUIRED_MISSING:${name}`);
+  }
   for (const { name, text } of expected.internal) {
     const marker = squashed(text);
     const seen = new Set<string>();

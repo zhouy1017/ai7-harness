@@ -10,14 +10,18 @@ const INTERNAL = '内部标记甲乙丙';
 const NAMES = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const WORD = `xmlns:w="${NAMES}"`;
 const RELATION = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const STRICT = 'http://purl.oclc.org/ooxml';
+const RELATIONSHIPS = 'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"';
 const TYPES = '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/>' +
   '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>';
-const root = (target: string, type = 'officeDocument'): string => `<Relationships xmlns="x"><Relationship Id="r1" Type="${RELATION}/${type}" Target="${target}"/></Relationships>`;
+const root = (target: string, type = 'officeDocument'): string => `<Relationships ${RELATIONSHIPS}><Relationship Id="r1" Type="${RELATION}/${type}" Target="${target}"/></Relationships>`;
 const run = (text: string, properties = ''): string => `<w:r>${properties}<w:t xml:space="preserve">${text}</w:t></w:r>`;
 const paragraph = (content: string): string => `<w:p>${content}</w:p>`;
 const VISIBLE = paragraph(run('对外措辞一句。')) + paragraph(run('原字“甲乙”。'));
 const main = (content: string, names = WORD): Package => ({ parts: { 'word/document.xml': `<w:document ${names}>${content}</w:document>` } });
 const lead = (target: string): Package => ({ parts: { '_rels/.rels': root(target) } });
+const types = (from: string, to: string): Package => ({ parts: { '[Content_Types].xml': TYPES.replace(from, to) } });
+const entry = (from: string, to: string): Package => ({ parts: { '_rels/.rels': root('word/document.xml').replace(from, to) } });
 const UNREAD = ['REQUIRED_MISSING:outward-wording', 'REQUIRED_MISSING:source-text'];
 const EXPECTED: OutwardDocxExpectation = {
   required: [{ name: 'outward-wording', text: '对外措辞一句。' }, { name: 'source-text', text: '原字“甲乙”。' }],
@@ -30,9 +34,9 @@ function author({ body = VISIBLE, parts = {}, relationships = '', title = '作�
   const files: Record<string, Uint8Array> = {
     '[Content_Types].xml': strToU8(TYPES),
     '_rels/.rels': strToU8(root('word/document.xml')),
-    'docProps/core.xml': strToU8(`<cp:coreProperties xmlns:cp="c" xmlns:dc="d"><dc:title>${title}</dc:title></cp:coreProperties>`),
+    'docProps/core.xml': strToU8(`<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>${title}</dc:title></cp:coreProperties>`),
     'word/document.xml': strToU8(`<w:document ${WORD}><w:body>${body}<w:sectPr/></w:body></w:document>`),
-    'word/_rels/document.xml.rels': strToU8(`<Relationships xmlns="x"><Relationship Id="r1" Type="${RELATION}/styles" Target="styles.xml"/>${relationships}</Relationships>`),
+    'word/_rels/document.xml.rels': strToU8(`<Relationships ${RELATIONSHIPS}><Relationship Id="r1" Type="${RELATION}/styles" Target="styles.xml"/>${relationships}</Relationships>`),
     'word/styles.xml': strToU8(`<w:styles ${WORD}/>`),
   };
   for (const [name, value] of Object.entries(parts)) files[name] = typeof value === 'string' ? strToU8(value) : value;
@@ -82,7 +86,7 @@ describe('the independent outward DOCX check', () => {
     ['empty document', { body: '' }, ['BODY_EMPTY', 'REQUIRED_MISSING:outward-wording', 'REQUIRED_MISSING:source-text']],
     ['missing document part', { omit: 'word/document.xml' }, ['BODY_EMPTY', 'DOCUMENT_MISSING', 'RELATIONSHIP_DANGLING:_rels/.rels', 'REQUIRED_MISSING:outward-wording', 'REQUIRED_MISSING:source-text']],
     ['missing type table', { omit: '[Content_Types].xml' }, ['PART_MISSING:[Content_Types].xml']],
-    ['type table that does not name the document', { parts: { '[Content_Types].xml': '<Types/>' } }, ['DOCUMENT_UNTYPED']],
+    ['type table that does not name the document', { parts: { '[Content_Types].xml': '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>' } }, ['DOCUMENT_UNTYPED']],
     ['missing root relationships', { omit: '_rels/.rels' }, ['PART_MISSING:_rels/.rels']],
     ['root relationships that name no document', { parts: { '_rels/.rels': root('word/document.xml', 'extended-properties') } }, ['DOCUMENT_UNRELATED']],
     ['root relationship to another part', { parts: { '_rels/.rels': root('word/styles.xml') } }, ['DOCUMENT_UNRELATED']],
@@ -106,6 +110,16 @@ describe('the independent outward DOCX check', () => {
     ['root relationship, with an escaped separator', lead('word%2Fdocument.xml'), ['DOCUMENT_UNRELATED', 'RELATIONSHIP_DANGLING:_rels/.rels']],
     ['root relationship, with no target', lead(''), ['DOCUMENT_UNRELATED', 'RELATIONSHIP_DANGLING:_rels/.rels']],
     ['document relationship, to a site without saying so', { relationships: `<Relationship Id="r2" Type="${RELATION}/hyperlink" Target="https://example.org/a"/>` }, ['RELATIONSHIP_EXTERNAL:word/_rels/document.xml.rels']],
+    // A package table that only resembles the real one, or whose real value a namesake from another vocabulary covers.
+    ['type table, of another vocabulary', types('http://schemas.openxmlformats.org/package/2006/content-types', 'urn:neutral'), ['DOCUMENT_UNTYPED']],
+    ['document type, with only its ending kept', types('application/vnd.openxmlformats-officedocument.', 'application/neutral.'), ['DOCUMENT_UNTYPED']],
+    ['document type, covered by a namesake', types('<Override PartName="/word/document.xml" ContentType=', '<Override xmlns:n="urn:neutral" PartName="/word/document.xml" ContentType="application/xml" n:ContentType='), ['DOCUMENT_UNTYPED']],
+    ['root relationships, of another vocabulary', entry(RELATIONSHIPS, 'xmlns="urn:neutral"'), ['DOCUMENT_UNRELATED', 'RELATIONSHIP_UNRECOGNIZED:_rels/.rels']],
+    ['root relationship, one container too deep', { parts: { '_rels/.rels': root('word/document.xml').replace('<Relationship ', '<n><Relationship ').replace('/></Relationships>', '/></n></Relationships>') } },
+      ['DOCUMENT_UNRELATED', 'RELATIONSHIP_UNRECOGNIZED:_rels/.rels']],
+    ['root relationship, with only the ending of its type kept', entry(RELATION, 'urn:neutral'), ['DOCUMENT_UNRELATED']],
+    ['root relationship, its missing target covered by a namesake', entry('Target=', 'xmlns:n="urn:neutral" Target="word/absent.xml" n:Target='), ['DOCUMENT_UNRELATED', 'RELATIONSHIP_DANGLING:_rels/.rels']],
+    ['hidden run, its hiding covered by a namesake', { body: VISIBLE + paragraph(run(INTERNAL, '<w:rPr><w:vanish xmlns:n="urn:neutral" n:val="0"/></w:rPr>')) }, ['HIDDEN_TEXT', 'INTERNAL_TEXT:analysis:hidden']],
     ['malformed document part', { parts: { 'word/document.xml': '<w:document' } },
       ['BODY_EMPTY', 'PART_UNREADABLE:word/document.xml', 'REQUIRED_MISSING:outward-wording', 'REQUIRED_MISSING:source-text']],
   ])('refuses the same document broken in its %s, and passes it once put right', (_name, broken, refusals) => {
@@ -120,7 +134,7 @@ describe('the independent outward DOCX check', () => {
     ['another prefix', `<文:document xmlns:文="${NAMES}"><文:body>${VISIBLE.replaceAll('w:', '文:')}</文:body></文:document>`],
     ['no prefix', `<document xmlns="${NAMES}"><body>${VISIBLE.replaceAll('w:', '')}</body></document>`],
     ['a prefix changed half way', `<w:document ${WORD}><v:body xmlns:v="${NAMES}">${VISIBLE}</v:body></w:document>`],
-    ['the strict vocabulary', `<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"><w:body>${VISIBLE}</w:body></w:document>`],
+    ['the strict vocabulary', `<w:document xmlns:w="${STRICT}/wordprocessingml/main"><w:body>${VISIBLE}</w:body></w:document>`],
   ])('passes the same body written with %s, and still finds internal text in it', (_name, document) => {
     expect(refuseOutwardDocx(author({ parts: { 'word/document.xml': document } }), EXPECTED)).toEqual([]);
     expect(refuseOutwardDocx(author({ parts: { 'word/document.xml': document.replace('对外措辞一句。', `对外措辞一句。${INTERNAL}`) } }), EXPECTED))
@@ -138,6 +152,9 @@ describe('the independent outward DOCX check', () => {
 
   it('passes a root relationship written from the package root, and names an untrusted structure to a plain reader too', () => {
     expect(refuseOutwardDocx(author(lead('/word/document.xml')), EXPECTED)).toEqual([]);
+    // The strict form's own relationship, and a package table written with a prefix.
+    expect(refuseOutwardDocx(author(entry(RELATION, `${STRICT}/officeDocument/relationships`)), EXPECTED)).toEqual([]);
+    expect(refuseOutwardDocx(author({ parts: { '_rels/.rels': root('word/document.xml').replace('xmlns=', 'xmlns:p=').replaceAll('<Rel', '<p:Rel').replace('</Rel', '</p:Rel') } }), EXPECTED)).toEqual([]);
     expect(readDocx(author()).problems).toEqual([]);
     expect(readDocx(author(main(VISIBLE))).problems).toEqual(['BODY_MISSING']);
     expect(readDocx(author(lead('https://example.org/word/document.xml'))).problems).toEqual(['DOCUMENT_UNRELATED']);
@@ -160,7 +177,7 @@ describe('the independent outward DOCX check', () => {
   it('carries reviewer marks only where the document was asked to, and still keeps the internal text out', () => {
     const comments = (words: string): Uint8Array => author({ body: VISIBLE + paragraph(`<w:ins w:id="2" w:author="编辑">${run('改字')}</w:ins>`),
       parts: { 'word/comments.xml': `<w:comments ${WORD}><w:comment w:id="1">${paragraph(run(words))}</w:comment></w:comments>` } });
-    const asked: OutwardDocxExpectation = { ...EXPECTED, required: [...EXPECTED.required, { name: 'comment', text: '请核对。' }, { name: 'suggestion', text: '改字' }],
+    const asked: OutwardDocxExpectation = { ...EXPECTED, required: [...EXPECTED.required, { name: 'comment', text: '请核对。', channel: 'comment' }, { name: 'suggestion', text: '改字', channel: 'inserted' }],
       parts: ['word/comments.xml'], allow: { comments: true, revisions: true } };
     expect(refuseOutwardDocx(comments('请核对。'), asked)).toEqual([]);
     expect(refuseOutwardDocx(comments(`请核对。${INTERNAL}`), asked)).toEqual(['INTERNAL_TEXT:analysis:comment']);
@@ -168,6 +185,28 @@ describe('the independent outward DOCX check', () => {
     const strayed = author({ parts: { ...main(`<w:body>${VISIBLE}</w:body>${paragraph(`<w:ins w:id="2" w:author="编辑">${run('改字')}</w:ins>`)}`).parts,
       'word/comments.xml': `<w:comments ${WORD}><w:comment w:id="1">${paragraph(run('请核对。'))}</w:comment></w:comments>` } });
     expect(refuseOutwardDocx(strayed, asked)).toEqual(['REQUIRED_MISSING:suggestion']);
+  });
+
+  it('takes each required text only from the place asked for, so no reviewer mark stands in for the document\'s own words', () => {
+    const SOURCE = '原字“甲乙”。', COMMENT = '请核对。', SUGGESTION = '改字一处。';
+    const carrying = (body: string, comment: string, inserted: string): Uint8Array => author({
+      body: paragraph(run(body)) + paragraph(`<w:ins w:id="2" w:author="编辑">${run(inserted)}</w:ins>`),
+      parts: { 'word/comments.xml': `<w:comments ${WORD}><w:comment w:id="1">${paragraph(run(comment))}</w:comment></w:comments>` } });
+    // Named neutrally: only the place decides, never what a text is called.
+    const source = { name: 'a', text: SOURCE }, comment = { name: 'b', text: COMMENT, channel: 'comment' }, suggestion = { name: 'c', text: SUGGESTION, channel: 'inserted' } as const;
+    const asked = { required: [source, comment, suggestion], internal: EXPECTED.internal, parts: ['word/comments.xml'], allow: { comments: true, revisions: true } } as OutwardDocxExpectation;
+    const whole = carrying(SOURCE, COMMENT, SUGGESTION);
+    for (const [moved, refusals] of [
+      [carrying('无关文字。', SOURCE + COMMENT, SUGGESTION), ['REQUIRED_MISSING:a']],
+      [carrying('无关文字。', COMMENT, SOURCE + SUGGESTION), ['REQUIRED_MISSING:a']],
+      [carrying(COMMENT, SOURCE, SUGGESTION), ['REQUIRED_MISSING:a', 'REQUIRED_MISSING:b']],
+      [carrying(SOURCE + SUGGESTION, COMMENT, '无关文字。'), ['REQUIRED_MISSING:c']],
+    ] as const) {
+      expect(refuseOutwardDocx(moved, asked)).toEqual(refusals);
+      expect(refuseOutwardDocx(zipSync({ ...unzipSync(moved), ...unzipSync(whole) }, { mtime: fixedArchiveTime() }), asked)).toEqual([]);
+    }
+    // A text with no place given is the document's own.
+    expect(refuseOutwardDocx(whole, { ...asked, required: [source, { name: 'b', text: COMMENT }] })).toEqual(['REQUIRED_MISSING:b']);
   });
 
   it('reads tables cell by cell, with line breaks and nested tables kept apart', () => {

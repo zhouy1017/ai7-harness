@@ -186,9 +186,13 @@ describe('the manuscript file an author receives today', () => {
     mark(second, 'editor-note', '合成内部备注标记');
     const docx = await session.export(book, { kind: 'current' }, '合成稿件.docx');
     const parts = [...await session.sourceParts(), 'word/comments.xml', 'word/commentsExtended.xml', 'word/people.xml'];
-    const expected = { required: [{ name: 'annotation', text: '合成对外批注，请核对。' }, { name: 'source-text', text: source }],
+    const expected = { required: [{ name: 'annotation', text: '合成对外批注，请核对。', channel: 'comment' }, { name: 'source-text', text: source }],
       internal: [{ name: 'editor-note', text: '合成内部备注标记' }, { name: 'house-rule', text: '合成内部社规标记' }], parts, allow: { comments: true } } as const;
     expect(refuseOutwardDocx(docx, expected)).toEqual([]);
+    // Neither text answers for the other: each is in its own place in the real file and in no other.
+    const [annotation, words] = expected.required;
+    expect(refuseOutwardDocx(docx, { ...expected, required: [{ ...annotation, channel: 'visible' }, { ...words, channel: 'comment' }] }))
+      .toEqual(['REQUIRED_MISSING:annotation', 'REQUIRED_MISSING:source-text']);
     // The same file against an expectation that calls its own 批注 internal: the check does look inside it.
     expect(refuseOutwardDocx(docx, { ...expected, internal: [{ name: 'annotation', text: '合成对外批注' }] })).toEqual(['INTERNAL_TEXT:annotation:comment']);
   });
