@@ -1,18 +1,19 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { appendFile, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { appendFile, copyFile, lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ADMITTED_JOURNEYS } from '../e2e/controller.mjs';
+import { completedJobInAttempt, requiredStepsInJob, utc } from './ci/attempt-time.mjs';
 import { plannedOutputs } from './package.mjs';
+import { isReleaseVersion } from './release-version.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const SHA = /^[a-f0-9]{40}$/u;
-const VERSION = /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-rc\.[1-9][0-9]*)?$/u;
 const REPO = 'zhouy1017/ai7-harness';
 // ADR 0097: the nightly builds, and the publication verifies, Windows x64 only; the macOS platform is
 // deferred indefinitely and its `darwin` entry returns here only through a new Owner decision.
@@ -26,12 +27,15 @@ the packaged product; stages only named assets plus checksums/provenance.
 Does not sign, notarize, create a tag, upload or publish. The automatic nightly
 lane packages only after the existing Windows final-dev Gate succeeds (ADR 0097).
 Local preparation records the supplied Gate ID without claiming remote proof.
-Workflow-only commands: resolve, select, publish.
+Workflow-only command: resolve. Publication is disabled pending independent pre-tag evidence.
 `;
 function requireRelease(condition, code = 'input') { if (!condition) throw new Error(`AI7_RELEASE_FAILED/${code}`); }
 const samePath = (left, right) => process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
 const platformId = (platform) => platform === 'win32' ? 'win-x64' : 'mac-arm64';
-const positiveId = (value) => /^[1-9][0-9]{0,15}$/u.test(String(value)) && Number.isSafeInteger(Number(value));
+const positiveId = (value) => (typeof value === 'string' || typeof value === 'number') &&
+  /^[1-9][0-9]{0,15}$/u.test(String(value)) && Number.isSafeInteger(Number(value));
+// After positiveId validation, a number and its decimal string identify the same principal or job.
+const sameId = (left, right) => String(left) === String(right);
 const digestPattern = /^sha256:[a-f0-9]{64}$/u;
 const equal = isDeepStrictEqual;
 
@@ -54,12 +58,12 @@ export function resolveNightlySource(identity, gateRun) {
   requireRelease(SHA.test(identity?.sourceCommit ?? '') && typeof identity.softwareVersion === 'string' && positiveId(gateRun), 'source');
   const candidate = { sha: identity.sourceCommit, version: identity.softwareVersion, gateRun };
   verifyIdentity(identity, candidate);
-  return { ...candidate, eligible: VERSION.test(candidate.version) && candidate.version.length <= 64 };
+  return { ...candidate, eligible: isReleaseVersion(candidate.version) };
 }
 
 export function releaseCandidate({ sha, version, gateRun }) {
   requireRelease(typeof sha === 'string' && SHA.test(sha));
-  requireRelease(typeof version === 'string' && VERSION.test(version) && version.length <= 64);
+  requireRelease(isReleaseVersion(version));
   requireRelease(typeof gateRun === 'string' && /^[1-9][0-9]{0,15}$/u.test(gateRun) && Number.isSafeInteger(Number(gateRun)));
   return { sha, version, gateRun, tag: `v${version}` };
 }
@@ -101,7 +105,7 @@ export async function verifyCheckout(root, candidate, git = (args) => command('g
 }
 
 export function assetNames(version, platform) {
-  requireRelease(PLATFORMS.includes(platform) && VERSION.test(version));
+  requireRelease(PLATFORMS.includes(platform) && isReleaseVersion(version));
   return plannedOutputs(version, platform).filter((name) => name !== 'self-check.txt').map((source) => ({ source,
     name: platform === 'win32' ? source : source.replace(/\.dmg$/u, '-unsigned-inspection.dmg') }));
 }
@@ -119,7 +123,7 @@ export async function requireEmptyRelease(root) {
 }
 
 async function fileDigest(path) {
-  const info = await lstat(path);
+  const info = await lstat(path).catch(() => { throw new Error('AI7_RELEASE_FAILED/asset'); });
   requireRelease(info.isFile() && !info.isSymbolicLink() && info.nlink === 1 && info.size > 0 && samePath(await realpath(path), path), 'asset');
   const digest = createHash('sha256');
   for await (const bytes of createReadStream(path)) digest.update(bytes);
@@ -181,39 +185,45 @@ export function verifyQueueRun(run) {
     run.status === 'completed' && ['success', 'failure'].includes(run.conclusion), 'nightly-run');
 }
 
+// Read only from the reviewed control checkout. The final jobs share this contract with
+// the producer and isolated verifier. Optional cache steps and unrelated PR jobs are not evidence.
+const checkout = ['Run actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803',
+  'Run actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38'];
+const bootstrap = ['Activate repository-pinned pnpm', 'Check supported host and closed inputs'];
+export const FINAL_DEV_JOBS = [
+  { name: 'Resolve final dev once', steps: [...checkout, 'Pin the final integrated source'] },
+  { name: `Full Gate over the final dev / ${ADMITTED_JOURNEYS.join(' + ')} (Windows Server 2025 x64 CI)`,
+    steps: ['Check out exact source', 'Select exact Node', 'Require the selected immutable checkout', ...bootstrap,
+      'Restore exact declared inputs', 'Build the production-shaped subject', 'Run every admitted Journey'] },
+  { name: 'Package final dev (win-x64)', steps: [...checkout, ...bootstrap, 'Restore exact declared dependencies',
+    'Package without launching and stage only named outputs', 'Upload explicit inspection files'] },
+];
+
 export function verifyGate(candidate, run, jobs) {
   verifyQueueRun(run);
   requireRelease(String(run.id) === candidate.gateRun && Array.isArray(jobs), 'gate');
-  const passed = (job) => job?.status === 'completed' && job.conclusion === 'success' &&
-    job.run_id === run.id && job.run_attempt === run.run_attempt;
-  const one = (predicate) => {
-    const matches = jobs.filter(predicate);
-    requireRelease(matches.length === 1 && passed(matches[0]), 'gate');
-    return matches[0];
-  };
-  const resolved = one((job) => job.name === 'Resolve final dev once');
-  const gates = ['Windows Server 2025 x64 CI'].map((label) =>
-    one((job) => job.name.startsWith('Full Gate over the final dev / J-01 + ') && job.name.endsWith(`(${label})`)));
-  for (const gate of gates) {
-    for (const name of ['Require the selected immutable checkout', 'Run every admitted Journey']) {
-      const steps = gate.steps?.filter((step) => step.name === name);
-      requireRelease(steps?.length === 1 && steps[0].conclusion === 'success', 'gate');
-    }
-    requireRelease(Date.parse(gate.started_at) >= Date.parse(resolved.completed_at), 'gate-order');
+  let previousEnd = 0;
+  const ids = [];
+  for (const expected of FINAL_DEV_JOBS) {
+    const matching = jobs.filter((job) => job.name === expected.name);
+    const [job] = matching;
+    requireRelease(matching.length === 1 && positiveId(job.id) && !ids.some((id) => sameId(id, job.id)), 'gate');
+    requireRelease(completedJobInAttempt(run, job), 'gate-attempt');
+    requireRelease(utc(job.started_at) >= previousEnd, 'gate-order');
+    requireRelease(requiredStepsInJob(job, expected.steps), 'gate-step');
+    previousEnd = utc(job.completed_at);
+    ids.push(job.id);
   }
-  for (const platform of PLATFORMS) {
-    const packaged = one((job) => job.name === `Package final dev (${platformId(platform)})`);
-    requireRelease(gates.every((gate) => Date.parse(packaged.started_at) >= Date.parse(gate.completed_at)), 'gate-order');
-  }
+  return ids;
 }
 
-async function githubResponse(path, options = {}) {
-  return fetch(`https://api.github.com/repos/${REPO}/${path}`, { redirect: 'manual', ...options,
+async function githubResponse(path) {
+  return fetch(`https://api.github.com/repos/${REPO}/${path}`, { redirect: 'manual',
     headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${process.env.GH_TOKEN}`,
-      'X-GitHub-Api-Version': '2022-11-28', ...options.headers }, signal: AbortSignal.timeout(60_000) });
+      'X-GitHub-Api-Version': '2022-11-28' }, signal: AbortSignal.timeout(60_000) });
 }
-async function github(path, options) {
-  const response = await githubResponse(path, options);
+async function github(path) {
+  const response = await githubResponse(path);
   requireRelease(response.ok, 'github');
   return response.json();
 }
@@ -235,7 +245,7 @@ export async function findRelease(candidate, request = github) {
   return matches[0] ?? null;
 }
 export async function resolveTag(tag, request = github) {
-  requireRelease(typeof tag === 'string' && tag.startsWith('v') && VERSION.test(tag.slice(1)), 'tag');
+  requireRelease(typeof tag === 'string' && tag.startsWith('v') && isReleaseVersion(tag.slice(1)), 'tag');
   let object = (await request(`git/ref/tags/${tag}`)).object;
   const tagObject = object?.sha;
   requireRelease(SHA.test(tagObject ?? ''), 'tag');
@@ -260,7 +270,7 @@ export function selectArtifacts(candidate, run, artifacts, now = Date.now()) {
     requireRelease(matches.length === 1, 'artifact-set');
     const artifact = matches[0];
     requireRelease(positiveId(artifact.id) && artifact.expired === false &&
-      Date.parse(artifact.expires_at) > now && digestPattern.test(artifact.digest ?? '') &&
+      utc(artifact.expires_at) > now && digestPattern.test(artifact.digest ?? '') &&
       artifact.workflow_run?.id === run.id && artifact.workflow_run.repository_id === run.repository.id &&
       artifact.workflow_run.head_repository_id === run.repository.id && artifact.workflow_run.head_branch === 'dev' &&
       artifact.workflow_run.head_sha === run.head_sha, 'artifact-provenance');
@@ -311,6 +321,7 @@ export async function verifyArchive(path, artifact) {
 export function verifyArchiveEntries(entries, expected) {
   requireRelease(equal([...entries].sort(), [...expected].sort()) && new Set(entries).size === entries.length, 'archive-entries');
 }
+const listArchiveEntries = (path) => command('unzip', ['-Z1', path]).split(/\r?\n/u);
 async function downloadArtifact(artifact, path) {
   const response = await githubResponse(`actions/artifacts/${artifact.id}/zip`);
   requireRelease(response.status === 302, 'artifact-download');
@@ -322,14 +333,12 @@ async function downloadArtifact(artifact, path) {
   await pipeline(Readable.fromWeb(blob.body), createWriteStream(path, { flags: 'wx' }));
   await verifyArchive(path, artifact);
 }
-async function downloadPackages(candidate, run, artifacts, directory) {
+export async function downloadPackages(candidate, artifacts, directory) {
   await mkdir(directory);
   for (const [index, platform] of PLATFORMS.entries()) {
     const archive = resolve(directory, `../${platformId(platform)}.zip`);
     await downloadArtifact(artifacts[index], archive);
-    const names = [...assetNames(candidate.version, platform).map(({ name }) => name),
-      `provenance-${platformId(platform)}.json`, `SHA256SUMS-${platformId(platform)}.txt`];
-    verifyArchiveEntries(command('unzip', ['-Z1', archive]).split(/\r?\n/u), names);
+    verifyArchiveEntries(listArchiveEntries(archive), publicationNames(candidate.version));
     // All entry names are literal allowlisted basenames. Extraction is followed by link/file checks.
     command('unzip', ['-q', archive, '-d', directory]);
   }
@@ -345,76 +354,112 @@ export function workflowPackageCandidate(env, candidate) {
 export function validatePush(event) {
   requireRelease(event?.repository?.full_name === REPO && event.created === true && event.deleted === false &&
     event.forced === false && event.before === '0'.repeat(40) && SHA.test(event.after ?? '') &&
-    event.ref?.startsWith('refs/tags/v') && VERSION.test(event.ref.slice('refs/tags/v'.length)), 'tag-event');
+    event.ref?.startsWith('refs/tags/v') && isReleaseVersion(event.ref.slice('refs/tags/v'.length)), 'tag-event');
   return event.ref.slice('refs/tags/'.length);
 }
 
 function git(args, root = ROOT) { return command('git', args, { cwd: root }); }
-function sourceVersion(sha) {
+function sourceVersion(sha, readGit = git) {
   requireRelease(SHA.test(sha), 'source');
-  git(['merge-base', '--is-ancestor', sha, 'refs/remotes/origin/dev']);
-  return JSON.parse(git(['show', `${sha}:package.json`])).version;
-}
-export async function selectTags(event, eventName, request = github, versionAt = sourceVersion) {
-  let tags;
-  let runId = null;
-  let source = null;
-  if (eventName === 'push') {
-    tags = [validatePush(event)];
-  } else {
-    requireRelease(eventName === 'workflow_run' && event.action === 'completed' &&
-      event.repository?.full_name === REPO && positiveId(event.workflow_run?.id), 'workflow');
-    const run = await request(`actions/runs/${event.workflow_run.id}`);
-    verifyQueueRun(run);
-    requireRelease(run.run_attempt === event.workflow_run.run_attempt, 'stale-event');
-    const artifacts = await list(`actions/runs/${run.id}/artifacts`, 'artifacts', request);
-    const pattern = new RegExp(`^inspection-([a-f0-9]{40})-${run.id}-${run.run_attempt}-(?:${PLATFORMS.map(platformId).join('|')})$`, 'u');
-    const sources = [...new Set(artifacts.map((artifact) => pattern.exec(artifact.name)?.[1]).filter(Boolean))];
-    requireRelease(sources.length <= 1, 'artifact-source');
-    if (sources.length === 0) return [];
-    source = sources[0];
-    runId = String(run.id);
-    tags = [`v${versionAt(source)}`];
-    // A nightly without its matching tag only stores packages. A later tag push performs publication.
-    const refs = await request(`git/matching-refs/tags/${tags[0]}`);
-    requireRelease(Array.isArray(refs), 'tag');
-    if (!refs.some((ref) => ref.ref === `refs/tags/${tags[0]}`)) return [];
-  }
-  const selections = [];
-  for (const name of tags) {
-    const tag = await resolveTag(name, request);
-    if (source !== null && tag.sha !== source) continue;
-    requireRelease(versionAt(tag.sha) === tag.version, 'version');
-    // Push `after` identifies the ref object; for an annotated tag, `head_commit` is
-    // the peeled commit instead. Comparing only that commit would admit reannotation.
-    if (eventName === 'push') requireRelease(event.after === tag.tagObject, 'tag-moved');
-    selections.push({ ...tag, runId });
-  }
-  return selections;
+  readGit(['merge-base', '--is-ancestor', sha, 'refs/remotes/origin/dev']);
+  return JSON.parse(readGit(['show', `${sha}:package.json`])).version;
 }
 
-async function admittedBuild(candidate, runId, attempt, request = github) {
-  requireRelease(positiveId(runId) && (attempt === undefined || positiveId(attempt)), 'run');
-  const run = await request(`actions/runs/${runId}${attempt === undefined ? '' : `/attempts/${attempt}`}`);
-  requireRelease(String(run.id) === String(runId) && (attempt === undefined || run.run_attempt === Number(attempt)), 'run');
-  const bound = { ...candidate, gateRun: String(run.id) };
-  const jobs = await list(`actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`, 'jobs', request);
-  verifyGate(bound, run, jobs);
-  // The workflow head predates any queue merges; the source must descend from that head.
-  git(['merge-base', '--is-ancestor', run.head_sha, candidate.sha]);
-  const artifacts = selectArtifacts(bound, run, await list(`actions/runs/${run.id}/artifacts`, 'artifacts', request));
-  return { candidate: bound, run, artifacts };
-}
-export async function findBuild(candidate, request = github, admit = admittedBuild) {
-  if (candidate.runId !== null) return admit(candidate, candidate.runId, undefined, request);
-  const runs = await list('actions/workflows/e2e-nightly-queue.yml/runs?branch=dev', 'workflow_runs', request);
-  // Latest completed occurrence; an existing draft always freezes its original occurrence instead.
-  for (const run of runs.filter((value) => value.status === 'completed').sort((a, b) => b.id - a.id)) {
-    const artifacts = await list(`actions/runs/${run.id}/artifacts`, 'artifacts', request);
-    if (!artifacts.some((artifact) => artifact.name.startsWith(`inspection-${candidate.sha}-${run.id}-${run.run_attempt}-`))) continue;
-    return admit(candidate, String(run.id), undefined, request);
+// The issuer preserves the original JSON field order. Digests bind records, never authenticate them.
+export const releaseRecordDigest = (record) => createHash('sha256').update(JSON.stringify(record)).digest('hex');
+const identifier = (value) => typeof value === 'string' && value.trim().length > 0;
+
+// ADR 0112. readPrior(eventId) must authenticate a unique immutable issuance, live grants
+// and the first creation independently of candidate and tagger. currentCreation(tag) must
+// distinguish re-creation even with the same object. Neither reader is wired to the CLI.
+// #1849 supplies batch.jobIds in FINAL_DEV_JOBS order and the actual passing Journey IDs.
+// #1850 binds both results to releaseRecordDigest(batch) and identifies each original by
+// (artifactId, name, size, sha256). The outer archive has its own separate digest.
+export async function selectTags(event, eventName, control) {
+  requireRelease(eventName === 'push', 'workflow');
+  const name = validatePush(event);
+  requireRelease(typeof control?.readPrior === 'function' && typeof control.request === 'function', 'prior-evidence');
+  requireRelease(identifier(event.eventId) && positiveId(event.runId) && event.attempt === 1, 'original-event');
+  const prior = await control.readPrior(event.eventId);
+  requireRelease(prior?.batch && prior.acceptance && prior.reservation && prior.creation, 'prior-evidence');
+  const { batch, creation, reservation } = prior;
+  requireRelease(event.repository.id === batch.repository?.id && creation.eventId === event.eventId &&
+    event.runId === creation.runId && event.pushedAt === creation.pushedAt &&
+    await control.currentCreation(name) === creation.eventId, 'original-event');
+  const tag = await resolveTag(name, control.request);
+  requireRelease(event.after === tag.tagObject, 'tag-moved');
+  requireRelease(tag.sha !== tag.tagObject && tag.tagObject === reservation.tagObject &&
+    tag.tagObject === creation.tagObject && tag.sha === batch.sha, 'tag-object');
+  requireRelease(name === batch.tag && tag.version === batch.version && sourceVersion(tag.sha, control.git) === tag.version, 'version');
+  requireRelease(SHA.test(batch.policySha) && batch.policySha === control.policySha && batch.workflowSha === control.workflowSha &&
+    equal(batch.journeys, ADMITTED_JOURNEYS), 'control');
+  const record = { ...batch, schema: 2, tagObject: tag.tagObject, eventId: creation.eventId, binding: releaseRecordDigest(prior) };
+  await verifyCheckout(control.source, tag, control.git);
+  const identity = await (control.identityReader ?? readIdentity)(control.source);
+  verifyPublicationRecord(record, tag, identity);
+  const { candidate, artifacts, completedAt } = await findBuild(batch, control.request, control.git, control.now());
+  await verifyArchive(control.archive, artifacts[0]);
+  verifyArchiveEntries(await (control.listEntries ?? listArchiveEntries)(control.archive), publicationNames(tag.version));
+  const files = await verifyDownloads(control.source, control.directory, candidate,
+    { id: batch.runId, attempt: batch.attempt, workflowSha: batch.workflowSha }, control.identityReader);
+  for (const file of files) {
+    const asset = batch.assets.find((item) => item.name === basename(file));
+    requireRelease(equal(asset, { name: basename(file), ...await fileDigest(file) }), 'asset-binding');
   }
-  return null; // Early tag: queue completion reconciles it automatically.
+  verifyPrior(prior, event.sender?.id, completedAt, control);
+  await recheckTag(tag, control.request);
+  requireRelease(await control.currentCreation(name) === creation.eventId, 'original-event');
+  requireRelease(utc(artifacts[0].expires_at) > control.now(), 'artifact-provenance');
+  return [record];
+}
+
+function verifyPrior(prior, actorId, completedAt, control) {
+  const { batch, acceptance, preflight, grants, reservation, creation } = prior;
+  const batchDigest = releaseRecordDigest(batch);
+  const now = control.now();
+  const issued = utc(acceptance.issuedAt);
+  const reserved = utc(reservation.reservedAt);
+  const pushed = utc(creation.pushedAt);
+  requireRelease(positiveId(actorId) && actorId === reservation.actorId && positiveId(control.issuerId) &&
+    acceptance.issuerId === control.issuerId && !sameId(acceptance.issuerId, actorId) && identifier(acceptance.id) &&
+    issued < reserved && reserved < pushed && pushed <= now && now < utc(acceptance.expiresAt), 'prior-evidence');
+  requireRelease(Array.isArray(acceptance.results) && acceptance.results.length === 2, 'acceptance');
+  for (const { name } of assetNames(batch.version, 'win32')) {
+    const result = acceptance.results.find((item) => item.name === name);
+    const asset = batch.assets.find((item) => item.name === name);
+    requireRelease(result?.batchDigest === batchDigest && result.artifactId === batch.artifacts[0].id &&
+      result.sha256 === asset.sha256 && result.size === asset.size && result.empty === 'success' && result.upgrade === 'success' &&
+      utc(completedAt) < utc(result.completedAt) && utc(result.completedAt) < issued, 'acceptance');
+  }
+  let ready = issued;
+  if (!prerelease(batch.version)) {
+    requireRelease(preflight?.sha === batch.sha && preflight.conclusion === 'success' &&
+      issued < utc(preflight.completedAt), 'stable-preflight');
+    ready = utc(preflight.completedAt);
+  }
+  requireRelease(Array.isArray(grants) && grants.length === 2 && grants.every((grant, index) =>
+    grant.action === ['tag', 'publish'][index] && identifier(grant.id) && grant.actorId === actorId &&
+    grant.batchDigest === batchDigest && grant.acceptanceId === acceptance.id &&
+    ready < utc(grant.issuedAt) && utc(grant.issuedAt) < reserved && now < utc(grant.expiresAt)) &&
+    grants[0].id !== grants[1].id && reservation.batchDigest === batchDigest &&
+    equal(reservation.grantIds, grants.map((grant) => grant.id)), 'grants');
+}
+
+export async function findBuild(record, request, ancestry = git, now = Date.now()) {
+  const { runId, attempt } = record;
+  requireRelease(positiveId(runId) && positiveId(attempt), 'run');
+  const path = `actions/runs/${runId}/attempts/${attempt}`;
+  const run = await request(path);
+  requireRelease(run.id === Number(runId) && run.run_attempt === Number(attempt), 'run');
+  const jobs = await list(`${path}/jobs`, 'jobs', request);
+  const candidate = releaseCandidate({ ...record, gateRun: runId });
+  const ids = verifyGate(candidate, run, jobs);
+  requireRelease(equal(ids, record.jobIds) && equal(record.repository, { id: run.repository.id, full_name: REPO }) &&
+    run.head_sha === record.workflowSha, 'batch');
+  ancestry(['merge-base', '--is-ancestor', run.head_sha, candidate.sha]);
+  const artifacts = selectArtifacts(candidate, run, await list(`actions/runs/${runId}/artifacts`, 'artifacts', request), now);
+  requireRelease(equal(artifacts.map(({ id, name, digest }) => ({ id, name, digest })), record.artifacts), 'artifact-binding');
+  return { candidate, artifacts, completedAt: jobs.find((job) => job.id === ids.at(-1)).completed_at };
 }
 
 const RECORD_PREFIX = '<!-- ai7-windows-release-v2 ';
@@ -441,7 +486,7 @@ export function readPublicationRecord(release) {
   const record = JSON.parse(encoded);
   requireRelease(record.schema === 2 && positiveId(record.runId) && positiveId(record.attempt) &&
     SHA.test(record.sha ?? '') && SHA.test(record.tagObject ?? '') &&
-    record.tag === `v${record.version}` && VERSION.test(record.version ?? ''), 'existing-release');
+    record.tag === `v${record.version}` && isReleaseVersion(record.version), 'existing-release');
   return record;
 }
 export function releasePlan(release, record, assets) {
@@ -472,82 +517,46 @@ export async function reconcilePublished(release, candidate, identity, request =
   return true;
 }
 
-async function publish(selection) {
-  const { tag, tagObject, sha, version, runId } = selection;
-  requireRelease(tag === `v${version}` && SHA.test(tagObject ?? '') &&
-    (runId === null || positiveId(runId)), 'selection');
-  let candidate = releaseCandidate({ sha, version, gateRun: runId ?? '1' });
-  candidate = { ...candidate, tagObject, runId };
-  requireRelease(sourceVersion(sha) === version, 'version');
-  await recheckTag(candidate);
-  let release = await findRelease(candidate);
-  const scratch = await realpath(await mkdtemp(resolve(tmpdir(), 'ai7-publication-')));
-  const source = resolve(scratch, 'source');
-  // Source is read as data only. Never install or execute downloaded/tagged source in the write job.
-  command('git', ['clone', '--shared', '--no-checkout', ROOT, source]);
-  git(['checkout', '--detach', sha], source);
-  await verifyCheckout(source, candidate);
-  const identity = verifyIdentity(await readIdentity(source), candidate);
-  let build;
-  if (release) {
-    const record = readPublicationRecord(release);
-    verifyPublicationRecord(record, candidate, identity);
-    if (await reconcilePublished(release, candidate, identity)) {
-      // Published assets are durable. Their frozen binding and API digests remain verifiable after
-      // seven-day nightly archives expire; a retry never chooses or uploads another occurrence.
-      console.log('RELEASE/already-published');
-      return;
-    }
-    build = await admittedBuild(candidate, record.runId, record.attempt);
-  } else {
-    build = await findBuild(candidate);
-  }
-  if (!build) { console.log('RELEASE/waiting-for-nightly-packages'); return; }
-  const { run, artifacts } = build;
-  candidate = build.candidate;
-  const directory = resolve(scratch, 'assets');
-  await downloadPackages(candidate, run, artifacts, directory);
-  const files = await verifyDownloads(source, directory, candidate,
-    { id: String(run.id), attempt: String(run.run_attempt), workflowSha: run.head_sha });
-  const assetRecords = [];
-  for (const file of files.filter((file) => publicationNames(version).includes(basename(file)))) {
-    assetRecords.push({ name: basename(file), ...await fileDigest(file) });
-  }
-  const record = { schema: 2, tag, tagObject, sha, version, identity, runId: String(run.id), attempt: String(run.run_attempt),
-    workflowSha: run.head_sha, artifacts: artifacts.map(({ id, name, digest }) => ({ id, name, digest })), assets: assetRecords };
-  verifyPublicationRecord(record, candidate, identity);
-  await recheckTag(candidate);
+// Offline exercise only. There is deliberately no default destination or CLI writer.
+// Re-read the trusted binding independently for every operation, including the first.
+// An uncertain write stops this invocation. The next one reads back the same draft.
+export async function publish(event, eventName, control, write) {
+  const [record] = await selectTags(event, eventName, control);
+  const { request } = control;
+  const check = async () => {
+    const [current] = await selectTags(event, eventName, control);
+    requireRelease(equal(current, record), 'binding-changed');
+  };
+  let release = await findRelease(record, request);
   if (!release) {
-    const notes = resolve(scratch, 'notes.md');
-    await writeFile(notes, `Windows x64 release — unsigned installer and portable ZIP.\n\n` +
-      `Source: ${sha}\nSoftware version: ${version}\nData Version: ${identity.dataVersion}\nBuild: ${identity.buildNumber}\n` +
-      `Nightly Gate and packages: https://github.com/${REPO}/actions/runs/${run.id}/attempts/${run.run_attempt}\n` +
-      `Workflow head (before queue merges): ${run.head_sha}\n\n` +
-      `Windows code signing is deferred; Windows may show SmartScreen warnings. ` +
-      `The macOS platform is deferred indefinitely under ADR 0097; no macOS package is built. ` +
-      `No packaged launch verification was performed. Provenance and checksums are descriptive, not signed attestations.\n\n` +
-      `${RECORD_PREFIX}${JSON.stringify(record)} -->\n`, { flag: 'wx' });
-    command('gh', draftArguments(candidate, [], notes));
-    release = await findRelease(candidate);
-    requireRelease(release, 'draft');
+    await check();
+    requireRelease(!await findRelease(record, request), 'existing-release');
+    await write({ type: 'draft', record, prerelease: prerelease(record.version) });
+    release = await findRelease(record, request);
+    requireRelease(release?.draft === true, 'draft');
   }
-  let assets = await list(`releases/${release.id}/assets`);
-  const plan = releasePlan(release, record, assets);
-  for (const name of plan.missing) {
-    await recheckTag(candidate);
-    // No clobber/delete: an ambiguous upload is reconciled on the next attempt by digest.
-    command('gh', ['release', 'upload', tag, resolve(directory, name), '--repo', REPO]);
+  requireRelease(positiveId(release.id) && equal(readPublicationRecord(release), record), 'existing-release');
+  if (await reconcilePublished(release, record, record.identity, request)) return;
+  const { id } = release;
+  const loadDraft = async () => {
+    const current = await findRelease(record, request);
+    requireRelease(current?.id === id && current.draft === true, 'draft');
+    return releasePlan(current, record, await list(`releases/${id}/assets`, null, request));
+  };
+  const { missing } = await loadDraft();
+  for (const name of missing) {
+    await check();
+    if (!(await loadDraft()).missing.includes(name)) continue;
+    await write({ type: 'upload', id, name });
+    requireRelease(!(await loadDraft()).missing.includes(name), 'release-assets');
   }
-  assets = await list(`releases/${release.id}/assets`);
-  requireRelease(releasePlan(release, record, assets).missing.length === 0, 'release-assets');
-  await recheckTag(candidate);
-  if (plan.publish) {
-    release = await github(`releases/${release.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ draft: false, prerelease: prerelease(version), make_latest: prerelease(version) ? 'false' : 'legacy' }) });
-  }
-  requireRelease(release.draft === false && releasePlan(release, record, assets).missing.length === 0, 'publication');
-  await recheckTag(candidate);
-  console.log(plan.publish ? 'RELEASE/windows-published' : 'RELEASE/already-published');
+  await check();
+  requireRelease((await loadDraft()).missing.length === 0, 'release-assets');
+  await write({ type: 'publish', id, prerelease: prerelease(record.version),
+    make_latest: prerelease(record.version) ? 'false' : 'legacy' });
+  const published = await findRelease(record, request);
+  requireRelease(published?.id === id && equal(readPublicationRecord(published), record) &&
+    await reconcilePublished(published, record, record.identity, request), 'publication');
 }
 
 async function main(args) {
@@ -576,13 +585,10 @@ async function main(args) {
     workflowPackageCandidate(process.env, candidate);
     verifyIdentity(identity, candidate);
     await appendFile(process.env.GITHUB_OUTPUT, `sha=${candidate.sha}\nversion=${candidate.version}\neligible=${candidate.eligible}\n`);
-  } else if (action === 'select') {
-    const event = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH, 'utf8'));
-    const include = await selectTags(event, process.env.GITHUB_EVENT_NAME);
-    await appendFile(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify({ include })}\ncount=${include.length}\ncontroller=${git(['rev-parse', 'HEAD'])}\n`);
   } else {
-    requireRelease(['push', 'workflow_run'].includes(process.env.GITHUB_EVENT_NAME), 'workflow');
-    await publish(JSON.parse(process.env.RELEASE_SELECTION));
+    // Historical matrices, reruns and caller-supplied credentials cannot enable publication.
+    requireRelease(process.env.GITHUB_EVENT_NAME === 'push' && process.env.GITHUB_RUN_ATTEMPT === '1', 'workflow');
+    throw new Error('AI7_RELEASE_FAILED/prior-evidence');
   }
 }
 
