@@ -448,6 +448,48 @@ describe('the workflow files the control reads', () => {
     expect(faults({ wake: null, gate: null, full: null })).toEqual(['wake-absent', 'gate-absent', 'full-gate-absent']);
   });
 
+  it('refuses a trigger, upstream file or publisher scope that would leave the Gate without a result', () => {
+    const faults = (change: Partial<typeof files>) => gate.workflowFaults({ ...files, ...change });
+    const publisher = (from: string, to: string) => {
+      const at = files.gate.indexOf('\n  result:\n');
+      return files.gate.slice(0, at) + replaced(files.gate.slice(at), from, to);
+    };
+    expect(faults({})).toEqual([]);
+    expect(faults({ gate: replaced(files.gate, '      - completed\n', '      - requested\n') })).toEqual(['gate-types']);
+    expect(faults({ gate: replaced(files.gate, '    types:\n      - completed\n', '') })).toEqual(['gate-types']);
+    for (const type of ['opened', 'reopened', 'ready_for_review', 'synchronize', 'edited']) {
+      expect(faults({ wake: replaced(files.wake, `      - ${type}\n`, '') }), type).toEqual(['wake-types']);
+    }
+    expect(faults({ gate: replaced(files.gate, "path == '.github/workflows/e2e-wake.yml'", "path == '.github/workflows/e2e-woke.yml'") })).toEqual(['gate-wake-path']);
+    expect(faults({ gate: publisher('      statuses: write\n', '      statuses: read\n') })).toEqual(['gate-permissions']);
+    expect(faults({ gate: publisher('      statuses: write\n', '') })).toEqual(['gate-permissions']);
+    // Each fault keeps its own name beside the others.
+    expect(faults({ wake: replaced(files.wake, '      - synchronize\n', ''), gate: replaced(files.gate, '      - completed\n', '      - requested\n') }))
+      .toEqual(['wake-types', 'gate-types']);
+    expect(faults({})).toEqual([]);
+  });
+
+  it('reads the same configuration through other line endings, spacing, comments and list forms', () => {
+    const restyled = (source: string) => source.replace(/\n/gu, '  \r\n').replace(/^ {2}(?:pull_request|workflow_run): +\r\n/mu, (line) => `  # a note\r\n\r\n${line}`);
+    expect(gate.workflowFaults({ wake: restyled(files.wake), gate: restyled(files.gate), full: restyled(files.full) })).toEqual([]);
+    expect(gate.workflowFaults({ ...files,
+      wake: replaced(files.wake, '    branches-ignore:\n      - main\n', "    branches-ignore: ['main'] # promotion is separate\n"),
+      gate: replaced(files.gate, '    types:\n      - completed\n', '    types: [completed]\n') })).toEqual([]);
+  });
+
+  it('says it cannot tell when the file takes a form it does not read, rather than passing it', () => {
+    const faults = (change: Partial<typeof files>) => gate.workflowFaults({ ...files, ...change });
+    expect(faults({ gate: replaced(files.gate, '    types:\n      - completed\n', '    types: *shared\n') })).toEqual(['gate-unverified']);
+    expect(faults({ gate: replaced(files.gate, "github.event.workflow_run.path == '.github/workflows/e2e-wake.yml'", 'env.WAKE_PATH_MATCHES') })).toEqual(['gate-unverified']);
+    expect(faults({ gate: replaced(files.gate, '      actions: read\n      statuses: write\n', '      <<: *publisher\n') })).toEqual(['gate-unverified']);
+    expect(faults({ wake: replaced(files.wake, '    types:\n', '    paths:\n      - src/**\n    types:\n') })).toEqual(['wake-unverified']);
+    expect(faults({ wake: replaced(files.wake, '      - synchronize\n', '      - *types\n') })).toEqual(['wake-unverified']);
+    expect(faults({ wake: replaced(files.wake, '      - main\n', '      - dev\n') })).toEqual(['wake-unverified']);
+    expect(faults({ wake: replaced(files.wake, '  wake:\n', '') })).toEqual(['wake-unverified']);
+    expect(faults({ gate: replaced(files.gate, /on:\n[^]*?\n(?=permissions:)/u.exec(files.gate)![0], 'on: [workflow_run]\n') })).toEqual(['gate-unverified']);
+    expect(faults({ gate: replaced(files.gate, '  route:\n', '') })).toContain('gate-manifest');
+  });
+
   it('gives the wake nothing to read, run, keep or publish', () => {
     expect(files.wake).not.toMatch(/uses:|secrets|github\.token|outputs:/u);
     expect(files.wake.match(/run:/gu)).toHaveLength(1);

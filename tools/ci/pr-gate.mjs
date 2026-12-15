@@ -10,6 +10,15 @@ import {
 
 export const PR_WAKE_PATH = '.github/workflows/e2e-wake.yml';
 const PR_WAKE_NAME = 'E2E PR Wake';
+// Without any one of these a pull request can change and nothing wakes the Gate.
+const PR_WAKE_TYPES = ['opened', 'reopened', 'ready_for_review', 'synchronize', 'edited'];
+const PR_ROUTE_CONDITION = `\${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.path == '${PR_WAKE_PATH}' }}`;
+/** Exactly what each job of the PR Gate may hold: less and it cannot answer, more and candidate code could. */
+const PR_GATE_SCOPES = {
+  route: { contents: 'read', 'pull-requests': 'read', actions: 'read' },
+  gate: { contents: 'read' },
+  result: { contents: 'read', 'pull-requests': 'read', actions: 'read', statuses: 'write' },
+};
 /** The files that decide a PR Gate result. Two control commits agreeing on these are one control. */
 export const PR_CONTROL_PATHS = [PR_GATE_PATH, 'tools/ci/', 'tools/nightly-queue.mjs'];
 
@@ -124,11 +133,89 @@ export function publishPullRequest(io, { repo, head, decision, controlSha, runId
 
 // ---- Outside the workflows: why a pull request has no Gate result ----------------------------
 
-/** The jobs and own steps of one of this repository's workflow files, read as text: no YAML parser is a dependency. */
+// No YAML parser is a dependency. These read only the block style this repository writes; `null` means
+// a value is there in a form they do not read, which is reported as unverified and never as sound.
+const meaningfulLines = (text) => text.split('\n').map((line) => line.trimEnd()).filter((line) => !/^\s*(?:#.*)?$/u.test(line));
+const withoutNote = (value) => value.replace(/(?:^|\s+)#.*$/u, '').trim();
+const unquoted = (value) => value.replace(/^(['"])(.*)\1$/u, '$2');
+
+/** The one `key:` at this depth: its inline value and the lines nested under it. `undefined` when absent. */
+function entryAt(lines, depth, key) {
+  const opens = `${' '.repeat(depth)}${key}:`;
+  const starts = lines.flatMap((line, index) => (line === opens || line.startsWith(`${opens} `) ? [index] : []));
+  if (starts.length === 0) return undefined;
+  const nested = lines.slice(starts[0] + 1);
+  const end = nested.findIndex((line) => !line.startsWith(' '.repeat(depth + 1)));
+  return { once: starts.length === 1, inline: withoutNote(lines[starts[0]].slice(opens.length)), depth: depth + 2, nested: end === -1 ? nested : nested.slice(0, end) };
+}
+
+/** An entry's plain names, from `- name` lines or `[name, name]`. */
+function listOf(entry) {
+  if (entry === undefined) return [];
+  if (!entry.once) return null;
+  const inline = /^\[(.*)\]$/u.exec(entry.inline);
+  if (entry.inline !== '' && (inline === null || entry.nested.length > 0)) return null;
+  const items = inline !== null ? inline[1].split(',').map((item) => item.trim())
+    : entry.nested.map((line) => (line.startsWith(`${' '.repeat(entry.depth)}- `) ? withoutNote(line.slice(entry.depth + 2)) : ''));
+  const names = items.map(unquoted);
+  return names.every((name) => /^[A-Za-z0-9_][A-Za-z0-9_ ./-]*$/u.test(name)) ? names : null;
+}
+
+/** A `permissions:` entry as `scope: level` text in a fixed order. */
+function scopesOf(entry) {
+  if (entry === undefined) return '';
+  const scopes = entry.nested.map((line) => /^([a-z-]+): (read|write|none)$/u.exec(withoutNote(line)));
+  if (!entry.once || entry.inline !== '' || scopes.includes(null)) return null;
+  return scopes.map(([, scope, level]) => `${scope}: ${level}`).sort().join();
+}
+
+/** The keys nested directly under an entry. */
+const keysOf = (entry) => entry.nested.flatMap((line) => new RegExp(`^ {${entry.depth}}([a-z_-]+):`, 'u').exec(line)?.[1] ?? []);
+
+/** Whether every change to a pull request that matters still sends the wake. */
+function wakeTriggerFault(lines) {
+  const event = entryAt(entryAt(lines, 0, 'on').nested, 2, 'pull_request');
+  const types = listOf(entryAt(event.nested, 4, 'types'));
+  // Any other filter could hold a wake back.
+  if (types === null || event.inline !== '' || keysOf(event).some((key) => !['branches-ignore', 'types'].includes(key)) ||
+      listOf(entryAt(event.nested, 4, 'branches-ignore'))?.join() !== 'main') return 'wake-unverified';
+  return PR_WAKE_TYPES.every((type) => types.includes(type)) ? null : 'wake-types';
+}
+
+/** What else the Gate needs in order to start on a finished wake and to answer. */
+function gateTriggerFaults(lines) {
+  const event = entryAt(entryAt(lines, 0, 'on').nested, 2, 'workflow_run');
+  const jobs = entryAt(lines, 0, 'jobs');
+  const job = (id) => jobs && entryAt(jobs.nested, 2, id);
+  const faults = [];
+  const upstream = listOf(entryAt(event.nested, 4, 'workflows'));
+  const types = listOf(entryAt(event.nested, 4, 'types'));
+  if (upstream === null || types === null || keysOf(event).some((key) => !['workflows', 'types'].includes(key))) faults.push('gate-unverified');
+  else {
+    if (upstream.join() !== PR_WAKE_NAME) faults.push('gate-event');
+    if (types.join() !== 'completed') faults.push('gate-types');
+  }
+  const route = job('route');
+  const condition = route && entryAt(route.nested, 4, 'if');
+  const written = condition && [condition.inline.replace(/^>-$/u, ''), ...condition.nested].join(' ').replace(/\s+/gu, ' ').trim();
+  if (written !== PR_ROUTE_CONDITION) {
+    const path = /workflow_run\.path == '([^']*)'/u.exec(written ?? '')?.[1];
+    faults.push(path !== undefined && path !== PR_WAKE_PATH ? 'gate-wake-path' : 'gate-unverified');
+  }
+  for (const [id, expected] of Object.entries(PR_GATE_SCOPES)) {
+    const held = job(id);
+    const scopes = held === undefined ? '' : scopesOf(entryAt(held.nested, 4, 'permissions'));
+    if (scopes === null) faults.push('gate-unverified');
+    else if (scopes !== Object.entries(expected).map(([scope, level]) => `${scope}: ${level}`).sort().join()) faults.push('gate-permissions');
+  }
+  return [...new Set(faults)];
+}
+
+/** The jobs and own steps of one of this repository's workflow files. */
 export function workflowOutline(text) {
   const outline = { name: null, events: [], permissions: null, jobs: [] };
   let section = null;
-  for (const line of text.replace(/\r\n/gu, '\n').split('\n')) {
+  for (const line of meaningfulLines(text)) {
     const top = /^([a-z-]+):\s*(.*)$/u.exec(line);
     if (top !== null) {
       section = top[1];
@@ -141,6 +228,7 @@ export function workflowOutline(text) {
     if (section !== 'jobs') continue;
     if (second !== null) outline.jobs.push({ id: second[1], name: null, steps: [] });
     const job = outline.jobs.at(-1);
+    if (job === undefined) continue;
     const named = /^ {4}name: (.+)$/u.exec(line);
     if (named !== null) job.name = named[1];
     const step = /^ {6}- name: (.+)$/u.exec(line);
@@ -165,14 +253,18 @@ export function workflowFaults({ wake, gate, full }) {
   if (wakeOutline === null) faults.push('wake-absent');
   else {
     if (wakeOutline.name !== PR_WAKE_NAME) faults.push('wake-name');
-    if (wakeOutline.events.join() !== 'pull_request') faults.push('wake-event');
+    if (wakeOutline.events.length === 0 || wakeOutline.jobs.length === 0) faults.push('wake-unverified');
+    else if (wakeOutline.events.join() !== 'pull_request') faults.push('wake-event');
+    else faults.push(...[wakeTriggerFault(meaningfulLines(wake))].filter((fault) => fault !== null));
     if (wakeOutline.permissions !== '{}') faults.push('wake-permissions');
   }
   if (gate === null) faults.push('gate-absent');
   else {
     const outline = workflowOutline(gate);
     if (outline.events.includes('pull_request_target')) faults.push('gate-event-blocked-by-github');
-    else if (outline.events.join() !== 'workflow_run' || !gate.includes(`    workflows:\n      - ${PR_WAKE_NAME}\n`)) faults.push('gate-event');
+    else if (outline.events.length === 0) faults.push('gate-unverified');
+    else if (outline.events.join() !== 'workflow_run') faults.push('gate-event');
+    else faults.push(...gateTriggerFaults(meaningfulLines(gate)));
     if (manifestDrift(outline, prGateManifest('${{ needs.route.outputs.identity }}'))) faults.push('gate-manifest');
   }
   if (full === null) faults.push('full-gate-absent');
