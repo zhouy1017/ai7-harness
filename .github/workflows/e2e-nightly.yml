@@ -152,7 +152,7 @@ jobs:
         if: ${{ inputs.pr != '' }}
         working-directory: control
         shell: bash
-        run: pnpm run bootstrap
+        run: git fetch --quiet --no-tags --no-write-fetch-head --no-recurse-submodules --no-auto-maintenance origin 2f2d909c916f842afd5ba13f9a72ef9db8e1263a && pnpm run bootstrap
 
       - name: Run the fixed counterexamples and affected fast contracts
         if: ${{ inputs.pr != '' }}

@@ -148,7 +148,7 @@ jobs:
         if: ${{ needs.prepare.outputs.mode != 'documentation' }}
         shell: bash
         working-directory: control
-        run: pnpm run bootstrap
+        run: git fetch --quiet --no-tags --no-write-fetch-head --no-recurse-submodules --no-auto-maintenance origin 2f2d909c916f842afd5ba13f9a72ef9db8e1263a && pnpm run bootstrap
 
       # While the candidate's checkout is clean and none of its scripts has run.
       - name: Run the fixed counterexamples and affected fast contracts

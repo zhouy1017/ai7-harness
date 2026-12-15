@@ -28,6 +28,14 @@ The host passes the actual process status, signal, error, ordered lines, head an
 
 ## First deployment and later observer changes
 
+For upgrade tests, the control checkout needs the history through `2f2d909c916f842afd5ba13f9a72ef9db8e1263a` (the v39 source). Two of the earlier service revisions are no longer on a current branch or tag. The three product verification workflows restore the pinned commit from this repository during checkout preparation, before running tests. For a fresh local control, run the same command before bootstrap.
+
+```sh
+git fetch --quiet --no-tags --no-write-fetch-head --no-recurse-submodules --no-auto-maintenance origin 2f2d909c916f842afd5ba13f9a72ef9db8e1263a
+```
+
+Each isolated upgrade shard receives the selected historical Git trees, the files needed by `git archive` for `src`, `config` and `package.json`, and the tested commit identity for maintenance. There is no link to the original object database. Missing history fails the run. Other shards still use tracked files alone.
+
 Only an authorized integrator may dispatch or publish. Keep strict protection. Denote the current full dev SHA by B, the up-to-date same-repository product PR head by T and its number by N. This route tests the actual assembled new product, including both repairs, the new desktop scenes and locked dependencies. It needs no legacy UI trial.
 
 1. From B independently prepare the reviewed control branch `verification/wave1-<B>`. Keep it separate from T. Audit the verification tools, workflows, e2e scripts, four fixed files and their helpers, both product-verdict files, configuration, dependency manifest, lock and notices against the intended change. Independently review `pnpm-workspace.yaml` (the three exact versions) and `tools/build.mjs` (workbench CSS). Check the regenerated synthesis request keys in `tests/fixtures/model/sample1-review-cross-chapter-authored.json` and `tests/fixtures/model/sample1-review-cross-chapter-controls.json`. Only these two model files may change. Both must be present and all four inputs must match T exactly at preparation and verification. Ordinary candidates remain bound to the existing reviewed inputs. Commit only reviewed control inputs. Never merge T or include product source. The common ancestor must remain B. Review every changed fixed case and keep the trusted case counts synchronized with the reviewed inventory. Do not import an unreviewed test's claims.
