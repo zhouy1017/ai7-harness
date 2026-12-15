@@ -2314,8 +2314,18 @@ async function main() {
       databasePath: resolve(dataRoot, 'store', 'ai7.sqlite'),
       openReview: window => openBookReview(window, MEMBER, member, 'skill-use-review'),
       toLibrary: async window => {
-        await assertRenderer(window, sidebarNavigate(SIDEBAR.destination('library')), 'skill-use-library');
-        await waitFor(window, `document.querySelector('[data-screen="landing"]')`, 'skill-use-landing');
+        // After restart the startup library still matches "landing" while the sidebar return loads a new form.
+        const filter = `document.querySelector('[data-screen="landing"] form.book-filter')`;
+        await assertRenderer(window, `(() => {
+          globalThis.__j13PreviousFilter = ${filter};
+          return ${sidebarNavigate(SIDEBAR.destination('library'))};
+        })()`, 'skill-use-library');
+        await waitFor(window, `(() => {
+          const current = ${filter};
+          if (!current || current === globalThis.__j13PreviousFilter) return false;
+          delete globalThis.__j13PreviousFilter;
+          return true;
+        })()`, 'skill-use-landing');
       },
     });
 
