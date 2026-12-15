@@ -3,7 +3,15 @@ import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'n
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { queueTarget, documentationOnly, gateResultPassed, hostedGatePassed, manualFullGatePassed, fullGateRunTitle } from './release-authority.mjs';
+import {
+  FULL_GATE_PATH, PR_GATE_ACTIVE, PR_GATE_PATH, REQUIRED_STATUS, queueTarget, hostedGatePassed, manualFullGatePassed, fullGateRunTitle,
+  prGateIdentity, prGateRecord,
+} from './release-authority.mjs';
+import { readChangeScope } from './change-scope.mjs';
+import {
+  PR_CONTROL_PATHS, PR_WAKE_PATH, diagnoseAbsence, diagnoseOccurrence, publishPullRequest, publishSettled, resolveCandidate,
+  routePullRequest, workflowFaults,
+} from './pr-gate.mjs';
 
 // The nightly merge queue of ADR 0081: the scheduled orchestrator lists the candidates, builds the
 // tree each one would land, and merges the ones the full Gate passed. Every pull-request-touching
@@ -23,6 +31,8 @@ const DEV = 'dev';
 // half a minute: enough for an ordinary answer, far short of delaying the night.
 const MERGEABILITY_ATTEMPTS = 5;
 const MERGEABILITY_PAUSE_MS = 7_000;
+const STEP_READS = 5;
+const STEP_PAUSE_MS = 3_000;
 // An ADR declares its status either in frontmatter (`status: accepted`) or in an inline heading
 // (`Status: **accepted** — …`), and only the one word before any prose decides the reservation.
 const ADR_STATUS_LINE = /^status:\s*(.+?)\s*$/iu;
@@ -272,7 +282,7 @@ function run(command, args, options = {}) {
 }
 
 function describeFailure(command, args, result) {
-  const detail = result.stderr.trim() || result.stdout.trim() || result.error?.message || 'no output';
+  const detail = result.stderr.trim() || result.error?.message || result.stdout.trim() || 'no output';
   return new Error(`${command} ${args.join(' ')} failed: ${detail}`);
 }
 
@@ -341,10 +351,34 @@ function pagedApi(repo, suffix) {
   return parseJson(ghOrThrow(['api', '--paginate', '--slurp', `repos/${repo}/${suffix}`]), 'GitHub paginated API').flat();
 }
 
+/**
+ * Only the named fields of every listed entry. A page of runs or pull requests is larger than a child
+ * process's default buffer and carries titles, bodies and addresses no decision here needs.
+ */
+function listedApi(repo, suffix, entries, fields, pages = ['--paginate']) {
+  return ghOrThrow(['api', ...pages, `repos/${repo}/${suffix}`, '--jq', `${entries} | {${fields}}`])
+    .split('\n').filter(Boolean).map((line) => parseJson(line, 'GitHub listing'));
+}
+
+const RUN_FIELDS = 'id,event,status,conclusion,path,head_branch,head_sha,display_title,run_started_at';
+
 function gateOccurrence(repo, id) {
   const run = api(repo, `actions/runs/${id}`);
   const jobs = pagedApi(repo, `actions/runs/${id}/attempts/${run.run_attempt}/jobs?per_page=100`).flatMap((page) => page.jobs ?? []);
   return { run, jobs };
+}
+
+/**
+ * The asking publisher's own occurrence. A needed job can read complete a moment before its last step
+ * does, so it is read again while one is still open; the evidence check decides whatever remains.
+ */
+function settledOccurrence(repo, id) {
+  for (let asked = 1; ; asked += 1) {
+    const occurrence = gateOccurrence(repo, id);
+    const open = occurrence.jobs.some((job) => job.status === 'completed' && job.steps?.some((step) => step.conclusion == null));
+    if (!open || asked >= STEP_READS) return occurrence;
+    pause(STEP_PAUSE_MS);
+  }
 }
 
 /**
@@ -687,10 +721,13 @@ function mergeCommand(options) {
   if (String(options['gate-run']) === process.env.GITHUB_RUN_ID) {
     candidateRefHead = api(repo, `git/ref/heads/nightly/candidate-${pr}-${options['gate-run']}`).object?.sha;
   }
-  const fullHead = gateRun.path === '.github/workflows/e2e-nightly.yml' && gateRun.display_title === fullGateRunTitle(pr, head, devTip);
-  const proofCommit = gateRun.path === '.github/workflows/e2e.yml' || fullHead ? head : tested;
-  if (gateRun.repository?.full_name !== repo || !hostedGatePassed({ run: gateRun, jobs: allJobs, pr, candidate: proofCommit,
-    head, base: devTip, docs: documentationOnly(pullRequestFiles(repo, pr, record)),
+  const fullHead = gateRun.path === FULL_GATE_PATH && gateRun.display_title === fullGateRunTitle(pr, head, devTip);
+  const exactHead = gateRun.path === PR_GATE_PATH || fullHead;
+  // A finished exact-PR occurrence is evidence only under the control commit its operator reviewed.
+  if (exactHead && options['control-sha'] === undefined) throw new Error('exact-pr-gate-needs-control-sha');
+  const { scope, mergeBase } = gateRun.path === PR_GATE_PATH ? readChangeScope({ cwd: ROOT, base: devTip, head }) : {};
+  if (gateRun.repository?.full_name !== repo || !hostedGatePassed({ run: gateRun, jobs: allJobs, repo, pr,
+    candidate: exactHead ? head : tested, head, target: dev, base: devTip, mergeBase, scope, controlSha: options['control-sha'],
     currentRun: process.env.GITHUB_ACTIONS === 'true' ? process.env.GITHUB_RUN_ID : undefined, candidateRefHead })) {
     throw new Error('missing-successful-exact-candidate-gate');
   }
@@ -733,54 +770,138 @@ function fullGateCommand(options) {
       process.env.GITHUB_WORKFLOW_REF !== `${options.repo}/.github/workflows/e2e-nightly.yml@${process.env.GITHUB_REF}`) {
     throw new Error('full-gate-needs-dispatched-workflow-control');
   }
-  const { run: occurrence, jobs } = gateOccurrence(options.repo, runId);
+  const { run: occurrence, jobs } = settledOccurrence(options.repo, runId);
   if (occurrence.repository?.full_name !== options.repo || occurrence.head_sha !== controlSha) throw new Error('full-gate-control-mismatch');
   const passed = manualFullGatePassed({ run: occurrence, jobs, pr: options.pr, head: options.head,
-    base: options.expectedDevTip, currentRun: runId, controlSha });
-  const first = passed && fullGateCandidate(options);
-  publishGateStatus(options.repo, options.head, first);
-  const settled = passed && fullGateCandidate(options);
-  if (settled !== first) publishGateStatus(options.repo, options.head, settled);
+    base: options.expectedDevTip, currentRun: runId, currentAttempt: process.env.GITHUB_RUN_ATTEMPT, controlSha });
+  const settled = publishSettled(() => passed && fullGateCandidate(options), (allowed) => publishGateStatus(options.repo, options.head, REQUIRED_STATUS, allowed));
   if (!settled) throw new Error('full-gate-tests-failed-or-candidate-moved');
   process.stdout.write('E2E_GATE/current-candidate-full-set-passed\n');
   return 0;
 }
 
-/** Project the trusted workflow's build/test result onto its exact current candidate. */
-function gateDecision(options) {
-  const { repo, pr, head, expectedDevTip } = options;
-  const record = pullRequest(repo, pr);
-  if (!queueTarget(record.baseRefName)) return null;
-  const sameCandidate = record.headRefOid === head && record.baseRefOid === expectedDevTip &&
-    record.headRepository?.nameWithOwner === repo;
-  if (!sameCandidate) return false;
-  const fetchedHead = fetchRef('origin', `refs/pull/${pr}/head`, `refs/remotes/origin/nightly/gate-${pr}`);
-  const fetchedBase = fetchRef('origin', `refs/heads/${record.baseRefName}`, `refs/remotes/origin/${record.baseRefName}`);
-  if (fetchedHead !== head || fetchedBase !== expectedDevTip) return false;
-  const docs = documentationOnly(pullRequestFiles(repo, pr, record));
-  return gateResultPassed(options['gate-result'], docs);
+/** The latest hundred runs of one workflow that match a filter. */
+function workflowRuns(repo, workflow, filter) {
+  return listedApi(repo, `actions/workflows/${workflow}/runs?${filter}&per_page=100`, '.workflow_runs[]', RUN_FIELDS, []);
 }
 
-function gateCommand(options) {
-  const { repo, head } = options;
-  const first = gateDecision(options);
-  if (first === null) {
-    process.stdout.write('E2E_GATE/unsupported-target\n');
-    return 0;
+/** The trusted reads and the one write the PR Gate's decisions are made from. */
+function prGateIo(repo) {
+  return {
+    openPulls: () => listedApi(repo, 'pulls?state=open&per_page=100', '.[]',
+      'number,draft,head:{sha:.head.sha,repo:(.head.repo|if . then {full_name} else null end)},base:{ref:.base.ref,sha:.base.sha,repo:{full_name:.base.repo.full_name}}'),
+    branchTip: (branch) => api(repo, `git/ref/heads/${branch.split('/').map(encodeURIComponent).join('/')}`).object?.sha,
+    changeScope: ({ pr, head, target, base }) => {
+      // Both commits have to be in this checkout; one that cannot be fetched leaves an unreadable difference.
+      for (const [source, name] of [[`refs/pull/${pr}/head`, `scope-${pr}`], [`refs/heads/${target}`, `scope-base-${pr}`]]) {
+        run('git', ['fetch', '--no-tags', 'origin', `+${source}:refs/remotes/origin/nightly/${name}`]);
+      }
+      return readChangeScope({ cwd: ROOT, base, head });
+    },
+    recentOccurrences: () => workflowRuns(repo, 'e2e.yml', 'event=workflow_run'),
+    occurrence: (id) => gateOccurrence(repo, id),
+    settledOccurrence: (id) => settledOccurrence(repo, id),
+    sameControl: (left, right) => left === right || run('git', ['diff', '--quiet', left, right, '--', ...PR_CONTROL_PATHS]).status === 0,
+    publish: (head, context, passed) => publishGateStatus(repo, head, context, passed),
+    pause,
+  };
+}
+
+/**
+ * What both trusted jobs of `e2e.yml` start from. The checkout must be the very commit GitHub took the
+ * workflow from, and an occurrence whose control has since been replaced or withdrawn decides nothing.
+ */
+function prGateRun(options, io) {
+  const controlSha = process.env.GATE_CONTROL_SHA ?? '';
+  const runId = process.env.GITHUB_RUN_ID ?? '';
+  const attempt = process.env.GITHUB_RUN_ATTEMPT ?? '';
+  if (process.env.GITHUB_EVENT_NAME !== 'workflow_run' || !/^[0-9]+$/u.test(runId) || !/^[1-9][0-9]*$/u.test(attempt) ||
+      process.env.GITHUB_WORKFLOW_REF !== `${options.repo}/${PR_GATE_PATH}@refs/heads/${DEV}`) {
+    throw new Error('pr-gate-needs-default-branch-workflow-run');
   }
-  publishGateStatus(repo, head, first);
-  // A head/base can move while the result is being published. Recheck the exact candidate.
-  const settled = gateDecision(options) === true;
-  if (settled !== first) publishGateStatus(repo, head, settled);
-  if (!settled) throw new Error('gate-tests-failed-or-candidate-moved');
-  process.stdout.write('E2E_GATE/current-candidate-passed\n');
+  if (!/^[a-f0-9]{40}$/u.test(controlSha) || runOrThrow('git', ['rev-parse', 'HEAD']).trim() !== controlSha) throw new Error('pr-gate-control-mismatch');
+  if (!io.sameControl(controlSha, fetchRef('origin', `refs/heads/${DEV}`, `refs/remotes/origin/${DEV}`))) throw new Error('pr-gate-control-superseded');
+  return { repo: options.repo, head: options.head, controlSha, runId, attempt };
+}
+
+function prRouteCommand(options) {
+  const io = prGateIo(options.repo);
+  const { decision, reason, pr, head, base, scope, scopeReason, record, identity } = routePullRequest(io, prGateRun(options, io));
+  if (options.output !== undefined) {
+    writeGithubOutput(options.output, { decision, ...(decision === 'run' ? { pr, head, base, scope, identity } : {}) });
+  }
+  process.stdout.write(`PR_GATE/${decision}/${reason}\n`);
+  // The readable original of what the Journey job's name only carries as a digest.
+  if (record !== undefined) process.stdout.write(`PR_GATE/scope/${scope}/${scopeReason}\nPR_GATE/identity/${identity}\nPR_GATE/record/${record}\n`);
   return 0;
 }
 
-function publishGateStatus(repo, head, allowed) {
+function prStatusCommand(options) {
+  const io = prGateIo(options.repo);
+  if (!publishPullRequest(io, { ...prGateRun(options, io), decision: process.env.ROUTE_DECISION })) throw new Error('pr-gate-tests-failed-or-candidate-refused');
+  process.stdout.write('PR_GATE/current-candidate-passed\n');
+  return 0;
+}
+
+function publishGateStatus(repo, head, context, allowed) {
   ghOrThrow(['api', '--method', 'POST', `repos/${repo}/statuses/${head}`,
-    '-f', `state=${allowed ? 'success' : 'failure'}`, '-f', 'context=E2E Functional Gate',
+    '-f', `state=${allowed ? 'success' : 'failure'}`, '-f', `context=${context}`,
     '-f', `target_url=${runUrl()}`, '-f', `description=${allowed ? 'Current candidate build and tests passed' : 'Build/tests failed or candidate changed'}`]);
+}
+
+// ---- Read-only diagnosis, run by a person outside the workflows ------------------------------
+
+/** The Gate's workflow files at one commit, `null` where absent. */
+function workflowTexts(commit) {
+  const read = (path) => {
+    const shown = run('git', ['show', `${commit}:${path}`]);
+    return shown.status === 0 ? shown.stdout : null;
+  };
+  return { wake: read(PR_WAKE_PATH), gate: read(PR_GATE_PATH), full: read(FULL_GATE_PATH) };
+}
+
+/** Whether the workflow files at a commit can start and still match what their consumers require. */
+function gatePreflightCommand(options) {
+  const commit = runOrThrow('git', ['rev-parse', '--verify', `${options.ref ?? 'HEAD'}^{commit}`]).trim();
+  const faults = workflowFaults(workflowTexts(commit));
+  process.stdout.write(`${JSON.stringify({ commit, faults })}\n`);
+  return faults.length === 0 ? 0 : 1;
+}
+
+/**
+ * Every Gate run of a pull request's current head as one closed state each, or why there is none. It
+ * prints identities and states only, never a title, body, log or annotation, and nothing it prints
+ * admits a merge.
+ */
+function gateDiagnoseCommand(options) {
+  const { repo, pr } = options;
+  const [pull] = listedApi(repo, `pulls/${pr}`, '.', 'state,mergeable,head:{sha:.head.sha},base:{ref:.base.ref,sha:.base.sha}', []);
+  const head = pull.head.sha;
+  const io = prGateIo(repo);
+  const resolved = pull.state === 'open' ? resolveCandidate(io, repo, head) : { decision: 'ignore', reason: 'pull-request-closed' };
+  const ends = { pr, head, target: pull.base.ref, base: pull.base.sha };
+  const change = io.changeScope(ends);
+  const bound = { ...ends, mergeBase: change.mergeBase, scope: change.scope };
+  const current = { ...bound, identity: prGateIdentity(bound) };
+  const control = fetchRef('origin', `refs/heads/${DEV}`, `refs/remotes/origin/${DEV}`);
+  const faults = workflowFaults(workflowTexts(control));
+  const automatic = [...workflowRuns(repo, 'e2e.yml', `head_sha=${head}`).filter((entry) => entry.event !== 'workflow_run'),
+    ...io.recentOccurrences().filter((entry) => entry.display_title.endsWith(` · ${head}`))];
+  const manual = workflowRuns(repo, 'e2e-nightly.yml', 'event=workflow_dispatch').filter((entry) => entry.display_title.includes(` · ${head} · PR ${pr} · `));
+  const statuses = listedApi(repo, `commits/${head}/statuses?per_page=100`, '.[]', 'state,target_url');
+  const describe = (entry) => {
+    const occurrence = gateOccurrence(repo, entry.id);
+    return { workflow: entry.path, event: entry.event, run: entry.id, attempt: occurrence.run.run_attempt,
+      // Only these events run the default branch's or the dispatched revision's workflow at `head_sha`.
+      control: ['workflow_run', 'workflow_dispatch'].includes(entry.event) ? entry.head_sha : null,
+      jobs: occurrence.jobs.length, state: diagnoseOccurrence({ ...occurrence, statuses, repo, current }) };
+  };
+  const occurrences = [...automatic, ...manual].map(describe);
+  const wakeRuns = faults.includes('wake-absent') ? [] : workflowRuns(repo, 'e2e-wake.yml', `head_sha=${head}`);
+  process.stdout.write(`${JSON.stringify({ pr, head, target: current.target, base: current.base, candidate: `${resolved.decision}/${resolved.reason}`,
+    scope: `${change.scope}/${change.reason}`, identity: current.identity, record: JSON.parse(prGateRecord(bound)),
+    control, faults, automatic: automatic.length === 0 ? diagnoseAbsence({ pull, faults, wakeRuns }) : 'triggered', occurrences }, null, 2)}\n`);
+  return 0;
 }
 
 function cleanupCommand(options) {
@@ -848,15 +969,20 @@ const USAGE = `usage: node tools/nightly-queue.mjs <command> [options]
 
   list      [--repo <owner/name>] [--output <github-output file>]
   prepare   --pr <n> [--repo <…>] [--remote origin] [--dev <its target>] [--output <github-output file>]
-  merge     --pr <n> --head <sha> --expected-dev-tip <target sha> --candidate <prepared sha> --gate-run <id> [--dry-run]
+  merge     --pr <n> --head <sha> --expected-dev-tip <target sha> --candidate <prepared sha> --gate-run <id>
+            [--control-sha <reviewed control sha, required for an exact-PR Gate run>] [--dry-run]
   cleanup   --ref <refs/heads/nightly/candidate-…> [--remote origin] [--dry-run]
   report    --pr <n> [--platform <label> --log <file> | --reason conflict|moved|reserved
             [--dev <branch> --dev-tip <sha> --reserved-path <path>]] [--dry-run]
-  gate-status --pr <n> --head <sha> --expected-dev-tip <sha> [--gate-result <result>] [--output <file>]
+  pr-route  --head <sha> [--output <github-output file>]
+  pr-status --head <sha>
+  gate-preflight [--ref <commit>]
+  gate-diagnose --pr <n>
   full-gate-candidate --pr <n> --head <sha> --expected-dev-tip <sha>
   full-gate-status --pr <n> --head <sha> --expected-dev-tip <sha>
 
-  The gate-* commands run only in the PR Gate's trusted control jobs. --dev never retargets a pull
+  The pr-* and full-gate-* commands run only in the trusted control jobs; gate-preflight and
+  gate-diagnose only read, and admit nothing. --dev never retargets a pull
   request; it only has to name its actual target. --dry-run prints what would be pushed and merged
   and touches no remote.`;
 
@@ -876,7 +1002,7 @@ const VALUE_FLAGS = new Set([
   'reserved-path',
   'candidate',
   'gate-run',
-  'gate-result',
+  'control-sha',
 ]);
 
 function parseArgs(argv) {
@@ -912,20 +1038,32 @@ export function main(argv) {
 
   if (command === 'list') return listCommand(options);
 
-  if (['gate-status', 'full-gate-candidate', 'full-gate-status'].includes(command)) {
+  if (['full-gate-candidate', 'full-gate-status'].includes(command)) {
     for (const required of ['pr', 'head', 'expected-dev-tip']) {
       if (options[required] === undefined) throw new Error(`${command} needs --${required}`);
     }
     if (!/^[a-f0-9]{40}$/u.test(options.head) || !/^[a-f0-9]{40}$/u.test(options['expected-dev-tip'])) throw new Error('invalid-gate-candidate');
     const gateOptions = { ...options, pr: Number(options.pr), expectedDevTip: options['expected-dev-tip'] };
     if (!/^[1-9][0-9]*$/u.test(options.pr) || !Number.isSafeInteger(gateOptions.pr)) throw new Error('invalid-gate-pull-request');
+    // After the cutover neither manual command may reach the status the automatic PR Gate owns.
+    if (PR_GATE_ACTIVE) throw new Error('manual-full-gate-retired-at-cutover');
     if (command === 'full-gate-candidate') {
       if (!fullGateCandidate(gateOptions)) throw new Error('unsupported-or-moved-full-gate-candidate');
       process.stdout.write('E2E_GATE/exact-full-set-candidate\n');
       return 0;
     }
-    if (command === 'full-gate-status') return fullGateCommand(gateOptions);
-    return gateCommand(gateOptions);
+    return fullGateCommand(gateOptions);
+  }
+
+  if (command === 'pr-route' || command === 'pr-status') {
+    if (!/^[a-f0-9]{40}$/u.test(options.head ?? '')) throw new Error('invalid-gate-candidate');
+    return command === 'pr-route' ? prRouteCommand(options) : prStatusCommand(options);
+  }
+
+  if (command === 'gate-preflight') return gatePreflightCommand(options);
+  if (command === 'gate-diagnose') {
+    if (!/^[1-9][0-9]*$/u.test(options.pr ?? '')) throw new Error('invalid-gate-pull-request');
+    return gateDiagnoseCommand({ ...options, pr: Number(options.pr) });
   }
 
   if (command === 'prepare') {
@@ -937,7 +1075,8 @@ export function main(argv) {
     for (const required of ['pr', 'head', 'expected-dev-tip', 'candidate', 'gate-run']) {
       if (options[required] === undefined) throw new Error(`merge needs --${required}`);
     }
-    if (!/^[a-f0-9]{40}$/u.test(options.candidate) || !/^[1-9][0-9]*$/u.test(options['gate-run'])) throw new Error('invalid-gate-identity');
+    if (!/^[a-f0-9]{40}$/u.test(options.candidate) || !/^[1-9][0-9]*$/u.test(options['gate-run']) ||
+        (options['control-sha'] !== undefined && !/^[a-f0-9]{40}$/u.test(options['control-sha']))) throw new Error('invalid-gate-identity');
     return mergeCommand({
       ...options,
       pr: Number(options.pr),
