@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { link, mkdir, mkdtemp, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { unzipSync, zipSync } from 'fflate';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 // @ts-expect-error Plain build tooling intentionally has no TypeScript declarations.
-import { preparePackageChecks } from '../../tools/package-preflight.mjs';
+import { preparePackageChecks, runGuestStage } from '../../tools/package-preflight.mjs';
 
 const sha256 = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex');
 const repository = { id: 7, full_name: 'zhouy1017/ai7-harness' };
@@ -161,7 +161,123 @@ async function transferFixture() {
   return { root, host, entries, guest, observe, pair, fresh: observe('receive', 40) };
 }
 
+async function actionFixture(id: 'portable-empty' | 'installer-empty') {
+  const { root, pair, guest, fresh, observe } = await transferFixture();
+  const received = run(root, ['receive'], { pair, guest, fresh });
+  const lease = { runId: 'bf9340dc-8f87-40ee-a868-5603364e4613', guestId: 'ai7-testbed-02', sessionId: 3,
+    runnerPid: 400, runnerStartedAt: new Date(Date.now() - 90_000).toISOString(), rootId: received.rootId, cellId: id,
+    background: true, exclusive: true, testAccount: true, offline: true,
+    ...(id === 'installer-empty' && { installation: { clean: true, uninstallGuard: true } }) };
+  const input = { pair, guest, received, lease, fresh: observe('prepare-' + id, 30) };
+  const start = observe('first-start-' + id, 20);
+  const base = join(root, id);
+  const probe = { guestId: lease.guestId, sessionId: lease.sessionId, runnerPid: lease.runnerPid,
+    runnerStartedAt: lease.runnerStartedAt, activeProcesses: [], redirected: false, installed: false };
+  const window = { initialPid: id === 'installer-empty' ? 599 : 600, pid: 600, windowPid: 600, sessionId: 3,
+    owned: true, interactive: true, selected: id === 'installer-empty', stored: id === 'installer-empty',
+    chooserExit: id === 'installer-empty' ? 0 : null, dataMatches: true, fallback: false };
+  const native = vi.fn(async (action: string): Promise<unknown> => {
+    if (action === 'probe') return probe;
+    if (action === 'install') {
+      const folder = join(base, 'installed');
+      for (const [name, bytes] of Object.entries(contents)) {
+        if (!name.startsWith('AI7/app/')) continue;
+        const path = join(folder, name.slice('AI7/app/'.length));
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, name.endsWith('channel.json') ? installed : bytes);
+      }
+      await writeFile(join(folder, 'Uninstall AI7.exe'), 'synthetic uninstaller');
+      probe.installed = true;
+      return { exit: 0, registered: true, owned: true };
+    }
+    if (action === 'first-start') {
+      const data = join(base, id === 'installer-empty' ? 'data' : 'AI7/data');
+      await mkdir(join(data, 'store'));
+      await writeFile(join(data, database), 'synthetic initialized store');
+      return window;
+    }
+    throw new Error('unexpected action');
+  });
+  const prepare = (change = {}) => runGuestStage('prepare', id, { ...input, ...change }, { root, native });
+  const launch = (prepared: unknown, change = {}) =>
+    runGuestStage('first-start', id, { ...input, prepared, fresh: start, ...change }, { root, native });
+  return { base, root, id, native, probe, input, prepare, launch, window };
+}
+
 describe('L4 original pair preflight', () => {
+  it('requires a new purpose and matching exclusive guest before unpacking just the original portable tree', async () => {
+    const { root, base, input, probe, prepare, native } = await actionFixture('portable-empty');
+    expect(run(root, ['prepare', 'portable-0.7.9'], input, 2).reason).toBe('arguments');
+    expect(run(root, ['prepare', 'portable-empty'], { ...input, lease: {} }, 1).reason).toBe('lease');
+    for (const lease of [{ ...input.lease, exclusive: false }, { ...input.lease, sessionId: 0 },
+      { ...input.lease, rootId: sha256('other') }, { ...input.lease, command: 'forbidden' }]) {
+      await expect(prepare({ lease })).rejects.toThrow(/lease/);
+    }
+    await expect(prepare({ fresh: { ...input.fresh, purpose: 'receive' } })).rejects.toThrow(/binding/);
+    await expect(prepare({ fresh: { ...input.fresh, observedAt: input.received.observedAt } })).rejects.toThrow(/freshness/);
+    expect(native).not.toHaveBeenCalled();
+    for (const change of [{ runnerPid: 401 }, { activeProcesses: [100] }, { redirected: true }, { sessionId: 4 }]) {
+      native.mockResolvedValueOnce({ ...probe, ...change });
+      await expect(prepare()).rejects.toThrow(/ownership/);
+    }
+    expect(await readdir(root)).toEqual(['originals']);
+    const result = await prepare();
+    expect(result).toMatchObject({ stage: 'prepare', status: 'checked', id: 'portable-empty', completed: [] });
+    expect(await readFile(join(base, 'AI7/app/AI7.exe'), 'utf8')).toBe('synthetic entry');
+    expect(await readdir(join(base, 'AI7/data'))).toEqual([]);
+    await expect(prepare()).rejects.toThrow(/isolation/);
+    expect(native.mock.calls.every(([action]) => action === 'probe')).toBe(true);
+  });
+
+  it('requires installer-specific cleanup coverage, a clean machine and a newly registered installation', async () => {
+    const { input, native, prepare, probe, base } = await actionFixture('installer-empty');
+    await expect(prepare({ lease: { ...input.lease, installation: undefined } })).rejects.toThrow(/lease/);
+    native.mockResolvedValueOnce({ ...probe, installed: true });
+    await expect(prepare()).rejects.toThrow(/installation/);
+    expect(native.mock.calls.map(([action]) => action)).toEqual(['probe']);
+    const prepared = await prepare();
+    expect(prepared).toMatchObject({ stage: 'prepare', id: 'installer-empty', completed: [], treeSha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(await readdir(join(base, 'profile'))).toEqual([]);
+    expect(await readdir(join(base, 'data'))).toEqual([]);
+  });
+
+  it('does not trust an installer exit code with no owned registration', async () => {
+    const { native, prepare, probe } = await actionFixture('installer-empty');
+    native.mockResolvedValueOnce(probe).mockResolvedValueOnce({ exit: 0, registered: false, owned: false });
+    await expect(prepare()).rejects.toThrow(/installation/);
+    expect(native.mock.calls.map(([action]) => action)).toEqual(['probe', 'install']);
+  });
+
+  it.each(['installer-empty', 'portable-empty'] as const)('binds %s to a clean prepared tree and a later interactive window', async (id) => {
+    const { native, probe, base, input, prepare, launch, window } = await actionFixture(id);
+    const ready = await prepare();
+    await expect(launch({ ...ready, leaseId: sha256('other') })).rejects.toThrow(/binding/);
+    await expect(launch(ready, { fresh: input.fresh })).rejects.toThrow(/binding/);
+    await expect(launch(ready, { lease: { ...input.lease, runnerPid: 402 } })).rejects.toThrow(/binding/);
+    const app = join(base, id === 'installer-empty' ? 'installed' : 'AI7/app');
+    const extra = join(app, 'unplanned.dll');
+    await writeFile(extra, 'added');
+    await expect(launch(ready)).rejects.toThrow(/tree/);
+    await unlink(extra);
+    const marker = join(app, 'resources/app/dist/notices/THIRD_PARTY_NOTICES.md');
+    await writeFile(marker, 'swapped');
+    await expect(launch(ready)).rejects.toThrow(/tree/);
+    await writeFile(marker, 'notices');
+    expect(native.mock.calls.some(([action]) => action === 'first-start')).toBe(false);
+    for (const [patch, reason] of [
+      [{ exit: 0, owned: false }, /window/], [{ windowPid: 700 }, /window/], [{ sessionId: 7 }, /window/],
+      [{ interactive: false }, /interaction/], [{ fallback: true }, /location/], [{ dataMatches: false }, /location/],
+      [{}, /store/],
+      [id === 'installer-empty' ? { initialPid: 600 } : { initialPid: 601 }, /restart/],
+      [id === 'installer-empty' ? { selected: false } : { stored: true }, /location/],
+    ] as const) {
+      native.mockResolvedValueOnce(probe).mockResolvedValueOnce({ ...window, ...patch });
+      await expect(launch(ready)).rejects.toThrow(reason);
+    }
+    const result = await launch(ready);
+    expect(result).toMatchObject({ stage: 'first-start', id, interactive: true, completed: [], scope: 'rehearsal' });
+    expect(JSON.stringify(result)).not.toMatch(/runnerPid|windowPid|sessionId|testbed|[\\/]/);
+  });
   it('checks fresh host observations on both sides of download without relaying jobs or paths', async () => {
     const fixture = await guestFixture();
     const { root, archive, pin } = fixture;
@@ -324,7 +440,8 @@ describe('L4 original pair preflight', () => {
       delete files[name];
       expect(pair(files).verify).toThrow(/portable/);
     }
-    for (const name of ['AI7/app/../../escape', 'AI7/app/file:stream', 'AI7/data/old', 'AI7/DATA/old',
+    for (const name of ['AI7/app/../../escape', 'AI7/app/file:stream', 'AI7/app/NUL.txt', 'AI7/data/old', 'AI7/DATA/old',
+      'AI7/extra.exe', 'AI7/resources/extra', 'AI7/app/AI7.exe/child',
       'AI7/app/resources/channel.json', 'AI7/app/resources/app/dist/build-identity.json']) {
       expect(pair({ ...contents, [name]: Buffer.from('{}') }).verify).toThrow(/portable/);
     }
