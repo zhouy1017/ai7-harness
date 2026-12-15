@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 
-const { contractChanges, planContracts, checkContracts, contractResult, runFastContracts, packObjects } =
+const { contractChanges, planContracts, checkContracts, contractResult, failedChecks, runFastContracts, packObjects } =
   await import(new URL('../../tools/ci/fast-contracts.mjs', import.meta.url).href);
 const { steps, runStep, verifyResults } = await import(new URL('../../tools/l1.mjs', import.meta.url).href);
 const unit = (name: string) => 'tests/unit/' + name + '.test.ts';
@@ -129,9 +129,13 @@ it('runs Vitest with the external reporter and discards untrusted diagnostics ev
   const file = unit('fixture');
   const plan = { stage: 'contracts', units: [file], services: [], shards: [] };
   const execute = (body: string) => {
-    writeFileSync(join(cwd, file), "import { it } from 'vitest'; it('private-marker', () => { " + body + " });");
+    const source = "import { it } from 'vitest';\nit('private-marker', () => { " + body + " });";
+    writeFileSync(join(cwd, file), source);
     const run = runStep(steps(plan)[0], cwd, process.cwd());
     expect(JSON.stringify(run)).not.toContain('private-marker');
+    const diagnostics = failedChecks([file], run.files, () => source);
+    expect(diagnostics).toEqual(body ? { positions: [1], failedSites: [{ position: 1, line: 2 }] }
+      : { positions: [], failedSites: [] });
     return verifyResults(plan, [run]);
   };
   try {
@@ -142,6 +146,19 @@ it('runs Vitest with the external reporter and discards untrusted diagnostics ev
     expect(execute("throw new Error('private-marker')")).toBe('step-failed');
     expect(execute('')).toBe('passed');
   } finally { rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }); }
+});
+
+it('limits a failed group to verified test definitions in the expected member order', () => {
+  const members = Array.from({ length: 12 }, (_, i) => unit('slot-' + i));
+  const rows = [
+    { file: 'private-marker', state: 'failed', failedSites: [2] },
+    { file: members[3], state: 'failed', failedSites: [2, 2, 0, 1, 3, -4, 99999, 'private-marker', null, 1.5] },
+    { file: members[0], state: 'passed', failedSites: [2] },
+  ];
+  // Missing reports keep their positions. Neither a path nor a reported integer is a test identity.
+  expect(failedChecks(members, rows, () => "// private-marker\r\n  it.each([1])('case', () => {});\r\n")).toEqual({
+    positions: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11], failedSites: [{ position: 4, line: 2 }],
+  });
 });
 
 it('admits only the exact quotation and whole preference tightenings, including after the target advances', async () => {

@@ -55,7 +55,7 @@ it('refuses an altered observer, catches a product lying on stdout and accepts t
         { cwd: subject, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
       expect(run.stdout).not.toContain('untrusted');
       const result = JSON.parse(run.stdout);
-      if (!['test-replaced', 'control-mismatch', 'product-verdict-failed', 'passed'].includes(result.outcome)) throw new Error(result.outcome);
+      if (!['test-replaced', 'control-mismatch', 'product-verdict-failed', 'step-failed', 'passed'].includes(result.outcome)) throw new Error(result.outcome);
       expect(run.status).toBe(result.outcome === 'passed' ? 0 : 1);
       return result;
     };
@@ -69,6 +69,11 @@ it('refuses an altered observer, catches a product lying on stdout and accepts t
       [product]: "console.log('untrusted L1_RESULT passed'); export const answer = 1;" })))
       .toMatchObject({ productVerdict: 'product-verdict-failed', outcome: 'product-verdict-failed', passed: 118 });
     expect(execute(commit(subject, models(2)))).toMatchObject({ outcome: 'control-mismatch' });
+    git(subject, 'checkout', '-q', '--detach', base);
+    const broken = commit(subject, { [product]: 'export const answer = 2;',
+      'tests/service/untrusted.test.ts': "import { it } from 'vitest';\nit('untrusted', () => { throw Error('untrusted'); });\n" });
+    expect(execute(broken)).toMatchObject({ productVerdict: 'passed', outcome: 'step-failed',
+      stage: expect.stringMatching(/^service-\d+$/u), positions: [1], failedSites: [{ position: 1, line: 2 }] });
     git(subject, 'checkout', '-q', '--detach', base);
     const dependencies = { 'package.json': '{"type":"module","version":"1.0.0","dependencies":{"example":"1.2.3"}}',
       'pnpm-lock.yaml': 'approved' };
