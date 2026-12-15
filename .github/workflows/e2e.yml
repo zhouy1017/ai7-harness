@@ -31,7 +31,7 @@ jobs:
       decision: ${{ steps.route.outputs.decision }}
       pr: ${{ steps.route.outputs.pr }}
       head: ${{ steps.route.outputs.head }}
-      candidate: ${{ steps.route.outputs.candidate }}
+      identity: ${{ steps.route.outputs.identity }}
     steps:
       - name: Check out trusted control source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -62,7 +62,9 @@ jobs:
   gate:
     needs: route
     if: ${{ needs.route.outputs.decision == 'run' }}
-    name: J-08 + J-12 + J-15 + J-03 + J-04 (Windows Server 2025 x64 CI) · ${{ needs.route.outputs.candidate }}
+    # A fixed short name and the SHA-256 the trusted control recomputes. The route job's log and
+    # `gate-diagnose` show the record it stands for, the five Journeys included.
+    name: PR (Windows Server 2025 x64 CI) ${{ needs.route.outputs.identity }}
     runs-on: windows-2025
     timeout-minutes: 15
     # One Journey occurrence per pull request. Only a routed new candidate reaches this group, so a

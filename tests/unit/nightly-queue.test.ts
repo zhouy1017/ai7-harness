@@ -147,7 +147,6 @@ describe('the merge helper cannot silently bypass its release inputs', () => {
 describe('trusted PR Gate trial status publication without role comments', () => {
   // The two trusted commands of e2e.yml, end to end over fake `gh` and `git` processes. The decisions'
   // own cases are in pr-gate-control.test.ts.
-  const J = 'J-08 + J-12 + J-15 + J-03 + J-04 (Windows Server 2025 x64 CI)';
   it.each([
     { result: 'success', passed: true },
     { result: 'failure', passed: false },
@@ -163,10 +162,14 @@ describe('trusted PR Gate trial status publication without role comments', () =>
     const script = `
       import assert from 'node:assert/strict';
       import childProcess from 'node:child_process';
+      import { createHash } from 'node:crypto';
+      import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
       import { syncBuiltinESMExports } from 'node:module';
+      import { join } from 'node:path';
       const sample = ${JSON.stringify(sample)};
       const head = 'a'.repeat(40), base = 'b'.repeat(40), control = 'd'.repeat(40);
-      const candidate = 'PR 1280 · ' + head + ' · beta/owner-selected · ' + base + ' · pr-five-journeys-v1';
+      const identity = createHash('sha256').update('{"policy":"pr-five-journeys-v1","journeys":"J-08 + J-12 + J-15 + J-03 + J-04","pr":1280,"head":"' +
+        head + '","target":"beta/owner-selected","base":"' + base + '"}').digest('hex');
       Object.assign(process.env, { GITHUB_EVENT_NAME: sample.event ?? 'workflow_run', GITHUB_RUN_ID: '300', GITHUB_RUN_ATTEMPT: '1',
         GITHUB_REPOSITORY: 'owner/repo', GITHUB_WORKFLOW_REF: 'owner/repo/.github/workflows/e2e.yml@refs/heads/dev',
         GATE_CONTROL_SHA: control, ROUTE_DECISION: 'run' });
@@ -175,7 +178,7 @@ describe('trusted PR Gate trial status publication without role comments', () =>
       const job = (name, conclusion, steps) => ({ id: jobId += 1, run_id: 300, run_attempt: 1, head_sha: control, name, status: 'completed', conclusion,
         steps: ['Set up job', ...steps, 'Complete job'].map((step) => ({ name: step, status: 'completed', conclusion: 'success' })) });
       const jobs = [job('Route E2E', 'success', trusted('Bind the woken head to its one open pull request')),
-        job(${JSON.stringify(J)} + ' · ' + candidate, sample.result, ['Check out exact source', 'Select exact Node',
+        job('PR (Windows Server 2025 x64 CI) ' + identity, sample.result, ['Check out exact source', 'Select exact Node',
           'Require the selected immutable checkout', 'Activate repository-pinned pnpm', 'Check supported host and closed inputs',
           'Restore optional verified Electron download cache', 'Restore exact declared inputs', 'Build the production-shaped subject',
           'Run the bounded pull-request Journey set']),
@@ -202,10 +205,18 @@ describe('trusted PR Gate trial status publication without role comments', () =>
       };
       syncBuiltinESMExports();
       const queue = await import(${JSON.stringify(entry)});
-      const command = (name) => queue.main([name, '--repo', 'owner/repo', '--head', head]);
+      const command = (name, ...more) => queue.main([name, '--repo', 'owner/repo', '--head', head, ...more]);
+      // What the workflow puts in the Journey job's name is exactly what the publisher then recomputes.
+      const routeOutput = () => {
+        const folder = mkdtempSync(join(${JSON.stringify(tmpdir())}, 'ai7-pr-route-'));
+        try {
+          assert.equal(command('pr-route', '--output', join(folder, 'output')), 0);
+          return readFileSync(join(folder, 'output'), 'utf8');
+        } finally { rmSync(folder, { recursive: true, force: true }); }
+      };
       const refusedControl = sample.event ?? sample.checkout ?? sample.superseded;
       if (refusedControl) assert.throws(() => command('pr-route'), /pr-gate-(needs-default-branch-workflow-run|control-mismatch|control-superseded)/);
-      else assert.equal(command('pr-route'), 0);
+      else assert.equal(routeOutput(), sample.moved ? 'decision=refuse\\n' : 'decision=run\\npr=1280\\nhead=' + head + '\\nidentity=' + identity + '\\n');
       assert.deepEqual(statuses, []);
       if (sample.passed) assert.equal(command('pr-status'), 0);
       else assert.throws(() => command('pr-status'), refusedControl ? /pr-gate-(needs|control)/ : /pr-gate-tests-failed-or-candidate-refused/);
@@ -217,6 +228,9 @@ describe('trusted PR Gate trial status publication without role comments', () =>
       { cwd: tmpdir(), encoding: 'utf8', windowsHide: true });
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
+    // The route's log keeps the readable original of the digest, for a candidate it bound and no other.
+    const bound = sample.moved !== true && sample.event === undefined && sample.checkout === undefined && sample.superseded === undefined;
+    expect(result.stdout.includes('PR_GATE/record/{"policy":"pr-five-journeys-v1",')).toBe(bound);
   });
 });
 
@@ -777,7 +791,7 @@ describe('the orchestrator grants every scope the workflows it calls ask for', (
     expect(result).toContain('ref: ${{ github.workflow_sha }}');
     expect(result).toContain('statuses: write');
     expect(result).toContain('pr-status');
-    expect(journey).toContain('(Windows Server 2025 x64 CI) · ${{ needs.route.outputs.candidate }}');
+    expect(journey).toContain('name: PR (Windows Server 2025 x64 CI) ${{ needs.route.outputs.identity }}\n');
     expect(gate).not.toContain('issue_comment:');
     expect(gate).not.toContain('gate-refresh');
     // It runs after a failed or cancelled route or gate, and reads that result from the run itself.

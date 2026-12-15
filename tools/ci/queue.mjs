@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   FULL_GATE_PATH, PR_GATE_ACTIVE, PR_GATE_PATH, REQUIRED_STATUS, queueTarget, hostedGatePassed, manualFullGatePassed, fullGateRunTitle,
+  prGateIdentity, prGateRecord,
 } from './release-authority.mjs';
 import {
   PR_CONTROL_PATHS, PR_WAKE_PATH, diagnoseAbsence, diagnoseOccurrence, publishPullRequest, publishSettled, resolveCandidate,
@@ -816,11 +817,13 @@ function prGateRun(options, io) {
 
 function prRouteCommand(options) {
   const io = prGateIo(options.repo);
-  const { decision, reason, pr, head, candidate } = routePullRequest(io, prGateRun(options, io));
+  const { decision, reason, pr, head, record, identity } = routePullRequest(io, prGateRun(options, io));
   if (options.output !== undefined) {
-    writeGithubOutput(options.output, { decision, ...(decision === 'run' ? { pr, head, candidate } : {}) });
+    writeGithubOutput(options.output, { decision, ...(decision === 'run' ? { pr, head, identity } : {}) });
   }
   process.stdout.write(`PR_GATE/${decision}/${reason}\n`);
+  // The readable original of what the Journey job's name only carries as a digest.
+  if (record !== undefined) process.stdout.write(`PR_GATE/identity/${identity}\nPR_GATE/record/${record}\n`);
   return 0;
 }
 
@@ -867,7 +870,8 @@ function gateDiagnoseCommand(options) {
   const head = pull.head.sha;
   const io = prGateIo(repo);
   const resolved = pull.state === 'open' ? resolveCandidate(io, repo, head) : { decision: 'ignore', reason: 'pull-request-closed' };
-  const current = { pr, head, target: pull.base.ref, base: pull.base.sha, ...resolved };
+  const bound = { pr, head, target: pull.base.ref, base: pull.base.sha };
+  const current = { ...bound, identity: prGateIdentity(bound) };
   const control = fetchRef('origin', `refs/heads/${DEV}`, `refs/remotes/origin/${DEV}`);
   const faults = workflowFaults(workflowTexts(control));
   const automatic = [...workflowRuns(repo, 'e2e.yml', `head_sha=${head}`).filter((entry) => entry.event !== 'workflow_run'),
@@ -884,6 +888,7 @@ function gateDiagnoseCommand(options) {
   const occurrences = [...automatic, ...manual].map(describe);
   const wakeRuns = faults.includes('wake-absent') ? [] : workflowRuns(repo, 'e2e-wake.yml', `head_sha=${head}`);
   process.stdout.write(`${JSON.stringify({ pr, head, target: current.target, base: current.base, candidate: `${resolved.decision}/${resolved.reason}`,
+    identity: current.identity, record: JSON.parse(prGateRecord(bound)),
     control, faults, automatic: automatic.length === 0 ? diagnoseAbsence({ pull, faults, wakeRuns }) : 'triggered', occurrences }, null, 2)}\n`);
   return 0;
 }

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
@@ -10,7 +11,7 @@ type Run = { id: number; run_attempt: number; run_started_at: string; path: stri
 type Pull = { number: number; draft: boolean; state?: string; mergeable?: boolean | null; head: { sha: string; repo: { full_name: string } | null };
   base: { ref: string; sha: string; repo: { full_name: string } } };
 type Occurrence = { run: Run; jobs: Job[] };
-type Decision = { decision: string; reason: string; candidate?: string };
+type Decision = { decision: string; reason: string; identity?: string; record?: string };
 type Io = { openPulls: () => Pull[]; branchTip: (branch: string) => string | undefined; recentOccurrences: () => Run[];
   occurrence: (id: number) => Occurrence; settledOccurrence: (id: number | string) => Occurrence; sameControl: (left: string, right: string) => boolean;
   publish: (head: string, context: string, passed: boolean) => void; pause: (milliseconds: number) => void };
@@ -40,13 +41,16 @@ const CONTROL_STEPS = ['Check out trusted control source', 'Select exact Node'];
 const GATE_STEPS = ['Check out exact source', 'Select exact Node', 'Require the selected immutable checkout', 'Activate repository-pinned pnpm',
   'Check supported host and closed inputs', 'Restore optional verified Electron download cache', 'Restore exact declared inputs',
   'Build the production-shaped subject', 'Run the bounded pull-request Journey set'];
-const JOURNEYS = 'J-08 + J-12 + J-15 + J-03 + J-04 (Windows Server 2025 x64 CI)';
+const JOURNEY_JOB = 'PR (Windows Server 2025 x64 CI)';
 const PUBLISH_STEP = 'Publish the actual same-run result for the current candidate';
 
-const label = (change: Partial<{ pr: number; head: string; target: string; base: string }> = {}) => {
-  const { pr, head, target, base } = { pr: 12, head: HEAD, target: TARGET, base: BASE, ...change };
-  return `PR ${pr} · ${head} · ${target} · ${base} · pr-five-journeys-v1`;
-};
+type Bound = { pr: number; head: string; target: string; base: string; policy?: string };
+// Written out here, not imported: the identity must be recomputable from the published record alone.
+const recordOf = ({ pr, head, target, base, policy = 'pr-five-journeys-v1' }: Bound) =>
+  `{"policy":"${policy}","journeys":"J-08 + J-12 + J-15 + J-03 + J-04","pr":${pr},"head":"${head}","target":${JSON.stringify(target)},"base":"${base}"}`;
+const identityOf = (change: Partial<Bound> = {}) =>
+  createHash('sha256').update(recordOf({ pr: 12, head: HEAD, target: TARGET, base: BASE, ...change }), 'utf8').digest('hex');
+const isJourney = (job: Job) => job.name.startsWith('PR (');
 const on = (ref: string) => ({ ref, sha: BASE, repo: { full_name: REPO } });
 const pull = (change: Partial<Pull> = {}): Pull => ({ number: 12, draft: false, state: 'open', mergeable: true,
   head: { sha: HEAD, repo: { full_name: REPO } }, base: on(TARGET), ...change });
@@ -61,7 +65,9 @@ const JOB_RESULTS: Record<Exclude<Outcome, 'routing'>, [string | null, (string |
 const done = (name: string) => ({ name, status: 'completed', conclusion: 'success' });
 
 /** One occurrence of e2e.yml as the API returns it, in a given state. */
-function occurrence(id: number, outcome: Outcome, { candidate = label(), head = HEAD, control = CONTROL } = {}): Occurrence {
+function occurrence(id: number, outcome: Outcome, change: { identity?: string; name?: string; head?: string; control?: string } = {}): Occurrence {
+  const { identity = identityOf(), head = HEAD, control = CONTROL } = change;
+  const name = change.name ?? `${JOURNEY_JOB} ${identity}`;
   const finished = !['testing', 'publishing', 'routing'].includes(outcome);
   const succeeded = outcome === 'passed' || outcome === 'ignored';
   const run: Run = { id, run_attempt: 1, run_started_at: new Date(Date.UTC(2026, 11, 15, 0, id)).toISOString(), path: '.github/workflows/e2e.yml',
@@ -74,7 +80,7 @@ function occurrence(id: number, outcome: Outcome, { candidate = label(), head = 
   const routing = (conclusion: string | null) => job('Route E2E', [...CONTROL_STEPS, 'Bind the woken head to its one open pull request'], conclusion);
   if (outcome === 'routing') return { run, jobs: [routing(null)] };
   const [tested, published] = JOB_RESULTS[outcome];
-  const jobs = [routing('success'), job(`${JOURNEYS} · ${candidate}`, GATE_STEPS, tested)];
+  const jobs = [routing('success'), job(name, GATE_STEPS, tested)];
   if (published !== undefined) jobs.push(job('Publish automatic PR Gate result', [...CONTROL_STEPS, PUBLISH_STEP], published));
   return { run, jobs };
 }
@@ -99,7 +105,7 @@ const route = (state: Parameters<typeof github>[0] = {}, change: Record<string, 
 describe('the pull request a wake is about', () => {
   it('runs the whole set for the one open pull request at that head', () => {
     expect(gate.routePullRequest(github().io, wake)).toMatchObject({ decision: 'run', reason: 'new-candidate', pr: 12, head: HEAD,
-      target: TARGET, base: BASE, candidate: label() });
+      target: TARGET, base: BASE, identity: identityOf(), record: recordOf({ pr: 12, head: HEAD, target: TARGET, base: BASE }) });
     expect(route({ pulls: [pull({ number: 11, head: { sha: NEXT_HEAD, repo: { full_name: REPO } } }), pull()] })).toBe('run/new-candidate');
   });
 
@@ -125,22 +131,28 @@ describe('the events that wake it', () => {
     ['a title/body edit after it passed', [occurrence(800, 'passed')], 'ignore/candidate-already-covered'],
     ['a title/body edit after its tests failed', [occurrence(800, 'failed')], 'ignore/candidate-already-covered'],
     ['several edits in a row', [occurrence(800, 'passed'), occurrence(801, 'ignored')], 'ignore/candidate-already-covered'],
-    ['a push', [occurrence(800, 'passed', { head: NEXT_HEAD, candidate: label({ head: NEXT_HEAD }) })], 'run/new-candidate'],
-    ['another target', [occurrence(800, 'passed', { candidate: label({ target: 'dev' }) })], 'run/new-candidate'],
-    ['another base', [occurrence(800, 'testing', { candidate: label({ base: MOVED }) })], 'run/new-candidate'],
+    ['a push', [occurrence(800, 'passed', { head: NEXT_HEAD, identity: identityOf({ head: NEXT_HEAD }) })], 'run/new-candidate'],
+    ['another target', [occurrence(800, 'passed', { identity: identityOf({ target: 'dev' }) })], 'run/new-candidate'],
+    ['another base', [occurrence(800, 'testing', { identity: identityOf({ base: MOVED }) })], 'run/new-candidate'],
     // The second target's result replaced the first one's status on this same commit.
-    ['a target changed and changed back', [occurrence(800, 'passed'), occurrence(801, 'failed', { candidate: label({ target: 'dev' }) })], 'run/new-candidate'],
+    ['a target changed and changed back', [occurrence(800, 'passed'), occurrence(801, 'failed', { identity: identityOf({ target: 'dev' }) })], 'run/new-candidate'],
     ['a cancelled occurrence', [occurrence(800, 'cancelled')], 'run/new-candidate'],
     ['a result that was never written', [occurrence(800, 'unpublished')], 'run/new-candidate'],
-    ['another pull request number', [occurrence(800, 'passed', { candidate: label({ pr: 11 }) })], 'run/new-candidate'],
-    ['another policy', [occurrence(800, 'passed', { candidate: label().replace('-v1', '-v0') })], 'run/new-candidate'],
+    ['another pull request number', [occurrence(800, 'passed', { identity: identityOf({ pr: 11 }) })], 'run/new-candidate'],
+    ['another policy', [occurrence(800, 'passed', { identity: identityOf({ policy: 'pr-five-journeys-v0' }) })], 'run/new-candidate'],
     ['a control that has changed since', [occurrence(800, 'passed', { control: MOVED })], 'run/new-candidate'],
   ])('decides %s', (_name, runs, expected) => {
     expect(route({ runs })).toBe(expected);
   });
 
-  it('keeps a result when dev moved without touching the control', () => {
-    expect(route({ runs: [occurrence(800, 'passed', { control: MOVED })], sameControl: true })).toBe('ignore/candidate-already-covered');
+  it('reuses no finished result of another control commit, and stops no running one the same control files started', () => {
+    for (const outcome of ['passed', 'failed'] as const) {
+      expect(route({ runs: [occurrence(800, outcome, { control: MOVED })], sameControl: true })).toBe('run/new-candidate');
+    }
+    for (const outcome of ['testing', 'publishing'] as const) {
+      expect(route({ runs: [occurrence(800, outcome, { control: MOVED })], sameControl: true })).toBe('ignore/candidate-already-covered');
+      expect(route({ runs: [occurrence(800, outcome, { control: MOVED })] })).toBe('run/new-candidate');
+    }
   });
 
   it('takes a forged, unrelated or incomplete run for nothing', () => {
@@ -187,19 +199,19 @@ describe('what the trusted publisher writes', () => {
   });
 
   const withJourneys = (change: Partial<Job>) => (value: Occurrence): Occurrence =>
-    ({ ...value, jobs: value.jobs.map((job) => (job.name.startsWith('J-') ? { ...job, ...change } : job)) });
+    ({ ...value, jobs: value.jobs.map((job) => (isJourney(job) ? { ...job, ...change } : job)) });
   it.each<[string, (value: Occurrence) => Occurrence]>([
     ['failed tests', withJourneys({ conclusion: 'failure' })],
     ['cancelled tests', withJourneys({ conclusion: 'cancelled' })],
     ['skipped tests', withJourneys({ conclusion: 'skipped', steps: [] })],
-    ['a missing Journey job', (value) => ({ ...value, jobs: value.jobs.filter((job) => !job.name.startsWith('J-')) })],
-    ['a Journey job bound to another base', withJourneys({ name: `${JOURNEYS} · ${label({ base: MOVED })}` })],
+    ['a missing Journey job', (value) => ({ ...value, jobs: value.jobs.filter((job) => !isJourney(job)) })],
+    ['a Journey job bound to another base', withJourneys({ name: `${JOURNEY_JOB} ${identityOf({ base: MOVED })}` })],
     ['a Journey job of another attempt', withJourneys({ run_attempt: 2 })],
     ['a run on another attempt than the publisher', (value) => ({ run: { ...value.run, run_attempt: 2 }, jobs: value.jobs.map((job) => ({ ...job, run_attempt: 2 })) })],
     ['a missing build step', withJourneys({ steps: GATE_STEPS.filter((step) => !step.startsWith('Build')).map(done) })],
     ['a Journey step that has not ended', withJourneys({ steps: ['Set up job', ...GATE_STEPS, 'Complete job'].map((name) => ({ ...done(name), ...(name.startsWith('Run the bounded') ? { status: 'queued' } : {}) })) })],
-    ['a Journey job that is the route job again', (value) => ({ ...value, jobs: value.jobs.map((job) => (job.name.startsWith('J-') ? { ...job, id: value.jobs[0]!.id } : job)) })],
-    ['a Journey job that is the asking publisher itself', (value) => ({ ...value, jobs: value.jobs.map((job) => (job.name.startsWith('J-') ? { ...job, id: value.jobs[2]!.id } : job)) })],
+    ['a Journey job that is the route job again', (value) => ({ ...value, jobs: value.jobs.map((job) => (isJourney(job) ? { ...job, id: value.jobs[0]!.id } : job)) })],
+    ['a Journey job that is the asking publisher itself', (value) => ({ ...value, jobs: value.jobs.map((job) => (isJourney(job) ? { ...job, id: value.jobs[2]!.id } : job)) })],
     ['another control commit', (value) => ({ ...value, run: { ...value.run, head_sha: MOVED } })],
   ])('writes a failure for %s', (_name, change) => {
     const hub = own(change);
@@ -262,7 +274,7 @@ describe('what a merge accepts from the automatic PR Gate', () => {
 
   it('is only the finished occurrence of exactly this candidate under the accepted control', () => {
     const run = (change: Partial<Run>) => ({ run: { ...terminal.run, ...change } });
-    const journeys = (change: Partial<Job>) => ({ jobs: terminal.jobs.map((job) => (job.name.startsWith('J-') ? { ...job, ...change } : job)) });
+    const journeys = (change: Partial<Job>) => ({ jobs: terminal.jobs.map((job) => (isJourney(job) ? { ...job, ...change } : job)) });
     const refused: Record<string, Record<string, unknown>> = {
       'another pull request': { pr: 13 }, 'another head': { head: NEXT_HEAD, candidate: NEXT_HEAD }, 'another target': { target: 'dev' },
       'another base': { base: MOVED }, 'another control': { controlSha: MOVED }, 'no control': { controlSha: undefined },
@@ -276,7 +288,7 @@ describe('what a merge accepts from the automatic PR Gate', () => {
       'the job twice': { jobs: [...terminal.jobs, terminal.jobs[1]] }, 'failed tests': journeys({ conclusion: 'failure' }),
       'skipped tests': journeys({ conclusion: 'skipped' }), 'no steps': journeys({ steps: [] }),
       'steps out of order': journeys({ steps: [...terminal.jobs[1]!.steps].reverse() }),
-      'the same job name without the candidate': journeys({ name: JOURNEYS }),
+      'the same job name without an identity': journeys({ name: JOURNEY_JOB }),
       'one job under two names': journeys({ id: String(terminal.jobs[0]!.id) }), 'a job without an identity': journeys({ id: '' }),
       'a step that has not ended': journeys({ steps: terminal.jobs[1]!.steps.map((step) => ({ ...step, status: step.name.startsWith('Run the bounded') ? 'queued' : step.status })) }),
     };
@@ -285,8 +297,85 @@ describe('what a merge accepts from the automatic PR Gate', () => {
   });
 });
 
+// The same identity is computed for routing, for coverage, by the publisher, by a merge and by the
+// diagnosis. The ends are those of #1854 as first recorded; each other case changes one of them.
+describe('one identity for one candidate, wherever it is read', () => {
+  const ORIGINAL: Bound = { pr: 1854, head: '27dc17d3caaaa089f1b05a0083aca8cb45c52eb1', target: 'codex/integration-bc-g0', base: '0f49c9626ac16f90a426aea4c408154fdaf84b1b' };
+  const candidates: Record<string, Bound> = {
+    original: ORIGINAL,
+    'another pull request': { ...ORIGINAL, pr: 1855 },
+    'another base': { ...ORIGINAL, base: '80e21ec698d0a9e3d762d4ab7b668fda6d3dd2da' },
+    'another target name': { ...ORIGINAL, target: 'codex/integration-bc-g1' },
+    'another last digit of the head': { ...ORIGINAL, head: `${ORIGINAL.head.slice(0, -1)}2` },
+    // A legal branch name may hold quotes and non-ASCII text, and be far longer than a job name.
+    'a long target': { ...ORIGINAL, target: `codex/${'集成"分支"/'.repeat(12)}${'x'.repeat(60)}` },
+    'a long target that differs at its end': { ...ORIGINAL, target: `codex/${'集成"分支"/'.repeat(12)}${'x'.repeat(59)}y` },
+  };
+  const nameOf = (bound: Bound) => `${JOURNEY_JOB} ${identityOf(bound)}`;
+  /** Everything that reads a job name, asked about `bound` when the run's Journey job is called `name`. */
+  const read = (bound: Bound, name: string) => {
+    const { pr, head, target, base } = bound;
+    const state = { pulls: [pull({ number: pr, head: { sha: head, repo: { full_name: REPO } }, base: { ...on(target), sha: base } })], tips: { [target]: base } };
+    const named = (id: number, outcome: Outcome) => occurrence(id, outcome, { head, name });
+    const hub = github({ ...state, runs: [named(900, 'publishing')] });
+    const asked = { ...wake, head };
+    const merged = { ...named(800, 'passed'), repo: REPO, pr, candidate: head, head, target, base, controlSha: CONTROL, active: true };
+    const routed = gate.routePullRequest(github(state).io, asked);
+    return {
+      routedName: `${JOURNEY_JOB} ${routed.identity}`,
+      coverage: gate.routePullRequest(github({ ...state, runs: [named(800, 'passed')] }).io, asked).reason,
+      running: gate.routePullRequest(github({ ...state, runs: [named(800, 'testing')] }).io, asked).reason,
+      published: gate.publishPullRequest(hub.io, { ...asked, decision: 'run' }), written: hub.world.written,
+      merge: authority.hostedGatePassed(merged),
+      diagnosis: gate.diagnoseOccurrence({ ...named(800, 'passed'), statuses: [], repo: REPO, current: routed }),
+    };
+  };
+  const accepted = (bound: Bound) => ({ routedName: nameOf(bound), coverage: 'candidate-already-covered', running: 'candidate-already-covered',
+    published: true, written: [[bound.head, authority.TRIAL_STATUS, true]], merge: true, diagnosis: 'passed' });
+  const refused = (bound: Bound, diagnosis: string) => ({ routedName: nameOf(bound), coverage: 'new-candidate', running: 'new-candidate',
+    published: false, written: [[bound.head, authority.TRIAL_STATUS, false]], merge: false, diagnosis });
+
+  it('is accepted by every reader for its own candidate and by none for another', () => {
+    const names = Object.values(candidates).map(nameOf);
+    expect(new Set(names).size).toBe(names.length);
+    for (const [about, bound] of Object.entries(candidates)) {
+      // GitHub has shortened a called matrix job's name to 100 characters.
+      expect(nameOf(bound).length, about).toBe(96);
+      expect(read(bound, nameOf(bound)), about).toEqual(accepted(bound));
+      for (const [other, another] of Object.entries(candidates)) {
+        if (other !== about) expect(read(bound, nameOf(another)), `${about} / ${other}`).toEqual(refused(bound, 'candidate-moved'));
+      }
+    }
+  });
+
+  it('is refused when cut short, altered, of another policy, or written in the old readable form, and accepted again whole', () => {
+    const whole = nameOf(ORIGINAL);
+    const { pr, head, target, base } = ORIGINAL;
+    const readable = `J-08 + J-12 + J-15 + J-03 + J-04 (Windows Server 2025 x64 CI) · PR ${pr} · ${head} · ${target} · ${base} · pr-five-journeys-v1`;
+    for (const name of [whole.slice(0, -1), `${whole.slice(0, 90)}...`, `${whole} `, `${whole}0`, whole.toUpperCase().replace('PR (WINDOWS SERVER', 'PR (Windows Server').replace('X64', 'x64'),
+      JOURNEY_JOB, `${JOURNEY_JOB} `, readable, `${readable.slice(0, 97)}...`]) {
+      expect(read(ORIGINAL, name), name).toEqual(refused(ORIGINAL, 'evidence-incomplete'));
+    }
+    expect(read(ORIGINAL, nameOf({ ...ORIGINAL, policy: 'pr-five-journeys-v0' }))).toEqual(refused(ORIGINAL, 'candidate-moved'));
+    expect(read(ORIGINAL, whole)).toEqual(accepted(ORIGINAL));
+  });
+
+  it('admits nothing by itself: the steps, attempt and control are still checked', () => {
+    const { pr, head, target, base } = ORIGINAL;
+    const passed = occurrence(800, 'passed', { head, name: nameOf(ORIGINAL) });
+    const merge = (change: Record<string, unknown> = {}) => authority.hostedGatePassed({ ...passed, repo: REPO, pr, candidate: head, head, target, base,
+      controlSha: CONTROL, active: true, ...change });
+    const journeys = (change: Partial<Job>) => ({ jobs: passed.jobs.map((job) => (isJourney(job) ? { ...job, ...change } : job)) });
+    expect(merge()).toBe(true);
+    expect(merge(journeys({ steps: [] }))).toBe(false);
+    expect(merge(journeys({ run_attempt: 2 }))).toBe(false);
+    expect(merge({ controlSha: MOVED })).toBe(false);
+    expect(merge({ active: false })).toBe(false);
+  });
+});
+
 describe('why a pull request has no result', () => {
-  const current = { pr: 12, head: HEAD, target: TARGET, base: BASE, candidate: label() };
+  const current = { pr: 12, head: HEAD, target: TARGET, base: BASE, identity: identityOf() };
   const state = (value: Occurrence, change: Record<string, unknown> = {}) =>
     gate.diagnoseOccurrence({ ...value, statuses: [], repo: REPO, current, ...change });
   const failedAt = (name: string) => {
@@ -308,12 +397,12 @@ describe('why a pull request has no result', () => {
     expect(state(failedAt('Run the bounded pull-request Journey set'))).toBe('test-failure');
     expect(state(occurrence(900, 'cancelled'))).toBe('cancelled');
     expect(state(occurrence(900, 'ignored'))).toBe('nothing-to-test');
-    expect(state(occurrence(900, 'passed'), { current: { ...current, candidate: label({ base: MOVED }) } })).toBe('candidate-moved');
+    expect(state(occurrence(900, 'passed'), { current: { ...current, identity: identityOf({ base: MOVED }) } })).toBe('candidate-moved');
     expect(state(occurrence(900, 'unpublished'))).toBe('status-write-failure');
     expect(state(occurrence(900, 'unpublished'), status('success'))).toBe('status-write-failure');
     expect(state(occurrence(900, 'unpublished'), status('failure'))).toBe('candidate-moved');
     const refused = occurrence(900, 'unpublished');
-    expect(state({ ...refused, jobs: refused.jobs.map((job) => (job.name.startsWith('J-') ? { ...job, conclusion: 'skipped' } : job)) })).toBe('refused');
+    expect(state({ ...refused, jobs: refused.jobs.map((job) => (isJourney(job) ? { ...job, conclusion: 'skipped' } : job)) })).toBe('refused');
     expect(state({ ...refused, jobs: refused.jobs.map((job) => (job.name === 'Route E2E' ? { ...job, conclusion: 'failure' } : job)) })).toBe('control-failure');
     const partial = occurrence(900, 'passed');
     expect(state({ ...partial, jobs: partial.jobs.slice(0, 2) })).toBe('evidence-incomplete');
@@ -342,7 +431,8 @@ describe('the workflow files the control reads', () => {
 
   it('can start, and still name every job and step their consumers require', () => {
     expect(gate.workflowFaults(files)).toEqual([]);
-    expect(files.gate).toContain(`name: ${controller.GATE_JOURNEYS.join(' + ')} (`);
+    // The PR Gate's job name is short; the Journeys it stands for are in the record the name's identity digests.
+    expect(JSON.parse(gate.routePullRequest(github().io, wake).record!)).toMatchObject({ journeys: controller.GATE_JOURNEYS.join(' + ') });
     expect(files.full).toContain(`name: ${controller.ADMITTED_JOURNEYS.join(' + ')} (`);
   });
 

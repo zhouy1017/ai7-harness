@@ -1,7 +1,7 @@
 import {
-  BUILD_STEP, FULL_GATE_MANIFEST, FULL_GATE_PATH, JOURNEY_STEPS, PR_GATE_ACTIVE, PR_GATE_PATH, PR_PUBLISH_JOB, PR_ROUTE_JOB,
+  BUILD_STEP, FULL_GATE_MANIFEST, FULL_GATE_PATH, JOURNEY_STEPS, PR_GATE_ACTIVE, PR_GATE_JOB, PR_GATE_PATH, PR_PUBLISH_JOB, PR_ROUTE_JOB,
   GATE_PUBLISH_JOB, FULL_GATE_RESOLVE_JOB, REQUIRED_STATUS, TRIAL_STATUS, automaticPrGatePassed, manualFullGatePassed,
-  prGateCandidate, prGateManifest, prGateRunTitle, queueTarget,
+  prGateIdentity, prGateManifest, prGateRecord, prGateRunTitle, queueTarget,
 } from './release-authority.mjs';
 
 // The automatic PR Gate's decisions: which pull request a wake is about, whether its Journeys must
@@ -32,17 +32,19 @@ export function resolveCandidate(io, repo, head) {
   if (pull.draft !== false) return { decision: 'ignore', reason: 'draft' };
   if (!SHA.test(pull.base.sha ?? '') || io.branchTip(pull.base.ref) !== pull.base.sha) return { decision: 'refuse', reason: 'target-moved' };
   const bound = { pr: pull.number, head, target: pull.base.ref, base: pull.base.sha };
-  return { decision: 'run', reason: 'new-candidate', ...bound, candidate: prGateCandidate(bound) };
+  return { decision: 'run', reason: 'new-candidate', ...bound, record: prGateRecord(bound), identity: prGateIdentity(bound) };
 }
 
-const journeyJob = (jobs) => jobs.find((job) => /^J-\d/u.test(job.name) && job.conclusion !== 'skipped');
+// Finds the job only; what it proves is decided by its whole name.
+const journeyJob = (jobs) => jobs.find((job) => (/^J-\d/u.test(job.name) || job.name.startsWith(`${PR_GATE_JOB} `)) && job.conclusion !== 'skipped');
 const publisherJob = (jobs) => jobs.find((job) => [PR_PUBLISH_JOB, GATE_PUBLISH_JOB].includes(job.name) && job.conclusion !== 'skipped');
 
 /**
- * Whether the latest other occurrence that acted on this head already took this exact candidate under
- * the same control: still testing it, tested it and failed, or passed it. Only the latest counts,
- * because a status is per commit and a retarget in between replaced the earlier one. A cancelled or
- * unpublished occurrence covers nothing.
+ * Whether the latest other occurrence that acted on this head already took this exact candidate:
+ * still testing it, tested it and failed, or passed it. Only the latest counts, because a status is
+ * per commit and a retarget in between replaced the earlier one. A cancelled or unpublished
+ * occurrence covers nothing. A finished result is reused only under the identical control commit; an
+ * unfinished one is left running while the control's own files are unchanged.
  */
 export function candidateCovered(io, { repo, current, controlSha, runId }) {
   for (let asked = 1; ; asked += 1) {
@@ -58,13 +60,15 @@ export function candidateCovered(io, { repo, current, controlSha, runId }) {
       continue;
     }
     const latest = occurrences.find(({ jobs }) => journeyJob(jobs) !== undefined || publisherJob(jobs) !== undefined);
-    if (latest === undefined || !io.sameControl(latest.run.head_sha, controlSha)) return false;
+    if (latest === undefined) return false;
     const { run, jobs } = latest;
     const tested = journeyJob(jobs);
-    if (tested === undefined || !tested.name.endsWith(` · ${current.candidate}`)) return false;
-    return tested.status !== 'completed' || tested.conclusion === 'failure' ||
-      (tested.conclusion === 'success' && (run.status !== 'completed' ||
-        automaticPrGatePassed({ run, jobs, repo, ...current, controlSha: run.head_sha })));
+    if (tested === undefined || tested.name !== `${PR_GATE_JOB} ${current.identity}`) return false;
+    if (run.status !== 'completed') {
+      return io.sameControl(run.head_sha, controlSha) && (tested.status !== 'completed' || ['success', 'failure'].includes(tested.conclusion));
+    }
+    return run.head_sha === controlSha &&
+      (tested.conclusion === 'failure' || automaticPrGatePassed({ run, jobs, repo, ...current, controlSha }));
   }
 }
 
@@ -112,7 +116,7 @@ export function publishPullRequest(io, { repo, head, decision, controlSha, runId
   return publishSettled(() => {
     const current = resolveCandidate(io, repo, head);
     if (current.decision !== 'run') return false;
-    // The Journey job's name carries the candidate the route took; this compares it with the one read now.
+    // The Journey job's name carries the identity the route took; this compares it with the one read now.
     const { run, jobs } = io.settledOccurrence(runId);
     return automaticPrGatePassed({ run, jobs, repo, ...current, currentRun: runId, currentAttempt: attempt, controlSha });
   }, (passed) => io.publish(head, context, passed));
@@ -169,7 +173,7 @@ export function workflowFaults({ wake, gate, full }) {
     const outline = workflowOutline(gate);
     if (outline.events.includes('pull_request_target')) faults.push('gate-event-blocked-by-github');
     else if (outline.events.join() !== 'workflow_run' || !gate.includes(`    workflows:\n      - ${PR_WAKE_NAME}\n`)) faults.push('gate-event');
-    if (manifestDrift(outline, prGateManifest('${{ needs.route.outputs.candidate }}'))) faults.push('gate-manifest');
+    if (manifestDrift(outline, prGateManifest('${{ needs.route.outputs.identity }}'))) faults.push('gate-manifest');
   }
   if (full === null) faults.push('full-gate-absent');
   else if (manifestDrift(workflowOutline(full.replace('(${{ matrix.label }})', '(Windows Server 2025 x64 CI)')), FULL_GATE_MANIFEST)) {
@@ -179,6 +183,8 @@ export function workflowFaults({ wake, gate, full }) {
 }
 
 const FULL_TITLE = /^E2E Nightly Full Gate · ([a-f0-9]{40}) · PR ([1-9][0-9]*) · ([a-f0-9]{40})$/u;
+
+const PR_JOB_NAME = new RegExp(`^${PR_GATE_JOB.replace(/[()]/gu, '\\$&')} [a-f0-9]{64}$`, 'u');
 
 /** The one state of one Gate run for `head`, from its run, jobs, steps and the statuses it wrote. Not an authority. */
 export function diagnoseOccurrence({ run, jobs, statuses, repo, current }) {
@@ -195,7 +201,9 @@ export function diagnoseOccurrence({ run, jobs, statuses, repo, current }) {
   }
   const full = FULL_TITLE.exec(run.display_title ?? '');
   const bound = full === null ? current : { pr: Number(full[2]), head: full[1], base: full[3] };
-  const isCurrent = full === null ? tested?.name.endsWith(` · ${current.candidate}`)
+  // A name without a whole identity proves nothing about any candidate, this one included.
+  if (full === null && tested !== undefined && !PR_JOB_NAME.test(tested.name)) return 'evidence-incomplete';
+  const isCurrent = full === null ? tested?.name === `${PR_GATE_JOB} ${current.identity}`
     : bound.pr === current.pr && bound.head === current.head && bound.base === current.base;
   if (tested !== undefined && !isCurrent) return 'candidate-moved';
   if (run.conclusion === 'success') {

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 // Gate evidence is actual build/test output, independent of dispatch records or coding models.
 const SHA = /^[a-f0-9]{40}$/u;
 // ADR 0097: the standing Gate runs on Windows only.
@@ -12,6 +14,8 @@ export const GATE_PUBLISH_JOB = 'Publish E2E Functional Gate result';
 export const PR_ROUTE_JOB = 'Route E2E';
 // Distinct from the manual publisher's name: the two paths never share a check.
 export const PR_PUBLISH_JOB = 'Publish automatic PR Gate result';
+/** The PR Gate's Journey job, before the identity its trusted route job computed. */
+export const PR_GATE_JOB = `PR (${GATE_PLATFORMS[0]})`;
 
 /**
  * The Gate 0 cutover switch (#1831), changed only by a reviewed control commit. Until then the manual
@@ -43,12 +47,12 @@ export const FULL_GATE_MANIFEST = [
     steps: ['Check out dispatched control source', 'Select exact Node', 'Publish the actual same-run full Journey result for the current candidate'] },
 ];
 
-/** The same for the automatic PR Gate, whose Journey job name carries the candidate its trusted route job resolved. */
-export function prGateManifest(candidate) {
+/** The same for the automatic PR Gate, whose Journey job name ends in the identity its trusted route job computed. */
+export function prGateManifest(identity) {
   return [
     { name: PR_ROUTE_JOB,
       steps: ['Check out trusted control source', 'Select exact Node', 'Bind the woken head to its one open pull request'] },
-    ...GATE_PLATFORMS.map((label) => ({ name: `${PR_JOURNEYS} (${label}) · ${candidate}`, steps: [...PREPARE_STEPS, BUILD_STEP, PR_JOURNEY_STEP] })),
+    { name: `${PR_GATE_JOB} ${identity}`, steps: [...PREPARE_STEPS, BUILD_STEP, PR_JOURNEY_STEP] },
     { name: PR_PUBLISH_JOB, publisher: true,
       steps: ['Check out trusted control source', 'Select exact Node', 'Publish the actual same-run result for the current candidate'] },
   ];
@@ -62,8 +66,18 @@ export function prGateRunTitle(head) {
   return `E2E Functional Gate · ${head}`;
 }
 
-export function prGateCandidate({ pr, head, target, base }) {
-  return `PR ${pr} · ${head} · ${target} · ${base} · ${PR_GATE_POLICY}`;
+/**
+ * What one PR Gate result is about, as readable JSON with a fixed key order. A target branch may be
+ * any legal length, so a job name does not carry this: GitHub has been seen to shorten the name of a
+ * called matrix job to 100 characters, and a shortened name identifies nothing.
+ */
+export function prGateRecord({ pr, head, target, base }) {
+  return JSON.stringify({ policy: PR_GATE_POLICY, journeys: PR_JOURNEYS, pr, head, target, base });
+}
+
+/** The full SHA-256 of that record's UTF-8 text: what the job name carries and every reader recomputes. */
+export function prGateIdentity(bound) {
+  return createHash('sha256').update(prGateRecord(bound), 'utf8').digest('hex');
 }
 
 // What the runner itself adds around a job's own steps.
@@ -121,8 +135,8 @@ export function manualFullGatePassed({ run, jobs, pr, head, base, currentRun, cu
 
 /**
  * The automatic PR Gate: the default branch's own workflow, started by `workflow_run`. The upstream
- * wake run, its name, result and pull-request list are never evidence; the pull request, both ends,
- * target and policy are read from the job name the trusted workflow computed.
+ * wake run, its name, result and pull-request list are never evidence. The pull request, both ends,
+ * target, policy and Journey set are recomputed here and must match the whole identity in the job name.
  */
 export function automaticPrGatePassed({ run, jobs, repo, pr, head, target, base, currentRun, currentAttempt, controlSha }) {
   if (!Number.isSafeInteger(pr) || pr <= 0 || !SHA.test(head ?? '') || !SHA.test(base ?? '') || !queueTarget(target) ||
@@ -131,7 +145,7 @@ export function automaticPrGatePassed({ run, jobs, repo, pr, head, target, base,
       run.path !== PR_GATE_PATH || run.event !== 'workflow_run' || run.display_title !== prGateRunTitle(head)) return false;
   const phase = occurrencePhase(run, currentRun, currentAttempt);
   return phase !== null && occurrenceComplete({ run, jobs,
-    manifest: prGateManifest(prGateCandidate({ pr, head, target, base })), publishing: phase === 'publishing' });
+    manifest: prGateManifest(prGateIdentity({ pr, head, target, base })), publishing: phase === 'publishing' });
 }
 
 // Branch names are conventions. Main promotion remains a separately authorized action.
