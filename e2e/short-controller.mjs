@@ -34,14 +34,45 @@ const points = Object.freeze({
   nativeLoad: 33, nativeFocus: 34, nativeProcess: 35, nativeField: 36, nativeDialog: 37,
   nativeType: 38, nativeRecheck: 39, nativeValue: 40, nativeEnter: 41,
   nativeInspect: 42, nativeFileName: 43,
+  imeObserver: 44, imeMissing: 45, imeReplaced: 46,
+  // Each row distinguishes data-composing true, false and absent/unknown.
+  noEndOpen: 47, noEndClosed: 48, noEndUnknown: 49,
+  noEndWindowOpen: 50, noEndWindowClosed: 51, noEndWindowUnknown: 52,
+  noEndEditorOpen: 53, noEndEditorClosed: 54, noEndEditorUnknown: 55,
+  untrustedEndOpen: 56, untrustedEndClosed: 57, untrustedEndUnknown: 58,
+  endWindowOpen: 59, endWindowClosed: 60, endWindowUnknown: 61,
+  endEditorOpen: 62, endEditorClosed: 63, endEditorUnknown: 64,
+  focusedEndOpen: 65, focusedEndClosed: 66, focusedEndUnknown: 67,
+  unconfirmed: 68, closeRisk: 69, journalAfter: 70,
+  pickerPrepare: 71, pickerSpawn: 72, pickerBuffer: 73, pickerLimit: 74,
+  pickerBeforeEntry: 75, pickerOtherExit: 76, pickerAfterEntry: 77, pickerSignal: 78, pickerReceipt: 79,
 });
 
 const undetailed = new Set(['unexpected', 'sequence', 'incomplete', 'cleanup', 'cancelled', 'probe-missed', 'occluded', 'not-recovered']);
 
-export function pickerPoint({ code, killed }) {
-  if (killed) return 'pickerKilled';
-  if (code === 'EACCES' || code === 'EPERM') return 'pickerDenied';
-  return Object.keys(points).find(key => key.startsWith('native') && points[key] === code) ?? 'pickerFailed';
+export function pickerPoint({ started, denied, overflow, killed, signal, empty, entered, code }) {
+  if (!started) return denied ? 'pickerDenied' : 'pickerSpawn';
+  if (overflow) return 'pickerBuffer';
+  if (killed) return signal ? 'pickerLimit' : 'pickerKilled';
+  if (signal) return 'pickerSignal';
+  if (!Number.isInteger(code)) return 'pickerFailed';
+  if (empty) return code === 1 ? 'pickerBeforeEntry' : 'pickerOtherExit';
+  if (!entered) return 'pickerReceipt';
+  return Object.keys(points).find(key => key.startsWith('native') && points[key] === code) ?? 'pickerAfterEntry';
+}
+
+export function imePoint(state) {
+  if (!state?.observed) return 'imeObserver';
+  if (!state.present) return 'imeMissing';
+  if (!state.sameEditor) return 'imeReplaced';
+  const suffix = state.composing ? 'Open' : state.ended ? 'Closed' : 'Unknown';
+  if (!state.received) {
+    if (!state.windowFocused) return 'noEndWindow' + suffix;
+    return (state.editorFocused ? 'noEnd' : 'noEndEditor') + suffix;
+  }
+  if (!state.trusted) return 'untrustedEnd' + suffix;
+  if (!state.windowFocused) return 'endWindow' + suffix;
+  return (state.editorFocused ? 'focusedEnd' : 'endEditor') + suffix;
 }
 
 export class ShortFailure extends Error {

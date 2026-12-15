@@ -18,7 +18,7 @@ it('refuses a full Journey alias, extra arguments or an unknown window before an
   }
 });
 
-const { runShort, acceptsShort, ShortFailure, pickerPoint } = await import(new URL('../../e2e/short-controller.mjs', import.meta.url).href);
+const { runShort, acceptsShort, ShortFailure } = await import(new URL('../../e2e/short-controller.mjs', import.meta.url).href);
 type Step = (action: string) => void;
 type Trace = { step: Step; viewport: (width: number, height: number) => void; at: (name: string) => void };
 const smoke = ['launch', 'interactive', 'import', 'open', 'compose', 'saved', 'local-only', 'preview', 'authorize', 'settled', 'visible', 'locate', 'exit'];
@@ -123,7 +123,7 @@ it.each([['focus', 'focus'], ['cover', 'occluded'], ['outside', 'outside'], ['cl
   if (fault === 'blocked') expect(page.events).toContain('mouseWheel');
 });
 
-const { connectProduct } = await import(new URL('../../e2e/short-process.mjs', import.meta.url).href);
+const { connectProduct, pickNative } = await import(new URL('../../e2e/short-process.mjs', import.meta.url).href);
 
 function desktop(outcome: string) {
   const stdout = new PassThrough(), stderr = new PassThrough();
@@ -197,20 +197,54 @@ it('keeps diagnostics closed, local to one action and absent from both expected 
   }, '1424x861/fail/focus');
 });
 
-it('discloses only admitted native picker exit points, never a process error or its output', async () => {
-  for (const [error, code] of [
-    [{ code: 'EACCES' }, 30], [{ code: 1 }, 31], [{ code: '35' }, 31], [{ code: 99 }, 31], [{ killed: true }, 32],
-    ...Array.from({ length: 11 }, (_, i) => [{ code: i + 33 }, i + 33] as const),
+it('separates picker launch, script entry, limits and admitted exits without forwarding child output', async () => {
+  for (const [started, receipt, error, code] of [
+    [false, '', { code: 'EACCES' }, 30], [false, '', null, 71], [false, '', { code: 'ENOENT' }, 72],
+    [true, '', { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', killed: true }, 73],
+    [true, '', { killed: true }, 32], [true, '', { killed: true, signal: 'SIGTERM' }, 74],
+    [true, '', { code: 1 }, 75], [true, '', { code: 35 }, 76],
+    [true, '184805', { code: 1 }, 77], [true, '', { signal: 'SIGTERM' }, 78],
+    [true, '184805arbitrary', { code: 35 }, 79], [true, '184805', { code: '35' }, 31],
+    ...Array.from({ length: 11 }, (_, i) => [true, '184805', { code: i + 33 }, i + 33] as const),
   ] as const) {
+    const run = vi.fn((_path, _args, _options, done) => {
+      if (!error) throw new Error('arbitrary');
+      const child = new EventEmitter();
+      queueMicrotask(() => {
+        if (started) child.emit('spawn');
+        done({ ...error, message: 'arbitrary', stderr: 'arbitrary' }, Buffer.from(receipt), 'arbitrary');
+      });
+      return child;
+    });
+    const env = { SystemRoot: 'test' };
     const lines = await refused(async ({ viewport, step, at }) => {
       viewport(1424, 861);
       step('launch');
       step('interactive');
-      at(pickerPoint({ ...error, stderr: 'arbitrary', message: 'arbitrary' }));
-      throw new ShortFailure('picker');
+      await pickNative(run, 'test', 123, env, at);
     }, '1424x861/fail/picker-d' + code, 'short-edit');
+    expect(run).toHaveBeenCalledOnce();
+    expect(run).toHaveBeenCalledWith(expect.any(String),
+      ['-NoProfile', '-NonInteractive', '-File', expect.stringMatching(/short-picker\.ps1$/), '123', '选择要导入的稿件文件'],
+      expect.objectContaining({ env, windowsHide: true, timeout: 30_000, maxBuffer: 1024 }), expect.any(Function));
     expect(lines.at(-3)).toBe('SHORT_SKIP/short-edit/not-completed/10');
   }
+});
+
+it('does not turn a clean picker process into evidence of a selected manuscript', async () => {
+  const run = vi.fn((_path, _args, _options, done) => {
+    const child = new EventEmitter();
+    queueMicrotask(() => { child.emit('spawn'); done(null, Buffer.from('184805')); });
+    return child;
+  });
+  const lines = await refused(async ({ viewport, step, at }) => {
+    viewport(1424, 861);
+    step('launch');
+    step('interactive');
+    await pickNative(run, 'test', 123, { SystemRoot: 'test' }, at);
+  }, '1424x861/fail/incomplete', 'short-edit');
+  expect(run).toHaveBeenCalledOnce();
+  expect(lines).not.toContain('SHORT_STEP/short-edit/native-picker');
 });
 
 // Exercise the actual waits against a stalled menu, mode change, IME or journal.
@@ -219,8 +253,9 @@ function editSurface(fault: string) {
   const dataset = { inputMode: 'reading-revision', composing: 'false', journalSequence: '1', editorPersistence: 'confirmed', bookId: 'one' };
   const editor = Object.assign(page.target, { dataset, addEventListener: page.context.window.addEventListener });
   let clicks = 0;
-  const document = { ...page.context.document, activeElement: editor, documentElement: { dataset: {} },
-    querySelector: (selector: string) => selector === '.edit-method-menu[open]' && (clicks < 1 || fault === 'menu') ? null : editor };
+  let current: typeof editor | null = editor;
+  const document = { ...page.context.document, activeElement: editor, documentElement: { dataset: { ai7CloseRisk: 'false' } },
+    querySelector: (selector: string) => selector === '.edit-method-menu[open]' && (clicks < 1 || fault === 'menu') ? null : current };
   const context = { ...page.context, document, getSelection: () => ({ anchorNode: editor, isCollapsed: true }) };
   return {
     evaluate: (expression: string) => runInNewContext(expression, context),
@@ -230,13 +265,28 @@ function editSurface(fault: string) {
         if (event.type === 'mouseReleased' && ++clicks === 2 && fault !== 'mode') dataset.inputMode = 'direct-edit';
       } else if (method === 'Input.dispatchKeyEvent') {
         page.listeners.get(event.type === 'rawKeyDown' ? 'keydown' : 'keyup')?.({ isTrusted: true, code: event.code, ctrlKey: event.modifiers === 2 });
-        if (event.code === 'KeyS' && fault !== 'journal') dataset.journalSequence = '2';
+        if (event.code === 'KeyS') {
+          if (fault !== 'journal') dataset.journalSequence = '2';
+          if (fault === 'pending') dataset.editorPersistence = 'pending';
+          if (fault === 'risk') document.documentElement.dataset.ai7CloseRisk = 'true';
+        }
       } else if (method === 'Input.imeSetComposition' && fault !== 'start') {
         dataset.composing = 'true';
         page.listeners.get('compositionstart')?.({ isTrusted: true });
-      } else if (method === 'Input.insertText' && fault !== 'end') {
-        dataset.composing = 'false';
-        page.listeners.get('compositionend')?.({ isTrusted: true });
+      } else if (method === 'Input.insertText') {
+        dataset.composing = fault === 'end' || fault === 'still-open' ? 'true' : fault === 'unknown' ? 'arbitrary' : 'false';
+        if (fault === 'missing') current = null;
+        if (fault === 'replaced') current = { ...editor };
+        if (fault === 'observer') Object.assign(context.window, { __shortIME: [] });
+        if (fault.endsWith('window')) document.hasFocus = () => false;
+        if (fault.endsWith('editor')) document.activeElement = { ...editor };
+        if (!fault.startsWith('end') && !['observer', 'missing', 'replaced'].includes(fault)) {
+          page.listeners.get('compositionend')?.({ isTrusted: fault !== 'untrusted-end' });
+          if (fault === 'sequence') runInNewContext('window.__shortIME.reverse()', context);
+          // Focus at delivery must not be inferred from a later poll.
+          document.hasFocus = () => true;
+          document.activeElement = editor;
+        }
       }
     },
   };
@@ -247,13 +297,17 @@ it('separates all three compose waits, first composition and save without adding
   const clock = vi.spyOn(Date, 'now').mockImplementation(() => now += 30_001);
   try {
     for (const [fault, reason] of [['menu', 'compose-d11'], ['mode', 'compose-d13'], ['start', 'compose-d21'],
-      ['end', 'compose-d23'], ['journal', 'saved-d25']] as const) {
+      ['observer', 'compose-d44'], ['missing', 'compose-d45'], ['replaced', 'compose-d46'],
+      ['end', 'compose-d47'], ['end-closed', 'compose-d48'], ['end-window', 'compose-d51'], ['end-editor', 'compose-d54'],
+      ['untrusted-end', 'compose-d57'], ['lost-window', 'compose-d60'], ['lost-editor', 'compose-d63'],
+      ['still-open', 'compose-d65'], ['sequence', 'compose-d66'], ['unknown', 'compose-d67'],
+      ['pending', 'saved-d68'], ['risk', 'saved-d69'], ['journal', 'saved-d70']] as const) {
       const lines = await refused(async trace => {
         trace.viewport(1424, 861);
         smoke.slice(0, 4).forEach(trace.step);
         await compose(editSurface(fault), trace);
       }, '1424x861/fail/' + reason);
-      expect(lines.at(-3)).toBe('SHORT_SKIP/pr-smoke/not-completed/' + (fault === 'journal' ? 8 : 9));
+      expect(lines.at(-3)).toBe('SHORT_SKIP/pr-smoke/not-completed/' + (reason.startsWith('saved-') ? 8 : 9));
     }
     const steps: string[] = [];
     expect(await compose(editSurface(''), { at: () => {}, step: (name: string) => steps.push(name) })).toEqual({ book: 'one', journal: 2 });

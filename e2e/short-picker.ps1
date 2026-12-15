@@ -8,6 +8,8 @@ $ErrorActionPreference = 'Stop'
 # script entry (including a policy refusal) has no script position.
 $point = 33
 trap { exit $script:point }
+# Private numeric entry marker, consumed only by short-process.mjs on failure.
+[Console]::Out.Write(184805)
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName System.Windows.Forms

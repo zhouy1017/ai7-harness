@@ -4,10 +4,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const paint = 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))';
 
-export async function waitShort(page, expression, reason, timeout = 30_000) {
+export function waitShort(page, expression, reason, timeout) {
+  return pollShort(() => page.evaluate(`Boolean(${expression})`), reason, timeout);
+}
+
+export async function pollShort(check, reason, timeout = 30_000) {
   const until = Date.now() + timeout;
   do {
-    if (await page.evaluate(`Boolean(${expression})`)) return;
+    if (await check()) return;
     await delay(50);
   } while (Date.now() < until);
   throw new ShortFailure(reason);

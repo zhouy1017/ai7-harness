@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { awaitWithinDeadline } from './controller.mjs';
 import { waitShort } from './short-input.mjs';
 import { CLOSE_STEPS } from './readiness-trace.mjs';
@@ -123,15 +122,30 @@ async function admittedSample(root) {
   return sample;
 }
 
-async function pickNative(root, pid, env, at) {
-  try {
-    await promisify(execFile)(join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-      ['-NoProfile', '-NonInteractive', '-File', join(root, 'e2e', 'short-picker.ps1'), String(pid), '选择要导入的稿件文件'],
-      { env, windowsHide: true, timeout: 30_000, maxBuffer: 1024 });
-  } catch (error) {
-    at(pickerPoint(error));
-    throw new ShortFailure('picker');
-  }
+// Keep the executable, environment, policy and budgets fixed. The callback
+// discards all child text, including the command embedded in execFile errors.
+export async function pickNative(execute, root, pid, env, at) {
+  const point = await new Promise(resolve => {
+    let started = false;
+    try {
+      const child = execute(join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+        ['-NoProfile', '-NonInteractive', '-File', join(root, 'e2e', 'short-picker.ps1'), String(pid), '选择要导入的稿件文件'],
+        { env, windowsHide: true, timeout: 30_000, maxBuffer: 1024, encoding: 'buffer' },
+        (error, stdout) => {
+          if (!error) return resolve(null);
+          resolve(pickerPoint({
+            started, denied: error.code === 'EACCES' || error.code === 'EPERM',
+            overflow: error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+            killed: error.killed === true, signal: !!error.signal,
+            empty: stdout?.length === 0, entered: Buffer.isBuffer(stdout) && stdout.equals(Buffer.from('184805')),
+            code: Number.isInteger(error.code) ? error.code : null,
+          }));
+        });
+      child.once('spawn', () => { started = true; });
+    } catch { resolve('pickerPrepare'); }
+  });
+  if (point) at(point);
+  requireShort(point === null, 'picker');
 }
 
 export async function withProduct({ layer, size, viewport, at }, scenario) {
@@ -184,7 +198,7 @@ export async function withProduct({ layer, size, viewport, at }, scenario) {
       await waitShort(page, 'document.documentElement.dataset.ai7ProductReady === "true"', 'launch');
       at('measure');
       viewport(...await page.evaluate('[innerWidth, innerHeight]'));
-      return { process: product, page, pick: review ? null : () => pickNative(root, child.pid, env, at) };
+      return { process: product, page, pick: review ? null : () => pickNative(execFile, root, child.pid, env, at) };
     });
   } finally {
     try {

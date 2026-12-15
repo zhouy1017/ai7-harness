@@ -1,6 +1,6 @@
 import { SIDEBAR, SIDEBAR_LIBRARY_READY, MANUSCRIPT_JOURNAL_SEQUENCE } from './controller.mjs';
-import { requireShort, ShortFailure } from './short-controller.mjs';
-import { pressShort, reachShort, waitShort } from './short-input.mjs';
+import { imePoint, requireShort, ShortFailure } from './short-controller.mjs';
+import { pollShort, pressShort, reachShort, waitShort } from './short-input.mjs';
 
 const editor = '[data-testid="manuscript-editor"]';
 const paragraph = `${editor} > p[data-block-id] + p[data-block-id]`;
@@ -99,8 +99,9 @@ async function reviewLocal(page, { layer, step }) {
 // Use the product's own whole-book search after restart. Neither manuscript
 // contents nor a search-result excerpt crosses the renderer boundary.
 const token = '短程核对…定位成功。';
-const confirmed = `document.querySelector('[data-editor-persistence]')?.dataset.editorPersistence === 'confirmed'
-  && document.documentElement.dataset.ai7CloseRisk !== 'true'`;
+const persisted = `document.querySelector('[data-editor-persistence]')?.dataset.editorPersistence === 'confirmed'`;
+const safeToClose = `document.documentElement.dataset.ai7CloseRisk !== 'true'`;
+const confirmed = `${persisted} && ${safeToClose}`;
 const editorReady = `document.querySelector('[data-screen="editor"] .editor-shell[data-book-id]') &&
   document.querySelector('${paragraph}') && ${confirmed}`;
 
@@ -186,10 +187,30 @@ export async function compose(page, { step, at }) {
   at('observeIME');
   await page.evaluate(`(() => {
     const editor = document.querySelector('${editor}');
-    window.__shortIME = [];
+    const events = window.__shortIME = [];
+    let end;
     for (const type of ['compositionstart','compositionend']) editor.addEventListener(type, event => {
-      if (event.isTrusted && document.activeElement === editor && document.hasFocus()) window.__shortIME.push(type);
+      const editorFocused = document.activeElement === editor, windowFocused = document.hasFocus();
+      if (type === 'compositionend') end = {
+        trusted: event.isTrusted, editorFocused, windowFocused, sameEditor: document.querySelector('${editor}') === editor
+      };
+      if (event.isTrusted && editorFocused && windowFocused) window.__shortIME.push(type);
     }, { once: true, capture: true });
+    window.__shortEndState = () => {
+      const current = document.querySelector('${editor}');
+      const ended = current?.dataset.composing === 'false';
+      if (window.__shortIME?.join() === 'compositionstart,compositionend' && ended) {
+        delete window.__shortEndState;
+        return true;
+      }
+      return {
+        observed: events === window.__shortIME, present: !!current, sameEditor: editor === current && end?.sameEditor !== false,
+        received: !!end, trusted: end?.trusted === true,
+        windowFocused: end?.windowFocused ?? document.hasFocus(),
+        editorFocused: end?.editorFocused ?? (document.activeElement === editor),
+        composing: current?.dataset.composing === 'true', ended
+      };
+    };
   })()`);
   at('beginIME');
   await page.send('Input.imeSetComposition', { text: token, selectionStart: token.length, selectionEnd: token.length });
@@ -199,14 +220,30 @@ export async function compose(page, { step, at }) {
     && ${MANUSCRIPT_JOURNAL_SEQUENCE} === ${before}`), 'compose');
   at('insert');
   await page.send('Input.insertText', { text: token });
-  at('endedIME');
-  await waitShort(page, `window.__shortIME.join() === 'compositionstart,compositionend'
-    && document.querySelector('${editor}')?.dataset.composing === 'false'`, 'compose');
+  // Classify the last failed observation itself. A later read can see a
+  // different editor, completed autosave or restored focus.
+  await pollShort(async () => {
+    at('endedIME');
+    const state = await page.evaluate('window.__shortEndState?.()');
+    if (state === true) return true;
+    at(imePoint(state));
+    return false;
+  }, 'compose');
   step('compose');
   at('saveKey');
   await key(page, 's', 'KeyS', 83, 2);
-  at('confirmed');
-  await waitShort(page, `${confirmed} && ${MANUSCRIPT_JOURNAL_SEQUENCE} === ${before + 1}`, 'saved');
+  await pollShort(async () => {
+    at('confirmed');
+    const state = await page.evaluate(`({
+      persisted: ${persisted}, safe: ${safeToClose},
+      journal: ${MANUSCRIPT_JOURNAL_SEQUENCE} === ${before + 1}
+    })`);
+    if (state?.persisted !== true) at('unconfirmed');
+    else if (state.safe !== true) at('closeRisk');
+    else if (state.journal !== true) at('journalAfter');
+    else return true;
+    return false;
+  }, 'saved');
   at('book');
   const book = await page.evaluate(`document.querySelector('.editor-shell').dataset.bookId`);
   requireShort(typeof book === 'string' && book.length > 0, 'saved');
