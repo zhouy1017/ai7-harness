@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ADMITTED_JOURNEYS } from '../e2e/controller.mjs';
+import { completedJobInAttempt, requiredStepsInJob, utc } from './ci/attempt-time.mjs';
 import { plannedOutputs } from './package.mjs';
 import { isReleaseVersion } from './release-version.mjs';
 
@@ -37,14 +38,6 @@ const positiveId = (value) => (typeof value === 'string' || typeof value === 'nu
 const sameId = (left, right) => String(left) === String(right);
 const digestPattern = /^sha256:[a-f0-9]{64}$/u;
 const equal = isDeepStrictEqual;
-
-// Local dates make the order of issuance and creation depend on the verifying host.
-function utc(value) {
-  const ms = Date.parse(value);
-  if (!Number.isFinite(ms)) return NaN;
-  const canonical = new Date(ms).toISOString();
-  return value === canonical || value === canonical.replace('.000Z', 'Z') ? ms : NaN;
-}
 
 async function readIdentity(root) {
   const { readBuildIdentity } = await import('./build-identity.mjs');
@@ -214,13 +207,10 @@ export function verifyGate(candidate, run, jobs) {
   for (const expected of FINAL_DEV_JOBS) {
     const matching = jobs.filter((job) => job.name === expected.name);
     const [job] = matching;
-    requireRelease(matching.length === 1 && job.status === 'completed' && job.conclusion === 'success' &&
-      job.run_id === run.id && job.run_attempt === run.run_attempt && positiveId(job.id) && !ids.some((id) => sameId(id, job.id)), 'gate');
-    requireRelease(utc(job.started_at) >= previousEnd && utc(job.completed_at) >= utc(job.started_at), 'gate-order');
-    const steps = job.steps?.filter((step) => expected.steps.includes(step.name));
-    requireRelease(steps?.length === expected.steps.length && steps.every((step, i) => step.name === expected.steps[i] &&
-      step.status === 'completed' && step.conclusion === 'success' && Number.isSafeInteger(step.number) &&
-      step.number > (i ? steps[i - 1].number : 0)), 'gate-step');
+    requireRelease(matching.length === 1 && positiveId(job.id) && !ids.some((id) => sameId(id, job.id)), 'gate');
+    requireRelease(completedJobInAttempt(run, job), 'gate-attempt');
+    requireRelease(utc(job.started_at) >= previousEnd, 'gate-order');
+    requireRelease(requiredStepsInJob(job, expected.steps), 'gate-step');
     previousEnd = utc(job.completed_at);
     ids.push(job.id);
   }

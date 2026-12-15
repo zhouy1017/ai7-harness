@@ -9,25 +9,28 @@ import { describe, expect, it } from 'vitest';
 import { artifactName, assetNames, draftArguments, findBuild, findRelease, parsePrepareArguments, publicationNames, publish, readPublicationRecord, reconcilePublished, recheckTag, releaseCandidate, releasePlan, requireEmptyRelease, resolveNightlySource, resolveTag, selectArtifacts, selectTags, stageAssets, validatePush, verifyArchive, verifyArchiveEntries, verifyCheckout, verifyDownloads, verifyGate, verifyIdentity, verifyPublicationRecord, workflowPackageCandidate } from '../../tools/release.mjs';
 // @ts-expect-error Plain build tooling intentionally has no TypeScript declarations.
 import { parsePackageArguments } from '../../tools/package.mjs';
+// @ts-expect-error Plain build tooling intentionally has no TypeScript declarations.
+import { completedJobInAttempt } from '../../tools/ci/attempt-time.mjs';
 
 const repo = 'zhouy1017/ai7-harness';
 const candidate = releaseCandidate({ sha: 'a'.repeat(40), version: '0.4.1', gateRun: '123' });
 const identity = { schema: 1, softwareVersion: '0.4.1', dataVersion: 1, buildNumber: 72, sourceCommit: candidate.sha, dirty: false };
 const identityReader = async () => identity;
+const time = (minute: number, second = 0) => `2026-10-21T01:${String(minute).padStart(2, '0')}:${String(second).padStart(2, '0')}Z`;
 const run = { id: 123, run_attempt: 2, repository: { id: 7, full_name: repo }, head_repository: { id: 7, full_name: repo },
   path: '.github/workflows/e2e-nightly-queue.yml', event: 'workflow_dispatch', head_sha: 'b'.repeat(40),
-  head_branch: 'dev', status: 'completed', conclusion: 'failure' };
+  head_branch: 'dev', status: 'completed', conclusion: 'failure', run_started_at: time(0), updated_at: time(30) };
 const workflowRun = { id: '123', attempt: '2', workflowSha: run.head_sha };
-const time = (minute: number) => `2026-10-21T01:${String(minute).padStart(2, '0')}:00Z`;
 // Independent projection of the final jobs and steps in 49243214861/1, with synthetic IDs and times.
 const checkout = 'Run actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803';
 const setup = 'Run actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38';
 const bootstrap = ['Activate repository-pinned pnpm', 'Check supported host and closed inputs'];
 const admitted = 'J-01 + J-02 + J-08 + J-12 + J-15 + J-03 + J-04 + J-05 + J-06 + J-07 + J-09 + J-10 + J-11 + J-16 + J-13';
 const passedJob = (name: string, start: number, end: number, steps: string[] = []) => ({ name, run_id: 123, run_attempt: 2,
-  id: 500 + start,
+  id: 500 + start, head_sha: run.head_sha,
   status: 'completed', conclusion: 'success', started_at: time(start), completed_at: time(end),
   steps: steps.map((name, index) => ({ name, number: index + 2, status: 'completed',
+    started_at: time(start, index), completed_at: time(start, index + 1),
     conclusion: name.startsWith('Save verified') ? 'skipped' : 'success' })) });
 const jobs = [
   passedJob('Resolve final dev once', 0, 1, [checkout, setup, 'Pin the final integrated source']),
@@ -109,6 +112,58 @@ describe('nightly source and artifact admission', () => {
   it.each([[500, 500], ['500', 500], [500, '500']])('rejects duplicate resolver and Gate job IDs %j and %j', (resolver, gate) => {
     const repeated = [{ ...jobs[0], id: resolver }, { ...jobs[1], id: gate }, jobs[2]];
     expect(() => verifyGate(candidate, run, repeated)).toThrow(/AI7_RELEASE_FAILED\/gate$/);
+  });
+
+  it('rejects carried-over successful jobs even with fresh IDs and the new attempt number', () => {
+    const retry = { ...run, run_attempt: 3, run_started_at: time(29) };
+    const carried = jobs.map((job) => ({ ...job, id: job.id + 100, run_attempt: 3 }));
+    expect(() => verifyGate(candidate, retry, carried)).toThrow(/gate-attempt/);
+    expect(verifyGate(candidate, run, jobs)).toEqual([500, 502, 521]);
+  });
+
+  it('requires the workflow head and bounds every final job by the current attempt', () => {
+    for (const patch of [{ run_started_at: undefined }, { updated_at: undefined }, { updated_at: time(29) },
+      { run_started_at: time(31) }, { run_started_at: time(0).slice(0, -1) }]) {
+      expect(() => verifyGate(candidate, { ...run, ...patch }, jobs)).toThrow(/gate-attempt/);
+    }
+    for (const patch of [{ head_sha: candidate.sha }, { head_sha: undefined }, { completed_at: undefined },
+      { started_at: undefined }, { completed_at: time(1) }]) {
+      expect(() => verifyGate(candidate, run, [jobs[0], { ...jobs[1], ...patch }, jobs[2]])).toThrow(/gate-attempt/);
+    }
+    expect(() => verifyGate(candidate, run, [jobs[0], jobs[1], { ...jobs[2], completed_at: time(30, 1) }])).toThrow(/gate-attempt/);
+  });
+
+  it('requires ordered completed steps inside their job and ignores an optional skipped cache step', () => {
+    const gate = jobs[1]!;
+    const build = 'Build the production-shaped subject';
+    for (const patch of [{ started_at: '2026-10-20T01:02:08Z', completed_at: '2026-10-20T01:02:09Z' },
+      { started_at: undefined }, { completed_at: undefined }, { started_at: time(2, 10) },
+      { started_at: time(2, 1) }, { completed_at: time(20, 1) }]) {
+      const steps = gate.steps.map((step) => step.name === build ? { ...step, ...patch } : step);
+      expect(() => verifyGate(candidate, run, [jobs[0], { ...gate, steps }, jobs[2]])).toThrow(/gate-step/);
+    }
+    const steps = gate.steps.map((step) => step.conclusion === 'skipped' ? { ...step, started_at: null, completed_at: null } : step);
+    expect(() => verifyGate(candidate, run, [jobs[0], { ...gate, steps }, jobs[2]])).not.toThrow();
+  });
+
+  it('allows a live publisher to inspect completed prerequisites only for its exact occurrence', () => {
+    const active = { ...run, status: 'in_progress', conclusion: null, updated_at: time(0) };
+    const current = { runId: run.id, attempt: run.run_attempt, controlSha: run.head_sha };
+    const job = jobs[1]!;
+    expect(completedJobInAttempt(active, job, current)).toBe(true);
+    expect(completedJobInAttempt(active, job)).toBe(false);
+    for (const patch of [{ runId: 124 }, { attempt: 1 }, { attempt: undefined }, { controlSha: candidate.sha }]) {
+      expect(completedJobInAttempt(active, job, { ...current, ...patch })).toBe(false);
+      expect(completedJobInAttempt(run, job, { ...current, ...patch })).toBe(false);
+    }
+    for (const patch of [{ status: 'in_progress' }, { conclusion: 'skipped' }, { completed_at: null }, { run_attempt: 1 }]) {
+      expect(completedJobInAttempt(active, { ...job, ...patch }, current)).toBe(false);
+    }
+    expect(completedJobInAttempt({ ...active, run_started_at: time(3) }, job, current)).toBe(false);
+    expect(completedJobInAttempt({ ...active, conclusion: 'failure' }, job, current)).toBe(false);
+    const absent = '0'.repeat(40);
+    expect(completedJobInAttempt({ ...run, head_sha: absent }, { ...job, head_sha: absent })).toBe(false);
+    expect(() => verifyGate(candidate, active, jobs)).toThrow(/nightly-run/);
   });
 
   it.each(['Pin the final integrated source', 'Run every admitted Journey', 'Build the production-shaped subject',
@@ -317,6 +372,9 @@ describe('isolated publication destination', () => {
     remote.tagObject = '1'.repeat(40);
     await expect(deliver()).rejects.toThrow(/tag-moved/);
     remote.tagObject = tagObject;
+    remote.run.run_started_at = time(29);
+    await expect(deliver()).rejects.toThrow(/gate-attempt/);
+    remote.run.run_started_at = run.run_started_at;
     remote.run.run_attempt++;
     await expect(deliver()).rejects.toThrow(/run/);
     remote.run.run_attempt--;
