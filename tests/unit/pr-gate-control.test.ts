@@ -1,0 +1,385 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+// The automatic PR Gate's trusted decisions, run against a double of the GitHub reads they use. It
+// shows the contract only; the events themselves are proven on `dev` in #1831.
+type Job = { name: string; status: string; conclusion: string | null; run_id: number; run_attempt: number; head_sha: string;
+  steps: { name: string; conclusion: string | null }[] };
+type Run = { id: number; run_attempt: number; run_started_at: string; path: string; event: string; status: string; conclusion: string | null;
+  head_branch: string; head_sha: string; display_title: string; repository: { full_name: string }; head_repository: { full_name: string } };
+type Pull = { number: number; draft: boolean; state?: string; mergeable?: boolean | null; head: { sha: string; repo: { full_name: string } | null };
+  base: { ref: string; sha: string; repo: { full_name: string } } };
+type Occurrence = { run: Run; jobs: Job[] };
+type Decision = { decision: string; reason: string; candidate?: string };
+type Io = { openPulls: () => Pull[]; branchTip: (branch: string) => string | undefined; recentOccurrences: () => Run[];
+  occurrence: (id: number) => Occurrence; settledOccurrence: (id: number | string) => Occurrence; sameControl: (left: string, right: string) => boolean;
+  publish: (head: string, context: string, passed: boolean) => void; pause: (milliseconds: number) => void };
+
+const gate = await import(new URL('../../tools/ci/pr-gate.mjs', import.meta.url).href) as {
+  routePullRequest: (io: Io, input: Record<string, unknown>) => Decision;
+  publishPullRequest: (io: Io, input: Record<string, unknown>) => boolean;
+  publishSettled: (evaluate: () => boolean, publish: (passed: boolean) => void) => boolean;
+  workflowFaults: (texts: { wake: string | null; gate: string | null; full: string | null }) => string[];
+  diagnoseOccurrence: (input: Record<string, unknown>) => string;
+  diagnoseAbsence: (input: Record<string, unknown>) => string;
+};
+const authority = await import(new URL('../../tools/ci/release-authority.mjs', import.meta.url).href) as {
+  PR_GATE_ACTIVE: boolean; REQUIRED_STATUS: string; TRIAL_STATUS: string;
+  hostedGatePassed: (input: Record<string, unknown>) => boolean;
+};
+const controller = await import(new URL('../../e2e/controller.mjs', import.meta.url).href) as { GATE_JOURNEYS: readonly string[]; ADMITTED_JOURNEYS: readonly string[] };
+
+const REPO = 'owner/repo';
+const HEAD = 'a'.repeat(40);
+const NEXT_HEAD = '1'.repeat(40);
+const BASE = 'b'.repeat(40);
+const MOVED = 'c'.repeat(40);
+const CONTROL = 'd'.repeat(40);
+const TARGET = 'codex/integration-x';
+const CONTROL_STEPS = ['Check out trusted control source', 'Select exact Node'];
+const GATE_STEPS = ['Check out exact source', 'Select exact Node', 'Require the selected immutable checkout', 'Activate repository-pinned pnpm',
+  'Check supported host and closed inputs', 'Restore optional verified Electron download cache', 'Restore exact declared inputs',
+  'Build the production-shaped subject', 'Run the bounded pull-request Journey set'];
+const JOURNEYS = 'J-08 + J-12 + J-15 + J-03 + J-04 (Windows Server 2025 x64 CI)';
+const PUBLISH_STEP = 'Publish the actual same-run result for the current candidate';
+
+const label = (change: Partial<{ pr: number; head: string; target: string; base: string }> = {}) => {
+  const { pr, head, target, base } = { pr: 12, head: HEAD, target: TARGET, base: BASE, ...change };
+  return `PR ${pr} · ${head} · ${target} · ${base} · pr-five-journeys-v1`;
+};
+const on = (ref: string) => ({ ref, sha: BASE, repo: { full_name: REPO } });
+const pull = (change: Partial<Pull> = {}): Pull => ({ number: 12, draft: false, state: 'open', mergeable: true,
+  head: { sha: HEAD, repo: { full_name: REPO } }, base: on(TARGET), ...change });
+
+type Outcome = 'testing' | 'publishing' | 'passed' | 'failed' | 'cancelled' | 'routing' | 'ignored' | 'unpublished';
+// What the API reports for the Journey and publisher jobs in each state; `null` is still running.
+const JOB_RESULTS: Record<Exclude<Outcome, 'routing'>, [string | null, (string | null)?]> = {
+  testing: [null], publishing: ['success', null], passed: ['success', 'success'], failed: ['failure', 'failure'],
+  cancelled: ['cancelled', 'failure'], ignored: ['skipped', 'skipped'], unpublished: ['success', 'failure'],
+};
+
+/** One occurrence of e2e.yml as the API returns it, in a given state. */
+function occurrence(id: number, outcome: Outcome, { candidate = label(), head = HEAD, control = CONTROL } = {}): Occurrence {
+  const finished = !['testing', 'publishing', 'routing'].includes(outcome);
+  const succeeded = outcome === 'passed' || outcome === 'ignored';
+  const run: Run = { id, run_attempt: 1, run_started_at: new Date(Date.UTC(2026, 11, 15, 0, id)).toISOString(), path: '.github/workflows/e2e.yml',
+    event: 'workflow_run', status: finished ? 'completed' : 'in_progress', conclusion: finished ? (succeeded ? 'success' : 'failure') : null,
+    head_branch: 'dev', head_sha: control, display_title: `E2E Functional Gate · ${head}`, repository: { full_name: REPO }, head_repository: { full_name: REPO } };
+  const job = (name: string, steps: readonly string[], conclusion: string | null): Job => ({ name, run_id: id, run_attempt: 1,
+    head_sha: control, status: conclusion === null ? 'in_progress' : 'completed', conclusion,
+    steps: conclusion === 'skipped' ? [] : ['Set up job', ...steps, 'Post Select exact Node', 'Complete job'].map((step) => ({ name: step, conclusion: 'success' })) });
+  const routing = (conclusion: string | null) => job('Route E2E', [...CONTROL_STEPS, 'Bind the woken head to its one open pull request'], conclusion);
+  if (outcome === 'routing') return { run, jobs: [routing(null)] };
+  const [tested, published] = JOB_RESULTS[outcome];
+  const jobs = [routing('success'), job(`${JOURNEYS} · ${candidate}`, GATE_STEPS, tested)];
+  if (published !== undefined) jobs.push(job('Publish automatic PR Gate result', [...CONTROL_STEPS, PUBLISH_STEP], published));
+  return { run, jobs };
+}
+
+/** A GitHub whose state a case can change between two reads. */
+function github(state: { pulls?: Pull[]; tips?: Record<string, string>; runs?: Occurrence[]; sameControl?: boolean } = {}) {
+  const world = { pulls: state.pulls ?? [pull()], tips: state.tips ?? { [TARGET]: BASE, dev: BASE, main: BASE }, runs: state.runs ?? [],
+    written: [] as [string, string, boolean][], paused: 0, onPause: () => {}, onPublish: () => {} };
+  const find = (id: number | string) => world.runs.find(({ run }) => String(run.id) === String(id))!;
+  const io: Io = { openPulls: () => world.pulls, branchTip: (branch) => world.tips[branch], recentOccurrences: () => world.runs.map(({ run }) => run),
+    occurrence: find, settledOccurrence: find, sameControl: (left, right) => left === right || state.sameControl === true,
+    publish: (head, context, passed) => { world.written.push([head, context, passed]); world.onPublish(); },
+    pause: () => { world.paused += 1; world.onPause(); } };
+  return { world, io };
+}
+const wake = { repo: REPO, head: HEAD, controlSha: CONTROL, runId: '900', attempt: '1' };
+const route = (state: Parameters<typeof github>[0] = {}, change: Record<string, unknown> = {}) => {
+  const { decision, reason } = gate.routePullRequest(github(state).io, { ...wake, ...change });
+  return `${decision}/${reason}`;
+};
+
+describe('the pull request a wake is about', () => {
+  it('runs the whole set for the one open pull request at that head', () => {
+    expect(gate.routePullRequest(github().io, wake)).toMatchObject({ decision: 'run', reason: 'new-candidate', pr: 12, head: HEAD,
+      target: TARGET, base: BASE, candidate: label() });
+    expect(route({ pulls: [pull({ number: 11, head: { sha: NEXT_HEAD, repo: { full_name: REPO } } }), pull()] })).toBe('run/new-candidate');
+  });
+
+  it.each([
+    ['closed, or moved to a newer head', { pulls: [] }, 'ignore/no-open-pull-request-at-head'],
+    ['a draft', { pulls: [pull({ draft: true })] }, 'ignore/draft'],
+    ['a target the Gate does not serve', { pulls: [pull({ base: on('main') })] }, 'ignore/unsupported-target'],
+    ['a fork', { pulls: [pull({ head: { sha: HEAD, repo: { full_name: 'other/repo' } } })] }, 'refuse/fork-head'],
+    ['a deleted fork', { pulls: [pull({ head: { sha: HEAD, repo: null } })] }, 'refuse/fork-head'],
+    ['a head two pull requests share', { pulls: [pull(), pull({ number: 13 })] }, 'refuse/head-shared-by-pull-requests'],
+    ['a head shared with a promotion', { pulls: [pull(), pull({ number: 13, base: on('main') })] }, 'refuse/head-shared-by-pull-requests'],
+    ['a target that moved past the recorded base', { tips: { [TARGET]: MOVED } }, 'refuse/target-moved'],
+    ['a target that is gone', { tips: {} }, 'refuse/target-moved'],
+  ])('refuses or leaves alone: %s', (_name, state, expected) => {
+    expect(route(state)).toBe(expected);
+  });
+});
+
+describe('the events that wake it', () => {
+  it.each([
+    ['a title/body edit while it is tested', [occurrence(800, 'testing')], 'ignore/candidate-already-covered'],
+    ['a title/body edit while its result is published', [occurrence(800, 'publishing')], 'ignore/candidate-already-covered'],
+    ['a title/body edit after it passed', [occurrence(800, 'passed')], 'ignore/candidate-already-covered'],
+    ['a title/body edit after its tests failed', [occurrence(800, 'failed')], 'ignore/candidate-already-covered'],
+    ['several edits in a row', [occurrence(800, 'passed'), occurrence(801, 'ignored')], 'ignore/candidate-already-covered'],
+    ['a push', [occurrence(800, 'passed', { head: NEXT_HEAD, candidate: label({ head: NEXT_HEAD }) })], 'run/new-candidate'],
+    ['another target', [occurrence(800, 'passed', { candidate: label({ target: 'dev' }) })], 'run/new-candidate'],
+    ['another base', [occurrence(800, 'testing', { candidate: label({ base: MOVED }) })], 'run/new-candidate'],
+    // The second target's result replaced the first one's status on this same commit.
+    ['a target changed and changed back', [occurrence(800, 'passed'), occurrence(801, 'failed', { candidate: label({ target: 'dev' }) })], 'run/new-candidate'],
+    ['a cancelled occurrence', [occurrence(800, 'cancelled')], 'run/new-candidate'],
+    ['a result that was never written', [occurrence(800, 'unpublished')], 'run/new-candidate'],
+    ['another pull request number', [occurrence(800, 'passed', { candidate: label({ pr: 11 }) })], 'run/new-candidate'],
+    ['another policy', [occurrence(800, 'passed', { candidate: label().replace('-v1', '-v0') })], 'run/new-candidate'],
+    ['a control that has changed since', [occurrence(800, 'passed', { control: MOVED })], 'run/new-candidate'],
+  ])('decides %s', (_name, runs, expected) => {
+    expect(route({ runs })).toBe(expected);
+  });
+
+  it('keeps a result when dev moved without touching the control', () => {
+    expect(route({ runs: [occurrence(800, 'passed', { control: MOVED })], sameControl: true })).toBe('ignore/candidate-already-covered');
+  });
+
+  it('takes a forged, unrelated or incomplete run for nothing', () => {
+    const real = occurrence(800, 'passed');
+    for (const change of [{ event: 'pull_request' }, { head_branch: 'feature' }, { display_title: `x ${HEAD}` }, { path: '.github/workflows/forged.yml' }]) {
+      expect(route({ runs: [{ ...real, run: { ...real.run, ...change } }] })).toBe('run/new-candidate');
+    }
+    expect(route({ runs: [{ ...real, jobs: real.jobs.map((job) => ({ ...job, run_attempt: 2 })) }] })).toBe('run/new-candidate');
+  });
+
+  it('runs an explicit re-run of the same candidate', () => {
+    expect(route({ runs: [occurrence(800, 'failed')] }, { attempt: '2' })).toBe('run/new-candidate');
+  });
+
+  it('waits for an older wake of the same head to say what it took, and only so long', () => {
+    const two = github({ runs: [occurrence(899, 'routing')] });
+    two.world.onPause = () => { if (two.world.paused === 2) two.world.runs = [occurrence(899, 'testing')]; };
+    expect(gate.routePullRequest(two.io, wake).reason).toBe('candidate-already-covered');
+    expect(two.world.paused).toBe(2);
+    const stuck = github({ runs: [occurrence(899, 'routing')] });
+    expect(gate.routePullRequest(stuck.io, wake).decision).toBe('run');
+    expect(stuck.world.paused).toBe(6);
+    // The older of two never waits for the newer, so they cannot wait for each other.
+    const older = github({ runs: [occurrence(901, 'routing')] });
+    expect(gate.routePullRequest(older.io, wake).decision).toBe('run');
+    expect(older.world.paused).toBe(0);
+  });
+});
+
+describe('what the trusted publisher writes', () => {
+  const publish = (hub: ReturnType<typeof github>, change: Record<string, unknown> = {}) =>
+    gate.publishPullRequest(hub.io, { ...wake, decision: 'run', ...change });
+  const own = (change: (value: Occurrence) => Occurrence = (value) => value) => github({ runs: [change(occurrence(900, 'publishing'))] });
+
+  it('writes only the trial status before the cutover and only the required one after it', () => {
+    expect(authority.PR_GATE_ACTIVE).toBe(false);
+    expect([authority.REQUIRED_STATUS, authority.TRIAL_STATUS]).toEqual(['E2E Functional Gate', 'E2E PR Gate trial (not required)']);
+    const trial = own();
+    expect(publish(trial)).toBe(true);
+    expect(trial.world.written).toEqual([[HEAD, authority.TRIAL_STATUS, true]]);
+    const active = own();
+    expect(publish(active, { active: true })).toBe(true);
+    expect(active.world.written).toEqual([[HEAD, authority.REQUIRED_STATUS, true]]);
+  });
+
+  const withJourneys = (change: Partial<Job>) => (value: Occurrence): Occurrence =>
+    ({ ...value, jobs: value.jobs.map((job) => (job.name.startsWith('J-') ? { ...job, ...change } : job)) });
+  it.each<[string, (value: Occurrence) => Occurrence]>([
+    ['failed tests', withJourneys({ conclusion: 'failure' })],
+    ['cancelled tests', withJourneys({ conclusion: 'cancelled' })],
+    ['skipped tests', withJourneys({ conclusion: 'skipped', steps: [] })],
+    ['a missing Journey job', (value) => ({ ...value, jobs: value.jobs.filter((job) => !job.name.startsWith('J-')) })],
+    ['a Journey job bound to another base', withJourneys({ name: `${JOURNEYS} · ${label({ base: MOVED })}` })],
+    ['a Journey job of another attempt', withJourneys({ run_attempt: 2 })],
+    ['a run on another attempt than the publisher', (value) => ({ run: { ...value.run, run_attempt: 2 }, jobs: value.jobs.map((job) => ({ ...job, run_attempt: 2 })) })],
+    ['a missing build step', withJourneys({ steps: GATE_STEPS.filter((step) => !step.startsWith('Build')).map((name) => ({ name, conclusion: 'success' })) })],
+    ['another control commit', (value) => ({ ...value, run: { ...value.run, head_sha: MOVED } })],
+  ])('writes a failure for %s', (_name, change) => {
+    const hub = own(change);
+    expect(publish(hub)).toBe(false);
+    expect(hub.world.written).toEqual([[HEAD, authority.TRIAL_STATUS, false]]);
+  });
+
+  it.each<[string, (world: ReturnType<typeof github>['world']) => void]>([
+    ['the target moves', (world) => { world.tips = { [TARGET]: MOVED }; }],
+    ['a new head is pushed', (world) => { world.pulls = [pull({ head: { sha: NEXT_HEAD, repo: { full_name: REPO } } })]; }],
+    ['the pull request is retargeted', (world) => { world.pulls = [pull({ base: on('dev') })]; }],
+    ['it becomes a draft', (world) => { world.pulls = [pull({ draft: true })]; }],
+    ['another pull request takes the same head', (world) => { world.pulls = [pull(), pull({ number: 13 })]; }],
+  ])('leaves no success when %s before or during the write', (_name, move) => {
+    const before = own();
+    move(before.world);
+    expect(publish(before)).toBe(false);
+    expect(before.world.written.map(([, , passed]) => passed)).toEqual([false]);
+    const during = own();
+    during.world.onPublish = () => move(during.world);
+    expect(publish(during)).toBe(false);
+    expect(during.world.written.map(([, , passed]) => passed)).toEqual([true, false]);
+  });
+
+  it('takes the success back when the second read fails, and writes a failure when the first does', () => {
+    const second: boolean[] = [];
+    let reads = 0;
+    expect(() => gate.publishSettled(() => { reads += 1; if (reads === 2) throw new Error('read'); return true; }, (passed) => second.push(passed))).toThrow('read');
+    expect(second).toEqual([true, false]);
+    const first: boolean[] = [];
+    expect(() => gate.publishSettled(() => { throw new Error('read'); }, (passed) => first.push(passed))).toThrow('read');
+    expect(first).toEqual([false]);
+  });
+
+  it('writes a failure for a refused candidate and for a route that never answered', () => {
+    const fork = github({ pulls: [pull({ head: { sha: HEAD, repo: { full_name: 'other/repo' } } })] });
+    expect(publish(fork, { decision: 'refuse' })).toBe(false);
+    expect(fork.world.written).toEqual([[HEAD, authority.TRIAL_STATUS, false]]);
+    const silent = github();
+    expect(publish(silent, { decision: '' })).toBe(false);
+    expect(silent.world.written).toEqual([[HEAD, authority.TRIAL_STATUS, false]]);
+  });
+
+  it('never replaces the result of a candidate another occurrence holds because its own route failed', () => {
+    const hub = github({ runs: [occurrence(800, 'passed')] });
+    expect(publish(hub, { decision: '' })).toBe(false);
+    expect(hub.world.written).toEqual([]);
+  });
+});
+
+describe('what a merge accepts from the automatic PR Gate', () => {
+  const terminal = occurrence(900, 'passed');
+  const input = { ...terminal, repo: REPO, pr: 12, candidate: HEAD, head: HEAD, target: TARGET, base: BASE, controlSha: CONTROL };
+  const accepted = (change: Record<string, unknown> = {}) => authority.hostedGatePassed({ ...input, active: true, ...change });
+
+  it('is nothing before the cutover', () => {
+    expect(authority.hostedGatePassed(input)).toBe(false);
+    expect(accepted()).toBe(true);
+  });
+
+  it('is only the finished occurrence of exactly this candidate under the accepted control', () => {
+    const run = (change: Partial<Run>) => ({ run: { ...terminal.run, ...change } });
+    const journeys = (change: Partial<Job>) => ({ jobs: terminal.jobs.map((job) => (job.name.startsWith('J-') ? { ...job, ...change } : job)) });
+    const refused: Record<string, Record<string, unknown>> = {
+      'another pull request': { pr: 13 }, 'another head': { head: NEXT_HEAD, candidate: NEXT_HEAD }, 'another target': { target: 'dev' },
+      'another base': { base: MOVED }, 'another control': { controlSha: MOVED }, 'no control': { controlSha: undefined },
+      'another repository': { repo: 'other/repo' }, 'a fork run': run({ head_repository: { full_name: 'other/repo' } }),
+      'the wake event': run({ event: 'pull_request' }), 'the blocked event': run({ event: 'pull_request_target' }),
+      'a manual run': run({ event: 'workflow_dispatch' }), 'a workflow on another branch': run({ head_branch: 'feature' }),
+      'the wake workflow': run({ path: '.github/workflows/e2e-wake.yml' }), 'another title': run({ display_title: 'E2E Functional Gate' }),
+      'a cancelled run': run({ conclusion: 'cancelled' }), 'a startup failure': { ...run({ conclusion: 'startup_failure' }), jobs: [] },
+      'an unfinished run': run({ status: 'in_progress', conclusion: null }), 'a later attempt': run({ run_attempt: 2 }),
+      'no jobs': { jobs: [] }, 'no route': { jobs: terminal.jobs.slice(1) }, 'no publisher': { jobs: terminal.jobs.slice(0, 2) },
+      'the job twice': { jobs: [...terminal.jobs, terminal.jobs[1]] }, 'failed tests': journeys({ conclusion: 'failure' }),
+      'skipped tests': journeys({ conclusion: 'skipped' }), 'no steps': journeys({ steps: [] }),
+      'steps out of order': journeys({ steps: [...terminal.jobs[1]!.steps].reverse() }),
+      'the same job name without the candidate': journeys({ name: JOURNEYS }),
+    };
+    for (const [name, change] of Object.entries(refused)) expect(accepted(change), name).toBe(false);
+    expect(accepted()).toBe(true);
+  });
+});
+
+describe('why a pull request has no result', () => {
+  const current = { pr: 12, head: HEAD, target: TARGET, base: BASE, candidate: label() };
+  const state = (value: Occurrence, change: Record<string, unknown> = {}) =>
+    gate.diagnoseOccurrence({ ...value, statuses: [], repo: REPO, current, ...change });
+  const failedAt = (name: string) => {
+    const value = occurrence(900, 'failed');
+    value.jobs[1]!.steps = value.jobs[1]!.steps.map((step) => ({ ...step, conclusion: step.name === name ? 'failure' : 'success' }));
+    return value;
+  };
+
+  it('names each outcome of a run apart from the others', () => {
+    const run = (change: Partial<Run>, jobs: Job[] = []): Occurrence => ({ run: { ...occurrence(900, 'failed').run, ...change }, jobs });
+    const status = (value: string) => ({ statuses: [{ state: value, target_url: `https://github.com/${REPO}/actions/runs/900` }] });
+    expect(state(occurrence(900, 'passed'))).toBe('passed');
+    expect(state(run({ status: 'queued', conclusion: null }))).toBe('queued');
+    expect(state(occurrence(900, 'testing'))).toBe('in-progress');
+    // As recorded for runs 49289541889, 49249875157 and 49465111695: this event, first attempt, no job.
+    expect(state(run({ event: 'pull_request_target', conclusion: 'startup_failure', display_title: 'E2E Functional Gate' }))).toBe('startup-failure');
+    expect(state(failedAt('Restore exact declared inputs'))).toBe('preparation-failure');
+    expect(state(failedAt('Build the production-shaped subject'))).toBe('build-failure');
+    expect(state(failedAt('Run the bounded pull-request Journey set'))).toBe('test-failure');
+    expect(state(occurrence(900, 'cancelled'))).toBe('cancelled');
+    expect(state(occurrence(900, 'ignored'))).toBe('nothing-to-test');
+    expect(state(occurrence(900, 'passed'), { current: { ...current, candidate: label({ base: MOVED }) } })).toBe('candidate-moved');
+    expect(state(occurrence(900, 'unpublished'))).toBe('status-write-failure');
+    expect(state(occurrence(900, 'unpublished'), status('success'))).toBe('status-write-failure');
+    expect(state(occurrence(900, 'unpublished'), status('failure'))).toBe('candidate-moved');
+    const refused = occurrence(900, 'unpublished');
+    expect(state({ ...refused, jobs: refused.jobs.map((job) => (job.name.startsWith('J-') ? { ...job, conclusion: 'skipped' } : job)) })).toBe('refused');
+    expect(state({ ...refused, jobs: refused.jobs.map((job) => (job.name === 'Route E2E' ? { ...job, conclusion: 'failure' } : job)) })).toBe('control-failure');
+    const partial = occurrence(900, 'passed');
+    expect(state({ ...partial, jobs: partial.jobs.slice(0, 2) })).toBe('evidence-incomplete');
+  });
+
+  it('names why nothing was triggered', () => {
+    const absent = (change: Record<string, unknown>) => gate.diagnoseAbsence({ pull: pull(), faults: [], wakeRuns: [], ...change });
+    expect(absent({ pull: pull({ state: 'closed' }) })).toBe('not-triggered/pull-request-closed');
+    expect(absent({ faults: ['wake-absent', 'gate-event-blocked-by-github'] })).toBe('not-triggered/gate-event-blocked-by-github');
+    expect(absent({ faults: ['gate-absent'] })).toBe('not-triggered/gate-configuration');
+    expect(absent({ pull: pull({ mergeable: false }) })).toBe('not-triggered/merge-conflict');
+    expect(absent({})).toBe('not-triggered/no-wake-run');
+    expect(absent({ wakeRuns: [{ status: 'completed', conclusion: 'startup_failure' }] })).toBe('not-triggered/wake-startup-failure');
+    expect(absent({ wakeRuns: [{ status: 'completed', conclusion: 'success' }] })).toBe('not-triggered/wake-without-gate-run');
+    expect(absent({ wakeRuns: [{ status: 'queued', conclusion: null }] })).toBe('queued/wake');
+  });
+});
+
+describe('the workflow files the control reads', () => {
+  const text = (name: string) => readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8').replace(/\r\n/gu, '\n');
+  const files = { wake: text('e2e-wake.yml'), gate: text('e2e.yml'), full: text('e2e-nightly.yml') };
+  const replaced = (source: string, from: string, to: string) => {
+    expect(source).toContain(from);
+    return source.replace(from, to);
+  };
+
+  it('can start, and still name every job and step their consumers require', () => {
+    expect(gate.workflowFaults(files)).toEqual([]);
+    expect(files.gate).toContain(`name: ${controller.GATE_JOURNEYS.join(' + ')} (`);
+    expect(files.full).toContain(`name: ${controller.ADMITTED_JOURNEYS.join(' + ')} (`);
+  });
+
+  it('refuses each fault that leaves a pull request without a trusted result', () => {
+    const faults = (change: Partial<Record<keyof typeof files, string | null>>) => gate.workflowFaults({ ...files, ...change });
+    expect(faults({ gate: replaced(files.gate, '  workflow_run:\n', '  pull_request_target:\n') })).toEqual(['gate-event-blocked-by-github']);
+    expect(faults({ gate: replaced(files.gate, '      - E2E PR Wake\n', '      - Another workflow\n') })).toEqual(['gate-event']);
+    expect(faults({ gate: replaced(files.gate, '      - name: Build the production-shaped subject\n', '      - name: Build\n') })).toEqual(['gate-manifest']);
+    expect(faults({ full: replaced(files.full, '    name: Publish E2E Functional Gate result\n', '    name: Publish\n') })).toEqual(['full-gate-manifest']);
+    expect(faults({ wake: replaced(files.wake, 'name: E2E PR Wake\n', 'name: Wake\n') })).toEqual(['wake-name']);
+    expect(faults({ wake: replaced(files.wake, '  pull_request:\n', '  push:\n') })).toEqual(['wake-event']);
+    expect(faults({ wake: replaced(files.wake, 'permissions: {}\n', 'permissions: write-all\n') })).toEqual(['wake-permissions']);
+    expect(faults({ wake: null, gate: null, full: null })).toEqual(['wake-absent', 'gate-absent', 'full-gate-absent']);
+  });
+
+  it('gives the wake nothing to read, run, keep or publish', () => {
+    expect(files.wake).not.toMatch(/uses:|secrets|github\.token|outputs:/u);
+    expect(files.wake.match(/run:/gu)).toHaveLength(1);
+    for (const type of ['opened', 'reopened', 'ready_for_review', 'synchronize', 'edited']) expect(files.wake).toContain(`      - ${type}\n`);
+  });
+
+  it('lets candidate code reach no write scope, cache write or trusted decision', () => {
+    const jobs = Object.fromEntries(files.gate.split(/\n {2}(?=[a-z]+:\n)/u).slice(1).map((body) => [body.split(':')[0]!, body]));
+    expect(files.gate.match(/: write$/gmu)).toEqual([': write']);
+    expect(jobs.result).toContain('      statuses: write\n');
+    expect(files.gate.match(/persist-credentials: false/gu)).toHaveLength(3);
+    expect(files.gate).not.toMatch(/cache\/save|actions\/cache@|artifact@|secrets\./u);
+    for (const control of [jobs.route!, jobs.result!]) {
+      expect(control).not.toMatch(/actions\/cache|pnpm|needs\.gate\.outputs/u);
+      expect(control).toContain('GATE_CONTROL_SHA: ${{ github.workflow_sha }}');
+    }
+    expect(jobs.gate).not.toMatch(/outputs:\n|GH_TOKEN|github\.token/u);
+    // The wake's own account of itself is never consulted: not its result, its pull requests or its titles.
+    expect(files.gate).not.toMatch(/workflow_run\.(?:conclusion|pull_requests|head_branch|display_title|id)/u);
+  });
+
+  it('exempts no path: neither the workflow nor its control reads a file name to decide', () => {
+    // `resources/builtin/SKILL.md`, the fixture SKILL.md and THIRD_PARTY_NOTICES.md all passed the old suffix rule.
+    const control = ['pr-gate.mjs', 'queue.mjs'].map((name) => readFileSync(new URL(`../../tools/ci/${name}`, import.meta.url), 'utf8')).join('\n');
+    expect(control).not.toMatch(/documentationOnly|gateResultPassed/u);
+    expect(files.gate).not.toMatch(/\.md|git diff|run_gate/u);
+  });
+
+  it('shares no check name with the manual full Gate', () => {
+    const names = (source: string) => [...source.matchAll(/^ {4}name: (.+)$/gmu)].map((match) => match[1]);
+    expect(names(files.gate).filter((name) => names(files.full).includes(name))).toEqual([]);
+  });
+});

@@ -1,47 +1,42 @@
 name: E2E Functional Gate
-run-name: E2E Functional Gate · ${{ github.event.pull_request.head.sha }} · ${{ github.event.pull_request.base.sha }}
+run-name: E2E Functional Gate · ${{ github.event.workflow_run.head_sha }}
 
 on:
-  # Routing and status publication execute trusted control code. Candidate code runs only
-  # in the read-only Journey job; it cannot publish the required aggregate Gate status.
-  pull_request_target:
-    branches-ignore:
-      - main
+  # GitHub runs this file only as it stands on the default branch. The wake run says that something
+  # may have changed and for which head; routing reads everything else again. Candidate code runs only
+  # in the read-only Journey job; it cannot publish a status. Before the Gate 0 cutover (#1831) the
+  # result goes to a separate trial status (`PR_GATE_ACTIVE` in tools/ci/release-authority.mjs).
+  workflow_run:
+    workflows:
+      - E2E PR Wake
     types:
-      - opened
-      - reopened
-      - ready_for_review
-      - synchronize
-      - edited
+      - completed
 
 permissions:
   contents: read
-  pull-requests: read
-  actions: read
-
-# One Journey occurrence per pull request. A retarget (`edited` with a base change) is a new
-# candidate; a title/body edit must neither rerun nor cancel the Journeys.
-concurrency:
-  group: e2e-pr-${{ github.event.pull_request.number }}-${{ (github.event.action == 'edited' && !github.event.changes.base && 'edit') || 'gate' }}
-  cancel-in-progress: true
 
 jobs:
   route:
     name: Route E2E
-    # pull_request_target runs with this repository's cache scope, so a fork's code never runs
-    # here; its result job reports that no trusted test run completed.
     if: >-
-      ${{ github.event_name == 'pull_request_target' && !github.event.pull_request.draft &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      (github.event.action != 'edited' || github.event.changes.base) }}
+      ${{ github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/e2e-wake.yml' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
     outputs:
-      run_gate: ${{ steps.route.outputs.run_gate }}
+      decision: ${{ steps.route.outputs.decision }}
+      pr: ${{ steps.route.outputs.pr }}
+      head: ${{ steps.route.outputs.head }}
+      candidate: ${{ steps.route.outputs.candidate }}
     steps:
-      - name: Check out exact source
+      - name: Check out trusted control source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: refs/heads/dev
+          ref: ${{ github.workflow_sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -51,35 +46,30 @@ jobs:
           node-version: 24.18.1
           check-latest: false
 
-      - name: Route complete pull-request diff
+      # Every eligible pull request runs the whole set. A draft, an unsupported target, a head no open
+      # pull request has, or a candidate an unchanged occurrence already covers (a title/body edit) is
+      # left alone; a fork, a shared head or a moved target is refused without running its code.
+      - name: Bind the woken head to its one open pull request
         id: route
-        shell: bash
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          git fetch --no-tags origin "$HEAD_SHA"
-          changes_file="${RUNNER_TEMP:?}/ai7-e2e-route-paths-$$"
-          trap 'rm -f "$changes_file"' EXIT
-          git diff --no-renames --name-only -z "$BASE_SHA...$HEAD_SHA" > "$changes_file"
-
-          run_gate=false
-          while IFS= read -r -d '' path; do
-            case "$path" in
-              *.md) ;;
-              *) run_gate=true; break ;;
-            esac
-          done < "$changes_file"
-
-          printf 'run_gate=%s\n' "$run_gate" >> "$GITHUB_OUTPUT"
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          GATE_CONTROL_SHA: ${{ github.workflow_sha }}
+        run: >-
+          node tools/nightly-queue.mjs pr-route
+          --repo "$GITHUB_REPOSITORY" --head "$HEAD_SHA" --output "$GITHUB_OUTPUT"
 
   gate:
     needs: route
-    if: ${{ needs.route.outputs.run_gate == 'true' }}
-    name: J-08 + J-12 + J-15 + J-03 + J-04 (Windows Server 2025 x64 CI)
+    if: ${{ needs.route.outputs.decision == 'run' }}
+    name: J-08 + J-12 + J-15 + J-03 + J-04 (Windows Server 2025 x64 CI) · ${{ needs.route.outputs.candidate }}
     runs-on: windows-2025
     timeout-minutes: 15
+    # One Journey occurrence per pull request. Only a routed new candidate reaches this group, so a
+    # title/body edit can neither rerun nor cancel the Journeys.
+    concurrency:
+      group: e2e-pr-${{ needs.route.outputs.pr || github.run_id }}
+      cancel-in-progress: true
     # The only job that executes candidate code: no status, pull-request or Actions scope.
     permissions:
       contents: read
@@ -90,7 +80,7 @@ jobs:
       - name: Check out exact source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ needs.route.outputs.head }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -101,6 +91,14 @@ jobs:
           architecture: x64
           check-latest: false
 
+      - name: Require the selected immutable checkout
+        shell: bash
+        env:
+          SELECTED_REF: ${{ needs.route.outputs.head }}
+        run: |
+          [[ "$SELECTED_REF" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$(git rev-parse HEAD)" == "$SELECTED_REF" ]]
+
       - name: Activate repository-pinned pnpm
         shell: bash
         run: |
@@ -110,8 +108,9 @@ jobs:
       - name: Check supported host and closed inputs
         run: pnpm run doctor
 
+      # Restore only. This run has the default branch's cache scope, which candidate code must not
+      # fill; the nightly and queue occurrences on dev save the download that bootstrap revalidates.
       - name: Restore optional verified Electron download cache
-        id: electron-cache
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: .cache/bootstrap/electron
@@ -120,13 +119,6 @@ jobs:
       - name: Restore exact declared inputs
         run: pnpm run bootstrap
 
-      - name: Save verified Electron download for this pull request
-        if: ${{ steps.electron-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: .cache/bootstrap/electron
-          key: ${{ steps.electron-cache.outputs.cache-primary-key }}
-
       - name: Build the production-shaped subject
         run: pnpm run build
 
@@ -134,38 +126,37 @@ jobs:
         run: pnpm run e2e:gate
 
   result:
-    name: Publish E2E Functional Gate result
+    name: Publish automatic PR Gate result
     needs: [route, gate]
-    if: >-
-      ${{ always() && github.event_name == 'pull_request_target' && !github.event.pull_request.draft &&
-      (github.event.action != 'edited' || github.event.changes.base) }}
+    # Runs after a failed or cancelled route or gate too: a missing result must not read as a pass.
+    if: ${{ always() && needs.route.result != 'skipped' && needs.route.outputs.decision != 'ignore' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
-      statuses: write
       actions: read
+      statuses: write
     steps:
       - name: Check out trusted control source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: refs/heads/dev
+          ref: ${{ github.workflow_sha }}
           fetch-depth: 0
           persist-credentials: false
+
       - name: Select exact Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24.18.1
           check-latest: false
-      - name: Project the build and test result onto the exact head
+
+      - name: Publish the actual same-run result for the current candidate
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          GATE_RESULT: ${{ needs.route.result == 'success' && needs.gate.result || 'failure' }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          GATE_CONTROL_SHA: ${{ github.workflow_sha }}
+          ROUTE_DECISION: ${{ needs.route.outputs.decision }}
         run: >-
-          node tools/nightly-queue.mjs gate-status
-          --pr "$PR_NUMBER" --repo "$GITHUB_REPOSITORY"
-          --head "$HEAD_SHA" --expected-dev-tip "$BASE_SHA"
-          --gate-result "$GATE_RESULT"
+          node tools/nightly-queue.mjs pr-status
+          --repo "$GITHUB_REPOSITORY" --head "$HEAD_SHA"

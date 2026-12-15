@@ -3,34 +3,128 @@ const SHA = /^[a-f0-9]{40}$/u;
 // ADR 0097: the standing Gate runs on Windows only.
 const GATE_PLATFORMS = ['Windows Server 2025 x64 CI'];
 const FULL_JOURNEYS = 'J-01 + J-02 + J-08 + J-12 + J-15 + J-03 + J-04 + J-05 + J-06 + J-07 + J-09 + J-10 + J-11 + J-16 + J-13';
+const PR_JOURNEYS = 'J-08 + J-12 + J-15 + J-03 + J-04';
+const DEFAULT_BRANCH = 'dev';
+export const FULL_GATE_PATH = '.github/workflows/e2e-nightly.yml';
+export const PR_GATE_PATH = '.github/workflows/e2e.yml';
 export const FULL_GATE_RESOLVE_JOB = 'Resolve exact Full Gate pull request';
 export const GATE_PUBLISH_JOB = 'Publish E2E Functional Gate result';
+export const PR_ROUTE_JOB = 'Route E2E';
+// Distinct from the manual publisher's name: the two paths never share a check.
+export const PR_PUBLISH_JOB = 'Publish automatic PR Gate result';
+
+/**
+ * The Gate 0 cutover switch (#1831), changed only by a reviewed control commit. Until then the manual
+ * exact-PR full Gate alone supplies the required status, and the automatic PR Gate records a trial
+ * under its own context; afterwards only the automatic one does. Never both, so neither can stand in
+ * for the other. Reverting the commit that sets it restores the manual path.
+ */
+export const PR_GATE_ACTIVE = false;
+export const REQUIRED_STATUS = 'E2E Functional Gate';
+export const TRIAL_STATUS = 'E2E PR Gate trial (not required)';
+/** Names what the PR Gate runs. Raise it with its Journey set, steps or routing rule. */
+export const PR_GATE_POLICY = 'pr-five-journeys-v1';
+
+export const BUILD_STEP = 'Build the production-shaped subject';
+const PR_JOURNEY_STEP = 'Run the bounded pull-request Journey set';
+const FULL_JOURNEY_STEP = 'Run every admitted Journey';
+export const JOURNEY_STEPS = [PR_JOURNEY_STEP, FULL_JOURNEY_STEP];
+const PREPARE_STEPS = ['Check out exact source', 'Select exact Node', 'Require the selected immutable checkout',
+  'Activate repository-pinned pnpm', 'Check supported host and closed inputs',
+  'Restore optional verified Electron download cache', 'Restore exact declared inputs'];
+
+/** What an exact-PR full occurrence must have completed, job by job and step by step. */
+export const FULL_GATE_MANIFEST = [
+  { name: FULL_GATE_RESOLVE_JOB,
+    steps: ['Check out dispatched control source', 'Select exact Node', 'Bind the current same-repository head and base'] },
+  ...GATE_PLATFORMS.map((label) => ({ name: `${FULL_JOURNEYS} (${label})`,
+    steps: [...PREPARE_STEPS, BUILD_STEP, FULL_JOURNEY_STEP], optional: ['Save verified Electron download for this occurrence'] })),
+  { name: GATE_PUBLISH_JOB, publisher: true,
+    steps: ['Check out dispatched control source', 'Select exact Node', 'Publish the actual same-run full Journey result for the current candidate'] },
+];
+
+/** The same for the automatic PR Gate, whose Journey job name carries the candidate its trusted route job resolved. */
+export function prGateManifest(candidate) {
+  return [
+    { name: PR_ROUTE_JOB,
+      steps: ['Check out trusted control source', 'Select exact Node', 'Bind the woken head to its one open pull request'] },
+    ...GATE_PLATFORMS.map((label) => ({ name: `${PR_JOURNEYS} (${label}) · ${candidate}`, steps: [...PREPARE_STEPS, BUILD_STEP, PR_JOURNEY_STEP] })),
+    { name: PR_PUBLISH_JOB, publisher: true,
+      steps: ['Check out trusted control source', 'Select exact Node', 'Publish the actual same-run result for the current candidate'] },
+  ];
+}
 
 export function fullGateRunTitle(pr, head, base) {
   return `E2E Nightly Full Gate · ${head} · PR ${pr} · ${base}`;
 }
 
+export function prGateRunTitle(head) {
+  return `E2E Functional Gate · ${head}`;
+}
+
+export function prGateCandidate({ pr, head, target, base }) {
+  return `PR ${pr} · ${head} · ${target} · ${base} · ${PR_GATE_POLICY}`;
+}
+
+// What the runner itself adds around a job's own steps.
+const RUNNER_STEP = /^(?:Set up job|Complete job|Post .+)$/u;
+
+/**
+ * Whether one attempt of one run completed exactly the manifest: every job once, from this run,
+ * attempt and control commit, its own steps in order and successful. While `publishing`, the asking
+ * publisher is itself in progress; a later consumer requires it to have completed as well.
+ */
+export function occurrenceComplete({ run, jobs, manifest, publishing = false }) {
+  if (!Number.isSafeInteger(run?.run_attempt) || run.run_attempt <= 0 || !Array.isArray(jobs) || jobs.length !== manifest.length) return false;
+  return manifest.every((expected) => {
+    const named = jobs.filter((job) => job.name === expected.name);
+    if (named.length !== 1) return false;
+    const [job] = named;
+    if (String(job.run_id) !== String(run.id) || job.run_attempt !== run.run_attempt || job.head_sha !== run.head_sha) return false;
+    if (publishing && expected.publisher) return job.status === 'in_progress' && job.conclusion == null;
+    if (job.status !== 'completed' || job.conclusion !== 'success' || !Array.isArray(job.steps)) return false;
+    const required = job.steps.filter((step) => !RUNNER_STEP.test(step.name) && !expected.optional?.includes(step.name));
+    return required.map((step) => step.name).join('\n') === expected.steps.join('\n') &&
+      job.steps.every((step) => step.conclusion === 'success' || (step.conclusion === 'skipped' && !required.includes(step)));
+  });
+}
+
+/** `completed` for a finished successful run, `publishing` for the attempt whose own publisher asks. */
+function occurrencePhase(run, currentRun, currentAttempt) {
+  if (run.status === 'completed' && run.conclusion === 'success') return 'completed';
+  return run.status === 'in_progress' && run.conclusion == null && String(run.id) === String(currentRun) &&
+    String(run.run_attempt) === String(currentAttempt) ? 'publishing' : null;
+}
+
 /**
  * The existing full Journey job, bound by a manually dispatched reviewed workflow revision to
- * an exact PR head/base. While publishing, only that same in-progress occurrence may be read;
- * later consumers require the completed successful occurrence. No candidate output is authority.
+ * an exact PR head/base. While publishing, only that same in-progress attempt may be read;
+ * later consumers require the completed successful occurrence. No candidate output is authority,
+ * and the caller always names the control commit it accepts.
  */
-export function manualFullGatePassed({ run, jobs, pr, head, base, currentRun, controlSha }) {
+export function manualFullGatePassed({ run, jobs, pr, head, base, currentRun, currentAttempt, controlSha }) {
   if (!Number.isSafeInteger(pr) || pr <= 0 || !SHA.test(head ?? '') || !SHA.test(base ?? '') ||
-      !SHA.test(run?.head_sha ?? '') || typeof run.head_branch !== 'string' || run.head_branch.trim() === '' ||
-      run.path !== '.github/workflows/e2e-nightly.yml' || run.event !== 'workflow_dispatch' ||
+      !SHA.test(controlSha ?? '') || run?.head_sha !== controlSha ||
+      typeof run.head_branch !== 'string' || run.head_branch.trim() === '' ||
+      run.path !== FULL_GATE_PATH || run.event !== 'workflow_dispatch' ||
       run.display_title !== fullGateRunTitle(pr, head, base)) return false;
-  const completed = run.status === 'completed' && run.conclusion === 'success';
-  const publishing = run.status === 'in_progress' && run.conclusion == null &&
-    String(run.id) === String(currentRun) && SHA.test(controlSha ?? '') && run.head_sha === controlSha;
-  if (!completed && !publishing) return false;
-  if (controlSha !== undefined && run.head_sha !== controlSha) return false;
-  if (jobs.some((job) => String(job.run_id) !== String(run.id))) return false;
-  const full = jobs.filter((job) => GATE_PLATFORMS.some((label) => job.name === `${FULL_JOURNEYS} (${label})`));
-  return full.length === GATE_PLATFORMS.length &&
-    GATE_PLATFORMS.every((label) => full.some((job) => job.name === `${FULL_JOURNEYS} (${label})`)) &&
-    jobs.some((job) => job.name === FULL_GATE_RESOLVE_JOB && job.status === 'completed' && job.conclusion === 'success') &&
-    jobs.every((job) => (publishing && job.name === GATE_PUBLISH_JOB) || (job.status === 'completed' && job.conclusion === 'success'));
+  const phase = occurrencePhase(run, currentRun, currentAttempt);
+  return phase !== null && occurrenceComplete({ run, jobs, manifest: FULL_GATE_MANIFEST, publishing: phase === 'publishing' });
+}
+
+/**
+ * The automatic PR Gate: the default branch's own workflow, started by `workflow_run`. The upstream
+ * wake run, its name, result and pull-request list are never evidence; the pull request, both ends,
+ * target and policy are read from the job name the trusted workflow computed.
+ */
+export function automaticPrGatePassed({ run, jobs, repo, pr, head, target, base, currentRun, currentAttempt, controlSha }) {
+  if (!Number.isSafeInteger(pr) || pr <= 0 || !SHA.test(head ?? '') || !SHA.test(base ?? '') || !queueTarget(target) ||
+      !SHA.test(controlSha ?? '') || run?.head_sha !== controlSha || run.head_branch !== DEFAULT_BRANCH ||
+      typeof repo !== 'string' || run.repository?.full_name !== repo || run.head_repository?.full_name !== repo ||
+      run.path !== PR_GATE_PATH || run.event !== 'workflow_run' || run.display_title !== prGateRunTitle(head)) return false;
+  const phase = occurrencePhase(run, currentRun, currentAttempt);
+  return phase !== null && occurrenceComplete({ run, jobs,
+    manifest: prGateManifest(prGateCandidate({ pr, head, target, base })), publishing: phase === 'publishing' });
 }
 
 // Branch names are conventions. Main promotion remains a separately authorized action.
@@ -38,7 +132,11 @@ export function queueTarget(target) {
   return typeof target === 'string' && target.length > 0 && target !== 'main';
 }
 
-/** A complete diff, supplied by trusted Git/API inspection, determines the docs-only exception. */
+/**
+ * The suffix rule the PR Gate used to skip Journeys by. It also matches Markdown the product builds in
+ * or reads, so no Gate path consumes it: every PR runs the whole set until the second stage of #1841
+ * wires the trusted complete-diff classification.
+ */
 export function documentationOnly(files) {
   return Array.isArray(files) && files.length > 0 && files.every((file) => typeof file.path === 'string' && file.path.endsWith('.md'));
 }
@@ -48,18 +146,17 @@ export function gateResultPassed(result, docs) {
   return result === 'success' || (docs && result === 'skipped');
 }
 
-/** The actual successful hosted build/Journey jobs for the exact candidate. */
-export function hostedGatePassed({ run, jobs, pr, candidate, head, base, docs = false, currentRun, candidateRefHead }) {
+/**
+ * The actual successful hosted build/Journey jobs for the exact candidate. `active` selects which
+ * exact-PR path is evidence; `controlSha` is the control commit the caller accepts for that path.
+ */
+export function hostedGatePassed({ run, jobs, repo, pr, candidate, head, target, base, controlSha, currentRun, candidateRefHead,
+  active = PR_GATE_ACTIVE }) {
   if (!SHA.test(run?.head_sha ?? '') || run.repository?.full_name === undefined) return false;
-  if (run.path === '.github/workflows/e2e.yml' && run.event === 'pull_request_target') {
-    return run.status === 'completed' && run.conclusion === 'success' &&
-      run.display_title === `E2E Functional Gate · ${head} · ${base}` &&
-      jobs.some((job) => job.name === 'Route E2E' && job.status === 'completed' && job.conclusion === 'success') &&
-      jobs.some((job) => job.name === 'J-08 + J-12 + J-15 + J-03 + J-04 (Windows Server 2025 x64 CI)' &&
-        job.status === 'completed' && (job.conclusion === 'success' || (docs && job.conclusion === 'skipped'))) &&
-      jobs.every((job) => job.name === 'Publish E2E Functional Gate result' || ['success', 'skipped'].includes(job.conclusion));
+  if (run.path === PR_GATE_PATH) {
+    return active && candidate === head && automaticPrGatePassed({ run, jobs, repo, pr, head, target, base, controlSha });
   }
-  if (candidate === head && manualFullGatePassed({ run, jobs, pr, head, base })) return true;
+  if (!active && candidate === head && manualFullGatePassed({ run, jobs, pr, head, base, controlSha })) return true;
   if (run.head_branch !== 'dev') return false;
   if (run.path === '.github/workflows/e2e-nightly.yml' && run.event === 'workflow_dispatch') {
     const gateJobs = jobs.filter((job) => GATE_PLATFORMS.some((label) => job.name.includes(`(${label})`)));
