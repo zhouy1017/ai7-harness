@@ -69,6 +69,8 @@ A manuscript-import-bound or source-bound Book Creation Draft cannot use the sta
 | Collapse the sidebar | Reduces it to recognizable destinations, current Book identity, and attention count | No underlying navigation or business state changes |
 | Dismiss or reorder a recent/pinned entry | Changes the Book Convenience View | Does not delete, archive, exclude, or otherwise mutate the Book |
 
+The approved eight-item arrangement, its 18-destination map, and the keyboard, focus and return rules of the review workbench are owned by [editor surfaces §14](./editor-surfaces.md). Changing the grouping changes no route, record or authority.
+
 The sidebar never renders Books as filesystem roots or Tasks as peer chat threads. Switching Books updates the exact context used by the task entry and contextual supporting surface; drafts bound to the previous Book must remain explicitly bound rather than silently following the switch.
 
 ### Book-bound Agent Workspace
@@ -326,8 +328,8 @@ Search and jump opens inside the same `导航` column as the outline ([ADR 0076]
 | New-Book Review Before Import ready | Exact new-Book target/title, file/provenance, initial Manuscript/branch/revision, AI7 Workflow Profile projection/native definition pin/Workflow Instance, effective Book Editorial Dimension Set, fidelity outcome, created records, and named non-effects | `新建图书并导入稿件`; degraded path uses `按上述降级方式新建图书并导入稿件`; change an applicable input or cancel |
 | First-Manuscript Review Before Import ready | Exact existing Book, source/provenance, proposed primary Manuscript/branch/revision, AI7 Workflow Profile projection/native definition pin/Workflow Instance, effective existing dimension set, fidelity outcome, created records and named non-effects | `导入为首份稿件`; degraded path uses `按上述降级方式导入为首份稿件`; change an applicable input or cancel |
 | Initial editable import running | Business-readable progress and exact relationship | `取消导入` before atomic commit |
-| New-Book atomic commit completed and all records persisted | `稿件已导入` plus the exact resulting Book Work Overview, direct Book/primary Manuscript/Revision/Source Version-provenance/Workflow Instance-native Profile and AI7 projection pins/Manuscript Import Record presentations, and degradation summary | `打开稿件` or open any exact record |
-| First-Manuscript atomic commit completed | `稿件已导入` plus that exact existing Book Work Overview, direct new primary Manuscript/Revision/source/workflow/import-record presentations, and degradation summary | `打开稿件` or open any exact record |
+| New-Book atomic commit completed and all records persisted | The new manuscript text at its beginning with a `稿件已导入` notice (IMP-056; 0.7.9 enters the overview first); the exact resulting Book Work Overview stays reachable with direct Book/primary Manuscript/Revision/Source Version-provenance/Workflow Instance-native Profile and AI7 projection pins/Manuscript Import Record presentations, and degradation summary | `打开稿件` or open any exact record |
+| First-Manuscript atomic commit completed | The new manuscript text at its beginning with a `稿件已导入` notice (IMP-056; 0.7.9 enters the overview first); that exact existing Book Work Overview stays reachable with direct new primary Manuscript/Revision/source/workflow/import-record presentations, and degradation summary | `打开稿件` or open any exact record |
 | Import committed and matching active Background Analysis Enrollment exists | Import completion remains primary; a separate analysis row names each queued kind and the one or more exact Task/Plan/Run records, including any shared authorized batch Run | Open analysis status; every kind keeps independent Result Set/status/failure/feedback, and queued does not mean analyzed |
 | Import committed without matching active Enrollment | Import completion remains primary; analysis shows `待分析` or another exact non-error state | Open analysis setup or start an explicit Task later; no Provider call, transmission or cost |
 
