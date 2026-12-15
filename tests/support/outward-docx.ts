@@ -40,9 +40,12 @@ export interface DocxReading {
 
 const MAIN = 'word/document.xml', TYPES = '[Content_Types].xml', ROOT = '_rels/.rels';
 const MINIMUM_PARTS: readonly string[] = [TYPES, ROOT, 'docProps/core.xml', MAIN, 'word/_rels/document.xml.rels', 'word/styles.xml'];
+/** Word's vocabulary in the two forms an export may carry. A prefix is the writer's choice, so elements are told apart by this, never by `w:`. */
+const WORD: readonly string[] = ['http://schemas.openxmlformats.org/wordprocessingml/2006/main', 'http://purl.oclc.org/ooxml/wordprocessingml/main'];
 const REVISION = /^(?:ins|del|moveFrom|moveTo|cellIns|cellDel|cellMerge|\w+Change)$/u;
 
 const local = (name: string): string => name.slice(name.indexOf(':') + 1);
+const named = (name: string, uri: string): string => WORD.includes(uri) ? name : `:${name}`;
 const on = (value: string | undefined): boolean => value === undefined || !['0', 'false', 'off'].includes(value);
 
 function channelOf(part: string): DocxChannel {
@@ -63,23 +66,33 @@ function archiveProblems(bytes: Uint8Array, entries: number): string[] {
   return view.getUint16(end + 10, true) === entries ? [] : ['ARCHIVE_ENTRY_REPEATED'];
 }
 
-/** Relationship targets are read from their part's own folder, or from the package root. */
-function resolves(parts: ReadonlySet<string>, part: string, target: string): boolean {
-  const folder = part.replace(/_rels\/[^/]*$/u, '');
-  return parts.has(decodeURIComponent(new URL(target, `file:///${folder}`).pathname.slice(1)));
+/**
+ * The part name a relationship target leads to, read from its part's own folder or from the package root. `null` is an address outside
+ * the package, whatever mode it states; `undefined` is no part name at all. Nothing is ever looked up.
+ */
+function targetPart(part: string, target: string): string | null | undefined {
+  try {
+    const { protocol, host, pathname, search, hash } = new URL(target, `package:/${part.replace(/_rels\/[^/]*$/u, '')}`);
+    if (protocol !== 'package:' || host !== '') return null;
+    return search + hash !== '' || /%(?:2f|5c)/iu.test(pathname) ? undefined : decodeURIComponent(pathname.slice(1));
+  } catch { return undefined; }
 }
 
 /**
- * The least that makes these parts one Word document: the main part, the type table that names it as one, and a root relationship that
- * leads to it and to no other document. Anything finer is an Office conformance check, which this is not.
+ * The least that makes these parts one Word document: the main part, the type table that names it as one, a root relationship that
+ * leads to it and to no other document, and in it one body under a Word document element. Anything finer is an Office conformance
+ * check, which this is not.
  */
-function structureProblems({ parts, relationships }: Pick<DocxReading, 'parts' | 'relationships'>, mainType: string | undefined): string[] {
+function structureProblems({ parts, relationships }: Pick<DocxReading, 'parts' | 'relationships'>, mainType: string | undefined,
+  main: { readonly document: boolean; readonly bodies: number } | undefined): string[] {
   const held = new Set(parts), problems: string[] = [];
   if (!held.has(MAIN)) problems.push('DOCUMENT_MISSING');
   for (const part of [TYPES, ROOT]) if (!held.has(part)) problems.push(`PART_MISSING:${part}`);
   if (held.has(TYPES) && mainType?.endsWith('wordprocessingml.document.main+xml') !== true) problems.push('DOCUMENT_UNTYPED');
-  const main = relationships.filter((entry) => entry.part === ROOT && entry.type.endsWith('/officeDocument'));
-  if (held.has(ROOT) && (main.length !== 1 || main[0]!.external || !resolves(new Set([MAIN]), ROOT, main[0]!.target))) problems.push('DOCUMENT_UNRELATED');
+  const leads = relationships.filter((entry) => entry.part === ROOT && entry.type.endsWith('/officeDocument'));
+  if (held.has(ROOT) && (leads.length !== 1 || leads[0]!.external || targetPart(ROOT, leads[0]!.target) !== MAIN)) problems.push('DOCUMENT_UNRELATED');
+  if (main?.document === false) problems.push('DOCUMENT_ELEMENT_MISSING');
+  else if (main !== undefined && main.bodies !== 1) problems.push(main.bodies === 0 ? 'BODY_MISSING' : 'BODY_REPEATED');
   return problems;
 }
 
@@ -90,6 +103,7 @@ export function readDocx(bytes: Uint8Array): DocxReading {
   const relationships: Array<{ part: string; type: string; target: string; external: boolean }> = [];
   const problems: string[] = [];
   let mainType: string | undefined;
+  let main: { document: boolean; bodies: number } | undefined;
   const found = { revisions: false, comments: false, hidden: false };
   const reading = (parts: readonly string[]): DocxReading => ({ parts, text, tables, relationships, ...found, problems });
   if (bytes.byteLength === 0) { problems.push('PACKAGE_EMPTY'); return reading([]); }
@@ -106,7 +120,9 @@ export function readDocx(bytes: Uint8Array): DocxReading {
     let source: string;
     try { source = new TextDecoder('utf-8', { fatal: true }).decode(archive[part]); } catch { problems.push(`PART_UNREADABLE:${part}`); continue; }
     const base = channelOf(part);
+    // Open elements by local name, one of another vocabulary marked with a colon: what only shares a name with Word's is never taken for it.
     const stack: string[] = [];
+    const outline = { document: false, bodies: 0 };
     const open = { hidden: false, inserted: 0, deleted: 0 };
     const pending = new Map<DocxChannel, string>();
     // Tables may nest: each open one keeps its own rows, and a cell's text is its paragraphs joined by a line break.
@@ -115,35 +131,45 @@ export function readDocx(bytes: Uint8Array): DocxReading {
     let paragraph = '';
     const write = (channel: DocxChannel, value: string): void => { pending.set(channel, (pending.get(channel) ?? '') + value); };
     const flush = (): void => { for (const [channel, value] of pending) if (value !== '') text.push({ part, channel, text: value }); pending.clear(); };
-    const say = (value: string): void => {
-      const shown = !open.hidden && open.deleted === 0;
-      write(open.hidden ? 'hidden' : open.deleted > 0 ? 'deleted' : open.inserted > 0 ? 'inserted' : base, value);
+    // Words of the main part are the document's only in a run of a paragraph of its body, with nothing but Word elements around them.
+    // Elsewhere, a text box included, they are still searched for internal text, but stand for nothing the recipient must read.
+    const placed = (parents: readonly string[]): boolean => part !== MAIN || (parents[0] === 'document' && parents[1] === 'body' &&
+      parents.includes('p') && parents.at(-1) === 'r' && !parents.some((name) => name.startsWith(':')));
+    const say = (value: string, parents: readonly string[]): void => {
+      const shown = !open.hidden && open.deleted === 0 && placed(parents);
+      write(open.hidden ? 'hidden' : open.deleted > 0 ? 'deleted' : !shown ? 'other' : open.inserted > 0 ? 'inserted' : base, value);
       if (shown) paragraph += value;
     };
-    const parser = new SaxesParser({ position: false });
+    const parser = new SaxesParser({ xmlns: true, position: false });
     let failed = false;
     parser.on('error', () => { failed = true; });
     parser.on('comment', (value) => { text.push({ part, channel: 'markup', text: value }); });
     parser.on('processinginstruction', ({ target, body }) => { text.push({ part, channel: 'markup', text: `${target} ${body}` }); });
     parser.on('doctype', () => { problems.push(`PART_DOCTYPE:${part}`); });
-    parser.on('opentag', ({ name, attributes }) => {
-      const element = local(name);
-      const values = Object.fromEntries(Object.entries(attributes).map(([key, value]) => [local(key), String(value)]));
-      for (const [key, value] of Object.entries(attributes)) if (!key.startsWith('xmlns')) text.push({ part, channel: 'attribute', text: String(value) });
-      if (part === TYPES && element === 'Override' && values.PartName === `/${MAIN}`) mainType = values.ContentType;
-      if (element === 'Relationship') relationships.push({ part, type: values.Type ?? '', target: values.Target ?? '', external: values.TargetMode === 'External' });
-      if (REVISION.test(element)) found.revisions = true;
-      if (element === 'commentReference' || element === 'commentRangeStart' || base === 'comment') found.comments = true;
+    parser.on('opentag', ({ local: name, uri, attributes }) => {
+      const element = named(name, uri);
+      const values = Object.fromEntries(Object.entries(attributes).map(([key, { value }]) => [local(key), value]));
+      for (const [key, { value }] of Object.entries(attributes)) if (!key.startsWith('xmlns')) text.push({ part, channel: 'attribute', text: value });
+      if (stack.length === 0) outline.document = element === 'document';
+      if (stack.length === 1 && element === 'body') outline.bodies += 1;
+      if (part === TYPES && name === 'Override' && values.PartName === `/${MAIN}`) mainType = values.ContentType;
+      if (name === 'Relationship') {
+        const target = values.Target ?? '';
+        relationships.push({ part, type: values.Type ?? '', target, external: values.TargetMode === 'External' || targetPart(part, target) === null });
+      }
+      // These refuse by name alone, in whatever vocabulary.
+      if (REVISION.test(name)) found.revisions = true;
+      if (name === 'commentReference' || name === 'commentRangeStart' || base === 'comment') found.comments = true;
       if (element === 'r') open.hidden = false;
       // A run's own property hides its words; one in a style hides every run of that style, which this reading cannot resolve.
-      if (['vanish', 'specVanish', 'webHidden'].includes(element) && on(values.val)) {
+      if (['vanish', 'specVanish', 'webHidden'].includes(name) && on(values.val)) {
         found.hidden = true;
         if (stack.at(-1) === 'rPr' && stack.at(-2) === 'r') open.hidden = true;
       }
       if (element === 'ins' || element === 'moveTo') open.inserted += 1;
       if (element === 'del' || element === 'moveFrom') open.deleted += 1;
-      if (element === 'br' || element === 'cr') say('\n');
-      if (element === 'tab' && stack.at(-1) === 'r') say('\t');
+      if (element === 'br' || element === 'cr') say('\n', stack);
+      if (element === 'tab' && stack.at(-1) === 'r') say('\t', stack);
       if (element === 'tbl') openTables.push([]);
       if (element === 'tr') openTables.at(-1)?.push([]);
       if (element === 'tc') cells.push([]);
@@ -152,14 +178,15 @@ export function readDocx(bytes: Uint8Array): DocxReading {
     // A CDATA section is the same words to a reader of the document.
     const characters = (value: string): void => {
       const element = stack.at(-1);
-      if (element === 't' || element === 'delText') say(value);
+      if (element === 't') say(value, stack.slice(0, -1));
+      else if (element === 'delText') write(open.hidden ? 'hidden' : 'deleted', value);
       else if (element === 'instrText' || element === 'delInstrText') write('field', value);
       else if (value.trim() !== '') write(base === 'visible' ? 'other' : base, value);
     };
     parser.on('text', characters);
     parser.on('cdata', characters);
-    parser.on('closetag', ({ name }) => {
-      const element = local(name);
+    parser.on('closetag', ({ local: name, uri }) => {
+      const element = named(name, uri);
       stack.pop();
       if (element === 'r') open.hidden = false;
       if (element === 'ins' || element === 'moveTo') open.inserted -= 1;
@@ -171,8 +198,9 @@ export function readDocx(bytes: Uint8Array): DocxReading {
     try { parser.write(source).close(); } catch { failed = true; }
     flush();
     if (failed) problems.push(`PART_UNREADABLE:${part}`);
+    else if (part === MAIN) main = outline;
   }
-  problems.push(...structureProblems({ parts, relationships }, mainType));
+  problems.push(...structureProblems({ parts, relationships }, mainType, main));
   return reading(parts);
 }
 
@@ -193,7 +221,7 @@ export function refuseOutwardDocx(bytes: Uint8Array, expected: OutwardDocxExpect
   for (const part of reading.parts) if (!known.has(part)) refusals.add(`PART_UNEXPECTED:${part}`);
   for (const { part, target, external } of reading.relationships) {
     if (external) refusals.add(`RELATIONSHIP_EXTERNAL:${part}`);
-    else if (!resolves(held, part, target)) refusals.add(`RELATIONSHIP_DANGLING:${part}`);
+    else if (!held.has(targetPart(part, target) ?? '')) refusals.add(`RELATIONSHIP_DANGLING:${part}`);
   }
   if (reading.hidden) refusals.add('HIDDEN_TEXT');
   if (reading.revisions && expected.allow?.revisions !== true) refusals.add('REVISION_MARKS');
