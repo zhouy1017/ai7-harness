@@ -46,6 +46,11 @@ const points = Object.freeze({
   unconfirmed: 68, closeRisk: 69, journalAfter: 70,
   pickerPrepare: 71, pickerSpawn: 72, pickerBuffer: 73, pickerLimit: 74,
   pickerBeforeEntry: 75, pickerOtherExit: 76, pickerAfterEntry: 77, pickerSignal: 78, pickerReceipt: 79,
+  pickerSecurity: 80, pickerBinding: 81, pickerParse: 82, pickerNotFound: 83,
+  // Same candidate checks, split by the first compositionend's trust.
+  imeFocus: 84, imeTarget: 85, imeUpdate: 86, preeditPair: 87, preeditKind: 88, commitPair: 89, commitKind: 90, candidate: 91,
+  untrustedFocus: 92, untrustedTarget: 93, untrustedUpdate: 94, untrustedPreeditPair: 95,
+  untrustedPreeditKind: 96, untrustedCommitPair: 97, untrustedCommitKind: 98, untrustedCandidate: 99,
 });
 
 const undetailed = new Set(['unexpected', 'sequence', 'incomplete', 'cleanup', 'cancelled', 'probe-missed', 'occluded', 'not-recovered']);
@@ -61,18 +66,11 @@ export function pickerPoint({ started, denied, overflow, killed, signal, empty, 
   return Object.keys(points).find(key => key.startsWith('native') && points[key] === code) ?? 'pickerAfterEntry';
 }
 
-export function imePoint(state) {
-  if (!state?.observed) return 'imeObserver';
-  if (!state.present) return 'imeMissing';
-  if (!state.sameEditor) return 'imeReplaced';
-  const suffix = state.composing ? 'Open' : state.ended ? 'Closed' : 'Unknown';
-  if (!state.received) {
-    if (!state.windowFocused) return 'noEndWindow' + suffix;
-    return (state.editorFocused ? 'noEnd' : 'noEndEditor') + suffix;
+export function imePoint(code) {
+  if (Number.isInteger(code) && ((code >= 44 && code <= 67) || (code >= 84 && code <= 99))) {
+    return Object.keys(points).find(name => points[name] === code);
   }
-  if (!state.trusted) return 'untrustedEnd' + suffix;
-  if (!state.windowFocused) return 'endWindow' + suffix;
-  return (state.editorFocused ? 'focusedEnd' : 'endEditor') + suffix;
+  return 'endedIME';
 }
 
 export class ShortFailure extends Error {

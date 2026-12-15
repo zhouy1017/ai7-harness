@@ -122,8 +122,33 @@ async function admittedSample(root) {
   return sample;
 }
 
-// Keep the executable, environment, policy and budgets fixed. The callback
-// discards all child text, including the command embedded in execFile errors.
+// Only inspect fixed type tokens on a launched process with no receipt and
+// exit 1. Never decode a message, infer policy from exit status, or retain it.
+const pickerTypes = [
+  ['pickerSecurity', ['PSSecurityException']],
+  ['pickerBinding', ['ParameterBindingException', 'ParameterBindingValidationException', 'ParameterBindingArgumentTransformationException']],
+  ['pickerParse', ['ParseException', 'ParserError']],
+  ['pickerNotFound', ['FileNotFoundException', 'CommandNotFoundException', 'ItemNotFoundException']],
+];
+const typePrefix = Buffer.from(' \t\r\n([,:');
+const typeSuffix = Buffer.from(' \t\r\n)],:');
+
+function entryPoint(bytes) {
+  if (!Buffer.isBuffer(bytes)) return 'pickerBeforeEntry';
+  const token = name => {
+    for (let i = bytes.indexOf(name); i !== -1; i = bytes.indexOf(name, i + 1)) {
+      const end = i + name.length;
+      if ((i === 0 || typePrefix.includes(bytes[i - 1])) &&
+          (end === bytes.length || typeSuffix.includes(bytes[end]))) return true;
+    }
+    return false;
+  };
+  const matches = pickerTypes.filter(([, types]) => types.some(name =>
+    token(name) || token((name === 'FileNotFoundException' ? 'System.IO.' : 'System.Management.Automation.') + name)));
+  return matches.length === 1 ? matches[0][0] : 'pickerBeforeEntry';
+}
+
+// Keep the executable, environment, policy and budgets fixed.
 export async function pickNative(execute, root, pid, env, at) {
   const point = await new Promise(resolve => {
     let started = false;
@@ -131,15 +156,16 @@ export async function pickNative(execute, root, pid, env, at) {
       const child = execute(join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
         ['-NoProfile', '-NonInteractive', '-File', join(root, 'e2e', 'short-picker.ps1'), String(pid), '选择要导入的稿件文件'],
         { env, windowsHide: true, timeout: 30_000, maxBuffer: 1024, encoding: 'buffer' },
-        (error, stdout) => {
-          if (!error) return resolve(null);
-          resolve(pickerPoint({
+        (error, stdout, stderr) => {
+          const point = !error ? null : pickerPoint({
             started, denied: error.code === 'EACCES' || error.code === 'EPERM',
             overflow: error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
             killed: error.killed === true, signal: !!error.signal,
             empty: stdout?.length === 0, entered: Buffer.isBuffer(stdout) && stdout.equals(Buffer.from('184805')),
             code: Number.isInteger(error.code) ? error.code : null,
-          }));
+          });
+          resolve(point === 'pickerBeforeEntry' ? entryPoint(stderr) : point);
+          if (Buffer.isBuffer(stderr)) stderr.fill(0);
         });
       child.once('spawn', () => { started = true; });
     } catch { resolve('pickerPrepare'); }

@@ -99,6 +99,7 @@ async function reviewLocal(page, { layer, step }) {
 // Use the product's own whole-book search after restart. Neither manuscript
 // contents nor a search-result excerpt crosses the renderer boundary.
 const token = '短程核对…定位成功。';
+const preedit = 'duanchengheduidingweichenggong';
 const persisted = `document.querySelector('[data-editor-persistence]')?.dataset.editorPersistence === 'confirmed'`;
 const safeToClose = `document.documentElement.dataset.ai7CloseRisk !== 'true'`;
 const confirmed = `${persisted} && ${safeToClose}`;
@@ -162,6 +163,98 @@ async function key(page, key, code, windowsVirtualKeyCode, modifiers = 0) {
   requireShort(await page.evaluate("window.__shortKeys.join() === 'keydown,keyup'"), 'untrusted');
 }
 
+// Runs entirely in the renderer. Keep the Home caret as an offset even if
+// the editor splits a text node. XPath tests only the fixed synthetic marker.
+function observeCandidate(selector, blockSelector, preedit, candidate) {
+  const editor = document.querySelector(selector);
+  const block = document.querySelector(blockSelector);
+  const test = (node, expression) => document.evaluate(expression, node, null, XPathResult.BOOLEAN_TYPE, null).booleanValue;
+  const contains = 'contains(., "' + candidate + '")';
+  const absent = !test(editor, contains);
+  const offset = () => {
+    const selection = getSelection();
+    if (!selection?.isCollapsed || !block.contains(selection.anchorNode)) return -1;
+    const caret = selection.getRangeAt(0);
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    let position = 0;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node === selection.anchorNode) return position + selection.anchorOffset;
+      if (caret.comparePoint(node, 0) > 0) break;
+      position += node.length;
+    }
+    return position;
+  };
+  const start = offset();
+  const events = window.__shortIME = [];
+  const pair = () => ({ order: '', trusted: true, composing: true });
+  const first = pair(), last = pair();
+  let phase = first, end, update = false, updatesTrusted = true, data = true;
+  let focused = true, same = true, targeted = start >= 0;
+  const changed = new MutationObserver(records => {
+    for (const record of records) for (const node of record.removedNodes) {
+      if (node.contains(editor)) same = false;
+    }
+  });
+  changed.observe(document.body, { childList: true, subtree: true });
+  const blur = event => { if (event.target === editor || event.target === window) focused = false; };
+  window.addEventListener('blur', blur, true);
+  const types = ['compositionstart', 'compositionupdate', 'compositionend', 'beforeinput', 'input'];
+  const observe = event => {
+    const { type, isTrusted } = event;
+    const editorFocused = document.activeElement === editor, windowFocused = document.hasFocus();
+    focused &&= editorFocused && windowFocused;
+    same &&= document.querySelector(selector) === editor;
+    targeted &&= event.target === editor && block.contains(getSelection()?.anchorNode);
+    if (type === 'compositionstart' || type === 'compositionend') {
+      if (type === 'compositionend') {
+        end ??= { trusted: isTrusted, editorFocused, windowFocused };
+        data &&= phase === last && event.data === candidate;
+      }
+      if (isTrusted && editorFocused && windowFocused) events.push(type);
+    } else if (type === 'compositionupdate') {
+      if (phase === first && event.data === preedit) update = true;
+      updatesTrusted &&= isTrusted;
+    } else {
+      phase.order += type === 'beforeinput' ? 'b' : 'i';
+      phase.trusted &&= isTrusted;
+      phase.composing &&= event.isComposing && event.inputType === 'insertCompositionText';
+      if (type === 'input') data &&= event.data === (phase === first ? preedit : candidate);
+    }
+  };
+  for (const type of types) editor.addEventListener(type, observe, true);
+  window.__shortCommit = () => { phase = last; return true; };
+  window.__shortEndState = () => {
+    const current = document.querySelector(selector);
+    if (events !== window.__shortIME) return 44;
+    if (!current) return 45;
+    if (!same || editor !== current) return 46;
+    const state = current.dataset.composing === 'true' ? 0 : current.dataset.composing === 'false' ? 1 : 2;
+    if (!end) return (!document.hasFocus() ? 50 : document.activeElement !== editor ? 53 : 47) + state;
+    if (!end.trusted && state !== 1) return 56 + state;
+    if (end.trusted && !end.windowFocused) return 59 + state;
+    if (end.trusted && !end.editorFocused) return 62 + state;
+    if (state !== 1 || (end.trusted && events.join() !== 'compositionstart,compositionend')) return 65 + state;
+
+    const shift = end.trusted ? 0 : 8;
+    if (!focused || !document.hasFocus() || document.activeElement !== editor) return 84 + shift;
+    if (!targeted || document.querySelector(blockSelector) !== block || offset() !== start + candidate.length) return 85 + shift;
+    if (!update || !updatesTrusted) return 86 + shift;
+    if (!first.trusted || first.order !== 'bi') return 87 + shift;
+    if (!first.composing) return 88 + shift;
+    if (!last.trusted || last.order !== 'bi') return 89 + shift;
+    if (!last.composing) return 90 + shift;
+    if (!data || !absent || !test(block, 'substring(., ' + (start + 1) + ', ' + candidate.length + ') = "' + candidate + '"')
+        || !test(editor, 'not(contains(substring-after(., "' + candidate + '"), "' + candidate + '"))')) return 91 + shift;
+    if (!end.trusted) return 57;
+    changed.disconnect();
+    window.removeEventListener('blur', blur, true);
+    for (const type of types) editor.removeEventListener(type, observe, true);
+    delete window.__shortCommit;
+    delete window.__shortEndState;
+    return 0;
+  };
+}
+
 export async function compose(page, { step, at }) {
   at('menuPress');
   await pressShort(page, '[data-editor-input-mode-toggle]');
@@ -185,47 +278,21 @@ export async function compose(page, { step, at }) {
   const before = await page.evaluate(MANUSCRIPT_JOURNAL_SEQUENCE);
   requireShort(Number.isSafeInteger(before) && before >= 0, 'saved');
   at('observeIME');
-  await page.evaluate(`(() => {
-    const editor = document.querySelector('${editor}');
-    const events = window.__shortIME = [];
-    let end;
-    for (const type of ['compositionstart','compositionend']) editor.addEventListener(type, event => {
-      const editorFocused = document.activeElement === editor, windowFocused = document.hasFocus();
-      if (type === 'compositionend') end = {
-        trusted: event.isTrusted, editorFocused, windowFocused, sameEditor: document.querySelector('${editor}') === editor
-      };
-      if (event.isTrusted && editorFocused && windowFocused) window.__shortIME.push(type);
-    }, { once: true, capture: true });
-    window.__shortEndState = () => {
-      const current = document.querySelector('${editor}');
-      const ended = current?.dataset.composing === 'false';
-      if (window.__shortIME?.join() === 'compositionstart,compositionend' && ended) {
-        delete window.__shortEndState;
-        return true;
-      }
-      return {
-        observed: events === window.__shortIME, present: !!current, sameEditor: editor === current && end?.sameEditor !== false,
-        received: !!end, trusted: end?.trusted === true,
-        windowFocused: end?.windowFocused ?? document.hasFocus(),
-        editorFocused: end?.editorFocused ?? (document.activeElement === editor),
-        composing: current?.dataset.composing === 'true', ended
-      };
-    };
-  })()`);
+  await page.evaluate(`(${observeCandidate.toString()})(...${JSON.stringify([editor, paragraph, preedit, token])})`);
   at('beginIME');
-  await page.send('Input.imeSetComposition', { text: token, selectionStart: token.length, selectionEnd: token.length });
+  await page.send('Input.imeSetComposition', { text: preedit, selectionStart: preedit.length, selectionEnd: preedit.length });
   at('startedIME');
   requireShort(await page.evaluate(`document.hasFocus() && document.activeElement === document.querySelector('${editor}')
     && document.activeElement.dataset.composing === 'true' && window.__shortIME.join() === 'compositionstart'
-    && ${MANUSCRIPT_JOURNAL_SEQUENCE} === ${before}`), 'compose');
+    && ${MANUSCRIPT_JOURNAL_SEQUENCE} === ${before} && window.__shortCommit()`), 'compose');
   at('insert');
   await page.send('Input.insertText', { text: token });
   // Classify the last failed observation itself. A later read can see a
   // different editor, completed autosave or restored focus.
   await pollShort(async () => {
     at('endedIME');
-    const state = await page.evaluate('window.__shortEndState?.()');
-    if (state === true) return true;
+    const state = await page.evaluate('window.__shortEndState?.() ?? 44');
+    if (state === 0) return true;
     at(imePoint(state));
     return false;
   }, 'compose');
