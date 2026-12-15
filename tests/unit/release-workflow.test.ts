@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { unzipSync, zipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
+import { fixedArchiveTime } from '../../src/shared/archive-time.js';
 // @ts-expect-error Plain build tooling intentionally has no TypeScript declarations.
 import { artifactName, assetNames, draftArguments, findBuild, findRelease, parsePrepareArguments, publicationNames, publish, readPublicationRecord, reconcilePublished, recheckTag, releaseCandidate, releasePlan, requireEmptyRelease, resolveNightlySource, resolveTag, selectArtifacts, selectTags, stageAssets, validatePush, verifyArchive, verifyArchiveEntries, verifyCheckout, verifyDownloads, verifyGate, verifyIdentity, verifyPublicationRecord, workflowPackageCandidate } from '../../tools/release.mjs';
 // @ts-expect-error Plain build tooling intentionally has no TypeScript declarations.
@@ -247,7 +248,7 @@ async function rehearsal(root: string, version = '0.4.1', issuerId: number | str
     assets.push({ name: basename(file), size: data.length, sha256: digest(data) });
   }
   const archive = join(root, 'win-x64.zip');
-  const bytes = zipSync(entries);
+  const bytes = zipSync(entries, { mtime: fixedArchiveTime() });
   await writeFile(archive, bytes);
   const artifact = { ...artifacts[0]!, digest: `sha256:${digest(bytes)}` };
   const batch = {
