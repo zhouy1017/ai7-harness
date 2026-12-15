@@ -7,11 +7,11 @@ amends: ADR 0093 (Automatic delivery boundary and standing publication scope), A
 
 # 0112 · Verify both Windows packages before tagging and promote the published commit
 
-The Owner approved all ten decisions in the third revision §9 on 2026-12-14. Items 5, 7, 8 and 10 govern this change. [#1835](https://github.com/zhouy1017/ai7-harness/issues/1835) records the release decision. [#1831](https://github.com/zhouy1017/ai7-harness/issues/1831) owns the Gate 0 cutover.
+The Owner approved all ten decisions in the third revision §9 on 2026-12-14. Items 5, 7, 8 and 10 govern this change. [#1835](https://github.com/zhouy1017/ai7-harness/issues/1835) records the release decision. [#1831](https://github.com/zhouy1017/ai7-harness/issues/1831) records the Owner’s 2026-12-15 correction to the execution order.
 
 ## Scope and activation
 
-**The design is accepted. Execution is pending.** The existing trusted controls remain in force until the new rules, tools and trusted control revision operate together on `dev` and #1831 records all required results. Validate the change under the old controls first. Rehearse in isolation, then exercise the real path with a test-only change. The [trigger table](../agents/ci-test-boundaries.md#four-layer-triggers) under [ADR 0111](0111-adopt-four-layers-of-verification-after-gate-0-evidence.md) governs test selection and the final Gate. The [release procedure](../development/releasing.md) owns the package rehearsal and transition from legacy events. A rehearsal creates no real version tag and qualifies no future package.
+**The design is accepted.** Implement and verify the package controls during real release preparation. Wave 1 starts independently of that work and of any Gate 0 evidence. Before any tag, require actual acceptance of both original packages and the trusted evidence below. The [trigger table](../agents/ci-test-boundaries.md#four-layer-triggers) under [ADR 0111](0111-adopt-four-layers-of-verification-after-gate-0-evidence.md) governs test selection and the final Gate. The [release procedure](../development/releasing.md) owns the package rehearsal and transition from legacy events. A rehearsal creates no real version tag and qualifies no future package.
 
 This decision grants no permission to change protection, join histories, create or change a tag, publish, sign or promote. Each action requires its own explicit Owner scope. An unavailable or untrusted control blocks the affected delivery until the control is repaired and revalidated. Recovery must keep early tags ineligible.
 

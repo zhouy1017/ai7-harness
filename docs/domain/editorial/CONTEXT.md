@@ -634,3 +634,52 @@ _Avoid_: Factual Verification Policy Document, Exact Fetch, editor-initiated 保
 The editor-entered price and first print run recorded after a Publication Version is designated; prediction of these values is disabled until a house-adjustable number of Books carry actuals (ADR 0076).
 _中文_: 定价与首印实际数据
 _Avoid_: prediction, market estimate, Delivery Package field
+
+### Full review, ledger and delivery
+
+Approved on 2026-12-14 and not implemented in 0.7.9 ([ADR 0077, amendment of 2026-12-14](../../adr/0077-adopt-the-editor-facing-surface-specification-as-the-execution-standard.md)). The surfaces are in [editor surfaces §13](../../ui-ux-v2/editor-surfaces.md); execution of the review belongs to [AI7 Execution](../execution/CONTEXT.md).
+
+**Full Manuscript Review**:
+One commissioned review of the whole of one exact Manuscript Revision against every required check that applies, asking for no delivery purpose. It is complete only when every required check has ended in a stated result or a justified 不适用; its Review Runs and findings keep their own identities.
+_中文_: 全面审阅
+_Avoid_: a Review Run over chosen categories or chapters, a set of calls, a summary of the Book, a purpose-specific review
+
+**Book Editorial Brief**:
+The versioned five-field statement of a Book's editorial scale — genre, period and register, the author's protected style, current stage, and linked authors and editors from its Book People. Every field may stay 未定; the stage is background and removes no required check; each Full Manuscript Review fixes the version it used.
+_中文_: 本书编辑简报
+_Avoid_: a delivery-purpose choice, a task plan, a Run Authorization, a cross-Book profile, a fact about the author
+
+**Working Reading Ledger**:
+The Book-owned working record of what a whole-manuscript reading found, chapter by chapter — people and names, times, planted and answered threads, what the reader knows at that point — each entry with its exact source range and whether it is observed, inferred or disputed. It supports judgments and later premise checks and expires with the revision it read.
+_中文_: 全书读书账本
+_Avoid_: the manuscript text, the Review Ledger, a Check Coverage Record, Series Knowledge, House Editorial Memory, confirmed setting
+
+**Review Ledger**:
+The complete, revisioned record of one Full Manuscript Review for one exact Manuscript Revision: every member finding and Editorial Judgment, its evidence and counter-evidence, exceptions, and the editor's decisions, with links to the coverage that supports it. Changing a decision appends a revision; folding, filtering or grouping removes no member.
+_中文_: 统一审阅底账
+_Avoid_: Task Ledger, Working Reading Ledger, Report, a delivery, a filtered list, 待办汇总 as a second store
+
+**Editorial Judgment**:
+A professional claim about the manuscript with a verifiable primary passage, its recorded premises, its strongest counter-argument and the cost of leaving the text as it is. It may rest on several findings, one or none. The editor records 接受, 本处保留 or 拒绝 for one version; none of them writes the manuscript.
+_中文_: 编辑判断
+_Avoid_: Editorial Error Finding, Proposal Change Item, Review Decision, a model's confidence, hidden reasoning
+
+**Delivery View**:
+One of three ways to select, group and order the same Review Ledger when a delivery is prepared: 初审提纲, 逐章精编 and 终校核红. A view starts no review, changes no member, and may share items with another view.
+_中文_: 交付视图
+_Avoid_: a review mode, a workflow phase, a start-of-work choice, a separate result set
+
+**Delivery Draft**:
+The editable, versioned document prepared from one Delivery View for one audience. It records the ledger revision it came from, its chosen members, groups and order, and locks the passages the editor changed by hand. A merge lives only here and can be undone; exporting and recording that it reached the author are separate facts.
+_中文_: 交付草稿
+_Avoid_: the Review Ledger, Delivery Record, Book Delivery Package, Publication Version, proof that the author received it
+
+**Author Discussion Outline**:
+The Delivery Draft written for the author from selected judgments: shared aim, points worth discussing, options, and what the author is asked to confirm. It carries only wording chosen for the author and verified manuscript passages.
+_中文_: 作者讨论提纲
+_Avoid_: Reader's Report, the internal analysis, an export of the Review Ledger
+
+**Author Agreement Record**:
+The editor-confirmed outcome of an exchange with the author about one sent version — 双方共识, 尊重作者保留 or 升级终审 — with its source, scope and exceptions. A later draft may ask for it to be reviewed when a recorded premise changes and never cancels it.
+_中文_: 作者协商记录
+_Avoid_: a model's inference from a reply, Finding Disposition, a learned preference, automatic consent

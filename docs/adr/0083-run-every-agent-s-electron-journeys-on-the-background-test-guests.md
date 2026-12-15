@@ -8,7 +8,7 @@ status: accepted
 
 # Run every agent's Electron Journeys on the background test guests
 
-> [ADR 0111](0111-adopt-four-layers-of-verification-after-gate-0-evidence.md) changes §§1, 3–6 only for selection and evidence at the [verified switch](../agents/ci-test-boundaries.md#gate-0-cutover). Existing [guest rules](../agents/ci-test-boundaries.md#where-the-ladder-runs) apply until then. Every agent-run Electron action, including isolated package acceptance, keeps the background guest, host runner, self-check, authorized inputs and failure isolation.
+> [ADR 0111](0111-adopt-four-layers-of-verification-after-gate-0-evidence.md) changes §§1, 3–6 only for selection and evidence. The [guest rules](../agents/ci-test-boundaries.md#where-the-ladder-runs) keep the background guest, host runner, self-check, authorized inputs and failure isolation for every agent-run Electron action, including isolated package acceptance.
 
 On 2026-09-19 the Owner directed: 「把 e2e 测试使用后台 VM 完成的规则写入并合并进入项目，要求 agents 严格遵守」 — write into the project, and merge, the rule that E2E tests are completed on the background virtual machines, and require agents to follow it strictly. The Owner's direction to write and land this record is its acceptance, as it was for [ADR 0081](./0081-run-the-nightly-full-gate-over-every-open-pull-request-merge-the-ones-that-pass-and-then-over-dev.md) and [ADR 0082](./0082-hold-the-dispatch-rules-for-implementation-work.md).
 
@@ -20,7 +20,7 @@ Until now the Electron layer of the Local Verification Ladder ran on the develop
 
 An agent — a Commander, a Worker or a Reviewer — **never launches an Electron Journey on the development host's own desktop**. Every command that starts the product under the E2E controller (`pnpm run e2e`, `e2e:all`, `e2e:gate`, `e2e:debug`, `e2e:repeat`, `e2e:diagnose`) runs on a background test guest through the host runner of §3. The attested guest checks run at the exact committed head. The applicable scope and any split ladder follow [CI and test boundaries](../agents/ci-test-boundaries.md#where-the-ladder-runs).
 
-The layers that open no window (`check`, `test`, `test:service`, `build`) may also be run in the worktree on the host while authoring. Before cutover these results are authoring feedback and cannot replace a required guest attestation.
+Checks that open no window (`check`, `test`, `test:service`, `build`) may run in the host worktree. Host results count for their L1 scope. They cannot replace required guest evidence.
 
 The rule binds agents. The Owner runs what the Owner chooses, anywhere, and only the Owner's word, given in that session, admits an agent-started Journey on the host desktop. Such a run holds the host's single Journey slot, and the closure says that it happened and why.
 
@@ -53,13 +53,7 @@ C:\HyperV\scripts\Invoke-Ai7VmE2E.ps1 -Guest ai7-testbed-02 -Worktree <worktree 
 
 ### 4. The attestation
 
-The Change closure's ladder line names the guest as the host:
-
-```
-Local Verification Ladder: <head SHA> on ai7-testbed-02 (Hyper-V guest, Windows 11 Pro 10.0.26200, 6 vCPU) — doctor, bootstrap, check, test, test:service, build, e2e:all: pass; disclosed skip: J-01 doc-manuscript-local-only-absent
-```
-
-The line repeats every `LOCAL_COMPLETION/<journey>/disclosed-skip/<name>` marker the runner printed for the run; on a guest J-01's `doc-manuscript-local-only-absent` is always one of them (§5).
+Record the selected paths and actual actions at the committed head, the guest, measured windows, self-check, outcomes and every disclosed skip in the Change closure. [ADR 0084 §4](0084-admit-the-legacy-doc-to-the-background-test-guests-for-j-01.md) governs legacy intake evidence.
 
 For agent-authored work, a ladder attestation whose Electron layer ran on the development host's own desktop without the Owner's word does not satisfy the ladder, and blocks Ready exactly as a missing attestation does.
 
@@ -69,7 +63,7 @@ For agent-authored work, a ladder attestation whose Electron layer ran on the de
 - **CI parity.** A guest is a Windows 11 development host, not the Windows Server 2025 CI-parity environment that [ADR 0062](./0062-adopt-a-local-verification-ladder-with-ci-as-delivery-gate.md) names for a failure that does not reproduce locally. Whether the guests serve that purpose is not decided here.
 - **macOS.** There is no macOS guest. A guest result is Windows evidence only; macOS evidence comes from the hosted nightly under [ADR 0054](./0054-defer-macos-evidence-until-after-initial-v1-0-0-development-milestone.md) and ADR 0075 as before.
 - **`developer-live` Provider work** ([ADR 0065](./0065-admit-a-developer-live-provider-processing-scope.md), [ADR 0067](./0067-authorize-the-opencode-go-development-credential-with-live-once-testing.md), [ADR 0070](./0070-run-developer-live-unattended-and-size-the-ceiling-per-unit.md)) is not a Journey and stays on the development host under its own rules, where the protected credential, the Provider Test Ledger and the Provider Result Cache live. It never runs on a guest: a guest holds no credential and must never receive one.
-- **Local-only SampleBooks.** A guest receives only the committed tree, so every case gated on a local-only SampleBook skips there and J-01 discloses its `.doc` scenario as skipped, exactly as on a hosted runner; the closure repeats the disclosure. No agent copies a local-only SampleBook, or any other untracked manuscript, to a guest ([`SampleBooks/README.md`](../../SampleBooks/README.md): "no hosted occurrence, no fixture, no derivative, and no transmission"). The gated unit and service cases still run on the development host, where those layers open no window. A change that touches legacy `.doc` intake — for example the converter `src/service/doc-manuscript.ts`, its `word-extractor` pin, the `.doc` detection in `src/service/manuscript-format.ts`, or J-01's `doc-manuscript` scenario — additionally needs J-01 on the development host where the Owner keeps the file; that run is the Owner's, or an agent's on the Owner's word under §1. The agent asks for it — a Worker or Reviewer reports the requirement to the Commander; the Commander coordinates the Owner action — and the pull request stays Draft until the closure records that run's head and outcome.
+- **Local-only SampleBooks.** Follow [ADR 0084](0084-admit-the-legacy-doc-to-the-background-test-guests-for-j-01.md) for the sole Owner-placed legacy input, the protected J-01 action and missing-input handling. Agents never supply a local-only sample.
 - **Protected material.** A run sends a guest only the runner's own guest scripts, a git bundle of the head, and the request that names the head, the layers and the requesting session (host account, worktree path and branch). No credential, `*.key.txt`, manuscript, private sample Book or derivative is ever copied there, and a guest never calls a model Provider.
 - **The subject.** The Journeys, `ADMITTED_JOURNEYS` and `GATE_JOURNEYS`, the controller, its payload-safe output and every file under `e2e/`, `src/` and `tools/` are unchanged. This decision changes where a command runs, not what it runs.
 
@@ -88,7 +82,7 @@ If the runner is missing, a guest is unreachable, or the self-check reports a bl
 - The Owner's desktop is no longer taken by test windows, two attempts verify at once, and a local ladder returns about three times faster than the hosted Windows runner.
 - The rule depends on tooling outside the repository. That is accepted: the tooling is host administration, a fresh agent learns the command from the runbook, and the tooling's absence is a stop, not a licence to use the desktop.
 - A guest records its Windows build, vCPU, memory, desktop-session state and locale (`zh-CN`) in every result. Differences from the `en-US` hosted runners still surface in the nightly, as before.
-- The `.doc` scenario of J-01 loses its routine local run, because agents no longer run J-01 where the local-only file lives. Its coverage now depends on the Owner's own run, or the Owner's word, whenever legacy `.doc` intake changes.
+- A disclosed skip of the protected J-01 scenario leaves legacy intake unverified. Use ADR 0084’s recovery path.
 - A clean guest showed what no developer machine or hosted runner had: the Windows credential-store carrier needs the Microsoft VC++ runtime, without which the product reports the operating-system credential store as unavailable and J-12 fails. The guests carry the runtime; how the product declares or handles that dependency is separate work.
 
 ## Rejected alternatives

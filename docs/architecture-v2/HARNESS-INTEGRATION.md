@@ -94,7 +94,7 @@ The Task Ledger stores references to technical spans, not model messages or tool
 
 ## Capability seam
 
-Editorial Runs receive only AI7 domain capabilities. Typical families include exact manuscript fetch, scoped source retrieval, neighbouring-block reading inside the Run Source Scope, baseline facts, guideline clauses and term tables, proposal creation, workflow queries, evidence-bearing research, and bounded import/export over a user-chosen file or destination. A policy rule names the read-only tools a procedure stage registers; tools that declare themselves concurrency-safe may run in parallel ([ADR 0095 §4](../adr/0095-make-procedures-the-central-object-govern-concurrent-execution-and-use-dsh-as-the-complex-task-harness.md#4-dsh-is-the-harness-for-complex-tasks)). Harness never invokes a platform file dialog or filesystem operation directly; Electron main projects native interaction and the AI7 service retains the capability, authority, and outcome boundary.
+Editorial Runs receive only AI7 domain capabilities. Typical families include exact manuscript fetch, scoped source retrieval, neighbouring-block reading inside the Run Source Scope, baseline facts, guideline clauses and term tables, proposal creation, workflow queries, evidence-bearing research, and bounded import/export over a user-chosen file or destination. A policy rule names the read-only tools a procedure stage registers; tools that declare themselves concurrency-safe may run in parallel ([ADR 0095 §4](../adr/0095-make-procedures-the-central-object-govern-concurrent-execution-and-use-dsh-as-the-complex-task-harness.md#4-dsh-is-the-harness-for-complex-tasks)). A bounded dynamic stage uses the same registered tools and chooses only the order and target of its reads ([below](#bounded-dynamic-stages)). Harness never invokes a platform file dialog or filesystem operation directly; Electron main projects native interaction and the AI7 service retains the capability, authority, and outcome boundary.
 
 Every call is enforced twice:
 
@@ -106,6 +106,16 @@ The facade is decisive. A forged tool name, direct internal call, stale binding,
 Every capability call has one `invocationId` visible at the boundary. The DSH tool call waits until AI7 calls `reportCapabilityOutcome`; the boundary never manufactures success from a raw implementation return. AI7 persists the authoritative classification first, then returns only the bounded result the model needs. If the outcome is uncertain, `ambiguous` is returned and automatic retry/fallback stops.
 
 The model-visible Editorial Capability Profile exposes no generic shell, process runner, roaming filesystem, arbitrary network, artifact marketplace/install/update tool, version-control/review tool, or developer-mode escalation. This is achieved first by core package selection — the excluded tool packages are absent from the dependency graph, not merely unwired — and then by composition, the tool registry, and the facade. The human AI7 product UI may browse, acquire, validate, enable, update, disable, remove, or roll back native DSH artifacts through the separately governed artifact lifecycle, but the model cannot invoke those controls or turn them into Run authority. The Developer Capability Profile does not ship, and there is no self-service escalation between profiles.
+
+### Bounded dynamic stages
+
+[ADR 0113 §2](../adr/0113-review-before-delivery.md#2-two-tracks-inside-one-procedure-run) admits this form for the full-review read-through. It is accepted design and not yet implemented. The stage is one more use of the existing loop, behind the same boundary:
+
+- **Inputs.** Goal, pinned manuscript revision, primary scope plus any supplementary passages, tool whitelist, output contract, and limits on turns, text read back, spend and reads without new evidence. All are frozen with the launch snapshot.
+- **Each turn.** AI7 checks the remaining limits and scope, reserves the request, gates the final payload and records the result. Tool turns, continuations, retries and sub-agents count in the same limits.
+- **Outputs.** Reading-ledger entries and judgement candidates with exact anchors. AI7 fetches every anchor again before saving it. Model text claiming that something was read or verified proves nothing.
+- **Stops.** Goal met, no new evidence, repeated call, limit reached, missing authority, cancelled, or unknown send. AI7 records the reason. Only the first can settle the stage's coverage obligations.
+- **Separation.** Existing bounded synthesis keeps its own contract, without manuscript text or local tools.
 
 ## Effect seam
 
@@ -128,7 +138,7 @@ Local export preserves that order across a native OS seam. After the platform sa
 
 ## Provider and credential seam
 
-Task Intents, native DSH artifacts, DSH Analysis Contracts, and AI7 services declare Model Roles, not provider names. Provider Preflight resolves those roles before Run Authorization and freezes:
+Task Intents, native DSH artifacts, DSH Analysis Contracts, and AI7 services declare Model Roles, not provider names. The role names in force are those of [ADR 0107](../adr/0107-rename-fast-interaction-to-underlying-flash-role-and-unify-low-level-model-services.md): the read-through and its judgements use Foreground Pro, and a role name never authorizes a change of recipient. Provider Preflight resolves those roles before Run Authorization and freezes:
 
 - exact provider/model bindings and compatibility requirements;
 - the Approved Fallback Chain;
