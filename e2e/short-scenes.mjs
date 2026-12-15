@@ -105,8 +105,10 @@ const editorReady = `document.querySelector('[data-screen="editor"] .editor-shel
   document.querySelector('${paragraph}') && ${confirmed}`;
 
 async function importBook(page, trace, pick) {
-  const { step, layer } = trace;
+  const { step, layer, at } = trace;
+  at('library');
   await waitShort(page, SIDEBAR_LIBRARY_READY, 'launch');
+  at('landing');
   if (layer === 'probe-occluded') {
     const { x, y } = await reachShort(page, landing);
     // Test surface only. Cover a previously reachable control, without
@@ -123,9 +125,11 @@ async function importBook(page, trace, pick) {
   if (layer === 'probe-occluded') throw new ShortFailure('probe-missed');
   step('interactive');
   if (pick) await pick();
+  at('selectedBook');
   await waitShort(page, `document.querySelector('#import-book option:checked')?.dataset.importTargetChoice === 'new-book'
     && document.querySelector('#book-title')?.value === 'sample1'`, 'import');
   if (pick) step('native-picker');
+  at();
   const relation = 'input[data-import-relationship="first-manuscript"]';
   await pressShort(page, relation);
   await waitShort(page, `document.querySelector('${relation}')?.checked === true`, 'import');
@@ -157,19 +161,29 @@ async function key(page, key, code, windowsVirtualKeyCode, modifiers = 0) {
   requireShort(await page.evaluate("window.__shortKeys.join() === 'keydown,keyup'"), 'untrusted');
 }
 
-async function compose(page, step) {
+export async function compose(page, { step, at }) {
+  at('menuPress');
   await pressShort(page, '[data-editor-input-mode-toggle]');
+  at('menuOpen');
   await waitShort(page, 'document.querySelector(".edit-method-menu[open]")', 'compose');
+  at('directPress');
   await pressShort(page, '[data-edit-method="direct"]');
+  at('directMode');
   await waitShort(page, `document.querySelector('${editor}')?.dataset.inputMode === 'direct-edit'`, 'compose');
+  at('paragraph');
   await pressShort(page, paragraph);
+  at('caret');
   const focused = `document.hasFocus() && document.activeElement === document.querySelector('${editor}')
     && document.querySelector('${paragraph}').contains(getSelection()?.anchorNode) && getSelection().isCollapsed`;
   requireShort(await page.evaluate(focused), 'focus');
+  at('home');
   await key(page, 'Home', 'Home', 36);
+  at('homeCaret');
   requireShort(await page.evaluate(focused), 'focus');
+  at('journalBefore');
   const before = await page.evaluate(MANUSCRIPT_JOURNAL_SEQUENCE);
   requireShort(Number.isSafeInteger(before) && before >= 0, 'saved');
+  at('observeIME');
   await page.evaluate(`(() => {
     const editor = document.querySelector('${editor}');
     window.__shortIME = [];
@@ -177,16 +191,23 @@ async function compose(page, step) {
       if (event.isTrusted && document.activeElement === editor && document.hasFocus()) window.__shortIME.push(type);
     }, { once: true, capture: true });
   })()`);
+  at('beginIME');
   await page.send('Input.imeSetComposition', { text: token, selectionStart: token.length, selectionEnd: token.length });
+  at('startedIME');
   requireShort(await page.evaluate(`document.hasFocus() && document.activeElement === document.querySelector('${editor}')
     && document.activeElement.dataset.composing === 'true' && window.__shortIME.join() === 'compositionstart'
     && ${MANUSCRIPT_JOURNAL_SEQUENCE} === ${before}`), 'compose');
+  at('insert');
   await page.send('Input.insertText', { text: token });
+  at('endedIME');
   await waitShort(page, `window.__shortIME.join() === 'compositionstart,compositionend'
     && document.querySelector('${editor}')?.dataset.composing === 'false'`, 'compose');
   step('compose');
+  at('saveKey');
   await key(page, 's', 'KeyS', 83, 2);
+  at('confirmed');
   await waitShort(page, `${confirmed} && ${MANUSCRIPT_JOURNAL_SEQUENCE} === ${before + 1}`, 'saved');
+  at('book');
   const book = await page.evaluate(`document.querySelector('.editor-shell').dataset.bookId`);
   requireShort(typeof book === 'string' && book.length > 0, 'saved');
   step('saved');
@@ -243,7 +264,7 @@ export async function performShort(trace) {
     let current = await launch();
     step('launch');
     await importBook(current.page, trace, current.pick);
-    const saved = await compose(current.page, step);
+    const saved = await compose(current.page, trace);
     if (layer === 'pr-smoke' || layer === 'short-review') {
       await reviewLocal(current.page, trace);
     } else {

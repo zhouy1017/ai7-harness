@@ -21,6 +21,29 @@ const reasons = new Set([
   'visible', 'locate', 'return', 'exit', 'interrupt', 'not-recovered', 'probe-missed',
 ]);
 
+// #1848 owns the closed diagnostic table. These identify where a refusal
+// occurred, never additional actions or evidence that a probe succeeded.
+const points = Object.freeze({
+  ready: 1, singlePage: 2, attach: 3, productReady: 4, measure: 5, dimensions: 6,
+  library: 7, landing: 8, selectedBook: 9,
+  menuPress: 10, menuOpen: 11, directPress: 12, directMode: 13, paragraph: 14, caret: 15,
+  home: 16, homeCaret: 17, journalBefore: 18, observeIME: 19, beginIME: 20, startedIME: 21,
+  insert: 22, endedIME: 23, saveKey: 24, confirmed: 25, book: 26,
+  pickerDenied: 30, pickerFailed: 31, pickerKilled: 32,
+  // Only these exits from short-picker.ps1 carry a script position.
+  nativeLoad: 33, nativeFocus: 34, nativeProcess: 35, nativeField: 36, nativeDialog: 37,
+  nativeType: 38, nativeRecheck: 39, nativeValue: 40, nativeEnter: 41,
+  nativeInspect: 42, nativeFileName: 43,
+});
+
+const undetailed = new Set(['unexpected', 'sequence', 'incomplete', 'cleanup', 'cancelled', 'probe-missed', 'occluded', 'not-recovered']);
+
+export function pickerPoint({ code, killed }) {
+  if (killed) return 'pickerKilled';
+  if (code === 'EACCES' || code === 'EPERM') return 'pickerDenied';
+  return Object.keys(points).find(key => key.startsWith('native') && points[key] === code) ?? 'pickerFailed';
+}
+
 export class ShortFailure extends Error {
   constructor(reason) { super(reasons.has(reason) ? reason : 'unexpected'); }
 }
@@ -56,28 +79,35 @@ export async function runShort(layer, size, perform, write = console.log) {
   let measured = 'unknown';
   let measuredWindows = 0;
   let completed = 0;
+  let point;
+  const at = name => { point = typeof name === 'string' && Object.hasOwn(points, name) ? points[name] : undefined; };
   const plan = plans[layer];
   write(planLine(layer, size));
   const viewport = (width, height) => {
+    at('measure');
     requireShort([width, height].every(n => Number.isInteger(n) && n > 0 && n <= 16384), 'viewport');
     measured = `${width}x${height}`;
+    at('dimensions');
     requireShort(measured === E2E_WINDOW_BASELINES[size].viewport, 'viewport');
     measuredWindows++;
+    point = undefined;
   };
   const step = action => {
     requireShort(completed < plan.length && action === plan[completed], 'sequence');
     if (action === 'launch' || action === 'relaunch') requireShort(measuredWindows === (action === 'launch' ? 1 : 2), 'viewport');
     write(stepLine(layer, action));
     completed++;
+    point = undefined;
   };
   let result = 'pass/complete';
   try {
-    await perform({ layer, size, viewport, step });
+    await perform({ layer, size, viewport, step, at });
     requireShort(!negative(layer), 'probe-missed');
     requireShort(completed === plan.length && measuredWindows === (plan.includes('relaunch') ? 2 : 1), 'incomplete');
   } catch (error) {
     const reason = error instanceof ShortFailure && reasons.has(error.message) ? error.message : 'unexpected';
-    result = `fail/${reason}`;
+    const detail = point && !undetailed.has(reason);
+    result = `fail/${reason}` + (detail ? `-d${String(point).padStart(2, '0')}` : '');
   }
   if (completed < plan.length) write(`SHORT_SKIP/${layer}/not-completed/${plan.length - completed}`);
   write(`SHORT_TIME/${layer}/${Math.round(performance.now() - start)}`);

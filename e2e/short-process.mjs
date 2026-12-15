@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { awaitWithinDeadline } from './controller.mjs';
 import { waitShort } from './short-input.mjs';
 import { CLOSE_STEPS } from './readiness-trace.mjs';
-import { requireShort, ShortFailure } from './short-controller.mjs';
+import { pickerPoint, requireShort, ShortFailure } from './short-controller.mjs';
 
 const bounded = (operation, ms = 30_000) =>
   awaitWithinDeadline(operation, Date.now() + ms, { timeoutError: new ShortFailure('timeout') });
@@ -68,11 +68,14 @@ export function connectProduct(child) {
   };
 
   return {
-    async ready() {
+    async ready(at = () => {}) {
+      at('ready');
       requireShort(await bounded(ready.promise, 90_000), 'disconnect');
+      at('singlePage');
       const { targetInfos } = await command('Target.getTargets');
       const pages = targetInfos.filter(item => item.type === 'page');
       requireShort(pages.length === 1, 'launch');
+      at('attach');
       const { sessionId } = await command('Target.attachToTarget', { targetId: pages[0].targetId, flatten: true });
       requireShort(sessionId, 'launch');
       const send = (method, params) => command(method, params, sessionId);
@@ -120,15 +123,18 @@ async function admittedSample(root) {
   return sample;
 }
 
-async function pickNative(root, pid, env) {
+async function pickNative(root, pid, env, at) {
   try {
     await promisify(execFile)(join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
       ['-NoProfile', '-NonInteractive', '-File', join(root, 'e2e', 'short-picker.ps1'), String(pid), '选择要导入的稿件文件'],
       { env, windowsHide: true, timeout: 30_000, maxBuffer: 1024 });
-  } catch { throw new ShortFailure('picker'); }
+  } catch (error) {
+    at(pickerPoint(error));
+    throw new ShortFailure('picker');
+  }
 }
 
-export async function withProduct({ layer, size, viewport }, scenario) {
+export async function withProduct({ layer, size, viewport, at }, scenario) {
   requireShort(process.platform === 'win32' && isAbsolute(process.env.SystemRoot ?? ''), 'launch');
   const root = await realpath(fileURLToPath(new URL('..', import.meta.url)));
   const temp = await realpath(tmpdir());
@@ -173,10 +179,12 @@ export async function withProduct({ layer, size, viewport }, scenario) {
       if (review) args.push('--j05-picker-path', sample);
       const child = spawn(executable, args, { env, stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'] });
       product = connectProduct(child);
-      const page = await product.ready();
+      const page = await product.ready(at);
+      at('productReady');
       await waitShort(page, 'document.documentElement.dataset.ai7ProductReady === "true"', 'launch');
+      at('measure');
       viewport(...await page.evaluate('[innerWidth, innerHeight]'));
-      return { process: product, page, pick: review ? null : () => pickNative(root, child.pid, env) };
+      return { process: product, page, pick: review ? null : () => pickNative(root, child.pid, env, at) };
     });
   } finally {
     try {
