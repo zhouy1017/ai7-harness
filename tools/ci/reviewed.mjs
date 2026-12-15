@@ -7,7 +7,11 @@ import { readChanges } from '../l1-diff.mjs';
 const pin = 'tools/ci/reviewed-batch.json';
 const valid = value => /^[0-9a-f]{40}$/u.test(value);
 const test = /^tests\/(unit|service)\/[\w/-]+\.test\.ts$/u;
-const reviewedBuildInputs = ['pnpm-workspace.yaml', 'tools/build.mjs'];
+const reviewedModels = [
+  'tests/fixtures/model/sample1-review-cross-chapter-authored.json',
+  'tests/fixtures/model/sample1-review-cross-chapter-controls.json',
+];
+const reviewedInputs = ['pnpm-workspace.yaml', 'tools/build.mjs', ...reviewedModels];
 const admitted = /^(?:tools\/(?:ci\/.+|l1[\w-]*\.mjs)|\.github\/workflows\/e2e(?:-[\w-]+)?\.yml|e2e\/.+|tests\/(?:support|service|unit)\/.+|(?:package|tsconfig)\.json|pnpm-lock\.yaml|THIRD_PARTY_NOTICES\.md|vitest\.config\.ts)$/u;
 
 function git(root, ...args) {
@@ -27,11 +31,17 @@ export function reviewedPlan(root, control, base, head, pr, extra) {
   const authored = readChanges({ cwd: root, base, head: control });
   const target = readChanges({ cwd: root, base, head });
   if (authored.mergeBase !== base || target.mergeBase !== base ||
-      !authored.paths.every(path => admitted.test(path) || reviewedBuildInputs.includes(path))) throw new Error('dependent-control');
+      !authored.paths.every(path => admitted.test(path) || reviewedInputs.includes(path))) throw new Error('dependent-control');
   if (!/^export const PR_GATE_ACTIVE = false;$/mu.test(
     git(root, 'show', base + ':tools/ci/release-authority.mjs'))) throw new Error('manual-retired');
+  // Bind regular Git objects without opening model content. Matching deletions are not evidence.
+  const models = git(root, 'ls-tree', '-z', head, '--', ...reviewedModels).split('\0');
+  if (!reviewedModels.every(path => models.some(entry => entry.startsWith('100644 blob ') && entry.endsWith('\t' + path))) ||
+      target.paths.some(path => path.startsWith('tests/fixtures/model/') && !reviewedModels.includes(path))) {
+    throw new Error('invalid-review');
+  }
   // Only the separate, reviewed copy can introduce new deps or revised observation code.
-  git(root, 'diff', '--quiet', control, head, '--', 'e2e/', 'package.json', 'pnpm-lock.yaml', ...reviewedBuildInputs,
+  git(root, 'diff', '--quiet', control, head, '--', 'e2e/', 'package.json', 'pnpm-lock.yaml', ...reviewedInputs,
     'THIRD_PARTY_NOTICES.md', 'tools/l1*.mjs', 'tools/ci/fast-contracts.mjs', 'vitest.config.ts');
   const tests = [...new Set([...extra, ...target.paths.filter(path => test.test(path))])].sort();
   if (!['unit', 'service'].every(layer => tests.some(file => file.startsWith('tests/' + layer + '/')))) {
