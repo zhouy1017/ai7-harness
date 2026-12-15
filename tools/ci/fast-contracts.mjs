@@ -265,6 +265,28 @@ export async function contractResult(plan, runs) {
     skipped: actual.reduce((sum, row) => sum + row.skipped, 0) };
 }
 
+// Resolve locations against the exact test file, never a worker's output or file name.
+// No report, an early exit or an unlocated failure still has its original position.
+export function failedChecks(members, rows, source) {
+  const positions = [], failedSites = [];
+  for (const [i, file] of members.entries()) {
+    const row = rows.find(entry => entry.file === file);
+    if (row?.state === 'passed') continue;
+    const position = i + 1;
+    positions.push(position);
+    if (row?.state === 'failed' && Array.isArray(row.failedSites) && failedSites.length < 10) {
+      const lines = source(file).split('\n');
+      for (const line of new Set(row.failedSites)) {
+        if (Number.isSafeInteger(line) && line > 0 && line <= lines.length &&
+            /^\s*(?:it|test)\s*[.(<]/u.test(lines[line - 1])) failedSites.push({ position, line });
+        if (failedSites.length === 10) break;
+      }
+    }
+    if (positions.length === 10) break;
+  }
+  return { positions, failedSites };
+}
+
 function checkControl(control, cwd) {
   // An isolated test copy lacks its own checkout. Never let Git discover an enclosing repository.
   if (cwd === controlRoot || !existsSync(join(controlRoot, '.git')) ||
@@ -322,9 +344,9 @@ export async function runFastContracts(args, cwd = process.cwd()) {
           prior.exit ||= run.exit;
         } else runs.push(run);
         if (!run.complete || run.exit !== 0) {
-          const positions = members.flatMap((file, i) =>
-            run.files.some(row => row.file === file && row.state === 'passed') ? [] : [i + 1]);
-          return { ...result, outcome: 'step-failed', stage, positions: positions.slice(0, 10) };
+          const diagnosis = failedChecks(members, run.files,
+            file => readBlob(join(cwd, file), files.get(file)).toString('utf8'));
+          return { ...result, outcome: 'step-failed', stage, ...diagnosis };
         }
       }
     }
