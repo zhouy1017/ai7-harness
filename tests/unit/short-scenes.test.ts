@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { realpath } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import { PassThrough } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
 import { runInNewContext } from 'node:vm';
@@ -125,29 +125,69 @@ it.each([['focus', 'focus'], ['cover', 'occluded'], ['outside', 'outside'], ['cl
   if (fault === 'blocked') expect(page.events).toContain('mouseWheel');
 });
 
-const { connectProduct, pickNative } = await import(new URL('../../e2e/short-process.mjs', import.meta.url).href);
+const { connectProduct, guestPickerPolicy, pickNative } = await import(new URL('../../e2e/short-process.mjs', import.meta.url).href);
 const checkout = await realpath(new URL('../..', import.meta.url));
 
-function desktop(outcome: string) {
+function desktop(outcome: string, closeCommands: unknown[] = [], trace: unknown[] = []) {
   const stdout = new PassThrough(), stderr = new PassThrough();
   const commands = new PassThrough(), replies = new PassThrough();
   const child = Object.assign(new EventEmitter(), {
     pid: 123, stdout, stderr, stdio: [null, stdout, stderr, commands, replies],
     kill: () => { child.emit('close', null, 'SIGKILL'); return true; },
   });
+  let attached = false;
   commands.on('data', (chunk: Buffer) => {
-    const { id, method } = JSON.parse(chunk.toString().slice(0, -1));
+    const { id, method, params, sessionId } = JSON.parse(chunk.toString().slice(0, -1));
+    trace.push({ method, params, sessionId });
     if (outcome === 'disconnect') { child.emit('close', 0, null); return; }
-    const result = method === 'Target.getTargets' ? { targetInfos: outcome === 'ambiguous' ? [{ type: 'page' }, { type: 'page' }] : [{ type: 'page', targetId: 'page' }] }
-      : method === 'Target.attachToTarget' ? { sessionId: outcome === 'unattached' ? null : 'one' } : { result: { value: true } };
-    replies.write(JSON.stringify({ id, result }) + '\0');
-    if (method === 'Browser.close') {
+    if (method === 'Target.getTargets') {
+      const page = { type: 'page', targetId: outcome === 'no-id' ? '' : 'managed', attached };
+      const targetInfos = [{ type: 'worker', targetId: 'other', attached: false }];
+      if (outcome === 'ambiguous' || (attached && outcome === 'early-extra')) targetInfos.push({ ...page, targetId: 'extra' });
+      if (attached && outcome === 'early-swap') page.targetId = 'different';
+      if (attached && outcome === 'early-detach') page.attached = false;
+      if (!attached || outcome !== 'early-missing') targetInfos.push(page);
+      if (attached && outcome === 'early-race') stderr.write('AI7_CLOSE/before-quit\n');
+      if (attached && outcome === 'early-disconnect') { child.emit('close', 0, null); return; }
+      replies.write(JSON.stringify({ id, result: { targetInfos } }) + '\0');
+      return;
+    }
+    if (method !== 'Target.closeTarget') {
+      const result = method === 'Target.attachToTarget' ? { sessionId: outcome === 'unattached' ? null : 'one' } : { result: { value: true } };
+      replies.write(JSON.stringify({ id, sessionId, result }) + '\0');
+      if (method === 'Target.attachToTarget') {
+        attached = true;
+        if (outcome === 'early-close') child.emit('close', 0, null);
+        if (outcome === 'early-exit') Object.assign(child, { exitCode: 0 });
+        if (outcome === 'early-marker') stderr.write('AI7_CLOSE/service-exited\n');
+      }
+      return;
+    }
+    closeCommands.push({ params, sessionId });
+    if (outcome === 'command-error') replies.write(JSON.stringify({ id, error: { message: 'arbitrary' } }) + '\0');
+    else if (outcome !== 'no-reply') {
+      const success = outcome === 'no-success' ? undefined : outcome === 'string-success' ? 'true' : outcome !== 'denied';
+      replies.write(JSON.stringify({ id, sessionId: outcome === 'wrong-session' ? 'one' : undefined, result: { success } }) + '\0');
+    }
+    const finish = () => {
       if (outcome !== 'missing') for (const step of ['before-quit', 'close-risk-allowed', 'stop-entry', 'service-stop-entry',
         'service-shutdown-request', 'service-shutdown-answer', 'service-input-ended', 'service-exited', 'service-stop-complete',
-        'stop-complete', 'app-quit', 'quit-ready', 'will-quit']) stderr.write('AI7_CLOSE/' + step + '\n');
+        'stop-complete', 'app-quit', 'quit-ready', 'will-quit']) {
+        if (outcome === 'missing-' + step) {
+          stdout.write('AI7_CLOSE/' + step + '\n');
+          stderr.write('AI7_CLOSE/' + step + '/arbitrary\n');
+        } else stderr.write('AI7_CLOSE/' + step + '\n');
+      }
       if (outcome === 'forced') stderr.write('AI7_CLOSE/service-force\n');
-      child.emit('close', outcome === 'nonzero' ? 1 : 0, null);
-    }
+      if (outcome.startsWith('failure-')) stderr.write('AI7_CLOSE/' + outcome.slice(8) + '\n');
+      if (outcome === 'stop-timeout') stderr.write('AI7_CLOSE/service-force\nAI7_CLOSE/service-stop-timeout\nAI7_CLOSE/app-exit\n');
+      child.emit('close', outcome === 'nonzero' || outcome === 'stop-timeout' ? 1 : 0, outcome === 'signal' ? 'SIGTERM' : null);
+    };
+    if (outcome === 'drain') {
+      replies.end();
+      child.emit('exit', 0, null);
+      setImmediate(finish);
+    } else finish();
   });
   const product = connectProduct(child);
   if (outcome === 'early') child.emit('close', 1, null);
@@ -165,8 +205,285 @@ it('needs acknowledged service shutdown and the original process exit, even afte
   await expect(desktop('disconnect').ready()).rejects.toThrow('disconnect');
 });
 
+it('waits for the original child and its stderr after the browser pipe ends', async () => {
+  const commands: unknown[] = [];
+  const trace: unknown[] = [];
+  const product = desktop('drain', commands, trace);
+  await product.ready();
+  const lines: string[] = [];
+  const status = await runShort('pr-smoke', '1440x900', async ({ viewport, step, at }: Trace) => {
+    viewport(1424, 861);
+    for (const action of smoke.slice(0, -1)) step(action);
+    await product.close(at);
+    step('exit');
+  }, (line: string) => lines.push(line));
+  expect(trace).toStrictEqual([
+    { method: 'Target.getTargets', params: {}, sessionId: undefined },
+    { method: 'Target.attachToTarget', params: { targetId: 'managed', flatten: true }, sessionId: undefined },
+    { method: 'Target.getTargets', params: {}, sessionId: undefined },
+    { method: 'Target.closeTarget', params: { targetId: 'managed' }, sessionId: undefined },
+  ]);
+  expect(commands).toHaveLength(1);
+  expect(acceptsShort('pr-smoke', '1440x900', { status, lines })).toBe(true);
+});
 
-const { localAuthority, locatedMark, finishEdit, compose } = await import(new URL('../../e2e/short-scenes.mjs', import.meta.url).href);
+it.each([
+  ['early-close', 'disconnect-d44'], ['early-exit', 'disconnect-d44'], ['early-marker', 'disconnect-d44'],
+  ['early-missing', 'disconnect-d44'], ['early-swap', 'disconnect-d44'], ['early-extra', 'disconnect-d44'],
+  ['early-detach', 'disconnect-d44'], ['early-race', 'disconnect-d44'], ['early-disconnect', 'disconnect-d44'],
+  ['no-success', 'exit-d45'], ['denied', 'exit-d45'], ['string-success', 'exit-d45'], ['wrong-session', 'input-d45'],
+  ['no-reply', 'disconnect-d45'], ['command-error', 'input-d45'], ['nonzero', 'exit-d46'], ['signal', 'exit-d46'],
+  ['missing-service-shutdown-answer', 'exit-d47'], ['missing-service-exited', 'exit-d48'],
+  ['missing-service-stop-complete', 'exit-d49'], ['missing-stop-complete', 'exit-d50'], ['missing-will-quit', 'exit-d51'],
+  ['failure-service-shutdown-failed', 'exit-d52'], ['failure-service-faulted', 'exit-d53'], ['forced', 'exit-d54'],
+  ['stop-timeout', 'exit-d55'], ['failure-app-exit', 'exit-d56'], ['failure-close-risk-blocked', 'exit-d57'],
+  ['failure-service-already-stopped', 'exit-d58'],
+] as const)('keeps a failed original close out of the review receipt (%s)', async (outcome, expected) => {
+  const commands: unknown[] = [];
+  const product = desktop(outcome, commands);
+  await product.ready();
+  const lines = await refused(async ({ viewport, step, at }) => {
+    viewport(1424, 861);
+    for (const action of [...smoke.slice(0, 4), 'history', 'resume', 'commission', ...smoke.slice(4, -1), 'return']) step(action);
+    await product.close(at);
+    step('exit');
+  }, '1424x861/fail/' + expected, 'short-review');
+  expect(commands).toHaveLength(outcome.startsWith('early-') ? 0 : 1);
+  expect(lines.at(-3)).toBe('SHORT_SKIP/short-review/not-completed/1');
+});
+
+const { localAuthority, locatedMark, finishEdit, recoverJournal, compose, importSample, inspectCommission, openLocalSheet, previewLocal, startLocal } =
+  await import(new URL('../../e2e/short-scenes.mjs', import.meta.url).href);
+const { SIDEBAR, IMPORT_LANDING, SAME_START, importHistory } =
+  await import(new URL('../../e2e/short-navigation.mjs', import.meta.url).href);
+
+it('stops before release on a lost authorization, a second down or a synthetic extra click', async () => {
+  for (const fault of ['authority', 'double', 'script']) {
+    const page = surface();
+    const send = page.send;
+    page.send = (method, event) => {
+      send(method, event);
+      if (event.type !== 'mousePressed') return;
+      const type = fault === 'double' ? 'mousedown' : 'click';
+      if (fault === 'authority') Object.assign(page.context.window, { denied: true });
+      else page.listeners.get(type)?.({ type, target: page.target, button: 0, isTrusted: fault === 'double' });
+    };
+    await expect(pressShort(page, 'button', '!window.denied')).rejects.toThrow(fault === 'authority' ? 'authorize' : 'untrusted');
+    expect(page.events).toEqual(['mouseMoved', 'mousePressed']);
+  }
+});
+
+// Drive the real group/link and history actions through the same CDP surface.
+// An already expanded group must not be toggled and a wrong panel cannot be used.
+function controlsSurface() {
+  const page = surface();
+  const presses: string[] = [];
+  let hovered = '';
+  const control = (textContent: string) => ({
+    ...page.target, textContent, disabled: false, closest: () => null, querySelector: () => ({ textContent }), getAttribute: () => null,
+    matches(selector: string) {
+      const match = page.target.matches(selector);
+      if (match) hovered = textContent;
+      return match;
+    },
+  });
+  const send = page.send;
+  page.send = (method, event) => {
+    send(method, event);
+    if (event.type === 'mouseReleased') presses.push(hovered);
+  };
+  return { page, control, presses };
+}
+
+it.each(['collapsed', 'expanded', 'other-panel', 'wrong-book'])('visits the imported Book through its own group (%s)', async fault => {
+  const { page, control, presses } = controlsSurface();
+  const header = { ...control('书本档案'), getAttribute: (key: string) => key === 'aria-controls' ? 'archive'
+    : key === 'aria-expanded' ? String(fault === 'expanded' || presses.includes('书本档案')) : null };
+  const link = control('工作概览'), summary = control('导入记录'), record = control('稿件导入记录');
+  const history = { get open() { return presses.includes('导入记录'); }, closest: () => ({ dataset: { bookId: fault === 'wrong-book' ? 'other' : 'one' } }) };
+  Object.assign(page.context.window, { __importStart: { book: 'one' } });
+  Object.assign(page.context.document, {
+    documentElement: { dataset: {} }, querySelectorAll: () => [header],
+    getElementById: () => ({ contains: (node: unknown) => node === link && fault !== 'other-panel' }),
+    querySelector: (selector: string) => {
+      if (selector.includes('data-nav-group="records"')) return header;
+      if (selector === SIDEBAR.section('overview')) return link;
+      if (selector.endsWith('summary')) return summary;
+      if (selector.endsWith('history')) return history;
+      return history.open && (!selector.endsWith('h3') || presses.includes('稿件导入记录')) ? record : null;
+    },
+  });
+  let now = 0;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now += 30_001);
+  try {
+    const visit = importHistory(page, { detail: true });
+    if (fault === 'other-panel' || fault === 'wrong-book') await expect(visit).rejects.toThrow(fault === 'other-panel' ? 'navigation' : 'history');
+    else await visit;
+  } finally { clock.mockRestore(); }
+  expect(presses).toEqual(fault === 'other-panel' ? ['书本档案'] : fault === 'wrong-book' ? ['书本档案', '工作概览']
+    : [...(fault === 'expanded' ? [] : ['书本档案']), '工作概览', '导入记录', '稿件导入记录']);
+});
+
+function editorSurface() {
+  const { page, control, presses } = controlsSurface();
+  const first = { ...control(''), dataset: { blockId: 'first' } };
+  const position = control('第 1 段'), notice = control('稿件已导入');
+  const rail = { dataset: { windowPosition: '0' } };
+  const pane = { ...control(''), querySelector: () => first };
+  const root = { dataset: { bookId: 'one' }, querySelector: (selector: string) =>
+    selector === '.editor-position' ? position : selector === '#manuscript-position' ? rail
+      : selector.includes('data-import-commit-id') ? notice : selector === '.editor-window' ? pane : null };
+  const panel = { get hidden() { return presses.length !== 1; } };
+  const lead = { ...control('全面审阅'), getAttribute: (key: string) => key === 'aria-expanded' ? String(!panel.hidden) : null };
+  const close = control('关闭工作台'), line = control('简报'), title = control('全面审阅');
+  const sheet = { ...control(''), checkVisibility: () => !panel.hidden };
+  const start = { ...control('开始全面审阅'), disabled: true };
+  const document = Object.assign(page.context.document, {
+    get activeElement() { return lead; },
+    querySelectorAll: () => [lead],
+    querySelector: (selector: string) => {
+      if (selector.includes('editor-shell')) return root;
+      if (selector.endsWith('aside#manuscript-workbench')) return panel;
+      if (selector.includes('workbench-close')) return selector.includes('.workbench-tabs > button') ? close : null;
+      if (selector.includes('workbench-title')) return title;
+      if (selector.includes('commission-action')) return start;
+      if (selector.includes('workbench-surface')) return presses.length > 0 ? sheet : null;
+      return selector.includes('lead-line') ? line : lead;
+    },
+  });
+  return { page, control, presses, first, position, notice, rail, root, document, line, panel, title };
+}
+
+it.each([
+  ['default', null, ['导入']], ['choose', null, ['作为首份稿件导入', '导入']],
+  ['relation', 'import-d84', ['作为首份稿件导入']], ['covered', 'occluded-d85', []], ['wrong-book', 'authorize-d85', []],
+  ['degraded', 'import-d86', ['导入']], ['clipped', 'import-d87', ['导入']],
+] as const)(
+  'imports the clean sample once through the primary action (%s)', async (fault, reason, expected) => {
+    const { page, control, presses, document, first, notice } = editorSurface();
+    const relation = { ...control('作为首份稿件导入'), get checked() {
+      return fault !== 'relation' && (fault !== 'choose' || presses.includes('作为首份稿件导入'));
+    } };
+    const commit = control('导入');
+    if (fault === 'covered') commit.contains = () => false;
+    if (fault === 'clipped') first.getBoundingClientRect = () => ({ ...page.target.getBoundingClientRect(), top: 115, bottom: 145 });
+    const receipt = { querySelector: (selector: string) => selector.includes('strong') ? notice
+      : selector.includes('initial-import-record') ? control(fault === 'degraded' ? '检查导入记录' : '查看导入记录') : null };
+    const query = document.querySelector;
+    Object.assign(document, { querySelector: (selector: string) => {
+      if (selector === '#import-book option:checked') return { dataset: { importTargetChoice: fault === 'wrong-book' ? 'existing-book' : 'new-book' } };
+      if (selector.endsWith('#book-title')) return { value: 'sample1' };
+      if (selector.includes('data-import-relationship')) return relation;
+      if (selector === '[data-screen="title"] .import-page-actions .button-row > button.primary') return commit;
+      if (selector.endsWith('[data-import-commit-id]')) return presses.includes('导入') ? receipt : null;
+      if (selector.includes('editor-shell')) return query(selector);
+      return null;
+    } });
+    let now = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now += 180_001);
+    try {
+      if (reason === null) {
+        await importSample(page, () => {});
+        expect(page.evaluate(SAME_START)).toBe(true);
+      } else {
+        const lines = await refused(async ({ viewport, step, at }) => {
+          viewport(1424, 861); step('launch'); step('interactive');
+          await importSample(page, at);
+        }, '1424x861/fail/' + reason, 'short-review');
+        expect(lines.at(-3)).toBe('SHORT_SKIP/short-review/not-completed/15');
+      }
+      expect(presses).toEqual(expected);
+    } finally { clock.mockRestore(); }
+  });
+
+it('pins the visible start, refuses a different book, position or block and accepts a restored place', () => {
+  const { page, first, position, notice, rail, root } = editorSurface();
+  notice.textContent = '';
+  expect(page.evaluate(IMPORT_LANDING)).toBe(false);
+  notice.textContent = '稿件已导入';
+  rail.dataset.windowPosition = '300';
+  expect(page.evaluate(IMPORT_LANDING)).toBe(false);
+  rail.dataset.windowPosition = '0';
+  expect(page.evaluate(IMPORT_LANDING)).toBe(true);
+  root.dataset.bookId = 'other';
+  expect(page.evaluate(SAME_START)).toBe(false);
+  root.dataset.bookId = 'one';
+  position.textContent = '第 2 段';
+  expect(page.evaluate(SAME_START)).toBe(false);
+  position.textContent = '第 1 段';
+  first.dataset.blockId = 'other';
+  expect(page.evaluate(SAME_START)).toBe(false);
+  first.dataset.blockId = 'first';
+  first.checkVisibility = () => false;
+  expect(page.evaluate(SAME_START)).toBe(false);
+  first.checkVisibility = () => true;
+  expect(page.evaluate(SAME_START)).toBe(true);
+});
+
+it.each(['ok', 'duplicate', 'blank', 'title', 'stuck', 'focus'])('inspects the commission without authorizing a full review (%s)', async fault => {
+  const { page, presses, document, line, panel, title } = editorSurface();
+  expect(page.evaluate(IMPORT_LANDING)).toBe(true);
+  if (fault === 'duplicate') Object.assign(document, { querySelectorAll: () => [{}, {}] });
+  if (fault === 'blank') line.textContent = ' ';
+  if (fault === 'title') title.textContent = '审阅进度';
+  if (fault === 'stuck') Object.defineProperty(panel, 'hidden', { get: () => presses.length === 0 });
+  if (fault === 'focus') Object.assign(document, { activeElement: null });
+  let now = 0;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now += 30_001);
+  try {
+    if (fault === 'ok') await inspectCommission(page);
+    else await refused(async ({ at, viewport, step }) => {
+      viewport(1424, 861);
+      for (const action of [...smoke.slice(0, 4), 'history', 'resume']) step(action);
+      await inspectCommission(page, at);
+    }, '1424x861/fail/commission-d' + (['duplicate', 'blank'].includes(fault) ? 92 : fault === 'title' ? 93 : 94), 'short-review');
+  } finally { clock.mockRestore(); }
+  expect(presses).toEqual(['duplicate', 'blank'].includes(fault) ? [] : fault === 'title' ? ['全面审阅'] : ['全面审阅', '关闭工作台']);
+});
+
+it('opens more before pressing the local-only choice and stops at the sheet', async () => {
+  const { page, control, presses } = controlsSurface();
+  const summary = control('更多'), start = control('开始审阅');
+  const local = { ...control('本地文字检查'), checkVisibility: () => presses.includes('更多') };
+  Object.assign(page.context.document, { querySelector: (selector: string) =>
+    selector.endsWith('summary') ? summary : selector.includes('new-local-check') ? local
+      : selector.includes('start') ? start : { open: false } });
+  await openLocalSheet(page);
+  expect(presses).toEqual(['更多', '本地文字检查']);
+});
+
+it.each(['fresh', 'prior', 'repeat', 'changed'])('checks the local boundary at preview and start (%s)', async mode => {
+  const { page, control, presses } = controlsSurface();
+  const toggle = control('先看计划'), start = control('开始审阅'), send = control('只在本机读取，不发送任何内容。');
+  const sheet = {
+    querySelectorAll: () => [{ value: 'local-text-check' }],
+    querySelector: (selector: string) => selector.includes('scope') ? { value: 'whole' }
+      : selector.includes('consequence') ? send : selector.includes('start') ? start : { hidden: false },
+  };
+  Object.assign(page.context.document, { querySelector: (selector: string) => {
+    if (selector.includes('review-workspace-card')) return mode === 'fresh' ? {} : null;
+    if (selector.includes('review-sheet[open]')) return sheet;
+    if (selector.includes('estimate[open]')) return presses.length === 1 ? {} : null;
+    if (selector.includes('data-toast')) return presses.length === 1 ? { textContent: '已显示审阅估计。' } : null;
+    return selector.includes('start') ? start : selector.includes('consequence') ? send : toggle;
+  } });
+  const options = { repeat: mode === 'repeat' || mode === 'changed' };
+  if (mode === 'prior') {
+    await expect(previewLocal(page)).rejects.toThrow('authorize');
+    expect(presses).toEqual([]);
+    return;
+  }
+  await previewLocal(page, options);
+  expect(presses).toEqual(['先看计划', '先看计划']);
+  if (mode === 'changed') {
+    send.textContent = '';
+    await expect(startLocal(page, options)).rejects.toThrow('authorize');
+    expect(presses).toHaveLength(2);
+  } else {
+    await startLocal(page, options);
+    expect(presses).toEqual(['先看计划', '先看计划', '开始审阅']);
+  }
+});
 
 async function refused(perform: (trace: Trace) => Promise<void>, end: string, layer = 'pr-smoke') {
   const lines: string[] = [];
@@ -178,7 +495,7 @@ async function refused(perform: (trace: Trace) => Promise<void>, end: string, la
 }
 
 it('distinguishes readiness, single page identity, attachment and an unreadable viewport', async () => {
-  for (const [fault, reason] of [['early', 'disconnect-d01'], ['ambiguous', 'launch-d02'], ['unattached', 'launch-d03']] as const) {
+  for (const [fault, reason] of [['early', 'disconnect-d01'], ['ambiguous', 'launch-d02'], ['no-id', 'launch-d02'], ['unattached', 'launch-d03']] as const) {
     await refused(({ at }) => desktop(fault).ready(at), 'unknown/fail/' + reason);
   }
   await refused(async ({ viewport }) => viewport(NaN, 861), 'unknown/fail/viewport-d05');
@@ -188,9 +505,14 @@ it('keeps diagnostics closed, local to one action and absent from both expected 
   for (const [point, reason, expected] of [
     ['arbitrary', 'compose', 'compose'], ['constructor', 'compose', 'compose'], ['menuOpen', 'arbitrary', 'unexpected'],
     ['productReady', 'launch', 'launch-d04'], ['selectedBook', 'import', 'import-d09'], ['menuOpen', 'timeout', 'timeout-d11'],
+    ['editorOpen', 'open', 'open-d88'], ['overview', 'navigation', 'navigation-d89'],
+    ['historyRecord', 'history', 'history-d90'], ['resume', 'resume', 'resume-d91'],
     ['menuOpen', 'occluded', 'occluded'], ['menuOpen', 'not-recovered', 'not-recovered'],
   ] as const) {
     await refused(async ({ at }) => { at(point); throw new ShortFailure(reason); }, 'unknown/fail/' + expected);
+  }
+  for (const reason of ['occluded', 'unexpected']) {
+    await refused(async ({ at }) => { at('recoveryJournal'); throw new ShortFailure(reason); }, 'unknown/fail/' + reason + '-d64', 'probe-recovery');
   }
   await refused(async ({ viewport, step, at }) => {
     viewport(1424, 861);
@@ -198,6 +520,22 @@ it('keeps diagnostics closed, local to one action and absent from both expected 
     step('launch');
     throw new ShortFailure('focus');
   }, '1424x861/fail/focus');
+});
+
+it('limits RemoteSigned to the reviewed native picker on the background guest entry point', async () => {
+  const root = 'C:\\ai7\\harness';
+  const entry = root + '\\e2e\\run-short.mjs';
+  const script = await readFile(new URL('../../e2e/short-picker.ps1', import.meta.url));
+  for (const layer of ['short-edit', 'probe-interrupted', 'probe-recovery']) {
+    const args = [entry, layer];
+    expect(guestPickerPolicy(root, args, script)).toEqual(['-ExecutionPolicy', 'RemoteSigned']);
+    expect(() => guestPickerPolicy(root, args, Buffer.concat([script, Buffer.from(' ')]))).toThrow();
+    expect(guestPickerPolicy(root + '-other', args, script)).toEqual([]);
+    expect(guestPickerPolicy(root, [entry.replace('short.', 'short-ci.'), layer], script)).toEqual([]);
+    expect(guestPickerPolicy(root, [...args, 'extra'], script)).toEqual([]);
+  }
+  expect(guestPickerPolicy(root, [entry, 'short-review'], script)).toEqual([]);
+  expect(guestPickerPolicy(root, [entry, 'pr-smoke'], script)).toEqual([]);
 });
 
 it('separates picker launch, script entry, limits and admitted exits without forwarding child output', async () => {
@@ -209,6 +547,7 @@ it('separates picker launch, script entry, limits and admitted exits without for
     [true, '184805', { code: 1 }, 77], [true, '', { signal: 'SIGTERM' }, 78],
     [true, '184805arbitrary', { code: 35 }, 79], [true, '184805', { code: '35' }, 31],
     ...Array.from({ length: 11 }, (_, i) => [true, '184805', { code: i + 33 }, i + 33] as const),
+    ...[59, 60, 61, 62].map(code => [true, '184805', { code }, code] as const),
   ] as const) {
     const run = vi.fn((_path, _args, _options, done) => {
       if (!error) throw new Error('arbitrary');
@@ -431,7 +770,8 @@ it.each(['short-review', 'pr-smoke', 'short-edit'])('requires independent ordere
   let now = 0;
   const clock = vi.spyOn(Date, 'now').mockImplementation(() => now += 30_001);
   try {
-    const prefix = layer === 'short-edit' ? ['launch', 'interactive', 'native-picker', 'import', 'open'] : smoke.slice(0, 4);
+    const prefix = layer === 'short-edit' ? ['launch', 'interactive', 'native-picker', 'import', 'open']
+      : layer === 'short-review' ? [...smoke.slice(0, 4), 'history', 'resume', 'commission'] : smoke.slice(0, 4);
     for (const [fault, reason] of [
       ...['other-target', 'blur', 'transient', 'offset', 'duplicate', 'data', 'wrong-id', 'premature', 'wrong-end',
         'fake-commit-before', 'fake-commit', 'commit-kind', 'missing-before', 'repeat-input'].map(fault => [fault, 'compose-d95'] as const),
@@ -494,6 +834,34 @@ it('checks a visible exact mark and card for the clicked finding, rejecting a di
 });
 
 
+it.each(['ordinary', 'technical', 'other-book', 'preselected', 'changed'])
+('chooses the acknowledged journal only after a fresh matching recovery decision (%s)', async fault => {
+  const { page, control, presses } = controlsSurface();
+  const journal = { ...control('journal'), get checked() { return presses.includes('journal'); } };
+  const restore = { ...control('恢复为新版本'), get disabled() { return !journal.checked; } };
+  const title = fault === 'ordinary' ? 'sample1' : 'sample1 · ' + (fault === 'other-book' ? 'two' : 'one');
+  Object.assign(page.context.document, {
+    querySelector: (selector: string) => {
+      if (selector.endsWith(' h2')) return { textContent: '先确认中断后的稿件状态' };
+      if (selector.endsWith(' dd')) return { textContent: title };
+      if (selector.endsWith('button.primary')) return restore;
+      if (selector.endsWith(':checked')) return fault === 'preselected' || journal.checked ? journal : null;
+      if (selector.includes('data-selected-candidate="journal"')) return journal.checked && fault !== 'changed' ? {} : null;
+      return selector.includes('data-recovery-candidate="journal"') ? journal : null;
+    },
+    querySelectorAll: (selector: string) => selector.endsWith(':checked') && !journal.checked ? [] : [journal],
+  });
+  const allowed = fault === 'ordinary' || fault === 'technical';
+  let now = 0;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now += 30_001);
+  try {
+    const attempt = recoverJournal(page, 'one', () => {});
+    if (allowed) await attempt;
+    else await expect(attempt).rejects.toThrow('open');
+  } finally { clock.mockRestore(); }
+  expect(presses).toEqual(allowed ? ['journal', '恢复为新版本'] : fault === 'changed' ? ['journal'] : []);
+});
+
 it('uses the same interrupted edit for a failed reopen and one explicit fresh recovery', async () => {
   for (const layer of ['short-edit', 'probe-interrupted', 'probe-recovery']) {
     const steps: string[] = [];
@@ -531,7 +899,7 @@ it('keeps native import, clean reopen, recovery and review return distinct acros
   for (const [layer, size, width, height, actions] of [
     ['short-edit', '1920x1080', 1920, 1009, [...edited, 'close', 'relaunch', 'reopen', 'persisted', 'exit']],
     ['probe-recovery', '1440x900', 1424, 861, [...edited, 'interrupt', 'relaunch', 'reopen', 'persisted', 'exit']],
-    ['short-review', '1024x720', 1008, 681, [...smoke.slice(0, -1), 'return', 'exit']],
+    ['short-review', '1024x720', 1008, 681, [...smoke.slice(0, 4), 'history', 'resume', 'commission', ...smoke.slice(4, -1), 'return', 'exit']],
   ] as const) {
     const lines: string[] = [];
     const status = await runShort(layer, size, async ({ step, viewport }: Trace) => {

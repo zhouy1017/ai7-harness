@@ -105,6 +105,8 @@ import { MAX_WRITING_MATERIALS, USAGE_GROUPINGS, USAGE_RANGES } from '../shared/
 import { SERIES_EXCLUSION_ACTIONS, SERIES_EXCLUSION_TARGET_KINDS, type SeriesExclusionAction, type SeriesExclusionTargetKind } from '../shared/protocol.js';
 import { BACKGROUND_ANALYSIS_CEILING_MAX, FACTUAL_VERIFICATION_OUTCOMES, VERIFICATION_REVIEW_DISPOSITIONS } from '../shared/protocol.js';
 import { CONFLICT_RESOLUTIONS, type ConflictResolution } from '../shared/conflict-units.js';
+import { readBookBriefFields, readBookBriefLaunchChoice } from '../shared/protocol/book-brief.js';
+import { isWholeReviewOperation, validWholeReviewInput } from './whole-review-frames.js';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const HEX_DIGEST_PATTERN = /^[0-9a-f]{64}$/;
@@ -462,6 +464,10 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
   const { op } = value;
   if (typeof op !== 'string') throw new ProtocolError(tentativeId);
   if (isLearningFoundationOperation(op) && isRecord(value.input)) return value as ServiceRequest;
+  if (isWholeReviewOperation(op)) {
+    if (!validWholeReviewInput(op, value.input)) throw new ProtocolError(tentativeId);
+    return value as unknown as ServiceRequest;
+  }
 
   switch (op) {
     case 'previewTaskLaunch': {
@@ -480,7 +486,8 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
     case 'launchReadersReport':
     case 'launchEvaluationRewrite': {
       if (!isRecord(value.input)) throw new ProtocolError(tentativeId);
-      const { clientCommandId, executionConfig, rememberedChoice, planEdits, startWhen, relaunchOf, redoOf, ...rest } = value.input;
+      const { clientCommandId, executionConfig, rememberedChoice, planEdits, startWhen, relaunchOf, redoOf, previewed, ...rest } = value.input;
+      if (previewed !== undefined && !(isBoundedString(previewed, 64) && HEX_DIGEST_PATTERN.test(previewed))) throw new ProtocolError(tentativeId);
       const { skills, ...task } = op === 'launchBaselineAnalysis' ? rest : { ...rest, skills: undefined };
       if (op === 'launchBaselineAnalysis' ? !validTaskSkillChoices(skills) : Object.hasOwn(rest, 'skills')) throw new ProtocolError(tentativeId);
       if (relaunchOf !== undefined && !validTaskRelaunchSource(relaunchOf) || redoOf !== undefined && redoOf !== null && !validUuid(redoOf)) throw new ProtocolError(tentativeId);
@@ -725,6 +732,17 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
             typeof entry.roleId === 'string' && /^[a-z][a-z-]{0,31}$/.test(entry.roleId) && name(entry.name))) {
         throw new ProtocolError(tentativeId);
       }
+      break;
+    }
+    // 本书编辑简报 (Issue #1872): exactly the five fields, each within its bound, against the version read.
+    case 'inspectBookBrief': {
+      const input = requireInput(value.input, ['bookId', 'reviewRunId'], tentativeId);
+      if (!validUuid(input.bookId) || !(input.reviewRunId === null || validUuid(input.reviewRunId))) throw new ProtocolError(tentativeId);
+      break;
+    }
+    case 'updateBookBrief': {
+      const input = requireInput(value.input, ['bookId', 'expectedVersion', 'fields'], tentativeId);
+      if (!validUuid(input.bookId) || !isSafeInteger(input.expectedVersion, 0) || readBookBriefFields(input.fields) === null) throw new ProtocolError(tentativeId);
       break;
     }
     case 'getRecoveryComparison': {
@@ -1900,8 +1918,10 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
     case 'launchReviewRun':
     case 'prepareReviewRun': {
       // A sheet pre-filled from a Captured Procedure (Issue #65, S30) names the exact version and digest it was filled from.
-      const input = requireInputWithOptional(value.input, ['bookId', 'categoryIds', 'scope'], ['capturedProcedure', 'procedureDefinition', 'materialIds', 'seriesId', 'localCheck', 'decisionId', ...(value.op === 'launchReviewRun' ? ['clientCommandId', 'executionConfig', 'rememberedChoice', 'evidenceAssuranceLevel', 'startWhen', 'relaunchOf', 'planEdits', 'skills'] : [])], tentativeId);
+      const input = requireInputWithOptional(value.input, ['bookId', 'categoryIds', 'scope'], ['capturedProcedure', 'procedureDefinition', 'materialIds', 'seriesId', 'localCheck', 'decisionId', ...(value.op === 'launchReviewRun' ? ['clientCommandId', 'executionConfig', 'rememberedChoice', 'evidenceAssuranceLevel', 'startWhen', 'relaunchOf', 'planEdits', 'skills', 'brief', 'previewed', 'confirmedWithoutChapters'] : [])], tentativeId);
+      if ([input.previewed, input.confirmedWithoutChapters].some((value) => value !== undefined && !(isBoundedString(value, 64) && HEX_DIGEST_PATTERN.test(value)))) throw new ProtocolError(tentativeId);
       if (!validTaskSkillChoices(input.skills)) throw new ProtocolError(tentativeId);
+      if (input.brief !== undefined && readBookBriefLaunchChoice(input.brief) === null) throw new ProtocolError(tentativeId);
       if (input.relaunchOf !== undefined && !validTaskRelaunchSource(input.relaunchOf)) throw new ProtocolError(tentativeId);
       if (input.rememberedChoice !== undefined && typeof input.rememberedChoice !== 'boolean') throw new ProtocolError(tentativeId);
       if (input.decisionId !== undefined && (!validUuid(input.decisionId) || !Array.isArray(input.categoryIds) || input.categoryIds.length !== 1 || input.categoryIds[0] !== 'factual-review')) throw new ProtocolError(tentativeId);
@@ -3074,7 +3094,8 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
       break;
     }
     case 'startScopedAiEdit': {
-      const input = requireInputWithOptional(value.input, ['bookId', 'manuscriptId', 'branchId', 'baseRevisionId', 'expectedJournalSequence', 'expectedLocksDigest', 'instruction', 'scope'], ['clientCommandId', 'executionConfig', 'rememberedChoice'], tentativeId);
+      const input = requireInputWithOptional(value.input, ['bookId', 'manuscriptId', 'branchId', 'baseRevisionId', 'expectedJournalSequence', 'expectedLocksDigest', 'instruction', 'scope'], ['clientCommandId', 'executionConfig', 'rememberedChoice', 'shownDefault'], tentativeId);
+      if (input.shownDefault !== undefined && !validRuntimeExecutionConfig(input.shownDefault)) throw new ProtocolError(tentativeId);
       if (input.rememberedChoice !== undefined && typeof input.rememberedChoice !== 'boolean') throw new ProtocolError(tentativeId);
       if (input.clientCommandId !== undefined && !validUuid(input.clientCommandId)) throw new ProtocolError(tentativeId);
       if (input.executionConfig !== undefined && !validRuntimeExecutionConfig(input.executionConfig)) throw new ProtocolError(tentativeId);

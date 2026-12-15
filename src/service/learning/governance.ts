@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { MAX_FRAME_BYTES } from '../../shared/protocol.js';
+import { MAX_FRAME_BYTES, supportsEditorialMemoryPolicy } from '../../shared/protocol.js';
 import { LEARNING_MEMORY_REFUSALS, type BackgroundLearningMemoryVersion as Memory, type BackgroundLearningOperations as Ops, type LearningMemoryEvidence,
   type LearningMemoryProvenance, type LearningMemoryRefusalCode } from '../../shared/protocol/learning.js';
 import type { EditorialLearningStoreHost as Host } from '../house-review-preference.js';
@@ -11,6 +11,7 @@ import { readBackgroundMemoryVersion, recordBackgroundMemoryVersion } from './ba
 import { BackgroundLearning } from './background-operations.js';
 import { BACKGROUND_LEARNING } from './configuration.js';
 import { decisionCarriedMemory } from './memory-use.js';
+import { preferenceRelevant } from './retrieval.js';
 import { provenanceReader, sourceGone, type CountedEvidence as Evidence } from './provenance.js';
 import { eligibleEvent, permitsHouse, resolveObservation, verify } from './synthesis-sources.js';
 
@@ -84,9 +85,34 @@ export function safeMemory(host: Host, memory: Memory): boolean {
   try { return carriesNothing(host, memory, provedOriginals(host, memory)); } catch { return false; }
 }
 
-export function frozen(host: Host, rule: Rule, bookId: string) {
+export function frozen(host: Pick<Host, 'memoryFacade'>, rule: Rule, bookId: string) {
   return host.memoryFacade().directives('ordinary-production').some(d => d.effect === 'freeze' &&
     (d.scope.kind === 'house' || (d.scope.kind === 'book' ? d.scope.bookId === bookId : d.categoryId === rule.editorialDimension)));
+}
+
+/** A background rule the editor edited or restored can be the first instruction added after authorization.
+ * Check the actual authorized plan even when it had no background block. Never start a refresh while applying. */
+export function missingBookMemory(host: Pick<Host, 'authority' | 'memoryFacade'>, taskId: string, planDigest: string): boolean {
+  const rows = host.authority.prepare(`SELECT m.version_id, m.book_id, t.kind,
+      json_extract(r.canonical_json, '$.remoteBinding.providerProcessing.version') AS policy
+    FROM analysis_task_intents t JOIN analysis_plan_records p USING(task_intent_id)
+    JOIN analysis_plan_records r USING(task_intent_id, plan_version)
+    JOIN background_memory_versions m ON m.book_id=t.book_id
+    WHERE t.task_intent_id=? AND t.kind LIKE 'editorial-review/%' AND p.component='plan-envelope' AND p.sha256=?
+      AND r.component='provider-resolution-plan' AND m.operational_scope='ordinary-production'
+      AND json_extract(r.canonical_json, '$.remoteBinding.providerProcessing.operationalScope')=m.operational_scope
+      AND m.origin='editor' AND m.state='active'
+      AND NOT EXISTS (SELECT 1 FROM background_memory_versions n WHERE n.item_id=m.item_id AND n.ordinal>m.ordinal)
+      AND NOT EXISTS (SELECT 1 FROM json_each(p.canonical_json, '$.editorialMemory.lines') l
+        WHERE json_extract(l.value, '$.versionId')=m.version_id)`).all(taskId, planDigest);
+  if (!rows.length || !supportsEditorialMemoryPolicy(rows[0]!.policy)) return false;
+  const facade = host.memoryFacade(), controls = facade.learningControls(), bookId = String(rows[0]!.book_id);
+  if (!controls.enabled || controls.excludedBooks.has(bookId) || !facade.backgroundGrant()) return false;
+  return rows.some(row => {
+    const rule = readBackgroundMemoryVersion(host.authority, String(row.version_id));
+    return rule !== null && preferenceRelevant({ bookId, categoryId: rule.editorialDimension }, { bookId, taskKind: String(row.kind) }) &&
+      !frozen(host, rule, bookId) && rule.evidence.every(ref => eligibleEvent(host, ref) !== null);
+  });
 }
 
 // Collapse connected decisions and effects.

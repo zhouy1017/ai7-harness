@@ -71,12 +71,12 @@ describe('review workspace domain', () => {
     const before = inspectReviewWorkspace(host, bookId, null);
     expect(before.categories.map((category) => category.categoryId)).toEqual([
       'typos-and-usage', 'style-and-format', 'plot-consistency', 'factual-review', 'academic-integrity', 'publication-risk',
-      'literary-expression', 'series-consistency', 'cross-deliverable-consistency',
+      'literary-expression', 'series-consistency', 'cross-deliverable-consistency', 'read-through',
     ]);
     expect(before.categories.find((category) => category.categoryId === 'plot-consistency')).toMatchObject({ available: true, unavailableReason: null });
     expect(before.categories.filter((category) => category.modelFree).map((category) => category.categoryId)).toEqual([]);
     expect(before.categories.find((category) => category.categoryId === 'series-consistency')!.available).toBe(false);
-    expect(before.coverage.map((row) => row.state)).toEqual(['never', 'never', 'never', 'never', 'never', 'never', 'never', 'unavailable', 'unavailable']);
+    expect(before.coverage.map((row) => row.state)).toEqual(['never', 'never', 'never', 'never', 'never', 'never', 'never', 'unavailable', 'unavailable', 'never']);
     expect(before.scopeOptions.selection).toEqual({ available: false, unavailableReason: SELECTION_UNAVAILABLE_REASON });
     expect(before.newReview).toEqual({ available: true, unavailableReason: null });
     expect(before.runs).toEqual([]);

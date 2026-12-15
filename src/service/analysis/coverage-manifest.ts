@@ -40,6 +40,8 @@ export interface CoverageManifestInput {
   readonly exactRange?: BaselineAnalysisSelectedRange;
   /** Preserve earlier range cuts so unchanged out-of-range results remain reusable. */
   readonly priorRangeBoundaries?: ReadonlyArray<number>;
+  /** A kind's own reading window (Issue #1884). It is recorded in the manifest, so another size never reads as the same coverage. */
+  readonly windowGraphemes?: number;
 }
 
 interface Section {
@@ -80,12 +82,12 @@ function sectionsOf(blocks: ReadonlyArray<ManifestBlockInput>): Section[] {
   return sections;
 }
 
-function splitSection(section: Section): ManifestBlockInput[][] {
+function splitSection(section: Section, budget: number): ManifestBlockInput[][] {
   const groups: ManifestBlockInput[][] = [];
   let group: ManifestBlockInput[] = [];
   let graphemes = 0;
   for (const block of section.blocks) {
-    if (group.length > 0 && graphemes + block.graphemes > UNIT_BUDGET_GRAPHEMES) {
+    if (group.length > 0 && graphemes + block.graphemes > budget) {
       groups.push(group);
       group = [];
       graphemes = 0;
@@ -122,6 +124,8 @@ export function deriveCoverageManifest(input: CoverageManifestInput): CoverageMa
     '任务输入修订版身份无效。',
   );
   requireBlocks(input.blocks);
+  const unitBudgetGraphemes = input.windowGraphemes ?? UNIT_BUDGET_GRAPHEMES;
+  requireAnalysis(Number.isSafeInteger(unitBudgetGraphemes) && unitBudgetGraphemes > 0, 'COVERAGE_MANIFEST_INVALID', '阅读窗口的大小无效。');
   const sections = sectionsOf(input.blocks);
   const range = input.exactRange;
   const priorBoundaries = new Set(input.priorRangeBoundaries ?? []);
@@ -130,7 +134,7 @@ export function deriveCoverageManifest(input: CoverageManifestInput): CoverageMa
   const region = (position: number): number => range === undefined ? 0 : position < range.startPosition ? -1 : position > range.endPosition ? 1 : 0;
   const units: CoverageManifestUnitProjection[] = [];
   for (const section of sections) {
-    const originalGroups = splitSection(section);
+    const originalGroups = splitSection(section, unitBudgetGraphemes);
     const originalStarts = new Set(originalGroups.map(group => group[0]!.position));
     const groups = originalGroups.flatMap((blocks) => {
       const parts: ManifestBlockInput[][] = [];
@@ -180,7 +184,7 @@ export function deriveCoverageManifest(input: CoverageManifestInput): CoverageMa
       revisionLabel: input.revisionLabel,
       revisionDigest: input.revisionDigest,
     },
-    parameters: { unitBudgetGraphemes: UNIT_BUDGET_GRAPHEMES, overlapBlocks: UNIT_OVERLAP_BLOCKS,
+    parameters: { unitBudgetGraphemes, overlapBlocks: UNIT_OVERLAP_BLOCKS,
       ...(range === undefined ? {} : { rangeContext: 'exact' as const }) },
     totalBlocks: input.blocks.length,
     totalGraphemes: input.blocks.reduce((total, block) => total + block.graphemes, 0),

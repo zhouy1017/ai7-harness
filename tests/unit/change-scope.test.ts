@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +13,7 @@ const scope = await import(new URL('../../tools/ci/change-scope.mjs', import.met
   readChangeScope: (input: { cwd: string; base: string; head: string }) => Scope;
 };
 const { PR_CONTROL_PATHS } = await import(new URL('../../tools/ci/pr-gate.mjs', import.meta.url).href) as { PR_CONTROL_PATHS: string[] };
+const { ownerReservation } = await import(new URL('../../tools/nightly-queue.mjs', import.meta.url).href) as { ownerReservation: (files: { path: string }[]) => object | null };
 
 describe('what a complete difference needs, over real Git objects', () => {
   let cwd: string;
@@ -86,7 +87,7 @@ describe('the reviewed prose stays prose', () => {
       // The classification itself, the link checker, the queue's reservation of proposed ADRs, and the tests
       // that pass such paths to them as data.
       .filter((path) => !['tools/ci/change-scope.mjs', 'tools/check-docs.mjs', 'tools/ci/queue.mjs', 'tests/unit/change-scope.test.ts',
-        'tests/unit/check-docs.test.ts', 'tests/unit/l1-selection.test.ts', 'tests/unit/nightly-queue.test.ts'].includes(path));
+        'tests/unit/candidate-plan.test.ts', 'tests/service/wave-verification.test.ts', 'tests/unit/check-docs.test.ts', 'tests/unit/l1-selection.test.ts', 'tests/unit/nightly-queue.test.ts'].includes(path));
     expect(readers.length).toBeGreaterThan(100);
     const named = [...scope.DOCUMENTATION_DIRECTORIES, ...scope.DOCUMENTATION_FILES.filter((path) => path !== 'README.md')];
     const found = readers.flatMap((path) => {
@@ -98,10 +99,19 @@ describe('the reviewed prose stays prose', () => {
   });
 
   it('counts every module the trusted control loads as part of that control', () => {
-    const loaded = new Set(['tools/nightly-queue.mjs']);
+    // Every program a hosted job starts from the control checkout.
+    const loaded = new Set(['tools/nightly-queue.mjs', 'tools/release.mjs', 'tools/check-docs.mjs', 'tools/bootstrap.mjs', 'tools/ci/final.mjs', 'tools/ci/desktop.mjs', 'tools/ci/check-prose.mjs', 'tools/ci/fast-contracts.mjs',
+      'e2e/run-short-ci.mjs']);
     for (const path of loaded) {
-      for (const [, from] of readFileSync(join(ROOT, path), 'utf8').matchAll(/^(?:import|export)\b[^;]*?from '(\.[^']+)'/gmu)) loaded.add(posix.join(posix.dirname(path), from!));
+      for (const [, from, later] of readFileSync(join(ROOT, path), 'utf8').matchAll(/^(?:import|export)\b[^;]*?from '(\.[^']+)'|import\('(\.[^']+)'\)/gmu)) {
+        const target = posix.join(posix.dirname(path), (from ?? later)!);
+        if (target.startsWith('dist/')) continue; // Built output, not a source of the control.
+        loaded.add(existsSync(join(ROOT, target)) ? target : target.replace(/\.js$/u, '.ts'));
+      }
     }
+    // Each is also left to a person, so a candidate cannot merge what judges the next one.
+    expect([...loaded].filter((path) => ownerReservation([{ path }]) === null)).toEqual([]);
+    expect([...loaded]).toEqual(expect.arrayContaining(['src/shared/build-identity.ts', 'src/shared/data-root.ts', 'src/shared/network-denial.ts', 'e2e/short-scenes.mjs']));
     expect([...loaded]).toEqual(expect.arrayContaining(['tools/ci/attempt-time.mjs', 'tools/ci/change-scope.mjs', 'tools/l1-diff.mjs']));
     expect([...loaded].filter((path) => !PR_CONTROL_PATHS.some((control) => path === control || (control.endsWith('/') && path.startsWith(control))))).toEqual([]);
   });

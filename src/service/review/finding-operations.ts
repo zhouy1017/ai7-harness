@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ApplyChangeSuggestionInput, FindingDialogueOperations, ReviewFindingDialogueProjection, ReviewFindingDialogueTurn,
   ReviewFindingIdentity, ReviewFindingRevision } from '../../shared/protocol.js';
+import { isPublicSampleBookSourceDigest } from '../../shared/public-samplebooks.js';
 import { canonicalJson } from '../analysis/canonical.js';
 import { transact } from '../manuscript/bounded-kernel.js';
 import { requireStore, StoreError, UUID_PATTERN } from '../store-records.js';
@@ -41,6 +42,12 @@ export class FindingOperations {
     return readReviewFindingAdoption(this.db, finding) !== null || markId !== null && marksHeldByRevision(this.db, [markId]).has(markId);
   }
 
+  /** A card reviewed under developer-live is asked about only on an admitted Public SampleBook; whether it may be sent is its sender's decision (#1829). */
+  private recorded({ manuscriptRevisionId }: FindingContext): boolean {
+    return isPublicSampleBookSourceDigest(this.db.prepare('SELECT sv.source_digest FROM manuscript_revisions mr JOIN source_versions sv USING(source_version_id) WHERE mr.revision_id = ?')
+      .get(manuscriptRevisionId)?.source_digest);
+  }
+
   inspect(input: Input<'inspectReviewFindingDialogue'>): ReviewFindingDialogueProjection {
     const card = this.card(input);
     const history = findingHistory(this.db, card.finding);
@@ -70,7 +77,7 @@ export class FindingOperations {
     }
     requireOpen(card);
     requireStore(!this.adopted(card), 'REVIEW_FINDING_ALREADY_ADOPTED', '已采纳一个版本。');
-    requireStore(frozen && frozen.scope === 'ordinary-production', 'REVIEW_MODEL_UNAVAILABLE', unavailable);
+    requireStore(frozen && (frozen.scope === 'ordinary-production' || frozen.scope === 'developer-live' && this.recorded(card)), 'REVIEW_MODEL_UNAVAILABLE', unavailable);
     const base = basedOnRevisionId === null ? null : readReviewFindingRevision(this.db, finding, basedOnRevisionId);
     requireStore(basedOnRevisionId === null || base, 'REVIEW_REVISION_INVALID', '找不到所选版本。');
     const message = canonicalJson({ original: { passage: card.passage, quote: source.quote, observation: source.note,

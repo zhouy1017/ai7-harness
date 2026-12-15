@@ -46,3 +46,66 @@ The converter remaps cited blocks and sampling findings to the adapter's placeho
 For exact sample1, the proof covers the unit message only. A continuation additionally carries tool results, so it keeps the exemption only when every string a result carries that could be a quotation (at the echo threshold or longer, an object key as much as a value, and not an identity, not one of the product's own refusal texts taken whole, not a field name of its retrieval results) is a passage of a proved block; any other result leaves the turn unproved and the echo rule decides. The echo scan reads each JSON result as its decoded strings as well as its raw text, so an escaped quotation mark or newline cannot split a quoted passage.
 
 The key binds the exchange only, not the tool declarations the request offered. The consequence: a changed call, argument or result misses the key and the recording goes stale — the unit is then a recorded gap, never an answer to different input — while a changed declaration alone does not. A change to what a tool returns (for example `retrieve`) therefore stales exactly the entries whose exchange carries it; the older result-bytes-only key for authored scripts is unchanged.
+
+## Offline preparation of the 0.7.9 recording
+
+[#1829](https://github.com/zhouy1017/ai7-harness/issues/1829) prepares the ADR 0108 recording without a Provider. It grants no launch. `node tools/recording-plan.mjs` prints each named case with its provider, what the reviewed samples still answer, its product entry, its estimate and the reduced live test. `tests/unit/recording-plan.test.ts` compares each row with the product's own admission and runs the fixed Skill requests, and `tests/service/recording-boundary.test.ts` drives recording launches through the real store, plans, gate and protected ledger over a captured transport. They prove the request and its refusals, never an answer of a real model.
+
+**The guard.** `recordingGuard` is the callback [`recording-send-observer.ts`](../../src/service/provider/recording-send-observer.ts) reads before a new send is claimed. It refuses an unplanned case, another provider's case, a case without a product entry, a case the samples still answer, a binding outside the provider's pair, an effort other than `high`, and a call past the case's limit (its estimate plus a quarter). Any outcome but an answer stops the launch. An exact replay never asks it. A driver that starts the service itself preloads it with `node --import ./tools/recording-guard.mjs <service entry> …`. The desktop main starts its service with fixed arguments and a fixed environment, so a recording started from the window has no guard. The entries below refuse without one; the rules a developer-live launch had before do not.
+
+**Estimate.** Offline, from the usage recorded in `tests/fixtures/model/` and, where nothing comparable was recorded, from a stated assumption (`~`):
+
+| Provider | Cases | Calls | Tokens | Share, of ten |
+| --- | ---: | ---: | ---: | ---: |
+| OpenAI | 9 | 151 | 1,131,271 | 4.05 |
+| Anthropic Claude | 15 | 135 | 1,104,019 | 3.95 |
+| Google Gemini | 6 | 33 | 275,957 | 0.99 |
+| OpenCode Go | 12 | 51 | 281,141 | 1.01 |
+| **To record** | **42** | **370** | **2,792,388** | |
+| Ready | 40 | 367 | 2,749,888 | |
+| Blocked | 2 | 3 | 42,500 | |
+
+The earlier trial figure (49 cases, about 243 calls, 1.71 million tokens) had no inventory in the repository, so the two cannot be compared row by row. This count records a task whole when any of its turns no longer replays, because its stages stay with one provider, and it counts local tool turns. Retries and the separate search step are outside it.
+
+**Samples replayed against the current contracts.** Model clarification, polish and conflict regeneration are current. Baseline analysis answers its eight units and reduction, and misses its four sampling turns and reflection. The three recorded review categories, initial evaluation, readers' report and writing draft ask the recorded contract and miss some later turns. Range recomputation, cross-deliverable review, evaluation rewrite, writing revision, the editorial dialogue and the material variants were recorded under earlier contracts. The other rows have no recording. `pnpm run evidence:replay` repeats the review, evaluation, report, writing draft and polish readings.
+
+**Limits to check before a launch.**
+
+- OpenAI's route returns at most 8,192 output tokens a call, Anthropic's 32,768, and the two Gemini routes and OpenCode Go state none. Recorded baseline units reached 18,802 and reductions 30,645, reasoning included, so no case with a longer recorded answer is planned for OpenAI. At `high` another model may reason longer; a cut answer is a finding about the route, not a sample.
+- A launch that names no ceiling gets 30,000 tokens for each frozen unit, 240,000 for whole `sample1`. 文学性与表达改进 and 情节一致性 are estimated at 224,513. Name an explicit ceiling for these two.
+- Claim extraction admits 200 assertions a unit, 1,600 over `sample1`, each with its own verification session and up to three searches. The plan assumes four claims. Without a narrower input only the Run ceiling, and the guard's call limit, end the cost.
+
+**Preconditions the product sets.** Every analysis plan needs a recorded model connection row in the data root, though a recording never sends on it. Both learning examples must be typed into the Book in an ordinary-production session before the recording launch: an edit made under developer-live is held as `source-scope` and nothing is sent.
+
+### Entries shared with ordinary production
+
+[`recording-entries.ts`](../../src/service/recording-entries.ts) names each case, the kinds it opens and its own web abilities. `recipes` gives the rule to that case alone. Before a send the entry checks the launch's identity, the case, its one rule, the planned recipient with its Credential Reference and effort, and the installed guard. Anything missing refuses with nothing sent. No refusal falls back to the ordinary sender.
+
+| Entry | Case | Fixed input |
+| --- | --- | --- |
+| Card follow-up | `review-finding-dialogue` | The two questions of `RECORDING_FOLLOW_UPS`, on a card the recording's own review made on a Public SampleBook. Each question has its own ledger step, so the second carries the first answer |
+| Automatic learning, both stages | `automatic-learning` | The manual edit 样例乙 to 样例甲 alone, with no memory or supervision beside it. Any other event waits unsent |
+| Skill writing and translation | `skill-writing` | `RECORDING_SKILL_INTENT` and `RECORDING_SKILL_TEXT` |
+| A review with a Skill | `review-with-skills` | The same Skill, alone and without references |
+| Native search | `native-search-openai`, `-claude`, `-gemini` | `sample1`. This computer opens the cited page |
+| Native search and page reading | `native-read-claude`, `-gemini` | `sample1`, with the model's own page reader |
+| Initial evaluation and writing | `evaluation`, `writing-draft`, `writing-revision`, `material-writing` | `sample1`, with the provider's own web tools, as in ordinary production. OpenCode Go has none and refuses |
+
+A recording never uses a saved search service. A research kind without one of these cases refuses when its plan is formed, before the first extraction and before a key is read. Each claim, separate web step, continued turn and retry has its own ledger step.
+
+**Still closed.**
+
+- `factual-recheck`: [`background-analysis-enrollments.ts`](../../src/service/background-analysis-enrollments.ts) enrolls nothing under a recording launch, because `backgroundProcessingEnrollment` is projected for ordinary production only. Opening it widens background authority.
+- `skill-label-translation`: the entry works over the trusted GitHub preview with a held stand-in repository, but no public repository holds the fixed Skill. The guard refuses the case until a real preview exists.
+
+A recorded review with a Skill leaves the same send receipt as ordinary production: the unit, the request and the content digests, written when the guarded request enters the transport. Each of its requests is admitted again first. A replayed answer, a refusal, a cancellation or a withheld retry leaves none; its span states only which Skill text was used.
+
+### The separate search step
+
+ADR 0108 releases `search-openai` and `search-anthropic` for a final step apart from the business recording. It has no supported path. Both are unmeasured candidates, so the configured-service test refuses them as `SEARCH_BACKEND_NOT_SHIPPED`; the candidate test is refused outside ordinary production and would use the model channel's credential rather than these slots; and the development evaluation knows no OpenAI protocol, sends a DeepSeek model name to Anthropic and writes no Provider Test Ledger line. Two fixed public queries would be two requests, with no recorded basis for their tokens.
+
+Do not reach it through an ordinary-production launch, another service or a new key. The Owner chooses between two ways: drop the step, since the native search cases above ask the same two vendors for the same tool through the product and the ledger; or approve a recording-only test of the two fixed queries on the released slots through the ledger. The first needs no new admission and is the recommendation.
+
+### Reduced live test
+
+ADR 0108 skips a provider and role cell the recording exercised. With the ready cases five cells remain, 13 calls and about 37,300 tokens on the same estimate: the editorial dialogue on OpenAI and Claude, learning curation on Gemini and OpenCode Go, and one underlying Flash task on Gemini.

@@ -259,6 +259,18 @@ describe('comments command parity and refresh continuity', () => {
   function metadataOf(node: MiniElement): unknown[] {
     return [node.title, Object.fromEntries(node.attributes), { ...node.dataset }, ...node.children.flatMap(metadataOf)];
   }
+  it('leaves a judgement’s own card to the review workbench, and opens it from its words on the text (#1886)', async () => {
+    vi.stubGlobal('Node', MiniElement); vi.stubGlobal('Element', MiniElement);
+    const other = { ...card, markId: 'other' }, open = vi.fn();
+    const ui = mount(card, [other], { judged: { holds: (markId: string) => markId === card.markId, open } });
+    const words = document.createElement('span'); words.dataset['markId'] = card.markId; ui.block.append(words);
+    await paint();
+    expect([...ui.pane.querySelectorAll<HTMLElement>('[data-comment-card]')].map((node) => node.dataset['commentCard'])).toEqual(['other']);
+    expect(ui.host.querySelector(`[data-mark-id="${card.markId}"]`)).not.toBeNull();
+    (words as unknown as MiniElement).dispatchEvent({ ...{ type: 'click', bubbles: true, button: 0 } }); await paint();
+    await mounted!.openMark(card.markId);
+    expect(open.mock.calls).toEqual([[card.markId], [card.markId]]);
+  });
   it('settles a folded row without writing editor nodes or replacing unrelated adopted sheets (#1689 R1)', async () => {
     const before = new CSSStyleSheet(); document.adoptedStyleSheets.push(before);
     const ui = mount(); await paint(); const replace = vi.spyOn(CSSStyleSheet.prototype, 'replaceSync');

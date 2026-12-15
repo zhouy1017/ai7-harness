@@ -94,6 +94,7 @@ const PRODUCED: Readonly<Record<string, () => ReadonlyArray<string>>> = {
   'evaluation-records.ts#1616': () => ["第 2 版已经是这份 AI7 评估报告，直接在报告上修改即可。"],
   'factual-verification.ts#1616': () => ["锚点已失效：不能在已改动的文字上准备更正提案。"],
   'house-review-preference.ts#1616': () => ["本社审阅偏好 v2（来源：3 条已判定反馈）"],
+  'delivery-drafts.ts#1616': () => ['审阅尚有缺口，请先补查：通读 · 第一章 · 尚未读完 · 续审'],
   'initial-evaluation-operations.ts#1616': () => ["AI7 初评暂不可用：模型未连接。"],
   'manuscript-apply.ts#1616': () => ["将创建一次新的受控应用，撤销 3 项精确修改；原应用凭据保持原样。"],
   'provider/egress-gate.ts#1616': () => ["连接测试只在本机正式使用下发送；当前环境（未知）不读取凭据，也不发送任何内容。"],
@@ -332,6 +333,20 @@ describe('the fields that carry them, as the page shows them in ordinary mode (r
 
 
 describe('the expanded display boundaries (#1616)', () => {
+  it.each([
+    ['DELIVERY_GAPS', '审阅尚有缺口，请先补查：通读 · 适配器失败。 · 未读 · 续审', '审阅未完成，补查后才能交付。通读 · 适配器失败。 · 未读 · 续审'],
+    ['DELIVERY_NOT_ALLOWED', '当前权限不足，请检查本书的权限后重试。', '当前权限不足，请检查本书的权限后重试。'],
+    ['LIGHT_EDIT_CONFIRMATION', '这次确认已失效，请查看应用凭据或重新预览。', '这次确认已失效，请查看修改记录或重新预览。'],
+    ['HISTORY_CORRUPT', '整批修改需要同一份应用凭据。', '整批修改必须记在同一份修改记录里。'],
+    ['BOOK_EXCEPTION_OVERFLOW', '本次范围内的本书例外无法完整带入，已停止。请缩小审阅范围或调整本书例外后重新准备。',
+      '本次范围内的本书例外无法完整带入，已停止。请缩小审阅范围或调整本书例外，再另做一份计划。'],
+  ])('keeps the refusal and its next step in the displayed %s error', (code, message, expected) => {
+    const error = { code, message };
+    expect(rendererErrorMessage(error, '未完成')).toBe(expected);
+    setTechnicalLayerVisible(true);
+    expect(rendererErrorMessage(error, '未完成')).toBe(message);
+  });
+
   it('renders service job progress and settles the same raw service error', () => {
     const restore = installMiniDom();
     try {

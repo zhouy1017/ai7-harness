@@ -1,7 +1,8 @@
-import { REVIEW_FINDING_SEVERITY_LABELS, type ExportFidelityRowProjection, type ManuscriptExportFormat, type ReviewEvidenceSource, type ReviewReportFindingEntry,
+import { REVIEW_FINDING_SEVERITY_LABELS, type ExportFidelityRowProjection, type ManuscriptExportFormat, type ReviewEvidenceSource, type ReviewQuotationLevel, type ReviewReportFindingEntry,
   type ReviewReportRecord } from '../shared/protocol.js';
 import { resolveEditorialMarkCategory, type EditorialMarkCategoryKey } from '../shared/editorial-mark-category.js';
 import { reviewSynthesisLines } from '../shared/review-synthesis-wording.js';
+import { QUOTATION_CHECK_LABEL, QUOTATION_CONTEXT_LABEL, QUOTATION_WITHHELD, quotationCountsLine, quotationLine } from '../shared/quotation-wording.js';
 import {
   FINDING_EVIDENCE_HEADING,
   REVIEW_REPORT_HEADING,
@@ -37,9 +38,9 @@ import { PRINT_BASE_STYLE, escapeHtml, escapeLineStart, escapeMarkdown, htmlLine
  * The generation time is written in the machine's local time, as 审阅 shows it.
  */
 export const REPORT_EXPORT_WRITER_IDENTITIES: Readonly<Record<ManuscriptExportFormat, string>> = {
-  docx: 'ai7-report-docx/2',
-  pdf: 'ai7-report-pdf/1',
-  markdown: 'ai7-report-markdown/1',
+  docx: 'ai7-report-docx/3',
+  pdf: 'ai7-report-pdf/2',
+  markdown: 'ai7-report-markdown/2',
 };
 
 export interface ReportExportInput {
@@ -229,6 +230,9 @@ interface PublishedFinding {
   priority: 'must' | 'should' | 'consider';
   summary: string;
   originalText: string;
+  /** Why 原文 is not a settled quotation, and the paragraph it belongs to when that is all that is known (Issue #1862). */
+  check: string | null;
+  context: string | null;
   suggestedText: string;
   rationale: string;
   citations: ReadonlyArray<PublishedCitation>;
@@ -247,7 +251,9 @@ function publishedFinding(entry: ReviewReportFindingEntry, position: number): Pu
     paragraphOrdinal: entry.paragraphOrdinal ?? null,
     priority: entry.priority ?? (entry.severityLabel === REVIEW_FINDING_SEVERITY_LABELS.must ? 'must' : entry.severityLabel === REVIEW_FINDING_SEVERITY_LABELS.should ? 'should' : 'consider'),
     summary: entry.summary ?? entry.reason,
-    originalText: entry.originalText ?? entry.quote,
+    originalText: (entry.originalText ?? entry.quote) || QUOTATION_WITHHELD,
+    check: entry.quotation === undefined ? null : quotationLine(entry.quotation),
+    context: entry.quotation?.context ?? null,
     // An empty replacement deletes the quoted words; no replacement at all is an open suggestion its reason explains.
     suggestedText: entry.suggestedText === null ? OPEN_SUGGESTION : entry.suggestedText === '' ? '（删去原文）' : entry.suggestedText,
     rationale: entry.rationale ?? entry.reason,
@@ -328,6 +334,8 @@ function publishedFindingXml(finding: PublishedFinding): string {
   const rows = [
     { cells: [label('问题简述'), content(finding.summary)] },
     { cells: [label('问题所对应的原文'), content(finding.originalText)] },
+    ...(finding.check === null ? [] : [{ cells: [label(QUOTATION_CHECK_LABEL), content(finding.check)] }]),
+    ...(finding.context === null ? [] : [{ cells: [label(QUOTATION_CONTEXT_LABEL), content(finding.context)] }]),
     { cells: [label('建议修改后的文本'), content(finding.suggestedText)] },
     { cells: [label('修改建议的原因与理由'), content(finding.rationale)] },
     ...(finding.citations.length === 0 ? [] : [{ cells: [label('引用来源'), { paragraphs: finding.citations.map(publishedCitation).join('') }] }]),
@@ -357,6 +365,10 @@ function publishedDate(instant: string): string {
   return Number.isNaN(date.getTime()) ? instant : `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日`;
 }
 
+const levelsOf = (record: ReviewReportRecord): ReviewQuotationLevel[] => (record.findings?.entries ?? []).map((entry) => entry.quotation?.level ?? 'verbatim');
+/** Rows whose quotation cannot be called verbatim. */
+const unsettled = (record: ReviewReportRecord): ReviewQuotationLevel[] => levelsOf(record).filter((level) => level !== 'verbatim');
+
 function publishedReportDocx(input: ReportExportInput): Uint8Array {
   const { record } = input;
   const findings = (record.findings?.entries ?? []).map(publishedFinding);
@@ -385,10 +397,12 @@ function publishedReportDocx(input: ReportExportInput): Uint8Array {
     publishedParagraph(`审阅维度：${reviewed.join('、')}。各维度的依据如下：`),
     ...record.categorySummaries.entries.map((entry) => styled(`• ${entry.label}：${entry.basisStatement}`, 'ListParagraph')),
     publishedParagraph('每条问题包含四项：问题简述、问题所对应的原文（与稿件逐字一致，可直接检索定位）、建议修改后的文本、修改建议的原因与理由；知识性/事实性类问题另附“引用来源”，每个来源给出原始网址或出处、相关片段及支持结论的说明。'),
+    ...(unsettled(record).length === 0 ? [] : [publishedParagraph('带“原文核对”说明的条目例外：它们的位置待选，或只能定位到段落，不能当作已核实的原文使用。')]),
     publishedParagraph('位置按“章节名｜段落 N”标注，便于在稿件中快速检索定位。'),
     styled('二、问题统计', 'Heading1'),
     publishedParagraph(`全稿共列出问题 ${findings.length} 条。统计按问题所在章节与类别计数（一条问题只计一次）。`),
     ...(findings.length === 0 ? [] : [publishedStatistics(findings, chapters, categories)]),
+    ...(unsettled(record).length === 0 ? [] : [publishedParagraph(quotationCountsLine(levelsOf(record)))]),
     publishedParagraph(factual.length === 0 ? '本次未列出事实与知识性问题。'
       : `事实与知识性问题 ${factual.length} 条，其中 ${factual.filter((finding) => finding.citations.length > 0).length} 条附引用来源；核查结论写在各条“修改建议的原因与理由”开头。`,
       '<w:spacing w:before="80"/>', `<w:color w:val="555555"/>${size(20)}`),
@@ -549,11 +563,20 @@ function publishedFidelityRows(record: ReviewReportRecord): ExportFidelityRowPro
   ];
 }
 
+/** What the file could not give as 原文, said before it is written; nothing is added when every quotation is verbatim. */
+function quotationFidelityRows(record: ReviewReportRecord): ExportFidelityRowProjection[] {
+  const open = unsettled(record);
+  if (open.length === 0) return [];
+  // Nothing the record holds is lost in any format: the file says which words could not be proved, as the card does.
+  return [fidelityRow('report-quotations', '原文核对', open.length, 'preserved',
+    `${quotationCountsLine(levelsOf(record))}。不能逐字核实的条目不写作原文，各写明原因和下一步。`)];
+}
+
 /** Lay out one report version in one format, or only review it (`emit: false`). */
 export function renderReportExport(input: ReportExportInput, format: ManuscriptExportFormat, options: { emit: boolean }): ReportExportResult {
   const layout = layoutOf(input);
   const published = format === 'docx' && input.record.schema !== 'ai7.review.report/1';
-  const fidelity = published ? publishedFidelityRows(input.record) : reportFidelityRows(format, layout);
+  const fidelity = [...(published ? publishedFidelityRows(input.record) : reportFidelityRows(format, layout)), ...quotationFidelityRows(input.record)];
   const degraded = fidelity.some((row) => row.status === 'degraded' || row.status === 'unavailable');
   if (!options.emit) return { bytes: null, fidelity, degraded };
   const bytes = format === 'docx' ? published ? publishedReportDocx(input) : reportDocx(layout) : format === 'pdf' ? reportPage(layout) : reportMarkdown(layout);

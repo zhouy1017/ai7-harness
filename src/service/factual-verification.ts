@@ -849,7 +849,7 @@ export class FactualVerificationLedger {
     return {
       resultId: result.resultId, version: result.version, assertionKey: result.assertionKey, reviewRunId: result.reviewRunId,
       reviewFindingId: result.reviewFindingId, findingId: result.findingId, runRecordId: result.runRecordId, taskIntentId: result.body.taskIntentId,
-      markId: result.body.markId, blockId: result.blockId, fromGrapheme: result.fromGrapheme, toGrapheme: result.toGrapheme, quote: result.body.quote,
+      markId: result.body.markId, blockId: result.blockId, fromGrapheme: result.fromGrapheme, toGrapheme: result.toGrapheme, quote: result.body.pinnedText,
       normalizedStatement: result.body.normalizedStatement, heading: result.body.heading, category: result.body.category, severity: result.body.severity,
       plannedLevel: result.body.plannedLevel, level: result.level, levelLabel: EVIDENCE_ASSURANCE_LEVEL_LABELS[result.level], disclosure: result.body.disclosure,
       states: { referenceIntegrity: 'verified', claimSupport: effective.claimSupport, factualVerification: effective.outcome },

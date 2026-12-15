@@ -55,7 +55,7 @@ describe('pre-installed procedures v1', () => {
     const available = PROCEDURE_STAGE_TYPES.filter((type) => resolveProcedureStage(type, kind).state === 'available');
     expect(available).toEqual(['chunked-review', 'deterministic-check', 'cross-unit-reduction', 'synthesis', 'derived-report']);
     expect(PROCEDURE_STAGE_TYPES.map((type) => PROCEDURE_STAGE_LABELS[type])).toEqual([
-      '通读记账', '分块审读', '确定性检查', '断言抽取', '联网取证', '跨单元归并与跨章一致性', '跨章一致性', '综合', '起草', '派生报告',
+      '通读记账', '回读核对与判断修订', '分块审读', '确定性检查', '断言抽取', '联网取证', '跨单元归并与跨章一致性', '跨章一致性', '综合', '起草', '派生报告',
     ]);
     for (const type of PROCEDURE_STAGE_TYPES.filter((type) => !available.includes(type))) {
       expect(resolveProcedureStage(type, kind)).toMatchObject({ state: 'unavailable', reason: expect.any(String) });
@@ -68,10 +68,10 @@ describe('pre-installed procedures v1', () => {
     const configuration = canonicalJson(BUILTIN_REVIEW_CATEGORY_CONFIGURATION);
     const digest = reviewCategoryConfigurationDigest();
     const definitions = preinstalledProcedureDefinitions();
-    expect(definitions).toHaveLength(17);
-    expect(new Set(definitions.map((definition) => `${definition.id}@${definition.version}`)).size).toBe(17);
+    expect(definitions).toHaveLength(19);
+    expect(new Set(definitions.map((definition) => `${definition.id}@${definition.version}`)).size).toBe(19);
     expect(preinstalledProcedureDefinitions()).toEqual(definitions);
-    // Only the composite 全文审校 (#1173) carries AI7's own instruction and exemption template; each kind's version carries none.
+    // Only the composites, 全文审校 (#1173) and 全面审阅 (#1884), carry AI7's own instruction and exemption template; each kind's version carries none.
     expect(definitions.filter((definition) => definition.members === undefined).every((definition) => definition.editorInstruction === '' && definition.stages.length > 0)).toBe(true);
     expect(baselineProcedureDefinition(baselineAnalysisKindDefinition('retained-v1'))).toEqual(baselineProcedureDefinition());
     expect(canonicalJson(BUILTIN_REVIEW_CATEGORY_CONFIGURATION)).toBe(configuration);

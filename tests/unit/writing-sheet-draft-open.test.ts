@@ -25,9 +25,9 @@ async function startWriting(previewFirst: boolean) {
   const launchWritingTask = vi.fn(async () => ({ taskIntentId: 'task', runRecordId: 'run' }));
   const createWritingDraft = vi.fn(async () => ({ writing: page(null), document: { documentId: 'document' } }));
   const openLaunch = (request: TaskLaunchRequest): void => {
-    const bar = mountLaunchBar({ api: { launchWritingTask, previewTaskLaunch: async () => ({ steps: [], scope: '', units: 0, reference: [], send: '', usage: '', adaptations: [] }),
+    const bar = mountLaunchBar({ api: { launchWritingTask, previewTaskLaunch: async () => ({ steps: [], scope: '', units: 0, reference: [], send: '', usage: '', startReceipt: 'a'.repeat(64), adaptations: [] }),
       getPreferences: async () => ({ values: preferenceDefaults() }), getModelServiceSettings: async () => ({ channels: [], roles: [], routeChoice: { routes: [] } }) } as never,
-    request, errorMessage: (_error, fallback) => fallback, setStatus: vi.fn(), settle: async () => true, onRecorded: vi.fn(), openRun: vi.fn(), interrupted: false });
+    request, errorMessage: (_error, fallback) => fallback, errorCode: () => null, setStatus: vi.fn(), settle: async () => true, onRecorded: vi.fn(), openRun: vi.fn(), interrupted: false });
     bars.push(bar); request.mount!.replaceChildren(...bar.bar);
   };
   const root = miniDocument.createElement('section'); miniDocument.body.append(root);

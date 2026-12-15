@@ -1,0 +1,21 @@
+{
+  "schema": "ai7.editorial-content.checks/1",
+  "cases": [
+    { "id": "punc-batch", "rule": "PUNC-01", "kind": "positive", "register": "light", "paragraphs": ["桌上放着苹果、、梨和桃。"],
+      "expect": { "quote": "、、", "proposed": "、", "handling": "batch" } },
+    { "id": "punc-longer", "rule": "PUNC-01", "kind": "negative", "register": "light", "paragraphs": ["桌上放着苹果、、、梨和桃。"], "expect": { "excluded": "longer-run" } },
+    { "id": "punc-quoted", "rule": "PUNC-01", "kind": "negative", "register": "light", "paragraphs": ["他念道：“苹果、、梨和桃。”"], "expect": { "excluded": "quoted" } },
+    { "id": "space-single", "rule": "SPACE-01", "kind": "positive", "register": "light", "terms": [{ "kind": "term", "preferred": "合成术语", "variants": ["合成朮语"] }],
+      "paragraphs": ["本章解释合成  术语的用法。"], "expect": { "quote": "合成  术语", "proposed": "合成术语", "handling": "single" } },
+    { "id": "space-name", "rule": "SPACE-01", "kind": "negative", "register": "light", "terms": [{ "kind": "person", "preferred": "合成人名", "variants": ["合成人铭"] }],
+      "paragraphs": ["这时合成  人名来了。"], "expect": { "excluded": "confirmed-name" } },
+    { "id": "form-advice", "rule": "FORM-01", "kind": "positive", "register": "light", "table": { "kind": "word-forms", "entries": [["合成词形", ["合成词型"], null]] },
+      "paragraphs": ["这里写作合成词型。"], "expect": { "quote": "合成词型", "proposed": null, "handling": "advisory" } },
+    { "id": "form-conditional", "rule": "FORM-01", "kind": "negative", "register": "light", "table": { "kind": "word-forms", "entries": [["合成词形", ["合成词型"], "仅用于工艺"]] },
+      "paragraphs": ["这里写作合成词型。"], "expect": { "excluded": "conditional-form" } },
+    { "id": "num-peers", "rule": "NUM-01", "kind": "positive", "register": "light", "paragraphs": ["第一条 合成内容甲。", "第二条 合成内容乙。", "第3条 合成内容丙。"],
+      "expect": { "quote": "第3条", "proposed": null, "handling": "advisory" } },
+    { "id": "num-series", "rule": "NUM-01", "kind": "negative", "register": "light", "paragraphs": ["第一条 合成内容甲。", "第二条 合成内容乙。", "第1条 另一组内容。"],
+      "expect": { "excluded": "not-one-series" } }
+  ]
+}

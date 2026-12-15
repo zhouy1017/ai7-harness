@@ -1,7 +1,7 @@
 import { completedWithGapsLabel } from '../shared/analysis-run-summary.js';
 import type { TaskOverviewItemProjection } from '../shared/protocol.js';
 import { technicalLayerVisible, technicalWords } from './technical-layer.js';
-import { serviceWords } from './service-wording.js';
+import { completionReasonWords, serviceWords } from './service-wording.js';
 import {
   BASELINE_ANALYSIS_MODE_LABELS,
   GLOBAL_ATTENTION_COUNTED_GROUPS,
@@ -500,7 +500,7 @@ function attentionReason(item: GlobalAttentionItemProjection): string {
     case 'analysis-completed':
       return facts.revisionOrdinal === null ? '分析结果已生成。' : `已形成第 ${facts.revisionOrdinal} 份基线分析。`;
     case 'analysis-completed-with-gaps':
-      if (facts.completion?.reason) return facts.completion.reason;
+      if (facts.completion?.reason) return completionReasonWords(facts.completion.reason);
       return facts.revisionOrdinal === null ? '分析结果已生成，部分内容尚未完成。' : technicalWords(`已形成第 ${facts.revisionOrdinal} 份基线分析，保留缺口单元。`, '分析结果已生成，部分内容尚未完成。');
     case 'review-completed':
       return '审阅发现已标到稿件上。';

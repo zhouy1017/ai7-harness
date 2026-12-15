@@ -1,5 +1,6 @@
 import type { ProviderModelProfile } from './model-profile.js';
 import { RetrievalError, type RetrievalIndex } from '../retrieval/index.js';
+import type { DynamicStage } from './dynamic-stage.js';
 import { LOCAL_TOOL_BREAKER_END, LOCAL_TOOL_RESULT_MAX_BYTES, LOCAL_TOOL_ROUND_TRIP_BREAKER, localToolParallelBound } from './local-tools.js';
 import type { DevelopmentValidationIntent } from '../../shared/protocol.js';
 import type { ResearchSearchSource } from '../../shared/protocol/factual-verification.js';
@@ -164,6 +165,8 @@ export class PlatformToolSession implements PlatformToolOwner {
   readonly #retrieval: RetrievalIndex | null;
   readonly #localBreaker: PlatformToolBreaker;
   #unitLocalCalls = 0;
+  /** The bounded dynamic stage in flight (Issue #1884): its own declared limits stand in for the per-unit call cap. */
+  #dynamicStage: DynamicStage | null = null;
   #localRoundTrips = 0;
   #unit = {};
   // Weak symbol keys do not retain settled DSH executions. A call id remains only the independent result-receipt key.
@@ -246,7 +249,7 @@ export class PlatformToolSession implements PlatformToolOwner {
       acceptedToolCallDigests: this.#acceptedToolCallDigests,
       admittedToolResults: this.#admittedToolResults,
       breakerState: () => this.#breaker.state,
-      localBreakerState: () => this.#localBreaker.state,
+      localBreakerState: () => this.#dynamicStage?.overrun === true ? 'tripped' : this.#localBreaker.state,
       citationAdmits: (url) => this.#citations.has(url),
     };
   }
@@ -297,10 +300,16 @@ export class PlatformToolSession implements PlatformToolOwner {
     this.#unitNativeSearch = 'none';
     this.#breaker.startUnit();
     this.#localBreaker.startUnit();
+    this.#dynamicStage = null;
     this.#unitLocalCalls = 0;
     this.#unitSearchQuery = null;
     this.#unitSearchHasResult = false;
     this.#unitSearchRefused = false;
+  }
+
+  /** Run the turn that follows inside a bounded dynamic stage; `startUnit` ends it. */
+  beginDynamicStage(stage: DynamicStage): void {
+    this.#dynamicStage = stage;
   }
 
   /**
@@ -478,7 +487,7 @@ export class PlatformToolSession implements PlatformToolOwner {
     const rule = this.#binding.localTools;
     if (rule?.targetedRetrieval.allowed !== true || this.#retrieval === null) return refuse('RETRIEVAL_SOURCE_NOT_AUTHORIZED');
     if (this.#base.currentBindingDigest() !== this.#binding.bindingDigest || call.signal.aborted) return refuse('RETRIEVAL_SOURCE_NOT_AUTHORIZED');
-    if (this.#unitLocalCalls > rule.targetedRetrieval.callsPerUnit) return refuse('检索未完成：本单元的检索调用次数已用完，请使用已有结果。');
+    if (this.#dynamicStage === null && this.#unitLocalCalls > rule.targetedRetrieval.callsPerUnit) return refuse('检索未完成：本单元的检索调用次数已用完，请使用已有结果。');
     const toolSchemaVersion = this.#binding.toolSchemaVersion;
     if (!ruleNamedToolSchemas(false, rule, toolSchemaVersion).some((schema) => schema.name === call.tool)) return refuse('本次尝试未准许该工具。');
     if (this.#base.ceilingState?.() === 'reached') return refuse('已达到运行预算上限。');
@@ -486,6 +495,8 @@ export class PlatformToolSession implements PlatformToolOwner {
     this.#executedCallIds.add(call.callId);
     const args = canonicalToolArguments(call.tool, call.arguments);
     if (args === null || !isLocalToolName(args.tool)) return refuse('检索参数无效。');
+    const stage = this.#dynamicStage, stopped = stage?.admit(args, toolArgumentsDigest(args)) ?? null;
+    if (stopped !== null) return refuse(stopped);
     this.#localInFlight += 1;
     try {
       let value: unknown;
@@ -507,7 +518,9 @@ export class PlatformToolSession implements PlatformToolOwner {
         default: return refuse('本次尝试未准许该工具。');
       }
       if (call.signal.aborted || this.#base.currentBindingDigest() !== this.#binding.bindingDigest) return refuse('检索未完成');
-      const text = JSON.stringify(value);
+      const observed = stage?.observe(args, value);
+      if (observed !== undefined && 'refused' in observed) return refuse(observed.refused);
+      const text = JSON.stringify(observed === undefined ? value : observed.value);
       return Buffer.byteLength(text, 'utf8') > LOCAL_TOOL_RESULT_MAX_BYTES ? refuse('检索未完成：结果超过字节上限。') : { text, sourceUrl: null };
     } catch (error) {
       return refuse(error instanceof RetrievalError ? error.code : '检索未完成');

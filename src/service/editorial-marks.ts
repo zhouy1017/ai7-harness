@@ -282,7 +282,8 @@ function marksRelationExists(db: DatabaseSync): boolean {
 }
 
 interface FollowedMarkRow {
-  markId: string;
+  // Used only for the write back to the same row in this transaction. Mark identity outside it remains the UUID.
+  rowId: number;
   fromGrapheme: number;
   toGrapheme: number;
   state: 'exact' | 'drifted';
@@ -293,11 +294,11 @@ interface FollowedMarkRow {
 
 function liveMarksOfBlock(db: DatabaseSync, branchId: string, blockId: string): FollowedMarkRow[] {
   const rows = db.prepare(
-    `SELECT mark_id, from_grapheme, to_grapheme, anchor_state, pinned_text, status FROM editorial_marks
+    `SELECT rowid, from_grapheme, to_grapheme, anchor_state, pinned_text, status FROM editorial_marks
      WHERE branch_id = ? AND block_id = ? AND status IN ${LIVE_STATUSES} AND anchor_state IN ('exact', 'drifted')`,
   ).all(branchId, blockId) as SqlRow[];
   return rows.map((row) => ({
-    markId: text(row.mark_id),
+    rowId: integer(row.rowid),
     fromGrapheme: integer(row.from_grapheme),
     toGrapheme: integer(row.to_grapheme),
     state: text(row.anchor_state) as 'exact' | 'drifted',
@@ -335,10 +336,6 @@ export function followBlockTextChangeForMarks(
     const span = deriveSpanEdit(current, finalText);
     return span === null ? [] : [{ ...span, inserted: finalText.slice(span.fromGrapheme, span.fromGrapheme + span.insertedGraphemes) }];
   })();
-  const update = db.prepare(
-    `UPDATE editorial_marks SET from_grapheme = ?, to_grapheme = ?, anchor_state = ?, followed_journal_sequence = ?
-     WHERE mark_id = ?`,
-  );
   const followed = marks.map((mark) => ({ ...mark }));
   spans.forEach((span, index) => {
     const next = index === spans.length - 1
@@ -376,7 +373,18 @@ export function followBlockTextChangeForMarks(
       mark.state = result.state;
     }
   }
-  for (const mark of followed) update.run(mark.fromGrapheme, mark.toGrapheme, mark.state, journalSequence, mark.markId);
+  // Keep every mark current. Only moving its start needs to rewrite the pending-walk index, even when a replacement
+  // changes the length or exactness of every older suggestion at the same place.
+  const move = db.prepare(`UPDATE editorial_marks SET from_grapheme = ?, to_grapheme = ?, anchor_state = ?, followed_journal_sequence = ?
+    WHERE rowid = ?`);
+  const resize = db.prepare('UPDATE editorial_marks SET to_grapheme = ?, anchor_state = ?, followed_journal_sequence = ? WHERE rowid = ?');
+  const advance = db.prepare('UPDATE editorial_marks SET followed_journal_sequence = ? WHERE rowid = ?');
+  followed.forEach((mark, index) => {
+    const prior = marks[index]!;
+    if (mark.fromGrapheme !== prior.fromGrapheme) move.run(mark.fromGrapheme, mark.toGrapheme, mark.state, journalSequence, mark.rowId);
+    else if (mark.toGrapheme !== prior.toGrapheme || mark.state !== prior.state) resize.run(mark.toGrapheme, mark.state, journalSequence, mark.rowId);
+    else advance.run(journalSequence, mark.rowId);
+  });
 }
 
 /** One row of a reimport's chapter-level comparison as its marks see it (Issue #412, S63). */
@@ -829,6 +837,11 @@ export class EditorialMarkStore {
   }
 
   create(input: CreateEditorialMarkInput, inlineBeforeText?: string): EditorialMarkCommandProjection {
+    return this.#command(input, this.createRecord(input, inlineBeforeText));
+  }
+
+  /** A replacement applies the mark immediately and consumes only its id, never the intervening card and window. */
+  createRecord(input: CreateEditorialMarkInput, inlineBeforeText?: string): string {
     this.#requireBinding(input);
     requireMark(
       UUID_PATTERN.test(input.clientMarkId) && UUID_PATTERN.test(input.baseRevisionId) && BLOCK_PATTERN.test(input.blockId) &&
@@ -841,7 +854,7 @@ export class EditorialMarkStore {
     const prior = this.#db.prepare('SELECT mark_id, kind, block_id FROM editorial_marks WHERE client_mark_id = ?').get(input.clientMarkId) as SqlRow | undefined;
     if (prior !== undefined) {
       requireMark(text(prior.kind) === input.kind && text(prior.block_id) === input.blockId, 'IDEMPOTENCY_CONFLICT', '标记标识已用于另一条标记。');
-      return this.#command(input, text(prior.mark_id));
+      return text(prior.mark_id);
     }
     const markId = randomUUID();
     transact(this.#db, () => {
@@ -862,7 +875,7 @@ export class EditorialMarkStore {
       });
       if (input.kind === 'change-suggestion') this.#insertItem(markId, inlineBeforeText ?? pinned, content.proposedText!, content.rationale, null, now);
     });
-    return this.#command(input, markId);
+    return markId;
   }
 
   /**

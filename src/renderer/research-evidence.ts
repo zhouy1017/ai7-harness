@@ -19,6 +19,7 @@ import {
   sourceFindingLine,
   sourceName,
   findingSourceLine,
+  researchFindingOf,
   type FindingSourceEntry,
   sourceStalenessLine,
   sourceTranslationView,
@@ -227,8 +228,8 @@ export function findingEvidenceList(sources: ReadonlyArray<FindingSourceEntry>, 
 }
 
 /** Retention commits before verification; its standalone finding keeps the retained row's own safe link controls. */
-export function findingRetainedSources(projection: ResearchEvidenceBookProjection, finding: { blockId: string; quote: string }, bookId: string): HTMLElement | null {
-  const origin = projection.findings.find(entry => entry.blockId === finding.blockId && entry.quote === finding.quote);
+export function findingRetainedSources(projection: ResearchEvidenceBookProjection, finding: { blockId: string; quote: string; sourceFindingId?: string }, bookId: string): HTMLElement | null {
+  const origin = researchFindingOf(projection, finding);
   if (origin === undefined) return null;
   const records = projection.records.filter(record => record.findingId === origin.findingId && record.runRecordId === origin.runRecordId);
   if (records.length === 0) return null;

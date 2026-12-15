@@ -1,4 +1,4 @@
-import { supportsEditorialMemoryPolicy } from '../../shared/protocol.js';
+import { supportsEditorialMemoryPolicy, lostRoleChoiceReason, type ModelRoleResolutionProjection } from '../../shared/protocol.js';
 import { bindEditorialMemory, editorialMemoryDigest } from '../learning/memory-facade.js';
 import { GLOBAL_AGENT_PROMPT_CONTRACT, GLOBAL_AGENT_PROMPT_CONTRACT_DIGEST, GLOBAL_AGENT_SCOPED_PROMPT_CONTRACT, GLOBAL_AGENT_SCOPED_PROMPT_CONTRACT_DIGEST,
   admittedGlobalAgentRoute, admittedGlobalAgentScopedRoute } from './global-agent-session.js';
@@ -77,6 +77,8 @@ export interface DialogueRecords {
   openDialogueSpan(attemptId: string, harnessSessionId: string, startSeq: number): void;
   settleDialogueAttempt(attemptId: string, outcome: DialogueOutcome, endSeq: number | null, causeCode: string | null): void;
   /** A scoped Global Agent turn's pinned index and further tools (#1171); without it every scoped turn refuses. */
+  /** The roles as the settings resolve them, so a chosen model that cannot send is named and never read as none chosen (#1887). */
+  getModelRoles?(): readonly ModelRoleResolutionProjection[];
   globalAgentScopedTools?(message: DialogueMessageInput): { retrieval: RetrievalIndex; scopedTools: GlobalAgentScopedToolOwner };
 }
 
@@ -184,14 +186,18 @@ function handOver(turn: OwnedTurn, outcome: DialogueOutcome, streamed: string): 
 /** The validation purpose every live dialogue call is filed under in the Provider Test Ledger. */
 export const DIALOGUE_TEST_ITEM_PURPOSE = DIALOGUE_TASK_KIND;
 
+/** The dialogue's own role, when its chosen model cannot send now. */
+const lostDialogueModel = (records?: Pick<DialogueRecords, 'getModelRoles'>): string | null =>
+  lostRoleChoiceReason(records?.getModelRoles?.().find((role) => role.roleId === 'foreground-flash'));
+
 /**
  * Why an answer cannot start under this launch, in the editor's words; `null` when it can. Under developer-live the Book's
  * source digest, when read (`undefined` when not), must be an admitted Public SampleBook's; a Book of no source never is.
  */
-export function dialogueRouteRefusal(deps: Pick<DialogueExecutionDeps, 'fixture' | 'live'>, sourceDigest?: string | null): string | null {
+export function dialogueRouteRefusal(deps: Pick<DialogueExecutionDeps, 'fixture' | 'live'> & { readonly records?: Pick<DialogueRecords, 'getModelRoles'> }, sourceDigest?: string | null): string | null {
   if (deps.live !== null) {
     const production = isOrdinaryProductionRuntime(deps.live.runtime);
-    if (deps.live.route === null) return production ? MODEL_SERVICE_SETUP_REQUIRED_REASON : '当前选定的模型处理规则没有准许对话使用实时模型；这次没有发送任何内容。';
+    if (deps.live.route === null) return production ? lostDialogueModel(deps.records) ?? MODEL_SERVICE_SETUP_REQUIRED_REASON : '当前选定的模型处理规则没有准许对话使用实时模型；这次没有发送任何内容。';
     // Ordinary production sends the editor's own manuscript (Issue #811); only developer-live is held to the Public SampleBooks.
     if (!production && sourceDigest !== undefined && (sourceDigest === null || !DEVELOPER_LIVE_TRANSMITTABLE_SOURCE_DIGESTS.has(sourceDigest))) {
       return '这本书不在开发者实时可发送的公开样书范围内；这次没有发送任何内容。';
@@ -256,6 +262,8 @@ export class DialogueExecutionOwner {
   }
 
   #requireGlobal(route: AdmittedDialogueRoute | null): AdmittedDialogueRoute {
+    const lost = route === null && this.#deps.live !== null && isOrdinaryProductionRuntime(this.#deps.live.runtime) ? lostDialogueModel(this.#deps.records) : null;
+    if (lost !== null) throw new DialogueError('GLOBAL_AGENT_MODEL_SETUP_REQUIRED', lost);
     const bound = this.#deps.live?.route;
     if (route === null || this.#deps.live === null || this.#disposed || !this.#deps.live.credentialReference ||
         bound?.profile.route !== route.profile.route || bound.modelProfile.model !== route.modelProfile.model)

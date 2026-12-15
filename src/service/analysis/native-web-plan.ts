@@ -6,6 +6,7 @@ import type { SearchFallbackTerms } from '../launch-policy.js';
 import type { RemoteExecutionRoute } from '../provider/egress-gate.js';
 import { nativeWebDigest, type NativeWebRequest } from '../provider/native-web.js';
 import { nativeWebTerms } from '../provider/native-web-rule.js';
+import { recordingGuardInstalled } from '../provider/recording-send-observer.js';
 import { freezeSearchFallback, readSearchBackendConnections, readSearchOverride } from '../provider/search-backend-settings.js';
 import { SEARCH_BACKENDS } from '../provider/search-backends.js';
 import { searchBackend, searchBackendConfigurationDigest } from '../provider/search-backends/index.js';
@@ -60,6 +61,27 @@ const SETUP_NEEDED = '当前模型渠道不自带联网搜索；请在 设置 �
 const SERVICE_NEEDED = '这项任务需要联网检索，但还没有可用的检索服务；请在 设置 › 联网检索 保存一个密钥。';
 const SELECTED_SERVICE_UNREADY = '你已选择始终使用所选后端，但它还没有可用密钥；请在 设置 › 联网检索 保存它的密钥，或关闭这一选项。';
 
+/** ADR 0108 named each recording's models on this date: a recording's native choice is the launch's and has no connection row to date it. */
+const RECORDING_BOUND_AT = '2026-11-24T00:00:00.000Z';
+
+/** Whether a launch is a recording, which binds every kind to its one provider. */
+export function isRecordingLaunch(launch: Pick<LaunchBinding, 'operationalScope' | 'liveForKind'>): boolean {
+  return launch.operationalScope === 'developer-live' && launch.liveForKind !== undefined;
+}
+
+/**
+ * What one recorded research plan searches with: the model's own ability, under the case that names the kind. ADR 0108 gives a
+ * recording no outside search service, so anything else refuses here, before a plan exists and before its first request.
+ */
+function freezeRecordingSearch(model: SearchPlanModel, rule: unknown, taskKind: string): FrozenSearchPlan {
+  const terms = nativeWebTerms(rule, taskKind), declared = nativeWebOf(model.route as RemoteExecutionRoute, model.model);
+  if (terms?.search !== true || declared.search === null) throw new AnalysisError('SEARCH_CREDENTIAL_MISSING', '这次录制没有准入的检索能力，未发送任何内容。');
+  if (!recordingGuardInstalled()) throw new AnalysisError('SEARCH_CREDENTIAL_MISSING', '这次录制没有发送前守卫，未发送任何内容。');
+  const read = terms.read ? declared.read : null;
+  return nativeSource(model, chooseWebAccess({ permission: { search: true, read: true }, settings: { connections: [], alwaysUseSelected: false },
+    native: { search: declared.search, read, searchWithRead: read === null ? null : declared.searchWithRead } }), RECORDING_BOUND_AT);
+}
+
 /** The connection time of the model itself: a native search is selected together with its model. */
 function modelConnectedAt(db: DatabaseSync, credentialReference: string): string | null {
   const row = db.prepare("SELECT credential_updated_at FROM model_service_connections WHERE credential_reference = ? AND credential_operation_state = 'ready'").get(credentialReference);
@@ -104,8 +126,11 @@ export function nativeWebSettings(db: DatabaseSync, launch: Pick<LaunchBinding, 
 export function freezeSearchPlan(db: DatabaseSync, input: {
   readonly model: SearchPlanModel; readonly rule: unknown; readonly taskKind: string; readonly fallbackTerms: SearchFallbackTerms | null;
   readonly switched?: NativeWebSwitchChoice | undefined;
+  /** The launch is a recording: see `freezeRecordingSearch`. */
+  readonly recording?: boolean;
 }): FrozenSearchPlan {
   const { model } = input;
+  if (input.recording === true) return freezeRecordingSearch(model, input.rule, input.taskKind);
   const production = model.scope === 'ordinary-production';
   const connections = readSearchBackendConnections(db);
   const terms = production ? nativeWebTerms(input.rule, input.taskKind) : null;

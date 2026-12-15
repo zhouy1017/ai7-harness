@@ -174,6 +174,8 @@ export interface EditorialMarksSurface {
 interface MountOptions {
   /** The manuscript's existing supporting slot; absent on embedded document editors. */
   comments?: { host: HTMLElement; enabled(): boolean };
+  /** A mark whose item is a judgement of the review workbench (Issue #1886): its place stays on the text, its card stands there alone. */
+  judged?: { holds(markId: string): boolean; open(markId: string): void };
   scroll: HTMLElement;
   host: HTMLElement;
   editor: BoundedEditor;
@@ -1014,7 +1016,7 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     leaders.replaceChildren();
     if (!visible) { hoverComment(undefined); editor.setVisibleMarkIds(null); return; }
     const marks = editor.currentWindow().marks;
-    const comments = marks.filter((mark) => mark.kind !== 'personal-highlight');
+    const comments = marks.filter((mark) => mark.kind !== 'personal-highlight' && options.judged?.holds(mark.markId) !== true);
     const matching = new Set(comments.filter((mark) => matchesEditorialMarkFilter(mark, cardCache.cards.get(mark.markId) ?? commentNodes.get(mark.markId)?.card, markFilter)).map((mark) => mark.markId));
     if (inlinePreviewId !== undefined && !matching.has(inlinePreviewId)) clearInlinePreview();
     // A card still being read is not yet known to miss a model or keyword filter: a card just brought forward on a new page stays
@@ -1389,6 +1391,7 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
   };
   /** A pending card brought forward: the pane opens on it, selected and focused, and the caret the arrival placed does not move it. */
   const bringPending = (markId: string): void => {
+    if (options.judged?.holds(markId) === true) { options.judged.open(markId); return; }
     suppressCommentSelection = true;
     void revealRevision(markId);
   };
@@ -3549,6 +3552,7 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     // Updating linked decorations can replace the down-target before click and retarget it to the paragraph.
     const mark = hit ? hit
       : options.comments?.enabled() ? pickEditorialComment(editor.currentWindow().marks, point.blockId, point.grapheme) : undefined;
+    if (mark !== undefined && options.judged?.holds(mark.markId) === true) { closeFloating(); activateComment(undefined); options.judged.open(mark.markId); return; }
     if (options.comments?.enabled()) {
       if (!mark) { activateComment(undefined); return; }
       if (mark.anchorState === 'exact') { closeFloating(); activateComment(mark.markId); suppressCommentSelection = hit !== undefined; return; }
@@ -3682,6 +3686,7 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     },
     openMark: async (markId) => {
       const mark = editor.currentWindow().marks.find(item => item.markId === markId);
+      if (options.judged?.holds(markId) === true) { options.judged.open(markId); return; }
       if (options.comments?.enabled() && mark?.anchorState === 'exact') { commentAnchor(mark)?.scrollIntoView?.({ block: 'center' }); closeFloating(); activateComment(markId); refreshComments(); }
       else await openCard(markId);
     },

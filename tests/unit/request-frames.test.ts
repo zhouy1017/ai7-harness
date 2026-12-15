@@ -52,6 +52,9 @@ describe('one-step drawer launch frames (#1455)', () => {
       expect(decode('previewTaskLaunch', preview).input).toEqual(preview);
     }
     expect(() => decode('previewTaskLaunch', { bookId, launch: { operation: 'prepareReviewRun', input: review } })).toThrow(ProtocolError);
+    // The default a composer had on screen is a model choice's shape, and empty where none was set (#1887).
+    for (const shownDefault of [{}, { modelConnectionId: 'connection', modelId: 'account/model', reasoningEffort: 'off' }]) expect(decode('startScopedAiEdit', { ...scoped, bookId, shownDefault }).input).toEqual({ ...scoped, bookId, shownDefault });
+    for (const shownDefault of [null, 'model', { modelId: '' }, { modelId: 'm', extra: true }]) expect(() => decode('startScopedAiEdit', { ...scoped, bookId, shownDefault })).toThrow(ProtocolError);
   });
   it('decodes review relaunch through the existing review launch operation (#1656)', () => {
     const frame = { id: randomUUID(), op: 'launchReviewRun', input: { bookId, categoryIds: ['typos-and-usage'],

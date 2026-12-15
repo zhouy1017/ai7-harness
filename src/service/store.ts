@@ -19,7 +19,8 @@ import { FindingOperations } from './review/finding-operations.js';
 import * as reviewOperations from './review/review-operations.js';
 import { EditorialMemoryFacade } from './learning/memory-facade.js';
 import { reviewCategoryDisplayLabel } from '../shared/review-synthesis-wording.js';
-import { launchedTaskPlan } from './task-plan-creation.js';
+import { launchedTaskPlan, TaskLaunchPreview } from './task-plan-creation.js';
+import { chosenConnection, PREVIEW_CHANGED_REASON, withStartReceipt } from './review/start-receipt.js';
 
 import { RUN_SYNTHESIS_ENTRY } from './review/run-synthesis-kind.js';
 import { launchedRunModelLabels } from './editorial-mark-source.js';
@@ -717,6 +718,9 @@ import { BACKGROUND_ANALYSIS_LISTED, BACKGROUND_ANALYSIS_NOT_GRANTED, BACKGROUND
 import { BookDeliveryPackageError, BookDeliveryPackages, type PackageReadersReportReading } from './book-delivery-packages.js';
 import { MaintenanceCaseError, MaintenanceCases } from './maintenance-cases.js';
 import { BookPeople, BookPeopleError } from './book-people.js';
+import { BookBriefs, reviewRunBriefUse } from './book-brief.js';
+import { WholeReview } from './whole-review.js';
+import type { WholeReviewOperation, WholeReviewOperationMap } from '../shared/protocol/whole-review.js';
 import { ReviewGuidelineError, ReviewGuidelineLedger } from './review-guidelines.js';
 import { RESEARCH_EVIDENCE_INCOMPLETE, RESEARCH_EVIDENCE_READ_ONLY, ResearchEvidenceError, ResearchEvidenceLedger } from './research-evidence.js';
 import { FactualVerificationLedger, type ManuscriptReader } from './factual-verification.js';
@@ -748,7 +752,7 @@ import { ScheduledBackupError, ScheduledBackups, backupLocationFor } from './sch
 import { createStoreAtBaseline, isBaselineRevision, upgradeBaselineSchema } from './baseline-schema.js';
 import { validateBoundedStore } from './bounded-manuscript.js';
 import { validateConnectionRecords } from './store-schema.js';
-import { validateProcedureDefinitions } from './procedures/definition-store.js';
+import { installAddedPreinstalledProcedures, validateProcedureDefinitions } from './procedures/definition-store.js';
 import { validateMaterialTranslationAttemptSchema } from './material-index.js';
 import { validateLocalStageArtifacts } from './review/review-runs.js';
 import { DatabasePackageError } from './database-package-reader.js';
@@ -1716,7 +1720,10 @@ export class EditorialStore {
         resolveSourceCheckoutLaunchPolicySync(this.#codeRoot, 'ordinary-production', binding)).launch,
       memoryFacade: () => this.#memoryFacade(),
       ledgerOf: (entry, materials, digest, bookId, preference, version) => reviewOperations.reviewLedgerOf(this.#reviewOperationsHost, entry, materials, digest, bookId, preference, version),
-      housePreference: (bookId, categoryId, { definition: { kind, systemPrompt }, launch }, policy) => {
+      housePreference: (bookId, categoryId, ledger, policy) => {
+        const { definition: { kind }, launch } = ledger;
+        // The room left for rules is measured beside every word the request carries: the procedure's and the brief's too (#1863, #1872).
+        const systemPrompt = ledger instanceof BaselineAnalysisStore ? ledger.newPlanSystemPrompt(bookId) : ledger.definition.systemPrompt;
         const use = learningSupervision.reviewPreference(this.#editorialLearningHost, bookId, categoryId, launch.live, systemPrompt);
         if (use === null) return null;
         // The kind's one foreground rule must name the category; the live admission asks the same again before any dispatch.
@@ -1941,7 +1948,7 @@ export class EditorialStore {
       validateConnectionRecords(authority);
       const editorialWorkspaceProfile = await EditorialWorkspaceProfileStore.open(authority, dataRoot, codeRoot);
       validateEditorialWorkspaceProfileSchema(authority);
-      validateProcedureDefinitions(authority);
+      installAddedPreinstalledProcedures(authority); validateProcedureDefinitions(authority);
       validateMaterialTranslationAttemptSchema(authority);
       validateLocalStageArtifacts(authority);
       new EditorialLearningLedger(authority).validate();
@@ -2545,7 +2552,13 @@ export class EditorialStore {
     const { clientCommandId, ...request } = input;
     try {
       return launchFromSnapshot(this.#authority, { clientCommandId, bookId: input.bookId, kind: 'scoped-ai-edit', input: request },
-        () => this.#launchChoice('foreground-flash', input.executionConfig ?? {}, input.rememberedChoice), choice => create(choice.binding));
+        () => {
+          const choice = this.#launchChoice('foreground-flash', input.executionConfig ?? {}, input.rememberedChoice);
+          // Asked of a new command alone, inside its own transaction: a repeated one answers as it first did.
+          requireStore(input.shownDefault === undefined || choice.binding === null || canonicalJson(input.shownDefault) === canonicalJson(choice.executionConfig),
+            'SCOPED_EDIT_DEFAULT_CHANGED', '打开修改框之后，设置里的默认模型有了变化，这次没有修改，也没有发送。请看清现在的模型再发送。');
+          return choice;
+        }, choice => create(choice.binding));
     } catch (error) {
       if (error instanceof TaskLaunchError) throw new StoreError(error.code, error.message);
       throw error;
@@ -2576,9 +2589,15 @@ export class EditorialStore {
       const choice = this.#launchChoice('main-editorial', input.executionConfig ?? {}, input.rememberedChoice);
       const policy = choice.binding !== null && this.#baselineAnalysis.launch.operationalScope === 'ordinary-production'
         ? resolveSourceCheckoutLaunchPolicySync(this.#codeRoot, 'ordinary-production', choice.binding) : launchPolicy;
-      this.#analysisCall(() => create({ snapshotId: randomUUID(), execution: this.#baselineAnalysis.withExecutionChoice(choice.binding, policy, input.nativeWebSwitch).launch, preview, previewAfterCancellation: input.relaunchOf?.cancelsFirst === true,
-        ...(input.planEdits === undefined ? {} : { planEdits: input.planEdits }) }, policy));
-      throw new StoreError('TASK_PREVIEW_FAILED', '这次计划暂时无法读取。');
+      // The builder leaves by throwing its projection: caught where its plan froze, it goes on with the recipients that plan names.
+      const { value: shown, receipt } = this.#analysisCall(() => withStartReceipt(this.#authority, chosenConnection(this.#authority, choice), () => {
+        try {
+          create({ snapshotId: randomUUID(), execution: this.#baselineAnalysis.withExecutionChoice(choice.binding, policy, input.nativeWebSwitch).launch, preview, previewAfterCancellation: input.relaunchOf?.cancelsFirst === true,
+            ...(input.planEdits === undefined ? {} : { planEdits: input.planEdits }) }, policy);
+        } catch (result) { if (result instanceof TaskLaunchPreview) return result.projection; throw result; }
+        throw new StoreError('TASK_PREVIEW_FAILED', '这次计划暂时无法读取。');
+      }, true));
+      throw new TaskLaunchPreview({ ...shown, startReceipt: receipt });
     }
     const { clientCommandId, ...request } = input;
     let execution: import('./analysis/baseline-analysis-store.js').LaunchBinding | null = null;
@@ -2588,9 +2607,11 @@ export class EditorialStore {
           requireTaskRelaunchSource(this.#taskRelaunchHost(), input.bookId, input.relaunchOf, kind);
           const policy = choice.binding !== null && this.#baselineAnalysis.launch.operationalScope === 'ordinary-production'
             ? resolveSourceCheckoutLaunchPolicySync(this.#codeRoot, 'ordinary-production', choice.binding) : launchPolicy;
-          execution = this.#baselineAnalysis.withExecutionChoice(choice.binding, policy, input.nativeWebSwitch).launch;
-          const projection = create({ snapshotId, execution, startWhen: input.startWhen === 'idle' ? 'idle' : input.startWhen === 'when-online' ? 'when-online' : startWhen,
-            ...(input.planEdits === undefined ? {} : { planEdits: input.planEdits }) }, policy);
+          const bound = execution = this.#baselineAnalysis.withExecutionChoice(choice.binding, policy, input.nativeWebSwitch).launch;
+          const { value: projection, receipt } = withStartReceipt(this.#authority, chosenConnection(this.#authority, choice), () => create({ snapshotId, execution: bound,
+            startWhen: input.startWhen === 'idle' ? 'idle' : input.startWhen === 'when-online' ? 'when-online' : startWhen, ...(input.planEdits === undefined ? {} : { planEdits: input.planEdits }) }, policy), true);
+          // Compared with the very plan this transaction froze: another recipient than the one read takes the whole start back with it.
+          requireStore(input.previewed === undefined || input.previewed === receipt, 'TASK_PREVIEW_CHANGED', PREVIEW_CHANGED_REASON);
           requireStore(projection.run !== null && projection.checkpoint !== null, 'TASK_LAUNCH_FAILED', '这次任务未能启动。');
           return { runId: projection.run.runRecordId, manuscript: projection.checkpoint };
         });
@@ -2728,7 +2749,8 @@ export class EditorialStore {
    * store's own error handling, so a fatal store error poisons the store exactly as any other call does.
    */
   get reviewRunDriveSteps(): ReviewRunDriveSteps {
-    return reviewOperations.reviewRunDriveSteps(this.#reviewOperationsHost);
+    const steps = reviewOperations.reviewRunDriveSteps(this.#reviewOperationsHost);
+    return { ...steps, end: (reviewRunId) => { steps.end(reviewRunId); this.#wholeReviewOwner().followEnded(reviewRunId); } };
   }
 
   // ---- The Task Drawer (Issue #418, plan slice S72) ------------------------------------------------
@@ -6956,6 +6978,28 @@ export class EditorialStore {
         preferences.refreshGovernance(scope, learningSupervision.housePreferencePeopleNames(this.#learningSupervisionHost));
       return result;
     }));
+  }
+
+  /** 本书编辑简报 (Issue #1872): the Book's version now and, for one Review Run, the one it was started under. */
+  inspectBookBrief({ bookId, reviewRunId }: ServiceOperationMap['inspectBookBrief']['input']): ServiceOperationMap['inspectBookBrief']['output'] {
+    this.#assertAvailable();
+    requireStore(this.#authority.prepare('SELECT 1 FROM books WHERE book_id = ?').get(bookId) !== undefined, 'BOOK_NOT_FOUND', '图书不存在。');
+    return { brief: this.#peopleCall(() => new BookBriefs(this.#authority).current(bookId)),
+      run: reviewRunId === null ? null : { reviewRunId, use: reviewRunBriefUse(this.#authority, bookId, reviewRunId) } };
+  }
+
+  #wholeReview: WholeReview | undefined;
+  /** 全面审阅 → 底账 → 整理交付 → 轻改 (Wave 1): each request goes to the module that owns it, over this store's one authority. */
+  async wholeReview<Name extends WholeReviewOperation>(operation: Name, input: WholeReviewOperationMap[Name]['input'], exportAvailable: boolean): Promise<WholeReviewOperationMap[Name]['output']> {
+    return this.#exportCall(() => this.#wholeReviewOwner().run(operation, input, exportAvailable));
+  }
+  #wholeReviewOwner(): WholeReview {
+    return this.#wholeReview ??= new WholeReview({ stores: { db: this.#authority, manuscript: this.#boundedAuthority, marks: this.#editorialMarks, apply: this.#manuscriptApply },
+      dataRoot: this.#dataRoot, manuscriptExport: this.#manuscriptExport, lifetimeId: this.#lifetimeId });
+  }
+
+  updateBookBrief(input: ServiceOperationMap['updateBookBrief']['input']): ServiceOperationMap['updateBookBrief']['output'] {
+    return this.#peopleCall(() => this.#transaction(this.#authority, () => new BookBriefs(this.#authority).update(input)));
   }
 
   #peopleCall<T>(operation: () => T): T {

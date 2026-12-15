@@ -1,20 +1,19 @@
 name: E2E Nightly Full Gate
 run-name: E2E Nightly Full Gate · ${{ inputs.ref || github.sha }}${{ inputs.pr && format(' · PR {0} · {1}', inputs.pr, inputs.base) || '' }}
 
-# The daily `schedule` moved to `e2e-nightly-queue.yml` under ADR 0081, which runs this full Gate
-# over each open pull request and then calls this workflow once for the final `dev` tip. What this
-# file runs is unchanged, so a dispatched occurrence against an exact ref is byte-for-byte the
-# occurrence ADR 0075 §3 describes.
-#
-# ADR 0097 (2026-10-24): the matrix holds one Windows Server 2025 entry. The macOS entry is deferred
-# indefinitely with the whole macOS platform; it is re-added only by a new Owner decision.
-
+# The trusted manual publisher is retained only during the trial. The queue
+# uses the same Windows verification without a PR number or status write.
 on:
   workflow_dispatch:
     inputs:
       ref:
         description: Full 40-character commit SHA to run the admitted Journey set against
         required: true
+        type: string
+      control:
+        description: Exact approved sibling control SHA for the initial reviewed batch only
+        required: false
+        default: ''
         type: string
       pr:
         description: Optional same-repository PR targeting a branch other than main; publish its existing required Gate status
@@ -28,6 +27,10 @@ on:
         type: string
   workflow_call:
     inputs:
+      final:
+        description: Verify the queue's final source and same-attempt Windows job
+        required: true
+        type: boolean
       ref:
         description: Full 40-character commit SHA to run the admitted Journey set against
         required: true
@@ -73,6 +76,7 @@ jobs:
       - name: Bind the current same-repository head and base
         env:
           GH_TOKEN: ${{ github.token }}
+          REVIEW_CONTROL: ${{ inputs.control }}
           PR_NUMBER: ${{ inputs.pr }}
           HEAD_SHA: ${{ inputs.ref }}
           BASE_SHA: ${{ inputs.base }}
@@ -83,10 +87,13 @@ jobs:
 
   full:
     needs: resolve
+    defaults:
+      run:
+        working-directory: subject
     if: ${{ always() && !cancelled() && (inputs.pr == '' || needs.resolve.result == 'success') }}
     name: J-01 + J-02 + J-08 + J-12 + J-15 + J-03 + J-04 + J-05 + J-06 + J-07 + J-09 + J-10 + J-11 + J-16 + J-13 (${{ matrix.label }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     permissions:
       contents: read
     strategy:
@@ -105,6 +112,15 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ inputs.ref }}
+          path: subject
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out the reviewed control
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: control
           fetch-depth: 0
           persist-credentials: false
 
@@ -113,6 +129,7 @@ jobs:
         with:
           node-version: 24.18.1
           architecture: ${{ matrix.architecture }}
+          package-manager-cache: false
           check-latest: false
 
       - name: Require the selected immutable checkout
@@ -125,36 +142,106 @@ jobs:
           [[ "$(git rev-parse HEAD)" == "$SELECTED_REF" ]]
 
       - name: Activate repository-pinned pnpm
+        working-directory: control
         shell: bash
         run: |
           corepack enable
           pnpm --version
 
-      - name: Check supported host and closed inputs
-        run: pnpm run doctor
-
-      - name: Restore optional verified Electron download cache
-        id: electron-cache
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: .cache/bootstrap/electron
-          key: ai7-electron-v1-${{ runner.os }}-${{ matrix.architecture }}-${{ hashFiles('config/dependency-artifacts.json') }}
-
-      - name: Restore exact declared inputs
+      - name: Restore the control dependencies
+        if: ${{ inputs.pr != '' }}
+        working-directory: control
+        shell: bash
         run: pnpm run bootstrap
 
-      - name: Save verified Electron download for this occurrence
-        if: ${{ steps.electron-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      - name: Run the fixed counterexamples and affected fast contracts
+        if: ${{ inputs.pr != '' }}
+        shell: bash
+        env:
+          CONTROL_SHA: ${{ github.workflow_sha }}
+          REVIEW_CONTROL: ${{ inputs.control }}
+          HEAD_SHA: ${{ inputs.ref }}
+          BASE_SHA: ${{ inputs.base }}
+          PR_NUMBER: ${{ inputs.pr }}
+        run: |
+          node ../control/tools/ci/check-prose.mjs
+          git --no-pager diff --no-ext-diff --no-textconv --check "$BASE_SHA...$HEAD_SHA" > /dev/null
+          if [[ -n "$REVIEW_CONTROL" ]]; then
+            [[ "$CONTROL_SHA" == "$REVIEW_CONTROL" ]]
+            env -u GITHUB_ENV -u GITHUB_PATH node ../control/tools/ci/fast-contracts.mjs reviewed "$CONTROL_SHA" "$BASE_SHA" "$HEAD_SHA" "$PR_NUMBER"
+          else
+            env -u GITHUB_ENV -u GITHUB_PATH node ../control/tools/ci/fast-contracts.mjs pr "$CONTROL_SHA" "$BASE_SHA" "$HEAD_SHA"
+          fi
+
+      - name: Check supported host and closed inputs
+        shell: bash
+        run: env -u GITHUB_ENV -u GITHUB_PATH pnpm run doctor
+
+      - name: Restore optional verified Electron download cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
-          path: .cache/bootstrap/electron
-          key: ${{ steps.electron-cache.outputs.cache-primary-key }}
+          path: subject/.cache/bootstrap/electron
+          key: ai7-electron-v1-${{ runner.os }}-${{ matrix.architecture }}-${{ hashFiles('subject/config/dependency-artifacts.json') }}
+
+      - name: Restore exact declared inputs
+        shell: bash
+        run: env -u GITHUB_ENV -u GITHUB_PATH pnpm run bootstrap
+
+      - name: Check types, scripts and versions
+        if: ${{ inputs.pr != '' }}
+        shell: bash
+        run: env -u GITHUB_ENV -u GITHUB_PATH pnpm run check > /dev/null 2>&1
 
       - name: Build the production-shaped subject
-        run: pnpm run build
+        shell: bash
+        run: env -u GITHUB_ENV -u GITHUB_PATH pnpm run build
+
+      - name: Run the one short desktop smoke
+        if: ${{ inputs.pr != '' }}
+        shell: bash
+        env:
+          CONTROL_SHA: ${{ github.workflow_sha }}
+          HEAD_SHA: ${{ inputs.ref }}
+        run: >-
+          node ../control/tools/ci/desktop.mjs pr-smoke 1024x720
+          "$CONTROL_SHA" "$(git -C ../control rev-parse 'HEAD^{tree}')"
+          "$HEAD_SHA" "$(git rev-parse 'HEAD^{tree}')"
 
       - name: Run every admitted Journey
-        run: pnpm run e2e:all
+        shell: bash
+        env:
+          CONTROL_SHA: ${{ github.workflow_sha }}
+          SELECTED_REF: ${{ inputs.ref }}
+        run: node ../control/tools/ci/desktop.mjs full "$CONTROL_SHA" "$SELECTED_REF"
+
+  confirm:
+    name: Confirm final dev ${{ inputs.ref }}
+    needs: full
+    if: ${{ always() && inputs.final }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out trusted control source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select exact Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          check-latest: false
+          package-manager-cache: false
+      - name: Verify this attempt and the final tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINDOWS_RESULT: ${{ needs.full.result }}
+          FINAL_SHA: ${{ inputs.ref }}
+        run: node tools/ci/final.mjs confirm
 
   result:
     name: Publish E2E Functional Gate result
@@ -181,6 +268,7 @@ jobs:
       - name: Publish the actual same-run full Journey result for the current candidate
         env:
           GH_TOKEN: ${{ github.token }}
+          REVIEW_CONTROL: ${{ inputs.control }}
           PR_NUMBER: ${{ inputs.pr }}
           HEAD_SHA: ${{ inputs.ref }}
           BASE_SHA: ${{ inputs.base }}

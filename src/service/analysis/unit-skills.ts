@@ -77,7 +77,7 @@ export interface TaskSkillReceipt extends Send {
   readonly files: readonly SkillTextFile[];
 }
 
-/** Only spans that witnessed entry into the ordinary transport. Admission alone proves no send. */
+/** Only spans that witnessed entry into the transport. Admission or a replayed answer proves no send. */
 function sentSkillSpans(db: DatabaseSync, runRecordId: string, bookId: string) {
   return db.prepare('SELECT s.canonical_json, s.sha256 FROM analysis_harness_spans s JOIN analysis_execution_attempts a USING(attempt_id) ' +
     'JOIN analysis_run_records r USING(run_record_id) JOIN analysis_task_intents t USING(task_intent_id) ' +
@@ -183,7 +183,8 @@ export function unitSkillSession(use: ImportedSkillExecution, frozen: FrozenSkil
     },
     usageFor(ordinal: number) { return byUnit.get(ordinal)?.bundle.usage; },
     sent(ordinal: number | null, requestId: string | null, payloadDigest: string | null, message: string) {
-      if (frozen.scope !== 'ordinary-production' || ordinal == null || !requestId || !payloadDigest) return;
+      // The ordinary transport, or a recording's after its guard admitted the request (#1829), is the only caller.
+      if (frozen.scope === 'development-ci' || ordinal == null || !requestId || !payloadDigest) return;
       const unit = byUnit.get(ordinal);
       if (unit && message.includes(unit.bundle.suffix)) unit.sends.push({ requestId, payloadDigest });
     },
@@ -192,7 +193,8 @@ export function unitSkillSession(use: ImportedSkillExecution, frozen: FrozenSkil
       if (!unit) return {};
       if (unit.sends.length && !unit.selection.length) { unit.sends.length = 0; return { skillBytes: 0 }; }
       if (unit.sends.length) return { skillRequests: unit.sends.splice(0), skillBytes: Buffer.byteLength(unit.bundle.suffix), skillUsage: unit.bundle.usage };
-      return frozen.scope === 'development-ci' && payloadDigest && unit.selection.length ? { skillUsage: unit.bundle.usage } : {};
+      // With no send to witness — the local adapter, or a recording's replay — a span states only which Skill text was used.
+      return frozen.scope !== 'ordinary-production' && payloadDigest && unit.selection.length ? { skillUsage: unit.bundle.usage } : {};
     },
     // Index the exact prompt after any clarification or native-web additions, before it enters the session.
     noteSubmission(ordinal: number, prompt: string) {

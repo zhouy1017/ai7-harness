@@ -19,7 +19,13 @@ describe('shared editorial memory envelope', () => {
     const bookId = taskKind === 'global-agent' ? null : 'book';
     const memory = composeEditorialMemoryBlock([rule(0, categoryId, bookId), { ...rule(1), active: false }, rule(2, categoryId, 'other')], { bookId, taskKind });
     expect(memory?.lines.map((line) => line.lineIndex)).toEqual([0]);
-    expect(memory?.block).toContain('必须优先遵循以下本社偏好');
+    if (taskKind === 'editorial-review/typos-and-usage') {
+      expect(memory?.block).toContain('本书编辑规则优先于本社规则');
+      expect(memory?.block).toContain('（v1 第1条）');
+    } else {
+      expect(memory?.block).toContain('必须优先遵循以下本社偏好');
+      expect(memory?.block.split('\n')).toContain(`- [${categoryId}] 保留编辑确认的规则0`);
+    }
     expect(memory?.block).toContain('不改变本任务要求的输出格式（如 JSON 结构或字段约束）');
   });
 
@@ -34,12 +40,12 @@ describe('shared editorial memory envelope', () => {
     expect(selected.slice(1).every((line) => candidates[line.lineIndex]!.text === line.text)).toBe(true);
   });
 
-  it('puts the task\'s own dimension first, then the editor\'s rules before automatic ones, then this Book\'s', () => {
+  it('reserves both applicable Book exceptions before same-dimension house rules and automatic advice', () => {
     const automatic = (index: number, categoryId: string, bookId: string | null) => ({ ...rule(index, categoryId, bookId), confidence: 1, origin: 'automatic' as const });
     const lines = [automatic(0, 'typos-and-usage', null), automatic(1, 'typos-and-usage', 'book'), rule(2, 'typos-and-usage'), rule(3, 'typos-and-usage', 'book'),
       rule(4, 'style-and-format', 'book'), automatic(5, 'plot-consistency', 'book'), automatic(6, 'typos-and-usage', 'other')];
     const memory = composeEditorialMemoryBlock(lines, { bookId: 'book', taskKind: 'editorial-review/typos-and-usage' })!;
-    expect(memory.lines.map((line) => line.lineIndex)).toEqual([3, 2, 1, 0, 4]);
+    expect(memory.lines.map((line) => line.lineIndex)).toEqual([3, 4, 2, 1, 0]);
     expect(memory.block).toContain('- [编辑规则·本书·typos-and-usage] 保留编辑确认的规则3');
     expect(memory.block).toContain('- [自动归纳·本社·typos-and-usage] 保留编辑确认的规则0');
     expect(memory.block).toContain('当前任务的明确要求始终优先');
@@ -55,6 +61,19 @@ describe('shared editorial memory envelope', () => {
     expect(fitted.lines).toEqual([lines[0], lines[2]]);
     expect(Buffer.byteLength(fitted.block, 'utf8')).toBeLessThanOrEqual(10_000 - 1_000);
     expect(fitEditorialMemory(memory, 5_000, '合成指令', 1_000)).toBeNull();
+  });
+
+  it('keeps the selected task format when refitting a separate background block, including after serialization', () => {
+    const advice = { ...rule(1), origin: 'automatic' as const };
+    const large = { ...rule(2), origin: 'automatic' as const, text: '大'.repeat(3000) };
+    for (const versioned of [false, true]) {
+      const block = editorialMemoryOf([advice, large], versioned)!;
+      const fitted = fitEditorialMemory(structuredClone(block), 10_000, '合成指令', 1_000)!;
+      expect(fitted.lines).toEqual([advice]);
+      const text = '- [自动归纳·本社·style-and-format] 保留编辑确认的规则1';
+      expect(fitted.block.split('\n')).toContain(versioned ? text + '（v1 第2条）' : text);
+      expect(fitted).toEqual(editorialMemoryOf([advice], versioned));
+    }
   });
 
   it('leaves empty-memory identities exact and freezes nonempty request identities without changing the base', () => {

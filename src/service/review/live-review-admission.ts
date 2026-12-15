@@ -2,6 +2,7 @@ import { platformToolsFromProjection } from '../provider/search-service.js';
 import type { AdmittedProviderRule, LaunchPolicyProjection } from '../../shared/protocol.js';
 import { reviewCategoryKindId } from '../../shared/protocol.js';
 import { liveKindAdmission, liveKindRule, liveNonWebReviewAllowed, modelAdmitsPlatformTools } from '../analysis/live-kind-admission.js';
+import { unsentKindReason } from '../launch-role-dispatch.js';
 import { BUILTIN_REVIEW_CATEGORY_CONFIGURATION, type ReviewCategoryConfigurationEntry } from './category-configuration.js';
 
 /** The verified policy projection supplied by the policy-selection owner (#831). */
@@ -9,8 +10,9 @@ export type ReviewProviderRule = AdmittedProviderRule;
 
 export const LIVE_REVIEW_UNAVAILABLE = '当前处理策略尚未允许这一审阅类别实时执行。';
 
-export function liveReviewUnavailableReason(_entry: ReviewCategoryConfigurationEntry, policy?: LaunchPolicyProjection): string {
-  return policy?.operationalScope === 'ordinary-production' && policy.providerProcessing.bindingState === 'setup-required'
+export function liveReviewUnavailableReason(entry: ReviewCategoryConfigurationEntry, policy?: LaunchPolicyProjection): string {
+  const unsent = policy?.operationalScope === 'ordinary-production' ? unsentKindReason(reviewCategoryKindId(entry.categoryId)) : null;
+  return unsent !== null ? unsent : policy?.operationalScope === 'ordinary-production' && policy.providerProcessing.bindingState === 'setup-required'
     ? '请先在设置 › 模型服务中配置模型凭据。'
     : LIVE_REVIEW_UNAVAILABLE;
 }

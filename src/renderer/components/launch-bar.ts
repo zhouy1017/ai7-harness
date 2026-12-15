@@ -3,7 +3,7 @@ import { LEDGER_TASK_LAUNCH_KINDS, type LedgerTaskLaunchOperation, type RuntimeE
 import type { EvaluationReferencesProjection, ServiceOperationMap, TaskLaunchPreviewInput, TaskPlanKind, RendererApi } from '../../shared/protocol.js';
 import type { PlanEditsProjection } from '../../shared/protocol/analysis-plan.js';
 import type { PreferencesRendererApi } from '../../shared/preferences.js';
-import { createDispatchChooser } from './dispatch-chooser.js';
+import { createDispatchChooser, rememberedDispatchChoice } from './dispatch-chooser.js';
 import { evaluationMaterialsField } from '../evaluation.js';
 import { similarMaterialsField } from '../task-material-selection.js';
 import { technicalLayerVisible, identityWords } from '../technical-layer.js';
@@ -51,12 +51,18 @@ export type LaunchBarApi = Pick<
   /** 分析's own Skills for one task (Issue #1772); a surface without it offers no choice and sends none. */
   & Partial<Pick<RendererApi, 'skillLibrary'>>;
 
+/** A start whose recipients are no longer those of the plan its editor read. Only reading the plan again answers it. */
+export const PLAN_CHANGED_CODES: ReadonlySet<string | null> = new Set(['TASK_PREVIEW_CHANGED', 'REVIEW_PREVIEW_CHANGED']);
+export const PLAN_WITHOUT_RECEIPT = '这次没有取得有效的计划，还不能开始。你选的内容都在，请更新计划。';
+export const PLAN_UNREAD_AGAIN = '计划暂时没有读到，还不能开始。请稍后更新计划。';
+
 export interface MountLaunchBarOptions {
   readonly api: LaunchBarApi;
   readonly readEvaluationReferences?: () => Promise<EvaluationReferencesProjection>;
   readonly request: TaskLaunchRequest;
   /** A failure's words (the drawer's `errorMessage`). */
   readonly errorMessage: (error: unknown, fallback: string) => string;
+  readonly errorCode: (error: unknown) => string | null;
   /** The shell's status line (the drawer's `setStatus`). */
   readonly setStatus: (message: string, tone?: 'busy' | 'success' | 'error') => void;
   /** Write the manuscript's own edits before a Task Input revision is saved. */
@@ -215,7 +221,7 @@ export function createLaunchBarPresentation(chooser: HTMLElement, start: HTMLBut
 /** Read the chooser's existing readiness words after its async settings read. */
 export function syncLaunchModelSettings(bar: HTMLElement): void {
   const settings = bar.querySelector<HTMLButtonElement>('[data-task-drawer-control="launch-settings"]');
-  if (settings !== null) settings.hidden = !bar.querySelector('.dispatch-chooser summary')?.textContent?.includes('待设置');
+  if (settings !== null) settings.hidden = !bar.querySelector('.dispatch-chooser summary')?.textContent?.match(/待设置|现在不能使用/u);
 }
 
 export function mountLaunchBar(options: MountLaunchBarOptions): LaunchBar {
@@ -227,6 +233,12 @@ export function mountLaunchBar(options: MountLaunchBarOptions): LaunchBar {
   let executionConfig: RuntimeExecutionConfig = {}; let rememberedChoice = false;
   let commandId = crypto.randomUUID();
   let previewVersion = 0;
+  let choiceRead: Promise<void> = Promise.resolve();
+  /** Who the plan last read would send to. Every start names them until the editor chooses another model here, whatever other option changed since. */
+  let previewed: string | undefined;
+  /** Why nothing starts before the plan is read again: what was read no longer holds, or never said who receives it. */
+  let readAgain: string | null = null;
+  let attemptedId: string | null = null;
 
   const description = el('p', undefined, '开始时使用当前稿件，并固定本次任务的模型与思考强度。');
   const usage = el('div');
@@ -310,7 +322,7 @@ export function mountLaunchBar(options: MountLaunchBarOptions): LaunchBar {
     }
   }).catch(error => { if (!stopped) references.append(el('p', undefined, errorMessage(error, '参考资料暂时无法读取，请重新打开开始栏。'))); });
 
-  const chooser = createDispatchChooser({ role: 'main-editorial', changed(config) { executionConfig = config; rememberedChoice = false; commandId = crypto.randomUUID(); invalidatePreview(); } });
+  const chooser = createDispatchChooser({ role: 'main-editorial', changed(config) { executionConfig = config; rememberedChoice = false; commandId = crypto.randomUUID(); previewed = undefined; invalidatePreview(); } });
   const problem = el('p', 'task-bar-refusal'); problem.setAttribute('role', 'status');
   let lastLiveInput = request.readInput === undefined ? undefined : JSON.stringify(request.readInput());
   const applyOptions = (): boolean => {
@@ -342,6 +354,11 @@ export function mountLaunchBar(options: MountLaunchBarOptions): LaunchBar {
     if (request.startDisabled === true) return;
     if (request.beforeLaunch !== undefined && !await request.beforeLaunch()) return;
     estimate.open = true;
+    // Who would receive it is read first: a plan is never asked for, or shown, on a guess.
+    await choiceRead;
+    if (stopped) return;
+    const unread = chooser.problem();
+    if (unread !== null) { usage.textContent = unread; return; }
     const version = previewVersion;
     if (stopped || refreshPreview.disabled || !applyOptions() || !(await settle()) || version !== previewVersion) return;
     refreshPreview.disabled = true;
@@ -356,7 +373,13 @@ export function mountLaunchBar(options: MountLaunchBarOptions): LaunchBar {
         ...preview.adaptations.map(line => el('p', 'task-launch-adaptation', serviceWords(line))),
         ...(preview.skills === undefined ? [] : taskSkillPreviewLines(preview.skills, () => null).map(line => el('p', preview.skills!.problem === null ? 'task-launch-skills' : 'task-launch-skills attention-note', line))));
       skillChoices?.showPreview(preview.skills);
-    } catch (error) { if (!stopped && version === previewVersion) usage.textContent = errorMessage(error, '计划暂时无法读取；仍可直接开始任务。'); }
+      if (problem.textContent === readAgain) problem.textContent = '';
+      readAgain = preview.startReceipt === undefined ? PLAN_WITHOUT_RECEIPT : null;
+      if (readAgain !== null) usage.replaceChildren(el('p', 'task-launch-preview-stale', readAgain));
+      // Another plan is another request: an identity already sent stays with what it was sent for.
+      if (preview.startReceipt !== previewed && attemptedId === commandId) commandId = crypto.randomUUID();
+      previewed = preview.startReceipt;
+    } catch (error) { if (!stopped && version === previewVersion) usage.textContent = errorMessage(error, readAgain === null ? '计划暂时无法读取；仍可直接开始任务。' : PLAN_UNREAD_AGAIN); }
     finally { refreshPreview.disabled = false; }
   };
 
@@ -367,6 +390,9 @@ export function mountLaunchBar(options: MountLaunchBarOptions): LaunchBar {
   const syncStart = (): void => { startButton.disabled = stopped || interrupted || !settingsRead || launching || request.startDisabled === true; };
   const start = async (): Promise<void> => {
     if (stopped || startButton.disabled || request.startDisabled === true) return;
+    const unread = chooser.problem();
+    if (unread !== null) { problem.textContent = unread; return; }
+    if (readAgain !== null) { problem.textContent = readAgain; return; }
     launching = true; syncStart();
     problem.textContent = '';
     const controls = [
@@ -380,20 +406,30 @@ export function mountLaunchBar(options: MountLaunchBarOptions): LaunchBar {
       if (!applyOptions()) { restore(); return; }
       if (!(await settle())) { restore(); return; }
       let result: TaskExecutionLaunchResult;
+      const launch = { clientCommandId: attemptedId = commandId, executionConfig, rememberedChoice, ...(previewed === undefined ? {} : { previewed }) };
       switch (request.operation) {
-        case 'launchBaselineAnalysis': result = await api.launchBaselineAnalysis({ ...request.input, clientCommandId: commandId, executionConfig, rememberedChoice }); break;
-        case 'launchCustomAnalysis': result = await api.launchCustomAnalysis({ ...request.input, clientCommandId: commandId, executionConfig, rememberedChoice }); break;
-        case 'launchWritingTask': result = await api.launchWritingTask({ ...request.input, clientCommandId: commandId, executionConfig, rememberedChoice }); break;
-        case 'launchInitialEvaluation': result = await api.launchInitialEvaluation({ ...request.input, clientCommandId: commandId, executionConfig, rememberedChoice }); break;
-        case 'launchReadersReport': result = await api.launchReadersReport({ ...request.input, clientCommandId: commandId, executionConfig, rememberedChoice }); break;
-        case 'launchEvaluationRewrite': result = await api.launchEvaluationRewrite({ ...request.input, clientCommandId: commandId, executionConfig, rememberedChoice }); break;
+        case 'launchBaselineAnalysis': result = await api.launchBaselineAnalysis({ ...request.input, ...launch }); break;
+        case 'launchCustomAnalysis': result = await api.launchCustomAnalysis({ ...request.input, ...launch }); break;
+        case 'launchWritingTask': result = await api.launchWritingTask({ ...request.input, ...launch }); break;
+        case 'launchInitialEvaluation': result = await api.launchInitialEvaluation({ ...request.input, ...launch }); break;
+        case 'launchReadersReport': result = await api.launchReadersReport({ ...request.input, ...launch }); break;
+        case 'launchEvaluationRewrite': result = await api.launchEvaluationRewrite({ ...request.input, ...launch }); break;
       }
       const kind = request.operation === 'launchCustomAnalysis' ? 'baseline-analysis' : kinds[request.operation] as TaskPlanKind;
       request.onStarted?.();
       onRecorded(kind, request.bookId, result.taskIntentId);
       setStatus(result.launchNotice ?? (result.waitingForNetwork ? '已记录任务，联网后开始。' : '已开始任务'), 'success');
       if (!stopped) openRun(request.bookId, kind, result.taskIntentId, result.launchNotice);
-    } catch (error) { if (!stopped) { restore(); problem.textContent = errorMessage(error, '无法开始任务。'); } }
+    } catch (error) {
+      if (stopped) return;
+      restore();
+      problem.textContent = errorMessage(error, '无法开始任务。');
+      if (!PLAN_CHANGED_CODES.has(options.errorCode(error))) return;
+      // Nothing started. The plan on screen names somebody else now, so it goes, and only another reading lets a start through.
+      readAgain = problem.textContent;
+      skillChoices?.showPreview(undefined);
+      usage.replaceChildren(el('p', 'task-launch-preview-stale', readAgain));
+    }
   };
   startButton.addEventListener('click', () => { void start(); });
 
@@ -417,14 +453,15 @@ export function mountLaunchBar(options: MountLaunchBarOptions): LaunchBar {
   document.addEventListener('input', onDocumentInput);
   document.addEventListener('change', onDocumentInput);
 
-  void Promise.allSettled([api.getModelServiceSettings(), api.getPreferences(), readReferences]).then(([settings, preferences]) => {
+  choiceRead = chooser.read(() => rememberedDispatchChoice(kinds[request.operation], () => api.getModelServiceSettings(), () => api.getPreferences()), (config, remembered) => {
     if (stopped) return;
-    executionConfig = preferences.status === 'fulfilled' ? preferences.value.values['model.dispatchChoices'][kinds[request.operation]] ?? {} : {};
-    rememberedChoice = Object.keys(executionConfig).length > 0;
-    if (settings.status === 'fulfilled') chooser.render(settings.value, preferences.status === 'fulfilled' ? preferences.value.values['model.favourites'] : {}, executionConfig);
-    else chooser.unavailable();
+    executionConfig = config; rememberedChoice = remembered; commandId = crypto.randomUUID();
+    problem.textContent = '';
     syncLaunchModelSettings(presentation);
-  }).catch(() => { if (!stopped) chooser.unavailable(); }).finally(() => { settingsRead = true; syncStart(); });
+    // 重新读取 found who receives it: an open plan that had to wait is read now.
+    if (settingsRead && estimate.open) void openPlan();
+  });
+  void Promise.allSettled([choiceRead, readReferences]).finally(() => { settingsRead = true; syncStart(); });
 
   return {
     body: [description],

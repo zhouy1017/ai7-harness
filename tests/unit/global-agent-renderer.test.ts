@@ -216,13 +216,12 @@ it('shows one 参考哪些书和偏好 fold in ordinary mode and sends the same 
   }, disclosureSha256: 'prepared' });
 });
 
-it('writes its own ordinary blocked sentence instead of the service explanation', async () => {
+it('says the service\'s own reason when no model can be used, and its own sentence for every other block', async () => {
   setTechnicalLayerVisible(false);
   const blocked = harness(dialogue(), false, { ...projection, dialogueState: MODEL_SERVICE_SETUP_REQUIRED_REASON,
-    explanation: '此处暂不能调用模型。记忆与学习监督操作仅在本机记录，不读取稿件。' }); await settle();
-  // The state means no model is bound — a saved key with no model chosen is the same — so the sentence names both, and the
-  // page offers the action that opens 设置 › 模型服务.
-  expect(blocked.find('[data-global-agent-policy]').textContent).toBe('暂时无法提问 · 请先在「设置 › 模型服务」里设置好模型密钥和模型。');
+    explanation: '已选的模型「合成轻模型」现在不能使用：它的渠道没有可用的密钥。没有发送，也没有改用其他模型；请在「设置 › 模型服务」里处理这个渠道，或重新选择模型。' }); await settle();
+  // Whether no model is chosen yet or the chosen one was lost is the service's to say (#1887); the page opens 设置 › 模型服务.
+  expect(blocked.find('[data-global-agent-policy]').textContent).toBe('暂时无法提问 · 已选的模型「合成轻模型」现在不能使用：它的渠道没有可用的密钥。没有发送，也没有改用其他模型；请在「设置 › 模型服务」里处理这个渠道，或重新选择模型。');
   expect(blocked.root.textContent).not.toMatch(/治理|监督/u);
   const setup = blocked.find('[data-global-agent-setup]');
   expect(setup.hidden).toBe(false);

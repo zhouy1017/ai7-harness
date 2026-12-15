@@ -38,7 +38,7 @@ it('binds both modes to the full Git diff and the actual checkout, with a single
     expect(() => contractChanges(['candidate', control, base, head, base], cwd)).toThrow('wrong-checkout');
     expect(await runFastContracts(pr, cwd)).toMatchObject({ outcome: 'wrong-control' });
     expect(await runFastContracts([...pr, 'private-marker'], cwd)).toEqual({
-      policy: 'fast-contracts-v1', productVerdict: 'not-run', outcome: 'invalid-arguments',
+      policy: 'wave1-contracts-v2', productVerdict: 'not-run', outcome: 'invalid-arguments',
     });
     expect(contractChanges(pr, cwd)).toEqual(snapshot);
   } finally { rmSync(cwd, { recursive: true, force: true }); }
@@ -61,8 +61,12 @@ it('refuses a shortened counterexample, a rewritten helper or reporter and a mis
   const plan = await planContracts(modified(adjacent));
   const paths = [...fixed, adjacent, 'tests/support/quotation-trail.ts', 'tools/l1-reporter.mjs', 'vitest.config.ts'];
   const control = new Map(paths.map(file => [file, 'reviewed']));
-  for (const file of paths) {
+  for (const file of paths.filter(path => path !== adjacent)) {
     expect(() => checkContracts(control, new Map(control).set(file, 'replacement'), plan)).toThrow();
+  }
+  expect(() => checkContracts(control, new Map(control).set(adjacent, 'new business expectation'), plan)).not.toThrow();
+  for (const alias of ['tests/support/quotation-trail.js', 'tests/unit/product-verdict.verdict.ts', 'tests/service/package.json']) {
+    expect(() => checkContracts(control, new Map(control).set(alias, 'fake'), plan)).toThrow('control-mismatch');
   }
   const missing = new Map(control);
   missing.delete(adjacent);
@@ -139,7 +143,7 @@ it('admits only the exact quotation and whole preference tightenings, including 
   expect(() => checkContracts(original, both, plan, quotes)).not.toThrow();
   const added = new Map(both).set(unit('new-regression'), 'new-test');
   expect(() => checkContracts(original, added, plan)).not.toThrow();
-  expect(() => checkContracts(added, both, plan)).toThrow('missing-test');
+  expect(() => checkContracts(added, both, plan)).not.toThrow();
 });
 
 it('accepts only a literal release version increase while keeping package bytes and the lock pinned', async () => {

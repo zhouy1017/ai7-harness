@@ -64,9 +64,13 @@ export async function memoryDomainFixture(admitLegacy = true) {
   };
   // The real Global Agent projection is an upstream read of the real memory operations.
   // Its unrelated conversation/provider/procedure inputs are empty in this fixture.
+  const resolveModelRole: globalOperations.GlobalAgentOperationsHost['resolveModelRole'] = (roleId) => {
+    if (roleId !== 'foreground-flash') return unexpected();
+    return { roleId, source: 'follows-foreground-pro', connection: null, model: null, binding: null, refusal: null, usedChoice: null };
+  };
   const globalHost = {
     get authority() { return db; }, get baselineAnalysis() { return baseline; }, memoryFacade: facade, learningCall: call,
-    getConfiguredModelRoleBinding: () => null, dialogues: { globalTasks: () => [] },
+    resolveModelRole, getConfiguredModelRoleBinding: () => null, dialogues: { globalTasks: () => [] },
   } as unknown as globalOperations.GlobalAgentOperationsHost;
   const inspect = (input: InspectEditorialLearningInput = { signalOffset: 0, itemOffset: 0 }): EditorialLearningProjection => memoryOperations.inspectEditorialLearning(editorialHost, input);
   const current = (itemId: string): EditorialMemoryVersion => {

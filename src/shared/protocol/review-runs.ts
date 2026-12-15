@@ -39,6 +39,7 @@ import type {
   CoverageManifestProjection,
 } from './analysis.js';
 import type { FactualSourceRangeProjection } from './factual-verification.js';
+import type { ReviewQuotationCountsProjection, ReviewQuotationProjection, ReviewQuotationRecord } from './review-quotation.js';
 import {
   EDITORIAL_REVIEW_CONTRACT_VERSION,
   type ReviewCategoryGoal,
@@ -146,7 +147,10 @@ export interface ReviewCategoryFindingProjection {
   unitOrdinal: number;
   blockId: string;
   sourceRange: FactualSourceRangeProjection;
+  /** The manuscript's words at the range; below `candidates` the model's own, kept for tracing and never shown as 原文. */
   quote: string;
+  /** Absent on a revision recorded before Issue #1862; duplicates merge only within one level, so every member shares it. */
+  quotation?: ReviewQuotationRecord;
   severity: ReviewFindingSeverity;
   note: string;
   replacement: string | null;
@@ -197,6 +201,8 @@ export interface ReviewCategoryFindingCountsProjection {
   located: number;
   excluded: number;
   merged: number;
+  /** Every parsed finding once, before merging, beside the entries that could not be parsed; absent before Issue #1862. */
+  quotations?: ReviewQuotationCountsProjection;
 }
 
 /** Per-unit lineage of a review-category revision: beside the two every kind has, a unit the plan left unreviewed. */
@@ -639,7 +645,11 @@ export interface ReviewFindingProjection {
   /** The chapter option the block falls in, for the 章 filter; `null` outside every chapter. */
   chapterBlockId: string | null;
   chapterTitle: string | null;
+  /** The manuscript's words as the reviewed revision holds them; empty when `quotation` says none can be shown. */
   quote: string;
+  quotation?: ReviewQuotationProjection;
+  /** The analysis result's identity for this finding, which its retained sources are recorded under. */
+  sourceFindingId?: string;
   note: string;
   referencedRuleVersions?: ReadonlyArray<ReferencedRuleVersion>;
   /** The latest local decision's identity, for its optional learning ask. */
@@ -654,6 +664,11 @@ export interface ReviewFindingProjection {
   anchorState: 'exact' | 'drifted' | 'detached' | 'anchor-changed';
   /** Why an open 修改建议 takes no ordinary Apply: a correction was adopted on its mark or one it was converted from, then undone. */
   originalApplyBlockedByRevision?: true;
+  /**
+   * Why the Book's rules or the editor's decision at this place hold the proposal (Issue #1863). It says nothing about the words:
+   * `quotation` answers for those, and either one alone leaves no Apply.
+   */
+  constraintReason?: string;
   ignoreReason: string | null;
   /**
    * `此结果使用的材料后来被排除` when the finding's category read Series material later excluded (Issue #64, S29b; SER-026):
@@ -787,6 +802,7 @@ export interface ReviewReportRecord extends ReviewReportDerivedSections {
       categoryLabel: string;
       locationLabel: string;
       quote: string;
+      quotation?: ReviewQuotationProjection;
       note: string;
       status: ReviewFindingStatus;
       statusLabel: string;
@@ -940,7 +956,7 @@ export interface ReviewWorkspaceProjection {
  * request frame only — which categories exist is configuration — so a house configuration with more
  * categories raises it together with its own.
  */
-export const MAX_REVIEW_RUN_CATEGORIES = 9;
+export const MAX_REVIEW_RUN_CATEGORIES = 10;
 
 /** 忽略并说明's reason, in characters once trimmed; a blank one is no reason (V2-UX-REV-004). */
 export const MAX_REVIEW_FINDING_REASON_CHARACTERS = 500;

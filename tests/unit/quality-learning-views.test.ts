@@ -3,7 +3,7 @@ import { localInstantLabel } from '../../src/renderer/plan-preview-labels.js';
 import { mountEditorialMemory } from '../../src/renderer/knowledge-base-memory.js';
 import { mountFeedbackHistory } from '../../src/renderer/feedback-history.js';
 import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
-import type { EditorialLearningProjection, FeedbackHistoryProjection, RendererApi } from '../../src/shared/protocol.js';
+import type { EditorialLearningProjection, FeedbackHistoryProjection, GlobalAgentProjection, RendererApi } from '../../src/shared/protocol.js';
 import type { EditorialMemoryVersion } from '../../src/shared/protocol/learning.js';
 import { installMiniDom, miniDocument, type MiniElement } from '../support/mini-dom.js';
 
@@ -21,7 +21,7 @@ const memory = (itemId: string, state: EditorialMemoryVersion['state']): Editori
   title: state === 'proposed' ? '保留作者的短句' : '统一术语', confidence: .8, state, actor: 'AI7', actionId: ID,
   action: 'create', signalIds: [], positiveExamples: [], negativeExamples: [], sources: [], parentVersions: [], supervisionDirectiveRefs: [],
 });
-function learning() {
+function learning(directives: GlobalAgentProjection['directives'] = []) {
   let page: EditorialLearningProjection = {
     basis: '工程依据 SHA ' + 'a'.repeat(64), enabled: true, controlEntries: 2, excludedBooks: [], excludedMaterials: [], signals: [],
     items: [memory('active', 'active'), memory('candidate', 'proposed')].map((current) => ({ current, usable: current.state === 'active', history: [current],
@@ -33,7 +33,7 @@ function learning() {
     page = { ...page, items: page.items.map((item) => item.current.itemId === itemId
       ? { ...item, current: { ...item.current, state } as EditorialMemoryVersion, usable: state === 'active', row: { ...item.row, group: state === 'active' ? 'enabled' : state === 'proposed' ? 'pending' : 'disabled', reenable: state === 'inactive' ? { standing: 'allowed', sentence: '可以重新启用，恢复到停用前的样子。' } : null } } : item) }; return page;
   };
-  let global = { categories: [{ categoryId: 'typos-and-usage', label: '错别字与规范用语' }], books: [], directives: [], items: [
+  let global = { categories: [{ categoryId: 'typos-and-usage', label: '错别字与规范用语' }], books: [], directives, items: [
     { kind: 'preference', itemId: 'legacy', revisionId: 'legacy-version', categoryId: 'typos-and-usage', bookId: null, text: '沿用本社用语', state: 'active', lineage: [], row: { group: 'enabled', origin: 'editor', changedAt: AT, pausedInUse: false, pin: 'legacy-version', reenable: null as import('../../src/shared/protocol/learning.js').ReviewPreferenceRow['reenable'] } },
   ] };
   const api = {
@@ -229,6 +229,33 @@ it.each([
   expect(root.querySelector('[role="status"]')!.textContent).toBe(displayed);
   expect(setup.api.inspectGlobalAgent.mock.calls.length).toBe(reads + 1);
   expect(setup.api.inspectEditorialLearning).toHaveBeenCalledTimes(2);
+});
+
+it('explains both freeze histories while keeping the editor’s words and the offered recovery (#1616)', async () => {
+  const setup = learning([{ schema: 'ai7.learning-supervision-directive/1', directiveId: ID, ordinal: 1, supersedes: null,
+    recordedAt: AT, actor: 'editor', operationalScope: 'development-ci', operation: 'supervise', effect: 'freeze',
+    targets: [{ itemId: 'legacy', revisionId: 'legacy-version' }], scope: { kind: 'house' }, categoryId: 'typos-and-usage', text: '暂停相关学习' }]);
+  const page = setup.getPage();
+  const current = { ...memory('active', 'frozen'), action: 'freeze' as const, title: '请保留“已冻结”三字' };
+  setup.setPage({ ...page, items: [{ current, usable: false, history: [current], row: { ...page.items[0]!.row!, group: 'disabled',
+    reenable: { standing: 'allowed', sentence: '可以重新启用，恢复到停用前的样子。' } } }] });
+  const root = host(); await mountEditorialMemory(root, setup.renderer, vi.fn());
+  const row = () => root.querySelector('[data-memory-item="active"]')!;
+  for (const item of [row(), root.querySelector('[data-review-preference="legacy"]')!]) {
+    expect(item.querySelector('details')!.textContent).toContain(`${localInstantLabel(AT)} · 已停用，并暂停相关学习`);
+  }
+  expect(row().querySelector('p')!.textContent).toBe(current.title);
+  setTechnicalLayerVisible(true);
+  const developer = host(); await mountEditorialMemory(developer, setup.renderer, vi.fn());
+  expect(developer.querySelector('[data-memory-item="active"] details')!.textContent).toContain('v1 · 冻结');
+  setTechnicalLayerVisible(false);
+  setup.api.reenableReviewPreference.mockRejectedValueOnce({ code: 'LEARNING_SUPERVISION_STALE', message: '这条审阅偏好刚在别处改过，请重新查看后再操作。' });
+  click(row(), '重新启用'); await settle();
+  expect(root.querySelector('[role="status"]')!.textContent).toContain('这条审阅偏好刚在别处改过');
+  expect(row().querySelector('details')!.textContent).toContain('已停用，并暂停相关学习');
+  click(row(), '重新启用'); await settle();
+  expect(root.querySelector('[role="status"]')!.textContent).toBe('已重新启用这条审阅偏好。');
+  expect(row().querySelector('details')!.textContent).toContain('已停用，并暂停相关学习');
 });
 
 it('offers ordinary preference pagination and names a developer reactivation history step', async () => {

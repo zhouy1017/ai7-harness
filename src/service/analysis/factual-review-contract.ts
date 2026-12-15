@@ -48,7 +48,7 @@ export const FACTUAL_REVIEW_SUCCESSOR_REVISION_SCHEMA = 'ai7.factual-review.resu
  */
 export const FACTUAL_VERIFICATION_POLICY_VERSION = {
   document: 'docs/policies/factual-verification-policy.md',
-  sha256: '165b887bd63b4852c1f7181b4af48d84429dcf0193cd66efdc6a43a0f124c946',
+  sha256: '1fa57b8b87c92728e04a64c5426536a558441b1fdc26fa83d3020c4d0d8ca74d',
   minimumLevel: null,
 } as const satisfies FactualVerificationPolicyPinProjection;
 
@@ -373,26 +373,38 @@ export function locateExactQuotation(blockText: string, quote: string, occurrenc
   return locateFoldedQuotation(blockText, quote, occurrence, false);
 }
 
-function locateFoldedQuotation(blockText: string, quote: string, occurrence: number | undefined, punctuation: boolean): QuotationLocation {
+interface GraphemeRange { readonly fromGrapheme: number; readonly toGrapheme: number }
+
+/** Every folded match in order; `null` is one that starts or ends inside a grapheme. */
+function foldedMatches(blockText: string, quote: string, punctuation: boolean): Array<GraphemeRange | null> {
   const haystack = fold(blockText, punctuation);
   const needle = fold(quote, punctuation).text;
-  if (needle.length === 0) return { state: 'not-found' };
-  const starts: number[] = [];
+  if (needle.length === 0) return [];
+  const matches: Array<GraphemeRange | null> = [];
   // Every start position, overlapping ones included: two occurrences that share characters are still
   // two places the quotation could have come from, and the anchor is ambiguous either way.
   for (let index = haystack.text.indexOf(needle); index !== -1; index = haystack.text.indexOf(needle, index + 1)) {
-    starts.push(index);
+    const fromGrapheme = haystack.fromGrapheme[index]!;
+    const toGrapheme = haystack.toGrapheme[index + needle.length - 1]! + 1;
+    // A folded substring can start or end inside a grapheme. Never expand that quotation into an
+    // anchor over additional characters, even when the substring itself occurs exactly once.
+    matches.push(fold(sliceGraphemes(blockText, fromGrapheme, toGrapheme), punctuation).text === needle ? { fromGrapheme, toGrapheme } : null);
   }
-  if (starts.length === 0) return { state: 'not-found' };
-  const selected = Number.isSafeInteger(occurrence) && occurrence! >= 1 && occurrence! <= starts.length ? occurrence! - 1 : undefined;
-  if (starts.length > 1 && selected === undefined) return { state: 'ambiguous', occurrences: starts.length };
-  const start = starts[selected ?? 0]!;
-  const fromGrapheme = haystack.fromGrapheme[start]!;
-  const toGrapheme = haystack.toGrapheme[start + needle.length - 1]! + 1;
-  // A folded substring can start or end inside a grapheme. Never expand that quotation into an
-  // anchor over additional characters, even when the substring itself occurs exactly once.
-  if (fold(sliceGraphemes(blockText, fromGrapheme, toGrapheme), punctuation).text !== needle) return { state: 'not-found' };
-  return { state: 'verified', fromGrapheme, toGrapheme };
+  return matches;
+}
+
+/** The places one block holds the quotation as whole characters, in order: what a repeated quotation may mean (Issue #1862). */
+export function quotationRanges(blockText: string, quote: string, punctuation: boolean): GraphemeRange[] {
+  return foldedMatches(blockText, quote, punctuation).filter((match) => match !== null);
+}
+
+function locateFoldedQuotation(blockText: string, quote: string, occurrence: number | undefined, punctuation: boolean): QuotationLocation {
+  const matches = foldedMatches(blockText, quote, punctuation);
+  if (matches.length === 0) return { state: 'not-found' };
+  const selected = Number.isSafeInteger(occurrence) && occurrence! >= 1 && occurrence! <= matches.length ? occurrence! - 1 : undefined;
+  if (matches.length > 1 && selected === undefined) return { state: 'ambiguous', occurrences: matches.length };
+  const match = matches[selected ?? 0]!;
+  return match === null ? { state: 'not-found' } : { state: 'verified', ...match };
 }
 
 /**

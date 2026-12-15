@@ -3,6 +3,7 @@ import type { AnalysisKindDefinition } from '../analysis/kind-definition.js';
 import { buildReviewReport } from '../review/review-report.js';
 import { checkLocalPlan } from '../review/deterministic/checker.js';
 import { reduceReviewCategory } from '../review/review-category-reducers.js';
+import type { DynamicStageLimits } from '../provider/dynamic-stage.js';
 import { parseFactualClaimVerification } from '../analysis/factual-claim-contract.js';
 
 /** The registry describes existing owners; it neither schedules work nor constructs model messages. */
@@ -13,6 +14,7 @@ export type ProcedureStageExecutor =
   | { readonly state: 'unavailable'; readonly reason: string }
   | { readonly state: 'available'; readonly executor: 'unit-contract'; readonly definition: AnalysisKindDefinition }
   | { readonly state: 'available'; readonly executor: 'claim-verification'; readonly parse: typeof parseFactualClaimVerification }
+  | { readonly state: 'available'; readonly executor: 'bounded-dynamic'; readonly binding: NonNullable<AnalysisKindDefinition['crossUnit']>; readonly limits: DynamicStageLimits }
   | { readonly state: 'available'; readonly executor: 'cross-unit'; readonly binding: NonNullable<AnalysisKindDefinition['crossUnit']> }
   | { readonly state: 'available'; readonly executor: 'reducer'; readonly reduce: AnalysisKindDefinition['reduce'] }
   | { readonly state: 'available'; readonly executor: 'review-grouping'; readonly reduce: typeof reduceReviewCategory }
@@ -32,6 +34,12 @@ export function resolveProcedureStage(stageType: ProcedureStageType, definition?
     case 'chunked-review':
       return definition === undefined ? unavailable('尚未绑定现有单元契约。')
         : { state: 'available', executor: 'unit-contract', definition };
+    case 'read-through-ledger':
+      return definition?.dynamicStage === undefined ? unavailable('尚未绑定通读契约。')
+        : { state: 'available', executor: 'unit-contract', definition };
+    case 'judgment-check':
+      return definition?.dynamicStage === undefined || definition.crossUnit === null ? unavailable('尚未绑定通读契约。')
+        : { state: 'available', executor: 'bounded-dynamic', binding: definition.crossUnit, limits: definition.dynamicStage.limits };
     case 'drafting':
       return definition?.crossUnit != null && ['writing', 'readers-report', 'evaluation-rewrite'].includes(definition.kind)
         ? { state: 'available', executor: 'cross-unit', binding: definition.crossUnit } : unavailable('这一任务没有起草阶段。');

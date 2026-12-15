@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { inspectMemory, activeBackgroundMemories, changeMemory, memoryHistory } from '../../src/service/learning/governance.js';
+import { inspectMemory, activeBackgroundMemories, changeMemory, memoryHistory, missingBookMemory } from '../../src/service/learning/governance.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
 import type { LaunchPolicyProjection } from '../../src/shared/protocol.js';
 import { BaselineAnalysisExecutionOwner, ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { allowedProductionBindingOf, ORDINARY_PRODUCTION_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
-import { importSample1Book } from '../support/sample1-baseline.js';
+import { importSample1Book, pinEditorialWorkspaceProfileRevision2 } from '../support/sample1-baseline.js';
 import { legacyFixtureService } from '../support/upgrade-sample1.js';
 import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
 import { ADMITTED_BASELINE_DOCX, composeRevisedDocx, sourceSpanText } from '../support/composed-fixture.js';
@@ -106,6 +106,36 @@ describe('enabled learning curation through real Task/Run, DSH and final gate', 
     changeMemory(host, { itemId: memory.itemId, expectedVersionId: frozen.versionId, action: 'retire' });
     expect(inspectMemory(host, { bookId: null }).items[0]?.state).toBe('retired');
     expect(memoryHistory(host, { itemId: memory.itemId }).versions.map(v => v.state)).toEqual(['retired','frozen','active']);
+  });
+
+  it('checks editor changes against the exact review plan even when it started without background memory', async () => {
+    const learning = store.backgroundLearning;
+    const { controlEntries, offer } = learning.inspect();
+    learning.authorize({ expectedEntries: controlEntries, offerDigest: offer!.digest, budget });
+    await pinEditorialWorkspaceProfileRevision2(store, book.bookId);
+    edit('合成甲'); edit('合成乙', 1); edit('合成丙', 2);
+    const prepare = () => {
+      let work = store.createReviewRunPreparationWork(book.bookId, ['typos-and-usage'],
+        { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null }, store.baselineAnalysisLedger.launch.policy!);
+      while (!work.done) work = store.advanceReviewRunPreparationWork(work.workId!);
+      const category = work.projection!.run!.categories[0]!;
+      return () => missingBookMemory(learning.host, category.taskIntentId!, category.planEnvelopeDigest!);
+    };
+    const missing = prepare();
+    tidy = examples => examples.map(e => ({ id: Reflect.get(e,'id'), digest: Reflect.get(e,'digest'), dimension: 'typos-and-usage', weight: 'supporting' }));
+    answer = async () => response([{ rule: '统一标点格式', conditions: [], exceptions: [], dimension: 'typos-and-usage',
+      scope: 'book', sources: ['e1','e2','e3'], explicit: null, conflicts: [] }]);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 25 * 3600_000);
+    try { await run(); } finally { clock.mockRestore(); }
+    const automatic = activeBackgroundMemories(learning.host, book.bookId)[0]!;
+    expect(automatic.origin).toBe('automatic');
+    expect(missing()).toBe(false);
+    const edited = changeMemory(learning.host, { action: 'edit', itemId: automatic.itemId, expectedVersionId: automatic.versionId,
+      rule: '保留对话中的原有标点', conditions: [], exceptions: [] });
+    expect(missing()).toBe(true);
+    expect(prepare()()).toBe(false);
+    changeMemory(learning.host, { action: 'deactivate', itemId: edited.itemId, expectedVersionId: edited.versionId });
+    expect(missing()).toBe(false);
   });
 
   it('keeps old local learning capture inert until an explicit finite envelope exists', async () => {

@@ -1,3 +1,4 @@
+import { SIDEBAR, sidebarNavigate } from './controller.mjs';
 import { pointerClick, capturePointerFailure, pointerElementDescription, pointerFailureDetail } from './dispatch-chooser.mjs';
 
 // J-05, #1604: a stretch of text with more than 400 open marks. The 批注栏 says how many it shows and reads the rest by 显示更多;
@@ -296,9 +297,9 @@ export async function commentsMarksPaging(renderer, check, waitFor, at, wide) {
 
   // The way back loads the first page again. 上一条待处理 from the end of the text, under the category the marks share, goes
   // straight to the last of them, which is beyond the 400th, whatever page the pane holds.
-  await pointerClick(renderer, waitFor, '[data-nav-book-section="review"]', 'marks-paging-leave');
+  await sidebarNavigate(renderer, SIDEBAR.section('review'), 'marks-paging-leave');
   await waitFor(renderer, `document.querySelector('.review-workspace-card')!==null`, 'marks-paging-left');
-  await pointerClick(renderer, waitFor, '[data-nav-book-section="manuscript"]', 'marks-paging-return');
+  await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'marks-paging-return');
   await opened();
   await waitFor(renderer, `document.querySelector('[data-marks-paging]')?.hidden===false && document.querySelector('[data-marks-paging] span')?.textContent===${JSON.stringify(sentence)}`, 'marks-paging-sentence-again');
   // The caret in the paragraph after the last mark's, by a real click: the step then goes back to that mark. The caret stands in the

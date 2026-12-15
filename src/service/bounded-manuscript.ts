@@ -3629,9 +3629,8 @@ export class BoundedManuscriptStore {
            command_group_id, position, block_id, before_text, before_digest, after_text, after_digest
          ) VALUES (?, 1, ?, ?, ?, ?, ?)`,
       ).run(groupId, input.blockId, beforeText, input.baseBlockDigest, afterText, afterDigest);
-      const workingDigest = recoveryWorkingDigest(
-        binding.workingDigest, sequence, 'edit', groupId, recoveryCommandEvidenceDigest(this.#db, groupId),
-      );
+      const evidence = new CommandEvidenceReader(this.#db, groupId).finish();
+      const workingDigest = recoveryWorkingDigest(binding.workingDigest, sequence, 'edit', groupId, evidence.digest);
       requireBounded(
         this.#db.prepare(
           `UPDATE manuscript_command_groups SET after_working_digest = ?
@@ -3663,8 +3662,8 @@ export class BoundedManuscriptStore {
       requireBounded(state.changes === 1, 'EDIT_SEQUENCE_CHANGED', '修订日志在保存时已前进。');
       this.#recordLifetimeJournalWrite(serviceLifetimeId, binding, sequence, workingDigest, durableAt);
       recordInlineEditorRevision(this.#db, input, revisionBaseline, groupId);
-      if (capture !== undefined) capture(this.manualCommandSource(input.branchId, sequence,
-        { origin: 'journal-edit', windowStartBlockId: input.windowStartBlockId }));
+      if (capture !== undefined) capture(this.#manualCommandSource(input.branchId, sequence,
+        { origin: 'journal-edit', windowStartBlockId: input.windowStartBlockId }, evidence));
     });
     const committed = one(this.#db.prepare(
       `SELECT client_edit_id, request_fingerprint, branch_id, base_revision_id, block_id, sequence,
@@ -4094,9 +4093,8 @@ export class BoundedManuscriptStore {
         if (page.length < HISTORY_BATCH) break;
       }
       requireBounded(firstBlockId && firstDigest, 'REPLACEMENT_NOT_READY', '替换匹配缺失。');
-      const workingDigest = recoveryWorkingDigest(
-        binding.workingDigest, sequence, 'replacement', groupId, recoveryCommandEvidenceDigest(this.#db, groupId),
-      );
+      const evidence = new CommandEvidenceReader(this.#db, groupId).finish();
+      const workingDigest = recoveryWorkingDigest(binding.workingDigest, sequence, 'replacement', groupId, evidence.digest);
       requireBounded(
         this.#db.prepare(
           `UPDATE manuscript_command_groups SET after_working_digest = ?
@@ -4121,8 +4119,8 @@ export class BoundedManuscriptStore {
       ).run(sequence, workingDigest, ordinal, totalDelta, binding.branchId, binding.journalSequence, binding.workingDigest);
       requireBounded(state.changes === 1, 'REPLACEMENT_STALE', '替换提交时稿件状态已变化。');
       this.#recordLifetimeJournalWrite(serviceLifetimeId, binding, sequence, workingDigest, now);
-      if (capture !== undefined) capture(this.manualCommandSource(binding.branchId, sequence,
-        { origin: 'manual-search-replacement', previewId }));
+      if (capture !== undefined) capture(this.#manualCommandSource(binding.branchId, sequence,
+        { origin: 'manual-search-replacement', previewId }, evidence));
       requireBounded(
         this.#db.prepare("UPDATE manuscript_replacement_previews SET state = 'committed', committed_at = ? WHERE preview_id = ? AND state = 'frozen'").run(now, previewId).changes === 1,
         'REPLACEMENT_STATE_CHANGED',
@@ -4531,16 +4529,16 @@ export class BoundedManuscriptStore {
     };
   }
 
-  manualCommandSource(branchId: string, sequence: number, request: ManualCommandRequestPin): ManualCommandSource {
+  // Use the same evidence that bound this transaction's working digest. The independent read below still proves the
+  // persisted entry, complete group and original request against that digest before the learning ledger sees them.
+  #manualCommandSource(branchId: string, sequence: number, request: ManualCommandRequestPin,
+    complete: ReturnType<CommandEvidenceReader['finish']>): ManualCommandSource {
     const entry = one(this.#db.prepare(`SELECT e.*, g.ordinal, g.kind, g.source_group_id, g.before_working_digest,
       g.after_working_digest, m.book_id FROM edit_journal_entries e
       JOIN manuscript_command_groups g ON g.command_group_id = e.command_group_id
       JOIN manuscripts m ON m.manuscript_id = e.manuscript_id WHERE e.branch_id = ? AND e.sequence = ?`)
       .all(branchId, sequence) as SqlRow[], 'MANUAL_SOURCE_MISMATCH', '手动编辑的原始日志不存在。');
     requireBounded(entry.command_kind === 'edit' || entry.command_kind === 'replacement', 'MANUAL_SOURCE_MISMATCH', '这不是原始手动编辑。');
-    const evidence = new CommandEvidenceReader(this.#db, asString(entry.command_group_id));
-    while (evidence.nextBatch().length > 0) { /* The existing reader proves every whole member. */ }
-    const complete = evidence.finish();
     const source: ManualCommandSource = {
       bookId: asString(entry.book_id), manuscriptId: asString(entry.manuscript_id), branchId,
       baseRevisionId: asString(entry.base_revision_id), journalEntryId: asString(entry.journal_entry_id), journalSequence: sequence,

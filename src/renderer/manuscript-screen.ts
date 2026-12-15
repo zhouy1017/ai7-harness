@@ -72,6 +72,12 @@ import type { mountTaskDrawer } from './task-drawer.js';
 import type { ShellPreferences } from './shell.js';
 import type { RendererApi } from '../shared/protocol.js';
 import type { CommandDispatcher } from './commands.js';
+import { createDispatchChooser, rememberedDispatchChoice } from './components/dispatch-chooser.js';
+import { workbenchCommands } from './workbench/adapters.js';
+import type { MountWorkbenchPart } from './workbench/contract.js';
+import { localMemory } from './workbench/memory.js';
+import { mountWorkbench, type WorkbenchSurface } from './workbench/mount.js';
+import type { DeliveryKey, DeliveryScope } from '../shared/protocol/delivery-drafts.js';
 
 export interface ManuscriptScreen {
   readonly bookId: string;
@@ -147,7 +153,40 @@ interface ManuscriptScreenOptions {
   openProductionDocument(document: ProductionDocumentProjection, type: { typeId: string; label: string }, bookTitle: string, notice?: string | null): Promise<void>;
   openWritingPlan(bookId: string, taskIntentId: string, note?: string): void;
   openLaunch(request: TaskLaunchRequest): void;
+  /** The review workbench's parts (Issue #1886); the primary manuscript's only, and an absent part offers no control. */
+  workbench?: ManuscriptWorkbenchOptions | undefined;
 }
+
+/** What the shell hands the manuscript's workbench. Every part is the owner's own mount, called with this manuscript's scope. */
+export interface ManuscriptWorkbenchOptions {
+  /** `workbenchCommands(api, bookId)` unless given. */
+  readonly commands?: ReturnType<typeof workbenchCommands>;
+  /** 整理交付 (#1881). It stands until the Book, revision or review changes, and is destroyed only once its words are written. */
+  mountDelivery?(root: HTMLElement, scope: DeliveryScope, resume?: Pick<DeliveryKey, 'view' | 'audience'>): {
+    flush(): Promise<boolean>; place?(): Pick<DeliveryKey, 'view' | 'audience'> | undefined; destroy(): void;
+  };
+  /** 轻改 (#1885): opened by the editor under the judgements, with this manuscript's editor seat. */
+  mountLightEdit?(scope: WorkbenchEditorSeat['scope'] & { readonly reviewRunId: string; readonly revisionId: string }, editor: WorkbenchEditorSeat): {
+    readonly panel: HTMLElement; preview(): Promise<void>; invalidate(): void; dispose(): void;
+  };
+}
+
+/** The manuscript's side of a part that writes the text through the service: the editor alone keeps its selection, input and undo. */
+export interface WorkbenchEditorSeat {
+  readonly scope: { readonly bookId: string; readonly manuscriptId: string; readonly branchId: string };
+  /** No composition, unsaved input or other write stands in the way. */
+  ready(): boolean;
+  locate(range: { readonly blockId: string; readonly fromGrapheme: number; readonly toGrapheme: number }): void;
+  /** Takes the selection and scroll now; the answer puts them back when their paragraph is still on screen. */
+  rememberSelection(): () => void;
+  /** Holds the text read-only while `write` is at the service, so nothing is typed onto a manuscript about to change. */
+  locked<T>(write: () => Promise<T>): Promise<T>;
+  /** The service wrote the manuscript: the window, outline, rail and review facts are read again. Throws when the window is not. */
+  changed(): Promise<void>;
+}
+
+/** One memory for the window, so the workbench of a Book reopened in this session finds its place without reading storage. */
+let workbenchMemory: ReturnType<typeof localMemory> | undefined;
 
 /** A Production Document's type and versions, read for a window that holds it (Issue #415, S66). */
 export async function documentContextOf(api: RendererApi, window_: ManuscriptWindowProjection): Promise<ProductionDocumentContext> {
@@ -204,6 +243,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
 
   let destroyed = false;
   let columnMeasure: ReturnType<typeof mountColumnMeasure> | undefined;
+  let workbench: WorkbenchSurface | undefined;
   let currentWindow = initialWindow;
   let editor: BoundedEditor | undefined;
   let editorialMarks: EditorialMarksSurface | undefined;
@@ -834,6 +874,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
     navigationEntry.setAttribute('aria-expanded', String(active === 'navigation'));
     analysisEntry.setAttribute('aria-expanded', String(active === 'analysis'));
     workspace.dataset['navigation'] = active === 'navigation' ? 'open' : 'closed';
+    workbench?.columnShows(active === 'workbench' ? 'workbench' : active === 'navigation' ? 'outline' : open ? 'comments' : null);
     taskDrawer.setColumnVisible(!rightColumn.suspended('drawer'));
     commentsEntry.setAttribute('aria-expanded', String(open));
     options.contextView.querySelector('[data-view-command="toggle-comments"]')?.setAttribute('aria-pressed', String(open));
@@ -884,6 +925,40 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
     const badge = entry.querySelector<HTMLElement>('.edge-badge')!;
     entry.setAttribute('aria-label', `${entry.querySelector('.edge-label')!.textContent}${badge.hidden ? '' : ` · ${badge.dataset['count']}`}`);
   };
+  // 审读工作台 (Issue #1886): the one action under the toolbar and the three tabs of the right column. The manuscript's only; a
+  // derivative document keeps its own toolbar action and its 批注栏.
+  if (!isDocument) {
+    workbenchMemory ??= localMemory(globalThis.localStorage);
+    const chooser = createDispatchChooser({ role: 'main-editorial', changed: (config) => workbench?.store.setExecution(config, false),
+      unread: (problem) => { if (!destroyed) workbench?.store.setModelProblem(problem); } });
+    workbench = mountWorkbench({
+      scope: { bookId: initialWindow.bookId, manuscriptId: initialWindow.manuscriptId, branchId: initialWindow.branchId },
+      commands: options.workbench?.commands ?? workbenchCommands(api, initialWindow.bookId),
+      memory: workbenchMemory,
+      chooser: chooser.element,
+      column: {
+        showWorkbench: () => { focusMode.leave(); taskDrawer.close(false); localParagraphPanel?.close(); setNavigationOpen(false); replaceComments('workbench'); },
+        hideWorkbench: () => restoreComments('workbench'),
+        showComments: () => { focusMode.leave(); setCommentsOpen(true, false); },
+        showOutline: () => { focusMode.leave(); showNavigationMode('outline'); setNavigationOpen(true); },
+      },
+      host: {
+        settle: () => settleLocalEdit(),
+        jump: (blockId) => surface.jump({ blockId, markId: null }).catch((error: unknown) => { setStatus(rendererErrorMessage(error, '无法移动到该稿件位置。'), 'error'); return false; }),
+        openRun: (reviewRunId) => taskDrawer.open({ bookId: initialWindow.bookId, kind: 'review-run', ref: reviewRunId }, () => tasksEntry, undefined, { view: 'run' }),
+        openSettings: () => document.querySelector<HTMLElement>('#app-sidebar [data-nav-settings]')?.click(),
+        reimport: () => void startNewVersionImport(initialWindow.bookId),
+        started: (reviewRunId) => { followReviewMarks(initialWindow.bookId, reviewRunId); void readTaskBadge(); },
+        setStatus, errorMessage: rendererErrorMessage, errorCode: rendererErrorCode,
+        ...workbenchParts(),
+      },
+    });
+    // The chooser states what a start would bind. What cannot be read leaves the start without a recipient, and it says so (#1887).
+    const mounted = workbench;
+    void chooser.read(() => rememberedDispatchChoice('review-run', () => api.getModelServiceSettings(),
+      async () => { const notice = await preferences.load(); return { values: preferences.current, notice }; }),
+      (config, remembered) => { if (!destroyed) mounted.store.setExecution(config, remembered); });
+  }
   // A derivative document has its 批注栏 too (Issue #1405); 分析 and 任务 stay the manuscript's.
   edgeEntries.append(navigationEntry, ...(isDocument ? [commentsEntry] : [analysisEntry, tasksEntry, commentsEntry]));
   const railTrack = element('div', 'rail-track');
@@ -903,7 +978,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
     errorMessage: rendererErrorMessage,
   });
   if (documentLens !== undefined) workspace.classList.add('document-workspace');
-  workspace.append(manuscript, ...(documentLens === undefined ? [] : [documentLens.element]), navigator, ...(isDocument ? [commentsPane] : [analysisPanel, commentsPane]), edge);
+  workspace.append(manuscript, ...(documentLens === undefined ? [] : [documentLens.element]), navigator, ...(isDocument ? [commentsPane] : [analysisPanel, commentsPane]), ...(workbench === undefined ? [] : [workbench.tabs, workbench.panel]), edge);
 
   const setNavigationOpen = (open: boolean): void => {
     // Keep the previous supporting column in memory so closing navigation restores it.
@@ -963,6 +1038,11 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   });
   content.append(switcher.element, toolbar, workspace, technicalDisclosure(identities));
   if (options.reimportNotice !== undefined) toolbar.after(options.reimportNotice);
+  // The navigation owner's slot for the one action beside the text (#1883); the same place under the toolbar until it stands.
+  if (workbench !== undefined) {
+    const slot = content.querySelector<HTMLElement>('[data-manuscript-primary-action]');
+    if (slot !== null) slot.append(workbench.lead); else (options.reimportNotice ?? toolbar).after(workbench.lead);
+  }
   const toggleSaveMenu = (): void => {
     if (saveMenu !== undefined) (saveMenu.element as HTMLDetailsElement).open = !(saveMenu.element as HTMLDetailsElement).open;
   };
@@ -980,7 +1060,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
     refreshMarks,
     selectionSpan: async () => editorialMarks === undefined ? SELECTION_TASK_PICK_RANGE : editorialMarks.selectionSpan(),
     composeProcedures: (span) => editorialMarks?.composeProcedures(span),
-    settle: () => (editor === undefined ? Promise.resolve(!destroyed) : settle()),
+    settle: async () => (await workbench?.settle()) !== false && (editor === undefined ? !destroyed : settle()),
     isComposing: () => editor?.isComposing() === true,
     closeSupportingPanel: () => {
       replaceComments('drawer');
@@ -1125,7 +1205,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   // 就选中部分让 AI 修改… and 🔒 (Issue #1412): what the scoped edit's composer and lock calls stand on.
   const scopedAiEditHost: ScopedAiEditHost = {
     api,
-    preferences: async () => { await options.preferences.load(); return options.preferences.current; },
+    preferences: async () => { const notice = await options.preferences.load(); return { values: options.preferences.current, notice }; },
     flush: async () => { await editor?.flush(); },
     current: () => editor?.currentWindow() ?? currentWindow,
     refresh: () => reloadWindow(),
@@ -2484,6 +2564,59 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
     void (event.ctrlKey || event.metaKey ? replaceAll() : replaceCurrent());
   });
 
+  function workbenchParts(): { mountDelivery?: MountWorkbenchPart; mountLightEdit?: MountWorkbenchPart } {
+    const given = options.workbench;
+    return {
+      ...(given?.mountDelivery === undefined ? {} : { mountDelivery: (root, scope, resume) => {
+        const held = given.mountDelivery!(root, { ...scope }, resume === null ? undefined : resume as Pick<DeliveryKey, 'view' | 'audience'>);
+        return { flush: () => held.flush(), destroy: () => held.destroy(), place: () => { const place = held.place?.(); return place === undefined ? undefined : { view: place.view, audience: place.audience }; } };
+      } }),
+      ...(given?.mountLightEdit === undefined ? {} : { mountLightEdit: (root, { runId, revisionId }) => {
+        // Its preview reads the whole revision's mechanical items, so it is made when the editor asks for it.
+        let held: ReturnType<NonNullable<ManuscriptWorkbenchOptions['mountLightEdit']>> | undefined;
+        // The ledger's answer to this part's own write must not take away the 整批撤销 it offers for it.
+        let writing = false;
+        const open = button('核对机械修改…', 'secondary', () => {
+          const seat = editorSeat();
+          held = given.mountLightEdit!({ ...seat.scope, reviewRunId: runId, revisionId }, { ...seat, changed: async () => { writing = true; try { await seat.changed(); } finally { writing = false; } } });
+          root.replaceChildren(held.panel);
+          void held.preview();
+        });
+        open.dataset['lightEditOpen'] = '';
+        root.replaceChildren(open);
+        return { changed: () => { if (!writing) held?.invalidate(); }, destroy: () => { held?.dispose(); root.replaceChildren(); } };
+      } }),
+    };
+  }
+
+  function editorSeat(): WorkbenchEditorSeat {
+    const ready = (): boolean => !destroyed && editor !== undefined && !editor.isComposing() && !dirty && !saving && !retryRequired && !authoritativeMutationBusy() && !edgeNavigation;
+    return {
+      scope: { bookId: initialWindow.bookId, manuscriptId: initialWindow.manuscriptId, branchId: initialWindow.branchId },
+      ready,
+      locate: ({ blockId, fromGrapheme, toGrapheme }) => void navigate({ kind: 'block', blockId }, undefined, false, () => editor?.selectRange(blockId, fromGrapheme, toGrapheme) === true)
+        .then((found) => { if (found) editor?.highlightAppliedRange(blockId, fromGrapheme, toGrapheme); else if (!destroyed) setStatus('无法在当前稿件里精确定位这一处。', 'error'); },
+          (error: unknown) => setStatus(rendererErrorMessage(error, '无法移动到该稿件位置。'), 'error')),
+      rememberSelection: () => {
+        const continuity = editor?.captureContinuity();
+        return () => { if (continuity !== undefined && ready()) editor?.loadWindow(editor.currentWindow(), continuity); };
+      },
+      async locked(write) {
+        if (!ready()) throw new Error('正文还有没写完的字，请完成后再试。');
+        setAuthoritativeMutation(true);
+        try { return await write(); } finally { setAuthoritativeMutation(false); }
+      },
+      async changed() {
+        const first = editor?.currentWindow().blocks[0];
+        if (first === undefined || !(await navigate({ kind: 'window-start', blockId: first.blockId }, editor!.captureContinuity()))) throw new Error('暂时无法显示最新稿件。');
+        await invalidateSearchIfStale('稿件已改动；先前搜索结果和返回位置已失效。');
+        await loadOutline(true);
+        manuscriptRail?.refresh();
+        await workbench?.store.refresh();
+      },
+    };
+  }
+
   async function refreshMarks(): Promise<boolean> {
     if (!editor) return true;
     if (authoritativeMutationBusy() || edgeNavigation || editor.isComposing()) return false;
@@ -2734,6 +2867,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   }
   editorialMarks = mountEditorialMarks({
     comments: { host: commentsPane, enabled: () => rightColumn.commentsVisible() && !focusMode.active },
+    ...(workbench === undefined ? {} : { judged: { holds: (markId: string) => workbench?.judges(markId) === true, open: (markId: string) => workbench?.openMark(markId) } }),
     scroll: editorWindow,
     host: editorHost,
     editor,
@@ -2853,11 +2987,18 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   if (openMarkId !== undefined) void editorialMarks.openMark(openMarkId);
 
   columnMeasure = mountColumnMeasure(workspace, editorWindow);
+  if (workbench !== undefined) {
+    let ledger = workbench.store.get().ledger;
+    workbench.store.subscribe(() => { const next = workbench?.store.get().ledger ?? null; if (next !== ledger) { ledger = next; editorialMarks?.refreshComments(); } });
+    workbench.start();
+  }
 
   function destroy(): void {
     if (destroyed) return;
     destroyed = true;
     columnMeasure?.destroy();
+    workbench?.destroy();
+    workbench = undefined;
     taskDrawer.setColumnVisible(true);
     reviewMarksFollower += 1;
     if (reviewMarksTimer !== undefined) window.clearTimeout(reviewMarksTimer);

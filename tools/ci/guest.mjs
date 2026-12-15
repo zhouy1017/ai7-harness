@@ -1,0 +1,62 @@
+import { E2E_WINDOW_BASELINES } from '../../e2e/controller.mjs';
+import { selectShort } from '../../e2e/select-short.mjs';
+import { acceptsShort } from '../../e2e/short-controller.mjs';
+import { readChanges } from '../l1-diff.mjs';
+import { documentationPath } from './change-scope.mjs';
+
+// Pure planning and verification. The host runner owns the guest, build, authenticated
+// invocation and live process results. No file of candidate-supplied results is accepted.
+export function guestPlan({ cwd = process.cwd(), base, head }) {
+  const snapshot = readChanges({ cwd, base, head });
+  const { fingerprint } = snapshot;
+  const { l2, candidate } = selectShort({ cwd, base, head, fingerprint });
+  const internal = snapshot.changes.every(({ status, paths }) =>
+    ['A', 'M'].includes(status) && paths.length === 1 && (documentationPath(paths[0]) ||
+      /^tests\/(?:support|unit|service)\/.*\.ts$/u.test(paths[0]) ||
+      /^src\/service\/(?:learning\/[^/]+|review\/(?:review-category-reducers|review-report|review-runs|review-run-driver)|report-export|docx-run-mapping|store-schema|manuscript\/bounded-schema-sql)\.ts$/u.test(paths[0])));
+  if (internal && l2.mode === 'blocked') return { base, head, fingerprint, mode: 'zero',
+    boundaries: ['internal-logic-and-tests'], batches: [], diagnostics: [], candidate };
+  return { base, head, fingerprint, ...l2, candidate };
+}
+
+// A diagnostic is useful only if it reached the intended obstacle. It cannot
+// substitute for a positive short path or the separately observed recovery.
+const probes = new Map([
+  ['probe-occluded', { steps: ['launch', 'cover'], pending: 'interactive', reason: 'occluded' }],
+  ['probe-interrupted', { steps: ['launch', 'interactive', 'native-picker', 'import', 'open', 'compose', 'saved', 'interrupt'],
+    pending: 'reopen', reason: 'not-recovered' }],
+]);
+
+function observedRefusal(layer, size, row) {
+  const { steps, pending, reason } = probes.get(layer);
+  const { lines } = row;
+  const expected = ['SHORT_PLAN/' + layer + '/' + size + '/' + [...steps, pending].join(','),
+    ...steps.map(step => 'SHORT_STEP/' + layer + '/' + step), 'SHORT_SKIP/' + layer + '/not-completed/1'];
+  return row.status === 1 && !row.error && !row.signal && Array.isArray(lines) &&
+    lines.length === expected.length + 2 && expected.every((line, index) => line === lines[index]) &&
+    new RegExp('^SHORT_TIME/' + layer + '/[0-9]{1,10}$').test(lines.at(-2)) &&
+    lines.at(-1) === 'SHORT_DONE/' + layer + '/' + size + '/' + E2E_WINDOW_BASELINES[size].viewport + '/fail/' + reason;
+}
+
+export function verifyGuest(plan, observed) {
+  if (plan.mode === 'blocked' || !Array.isArray(observed)) return false;
+  if (plan.mode === 'zero') return plan.boundaries.length > 0 && observed.length === 0;
+  if (plan.mode !== 'batch' || !plan.batches.length) return false;
+  const expected = plan.batches.flatMap(batch => batch.layers.map(layer => [layer, batch.window]));
+  for (const layer of plan.diagnostics) expected.push([layer, '1440x900']);
+  return observed.length === expected.length && expected.every(([layer, window], index) => {
+    const row = observed[index];
+    return row?.head === plan.head && row.fingerprint === plan.fingerprint &&
+      (probes.has(layer) ? observedRefusal(layer, window, row) : acceptsShort(layer, window, row));
+  });
+}
+
+if (import.meta.main) {
+  try {
+    const [base, head, ...extra] = process.argv.slice(2);
+    if (extra.length || ![base, head].every(sha => /^[a-f0-9]{40}$/u.test(sha))) throw new Error();
+    const plan = guestPlan({ base, head });
+    console.log(JSON.stringify(plan));
+    process.exitCode = plan.mode === 'blocked' ? 1 : 0;
+  } catch { console.error('GUEST/incomplete-input'); process.exitCode = 1; }
+}

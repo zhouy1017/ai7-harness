@@ -393,7 +393,7 @@ describe('recorded evidence and the Provider Test Ledger (Issue #715, ADR 0067)'
     expect(recordedEvidence.data.frozenRequestBaselines).toEqual([{ since: 'adapter revision 1', route: 'deepseek-open-platform', models: ['deepseek-v4-pro'], issue: '#310' }]);
     const resolved = generator.resolveProviderConfiguration(freshInput());
     expect(resolved.recordedEvidence.liveTestItems.map((item) => item.itemId)).toEqual(recordedEvidence.data.liveTestItems.map((item) => item.itemId));
-    expect(recordedEvidence.data.liveTestItems.filter((item) => item.model === 'deepseek-v4.1-flash')).toHaveLength(33);
+    expect(recordedEvidence.data.liveTestItems.filter((item) => item.model === 'deepseek-v4.1-flash')).toHaveLength(802);
     // In the generated profiles, an item or a baseline appears as evidence only on the row the record names for it.
     const itemRow = new Map(recordedEvidence.data.liveTestItems.map((item) => [item.itemId, `${item.route}/${item.model}`]));
     const baselineRows = new Map(recordedEvidence.data.frozenRequestBaselines.map((baseline) => [baseline.since, baseline.models.map((model) => `${baseline.route}/${model}`)]));
@@ -500,6 +500,9 @@ describe('recorded evidence and the Provider Test Ledger (Issue #715, ADR 0067)'
     expect(compare(agreeingLines().slice(1))).toEqual(['S40/first-baseline/1 is recorded but the ledger holds no transmitted line for it']);
     expect(compare([...agreeingLines().filter((line) => line.itemId !== 'S40/reanalyze-range/1'), ledgerLine('S40/reanalyze-range/1', 'deepseek-v4-pro', '2026-09-08T10:00:00.000Z')]))
       .toEqual(['S40/reanalyze-range/1 is recorded for deepseek-v4-flash but the ledger transmitted it to deepseek-v4-pro']);
+    // A line that names its route is held to it; the lines written before ledgers named one are not.
+    expect(compare([...agreeingLines().filter((line) => line.itemId !== 'S40/reanalyze-range/1'), ledgerLine('S40/reanalyze-range/1', 'deepseek-v4-flash', '2026-09-08T10:00:00.000Z', { route: 'opencode-zen' })]))
+      .toEqual(['S40/reanalyze-range/1 is recorded on opencode-go but the ledger transmitted it on opencode-zen']);
     // The day is the UTC day of `recordedAt`: 2026-09-08 01:00 in UTC+8 is still 2026-09-07 to the ledger.
     expect(compare([...agreeingLines().filter((line) => line.itemId !== 'S40/reanalyze-range/1'), ledgerLine('S40/reanalyze-range/1', 'deepseek-v4-flash', '2026-09-07T17:00:00.000Z')]))
       .toEqual(['S40/reanalyze-range/1 is recorded as observed on 2026-09-08 but the ledger recorded it on 2026-09-07']);
@@ -548,6 +551,46 @@ describe('recorded evidence and the Provider Test Ledger (Issue #715, ADR 0067)'
       expect(run(['--ledger', scratch], developerEnv())).toMatchObject({ status: 1, stderr: expect.stringContaining('FIXTURE_GEN/ledger-unreadable') });
       // `--ledger` neither generates nor checks: the scratch directory holds no generated file afterwards.
       expect(existsSync(join(scratch, 'docs'))).toBe(false);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('a repeated --ledger merges ledgers that were each read with their own invalidations, and refuses two sends under one id (Issue #1033)', () => {
+    const scratch = mkdtempSync(join(tmpdir(), 'ai7-provider-ledgers-'));
+    const roots = [join(scratch, 'main'), join(scratch, 'probe')];
+    const compare = (...ledgers: Array<Array<Record<string, unknown>>>) => {
+      const args = ledgers.flatMap((lines, index) => {
+        mkdirSync(roots[index]!, { recursive: true });
+        writeFileSync(join(roots[index]!, 'ledger.jsonl'), `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`);
+        return ['--ledger', roots[index]!];
+      });
+      const result = spawnSync(process.execPath, [GENERATOR_PATH, ...args], { cwd: scratch, env: developerEnv(), encoding: 'utf8' });
+      return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+    };
+    const probed = 'S17c/editorial-dialogue/1';
+    const lines = agreeingLines();
+    const send = lines.find((line) => line.itemId === probed)!;
+    const rest = lines.filter((line) => line !== send);
+    const invalidation = { kind: 'invalidation', target: { itemId: probed }, reason: 'synthetic', recordedAt: '2026-10-15T00:00:00.000Z' };
+    const agrees = { status: 0, stdout: `PROVIDER_CONFIGURATION/ledger-agrees: ${lines.length} items\n`, stderr: '' };
+    const missing = { status: 1, stdout: '', stderr: `PROVIDER_CONFIGURATION/ledger-differs: ${probed} is recorded but the ledger holds no transmitted line for it\n` };
+    try {
+      // One ledger alone still reports what only the other holds. A failed call and an invalidation of the same id in the
+      // first ledger are its own history, and take nothing from the second ledger's send.
+      const main = [...rest, { ...send, outcome: 'failed', requestDigest: '2'.repeat(64) }, invalidation];
+      expect(compare(main)).toEqual(missing);
+      expect(compare(main, [send])).toEqual(agrees);
+      // An invalidation in the ledger that holds the send does retire it.
+      expect(compare(main, [send, invalidation])).toEqual(missing);
+      // A line copied whole is one send; a different send under the same id is refused, in either order.
+      expect(compare(lines, [send])).toEqual(agrees);
+      const other = { ...send, requestDigest: '2'.repeat(64) };
+      const refused = { status: 1, stdout: '', stderr: `PROVIDER_CONFIGURATION/ledger-conflict: ${probed} (two ledgers transmitted different calls under one item id)\n` };
+      expect(compare(lines, [other])).toEqual(refused);
+      expect(compare([other], lines)).toEqual(refused);
+      // Once the ledger that holds it invalidates the other send, the merge agrees again.
+      expect(compare(lines, [other, invalidation])).toEqual(agrees);
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }

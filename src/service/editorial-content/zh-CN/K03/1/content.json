@@ -1,0 +1,31 @@
+{
+  "schema": "ai7.editorial-content.group/1",
+  "rules": [
+    {
+      "id": "REVEAL-01", "version": 1, "title": "人物与读者各自何时知道", "predicate": "knowledge-order", "limit": "advisory",
+      "applies": "通读记下、且能在原文逐字读回的线索、确认与使用",
+      "exclusions": ["读者已经知道，不等于人物已经知道", "人物证言与推断不作为确认", "只见于摘要的内容待核"],
+      "params": { "confirmingModes": ["narration"] }
+    },
+    {
+      "id": "REVEAL-02", "version": 1, "title": "揭示时机须先经过最强反例", "predicate": "strongest-counterexample", "limit": "advisory",
+      "applies": "关于过早、过晚或矛盾揭示的判断",
+      "exclusions": ["受限视角、有意误导或延迟揭示仍能解释时保留原文", "主依据或远处前提没有读回原文时待核"],
+      "params": { "obstacles": ["restricted-viewpoint", "misdirection", "delayed-revelation"] }
+    }
+  ],
+  "methods": [
+    {
+      "id": "M-REVEAL", "title": "核对谁在什么时候知道", "rules": ["REVEAL-01", "REVEAL-02"],
+      "steps": [
+        "按章记下读者知道了什么、每个人物知道了什么，两者分开记。",
+        "每条注明来自叙述、人物证言还是推断。证言和推断只算线索。",
+        "找出最早的线索和最后的确认，用段落编号读回两处原文。只凭摘要不能下判断。",
+        "依次用受限视角、有意误导、延迟揭示反驳自己的判断。有一条站得住，就保留原文。",
+        "都答得上，再写清主依据、远处前提、反例、最小改法、不改的代价和给作者的问题。",
+        "返稿后前提被删，只提请复核，不解除已经谈定的事。"
+      ]
+    }
+  ],
+  "templates": []
+}

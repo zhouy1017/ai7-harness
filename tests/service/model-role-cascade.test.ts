@@ -99,17 +99,19 @@ describe('the four Model Roles (Issue #1620)', () => {
     expect(binding('fast-interaction')).toEqual(binding('main-editorial'));
   });
 
-  it('follows Pro while the chosen Flash channel has no usable key, says so, and returns to Flash when the key is back', () => {
+  it('resolves a chosen Flash model without a usable key to nothing, says so, and returns to it when the key is back (#1887)', () => {
     store.saveModelServiceConnection('Synthetic Claude', null, 'ready', 'anthropic-claude');
     const gemini = store.saveModelServiceConnection('Synthetic Gemini', null, 'ready', 'google-gemini');
     store.selectMainRoleModel('anthropic-claude', 'claude-opus-5');
     store.selectFastRoleModel('google-gemini', 'gemini-3.8-flash', 'low');
     expect(binding('fast-interaction')).toMatchObject({ route: 'google-gemini', model: 'gemini-3.8-flash' });
     store.setModelServiceCredentialState(gemini.credentialReference, 'missing');
-    const following = store.getModelRoles().find((role) => role.roleId === 'foreground-flash')!;
-    expect(following).toMatchObject({ source: 'flash-unavailable-follows-foreground-pro', sourceLabel: '已选的 Flash 模型暂时不可用，现在跟随前台 Pro',
-      binding: { providerId: 'anthropic-claude', modelId: 'claude-opus-5' }, status: 'available' });
-    expect(binding('fast-interaction')).toEqual(binding('main-editorial'));
+    for (const roleId of ['foreground-flash', 'underlying-flash'] as const) {
+      expect(store.getModelRoles().find((role) => role.roleId === roleId)).toMatchObject({ source: 'flash-unavailable-follows-foreground-pro', sourceLabel: '已选的 Flash 模型暂时不可用，这些任务不会发送，也没有改用其他模型',
+        binding: { providerId: 'google-gemini', modelId: 'gemini-3.8-flash' }, status: 'setup-required' });
+      expect(store.getConfiguredModelRoleBinding(roleId)).toBeNull();
+    }
+    expect(binding('main-editorial')).toMatchObject({ model: 'claude-opus-5' });
     // The Flash choice is kept: with the key back the Flash roles take it again.
     expect(store.getModelServiceRouteConnection('google-gemini')?.fastSelected).toBe(true);
     store.setModelServiceCredentialState(gemini.credentialReference, 'ready');
@@ -193,7 +195,7 @@ describe('a model declared on another route of its channel (#1582)', () => {
     expect(nativeFetch).not.toHaveBeenCalled();
   });
 
-  it('shows a stored Pro model it cannot send as 需处理 with its sentence, and runs a stored refused Flash model\'s tasks on Pro', async () => {
+  it('shows a stored Pro model it cannot send as 需处理 with its sentence, and gives a stored refused Flash model\'s tasks to no other model', async () => {
     const go = store.saveModelServiceConnection('Synthetic Go', null, 'ready', 'opencode-go');
     store.close();
     const update = (sql: string, ...values: string[]) => {
@@ -209,7 +211,7 @@ describe('a model declared on another route of its channel (#1582)', () => {
       ['underlying-pro', 'pro-tier', 'needs-attention', MODEL_ROUTE_NOT_SERVED_REASON],
       ['underlying-flash', 'follows-foreground-pro', 'needs-attention', MODEL_ROUTE_NOT_SERVED_REASON],
     ]);
-    // A Flash choice it cannot send is kept while the Flash roles follow 前台 Pro, which can be sent.
+    // A Flash choice it cannot send is kept, and 前台 Pro, which can be sent, does not take its tasks (#1887).
     store.close();
     update("UPDATE model_service_connections SET model_id = 'deepseek-v4.1-flash', fast_model_id = ? WHERE connection_id = ?", 'grok-4.6');
     const choices = new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'));
@@ -217,8 +219,8 @@ describe('a model declared on another route of its channel (#1582)', () => {
     writeModelRoleChoice(choices, 'foreground-flash', { connectionId: go.connectionId, modelId: 'grok-4.6' }); choices.close();
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     expect(store.getModelRoles().find((role) => role.roleId === 'underlying-flash')).toMatchObject({ source: 'flash-not-served-follows-foreground-pro',
-      sourceLabel: '这个渠道暂时还不能使用已选的 Flash 模型，现在跟随前台 Pro', status: 'available', statusDetail: null, binding: { modelId: 'deepseek-v4.1-flash' } });
-    expect(binding('fast-interaction')).toEqual(binding('main-editorial'));
+      sourceLabel: '这个渠道暂时还不能使用已选的 Flash 模型，这些任务不会发送，也没有改用其他模型', status: 'needs-attention', statusDetail: MODEL_ROUTE_NOT_SERVED_REASON, binding: { modelId: 'grok-4.6' } });
+    expect([binding('fast-interaction'), binding('main-editorial')?.model]).toEqual([null, 'deepseek-v4.1-flash']);
     expect(store.getModelServiceRouteConnection('opencode-go')).toMatchObject({ fastSelected: true, fastBinding: { modelId: 'grok-4.6' } });
   });
 
@@ -270,13 +272,13 @@ it('moves every following role with Pro, and underlying Flash follows foreground
   expect(binding('fast-interaction')?.model).toBe('claude-haiku-4-5');
 });
 
-it('keeps an unavailable underlying Flash choice while following foreground Flash (#1650)', () => {
+it('keeps an unavailable underlying Flash choice and gives its tasks to no other Flash model (#1650, #1887)', () => {
   store.saveModelServiceConnection('Synthetic Claude', null, 'ready', 'anthropic-claude');
   const go = store.saveModelServiceConnection('Synthetic Go', null, 'ready', 'opencode-go');
   store.selectFastRoleModel('anthropic-claude', 'claude-haiku-4-5');
   choose('underlying-flash', 'glm-5.3-flash', go.connectionId);
   store.setModelServiceCredentialState(go.credentialReference, 'missing');
-  expect(binding('fast-interaction')?.model).toBe('claude-haiku-4-5');
+  expect([binding('fast-interaction'), store.getConfiguredModelRoleBinding('foreground-flash')?.model]).toEqual([null, 'claude-haiku-4-5']);
   store.setModelServiceCredentialState(go.credentialReference, 'ready');
   seedModelEfforts(store, 'opencode-go', { 'glm-5.3-flash': ['high'] });
   expect(binding('fast-interaction')?.model).toBe('glm-5.3-flash');

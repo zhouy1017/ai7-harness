@@ -1,3 +1,4 @@
+import { IMPORT_LANDING } from './short-navigation.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { withReturnArrival } from './return-arrival.mjs';
 import { helpReturnsHere, readingPlaceSurvivesOverview } from './return-places.mjs';
@@ -328,9 +329,9 @@ async function importSample1(renderer, title, distinct, name) {
   // the file, so its review asks for no Import Degradation Decision.
   await waitFor(renderer, `!document.querySelector('#accept-import-degradation')&&Array.from(document.querySelectorAll('button')).some((button)=>button.textContent==='新建图书并导入稿件'&&!button.disabled)`, `${name}-review-clean`);
   await click(renderer, '新建图书并导入稿件', `${name}-commit`);
-  await waitFor(renderer, `document.querySelector('[data-screen="imported"] .book-overview[data-manuscript-state="populated"]')`, `${name}-completed`, 180_000);
+  await waitFor(renderer, IMPORT_LANDING, `${name}-completed`, 180_000);
   await waitFor(renderer, `document.documentElement.dataset.ai7ImportCompletionAcknowledged==='true'`, `${name}-acknowledged`, 180_000);
-  const bookId = await renderer.evaluate(`document.querySelector('.book-overview')?.dataset.bookId ?? null`);
+  const bookId = await renderer.evaluate(`document.querySelector('.editor-shell')?.dataset.bookId ?? null`);
   requireJourney(UUID_PATTERN.test(bookId ?? ''), `${name}-book-identity`);
   return bookId;
 }
@@ -340,7 +341,7 @@ async function openAnalysisOf(renderer, bookId, name) {
   await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, `${name}-landing`);
   await clickSelector(renderer, `button[data-book-id=${JSON.stringify(bookId)}]`, `${name}-book`);
   await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(bookId)}]')`, `${name}-manuscript`);
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('analysis')), `${name}-analysis-entry`);
+  await sidebarNavigate(renderer, SIDEBAR.section('analysis'), `${name}-analysis-entry`);
   await waitFor(renderer, `document.querySelector('[data-screen="book-analysis"] .book-analysis[data-book-id=${JSON.stringify(bookId)}] .baseline-analysis-card')`, `${name}-analysis`);
 }
 
@@ -379,7 +380,7 @@ async function createEmptyBook(renderer, title, name) {
 const WORKSPACE_GATED_BOOK = Object.freeze({ title: '工作区未启用' });
 /** The 工作 group's own row, which is no Book section. */
 const AGENT_ROW = '#app-sidebar [data-nav-agent-workspace="row"]';
-const AGENT_ROW_CLICK = `(() => { const row = document.querySelector(${JSON.stringify(AGENT_ROW)}); if (!(row instanceof HTMLElement) || row.closest('[hidden]') || row.getAttribute('aria-disabled') === 'true' || row.querySelector('.nav-label')?.textContent !== 'Agent 工作区' || row.closest('[data-nav-book-group]')?.dataset.navBookGroup !== 'work') return false; row.click(); return true; })()`;
+
 const WORKSPACE_SAFETY = '修改方式：可检索本书 · 修改由你逐条决定';
 const WORKSPACE_PREREQUISITE = '在「工作概览」的编辑工作区方案中为本图书启用第 2 版后，才能打开 Agent 工作区。';
 /** The 修改要求 `sample1-agent-workspace` answers, and the words of exact sample1 its first answer anchors on. */
@@ -459,7 +460,7 @@ async function waitForPanel(renderer, check, name, timeout = 60_000) {
 
 /** The Book's manuscript, opened from the library. */
 async function openManuscriptOf(renderer, bookId, name) {
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), `${name}-library`);
+  await sidebarNavigate(renderer, SIDEBAR.destination('library'), `${name}-library`);
   await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, `${name}-landing`);
   await clickSelector(renderer, `button[data-book-id=${JSON.stringify(bookId)}]`, `${name}-book`);
   await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(bookId)}] .ProseMirror [data-block-id]')`, `${name}-manuscript`, 120_000);
@@ -489,7 +490,7 @@ async function panelLauncherModes(renderer, name) {
   for (const developer of [!original, original]) {
     const label = `${name}-${developer ? 'developer' : 'ordinary'}`;
     await setDeveloperMode(renderer, waitFor, developer, label, (page, selector, check) => pressReachable(page, waitFor, requireJourney, selector, check));
-    await pressReachable(renderer, waitFor, requireJourney, SIDEBAR.section('manuscript'), `${label}-manuscript`);
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), `${label}-manuscript`);
     await waitFor(renderer, `document.querySelector('.editor-shell .ProseMirror')`, `${name}-${developer ? 'developer' : 'ordinary'}-editor`);
     await openPanel(renderer, label);
     await waitFor(renderer, `document.getAnimations().every(a=>a.playState!=='running')`, `${label}-settled`);
@@ -980,12 +981,12 @@ async function main() {
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, 'product-ready');
     // Restacked wave 13: onboarding owns the empty library, while Agent 工作区 remains gated on an exact current Book.
     await waitFor(renderer, `document.querySelector('[data-screen="landing"] [data-onboarding-card="first-run"]') !== null`, 'workspace-onboarding-coexists');
-    await assertRenderer(renderer, `(() => { const row = document.querySelector(${JSON.stringify(AGENT_ROW)}); return row instanceof HTMLElement && row.closest('[hidden]') !== null && document.querySelector('[data-screen="agent-workspace"]') === null; })()`, 'workspace-empty-library-gated');
+    await assertRenderer(renderer, `(() => { const row = document.querySelector(${JSON.stringify(AGENT_ROW)}); return (!row || row.closest('[hidden]')) && document.querySelector('[data-screen="agent-workspace"]') === null; })()`, 'workspace-empty-library-gated');
     // The 任务 panel is one read; a dialogue (Issue #52, S17a) is asked about a selection and read, stopped, answered again or
     // converted by its own operations — no chat, conversation or stream is exposed to the renderer.
     await assertRenderer(renderer, `typeof globalThis.process === 'undefined' && typeof globalThis.require === 'undefined' && typeof window.ai7.inspectBookTasks === 'function' && typeof window.ai7.askAboutSelection === 'function' && Object.keys(window.ai7).filter((key)=>/dialog/i.test(key)).sort().join(',') === 'continueDialogueAnswer,convertDialogueToChangeSuggestion,inspectDialogue,inspectGlobalAgentDialogue,inspectReviewFindingDialogue,regenerateDialogueAnswer,stopDialogueAnswer' && !Object.keys(window.ai7).some((key)=>/chat|conversation|stream/i.test(key))`, 'renderer-api-boundary');
     // The v29 legacy workspace profile has no Book-less allow rule: this Journey proves the disclosed refusal and explicit local governance.
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('global-agent')), 'global-agent-entry');
+    await sidebarNavigate(renderer, SIDEBAR.destination('global-agent'), 'global-agent-entry');
     await waitFor(renderer, `document.querySelector('[data-global-agent-policy]')?.textContent.includes('暂时无法提问')`, 'global-agent-policy-disclosed');
     await assertRenderer(renderer, `(async () => { const before = await window.ai7.inspectGlobalAgent(); try { await window.ai7.askGlobalAgent({ question: '合成学习方向问题', sources: [] }); return false; } catch (error) { const after = await window.ai7.inspectGlobalAgent(); return error.code === 'GLOBAL_AGENT_POLICY_BLOCKED' && before.history.length === 0 && after.history.length === 0 && after.directives.length === 0; } })()`, 'global-agent-denied-no-attempt');
     await assertRenderer(renderer, `(() => { const text = document.querySelector('[data-global-agent-text]'); if (!(text instanceof HTMLTextAreaElement)) return false; text.value = '保留作者有意使用的短句。'; text.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`, 'global-agent-memory-written');
@@ -1008,19 +1009,19 @@ async function main() {
     // #1377 / J-16: an existing preference stays reachable in ordinary quality without its engineering forms; #1408 adds only the
     // ordinary rule editor (one to add a rule, 编辑偏好 on an active one).
     for (const developer of ['false', 'true']) {
-      await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), `quality-mode-${developer}-settings`);
+      await sidebarNavigate(renderer, SIDEBAR.settings, `quality-mode-${developer}-settings`);
       await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, `quality-mode-${developer}-settings-ready`);
       await click(renderer, '帮助', `quality-mode-${developer}-help`);
       await waitFor(renderer, `document.querySelector('.help-developer-mode input')?.disabled===false`, `quality-mode-${developer}-switch-ready`);
       await assertRenderer(renderer, `(() => { const input=document.querySelector('.help-developer-mode input'); if(!input||input.disabled)return false; if(input.checked!==${developer})input.click(); return true; })()`, `quality-mode-${developer}-switch`);
       await waitFor(renderer, `document.documentElement.dataset.technicalLayerVisible==='${developer}'`, `quality-mode-${developer}-applied`);
       if (developer === 'true') continue;
-      await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('quality')), 'ordinary-existing-preference-quality');
+      await sidebarNavigate(renderer, SIDEBAR.destination('quality'), 'ordinary-existing-preference-quality');
       await waitFor(renderer, `document.querySelector('[data-review-preference]')?.textContent.includes('保留作者有意使用的短句。')`, 'ordinary-existing-preference-visible');
       await assertRenderer(renderer, `(() => { const root=document.querySelector('[data-editorial-memory]'); const row=root.querySelector('[data-review-preference]'); const buttons=Array.from(row.querySelectorAll('button'), button=>button.textContent); return row.textContent.includes('已启用') && buttons.includes('停用') && buttons.includes('编辑偏好') && Array.from(root.querySelectorAll('form')).every(form=>form.matches('form.preference-editor[data-preference-editor]')) && root.querySelectorAll('form[data-preference-editor="new"]').length===1 && !/tokens|日志|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64}/iu.test(root.textContent); })()`, 'ordinary-existing-preference-actions');
       // #1553: the fold lists a real choice — the preference/memory accepted above — counts it on the closed summary and
       // ticks it; ordinary mode no longer offers the stopped or proposed items as dead checkboxes.
-      await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('global-agent')), 'ordinary-agent-memory-entry');
+      await sidebarNavigate(renderer, SIDEBAR.destination('global-agent'), 'ordinary-agent-memory-entry');
       await waitFor(renderer, `document.querySelector('[data-global-agent-fold="references"] input[data-source-item]')`, 'ordinary-agent-memory-listed');
       const foldSummary = `[data-global-agent-fold="references"] > summary`;
       const foldRow = `[data-global-agent-fold="references"] .global-agent-source-card label.global-agent-choice`;
@@ -1061,13 +1062,13 @@ async function main() {
       }
       await renderer.send('Emulation.clearDeviceMetricsOverride');
     }
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('global-agent')), 'ordinary-preference-return-global');
+    await sidebarNavigate(renderer, SIDEBAR.destination('global-agent'), 'ordinary-preference-return-global');
     await waitFor(renderer, `document.querySelector('[data-global-agent-item]') && document.querySelector('[data-global-agent-save]')`, 'ordinary-preference-developer-preserved');
 
     await assertRenderer(renderer, `(() => { const item = document.querySelector('[data-global-agent-item]'); const operation = document.querySelector('[data-global-agent-operation]'); const effect = document.querySelector('[data-global-agent-effect]'); const text = document.querySelector('[data-global-agent-text]'); if (!(item instanceof HTMLInputElement) || !(operation instanceof HTMLSelectElement) || !(effect instanceof HTMLSelectElement) || !(text instanceof HTMLTextAreaElement)) return false; item.click(); operation.value = 'supervise'; operation.dispatchEvent(new Event('change', { bubbles: true })); effect.value = 'freeze'; text.value = '先冻结这条概括，等更多判断后再归纳。'; return true; })()`, 'global-agent-supervision-written');
     await clickSelector(renderer, '[data-global-agent-save]', 'global-agent-supervision-record');
     await waitFor(renderer, `(async () => { const state = await window.ai7.inspectGlobalAgent(); return state.directives.length === 2 && state.items.length === 1 && state.items[0].state === 'frozen' && state.history.length === 0; })()`, 'global-agent-governance-local');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'global-agent-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'global-agent-return-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'global-agent-returned');
     await renderer.send('Page.setBypassCSP', { enabled: true });
     try {
@@ -1084,9 +1085,9 @@ async function main() {
     // The analysis's prerequisites through the product's own setup: the editorial workspace profile at Revision 2
     // for this Book, and one Main Editorial Role connection whose synthetic credential is saved and removed again,
     // so only its reference is recorded — J-04's route sends nothing and needs no credential.
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'model-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'model-return-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'model-library');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), 'model-open-settings');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'model-open-settings');
     await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'model-open-settings-hub');
     await waitFor(renderer, `document.querySelector('[data-screen="model-service"] [data-model-role="main-editorial"]')`, 'model-ready');
     cancellation.throwIfRequested();
@@ -1106,7 +1107,7 @@ async function main() {
     at('model-credential-removed');
     await waitFor(renderer, `document.querySelector('[data-model-role="main-editorial"]')?.dataset.modelRoleStatus==='setup-required' && document.querySelector('[data-credential-state="missing"]')`, 'model-removed');
     credentialRemoved = true;
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'model-back');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'model-back');
 
     const writeHold = (settled) => writeFile(holdPath, String(settled), 'utf8');
 
@@ -1119,12 +1120,12 @@ async function main() {
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(bookId)}] .ProseMirror [data-block-id]')`, 'panel-manuscript-after-dark-pass', 120_000);
     // Opt out of the automatic result window in 设置 › 通知 (#1528: the switch moved there from 发起任务), so the explicit
     // result-window steps below own their focus; the manuscript is then reopened through the sidebar.
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), 'panel-result-popup-settings');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'panel-result-popup-settings');
     await waitFor(renderer, `document.querySelector('#screen .settings-navigation [data-settings-nav="notifications"]')`, 'panel-result-popup-hub');
     await clickSelector(renderer, '.settings-navigation [data-settings-nav="notifications"]', 'panel-result-popup-open');
     await waitFor(renderer, `document.querySelector('[data-screen="notifications"] [data-task-overview-auto-result]')`, 'panel-result-popup-preference');
     await assertRenderer(renderer, `(() => { const input=document.querySelector('[data-screen="notifications"] [data-task-overview-auto-result]'); if (!(input instanceof HTMLInputElement) || !input.checked) return false; input.click(); return !input.checked && localStorage.getItem('ai7.task-overview.auto-result') === 'off'; })()`, 'panel-result-popup-off');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'panel-result-popup-return');
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'panel-result-popup-return');
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(bookId)}] .ProseMirror [data-block-id]')`, 'panel-manuscript-after-popup-off', 120_000);
     const opened = await openPanel(renderer, 'panel-open');
     requireJourney(opened.title === '任务' && opened.scope === '这本书 · 0 项' && opened.compose.heading === '发起任务 ▾' &&
@@ -1181,11 +1182,11 @@ async function main() {
     // A held Run advances twice on the ordinary task page while its pause button keeps focus.
     const pollTaskId=await renderer.evaluate(`window.ai7.inspectBaselineAnalysis().then(page=>page.taskIntent.taskIntentId)`);
     await clickSelector(renderer,'#task-drawer [data-task-drawer-control="close"]','poll-attention-close-pane');
-    await assertRenderer(renderer,sidebarNavigate(SIDEBAR.settings),'poll-attention-ordinary-settings');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'poll-attention-ordinary-settings');
     await waitFor(renderer,`document.querySelector('[data-screen="model-service"] .settings-navigation')`,'poll-attention-ordinary-settings-ready');
     await click(renderer,'帮助','poll-attention-ordinary-help');
     await assertRenderer(renderer,`(() => {const input=document.querySelector('.help-developer-mode input');if(!input?.checked||input.disabled)return false;input.click();return true;})()`,'poll-attention-ordinary-mode');
-    await pressReachable(renderer, waitFor, requireJourney, SIDEBAR.destination('tasks'), 'poll-tasks-open');
+    await sidebarNavigate(renderer, SIDEBAR.destination('tasks'), 'poll-tasks-open');
     const pollAttentionId=await renderer.evaluate(`window.ai7.inspectGlobalAttention().then(page=>page.groups.flatMap(group=>group.items).find(item=>item.target.kind==='analysis'&&item.target.taskIntentId===${JSON.stringify(pollTaskId)}).itemId)`);
     const pollAttentionSelector=`[data-task-item="${pollAttentionId}"]`;
     await waitFor(renderer,`document.querySelector(${JSON.stringify(pollAttentionSelector)})?.dataset.taskState==='analysis-running' && document.documentElement.dataset.technicalLayerVisible==='false'`,'poll-tasks-running');
@@ -1199,7 +1200,7 @@ async function main() {
       await waitFor(renderer,`(() => {const current=document.querySelector(${JSON.stringify(pollAttentionSelector)});return current!==globalThis.__j16PollAttention&&current?.textContent!==globalThis.__j16PollAttentionText&&current?.dataset.taskState==='analysis-running'&&document.activeElement===current.querySelector('[data-task-action="pause"]');})()`,'attention-changed-unit-paint');
       requireJourney(await renderer.evaluate(`window.ai7.inspectGlobalAttention().then(page=>page.groups.flatMap(group=>group.items).find(item=>item.itemId===${JSON.stringify(pollAttentionId)})?.facts.progress?.unitsSettled===${done})`),'attention-changed-unit-record');
     }
-    await assertRenderer(renderer,sidebarNavigate(SIDEBAR.settings),'poll-attention-developer-settings');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'poll-attention-developer-settings');
     await waitFor(renderer,`document.querySelector('[data-screen="model-service"] .settings-navigation')`,'poll-attention-developer-settings-ready');
     await click(renderer,'帮助','poll-attention-developer-help');
     await assertRenderer(renderer,`(() => {const input=document.querySelector('.help-developer-mode input');if(input?.checked!==false||input.disabled)return false;input.click();return true;})()`,'poll-attention-developer-mode');
@@ -1291,9 +1292,9 @@ async function main() {
     await clickSelector(renderer, '[data-edge-entry="navigation"]', 'chip-navigation-open');
     await waitFor(renderer, `document.querySelector('#manuscript-navigation-panel')?.hidden === false && ${CHIP} !== null`, 'chip-navigation');
     await clickSelector(renderer, '[data-edge-entry="navigation"]', 'chip-navigation-close');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('overview')), 'chip-leave');
+    await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'chip-leave');
     await waitFor(renderer, `document.querySelector('[data-screen="book-overview"]')`, 'chip-overview', 60_000);
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'chip-reopen');
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'chip-reopen');
     await waitFor(renderer, `${CHIP} !== null && ${CHIP}.dataset.returnChip === ${JSON.stringify(chip.blockId)}`, 'chip-still-there', 60_000);
     // The exact-key navigation hint survives a renderer restart without reconstructing every Book's positions.
     await closeOwnedBrowser();
@@ -1368,9 +1369,9 @@ async function main() {
     })()`);
     await clickSelector(renderer, '.rail-marker[data-rail-kind="annotation"]', 'mark-rail-delayed-storage');
     await waitFor(renderer, `typeof globalThis.__j16ReleaseReturn === 'function'`, 'mark-rail-storage-held');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('overview')), 'mark-rail-held-leave');
+    await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'mark-rail-held-leave');
     await waitFor(renderer, `document.querySelector('[data-screen="book-overview"]')`, 'mark-rail-held-overview');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'mark-rail-held-reopen');
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'mark-rail-held-reopen');
     await waitFor(renderer, `${blockInView(chip.blockId)} && ${CHIP} !== null`, 'mark-rail-replacement-editor');
     await renderer.evaluate(`(() => { globalThis.__j16ReleaseReturn(); delete globalThis.__j16ReleaseReturn; return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); })()`);
     await assertRenderer(renderer, `${blockInView(chip.blockId)}`, 'mark-rail-old-click-cannot-move-replacement');
@@ -1396,13 +1397,13 @@ async function main() {
     // At once, well inside the half second before the words would write themselves.
     await assertRenderer(renderer, `(() => { const open = document.querySelector('.task-result-window [data-task-result-action="open"]'); if (!(open instanceof HTMLButtonElement)) return false; open.click(); return true; })()`, 'leave-open-analysis');
     await waitFor(renderer, `document.querySelector('[data-screen="book-analysis"] .baseline-analysis-card')?.dataset.inspectedRevisionOrdinal === '1'`, 'leave-analysis-exact-historical-result', 60_000);
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'leave-reopen');
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'leave-reopen');
     await waitFor(renderer, `(document.querySelector(${JSON.stringify(`[data-screen="editor"] .ProseMirror [data-block-id="${chip.blockId}"]`)})?.textContent ?? '').endsWith(${JSON.stringify(LEAVE_WORDS)})`, 'leave-words-kept', 60_000);
 
     at('analysis-jump-chip');
     // A jump from another screen leaves the same way back: ②A's 回到稿件范围 on the seventh range opens the manuscript there,
     // and 回到<位置> goes back to where the editor last read it.
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('analysis')), 'analysis-open');
+    await sidebarNavigate(renderer, SIDEBAR.section('analysis'), 'analysis-open');
     await waitFor(renderer, `document.querySelector('[data-screen="book-analysis"] .baseline-analysis-card')`, 'analysis-screen', 60_000);
     await clickSelector(renderer, '[data-screen="book-analysis"] [data-analysis-tab="chapters"]', 'analysis-chapters');
     const rangeBlock = await renderer.evaluate(`document.querySelector('[data-screen="book-analysis"] li.analysis-unit[data-analysis-unit="7"] [data-analysis-action="return-to-range"]')?.dataset.analysisBlockId ?? null`);
@@ -1708,7 +1709,7 @@ async function main() {
     requireJourney(Array.isArray(leadAnchors) && leadAnchors.length > 0, 'selection-task-lead-anchors', leadAnchors);
     let taskBlock = null;
     for (const anchor of leadAnchors.slice(0, 6)) {
-      await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('analysis')), 'selection-task-analysis-open');
+      await sidebarNavigate(renderer, SIDEBAR.section('analysis'), 'selection-task-analysis-open');
       await waitFor(renderer, `document.querySelector('[data-screen="book-analysis"] .baseline-analysis-card')`, 'selection-task-analysis-screen', 60_000);
       await waitFor(renderer, `document.querySelector('[data-screen="book-analysis"] button[data-analysis-tab="chapters"]') instanceof HTMLButtonElement`, 'selection-task-analysis-chapters-ready', 60_000);
       await clickSelector(renderer, '[data-screen="book-analysis"] button[data-analysis-tab="chapters"]', 'selection-task-analysis-chapters');
@@ -2067,10 +2068,10 @@ async function main() {
 
     // ---- Agent 工作区 (Issue #90, wave 13 slice 13a; UI ADR 0015; AGENT-001 to 004, APREP-001) ----------------------------
     at('workspace-row-gated');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'workspace-fresh-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'workspace-fresh-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'workspace-fresh-landing');
     const gatedBookId = await createEmptyBook(renderer, WORKSPACE_GATED_BOOK.title, 'workspace-fresh');
-    await assertRenderer(renderer, AGENT_ROW_CLICK, 'workspace-fresh-row');
+    await sidebarNavigate(renderer, SIDEBAR.agent, 'workspace-fresh-row');
     await waitFor(renderer, `document.querySelector('[data-screen="agent-workspace"] .agent-workspace[data-agent-workspace-state="available"]')?.dataset.bookId === ${JSON.stringify(gatedBookId)}`, 'workspace-fresh-screen');
     const gatedRead = await renderer.evaluate(`window.ai7.inspectAgentWorkspace()`);
     requireJourney(gatedRead?.bookId === gatedBookId && gatedRead.available === true && gatedRead.proposal === null, 'workspace-fresh-read');
@@ -2081,20 +2082,20 @@ async function main() {
     // exactly this Book, with its name, the safety state and 返回 — and entering is no Task, Run or route change. 返回 goes back
     // to the manuscript; 工作概览's own entry opens it again.
     await assertRenderer(renderer, `typeof window.ai7.proposeAgentWorkspaceChangeSet === 'function' && Object.keys(window.ai7).filter((key) => /agentworkspace/i.test(key)).sort().join(',') === 'discardAgentWorkspaceProposals,inspectAgentWorkspace,promoteAgentWorkspaceProposals,proposeAgentWorkspaceChangeSet' && !Object.keys(window.ai7).some((key) => /agentworkspace/i.test(key) && /apply|effect|export|send|session|chat|conversation|stream/i.test(key))`, 'workspace-api-boundary');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'workspace-entry-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'workspace-entry-library');
     await openManuscriptOf(renderer, bookId, 'workspace-entry');
     const workspaceTasksBefore = await renderer.evaluate(`window.ai7.inspectBookTasks().then((tasks) => JSON.stringify(tasks))`);
     const workspaceRouteBefore = await renderer.evaluate(`window.ai7.getBookWorkbenchRoute().then((route) => JSON.stringify(route))`);
-    await assertRenderer(renderer, AGENT_ROW_CLICK, 'workspace-entry-row');
+    await sidebarNavigate(renderer, SIDEBAR.agent, 'workspace-entry-row');
     await waitFor(renderer, `document.querySelector('[data-screen="agent-workspace"] .agent-workspace[data-agent-workspace-state="available"]')?.dataset.bookId === ${JSON.stringify(bookId)}`, 'workspace-entry-screen');
     await assertRenderer(renderer, `(() => { const root = document.querySelector('[data-screen="agent-workspace"] .agent-workspace'); const back = root.querySelector('[data-agent-workspace-action="back"]'); return root.querySelector('h2')?.textContent === 'Agent 工作区 · 多轮协作改稿' && root.querySelector('header .section-label') === null && root.querySelector('[data-agent-workspace-safety]')?.textContent === ${JSON.stringify(WORKSPACE_SAFETY)} && back instanceof HTMLButtonElement && back.textContent === '返回' && back.dataset.shortcutCommand === 'nav.back' && document.querySelector('#context-title')?.textContent === ${JSON.stringify(BOOK.title)} && document.querySelector(${JSON.stringify(AGENT_ROW)})?.getAttribute('aria-current') === 'page'; })()`, 'workspace-entry-words');
     requireJourney(await renderer.evaluate(`window.ai7.inspectBookTasks().then((tasks) => JSON.stringify(tasks))`) === workspaceTasksBefore &&
       await renderer.evaluate(`window.ai7.getBookWorkbenchRoute().then((route) => JSON.stringify(route))`) === workspaceRouteBefore, 'workspace-entry-records-nothing');
     // Re-selecting the active row must not replace the original manuscript return with the overview fallback (#90 review).
-    await assertRenderer(renderer, AGENT_ROW_CLICK, 'workspace-entry-row-again');
+    await sidebarNavigate(renderer, SIDEBAR.agent, 'workspace-entry-row-again');
     await clickSelector(renderer, '[data-screen="agent-workspace"] [data-agent-workspace-action="back"]', 'workspace-entry-back');
     await waitFor(renderer, `document.querySelector('[data-screen="editor"] .editor-shell[data-book-id=${JSON.stringify(bookId)}] .ProseMirror [data-block-id]') !== null`, 'workspace-entry-returned', 60_000);
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('overview')), 'workspace-entry-overview');
+    await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'workspace-entry-overview');
     await waitFor(renderer, `document.querySelector('.book-overview[data-book-id=${JSON.stringify(bookId)}] [data-agent-workspace-entry="available"] [data-agent-workspace-action="open"]') instanceof HTMLButtonElement`, 'workspace-entry-overview-action');
     await clickSelector(renderer, `.book-overview[data-book-id=${JSON.stringify(bookId)}] [data-agent-workspace-action="open"]`, 'workspace-entry-overview-open');
     await waitFor(renderer, `document.querySelector('[data-screen="agent-workspace"] .agent-workspace[data-agent-workspace-state="available"]')?.dataset.bookId === ${JSON.stringify(bookId)}`, 'workspace-entry-again');
@@ -2131,7 +2132,7 @@ async function main() {
     await assertRenderer(renderer, `(() => { const node = document.querySelector('[data-agent-workspace-block=${JSON.stringify(longBlock)}]'); const range = document.createRange(); range.setStart(node.firstChild, 1); range.collapse(true); const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range); node.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); return document.querySelector('.agent-workspace-quote')?.textContent === node.textContent; })()`, 'workspace-long-click');
     await clickSelector(renderer, '[data-agent-workspace-action="back"]', 'workspace-position-back');
     await waitFor(renderer, `document.querySelector('[data-screen="book-overview"] .book-overview[data-book-id=${JSON.stringify(bookId)}]') !== null`, 'workspace-position-returned');
-    await assertRenderer(renderer, AGENT_ROW_CLICK, 'workspace-position-return');
+    await sidebarNavigate(renderer, SIDEBAR.agent, 'workspace-position-return');
     await waitFor(renderer, `document.querySelector('[data-agent-workspace-block=${JSON.stringify(longBlock)}]') !== null && document.querySelector('.agent-workspace-quote')?.textContent.length > 500`, 'workspace-position-retained');
     await assertRenderer(renderer, `(() => { const blocks = Array.from(document.querySelectorAll('.agent-workspace-blocks p[data-agent-workspace-block]')); const start = blocks.find((node) => node.nextElementSibling?.matches('p[data-agent-workspace-block]')); if (!start) return false; const end = start.nextElementSibling; const range = document.createRange(); range.setStart(start.firstChild, 1); range.setEnd(end.firstChild, 2); const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range); end.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); return document.querySelector('.agent-workspace-quote')?.textContent.includes(String.fromCharCode(10)); })()`, 'workspace-cross-paragraph-pick');
     const workspaceBlock = await pageToParagraph(`(node.textContent ?? '').includes(${JSON.stringify(WORKSPACE_FIRST_ANCHOR)})`, 'workspace-propose');

@@ -12,6 +12,11 @@ interface RecordingSendObserver {
   refuse(code: string): void;
 }
 
+/** Whether this process holds a guard at all: an entry a recording shares with ordinary production forms no plan without one (#1829). */
+export function recordingGuardInstalled(): boolean {
+  return (globalThis as { [ACTUAL_RECORDING_OBSERVER]?: unknown })[ACTUAL_RECORDING_OBSERVER] !== undefined;
+}
+
 /** An optional local runbook owns this in-process callback. No settings or service request can install it. */
 export function recordingSendObserver(intent: DevelopmentValidationIntent): RecordingSendObserver | null {
   const local = (globalThis as typeof globalThis & { [ACTUAL_RECORDING_OBSERVER]?: RecordingSendObserver })[ACTUAL_RECORDING_OBSERVER];

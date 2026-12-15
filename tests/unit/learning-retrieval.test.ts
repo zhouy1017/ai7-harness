@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { selectPreferenceLines, type PreferenceLineCandidate } from '../../src/service/learning/retrieval.js';
+import { editorialMemoryOf, withEditorialMemoryDefinition } from '../../src/service/learning/editorial-memory.js';
+import { freezeSelection } from '../../src/service/learning/rule-references.js';
 import { fileURLToPath } from 'node:url';
 import { resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
 import { liveKindAdmission } from '../../src/service/analysis/live-kind-admission.js';
@@ -58,6 +60,22 @@ describe('Top-20 preference retrieval', () => {
     expect(selectPreferenceLines(candidates.reverse(), unit).map((entry) => entry.lineIndex)).toEqual([1, 0, 2, 3, 4, 5, 6, 7, 8]);
     expect(selectPreferenceLines(candidates, unit)[0]).toMatchObject({ versionId: 'version', ordinal: 1, lineIndex: 1 });
   });
+  it('carries both the explicit publication and the automatic plan version without attributing a reused unit to another rule', () => {
+    const base = reviewCategoryKindDefinition(reviewCategoryContractInput(reviewCategoryEntry('typos-and-usage')!), 2);
+    const manual = line(3, { categoryId: 'general', bookId: 'book', directiveId: 'local-only' });
+    const pin = { ...LEGACY_USE, lines: [manual.text], selection: { lineIndexes: [3] }, editorialMemory: freezeSelection([manual], 0) };
+    const learned = line(0, { categoryId: 'typos-and-usage', origin: 'automatic', versionId: 'learned' });
+    const kind = withEditorialMemoryDefinition(houseReviewPreferenceKindDefinition(base, pin, true), editorialMemoryOf([learned], true));
+    expect(kind.systemPrompt).toContain('[编辑规则·本书·general] 规则3（v2 第4条）');
+    expect(kind.systemPrompt).toContain('[自动归纳·本社·typos-and-usage] 规则0（v1 第1条）');
+    expect(kind.systemPrompt).not.toContain('local-only');
+    expect(kind.unitRecord({ findings: [] }).referencedRuleVersions).toEqual([
+      { versionId: pin.versionId, ordinal: 2, lineIndex: 3, text: manual.text },
+      { versionId: learned.versionId, ordinal: 1, lineIndex: 0, text: learned.text },
+    ]);
+    const reused = kind.unitResultOfRecord({ findings: [], referencedRuleVersions: [] }, 1);
+    expect(kind.unitRecord(reused).referencedRuleVersions).toEqual([]);
+  });
   it('excludes other Books/categories, inactive lines and missing attribution without mutating inputs', () => {
     const candidates = [line(0), line(1, { bookId: 'other' }), line(2, { categoryId: 'other' }),
       line(3, { active: false }), line(4, { versionId: '' }), line(5, { text: '一行\n二行' })];
@@ -73,5 +91,21 @@ describe('Top-20 preference retrieval', () => {
     expect(selectPreferenceLines(lines, unit).map((entry) => entry.text)).toEqual(lines.map((entry) => entry.text));
     expect(selectPreferenceLines(lines, unit, { lines: 5, graphemes: 1_200 }).map((entry) => entry.lineIndex)).toEqual([1, 2]);
     expect(selectPreferenceLines([], unit)).toEqual([]);
+  });
+
+  it('keeps a general Book rule whole before feedback and automatic advice, and refuses a short budget', () => {
+    const context = { ...unit, taskKind: 'editorial-review/style' };
+    const book = line(1, { text: '👩‍💻留', bookId: unit.bookId, categoryId: 'general' });
+    const others = [line(2, { origin: 'automatic', confidence: 1, bookId: unit.bookId }),
+      line(3, { origin: 'derived', bookId: unit.bookId }), line(4, { bookId: 'elsewhere' }),
+      line(5, { bookId: unit.bookId, active: false }), line(6, { bookId: unit.bookId, categoryId: 'other' })];
+    for (const candidates of [[...others, book], [book, ...others.toReversed()]]) {
+      expect(selectPreferenceLines(candidates, context, { lines: 1, graphemes: 2 })).toEqual([book]);
+      expect(() => selectPreferenceLines(candidates, context, { lines: 1, graphemes: 1 })).toThrowError(
+        expect.objectContaining({ code: 'BOOK_EXCEPTION_OVERFLOW' }));
+    }
+    expect(selectPreferenceLines([...others, book, book], context).map(item => item.lineIndex)).toEqual([1, 3, 2]);
+    expect(() => selectPreferenceLines(Array.from({ length: 21 }, (_, i) => line(i, { bookId: unit.bookId })), context,
+      { lines: 21 })).toThrowError(expect.objectContaining({ code: 'BOOK_EXCEPTION_OVERFLOW' }));
   });
 });

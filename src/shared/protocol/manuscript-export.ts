@@ -63,7 +63,9 @@ export type ExportFidelityKey =
   | 'report-summaries' | 'report-statistics' | 'report-findings'
   | 'report-appendix'
   // The published DOCX's 审阅说明 and 重点问题 (Issue #1430).
-  | 'report-explanation' | 'report-priorities';
+  | 'report-explanation' | 'report-priorities'
+  // Rows whose words could not be verified against the reviewed revision (Issue #1862).
+  | 'report-quotations';
 
 
 /** `excluded`: a mark kind the editor left out of this export — a choice, not a loss. */

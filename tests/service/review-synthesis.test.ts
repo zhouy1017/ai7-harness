@@ -130,7 +130,19 @@ it('reads the archived SampleBook report and continues its paused review after a
   try {
     const runs = session.store.listBooks(null).items.map(b => session.store.inspectReviewWorkspace(b.bookId,null).run!);
     const archived = runs.find(r => r.report !== null && r.report !== undefined)!.report!;
-    expect(canonicalRecord(archived.record).digest).toBe(archived.digest);
+    // The archived version keeps its bytes; each quotation shown from it was read again from its own revision (#1862).
+    const archive = new DatabaseSync(join(roots.dataRoot, 'store/ai7.sqlite'), { readOnly: true });
+    try {
+      const row = archive.prepare('SELECT canonical_json, sha256 FROM review_reports WHERE report_id = ?').get(archived.reportId)!;
+      const recorded = JSON.parse(String(row.canonical_json)) as typeof archived.record;
+      expect([canonicalRecord(recorded).digest, String(row.sha256)]).toEqual([archived.digest, archived.digest]);
+      expect(archived.record.findings!.entries.map(({ findingIds }) => findingIds)).toEqual(recorded.findings!.entries.map(({ findingIds }) => findingIds));
+      const texts = new Set(archive.prepare('SELECT text FROM manuscript_block_versions').all().map((entry) => String(entry.text)));
+      for (const entry of archived.record.findings!.entries) {
+        expect(entry.quotation).toBeDefined();
+        if (entry.originalText !== '') expect([...texts].some((text) => text.includes(entry.originalText!))).toBe(true);
+      }
+    } finally { archive.close(); }
     const paused = runs.find(r => r.canContinue)!;
     const book = session.store.listBooks(null).items.find(b => session.store.inspectReviewWorkspace(b.bookId,null).run?.reviewRunId === paused.reviewRunId)!;
     const db = new DatabaseSync(join(roots.dataRoot, 'store/ai7.sqlite'), { readOnly: true });

@@ -28,18 +28,25 @@ route(['src/main/review-handlers.ts', 'src/shared/protocol/review-runs.ts', 'src
 route(['src/renderer/editor-modes-labels.ts'], ['edit'], { layout: true });
 route(['src/renderer/editor.ts', 'src/renderer/editor-input-mode.ts', 'src/shared/protocol/manuscript-window.ts'],
   ['edit'], { risk: 'manuscript-write' });
-route(['src/renderer/manuscript-screen.ts', 'src/renderer/manuscript-source.css', 'src/renderer/manuscript-search-labels.ts'],
+route(['src/renderer/manuscript-source.css', 'src/renderer/manuscript-search-labels.ts'],
   ['edit'], { layout: true, risk: 'manuscript-write' });
+route(['src/renderer/manuscript-screen.ts'], ['review', 'edit'], { layout: true, risk: 'manuscript-write' });
+route(['src/renderer/shell.ts', 'src/renderer/shell-labels.ts',
+  'src/renderer/navigation-generation.ts', 'src/renderer/book-overview-screen.ts', 'src/renderer/library-screen.ts'],
+  ['review', 'edit'], { layout: true, risk: 'book-navigation' });
 route(['src/main/file-pickers.ts', 'src/main/import-editing-handlers.ts', 'src/shared/protocol/import-intake.ts',
   'src/renderer/import-entry.ts', 'src/renderer/import-review.ts'], ['edit'], { risk: 'native-import' });
 route(['src/main/service-client.ts', 'src/main/application-quit.ts', 'src/service/recovery-objects.ts'],
   ['recovery'], { risk: 'process-recovery' });
 route(['src/renderer/styles.css', 'src/renderer/fonts.css', 'src/renderer/index.html', 'src/main/e2e-window.ts'],
   ['review', 'edit'], { layout: true, risk: 'shared-layout' });
-route(['src/main/application.ts', 'src/main/preload.ts', 'src/shared/protocol.ts', 'src/renderer/index.ts'],
+route(['src/renderer/index.ts'], ['review', 'edit', 'recovery'], { layout: true, risk: 'shared-runtime' });
+route(['src/main/application.ts', 'src/main/preload.ts', 'src/shared/protocol.ts'],
   ['review', 'edit', 'recovery'], { risk: 'shared-runtime' });
-route(['e2e/short-controller.mjs', 'e2e/short-input.mjs', 'e2e/short-scenes.mjs', 'e2e/short-process.mjs',
+route(['e2e/controller.mjs', 'e2e/dispatch-chooser.mjs', 'e2e/short-navigation.mjs',
+  'e2e/short-controller.mjs', 'e2e/short-input.mjs', 'e2e/short-scenes.mjs', 'e2e/short-process.mjs',
   'e2e/run-short.mjs', 'e2e/run-short-ci.mjs', 'e2e/short-source.mjs', 'e2e/select-short.mjs',
+  'tests/unit/j13-skill-library.test.ts', 'tests/unit/j15-word-lineage-readiness.test.ts', 'tests/unit/journey-reading-place.test.ts',
   'tests/unit/short-scenes.test.ts', 'tests/unit/short-selection.test.ts', 'tests/unit/short-source.test.ts'],
   ['review', 'edit', 'recovery'], { risk: 'scene-control' });
 route(['e2e/short-picker.ps1'], ['edit'], { risk: 'native-import' });
@@ -64,7 +71,9 @@ export function selectShort({ base, head, fingerprint, cwd = process.cwd() }) {
         risks.add(boundary);
         continue;
       }
-      const row = routes.get(path);
+      const row = routes.get(path) ?? (
+        /^src\/renderer\/(?:[\w-]+\/)*(?:[\w-]*workbench[\w-]*|[\w-]*navigation[\w-]*|sidebar[\w-]*)\.(?:tsx?|css)$/.test(path)
+          ? { flows: ['review'], layout: true, risk: 'book-navigation' } : null);
       if (!row) {
         risks.add('unmapped');
         continue;

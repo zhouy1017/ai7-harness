@@ -4,7 +4,7 @@
 // (docs/policies/README.md, MSET-008, slice 11e) and makes no legal promise.
 
 import { technicalLayerVisible } from './technical-layer.js';
-import { SETTINGS_HUB_GROUPS, SHELL_BOOK_GROUPS, SHELL_DESTINATIONS, SHELL_SETTINGS } from './shell-labels.js';
+import { SETTINGS_HUB_GROUPS, SHELL_BOOK_GROUPS, SHELL_DESTINATIONS, SHELL_GLOBAL_GROUPS, SHELL_SETTINGS } from './shell-labels.js';
 import { TASK_PANEL_TITLE } from './task-panel-labels.js';
 import { TASK_BAR_START } from './task-drawer-labels.js';
 import { RETRIEVAL_ASSIST_NOTE, visibleKnowledgeBaseTabs } from './knowledge-base-labels.js';
@@ -67,7 +67,9 @@ export function helpUsageSections(developerMode: boolean): ReadonlyArray<HelpSec
   return Object.freeze([
   firstReviewSection(),
   { heading: '书库与稿件导入', paragraphs: [
-    `${destinationLabel('library')}是全部图书；点「新建图书」建空图书，点「导入稿件」导入文件。打开一本书会回到它上次的「${sectionLabel('manuscript')}」位置。`,
+    `侧栏里有${[...SHELL_GLOBAL_GROUPS, SHELL_SETTINGS].map((item) => `「${item.label}」`).join('、')}。打开一本书，书名下还会出现${SHELL_BOOK_GROUPS.map((item) => `「${item.label}」`).join('、')}。`,
+    `展开「书库与书系」，进入「${destinationLabel('library')}」。点「新建图书」建空书，或点「导入稿件」从正文开头读起。再打开这本书时，会回到「${sectionLabel('manuscript')}」上次读到的位置。`,
+    '在「书本档案」里打开「工作概览」，展开「导入记录」就能查看导入结果。用键盘时，按 → 展开侧栏分组，按 ← 收起，按 Enter 打开所选页面。',
   ] },
   { heading: '任务与运行', paragraphs: [
     `在「${sectionLabel('manuscript')}」打开「${TASK_PANEL_TITLE}」，或在「${sectionLabel('deliverables')}」发起任务；完成后需要你确认的事项出现在「${destinationLabel('attention')}」。`,

@@ -16,6 +16,7 @@ import { createModelServiceSettings } from './model-service-settings.js';
 import { createKnowledgeBase } from './knowledge-base.js';
 import { createDataStorage } from './data-storage.js';
 import { mountManuscriptScreen, documentContextOf, type ManuscriptScreen } from './manuscript-screen.js';
+import { manuscriptWorkbench } from './manuscript-workbench.js';
 import { mountGlobalAgent } from './global-agent.js';
 import { createAppearance, initializeReducedMotion } from './appearance.js';
 import { mountFindingsCenter, type FindingTextTarget } from './findings-center.js';
@@ -41,6 +42,7 @@ import { finishedResultRoute } from './result-destination.js';
 import { J03_TASK_GOAL } from '../shared/protocol.js';
 
 import { mountDeliverables, type DeliverablesSurface } from './deliverables.js';
+import { mountBookDelivery } from './book-delivery.js';
 
 import { mountEvaluation } from './evaluation.js';
 import { mountResearchEvidence } from './research-evidence.js'; import { lendNativeWebSettingsRoute } from './native-web-report.js';
@@ -544,7 +546,7 @@ async function openTaskRunSurface(plan: TaskPlanProjection): Promise<void> {
 /** ②B 审阅 while it is on screen: its poll and its sheet end with the screen. */
 let reviewWorkspace: ReviewWorkspaceSurface | undefined;
 /** ⑥ 交付物 while it is on screen: nothing still in flight paints once the screen is replaced. */
-let deliverablesSurface: DeliverablesSurface | undefined;
+let deliverablesSurface: Pick<DeliverablesSurface, 'destroy'> | undefined;
 let derivativesSurface: ReturnType<typeof mountDerivativesWorkspace> | undefined;
 /** The dedicated Proposal review workspace while it is on screen (Issue #902): it stops painting once replaced. */
 let proposalWorkspaceSurface: ReturnType<typeof mountProposalWorkspace> | undefined;
@@ -771,6 +773,8 @@ shellPreferences.subscribe((values) => viewPreferences.accept(values));
 const shell = mountShell({
   sidebar: requiredElement('#app-sidebar'),
   attentionEntry: globalAttentionEntry,
+  attentionReader: globalAttentionReader,
+  composing: () => windowComposing || manuscriptOnScreen?.isComposing() === true,
   toggle: ((): HTMLButtonElement => {
     const node = requiredElement('#sidebar-toggle');
     if (!(node instanceof HTMLButtonElement)) throw new Error('AI7_RENDERER_BOOTSTRAP_INVALID');
@@ -1241,7 +1245,7 @@ async function requestBookWorkbenchRouteNow(
 
 async function renderOwnedBookWorkbenchRoute(): Promise<void> {
   const navigationRoute = navigation.begin();
-  if (!navigationRoute.isCurrent()) return;
+  if (!await settleScreen() || !navigationRoute.isCurrent()) return;
   const route = await api.getBookWorkbenchRoute();
   if (!navigationRoute.isCurrent()) return;
   if (!route) return;
@@ -1387,9 +1391,8 @@ function nextVisibleFrame(signal: AbortSignal): Promise<boolean> {
 }
 
 async function acknowledgeCompletionAfterPaint(result: ImportCommitProjection): Promise<boolean> {
-  // A reimport lands in the manuscript, not the overview (V2-UX-IMP-056; Issue #412): its result is acknowledged
-  // once the manuscript is on screen with the result's notice.
-  const landing = 'reimportRecordId' in result ? 'editor' : 'imported';
+  // Only a source-only import stays in the overview. Editable imports carry their receipt beside the text.
+  const landing = 'sourceImportRecordId' in result ? 'imported' : 'editor';
   const presentedCommit = screen.querySelector<HTMLElement>('[data-import-commit-id]');
   if (screen.dataset['screen'] !== landing || presentedCommit?.dataset['importCommitId'] !== result.commitId) {
     return false;
@@ -1448,10 +1451,11 @@ async function acknowledgeCompletionAfterPaint(result: ImportCommitProjection): 
   document.documentElement.dataset['ai7ImportCompletionPainted'] = 'true';
   try {
     await api.acknowledgeImportCompletion({ commitId: result.commitId });
+    if (!screen.contains(presentedCommit) || presentedCommit.dataset['importCommitId'] !== result.commitId) return true;
     document.documentElement.dataset['ai7ImportCompletionAcknowledged'] = 'true';
     return true;
   } catch {
-    setStatus('导入已由权威记录证明；完成提示将在下次启动时再次显示。', 'error');
+    if (presentedCommit.isConnected) setStatus('导入已完成，下次打开时会再次显示完成提示。', 'error');
     return false;
   }
 }
@@ -2793,6 +2797,8 @@ function renderBookDeliverables(bookId: string, bookTitle: string, openCase?: { 
   const content = panel();
   content.classList.add('book-deliverables');
   content.dataset['bookId'] = bookId;
+  const drafts = element('section');
+  content.append(drafts);
   const surface = mountDeliverables({
     root: content,
     bookId,
@@ -2807,18 +2813,21 @@ function renderBookDeliverables(bookId: string, bookTitle: string, openCase?: { 
     setStatus,
     errorMessage: rendererErrorMessage,
     // 录入定价与首印… (Issue #430, S82): 设置 › 评估校准与预测 with this Book's entry open.
-    openActuals: (bookId: string) => void renderEvaluationCalibration(bookId),
+    openActuals: (bookId: string) => void leaveThen(async () => renderEvaluationCalibration(bookId)),
     // 打开 a Production Document (Issue #415): its own surface, read like the manuscript's window.
-    openDocument: (documentNow, type, notice) => openProductionDocument(documentNow, type, bookTitle, notice),
+    openDocument: (documentNow, type, notice) => leaveThen(() => openProductionDocument(documentNow, type, bookTitle, notice)),
     // 新闻稿、简介等衍生稿件 live on 稿件 (Issue #1403).
-    openManuscript: () => void renderBookManuscript(bookId, bookTitle).catch((error: unknown) => setStatus(rendererErrorMessage(error, '无法打开稿件。'), 'error')),
-    openDerivatives: () => renderDerivativesWorkspace(bookId, bookTitle),
+    openManuscript: () => void leaveThen(async () => { await renderBookManuscript(bookId, bookTitle); })
+      .catch((error: unknown) => setStatus(rendererErrorMessage(error, '无法打开稿件。'), 'error')),
+    openDerivatives: () => void leaveThen(async () => renderDerivativesWorkspace(bookId, bookTitle)),
     // 前往审阅 from 图书交付包's work records (Issue #416): the Book's 审阅, where a report is generated.
-    openReview: () => renderBookReview(bookId, bookTitle),
+    openReview: () => void leaveThen(async () => renderBookReview(bookId, bookTitle)),
   });
   replaceScreen('book-deliverables', content, { bookId, title: bookTitle, section: 'deliverables' });
   agentWorkspaceReturns.set(content, () => renderBookDeliverables(bookId, bookTitle, openCase, focusPackageVersionId));
-  deliverablesSurface = surface;
+  const delivery = mountBookDelivery(drafts, bookId, api);
+  leaveGuard = delivery.flush;
+  deliverablesSurface = { destroy() { delivery.destroy(); surface.destroy(); } };
   surface.start();
   setStatus(DELIVERABLES_STATUS_LINES.opened);
 }
@@ -3175,6 +3184,14 @@ async function openBookSection(book: ShellBookEntry, section: ShellBookSection):
         const overview = await api.getBookOverview({ bookId, historyCursor: null });
         if (!navigationRoute.isCurrent()) return;
         navigation.present(() => renderBookOverview(overview, undefined, recoveryReturn));
+        if (section === 'history') {
+          const history = screen.querySelector<HTMLDetailsElement>('.book-overview-history');
+          if (history) {
+            history.open = true;
+            const heading = history.querySelector('summary');
+            if (heading) focusAfterLoad(heading);
+          }
+        }
       }
     };
     const ownedRoute = await api.getBookWorkbenchRoute();
@@ -3361,23 +3378,37 @@ async function openEditorWindowNow(
   return navigation.read(screen.firstElementChild as HTMLElement);
 }
 
+/** One slot owned by the current primary manuscript. Dismissing its receipt leaves the workbench entry in place. */
+function manuscriptEntry(initialWindow: ManuscriptWindowProjection, completion?: Extract<ImportCommitProjection, { manuscriptId: string }>): HTMLElement | undefined {
+  if (initialWindow.deliverable === 'production-document') return;
+  const entry = element('div');
+  const action = element('div');
+  action.dataset['manuscriptPrimaryAction'] = '';
+  entry.append(action);
+  if (completion) entry.append(importLandingSection(completion));
+  return entry;
+}
+
 function renderEditorWindow(
   initialWindow: ManuscriptWindowProjection,
   bookTitle: string,
   recoveryAttentionId?: string,
   entryNotice?: string,
   openMarkId?: string,
-  reimport?: ManuscriptReimportCommitProjection,
+  completion?: Extract<ImportCommitProjection, { manuscriptId: string }>,
   productionDocument?: ProductionDocumentContext,
 ): void {
   if (productionDocument === undefined && initialWindow.deliverable === 'production-document') {
-    void openEditorWindow(initialWindow, bookTitle, recoveryAttentionId, entryNotice, openMarkId, reimport)
+    void openEditorWindow(initialWindow, bookTitle, recoveryAttentionId, entryNotice, openMarkId)
       .catch((error: unknown) => setStatus(rendererErrorMessage(error, '无法打开这份衍生稿件。'), 'error'));
     return;
   }
   mountManuscriptScreen({
     api: api, initialWindow, bookTitle, recoveryAttentionId, entryNotice, openMarkId, productionDocument,
-    reimportNotice: reimport === undefined ? undefined : reimportLandingSection(reimport),
+    ...(productionDocument ? {} : {
+      reimportNotice: manuscriptEntry(initialWindow, completion),
+      workbench: manuscriptWorkbench(api),
+    }),
     persistenceStatus, contextView: requiredElement('#context-view'), viewPreferences, preferences: shellPreferences,
     commandDispatcher, taskDrawer, interrupted: () => authorityInterrupted,
     attach: (content, surface) => {
@@ -3556,7 +3587,7 @@ const { renderBookOverview } = createBookOverviewScreen({
   set authorityInterrupted(value) { authorityInterrupted = value; },
   get statusRevision() { return statusRevision; },
 });
-const { renderBookFilter, renderLanding, renderImported, reimportUnfollowedLine, reimportLandingSection, installDropHandlers } = createLibraryScreen({
+const { renderBookFilter, renderLanding, renderImported, reimportUnfollowedLine, importLandingSection, installDropHandlers } = createLibraryScreen({
   element: (...args) => element(...args),
   button: (...args) => button(...args),
   setStatus: (...args) => setStatus(...args),
@@ -3581,10 +3612,17 @@ const { renderBookFilter, renderLanding, renderImported, reimportUnfollowedLine,
   replaceScreen: (...args) => replaceScreen(...args),
   screen, importWindow,
   settleScreen: (...args) => settleScreen(...args),
-  renderEditorWindow: (...args) => renderEditorWindow(...args),
+  renderImportedManuscript: (landing, result, recoveryReturn) => {
+    renderEditorWindow(landing, result.overview.book.title, recoveryReturn?.attentionId, undefined, undefined, result);
+    const content = screen.firstElementChild;
+    if (recoveryReturn && content instanceof HTMLElement && content.dataset['bookId'] === result.bookId) {
+      recoveryReturnContexts.set(content, recoveryReturn);
+    }
+  },
   get statusRevision() { return statusRevision; },
   set statusRevision(value) { statusRevision = value; },
   acknowledgeCompletionAfterPaint: (...args) => acknowledgeCompletionAfterPaint(...args),
+  openOverview: (book) => openBookSection(book, 'overview'),
   renderBookOverview: (...args) => renderBookOverview(...args),
   recordPresentation: (...args) => recordPresentation(...args),
 });

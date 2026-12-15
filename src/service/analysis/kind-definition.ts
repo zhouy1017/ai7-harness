@@ -55,6 +55,7 @@ import {
   type BaselineUnitResult,
 } from './contract.js';
 import type { ManifestBlockInput } from './coverage-manifest.js';
+import type { DynamicStageLimits, DynamicStageReadBack } from '../provider/dynamic-stage.js';
 import {
   BASELINE_CROSS_UNIT_PROMPT_CONTRACT_DIGEST,
   BASELINE_CROSS_UNIT_PROMPT_CONTRACT_V1_DIGEST,
@@ -213,6 +214,8 @@ export interface CrossUnitStep {
 export interface CrossUnitContext {
   readonly manifest: CoverageManifestProjection;
   readonly blocks: ReadonlyMap<string, ManifestBlockInput>;
+  /** What a bounded dynamic stage fetched from the pinned revision (Issue #1884); absent on every other step. */
+  readonly readBack?: DynamicStageReadBack | null;
 }
 
 /**
@@ -258,6 +261,15 @@ export interface ResearchDeclaration {
 }
 
 export interface AnalysisKindDefinition {
+  /** Reading windows of this size, instead of the review units' (Issue #1884); another size is another Coverage Manifest. */
+  readonly windowGraphemes?: number;
+  /** 按章通读's frozen input: what its contract is derived again from when a launch is admitted. */
+  readonly readThrough?: import('../review/read-through-contract.js').ReadThroughInput;
+  /**
+   * The kind's book-level step is a bounded dynamic stage (ADR 0113 §2): it may search and read back the pinned manuscript inside
+   * these limits, and every request of the kind is held against the budget by its upper bound before it is sent.
+   */
+  readonly dynamicStage?: { readonly limits: DynamicStageLimits; readonly maxOutputTokens: number };
   /** A review-run summary consumes stored editorial outputs only, with no manuscript unit turns. */
   readonly structuredOnly?: boolean;
   readonly structuredInputKey?: string;

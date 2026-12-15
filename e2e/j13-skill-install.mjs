@@ -1,4 +1,4 @@
-import { SIDEBAR } from './controller.mjs';
+import { SIDEBAR, sidebarNavigate } from './controller.mjs';
 import { pointerClick } from './dispatch-chooser.mjs';
 
 const request = '请安装 https://github.com/synthetic/j13-skills 里的技能';
@@ -40,7 +40,7 @@ export async function exerciseGitHubInstall({ restart, openSkillLibrary, waitFor
   await wait(`!document.querySelector('[data-skill-preview]')`, 'discarded');
   await untouched('discard-no-write');
 
-  await click(SIDEBAR.destination('global-agent'), 'assistant');
+  await sidebarNavigate(window, SIDEBAR.destination('global-agent'), 'assistant');
   await click('[data-global-agent-fold="skill-install"] > summary', 'fold');
   const prior = await choose('assistant');
   await click(action('install'), 'confirm-first');

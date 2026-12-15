@@ -1,6 +1,6 @@
 # CI and test boundaries
 
-[ADR 0111](../adr/0111-adopt-four-layers-of-verification-after-gate-0-evidence.md) and the Owner’s 2026-12-15 direction in [#1831](https://github.com/zhouy1017/ai7-harness/issues/1831) set the [Wave 1 verification policy](#four-layer-triggers). The rules below govern selection. [Checked-in automation](#one-standing-automated-test-surface) still differs from them. The automatic PR path is **trial only**.
+[ADR 0111](../adr/0111-adopt-four-layers-of-verification-after-gate-0-evidence.md) and the Owner’s 2026-12-15 direction in [#1831](https://github.com/zhouy1017/ai7-harness/issues/1831) set the [Wave 1 verification policy](#four-layer-triggers). Use the table for selection and the [implementation notes](#one-standing-automated-test-surface) for the handover. The automatic PR path is **trial only**.
 
 ## Session precedence and proportionate verification
 
@@ -79,13 +79,13 @@ If a short candidate misses a critical interaction or final `dev` fails, freeze 
 
 ## One standing automated test surface
 
-One logical, provider-free **E2E Functional Gate** runs on Windows Server 2025 under [ADR 0097](../adr/0097-defer-the-macos-platform-indefinitely-and-deliver-windows-only.md). [ADR 0075](../adr/0075-split-the-hosted-gate-into-a-fast-pull-request-lane-and-a-nightly-full-gate.md) and [ADR 0081](../adr/0081-run-the-nightly-full-gate-over-every-open-pull-request-merge-the-ones-that-pass-and-then-over-dev.md) define its two lanes. The [trigger table](#four-layer-triggers) defines what each occurrence must prove in Wave 1. The following implementation notes describe the transition baseline at [`d49c0b07`](https://github.com/zhouy1017/ai7-harness/commit/d49c0b07b42b0470596aa385c40cda584a15dcba). They do not select tests or authorize a merge.
+One logical, provider-free **E2E Functional Gate** runs on Windows Server 2025 under [ADR 0097](../adr/0097-defer-the-macos-platform-indefinitely-and-deliver-windows-only.md). [ADR 0075](../adr/0075-split-the-hosted-gate-into-a-fast-pull-request-lane-and-a-nightly-full-gate.md) and [ADR 0081](../adr/0081-run-the-nightly-full-gate-over-every-open-pull-request-merge-the-ones-that-pass-and-then-over-dev.md) define its two lanes. The [trigger table](#four-layer-triggers) defines what each occurrence must prove in Wave 1. The [verification commands](../../tools/ci/README.md) describe the candidate implementation and its independent initial control. Deployment requires a separate decision.
 
 [The controller](../../e2e/controller.mjs) defines `ADMITTED_JOURNEYS`. Its legacy `GATE_JOURNEYS` subset contains J-08, J-12, J-15, J-03 and J-04. Subset success covers only those paths. It cannot prove a full run, import or reimport, or the new PR smoke. [E2E journeys](../development/e2e-journeys.md) owns supported scenarios and implementation evidence.
 
 ## Existing nightly queue and exact-candidate tests
 
-The checked-in [queue](../../.github/workflows/e2e-nightly-queue.yml) prepares eligible non-draft PRs serially against their actual targets. [Candidate](../../.github/workflows/e2e-candidate.yml) and [final](../../.github/workflows/e2e-nightly.yml) jobs still call the full suite. The ordinary candidate reduction and final-failure rules need their own implementation evidence. A merged slice proves neither integration on `dev` nor release.
+The [queue](../../.github/workflows/e2e-nightly-queue.yml) prepares eligible non-draft PRs serially against their targets. The [candidate](../../.github/workflows/e2e-candidate.yml) runs the selected contracts and one or two short paths for ordinary changes. High risk or uncertainty selects all 15 Journeys. The [final job](../../.github/workflows/e2e-nightly.yml) always uses the full set on the exact integrated tip. A failed final blocks subsequent automated integration and packaging until the verified recovery described above.
 
 Keep privileged preparation, merge and cleanup on trusted control code. Exclude `main` and preserve Owner reservations for canonical policies and proposed ADRs. A conflicting or failed candidate stays open. The next candidate uses the current target. Recheck the exact tree, head, base and complete diff immediately before serial merge. GitHub’s head check alone cannot prevent a simultaneous target update. Only the assigned integration role can act under [Orca dispatch](orca-dispatch.md).
 
@@ -115,7 +115,7 @@ Keep strict protection on `dev` and assigned integration targets, including admi
 
 ADRs 0055 and 0056 distinguish admission from executable activation. New admission needs an Owner decision and synchronized runner, dispatcher, controller, local orchestration and workflow changes. Never use an alias, fake success, skipped completion or permanent count to bridge a missing implementation.
 
-For hosted product checks select the exact toolchain, bootstrap and build once per occurrence, then execute its selected scope. The workflow may restore only `.cache/bootstrap/electron`, keyed by OS, architecture, and the complete declared artifact manifest. Bootstrap revalidates its canonical path and SHA-256; a miss follows the same path, and only a successful bootstrap may save the verified download for a later occurrence in the same pull request. Do not assume cross-pull-request reuse. A hit has no success meaning. Never cache `.pnpm-store`, `node_modules`, `.runtime`, `dist`, Agent Data Roots, databases, product runtime state, manuscript-shaped material, credentials, logs, screenshots, traces, videos, or test artifacts.
+The Windows job checks out the exact subject and reviewed control in sibling directories. Restore their locked dependencies separately, build the subject once and run the selected paths against that build. Candidate jobs have no cache write step. Never cache `.pnpm-store`, `node_modules`, `.runtime`, `dist`, Agent Data Roots, databases, product runtime state, manuscript-shaped material, credentials, logs, screenshots, traces, videos, or test artifacts.
 
 Repository-development agents and the Commander do not query, estimate, report, or consider Actions minutes, balance, allowance, cost, billing, or usage attribution for continued work, Ready, or merge. Unknown, unreadable, or apparently insufficient usage is not a blocker. The Owner monitors independently and may later intervene through an explicit instruction. Do not create a repository usage ledger, numeric budget, scheduled query, monitoring workflow, or receipt artifact. Keep exactly two hosted lanes. Repeated candidate runs belong to the integration lane.
 

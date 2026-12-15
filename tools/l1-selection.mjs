@@ -10,6 +10,10 @@ const serviceControls = ['review-runs', 'deterministic-review', 'task-authorizat
 
 // Additional contracts not expressed by imports, including consumers of persisted/serialized values.
 const contracts = new Map([
+  ['tests/support/quotation-trail.ts', [unit('quotation-trail'), service('delivery-counterexamples')]],
+  ['tests/support/quotation-chain.ts', [unit('quotation-trail'), service('delivery-counterexamples')]],
+  ['tests/support/binding-exceptions.ts', [unit('binding-exceptions'), service('delivery-counterexamples')]],
+  ['tests/support/counterexample-review.ts', [service('delivery-counterexamples')]],
   ['src/service/report-export.ts', [...logic, service('review-runs')]],
   ['src/service/review/review-report.ts', [...logic, service('review-runs')]],
   ['src/service/review/review-category-reducers.ts', [...logic, service('review-runs')]],
@@ -49,7 +53,7 @@ function importers(cwd, includeReads, adjacent) {
   const readers = new Map();
   // For hosted fast contracts, follow direct test imports through test helpers, without
   // traversing the entire product via shared composition roots such as EditorialStore.
-  for (const path of files(cwd, adjacent ? 'tests/**/*.ts' : '{src,tests}/**/*.ts')) {
+  for (const path of files(cwd, adjacent ? 'tests/**/*.ts' : '{src,tests}/**/*.{ts,tsx}')) {
     const text = readFileSync(join(cwd, path), 'utf8');
     // A shared reader can take its path from another file. Count explicit source arguments
     // conservatively even when the filesystem call itself is behind an import.
@@ -62,7 +66,7 @@ function importers(cwd, includeReads, adjacent) {
     const { importedFiles } = ts.preProcessFile(text, true, true);
     for (const { fileName } of importedFiles) {
       if (!fileName.startsWith('.')) continue;
-      const source = posix.join(posix.dirname(path), fileName).replace(/\.js$/, '.ts');
+      const source = posix.join(posix.dirname(path), fileName).replace(/\.js(x?)$/, '.ts$1');
       if (!consumers.has(source)) consumers.set(source, new Set());
       consumers.get(source).add(path);
     }
@@ -123,24 +127,35 @@ function select(stage, changes, cwd, fixed) {
           (path.startsWith('tests/unit/') ? units : services).push(path);
         }
         add('changed-test', [path]);
-      } else if (fixed && path === 'tools/ci/fast-contracts.mjs') {
+      } else if (path.startsWith('tests/support/') && contracts.has(path)) {
+        add('observation-consumers', contracts.get(path));
+      } else if (path === 'tools/ci/fast-contracts.mjs') {
         add('fast-contracts', [unit('fast-contracts')]);
+      } else if (/^(?:tools\/ci\/(?:README\.md|(?:change-scope|pr-gate|queue|release-authority|candidate-plan|check-prose|desktop|final|guest|pr-evidence|reviewed)\.mjs)|\.github\/workflows\/e2e(?:-candidate|-nightly(?:-queue)?|-wake)?\.yml)$/.test(path)) {
+        add('verification', [unit('wave-verification'), unit('pr-gate-control')]);
+        if (stage !== 'edit') add('verified-consumers', [unit('candidate-plan'), unit('change-scope'), service('wave-verification')]);
+      } else if (/^src\/renderer\/(?:finding-feedback|manuscript-source|styles|fonts)\.css$/.test(path)) {
+        add('desktop-layout', [unit('short-scenes'), unit('short-selection')]);
       } else if (/^docs\/agents\/(?:git-conventions|issue-tracker|document-lifecycle)\.md$/.test(path)) {
         add('documentation-contract', [unit('check-docs')]);
       } else if (path === 'THIRD_PARTY_NOTICES.md') widen('bundled-notices');
       else if (/^tools\/l1(?:-diff|-selection|-reporter)?\.mjs$/.test(path) ||
         ['tests/support/duration-sequencer.ts', 'tests/support/service-file-weights.json'].includes(path)) {
-        add('selector-and-sequencer', [unit('l1-selection'), unit('service-shard-plan')]);
-        if (stage === 'pr') add('weighted-service-controls', serviceControls);
-      } else if (/^src\/shared\/|(?:^|\/)(?:store|storage|database|data-version|migrations?|.*schema|types)(?:[./-]|$)/.test(path)) {
+        add('selector-and-sequencer', [unit('l1-selection'), unit('service-shard-plan'), unit('l1-focus')]);
+        if (stage !== 'edit') add('runner', [service('l1-execution')]);
+        if (stage === 'pr' && path.startsWith('tests/support/')) add('weighted-service-controls', serviceControls);
+      } else if (stage !== 'edit' && /^src\/shared\/|(?:^|\/)(?:store|storage|database|data-version|migrations?|.*schema|types)(?:[./-]|$)/.test(path)) {
         widen('shared-or-storage');
-      } else if (status !== 'D' && status !== 'R' && /^src\/.*\.ts$/.test(path)) {
+      } else if (status !== 'D' && status !== 'R' && /^src\/.*\.tsx?$/.test(path)) {
         graph ??= importers(cwd, stage !== 'edit', Boolean(fixed));
-        const affected = affectedTests([path], graph.consumers, stage === 'edit');
+        const aliases = path.endsWith('.tsx') ? [path, path.slice(0, -1)] : [path];
+        const affected = affectedTests(aliases, graph.consumers, stage === 'edit');
         if (stage !== 'edit') affected.push(...(contracts.get(path) ?? []));
         const relatedUnits = affected.filter(test => test.startsWith('tests/unit/'));
         const relatedServices = affected.filter(test => test.startsWith('tests/service/'));
-        if (fixed) {
+        if (stage === 'edit' && !relatedUnits.length && relatedServices.length) {
+          add('nearest-service', relatedServices.slice(0, 1));
+        } else if (fixed) {
           if (!affected.length && !affectedTests(graph.readers.get(path) ?? [], graph.consumers, false).length) widen('unmapped-source');
           else add('adjacent-contracts', affected);
         } else if (!relatedUnits.length) add('unmapped-unit', units);

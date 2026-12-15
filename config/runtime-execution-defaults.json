@@ -63,7 +63,8 @@
         "factual-review",
         "editorial-review/series-consistency",
         "editorial-review/publication-risk",
-        "editorial-review/plot-consistency"
+        "editorial-review/plot-consistency",
+        "editorial-review/read-through"
       ],
       "modelRole": "Main Editorial Role",
       "outboundDataCategories": [

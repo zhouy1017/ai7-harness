@@ -2,6 +2,9 @@
 export const REVIEW_GUESSED_ANCHOR_NOTE_PREFIX = '【锚点不唯一】';
 export const REVIEW_PUNCTUATION_ALIGNED_NOTE = '（标点已与原稿对齐）';
 
+/** The words the model wrote do not stand in the manuscript: the note belongs to its whole paragraph. */
+export const REVIEW_UNMATCHED_NOTE_PREFIX = '【引文未逐字匹配】';
+
 /** Production disclosure is prepended without changing the reducer's note bytes. */
 export const REVIEW_UNCHECKED_DISCLOSURE = '【未联网核查】';
 
@@ -11,15 +14,30 @@ export function reviewFindingHasGuessedAnchor(note: string): boolean {
   return findingNote.startsWith(REVIEW_GUESSED_ANCHOR_NOTE_PREFIX);
 }
 
+/** What a recorded note says about its anchor: the only such statement a finding stored before Issue #1862 carries. */
+export function reviewNoteAnchor(note: string): { readonly unmatched: boolean; readonly guessed: boolean; readonly punctuationAligned: boolean } {
+  let words = note;
+  while (words.startsWith(REVIEW_UNCHECKED_DISCLOSURE)) words = words.slice(REVIEW_UNCHECKED_DISCLOSURE.length);
+  const guessed = words.startsWith(REVIEW_GUESSED_ANCHOR_NOTE_PREFIX);
+  return { unmatched: words.startsWith(REVIEW_UNMATCHED_NOTE_PREFIX), guessed,
+    punctuationAligned: guessed && words.startsWith(REVIEW_PUNCTUATION_ALIGNED_NOTE, REVIEW_GUESSED_ANCHOR_NOTE_PREFIX.length) };
+}
+
+/** A note beside a stated judgement of its quotation: the recorded anchor markers would only repeat or contradict it. */
+export function withoutAnchorMarkers(note: string): string {
+  return note.replaceAll(REVIEW_UNMATCHED_NOTE_PREFIX, '')
+    .replaceAll(`${REVIEW_GUESSED_ANCHOR_NOTE_PREFIX}${REVIEW_PUNCTUATION_ALIGNED_NOTE}`, '').replaceAll(REVIEW_GUESSED_ANCHOR_NOTE_PREFIX, '');
+}
+
 type BatchFinding = Pick<import('./protocol/review-runs.js').ReviewFindingProjection,
-  'note' | 'markId' | 'markStatus' | 'anchorState' | 'replacement' | 'blockId' | 'fromGrapheme' | 'toGrapheme' | 'originalApplyBlockedByRevision'>;
+  'note' | 'markId' | 'markStatus' | 'anchorState' | 'replacement' | 'blockId' | 'fromGrapheme' | 'toGrapheme' | 'originalApplyBlockedByRevision' | 'quotation' | 'constraintReason'>;
 
 /**
  * The preview counts and Apply select the same standing, non-overlapping local suggestions. One held by an adopted correction
  * leaves first, so it neither fails the batch nor takes a place from a peer it overlaps.
  */
 export function standingBatchSuggestions<T extends BatchFinding>(suggestions: readonly T[], local: boolean): T[] {
-  const exact = suggestions.filter(f => !reviewFindingHasGuessedAnchor(f.note) && f.markId !== null && f.markStatus === 'open'
+  const exact = suggestions.filter(f => !reviewFindingHasGuessedAnchor(f.note) && (f.quotation === undefined || f.quotation.level === 'verbatim') && f.constraintReason === undefined && f.markId !== null && f.markStatus === 'open'
     && f.anchorState === 'exact' && f.replacement !== null && !f.originalApplyBlockedByRevision);
   if (!local) return exact;
   const ordered = [...exact].sort((a, b) => a.blockId.localeCompare(b.blockId) || a.fromGrapheme - b.fromGrapheme || a.toGrapheme - b.toGrapheme);

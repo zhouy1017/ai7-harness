@@ -7,6 +7,7 @@ import {
   type ReviewFindingCountsProjection,
   type ReviewFindingSeverity,
   type ReviewFindingStatus,
+  type ReviewQuotationProjection,
   type ReviewReportFindingEntry,
   type ReviewReportRecord,
   type ReviewReportSchema,
@@ -16,6 +17,9 @@ import { canonicalRecord } from '../analysis/canonical.js';
 import { graphemeCount, sliceGraphemes } from '../analysis/factual-review-contract.js';
 import { chapterOfPosition } from './review-scope.js';
 import { resolveEditorialMarkCategory } from '../../shared/editorial-mark-category.js';
+import { withheldReplacementLine } from '../../shared/quotation-wording.js';
+import { reviewNoteAnchor, withoutAnchorMarkers } from '../../shared/review-basis.js';
+import type { JudgedQuotation } from './review-quotation.js';
 
 /**
  * The 审阅报告 of one Review Run (Issue #417; V2-UX-REV-009): 概览表, 必须处理的事项, 各类别摘要 and an
@@ -61,7 +65,9 @@ export interface ReviewReportFindingInput {
   readonly categoryId: string;
   readonly severity: ReviewFindingSeverity;
   readonly status: ReviewFindingStatus;
+  /** The manuscript's words when `quotation` states their standing; without it, what the reduction kept beside its note. */
   readonly quote: string;
+  readonly quotation?: ReviewQuotationProjection;
   readonly note: string;
   readonly locationLabel: string;
   /** Where the finding stands, so the same place is one row across categories; a finding without it is a row of its own. */
@@ -113,6 +119,51 @@ export function reportQuote(quote: string, limit = MAX_REPORT_QUOTE_GRAPHEMES): 
   return graphemeCount(quote) <= limit ? quote : `${sliceGraphemes(quote, 0, limit - 1)}…`;
 }
 
+/** The judgement with its paragraph shortened for a card or a bounded report. */
+export const MAX_QUOTATION_CONTEXT_GRAPHEMES = 400;
+export function boundedQuotation(quotation: ReviewQuotationProjection): ReviewQuotationProjection {
+  return quotation.context === undefined ? quotation : { ...quotation, context: reportQuote(quotation.context, MAX_QUOTATION_CONTEXT_GRAPHEMES) };
+}
+
+/** A finding composed without its judgement is taken at its note's word: a marked guess or mismatch never becomes 原文. */
+function statedQuotation(finding: ReviewReportFindingInput): JudgedQuotation {
+  if (finding.quotation !== undefined) return { words: finding.quote, quotation: finding.quotation };
+  const noted = reviewNoteAnchor(finding.note);
+  if (noted.unmatched) return { words: '', quotation: { level: 'context', reason: 'not-in-text' } };
+  if (!noted.guessed) return { words: finding.quote, quotation: { level: 'verbatim' } };
+  return { words: finding.quote, quotation: { level: 'candidates', reason: 'repeated', ...(noted.punctuationAligned ? { punctuationAligned: true as const } : {}) } };
+}
+
+/**
+ * One row under its judgement (Issue #1862), for a version composed now and for a recorded one read back: the words are the
+ * manuscript's or absent, and a proposal whose place is not settled is kept as words, never as the text to change to.
+ */
+export function reportEntryOf(entry: ReviewReportFindingEntry, judged: JudgedQuotation, complete: boolean): ReviewReportFindingEntry {
+  const { words, quotation } = judged;
+  const proposed = quotation.level === 'verbatim' ? null : entry.suggestedText;
+  const reasoned = (text: string): string => withoutAnchorMarkers(text) + (proposed === null || quotation.level !== 'candidates' ? '' : withheldReplacementLine(proposed));
+  return {
+    ...entry,
+    ...(entry.summary === undefined ? {} : { summary: withoutAnchorMarkers(entry.summary) }),
+    ...(entry.rationale === undefined ? {} : { rationale: reasoned(entry.rationale) }),
+    originalText: words,
+    quote: complete ? words : reportQuote(words),
+    quotation: complete ? quotation : boundedQuotation(quotation),
+    suggestedText: quotation.level === 'verbatim' ? entry.suggestedText : null,
+    reason: reasoned(entry.reason),
+  };
+}
+
+type ReportMustItem = ReviewReportRecord['mustItems']['items'][number];
+export function reportMustItemOf(item: ReportMustItem, judged: JudgedQuotation): ReportMustItem {
+  return { ...item, quote: reportQuote(judged.words), quotation: boundedQuotation(judged.quotation), note: withoutAnchorMarkers(item.note) };
+}
+
+/** 统合总结 cites findings by their words: the same judgement decides which of them it may still quote. */
+export function reportSynthesisOf<T extends NonNullable<ReviewReportRecord['synthesis']>>(synthesis: T, judge: (findingId: string) => JudgedQuotation): T {
+  return { ...synthesis, evidence: synthesis.evidence.map((entry) => ({ ...entry, quote: sliceGraphemes(judge(entry.findingId).words, 0, MAX_REPORT_QUOTE_GRAPHEMES) })) };
+}
+
 /** The chapter a block position falls in, by position — 「章节 2（内容块 5–9）」 — and after every chapter, outside them or gone. */
 export function reportChapterOf(chapters: ReadonlyArray<ReviewChapterOptionProjection>, position: number | null): ReportChapter {
   if (position === null) return { order: chapters.length + 2, label: '内容块已不在当前稿件中', title: '原文已不在当前稿件中' };
@@ -160,8 +211,9 @@ function reportFindings(input: ReviewReportInput): NonNullable<ReviewReportRecor
   const labels = new Map(input.categories.map((category) => [category.categoryId, category.label] as const));
   const groups = new Map<string, ReviewReportFindingInput[]>();
   for (const finding of input.findings) {
-    const place = finding.place;
-    const key = place === undefined ? finding.findingId : JSON.stringify([place.blockId, place.fromGrapheme, place.toGrapheme, finding.quote]);
+    const place = finding.place, { words, quotation } = statedQuotation(finding);
+    // Two findings that know only their paragraph are two opinions about it, never one quotation.
+    const key = place === undefined || words === '' ? finding.findingId : JSON.stringify([place.blockId, place.fromGrapheme, place.toGrapheme, words, quotation.level]);
     groups.set(key, [...(groups.get(key) ?? []), finding]);
   }
   const at = (finding: ReviewReportFindingInput): number[] =>
@@ -191,7 +243,7 @@ function reportFindings(input: ReviewReportInput): NonNullable<ReviewReportRecor
     const conclusion = members.find((member) => member.conclusion)?.conclusion;
     const position = first.place?.position ?? null;
     const heading = first.chapter?.position;
-    const entry: ReviewReportFindingEntry = {
+    const entry = reportEntryOf({
       index: String(entries.length + 1).padStart(3, '0'), categoryKey, categoryLabel,
       chapterTitle: first.chapter?.title ?? first.chapter?.label ?? '全书', chapterOrder: first.chapter?.order ?? 0,
       paragraphOrdinal: position === null ? null : heading === undefined ? position : Math.max(1, position - heading),
@@ -206,11 +258,11 @@ function reportFindings(input: ReviewReportInput): NonNullable<ReviewReportRecor
       statusLabel: distinct(members.map((member) => REVIEW_FINDING_STATUS_LABELS[member.status])).join('；'),
       chapterLabel: first.chapter?.label ?? '',
       locationLabel: first.locationLabel,
-      quote: input.complete ? first.quote : reportQuote(first.quote),
+      quote: first.quote,
       suggestedText: replacements.length === 0 ? null : replacements.join(' / '),
       reason,
       sources: [...sources.values()],
-    };
+    }, statedQuotation(first), input.complete === true);
     const weight = Buffer.byteLength(JSON.stringify(entry), 'utf8') + 1;
     if (!input.complete && spent + weight > MAX_REPORT_FINDING_BYTES) break;
     spent += weight;
@@ -254,16 +306,16 @@ export function buildReviewReport(input: ReviewReportInput): ReviewReportRecord 
     // Every 必须处理 finding, whatever became of it: the Report says what was found and what stands now.
     mustItems: {
       title: '必须处理的事项',
-      items: input.findings.filter((finding) => finding.severity === 'must').map((finding) => ({
+      items: input.findings.filter((finding) => finding.severity === 'must').map((finding) => reportMustItemOf({
         findingId: finding.findingId,
         categoryId: finding.categoryId,
         categoryLabel: labels.get(finding.categoryId) ?? finding.categoryId,
         locationLabel: finding.locationLabel,
-        quote: reportQuote(finding.quote),
+        quote: finding.quote,
         note: finding.note,
         status: finding.status,
         statusLabel: REVIEW_FINDING_STATUS_LABELS[finding.status],
-      })),
+      }, statedQuotation(finding))),
     },
     categorySummaries: {
       title: '各类别摘要',

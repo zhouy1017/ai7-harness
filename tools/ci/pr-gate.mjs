@@ -1,10 +1,11 @@
 import {
-  BUILD_STEP, DOCUMENTATION_STEPS, FULL_GATE_MANIFEST, FULL_GATE_PATH, JOURNEY_STEPS, PR_GATE_ACTIVE, PR_GATE_JOB, PR_GATE_PATH, PR_PUBLISH_JOB, PR_ROUTE_JOB,
+  BUILD_STEP, CONTRACT_TOOL, FINAL_CONFIRM_STEPS, DOCUMENTATION_STEPS, FULL_GATE_MANIFEST, FULL_GATE_PATH, HOSTED_WINDOW, PR_GATE_ACTIVE, PR_GATE_JOB, PR_GATE_PATH,
+  PR_PUBLISH_JOB, PR_ROUTE_JOB, SCENE_TOOL, TEST_STEPS,
   GATE_PUBLISH_JOB, FULL_GATE_RESOLVE_JOB, REQUIRED_STATUS, TRIAL_STATUS, automaticPrGatePassed, manualFullGatePassed,
   prGateIdentity, prGateManifest, prGateRecord, prGateRunTitle, queueTarget,
 } from './release-authority.mjs';
 
-// The automatic PR Gate's decisions: which pull request a wake is about, whether its Journeys must
+// The automatic PR Gate's decisions: which pull request a wake is about, whether its checks must
 // run, what its publisher may write, and why a Gate has no result. `queue.mjs` supplies `io`, the
 // trusted reads and the one write, so the same decisions run offline against a double.
 
@@ -19,35 +20,57 @@ const PR_GATE_SCOPES = {
   gate: { contents: 'read' },
   result: { contents: 'read', 'pull-requests': 'read', actions: 'read', statuses: 'write' },
 };
-/** The files that decide a PR Gate result. Two control commits agreeing on these are one control. */
-export const PR_CONTROL_PATHS = [PR_GATE_PATH, 'tools/ci/', 'tools/l1-diff.mjs', 'tools/nightly-queue.mjs'];
+/**
+ * The files that decide a PR Gate result: the workflow, the control's programs and scenes, the tests
+ * and samples its contracts run, and the locked dependencies they run with. Two control commits agreeing
+ * on these are one control.
+ */
+export const PR_CONTROL_PATHS = [PR_GATE_PATH, 'tools/', 'e2e/', 'tests/', 'config/', 'SampleBooks/',
+  // Product modules the control's own programs load; `change-scope.test.ts` follows their imports.
+  'src/shared/build-identity.ts', 'src/shared/data-root.ts', 'src/shared/network-denial.ts',
+  'vitest.config.ts', 'tsconfig.json', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', '.node-version'];
+/** The programs the tested jobs start from the control. A control commit without one can pass nothing. */
+export const CONTROL_TOOLS = [CONTRACT_TOOL, SCENE_TOOL, 'e2e/select-short.mjs', 'tools/ci/check-prose.mjs', 'tools/ci/reviewed.mjs', 'tools/ci/final.mjs', 'tools/ci/pr-evidence.mjs', 'e2e/run-short-ci.mjs', 'tools/check-docs.mjs', 'tools/bootstrap.mjs'];
 
 // What each step of the PR Gate actually does, by the names its consumers require. A job proves its
 // work by step names, so a name must keep its command. Automatic package caching stays off: a
 // candidate's manifest must not choose what a job with the default branch's cache scope restores.
-const checkoutOf = (ref) => ({ fault: 'gate-checkout', uses: 'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803',
-  with: { ref, 'fetch-depth': '0', 'persist-credentials': 'false' } });
+const checkoutOf = (ref, path) => ({ fault: 'gate-checkout', uses: 'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803',
+  with: { ref, ...(path === undefined ? {} : { path }), 'fetch-depth': '0', 'persist-credentials': 'false' } });
 const nodeWith = (more) => ({ fault: 'gate-node-setup', uses: 'actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38',
   with: { 'node-version': '24.18.1', 'check-latest': 'false', 'package-manager-cache': 'false', ...more } });
 const runs = (run, env = false) => ({ fault: 'gate-command', run, env });
 const forProduct = (step) => ({ ...step, if: "${{ needs.route.outputs.scope == 'product' }}" });
+// The tested source and the control that judges it are two checkouts side by side.
+const inSubject = (run, env) => ({ ...runs(run, env), 'working-directory': 'subject' });
+// Every program of the candidate runs without the files that set a later step's environment and path.
+const CANDIDATE = 'env -u GITHUB_ENV -u GITHUB_PATH';
+const SIDES = { CONTROL_SHA: '${{ github.workflow_sha }}', HEAD_SHA: '${{ needs.route.outputs.head }}' };
 const controlSteps = (name, run) => ({ 'Check out trusted control source': checkoutOf('${{ github.workflow_sha }}'), 'Select exact Node': nodeWith({}), [name]: runs(run, true) });
 const PR_GATE_STEPS = {
   route: controlSteps('Bind the woken head to its one open pull request',
     'node tools/nightly-queue.mjs pr-route --repo "$GITHUB_REPOSITORY" --head "$HEAD_SHA" --output "$GITHUB_OUTPUT"'),
   gate: {
-    'Check out exact source': checkoutOf('${{ needs.route.outputs.head }}'),
+    'Check out exact source': checkoutOf('${{ needs.route.outputs.head }}', 'subject'),
+    'Check out the reviewed control': checkoutOf('${{ github.workflow_sha }}', 'control'),
     'Select exact Node': nodeWith({ architecture: 'x64' }),
-    'Require the selected immutable checkout': runs('[[ "$SELECTED_REF" =~ ^[a-f0-9]{40}$ ]]\n[[ "$(git rev-parse HEAD)" == "$SELECTED_REF" ]]', true),
-    [DOCUMENTATION_STEPS[0]]: runs('node tools/check-docs.mjs'),
-    [DOCUMENTATION_STEPS[1]]: runs('git diff --check "$BASE_SHA...$SELECTED_REF"', true),
-    'Activate repository-pinned pnpm': forProduct(runs('corepack enable\npnpm --version')),
-    'Check supported host and closed inputs': forProduct(runs('pnpm run doctor')),
-    'Restore optional verified Electron download cache': forProduct({ fault: 'gate-command', uses: 'actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae',
-      with: { path: '.cache/bootstrap/electron', key: "ai7-electron-v1-${{ runner.os }}-x64-${{ hashFiles('config/dependency-artifacts.json') }}" } }),
-    'Restore exact declared inputs': forProduct(runs('pnpm run bootstrap')),
-    [BUILD_STEP]: forProduct(runs('pnpm run build')),
-    [JOURNEY_STEPS[0]]: forProduct(runs('pnpm run e2e:gate')),
+    'Require the selected immutable checkout': runs(
+      ['control', 'subject'].map((side) => `[[ "$(git -C ${side} rev-parse HEAD 'HEAD^{tree}')" == ` +
+        { control: `"$CONTROL_SHA"$'\\n'"$CONTROL_TREE" ]]`, subject: `"$HEAD_SHA"$'\\n'"$HEAD_TREE" ]]` }[side]).join('\n'),
+      { ...SIDES, CONTROL_TREE: '${{ needs.route.outputs.control_tree }}', HEAD_TREE: '${{ needs.route.outputs.head_tree }}' }),
+    [DOCUMENTATION_STEPS[0]]: inSubject('node ../control/tools/ci/check-prose.mjs'),
+    [DOCUMENTATION_STEPS[1]]: inSubject('git --no-pager diff --no-ext-diff --no-textconv --check "$BASE_SHA...$HEAD_SHA" > /dev/null', { BASE_SHA: '${{ needs.route.outputs.base }}', HEAD_SHA: SIDES.HEAD_SHA }),
+    'Activate repository-pinned pnpm': forProduct({ ...runs('corepack enable\npnpm --version'), 'working-directory': 'control' }),
+    'Restore the control dependencies': forProduct({ ...runs('pnpm run bootstrap'), 'working-directory': 'control' }),
+    'Run the fixed counterexamples and affected fast contracts': forProduct(inSubject(
+      `${CANDIDATE} node ../control/${CONTRACT_TOOL} pr "$CONTROL_SHA" "$BASE_SHA" "$HEAD_SHA"`, { ...SIDES, BASE_SHA: '${{ needs.route.outputs.base }}' })),
+    'Check supported host and closed inputs': forProduct(inSubject(`${CANDIDATE} pnpm run doctor`)),
+    'Restore exact declared inputs': forProduct(inSubject(`${CANDIDATE} pnpm run bootstrap`)),
+    'Check types, scripts and versions': forProduct(inSubject(`${CANDIDATE} pnpm run check > /dev/null 2>&1`)),
+    [BUILD_STEP]: forProduct(inSubject(`${CANDIDATE} pnpm run build`)),
+    'Run the one short desktop smoke': forProduct(inSubject(
+      `node ../control/${SCENE_TOOL} pr-smoke ${HOSTED_WINDOW} "$CONTROL_SHA" "$CONTROL_TREE" "$HEAD_SHA" "$HEAD_TREE"`,
+      { ...SIDES, CONTROL_TREE: '${{ needs.route.outputs.control_tree }}', HEAD_TREE: '${{ needs.route.outputs.head_tree }}' })),
   },
   result: controlSteps('Publish the actual same-run result for the current candidate',
     'node tools/nightly-queue.mjs pr-status --repo "$GITHUB_REPOSITORY" --head "$HEAD_SHA"'),
@@ -75,6 +98,7 @@ export function resolveCandidate(io, repo, head) {
   if (!SHA.test(pull.base.sha ?? '') || io.branchTip(pull.base.ref) !== pull.base.sha) return { decision: 'refuse', reason: 'target-moved' };
   const ends = { pr: pull.number, head, target: pull.base.ref, base: pull.base.sha };
   const change = io.changeScope(ends);
+  if (!SHA.test(change.mergeBase ?? '')) return { decision: 'refuse', reason: 'incomplete-diff' };
   const bound = { ...ends, mergeBase: change.mergeBase, scope: change.scope };
   return { decision: 'run', reason: 'new-candidate', ...bound, scopeReason: change.reason, record: prGateRecord(bound), identity: prGateIdentity(bound) };
 }
@@ -125,6 +149,15 @@ export function routePullRequest(io, { repo, head, controlSha, runId, attempt })
   return current;
 }
 
+/** Who wrote the required status a head shows now, for a person to see a result that is not this Gate's. */
+export function requiredStatusWriter({ statuses, occurrences }) {
+  const latest = statuses.find((status) => status.context === REQUIRED_STATUS);
+  if (latest === undefined) return 'absent';
+  const run = Number(/\/actions\/runs\/([1-9][0-9]*)$/u.exec(latest.target_url ?? '')?.[1]);
+  const writer = occurrences.find((occurrence) => occurrence.run === run);
+  return `${latest.state}/${writer === undefined ? 'unknown-writer' : `${writer.workflow === PR_GATE_PATH ? 'automatic' : 'manual'}/${writer.state}`}`;
+}
+
 /**
  * Publish, then read everything once more: a head or base can move while the status is being written,
  * and neither a moved candidate nor a failed second read may leave the success standing.
@@ -161,6 +194,7 @@ export function publishPullRequest(io, { repo, head, decision, controlSha, runId
     const current = resolveCandidate(io, repo, head);
     if (current.decision !== 'run') return false;
     // The Journey job's name carries the identity the route took; this compares it with the one read now.
+    if (!io.currentControl(controlSha)) return false;
     const { run, jobs } = io.settledOccurrence(runId);
     return automaticPrGatePassed({ run, jobs, repo, ...current, currentRun: runId, currentAttempt: attempt, controlSha });
   }, (passed) => io.publish(head, context, passed));
@@ -205,7 +239,7 @@ function scopesOf(entry) {
 }
 
 /** The keys nested directly under an entry. */
-const keysOf = (entry) => entry.nested.flatMap((line) => new RegExp(`^ {${entry.depth}}([a-z_-]+):`, 'u').exec(line)?.[1] ?? []);
+const keysOf = (entry) => entry.nested.flatMap((line) => new RegExp(`^ {${entry.depth}}([A-Za-z_-]+):`, 'u').exec(line)?.[1] ?? []);
 
 /** An entry's one value: plain or quoted text, or a `>-` or `|` block. */
 function valueOf(entry) {
@@ -217,23 +251,31 @@ function valueOf(entry) {
 
 /** Whether a step does what its name is required to do: `null`, its own fault, or unverified. */
 function stepFault(lines, expected) {
-  const known = ['uses', 'with', 'run', 'if'];
+  const known = ['uses', 'with', 'run', 'if', 'working-directory'];
   const others = keysOf({ depth: 8, nested: lines }).filter((key) => !known.includes(key));
   const shell = entryAt(lines, 8, 'shell');
   if (others.some((key) => !(['id', 'shell'].includes(key) || (key === 'env' && expected.env))) || (shell !== undefined && valueOf(shell) !== 'bash')) return 'gate-unverified';
-  for (const key of ['uses', 'run', 'if']) {
+  for (const key of ['uses', 'run', 'if', 'working-directory']) {
     const entry = entryAt(lines, 8, key);
     const value = entry === undefined ? undefined : valueOf(entry);
     if (value === null) return 'gate-unverified';
     // A condition the contract does not know could leave the step out.
     if (value !== expected[key]) return key === 'if' && expected.if === undefined ? 'gate-unverified' : expected.fault;
   }
-  const settings = entryAt(lines, 8, 'with');
-  if (settings === undefined) return expected.with === undefined ? null : expected.fault;
+  // A control step's values are its own job's; the ones a tested command receives are fixed here.
+  for (const key of typeof expected.env === 'object' ? ['with', 'env'] : ['with']) {
+    const fault = settingsFault(entryAt(lines, 8, key), expected[key], expected.fault);
+    if (fault !== null) return fault;
+  }
+  return null;
+}
+
+function settingsFault(settings, expected, fault) {
+  if (settings === undefined) return expected === undefined ? null : fault;
   const keys = keysOf(settings);
   const values = keys.map((key) => valueOf(entryAt(settings.nested, settings.depth, key)));
   if (!settings.once || settings.inline !== '' || values.includes(null) || keys.length !== settings.nested.length) return 'gate-unverified';
-  return keys.length === Object.keys(expected.with ?? {}).length && keys.every((key, index) => expected.with[key] === values[index]) ? null : expected.fault;
+  return keys.length === Object.keys(expected ?? {}).length && keys.every((key, index) => expected[key] === values[index]) ? null : fault;
 }
 
 /** Whether every step of the PR Gate still does its work, as far as this repository's fixed form tells. */
@@ -352,7 +394,9 @@ export function workflowFaults({ wake, gate, full }) {
     if (manifestDrift(outline, prGateManifest({ identity: '${{ needs.route.outputs.identity }}', scope: 'product' }))) faults.push('gate-manifest');
   }
   if (full === null) faults.push('full-gate-absent');
-  else if (manifestDrift(workflowOutline(full.replace('(${{ matrix.label }})', '(Windows Server 2025 x64 CI)')), FULL_GATE_MANIFEST)) {
+  else if (manifestDrift(workflowOutline(full.replace('${{ matrix.label }}', 'Windows Server 2025 x64 CI')),
+    [...FULL_GATE_MANIFEST.slice(0, 2), { name: 'Confirm final dev ${{ inputs.ref }}', steps: FINAL_CONFIRM_STEPS },
+      ...FULL_GATE_MANIFEST.slice(2)].filter((job) => !(PR_GATE_ACTIVE && job.publisher)).map(({ name, steps }) => ({ name, steps })))) {
     faults.push('full-gate-manifest');
   }
   return faults;
@@ -363,7 +407,7 @@ const FULL_TITLE = /^E2E Nightly Full Gate · ([a-f0-9]{40}) · PR ([1-9][0-9]*)
 const PR_JOB_NAME = new RegExp(`^${PR_GATE_JOB.replace(/[()]/gu, '\\$&')} [a-f0-9]{64}$`, 'u');
 
 /** The one state of one Gate run for `head`, from its run, jobs, steps and the statuses it wrote. Not an authority. */
-export function diagnoseOccurrence({ run, jobs, statuses, repo, current }) {
+export function diagnoseOccurrence({ run, jobs, statuses, repo, current, active = PR_GATE_ACTIVE }) {
   if (run.status !== 'completed') return run.status === 'in_progress' ? 'in-progress' : 'queued';
   if (run.conclusion === 'startup_failure') return 'startup-failure';
   const tested = journeyJob(jobs);
@@ -373,7 +417,7 @@ export function diagnoseOccurrence({ run, jobs, statuses, repo, current }) {
   if (entry !== undefined && entry.conclusion !== 'success') return 'control-failure';
   if (tested !== undefined && tested.conclusion !== 'success') {
     const failed = tested.steps?.find((step) => !['success', 'skipped'].includes(step.conclusion))?.name;
-    return DOCUMENTATION_STEPS.includes(failed) ? 'documentation-failure' : failed === BUILD_STEP ? 'build-failure' : JOURNEY_STEPS.includes(failed) ? 'test-failure' : 'preparation-failure';
+    return DOCUMENTATION_STEPS.includes(failed) ? 'documentation-failure' : failed === BUILD_STEP ? 'build-failure' : TEST_STEPS.includes(failed) ? 'test-failure' : 'preparation-failure';
   }
   const full = FULL_TITLE.exec(run.display_title ?? '');
   const bound = full === null ? current : { pr: Number(full[2]), head: full[1], base: full[3] };
@@ -384,9 +428,10 @@ export function diagnoseOccurrence({ run, jobs, statuses, repo, current }) {
   if (tested !== undefined && !isCurrent) return 'candidate-moved';
   if (run.conclusion === 'success') {
     if (tested === undefined && publisher === undefined) return 'nothing-to-test';
-    return (run.path === FULL_GATE_PATH
-      ? manualFullGatePassed({ run, jobs, ...bound, controlSha: run.head_sha })
-      : automaticPrGatePassed({ run, jobs, repo, ...current, controlSha: run.head_sha })) ? 'passed' : 'evidence-incomplete';
+    if (run.path !== FULL_GATE_PATH) return automaticPrGatePassed({ run, jobs, repo, ...current, controlSha: run.head_sha }) ? 'passed' : 'evidence-incomplete';
+    // A manual run, with the publisher it once had or without, is a diagnosis once the automatic path is in force.
+    const complete = [true, false].some((publisher) => manualFullGatePassed({ run, jobs, ...bound, controlSha: run.head_sha, publisher }));
+    return !complete ? 'evidence-incomplete' : active ? 'manual-diagnosis-passed' : 'passed';
   }
   if (tested === undefined) return publisher === undefined ? 'evidence-incomplete' : 'refused';
   // The tests passed and the publisher did not. It writes a failure when it refuses, so no status of

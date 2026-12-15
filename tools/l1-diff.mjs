@@ -4,8 +4,8 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 function git(cwd, ...args) {
-  const result = spawnSync('git', ['--no-optional-locks', ...args], {
-    cwd, windowsHide: true, maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
+  const result = spawnSync('git', ['--no-optional-locks', '--no-replace-objects', '-C', cwd, ...args], {
+    cwd: import.meta.dirname, windowsHide: true, maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
   });
   if (result.error || result.status !== 0) throw new Error('git-input');
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(result.stdout);

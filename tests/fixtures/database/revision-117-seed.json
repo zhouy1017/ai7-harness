@@ -167,6 +167,20 @@
    "created_at": "<instant>",
    "canonical_json": "{\"createdAt\":\"<instant>\",\"preInstalled\":true,\"procedureId\":\"ai7-procedure/full-review\"}",
    "sha256": "<sha256 of canonical_json>"
+  },
+  {
+   "procedure_id": "ai7-procedure/review-read-through",
+   "pre_installed": 1,
+   "created_at": "<instant>",
+   "canonical_json": "{\"createdAt\":\"<instant>\",\"preInstalled\":true,\"procedureId\":\"ai7-procedure/review-read-through\"}",
+   "sha256": "<sha256 of canonical_json>"
+  },
+  {
+   "procedure_id": "ai7-procedure/comprehensive-review",
+   "pre_installed": 1,
+   "created_at": "<instant>",
+   "canonical_json": "{\"createdAt\":\"<instant>\",\"preInstalled\":true,\"procedureId\":\"ai7-procedure/comprehensive-review\"}",
+   "sha256": "<sha256 of canonical_json>"
   }
  ],
  "procedure_definition_versions": [
@@ -487,6 +501,28 @@
    "previous_document_sha256": null,
    "created_at": "<instant>",
    "canonical_json": "{\"createdAt\":\"<instant>\",\"documentDigest\":\"88a9bcb05b765ac5815460e5424a6e4289d2f945c05593388a84abf9c7817412\",\"previousDocumentDigest\":null,\"procedureId\":\"ai7-procedure/full-review\",\"version\":1,\"versionId\":\"ai7-procedure/full-review@1\"}",
+   "sha256": "<sha256 of canonical_json>"
+  },
+  {
+   "version_id": "ai7-procedure/review-read-through@1",
+   "procedure_id": "ai7-procedure/review-read-through",
+   "version": 1,
+   "document_json": "{\"editorInstruction\":\"\",\"id\":\"ai7-procedure/review-read-through\",\"outputKinds\":[\"annotation\"],\"role\":\"逐章读完原文并记读书账本，跨章寻找反例后提出值得讨论的判断；没有读到的章节会单独列出。\",\"schema\":\"ai7.procedure-definition/2\",\"stages\":[{\"budgetShare\":0.75,\"exemptionRules\":[],\"inputs\":[\"manuscript-scope\",\"category-guidelines\"],\"outputTemplateId\":\"ai7.read-through.window-result/1\",\"parallelism\":1,\"stageType\":\"read-through-ledger\",\"toolWhitelist\":[],\"web\":false},{\"budgetShare\":0.25,\"exemptionRules\":[],\"inputs\":[\"reading-ledger\",\"window-judgments\"],\"outputTemplateId\":\"ai7.read-through.check-result/1\",\"parallelism\":1,\"stageType\":\"judgment-check\",\"toolWhitelist\":[\"search_manuscript\",\"read_blocks\"],\"web\":false},{\"budgetShare\":0,\"exemptionRules\":[],\"inputs\":[\"unit-results\",\"judgment-check\"],\"outputTemplateId\":\"ai7.editorial-review.result-set-revision/1\",\"parallelism\":1,\"stageType\":\"synthesis\",\"toolWhitelist\":[],\"web\":false},{\"budgetShare\":0,\"exemptionRules\":[],\"inputs\":[\"review-findings\"],\"outputTemplateId\":\"ai7.review.report/1\",\"parallelism\":1,\"stageType\":\"derived-report\",\"toolWhitelist\":[],\"web\":false}],\"title\":\"按章通读与跨章核对\",\"version\":1}",
+   "document_sha256": "<sha256 of document_json>",
+   "previous_document_sha256": null,
+   "created_at": "<instant>",
+   "canonical_json": "{\"createdAt\":\"<instant>\",\"documentDigest\":\"3ead72525eb7569346c0ce0ee222bb5fa70754b329b3dfd8aca98df8ac487ff0\",\"previousDocumentDigest\":null,\"procedureId\":\"ai7-procedure/review-read-through\",\"version\":1,\"versionId\":\"ai7-procedure/review-read-through@1\"}",
+   "sha256": "<sha256 of canonical_json>"
+  },
+  {
+   "version_id": "ai7-procedure/comprehensive-review@1",
+   "procedure_id": "ai7-procedure/comprehensive-review",
+   "version": 1,
+   "document_json": "{\"editorInstruction\":\"这是一次全面审阅中的一个方面；只报告本方面的问题，每条都须精确引用原文。\",\"id\":\"ai7-procedure/comprehensive-review\",\"members\":[{\"categoryId\":\"local-text-check\",\"digest\":\"210efb4006862da98aaa0f6271beaceaba40c513bed6bcd71522828f82b27d96\",\"procedureId\":\"ai7-procedure/local-text-check\",\"stageCount\":1,\"version\":3},{\"categoryId\":\"typos-and-usage\",\"digest\":\"425942e4eb81fe6684b44fe00d95ff68f6a265429169413867f96132fc7e2b46\",\"procedureId\":\"ai7-procedure/review-typos-and-usage\",\"stageCount\":2,\"version\":2},{\"categoryId\":\"style-and-format\",\"digest\":\"d78c4bf6473bd2e60d56f829be8c28742848afea3dc053ded1fd596260fac0ad\",\"procedureId\":\"ai7-procedure/review-style-and-format\",\"stageCount\":4,\"version\":3},{\"categoryId\":\"plot-consistency\",\"digest\":\"8c4715df0364ba248bd05fb63f48fca8e329153fea7b94327b0bc48670a69c5e\",\"procedureId\":\"ai7-procedure/review-plot-consistency\",\"stageCount\":4,\"version\":2},{\"categoryId\":\"factual-review\",\"digest\":\"0ac6d24e2fb520f879a89f9f63f0f5822482a240ac56c14c01e7f5d4f63d05d3\",\"procedureId\":\"ai7-procedure/factual-claim-check\",\"stageCount\":2,\"version\":1},{\"categoryId\":\"read-through\",\"digest\":\"3ead72525eb7569346c0ce0ee222bb5fa70754b329b3dfd8aca98df8ac487ff0\",\"procedureId\":\"ai7-procedure/review-read-through\",\"stageCount\":3,\"version\":1}],\"outputKinds\":[\"change-suggestion\",\"annotation\"],\"role\":\"先做全部必要检查，再逐章通读并跨章核对判断；结果进入统一审阅底账，之后再选择怎样交付\",\"schema\":\"ai7.procedure-definition/2\",\"stages\":[{\"budgetShare\":0,\"exemptionRules\":[],\"inputs\":[\"frozen-local-plan\"],\"outputTemplateId\":\"ai7.review.local-result/3\",\"parallelism\":1,\"stageType\":\"deterministic-check\",\"toolWhitelist\":[],\"web\":false},{\"budgetShare\":0.105,\"exemptionRules\":[\"引文、古诗文和作者有意保留的旧式写法不按错别字处理，确属误植时才指出。\",\"人物对白中的口语、方言和省略句不算语病。\"],\"inputs\":[\"manuscript-scope\",\"category-guidelines\"],\"outputTemplateId\":\"ai7.editorial-review.unit-result/2\",\"parallelism\":1,\"stageType\":\"chunked-review\",\"toolWhitelist\":[],\"web\":false},{\"budgetShare\":0,\"exemptionRules\":[],\"inputs\":[\"unit-results\"],\"outputTemplateId\":\"ai7.editorial-review.result-set-revision/1\",\"parallelism\":1,\"stageType\":\"synthesis\",\"toolWhitelist\":[],\"web\":false},{\"budgetShare\":0.105,\"exemptionRules\":[\"作者有意的短句、省略主语和文白夹杂不算体例或格式问题。\"],\"inputs\":[\"manuscript-scope\",\"category-guidelines\"],\"outputTemplateId\":\"ai7.editorial-review.unit-result/2\",\"parallelism\":1,\"stageType\":\"chunked-review\",\"toolWhitelist\":[],\"web\":false},{\"budgetShare\":0,\"exemptionRules\":[],\"inputs\":[\"unit-results\"],\"outputTemplateId\":\"ai7.editorial-review.cross-chapter-input/1\",\"parallelism\":1,\"stageType\":\"cross-unit-reduction\",\"toolWhitelist\":[],\"web\":false},{\"budgetShare\":0.07,\"exemptionRules\":[],\"inputs\":[\"exact-occurrence-groups\",\"pinned-baseline-leads\"],\"outputTemplateId\":\"ai7.editorial-review.cross-chapter-result/1\",\"parallelism\":1,\"stageType\":\"cross-chapter-consistency\",\"toolWhitelist\":[],\"web\":false},{\"budgetShare\":0,\"exemptionRules\":[],\"inputs\":[\"unit-results\"],\"outputTemplateId\":\"ai7.editorial-review.result-set-revision/1\",\"parallelism\":1,\"stageType\":\"synthesis\",\"toolWhitelist\":[],\"web\":false},{\"budgetShare\":0.105,\"exemptionRules\":[],\"inputs\":[\"manuscript-scope\",\"category-guidelines\"],\"outputTemplateId\":\"ai7.editorial-review.unit-result/2\",\"parallelism\":1,\"stageType\":\"chunked-review\",\"toolWhitelist\":[],\"web\":false},{\"budgetShare\":0,\"exemptionRules\":[],\"inputs\":[\"unit-results\"],\"outputTemplateId\":\"ai7.editorial-review.cross-chapter-input/1\",\"parallelism\":1,\"stageType\":\"cross-unit-reduction\",\"toolWhitelist\":[],\"web\":false},{\"budgetShare\":0.07,\"exemptionRules\":[\"叙述者或人物记忆中有意的前后不一不作错误处理，只提示编辑核对。\"],\"inputs\":[\"exact-occurrence-groups\",\"pinned-baseline-leads\"],\"outputTemplateId\":\"ai7.editorial-review.cross-chapter-result/1\",\"parallelism\":1,\"stageType\":\"cross-chapter-consistency\",\"toolWhitelist\":[],\"web\":false},{\"budgetShare\":0,\"exemptionRules\":[],\"inputs\":[\"unit-results\"],\"outputTemplateId\":\"ai7.editorial-review.result-set-revision/1\",\"parallelism\":1,\"stageType\":\"synthesis\",\"toolWhitelist\":[],\"web\":false},{\"budgetShare\":0.105,\"exemptionRules\":[\"虚构情节中的人物与事件不作为待核查的事实断言；只抽取涉及真实历史、地理、科学与引语的断言。\"],\"inputs\":[\"manuscript-scope\"],\"outputTemplateId\":\"ai7.factual-claim-ledger/1\",\"parallelism\":1,\"stageType\":\"claim-extraction\",\"toolWhitelist\":[],\"web\":false},{\"budgetShare\":0.14,\"exemptionRules\":[],\"inputs\":[\"ai7.factual-claim-ledger/1\"],\"outputTemplateId\":\"ai7.factual-claim-verification-result/1\",\"parallelism\":1,\"stageType\":\"web-verification\",\"toolWhitelist\":[\"websearch\",\"webfetch\"],\"web\":true},{\"budgetShare\":0.22,\"exemptionRules\":[],\"inputs\":[\"manuscript-scope\",\"category-guidelines\"],\"outputTemplateId\":\"ai7.read-through.window-result/1\",\"parallelism\":1,\"stageType\":\"read-through-ledger\",\"toolWhitelist\":[],\"web\":false},{\"budgetShare\":0.08,\"exemptionRules\":[],\"inputs\":[\"reading-ledger\",\"window-judgments\"],\"outputTemplateId\":\"ai7.read-through.check-result/1\",\"parallelism\":1,\"stageType\":\"judgment-check\",\"toolWhitelist\":[\"search_manuscript\",\"read_blocks\"],\"web\":false},{\"budgetShare\":0,\"exemptionRules\":[],\"inputs\":[\"unit-results\",\"judgment-check\"],\"outputTemplateId\":\"ai7.editorial-review.result-set-revision/1\",\"parallelism\":1,\"stageType\":\"synthesis\",\"toolWhitelist\":[],\"web\":false},{\"budgetShare\":0,\"exemptionRules\":[],\"inputs\":[\"review-findings\"],\"outputTemplateId\":\"ai7.review.report/1\",\"parallelism\":1,\"stageType\":\"derived-report\",\"toolWhitelist\":[],\"web\":false}],\"title\":\"全面审阅\",\"version\":1}",
+   "document_sha256": "<sha256 of document_json>",
+   "previous_document_sha256": null,
+   "created_at": "<instant>",
+   "canonical_json": "{\"createdAt\":\"<instant>\",\"documentDigest\":\"a76eef4aee0fc81e70dd23dfb18a2bae911d21289685eaf9921ca43aace57b22\",\"previousDocumentDigest\":null,\"procedureId\":\"ai7-procedure/comprehensive-review\",\"version\":1,\"versionId\":\"ai7-procedure/comprehensive-review@1\"}",
    "sha256": "<sha256 of canonical_json>"
   }
  ],

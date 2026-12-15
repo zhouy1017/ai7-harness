@@ -1,5 +1,6 @@
 import { appendOnly } from './append-only.js';
 import { commitFindingAdoption } from './review/finding-apply.js';
+import { requireReviewConstraints } from './learning/review-constraints.js';
 import type { ReviewFindingRevision } from '../shared/protocol.js';
 import { applyReceiptState, type InspectApplyReceiptInput, type ApplyReceiptProjection, type PrepareReverseApplyInput, type ReverseApplyPreparationProjection } from '../shared/protocol.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -9,6 +10,7 @@ import { applyProjection, EditorialMarkError, type EditorialMarkStore } from './
 import { graphemesOf } from '../shared/mark-anchor.js';
 import { inverseTargetsTouchInOrder, type InverseTarget } from './manuscript/structural-edits.js';
 import { workingBlock } from './manuscript/working-positions.js';
+import { transact } from './manuscript/bounded-kernel.js';
 import { recordEffectPart } from './manuscript/editor-steps.js';
 import {
   MAX_MARK_BODY_CODE_UNITS,
@@ -477,7 +479,7 @@ export class ManuscriptApplyStore {
     const payloadDigest = sha256(JSON.stringify(planned.map((target) => [
       target.itemId, target.blockId, target.fromGrapheme, target.toGrapheme, sha256(target.expectedText), sha256(target.insertText),
     ])));
-    this.#manuscript.commitExactReplacements(binding.manuscriptId, binding.branchId, targets, this.#lifetimeId, (commit: ExactReplacementCommit) => {
+    const record = (commit: ExactReplacementCommit) => {
       const effectId = randomUUID();
       const approvalId = randomUUID();
       const dispatchId = randomUUID();
@@ -548,6 +550,10 @@ export class ManuscriptApplyStore {
           text: target.insertText,
         }, now);
       });
+    };
+    transact(this.#db, () => {
+      if (kind === 'apply') requireReviewConstraints(this.#db, binding.branchId, planned, revision);
+      this.#manuscript.commitExactReplacements(binding.manuscriptId, binding.branchId, targets, this.#lifetimeId, record);
     });
     // An editor step's dispatch (Issue #1654) and 全部替换's per-occurrence Apply ask for no answer: the caller answers once.
     if (projectedMarkId === null) return {} as ManuscriptApplyCommandProjection;

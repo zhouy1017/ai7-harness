@@ -14,7 +14,7 @@ export function verify(ok: unknown): asserts ok {
   if (!ok) throw new InvalidObservation('LEARNING_SOURCE_OR_RESULT_INVALID');
 }
 
-export function eligibleEvent(host: Host, ref: LearningEventVersionReference) {
+export function eligibleEvent(host: Pick<Host, 'authority' | 'memoryFacade'>, ref: LearningEventVersionReference) {
   const db = host.authority;
   const found = readLearningMaterialEvent(db, ref.eventKey);
   if (!found || found.version.version !== ref.version || found.event.operationalScope !== 'ordinary-production' ||

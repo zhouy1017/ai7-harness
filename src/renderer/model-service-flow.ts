@@ -218,16 +218,19 @@ export function modelServiceSummary(projection: ModelServiceSettingsProjection, 
   const main = projection.modelRoles.find(role => role.roleId === 'foreground-pro');
   const flash = projection.modelRoles.find(role => role.roleId === 'foreground-flash');
   const name = (role: typeof main): string => role?.binding == null ? '尚未选择' : `${role.binding.providerLabel} / ${modelLabelWords(role.binding)}`;
+  // A chosen lighter model that cannot send keeps its tasks: nothing is sent for them, and the main model does not take them (#1887).
+  const lost = flash !== undefined && flash.source !== 'follows-foreground-pro' && flash.status !== 'available';
+  const lighter = lost ? `对话、润色和 AI 助手选的是：${name(flash)}，现在不能使用，这些任务不会发送，也不会改用主要模型。`
+    : flash?.source === 'flash-tier' ? `对话、润色和 AI 助手使用：${name(flash)}。` : '对话、润色和 AI 助手也使用同一个模型。';
   let text: string;
   if (main?.binding == null) text = noModelSentence(projection, channel);
   else if (main.status !== 'available') {
     const reason = main.statusDetail?.split('。')[0];
     text = `${name(main)} · ${main.statusLabel}：${reason ?? (main.status === 'setup-required' ? '请保存这个渠道的密钥，或选择其他模型' : main.status === 'needs-attention' ? '请重新保存这个渠道的密钥，或选择其他模型' : '系统的安全存储暂不可用，请先恢复本机安全存储后重试')}。`;
-  } else text = `AI7 当前使用：${name(main)}；${flash?.source === 'flash-tier' ? `对话、润色和 AI 助手使用：${name(flash)}。` : '对话、润色和 AI 助手也使用同一个模型。'}`;
-  const follows = main?.status === 'available' ? '现在这些任务使用主要模型。' : '请先处理上方主要模型的设置。';
-  if (flash?.source === 'flash-unavailable-follows-foreground-pro') text += ` 单独选择的较轻模型密钥不可用，请保存对应渠道的密钥或重新选择；${follows}`;
-  if (flash?.source === 'flash-not-served-follows-foreground-pro') text += ` 对应渠道暂时不能使用单独选择的较轻模型，请重新选择；${follows}`;
-  const line = el('p', main?.status === 'available' ? 'field-note' : 'attention-note', text);
+  } else text = `AI7 当前使用：${name(main)}；${lighter}`;
+  if (lost && main?.status !== 'available') text += ` ${lighter}`;
+  if (lost) text += ` ${flash.statusDetail === null || flash.statusDetail === undefined ? '请保存对应渠道的密钥，或重新选择较轻的模型' : `${flash.statusDetail.split('。')[0]}。请重新选择较轻的模型`}；想改用主要模型，请点「不单独选择」。`;
+  const line = el('p', main?.status === 'available' && !lost ? 'field-note' : 'attention-note', text);
   line.dataset['modelSummary'] = 'true'; return line;
 }
 

@@ -6,7 +6,11 @@ import { paragraphCount, rowsFrom } from '../manuscript/working-positions.js';
 import { freezeTaskBaselineSynopses, remainingSynopsisMessageBytes } from './baseline-synopsis.js';
 import type { PlanEditsProjection } from '../../shared/protocol/analysis-plan.js';
 import { allowedProductionBindingOf } from '../launch-policy.js';
+import { unsentKindReason } from '../launch-role-dispatch.js';
 import { editorialMemoryDefinition, withEditorialMemoryDefinition, type EditorialMemorySnapshot } from '../learning/editorial-memory.js';
+import { noteProviderPlan } from '../review/start-receipt.js';
+import { bookBriefDefinition, carriesBookBrief, composeBookBrief, withBookBrief, type BookBriefEnvelope } from '../book-brief-contract.js';
+import { briefForNewPlan } from '../book-brief.js';
 import { analysisRunSummary, completedWithGapsLabel } from '../../shared/analysis-run-summary.js';
 import { effectiveModelReasoningEffort, modelProfileFor } from '../provider/model-profile.js';
 import * as requestAdmissionOperations from './request-admission-operations.js';
@@ -110,7 +114,7 @@ import {
 import { factualReviewUnitResultOfRecordV2 } from './factual-review-contract-v2.js';
 import { platformToolsFromProjection } from '../provider/search-service.js';
 import type { WebAccessChoice } from '../provider/web-access.js';
-import { freezeSearchPlan, frozenWebFunctions, type FrozenSearchPlan } from './native-web-plan.js';
+import { freezeSearchPlan, frozenWebFunctions, isRecordingLaunch, type FrozenSearchPlan } from './native-web-plan.js';
 import { readNativeWebReport, type TurnNativeWeb } from './native-web-record.js';
 import {
   STOCK_TYPOS_LEAF_FIXTURE,
@@ -583,17 +587,22 @@ export class BaselineAnalysisStore {
   definitionForDigest(promptContractDigest: string): AnalysisKindDefinition {
     const row = this.#db.prepare(`SELECT p.canonical_json, p.sha256 FROM analysis_plan_records p JOIN analysis_task_intents t ON t.task_intent_id = p.task_intent_id
       WHERE p.component = 'plan-envelope' AND t.kind = ? AND json_extract(p.canonical_json, '$.promptContractDigest') = ?
-      AND (json_extract(p.canonical_json, '$.basePromptContractDigest') IS NOT NULL OR json_extract(p.canonical_json, '$.editorialMemory') IS NOT NULL) LIMIT 1`).get(this.#definition.kind, promptContractDigest);
+      AND (json_extract(p.canonical_json, '$.basePromptContractDigest') IS NOT NULL OR json_extract(p.canonical_json, '$.editorialMemory') IS NOT NULL
+        OR json_extract(p.canonical_json, '$.bookBrief') IS NOT NULL) LIMIT 1`).get(this.#definition.kind, promptContractDigest);
     if (row !== undefined) {
       const json = asString(row.canonical_json);
       requireAnalysis(sha256Hex(json) === row.sha256, 'ANALYSIS_RECORD_INVALID', '计划记录已损坏。');
-      const plan = parseCanonicalJson(json) as { basePromptContractDigest?: string; editorialMemoryBasePromptContractDigest?: string; editorialMemory?: EditorialMemorySnapshot; inheritedProcedureInstruction?: AnalysisKindDefinition['inheritedProcedureInstruction'] };
-      let definition = this.#baseDefinitionForDigest(plan.basePromptContractDigest ?? plan.editorialMemoryBasePromptContractDigest!);
+      const plan = parseCanonicalJson(json) as { basePromptContractDigest?: string; editorialMemoryBasePromptContractDigest?: string; editorialMemory?: EditorialMemorySnapshot; bookBrief?: BookBriefEnvelope; inheritedProcedureInstruction?: AnalysisKindDefinition['inheritedProcedureInstruction'] };
+      const baseDigest = plan.basePromptContractDigest ?? plan.editorialMemoryBasePromptContractDigest!;
+      let definition = this.#baseDefinitionForDigest(baseDigest);
+      // A kind contract this ledger no longer holds reads as it does for a plan with no wrapper: every review plan now has a brief,
+      // and a later contract never makes an earlier Run unreadable. Nothing is sent from it; admission re-derives the frozen digest.
+      if (definition.promptContractDigest !== baseDigest && plan.basePromptContractDigest === undefined && plan.editorialMemory === undefined) return definition;
       if (plan.basePromptContractDigest !== undefined) {
         const member = plan.inheritedProcedureInstruction ?? readProcedurePlanView(this.#db, String(row.sha256), this.#definition.kind)!;
         definition = withProcedureDefinition(definition, member.document, member.pin);
       }
-      definition = withEditorialMemoryDefinition(definition, plan.editorialMemory ?? null);
+      definition = withEditorialMemoryDefinition(withBookBrief(definition, plan.bookBrief ?? null), plan.editorialMemory ?? null);
       requireAnalysis(definition.promptContractDigest === promptContractDigest, 'ANALYSIS_RECORD_INVALID', '计划的编辑记忆契约不一致。');
       return definition;
     }
@@ -639,8 +648,9 @@ export class BaselineAnalysisStore {
     const assurance = this.factualRunAssurance(runRecordId);
     if (assurance?.effectiveLevel !== 'quick') return planned;
     const quick = this.#factualDefinitionFor('quick');
-    return withEditorialMemoryDefinition(planned.procedureBinding === undefined ? quick : withProcedureDefinition(quick, planned.procedureBinding.document, planned.procedureBinding.pin),
-      editorialMemoryDefinition(planned)?.memory ?? null);
+    const memory = editorialMemoryDefinition(planned);
+    return withEditorialMemoryDefinition(withBookBrief(planned.procedureBinding === undefined ? quick : withProcedureDefinition(quick, planned.procedureBinding.document, planned.procedureBinding.pin),
+      bookBriefDefinition(memory?.base ?? planned)?.envelope ?? null), memory?.memory ?? null);
   }
 
   procedureForRun(runRecordId: string): import('../../shared/protocol/procedures.js').ProcedureDefinitionDocument | null {
@@ -1715,7 +1725,7 @@ export class BaselineAnalysisStore {
       revisionId: head.currentRevisionId,
       revisionLabel: head.currentRevisionLabel,
       revisionDigest: head.currentWorkingDigest,
-      blocks: this.readWorkingBlocks(head.branchId),
+      blocks: this.readWorkingBlocks(head.branchId), ...(this.#definition.windowGraphemes === undefined ? {} : { windowGraphemes: this.#definition.windowGraphemes }),
     }).units.length;
   }
 
@@ -2048,11 +2058,26 @@ export class BaselineAnalysisStore {
       ? fitUnitMemory(this.#launch.editorialMemory?.(bookId, kind) ?? null, this.#launch.live, base.systemPrompt) : null;
   }
 
-  #selectedDefinition(base: AnalysisKindDefinition, bookId: string): AnalysisKindDefinition {
+  /** The brief a new plan of this kind carries (Issue #1872), or none where its rule may not send one. */
+  #currentBookBrief(bookId: string): BookBriefEnvelope | null {
+    return carriesBookBrief(this.#launch.policy, this.#definition.kind, liveKindRule(this.#launch.policy, this.#definition.kind))
+      ? composeBookBrief(briefForNewPlan(this.#db, bookId)) : null;
+  }
+
+  /** The instructions a new plan of this Book carries before any memory: the kind's, its chosen procedure's and the brief's. */
+  newPlanSystemPrompt(bookId: string): string {
+    return this.#briefedDefinition(this.#planDefinition(NO_PLAN_EDITS), bookId).systemPrompt;
+  }
+
+  #briefedDefinition(base: AnalysisKindDefinition, bookId: string): AnalysisKindDefinition {
     const pin = selectedProcedureForBook(this.#db, bookId, base.kind);
     const instruction = base.inheritedProcedureInstruction ?? (pin === null ? null : resolveProcedureForKind(this.#db, pin, base.kind));
-    const unwrapped = instruction === null ? base : withProcedureDefinition(base, instruction.document, instruction.pin);
-    return withEditorialMemoryDefinition(unwrapped, this.#currentEditorialMemory(bookId, unwrapped));
+    return withBookBrief(instruction === null ? base : withProcedureDefinition(base, instruction.document, instruction.pin), this.#currentBookBrief(bookId));
+  }
+
+  #selectedDefinition(base: AnalysisKindDefinition, bookId: string): AnalysisKindDefinition {
+    const briefed = this.#briefedDefinition(base, bookId);
+    return withEditorialMemoryDefinition(briefed, this.#currentEditorialMemory(bookId, briefed));
   }
 
   #derivePlan(
@@ -2168,7 +2193,8 @@ export class BaselineAnalysisStore {
     const route = (records['provider-resolution-plan'] as { executionRoute?: { kind: string; model: string; fixtureIdentity?: string; fixtureSha256?: string } }).executionRoute;
     if ((this.#definition.structuredOnly !== true && route?.fixtureIdentity === STOCK_TYPOS_LEAF_FIXTURE) || envelope.compositionVersion === 3 || envelope.compositionVersion === 4) {
       const stock = reviewCategoryEntry('typos-and-usage')!;
-      const definition = withEditorialMemoryDefinition(withModelClarification(reviewCategoryKindDefinition(reviewCategoryContractInput(stock), 2, STOCK_TYPOS_LEAF_LOCAL_TOOLS)), envelope.editorialMemory as EditorialMemorySnapshot | undefined ?? null);
+      const definition = withEditorialMemoryDefinition(withBookBrief(withModelClarification(reviewCategoryKindDefinition(reviewCategoryContractInput(stock), 2, STOCK_TYPOS_LEAF_LOCAL_TOOLS)),
+        envelope.bookBrief as BookBriefEnvelope | undefined ?? null), envelope.editorialMemory as EditorialMemorySnapshot | undefined ?? null);
       const options = envelope.compositionOptions as CompositionOptions | undefined;
       const procedure = resolveProcedureDefinition(this.#db, 'ai7-procedure/review-typos-and-usage', 2);
       requireAnalysis((envelope.compositionVersion === 3 || envelope.compositionVersion === 4) && route !== undefined && options?.version === envelope.compositionVersion &&
@@ -3015,7 +3041,8 @@ export class BaselineAnalysisStore {
     const head = this.#workingHead(latest.manuscriptPin.manuscriptId, bookId);
     const preview = deriveCoverageManifest({ bookId, manuscriptId: latest.manuscriptPin.manuscriptId,
       branchId: head.branchId, revisionId: head.currentRevisionId, revisionLabel: head.currentRevisionLabel,
-      revisionDigest: head.currentWorkingDigest, blocks: this.readWorkingBlocks(head.branchId) });
+      revisionDigest: head.currentWorkingDigest, blocks: this.readWorkingBlocks(head.branchId),
+      ...(this.#definition.windowGraphemes === undefined ? {} : { windowGraphemes: this.#definition.windowGraphemes }) });
     const unit = preview.units.find((entry) => entry.ordinal === unitOrdinal);
     requireAnalysis(unit !== undefined, 'ANALYSIS_RANGE_INVALID', '所选阅读范围已改变，请重新选择。');
     const selectedRange = { startPosition: unit.startPosition, endPosition: unit.endPosition };
@@ -3050,7 +3077,7 @@ export class BaselineAnalysisStore {
       revisionId: head.currentRevisionId,
       revisionLabel: head.currentRevisionLabel,
       revisionDigest: head.currentWorkingDigest,
-      blocks,
+      blocks, ...(this.#definition.windowGraphemes === undefined ? {} : { windowGraphemes: this.#definition.windowGraphemes }),
     });
     const predecessor = this.#planPredecessor(this.#revisionRowById(latest.revisionId));
     const expected = (mode: AnalysisTaskMode, selectedRange: BaselineAnalysisSelectedRange | null): AnalysisReusePlanCounts =>
@@ -3283,7 +3310,7 @@ export class BaselineAnalysisStore {
     if (this.#launch.live !== null) {
       const scope = this.#launch.operationalScope;
       requireAnalysis(this.#definition.kind === BASELINE_ANALYSIS_KIND || plannedRunAdmission(input.launchPolicy, this.#definition, this.#launch.live) !== null,
-        'ANALYSIS_KIND_NOT_ADMITTED', `${scope} 当前只允许基线稿件分析；该任务种类尚未获准实时执行。`);
+        'ANALYSIS_KIND_NOT_ADMITTED', (scope === 'ordinary-production' ? unsentKindReason(this.#definition.kind) : null) ?? `${scope} 当前只允许基线稿件分析；该任务种类尚未获准实时执行。`);
       // A 后台分析登记's preparation only under the selected policy's enrolled-background rule (Issue #864; Provider Processing v14/v15).
       requireAnalysis(input.background == null ||
           (this.#definition.kind === BASELINE_ANALYSIS_KIND && liveKindRule(input.launchPolicy, BASELINE_ANALYSIS_KIND, [], 'background') !== null),
@@ -3550,7 +3577,7 @@ export class BaselineAnalysisStore {
     const rule = definition.kind === BASELINE_ANALYSIS_KIND || enrollmentVersionId !== null ? null : liveKindRule(this.#launch.policy, definition.kind);
     if (live === null || rule === null || !kindResearchDeclaration(this.#launch.policy, definition.kind, definition.researchDeclaration).webSearch) return {};
     const switched = this.#launch.nativeWebSwitch?.kind === definition.kind ? this.#launch.nativeWebSwitch : undefined;
-    return freezeSearchPlan(this.#db, { model: live, rule, taskKind: definition.kind, fallbackTerms: searchFallbackTermsOf(policy), switched });
+    return freezeSearchPlan(this.#db, { model: live, rule, taskKind: definition.kind, fallbackTerms: searchFallbackTermsOf(policy), switched, recording: isRecordingLaunch(this.#launch) });
   }
 
   /**
@@ -3597,7 +3624,7 @@ export class BaselineAnalysisStore {
       revisionId: checkpoint.revisionId,
       revisionLabel: checkpoint.revisionLabel,
       revisionDigest: checkpoint.revisionDigest,
-      blocks,
+      blocks, ...(this.#definition.windowGraphemes === undefined ? {} : { windowGraphemes: this.#definition.windowGraphemes }),
       ...(factualRange ? { exactRange: input.selectedRange!, priorRangeBoundaries: priorManifest?.units
         .filter(unit => unit.overlapBlockIds.length === 0)
         .flatMap(unit => { const position = positions.get(unit.blockIds[0]!); return position === undefined ? [] : [position]; }) ?? [] } : {}),
@@ -3618,13 +3645,15 @@ export class BaselineAnalysisStore {
     }
     const instruction = baseDefinition.inheritedProcedureInstruction ?? (selected === undefined || document === null ? null : { document, pin: selected });
     const unwrappedDefinition = instruction === null ? baseDefinition : withProcedureDefinition(baseDefinition, instruction.document, instruction.pin);
-    // Plan edits keep their original memory; a newly initiated task selects current enabled rules.
+    // Plan edits keep their original brief and memory; a newly initiated task selects the Book's current ones.
     const firstEnvelope = ordinal === 1 ? undefined : this.#db.prepare(
       "SELECT canonical_json FROM analysis_plan_records WHERE task_intent_id = ? AND plan_version = 1 AND component = 'plan-envelope'",
     ).get(taskIntentId);
-    const memory = ordinal === 1 ? this.#currentEditorialMemory(checkpoint.bookId, unwrappedDefinition)
-      : firstEnvelope === undefined ? null : (parseCanonicalJson(asString(firstEnvelope.canonical_json)) as { editorialMemory?: EditorialMemorySnapshot }).editorialMemory ?? null;
-    const definition = withEditorialMemoryDefinition(unwrappedDefinition, memory);
+    const first = firstEnvelope === undefined ? {} : parseCanonicalJson(asString(firstEnvelope.canonical_json)) as { editorialMemory?: EditorialMemorySnapshot; bookBrief?: BookBriefEnvelope };
+    const bookBrief = ordinal === 1 ? this.#currentBookBrief(checkpoint.bookId) : first.bookBrief ?? null;
+    const briefedDefinition = withBookBrief(unwrappedDefinition, bookBrief);
+    const memory = ordinal === 1 ? this.#currentEditorialMemory(checkpoint.bookId, briefedDefinition) : first.editorialMemory ?? null;
+    const definition = withEditorialMemoryDefinition(briefedDefinition, memory);
     if (selected !== undefined) requireAnalysis(!procedureStopped(this.#db, selected), 'PROCEDURE_STOPPED', '所选工序版本已停用，请选择另一个版本。');
     if (selected !== undefined && document !== null && instruction !== null && procedureInstruction(instruction.document, instruction.pin) !== '' && live !== null && live.scope !== 'ordinary-production') {
       requireAnalysis(liveKindRule(this.#launch.policy, definition.kind, ['editor-task-instruction'])?.editorTaskInstruction !== undefined,
@@ -3771,6 +3800,7 @@ export class BaselineAnalysisStore {
       outboundDataCategory: production !== null ? 'unpublished-excerpts' : 'public-or-synthetic',
       runBudgetCeiling: this.#planCeiling(manifest.units.length, planEditCeiling(edits), intent.backgroundRunBudgetCeiling),
     };
+    noteProviderPlan(this.#db, definition.kind, providerPlan);
     const dispatchAllowed = live !== null || this.#route !== null;
     const stopCondition = production !== null
       ? `Provider Processing ${ORDINARY_PRODUCTION_PROVIDER_PROCESSING_VERSION} binds the configured ${production.route} under ordinary-production; the Coverage Manifest unit count and the plan's own Run Budget Ceiling, when set, bound every transmission`
@@ -3854,7 +3884,10 @@ export class BaselineAnalysisStore {
       providerResolutionPlanDigest: records['provider-resolution-plan']!.digest,
       executionPlanDigest: records['execution-plan']!.digest,
       promptContractDigest,
-      ...(memory === null ? {} : { editorialMemory: memory, editorialMemoryBasePromptContractDigest: unwrappedDefinition.promptContractDigest,
+      // Every reader of a frozen plan resolves the contract inside these wrappers from this one digest, whichever wrapper stands.
+      ...(memory === null && bookBrief === null ? {} : { editorialMemoryBasePromptContractDigest: unwrappedDefinition.promptContractDigest }),
+      ...(bookBrief === null ? {} : { bookBrief }),
+      ...(memory === null ? {} : { editorialMemory: memory,
         ...(baseDefinition.editorialMemorySourceKind === undefined ? {} : { editorialMemorySourceKind: baseDefinition.editorialMemorySourceKind }) }),
       ...(definition.procedureBinding === undefined ? {} : { basePromptContractDigest: baseDefinition.promptContractDigest,
         ...(baseDefinition.inheritedProcedureInstruction === undefined ? {} : { inheritedProcedureInstruction: baseDefinition.inheritedProcedureInstruction }) }),
@@ -3946,7 +3979,7 @@ export class BaselineAnalysisStore {
       const scope = this.#launch.operationalScope;
       const admitted = this.#definition.kind === BASELINE_ANALYSIS_KIND ? null : plannedRunAdmission(this.#launch.policy, this.#definition, this.#launch.live);
       requireAnalysis(this.#definition.kind === BASELINE_ANALYSIS_KIND || admitted !== null,
-        'ANALYSIS_KIND_NOT_ADMITTED', `${scope} 当前只允许基线稿件分析；该任务种类尚未获准实时执行。`);
+        'ANALYSIS_KIND_NOT_ADMITTED', (scope === 'ordinary-production' ? unsentKindReason(this.#definition.kind) : null) ?? `${scope} 当前只允许基线稿件分析；该任务种类尚未获准实时执行。`);
       // Every admitted kind starts by a direct authorization; writing's developer-live quick start and a kind whose
       // selected rule admits a matching active default execution rule may also start under that rule (Issue #866).
       // A 后台分析登记's start only under the selected policy's enrolled-background rule (Issue #864; Provider Processing v14/v15).

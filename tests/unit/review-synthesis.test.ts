@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { reviewSynthesisNode } from '../../src/renderer/review-synthesis.js';
+import { reviewSynthesisGenerateRow, reviewSynthesisNode } from '../../src/renderer/review-synthesis.js';
 import { installMiniDom } from '../support/mini-dom.js';
 import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
 import { SAMPLE1_SYNTHESIS } from '../support/review-synthesis-projection.js';
@@ -38,4 +38,19 @@ it('shows the missing or budget reason before expanding the summary', () => {
   const node = reviewSynthesisNode({ ...SAMPLE1_SYNTHESIS, state: 'budget', summary: null,
     detail: '本次审阅已用完预算，逐条发现仍可处理。' }, undefined, vi.fn());
   expect(node.querySelector('summary')?.textContent).toContain('已用完预算');
+});
+
+it('asks for no summary while the model settings cannot be read, and asks with the review\'s own choice once they are (#1887)', async () => {
+  const choice = { modelConnectionId: 'c', modelId: 'm', reasoningEffort: 'high' }, generate = vi.fn();
+  let broken = true;
+  const row = reviewSynthesisGenerateRow(choice, async () => { if (broken) throw new Error('unreadable'); return { settings: { channels: [], roles: [], routeChoice: { routes: [] } } as never, favourites: {} }; }, generate);
+  const press = (selector: string): void => row.querySelector<HTMLElement>(selector)!.click();
+  await vi.waitFor(() => expect(row.querySelector('.dispatch-chooser summary')!.textContent).toBe('模型 没有读到 ▾'));
+  press('[data-review-action="generate-synthesis"]');
+  expect(generate).not.toHaveBeenCalled();
+  expect(row.querySelector('.task-bar-refusal')!.textContent).toContain('没有读到模型设置');
+  broken = false; press('[data-dispatch-reread]');
+  await vi.waitFor(() => expect(row.querySelector('.task-bar-refusal')!.textContent).toBe(''));
+  press('[data-review-action="generate-synthesis"]');
+  expect(generate).toHaveBeenCalledExactlyOnceWith(choice);
 });

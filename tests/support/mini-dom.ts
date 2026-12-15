@@ -19,6 +19,7 @@ export interface MiniEvent {
   readonly keyCode?: number;
   readonly relatedTarget?: EventTarget | MiniElement | null;
   target?: MiniElement;
+  currentTarget?: MiniElement;
   defaultPrevented?: boolean;
   preventDefault?(): void;
   stopPropagation?(): void;
@@ -229,7 +230,8 @@ export class MiniElement {
     });
     let node: MiniElement | null = this;
     while (node !== null) {
-      for (const listener of node.#listeners.get(event.type) ?? []) listener(dispatched);
+      dispatched.currentTarget = node;
+      for (const listener of node.#listeners.get(event.type) ?? []) listener.call(node, dispatched);
       if (!event.bubbles || stopped) break;
       node = node.parentElement;
     }

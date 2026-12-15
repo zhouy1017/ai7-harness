@@ -2,11 +2,16 @@ import type { ReviewSynthesisProjection } from './protocol/review-synthesis.js';
 
 export const REVIEW_SYNTHESIS_PLAN_LINE = '全书或多章审阅结束后，若覆盖多个阅读范围且已有模型发现，再向本次选定模型发送一次统合请求，计入本次预算；达到本次预算上限后不再发送新的请求，已发出的请求仍计入用量。发送发现的说明与引文（各最多 80 字）、证据索引及可用的分章概述（每段最多 400 字），不发送这些内容以外的章节正文。最多选取 200 条代表发现与 200 条证据、200 段概述；按出现次数保留可引用的问题组，概述保留独立的容量份额并利用剩余空间，容量不足时先均匀缩短再省略末尾，并说明覆盖缺口、缩短与省略数量。参考资料与编辑记忆沿用同一处理方式；本社审阅偏好、编辑任务说明及豁免规则沿用首个模型审阅类别。各类别规范条款已体现在发现中，统合时不另附原条款。';
 
+/** An evidence reference quotes only words its finding's revision was proved to hold (Issue #1862). */
+export function reviewSynthesisQuote(quote: string): string {
+  return quote === '' ? '（引文未能逐字核对）' : `「${quote}」`;
+}
+
 export function reviewSynthesisLines(value: ReviewSynthesisProjection): string[] {
   const summary = value.summary;
   const citation = (refs: readonly string[]): string => refs.flatMap((ref) => {
     const evidence = value.evidence.find((entry) => entry.ref === ref);
-    return evidence === undefined ? [] : [`[${ref}] ${evidence.chapterLabel}「${evidence.quote}」${evidence.status === 'absent' ? '（已不在当前稿件中）' : evidence.status === 'pending' ? '' : '（已处理）'}`];
+    return evidence === undefined ? [] : [`[${ref}] ${evidence.chapterLabel}${reviewSynthesisQuote(evidence.quote)}${evidence.status === 'absent' ? '（已不在当前稿件中）' : evidence.status === 'pending' ? '' : '（已处理）'}`];
   }).join('；');
   return [value.detail, ...(summary === null ? [] : [
     `总体评价：${summary.overallAssessment}`,

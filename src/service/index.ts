@@ -1370,6 +1370,28 @@ async function dispatch(
       return { id: request.id, ok: true, op: request.op, result: store.listBooks(request.input.after, request.input.filter ?? null) };
     case 'updateBookPeople':
       return { id: request.id, ok: true, op: request.op, result: store.updateBookPeople(request.input) };
+    case 'inspectBookBrief':
+      return { id: request.id, ok: true, op: request.op, result: store.inspectBookBrief(request.input) };
+    case 'updateBookBrief':
+      return { id: request.id, ok: true, op: request.op, result: store.updateBookBrief(request.input) };
+    case 'offerComprehensiveReview':
+    case 'inspectReviewLedger':
+    case 'syncReviewLedger':
+    case 'attachReviewLedgerRun':
+    case 'decideReviewLedger':
+    case 'inspectDelivery':
+    case 'readDeliveryDraft':
+    case 'changeDeliveryDraft':
+    case 'previewAuthorOutline':
+    case 'recordAuthorDelivery':
+    case 'inspectEditorialContent':
+    case 'chooseEditorialContent':
+    case 'previewLightEdit':
+    case 'prepareLightEdit':
+    case 'confirmLightEdit':
+    case 'exportAuthorOutline':
+      return { id: request.id, ok: true, op: request.op,
+        result: await store.wholeReview(request.op, request.input, launchPolicy.externalExport.currentExportEffectAvailable) } as Extract<ServiceResponse, { ok: true }>;
     case 'prepareNewBookReview':
       return {
         id: request.id,
@@ -2451,6 +2473,7 @@ async function run(): Promise<void> {
       }).catch((error: unknown) => { throw error instanceof Error && 'code' in error && typeof error.code === 'string' ? new StoreError(error.code, error.message) : error; });
     };
     const guardedStore = store;
+    const { frozenConnectionRefusal } = await import('./model-search-settings.js');
     analysisExecution = new BaselineAnalysisExecutionOwner({
       requestGovernor,
       ledger: store.baselineAnalysisLedger,
@@ -2461,6 +2484,7 @@ async function run(): Promise<void> {
       production,
       currentLaunchPolicy: () => launchPolicy,
       productionPolicyFor: (binding) => resolveSourceCheckoutLaunchPolicySync(codeRoot, 'ordinary-production', binding),
+      connectionGuard: (frozen) => frozenConnectionRefusal(guardedStore.getModelServiceConnections(), frozen),
       unitHold: unitHoldPath === undefined ? null : controlledUnitHold(unitHoldPath),
       // The current-read guard over Series material (Issue #64, S29b; SER-023): asked before each reading range of every Run.
       seriesScopeGuard: (runRecordId) => guardedStore.seriesScopeGuard(runRecordId),
@@ -2555,6 +2579,7 @@ async function run(): Promise<void> {
     // route the selected policy admits for each kind, if any.
     const fastRoleOwner = new FastRoleExecutionOwner({
       localFixtureRuntime: () => openedStore.localFixtureRuntime(),
+      modelRoles: () => openedStore.getModelRoles(),
       requestGovernor,
       fixture,
       live: developerLive !== null
@@ -2569,6 +2594,11 @@ async function run(): Promise<void> {
           : null,
     });
     fastRole = { owner: fastRoleOwner, sendFinding: async (binding, message, beforeSend, signal) => {
+      // A recording launch answers here or refuses; it never reaches the ordinary sender below (#1829).
+      if (developerLive?.launch.recordingProvider !== undefined) {
+        const { recordingFindingSend } = await import('./review/recording-finding-send.js');
+        return recordingFindingSend({ runtime: developerLive, policy: launchPolicy, owner: fastRoleOwner, secretResolver: createKeyringSecretResolver() })(binding, message, beforeSend, signal);
+      }
       const current = () => signal?.aborted || openedStore.replacementFrozen() ? undefined : openedStore.getModelServiceConnections().find(c => c.credentialReference === binding.credentialReference &&
         c.credentialOperationState === 'ready' && c.binding.providerId === modelServiceChannelOf(binding.route) && c.binding.credentialSlot === binding.credentialSlot);
       const generation = current()?.credentialUpdatedAt; if (!production || !generation) throw new StoreErrorClass('REVIEW_MODEL_UNAVAILABLE', '原审阅使用的模型目前不可用，请检查模型服务设置。');

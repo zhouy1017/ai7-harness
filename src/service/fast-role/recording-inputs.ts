@@ -29,6 +29,21 @@ export const SYNTHETIC_FLASH_RECORDING_KINDS = [
   'standards-table-formatting', 'guideline-clause-formatting', 'retrieval-query-expansion', 'retrieval-rerank',
 ] as const;
 
+/**
+ * Both automatic stages read one emitted packet: every example is the fixed manual edit and nothing else of the house, no memory and no
+ * supervision, stands beside it.
+ */
+export function isSyntheticSynthesisRecording(emittedText: string): boolean {
+  try {
+    const { examples, memories, context, ...rest } = JSON.parse(emittedText) as Record<string, unknown>;
+    return Object.keys(rest).length === 0 && Array.isArray(memories) && memories.length === 0 && Array.isArray(context) && context.length === 0 &&
+      Array.isArray(examples) && examples.length > 0 && examples.every((example: unknown) => isRecord(example) && isRecord(example.data) &&
+        Object.keys(example.data).sort().join() === 'dimension,disposition,intent,kind,observations' && example.data.disposition === null && example.data.intent === null &&
+        Array.isArray(example.data.observations) && example.data.observations.length > 0 && example.data.observations.every((observation: unknown) => isRecord(observation) &&
+          observation.sourceKind === 'manual-edit-journal' && canonicalJson(observation.before) === '["样例乙"]' && canonicalJson(observation.after) === '["样例甲"]'));
+  } catch { return false; }
+}
+
 export function isSyntheticLearningRecording(bundle: LearningCurationBundle): boolean {
   const example = bundle.examples[0];
   return bundle.examples.length === 1 && example?.sourceKind === 'manual-edit-journal' &&

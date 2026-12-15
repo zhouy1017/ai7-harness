@@ -95,6 +95,8 @@ export type EditorStepKind = 'typing' | 'style' | 'split' | 'merge' | 'replace' 
 export interface EditorStepSpec {
   readonly kind: EditorStepKind;
   readonly label: (changes: number) => string;
+  /** A confirmed correction batch may collapse several anchors onto the same punctuation. */
+  readonly preserveBatchAnchors?: { readonly firstBlockId: string; readonly markIds: readonly string[] };
 }
 
 interface OpenStep { readonly branchId: string; readonly spec: EditorStepSpec; stepId: string | null; seq: number; slots: number; changes: number }
@@ -177,7 +179,17 @@ export function withEditorStep<T>(db: DatabaseSync, branchId: string, spec: Edit
     const open: OpenStep = { branchId, spec, stepId: null, seq: 0, slots: 0, changes: 0 };
     context.ambient.push(open);
     try {
+      const anchors = spec.preserveBatchAnchors;
+      if (anchors && anchors.markIds.length > 0) {
+        requireBounded(spec.kind === 'accept-batch', 'HISTORY_CORRUPT', '批注位置需要绑定到本次批量应用。');
+        open.stepId = openStep(db, branchId, spec.kind, spec.label(1), anchors.firstBlockId, 1);
+        recordStepAnchors(db, open.stepId, 'pre', anchors.markIds);
+      }
       const result = work();
+      if (anchors && anchors.markIds.length > 0) {
+        requireBounded(open.slots === 1, 'HISTORY_CORRUPT', '整批修改需要同一份应用凭据。');
+        recordStepAnchors(db, open.stepId, 'post', anchors.markIds);
+      }
       if (open.stepId !== null) {
         db.prepare('UPDATE editor_steps SET label = ?, change_count = ? WHERE step_id = ?').run(spec.label(Math.max(1, open.changes)), Math.max(1, open.changes), open.stepId);
       }
@@ -423,6 +435,7 @@ function replayStep(host: EditorStepHost, step: StepRow, action: 'undo' | 'redo'
     : db.prepare(`SELECT * FROM editor_step_parts WHERE step_id = ? ORDER BY seq ${action === 'undo' ? 'DESC' : 'ASC'}`).all(step.stepId) as SqlRow[];
   const replay = contextOf(db).replay!;
   const interaction = action === 'undo' ? 'undo-step' : 'redo-step';
+  const standing = step.kind === 'accept-batch' ? marksStandingOn(db, step.stepId, action === 'undo' ? 'post' : 'pre') : [];
   let lastGroup: string | null = null;
   for (const part of parts) {
     // Where this part stands, read before it runs: a part refused here is the place the answer names (a blocked step).
@@ -454,6 +467,18 @@ function replayStep(host: EditorStepHost, step: StepRow, action: 'undo' | 'redo'
       }
       replay.target = null;
     }
+  }
+  if (replay.wrote && standing.length > 0) {
+    // A reversal can follow a moved suggestion. Only restore saved coordinates on a byte-identical block.
+    const side = action === 'undo' ? 'pre' : 'post';
+    const exact = db.prepare(`SELECT a.mark_id FROM editor_step_mark_anchors a
+      JOIN editor_step_effects e ON e.step_id = a.step_id AND e.generation = 1
+      JOIN manuscript_effect_targets t ON t.effect_id = e.effect_id AND t.block_id = a.block_id
+      JOIN working_blocks w ON w.branch_id = ? AND w.block_id = t.block_id
+      WHERE a.step_id = ? AND a.side = ? AND a.mark_id IN (SELECT value FROM json_each(?))
+        AND w.digest = CASE WHEN a.side = 'pre' THEN t.expected_block_digest ELSE t.resulting_block_digest END
+      GROUP BY a.mark_id`).all(host.binding().branchId, step.stepId, side, JSON.stringify(standing));
+    putStepAnchors(db, step.stepId, side, exact.map((row) => asString(row.mark_id)), host.binding().journalSequence);
   }
   return lastGroup;
 }

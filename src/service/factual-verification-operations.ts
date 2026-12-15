@@ -1,6 +1,5 @@
 import { supportsEditorialMemoryPolicy } from '../shared/protocol.js';
 import { SAMPLE1_PUBLIC_SAMPLEBOOK } from '../shared/public-samplebooks.js';
-import { CONFIGURED_DEVELOPMENT_CREDENTIAL_REFERENCES } from '../shared/provider-configuration.generated.js';
 import type { RetrievalSource } from './retrieval/index.js';
 import { randomUUID } from 'node:crypto';
 import { AnalysisError } from './analysis/canonical.js';
@@ -11,7 +10,6 @@ import { factualClaimVerificationInput } from './analysis/factual-claim-ledger.j
 import { factualClaimVerificationPrompt } from './analysis/factual-claim-contract.js';
 import { resolveProcedureDefinition } from './procedures/definition-store.js';
 import type { FactualRecheckCandidate, FactualRecheckRun } from './analysis/factual-recheck.js';
-import { searchBackend, searchBackendConfigurationDigest } from './provider/search-backends/index.js';
 import { DatabaseSync } from 'node:sqlite';
 import { StoreError, UUID_PATTERN, asNumber, asString, canonicalJson, requireStore, type SqlRow } from './store-records.js';
 import {
@@ -145,23 +143,12 @@ export function recordResearchEvidence(host: FactualVerificationOperationsHost, 
 /** What one check searches with: the model's own ability or the saved service, as every web task of its policy; `null` while neither is ready. */
 function recheckSearch(host: FactualVerificationOperationsHost, live: NonNullable<FactualVerificationOperationsHost['baselineAnalysis']['launch']['live']>,
   admitted: AdmittedProviderRule, recording: boolean): Pick<FactualRecheckCandidate, 'search' | 'webAccess'> | null {
-  if (!recording) {
-    try {
-      const { webAccess, webToolsBackend, searchCredentialReference } = freezeSearchPlan(host.authority, {
-        model: { route: live.route, model: live.model, endpoint: live.endpoint, credentialReference: live.credentialReference, scope: 'ordinary-production' },
-        rule: admitted, taskKind: 'factual-recheck', fallbackTerms: null });
-      return { search: { ...webToolsBackend!, credentialReference: searchCredentialReference! }, ...(webAccess === undefined ? {} : { webAccess }) };
-    } catch (error) { if (error instanceof AnalysisError && error.code === 'SEARCH_CREDENTIAL_MISSING') return null; throw error; }
-  }
-  const search = host.getSearchBackendConnections().find((entry) => entry.selected && entry.credentialOperationState === 'ready' && entry.credentialReference !== null);
-  if (search === undefined) return null;
-  const { declaration } = searchBackend(search.backendId);
-  const searchRule = platformToolsFromProjection(admitted)?.websearch;
-  const credentialReference = (CONFIGURED_DEVELOPMENT_CREDENTIAL_REFERENCES as Readonly<Record<string, string>>)[declaration.credentialSlot];
-  if (credentialReference === undefined || searchRule === undefined || !('backends' in searchRule) || !searchRule.backends.some((candidate) =>
-    candidate.id === search.backendId && candidate.host === declaration.host && candidate.credentialSlot === declaration.credentialSlot)) return null;
-  return { search: { backendId: search.backendId, host: declaration.host!, selectedAt: search.selectedAt,
-    configurationDigest: searchBackendConfigurationDigest(search.backendId), credentialReference } };
+  try {
+    const { webAccess, webToolsBackend, searchCredentialReference } = freezeSearchPlan(host.authority, {
+      model: { route: live.route, model: live.model, endpoint: live.endpoint, credentialReference: live.credentialReference, ...(recording ? {} : { scope: 'ordinary-production' as const }) },
+      rule: admitted, taskKind: 'factual-recheck', fallbackTerms: null, recording });
+    return { search: { ...webToolsBackend!, credentialReference: searchCredentialReference! }, ...(webAccess === undefined ? {} : { webAccess }) };
+  } catch (error) { if (error instanceof AnalysisError && error.code === 'SEARCH_CREDENTIAL_MISSING') return null; throw error; }
 }
 
 export function internalFactualRecheckCandidate(host: FactualVerificationOperationsHost, enrollment: BackgroundAnalysisEnrollmentRecord, decisionId: string): FactualRecheckCandidate | null {

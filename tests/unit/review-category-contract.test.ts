@@ -51,9 +51,9 @@ describe('the built-in review categories', () => {
     expect(reviewCategoryKindDefinition(TYPOS).reducerDigest).toBe(REVIEW_CATEGORY_REDUCER_DIGEST);
   });
 
-  it('are the nine of the specification, in its order', () => {
+  it('are the nine of the specification, in its order, then 按章通读 (#1884)', () => {
     expect(BUILTIN_REVIEW_CATEGORY_CONFIGURATION.categories.map((category) => category.label)).toEqual([
-      '错别字与规范用语', '体例与格式', '情节逻辑与前后一致', '事实核查', '学术道德与引用', '出版政策与风险', '文学性与表达改进', '书系一致性', '跨交付物一致性',
+      '错别字与规范用语', '体例与格式', '情节逻辑与前后一致', '事实核查', '学术道德与引用', '出版政策与风险', '文学性与表达改进', '书系一致性', '跨交付物一致性', '按章通读',
     ]);
   });
 

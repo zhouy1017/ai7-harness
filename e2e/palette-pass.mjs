@@ -77,7 +77,7 @@ export async function chooseJadeOnMarkedManuscript({ renderer, waitFor, assertRe
   const defaults = await renderer.evaluate(SHOWN_PALETTE);
 
   // 设置 › 外观: 明暗 keeps its three choices, 配色 offers two with 默认 chosen, and one line says what a dark appearance shows.
-  await waitFor(renderer, sidebarNavigate(SIDEBAR.settings), 'palette-open-settings');
+  await sidebarNavigate(renderer, SIDEBAR.settings, 'palette-open-settings');
   await waitFor(renderer, `(() => { const button = document.querySelector('#screen .settings-navigation [data-settings-nav="appearance"]'); if (!(button instanceof HTMLButtonElement) || button.disabled) return false; button.click(); return true; })()`, 'palette-open-appearance');
   await waitFor(renderer, `(() => {
     const page = document.querySelector('#screen[data-screen="appearance"]');
@@ -98,7 +98,7 @@ export async function chooseJadeOnMarkedManuscript({ renderer, waitFor, assertRe
   await waitFor(renderer, noColourOf(JSON.parse(defaults)), 'palette-appearance-page-all-jade', 15_000);
 
   // The manuscript and its marks, then a sheet above it.
-  await waitFor(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'palette-return-manuscript');
+  await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'palette-return-manuscript');
   await waitFor(renderer, EDITOR_WITH_MARKS, 'palette-manuscript-back');
   await waitFor(renderer, MARKS_ON_JADE_PAPER, 'palette-paper-and-marks');
   await waitFor(renderer, noColourOf(JSON.parse(defaults)), 'palette-manuscript-all-jade', 15_000);

@@ -23,7 +23,7 @@ const bars: LaunchBar[] = [];
 function mountLaunch(request: TaskLaunchRequest, launch = vi.fn(async () => ({ taskIntentId: 'task', runRecordId: 'run' }))) {
   const api = { [request.operation]: launch, getPreferences: async () => ({ values: preferenceDefaults() }),
     getModelServiceSettings: async () => ({ channels: [], roles: [], routeChoice: { routes: [] } }), inspectEvaluation: async () => page };
-  const bar = mountLaunchBar({ api: api as never, request, errorMessage: (_error, fallback) => fallback, setStatus: vi.fn(), settle: async () => true, onRecorded: vi.fn(), openRun: vi.fn(), interrupted: false });
+  const bar = mountLaunchBar({ api: api as never, request, errorMessage: (_error, fallback) => fallback, errorCode: () => null, setStatus: vi.fn(), settle: async () => true, onRecorded: vi.fn(), openRun: vi.fn(), interrupted: false });
   bars.push(bar); request.mount!.append(...bar.bar);
 }
 beforeEach(() => { vi.clearAllMocks(); uninstall = installMiniDom(); setTechnicalLayerVisible(false); vi.stubGlobal('window', { setTimeout, clearTimeout }); });

@@ -2,6 +2,7 @@ import type { EditorialLearningProjection, RendererApi, GlobalAgentProjection, H
 import { localInstantLabel } from './plan-preview-labels.js';
 import { editorialPreferenceEditor } from './quality-learning.js';
 type ListedState = 'proposed' | 'active' | 'inactive' | 'frozen';
+const FROZEN_HISTORY = '已停用，并暂停相关学习';
 export interface PreferenceLifecycleState { confirmId: string | null; confirmSentence: string; confirmError: string; focusId: string | null; focusLabel: string; refusalLabel: string }
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, text: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag); node.textContent = text; return node;
@@ -79,7 +80,7 @@ export function renderReviewPreferenceGroups(options: {
     const titles = new Set((sources ?? []).map((source) => source.bookTitle));
     for (const source of [...current.positiveExamples, ...current.negativeExamples]) titles.add(bookTitle(source.bookId));
     for (const title of titles) lineage.append(el('p', `来自《${title}》`));
-    for (const version of history) lineage.append(el('p', `${localInstantLabel(version.recordedAt)} · ${{ proposed: '待确认', active: '已启用', inactive: '已停用', frozen: '已冻结' }[(version.schema === 'ai7.global-editorial-memory/2' ? version.state : version.activation) as ListedState]}`));
+    for (const version of history) lineage.append(el('p', `${localInstantLabel(version.recordedAt)} · ${{ proposed: '待确认', active: '已启用', inactive: '已停用', frozen: FROZEN_HISTORY }[(version.schema === 'ai7.global-editorial-memory/2' ? version.state : version.activation) as ListedState]}`));
     if (history.length === 0) lineage.append(el('p', localInstantLabel(current.recordedAt)));
     if (nextHistoryOffset != null) lineage.append(action('更早历史', () => {
       read({ detailItemId: current.itemId, historyOffset: nextHistoryOffset }, '无法读取更早历史。');
@@ -117,7 +118,7 @@ export function renderReviewPreferenceGroups(options: {
     if (preference.bookId !== null) sourceTitles.add(bookTitle(preference.bookId));
     for (const title of sourceTitles) lineage.append(el('p', `来自《${title}》`));
     const changes = global.directives.filter((entry) => entry.directiveId === preference.itemId || entry.targets.some((pin) => pin.itemId === preference.itemId));
-    for (const entry of changes) lineage.append(el('p', `${localInstantLabel(entry.recordedAt)} · ${entry.operation === 'reactivate' ? '重新启用' : entry.operation === 'retire' ? '删除' : entry.operation === 'deactivate' ? '已停用' : entry.operation === 'supervise' ? entry.effect === 'freeze' ? '已冻结' : '学习方向已更新' : '已启用'}`));
+    for (const entry of changes) lineage.append(el('p', `${localInstantLabel(entry.recordedAt)} · ${entry.operation === 'reactivate' ? '重新启用' : entry.operation === 'retire' ? '删除' : entry.operation === 'deactivate' ? '已停用' : entry.operation === 'supervise' ? entry.effect === 'freeze' ? FROZEN_HISTORY : '学习方向已更新' : '已启用'}`));
     if (changes.length === 0) lineage.append(el('p', '尚无单独的偏好变更记录。'));
     lifecycle(item, controls, preference.itemId, preference.text, row);
     controls.append(lineage); item.append(controls); groups[row.group].append(item);

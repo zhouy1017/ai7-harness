@@ -6,6 +6,7 @@ import { canonicalJson } from './analysis/canonical.js';
 import type { NativeWebSwitchChoice } from './provider/web-access.js';
 import type { ConfiguredProviderBinding } from './launch-policy.js';
 import { transact } from './analysis/run-state.js';
+import type { BookBriefPin } from '../shared/protocol/book-brief.js';
 
 export const TASK_LAUNCH_SCHEMA_SQL = {
   task_launch_snapshots: `CREATE TABLE task_launch_snapshots (
@@ -28,6 +29,7 @@ export type LaunchTaskKind = DispatchTaskKind;
 /** Beside a launch's own input when 改用 starts it (ADR 0110 §3). The request frames admit it from no caller. */
 export interface SwitchedLaunch { readonly nativeWebSwitch?: NativeWebSwitchChoice }
 export interface LaunchChoice {
+  /** A command recorded before #1887 may carry 「已使用角色默认模型」, which its replay still says; no new choice gives way like that. */
   readonly notice?: string;
   readonly executionConfig: RuntimeExecutionConfig;
   readonly binding: ConfiguredProviderBinding | null;
@@ -40,7 +42,7 @@ const digest = (value: string): string => createHash('sha256').update(value).dig
 
 /** The command identity is instance-local. Resolve settings only for a new command, inside its write transaction. */
 export function launchFromSnapshot(db: DatabaseSync, command: { clientCommandId: string; bookId: string; kind: LaunchTaskKind; input: SwitchedLaunch & Readonly<Record<string, unknown>> },
-  resolve: () => LaunchChoice, create: (choice: LaunchChoice, snapshotId: string) => { runId: string; manuscript: unknown }): { runId: string; repeated: boolean; notice?: string } {
+  resolve: () => LaunchChoice, create: (choice: LaunchChoice, snapshotId: string) => { runId: string; manuscript: unknown; bookBrief?: BookBriefPin; confirmedWithoutChapters?: string }): { runId: string; repeated: boolean; notice?: string } {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(command.clientCommandId)) {
     throw new TaskLaunchError('TASK_LAUNCH_COMMAND_INVALID', '任务启动标识无效。');
   }

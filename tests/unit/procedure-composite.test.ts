@@ -20,7 +20,9 @@ describe('全文审校 v1, the first composite procedure (#1173)', () => {
       'cross-chapter-consistency', 'synthesis', 'claim-extraction', 'web-verification', 'derived-report']);
     expect(compositeMembers(document).map((member) => member.executorKind)).toEqual(['local-text-check', 'editorial-review/typos-and-usage',
       'editorial-review/style-and-format', 'editorial-review/plot-consistency', 'factual-review']);
-    expect(preinstalledProcedureDefinitions().at(-1)).toEqual(document);
+    // 全面审阅 (#1884) follows it under its own identity; this version and its place in history are unchanged.
+    expect(preinstalledProcedureDefinitions().slice(-2).map((entry) => entry.id)).toEqual([document.id, 'ai7-procedure/comprehensive-review']);
+    expect(preinstalledProcedureDefinitions().at(-2)).toEqual(document);
   });
 
   it('holds its exemption template as bounded text and every model stage inside one ceiling', () => {

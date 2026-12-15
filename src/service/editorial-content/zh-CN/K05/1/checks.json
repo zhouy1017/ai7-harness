@@ -1,0 +1,13 @@
+{
+  "schema": "ai7.editorial-content.checks/1",
+  "cases": [
+    { "id": "author-ready", "rule": "DELIVER-01", "kind": "positive", "template": "T-INITIAL-AUTHOR", "paragraphs": ["合成原文在这里。"],
+      "values": { "topic": "开篇的节奏", "question": "这里想留给读者什么印象？", "location": "第1段" }, "expect": { "state": "ready" } },
+    { "id": "author-missing", "rule": "DELIVER-01", "kind": "negative", "template": "T-INITIAL-AUTHOR", "paragraphs": ["合成原文在这里。"],
+      "values": { "topic": "开篇的节奏", "location": "第1段" }, "expect": { "state": "draft" } },
+    { "id": "author-internal-field", "rule": "DELIVER-01", "kind": "negative", "template": "T-INITIAL-AUTHOR", "paragraphs": ["合成原文在这里。"],
+      "values": { "topic": "开篇的节奏", "question": "这里想留给读者什么印象？", "location": "第1段", "impact": "内部判断" }, "expect": { "state": "refused" } },
+    { "id": "author-decides", "rule": "DELIVER-01", "kind": "negative", "template": "T-INITIAL-AUTHOR", "paragraphs": ["合成原文在这里。"],
+      "values": { "topic": "开篇的节奏", "question": "这里想留给读者什么印象？", "location": "第1段", "recipient": "合成作者" }, "expect": { "state": "refused" } }
+  ]
+}

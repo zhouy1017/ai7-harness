@@ -82,8 +82,10 @@ export interface ReviewReportFindingEntry {
   readonly paragraphOrdinal?: number | null;
   readonly priority?: 'must' | 'should' | 'consider';
   readonly summary?: string;
-  /** The finding's quote verbatim, never shortened. */
+  /** The manuscript's words, never shortened; empty when `quotation` says none can be shown. */
   readonly originalText?: string;
+  /** Read again from the reviewed revision whenever a recorded version is shown or exported (Issue #1862). */
+  readonly quotation?: import('./review-quotation.js').ReviewQuotationProjection;
   /** The finding's note; a factual finding with a recorded conclusion opens with 【核查结论：…】. */
   readonly rationale?: string;
   readonly citations?: ReadonlyArray<{ readonly urlOrSource: string; readonly snippet: string | null; readonly translation?: string | null; readonly explanation?: string }>;
@@ -142,6 +144,8 @@ export interface BookFindingProjection {
   decision?: BookFindingDecision | null;
   /** As on `ReviewFindingProjection`; such a row carries no `suggestion`, so it offers no Apply and joins no batch. */
   originalApplyBlockedByRevision?: true;
+  /** As on `ReviewFindingProjection`: a held proposal carries no `suggestion`. */
+  constraintReason?: string;
   /** Exact open suggestion offered by the owning review; Apply still revalidates this binding. */
   suggestion?: { manuscriptId: string; branchId: string; markId: string; blockId: string; batchAllowed: boolean; quote: string; replacement: string };
   id: string;

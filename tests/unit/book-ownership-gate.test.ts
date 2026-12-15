@@ -68,7 +68,7 @@ function deriveOperations(sources:readonly ts.SourceFile[],checker:ts.TypeChecke
           for(const candidate of type.isUnion()?type.types:[type]) {
             const name=candidate.isStringLiteral()?channelNames.get(candidate.value):undefined;
             if(name===undefined)throw new Error(`Book handler has an unbounded channel: ${channel.getText(source)}`);
-            if(!required&&!routeOperations.some(operation=>operation===name)&&!(['updateBookPeople','inspectBookSeries','inspectSeriesHistory'].includes(name)&&optionalBookRoute(handler)))throw new Error(`Unsupported direct ownership check: ${name}`);
+            if(!required&&!routeOperations.some(operation=>operation===name)&&!(['updateBookPeople','inspectBookBrief','updateBookBrief','inspectEditorialContent','chooseEditorialContent','inspectBookSeries','inspectSeriesHistory'].includes(name)&&optionalBookRoute(handler)))throw new Error(`Unsupported direct ownership check: ${name}`);
             if(required)operations.add(name as keyof RendererApi);
           }
         }

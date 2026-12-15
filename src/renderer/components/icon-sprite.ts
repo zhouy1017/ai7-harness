@@ -3,9 +3,17 @@
  * specification: i-agent (AI 助手), i-workspace (AI 改稿), i-comment (批注), i-derivative (衍生稿件, #1521), i-undo and i-redo,
  * and — for Issue #1554 — i-more (更多图书), i-checklist (任务) and i-paragraph-analysis (当前段落的分析).
  */
-export const ICON_IDS = ['i-inbox', 'i-library', 'i-more', 'i-series', 'i-kb', 'i-learn', 'i-settings', 'i-ms', 'i-review', 'i-star', 'i-box', 'i-flag', 'i-analysis', 'i-paragraph-analysis', 'i-source', 'i-overview', 'i-history', 'i-menu', 'i-back', 'i-nav', 'i-task', 'i-checklist', 'i-agent', 'i-workspace', 'i-comment', 'i-undo', 'i-redo', 'i-derivative'] as const;
+export const ICON_IDS = ['i-inbox', 'i-library', 'i-more', 'i-series', 'i-kb', 'i-learn', 'i-settings', 'i-ms', 'i-review', 'i-star', 'i-box', 'i-flag', 'i-analysis', 'i-paragraph-analysis', 'i-source', 'i-overview', 'i-history', 'i-menu', 'i-back', 'i-nav', 'i-task', 'i-checklist', 'i-agent', 'i-workspace', 'i-comment', 'i-undo', 'i-redo', 'i-derivative',
+  'i-drafts', 'i-read', 'i-delivery', 'i-folder', 'i-bookshelf', 'i-bell', 'i-guide'] as const;
 export type IconId = (typeof ICON_IDS)[number];
 const SYMBOLS: Readonly<Record<IconId, ReadonlyArray<readonly [string, Readonly<Record<string, string>>]>>> = {
+  'i-drafts': [['path', { d: 'M18 13v7H4V4h8M9 15l1-4 8-8 3 3-8 8-4 1zM16 5l3 3' }]],
+  'i-read': [['path', { d: 'M12 7Q8 4 2 5v14q6-1 10 2 4-3 10-2V5q-6-1-10 2v14M5 10h4M5 14h3' }]],
+  'i-delivery': [['path', { d: 'M4 14v6h16v-6M12 15V3M7 8l5-5 5 5' }]],
+  'i-folder': [['path', { d: 'M2 6a2 2 0 012-2h5l3 3h8a2 2 0 012 2v9a2 2 0 01-2 2H4a2 2 0 01-2-2zM3 10h18' }]],
+  'i-bookshelf': [['path', { d: 'M2 4v16h20V4M6 16V7h4v9zM13 8l3-1 3 8-3 1z' }]],
+  'i-bell': [['path', { d: 'M5 10a7 7 0 0114 0q0 5 2 7H3q2-2 2-7zM10 20q2 2 4 0' }]],
+  'i-guide': [['path', { d: 'M5 3h14v18H5zM9 3v10l3-2 3 2V3M9 17h6' }]],
   "i-undo": [["path", {"d": "M4 9h10a6 6 0 010 12"}], ["path", {"d": "M9 4L4 9l5 5"}]],
   "i-redo": [["path", {"d": "M20 9H10a6 6 0 000 12"}], ["path", {"d": "M15 4l5 5-5 5"}]],
   "i-inbox": [["path", {"d": "M3 12l2.6-7h12.8L21 12v7H3z"}], ["path", {"d": "M3 12h5l1.5 3h5L16 12h5"}]],

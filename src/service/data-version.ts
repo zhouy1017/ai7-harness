@@ -97,6 +97,8 @@ export const SCHEMA_REVISION_CLASSES: ReadonlyArray<ClassifiedSchemaRevision> = 
   { revision: 118, class: 'additive' }, // #1768: background learning and review finding dialogue ledgers.
   { revision: 119, class: 'additive' }, // #1772: imported Skill execution events.
   { revision: 120, class: 'additive' }, // #1772: local drafts and retirement.
+  { revision: 121, class: 'additive' }, // #1872: the Book's five-field editorial brief.
+  { revision: 122, class: 'additive' }, // #1880, #1881, #1882: the review ledger, delivery drafts and built-in content choices.
 ];
 
 /**

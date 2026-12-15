@@ -4,7 +4,7 @@ run-name: E2E Functional Gate · ${{ github.event.workflow_run.head_sha }}
 on:
   # GitHub runs this file only as it stands on the default branch. The wake run says that something
   # may have changed and for which head; routing reads everything else again. Candidate code runs only
-  # in the read-only Journey job; it cannot publish a status. Before the Gate 0 cutover (#1831) the
+  # in the read-only test job; it cannot publish a status. Before the reviewed Wave 1 cutover the
   # result goes to a separate trial status (`PR_GATE_ACTIVE` in tools/ci/release-authority.mjs).
   workflow_run:
     workflows:
@@ -31,6 +31,8 @@ jobs:
       decision: ${{ steps.route.outputs.decision }}
       pr: ${{ steps.route.outputs.pr }}
       head: ${{ steps.route.outputs.head }}
+      head_tree: ${{ steps.route.outputs.headTree }}
+      control_tree: ${{ steps.route.outputs.controlTree }}
       base: ${{ steps.route.outputs.base }}
       scope: ${{ steps.route.outputs.scope }}
       identity: ${{ steps.route.outputs.identity }}
@@ -67,26 +69,36 @@ jobs:
     needs: route
     if: ${{ needs.route.outputs.decision == 'run' }}
     # A fixed short name and the SHA-256 the trusted control recomputes. The route job's log and
-    # `gate-diagnose` show the record it stands for, the five Journeys included.
+    # `gate-diagnose` show the record it stands for, its checks and window included.
     name: PR (Windows Server 2025 x64 CI) ${{ needs.route.outputs.identity }}
     runs-on: windows-2025
-    timeout-minutes: 15
-    # One Journey occurrence per pull request. Only a routed new candidate reaches this group, so a
-    # title/body edit can neither rerun nor cancel the Journeys.
+    timeout-minutes: 30
+    # One occurrence per pull request. Only a routed new candidate reaches this group, so a title/body
+    # edit can neither rerun nor cancel it.
     concurrency:
       group: e2e-pr-${{ needs.route.outputs.pr || github.run_id }}
       cancel-in-progress: true
-    # The only job that executes candidate code: no status, pull-request or Actions scope.
+    # The only job that executes candidate code: no status, pull-request or Actions scope, and no cache.
     permissions:
       contents: read
     env:
       AI7_CI_WINDOWS_SERVER_2025: '1'
       NPM_CONFIG_PREFIX: ''
     steps:
+      # `subject` is the candidate's exact head. `control`, beside it, is the reviewed commit of this run.
       - name: Check out exact source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.route.outputs.head }}
+          path: subject
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out the reviewed control
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: control
           fetch-depth: 0
           persist-credentials: false
 
@@ -101,52 +113,87 @@ jobs:
       - name: Require the selected immutable checkout
         shell: bash
         env:
-          SELECTED_REF: ${{ needs.route.outputs.head }}
+          CONTROL_SHA: ${{ github.workflow_sha }}
+          CONTROL_TREE: ${{ needs.route.outputs.control_tree }}
+          HEAD_SHA: ${{ needs.route.outputs.head }}
+          HEAD_TREE: ${{ needs.route.outputs.head_tree }}
         run: |
-          [[ "$SELECTED_REF" =~ ^[a-f0-9]{40}$ ]]
-          [[ "$(git rev-parse HEAD)" == "$SELECTED_REF" ]]
+          [[ "$(git -C control rev-parse HEAD 'HEAD^{tree}')" == "$CONTROL_SHA"$'\n'"$CONTROL_TREE" ]]
+          [[ "$(git -C subject rev-parse HEAD 'HEAD^{tree}')" == "$HEAD_SHA"$'\n'"$HEAD_TREE" ]]
 
+      # Until the contracts start, every program is the control's and the candidate is only read.
       - name: Check documentation links
-        run: node tools/check-docs.mjs
+        working-directory: subject
+        run: node ../control/tools/ci/check-prose.mjs
 
       - name: Check the complete difference for conflict and whitespace errors
         shell: bash
+        working-directory: subject
         env:
           BASE_SHA: ${{ needs.route.outputs.base }}
-          SELECTED_REF: ${{ needs.route.outputs.head }}
-        run: git diff --check "$BASE_SHA...$SELECTED_REF"
+          HEAD_SHA: ${{ needs.route.outputs.head }}
+        run: git --no-pager diff --no-ext-diff --no-textconv --check "$BASE_SHA...$HEAD_SHA" > /dev/null
 
       - name: Activate repository-pinned pnpm
         if: ${{ needs.route.outputs.scope == 'product' }}
         shell: bash
+        working-directory: control
         run: |
           corepack enable
           pnpm --version
 
+      - name: Restore the control dependencies
+        if: ${{ needs.route.outputs.scope == 'product' }}
+        shell: bash
+        working-directory: control
+        run: pnpm run bootstrap
+
+      # While the candidate's checkout is clean and none of its scripts has run.
+      - name: Run the fixed counterexamples and affected fast contracts
+        if: ${{ needs.route.outputs.scope == 'product' }}
+        shell: bash
+        working-directory: subject
+        env:
+          CONTROL_SHA: ${{ github.workflow_sha }}
+          HEAD_SHA: ${{ needs.route.outputs.head }}
+          BASE_SHA: ${{ needs.route.outputs.base }}
+        run: env -u GITHUB_ENV -u GITHUB_PATH node ../control/tools/ci/fast-contracts.mjs pr "$CONTROL_SHA" "$BASE_SHA" "$HEAD_SHA"
+
       - name: Check supported host and closed inputs
         if: ${{ needs.route.outputs.scope == 'product' }}
-        run: pnpm run doctor
-
-      # Restore only. This run has the default branch's cache scope, which candidate code must not
-      # fill; the nightly and queue occurrences on dev save the download that bootstrap revalidates.
-      - name: Restore optional verified Electron download cache
-        if: ${{ needs.route.outputs.scope == 'product' }}
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: .cache/bootstrap/electron
-          key: ai7-electron-v1-${{ runner.os }}-x64-${{ hashFiles('config/dependency-artifacts.json') }}
+        shell: bash
+        working-directory: subject
+        run: env -u GITHUB_ENV -u GITHUB_PATH pnpm run doctor
 
       - name: Restore exact declared inputs
         if: ${{ needs.route.outputs.scope == 'product' }}
-        run: pnpm run bootstrap
+        shell: bash
+        working-directory: subject
+        run: env -u GITHUB_ENV -u GITHUB_PATH pnpm run bootstrap
+
+      - name: Check types, scripts and versions
+        if: ${{ needs.route.outputs.scope == 'product' }}
+        shell: bash
+        working-directory: subject
+        run: env -u GITHUB_ENV -u GITHUB_PATH pnpm run check > /dev/null 2>&1
 
       - name: Build the production-shaped subject
         if: ${{ needs.route.outputs.scope == 'product' }}
-        run: pnpm run build
+        shell: bash
+        working-directory: subject
+        run: env -u GITHUB_ENV -u GITHUB_PATH pnpm run build
 
-      - name: Run the bounded pull-request Journey set
+      # The control's scene over the candidate's own build, launched once.
+      - name: Run the one short desktop smoke
         if: ${{ needs.route.outputs.scope == 'product' }}
-        run: pnpm run e2e:gate
+        shell: bash
+        working-directory: subject
+        env:
+          CONTROL_SHA: ${{ github.workflow_sha }}
+          CONTROL_TREE: ${{ needs.route.outputs.control_tree }}
+          HEAD_SHA: ${{ needs.route.outputs.head }}
+          HEAD_TREE: ${{ needs.route.outputs.head_tree }}
+        run: node ../control/tools/ci/desktop.mjs pr-smoke 1024x720 "$CONTROL_SHA" "$CONTROL_TREE" "$HEAD_SHA" "$HEAD_TREE"
 
   result:
     name: Publish automatic PR Gate result

@@ -9,7 +9,7 @@ import { recordDecisionMaterial, recordIgnoredFindingMaterial, recordManualMater
 import { reevaluateLearningEvents } from './material-events.js';
 import { requireStore } from '../store-records.js';
 import { LearningEligibilityError } from '../learning-eligibility.js';
-import { editorialMemoryDigest, editorialMemoryOf, editorialMemoryPrompt, type EditorialMemorySnapshot } from './editorial-memory.js';
+import { editorialMemoryDigest, editorialMemoryOf, editorialMemoryPrompt, type EditorialMemorySnapshot, versionedReview } from './editorial-memory.js';
 import { type PreferenceChoice, type PreferenceLineCandidate, preferenceEligible, samePreferenceLine, selectPreferenceLines } from './retrieval.js';
 import { governedPreferences, preferenceItems, refuseReviewPreference, SupervisionDirectives } from './supervision-directives.js';
 
@@ -52,9 +52,16 @@ export class EditorialMemoryFacade {
     const learned = background(), review = input.taskKind.startsWith('editorial-review/');
     if (review && learned.length === 0) return null;
     const house = this.#preferences().candidates(input.operationalScope, context, this.peopleNames());
-    if (frozen != null) return frozen.lines.every((line) => [...house, ...learned].some((now) => samePreferenceLine(now, line) && preferenceEligible(now, context))) ? frozen : null;
+    if (frozen != null) {
+      // Review plans hold the background versions alone. A matching publication or a newer, identically worded
+      // memory cannot stand in for a revoked version.
+      const available = review ? learned : [...house, ...learned];
+      return frozen.lines.every(line => available.some(now => (!review || now.versionId === line.versionId) &&
+        samePreferenceLine(now, line) && preferenceEligible(now, context))) ? frozen : null;
+    }
     const chosen = selectPreferenceLines([...house, ...learned], context);
-    return editorialMemoryOf(review ? chosen.filter((line) => learned.some((memory) => memory.versionId === line.versionId)) : chosen);
+    const lines = review ? chosen.filter((line) => learned.some((memory) => memory.versionId === line.versionId)) : chosen;
+    return editorialMemoryOf(lines, versionedReview(context, chosen));
   }
 
   reviewPreference(scope: TrustedOperationalScope, bookId: string, categoryId: string, choose?: PreferenceChoice) {

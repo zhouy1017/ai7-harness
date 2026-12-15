@@ -12,6 +12,7 @@ import type { WritingTasks } from './writing-tasks.js';
 import type { BaselineAnalysisStore } from './analysis/baseline-analysis-store.js';
 import { AnalysisError } from './analysis/canonical.js';
 import { resolveProcedureForKind, selectedProcedureForBook } from './procedures/editable.js';
+import { standingConfirmation } from './review/comprehensive-review.js';
 import { frozenSeriesScopes } from './review/series-consistency.js';
 
 /** Reconstruct the existing editorial request; execution choices belong to the launch owner. */
@@ -169,7 +170,11 @@ function taskRelaunchPlan(host: TaskRelaunchHost, plan: TaskPlanProjection): Tas
     case 'readers-report': relaunch = { ...common, operation: 'launchReadersReport', input: { ...input, template: request.template, materialIds: request.materialIds } }; break;
     case 'evaluation-rewrite': relaunch = { ...common, operation: 'launchEvaluationRewrite', input: { ...input, recordId: request.recordId } }; break;
     case 'writing': relaunch = { ...common, operation: 'launchWritingTask', input: { ...input, ...request.request } }; break;
-    case 'review-run': { const { kind: _kind, ...review } = request; relaunch = { ...common, operation: 'launchReviewRun', input: { bookId, relaunchOf, ...review } }; break; }
+    case 'review-run': {
+      const { kind: _kind, ...review } = request, confirmedWithoutChapters = standingConfirmation(host.authority, bookId, ref);
+      relaunch = { ...common, operation: 'launchReviewRun', input: { bookId, relaunchOf, ...review, ...(confirmedWithoutChapters === null ? {} : { confirmedWithoutChapters }) } };
+      break;
+    }
   }
   return { ...plan, relaunch };
 }

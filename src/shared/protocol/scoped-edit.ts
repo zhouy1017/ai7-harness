@@ -67,6 +67,11 @@ export interface StartScopedAiEditInput {
   readonly rememberedChoice?: boolean;
   readonly clientCommandId?: string;
   readonly executionConfig?: RuntimeExecutionConfig;
+  /**
+   * With no model of its own, the default the editor had on screen: a new command is refused unless the role still resolves to exactly
+   * that. It is compared and never used as a choice, so it is neither sent to nor remembered (#1887).
+   */
+  readonly shownDefault?: RuntimeExecutionConfig;
   readonly manuscriptId: string;
   readonly branchId: string;
   readonly baseRevisionId: string;

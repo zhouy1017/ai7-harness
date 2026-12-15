@@ -9,7 +9,6 @@ import { localDayTimeLabel } from '../shared/report-wording.js';
 import { visibleGlobalAttention } from './global-attention.js';
 import { MARK_KIND_LABELS } from './editorial-mark-labels.js';
 import { BOOK_FILTER_ACTIONS, BOOK_FILTER_FIELD_LABEL, BOOK_FILTER_FIELDS, BOOK_FILTER_NONE, BOOK_FILTER_STATUS_LINES, bookCardPeopleLine, bookCardRelatedLine, bookFilterLine } from './book-people-labels.js';
-import type { ProductionDocumentContext } from './production-document-lens.js';
 import { showOnboardingCard } from '../shared/preferences.js';
 import { appendFirstRunSteps, firstReviewBook, firstRunModelConnected } from './onboarding-steps.js';
 import { type ShellPlace } from './shell.js';
@@ -18,6 +17,8 @@ import { SHELL_LABELS } from './shell-labels.js';
 import { type RecoveryReturnContext } from './import-review.js';
 import { configureImportEntry, installImportDrop } from './import-entry.js';
 import type { RendererApi } from '../shared/protocol.js';
+
+type EditableImport = Extract<ImportCommitProjection, { manuscriptId: string }>;
 
 interface Options {
   importWindow: Pick<ReturnType<typeof import('./import-window.js').createImportWindow>, 'occupied' | 'bookFor'>;
@@ -46,7 +47,8 @@ interface Options {
   replaceScreen: (state: string, content: HTMLElement, place?: ShellPlace | null) => void;
   screen: HTMLElement;
   settleScreen: () => Promise<boolean>;
-  renderEditorWindow: (initialWindow: ManuscriptWindowProjection, bookTitle: string, recoveryAttentionId?: string, entryNotice?: string, openMarkId?: string, reimport?: ManuscriptReimportCommitProjection, productionDocument?: ProductionDocumentContext) => void;
+  renderImportedManuscript: (initialWindow: ManuscriptWindowProjection, result: EditableImport, recoveryReturn?: RecoveryReturnContext) => void;
+  openOverview: (book: BookWorkOverviewProjection['book']) => Promise<void>;
   statusRevision: number;
   acknowledgeCompletionAfterPaint: (result: ImportCommitProjection) => Promise<boolean>;
   renderBookOverview: (overview: BookWorkOverviewProjection, completion?: Exclude<ImportCommitProjection, ManuscriptReimportCommitProjection>, recoveryReturn?: RecoveryReturnContext) => void;
@@ -54,7 +56,7 @@ interface Options {
 }
 
 export function createLibraryScreen(state: Options) {
-  const { element, button, setStatus, api, rendererErrorMessage, panel, renderBookCreationForm, renderTargetChoice, renderError, renderModelServiceSettings, leaveThen, renderHelp, bookCardOpen, requestBookWorkbenchRoute, bookCardAction, bookIdentityDisclosure, returnToRecoveryComparison, appendRecoveryReturnAction, replaceScreen, screen, settleScreen, renderEditorWindow, acknowledgeCompletionAfterPaint, renderBookOverview, recordPresentation } = state;
+  const { element, button, setStatus, api, rendererErrorMessage, panel, renderBookCreationForm, renderTargetChoice, renderError, renderModelServiceSettings, leaveThen, renderHelp, bookCardOpen, requestBookWorkbenchRoute, bookCardAction, bookIdentityDisclosure, returnToRecoveryComparison, appendRecoveryReturnAction, replaceScreen, screen, settleScreen, renderImportedManuscript, acknowledgeCompletionAfterPaint, renderBookOverview, recordPresentation } = state;
 
 
 /** Typing filters in place; explicit 查找 and the scope selector remain compatible with existing Journeys. */
@@ -388,19 +390,66 @@ function installDropHandlers(): void {
 function renderImported(result: ImportCommitProjection, recoveryReturn?: RecoveryReturnContext): void {
   delete document.documentElement.dataset['ai7ImportCompletionPainted'];
   delete document.documentElement.dataset['ai7ImportCompletionAcknowledged'];
-  if ('reimportRecordId' in result) {
-    // A reimport returns to the manuscript (V2-UX-IMP-056; Issue #412, S63): the first import of a manuscript ends in
-    // the Book Work Overview once, an update of it does not.
-    navigation.present(() => renderEditorWindow(result.window, result.overview.book.title, recoveryReturn?.attentionId, undefined, undefined, result));
-    // Frame presentation and acknowledgement IPC can finish after a newer status, including a refused 跳到所选文字
-    // (Issue #807). Repeat the completion only if the status has not changed; the landing notice also keeps the result.
-    const landingStatusRevision = state.statusRevision;
-    void acknowledgeCompletionAfterPaint(result).then((acknowledged) => {
-      if (acknowledged && state.statusRevision === landingStatusRevision) setStatus(result.completionLabel, 'success');
-    });
+  if ('sourceImportRecordId' in result) {
+    navigation.present(() => renderBookOverview(result.overview, result, recoveryReturn));
     return;
   }
-  navigation.present(() => renderBookOverview(result.overview, result, recoveryReturn));
+  // IMP-056: use the window already issued with the commit, including the mapped position of a reimport.
+  const landing = 'firstWindow' in result ? result.firstWindow : result.window;
+  const anchor = result.overview.manuscriptAnchor;
+  if (landing.bookId !== result.bookId || result.overview.book.bookId !== result.bookId ||
+      landing.manuscriptId !== result.manuscriptId || landing.branchId !== result.branchId ||
+      anchor?.manuscriptId !== landing.manuscriptId || anchor.branchId !== landing.branchId || anchor.revisionId !== landing.revisionId ||
+      landing.deliverable === 'production-document') throw new Error('AI7_IMPORT_RESULT_INVALID');
+  navigation.present(() => renderImportedManuscript(landing, result, recoveryReturn));
+  const page = navigation.read(screen);
+  const landingStatusRevision = state.statusRevision;
+  void acknowledgeCompletionAfterPaint(result).then((acknowledged) => {
+    if (acknowledged && page.isCurrent() && state.statusRevision === landingStatusRevision) setStatus(result.completionLabel, 'success');
+  });
+}
+
+/** Keep the receipt bound to this import while the editor works. Reopen the live overview only after settling edits. */
+function importLandingSection(result: EditableImport): HTMLElement {
+  if ('reimportRecordId' in result) return reimportLandingSection(result);
+  const section = element('section', 'reimport-landing');
+  section.dataset['importCommitId'] = result.commitId;
+  section.setAttribute('aria-label', '导入结果');
+  const actions = element('div', 'button-row compact-actions');
+  const changes = result.importRecord.degradationDecision?.acceptedItems ?? [];
+  const summary = element('strong', undefined, result.completionLabel);
+  summary.setAttribute('role', 'status');
+  actions.append(summary);
+  if (changes.length) {
+    const affected = changes.map((item) => `${item.label} ${item.count} 项`).join('、');
+    actions.append(element('span', 'attention-note', `${affected}未能完整保留。原文件已保留。`));
+  }
+  const detail = element('div', 'reimport-landing-record');
+  detail.id = 'initial-import-record';
+  detail.hidden = true;
+  const record = result.overview.records.find((item) => item.kind === 'import-record' && item.importRecordId === result.importRecordId &&
+    item.commitId === result.commitId && item.bookId === result.bookId && item.manuscriptId === result.manuscriptId && item.resultingRevisionId === result.revisionId);
+  const view = button(changes.length ? '检查导入记录' : '查看导入记录', changes.length ? 'primary' : 'secondary', () => {
+    if (detail.hidden && record) detail.replaceChildren(recordPresentation(record));
+    detail.hidden = !detail.hidden;
+    view.setAttribute('aria-expanded', String(!detail.hidden));
+  });
+  view.setAttribute('aria-controls', detail.id);
+  view.setAttribute('aria-expanded', 'false');
+  section.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !detail.hidden && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229) {
+      event.preventDefault();
+      detail.hidden = true;
+      view.setAttribute('aria-expanded', 'false');
+      view.focus();
+    }
+  });
+  const overview = button('工作概览', 'secondary', () => leaveThen(() => state.openOverview(result.overview.book)));
+  if (record) actions.append(view);
+  else actions.append(element('span', 'attention-note', '请到工作概览查看导入记录。'));
+  actions.append(overview, button('知道了', 'quiet', () => section.remove()));
+  section.append(actions, detail);
+  return section;
 }
 
 /** How many graphemes of a mark's words the reimport notice quotes. */
@@ -455,5 +504,5 @@ function reimportLandingSection(result: ManuscriptReimportCommitProjection): HTM
   return section;
 }
 
-return { renderBookFilter, renderLanding, renderImported, reimportUnfollowedLine, reimportLandingSection, installDropHandlers };
+return { renderBookFilter, renderLanding, renderImported, reimportUnfollowedLine, importLandingSection, installDropHandlers };
 }

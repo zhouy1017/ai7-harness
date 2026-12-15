@@ -1,3 +1,13 @@
+import { installMiniDom } from '../support/mini-dom.js';
+import { registerRendererHandlers } from '../../src/main/application.js';
+import { ServiceCallError } from '../../src/main/service-client.js';
+import { IPC_CHANNELS, type RendererCallResult, type ScopedAiEditProjection } from '../../src/shared/protocol.js';
+import { openScopedAiEditComposer } from '../../src/renderer/scoped-ai-edit.js';
+import { modelServiceSettingsProjection } from '../../src/main/model-service-settings-projection.js';
+import { decodeRequest } from '../../src/service/request-frames.js';
+import { preferenceDefaults, type PreferenceValues } from '../../src/shared/preferences.js';
+import type { StartScopedAiEditInput } from '../../src/shared/protocol.js';
+import type { RuntimeExecutionConfig } from '../../src/shared/runtime-execution-config.js';
 import { seedModelEfforts } from '../support/model-effort-catalogue.js';
 import { writeModelRoleChoice } from '../../src/service/model-service-connections.js';
 import { randomUUID } from 'node:crypto';
@@ -16,7 +26,7 @@ import { FastRoleExecutionOwner, productionFastRoleRoutes, fastRoleLiveRoutes, f
 import { FastRoleRequests, fastInteractionRoutes, polishWordsOf, regenerationRegionOf } from '../../src/service/fast-role/fast-role-suggestions.js';
 import { EDITORIAL_POLISH_PROMPT_CONTRACT, buildEditorialPolishMessage } from '../../src/service/fast-role/polish-contract.js';
 import { CONFLICT_REGENERATE_PROMPT_CONTRACT, buildConflictRegenerateMessage } from '../../src/service/fast-role/conflict-regenerate-contract.js';
-import { ORDINARY_PRODUCTION_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
+import { modelServiceChannels, ORDINARY_PRODUCTION_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
 import { modelRequestNotSent, OPENCODE_GO_ROUTE_PROFILE } from '../../src/service/provider/deepseek-adapter.js';
 import { proxyAwareFetch } from '../../src/service/provider/proxy-setting.js';
 import { OPENCODE_GO_MODEL } from '../../src/service/provider/egress-gate.js';
@@ -38,6 +48,13 @@ import {
   typoBlock,
   type Sample1Book,
 } from '../support/fast-role.js';
+
+// The main process's own handlers, registered by the application itself; only Electron is absent (as document-import-bridge.test.ts).
+const handlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => Promise<unknown>>());
+vi.mock('electron', () => ({
+  app: {}, BrowserWindow: {}, dialog: {}, Menu: {}, Notification: {}, session: {}, shell: {}, nativeTheme: { on() {}, removeListener() {} },
+  ipcMain: { handle: (channel: string, handler: (...args: unknown[]) => Promise<unknown>) => handlers.set(channel, handler), on() {}, removeListener() {}, removeHandler: (channel: string) => handlers.delete(channel) },
+}));
 
 // One explicit model-request capability per test application.
 // Registered first: the stack-ordered final hook runs after existing consumer teardown.
@@ -396,7 +413,7 @@ it('runs polish, conflict regeneration and a scoped edit on the Pro model when n
 });
 
 
-it('falls back from a remembered per-Task model its channel can no longer send to the role default, with the notice (#1582)', async () => {
+it('refuses a remembered per-Task model its channel can no longer send, keeps the role out of its place, and starts once it is cleared (#1582, #1887)', async () => {
   const go = store.saveModelServiceConnection('记住的选择', null, 'ready', 'opencode-go');
   // The account catalogue lists the /responses model, so only #1582 rules it out.
   store.cacheModelServiceModels(go, [{ modelId: 'deepseek-v4.1-flash', modelLabel: 'DeepSeek V4.1 Flash' }, { modelId: 'gpt-5.6-luna', modelLabel: 'GPT 5.6 Luna' }]);
@@ -414,12 +431,80 @@ it('falls back from a remembered per-Task model its channel can no longer send t
       () => frozen.credentialReference, secretResolver));
   });
   try {
-    const started = fast.scopedEdit(book.bookId, { ...scopedEditJourneyInput(store, book, store.inspectAiEditLocks(book).digest), clientCommandId: randomUUID(),
-      executionConfig: { modelConnectionId: go.connectionId, modelId: 'gpt-5.6-luna' }, rememberedChoice: true });
-    expect(JSON.stringify(started)).toContain('上次选择的模型已不可用，本次已使用角色默认模型。');
+    const ask = (more: object) => fast.scopedEdit(book.bookId, { ...scopedEditJourneyInput(store, book, store.inspectAiEditLocks(book).digest), clientCommandId: randomUUID(), ...more });
+    expect(() => ask({ executionConfig: { modelConnectionId: go.connectionId, modelId: 'gpt-5.6-luna' }, rememberedChoice: true }))
+      .toThrow(expect.objectContaining({ code: 'MODEL_ROUTE_NOT_SERVED', message: MODEL_ROUTE_NOT_SERVED_REASON }) as Error);
+    expect(() => ask({ executionConfig: { modelConnectionId: go.connectionId, modelId: 'a-model-the-list-dropped' }, rememberedChoice: true }))
+      .toThrow(expect.objectContaining({ code: 'MODEL_CHOICE_NOT_LISTED', message: expect.stringContaining('没有改用其他模型') as string }) as Error);
+    await fast.settled();
+    expect(calls).toEqual([]);
+    const started = ask({ executionConfig: {}, rememberedChoice: false });
     await fast.settled();
     expect(fast.inspectScopedEdit(book.bookId, started.requestId).state).toBe('applied');
     expect(calls.map((call) => JSON.parse(call.body).model)).toEqual([main.model]);
+  } finally { owner.dispose(); await fast.settled(); }
+});
+
+
+it('names a lost Flash model for 润色 and regeneration, leaves the draft and the manuscript as they were, and answers once it is usable again (#1887)', async () => {
+  store.saveModelServiceConnection('合成 Pro', null, 'ready', 'opencode-go');
+  const flash = store.saveModelServiceConnection('合成 Flash', null, 'ready', 'deepseek-open-platform');
+  store.selectFastRoleModel('deepseek-open-platform', flash.binding.modelId);
+  const calls: StubCall[] = [], configured = () => store.getConfiguredModelRoleBinding('foreground-flash');
+  const policy = () => resolveSourceCheckoutLaunchPolicySync(roots.codeRoot, 'ordinary-production', store.getConfiguredModelRoleBinding('main-editorial'), configured());
+  store.baselineAnalysisLedger.bindLaunch({ operationalScope: 'ordinary-production', policy: policy(), live: null });
+  // The service's own composition: the route, its reference and the roles are read again for every question.
+  const owner = new FastRoleExecutionOwner({ requestGovernor, fixture: null, modelRoles: () => store.getModelRoles(), live: productionFastRoleRoutes(
+    { scope: 'ordinary-production', nativeFetch: stubTransport(calls, () => AUTHORED_POLISH_ANSWER) }, policy, () => configured()?.credentialReference ?? null, { resolve: async () => 'synthetic-lost-flash' }) });
+  const fast = new FastRoleRequests(owner, store);
+  try {
+    const { markId } = constructSample1Conflict(store, book), conflict = conflictOf(store, book, markId);
+    const regenerate = () => fast.regenerate({ manuscriptId: book.manuscriptId, branchId: book.branchId, markId, basisDigest: conflict.basisDigest, unitIndex: conflictUnitIndex(conflict) });
+    const polish = () => fast.polish(book.bookId, { selection: polishSelectionOf(store, book) });
+    store.setModelServiceCredentialState(flash.credentialReference, 'missing');
+    const reason = `已选的模型「${flash.binding.modelLabel}」现在不能使用：它的渠道没有可用的密钥。没有发送，也没有改用其他模型；请在「设置 › 模型服务」里处理这个渠道，或重新选择模型。`;
+    expect(fastInteractionRoutes(owner, book.bookId)).toMatchObject({ editorialPolish: { available: false, reason }, conflictRegenerate: { available: false, reason } });
+    for (const ask of [polish, regenerate]) expect(ask).toThrow(expect.objectContaining({ code: 'FAST_ROLE_ROUTE_UNAVAILABLE', message: reason }) as Error);
+    // A finding's follow-up stays with the connection that raised it, so today's roles say nothing about it.
+    expect(owner.refusal('review-finding-dialogue')).not.toContain('已选的模型');
+    await fast.settled();
+    expect(calls).toEqual([]);
+    expect(conflictOf(store, book, markId)).toEqual(conflict);
+    store.setModelServiceCredentialState(flash.credentialReference, 'ready');
+    const answered = await settled(fast, polish().taskId);
+    expect(answered.kind === 'editorial-polish' && answered.polish.state).toBe('suggested');
+    expect(calls.map((call) => JSON.parse(call.body).model)).toEqual([flash.binding.modelId]);
+    // None chosen is the other case, and still reads as one.
+    store.clearFlashModel(); store.setModelServiceCredentialState(store.getModelServiceRouteConnection('opencode-go')!.credentialReference, 'ready');
+    expect(owner.refusal('editorial-polish')).toBeNull();
+  } finally { owner.dispose(); await fast.settled(); }
+});
+
+
+it('sends a lighter task nowhere while its chosen Flash model is unusable, and to 前台 Pro only when none is chosen or it is named (#1887)', async () => {
+  const main = store.saveModelServiceConnection('合成 Pro', null, 'ready', 'opencode-go'), flash = store.saveModelServiceConnection('合成 Flash', null, 'ready', 'deepseek-open-platform');
+  store.selectFastRoleModel('deepseek-open-platform', flash.binding.modelId);
+  const calls: StubCall[] = [], runtime = { scope: 'ordinary-production' as const, nativeFetch: stubTransport(calls, () => SCOPED_EDIT_AUTHORED_ANSWER) };
+  const secretResolver = { resolve: async () => 'synthetic-flash-placeholder' };
+  const policy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot, 'ordinary-production', store.getConfiguredModelRoleBinding('main-editorial'), store.getConfiguredModelRoleBinding('foreground-flash'));
+  store.baselineAnalysisLedger.bindLaunch({ operationalScope: 'ordinary-production', policy,
+    live: { ...ORDINARY_PRODUCTION_ALLOWED_BINDINGS[0], credentialReference: main.credentialReference, scope: 'ordinary-production', runBudgetCeiling: 'unset' } });
+  const owner = new FastRoleExecutionOwner({ requestGovernor, fixture: null, live: productionFastRoleRoutes(runtime, () => policy, () => flash.credentialReference, secretResolver) });
+  const fast = new FastRoleRequests(owner, store, () => new Date(), frozen => {
+    if (frozen === null) throw new Error('missing scoped binding');
+    return owner.fork(productionFastRoleRoutes(runtime, () => resolveSourceCheckoutLaunchPolicySync(roots.codeRoot, 'ordinary-production', null, frozen), () => frozen.credentialReference, secretResolver));
+  });
+  const edit = (more: object = {}) => fast.scopedEdit(book.bookId, { ...scopedEditJourneyInput(store, book, store.inspectAiEditLocks(book).digest), clientCommandId: randomUUID(), ...more });
+  try {
+    store.setModelServiceCredentialState(flash.credentialReference, 'needs-attention');
+    expect(() => edit()).toThrow(expect.objectContaining({ code: 'MODEL_CONNECTION_NEEDS_ATTENTION', message: expect.stringContaining('没有改用其他模型') as string }) as Error);
+    await fast.settled();
+    expect(calls).toEqual([]);
+    // The editor may still name the other connection for this one task.
+    const named = edit({ executionConfig: { modelConnectionId: main.connectionId } });
+    await fast.settled();
+    expect(fast.inspectScopedEdit(book.bookId, named.requestId).state).toBe('applied');
+    expect(calls.map((call) => JSON.parse(call.body).model)).toEqual([main.binding.modelId]);
   } finally { owner.dispose(); await fast.settled(); }
 });
 
@@ -487,4 +572,168 @@ it('freezes separate scoped launch bindings and replays a command after role set
     expect(store.getEditorialMarkCard(book.manuscriptId, book.branchId, first.markIds[0]!).source.modelLabel).toContain('scoped-choice-one@high');
     expect(store.getEditorialMarkCard(second.manuscriptId, second.branchId, other.markIds[0]!).source.modelLabel).toContain('scoped-choice-two@low');
   } finally { owner.dispose(); await fast.settled(); }
+});
+
+
+/** The 局部修改 composer over the real main-process handler, request decoder, requests and store; only Electron and the transport are stubs. */
+async function composerOverStore() {
+  const binding = ORDINARY_PRODUCTION_ALLOWED_BINDINGS[0];
+  const connection = store.saveModelServiceConnection('合成局部修改连接', null, 'ready', binding.route);
+  seedModelEfforts(store, binding.route, { 'seen-default': ['high'], 'later-default': ['low'], 'own-choice': ['low'] });
+  store.selectFastRoleModel(binding.route, 'seen-default', 'high');
+  const policy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot, 'ordinary-production', { ...binding, credentialReference: connection.credentialReference }, store.getConfiguredModelRoleBinding('foreground-flash'));
+  store.baselineAnalysisLedger.bindLaunch({ operationalScope: 'ordinary-production', policy,
+    live: { ...binding, credentialReference: connection.credentialReference, scope: 'ordinary-production', runBudgetCeiling: 'unset' } });
+  const calls: StubCall[] = [], runtime = { scope: 'ordinary-production' as const, nativeFetch: stubTransport(calls, () => SCOPED_EDIT_AUTHORED_ANSWER) };
+  const secretResolver = { resolve: async () => 'synthetic-composer-placeholder' };
+  const owner = new FastRoleExecutionOwner({ requestGovernor, fixture: null, live: productionFastRoleRoutes(runtime, () => policy, () => connection.credentialReference, secretResolver) });
+  const fast = new FastRoleRequests(owner, store, () => new Date(), (frozen) => owner.fork(productionFastRoleRoutes(runtime,
+    () => resolveSourceCheckoutLaunchPolicySync(roots.codeRoot, 'ordinary-production', null, frozen!), () => frozen!.credentialReference, secretResolver, undefined, undefined, () => frozen!.reasoningEffort)));
+  const journey = scopedEditJourneyInput(store, book, store.inspectAiEditLocks(book).digest), pin = journey.scope.mode === 'selected-only' ? journey.scope.span[0]! : null!;
+  const asked: StartScopedAiEditInput[] = [], received: StartScopedAiEditInput[] = [], statuses: string[] = [], control = { remembered: {} as RuntimeExecutionConfig, unreadable: false, preferences: 'readable' as 'readable' | 'failing' | 'damaged', lost: 0, change: () => undefined as void };
+  const frame = {}, window = { isDestroyed: () => false, webContents: { id: 1, mainFrame: frame } }, event = { sender: { id: 1 }, senderFrame: frame };
+  const owned = { window, bookId: book.bookId, route: { kind: 'book', bookId: book.bookId, manuscriptId: book.manuscriptId, branchId: book.branchId, destination: 'manuscript' }, routeGeneration: 1, routeRequestSequence: 1,
+    manuscriptCapabilities: new Map([[`${book.manuscriptId}:${book.branchId}`, { bookId: book.bookId, routeGeneration: 1 }]]) };
+  const call = async (op: string, input: unknown) => {
+    const request = decodeRequest(Buffer.from(JSON.stringify({ id: randomUUID(), op, input })));
+    const { bookId, ...decoded } = request.input as StartScopedAiEditInput & { bookId: string };
+    received.push(decoded);
+    // As the service client hands a refused frame on: its code and its words.
+    try { return fast.scopedEdit(bookId, decoded); } catch (error) { throw new ServiceCallError((error as { code: string }).code, (error as Error).message); }
+  };
+  let kept: PreferenceValues = preferenceDefaults();
+  const unused = () => { throw new Error('Unexpected application effect'); };
+  const unregister = registerRendererHandlers(...[{ call }, () => owned, () => true, unused, unused, (effect: () => Promise<unknown>) => effect(), {}, unused, unused, unused, unused, unused, unused, unused, unused, {}, {}, () => false,
+    () => undefined, unused, () => undefined, unused, () => false, { read: () => ({ values: kept }), save: ({ key, value }: { key: string; value: unknown }) => { kept = { ...kept, [key]: value }; } }, () => [], () => [], false] as unknown as Parameters<typeof registerRendererHandlers>);
+  const settings = async () => {
+    if (control.unreadable) throw new Error('unreadable');
+    const connections = store.getModelServiceConnections();
+    return modelServiceSettingsProjection({ proxy: { mode: 'direct' }, connection: null, connections, modelRoles: store.getModelRoles(), launchPolicy: policy,
+      channels: modelServiceChannels((route) => store.getModelServiceModels(route)) }, connections, store.getSearchBackendSettings(), true, 'win32');
+  };
+  const host = { api: { getModelServiceSettings: settings, inspectAiEditLocks: async () => store.inspectAiEditLocks(book), inspectScopedAiEdit: async ({ requestId }: { requestId: string }) => fast.inspectScopedEdit(book.bookId, requestId),
+    startScopedAiEdit: async (input: StartScopedAiEditInput) => {
+      asked.push(input); control.change();
+      const answered = await handlers.get(IPC_CHANNELS.startScopedAiEdit)!(event, input) as RendererCallResult<ScopedAiEditProjection>;
+      if (!answered.ok) throw Object.assign(new Error(answered.error.message), { code: answered.error.code });
+      const answer = answered.result;
+      if (control.lost-- > 0) throw Object.assign(new Error('合成：回应没有收到。'), { code: 'SERVICE_RESPONSE_LOST' });
+      return answer;
+    } },
+    preferences: async () => {
+      if (control.preferences === 'failing') throw new Error('unreadable');
+      return control.preferences === 'damaged' ? { values: preferenceDefaults(), notice: '合成：偏好文件有一部分不能读取。' }
+        : { values: { ...preferenceDefaults(), 'model.dispatchChoices': { 'scoped-ai-edit': control.remembered } }, notice: null };
+    },
+    flush: async () => undefined, current: () => ({ manuscriptId: book.manuscriptId, branchId: book.branchId, revisionId: journey.baseRevisionId, journalSequence: journey.expectedJournalSequence, aiLocksDigest: journey.expectedLocksDigest }),
+    refresh: async () => undefined, setStatus: (text: string) => { statuses.push(text); }, errorMessage: (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback };
+  const open = async () => {
+    const mount = document.createElement('div');
+    const { element } = openScopedAiEditComposer(host as never, { selection: { manuscriptId: book.manuscriptId, branchId: book.branchId, windowStartBlockId: pin.blockId, baseRevisionId: journey.baseRevisionId, expectedJournalSequence: journey.expectedJournalSequence,
+      blockId: pin.blockId, baseBlockDigest: pin.blockDigest, fromGrapheme: pin.fromGrapheme, toGrapheme: pin.toGrapheme, selectedText: '所选', span: [pin] } as never, quote: '所选', sectionHeadingBlockId: null, mount });
+    const find = <Node extends HTMLElement>(selector: string) => element.querySelector<Node>(selector)!;
+    const shows = (words: string) => vi.waitFor(() => expect(find('.dispatch-chooser summary').textContent).toContain(words));
+    const words = find<HTMLTextAreaElement>('[data-scoped-ai-edit="instruction"]'), submit = find<HTMLButtonElement>('[data-scoped-ai-edit="submit"]');
+    words.value = journey.instruction;
+    return { find, shows, words, send: async () => { const before = statuses.length; element.dispatchEvent({ type: 'submit', preventDefault: () => undefined } as never); await vi.waitFor(() => expect(submit.disabled && mount.contains(element)).toBe(false)); await vi.waitFor(() => expect(statuses.length).toBeGreaterThan(before)); } };
+  };
+  return { binding, connection, control, calls, asked, received, statuses, open, remembers: () => kept['model.dispatchChoices']['scoped-ai-edit'], models: () => calls.map((call) => JSON.parse(call.body).model as string), done: async () => { await fast.settled(); }, dispose: async () => { unregister(); handlers.clear(); owner.dispose(); await fast.settled(); } };
+}
+
+describe('the default model the 局部修改 composer shows (#1887)', () => {
+  let restore: () => void;
+  beforeEach(() => { restore = installMiniDom(); vi.stubGlobal('window', { setTimeout, clearTimeout }); });
+  afterEach(() => { vi.unstubAllGlobals(); restore(); });
+
+  it('is the only one sent to: changed before the send it sends nothing, keeps the words, and is shown and used once read again', async () => {
+    const made = await composerOverStore();
+    try {
+      const form = await made.open(); await form.shows('seen-default');
+      made.control.change = () => { store.selectFastRoleModel(made.binding.route, 'later-default', 'low'); made.control.change = () => undefined; };
+      await form.send();
+      expect(made.statuses.at(-1)).toContain('设置里的默认模型有了变化，这次没有修改，也没有发送');
+      expect([made.calls, form.words.value.length > 0]).toEqual([[], true]);
+      await form.shows('later-default');
+      await form.send(); await made.done();
+      expect(made.models()).toEqual(['later-default']);
+      // The default is compared, never turned into the editor's own choice.
+      expect(made.asked.map((input) => [input.executionConfig, input.rememberedChoice])).toEqual([[{}, false], [{}, false]]);
+      expect(made.asked[0]!.clientCommandId).not.toBe(made.asked[1]!.clientCommandId);
+      expect(made.remembers()).toEqual({});
+      // What the service decoded is exactly what the composer showed each time: the main process hands it on unchanged.
+      const named = (modelId: string, reasoningEffort: string) => ({ modelConnectionId: made.connection.connectionId, modelId, reasoningEffort });
+      expect(made.received.map((input) => input.shownDefault)).toEqual([named('seen-default', 'high'), named('later-default', 'low')]);
+      expect(made.received).toEqual(made.asked);
+    } finally { await made.dispose(); }
+  });
+
+  it('is sent to when it did not change', async () => {
+    const made = await composerOverStore();
+    try {
+      const form = await made.open(); await form.shows('seen-default'); await form.send(); await made.done();
+      expect(made.models()).toEqual(['seen-default']);
+    } finally { await made.dispose(); }
+  });
+
+  it('does not hold a remembered choice to the default', async () => {
+    const made = await composerOverStore();
+    try {
+      made.control.remembered = { modelConnectionId: made.connection.connectionId, modelId: 'own-choice', reasoningEffort: 'low' };
+      const form = await made.open(); await form.shows('own-choice');
+      store.selectFastRoleModel(made.binding.route, 'later-default', 'low');
+      await form.send(); await made.done();
+      expect([made.models(), made.received[0]!.shownDefault, made.remembers()]).toEqual([['own-choice'], undefined, made.control.remembered]);
+    } finally { await made.dispose(); }
+  });
+
+  it('answers the same command again after a lost reply, whatever the default is by then, and sends once', async () => {
+    const made = await composerOverStore();
+    try {
+      const form = await made.open(); await form.shows('seen-default');
+      made.control.lost = 1; await form.send(); await made.done();
+      store.selectFastRoleModel(made.binding.route, 'later-default', 'low');
+      await form.send(); await made.done();
+      expect([made.models(), made.asked[0]!.clientCommandId === made.asked[1]!.clientCommandId]).toEqual([['seen-default'], true]);
+    } finally { await made.dispose(); }
+  });
+
+  it.each([['failing', '重新读取'], ['failing', '恢复默认'], ['damaged', '重新读取'], ['damaged', '恢复默认']] as const)('takes a last choice it cannot read again (%s) for unknown, not for none, and sends after %s', async (preferences, recover) => {
+    const made = await composerOverStore();
+    try {
+      const form = await made.open(); await form.shows('seen-default');
+      store.selectFastRoleModel(made.binding.route, 'later-default', 'low'); made.control.preferences = preferences;
+      await form.send(); await form.shows('请重新选择'); await form.send();
+      expect([made.calls, made.asked.length, made.statuses.at(-1)]).toEqual([[], 1, expect.stringContaining('没有读到上次为这类任务选的模型')]);
+      expect(form.words.value.length).toBeGreaterThan(0);
+      if (recover === '重新读取') { made.control.preferences = 'readable'; form.find('[data-dispatch-reread]').click(); } else form.find('.dispatch-chooser-panel button').click();
+      await form.shows('later-default'); await form.send(); await made.done();
+      expect(made.models()).toEqual(['later-default']);
+    } finally { await made.dispose(); }
+  });
+
+  it('keeps a default the editor chose here, although the last choice cannot be read when it is read again', async () => {
+    const made = await composerOverStore();
+    try {
+      made.control.remembered = { modelConnectionId: made.connection.connectionId, modelId: 'own-choice', reasoningEffort: 'low' };
+      const form = await made.open(); await form.shows('own-choice');
+      form.find('.dispatch-chooser-panel button').click(); await form.shows('seen-default');
+      store.selectFastRoleModel(made.binding.route, 'later-default', 'low'); made.control.preferences = 'failing';
+      await form.send(); expect(made.calls).toEqual([]);
+      await form.shows('later-default'); await form.send(); await made.done();
+      expect([made.models(), made.remembers()]).toEqual([['later-default'], {}]);
+    } finally { await made.dispose(); }
+  });
+
+  it('sends nothing while the changed default cannot be read again, and goes on after 重新读取', async () => {
+    const made = await composerOverStore();
+    try {
+      const form = await made.open(); await form.shows('seen-default');
+      store.selectFastRoleModel(made.binding.route, 'later-default', 'low'); made.control.unreadable = true;
+      await form.send(); await form.shows('没有读到'); await form.send();
+      expect([made.calls, made.asked.length, made.statuses.at(-1)]).toEqual([[], 1, expect.stringContaining('没有读到模型设置')]);
+      made.control.unreadable = false; form.find('[data-dispatch-reread]').click(); await form.shows('later-default');
+      await form.send(); await made.done();
+      expect(made.models()).toEqual(['later-default']);
+    } finally { await made.dispose(); }
+  });
 });

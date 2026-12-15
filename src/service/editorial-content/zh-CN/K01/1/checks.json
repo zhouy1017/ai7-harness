@@ -1,0 +1,11 @@
+{
+  "schema": "ai7.editorial-content.checks/1",
+  "cases": [
+    { "id": "same-speaker-kept", "rule": "VOICE-01", "kind": "negative", "register": "light", "speakers": ["老周"],
+      "paragraphs": ["老周说：“俺晓得哩。”", "天黑了，老周又说：“俺不去。”"],
+      "probe": { "paragraph": 1, "quote": "俺", "replacement": "我" }, "expect": { "action": "keep", "because": "same-speaker" } },
+    { "id": "narration-open", "rule": "VOICE-01", "kind": "positive", "register": "light", "speakers": ["老周"],
+      "paragraphs": ["老周说：“俺晓得哩。”", "桌上放着苹果、、梨和桃。"],
+      "probe": { "paragraph": 2, "quote": "、、", "replacement": "、" }, "expect": { "action": "preview", "because": "register-light" } }
+  ]
+}

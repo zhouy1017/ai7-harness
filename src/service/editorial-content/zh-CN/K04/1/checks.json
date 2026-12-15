@@ -1,0 +1,11 @@
+{
+  "schema": "ai7.editorial-content.checks/1",
+  "cases": [
+    { "id": "located-page", "rule": "FACT-01", "kind": "positive", "paragraphs": ["合成塔建于1950年。"], "quote": "合成塔建于1950年",
+      "pages": [{ "id": "p1", "text": "资料记载，合成塔建成于1950年。" }], "evidence": [{ "page": "p1", "passage": "合成塔建成于1950年", "stance": "supports" }], "expect": { "state": "supported" } },
+    { "id": "lead-only", "rule": "FACT-01", "kind": "negative", "paragraphs": ["合成塔建于1950年。"], "quote": "合成塔建于1950年",
+      "pages": [], "evidence": [{ "lead": "search-hit" }], "expect": { "state": "unresolved" } },
+    { "id": "page-not-kept", "rule": "FACT-01", "kind": "negative", "paragraphs": ["合成塔建于1950年。"], "quote": "合成塔建于1950年",
+      "pages": [], "evidence": [{ "page": "p1", "passage": "合成塔建成于1950年", "stance": "supports" }], "expect": { "state": "unresolved" } }
+  ]
+}

@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { lstat, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -14,6 +14,12 @@ import { pickerPoint, requireShort, ShortFailure } from './short-controller.mjs'
 const bounded = (operation, ms = 30_000) =>
   awaitWithinDeadline(operation, Date.now() + ms, { timeoutError: new ShortFailure('timeout') });
 
+const requiredClose = ['service-shutdown-answer', 'service-exited', 'service-stop-complete', 'stop-complete', 'will-quit'];
+// Report the failure before its consequences (a force can time out and then
+// reach app-exit). Neither request nor disconnect is a main-process receipt.
+const failedClose = ['close-risk-blocked', 'service-already-stopped', 'service-shutdown-failed',
+  'service-faulted', 'service-stop-timeout', 'service-force', 'app-exit'];
+
 // Use the same private Chromium pipe as the Journeys. Own the child directly:
 // browser disconnect alone proves neither its exit status nor service shutdown.
 // Only one CDP request is outstanding. No product lines or CDP errors are forwarded.
@@ -22,7 +28,7 @@ export function connectProduct(child) {
   const closeSteps = new Set();
   const ready = Promise.withResolvers();
   const stopped = Promise.withResolvers();
-  let ended = false, disconnected = false, request, id = 0, buffer = '';
+  let ended = false, disconnected = false, request, id = 0, buffer = '', targetId;
   const disconnect = () => {
     disconnected = true;
     ready.resolve(false);
@@ -53,30 +59,40 @@ export function connectProduct(child) {
       let message;
       try { message = JSON.parse(raw); } catch { disconnect(); return; }
       if (!request || message?.id !== id) continue;
-      if (message.error) request.reject(new ShortFailure('input'));
+      if (message.error || message.sessionId !== request.sessionId) request.reject(new ShortFailure('input'));
       else request.resolve(message.result);
     }
   });
   const command = async (method, params = {}, sessionId) => {
     requireShort(!disconnected && !request, 'disconnect');
-    request = Promise.withResolvers();
+    request = { ...Promise.withResolvers(), sessionId };
     try {
       input.write(JSON.stringify({ id: ++id, method, params, sessionId }) + '\0');
       return await bounded(request.promise);
     } finally { request = undefined; }
   };
 
+  const singlePage = async reason => {
+    const result = await command('Target.getTargets');
+    requireShort(Array.isArray(result?.targetInfos), reason);
+    const pages = result.targetInfos.filter(item => item.type === 'page');
+    requireShort(pages.length === 1 && typeof pages[0].targetId === 'string' && pages[0].targetId.trim(), reason);
+    return pages[0];
+  };
+  const canClose = () => targetId && !ended && !disconnected && child.exitCode == null &&
+    child.signalCode == null && closeSteps.size === 0;
+
   return {
     async ready(at = () => {}) {
       at('ready');
       requireShort(await bounded(ready.promise, 90_000), 'disconnect');
       at('singlePage');
-      const { targetInfos } = await command('Target.getTargets');
-      const pages = targetInfos.filter(item => item.type === 'page');
-      requireShort(pages.length === 1, 'launch');
+      requireShort(!targetId, 'launch');
+      const page = await singlePage('launch');
       at('attach');
-      const { sessionId } = await command('Target.attachToTarget', { targetId: pages[0].targetId, flatten: true });
+      const { sessionId } = await command('Target.attachToTarget', { targetId: page.targetId, flatten: true });
       requireShort(sessionId, 'launch');
+      targetId = page.targetId;
       const send = (method, params) => command(method, params, sessionId);
       return {
         send,
@@ -87,13 +103,32 @@ export function connectProduct(child) {
         },
       };
     },
-    async close() {
-      requireShort(!ended && !disconnected && closeSteps.size === 0, 'disconnect');
-      await command('Browser.close');
-      const { code, signal } = await bounded(stopped.promise);
-      requireShort(code === 0 && signal === null &&
-        ['service-shutdown-answer', 'service-exited', 'service-stop-complete', 'stop-complete', 'will-quit'].every(s => closeSteps.has(s)) &&
-        !['service-shutdown-failed', 'service-faulted', 'service-force', 'service-stop-timeout', 'app-exit'].some(s => closeSteps.has(s)), 'exit');
+    async close(at = () => {}) {
+      at('closeBefore');
+      requireShort(canClose(), 'disconnect');
+      const page = await singlePage('disconnect');
+      requireShort(canClose() && page.targetId === targetId && page.attached === true, 'disconnect');
+      at('closeCommand');
+      // Close the managed window through the root pipe, leaving Electron's
+      // normal window-close and service shutdown handlers in charge.
+      requireShort((await command('Target.closeTarget', { targetId }))?.success === true, 'exit');
+      at('processExit');
+      // Only the original child's close follows the draining of its stderr.
+      // An acknowledged CDP command or the end of the pipe cannot stand in.
+      let stoppedChild, failure;
+      try {
+        stoppedChild = await bounded(stopped.promise);
+      } finally {
+        failure = failedClose.find(step => closeSteps.has(step));
+        if (failure) at(failure);
+      }
+      requireShort(!failure && stoppedChild.code === 0 && stoppedChild.signal === null, 'exit');
+      for (const step of requiredClose) {
+        if (!closeSteps.has(step)) {
+          at(step);
+          throw new ShortFailure('exit');
+        }
+      }
     },
     async interrupt() {
       requireShort(!ended && !disconnected && child.kill('SIGKILL'), 'interrupt');
@@ -158,12 +193,23 @@ function entryPoint(bytes) {
   return matches.length === 1 ? matches[0][0] : 'pickerBeforeEntry';
 }
 
-// Keep the executable, environment, policy and budgets fixed.
+// The host runner checks out this guest directory and invokes exactly one short layer.
+// The Owner permits RemoteSigned only on this reviewed picker child, never on the hosted entry.
+export function guestPickerPolicy(root, args, script) {
+  if (root !== 'C:\\ai7\\harness' || args.length !== 2 || args[0] !== root + '\\e2e\\run-short.mjs' ||
+      !['short-edit', 'probe-interrupted', 'probe-recovery'].includes(args[1])) return [];
+  requireShort(createHash('sha256').update(script).digest('hex') ===
+    '6edbeaf97c54576710a97b862aa034c6496004062ae913911623eeb16f3b2697', 'picker');
+  return ['-ExecutionPolicy', 'RemoteSigned'];
+}
+
 export async function pickNative(execute, root, pid, env, at) {
   const script = join(root, 'e2e', 'short-picker.ps1');
+  let policy;
   try {
     requireShort(root === await realpath(fileURLToPath(new URL('..', import.meta.url))) &&
       (await lstat(script)).isFile() && await realpath(script) === script, 'picker');
+    policy = guestPickerPolicy(root, process.argv.slice(1), await readFile(script));
   } catch {
     at('pickerScript');
     throw new ShortFailure('picker');
@@ -176,7 +222,7 @@ export async function pickNative(execute, root, pid, env, at) {
     let started = false;
     try {
       const child = execute(join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-        ['-NoProfile', '-NonInteractive', '-File', script, String(pid), '选择要导入的稿件文件'],
+        ['-NoProfile', '-NonInteractive', ...policy, '-File', script, String(pid), '选择要导入的稿件文件'],
         { env, windowsHide: true, timeout: 30_000, maxBuffer: 1024, encoding: 'buffer' },
         (error, stdout, stderr) => {
           const point = !error ? null : pickerPoint({

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ServiceResponse } from '../shared/protocol.js';
-import { isMemoryLibraryOperation, MAX_PARTED_RESPONSE_BYTES, RESPONSE_PART_BYTES, RESPONSE_PART_OP, type ServiceResponsePart } from '../shared/protocol/response-parts.js';
+import { isMemoryLibraryOperation, isPartedOperation, MAX_PARTED_RESPONSE_BYTES, RESPONSE_PART_BYTES, RESPONSE_PART_OP, type ServiceResponsePart } from '../shared/protocol/response-parts.js';
 
 /**
  * The payloads sent for a serialized success that does not fit in one frame: a memory-library answer as its parts, each made
@@ -8,7 +8,7 @@ import { isMemoryLibraryOperation, MAX_PARTED_RESPONSE_BYTES, RESPONSE_PART_BYTE
  */
 export function* oversizedResponsePayloads(response: Extract<ServiceResponse, { ok: true }>, payload: Buffer): Generator<Buffer> {
   const library = isMemoryLibraryOperation(response.op);
-  if (!library || payload.length > MAX_PARTED_RESPONSE_BYTES) {
+  if (!isPartedOperation(response.op) || payload.length > MAX_PARTED_RESPONSE_BYTES) {
     yield Buffer.from(JSON.stringify({ id: response.id, ok: false, error: { code: 'RESPONSE_TOO_LARGE',
       // The operation has run by now, so this refusal must not read as a save that failed.
       message: library ? '偏好内容过多，暂时无法显示。如果刚才保存过内容，它已经保存，请不要重复提交。' : '服务响应超出安全范围。' } }), 'utf8');

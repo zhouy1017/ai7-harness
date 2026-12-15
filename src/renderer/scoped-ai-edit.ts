@@ -1,5 +1,5 @@
 import { createLaunchBarPresentation, syncLaunchModelSettings } from './components/launch-bar.js';
-import { createDispatchChooser } from './components/dispatch-chooser.js';
+import { createDispatchChooser, rememberedDispatchChoice, type DispatchChoiceReading } from './components/dispatch-chooser.js';
 import type { RuntimeExecutionConfig } from '../shared/runtime-execution-config.js';
 import type { PreferenceValues } from '../shared/preferences.js';
 import type { DialogueSelectionInput, ManuscriptWindowProjection, RendererApi, StartScopedAiEditInput } from '../shared/protocol.js';
@@ -68,7 +68,7 @@ type Tone = 'busy' | 'success' | 'error' | undefined;
 /** What the manuscript surface gives the composer and the lock calls. */
 export interface ScopedAiEditHost {
   readonly api: Pick<RendererApi, 'startScopedAiEdit' | 'inspectScopedAiEdit' | 'setAiEditLocks' | 'inspectAiEditLocks' | 'getModelServiceSettings'>;
-  preferences(): Promise<Pick<PreferenceValues, 'model.favourites' | 'model.dispatchChoices'>>;
+  preferences(): Promise<{ readonly values: Pick<PreferenceValues, 'model.favourites' | 'model.dispatchChoices'>; readonly notice: string | null }>;
   /** Write the editor's own pending typing first, so the base the request names is the text on screen. */
   flush(): Promise<void>;
   /** The window on screen now. */
@@ -227,17 +227,17 @@ export function openScopedAiEditComposer(host: ScopedAiEditHost, options: Scoped
   cancel.type = 'button';
   cancel.dataset['scopedAiEdit'] = 'cancel';
   let executionConfig: RuntimeExecutionConfig = {}; let rememberedChoice = false;
+  /** The editor pressed 恢复默认 here: that is their choice, whatever the preference file holds or whether it can be read. */
+  let defaultChosen = false;
   let clientCommandId = crypto.randomUUID();
   let sentInput: StartScopedAiEditInput | undefined;
   const resetCommand = (): void => { clientCommandId = crypto.randomUUID(); sentInput = undefined; };
-  const chooser = createDispatchChooser({ role: 'fast-interaction', changed(config) { executionConfig = config; rememberedChoice = false; resetCommand(); } });
-  const choiceReady = Promise.allSettled([host.api.getModelServiceSettings(), host.preferences()]).then(([settings, preferences]) => {
-    if (closed) return;
-    executionConfig = preferences.status === 'fulfilled' ? preferences.value['model.dispatchChoices']['scoped-ai-edit'] ?? {} : {};
-    rememberedChoice = Object.keys(executionConfig).length > 0;
-    if (settings.status === 'fulfilled') chooser.render(settings.value, preferences.status === 'fulfilled' ? preferences.value['model.favourites'] : {}, executionConfig);
-    else chooser.unavailable();
-  }).catch(() => chooser.unavailable()).finally(() => { const bar = actions.querySelector<HTMLElement>('.task-launch-bar'); if (!closed && bar !== null) syncLaunchModelSettings(bar); });
+  const chooser = createDispatchChooser({ role: 'fast-interaction', changed(config) { executionConfig = config; rememberedChoice = false; defaultChosen = Object.keys(config).length === 0; resetCommand(); } });
+  const readChoice = (load: () => Promise<DispatchChoiceReading>): Promise<void> => chooser.read(load, (config, remembered) => {
+    executionConfig = config; rememberedChoice = remembered; resetCommand();
+  });
+  const readSettings = () => rememberedDispatchChoice('scoped-ai-edit', () => host.api.getModelServiceSettings(), () => host.preferences());
+  let choiceReady = readChoice(readSettings).finally(() => { const bar = actions.querySelector<HTMLElement>('.task-launch-bar'); if (!closed && bar !== null) syncLaunchModelSettings(bar); });
   actions.append(createLaunchBarPresentation(chooser.element, submit, null, planStatement), cancel);
   form.append(actions);
   let closed = false;
@@ -286,12 +286,16 @@ export function openScopedAiEditComposer(host: ScopedAiEditHost, options: Scoped
         if (!controls.some(entry => entry.control === control)) controls.push({ control, disabled: control.disabled });
         control.disabled = true;
       }
+      // What the editor wrote stays in the form; nothing is asked of anyone until it is known who would receive it.
+      const unread = chooser.problem();
+      if (unread !== null) throw new Error(unread);
       if (sentInput === undefined) {
         await host.flush();
         const window = host.current();
         sentInput = {
           manuscriptId: window.manuscriptId, branchId: window.branchId, baseRevisionId: window.revisionId, expectedJournalSequence: window.journalSequence,
           expectedLocksDigest: await locksDigest(host), instruction: words, scope: chosen(), clientCommandId, executionConfig, rememberedChoice,
+          ...(Object.keys(executionConfig).length === 0 ? { shownDefault: chooser.shownDefault() } : {}),
         };
       }
       host.setStatus(SCOPED_AI_EDIT_WORDS.requesting, 'busy');
@@ -302,6 +306,9 @@ export function openScopedAiEditComposer(host: ScopedAiEditHost, options: Scoped
       host.setStatus(host.errorMessage(error, SCOPED_AI_EDIT_WORDS.failed), 'error');
       submit.disabled = cancel.disabled = instruction.disabled = polish.disabled = false;
       for (const { control, disabled } of controls) control.disabled = disabled;
+      // Nothing was sent and the words stay. All of it is read again, so the next press names what is then on screen: a default the editor
+      // chose here stays chosen, and a last choice that cannot be read now is unknown, never taken for none.
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'SCOPED_EDIT_DEFAULT_CHANGED') choiceReady = readChoice(async () => { const reading = await readSettings(); return defaultChosen ? { ...reading, selection: {} } : reading; });
       return;
     }
     const launchNotice = settled.launchNotice;

@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { createRequire, isBuiltin } from 'node:module';
 import { isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { SIDEBAR } from './controller.mjs';
+import { SIDEBAR, sidebarNavigate } from './controller.mjs';
 import { setDeveloperMode } from './ordinary-pages.mjs';
 
 /** Load the same fixture used by the native source-row Journey. */
@@ -36,11 +36,11 @@ export async function checkRetainedFindingSources(io, dataRoot, codeRoot, runRoo
   for (const developer of [false, true]) {
     const mode = developer ? 'developer' : 'ordinary';
     await setDeveloperMode(renderer, waitFor, developer, `retained-source-${mode}`, press);
-    await press(renderer, SIDEBAR.destination('library'), `retained-source-${mode}-library`);
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), `retained-source-${mode}-library`);
     await waitFor(renderer, `document.querySelector('button[data-book-id=${JSON.stringify(fixture.bookId)}]')`, `retained-source-${mode}-book-ready`);
     await press(renderer, `button[data-book-id=${JSON.stringify(fixture.bookId)}]`, `retained-source-${mode}-book`);
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(fixture.bookId)}]')`, `retained-source-${mode}-editor`);
-    await press(renderer, SIDEBAR.section('review'), `retained-source-${mode}-review`);
+    await sidebarNavigate(renderer, SIDEBAR.section('review'), `retained-source-${mode}-review`);
     await waitFor(renderer, `document.querySelector(${JSON.stringify(card)})?.querySelectorAll('.finding-evidence-source').length===3`, `retained-source-${mode}-rows`);
     await assertRenderer(renderer, `document.querySelector(${JSON.stringify(card)}).closest('.fact-lens')===null`, `retained-source-${mode}-standalone`);
     await assertRenderer(renderer, `window.ai7.inspectFactualVerification(${JSON.stringify({ bookId: fixture.bookId, reviewRunId: fixture.reviewRunId,

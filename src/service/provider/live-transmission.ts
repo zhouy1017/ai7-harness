@@ -3,6 +3,7 @@ import type { DevelopmentValidationIntent } from '../../shared/protocol.js';
 import { dialogueSseEvents, familyStreamEvents, isProviderAccountLimit, parseProviderResponse, type DeepSeekTransportResponse, type DialogueStreamEvent, type ProviderRouteProfile } from './deepseek-adapter.js';
 import { observedRecordingEffort, recordingSendObserver, type RecordingSendResult } from './recording-send-observer.js';
 import { modelProfileFor } from './model-profile.js';
+import { NATIVE_WEB_MARKS } from './native-web.js';
 import {
   NO_INCURRED_USAGE,
   ProviderResultCache,
@@ -289,20 +290,41 @@ function evidenceStep(step: string): string {
   return step.replace(/^[^/]+\/(?=(?:unit-\d+|reduction|sampling-\d+-unit-\d+|reflection)(?:\/|$))/u, '').replace(/\/turn-\d+$/u, '');
 }
 
-/** A retry counter is bookkeeping; a follow-up consuming actual tool results is another model-dependent stage. */
+type WireTurn = { readonly role?: string; readonly type?: string; readonly content?: unknown; readonly parts?: unknown };
+
+function wireText(turn: WireTurn): string {
+  const content = turn.parts ?? turn.content;
+  return typeof content === 'string' ? content : Array.isArray(content) ? content.map((part) => typeof part?.text === 'string' ? part.text : '').join('') : '';
+}
+
+/** One 断言核查 asks under its unit and assertion, which its frozen metadata names; a second round carries the first one's answer. */
+function claimStep(users: readonly string[]): string {
+  const named = /^\{"assertionClass":.*?"assertionOrdinal":(\d+),.*?"sourceUnitOrdinal":(\d+)/su.exec(users[0] ?? '');
+  return named === null ? '' : `claim-${named[2]}-${named[1]}${users.length > 1 ? `/round-${users.length}` : ''}`;
+}
+
+/** What one request does with the provider's own web tools beside its task: a step of its own, the one retry, or a paused turn continued. */
+function nativeWebStep(turns: readonly WireTurn[], words: string): string {
+  const paused = turns.slice(turns.findLastIndex((turn) => turn.role !== 'assistant' && turn.role !== 'model') + 1)
+    .reduce((count, turn) => { const content = turn.parts ?? turn.content; return count + (Array.isArray(content) ? content.length : 1); }, 0);
+  return [words.includes(NATIVE_WEB_MARKS.search) ? '/native-search' : words.includes(NATIVE_WEB_MARKS.read) ? '/native-read' : '',
+    words.includes(NATIVE_WEB_MARKS.retry) ? '/native-retry' : '', paused === 0 ? '' : `/continued-${paused}`].join('');
+}
+
+/** A retry counter is bookkeeping; a follow-up consuming actual tool results or web steps is another model-dependent stage. */
 function validationStep(step: string, body: string): string {
   const base = step.replace(/\/(?:turn|tool-turn)-\d+$/u, '');
   try {
-    const request = JSON.parse(body) as { messages?: unknown[]; input?: unknown[]; contents?: unknown[] };
-    const turns = request.messages ?? request.input ?? request.contents ?? [];
-    const tools = turns.reduce<number>((count, turn) => {
-      if (turn === null || typeof turn !== 'object') return count;
-      const message = turn as { role?: string; type?: string; content?: unknown; parts?: unknown };
+    const request = JSON.parse(body) as { messages?: WireTurn[]; input?: WireTurn[]; contents?: WireTurn[] };
+    const turns = (request.messages ?? request.input ?? request.contents ?? []).filter((turn) => turn !== null && typeof turn === 'object');
+    const tools = turns.reduce<number>((count, message) => {
       if (message.role === 'tool' || message.type === 'function_call_output') return count + 1;
       const parts = message.parts ?? message.content;
       return count + (Array.isArray(parts) ? parts.filter(part => part?.type === 'tool_result' || part?.functionResponse !== undefined).length : 0);
     }, 0);
-    return tools === 0 ? base : `${base}/tool-turn-${tools}`;
+    const users = turns.filter((turn) => turn.role === 'user').map(wireText).filter((text) => text !== '');
+    const named = `${base}${base.endsWith('/') ? claimStep(users) : ''}${nativeWebStep(turns, users.at(-1) ?? '')}`;
+    return tools === 0 ? named : `${named}/tool-turn-${tools}`;
   } catch { return base; }
 }
 
@@ -438,6 +460,8 @@ async function send(
     if (response.status < 200 || response.status >= 300) observe('refused', `HTTP_${response.status}`);
     else if (!kept) observe('refused', 'CAPTURE_NOT_DURABLE');
     else if (configuredModel === null) observe('protocol-error', 'UNRECOGNIZED_PROVIDER_MODEL');
+    // A turn the provider paused while its own tools run is whole: the next request continues it (ADR 0110 §5).
+    else if (identity.requestShape === 'anthropic-messages' && (body as { stop_reason?: unknown } | null)?.stop_reason === 'pause_turn') observe('answered', 'NATIVE_WEB_PAUSED');
     else {
       const answer = parseProviderResponse(response.status, body,
         { INVALID_CREDENTIAL_CODE: 'INVALID_CREDENTIAL', QUOTA_EXCEEDED_CODE: 'QUOTA_EXCEEDED', CONTEXT_WINDOW_EXCEEDED_CODE: 'CONTEXT_WINDOW_EXCEEDED' }, profile, configuredModel);

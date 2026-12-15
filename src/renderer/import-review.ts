@@ -805,12 +805,15 @@ export function createImportReview(options: ImportReviewOptions) {
   }
 
   async function presentImportCompletion(result: ImportCommitProjection, recoveryReturn: RecoveryReturnContext | undefined, follow: NavigationCheckpoint): Promise<void> {
-    const shown = follow.isCurrent();
-    if (shown) renderImported(result, recoveryReturn);
-    setStatus(result.completionLabel, 'success');
-    if (shown) return; // The visible completion still belongs to the existing paint acknowledgement.
+    if (follow.isCurrent()) {
+      renderImported(result, recoveryReturn);
+      setStatus(result.completionLabel, 'success');
+      return; // Acknowledge a visible completion only after paint.
+    }
+    // A skipped receipt still needs acknowledgement, but must not replace the next Book's status.
+    if (shellNavigation.bookId === null) setStatus(result.completionLabel, 'success');
     try { await rendererApi.acknowledgeImportCompletion({ commitId: result.commitId }); }
-    catch { setStatus('导入已由权威记录证明；完成提示将在下次启动时再次显示。', 'error'); }
+    catch { if (shellNavigation.bookId === null) setStatus('导入已完成，下次打开时会再次显示完成提示。', 'error'); }
   }
 
   async function finishImport(review: ReviewBeforeImportProjection, recoveryReturn?: RecoveryReturnContext, follow: NavigationCheckpoint = shellNavigation.route()): Promise<void> {

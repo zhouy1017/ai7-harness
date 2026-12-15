@@ -4,7 +4,7 @@ import { modelServiceChannels } from '../../src/service/launch-policy.js';
 import { CONFIGURED_ALTERNATE_ROUTE_MODELS, CONFIGURED_RECOMMENDED_MODELS, CONFIGURED_RUNTIME_MODEL_TABLE } from '../../src/shared/provider-configuration.generated.js';
 import { GENERATED_MODEL_PROFILES, GENERATED_ROUTE_DISPOSITIONS } from '../../src/service/provider/provider-profiles.generated.js';
 import {
-  MODEL_ROLE_IDS, MODEL_ROLE_KINDS_NOT_YET_LAUNCHED, MODEL_ROLE_OF_TASK_KIND, MODEL_ROUTE_NOT_SERVED_REASON, MODEL_SERVICE_CHANNELS, modelRoleIdOf, modelRoleOfTaskKind, modelServiceChannelOf,
+  MODEL_ROLE_IDS, MODEL_ROLE_KINDS_NOT_YET_LAUNCHED, MODEL_ROLE_OF_TASK_KIND, MODEL_ROUTE_NOT_SERVED_REASON, MODEL_SERVICE_CHANNELS, launchedModelRoleOf, modelRoleIdOf, modelRoleOfTaskKind, modelServiceChannelOf,
   modelServiceRouteRefusal, modelServiceRuntimeBinding, modelTierOf, type ModelServiceRouteId,
 } from '../../src/shared/protocol.js';
 
@@ -23,8 +23,16 @@ describe('the role of each task kind (ADR 0107 §1–§2)', () => {
       .toEqual(['underlying-flash', 'underlying-flash', 'underlying-pro', 'foreground-pro']);
   });
 
-  it('holds exactly the rows of ADR 0107 §1–§2 and the two kinds it does not name, kind by kind', () => {
-    expect(MODEL_ROLE_OF_TASK_KIND).toEqual({
+  it('holds exactly the registered rows, kind by kind', () => {
+    const { 'foreground-pro': pro, ...others } = Object.groupBy(Object.keys(MODEL_ROLE_OF_TASK_KIND), (kind) => MODEL_ROLE_OF_TASK_KIND[kind]!);
+    // §1 前台 Pro, named one by one (#1887): a kind in no row is refused, not sent there by default.
+    expect(pro!.sort()).toEqual([
+      ...['academic-integrity', 'cross-deliverable-consistency', 'factual-review', 'literary-expression', 'plot-consistency', 'publication-risk', 'read-through',
+        'run-synthesis', 'series-consistency', 'style-and-format', 'typos-and-usage'].map((category) => `editorial-review/${category}`),
+      'baseline-manuscript-analysis', 'custom-analysis/*', 'evaluation', 'evaluation-rewrite', 'factual-recheck', 'factual-review', 'readers-report', 'review-finding-dialogue', 'writing',
+      'chapter-read', 'cross-check', 'judgment-revise'].sort());
+    expect(Object.fromEntries(Object.values(others).flat().map((kind) => [kind, MODEL_ROLE_OF_TASK_KIND[kind!]]))).toEqual({
+      'explain-selection': 'foreground-flash',
       // §1 前台 Flash
       'editorial-dialogue': 'foreground-flash', 'global-agent-dialogue': 'foreground-flash', 'global-agent-scoped-dialogue': 'foreground-flash',
       'editorial-polish': 'foreground-flash', 'scoped-edit': 'foreground-flash', 'conflict-regenerate': 'foreground-flash',
@@ -36,9 +44,12 @@ describe('the role of each task kind (ADR 0107 §1–§2)', () => {
       // §1 底层 Pro, and the two background Pro kinds the ADR does not name (R5-F1 confirms or moves them)
       'learning-curation': 'underlying-pro', 'learning-synthesis': 'underlying-pro', 'material-index': 'underlying-pro', 'review-reduction': 'underlying-pro',
     });
-    // §1 前台 Pro: every other kind, prototype names included.
+    // A recorded kind without a row still reads as 前台 Pro, prototype names included; that reading never launches one.
     expect(['writing', 'factual-review', 'factual-recheck', 'baseline-manuscript-analysis', 'evaluation', 'editorial-review/run-synthesis', 'constructor', 'toString']
       .map(modelRoleOfTaskKind)).toEqual(Array(8).fill('foreground-pro'));
+    expect(['constructor', 'toString', 'nobody-registered-this', ...MODEL_ROLE_KINDS_NOT_YET_LAUNCHED].map(launchedModelRoleOf)).toEqual(Array(3 + MODEL_ROLE_KINDS_NOT_YET_LAUNCHED.size).fill(null));
+    expect(['editorial-review/read-through', 'editorial-polish', 'review-reduction', 'retrieval-rerank'].map(launchedModelRoleOf))
+      .toEqual(['foreground-pro', 'foreground-flash', 'underlying-pro', 'underlying-flash']);
     // The §2 kinds no rule runs yet are exactly the ones the launch policy does not name; scoped edit launches without a rule of its own.
     const ruled = new Set([...defaults.ordinary, ...defaults.developer].flatMap((rule) => rule.taskKinds).concat('scoped-edit'));
     expect(Object.keys(MODEL_ROLE_OF_TASK_KIND).filter((kind) => !ruled.has(kind)).sort()).toEqual([...MODEL_ROLE_KINDS_NOT_YET_LAUNCHED].sort());

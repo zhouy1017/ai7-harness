@@ -6,6 +6,7 @@ import { preinstalledEntries } from '../../standard-tables.js';
 import { HOUSE_RULE, LOCAL_RULE_IDS, LOCAL_RULE_IDS_V2, LOCAL_RULES, TABLE_RULE_IDS, type TableRuleId, type LocalRuleId, type LocalRuleIdV2 } from './rules.js';
 import { houseAnnotationDetail, type HouseWordListPin } from '../../../shared/protocol/house-word-list.js';
 
+import { createTextExclusions } from './exclusions.js';
 import { libraryDetail, type EntryEvidence, type LibraryHit } from './library-check.js';
 
 export interface LocalCandidate {
@@ -263,7 +264,7 @@ export async function checkLocalPlan(plan: AnyLocalCheckPlan, options: LocalChec
   const stack: Opener[] = [];
   const discardedClosers = new Map<string, number>();
   let gap = false;
-  let fence: { char: string; length: number } | null = null;
+  const technicalText = createTextExclusions();
   let previousList: ListRow | null = null;
   let previousPosition = 0;
   for (const block of plan.blocks) {
@@ -291,29 +292,7 @@ export async function checkLocalPlan(plan: AnyLocalCheckPlan, options: LocalChec
       const first = lowerBound(from); const last = lowerBound(to);
       mask.fill(1, boundaries[first] === from ? first : Math.max(0, first - 1), last);
     };
-    const fenceMark = /^(\s*)(`{3,}|~{3,})/u.exec(block.text);
-    if (fence !== null) {
-      exclude(0, mask.length);
-      if (fenceMark?.[2]?.[0] === fence.char && fenceMark[2].length >= fence.length && block.text.slice(fenceMark[0].length).trim() === '') fence = null;
-    } else if (fenceMark !== null) {
-      fence = { char: fenceMark[2]![0]!, length: fenceMark[2]!.length }; exclude(0, mask.length);
-    } else {
-      let offset = 0;
-      while (offset < block.text.length) {
-        const start = block.text.indexOf('`', offset);
-        if (start < 0) break;
-        let endStart = start;
-        while (block.text[endStart] === '`') endStart++;
-        const delimiter = block.text.slice(start, endStart);
-        let end = block.text.indexOf(delimiter, endStart);
-        while (end >= 0 && (block.text[end - 1] === '`' || block.text[end + delimiter.length] === '`')) end = block.text.indexOf(delimiter, end + 1);
-        offset = end < 0 ? block.text.length : end + delimiter.length;
-        exclusionByUtf16(start, offset);
-      }
-      for (const token of block.text.matchAll(/\S+/gu)) {
-        if (/^(?:https?:\/\/|www\.)/iu.test(token[0]) || /^[\x21-\x7e]+@[^@\s]+\.[^@\s]+$/u.test(token[0])) exclusionByUtf16(token.index, token.index + token[0].length);
-      }
-    }
+    for (const range of technicalText(block.text)) exclusionByUtf16(range.from, range.to);
     for (const range of plan.options.excludedRanges) if (range.blockId === block.blockId) exclude(range.from, range.to);
     const hasExclusion = mask.some((value) => value === 1);
     for (const id of LOCAL_RULE_IDS) {

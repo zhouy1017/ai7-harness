@@ -16,6 +16,7 @@ import {
   SHELL_AGENT_WORKSPACE_ROW,
   SHELL_BOOK_GROUPS,
   SHELL_DESTINATIONS,
+  SHELL_GLOBAL_GROUPS,
   SHELL_LABELS,
   SHELL_SETTINGS,
   shellRecentStateLine,
@@ -52,24 +53,29 @@ describe('the sidebar', () => {
       expect(contextHeading(state!, active, null)).toEqual({ title: '设置', position, book: false });
     }
   });
-  it('lists the seven global destinations in their fixed order, each with a fixed SVG symbol ID', () => {
-    expect(SHELL_DESTINATIONS.map((entry) => [entry.key, entry.label])).toEqual([
-      ['attention', '待我处理'], ['tasks', '任务'], ['library', '书库'], ['series', '书系'], ['knowledge', '知识库'], ['quality', '质量与学习'], ['global-agent', 'AI 助手'],
+  it('groups all global destinations above Settings', () => {
+    expect(SHELL_GLOBAL_GROUPS.map(({ label, destinations }) => [label, destinations.map((row) => row.label)])).toEqual([
+      ['书库与书系', ['书库', '书系']],
+      ['待我处理', ['待我处理', '任务']],
+      ['编辑经验与规范', ['知识库', '质量与学习', 'AI 助手']],
     ]);
     for (const entry of [...SHELL_DESTINATIONS, SHELL_SETTINGS]) {
       expect(entry.icon).toMatch(/^i-[a-z]+$/u);
     }
   });
 
-  it('groups the current Book as 工作 · 资料与记录 with every section once, 待办汇总 after 审阅 (#1521)', () => {
+  it('keeps the four Book groups and resolves legacy history to the same overview', () => {
     expect(SHELL_BOOK_GROUPS.map((group) => [group.label, group.sections.map((section) => section.label)])).toEqual([
-      ['工作', ['主稿件', '衍生稿件', '审阅', '待办汇总', '评估', '交付物']],
-      ['资料与记录', ['分析', '来源与证据', '工作概览']],
+      ['文稿', ['主稿件', '衍生稿件']],
+      ['审读与待办', ['审阅', '待办汇总']],
+      ['评估与交付', ['评估', '交付物']],
+      ['书本档案', ['分析', '来源与证据', '工作概览']],
     ]);
     // 历史与恢复 is no row; `history` stays a stored section, which reads as 工作概览 wherever it is named.
     expect(SHELL_BOOK_GROUPS.flatMap((group) => group.sections.map((section) => section.key)).sort())
       .toEqual(SHELL_BOOK_SECTIONS.filter((section) => section !== 'history').sort());
-    expect([shellSectionLabel('history'), shellSectionGroupLabel('history'), shellRecentStateLine('history')]).toEqual(['工作概览', '资料与记录', '上次在「工作概览」']);
+    expect([shellSectionLabel('history'), shellSectionGroupLabel('history'), shellRecentStateLine('history')]).toEqual(['工作概览', '书本档案', '上次在「工作概览」']);
+    expect(screenActive('book-overview', { bookId: 'a', title: '甲书', section: 'history' })).toEqual({ kind: 'section', section: 'overview' });
     const icons = SHELL_BOOK_GROUPS.flatMap((group) => group.sections.map((section) => section.icon));
     for (const icon of icons) expect(icon).toMatch(/^i-[a-z]+$/u);
     expect(new Set(icons).size).toBe(icons.length);
@@ -178,8 +184,8 @@ describe('what a screen marks as current', () => {
 
   it('heads a Book screen with the Book title and its group and section, and a global one with its destination', () => {
     const book = { bookId: 'a', title: '甲书' };
-    expect(contextHeading('editor', { kind: 'section', section: 'manuscript' }, book)).toEqual({ title: '甲书', position: '工作 · 主稿件', book: true });
-    expect(contextHeading('book-sources', { kind: 'section', section: 'sources' }, book)).toEqual({ title: '甲书', position: '资料与记录 · 来源与证据', book: true });
+    expect(contextHeading('editor', { kind: 'section', section: 'manuscript' }, book)).toEqual({ title: '甲书', position: '文稿 · 主稿件', book: true });
+    expect(contextHeading('book-sources', { kind: 'section', section: 'sources' }, book)).toEqual({ title: '甲书', position: '书本档案 · 来源与证据', book: true });
     expect(contextHeading('landing', { kind: 'destination', destination: 'library' }, null)).toEqual({ title: '书库', position: '', book: false });
     expect(contextHeading('data-storage', { kind: 'settings' }, book)).toEqual({ title: '设置', position: '本机 · 数据与存储', book: false });
     expect(contextHeading('diagnostics', { kind: 'settings' }, book)).toEqual({ title: '设置', position: '本机 · 诊断', book: false });

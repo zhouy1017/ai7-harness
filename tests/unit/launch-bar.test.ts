@@ -28,7 +28,7 @@ const material = (materialId: string) => ({ materialId, title: `资料${material
 function launchApi(operation: LedgerTaskLaunchOperation, options: { values?: Record<string, unknown>; page?: unknown; settings?: unknown; launch?: () => Promise<unknown> } = {}) {
   const launch = vi.fn(async (_input: unknown): Promise<unknown> => options.launch?.() ?? { taskIntentId: 'task', runRecordId: 'run' });
   const previewTaskLaunch = vi.fn(async (_input: { launch: { operation: string; input: { clientCommandId: string } } }) =>
-    ({ steps: [], scope: '', units: 0, reference: [], send: '', usage: '', adaptations: [] }));
+    ({ steps: [], scope: '', units: 0, reference: [], send: '', usage: '', startReceipt: 'a'.repeat(64), adaptations: [] }));
   const page = options.page ?? { bookId: 'book', materials: { items: [], more: 0 }, market: { series: [] } };
   const api = { [operation]: launch, previewTaskLaunch, inspectEvaluation: async () => page,
     getPreferences: async () => ({ version: 1, values: { ...preferenceDefaults(), ...options.values }, notice: null }),
@@ -44,7 +44,7 @@ function launchApi(operation: LedgerTaskLaunchOperation, options: { values?: Rec
 }
 
 async function mount(api: unknown, request: unknown) {
-  const callbacks = { errorMessage: (_error: unknown, fallback: string) => fallback, setStatus: vi.fn(), settle: async () => true, onRecorded: vi.fn(), openRun: vi.fn(), openSettings: vi.fn() };
+  const callbacks = { errorMessage: (_error: unknown, fallback: string) => fallback, errorCode: (error: unknown) => (error as { code?: string }).code ?? null, setStatus: vi.fn(), settle: async () => true, onRecorded: vi.fn(), openRun: vi.fn(), openSettings: vi.fn() };
   const bar = mountLaunchBar({ api: api as never, request: request as never, ...callbacks, interrupted: false });
   mounted.push(bar);
   document.body.append(...bar.body, ...bar.bar);
@@ -75,7 +75,7 @@ it.each([false, true])('shows the service estimate before launching, keeping tok
   try {
     const { api, launch } = launchApi('launchWritingTask');
     const sentence = '预计读 12 个部分，至少 13 次模型调用（重试时会更多）；按最近同类任务，约 6 分钟。';
-    const previewTaskLaunch = vi.fn(async () => ({ steps: [], scope: '', units: 12, reference: [], send: '', usage: '上限 50000 tokens', adaptations: [],
+    const previewTaskLaunch = vi.fn(async () => ({ steps: [], scope: '', units: 12, reference: [], send: '', usage: '上限 50000 tokens', startReceipt: 'a'.repeat(64), adaptations: [],
       estimate: { parts: 12, fewestRequests: 13, more: ['retry'], ceiling: true, durationMs: 360000, sentence } }));
     const { bar } = await mount({ ...api, previewTaskLaunch }, { bookId: 'book', operation: 'launchWritingTask', title: '写作', input: WRITING_REQUEST });
     await bar.openPlan();
@@ -90,7 +90,7 @@ it.each([false, true])('reads the scope and adaptation lines of the plan preview
   try {
     const { api } = launchApi('launchWritingTask');
     const scope = '《合成书》全书 · 8,289 字 · 8 个阅读范围', adaptation = '模型服务暂时出错时，同一个阅读范围安全地再试一次：允许';
-    const previewTaskLaunch = vi.fn(async () => ({ steps: ['逐章读取（重新读取 2 个阅读范围，沿用 6 个）'], scope, units: 8, reference: [], send: '', usage: '', adaptations: [adaptation] }));
+    const previewTaskLaunch = vi.fn(async () => ({ steps: ['逐章读取（重新读取 2 个阅读范围，沿用 6 个）'], scope, units: 8, reference: [], send: '', usage: '', startReceipt: 'a'.repeat(64), adaptations: [adaptation] }));
     const { bar } = await mount({ ...api, previewTaskLaunch }, { bookId: 'book', operation: 'launchWritingTask', title: '写作', input: WRITING_REQUEST });
     await bar.openPlan();
     const plan = miniDocument.querySelector('.task-launch-estimate')!.textContent;
@@ -120,7 +120,7 @@ it.each(OPERATIONS)('builds the %s input from the run options and the remembered
   await bar.start();
   expect(launch).toHaveBeenCalledOnce();
   expect(launch.mock.calls[0]![0]).toEqual({
-    ...inputFor(operation), executionConfig: remembered, rememberedChoice: true, startWhen: 'idle', clientCommandId: latest,
+    ...inputFor(operation), executionConfig: remembered, rememberedChoice: true, startWhen: 'idle', clientCommandId: latest, previewed: 'a'.repeat(64),
     planEdits: { removedSteps: [], disallowedAdaptations: ['safe-retry'], runBudgetCeiling: { kind: 'tokens', maxTotalTokens: 50_000 } },
   });
   // A custom analysis is read as a baseline-analysis Task; every other launch is read as its own kind.
@@ -129,6 +129,43 @@ it.each(OPERATIONS)('builds the %s input from the run options and the remembered
   expect(onRecorded).toHaveBeenCalledWith(planKind, 'book', 'task');
   expect(setStatus).toHaveBeenCalledWith('已开始任务', 'success');
   expect(openRun).toHaveBeenCalledWith('book', planKind, 'task', undefined);
+});
+
+it.each(OPERATIONS)('starts no %s from a plan that does not say who receives it, keeps what was chosen, and starts once the plan does', async operation => {
+  const { api, launch, previewTaskLaunch } = launchApi(operation), plan = { steps: [], scope: '', units: 0, reference: [], send: '发往合成服务', usage: '', adaptations: [] };
+  previewTaskLaunch.mockResolvedValueOnce(plan as never).mockRejectedValueOnce(new Error('unread'));
+  const { bar, onRecorded } = await mount(api, { operation, bookId: 'book', title: '任务', input: inputFor(operation) });
+  const text = () => miniDocument.querySelector('.task-launch-estimate')!.textContent, refusal = () => miniDocument.querySelector('.task-bar-refusal')!.textContent;
+  choose('[data-task-launch-option="budget"]', '50000', 'change');
+  await bar.openPlan();
+  expect([text().includes('这次没有取得有效的计划'), text().includes('发往合成服务')]).toEqual([true, false]);
+  await bar.start();
+  expect([launch.mock.calls.length, refusal()]).toEqual([0, expect.stringContaining('请更新计划')]);
+  // Another reading that fails does not open the way either, and says so.
+  await bar.openPlan();
+  expect(text()).toContain('还不能开始');
+  await bar.start();
+  expect(launch).not.toHaveBeenCalled();
+  await bar.openPlan();
+  expect(refusal()).toBe('');
+  await bar.start();
+  expect([launch.mock.calls.length, onRecorded.mock.calls.length]).toEqual([1, 1]);
+  expect(launch.mock.calls[0]![0]).toMatchObject({ previewed: 'a'.repeat(64), planEdits: { runBudgetCeiling: { maxTotalTokens: 50_000 } } });
+});
+
+it('names no plan when none was read, keeps one lost start’s identity, and takes another once a different plan was read', async () => {
+  let lost = true;
+  const { api, launch, previewTaskLaunch } = launchApi('launchWritingTask', { launch: async () => { if (lost) throw new Error('lost'); return { taskIntentId: 'task', runRecordId: 'run' }; } });
+  const { bar } = await mount(api, { operation: 'launchWritingTask', bookId: 'book', title: '写作', input: WRITING_REQUEST });
+  const sent = (at: number) => launch.mock.calls[at]![0] as { clientCommandId: string; previewed?: string };
+  await bar.start(); await bar.start();
+  expect([sent(0).previewed, sent(1).clientCommandId === sent(0).clientCommandId]).toEqual([undefined, true]);
+  await bar.openPlan(); await bar.start(); await bar.openPlan(); await bar.start();
+  expect([sent(2).previewed, sent(2).clientCommandId === sent(1).clientCommandId, sent(3).clientCommandId === sent(2).clientCommandId]).toEqual(['a'.repeat(64), false, true]);
+  previewTaskLaunch.mockResolvedValue({ steps: [], scope: '', units: 0, reference: [], send: '', usage: '', adaptations: [], startReceipt: 'b'.repeat(64) } as never);
+  lost = false;
+  await bar.openPlan(); await bar.start();
+  expect([sent(4).previewed, sent(4).clientCommandId === sent(3).clientCommandId]).toEqual(['b'.repeat(64), false]);
 });
 
 it('reads the ticked materials and the series into the initial-evaluation input', async () => {
@@ -213,7 +250,7 @@ it('gives a fresh clientCommandId after the chooser changes the model, and no lo
   const second = await planId(bar);
   expect(second).not.toBe(first);
   await bar.start();
-  expect(launch.mock.calls[0]![0]).toMatchObject({ clientCommandId: second, rememberedChoice: false, executionConfig: remembered });
+  expect(launch.mock.calls[0]![0]).toMatchObject({ clientCommandId: second, rememberedChoice: false, executionConfig: remembered, previewed: 'a'.repeat(64) });
 });
 
 it('reads the baseline-only options 先问我, no sampling and 联网后开始 into the launch input, and shows them again when opened with them', async () => {
@@ -244,7 +281,7 @@ it('offers the Book\'s enabled Skills on the analysis start only, and sends the 
   const option = { skillId: 'skill-1', name: '合成技能', description: '合成说明。', mode: 'automatic', characters: 80, references: [{ path: 'style.md', characters: 12 }], omissions: [], tools: [] };
   const skillLibrary = vi.fn(async () => ({ available: true, message: null, skills: [option], limit }));
   const { api, launch, previewTaskLaunch } = launchApi('launchBaselineAnalysis');
-  previewTaskLaunch.mockImplementation(async () => ({ steps: [], scope: '', units: 0, reference: [], send: '', usage: '', adaptations: [],
+  previewTaskLaunch.mockImplementation(async () => ({ steps: [], scope: '', units: 0, reference: [], send: '', usage: '', startReceipt: 'a'.repeat(64), adaptations: [],
     skills: { problem: { code: 'SKILL_TASK_OVER_BUDGET', message: '所选技能超过了一次任务的字数上限。' }, tasks: [], limit } }) as never);
   const { bar } = await mount({ ...api, skillLibrary }, { operation: 'launchBaselineAnalysis', bookId: 'book', title: '分析', input: inputFor('launchBaselineAnalysis') });
   await vi.waitFor(() => expect(miniDocument.querySelector('[data-task-skills]')!.dataset['taskSkills']).toBe('ready'));
@@ -311,7 +348,7 @@ it('offers the ordinary 本次用量 as the four shared tiers, keeps a custom ce
 it('reads no plan and offers no start while the surface says it cannot start, and both again once it can', async () => {
   const { api, previewTaskLaunch } = launchApi('launchWritingTask');
   const request = { operation: 'launchWritingTask', bookId: 'book', title: '写作', input: WRITING_REQUEST, startDisabled: true };
-  const bar = mountLaunchBar({ api: api as never, request: request as never, errorMessage: (_error: unknown, fallback: string) => fallback, setStatus: vi.fn(),
+  const bar = mountLaunchBar({ api: api as never, request: request as never, errorMessage: (_error: unknown, fallback: string) => fallback, errorCode: (error: unknown) => (error as { code?: string }).code ?? null, setStatus: vi.fn(),
     settle: async () => true, onRecorded: vi.fn(), openRun: vi.fn(), interrupted: false });
   mounted.push(bar); document.body.append(...bar.body, ...bar.bar);
   await new Promise(resolve => setTimeout(resolve, 0));
@@ -543,4 +580,46 @@ it.each(['button', 'programmatic'] as const)('keeps a later %s opening when the 
     plan.open = true; panelClosing(); flushOpenAttribute(true); closedEvent();
     expect(plan.open).toBe(false);
   } finally { restore(); }
+});
+
+// Issue #1887: who would receive a task is read before anything is planned or started, and what could not be read is said as itself.
+it.each([['model settings', '模型 没有读到 ▾', '没有读到模型设置'], ['remembered choice', '模型 请重新选择 ▾', '没有读到上次为这类任务选的模型']] as const)(
+  'neither plans nor starts while the %s cannot be read, and goes on after 重新读取', async (missing, summary, said) => {
+    const { api, launch, previewTaskLaunch } = launchApi('launchBaselineAnalysis'), read = { getModelServiceSettings: api.getModelServiceSettings, getPreferences: api.getPreferences };
+    let broken = true;
+    const failing = async (): Promise<never> => { throw new Error('unreadable'); };
+    Object.assign(api, missing === 'model settings' ? { getModelServiceSettings: () => broken ? failing() : read.getModelServiceSettings() } : { getPreferences: () => broken ? failing() : read.getPreferences() });
+    const { bar } = await mount(api, { operation: 'launchBaselineAnalysis', bookId: 'book', title: '分析', input: inputFor('launchBaselineAnalysis') });
+    expect(miniDocument.querySelector('.dispatch-chooser summary')!.textContent).toBe(summary);
+    await bar.openPlan(); await bar.start();
+    expect([previewTaskLaunch.mock.calls, launch.mock.calls]).toEqual([[], []]);
+    expect(miniDocument.querySelector('.task-launch-estimate')!.textContent).toContain(said);
+    expect(miniDocument.querySelector('.task-bar-refusal')!.textContent).toContain(said);
+    miniDocument.querySelector('[data-dispatch-reread]')!.click(); await new Promise((resolve) => setTimeout(resolve));
+    expect(miniDocument.querySelector('.task-bar-refusal')!.textContent).toContain(said);
+    broken = false;
+    miniDocument.querySelector('[data-dispatch-reread]')!.click();
+    await vi.waitFor(() => expect(previewTaskLaunch).toHaveBeenCalled());
+    expect(miniDocument.querySelector('.task-bar-refusal')!.textContent).toBe('');
+    await bar.start();
+    expect(launch).toHaveBeenCalledOnce();
+  });
+
+it('takes a damaged preference file for an unknown last choice, and starts once the editor clears it by name (#1887)', async () => {
+  const { api, launch } = launchApi('launchBaselineAnalysis'), values = preferenceDefaults();
+  Object.assign(api, { getPreferences: async () => ({ version: 1, values, notice: '合成：偏好文件有一部分不能读取。' }) });
+  const { bar } = await mount(api, { operation: 'launchBaselineAnalysis', bookId: 'book', title: '分析', input: inputFor('launchBaselineAnalysis') });
+  await bar.start();
+  expect(launch).not.toHaveBeenCalled();
+  miniDocument.querySelector('.dispatch-chooser button')!.click();
+  await bar.start();
+  expect(launch.mock.calls[0]![0]).toMatchObject({ executionConfig: {}, rememberedChoice: false });
+});
+
+it('keeps using a remembered choice that was readable although another part of the file was not (#1887)', async () => {
+  const remembered = { modelConnectionId: 'c', modelId: 'm' }, { api, launch } = launchApi('launchBaselineAnalysis');
+  Object.assign(api, { getPreferences: async () => ({ version: 1, values: { ...preferenceDefaults(), 'model.dispatchChoices': { 'baseline-analysis': remembered } }, notice: '合成：偏好文件有一部分不能读取。' }) });
+  const { bar } = await mount(api, { operation: 'launchBaselineAnalysis', bookId: 'book', title: '分析', input: inputFor('launchBaselineAnalysis') });
+  await bar.start();
+  expect(launch.mock.calls[0]![0]).toMatchObject({ executionConfig: remembered, rememberedChoice: true });
 });

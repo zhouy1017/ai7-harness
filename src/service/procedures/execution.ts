@@ -40,8 +40,8 @@ export function withProcedureDefinition(base: AnalysisKindDefinition, document: 
 
 /** Zero retains the existing total ceiling; a positive share caps the named stage inside it. */
 export function procedureStageBudget(document: ProcedureDefinitionDocument, stage: string, total: number): number | null {
-  const types = stage === 'units' ? ['chunked-review', 'claim-extraction']
-    : stage === 'cross-unit-reduction' ? ['cross-chapter-consistency', 'cross-unit-reduction', 'drafting']
+  const types = stage === 'units' ? ['chunked-review', 'claim-extraction', 'read-through-ledger']
+    : stage === 'cross-unit-reduction' ? ['cross-chapter-consistency', 'cross-unit-reduction', 'drafting', 'judgment-check']
       : stage === 'web-verification' ? ['web-verification'] : [];
   const share = document.stages.filter((entry) => types.includes(entry.stageType) && procedureStageUsesModel(entry, document.stages)).reduce((sum, entry) => sum + entry.budgetShare, 0);
   return share > 0 ? Math.floor(total * share) : null;

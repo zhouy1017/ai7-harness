@@ -1,4 +1,4 @@
-import { supportsEditorialMemoryPolicy } from '../../shared/protocol.js';
+import { lostRoleChoiceReason, modelRoleOfTaskKind, supportsEditorialMemoryPolicy, type ModelRoleResolutionProjection } from '../../shared/protocol.js';
 import { bindEditorialMemory, editorialMemoryDigest } from '../learning/memory-facade.js';
 import { type EditorialMemorySnapshot, fitEditorialMemory } from '../learning/editorial-memory.js';
 import { randomUUID } from 'node:crypto';
@@ -44,6 +44,8 @@ import { EDITORIAL_POLISH_KIND, EDITORIAL_POLISH_PROMPT_CONTRACT, EDITORIAL_POLI
 
 import { FLASH_TASK_REGISTRY, connectionProbe, type ProbeModelEvidence } from './flash-task-registry.js';
 import { runStructuredFlashTask, STRUCTURED_FLASH_TASKS, type FlashTaskContract, type FlashTaskResult } from './flash-task-contract.js';
+import { recordingEntryAdmitted } from '../recording-entries.js';
+import { isSyntheticSkillMessage } from './recording-skills.js';
 import { isSyntheticRecordingInput, SYNTHETIC_FLASH_RECORDING_KINDS } from './recording-inputs.js';
 
 export { FastRoleError };
@@ -141,12 +143,14 @@ export interface FastRoleLiveRoutes {
   readonly credentialReference: string;
   readonly current?: (reference: string, route: AdmittedFastRoleRoute) => boolean;
   readonly credentialGeneration?: () => string | null;
+  /** Whether a recording launch may use this kind's own entry now (#1829); absent under every other launch. */
+  readonly recordingEntry?: (kind: FastRoleKindId) => boolean;
 }
 
 /** The fast-role routes of a developer-live launch: each kind's route as the verified projection's policy admits it, or none. */
 export function fastRoleLiveRoutes(runtime: DeveloperLiveRuntime, policy: LaunchPolicyProjection, secretResolver: SecretResolver): FastRoleLiveRoutes {
   const route = (kind: FastRoleKindDefinition): AdmittedFastRoleRoute | null => {
-    if (isSkillKind(kind.kindId)) return null;
+    if (isSkillKind(kind.kindId) && runtime.launch.recordingProvider === undefined) return null;
     const admitted = admittedFastRoleRoute(policy, kind.kindId, categoryIn(kind, 'developer-live'));
     const { reasoningEffort } = developerLiveBindingFor(runtime.launch, kind.kindId);
     return admitted === null || reasoningEffort === undefined ? admitted : { ...admitted, reasoningEffort };
@@ -158,6 +162,8 @@ export function fastRoleLiveRoutes(runtime: DeveloperLiveRuntime, policy: Launch
     routes: Object.fromEntries(Object.values(FAST_ROLE_KINDS).map(kind =>
       [kind.kindId, kind.kindId === CONNECTION_TEST_KIND && runtime.launch.recordingProvider === undefined ? null : route(kind)])),
     credentialReference: developerLiveBindingFor(runtime.launch, CONNECTION_TEST_KIND).credentialReference,
+    ...(runtime.launch.recordingProvider === undefined ? {} : {
+      recordingEntry: (kind: FastRoleKindId) => recordingEntryAdmitted(runtime.launch, policy, kind, developerLiveBindingFor(runtime.launch, kind)) }),
   };
 }
 
@@ -204,18 +210,22 @@ export interface FastRoleExecutionDeps {
   readonly fixture: ResolvedModelFixture | null;
   /** The live launch's routes — developer-live's, or ordinary production's (Issue #811); `null` under development-ci. */
   readonly live: FastRoleLiveRoutes | null;
+  /** Ordinary production's roles as the settings resolve them (#1887), so a chosen model that cannot send is named, never read as none chosen. */
+  readonly modelRoles?: () => readonly ModelRoleResolutionProjection[];
 }
 
 /**
  * Why a kind cannot be asked under this launch, in the editor's words (service-owned, Issue #842); `null` when it can. Under
  * developer-live the Book's source digest, when read (`undefined` when not), must be an admitted Public SampleBook's.
  */
-export function fastRoleRouteRefusal(deps: Pick<FastRoleExecutionDeps, 'fixture' | 'live'>, kindId: FastRoleKindId, sourceDigest?: string | null): string | null {
+export function fastRoleRouteRefusal(deps: Pick<FastRoleExecutionDeps, 'fixture' | 'live' | 'modelRoles'>, kindId: FastRoleKindId, sourceDigest?: string | null): string | null {
   const kind = FAST_ROLE_KINDS[kindId];
   if (deps.live !== null) {
     const production = isOrdinaryProductionRuntime(deps.live.runtime);
     if (deps.live.routes[kindId] == null) {
-      return production ? MODEL_SERVICE_SETUP_REQUIRED_REASON : `当前运行范围未允许${kind.label}：选定的模型处理规则没有准许它使用实时模型。`;
+      // A finding's follow-up stays on the connection that raised it: no role of today's settings speaks for it.
+      const role = kindId === 'review-finding-dialogue' ? null : modelRoleOfTaskKind(kindId);
+      return production ? lostRoleChoiceReason(deps.modelRoles?.().find((entry) => entry.roleId === role)) ?? MODEL_SERVICE_SETUP_REQUIRED_REASON : `当前运行范围未允许${kind.label}：选定的模型处理规则没有准许它使用实时模型。`;
     }
     // Ordinary production sends the editor's own manuscript (Issue #811); only developer-live is held to the Public SampleBooks.
     if (!production && sourceDigest !== undefined && (sourceDigest === null || !DEVELOPER_LIVE_TRANSMITTABLE_SOURCE_DIGESTS.has(sourceDigest))) {
@@ -334,6 +344,10 @@ export class UnderlyingFlashService {
   skillRecipient(kind: SkillKind): string | null {
     const live = this.#deps.live;
     const route = live?.routes[kind];
+    if (live?.recordingEntry !== undefined) {
+      return route == null || !live.recordingEntry(kind) ? null : sha256Hex(canonicalJson({ rule: route.ruleId, route: route.profile.route, endpoint: route.profile.endpoint,
+        slot: route.profile.credentialSlot, model: route.modelProfile.model, effort: route.reasoningEffort ?? null, reference: live.credentialReference }));
+    }
     if (!live || !route || !isOrdinaryProductionRuntime(live.runtime) || route.operationalScope !== 'ordinary-production' ||
         route.providerProcessingVersion !== 'v40' || route.modelRole !== 'Fast Interaction Role' ||
         route.ruleId !== 'ordinary-production-' + kind || !live.credentialReference ||
@@ -371,7 +385,7 @@ export class UnderlyingFlashService {
     // Pin the admitted binding when the request enters the queue. The send checks that it is still current.
     const route = live?.routes[kindId] ?? null;
     if (kindId === FINDING_TASK && (!this.#deps.findingBeforeSend || route?.modelRole !== 'Main Editorial Role' ||
-        route.operationalScope !== 'ordinary-production' || !['v37', 'v38', 'v39', 'v40'].includes(route.providerProcessingVersion))) {
+        !(live?.recordingEntry?.(kindId) ?? (route.operationalScope === 'ordinary-production' && ['v37', 'v38', 'v39', 'v40'].includes(route.providerProcessingVersion))))) {
       throw new FastRoleError('REVIEW_MODEL_UNAVAILABLE', '原审阅使用的模型目前不可用。');
     }
     const credentialReference = live?.credentialReference ?? '';
@@ -413,6 +427,9 @@ export class UnderlyingFlashService {
     const recording = live !== null && !isOrdinaryProductionRuntime(live.runtime) && live.runtime.launch.recordingProvider !== undefined;
     if (recording && (SYNTHETIC_FLASH_RECORDING_KINDS as readonly string[]).includes(kind.kindId) && !isSyntheticRecordingInput(kind.kindId, message)) {
       throw new FastRoleError('RECORDING_SOURCE_NOT_ADMITTED', '录制任务只接受固定公开测试材料。');
+    }
+    if (recording && isSkillKind(kind.kindId) && (live.recordingEntry?.(kind.kindId) !== true || !isSyntheticSkillMessage(kind.kindId, message))) {
+      throw new FastRoleError('RECORDING_SOURCE_NOT_ADMITTED', '录制任务只接受固定的合成技能；未发送任何内容。');
     }
     const memory = supportsEditorialMemoryPolicy(route?.providerProcessingVersion) && kind.kindId !== CONNECTION_TEST_KIND
       ? fitEditorialMemory(readMemory?.() ?? null, route?.modelProfile.context.tokens, kind.systemPrompt, Buffer.byteLength(message, 'utf8')) : null;
@@ -553,11 +570,14 @@ export class UnderlyingFlashService {
               let nativeEntered = false;
               const observedSend: DeepSeekTransport = (target, request) => { requireRunning(request.signal); nativeEntered = true; return send(target, request); };
               try {
-                return await transmitOnce(cache, observedSend, { purpose: kind.kindId, slice: kind.slice, promptContractDigest, taskPromptContractDigest: promptContractDigest }, {
+                const answer = await transmitOnce(cache, observedSend, { purpose: kind.kindId, slice: kind.slice, promptContractDigest, taskPromptContractDigest: promptContractDigest }, {
                   intent: validation,
                   step: `${kind.kindId}/${step}`,
                   requestShape: route.modelProfile.capabilities.requestShape,
                 }, route.profile, model, url, init);
+                // A replayed answer never entered the sender: what the owner settles before a send is settled here instead.
+                if (!nativeEntered) { skillSend?.(); if (kind.kindId === FINDING_TASK) this.#deps.findingBeforeSend!(); }
+                return answer;
               } catch (error) {
                 if (error instanceof ProviderResultCacheError) ledgerRefusal = { code: error.code, message: error.message };
                 if (!nativeEntered) throw modelRequestNotSent(init, error);

@@ -1,5 +1,5 @@
 import { STRUCTURED_FLASH_TASKS } from './fast-role/flash-task-contract.js';
-import { modelRoleOfTaskKind } from '../shared/protocol/model-roles.js';
+import { membersByBinding } from './launch-role-dispatch.js';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import defaults from '../../config/runtime-execution-defaults.json' with { type: 'json' };
 import { MODEL_SERVICE_CHANNELS, MODEL_SERVICE_ROUTES, MODEL_SERVICE_ROUTE_BINDINGS, modelServiceRecommendedModels, modelServiceRouteRefusal, modelServiceRuntimeBinding, isTrustedOperationalScope, type ModelServiceChannelProjection, type ModelServiceModelDisposition, type ModelServiceRouteId, type AdmittedPlatformTools, type AdmittedProviderRule, type DeveloperLiveCeiling, type OutboundDataCategoryId, type DevelopmentValidationIntent, type LaunchPolicyProjection, type TrustedLaunchForm, type TrustedOperationalScope, type SearchConnectionTestPolicy } from '../shared/protocol.js';
@@ -13,6 +13,7 @@ import { GENERATED_MODEL_PROFILES } from './provider/provider-profiles.generated
 import type { RemoteExecutionRoute } from './provider/egress-gate.js';
 import { DEFAULT_TRANSPORT_SETTINGS } from './provider/request-deadlines.js';
 import { recordingBindingFor, recordingProviderFor, type RecordingProvider } from './recording-launch.js';
+import { recordingEntryOf } from './recording-entries.js';
 import { DEVELOPMENT_OPENCODE_GO_CREDENTIAL_REFERENCE } from '../shared/protected-secret-identity.js';
 import { BASELINE_ANALYSIS_KIND, FACTUAL_REVIEW_KIND } from '../shared/protocol/task-kinds.js';
 import { SYNTHETIC_FLASH_RECORDING_KINDS } from './fast-role/recording-inputs.js';
@@ -310,6 +311,25 @@ function withoutNativeWeb<T extends object>(rule: T): T {
   return earlier as T;
 }
 
+/** The kinds a recording entry takes from ordinary production's own rule; the others already have a developer-live one. */
+const RECORDING_ORDINARY_KINDS: ReadonlySet<string> = new Set(['review-finding-dialogue', 'learning-curation', 'learning-sample-tidying', 'skill-writing', 'skill-label-translation', 'factual-recheck']);
+
+/** Ordinary production's own native block for these kinds, narrowed to what the recording case verifies. */
+function recordingNativeWeb<T extends object>(rule: T, taskKinds: readonly string[], read: boolean): T {
+  const block = defaults.ordinary.flatMap((entry) => 'nativeWeb' in entry && entry.nativeWeb.taskKinds.some((kind) => taskKinds.includes(kind)) ? [entry.nativeWeb] : [])[0]!;
+  return { ...rule, nativeWeb: { ...block, taskKinds: [...taskKinds], read: block.read && read } };
+}
+
+/** A developer-live rule under a recording case: the case's own kinds leave it as a rule of their own, with what the case adds. */
+function recordingDeveloperRules<T extends { readonly taskKinds: readonly string[]; readonly outboundDataCategories: readonly string[] }>(rule: T, caseId: string | undefined): T[] {
+  const entry = recordingEntryOf(caseId), own = rule.taskKinds.filter((kind) => entry?.taskKinds.includes(kind));
+  if (entry === null || own.length === 0) return [rule];
+  const others = rule.taskKinds.filter((kind) => !own.includes(kind));
+  const named = { ...rule, taskKinds: own, recordingCase: caseId,
+    ...(entry.importedSkill === true ? { outboundDataCategories: [...rule.outboundDataCategories, 'imported-skill-reference'] } : {}) };
+  return [...(others.length === 0 ? [] : [{ ...rule, taskKinds: others }]), entry.nativeWeb === undefined ? named : recordingNativeWeb(named, own, entry.nativeWeb.read)];
+}
+
 interface UnderlyingBindings { pro: ConfiguredProviderBinding | null; flash: ConfiguredProviderBinding | null }
 
 function recipes(scope: TrustedOperationalScope, binding: ConfiguredProviderBinding | null,
@@ -318,31 +338,33 @@ function recipes(scope: TrustedOperationalScope, binding: ConfiguredProviderBind
   const recordingKinds = new Set<string>([...SYNTHETIC_FLASH_RECORDING_KINDS, CONNECTION_TEST_KIND]);
   const factualStages = defaults.ordinary.find(rule => rule.taskKinds.includes(FACTUAL_REVIEW_KIND))?.claimScopedFactualStages;
   const templates = scope !== 'developer-live' ? defaults.ordinary : recordingProvider === undefined ? defaults.developer :
-    [...defaults.developer.map(rule => rule.taskKinds.includes(FACTUAL_REVIEW_KIND) ? { ...rule, claimScopedFactualStages: factualStages } : rule),
+    [...defaults.developer.flatMap(rule => recordingDeveloperRules(rule.taskKinds.includes(FACTUAL_REVIEW_KIND) ? { ...rule, claimScopedFactualStages: factualStages } : rule, recording?.validation?.case)),
       ...defaults.ordinary.flatMap(rule => {
         const caseId = recording?.validation?.case;
         const reviewKind = caseId === 'plot-consistency' || caseId === 'publication-risk' ? 'editorial-review/' + caseId : null;
         const review = reviewKind !== null && rule.taskKinds.includes(reviewKind);
-        const kind = review ? reviewKind : caseId !== undefined && rule.taskKinds.includes(caseId) ? caseId : rule.taskKinds[0]!;
+        const entry = recordingEntryOf(caseId);
+        const own = entry?.taskKinds.find(listed => RECORDING_ORDINARY_KINDS.has(listed) && rule.taskKinds.includes(listed));
+        const kind = review ? reviewKind : own ?? (caseId !== undefined && rule.taskKinds.includes(caseId) ? caseId : rule.taskKinds[0]!);
         const recordingOnly = kind === caseId && recordingKinds.has(kind);
-        const learning = caseId === 'learning-curation' && (kind === 'learning-curation' || kind === 'learning-sample-tidying');
         const dialogue = kind === caseId && (kind === 'global-agent-dialogue' || kind === 'global-agent-scoped-dialogue');
-        const factualRecheck = caseId === 'factual-recheck' && kind === caseId;
-        if (!recordingOnly && !learning && !dialogue && !factualRecheck && !review) return [];
-        return [{ ...withoutNativeWeb(rule), ruleId: review ? 'recording-080-review' : rule.ruleId.replace('ordinary-production', 'recording-080'),
-          taskKinds: [kind], ...(factualRecheck ? { platformTools: 1 } : {}),
+        const factualRecheck = own === 'factual-recheck';
+        if (!recordingOnly && own === undefined && !dialogue && !review) return [];
+        return [{ ...(factualRecheck ? recordingNativeWeb(rule, [kind], entry!.nativeWeb!.read) : withoutNativeWeb(rule)), ruleId: review ? 'recording-080-review' : rule.ruleId.replace('ordinary-production', 'recording-080').replace('enrolled-background-factual', 'recording-080-factual'),
+          taskKinds: [kind], ...(factualRecheck ? { platformTools: 1 } : {}), ...(own === undefined ? {} : { recordingCase: caseId }),
           outboundDataCategories: recordingOnly || factualRecheck || review ? ['public-or-synthetic'] : rule.outboundDataCategories }];
       })];
   return templates.flatMap((template) => {
-    const selected = scope === 'developer-live' ? recordingProvider === undefined ? DEVELOPER_LIVE_POLICY_BINDING : recordingBindingFor(recordingProvider, template.taskKinds[0]!)
-      : modelRoleOfTaskKind(template.taskKinds[0]!) === 'underlying-pro' ? underlying.pro
-      : template.modelRole === 'Fast Interaction Role' && modelRoleOfTaskKind(template.taskKinds[0]!) === 'underlying-flash' ? underlying.flash
-      : template.modelRole === 'Fast Interaction Role' ? fastBinding : binding;
-    if (selected === null) return [];
     const localTools = typeof template.localTools === 'number' ? defaults.localTools[template.localTools] : template.localTools;
     const platformTools = typeof template.platformTools === 'number' ? defaults.platformTools[template.platformTools] : template.platformTools;
-    return [{ ...structuredClone(template), route: selected.route, endpoint: selected.endpoint, model: selected.model,
-      credentialSlot: selected.credentialSlot, localTools: structuredClone(localTools), platformTools: structuredClone(platformTools) } as unknown as AdmittedProviderRule];
+    // Developer launches and recordings keep one fixed binding per rule; ordinary production resolves each member's own role.
+    const groups = scope === 'developer-live'
+      ? [{ taskKinds: template.taskKinds, modelRole: template.modelRole,
+        binding: recordingProvider === undefined ? DEVELOPER_LIVE_POLICY_BINDING : recordingBindingFor(recordingProvider, template.taskKinds[0]!) }]
+      : membersByBinding(template.taskKinds, { 'foreground-pro': binding, 'foreground-flash': fastBinding, 'underlying-pro': underlying.pro, 'underlying-flash': underlying.flash });
+    return groups.map(({ taskKinds, modelRole, binding: selected }) => ({ ...structuredClone(template), taskKinds: [...taskKinds], modelRole,
+      route: selected.route, endpoint: selected.endpoint, model: selected.model, credentialSlot: selected.credentialSlot,
+      localTools: structuredClone(localTools), platformTools: structuredClone(platformTools) } as unknown as AdmittedProviderRule));
   });
 }
 

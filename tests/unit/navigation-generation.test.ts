@@ -14,11 +14,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { navigation, reconcileBookWorkbenchApi, BookHeldElsewhereError, BookOwnershipFailure, bookOwnershipFailureLine, sendJournalEdit, focusAfterLoad } from '../../src/renderer/navigation-generation.js';
 import { installMiniDom, miniDocument, MiniElement } from '../support/mini-dom.js';
 import { mountTaskDrawer } from '../../src/renderer/task-drawer.js';
+import { mountBookDelivery } from '../../src/renderer/book-delivery.js';
 
 // Execute the private shell loaders, as the existing renderer composition tests do,
 // without starting the application or replacing the production navigation code.
 const source = ts.createSourceFile('index.ts', readFileSync(new URL('../../src/renderer/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const names = ['openResult', 'openResultWindow', 'openGlobalAttentionItem', 'renderTaskOverview', 'renderBookReview', 'renderGlobalAgent', 'renderResolvedBookWorkbenchRoute', 'renderBookAnalysis', 'leaveThen', 'openTaskNotification', 'replaceScreen', 'openBookSection', 'requestBookWorkbenchRoute', 'guardNavigationRead', 'openEditorWindow', 'renderBookManuscript', 'openGlobalAttentionTarget', 'renderBookEvaluation', 'agentWorkspaceReturn', 'openProductionDocument', 'renderKeyboardSettings', 'renderProposalConflict', 'abandonAndContinue', 'renderBookCreationForm', 'initializeStartup', 'renderApplicationStartup', 'renderError', 'reportBookReacquisitionFailure', 'clearBookReacquisitionNotice', 'withConflictCompletion', 'renderBookFilter', 'jumpToManuscript'];
+names.push('manuscriptEntry', 'manuscriptEntryNotice', 'acknowledgeCompletionAfterPaint', 'waitForVisibleProductReady', 'productIsVisibleAndReady', 'nextVisibleFrame');
+names.push('renderBookDeliverables', 'renderOwnedBookWorkbenchRoute');
 const declarations: string[] = [];
 let libraryLanding = '';
 for (const module of [source, ...['global-pages', 'settings-screens', 'library-screen'].map((name) => ts.createSourceFile(name + '.ts', readFileSync(new URL('../../src/renderer/' + name + '.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true))]) {
@@ -165,6 +168,161 @@ it('ignores a tab loader after switching tabs, even if its old host is reattache
   expect(page.renderBaselineAnalysis).not.toHaveBeenCalled();
   expect(page.focus).not.toHaveBeenCalled(); expect(page.setStatus).not.toHaveBeenCalled();
   expect(page.screen.dataset['screen']).toBe('book-evaluation');
+});
+
+it('opens legacy history at the import records and returns to the saved block through 主稿件', async () => {
+  const route = { kind: 'book', bookId: 'book-a', bookTitle: '图书' };
+  const anchor = { manuscriptId: 'm', branchId: 'b', entry: { blockId: 'saved', state: 'exact' } };
+  const read = vi.fn(async () => ({ bookId: 'book-a' }));
+  const page = harness({ getBookWorkbenchRoute: async () => route,
+    getBookOverview: async () => ({ book: { bookId: 'book-a', title: '图书' }, manuscriptAnchor: anchor }), getManuscriptWindowAt: read });
+  const history = document.createElement('details');
+  history.className = 'book-overview-history';
+  const heading = document.createElement('summary');
+  history.append(heading);
+  page.renderBookOverview.mockImplementation(() => page.replaceScreen('book-overview', history));
+  await page.run("openBookSection({bookId:'book-a',title:'图书'}, 'history')");
+  expect(history.open).toBe(true);
+  expect(document.activeElement).toBe(heading);
+  await page.run("openBookSection({bookId:'book-a',title:'图书'}, 'manuscript')");
+  expect(read).toHaveBeenCalledExactlyOnceWith({ manuscriptId: 'm', branchId: 'b', target: { kind: 'block', blockId: 'saved' } });
+  expect(page.screen.dataset['screen']).toBe('editor');
+});
+
+const anchor = { manuscriptId: 'primary', branchId: 'branch', revisionId: 'revision' };
+const ledger = {
+  key: { bookId: 'a', manuscriptId: anchor.manuscriptId, branchId: anchor.branchId, manuscriptRevisionId: 'revision', primaryReviewRunId: 'run' },
+  revision: 3, latestRevision: 3, freshness: { state: 'current' }, delivery: { deliverable: true },
+};
+
+it('routes 评估 to the owned book and leaves its manuscript scope intact', async () => {
+  const openBookWorkbench = vi.fn();
+  const page = harness({ openBookWorkbench, getBookWorkbenchRoute: async () => ({ kind: 'book', bookId: 'a', bookTitle: '甲' }) });
+  await page.run("openBookSection({bookId:'a', title:'甲'}, 'evaluation')");
+  expect(page.screen.dataset['screen']).toBe('book-evaluation');
+  expect(page.context['evaluationOptions']).toMatchObject({ bookId: 'a' });
+  expect(openBookWorkbench).not.toHaveBeenCalled();
+});
+
+it('can retry a refused ledger read and never mounts a late answer on a departed page', async () => {
+  const slow = Promise.withResolvers<{ ledger: typeof ledger }>();
+  const inspectReviewLedger = vi.fn(() => slow.promise).mockRejectedValueOnce({ code: 'DENIED', message: '无权查看本书。' });
+  const inspectDelivery = vi.fn();
+  const page = harness({ getBookOverview: async () => ({ book: { bookId: 'a' }, manuscriptAnchor: anchor }),
+    inspectReviewLedger, inspectDelivery });
+  const delivery = mountBookDelivery(page.screen, 'a', page.context['api'] as Parameters<typeof mountBookDelivery>[2]);
+  await delivery.ready;
+  expect(page.screen.textContent).toContain('无权查看本书');
+  page.screen.querySelector('button')!.click();
+  await vi.waitFor(() => expect(inspectReviewLedger).toHaveBeenCalledTimes(2));
+  delivery.destroy();
+  slow.resolve({ ledger });
+  await slow.promise;
+  expect(inspectDelivery).not.toHaveBeenCalled();
+});
+
+it('opens the current delivery from 交付物, keeps edits on refusal and waits for the retry before switching books', async () => {
+  const scope = { bookId: 'a', revisionId: 'revision', runId: 'run' };
+  const key = { ...scope, view: 'outline', audience: 'author' };
+  const status = { current: true, revisionLabel: '初稿', gaps: [], pending: [], ledgerRevision: 3 };
+  const draft = { key, status, version: 1, ledgerRevision: 3, exports: [],
+    points: [{ id: 'p', members: [], paragraphs: [{ field: 'topic', generated: '讨论点', handEdit: null }] }] };
+  const save = Promise.withResolvers<typeof draft>();
+  const changeDeliveryDraft = vi.fn(() => save.promise).mockRejectedValueOnce({ code: 'DELIVERY_CONFLICT', message: '手改未保存，请重试。' });
+  const getBookWorkbenchRoute = vi.fn(async () => ({ kind: 'book', bookId: 'b', bookTitle: '乙' }))
+    .mockResolvedValueOnce({ kind: 'book', bookId: 'a', bookTitle: '甲' });
+  const inspectReviewLedger = vi.fn(async () => ({ ledger }));
+  const inspectDelivery = vi.fn(async () => status);
+  const readDeliveryDraft = vi.fn(async () => draft);
+  const page = harness({ getBookWorkbenchRoute, inspectReviewLedger, inspectDelivery, readDeliveryDraft, changeDeliveryDraft,
+    getBookOverview: async ({ bookId }: { bookId: string }) => ({ book: { bookId }, manuscriptAnchor: bookId === 'a' ? anchor : null }) });
+  const start = vi.fn(), destroy = vi.fn();
+  Object.assign(page.context, { mountBookDelivery, mountDeliverables: () => ({ start, destroy }), DELIVERABLES_STATUS_LINES: { opened: '交付物' },
+    settleScreen: () => (page.context['leaveGuard'] as () => Promise<boolean>)() });
+  await page.run("openBookSection({bookId:'a', title:'甲'}, 'deliverables')");
+  const click = (label: string) => Array.from(page.screen.querySelectorAll('button')).find(button => button.textContent === label)!.click();
+  await vi.waitFor(() => expect(page.screen.textContent).toContain('初审提纲'));
+  expect(start).toHaveBeenCalledOnce();
+  expect(inspectReviewLedger).toHaveBeenCalledExactlyOnceWith({ bookId: 'a', reviewRunId: null, revision: null });
+  expect(inspectDelivery).toHaveBeenCalledExactlyOnceWith(scope);
+  click('初审提纲');
+  await vi.waitFor(() => expect(inspectDelivery).toHaveBeenCalledTimes(2));
+  click('作者');
+  await vi.waitFor(() => expect(page.screen.querySelector('textarea')).toBeTruthy());
+  expect(readDeliveryDraft).toHaveBeenCalledExactlyOnceWith(key);
+  const edit = page.screen.querySelector('textarea')!;
+  edit.value = '保留此处';
+  edit.dispatchEvent({ type: 'input' } as Event);
+  await page.run('renderOwnedBookWorkbenchRoute()');
+  expect(page.screen.textContent).toContain('手改未保存');
+  expect(page.screen.querySelector('textarea')?.value).toBe('保留此处');
+  const switching = page.run('renderOwnedBookWorkbenchRoute()');
+  expect(changeDeliveryDraft).toHaveBeenLastCalledWith({ ref: { key, version: 1, ledgerRevision: 3 },
+    change: { kind: 'edit', id: 'p', field: 'topic', text: '保留此处' } });
+  expect(getBookWorkbenchRoute).toHaveBeenCalledOnce();
+  expect(destroy).not.toHaveBeenCalled();
+  save.resolve({ ...draft, version: 2 });
+  await switching;
+  expect(page.screen.dataset['screen']).toBe('b');
+  expect(destroy).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['other book', { key: { ...ledger.key, bookId: 'b' } }],
+  ['derivative', { key: { ...ledger.key, manuscriptId: 'derivative' } }],
+  ['other branch', { key: { ...ledger.key, branchId: 'other' } }],
+  ['changed manuscript', { freshness: { state: 'manuscript-changed' } }],
+  ['preview', { revision: 0, latestRevision: 0 }],
+  ['historical ledger', { revision: 2 }],
+  ['missing checks', { delivery: { deliverable: false } }],
+] as const)('keeps delivery drafts closed for %s', async (_why, change) => {
+  const inspectDelivery = vi.fn();
+  const page = harness({ getBookOverview: async () => ({ book: { bookId: 'a' }, manuscriptAnchor: anchor }),
+    inspectReviewLedger: async () => ({ ledger: { ...ledger, ...change } }), inspectDelivery });
+  const delivery = mountBookDelivery(page.screen, 'a', page.context['api'] as Parameters<typeof mountBookDelivery>[2]);
+  await delivery.ready;
+  expect(inspectDelivery).not.toHaveBeenCalled();
+  expect(page.screen.textContent).not.toContain('整理交付');
+  expect(await delivery.flush()).toBe(true);
+});
+
+it('keeps the manuscript entry after dismissal and acknowledges only the matching receipt on its visible screen', async () => {
+  const acknowledge = vi.fn();
+  const page = harness({ acknowledgeImportCompletion: acknowledge });
+  const receipt = document.createElement('section');
+  receipt.dataset['importCommitId'] = 'done';
+  const root = document.createElement('html');
+  root.dataset['ai7ProductReady'] = 'true';
+  const frame = vi.fn((paint: () => void) => queueMicrotask(paint));
+  Object.assign(page.context, {
+    document: { ...miniDocument, documentElement: root }, AbortController, requestAnimationFrame: frame,
+    MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+    importLandingSection: () => receipt,
+  });
+  const entry = runInContext("manuscriptEntry({}, {commitId:'done'})", page.context) as HTMLElement;
+  expect(runInContext("manuscriptEntry({deliverable:'production-document'})", page.context)).toBeUndefined();
+  page.replaceScreen('imported', entry);
+  await page.run("acknowledgeCompletionAfterPaint({commitId:'done',firstWindow:{}})");
+  page.replaceScreen('editor', entry);
+  await page.run("acknowledgeCompletionAfterPaint({commitId:'other',firstWindow:{}})");
+  await page.run("acknowledgeCompletionAfterPaint({commitId:'done',sourceImportRecordId:'source'})");
+  expect(acknowledge).not.toHaveBeenCalled();
+  await page.run("acknowledgeCompletionAfterPaint({commitId:'done',firstWindow:{}})");
+  expect(frame).toHaveBeenCalledTimes(2);
+  expect(acknowledge).toHaveBeenCalledExactlyOnceWith({ commitId: 'done' });
+  receipt.remove();
+  expect(entry.querySelectorAll('[data-manuscript-primary-action]')).toHaveLength(1);
+  expect(entry.querySelector('button')).toBeNull();
+  delete root.dataset['ai7ImportCompletionAcknowledged'];
+  entry.append(receipt);
+  const late = Promise.withResolvers<void>();
+  acknowledge.mockReturnValueOnce(late.promise);
+  const pending = page.run("acknowledgeCompletionAfterPaint({commitId:'done',firstWindow:{}})");
+  await vi.waitFor(() => expect(acknowledge).toHaveBeenCalledTimes(2));
+  page.replaceScreen('editor', document.createElement('section'));
+  late.resolve();
+  await pending;
+  expect(root.dataset['ai7ImportCompletionAcknowledged']).toBeUndefined();
 });
 
 it('keeps the second Book when the first Book overview arrives last', async () => {
@@ -538,6 +696,25 @@ it.each(['finishImport','finishSourceImport'])('acknowledges a skipped import so
  expect(page.setStatus).toHaveBeenCalledWith('导入已完成','success');
 });
 
+it('settles a late import without painting or announcing it over the new Book', async () => {
+  const write = Promise.withResolvers<object>();
+  const acknowledge = vi.fn();
+  const page = harness({ commitNewBookImport: () => write.promise, acknowledgeImportCompletion: acknowledge });
+  page.replaceScreen('import-review');
+  const pending = page.run("finishImport({reviewDigest:'digest',draftId:'draft',draftVersion:1,commitAttemptId:'attempt'})");
+  const current = document.createElement('section');
+  current.dataset['bookId'] = 'book-b';
+  page.replaceScreen('editor', current);
+  current.focus();
+  page.setStatus.mockClear();
+  write.resolve({ bookId: 'book-a', commitId: 'commit', completionLabel: '稿件已导入' });
+  await pending;
+  expect(acknowledge).toHaveBeenCalledExactlyOnceWith({ commitId: 'commit' });
+  expect(page.context['renderImported']).not.toHaveBeenCalled();
+  expect(page.setStatus).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(current);
+});
+
 it('keeps the paint acknowledgement owner when the import destination is still current', async () => {
  const acknowledge=vi.fn();const page=harness({commitNewBookImport:async()=>({commitId:'commit',bookId:'book-a',completionLabel:'导入已完成'}),acknowledgeImportCompletion:acknowledge});
  page.replaceScreen('import-review');await page.run("finishImport({reviewDigest:'digest',draftId:'draft',draftVersion:1,commitAttemptId:'attempt'})");
@@ -550,7 +727,7 @@ it('keeps acknowledgement failure visible without reopening the skipped import',
  page.replaceScreen('import-review');const pending=page.run("finishImport({reviewDigest:'digest',draftId:'draft',draftVersion:1,commitAttemptId:'attempt'})");
  page.replaceScreen('knowledge-base');write.resolve({bookId:'book-a',commitId:'commit',completionLabel:'导入已完成'});await pending;
  expect(page.context['renderImported']).not.toHaveBeenCalled();expect(page.screen.dataset['screen']).toBe('knowledge-base');
- expect(page.setStatus).toHaveBeenLastCalledWith('导入已由权威记录证明；完成提示将在下次启动时再次显示。','error');
+ expect(page.setStatus).toHaveBeenLastCalledWith('导入已完成，下次打开时会再次显示完成提示。','error');
 });
 
 it('reports a Book-section error after that flow committed its own page', async () => {

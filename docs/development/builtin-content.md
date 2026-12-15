@@ -66,8 +66,34 @@ Both Windows packages target the logical location `resources/editorial/zh-CN/<gr
 
 Reject design-only inputs, scripts, missing rights or signature evidence, missing files, digest mismatches, incompatible versions, broken references, disabled requirements and dependency cycles. Quarantine affected groups and explain the gap. Only trusted program state can establish exactness, completeness, identity or permission. A disabled optional method cannot waive a required check.
 
+## Implementation at #1882
+
+The first version is in `src/service/editorial-content/`, with the exchanged records in `src/shared/protocol/editorial-content.ts`. [EditorialContentService](../../src/service/editorial-content/service.ts) is the one entry. No screen, review Run or delivery draft calls it yet. #1880, #1881, #1884 and #1885 connect their own consumers.
+
+- **Content.** `zh-CN/manifest.json` is the single list. Each `<group>/<version>/` folder holds `content.json` (rules, methods, templates) and `checks.json` (positive and negative cases, run through the product interpreter by the unit tests). The manifest records a SHA-256 digest of each file's canonical JSON, so every content edit needs a new digest. Rules are data and the program owns every predicate and the most it may do. The files are compiled into the service; the logical package location above still needs its carrier.
+- **Admission.** Only the program's own compiled files run. Any other carrier is quarantined with `SIGNATURE_MISSING` while the signature format is open. Distribution is reported as not cleared.
+- **Batch limit.** PUNC-01 enters a batch only in narration, under 轻度规范 or 当代标准. An unset register or 原貌保留 leaves it for individual review. `recheckMechanical` reads everything again inside the writer's transaction and returns no edit after any change.
+- **What a batch leaves alone.** [lightEditProtections](../../src/service/editorial-content/light-edit-protections.ts) supplies the speakers, kept places and manual-only paragraphs for 轻改 (#1885). Speakers come only from the 人名 rows of the Book's word list in the newest local check the editor started. Paragraph styles and settings come from the retained Word file. The editor's own notes keep a place or mark verse. Imported comments, short-line runs, regular metre and text without layout evidence ask for individual review. An unreadable original, or a 作者风格禁区 that reaches beyond dialogue, returns null and closes batching for the Book. The first call must come before the write lock. A call inside the transaction only confirms the same checked file and rereads everything the editor can change.
+- **FORM-01 tables.** A house-imported table with a stated edition and source can be used. None of the four seeds is cleared, so FORM-01 does not run on a default library. C01, C02 and V01 of the [registered checker](deterministic-checker-rules.md) continue unchanged, and a place they already report is linked to that finding.
+- **Choices.** `editorial_content_events` keeps House and Book choices, adopted versions and withdrawals. `installEditorialContentSchema` is ready for the schema owner. Until the store has the relation, defaults apply and saving a choice is refused.
+
+| Seed | Recorded facts | Missing before new distribution |
+| --- | --- | --- |
+| `tgh-2013` | 8,105 members from Unicode 17.0.0 `kTGH`; Unicode License v3 reproduced in the notices; 23 disputed members read in print | Sign-off for new distribution |
+| `tgh-2013-annex-1` | Encoded forms from the public table with Unihan supplements; 129 printed rows sampled and four wrong targets corrected | Redistribution terms of the transcription; about 151 unencoded printed forms; a full row audit; sign-off |
+| `gf-1001-2001` | 338 main and 44 appendix groups with their conditions; one doubtful group read in print | Redistribution terms of the transcription; sign-off |
+| `cycb-2` | Words and ranks from a public transcription of a published book; the repository states no licence | Any licence; sign-off |
+
 ## Update, withdrawal and proof
 
 Keep the immutable base, House overrides and Book selections separate. Compare the old base, local edits and new base on update. Keep an eligible old version on conflict until the editor resolves it. Preserve disablement and withdrawals across restart and rollback. Stop further use of withdrawn content. Restore only a compatible, cleared version. Retain historical references and flag any result that can no longer be rechecked. Retire old seed writers only after reading and recovery are verified.
 
 Treat every runtime content change, including Markdown alone, as a product change. Verify each group and table with an actual trigger, exclusion and explanation. Exercise missing files, altered digests, disabled dependencies, conflicting overrides, rollback, reopening old work and author-package isolation. Before tagging, compare both original installer and portable payloads with the cleared manifest and verify defaults and behavior on empty and upgraded libraries. A catalogue entry or successful load alone cannot prove execution.
+
+## Checking current choices (#1888)
+
+Open **书本档案 → 工作概览 → 本书内置内容** to check one Book. For House defaults open **编辑经验与规范 → 质量与学习 → 审阅偏好 → 本社内置内容**. The same [panel](../../src/renderer/editorial-content.ts) appears under 审阅偏好 in 知识库. Expand a group to see its version, scope, exceptions, dependencies and rule choices. The table sources appear separately. A source awaiting rights clearance cannot supply the form check.
+
+Enable or disable a group or an individual rule in the intended scope. A Book choice takes priority over the House default for that choice. Disabling a group also shows which dependent groups can no longer run. Restore the required group and version first. If someone else changed the settings, select **重新读取**, check the new values and decide again.
+
+The panels show current settings. Earlier reviews keep the choices saved at launch. Editors can see withdrawals and version conflicts here. The service does not tell the panels who may approve a withdrawal or adopt a new version, so neither action is offered.

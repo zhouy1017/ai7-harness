@@ -48,7 +48,7 @@ import {
 } from '../shared/protocol.js';
 import { MODEL_SERVICE_ROW_COLUMNS, readModelRoleChoices, writeModelRoleChoice, type ModelRoleChoiceInput } from './model-service-connections.js';
 import { DatabaseSync } from 'node:sqlite';
-import { DIGEST_PATTERN, UUID_PATTERN, asString, requireStore, type SqlRow } from './store-records.js';
+import { StoreError, DIGEST_PATTERN, UUID_PATTERN, asString, requireStore, type SqlRow } from './store-records.js';
 import { readModelConnectionTest } from './store-schema.js';
 import { resolveRuntimeExecutionConfig, sentReasoningEffort, validReasoningEffort, type RuntimeExecutionConfig } from '../shared/runtime-execution-config.js';
 import type { LaunchChoice } from './task-launch-snapshots.js';
@@ -284,6 +284,35 @@ function requireModelEffort(host: ModelSearchSettingsHost, channel: ModelService
   if (record !== undefined) requireStore(modelChoiceEffortRefusal(host, channel, record, choice) === null, 'MODEL_EFFORT_INVALID', MODEL_EFFORT_STALE_REASON);
 }
 
+/** Why a model connection may not be sent to now (#1887). The code says which, and the sentence says what the editor can do. */
+export interface ModelConnectionRefusal {
+  readonly code: 'MODEL_CONNECTION_REMOVED' | 'MODEL_CONNECTION_CREDENTIAL_MISSING' | 'MODEL_CONNECTION_NEEDS_ATTENTION' | 'MODEL_CONNECTION_RECIPIENT_CHANGED';
+  readonly message: string;
+}
+const CONNECTION_REMOVED: ModelConnectionRefusal = { code: 'MODEL_CONNECTION_REMOVED',
+  message: '所选的模型服务连接已经删除，也没有改用其他模型。请在 设置 › 模型服务 重新连接或另选模型，再重新开始。' };
+
+/** A chosen connection whose key cannot be used now. It is a failed choice, never an unset one. */
+function unusableConnection(connection: ModelServiceConnectionProjection): ModelConnectionRefusal | null {
+  if (connection.credentialOperationState === 'ready') return null;
+  const missing = connection.credentialOperationState === 'missing';
+  return { code: missing ? 'MODEL_CONNECTION_CREDENTIAL_MISSING' : 'MODEL_CONNECTION_NEEDS_ATTENTION',
+    message: `所选的模型服务「${connection.binding.providerLabel}」${missing ? '没有可用的密钥' : '需要处理'}，也没有改用其他模型。请在 设置 › 模型服务 重新保存密钥后再继续，或另选模型重新开始。` };
+}
+
+/**
+ * Whether a frozen binding may still be sent to: the very connection it names exists, its key is usable, and that channel still serves
+ * the frozen model at the frozen route, endpoint and slot. Choosing another model for a role changes none of these.
+ */
+export function frozenConnectionRefusal(connections: readonly ModelServiceConnectionProjection[], frozen: ConfiguredProviderBinding): ModelConnectionRefusal | null {
+  const connection = connections.find((entry) => entry.credentialReference === frozen.credentialReference);
+  if (connection === undefined) return CONNECTION_REMOVED;
+  const served = (['main', 'fast'] as const).map((tier) => modelServiceRuntimeBinding(connection.binding.providerId, frozen.model, tier));
+  return unusableConnection(connection) ?? (served.some((entry) => entry !== undefined && entry.route === frozen.route && entry.endpoint === frozen.endpoint &&
+    entry.credentialSlot === frozen.credentialSlot) ? null : { code: 'MODEL_CONNECTION_RECIPIENT_CHANGED',
+    message: '这项任务固定的模型或接收方已经变化，也没有改用其他模型。请重新选择模型后重新开始。' });
+}
+
 /** A role's effective model under the cascade of Issue #1620, and where it comes from. */
 export interface ResolvedModelRole {
   readonly roleId: ModelRoleId;
@@ -299,8 +328,8 @@ export interface ResolvedModelRole {
 
 /**
  * Resolve explicit role choices and ADR 0107's defaults (#1650). An unset underlying Flash role takes the primary channel’s served recommendation first.
- * Unusable Flash choices are retained while following their defaults; an unusable chosen Pro model does not choose another
- * channel. Per-Task choices retain M1's channel-default semantics, including a usable chosen Flash model on that channel.
+ * Only an unset Flash role follows another one. An unusable choice, Flash or Pro, is kept and resolves to no binding: nothing else is
+ * chosen in its place (#1887). Per-Task choices retain M1's channel-default semantics, including a usable chosen Flash model on that channel.
  */
 export function resolveModelRole(host: ModelSearchSettingsHost, role: ModelRoleId | LegacyModelRoleId, override: RuntimeExecutionConfig = {}): ResolvedModelRole {
   const roleId = modelRoleIdOf(role)!;
@@ -331,11 +360,11 @@ export function resolveModelRole(host: ModelSearchSettingsHost, role: ModelRoleI
     for (const choice of [underlying, recommendation, foreground]) {
       if (choice === undefined) continue;
       const candidate = connections.find(entry => entry.connectionId === choice.connectionId);
-      if (candidate?.credentialOperationState !== 'ready') { source = 'flash-unavailable-follows-foreground-pro'; continue; }
-      if (modelServiceRouteRefusal(candidate.binding.providerId, choice.modelId, 'fast') !== null) { source = 'flash-not-served-follows-foreground-pro'; continue; }
       effectiveConnection = candidate;
       effectiveModel = modelOf(candidate, choice);
-      source = choice === recommendation ? 'channel-recommended-flash' : 'flash-tier';
+      source = candidate?.credentialOperationState !== 'ready' ? 'flash-unavailable-follows-foreground-pro'
+        : modelServiceRouteRefusal(candidate.binding.providerId, choice.modelId, 'fast') !== null ? 'flash-not-served-follows-foreground-pro'
+        : choice === recommendation ? 'channel-recommended-flash' : 'flash-tier';
       break;
     }
   }
@@ -363,24 +392,23 @@ export function getConfiguredModelRoleBinding(host: ModelSearchSettingsHost, rol
   return resolveModelRole(host, role, override).binding;
 }
 
-/** Prepare and launch resolve a new choice. A remembered channel may fall back, while a stale effort needs explicit selection. */
+/**
+ * Prepare and launch resolve a new choice. A choice the editor made — for this task now, or the last one remembered for its kind — is
+ * used or refused by name (#1887): it stays as it was until the editor chooses again or clears it, and the role never takes its place.
+ */
 export function resolveModelLaunchChoice(host: ModelSearchSettingsHost, scope: TrustedOperationalScope,
   role: 'main-editorial' | 'foreground-flash' | 'fast-interaction', override: RuntimeExecutionConfig, remembered: boolean): LaunchChoice {
-  let notice: string | undefined;
-  if (remembered && Object.keys(override).length > 0) {
-    const connection = resolveModelRole(host, role, override.modelConnectionId === undefined ? {} : { modelConnectionId: override.modelConnectionId }).connection;
-    if (connection?.credentialOperationState !== 'ready' || (override.modelId !== undefined &&
-        (!host.getModelServiceModels(connection.binding.providerId).some(model => model.modelId === override.modelId) ||
-          modelServiceRouteRefusal(connection.binding.providerId, override.modelId, role === 'main-editorial' ? 'main' : 'fast') !== null))) {
-      override = {};
-      notice = '上次选择的模型已不可用，本次已使用角色默认模型。';
-    }
-  }
   const { binding, connection, refusal } = resolveModelRole(host, role, override);
   requireStore(scope !== 'ordinary-production' || refusal !== MODEL_EFFORT_STALE_REASON, 'MODEL_EFFORT_INVALID', MODEL_EFFORT_STALE_REASON);
+  const unusable = connection === null ? override.modelConnectionId === undefined ? null : CONNECTION_REMOVED : unusableConnection(connection);
+  if (scope === 'ordinary-production' && unusable !== null) throw new StoreError(unusable.code, unusable.message);
+  // The editor's last choice was made from this channel's list. One no longer there is not sent on the chance that it still works.
+  requireStore(scope !== 'ordinary-production' || !remembered || override.modelId === undefined || refusal !== null || connection === null ||
+    host.getModelServiceModels(connection.binding.providerId).some(model => model.modelId === override.modelId), 'MODEL_CHOICE_NOT_LISTED',
+    '上次为这类任务选的模型已不在这个渠道的模型列表里，也没有改用其他模型。请重新选择模型，或点「恢复默认」，看过计划后再开始。');
   requireStore(scope !== 'ordinary-production' || binding !== null,
     refusal === null ? 'MODEL_SERVICE_SETUP_REQUIRED' : 'MODEL_ROUTE_NOT_SERVED', refusal ?? '请先在设置中连接可用模型。');
-  return { binding, ...(notice === undefined ? {} : { notice }), executionConfig: binding === null ? {} : {
+  return { binding, executionConfig: binding === null ? {} : {
     ...(connection === null ? {} : { modelConnectionId: connection.connectionId }), modelId: binding.model, reasoningEffort: binding.reasoningEffort ?? 'off',
   } };
 }
@@ -390,15 +418,18 @@ export function requireCurrentModelRoleEffort(host: ModelSearchSettingsHost, rol
   requireStore(resolveModelRole(host, role).refusal !== MODEL_EFFORT_STALE_REASON, 'MODEL_EFFORT_INVALID', MODEL_EFFORT_STALE_REASON);
 }
 
+/** One resolved role as 设置 › 模型服务 shows it, and as a surface names why it cannot send. */
+export function modelRoleProjection(role: ResolvedModelRole): ModelRoleResolutionProjection {
+  const roleId = role.roleId;
+  const state = role.connection?.credentialOperationState;
+  const status = state === 'ready' ? role.refusal === null ? 'available' : 'needs-attention' : state === 'needs-attention' ? 'needs-attention' : 'setup-required';
+  return { roleId, ...MODEL_ROLE_LABELS[roleId], tier: modelTierOf(roleId), source: role.source, sourceLabel: MODEL_ROLE_SOURCE_LABELS[role.source],
+    binding: role.model, status, statusLabel: status === 'available' ? '可用' : status === 'needs-attention' ? '需处理' : '需设置', statusDetail: role.refusal };
+}
+
 /** The four roles as 设置 › 模型服务 lists them (Issue #1620). */
 export function getModelRoles(host: ModelSearchSettingsHost): ModelRoleResolutionProjection[] {
-  return MODEL_ROLE_IDS.map((roleId) => {
-    const role = resolveModelRole(host, roleId);
-    const state = role.connection?.credentialOperationState;
-    const status = state === 'ready' ? role.refusal === null ? 'available' : 'needs-attention' : state === 'needs-attention' ? 'needs-attention' : 'setup-required';
-    return { roleId, ...MODEL_ROLE_LABELS[roleId], tier: modelTierOf(roleId), source: role.source, sourceLabel: MODEL_ROLE_SOURCE_LABELS[role.source],
-      binding: role.model, status, statusLabel: status === 'available' ? '可用' : status === 'needs-attention' ? '需处理' : '需设置', statusDetail: role.refusal };
-  });
+  return MODEL_ROLE_IDS.map((roleId) => modelRoleProjection(resolveModelRole(host, roleId)));
 }
 
 /** Restore the foreground Flash default without changing an explicit underlying choice. */
