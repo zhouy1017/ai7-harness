@@ -447,15 +447,19 @@ it('rebuilds the original manifest from the backup across both sides of the old 
   const manifest = join(root,'shell','upgrade-'+stale.id,'payloads.json');
   const original = await fileDigest(manifest);
   const ownScratch = join(root,'shell','upgrade-'+stale.id,'archive-verification','export-staging');
+  const currentScratch = join(root,'shell','upgrade-'+stale.id,'export-staging');
   const unrelated = join(root,'export-staging','other-export.tmp');
   await mkdir(ownScratch,{recursive:true});
+  await mkdir(currentScratch,{recursive:true});
   await mkdir(join(root,'export-staging'),{recursive:true});
   await writeFile(join(ownScratch,'interrupted.store'),Buffer.alloc(16));
+  await writeFile(join(currentScratch,'interrupted.store'),Buffer.alloc(16));
   await writeFile(unrelated,Buffer.alloc(16));
   await rm(manifest);
   await expect(stop('publish')).rejects.toThrow('interrupted');
   expect(await fileDigest(manifest)).toEqual(original);
   expect(existsSync(ownScratch)).toBe(false);
+  expect(existsSync(currentScratch)).toBe(false);
   expect(existsSync(unrelated)).toBe(true);
   expect(existsSync(join(root,'store'))).toBe(false);
   await rm(manifest);
@@ -903,7 +907,8 @@ it.each(['write','read'] as const)('keeps the backup phase retryable after a nat
 },180_000);
 
 it.each(['old-payloads','incoming','archive','unavailable','short-sealed','shared-read'] as const)('preserves the complete inventory with an unreferenced member across %s',async source => {
-  const root = join(roots.inputRoot,'retained-inventory-'+source);
+  // At a 110-character data root the old verification copy exceeded SQLite's Windows path limit.
+  const root = join(roots.inputRoot,('retained-inventory-'+source).padEnd(110 - roots.inputRoot.length - 1,'-'));
   await cp(roots.dataRoot,root,{recursive:true});
   const member = 'retained-entry.bin';
   const contents = Buffer.from([23,117,2]);
