@@ -428,14 +428,48 @@ export async function compose(page, { step, at }) {
   return { book, journal: before + 1, endTrusted };
 }
 
-async function reopen(page, saved, step) {
+// An interrupted launch has a decision to make before the library is
+// available. Only the acknowledged journal can prove this edit survived.
+export async function recoverJournal(page, book, at) {
+  const screen = '[data-screen="manuscript-recovery"]';
+  const radio = `${screen} [data-recovery-candidate="journal"] input[type="radio"][name="recovery-source"]`;
+  const restore = `${screen} .recovery-decision-actions button.primary`;
+  const identity = `document.querySelector('${screen} h2')?.textContent === '先确认中断后的稿件状态' &&
+    ['sample1', ${JSON.stringify('sample1 · ' + book)}].includes(document.querySelector('${screen} .recovery-identity dd')?.textContent) &&
+    document.querySelectorAll('${radio}').length === 1 &&
+    document.querySelector('${restore}')?.textContent === '恢复为新版本'`;
+  const unset = `${identity} && !document.querySelector('input[name="recovery-source"]:checked') &&
+    document.querySelector('${restore}').disabled`;
+  const selected = `${identity} && document.querySelector('${radio}').checked &&
+    document.querySelectorAll('input[name="recovery-source"]:checked').length === 1 &&
+    document.querySelector('${screen} .recovery-selection-consequence[data-selected-candidate="journal"]:not([hidden])') &&
+    !document.querySelector('${restore}').disabled`;
+  at('recoveryPage');
+  await waitShort(page, unset, 'open');
+  at('recoveryJournal');
+  await pressShort(page, radio, unset);
+  await waitShort(page, selected, 'open');
+  at('recoveryCommit');
+  await pressShort(page, restore, selected);
+}
+
+async function reopen(page, saved, { step, layer, at }) {
   const sameBook = JSON.stringify(saved.book);
-  const recent = '.recent-work-item button[data-book-id][data-manuscript-id]';
-  await waitShort(page, `document.querySelector('${recent}')?.dataset.bookId === ${sameBook}`, 'not-recovered');
-  await pressShort(page, recent);
+  const recovered = layer === 'probe-recovery';
+  if (recovered) {
+    await recoverJournal(page, saved.book, at);
+    at('recoveryEditor');
+  } else {
+    const recent = '.recent-work-item button[data-book-id][data-manuscript-id]';
+    const expected = `document.querySelector('${recent}')?.dataset.bookId === ${sameBook}`;
+    await waitShort(page, expected, 'not-recovered');
+    await pressShort(page, recent, expected);
+  }
+  const marker = `document.querySelector('.recovered-state-marker:not([hidden])')?.textContent === '当前为恢复的工作状态'`;
   await waitShort(page, `${editorReady} && document.querySelector('.editor-shell').dataset.bookId === ${sameBook}
-    && ${MANUSCRIPT_JOURNAL_SEQUENCE} === ${saved.journal}`, 'not-recovered');
+    && ${MANUSCRIPT_JOURNAL_SEQUENCE} === ${saved.journal} && ${recovered ? marker : 'true'}`, recovered ? 'open' : 'not-recovered');
   step('reopen');
+  if (recovered) at('recoverySearch');
   await key(page, 'f', 'KeyF', 70, 2);
   await waitShort(page, 'document.hasFocus() && document.activeElement?.id === "manuscript-search"', 'focus');
   await page.send('Input.insertText', { text: token });
@@ -444,7 +478,7 @@ async function reopen(page, saved, step) {
   await key(page, 'Enter', 'Enter', 13);
   await waitShort(page, `document.querySelector('.search-match-position')?.textContent === '1 / 1' &&
     document.querySelectorAll('.search-result[data-active-match="true"]').length === 1 &&
-    document.activeElement?.id === 'manuscript-search' && ${confirmed}`, 'not-recovered');
+    document.activeElement?.id === 'manuscript-search' && ${confirmed}`, recovered ? 'saved' : 'not-recovered');
   step('persisted');
 }
 
@@ -482,7 +516,7 @@ export async function performShort(trace) {
     if (layer === 'pr-smoke' || layer === 'short-review') {
       await reviewLocal(current.page, trace);
     } else {
-      current = await finishEdit(trace, current, launch, page => reopen(page, saved, step));
+      current = await finishEdit(trace, current, launch, page => reopen(page, saved, trace));
     }
     await current.process.close(trace.at);
     step('exit');

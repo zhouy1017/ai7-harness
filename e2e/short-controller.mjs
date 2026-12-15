@@ -37,6 +37,7 @@ const points = Object.freeze({
   nativeType: 38, nativeRecheck: 39, nativeValue: 40, nativeEnter: 41,
   nativeInspect: 42, nativeFileName: 43,
   nativeEmpty: 59, nativePartial: 60, nativeCase: 61, nativeMismatch: 62,
+  recoveryPage: 63, recoveryJournal: 64, recoveryCommit: 65, recoveryEditor: 66, recoverySearch: 67,
   closeBefore: 44, closeCommand: 45, processExit: 46,
   // Missing main-process evidence, then explicit failure markers. These are
   // literal CLOSE_STEPS names, never numbers read from the child.
@@ -137,7 +138,9 @@ export async function runShort(layer, size, perform, write = console.log) {
     // carry only the fixed location, never the transport's error text.
     const detail = point && (!undetailed.has(reason) ||
       (point >= points.closeBefore && point <= points.processExit && reason === 'unexpected') ||
-      (point >= points.relationship && point <= points.commissionClose && (reason === 'occluded' || reason === 'unexpected')));
+      ((point >= points.relationship && point <= points.commissionClose ||
+        layer === 'probe-recovery' && point >= points.recoveryPage && point <= points.recoverySearch) &&
+        (reason === 'occluded' || reason === 'unexpected')));
     result = `fail/${reason}` + (detail ? `-d${String(point).padStart(2, '0')}` : '');
   }
   if (completed < plan.length) write(`SHORT_SKIP/${layer}/not-completed/${plan.length - completed}`);
