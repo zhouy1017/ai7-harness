@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { link, mkdir, mkdtemp, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -17,10 +19,15 @@ const setup = 'AI7-0.8.0-win-x64-setup.exe';
 const portable = 'AI7-0.8.0-win-x64-portable.zip';
 const gate = 'Full Gate over the final dev / J-01 + J-02 + J-08 + J-12 + J-15 + J-03 + J-04 + J-05 + J-06 + J-07 + J-09 + J-10 + J-11 + J-16 + J-13 (Windows Server 2025 x64 CI)';
 
+const checkout = ['Run actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803',
+  'Run actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38'];
+const bootstrap = ['Activate repository-pinned pnpm', 'Check supported host and closed inputs'];
 function job(id: number, name: string, ...steps: string[]) {
-  return { id, name, run_id: 123, run_attempt: 2, status: 'completed', conclusion: 'success',
-    started_at: `2026-12-15T01:0${id}:00Z`, completed_at: `2026-12-15T01:0${id}:59Z`,
-    steps: steps.map((name) => ({ name, status: 'completed', conclusion: 'success' })) };
+  const time = (second: number) => `2026-12-15T01:0${id}:${String(second).padStart(2, '0')}Z`;
+  return { id, name, run_id: 123, run_attempt: 2, head_sha: workflowSha, status: 'completed', conclusion: 'success',
+    started_at: time(0), completed_at: time(59),
+    steps: steps.map((name, index) => ({ name, number: index + 1, status: 'completed', conclusion: 'success',
+      started_at: time(index * 2), completed_at: time(index * 2 + 1) })) };
 }
 
 function source(archive: Uint8Array = Buffer.from('synthetic'), files: Record<string, Uint8Array> = { [setup]: Buffer.from('setup'), [portable]: Buffer.from('portable') }) {
@@ -28,10 +35,13 @@ function source(archive: Uint8Array = Buffer.from('synthetic'), files: Record<st
   const pin = { scope: 'rehearsal', repositoryId: 7, identity, inputs, workflowSha, runId: 123, attempt: 2,
     gateJobId: 2, packageJobId: 3, artifact: { id: 10, size: archive.length, sha256: sha256(archive), expiresAt }, originals };
   const run = { id: 123, run_attempt: 2, repository, head_repository: repository, path: '.github/workflows/e2e-nightly-queue.yml',
-    event: 'schedule', head_sha: workflowSha, head_branch: 'dev', status: 'completed', conclusion: 'success' };
-  const jobs = [job(1, 'Resolve final dev once', 'Pin the final integrated source'),
-    job(2, gate, 'Require the selected immutable checkout', 'Run every admitted Journey'),
-    job(3, 'Package final dev (win-x64)', 'Package without launching and stage only named outputs', 'Upload explicit inspection files')];
+    event: 'schedule', head_sha: workflowSha, head_branch: 'dev', status: 'completed', conclusion: 'success',
+    run_started_at: '2026-12-15T01:00:00Z', updated_at: '2026-12-15T01:04:00Z' };
+  const jobs = [job(1, 'Resolve final dev once', ...checkout, 'Pin the final integrated source'),
+    job(2, gate, 'Check out exact source', 'Select exact Node', 'Require the selected immutable checkout', ...bootstrap,
+      'Restore exact declared inputs', 'Build the production-shaped subject', 'Run every admitted Journey'),
+    job(3, 'Package final dev (win-x64)', ...checkout, ...bootstrap, 'Restore exact declared dependencies',
+      'Package without launching and stage only named outputs', 'Upload explicit inspection files')];
   const artifact = { id: 10, name: `inspection-${identity.sourceCommit}-123-2-win-x64`, size_in_bytes: archive.length,
     expired: false, expires_at: expiresAt, digest: `sha256:${sha256(archive)}`,
     workflow_run: { id: 123, repository_id: 7, head_repository_id: 7, head_branch: 'dev', head_sha: workflowSha } };
@@ -117,7 +127,130 @@ function backupBytes(change = {}) {
     [material]: Buffer.from('object') });
 }
 
+const cli = fileURLToPath(new URL('../../tools/package-preflight.mjs', import.meta.url));
+function run(root: string, args: string[], input: unknown, status = 0) {
+  const result = spawnSync(process.execPath, [cli, ...args], {
+    cwd: root, input: JSON.stringify(input), windowsHide: true, encoding: 'utf8', env: {},
+  });
+  expect(result.status).toBe(status);
+  expect(result.stderr).toBe('');
+  expect(result.stdout.trim().split('\n')).toHaveLength(1);
+  expect(result.stdout).not.toContain(JSON.stringify(root).slice(1, -1));
+  const report = JSON.parse(result.stdout);
+  expect(report).toMatchObject({ scope: 'rehearsal', completed: [], status: status === 0 ? 'checked' : 'blocked' });
+  return report;
+}
+
+function hostRequest(fixture: ReturnType<typeof pair>, ago: number) {
+  const observed = Date.now() - ago * 1000;
+  return { pin: fixture.pin, observed: fixture.observed, observedAt: new Date(observed).toISOString(),
+    validUntil: new Date(observed + 300_000).toISOString() };
+}
+
+async function transferFixture() {
+  const fixture = await guestFixture();
+  const { root: host, archive, entries, guest: { root: _, ...guest } } = fixture;
+  const observe = (purpose: string, ago: number) =>
+    run(host, ['host-source'], { ...hostRequest(fixture, ago), purpose });
+  const prior = observe('download', 60);
+  await writeFile(join(host, 'archive.zip'), archive);
+  const pair = run(host, ['host-pair'], { ...hostRequest(fixture, 50), prior });
+  const root = await mkdtemp(join(dirname(host), 'ai7-l4-'));
+  await mkdir(join(root, 'originals'));
+  for (const name of [setup, portable]) await writeFile(join(root, 'originals', name), entries[name]!);
+  return { root, host, entries, guest, observe, pair, fresh: observe('receive', 40) };
+}
+
 describe('L4 original pair preflight', () => {
+  it('checks fresh host observations on both sides of download without relaying jobs or paths', async () => {
+    const fixture = await guestFixture();
+    const { root, archive, pin } = fixture;
+    const prior = run(root, ['host-source'], { ...hostRequest(fixture, 60), purpose: 'download' });
+    expect(prior).toMatchObject({ stage: 'host-source', artifactId: 10, purpose: 'download' });
+    const request = { ...hostRequest(fixture, 50), prior };
+    expect(run(root, ['host-pair'], { ...request, observedAt: prior.observedAt }, 1).reason).toBe('freshness');
+    const changed = structuredClone(request);
+    changed.observed.jobs[0]!.id = 42;
+    expect(run(root, ['host-pair'], changed, 1).reason).toBe('binding');
+    await writeFile(join(root, 'archive.zip'), Buffer.from('wrong'));
+    expect(run(root, ['host-pair'], request, 1).reason).toBe('archive-digest');
+    await writeFile(join(root, 'archive.zip'), archive);
+    const checked = run(root, ['host-pair'], request);
+    expect(checked).toMatchObject({ stage: 'host-pair', originals: pin.originals, identity, batchSha256: prior.batchSha256 });
+    expect(JSON.stringify(checked)).not.toMatch(/jobs|steps|sidecars|inputs|excluded/);
+  });
+
+  it('accepts only the two originals on receipt and rechecks them in the independently selected cell', async () => {
+    const { root, entries, guest, pair, fresh, observe } = await transferFixture();
+    const receipt = { pair, fresh, guest };
+    const extra = join(root, 'originals', provenance);
+    await writeFile(extra, entries[provenance]!);
+    expect(run(root, ['receive'], receipt, 1).reason).toBe('staged');
+    await unlink(extra);
+    const path = join(root, 'originals', portable);
+    await writeFile(path, 'replaced');
+    expect(run(root, ['receive'], receipt, 1).reason).toBe('staged');
+    await writeFile(path, entries[portable]!);
+    const received = run(root, ['receive'], receipt);
+    expect(received).toMatchObject({ stage: 'receive', batchSha256: pair.batchSha256 });
+    const id = 'installer-empty';
+    const inspection = await prepareCell({ id, dataRoot: join(root, id, 'data'), profileRoot: join(root, id, 'profile'),
+      entry: join(root, id, 'installed/AI7.exe') });
+    const request = { pair, guest, received, inspection, fresh: observe(id, 30) };
+    expect(run(root, ['cell', id], { ...request, fresh }, 1).reason).toBe('binding');
+    expect(run(root, ['cell', id], { ...request, received: { ...received, rootId: sha256('other') } }, 1).reason).toBe('binding');
+    await writeFile(path, 'replaced');
+    expect(run(root, ['cell', id], request, 1).reason).toBe('staged');
+    await writeFile(path, entries[portable]!);
+    expect(run(root, ['cell', id], request)).toMatchObject({ stage: 'cell', id, batchSha256: pair.batchSha256 });
+  });
+
+  it('refuses missing, stale, future and extended observations, unexpected options and replay across boundaries', async () => {
+    const { root, guest, pair, fresh } = await transferFixture();
+    const input = { pair, guest, fresh };
+    const iso = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString();
+    expect(run(root, ['receive'], { ...input, pair: { ...pair, validUntil: iso(-1) } }, 1).reason).toBe('freshness');
+    for (const patch of [{ observedAt: undefined }, { validUntil: iso(-1) }, { observedAt: iso(10) },
+      { validUntil: iso(301) }, { observedAt: pair.observedAt }]) {
+      expect(run(root, ['receive'], { ...input, fresh: { ...fresh, ...patch } }, 1).reason).toBe('freshness');
+    }
+    for (const args of [['cell', '../installer-empty'], ['host-pair', 'custom.zip'], ['receive', '--run'], ['publish']]) {
+      expect(run(root, args, {}, 2).reason).toBe('arguments');
+    }
+    for (const change of [{ pair: { ...pair, identity: { ...identity, buildNumber: 502 } } },
+      { fresh: { ...fresh, batchSha256: sha256('other') } }, { fresh: { ...fresh, purpose: 'installer-empty' } },
+      { pair: { ...pair, command: 'forbidden' } }, { fresh: { ...fresh, archivePath: 'forbidden' } }]) {
+      expect(run(root, ['receive'], { ...input, ...change }, 1).reason).toBe('binding');
+    }
+    expect(run(root, ['receive'], input)).toMatchObject({ batchSha256: pair.batchSha256 });
+  });
+
+  it('identifies every cell on its own root without awarding an installation, recovery or release result', async () => {
+    const { root: first, guest, pair, observe, entries } = await transferFixture();
+    for (const id of ['installer-empty', 'installer-0.7.9', 'portable-empty', 'portable-0.7.9']) {
+      const root = await mkdtemp(join(dirname(first), 'ai7-l4-'));
+      await mkdir(join(root, 'originals'));
+      for (const name of [setup, portable]) await writeFile(join(root, 'originals', name), entries[name]!);
+      const received = run(root, ['receive'], { pair, guest, fresh: observe('receive', 40) });
+      const portableCell = id.startsWith('portable');
+      const base = join(root, id);
+      const data = portableCell ? 'AI7/data' : 'data';
+      const inspection = await prepareCell({ id, dataRoot: join(base, data), profileRoot: join(base, 'profile'),
+        entry: join(base, portableCell ? 'AI7/app/AI7.exe' : 'installed/AI7.exe') });
+      const request = { pair, guest, received, inspection, fresh: observe(id, 30) };
+      const bytes = backupBytes();
+      const seed = { cellId: id, files: seedFiles, backupSha256: sha256(bytes) };
+      if (id.endsWith('0.7.9')) {
+        for (const path of [join(base, 'seed'), inspection.dataRoot, join(base, 'interruption', data)]) await copyTo(path, 'closed seed');
+        await writeFile(join(base, 'ordinary.ai7db'), bytes);
+        expect(run(root, ['cell', id], request, 1).reason).toBe('input');
+        Object.assign(request, { seed });
+      }
+      const report = run(root, ['cell', id], request);
+      expect(report).toMatchObject({ stage: 'cell', id, rootId: received.rootId, batchSha256: pair.batchSha256 });
+      expect(Object.keys(report).sort()).toEqual(['batchSha256', 'completed', 'id', 'observedAt', 'rootId', 'scope', 'stage', 'status']);
+    }
+  });
   it('selects only the pinned attempt and the exact successful Windows jobs before download', () => {
     const { pin, observed } = source();
     const [resolve, full, pack] = observed.jobs;
@@ -125,7 +258,7 @@ describe('L4 original pair preflight', () => {
       { ...observed, jobs: [resolve, { ...full, run_attempt: 1 }, pack] },
       { ...observed, jobs: [resolve, { ...full, name: gate.replace('J-12 + ', '') }, pack] },
       { ...observed, jobs: [resolve, full, { ...pack, id: 4 }] },
-      { ...observed, jobs: [resolve, full, { ...pack, steps: pack!.steps.slice(0, 1) }] },
+      { ...observed, jobs: [resolve, full, { ...pack, steps: pack!.steps.slice(0, -1) }] },
       { ...observed, artifacts: [] }, { ...observed, artifacts: [...observed.artifacts, ...observed.artifacts] },
     ]) expect(() => preparePackageChecks(pin, changed)).toThrow(/PACKAGE_PREFLIGHT\/source/);
     for (const change of [{ scope: 'release' }, { attempt: 1 }, { runId: 124 }, { workflowSha: identity.sourceCommit },

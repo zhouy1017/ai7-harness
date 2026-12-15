@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { unzipSync } from 'fflate';
 import { ADMITTED_JOURNEYS } from '../e2e/controller.mjs';
 import { assetNames, releaseCandidate, selectArtifacts, verifyArchiveEntries, verifyGate, verifyIdentity } from './release.mjs';
@@ -19,6 +20,8 @@ const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const inputNames = ['package.json', 'pnpm-lock.yaml', 'config/dependency-artifacts.json'];
 const provenance = 'provenance-win-x64.json';
 const checksums = 'SHA256SUMS-win-x64.txt';
+const resolveJob = (jobs) => jobs.find(({ name }) => name === 'Resolve final dev once');
+const cellIds = ['installer-empty', 'installer-0.7.9', 'portable-empty', 'portable-0.7.9'];
 
 function readJson(bytes, reason) {
   try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
@@ -123,7 +126,7 @@ function checkSource(pin, { run, jobs, artifacts }) {
     inputNames.every((name) => digest(pin.inputs[name])), 'source');
 
   // verifyGate owns the run/attempt, success and ordering. Pin the individual jobs too.
-  const resolved = jobs.find(({ name }) => name === 'Resolve final dev once');
+  const resolved = resolveJob(jobs);
   const gate = jobs.find(({ name }) => name === `Full Gate over the final dev / ${ADMITTED_JOURNEYS.join(' + ')} (Windows Server 2025 x64 CI)`);
   const pack = jobs.find(({ name }) => name === 'Package final dev (win-x64)');
   requireCheck(positive(resolved.id) && gate.id === gateJobId && pack.id === packageJobId &&
@@ -136,7 +139,11 @@ function checkSource(pin, { run, jobs, artifacts }) {
       requireCheck(matches.length === 1 && matches[0].status === 'completed' && matches[0].conclusion === 'success', 'source');
     }
   }
-  const names = assetNames(candidate.version, 'win32');
+  checkOriginalNames(candidate.version, originals, artifact);
+}
+
+function checkOriginalNames(version, originals, artifact) {
+  const names = assetNames(version, 'win32');
   requireCheck(Array.isArray(originals) && originals.length === names.length && names.every(({ name }, index) => {
     const file = originals[index];
     return exactKeys(file, ['artifactId', 'name', 'size', 'sha256']) && file.name === name && file.artifactId === artifact.id &&
@@ -158,7 +165,7 @@ async function directory(path) {
   return stat;
 }
 
-async function checkRoot(guest) {
+async function checkRoot(guest, expected) {
   try {
     const { root, excluded, controlSha, runnerSha256 } = guest;
     const { checkout, editors, humanTests } = excluded;
@@ -170,7 +177,7 @@ async function checkRoot(guest) {
       requireCheck(canonical(path) && !contains(path, root) && !contains(root, path), 'isolation');
     }
     const stat = await directory(root);
-    requireCheck((await readdir(root)).length === 0, 'isolation');
+    verifyArchiveEntries(await readdir(root), expected);
     return stat;
   } catch { requireCheck(false, 'isolation'); }
 }
@@ -292,8 +299,10 @@ async function checkEntry(cell, { entrySha256, identity }) {
   } catch { requireCheck(false, 'entry'); }
 }
 
-async function planGuest(guest, summary, recheck) {
-  const owner = await checkRoot(guest);
+async function planGuest(guest, summary, recheck, receivedFiles) {
+  // In-process rehearsals start empty and stage all four files. Across the
+  // transport boundary the runner has already placed the two originals only.
+  const owner = await checkRoot(guest, receivedFiles ?? []);
   const { root, controlSha, runnerSha256 } = guest;
   const cells = {};
   for (const channel of ['installer', 'portable']) for (const library of ['empty', '0.7.9']) {
@@ -318,7 +327,17 @@ async function planGuest(guest, summary, recheck) {
       const files = [...summary.originals, ...summary.sidecars];
       verifyArchiveEntries(await readdir(folder), files.map(({ name }) => name));
       for (const file of files) {
-        const actual = await fingerprint(join(folder, file.name));
+        const path = join(folder, file.name);
+        if (receivedFiles && file === summary.originals[1]) {
+          const bytes = await inspectFile(path, (handle, size) => {
+            requireCheck(size === file.size, 'staged');
+            return handle.readFile();
+          });
+          requireCheck(sha256(bytes) === file.sha256, 'staged');
+          summary.entrySha256 = checkPortable(bytes, summary.identity);
+          continue;
+        }
+        const actual = await fingerprint(path);
         requireCheck(actual.size === file.size && actual.sha256 === file.sha256, 'staged');
       }
     } catch { requireCheck(false, 'staged'); }
@@ -349,7 +368,9 @@ async function planGuest(guest, summary, recheck) {
     recheck(source);
     return recovery;
   }
-  return { cells: Object.freeze(cells), recheckOriginals, checkCell,
+  const { checkout, editors, humanTests } = guest.excluded;
+  const rootId = correlation([root, String(owner.dev), String(owner.ino), controlSha, runnerSha256, checkout, editors, humanTests]);
+  return { cells: Object.freeze(cells), recheckOriginals, checkCell, rootId,
     summary: { ...structuredClone(summary), controlSha, runnerSha256, expected: Object.keys(cells) } };
 }
 
@@ -388,3 +409,138 @@ export function preparePackageChecks(expected, observed) {
     },
   };
 }
+
+// #1851 runs this file by absolute path. One UTF-8 JSON object on stdin, one
+// summary line on stdout. Only exit 0 + checked means the preflight succeeded.
+// The host owns the independent pin and new authenticated API reads. Digests
+// correlate inputs only. Never take a receipt or clock from candidate files.
+//
+// host-source { pin, observed, observedAt, validUntil, purpose } before download,
+// after transfer and before each cell. Purpose is download, receive or the cell ID.
+// host-pair replaces purpose with prior (the download report), reads archive.zip
+// in a disposable host directory immediately before transfer. Sidecars stay there.
+// receive { pair, fresh, guest } checks originals/ on an otherwise empty guest
+// root. pair is the host-pair report, fresh the new host-source report and guest
+// the ESM guest fields except root (always cwd). Use one root per cell.
+// cell <id> adds received, inspection and (0.7.9 only) seed. Only the new
+// cell-specific host observation can supply live facts. No command launches AI7.
+const correlation = (values) => sha256(JSON.stringify(values));
+const envelope = { scope: 'rehearsal', status: 'checked', completed: [] };
+const reportFields = [...Object.keys(envelope), 'stage', 'batchSha256', 'observedAt'];
+const hostFields = [...reportFields, 'artifactId', 'validUntil'];
+function transferDigest({ sourceSha256, artifactId, expiresAt, identity, originals }) {
+  return correlation([sourceSha256, artifactId, expiresAt, identity.softwareVersion, identity.dataVersion,
+    identity.sourceCommit, identity.buildNumber, originals.map(({ name, size, sha256 }) => [name, size, sha256])]);
+}
+
+function timestamp(value) {
+  const ms = Date.parse(value);
+  requireCheck(Number.isFinite(ms) && [new Date(ms).toISOString(), new Date(ms).toISOString().replace('.000Z', 'Z')].includes(value), 'freshness');
+  return ms;
+}
+
+function requireFresh({ observedAt, validUntil }, expiry) {
+  const start = timestamp(observedAt);
+  const end = timestamp(validUntil);
+  const now = Date.now();
+  requireCheck(start <= now && now < end && end - start <= 300_000 && end <= timestamp(expiry), 'freshness');
+}
+
+function checkObservation(report, purpose, pair) {
+  requireCheck(checked(report, 'host-source') && report.purpose === purpose &&
+    report.batchSha256 === pair.batchSha256 && report.artifactId === pair.artifactId, 'binding');
+  requireFresh(report, pair.expiresAt);
+  requireCheck(exactKeys(report, [...hostFields, 'purpose']), 'binding');
+}
+
+async function hostCheck(stage, input) {
+  const { pin, observed, observedAt, validUntil, purpose, prior } = input;
+  const before = stage === 'host-source';
+  requireCheck(exactKeys(input, ['pin', 'observed', 'observedAt', 'validUntil', before ? 'purpose' : 'prior']), 'input');
+  const request = preparePackageChecks(pin, observed);
+  const { artifact, identity, originals } = pin;
+  requireFresh(input, artifact.expiresAt);
+  const sourceSha256 = correlation([pin.repositoryId, pin.workflowSha, pin.runId, pin.attempt,
+    resolveJob(observed.jobs).id, pin.gateJobId, pin.packageJobId,
+    artifact.size, artifact.sha256, inputNames.map((name) => pin.inputs[name])]);
+  const transfer = { sourceSha256, artifactId: request.artifactId, expiresAt: artifact.expiresAt, identity, originals };
+  const report = { ...envelope, stage, artifactId: request.artifactId, batchSha256: transferDigest(transfer), observedAt, validUntil };
+  if (before) {
+    requireCheck(['download', 'receive', ...cellIds].includes(purpose), 'input');
+    return { ...report, purpose };
+  }
+  checkObservation(prior, 'download', { ...report, ...transfer });
+  requireCheck(timestamp(prior.observedAt) < timestamp(observedAt), 'freshness');
+  const root = process.cwd();
+  requireCheck(/^ai7-l4-[a-zA-Z0-9_-]+$/u.test(basename(root)) && canonical(root) && !contains(dirname(import.meta.dirname), root), 'isolation');
+  await directory(root);
+  const archive = await inspectFile(join(root, 'archive.zip'), (file, size) => {
+    requireCheck(size === artifact.size, 'archive-digest');
+    return file.readFile();
+  });
+  request.verifyPair(observed, archive);
+  requireFresh(input, artifact.expiresAt);
+  return { ...report, ...transfer };
+}
+
+function checked(report, stage) {
+  return report?.stage === stage && report.scope === 'rehearsal' && report.status === 'checked' &&
+    Array.isArray(report.completed) && report.completed.length === 0;
+}
+
+async function guestCheck(stage, id, input) {
+  const { pair, guest, fresh, received, inspection, seed } = input;
+  const keys = ['pair', 'guest', 'fresh'];
+  if (id) keys.push('received', 'inspection');
+  if (id?.endsWith('-0.7.9')) keys.push('seed');
+  requireCheck(exactKeys(input, keys) && exactKeys(guest, ['excluded', 'controlSha', 'runnerSha256']) &&
+    exactKeys(guest.excluded, ['checkout', 'editors', 'humanTests']), 'input');
+  requireCheck(checked(pair, 'host-pair') && exactKeys(pair, [...hostFields, 'sourceSha256', 'expiresAt', 'identity', 'originals']) &&
+    digest(pair.sourceSha256) && positive(pair.artifactId) &&
+    transferDigest(pair) === pair.batchSha256, 'binding');
+  const { identity, originals, batchSha256 } = pair;
+  verifyIdentity(identity, { sha: identity.sourceCommit, version: identity.softwareVersion });
+  checkOriginalNames(identity.softwareVersion, originals, { id: pair.artifactId });
+  const recheck = () => {
+    checkObservation(fresh, id ?? 'receive', pair);
+    if (!id) requireFresh(pair, pair.expiresAt);
+  };
+  recheck();
+  requireCheck(timestamp(fresh.observedAt) > timestamp(pair.observedAt), 'freshness');
+  const plan = await planGuest({ ...guest, root: process.cwd() }, { identity, originals, sidecars: [] }, recheck,
+    id ? ['originals', id] : ['originals']);
+  const { rootId } = plan;
+  if (id) {
+    requireCheck(checked(received, 'receive') && exactKeys(received, [...reportFields, 'rootId']) &&
+      received.rootId === rootId && received.batchSha256 === batchSha256 &&
+      inspection.id === id && exactKeys(inspection, ['id', 'entry', 'profileRoot', 'dataRoot', 'activeProcesses']), 'binding');
+    requireCheck(timestamp(fresh.observedAt) > timestamp(received.observedAt) &&
+      timestamp(received.observedAt) > timestamp(pair.observedAt) &&
+      timestamp(received.observedAt) < timestamp(pair.validUntil), 'freshness');
+    if (seed) requireCheck(exactKeys(seed, ['cellId', 'files', 'backupSha256']) &&
+      seed.files.every((file) => exactKeys(file, ['path', 'bytes', 'sha256'])), 'seed');
+    await plan.checkCell(fresh, inspection, seed);
+  } else {
+    await plan.recheckOriginals(fresh);
+  }
+  return { ...envelope, stage, batchSha256, rootId, observedAt: fresh.observedAt, ...(id && { id }) };
+}
+
+async function main(args) {
+  const [stage, id] = args;
+  try {
+    requireCheck((args.length === 1 && ['host-source', 'host-pair', 'receive'].includes(stage)) ||
+      (args.length === 2 && stage === 'cell' && cellIds.includes(id)), 'arguments');
+    let json = '';
+    for await (const chunk of process.stdin.setEncoding('utf8')) json += chunk;
+    const input = JSON.parse(json);
+    const result = stage.startsWith('host-') ? await hostCheck(stage, input) : await guestCheck(stage, id, input);
+    console.log(JSON.stringify(result));
+  } catch (error) {
+    const reason = /^AI7_PACKAGE_PREFLIGHT\/([a-z-]+)$/u.exec(error.message)?.[1] ?? 'input';
+    console.log(JSON.stringify({ scope: 'rehearsal', status: 'blocked', completed: [], reason }));
+    process.exitCode = reason === 'arguments' ? 2 : 1;
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main(process.argv.slice(2));
