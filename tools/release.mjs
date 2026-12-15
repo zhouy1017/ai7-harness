@@ -33,6 +33,8 @@ const samePath = (left, right) => process.platform === 'win32' ? left.toLowerCas
 const platformId = (platform) => platform === 'win32' ? 'win-x64' : 'mac-arm64';
 const positiveId = (value) => (typeof value === 'string' || typeof value === 'number') &&
   /^[1-9][0-9]{0,15}$/u.test(String(value)) && Number.isSafeInteger(Number(value));
+// After positiveId validation, a number and its decimal string identify the same principal or job.
+const sameId = (left, right) => String(left) === String(right);
 const digestPattern = /^sha256:[a-f0-9]{64}$/u;
 const equal = isDeepStrictEqual;
 
@@ -213,7 +215,7 @@ export function verifyGate(candidate, run, jobs) {
     const matching = jobs.filter((job) => job.name === expected.name);
     const [job] = matching;
     requireRelease(matching.length === 1 && job.status === 'completed' && job.conclusion === 'success' &&
-      job.run_id === run.id && job.run_attempt === run.run_attempt && positiveId(job.id) && !ids.includes(job.id), 'gate');
+      job.run_id === run.id && job.run_attempt === run.run_attempt && positiveId(job.id) && !ids.some((id) => sameId(id, job.id)), 'gate');
     requireRelease(utc(job.started_at) >= previousEnd && utc(job.completed_at) >= utc(job.started_at), 'gate-order');
     const steps = job.steps?.filter((step) => expected.steps.includes(step.name));
     requireRelease(steps?.length === expected.steps.length && steps.every((step, i) => step.name === expected.steps[i] &&
@@ -429,7 +431,7 @@ function verifyPrior(prior, actorId, completedAt, control) {
   const reserved = utc(reservation.reservedAt);
   const pushed = utc(creation.pushedAt);
   requireRelease(positiveId(actorId) && actorId === reservation.actorId && positiveId(control.issuerId) &&
-    acceptance.issuerId === control.issuerId && acceptance.issuerId !== actorId && identifier(acceptance.id) &&
+    acceptance.issuerId === control.issuerId && !sameId(acceptance.issuerId, actorId) && identifier(acceptance.id) &&
     issued < reserved && reserved < pushed && pushed <= now && now < utc(acceptance.expiresAt), 'prior-evidence');
   requireRelease(Array.isArray(acceptance.results) && acceptance.results.length === 2, 'acceptance');
   for (const { name } of assetNames(batch.version, 'win32')) {

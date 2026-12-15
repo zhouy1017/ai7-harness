@@ -106,6 +106,11 @@ describe('nightly source and artifact admission', () => {
     expect(() => verifyGate(candidate, run, [jobs[0], shortened, jobs[2]])).toThrow(/gate/);
   });
 
+  it.each([[500, 500], ['500', 500], [500, '500']])('rejects duplicate resolver and Gate job IDs %j and %j', (resolver, gate) => {
+    const repeated = [{ ...jobs[0], id: resolver }, { ...jobs[1], id: gate }, jobs[2]];
+    expect(() => verifyGate(candidate, run, repeated)).toThrow(/AI7_RELEASE_FAILED\/gate$/);
+  });
+
   it.each(['Pin the final integrated source', 'Run every admitted Journey', 'Build the production-shaped subject',
     'Package without launching and stage only named outputs', 'Upload explicit inspection files'])('requires successful %s exactly once', (name) => {
     const change = (replacement: (step: typeof jobs[number]['steps'][number]) => typeof jobs[number]['steps']) =>
@@ -174,7 +179,7 @@ const digest = (data: string | Uint8Array) => createHash('sha256').update(data).
 
 // Independent, in-process substitutes for the trusted event ledger, exact-attempt API and original files.
 // No event field or candidate output supplies the ledger, clock, policy or current creation ID.
-async function rehearsal(root: string, version = '0.4.1') {
+async function rehearsal(root: string, version = '0.4.1', issuerId: number | string = 8, actorId: number | string = 9) {
   const build = { ...identity, softwareVersion: version };
   const subject = { ...candidate, version, tag: `v${version}` };
   await fixture(root, 'win32', build);
@@ -200,15 +205,15 @@ async function rehearsal(root: string, version = '0.4.1') {
   const results = assets.slice(0, 2).map((asset, index) => ({
     ...asset, batchDigest, artifactId: 10, completedAt: time(32 + index), empty: 'success', upgrade: 'success',
   }));
-  const acceptance = { id: 'verified-pair', issuerId: 8, results, issuedAt: time(34), expiresAt: time(55) };
+  const acceptance = { id: 'verified-pair', issuerId, results, issuedAt: time(34), expiresAt: time(55) };
   const grants = ['tag', 'publish'].map((action) => ({
-    id: `grant-${action}`, action, actorId: 9, acceptanceId: acceptance.id, batchDigest, issuedAt: time(36), expiresAt: time(55),
+    id: `grant-${action}`, action, actorId, acceptanceId: acceptance.id, batchDigest, issuedAt: time(36), expiresAt: time(55),
   }));
-  const reservation = { tagObject, actorId: 9, batchDigest, grantIds: ['grant-tag', 'grant-publish'], reservedAt: time(37) };
+  const reservation = { tagObject, actorId, batchDigest, grantIds: ['grant-tag', 'grant-publish'], reservedAt: time(37) };
   const creation = { eventId: 'original', runId: 456, pushedAt: time(38), tagObject };
   const prior = { batch, acceptance, grants, reservation, creation,
     preflight: { sha: subject.sha, conclusion: 'success', completedAt: time(35) } };
-  const event = { ...push, repository: { ...run.repository }, ref: `refs/tags/${subject.tag}`, sender: { id: 9 },
+  const event = { ...push, repository: { ...run.repository }, ref: `refs/tags/${subject.tag}`, sender: { id: actorId },
     eventId: creation.eventId, runId: 456, attempt: 1, pushedAt: creation.pushedAt, head_commit: { id: subject.sha } };
   const remote = { run: structuredClone(run), jobs: structuredClone(jobs), artifacts: [artifact], tagObject,
     version, currentEvent: 'original', prior: structuredClone(prior) as typeof prior | null };
@@ -223,7 +228,7 @@ async function rehearsal(root: string, version = '0.4.1') {
   const control = {
     request, readPrior: async (id: string) => id === 'original' ? remote.prior : null,
     currentCreation: async () => remote.currentEvent, now: () => Date.parse(time(40)),
-    issuerId: 8, policySha: 'c'.repeat(40), workflowSha: run.head_sha,
+    issuerId, policySha: 'c'.repeat(40), workflowSha: run.head_sha,
     source: root, directory: join(root, 'release', 'upload'), archive, identityReader: async () => build,
     listEntries: async (path: string) => Object.keys(unzipSync(await readFile(path))),
     git: (args: string[]) => {
@@ -284,6 +289,19 @@ describe('admission of the original authorized push', () => {
 });
 
 describe('isolated publication destination', () => {
+  it.each([[9, 9], ['9', 9], [9, '9'], ['9', '9']])('rejects self-issuance for issuer %j and tagger %j before writing',
+    (issuer, actor) => withFixture(async (root) => {
+      const { deliver, writes } = destination(await rehearsal(root, candidate.version, issuer, actor));
+      await expect.soft(deliver()).rejects.toThrow(/prior-evidence/);
+      expect(writes).toHaveLength(0);
+    }));
+
+  it('accepts distinct issuer and tagger IDs across decimal representations', async () => withFixture(async (root) => {
+    const { deliver, writes } = destination(await rehearsal(root, candidate.version, '8', 9));
+    await deliver();
+    expect(writes).toEqual(['draft', 'upload', 'upload', 'upload', 'upload', 'publish']);
+  }));
+
   it('rejects later attempts, moved or recreated refs and any substituted source or batch without writing', async () => withFixture(async (root) => {
     const fixture = await rehearsal(root);
     const { remote, event, control } = fixture;
@@ -361,6 +379,10 @@ describe('isolated publication destination', () => {
     await reject(/control/, (p) => p.batch.journeys.pop());
     await reject(/control/, (p) => { p.batch.policySha = 'd'.repeat(40); });
     await reject(/prior-evidence/, (p) => { p.acceptance.issuerId = 9; });
+    await reject(/prior-evidence/, (p) => {
+      Object.assign(p.acceptance, { id: 9 });
+      for (const grant of p.grants) Object.assign(grant, { acceptanceId: 9 });
+    });
     await reject(/prior-evidence/, (p) => { p.acceptance.issuedAt = time(34).slice(0, -1); });
     await reject(/prior-evidence/, (p) => { p.acceptance.issuedAt = time(39); });
     await reject(/prior-evidence/, (p) => { p.acceptance.expiresAt = time(40); });
