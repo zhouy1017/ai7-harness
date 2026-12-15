@@ -1,6 +1,6 @@
 # AI7 development plan — Gate 0 front stage first, then the work that depends on it
 
-This is the delivery-order owner under [ADR 0089](../adr/0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md). The development baseline is `80e21ec698d0a9e3d762d4ab7b668fda6d3dd2da` (0.7.9 Alpha, [PR #1754](https://github.com/zhouy1017/ai7-harness/pull/1754)). [PROGRESS](../../PROGRESS.md) owns what is delivered and what is still unproven, and the [version ledger](versioning.md) owns version numbers. This plan states order and dependencies only. It names no version for the work below: a number is given when the Owner decides it.
+This is the delivery-order owner under [ADR 0089](../adr/0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md). The integrated baseline is `80e21ec698d0a9e3d762d4ab7b668fda6d3dd2da` (0.7.9 Alpha, [PR #1754](https://github.com/zhouy1017/ai7-harness/pull/1754)). The front stage is delivered as the fix-only candidate 0.7.10 Alpha. [PROGRESS](../../PROGRESS.md) owns what is delivered and what is still unproven, and the [version ledger](versioning.md) owns version numbers. This plan states order and dependencies only. It names no version for the work after the front stage: a number is given when the Owner decides it.
 
 The Owner approved the 2026-12-14 redesign with its ten decisions and authorized the start of the Gate 0 front stage ([#1831](https://github.com/zhouy1017/ai7-harness/issues/1831)). That authorization covers test, tool and governance work. The [single Owner exception for #1845](../../PROGRESS.md#current-checkpoint) leaves the rest of the product freeze in place.
 
@@ -14,7 +14,9 @@ The front stage is the only stage open for implementation. Its three steps run i
 | 2 · Framework | Test selection and shards, the short guest path, the PR smoke run, separate candidate and final runs, the package checks and the refusal of early tags. Tests, tools and workflows only | Good samples pass and deliberately broken ones are refused, with the right reason, at every layer |
 | 3 · Proof of the switch | Check the governance change itself with the present trusted controls, rehearse in isolation, then run a test-only change through the real control path | Every exit item of #1831 has a real result: guest, pull request, candidate, final full run, and both packages in isolation. The result is integrated in `dev` and accepted on #1831 |
 
-Step 1 is four slices with one writer each. They start from the same base and are accepted and merged in this order:
+**Transition.** The Owner waived all Gate requirements from 2026-12-15 12:00 UTC until the next wave of substantive development starts. The tools are delivered and merged under that waiver, so the last column of step 3 is waived and not met. [#1831](https://github.com/zhouy1017/ai7-harness/issues/1831) owns its terms, evidence gaps and end; [PROGRESS](../../PROGRESS.md#current-checkpoint) shows which tools exist, were tried or are in use.
+
+Step 1 was four slices with one writer each, merged in this order:
 
 | Order | Slice | Documents it owns |
 | --- | --- | --- |
@@ -23,19 +25,19 @@ Step 1 is four slices with one writer each. They start from the same base and ar
 | 03 | [#1834](https://github.com/zhouy1017/ai7-harness/issues/1834) · dispatch, Ready and briefs depend on #1831 | [Orca dispatch](../agents/orca-dispatch.md), [Change Brief](../agents/change-brief.md) and their entry points |
 | 04 | [#1835](https://github.com/zhouy1017/ai7-harness/issues/1835) · both packages checked before a tag; how a stable version reaches `main` | The release ADRs, [releasing](releasing.md), [versioning](versioning.md), [development lines](../agents/development-lines.md), [Git conventions](../agents/git-conventions.md) |
 
-**What stays in force.** Existing trusted checks and dispatch rules apply until #1831 records acceptance on `dev`. Keep the [publication pause](releasing.md#current-controls) in place. Merging rule text, building a tool or seeing a green status cannot activate the new controls.
+**What stays in force.** Outside the transition, the existing trusted checks and dispatch rules apply until #1831 records the switch on `dev`. Keep the [publication pause](releasing.md#current-controls) in place. Merging rule text, building a tool or seeing a green status cannot activate the new controls.
 
 **PR verification.** Until [#1841](https://github.com/zhouy1017/ai7-harness/issues/1841) restores automatic startup, the automatic event yields no verdict. The [trusted manual Full Gate](../agents/ci-test-boundaries.md#pr-startup-and-trusted-full-verification) can verify a Ready PR at its exact current head and base. Cutover still requires a real automatic PR smoke run.
 
-**What stays closed.** The front stage authorizes no product fixes, including the P0 and preference defects. Correctly rejecting a known bad version proves the check works. The defect stays open. Missing evidence or an unavailable required path keeps the front stage open and product work blocked.
+**What stays closed.** The front stage authorizes no product fixes, including the P0 and preference defects. Correctly rejecting a known bad version proves the check works. The defect stays open. The waiver opens no product work, and missing evidence stays listed as missing.
 
 ## After #1831 is accepted
 
-Each row starts only when the row above it has met its condition. The rows are delivery batches, not versions.
+The first row starts when the Commander has recorded the actual `dev` delivery and the end of the waiver on #1831. Each later row starts only when the row above it has met its condition. From the first row on, the [four-layer rules](../agents/ci-test-boundaries.md#four-layer-triggers) apply with real trusted results, and release authority stays separate. The rows are delivery batches, not versions.
 
 | Order | Outcome | Depends on | Moves on when |
 | --- | --- | --- | --- |
-| Gate 0 back stage | First the P0 repair: text shown as the original is taken from the manuscript. In the same batch, the ordering regression: a Book's explicit exception is not pushed out by house preferences. Then the book brief at the start of work, the first bundled content, and measured baselines for save, undo and daily use | #1831 accepted on `dev` | The two repairs fail before and pass after, through the real entry points and the exported file; the brief can be read back from a run; the old version's baselines are repeatable |
+| Gate 0 back stage | First the P0 repair: text shown as the original is taken from the manuscript. In the same batch, the ordering regression: a Book's explicit exception is not pushed out by house preferences. Then the book brief at the start of work, the first bundled content, and measured baselines for save, undo and daily use | `dev` delivery and end of the waiver recorded on #1831 | The two repairs fail before and pass after, through the real entry points and the exported file; the brief can be read back from a run; the old version's baselines are repeatable |
 | Wave A · whole-book review and light correction | One full review of a new manuscript, read by scan and by chapter, into one record of findings and decisions. Corrections beside the text, and batch handling of mechanical items | The back stage, and the amendment of [ADR 0095](../adr/0095-make-procedures-the-central-object-govern-concurrent-execution-and-use-dsh-as-the-complex-task-harness.md) for the second reading track written before its code | An editor can produce one usable outline for the author; gaps in coverage are shown; nothing internal leaks; no important finding is lost to quieter output |
 | Wave B · the returned manuscript | Carry decisions to the next draft, notice a changed premise far from the passage, take in Word replies and settled compromises, and refresh an outline without losing hand edits | Wave A's findings, decisions and deliverables having versions | A two-round comparison with real editors shows less total work, and earlier agreements and hand edits survive |
 | Wave C · across Books | Stable identity of authors and editors, rule precedence, learning from rework, comparison across deliverables, and long-manuscript performance | Wave B | Same-name and cross-Book counterexamples are refused, withdrawal works, and long histories stay correct |

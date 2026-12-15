@@ -26,6 +26,20 @@ No Journey or run above proves any of the following for 0.7.9:
 
 Two known defects also pass this whole set: a report may print the model's wording as the original text when a quotation cannot be located, and a Book's own general exception may be pushed out of the 20 remembered preferences by house rules of the dimension under review. A green ladder is therefore no proof of either behaviour. Their counterexamples are part of the front stage; their repair comes after it.
 
+## Evidence for the 0.7.10 candidate
+
+0.7.10 carries one product change over 0.7.9, the J-16 reading-place fix [#1845](https://github.com/zhouy1017/ai7-harness/issues/1845). No Journey result exists for its final commit. The front-stage tools were merged under the [Owner's waiver](../../PROGRESS.md#current-checkpoint), which is not a Gate pass. Each result below belongs to the commit it names:
+
+| Exact object | Result | Limit |
+| --- | --- | --- |
+| #1845 fix, head `74e21d9df` on base `882029962` | [Full Gate 49465683567](https://github.com/zhouy1017/ai7-harness/actions/runs/49465683567): 15 of 15 Journeys | J-01 skipped its local-only `.doc` scenario |
+| `0f49c9626`, the last tip run in full | Split guest ladder: all 29 items passed. Three window sizes: 44 of 45 Journey runs passed | J-13 failed at 1440×900 in `skill-import-validate-enable / skill-use-review-find`. The failure stands |
+| J-13 test correction `8dd42480d` ([#1856](https://github.com/zhouy1017/ai7-harness/issues/1856), merged by [#1857](https://github.com/zhouy1017/ai7-harness/pull/1857)) | J-13 passed at 1440×900 and 1024×720 and failed at 1920×1080 in `github-assistant-ambiguous` | The correction only waits for the new library form. Controlled runs show that the assistant's enabled 查找 button can lose a real click; that product defect is not fixed |
+| 「查看计划」 in J-04 and J-13 ([#1852](https://github.com/zhouy1017/ai7-harness/issues/1852)) | Failed at 1440×900 on `882029962` with `review-sheet-view-plan-miss-after-press-outside` | Reproduced and not fixed |
+| Short guest paths ([#1848](https://github.com/zhouy1017/ai7-harness/issues/1848)) | The PR smoke, short review and short edit were refused in every recorded run | They are not Journeys, and none is proven |
+
+The tips after `0f49c9626` change tests, tools and workflows only. They have no full guest or hosted run.
+
 ## Window baseline: 1080p maximised and an ordinary window (Owner decision, 2026-11-25)
 
 The Owner changed the assumed resolution of UI tests and layout acceptance on 2026-11-25: a standard 1080p screen (1920×1080) with the window maximised and with an ordinary, non-fullscreen window. The old 1280×800 and the narrow hosted window are no longer the only main baseline; the hosted Gate's 1008×681 stays as the compatibility form, because the hosted runner's desktop cannot be changed. [CI and test boundaries](../agents/ci-test-boundaries.md#where-the-ladder-runs) owns the rule — which sizes a slice, the merged tip and a stage acceptance use.
