@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { unzipSync, zipSync } from 'fflate';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { fixedArchiveTime } from '../../src/shared/archive-time.js';
 // @ts-expect-error Plain build tooling intentionally has no TypeScript declarations.
 import { preparePackageChecks, runGuestStage } from '../../tools/package-preflight.mjs';
 
@@ -60,7 +61,7 @@ const contents = {
 };
 
 function pair(portableContents: Record<string, Uint8Array> = contents, change = {}) {
-  const files = { [setup]: Buffer.from('synthetic installer'), [portable]: zipSync(portableContents) };
+  const files = { [setup]: Buffer.from('synthetic installer'), [portable]: zipSync(portableContents, { mtime: fixedArchiveTime() }) };
   const assets = Object.entries(files).map(([name, bytes]) => ({ name, sha256: sha256(bytes), size: bytes.length }));
   const record = Buffer.from(JSON.stringify({ schema: 2, repository: repository.full_name, identity, gateRun: '123',
     inspectionOnly: false, signed: false, notarized: false, platform: 'win32', arch: 'x64', inputs,
@@ -68,7 +69,7 @@ function pair(portableContents: Record<string, Uint8Array> = contents, change = 
   const sums = Buffer.from([...assets, { name: provenance, sha256: sha256(record) }].map(({ name, sha256 }) => `${sha256}  ${name}\n`).join(''));
   const entries: Record<string, Uint8Array> = { ...files, [provenance]: record, [checksums]: sums };
   function pack(members = entries) {
-    const archive = zipSync(members);
+    const archive = zipSync(members, { mtime: fixedArchiveTime() });
     const { pin, observed } = source(archive, files);
     return { pin, observed, archive, verify: () => preparePackageChecks(pin, observed).verifyPair(observed, archive) };
   }
@@ -124,7 +125,7 @@ function backupBytes(change = {}) {
     contents: { books: 1, sourceVersions: 1, libraryMaterials: 0, series: 0 },
     members: [member(database, 'online snapshot'), member(material, 'object')], ...change };
   return zipSync({ 'manifest.json': Buffer.from(JSON.stringify(manifest)), [database]: Buffer.from('online snapshot'),
-    [material]: Buffer.from('object') });
+    [material]: Buffer.from('object') }, { mtime: fixedArchiveTime() });
 }
 
 const cli = fileURLToPath(new URL('../../tools/package-preflight.mjs', import.meta.url));
@@ -450,8 +451,8 @@ describe('L4 original pair preflight', () => {
 
   it('rejects ZIP links and a local header that redirects an allowed central name', () => {
     const { entries, verify } = pair();
-    const linked = zipSync({ ...entries, [setup]: [entries[setup]!, { os: 3, attrs: 0o120777 << 16 }] });
-    const redirected = zipSync(entries);
+    const linked = zipSync({ ...entries, [setup]: [entries[setup]!, { os: 3, attrs: 0o120777 << 16 }] }, { mtime: fixedArchiveTime() });
+    const redirected = zipSync(entries, { mtime: fixedArchiveTime() });
     redirected.set(Buffer.from('../'), 30);
     for (const bytes of [linked, redirected]) {
       const { pin, observed } = source(bytes, { [setup]: entries[setup]!, [portable]: entries[portable]! });
@@ -595,7 +596,7 @@ describe('L4 original pair preflight', () => {
     const incomplete = backupBytes({ members: [member(database, 'online snapshot')] });
     const { [material]: omitted, ...rest } = unzipSync(incomplete);
     expect(omitted).toBeDefined();
-    await expect(check(zipSync(rest))).rejects.toThrow(/backup/);
+    await expect(check(zipSync(rest, { mtime: fixedArchiveTime() }))).rejects.toThrow(/backup/);
     await expect(check(backupBytes())).resolves.toBeDefined();
   });
 
