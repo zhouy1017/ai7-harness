@@ -1,65 +1,61 @@
-# AI7 development plan — Gate 0 front stage first, then the work that depends on it
+# AI7 development plan — governance into `dev`, then Wave 1 at once
 
-This is the delivery-order owner under [ADR 0089](../adr/0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md). The development baseline is `80e21ec698d0a9e3d762d4ab7b668fda6d3dd2da` (0.7.9 Alpha, [PR #1754](https://github.com/zhouy1017/ai7-harness/pull/1754)). [PROGRESS](../../PROGRESS.md) owns what is delivered and what is still unproven, and the [version ledger](versioning.md) owns version numbers. This plan states order and dependencies only. It names no version for the work below: a number is given when the Owner decides it.
+This is the delivery-order owner under [ADR 0089](../adr/0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md). The integrated baseline is `80e21ec698d0a9e3d762d4ab7b668fda6d3dd2da` (0.7.9 Alpha, [PR #1754](https://github.com/zhouy1017/ai7-harness/pull/1754)). The closed Gate 0 front stage is delivered as the fix-only candidate 0.7.10 Alpha. [PROGRESS](../../PROGRESS.md) owns what is delivered and what is still unproven, and the [version ledger](versioning.md) owns version numbers. This plan states order and dependencies only. It names no version for Wave 1 and later: a number is given when the Owner decides it.
 
-The Owner approved the 2026-12-14 redesign with its ten decisions and authorized the start of the Gate 0 front stage ([#1831](https://github.com/zhouy1017/ai7-harness/issues/1831)). That authorization covers test, tool and governance work. The [single Owner exception for #1845](../../PROGRESS.md#current-checkpoint) leaves the rest of the product freeze in place.
+The Owner approved the redesign with its ten decisions on 2026-12-14 and set the present order on 2026-12-15. [Orca dispatch](../agents/orca-dispatch.md#from-gate-0-to-wave-1) owns when work may be dispatched. The design index is `docs/prd/bc-redesign.md`, written in [#1868](https://github.com/zhouy1017/ai7-harness/issues/1868).
 
-## Current stage: the Gate 0 front stage (#1831)
+## Current order
 
-The front stage is the only stage open for implementation. Its three steps run in order, on `codex/integration-bc-g0`, and reach `dev` through a pull request.
-
-| Step | Allowed work | Done when |
+| Order | Work | Opens when |
 | --- | --- | --- |
-| 1 · Rules | Correct the recorded facts; the test decision and its single trigger table; dispatch, Ready and brief rules; release rules. Documents only | One valid trigger table exists, the task dependencies are stated, and the moment and method of the switch, its evidence and the way back are defined. The new text is not yet in force |
-| 2 · Framework | Test selection and shards, the short guest path, the PR smoke run, separate candidate and final runs, the package checks and the refusal of early tags. Tests, tools and workflows only | Good samples pass and deliberately broken ones are refused, with the right reason, at every layer |
-| 3 · Proof of the switch | Check the governance change itself with the present trusted controls, rehearse in isolation, then run a test-only change through the real control path | Every exit item of #1831 has a real result: guest, pull request, candidate, final full run, and both packages in isolation. The result is integrated in `dev` and accepted on #1831 |
+| 1 · Governance into `dev` | The status, dispatch and release records ([#1858](https://github.com/zhouy1017/ai7-harness/issues/1858)), the design and its ADRs ([#1868](https://github.com/zhouy1017/ai7-harness/issues/1868)), the test and intake rules ([#1869](https://github.com/zhouy1017/ai7-harness/issues/1869)), the domain and interface rules ([#1870](https://github.com/zhouy1017/ai7-harness/issues/1870)), and the model, rule-priority and bundled-content boundaries ([#1871](https://github.com/zhouy1017/ai7-harness/issues/1871)), with the tools already on `codex/integration-bc-g0` | Now. A document slice needs only its own consistency check |
+| 2 · Wave 1 (Wave A) | [Product slices and the new verification together](#wave-1-wave-a) | The governance merge into `dev`, at once |
+| 3 · Wave B | [The returned manuscript](#after-wave-1) | Wave 1's findings, decisions and deliverables have versions |
+| 4 · Wave C | [Across Books](#after-wave-1) | Wave B |
 
-Step 1 is four slices with one writer each. They start from the same base and are accepted and merged in this order:
+**Gate 0 front stage: closed ([#1831](https://github.com/zhouy1017/ai7-harness/issues/1831)).** Its rules and most of its tools are merged on `codex/integration-bc-g0`. Its last step, proving the switch through the real control path, was stopped and not met. [PROGRESS](../../PROGRESS.md#current-checkpoint) shows which tools exist, were tried or are in use. The old tests, the old Gate and old desktop timing get no further diagnosis, and [#1867](https://github.com/zhouy1017/ai7-harness/issues/1867) and [#1852](https://github.com/zhouy1017/ai7-harness/issues/1852) are deferred.
 
-| Order | Slice | Documents it owns |
+## Wave 1 (Wave A)
+
+Claude and Codex alternate on the slices. Independent slices may run side by side, and integration stays serial.
+
+| Order | Slice | Done when |
 | --- | --- | --- |
-| 01 | [#1832](https://github.com/zhouy1017/ai7-harness/issues/1832) · the 0.7.9 facts and this order | PROGRESS, this plan, [E2E journeys](e2e-journeys.md) |
-| 02 | [#1833](https://github.com/zhouy1017/ai7-harness/issues/1833) · the four test layers and the switch conditions | The test ADRs, [CI and test boundaries](../agents/ci-test-boundaries.md) |
-| 03 | [#1834](https://github.com/zhouy1017/ai7-harness/issues/1834) · dispatch, Ready and briefs depend on #1831 | [Orca dispatch](../agents/orca-dispatch.md), [Change Brief](../agents/change-brief.md) and their entry points |
-| 04 | [#1835](https://github.com/zhouy1017/ai7-harness/issues/1835) · both packages checked before a tag; how a stable version reaches `main` | The release ADRs, [releasing](releasing.md), [versioning](versioning.md), [development lines](../agents/development-lines.md), [Git conventions](../agents/git-conventions.md) |
+| 1 | [#1862](https://github.com/zhouy1017/ai7-harness/issues/1862) · text shown as the original is taken from the manuscript (P0) | The repair fails before and passes after, through the real entry points and the exported file |
+| 2 | [#1863](https://github.com/zhouy1017/ai7-harness/issues/1863) · a Book's explicit exception is not pushed out by house preferences | The exception survives selection, the Task, each request and the check before applying |
+| 3 | The five-field book brief at the start of work | The brief can be read back from a run |
+| Beside 1 to 3 | The four-layer verification, rewritten against the new behavior. The front-stage tools and the unmerged work of [#1849](https://github.com/zhouy1017/ai7-harness/issues/1849) are inputs | Each layer has run for the new behavior, and what was not run is stated |
+| 4 | The full review of a new manuscript, read by scan and by chapter | Gaps in coverage are shown, and no important finding is lost to quieter output |
+| 5 | One record of findings and decisions, with corrections beside the text and batch handling of mechanical items | Every finding and decision stays in the one record |
+| 6 | Three delivery views over that record, and the first bundled content, K01 to K05 | An editor can produce one usable outline for the author, and nothing internal leaks |
 
-**What stays in force.** Existing trusted checks and dispatch rules apply until #1831 records acceptance on `dev`. Keep the [publication pause](releasing.md#current-controls) in place. Merging rule text, building a tool or seeing a green status cannot activate the new controls.
+**One record until delivery.** A new manuscript gets the full review first, without choosing a purpose. Its results form one record. Only when the editor prepares a delivery is that record shown in three views: 初审 outline, chapter-by-chapter 精编, and final 核红. Changing the view starts no new review and drops no item. The record therefore comes before the views.
 
-**PR verification.** Until [#1841](https://github.com/zhouy1017/ai7-harness/issues/1841) restores automatic startup, the automatic event yields no verdict. The [trusted manual Full Gate](../agents/ci-test-boundaries.md#pr-startup-and-trusted-full-verification) can verify a Ready PR at its exact current head and base. Cutover still requires a real automatic PR smoke run.
+The product definitions belong to their own owners (ADRs, the PRD, domain contexts and editor surfaces). This plan adds no product rule. The workbench directions, a small reversible trial of a component layer and eight navigation items with every old destination still reachable, follow the rules of [#1870](https://github.com/zhouy1017/ai7-harness/issues/1870).
 
-**What stays closed.** The front stage authorizes no product fixes, including the P0 and preference defects. Correctly rejecting a known bad version proves the check works. The defect stays open. Missing evidence or an unavailable required path keeps the front stage open and product work blocked.
+## After Wave 1
 
-## After #1831 is accepted
+| Order | Outcome | Moves on when |
+| --- | --- | --- |
+| Wave B · the returned manuscript | Carry decisions to the next draft, notice a changed premise far from the passage, take in Word replies and settled compromises, and refresh an outline without losing hand edits | A two-round comparison with real editors shows less total work, and earlier agreements and hand edits survive |
+| Wave C · across Books | Stable identity of authors and editors, rule precedence, learning from rework, comparison across deliverables, and long-manuscript performance | Same-name and cross-Book counterexamples are refused, withdrawal works, and long histories stay correct |
 
-Each row starts only when the row above it has met its condition. The rows are delivery batches, not versions.
-
-| Order | Outcome | Depends on | Moves on when |
-| --- | --- | --- | --- |
-| Gate 0 back stage | First the P0 repair: text shown as the original is taken from the manuscript. In the same batch, the ordering regression: a Book's explicit exception is not pushed out by house preferences. Then the book brief at the start of work, the first bundled content, and measured baselines for save, undo and daily use | #1831 accepted on `dev` | The two repairs fail before and pass after, through the real entry points and the exported file; the brief can be read back from a run; the old version's baselines are repeatable |
-| Wave A · whole-book review and light correction | One full review of a new manuscript, read by scan and by chapter, into one record of findings and decisions. Corrections beside the text, and batch handling of mechanical items | The back stage, and the amendment of [ADR 0095](../adr/0095-make-procedures-the-central-object-govern-concurrent-execution-and-use-dsh-as-the-complex-task-harness.md) for the second reading track written before its code | An editor can produce one usable outline for the author; gaps in coverage are shown; nothing internal leaks; no important finding is lost to quieter output |
-| Wave B · the returned manuscript | Carry decisions to the next draft, notice a changed premise far from the passage, take in Word replies and settled compromises, and refresh an outline without losing hand edits | Wave A's findings, decisions and deliverables having versions | A two-round comparison with real editors shows less total work, and earlier agreements and hand edits survive |
-| Wave C · across Books | Stable identity of authors and editors, rule precedence, learning from rework, comparison across deliverables, and long-manuscript performance | Wave B | Same-name and cross-Book counterexamples are refused, withdrawal works, and long histories stay correct |
-
-**One record until delivery.** A new manuscript gets the full review first, without choosing a purpose. Its results form one record. Only when the editor prepares a delivery is that record shown in three views: 初审 outline, chapter-by-chapter 精编, and final 核红. Changing the view starts no new review and drops no item. This fixes the order of Wave A's slices: the record comes before the views.
-
-The product definitions behind these rows belong to their own owners (ADRs, the PRD, domain contexts and editor surfaces) and are amended by the slice that needs them, before its code. This plan adds no product rule. The approved directions for the workbench also wait for their slices after the front stage: a small, reversible trial of a component layer, and eight navigation items with every old destination still reachable.
-
-**Separate authorizations.** Changing branch protection, the one-time joining of `dev` and `main`, tags, releases, promotion of `main`, recordings and live-model runs are not part of any row. Each needs the Owner's own authorization when its time comes. A rehearsal in the front stage does not count as the acceptance of a package that will be released.
+**Separate authorizations.** Changing branch protection, the one-time joining of `dev` and `main`, tags, releases, promotion of `main`, recordings and live-model runs are not part of any row. Each needs the Owner's own authorization when its time comes. [Acceptance of both real packages](releasing.md#isolated-package-acceptance) stands at 0 of 4 cells and waits until a release is actually prepared. It cannot be skipped then.
 
 ## The eight open items
 
-These keep their Issue numbers, scope and closing conditions. The stage column limits what may start; it does not move an item into another scope.
+These keep their Issue numbers, scope and closing conditions. The table says only where each one belongs in the present order.
 
-| Item | Front stage | After #1831 |
-| --- | --- | --- |
-| [#1621](https://github.com/zhouy1017/ai7-harness/issues/1621) service-test time | Yes: tests only, three alternating pairs on one idle guest, no coverage removed | — |
-| [#1662](https://github.com/zhouy1017/ai7-harness/issues/1662) visible before pressed | The check itself, with a case that must fail | Product repairs it uncovers: back stage |
-| [#1702](https://github.com/zhouy1017/ai7-harness/issues/1702) save and undo speed | Baseline measurement only | The product change: back stage |
-| [#1829](https://github.com/zhouy1017/ai7-harness/issues/1829) recording preparation | Offline test preparation only; no recording, no product change | Product entries it needs: back stage. The recording needs its own authorization |
-| [#1033](https://github.com/zhouy1017/ai7-harness/issues/1033) model capability records | — | Back stage, before Wave A's model routing |
-| [#1673](https://github.com/zhouy1017/ai7-harness/issues/1673) start and import diagnosis | — | Back stage |
-| [#1616](https://github.com/zhouy1017/ai7-harness/issues/1616) technical words | — | Back stage, the rest with Wave A |
-| [#1075](https://github.com/zhouy1017/ai7-harness/issues/1075) four largest files | — | By file, beside the slice that owns it; behaviour first, line count second |
+| Item | Place in the order |
+| --- | --- |
+| [#1621](https://github.com/zhouy1017/ai7-harness/issues/1621) service-test time | Wave 1, with the new verification. Tests only, no coverage removed |
+| [#1662](https://github.com/zhouy1017/ai7-harness/issues/1662) visible before pressed | Wave 1: the check in the new scenes, and product repairs where the new paths need them |
+| [#1702](https://github.com/zhouy1017/ai7-harness/issues/1702) save and undo speed | Wave 1: a repeatable baseline first, then the product change |
+| [#1829](https://github.com/zhouy1017/ai7-harness/issues/1829) recording preparation | Wave 1: offline preparation and the product entries it needs. The recording needs its own authorization |
+| [#1033](https://github.com/zhouy1017/ai7-harness/issues/1033) model capability records | Wave 1, before its model routing changes |
+| [#1673](https://github.com/zhouy1017/ai7-harness/issues/1673) start and import diagnosis | Deferred with the other old desktop diagnosis |
+| [#1616](https://github.com/zhouy1017/ai7-harness/issues/1616) technical words | Wave 1, on the pages its slices change |
+| [#1075](https://github.com/zhouy1017/ai7-harness/issues/1075) four largest files | By file, beside the slice that owns it; behaviour first, line count second |
 
 ## Delivered 0.7.4 round and R5 → 0.7.9 Alpha (#1516, #1539, #1540)
 
@@ -283,7 +279,7 @@ AI7 is the local workbench of a literary publishing house's editor: the manuscri
 
 ## Order and integration contracts of Waves 19c to 23 (delivered)
 
-This section records how the delivered waves were ordered and which files they shared. It is lineage for the Issues and ADRs that cite it, not a queue. Current order is at the [top of this plan](#current-stage-the-gate-0-front-stage-1831).
+This section records how the delivered waves were ordered and which files they shared. It is lineage for the Issues and ADRs that cite it, not a queue. Current order is at the [top of this plan](#current-order).
 
 The Owner's 2026-10-23 direction is recorded in [ADR 0095](../adr/0095-make-procedures-the-central-object-govern-concurrent-execution-and-use-dsh-as-the-complex-task-harness.md) (procedures as the central object, the execution governor and idle lane, DSH as the complex-task harness, review contract v2 with evidence on cards, one production policy with a runtime model table, the learning agent's reason asks) and [ADR 0096](../adr/0096-edit-manuscript-structure-recognize-structure-and-remove-editor-facing-ceremony.md) (structural editing, structure recognition, import fidelity, less ceremony). They build on [ADR 0094](../adr/0094-unified-multi-provider-runtime-global-learning-agent-and-word-track-changes-intake.md); F-05 and F-06 keep their design and their core priority. The plan was revised through [#1065](https://github.com/zhouy1017/ai7-harness/issues/1065). The Owner's 2026-10-24 platform decision is [ADR 0097](../adr/0097-defer-the-macos-platform-indefinitely-and-deliver-windows-only.md): Windows is the only delivery platform, and every macOS gate and target is deferred indefinitely (revised through [#1098](https://github.com/zhouy1017/ai7-harness/issues/1098)). The programme is versioned under [ADR 0098](../adr/0098-adopt-one-x-y-z-version-across-releases-and-internal-management.md): one `x.y.z` in `package.json` names the software in releases and in this plan — Wave 21 → 0.2.0, Wave 22 → 0.3.0, its follow-up integration Wave 22b → 0.4.0 (the Owner's 2026-10-31 maintenance sub-wave carrying the policy successor and the admitted channels), Wave 23 → 0.5.0 — and the former "v3.2" planning name is retired (revised through [#1100](https://github.com/zhouy1017/ai7-harness/issues/1100)).
 

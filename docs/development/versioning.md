@@ -6,7 +6,7 @@ Issue [#1015](https://github.com/zhouy1017/ai7-harness/issues/1015) unifies sour
 
 ## Version scheme (ADR 0098)
 
-One `x.y.z` in root `package.json` names the software in the source, build, native metadata, release tag, plan, PROGRESS and milestones ([ADR 0098](../adr/0098-adopt-one-x-y-z-version-across-releases-and-internal-management.md)). `x` rises for a new product generation or incompatible Data Version change, `y` for an integrated feature wave and `z` for a fix-only integration or hotfix. `-rc.N` precedes a stable version. A nightly build has no version of its own. The Commander raises the software version and adds its row in the final wave integration PR. This governance change assigns no next version.
+One `x.y.z` in root `package.json` names the software in the source, build, native metadata, release tag, plan, PROGRESS and milestones ([ADR 0098](../adr/0098-adopt-one-x-y-z-version-across-releases-and-internal-management.md)). `x` rises for a new product generation or incompatible Data Version change, `y` for an integrated feature wave and `z` for a fix-only integration or hotfix. `-rc.N` precedes a stable version. A nightly build has no version of its own. The Commander raises the software version and adds its row in the final wave integration PR.
 
 `tools/check-version.mjs` compares the complete `x.y.z` or `x.y.z-rc.N` in the package, ledger, PROGRESS and planned wave pairs. For each core version, RC numbers start at a positive integer without leading zeros and increase numerically before the stable row. The checker accepts candidate and integrated wording. Confirm integration from the PR and commit, tagging from its separate authorization and creation event, and publication from the release record.
 
@@ -33,6 +33,11 @@ Wave 23 integrated **0.5.0 Beta** under [#1279](https://github.com/zhouy1017/ai7
 | 0.7.3 | integrated | Owner [#1517](https://github.com/zhouy1017/ai7-harness/issues/1517) R4 Alpha. Interface lane: #1518–#1531, #1542–#1546, the #1504 remainder, #1592 and the verification tooling #1602 and #1614 (PRs #1559, #1563, #1560, #1574, #1570, #1576, #1587, #1575, #1572, #1562, #1605, #1561, #1571, #1606, #1567, #1565, #1589, #1568, #1594, #1597, #1596, #1612, #1578, #1613, #1603, #1615, #1618). Service lane: #1532–#1537, #1573, #1556, #1557, #1538, #1074, #1506, the #1152 audit, #1599 and ADRs 0105–0107 (PRs #1558, #1564, #1566, #1577, #1584, #1569, #1580, #1586, #1591, #1581, #1583, #1595, #1593, #1601, #1600, #1607, #1609, #1610, #1611) | `dev@3031f87a1b7cf01899ff25e99fba94867d4ad31c` ([PR #1619](https://github.com/zhouy1017/ai7-harness/pull/1619)) | none |
 | 0.7.4 | integrated | Owner [#1539](https://github.com/zhouy1017/ai7-harness/issues/1539) interface and pages round (Batches 0–5: #1551, #1553, M1, #1604, T1, #1547–#1550, #1552, #1554, I-1a/b, I-2, I-3, S-imp, I-4a/b, I-5a/b, I-6, I-7, I-8, I-9, I-10, I-11, I-12, N.1, #1616), integrated into codex/integration-0.8.0 | codex/integration-0.7.4@66b81f68b8ba95a55a129f5dbf8f44dddf2c113b | none |
 | 0.7.9 | integrated | Alpha trial baseline combining the [0.7.4 interface round](https://github.com/zhouy1017/ai7-harness/issues/1539), [R5](https://github.com/zhouy1017/ai7-harness/issues/1540) upgrade, undo, history, 字表与词表 and Underlying Flash Service, review feedback, native search and skills. Service protocol 207, database revision 120, Data Version 2 | `dev@80e21ec698d0a9e3d762d4ab7b668fda6d3dd2da` ([PR #1754](https://github.com/zhouy1017/ai7-harness/pull/1754)) | none |
+| 0.7.10 | candidate | Alpha, fix-only. Gate 0 front stage ([#1831](https://github.com/zhouy1017/ai7-harness/issues/1831)): verification, dispatch and release rules, test and tool deliveries, and the one approved product fix [#1845](https://github.com/zhouy1017/ai7-harness/issues/1845) ([#1846](https://github.com/zhouy1017/ai7-harness/pull/1846)). Service protocol 207, database revision 120, Data Version 2 | none until the `codex/integration-bc-g0` pull request merges into `dev`; its merge record names the commit | none |
+
+### 0.7.10 Alpha candidate
+
+0.7.10 takes a patch number because its only product change is the approved fix #1845. Protocol, database revision and Data Version are those of 0.7.9, so it needs no data conversion. The row above is a source candidate. Integration, package acceptance, distribution, tag and release are separate facts, and none is recorded for it here. [PROGRESS](../../PROGRESS.md#current-checkpoint) holds what is delivered and unproven.
 
 ### 0.7.9 Alpha baseline
 
@@ -64,14 +69,14 @@ Wave 24b → 0.6.1 Beta (the Owner's explicit #1373 target) is delivered on `dev
 
 ## Canonical inputs
 
-Root [`package.json`](../../package.json) owns software version `0.7.9` and `ai7.dataVersion` **2**. [The Data Version implementation](../../src/service/data-version.ts) keeps the compatibility freeze and classifies revision 117 as the breaking fold and 118–120 as additive. The [database revision](../../src/service/baseline-schema.ts) is **120** and [service protocol](../../src/shared/protocol.ts) is **207**. An ordinary rebuild does not create a software upgrade. Build identity is independent of store-version records, backup manifests and migration decisions.
+Root [`package.json`](../../package.json) owns software version `0.7.10` and `ai7.dataVersion` **2**. [The Data Version implementation](../../src/service/data-version.ts) keeps the compatibility freeze and classifies revision 117 as the breaking fold and 118–120 as additive. The [database revision](../../src/service/baseline-schema.ts) is **120** and [service protocol](../../src/shared/protocol.ts) is **207**. An ordinary rebuild does not create a software upgrade. Build identity is independent of store-version records, backup manifests and migration decisions.
 
 `pnpm run version:identity` prints this closed shape:
 
 ```json
 {
   "schema": 1,
-  "softwareVersion": "0.7.9",
+  "softwareVersion": "0.7.10",
   "dataVersion": 2,
   "buildNumber": 1234,
   "sourceCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
