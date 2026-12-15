@@ -1,0 +1,211 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it } from 'vitest';
+
+const { readChanges, localChanges, parseChanges } = await import(new URL('../../tools/l1-diff.mjs', import.meta.url).href);
+const { selectTests } = await import(new URL('../../tools/l1-selection.mjs', import.meta.url).href);
+const { verifyResults } = await import(new URL('../../tools/l1.mjs', import.meta.url).href);
+const { reportFile } = await import(new URL('../../tools/l1-reporter.mjs', import.meta.url).href);
+const unit = (name: string) => 'tests/unit/' + name + '.test.ts';
+const service = (name: string) => 'tests/service/' + name + '.test.ts';
+const modified = (...paths: string[]) => paths.map(path => ({ status: 'M', paths: [path] }));
+
+it('keeps line breaks in Git paths and refuses truncated or unmerged records', () => {
+  const header = ':100644 100644 ' + 'a'.repeat(40) + ' ' + 'b'.repeat(40) + ' ';
+  expect(parseChanges(header + 'R100\0旧\n名\0新\t名\0')).toEqual([{ status: 'R', paths: ['旧\n名', '新\t名'] }]);
+  for (const suffix of ['R100\0旧\0', 'M\0新', 'U\0conflict\0']) {
+    expect(() => parseChanges(header + suffix)).toThrow('incomplete-diff');
+  }
+});
+
+it('recomputes committed, indexed, unstaged and new changes, including both sides of a rename', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'ai7-l1-'));
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org', ...args],
+    { cwd, windowsHide: true, stdio: 'ignore' });
+  const put = (name: string, value: string) => writeFileSync(join(cwd, name), value);
+  const snapshot = () => localChanges('target', cwd);
+  try {
+    git('init', '-q');
+    put('旧 名.ts', 'old'); put('gone.ts', 'gone'); put('edit.ts', 'base');
+    git('add', '.'); git('commit', '-qm', 'base'); git('branch', 'target');
+    expect(snapshot).toThrow('empty-diff');
+    renameSync(join(cwd, '旧 名.ts'), join(cwd, '新 名.ts'));
+    git('add', '-A'); git('commit', '-qm', 'rename');
+    const first = snapshot();
+    expect(first.changes).toEqual([{ status: 'R', paths: ['旧 名.ts', '新 名.ts'] }]);
+    git('rm', '-q', 'gone.ts'); put('edit.ts', 'unstaged'); put('new.ts', 'new');
+    const second = snapshot();
+    expect(second.paths.sort()).toEqual(['edit.ts', 'gone.ts', 'new.ts', '新 名.ts', '旧 名.ts'].sort());
+    expect(readChanges({ cwd, base: 'target' })).toEqual(first);
+    put('new.ts', 'NEW');
+    expect(snapshot().fingerprint).not.toBe(second.fingerprint);
+    put('new.ts', 'new'); put('edit.ts', 'UNSTAGED');
+    expect(snapshot().fingerprint).not.toBe(second.fingerprint);
+    put('edit.ts', 'staged'); git('add', 'edit.ts'); put('edit.ts', 'unstaged');
+    const staged = snapshot();
+    put('edit.ts', 'STAGED'); git('add', 'edit.ts'); put('edit.ts', 'unstaged');
+    expect(snapshot().fingerprint).not.toBe(staged.fingerprint);
+    git('branch', '-f', 'target', 'HEAD');
+    expect(snapshot().base).not.toBe(first.base);
+    expect(snapshot().paths.sort()).toEqual(['edit.ts', 'gone.ts', 'new.ts']);
+    expect(() => readChanges({ cwd, base: 'missing' })).toThrow('git-input');
+  } finally { rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }); }
+});
+
+it('changes the actual commit selection after a second edit, and widens if the mapping disappears', () => {
+  const first = modified(unit('review-report'));
+  expect(selectTests('commit', first).units).toEqual([unit('review-report')]);
+  expect(selectTests('commit', [...first, ...modified(unit('report-export'))]).units)
+    .toEqual([unit('report-export'), unit('review-report')]);
+  const unmapped = selectTests('pr', modified('tools/no-longer-mapped.mjs'));
+  expect(unmapped.excluded).toMatchObject({ units: 0, services: 0 });
+  expect(unmapped.reasons).toContain('unmapped-or-runtime-input');
+});
+
+it('targets the nearest logic on edit, then adds adjacent contracts and direct service consumers', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'ai7-l1-graph-'));
+  const put = (path: string, value = '') => writeFileSync(join(cwd, path), value);
+  try {
+    for (const dir of ['src/service', 'tests/unit', 'tests/service']) mkdirSync(join(cwd, dir), { recursive: true });
+    for (const name of ['review-report', 'review-category-reducers', 'report-export-v2', 'unrelated']) put(unit(name));
+    put('src/service/report-export.ts');
+    put('src/service/consumer.ts', "export * from './report-export.js';");
+    put(unit('report-export'), "import '../../src/service/report-export.js';");
+    put(service('direct'), "import '../../src/service/consumer.js';");
+    put(service('review-runs')); put(service('unrelated'));
+    const changes = modified('src/service/report-export.ts');
+    expect(selectTests('edit', changes, cwd).units).toEqual([unit('report-export')]);
+    const commit = selectTests('commit', changes, cwd);
+    expect(commit.units).toEqual(['report-export', 'report-export-v2', 'review-category-reducers', 'review-report'].map(unit).sort());
+    expect(commit.services).toEqual([]);
+    expect(selectTests('pr', changes, cwd).services).toEqual(['direct', 'review-runs'].map(service));
+    put(unit('report-export'));
+    expect(selectTests('edit', changes, cwd).units).toContain(unit('unrelated'));
+    rmSync(join(cwd, unit('review-report')));
+    expect(() => selectTests('commit', changes, cwd)).toThrow('missing-test');
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
+it('adds source readers and their helper consumers alongside an existing import in each layer', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'ai7-l1-read-'));
+  const put = (path: string, value: string) => writeFileSync(join(cwd, path), value);
+  try {
+    for (const dir of ['tests/unit', 'tests/service', 'tests/support']) mkdirSync(join(cwd, dir), { recursive: true });
+    const direct = "import '../../src/renderer/view.js';";
+    put(unit('import'), direct); put(service('import'), direct);
+    put(unit('read'), "readFileSync('src/renderer/view.ts', 'utf8');");
+    put('tests/support/view.ts', "const url = new URL('../../src/renderer/view.ts', import.meta.url); readFile(url);");
+    put(service('helper'), "import '../support/view.js';");
+    put('tests/support/load.ts', "export const load = (file: string) => readFile(file);");
+    put(unit('argument'), "import { load } from '../support/load.js'; load('src/renderer/view.ts');");
+    put(unit('directory'), "readFile(new URL('../../src/renderer/' + name, import.meta.url));");
+    put(unit('dynamic'), "readFile(`src/renderer/v${name}.ts`);");
+    put(unit('other'), "readFile('src/service/other.ts');");
+    const changes = modified('src/renderer/view.ts');
+    for (const stage of ['commit', 'pr']) {
+      const plan = selectTests(stage, changes, cwd);
+      expect(plan.units).toEqual(['argument', 'directory', 'dynamic', 'import', 'read'].map(unit));
+      expect(plan.services).toEqual(stage === 'pr' ? ['helper', 'import'].map(service) : []);
+    }
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
+it('requires both editor source regressions and rejects a result missing either file', () => {
+  const plan = selectTests('commit', modified('src/renderer/editor.ts'));
+  const files = plan.units.map((file: string) => ({ file, total: 1, passed: 1, skipped: 0, failed: 0, state: 'passed' }));
+  const check = { id: 'check', complete: true, exit: 0, files: [] };
+  const run = { id: 'unit', complete: true, exit: 0, files };
+  for (const name of ['editor-arrival-focus', 'editor-ack-composition']) {
+    expect(plan.units).toContain(unit(name));
+    const partial = files.filter((result: { file: string }) => result.file !== unit(name));
+    expect(verifyResults(plan, [check, { ...run, files: partial }])).toBe('file-mismatch');
+  }
+  expect(verifyResults(plan, [check, run])).toBe('passed');
+});
+
+it('expands every ambiguous change even in a mixed diff, keeping only known explanations narrow', () => {
+  const docs = modified('docs/agents/git-conventions.md');
+  expect(selectTests('pr', docs)).toMatchObject({ units: [unit('check-docs')], services: [] });
+  expect(selectTests('pr', modified('THIRD_PARTY_NOTICES.md'))).toMatchObject({
+    reasons: ['bundled-notices'], excluded: { units: 0, services: 0 },
+  });
+  for (const path of ['THIRD_PARTY_NOTICES.md', 'tests/fixtures/skills/plain-v2-text/SKILL.md',
+    'resources/builtin/SKILL.md', 'src/shared/protocol.ts', 'src/service/store.ts', '没有映射.ts']) {
+    const plan = selectTests('pr', [...docs, ...modified(path)]);
+    expect(plan.units).toContain(unit('generate-licenses'));
+    expect(plan.services).toContain(service('upgrade-rehearsal'));
+    expect(plan.services).toContain(service('review-runs'));
+  }
+  expect(() => selectTests('edit', [])).toThrow('empty-diff');
+  expect(() => selectTests('pr', modified(unit('missing')))).toThrow('missing-test');
+});
+
+it('rejects a missing, duplicate, skipped or failed file even when the test process exits cleanly', () => {
+  const file = unit('review-report');
+  const plan = selectTests('edit', modified(file));
+  const ok = { file, state: 'passed', total: 1, passed: 1, skipped: 0, failed: 0 };
+  const run = { id: 'unit', complete: true, exit: 0, files: [ok] };
+  expect(verifyResults({ ...plan, units: [] }, [])).toBe('empty-selection');
+  expect(verifyResults(plan, [{ ...run, files: [] }])).toBe('file-mismatch');
+  expect(verifyResults(plan, [{ ...run, files: [ok, ok] }])).toBe('file-mismatch');
+  expect(verifyResults(plan, [{ ...run, files: [{ ...ok, total: 2, skipped: 1 }] }])).toBe('required-skip');
+  expect(verifyResults(plan, [{ ...run, files: [{ ...ok, failed: 1 }] }])).toBe('incomplete-file');
+  expect(verifyResults(plan, [{ ...run, exit: 1 }])).toBe('step-failed');
+  expect(verifyResults(plan, [{ ...run, complete: false }])).toBe('step-failed');
+  expect(verifyResults(plan, [run])).toBe('passed');
+});
+
+it('refuses a substitute at the permitted line, keeping its name and skip note private', () => {
+  const file = unit('source-browser');
+  const plan = selectTests('edit', modified(file));
+  const substitute = { fullName: 'private-marker', options: { mode: 'run' }, result: () => ({ note: 'private-note' }) };
+  for (const line of [undefined, 254, 263]) {
+    const skipped = { ...substitute, location: { line } };
+    const passed = [{ fullName: 'first' }, { fullName: 'second' }];
+    const allTests = (state?: string) => state === 'passed' ? passed : state === 'failed' ? []
+      : state === 'skipped' ? [skipped] : [...passed, skipped];
+    const row = reportFile({ moduleId: join(process.cwd(), file), children: { allTests }, state: () => 'passed' });
+    expect(JSON.stringify(row).includes('private-')).toBe(false);
+    expect(row).toMatchObject({ total: 3, passed: 2, skipped: 1, skipSites: [] });
+    expect(verifyResults(plan, [{ id: 'unit', exit: 0, complete: true, files: [row] }])).toBe('required-skip');
+  }
+});
+
+it('does not transfer an optional skip to another case, file or duplicate result', () => {
+  const file = unit('source-browser');
+  const result = { file, total: 3, passed: 2, failed: 0, skipped: 1, state: 'passed' };
+  const verify = (changes: object) => {
+    const row = { ...result, ...changes };
+    const plan = selectTests('edit', modified(row.file));
+    return verifyResults(plan, [{ id: 'unit', exit: 0, complete: true, files: [row] }]);
+  };
+  expect(verify({})).toBe('required-skip');
+  expect(verify({ skipSites: [254] })).toBe('required-skip');
+  expect(verify({ skipSites: [263], file: unit('composed-fixture') })).toBe('required-skip');
+  expect(verify({ skipSites: [263, 263], passed: 1, skipped: 2 })).toBe('required-skip');
+  expect(verify({ skipSites: [263], passed: 3, skipped: 0 })).toBe('required-skip');
+  expect(verify({ skipSites: [263], total: 4 })).toBe('incomplete-file');
+  expect(verify({ skipSites: [263] })).toBe('passed');
+  expect(verify({ skipped: 0, passed: 3 })).toBe('passed');
+});
+
+it('requires the whole five-file selection even when both trailing shards pass (#1840)', () => {
+  const five = ['review-runs', 'deterministic-review', 'task-authorization', 'model-role-cascade', 'upgrade-rehearsal'].map(service);
+  const plan = selectTests('pr', modified(...five));
+  const result = (file: string, passed: number) => ({ file, total: passed, passed, skipped: 0, failed: 0, state: 'passed' });
+  const step = (id: string, files: ReturnType<typeof result>[]) => ({ id, files, exit: 0, complete: true });
+  const runs = [
+    step('check', []),
+    step('service-1', [result(five[0]!, 126)]),
+    step('service-2', [result(five[1]!, 21)]),
+    step('service-3', [result(five[2]!, 9), result(five[3]!, 19), result(five[4]!, 2)]),
+  ];
+  expect(verifyResults(plan, runs.filter(run => run.id !== 'service-1'))).toBe('missing-step');
+  expect(verifyResults(plan, runs.slice(1))).toBe('missing-step');
+  expect(verifyResults(plan, [...runs, runs[1]])).toBe('duplicate-or-extra-step');
+  expect(verifyResults(plan, runs)).toBe('passed');
+  runs[1]!.files.push(runs[2]!.files.pop()!);
+  expect(verifyResults(plan, runs)).toBe('file-mismatch');
+});
