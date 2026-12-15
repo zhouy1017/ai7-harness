@@ -34,7 +34,9 @@ For upgrade tests, the control checkout needs the history through `2f2d909c916f8
 git fetch --quiet --no-tags --no-write-fetch-head --no-recurse-submodules --no-auto-maintenance origin 2f2d909c916f842afd5ba13f9a72ef9db8e1263a
 ```
 
-Each isolated upgrade shard receives the selected historical Git trees, the files needed by `git archive` for `src`, `config` and `package.json`, and the tested commit identity for maintenance. There is no link to the original object database. Missing history fails the run. Other shards still use tracked files alone.
+Each isolated upgrade shard receives the selected historical Git trees, the files needed by `git archive` for `src`, `config` and `package.json`, and the tested commit identity for maintenance. The control reads a bounded, self-contained pack and indexes it only in the temporary SHA-1 repository. The source checkout needs no staging space or rename to a different volume. There is no link to the original object database. Missing history fails the run. Other shards still use tracked files alone.
+
+On failure, use the reported stage and Git operation when available. For a failed test group, the first ten missing or non-passing files are identified by their one-based positions in that group's ordered list, after separating the fixed cases. Reproduce locally on the same control and subject. The report contains no test output.
 
 Only an authorized integrator may dispatch or publish. Keep strict protection. Denote the current full dev SHA by B, the up-to-date same-repository product PR head by T and its number by N. This route tests the actual assembled new product, including both repairs, the new desktop scenes and locked dependencies. It needs no legacy UI trial.
 

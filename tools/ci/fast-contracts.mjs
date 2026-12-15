@@ -45,7 +45,7 @@ function git(cwd, ...args) {
   const run = spawnSync('git', ['--no-optional-locks', '--no-replace-objects', '-C', cwd, ...args], {
     cwd: controlRoot, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 32 * 1024 * 1024,
   });
-  if (run.error || run.status !== 0) throw new Error('git-input');
+  if (run.error || run.status !== 0) throw new Error('git-input', { cause: args[0] });
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(run.stdout);
 }
 
@@ -173,12 +173,21 @@ const history = new Map([
     '2a49562074529baf25f5073a22d561d6eaecf132', '75b616b3d9979cacebc419c573fa264d73782457']],
 ]);
 
-function packObjects(source, root, ids) {
+export function packObjects(source, root, ids) {
+  // A named pack is staged in the source object store and then renamed. The
+  // checkout may be read-only or on a different drive from the temporary copy.
+  // Send a self-contained pack and let only the destination install it.
   const pack = spawnSync('git', ['--no-replace-objects', '--no-optional-locks', '-C', source,
-    'pack-objects', '--quiet', '--threads=1', join(root, '.git', 'objects', 'pack', 'pack')], {
-    cwd: controlRoot, windowsHide: true, input: [...ids].join('\n') + '\n', stdio: ['pipe', 'ignore', 'ignore'],
+    'pack-objects', '--quiet', '--threads=1', '--stdout'], {
+    cwd: controlRoot, windowsHide: true, input: [...ids].join('\n') + '\n',
+    stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 32 * 1024 * 1024,
   });
-  if (pack.error || pack.status !== 0) throw new Error('git-input');
+  if (pack.error || pack.status !== 0) throw new Error('git-input', { cause: 'pack-objects' });
+  const index = spawnSync('git', ['--no-replace-objects', '--no-optional-locks', '-C', root,
+    'index-pack', '--stdin'], {
+    cwd: controlRoot, windowsHide: true, input: pack.stdout, stdio: ['pipe', 'ignore', 'ignore'],
+  });
+  if (index.error || index.status !== 0) throw new Error('git-input', { cause: 'index-pack' });
 }
 
 function copyUpgradeInputs(cwd, root, step) {
@@ -187,7 +196,7 @@ function copyUpgradeInputs(cwd, root, step) {
     if (step.files?.includes('tests/service/' + suite + '.test.ts')) for (const id of ids) revisions.add(id);
   }
   if (!revisions.size) return;
-  git(root, 'init', '--quiet', '--template=');
+  git(root, 'init', '--quiet', '--template=', '--object-format=sha1');
   const objects = new Set(revisions);
   for (const id of revisions) {
     objects.add(git(controlRoot, 'rev-parse', '--verify', id + '^{tree}').trim());
@@ -265,6 +274,7 @@ function checkControl(control, cwd) {
 
 export async function runFastContracts(args, cwd = process.cwd()) {
   const result = { policy, productVerdict: 'not-run' };
+  let stage;
   try {
     cwd = realpathSync(cwd);
     const { identity, changes } = contractChanges(args, cwd);
@@ -292,6 +302,7 @@ export async function runFastContracts(args, cwd = process.cwd()) {
     if ([...plan.units, ...plan.services].some(path => !files.has(path))) throw new Error('missing-test');
     // Always ask the product the strict question. A known defect can explain a red
     // verdict, never turn a detection-only framework pass into product clearance.
+    stage = 'verdict';
     const verdict = runInCopy(cwd, files, 'all', productVerdict);
     result.productVerdict = verdict.outcome;
     checkControl(identity.control, cwd);
@@ -301,6 +312,7 @@ export async function runFastContracts(args, cwd = process.cwd()) {
       for (const step of expected) {
         const members = step.files.filter(file => fixed.has(file) === core);
         if (!members.length) continue;
+        stage = (core ? 'fixed-' : '') + step.id;
         const run = runInCopy(cwd, files, { ...step, files: members }, runStep);
         checkControl(identity.control, cwd);
         const prior = runs.find(row => row.id === step.id);
@@ -309,9 +321,14 @@ export async function runFastContracts(args, cwd = process.cwd()) {
           prior.complete &&= run.complete;
           prior.exit ||= run.exit;
         } else runs.push(run);
-        if (!run.complete || run.exit !== 0) return { ...result, outcome: 'step-failed' };
+        if (!run.complete || run.exit !== 0) {
+          const positions = members.flatMap((file, i) =>
+            run.files.some(row => row.file === file && row.state === 'passed') ? [] : [i + 1]);
+          return { ...result, outcome: 'step-failed', stage, positions: positions.slice(0, 10) };
+        }
       }
     }
+    stage = 'recheck';
     if (contractChanges(args, cwd).identity.fingerprint !== identity.fingerprint) throw new Error('inputs-changed');
     const summary = await contractResult(plan, runs);
     return { ...result, ...summary, outcome: summary.outcome === 'passed' ? verdict.outcome : summary.outcome };
@@ -319,7 +336,10 @@ export async function runFastContracts(args, cwd = process.cwd()) {
     const known = ['invalid-arguments', 'incomplete-history', 'wrong-checkout', 'git-input', 'ambiguous-revision',
       'incomplete-diff', 'empty-diff', 'incomplete-tree', 'unsupported-input', 'wrong-control', 'control-mismatch',
       'invalid-review', 'dependent-control', 'manual-retired', 'incomplete-review', 'missing-test', 'test-replaced', 'empty-selection', 'inputs-changed'];
-    return { ...result, outcome: known.includes(error.message) ? error.message : 'contract-error' };
+    const operations = ['init', 'rev-parse', 'ls-tree', 'pack-objects', 'index-pack', 'update-ref', 'status'];
+    const operation = error.message === 'git-input' && operations.includes(error.cause) ? error.cause : undefined;
+    return { ...result, outcome: known.includes(error.message) ? error.message : 'contract-error',
+      ...(stage ? { stage } : {}), ...(operation ? { operation } : {}) };
   }
 }
 
