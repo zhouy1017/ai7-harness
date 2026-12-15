@@ -196,16 +196,23 @@ export async function pickNative(execute, root, pid, env, at) {
   requireShort(point === null, 'picker');
 }
 
-export async function withProduct({ layer, size, viewport, at }, scenario) {
+export async function withProduct({ layer, size, viewport, at, ci }, scenario) {
   requireShort(process.platform === 'win32' && isAbsolute(process.env.SystemRoot ?? ''), 'launch');
   const root = await realpath(fileURLToPath(new URL('..', import.meta.url)));
+  const app = ci ? process.cwd() : root;
   const temp = await realpath(tmpdir());
-  requireShort(!contains(root, temp) && !contains(temp, root), 'launch');
+  requireShort([root, app].every(dir => !contains(dir, temp) && !contains(temp, dir)), 'launch');
   const sample = await admittedSample(root).catch(() => { throw new ShortFailure('sample'); });
-  (await import('../dist/shared/network-denial.mjs')).installNodeNetworkDenial();
+  // Hosted control is not built. Its dependency-free helpers run directly
+  // on the pinned Node toolchain; no candidate module enters this process.
+  const denial = ci ? await import('../src/shared/network-denial.ts') : await import('../dist/shared/network-denial.mjs');
+  denial.installNodeNetworkDenial();
   const { electronExecutable } = await import('../tools/electron-runtime.mjs');
-  const { createCanonicalExternalDataRoot, ensureCanonicalDataDirectory } = await import('../dist/shared/data-root.mjs');
+  const { createCanonicalExternalDataRoot, ensureCanonicalDataDirectory } = ci
+    ? await import('../src/shared/data-root.ts') : await import('../dist/shared/data-root.mjs');
   const executable = electronExecutable();
+  const main = join(app, 'dist', 'main', 'index.cjs');
+  if (ci) requireShort(ci.executable === executable && ci.main === main, 'source');
   const review = ['pr-smoke', 'short-review', 'probe-occluded'].includes(layer);
   // These are the product's admitted launch controls only. The review uses
   // J-05's single fixed picker answer. The edit path opens the native dialog.
@@ -226,20 +233,23 @@ export async function withProduct({ layer, size, viewport, at }, scenario) {
   };
   process.once('SIGINT', cancel);
   process.once('SIGTERM', cancel);
+  ci?.signal.addEventListener('abort', cancel, { once: true });
   try {
-    const data = await createCanonicalExternalDataRoot(join(run, 'data'), root);
+    const data = await createCanonicalExternalDataRoot(join(run, 'data'), app);
     const shell = await ensureCanonicalDataDirectory(data, 'shell');
     let launches = 0;
     await scenario(async () => {
+      if (ci && launches) ci.verify();
+      requireShort(!ci?.signal.aborted, 'timeout');
       requireShort(!cancelled, 'cancelled');
       requireShort(++launches <= (review || layer === 'probe-interrupted' ? 1 : 2), 'launch');
       const args = [
         '--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-domain-reliability',
         '--disable-sync', '--metrics-recording-only', '--no-first-run', '--remote-debugging-pipe', `--user-data-dir=${shell}`,
-        join(root, 'dist', 'main', 'index.cjs'), '--data-root', data, '--launcher-pid', String(process.pid),
+        main, '--data-root', data, '--launcher-pid', String(process.pid),
       ];
       if (review) args.push('--j05-picker-path', sample);
-      const child = spawn(executable, args, { env, stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'] });
+      const child = spawn(executable, args, { cwd: ci ? app : undefined, env, stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'] });
       product = connectProduct(child);
       const page = await product.ready(at);
       at('productReady');
@@ -256,7 +266,9 @@ export async function withProduct({ layer, size, viewport, at }, scenario) {
     finally {
       process.off('SIGINT', cancel);
       process.off('SIGTERM', cancel);
+      ci?.signal.removeEventListener('abort', cancel);
     }
+    requireShort(!ci?.signal.aborted, 'timeout');
     requireShort(!cancelled, 'cancelled');
   }
 }
