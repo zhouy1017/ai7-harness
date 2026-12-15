@@ -31,6 +31,26 @@ describe('the verbatim column of a published report', () => {
     expect(refuseQuotations(docx, PINNED_TEXTS, QUOTATION_CASES)).toEqual(KNOWN_QUOTATION_DEFECT);
   });
 
+  it('accepts the same answers once the column stops claiming them, and refuses again when one claim returns', () => {
+    // A stand-in for a repaired file: the baseline's own output with the two false claims withdrawn.
+    const withdraw = (xml: string, quote: string): string => xml.replace(`>${quote}<`, '>（未能逐字定位）<');
+    const unfounded = QUOTATION_CASES.filter(({ name }) => ['rewritten', 'earlier-revision'].includes(name));
+    const docx = printQuotations(PINNED_TEXTS, QUOTATION_CASES);
+    const withdrawn = altered(docx, (xml) => unfounded.reduce((text, { quote }) => withdraw(text, quote), xml));
+    expect(refuseQuotations(withdrawn, PINNED_TEXTS, QUOTATION_CASES)).toEqual([]);
+    expect(refuseQuotations(altered(withdrawn, (xml) => xml.replace('>（未能逐字定位）<', `><![CDATA[${unfounded[0]!.quote}]]><`)), PINNED_TEXTS, QUOTATION_CASES))
+      .toEqual(['UNFOUNDED_AS_ORIGINAL:rewritten']);
+  });
+
+  it('refuses the product’s own file without its type table or root relationships, and passes it with them back', () => {
+    const docx = printQuotations(PINNED_TEXTS, good), parts = unzipSync(docx);
+    for (const name of ['[Content_Types].xml', '_rels/.rels']) {
+      const { [name]: taken, ...rest } = parts;
+      expect(refuseQuotations(zipSync(rest, { mtime: fixedArchiveTime() }), PINNED_TEXTS, good)).toEqual([`PART_MISSING:${name}`]);
+      expect(refuseQuotations(zipSync({ ...rest, [name]: taken! }, { mtime: fixedArchiveTime() }), PINNED_TEXTS, good)).toEqual([]);
+    }
+  });
+
   it('names each break of a correct file by its own reason', () => {
     const docx = printQuotations(PINNED_TEXTS, good);
     const judged = (change: (xml: string) => string): string[] => refuseQuotations(altered(docx, change), PINNED_TEXTS, good);

@@ -30,7 +30,7 @@ export interface DocxReading {
   readonly text: ReadonlyArray<{ readonly part: string; readonly channel: DocxChannel; readonly text: string }>;
   /** Every table of the main document: its rows, each a list of cell texts. */
   readonly tables: ReadonlyArray<ReadonlyArray<readonly string[]>>;
-  readonly relationships: ReadonlyArray<{ readonly part: string; readonly target: string; readonly external: boolean }>;
+  readonly relationships: ReadonlyArray<{ readonly part: string; readonly type: string; readonly target: string; readonly external: boolean }>;
   readonly revisions: boolean;
   readonly comments: boolean;
   readonly hidden: boolean;
@@ -38,8 +38,8 @@ export interface DocxReading {
   readonly problems: readonly string[];
 }
 
-const MAIN = 'word/document.xml';
-const MINIMUM_PARTS: readonly string[] = ['[Content_Types].xml', '_rels/.rels', 'docProps/core.xml', MAIN, 'word/_rels/document.xml.rels', 'word/styles.xml'];
+const MAIN = 'word/document.xml', TYPES = '[Content_Types].xml', ROOT = '_rels/.rels';
+const MINIMUM_PARTS: readonly string[] = [TYPES, ROOT, 'docProps/core.xml', MAIN, 'word/_rels/document.xml.rels', 'word/styles.xml'];
 const REVISION = /^(?:ins|del|moveFrom|moveTo|cellIns|cellDel|cellMerge|\w+Change)$/u;
 
 const local = (name: string): string => name.slice(name.indexOf(':') + 1);
@@ -63,12 +63,33 @@ function archiveProblems(bytes: Uint8Array, entries: number): string[] {
   return view.getUint16(end + 10, true) === entries ? [] : ['ARCHIVE_ENTRY_REPEATED'];
 }
 
+/** Relationship targets are read from their part's own folder, or from the package root. */
+function resolves(parts: ReadonlySet<string>, part: string, target: string): boolean {
+  const folder = part.replace(/_rels\/[^/]*$/u, '');
+  return parts.has(decodeURIComponent(new URL(target, `file:///${folder}`).pathname.slice(1)));
+}
+
+/**
+ * The least that makes these parts one Word document: the main part, the type table that names it as one, and a root relationship that
+ * leads to it and to no other document. Anything finer is an Office conformance check, which this is not.
+ */
+function structureProblems({ parts, relationships }: Pick<DocxReading, 'parts' | 'relationships'>, mainType: string | undefined): string[] {
+  const held = new Set(parts), problems: string[] = [];
+  if (!held.has(MAIN)) problems.push('DOCUMENT_MISSING');
+  for (const part of [TYPES, ROOT]) if (!held.has(part)) problems.push(`PART_MISSING:${part}`);
+  if (held.has(TYPES) && mainType?.endsWith('wordprocessingml.document.main+xml') !== true) problems.push('DOCUMENT_UNTYPED');
+  const main = relationships.filter((entry) => entry.part === ROOT && entry.type.endsWith('/officeDocument'));
+  if (held.has(ROOT) && (main.length !== 1 || main[0]!.external || !resolves(new Set([MAIN]), ROOT, main[0]!.target))) problems.push('DOCUMENT_UNRELATED');
+  return problems;
+}
+
 /** Read one package whole. An unreadable one answers with the problem and no text, so it can never read as a clean document. */
 export function readDocx(bytes: Uint8Array): DocxReading {
   const text: Array<{ part: string; channel: DocxChannel; text: string }> = [];
   const tables: string[][][] = [];
-  const relationships: Array<{ part: string; target: string; external: boolean }> = [];
+  const relationships: Array<{ part: string; type: string; target: string; external: boolean }> = [];
   const problems: string[] = [];
+  let mainType: string | undefined;
   const found = { revisions: false, comments: false, hidden: false };
   const reading = (parts: readonly string[]): DocxReading => ({ parts, text, tables, relationships, ...found, problems });
   if (bytes.byteLength === 0) { problems.push('PACKAGE_EMPTY'); return reading([]); }
@@ -109,7 +130,8 @@ export function readDocx(bytes: Uint8Array): DocxReading {
       const element = local(name);
       const values = Object.fromEntries(Object.entries(attributes).map(([key, value]) => [local(key), String(value)]));
       for (const [key, value] of Object.entries(attributes)) if (!key.startsWith('xmlns')) text.push({ part, channel: 'attribute', text: String(value) });
-      if (element === 'Relationship') relationships.push({ part, target: values.Target ?? '', external: values.TargetMode === 'External' });
+      if (part === TYPES && element === 'Override' && values.PartName === `/${MAIN}`) mainType = values.ContentType;
+      if (element === 'Relationship') relationships.push({ part, type: values.Type ?? '', target: values.Target ?? '', external: values.TargetMode === 'External' });
       if (REVISION.test(element)) found.revisions = true;
       if (element === 'commentReference' || element === 'commentRangeStart' || base === 'comment') found.comments = true;
       if (element === 'r') open.hidden = false;
@@ -127,12 +149,15 @@ export function readDocx(bytes: Uint8Array): DocxReading {
       if (element === 'tc') cells.push([]);
       stack.push(element);
     });
-    parser.on('text', (value) => {
+    // A CDATA section is the same words to a reader of the document.
+    const characters = (value: string): void => {
       const element = stack.at(-1);
       if (element === 't' || element === 'delText') say(value);
       else if (element === 'instrText' || element === 'delInstrText') write('field', value);
       else if (value.trim() !== '') write(base === 'visible' ? 'other' : base, value);
-    });
+    };
+    parser.on('text', characters);
+    parser.on('cdata', characters);
     parser.on('closetag', ({ name }) => {
       const element = local(name);
       stack.pop();
@@ -147,17 +172,12 @@ export function readDocx(bytes: Uint8Array): DocxReading {
     flush();
     if (failed) problems.push(`PART_UNREADABLE:${part}`);
   }
+  problems.push(...structureProblems({ parts, relationships }, mainType));
   return reading(parts);
 }
 
 /** Compared without spacing, zero-width characters or normalization form, so a marker broken across runs or lines is still seen. */
 const squashed = (value: string): string => value.normalize('NFKC').replace(/[\s​-‍⁠﻿]/gu, '');
-
-/** Relationship targets are read from their part's own folder, or from the package root. */
-function resolves(parts: ReadonlySet<string>, part: string, target: string): boolean {
-  const folder = part.replace(/_rels\/[^/]*$/u, '');
-  return parts.has(decodeURIComponent(new URL(target, `file:///${folder}`).pathname.slice(1)));
-}
 
 /**
  * Why this file may not go out, as sorted codes; `[]` is the only pass. An empty or unreadable file, a document with no words, an
@@ -170,7 +190,6 @@ export function refuseOutwardDocx(bytes: Uint8Array, expected: OutwardDocxExpect
   for (const problem of reading.problems) refusals.add(problem);
   if (reading.parts.length === 0) return [...refusals].sort();
   const held = new Set(reading.parts), known = new Set([...MINIMUM_PARTS, ...expected.parts ?? []]);
-  if (!held.has(MAIN)) refusals.add('DOCUMENT_MISSING');
   for (const part of reading.parts) if (!known.has(part)) refusals.add(`PART_UNEXPECTED:${part}`);
   for (const { part, target, external } of reading.relationships) {
     if (external) refusals.add(`RELATIONSHIP_EXTERNAL:${part}`);

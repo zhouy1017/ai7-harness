@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { CounterexampleReview, exceptionTrail, frozenRuleRefusals, quotationFile } from '../support/counterexample-review.js';
+import { exceptionTrail } from '../support/binding-exceptions.js';
+import { SAMPLE1_UNITS } from '../support/sample1-baseline.js';
+import { CounterexampleReview, frozenRuleRefusals, quotationFile } from '../support/counterexample-review.js';
 import { QUOTATION_CASES } from '../support/quotation-chain.js';
 import { refuseQuotations } from '../support/quotation-trail.js';
 
@@ -17,5 +19,7 @@ it.each([true, false])('freezes every binding 本书例外 into the task (except
   expect((await frozenRuleRefusals(session, first)).refusals).toEqual([]);
 });
 it('carries a cross-dimension 本书例外 beside 20 本社规则 to the request and Apply', async () => {
-  expect((await exceptionTrail(session, 'cross-dimension', 20)).refusals).toEqual([]);
+  const { refusals, units } = await exceptionTrail(session, 'cross-dimension', 20);
+  expect(units).toBe(SAMPLE1_UNITS);
+  expect(refusals).toEqual([]);
 });

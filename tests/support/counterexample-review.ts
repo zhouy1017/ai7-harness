@@ -9,7 +9,7 @@ import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
 import { EditorialStore } from '../../src/service/store.js';
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import { DEFAULT_MANUSCRIPT_EXPORT_OPTIONS, type ManuscriptExportTargetInput, type ReviewRunProjection } from '../../src/shared/protocol.js';
-import { HOUSE_COUNTS, isExplicitOverflow, refuseCarried } from './binding-exceptions.js';
+import { bookRule, HOUSE_COUNTS, isExplicitOverflow, refuseCarried, type Answer, type ExceptionName, type TrailSession } from './binding-exceptions.js';
 import { capturedOrdinaryExecution } from './captured-ordinary-transport.js';
 import { readDocx } from './outward-docx.js';
 import { sample1SynthesisAnswer } from './review-synthesis-answer.js';
@@ -23,10 +23,8 @@ import { createServiceTestRoots, type ServiceTestRoots } from './temp-data-root.
 
 const TYPOS = 'typos-and-usage';
 export type ReviewBook = Awaited<ReturnType<typeof importSample1Book>>;
-/** What the offline model lists for the first unit; it sees the numbered blocks of its own message. */
-export type Answer = (blocks: ReadonlyArray<{ ordinal: number; text: string }>) => ReadonlyArray<Readonly<Record<string, unknown>>>;
 
-export class CounterexampleReview {
+export class CounterexampleReview implements TrailSession<ReviewBook, ReviewRunProjection> {
   store!: EditorialStore;
   answer: Answer = () => [];
   /** One entry per request body handed to the transport since the session opened, restarts included. */
@@ -137,6 +135,12 @@ export class CounterexampleReview {
       .flatMap((row) => (JSON.parse(String(row.canonical_json)) as { preference: { lines: string[] } }).preference.lines);
   }
 
+  /** The rules one stored finding names, from its own row. */
+  findingRules(run: ReviewRunProjection, finding: ReviewRunProjection['findings'][number]): string[] {
+    return this.rows('SELECT canonical_json FROM review_findings WHERE review_run_id = ? AND finding_id = ?', run.reviewRunId, finding.findingId)
+      .flatMap((row) => ((JSON.parse(String(row.canonical_json)) as { referencedRuleVersions?: Array<{ text: string }> }).referencedRuleVersions ?? []).map(({ text }) => text));
+  }
+
   /** Through the export ledger to a real file, read back from disk. */
   async export(book: ReviewBook, target: ManuscriptExportTargetInput, fileName: string): Promise<Uint8Array> {
     const folder = join(this.roots.inputRoot, 'outbox');
@@ -156,15 +160,6 @@ export class CounterexampleReview {
 export function applyInput(book: ReviewBook, finding: ReviewRunProjection['findings'][number]) {
   return { manuscriptId: book.manuscriptId, branchId: book.branchId, windowStartBlockId: finding.blockId, markId: finding.markId!, clientEffectId: randomUUID(),
     interaction: 'accept-and-apply' as const, editedText: null, reason: null };
-}
-
-/** The store's own refusal code, or `accepted`. Anything that is not a coded refusal is an unknown failure and is thrown on. */
-export function refusalCode(action: () => unknown): string {
-  try { action(); } catch (error) {
-    if (error instanceof Error && 'code' in error && /^[A-Z][A-Z_]+$/u.test(String(error.code)) && !String(error.code).startsWith('ERR_')) return String(error.code);
-    throw error;
-  }
-  return 'accepted';
 }
 
 /**
@@ -191,10 +186,6 @@ export async function quotationFile(session: CounterexampleReview, cases: typeof
     revisions: session.rows('SELECT DISTINCT revision_id FROM manuscript_block_versions').map((row) => session.revisionTexts(String(row.revision_id))) };
 }
 
-export const EXCEPTION_TEXTS = { 'same-dimension': '合成本书同维例外', 'cross-dimension': '合成本书跨维例外' } as const;
-type ExceptionName = keyof typeof EXCEPTION_TEXTS;
-/** Each Book's own rules are told apart by its title, so one Book's can be looked for in another's task. */
-export const bookRule = (title: string, name: ExceptionName): string => `${EXCEPTION_TEXTS[name]}（${title}）`;
 const RULED_BOOKS: ReadonlyArray<{ title: string; exceptions: readonly ExceptionName[] }> = [
   { title: '甲书', exceptions: ['same-dimension'] }, { title: '乙书', exceptions: ['cross-dimension'] }, { title: '丙书', exceptions: ['same-dimension', 'cross-dimension'] }];
 
@@ -216,7 +207,7 @@ export async function frozenRuleRefusals(session: CounterexampleReview, exceptio
       let run: ReviewRunProjection;
       try { run = session.prepare(book); } catch (error) { if (isExplicitOverflow(error)) continue; throw error; }
       const foreign = books.filter((other) => other.title !== title).flatMap((other) => other.exceptions.map((name) => bookRule(other.title, name)));
-      for (const code of refuseCarried(session.frozenRules(run), exceptions.map((name) => ({ name, text: bookRule(title, name) })), foreign, JSON.stringify(run))) {
+      for (const code of refuseCarried(session.frozenRules(run), exceptions.map((name) => ({ name, text: bookRule(title, name) })), foreign)) {
         refusals.add(`${code}@${count}-house${exceptions.length > 1 ? '-both' : ''}`);
       }
     }
@@ -224,39 +215,6 @@ export async function frozenRuleRefusals(session: CounterexampleReview, exceptio
   return { refusals: [...refusals].sort() };
 }
 
-/** One Book's exception followed down the layers of one Run beside `house` 本社规则: frozen task, sent requests, then Apply. */
-export async function exceptionTrail(session: CounterexampleReview, name: ExceptionName, house: number): Promise<{ refusals: string[]; sent: number }> {
-  const book = await session.importBook('合成例外链');
-  const rule = bookRule('合成例外链', name);
-  session.prefer(rule, book.bookId, name === 'same-dimension' ? TYPOS : 'style-and-format');
-  for (let index = 0; index < house; index += 1) session.prefer(`合成社规${index}`);
-  const binding = [{ name, text: rule }], refusals: string[] = [];
-  session.answer = suggestions(1);
-  const before = session.bodies.length;
-  let run: ReviewRunProjection;
-  try { run = session.prepare(book); } catch (error) { if (isExplicitOverflow(error)) return { refusals, sent: 0 }; throw error; }
-  const frozen = refuseCarried(session.frozenRules(run), binding, [], JSON.stringify(run));
-  refusals.push(...frozen.map((code) => `task:${code}`));
-  session.authorize(book, run);
-  const settled = await session.drive(book, run);
-  const bodies = session.bodies.slice(before);
-  if (bodies.length === 0) refusals.push('request:NOTHING_SENT');
-  refusals.push(...new Set(bodies.filter((body) => parseReviewCategoryUnitMessageHeader((JSON.parse(body) as { messages: Array<{ role: string; content: string }> }).messages.findLast(({ role }) => role === 'user')!.content) !== null)
-    .flatMap((body) => refuseCarried([body], binding, [], JSON.stringify(run)).map((code) => `request:${code}`))));
-  // The last place to notice: writing a suggestion made without the exception, with nothing said to the editor.
-  const finding = settled.findings[0];
-  if (finding === undefined) refusals.push('apply:NO_FINDING');
-  else if (refusalCode(() => session.applyFinding(book, finding)) === 'accepted' && frozen.length > 0) refusals.push(`apply:EXCEPTION_UNCHECKED:${name}`);
-  return { refusals, sent: bodies.length };
-}
-
-/** `count` plain suggestions, each on the first characters of its own paragraph. */
-export function suggestions(count: number): Answer {
-  return (blocks) => blocks.filter(({ text }) => text.length >= 10).slice(0, count).map(({ ordinal, text }, index) => ({ blockOrdinal: ordinal, quote: text.slice(0, 10), severity: 'should',
-    note: `合成建议${index + 1}。`, replacement: `${text.slice(0, 10)}合成改字${index + 1}` }));
-}
-
 const losses = (both: string): string[] => ['20-house', '21-house', ...HOUSE_COUNTS.map((count) => `${count}-house${both}`)].map((at) => `EXCEPTION_DROPPED:cross-dimension@${at}`).sort();
-/** The task and later layers of the known selection defect; see `binding-exceptions.ts`. Emptied by the repair slice. */
+/** The task layer of the known selection defect; see `binding-exceptions.ts`. Emptied by the repair slice. */
 export const KNOWN_TASK_DEFECT: readonly string[] = losses('-both');
-export const KNOWN_TRAIL_DEFECT: readonly string[] = ['task:EXCEPTION_DROPPED:cross-dimension', 'request:EXCEPTION_DROPPED:cross-dimension', 'apply:EXCEPTION_UNCHECKED:cross-dimension'];

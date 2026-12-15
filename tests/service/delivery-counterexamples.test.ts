@@ -6,9 +6,9 @@ import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { build } from 'esbuild';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { bookRule, applyInput, CounterexampleReview, exceptionTrail, frozenRuleRefusals, KNOWN_TASK_DEFECT, KNOWN_TRAIL_DEFECT, quotationFile, refusalCode, suggestions,
-  type ReviewBook } from '../support/counterexample-review.js';
-import { refuseCarried } from '../support/binding-exceptions.js';
+import { applyInput, CounterexampleReview, frozenRuleRefusals, KNOWN_TASK_DEFECT, quotationFile, type ReviewBook } from '../support/counterexample-review.js';
+import { bookRule, exceptionTrail, KNOWN_TRAIL_DEFECT, refusalCode, refuseCarried, refuseRequests, suggestions } from '../support/binding-exceptions.js';
+import { SAMPLE1_UNITS } from '../support/sample1-baseline.js';
 import { refuseOutwardDocx } from '../support/outward-docx.js';
 import { PINNED_TEXTS, QUOTATION_CASES, founded } from '../support/quotation-chain.js';
 import { KNOWN_QUOTATION_DEFECT, refuseQuotations } from '../support/quotation-trail.js';
@@ -51,12 +51,12 @@ describe('本书例外 from the rule list to Apply', () => {
     expect((await frozenRuleRefusals(session, true, ['same-dimension'])).refusals).toEqual([]);
   });
   it.each(['same-dimension', 'cross-dimension'] as const)('follows a %s exception beside 20 rules through the frozen task, the sent requests and Apply', async (name) => {
-    const { refusals, sent } = await exceptionTrail(session, name, 20);
-    expect(sent).toBeGreaterThan(1);
+    const { refusals, units } = await exceptionTrail(session, name, 20);
+    expect(units).toBe(SAMPLE1_UNITS);
     expect(refusals).toEqual(name === 'same-dimension' ? [] : KNOWN_TRAIL_DEFECT);
   });
   it('carries the cross-dimension exception everywhere while the list still has room', async () => {
-    expect((await exceptionTrail(session, 'cross-dimension', 19)).refusals).toEqual([]);
+    expect(await exceptionTrail(session, 'cross-dimension', 19)).toMatchObject({ refusals: [], units: SAMPLE1_UNITS });
   });
   it('holds a decision made at one place against Apply and against the next Run, with the rule list full', async () => {
     const book = await session.importBook('合成本处决定');
@@ -117,9 +117,9 @@ describe('authority, data roots and Books', () => {
     const second = await session.review(other);
     const binding = [{ name: 'own', text: bookRule('乙书', 'same-dimension') }], foreign = [words, bookRule('甲书', 'same-dimension')];
     expect(refuseCarried(session.frozenRules(second), binding, foreign)).toEqual([]);
-    expect(refuseCarried(session.bodies.slice(sent), binding, foreign)).toEqual([]);
+    expect(refuseRequests(session.bodies.slice(sent), binding, foreign)).toEqual([]);
     // The same question finds the other Book's words where they do stand.
-    expect(refuseCarried(session.bodies.slice(0, sent), binding, foreign)).toEqual(['EXCEPTION_DROPPED:own', 'FOREIGN_BOOK_RULE']);
+    expect(refuseRequests(session.bodies.slice(0, sent), binding, foreign)).toEqual(['EXCEPTION_DROPPED:own', 'FOREIGN_BOOK_RULE']);
     expect(refusalCode(() => session.store.inspectReviewWorkspace(other.bookId, first.reviewRunId))).toBe('REVIEW_RUN_NOT_FOUND');
     const crossed = await session.export(other, { kind: 'report', reportId: report.reportId }, '合成串书.docx').catch((error: unknown) => refusalCode(() => { throw error; }));
     expect(crossed).toBe('EXPORT_TARGET_NOT_FOUND');
