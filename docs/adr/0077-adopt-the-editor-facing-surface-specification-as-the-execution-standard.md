@@ -4,7 +4,7 @@ date: 2026-09-09
 deciders: Owner (chooow.yang@gmail.com)
 supersedes: none
 amends: ADR 0076; V2-UX-AUTH-002, AUTH-003, TASK-017, TASK-019, PLAN-001, DPKG-009, MILE (scope) and the clauses named in §8
-amended-by: the amendment of 2026-11-17 below (Owner, plan #1516 §1; #1518) — 评估校准与预测, 本社词表 and 学习回溯 return to ordinary mode, the Book sidebar has two groups, and §10 gains the three names and the vocabulary
+amended-by: the amendment of 2026-11-17 below (Owner, plan #1516 §1; #1518) — 评估校准与预测, 本社词表 and 学习回溯 return to ordinary mode, the Book sidebar has two groups, and §10 gains the three names and the vocabulary; and the amendment of 2026-12-14 below (Owner, third draft; #1870) — full review first, one review ledger, delivery views afterwards, eight navigation items and the review-workbench trial
 ---
 
 # 0077 · Adopt the editor-facing surface specification as the execution standard
@@ -90,6 +90,29 @@ The Owner decided on 2026-11-16 / 17, recorded in plan [#1516](https://github.co
 - **Opening a source (an addition, not a replacement).** A factual source shown on an ordinary surface by its domain may be opened in the system browser, limited to http / https (0.7.4, #1539). It is the editor's own action in their operating system, not an AI7 fetch, a model tool or a new outbound category; [ADR 0074 §3](0074-admit-a-bounded-research-egress-and-a-runtime-factual-verification-policy.md) and [ADR 0079 §4](0079-record-the-owner-s-decisions-of-2026-09-10-on-storage-policies-export-egress-providers-and-samplebooks.md) still govern what AI7 itself fetches or sends. No accepted clause was found that forbids the action, so none is edited.
 
 Unchanged: the technical layer stays developer-mode only (ADR 0071, ADR 0096 §4.2), §3's settings groups and the data-version rules stand, and `information-architecture.md` and `requirements.md` are not edited here — where they name the three Book groups or 发现, the specification reads first under §1 of this ADR and each slice that changes a surface updates them.
+
+## Amendment of 2026-12-14 — full review first, one ledger, delivery last, eight destinations
+
+On 2026-12-14 the Owner approved every recommendation of the third redesign draft ([#1831](https://github.com/zhouy1017/ai7-harness/issues/1831), [#1870](https://github.com/zhouy1017/ai7-harness/issues/1870); its index is `docs/prd/bc-redesign.md`). ADR 0113 (`docs/adr/0113-review-before-delivery.md`, #1868) owns the execution side: the scan and reading tracks, the snapshot, coverage and invalidation. This amendment owns the editor-facing side. Approval is not implementation: none of it is in 0.7.9, and it claims no test, acceptance or release.
+
+Decided:
+
+1. **Full review first.** A new Manuscript is offered one full review that asks for no delivery purpose and no job role. The Book Editorial Brief has five optional fields — genre, period and register, the author's protected style, current stage, linked authors and editors. The stage is background and never removes a required check.
+2. **One review ledger.** Every finding, judgment, piece of evidence, exception and decision of that review belongs to one ledger for one Manuscript Revision. What was checked (execution coverage) and what was read (the Working Reading Ledger) are separate records, and neither replaces the source text.
+3. **Delivery views come last.** 初审提纲, 逐章精编 and 终校核红 select, group and order the same ledger. They start no review and drop no member; a merge is reversible; each Delivery Draft protects hand edits and keeps internal analysis out of the author's file.
+4. **A returned draft** is matched to the version that was sent, old decisions and their recorded premises are checked, affected checks are completed, and only then is delivery prepared again.
+5. **Eight navigation items** hold all 18 existing destinations. Every old route still reaches the same object, or the old entry stays.
+6. **A reversible component trial.** Preact + Signals is tried only in the new review workbench. ProseMirror keeps sole ownership of the manuscript text, and the native DOM view stays available as the way back.
+
+Clauses replaced or extended:
+
+- [`editor-surfaces.md`](../ui-ux-v2/editor-surfaces.md): new §13 and §14 and rows B31–B35 of §11. They take precedence over §0.3's sidebar, §4's `新建审阅` as the main review entry, §8.2's first-use step and §10.3's sidebar line, which now describe 0.7.9 until the slice that lands the target rewrites them.
+- The amendment of 2026-11-17 above, on the sidebar's two Book groups; and [ADR 0076 §2](./0076-align-editor-facing-surfaces-to-the-owner-s-september-decisions.md), which points to it. The rule of one right-hand column and a 28-character text measure stands.
+- `requirements.md` V2-UX-IA-007, IA-012 and REV-001; `information-architecture.md` Persistent navigation; `interaction-spec.md` Sidebar navigation; `HANDOFF.md` current route.
+- [ADR 0096 §3](./0096-edit-manuscript-structure-recognize-structure-and-remove-editor-facing-ceremony.md#3-less-ceremony-more-trust) "one decision system on a card" keeps governing 修改建议 cards. A judgment card has its own three decisions — 接受, 本处保留, 拒绝 — and recording one never writes the manuscript.
+- `docs/domain/editorial/CONTEXT.md`: Full Manuscript Review, Book Editorial Brief, Working Reading Ledger, Review Ledger, Editorial Judgment, Delivery View, Delivery Draft, Author Discussion Outline, Author Agreement Record. `docs/domain/execution/CONTEXT.md`: Check Coverage Record. `docs/domain/word-integration/CONTEXT.md`: the file-exchange boundary.
+
+Unchanged: the manuscript-first entry, the one-action start and the plan surface (§2, ADR 0104), 发稿 / 交付 / 图书交付包 (§6), the finalized-evaluation condition of a formal 审稿意见, AI7 Apply, the palettes and motion rules of [ADR 0092](./0092-refine-editor-facing-gui-aesthetics-motion-and-book-switcher.md), the developer-mode boundary, and every authorization. The [development plan](../development/development-plan.md) owns the order of delivery.
 
 ## Consequences
 

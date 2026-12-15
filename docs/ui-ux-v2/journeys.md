@@ -67,6 +67,10 @@ Restart never resumes or commits automatically. AI7 offers unselected continuati
 
 Import completion is never delayed by analysis. A pre-existing matching active Background Analysis Enrollment may issue one or more exact Task/Plan/Run records after commit; compatible kinds may share one authorized batch Run while keeping independent Result Sets, status, failures and feedback. Without Enrollment, analysis remains pending and no Provider request, outbound payload or cost occurs. Import, source retention, Provider setup and artifact enablement create neither Enrollment nor analysis/Apply authority.
 
+### Full review, delivery and the returned draft
+
+[Editor surfaces §13](./editor-surfaces.md) (ADR 0077 amendment of 2026-12-14) changes the order of existing journeys and adds no journey ID. After J-01 the next step offered for a new manuscript is `全面审阅`, with no purpose question. J-03 starts it, J-04 and J-05 work on its ledger, and J-07 prepares deliveries from that ledger. A returned draft enters through J-01's reimport, has earlier decisions and affected checks reviewed, and only then returns to J-07. Which checks prove each change is selected under [CI and test boundaries](../agents/ci-test-boundaries.md).
+
 ### J-04 source acquisition and factual boundary
 
 Initial external research retrieval is described as a fully retrieved external research snapshot, never as Exact Fetch. Search snippets, incomplete retrievals, model answers, attachments and mere Task use create no Source Version automatically, although their separate Task/evidence records may remain durable. `保存为来源材料` starts with an unselected exact target Book or explicit source-bound new-Book draft, shows retained content and provenance, and commits only the Book-owned Source Version plus Source Acquisition Record (and zero-Manuscript Book when explicitly selected). Retention makes the exact material retrievable only through a later authorized scope; it does not establish Claim Support, Factual Verification, Learning Eligibility, Provider transmission or publication authority.

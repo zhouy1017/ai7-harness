@@ -69,6 +69,8 @@ A manuscript-import-bound or source-bound Book Creation Draft cannot use the sta
 | Collapse the sidebar | Reduces it to recognizable destinations, current Book identity, and attention count | No underlying navigation or business state changes |
 | Dismiss or reorder a recent/pinned entry | Changes the Book Convenience View | Does not delete, archive, exclude, or otherwise mutate the Book |
 
+The approved eight-item arrangement, its 18-destination map, and the keyboard, focus and return rules of the review workbench are owned by [editor surfaces §14](./editor-surfaces.md). Changing the grouping changes no route, record or authority.
+
 The sidebar never renders Books as filesystem roots or Tasks as peer chat threads. Switching Books updates the exact context used by the task entry and contextual supporting surface; drafts bound to the previous Book must remain explicitly bound rather than silently following the switch.
 
 ### Book-bound Agent Workspace

@@ -426,6 +426,10 @@ On 2026-09-09 the Owner closed the design session with every screen decided and 
 
 [Root ADR 0096 §4](../adr/0096-edit-manuscript-structure-recognize-structure-and-remove-editor-facing-ceremony.md#4-finish-removing-editor-facing-ceremony-owner-1400--1414) records the Owner's #1400 / #1414 outcome of the 0.6.1 human test: the editor's own choice is the action (the native Save choice is the export approval; Series, background, milestone, Publication Version, Book creation, review batches and learning complete in one step with defaults), a single confirmation remains only for database import/restore, storage migration/cleanup, permanent deletion and cancelling a running task, and ordinary mode shows no `不会做` lists. The manuscript and every derivative document open in 阅读与修订, with editor changes as applied revisions marked `✎ 已改`; replacement is one click per occurrence; scoped AI edits change only frozen unlocked targets under 🔒 locks. It amends root ADRs 0036–0039, 0048 and 0071 §1 and UI ADRs 0005 and 0007 in place, with the named requirements, editor-surface sections, visual direction and journeys.
 
+### D-095 — Review the whole manuscript first, keep one ledger, shape deliveries last
+
+On 2026-12-14 the Owner approved the third redesign draft. A new manuscript starts with one full review that asks for no delivery purpose; its findings, judgments and decisions form one review ledger; 初审提纲, 逐章精编 and 终校核红 are views of that ledger chosen when a delivery is prepared; a returned draft is checked against earlier decisions before the next delivery. The sidebar becomes eight items that keep all 18 destinations, and the new review workbench tries a small component layer while ProseMirror keeps the text. [ADR 0077's amendment of 2026-12-14](../adr/0077-adopt-the-editor-facing-surface-specification-as-the-execution-standard.md) names the clauses; [editor surfaces §13 and §14](./editor-surfaces.md) state the screens. It is an approved target, not implemented behavior.
+
 ## Current documents
 
 - [UI/UX context](./CONTEXT.md) — accepted package-local presentation language subordinate to root domain contexts.

@@ -6,7 +6,7 @@ This maintained bilingual reference routes readers to target-qualified definitio
 
 - [AI7 Editorial](./docs/domain/editorial/CONTEXT.md)
 - [AI7 Execution](./docs/domain/execution/CONTEXT.md)
-- [Deferred Word Integration](./docs/domain/word-integration/CONTEXT.md) — empty V1 contingency context; no active Word terms
+- [Deferred Word Integration](./docs/domain/word-integration/CONTEXT.md) — embedded Word only; empty V1 contingency context. DOCX file exchange belongs to AI7 Editorial
 - [Bilingual ubiquitous-language guide](./UBIQUITOUS_LANGUAGE.md) — relationships, dialogue, and high-risk ambiguity examples; context files remain definition authority.
 
 ## Target-qualified term index
@@ -214,6 +214,16 @@ This maintained bilingual reference routes readers to target-qualified definitio
 | Writing Task | 写作任务 | [AI7 Editorial](./docs/domain/editorial/CONTEXT.md) |
 | Data Version | 数据版本 | [AI7 Execution](./docs/domain/execution/CONTEXT.md) |
 | Pricing and First-print Actuals | 定价与首印实际数据 | [AI7 Editorial](./docs/domain/editorial/CONTEXT.md) |
+| Full Manuscript Review | 全面审阅 | [AI7 Editorial](./docs/domain/editorial/CONTEXT.md) |
+| Book Editorial Brief | 本书编辑简报 | [AI7 Editorial](./docs/domain/editorial/CONTEXT.md) |
+| Working Reading Ledger | 全书读书账本 | [AI7 Editorial](./docs/domain/editorial/CONTEXT.md) |
+| Review Ledger | 统一审阅底账 | [AI7 Editorial](./docs/domain/editorial/CONTEXT.md) |
+| Editorial Judgment | 编辑判断 | [AI7 Editorial](./docs/domain/editorial/CONTEXT.md) |
+| Delivery View | 交付视图 | [AI7 Editorial](./docs/domain/editorial/CONTEXT.md) |
+| Delivery Draft | 交付草稿 | [AI7 Editorial](./docs/domain/editorial/CONTEXT.md) |
+| Author Discussion Outline | 作者讨论提纲 | [AI7 Editorial](./docs/domain/editorial/CONTEXT.md) |
+| Author Agreement Record | 作者协商记录 | [AI7 Editorial](./docs/domain/editorial/CONTEXT.md) |
+| Check Coverage Record | 检查覆盖记录 | [AI7 Execution](./docs/domain/execution/CONTEXT.md) |
 | Run Authorization | 任务运行授权 | [AI7 Execution](./docs/domain/execution/CONTEXT.md) |
 | Default Execution Rule | 默认执行规则 | [AI7 Execution](./docs/domain/execution/CONTEXT.md) |
 | Background Analysis Enrollment | 后台分析登记 | [AI7 Execution](./docs/domain/execution/CONTEXT.md) |
@@ -382,6 +392,16 @@ The inheritance audit resolved the definition owners for these terms. They remai
 | Material Index | Manuscript Retrieval Chunk / model context / Run Source Scope grant / cloud index |
 | Book People | account / permission / Series member / Learning Eligibility Decision |
 | Writing Task | delivery / publication / Exemplar copy / Reader's Report task |
+| Full Manuscript Review | Review Run over chosen categories / a set of model calls / a purpose-specific review |
+| Book Editorial Brief | delivery-purpose choice / task plan / Run Authorization / cross-Book profile |
+| Working Reading Ledger | manuscript text / Review Ledger / Check Coverage Record / Series Knowledge |
+| Review Ledger | Task Ledger / Working Reading Ledger / Report / a delivery |
+| Editorial Judgment | Editorial Error Finding / Proposal Change Item / Review Decision |
+| Delivery View | review mode / workflow phase / start-of-work choice |
+| Delivery Draft | Review Ledger / Delivery Record / Book Delivery Package / proof of receipt |
+| Author Discussion Outline | Reader's Report / internal analysis |
+| Author Agreement Record | inferred consent / Finding Disposition / learned preference |
+| Check Coverage Record | Coverage Manifest / Working Reading Ledger / Task Ledger / proof of full recall |
 | Data Version | software version / migration script / Manuscript Revision / Product Data Location |
 | Editor Step | Edit Journal entry / command group / Apply Effect |
 | Review Decision | Proposal Decision / Effect Approval / a Repository Development Dispatch reviewer report |
@@ -396,6 +416,8 @@ Three collisions come from repository tooling rather than from Harness, and are 
 
 ## Simplified Chinese label discipline
 
+- Keep `统一审阅底账`, `全书读书账本` and `任务账本` distinct: the review's findings and decisions, the notes of one reading, and task-business facts. Never shorten any of them to a bare `账本`.
+- `初审提纲`, `逐章精编` and `终校核红` name delivery views of one review ledger. Do not use them as names of a review, a task kind or a choice at the start of work.
 - Do not translate `Effect` as `效果` or present it to users as programming `副作用`; use the `受控动作` family.
 - Do not use generic `审批` for all authority. Use `任务运行授权`, `单次执行许可`, `提案处理决定`, `编辑评审决定`, `受控动作批准`, or `公开发布许可` as applicable.
 - Qualify checkpoints as `稿件修订检查点`, `运行续行检查点`, or a Harness technical checkpoint; `恢复快照` is a separate recovery record. `操作续行检查点` is legacy-only.
