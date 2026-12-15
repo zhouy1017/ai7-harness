@@ -96,7 +96,7 @@ export async function runShort(layer, size, perform, write = console.log) {
     // Only the composition wait may expose the renderer's fixed evidence code.
     // Native picker and save codes belong to their own plan positions.
     if (name === 'endedIME' && plan[completed] === 'compose' &&
-        Number.isInteger(observation) && observation >= 32 && observation <= 99) point = observation;
+        Number.isInteger(observation) && observation >= 95 && observation <= 99) point = observation;
   };
   write(planLine(layer, size));
   const viewport = (width, height) => {

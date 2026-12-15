@@ -345,7 +345,8 @@ function editSurface(fault: string, trustedEnd = fault !== 'untrusted-end') {
       } else if (method === 'Input.imeSetComposition' && fault !== 'start') {
         inputs.push(event.text);
         dataset.composing = 'true';
-        emit('compositionstart', '');
+        emit('compositionstart', '', fault !== 'fake-start');
+        if (fault === 'early-end') emit('compositionend', event.text, trustedEnd);
         if (fault !== 'update') emit('compositionupdate', event.text, fault !== 'fake-update');
         emit('beforeinput', event.text, fault !== 'fake-preedit', fault !== 'preedit-kind');
         emit('input', event.text, fault !== 'fake-preedit-input');
@@ -364,7 +365,8 @@ function editSurface(fault: string, trustedEnd = fault !== 'untrusted-end') {
         if (fault === 'duplicate-id') paragraphs.push(makeBlock('one'));
         if (fault === 'blur') page.listeners.get('blur')?.({ target: editor });
         away = fault === 'transient';
-        if (fault !== 'missing-before') emit('beforeinput', event.text, fault !== 'fake-commit-before');
+        if (fault !== 'missing-before') emit('beforeinput', fault === 'wrong-before' ? 'arbitrary' : event.text, fault !== 'fake-commit-before');
+        if (fault === 'premature') emit('compositionend', event.text, trustedEnd);
         away = false;
         textNode = {};
         anchorOffset = event.text.length + (fault === 'offset' ? 1 : 0);
@@ -373,7 +375,7 @@ function editSurface(fault: string, trustedEnd = fault !== 'untrusted-end') {
         if (fault.endsWith('window')) document.hasFocus = () => false;
         if (fault.endsWith('editor')) document.activeElement = { ...editor };
         if (!fault.startsWith('end') && !['observer', 'missing', 'replaced'].includes(fault)) {
-          emit('compositionend', event.text, trustedEnd);
+          if (fault !== 'premature') emit('compositionend', fault === 'wrong-end' ? 'arbitrary' : event.text, trustedEnd);
           if (fault === 'later') emit('compositionend', event.text);
           if (fault === 'sequence') runInNewContext('window.__shortIME.reverse()', context);
           // Focus at delivery must not be inferred from a later poll.
@@ -396,7 +398,7 @@ it('composes distinct preedit text and commits the original candidate once', asy
 it('recognizes a replacement paragraph with the same unique identity, but refuses a changed click identity', async () => {
   const trace = { at: () => {}, step: () => {} };
   await expect(compose(editSurface('wrong-click'), trace)).rejects.toThrow('focus');
-  await expect(compose(editSurface('new-dom'), trace)).resolves.toEqual({ book: 'one', journal: 2 });
+  await expect(compose(editSurface('new-dom'), trace)).resolves.toEqual({ book: 'one', journal: 2, endTrusted: true });
 });
 
 it('separates all three compose waits, first composition and save without adding steps', async () => {
@@ -406,8 +408,9 @@ it('separates all three compose waits, first composition and save without adding
     for (const [fault, reason] of [['menu', 'compose-d11'], ['mode', 'compose-d13'], ['start', 'compose-d21'],
       ['observer', 'compose-d23'], ['missing', 'compose-d23'], ['replaced', 'compose-d23'], ['switch', 'compose-d23'],
       ['end', 'compose-d96'], ['end-closed', 'compose-d96'], ['end-window', 'compose-d96'], ['end-editor', 'compose-d96'],
-      ['untrusted-end', 'compose-d95'], ['still-open', 'compose-d97'], ['unknown', 'compose-d97'],
-      ...['lost-window', 'lost-editor', 'sequence', 'blur', 'offset', 'update', 'fake-update', 'fake-preedit', 'preedit-kind',
+      ['still-open', 'compose-d97'], ['unknown', 'compose-d97'],
+      ...['update', 'fake-start', 'fake-update', 'fake-preedit', 'preedit-kind', 'early-end'].map(fault => [fault, 'compose-d21'] as const),
+      ...['lost-window', 'lost-editor', 'sequence', 'blur', 'offset', 'premature', 'wrong-before', 'wrong-end',
         'missing-before', 'fake-commit', 'repeat-input', 'commit-kind', 'data', 'existing', 'wrong-position', 'duplicate',
         'wrong-id', 'duplicate-id', 'transient', 'other-target'].map(fault => [fault, 'compose-d99'] as const),
       ['pending', 'saved-d68'], ['risk', 'saved-d69'], ['journal', 'saved-d70']] as const) {
@@ -419,30 +422,35 @@ it('separates all three compose waits, first composition and save without adding
       expect(lines.at(-3)).toBe('SHORT_SKIP/pr-smoke/not-completed/' + (reason.startsWith('saved-') ? 8 : 9));
     }
     const steps: string[] = [];
-    expect(await compose(editSurface(''), { at: () => {}, step: (name: string) => steps.push(name) })).toEqual({ book: 'one', journal: 2 });
+    expect(await compose(editSurface(''), { at: () => {}, step: (name: string) => steps.push(name) })).toEqual({ book: 'one', journal: 2, endTrusted: true });
     expect(steps).toEqual(['compose', 'saved']);
   } finally { clock.mockRestore(); }
 });
 
-it.each(['short-review', 'pr-smoke'])('reports independent evidence on %s without admitting an untrusted first end', async layer => {
+it.each(['short-review', 'pr-smoke', 'short-edit'])('requires independent ordered commit evidence even when Blink ends with trust unset on %s', async layer => {
   let now = 0;
   const clock = vi.spyOn(Date, 'now').mockImplementation(() => now += 30_001);
   try {
-    // Expected missing bits in the result and input reports, respectively.
-    for (const [fault, result, input] of [
-      ['', 0, 0], ['new-dom', 0, 0], ['other-target', 2, 0], ['blur', 2, 0], ['transient', 4, 0],
-      ['offset', 8, 0], ['duplicate', 16, 0], ['data', 32, 0], ['wrong-id', 1 + 4 + 8 + 16, 0],
-      ['fake-update', 0, 1], ['fake-preedit', 0, 2], ['fake-preedit-input', 0, 4], ['fake-commit-before', 0, 8],
-      ['fake-commit', 0, 16], ['commit-kind', 0, 32], ['missing-before', 0, 8 + 32], ['repeat-input', 0, 16 + 32],
-      ['later', 0, 0],
+    const prefix = layer === 'short-edit' ? ['launch', 'interactive', 'native-picker', 'import', 'open'] : smoke.slice(0, 4);
+    for (const [fault, reason] of [
+      ...['other-target', 'blur', 'transient', 'offset', 'duplicate', 'data', 'wrong-id', 'premature', 'wrong-end',
+        'fake-commit-before', 'fake-commit', 'commit-kind', 'missing-before', 'repeat-input'].map(fault => [fault, 'compose-d95'] as const),
+      ...['fake-start', 'fake-update', 'fake-preedit', 'fake-preedit-input', 'early-end'].map(fault => [fault, 'compose-d21'] as const),
+      ['later', 'compose-d98'], ['end', 'compose-d96'], ['still-open', 'compose-d97'], ['journal', 'saved-d70'],
     ] as const) {
-      const code = fault === 'later' ? 98 : 95 - (layer === 'pr-smoke' ? input : result);
       const lines = await refused(async trace => {
         trace.viewport(1424, 861);
-        smoke.slice(0, 4).forEach(trace.step);
+        prefix.forEach(trace.step);
         await compose(editSurface(fault, false), trace);
-      }, '1424x861/fail/compose-d' + code, layer);
-      expect(lines.at(-3)).toBe('SHORT_SKIP/' + layer + '/not-completed/' + (layer === 'pr-smoke' ? 9 : 10));
+      }, '1424x861/fail/' + reason, layer);
+      const remaining = layer === 'pr-smoke' ? 9 : layer === 'short-edit' ? 7 : 10;
+      expect(lines.at(-3)).toBe('SHORT_SKIP/' + layer + '/not-completed/' + (remaining - Number(fault === 'journal')));
+    }
+    for (const fault of ['untrusted-end', 'new-dom']) {
+      const steps: string[] = [];
+      const saved = await compose(editSurface(fault, false), { at: () => {}, step: (name: string) => steps.push(name) });
+      expect(saved).toEqual({ book: 'one', journal: 2, endTrusted: false });
+      expect(steps).toEqual(['compose', 'saved']);
     }
   } finally { clock.mockRestore(); }
 });

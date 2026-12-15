@@ -194,17 +194,20 @@ function pinParagraph(selector, blockSelector) {
 }
 
 // Only fixed evidence codes leave this observer. No text, ID or offset
-// crosses the renderer boundary. Both reports enforce the same conjunction.
-function observeCandidate(selector, preedit, candidate, reportEvents) {
+// crosses the renderer boundary. Blink 150 dispatches compositionend via
+// EventDispatcher::DispatchScopedEvent. Keep its trust bit separately from
+// the trusted start, update and two actual insertCompositionText pairs.
+function observeCandidate(selector, preedit, candidate) {
   const editor = document.querySelector(selector);
   const test = (node, expression) => document.evaluate(expression, node, null, XPathResult.BOOLEAN_TYPE, null).booleanValue;
   const absent = !test(editor, 'contains(., "' + candidate + '")');
   const start = window.__shortHome;
   const atHome = start >= 0 && window.__shortOffset() === start;
   const events = window.__shortIME = [];
-  const pair = () => ({ order: '', beforeinput: null, input: null, composing: true });
-  const first = pair(), last = pair();
-  let phase = first, end, laterTrusted = false, update = false, updatesTrusted = true, data = true;
+  const pair = text => ({ text, order: '', valid: true });
+  const complete = part => part.valid && part.order === 'bi';
+  const first = pair(preedit), last = pair(candidate);
+  let phase = first, end, duplicate = false, update = false, ordered = true;
   let focused = true, same = true, targeted = true, within = true;
   const changed = new MutationObserver(records => {
     for (const record of records) for (const node of record.removedNodes) {
@@ -222,44 +225,44 @@ function observeCandidate(selector, preedit, candidate, reportEvents) {
     same &&= document.querySelector(selector) === editor;
     targeted &&= event.target === editor;
     within &&= window.__shortBlock()?.contains(getSelection()?.anchorNode) === true;
-    if (type === 'compositionstart' || type === 'compositionend') {
-      if (type === 'compositionend') {
-        if (!end) end = { trusted: isTrusted };
-        else if (isTrusted) laterTrusted = true;
-        data &&= phase === last && event.data === candidate;
-      }
+    if (type === 'compositionstart') {
+      ordered &&= phase === first && !events.length && isTrusted && !end;
+      if (isTrusted && editorFocused && windowFocused) events.push(type);
+      return;
+    }
+    ordered &&= events[0] === 'compositionstart' && !end;
+    if (type === 'compositionend') {
+      if (end) duplicate = true;
+      end ??= { trusted: isTrusted };
+      ordered &&= phase === last && complete(last) && event.data === candidate;
       if (isTrusted && editorFocused && windowFocused) events.push(type);
     } else if (type === 'compositionupdate') {
-      if (phase === first && event.data === preedit) update = true;
-      updatesTrusted &&= isTrusted;
+      if (phase === first) update = true;
+      phase.valid &&= isTrusted && event.data === phase.text && !phase.order.includes('i');
     } else {
       phase.order += type === 'beforeinput' ? 'b' : 'i';
-      phase[type] = phase[type] === null && isTrusted;
-      phase.composing &&= event.isComposing && event.inputType === 'insertCompositionText';
-      if (type === 'input') data &&= event.data === (phase === first ? preedit : candidate);
+      phase.valid &&= isTrusted && event.isComposing && event.inputType === 'insertCompositionText' && event.data === phase.text;
     }
   };
   for (const type of types) editor.addEventListener(type, observe, true);
-  window.__shortCommit = () => { phase = last; return true; };
+  window.__shortCommit = () => {
+    if (phase !== first || !ordered || end || !update || !complete(first)) return false;
+    phase = last;
+    return true;
+  };
   window.__shortEndState = () => {
     const current = document.querySelector(selector);
     if (events !== window.__shortIME || !current || editor !== current || !same) return 23;
     if (!end) return 96;
-    if (!end.trusted && laterTrusted) return 98;
+    if (duplicate) return 98;
     if (current.dataset.composing !== 'false') return 97;
     const block = window.__shortBlock();
     const placed = block && absent && test(block, 'substring(., ' + (start + 1) + ', ' + candidate.length + ') = "' + candidate + '"')
       && test(editor, 'not(contains(substring-after(., "' + candidate + '"), "' + candidate + '"))');
-    // Bit weights in order: 1, 2, 4, 8, 16, 32. Sample the live selection
-    // separately from all event-time selections; never use one for the other.
-    const mask = checks => checks.reduce((value, ok, i) => ok ? value | (1 << i) : value, 0);
-    const result = mask([atHome && block, targeted && focused && document.hasFocus() && document.activeElement === editor,
-      within, window.__shortOffset() === start + candidate.length, placed, data]);
-    const input = mask([update && updatesTrusted, first.beforeinput, first.input, last.beforeinput, last.input,
-      first.order === 'bi' && first.composing && last.order === 'bi' && last.composing]);
-    // A complete six-bit report is still a refusal for an untrusted first end.
-    if (!end.trusted) return 32 + (reportEvents ? input : result);
-    if (input !== 63 || result !== 63 || events.join() !== 'compositionstart,compositionend') return 99;
+    const trustedEvents = end.trusted ? 'compositionstart,compositionend' : 'compositionstart';
+    if (!ordered || events.join() !== trustedEvents || !complete(first) || !complete(last) ||
+        !atHome || !targeted || !focused || !document.hasFocus() || document.activeElement !== editor ||
+        !within || window.__shortOffset() !== start + candidate.length || !placed) return end.trusted ? 99 : 95;
     changed.disconnect();
     window.removeEventListener('blur', blur, true);
     for (const type of types) editor.removeEventListener(type, observe, true);
@@ -268,11 +271,11 @@ function observeCandidate(selector, preedit, candidate, reportEvents) {
     delete window.__shortBlock;
     delete window.__shortOffset;
     delete window.__shortHome;
-    return 0;
+    return end.trusted ? 0 : 1;
   };
 }
 
-export async function compose(page, { step, at, layer }) {
+export async function compose(page, { step, at }) {
   at('menuPress');
   await pressShort(page, '[data-editor-input-mode-toggle]');
   at('menuOpen');
@@ -295,7 +298,7 @@ export async function compose(page, { step, at, layer }) {
   const before = await page.evaluate(MANUSCRIPT_JOURNAL_SEQUENCE);
   requireShort(Number.isSafeInteger(before) && before >= 0, 'saved');
   at('observeIME');
-  await page.evaluate(`(${observeCandidate.toString()})(...${JSON.stringify([editor, preedit, token, layer === 'pr-smoke'])})`);
+  await page.evaluate(`(${observeCandidate.toString()})(...${JSON.stringify([editor, preedit, token])})`);
   at('beginIME');
   await page.send('Input.imeSetComposition', { text: preedit, selectionStart: preedit.length, selectionEnd: preedit.length });
   at('startedIME');
@@ -306,10 +309,14 @@ export async function compose(page, { step, at, layer }) {
   await page.send('Input.insertText', { text: token });
   // Classify the last failed observation itself. A later read can see a
   // different editor, completed autosave or restored focus.
+  let endTrusted;
   await pollShort(async () => {
     at('endedIME');
     const state = await page.evaluate('window.__shortEndState?.() ?? 23');
-    if (state === 0) return true;
+    if (state === 0 || state === 1) {
+      endTrusted = state === 0;
+      return true;
+    }
     at('endedIME', state);
     return false;
   }, 'compose');
@@ -332,7 +339,7 @@ export async function compose(page, { step, at, layer }) {
   const book = await page.evaluate(`document.querySelector('.editor-shell').dataset.bookId`);
   requireShort(typeof book === 'string' && book.length > 0, 'saved');
   step('saved');
-  return { book, journal: before + 1 };
+  return { book, journal: before + 1, endTrusted };
 }
 
 async function reopen(page, saved, step) {
