@@ -817,7 +817,19 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
   /** 「已显示 N / M 条」 and 显示更多 while the window holds more marks than the pane has loaded (Issue #1604). */
   const paging = createMarksPaging({
     window: () => editor.currentWindow(),
-    setMarks: (marks, truncated, page) => editor.setMarks(marks, truncated, page),
+    setMarks: (marks, truncated, page) => {
+      // A later page can fill in applied badges above the reader. Preserve the visible paragraph,
+      // accounting for any scroll adjustment the browser already made while drawing the badges.
+      const top = options.scroll.getBoundingClientRect().top;
+      const first = Array.from(options.host.querySelectorAll<HTMLElement>('[data-block-id]'))
+        .find(block => block.getBoundingClientRect().bottom > top + 1);
+      const before = first?.getBoundingClientRect().top;
+      editor.setMarks(marks, truncated, page);
+      if (first && before !== undefined) {
+        const after = blockElement(first.dataset['blockId']!)?.getBoundingClientRect().top;
+        if (after !== undefined && after !== before) options.scroll.scrollTop += after - before;
+      }
+    },
     read: (input) => api.getManuscriptWindowAt(input),
     changed: () => refreshComments(),
     alive: () => !destroyed,
@@ -1670,7 +1682,11 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     promptFor = null;
     if (openCardId !== undefined) {
       openCardId = undefined;
+      // Closing a suggestion removes the inline preview. Rewrapping its paragraph can move the
+      // browser's scroll anchor by a line even though the editor has not moved in the text.
+      const top = options.scroll.scrollTop;
       editor.setActiveMark(null);
+      if (options.scroll.scrollTop !== top) options.scroll.scrollTop = top;
     }
   };
 

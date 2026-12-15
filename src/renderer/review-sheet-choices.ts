@@ -233,7 +233,7 @@ export interface ReviewChoices {
 }
 
 /**
- * The top of the form: 本地文字检查 as a switch, then one line for each of the nine categories — checkbox, name, short state, basis
+ * The top of the form: 本地文字检查 as a switch, then one line for each of the ten categories — checkbox, name, short state, basis
  * link, call estimate — with 核查力度 directly under 事实核查. The description sentence sits in the detail the basis link opens.
  */
 export function createReviewChoices(input: {

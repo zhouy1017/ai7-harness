@@ -295,12 +295,22 @@ function controlsSurface() {
   return { page, control, presses };
 }
 
-it.each(['collapsed', 'expanded', 'other-panel', 'wrong-book'])('visits the imported Book through its own group (%s)', async fault => {
+it.each(['collapsed', 'expanded', 'other-panel', 'wrong-book', 'brief-loading', 'task-loading'])('visits the imported Book through its own group (%s)', async fault => {
   const { page, control, presses } = controlsSurface();
   const header = { ...control('书本档案'), getAttribute: (key: string) => key === 'aria-controls' ? 'archive'
     : key === 'aria-expanded' ? String(fault === 'expanded' || presses.includes('书本档案')) : null };
   const link = control('工作概览'), summary = control('导入记录'), record = control('稿件导入记录');
-  const history = { get open() { return presses.includes('导入记录'); }, closest: () => ({ dataset: { bookId: fault === 'wrong-book' ? 'other' : 'one' } }) };
+  const reading = fault === 'brief-loading' || fault === 'task-loading';
+  const book = {
+    dataset: { bookId: fault === 'wrong-book' ? 'other' : 'one' },
+    querySelector(selector: string) {
+      if (selector === '[data-brief-version]' && fault === 'brief-loading') return null;
+      if (selector === '[data-task-authorization-book-id]' && fault !== 'task-loading') return null;
+      if (selector === '[data-task-authorization-state]') return null;
+      return {};
+    },
+  };
+  const history = { get open() { return presses.includes('导入记录'); }, closest: () => book };
   Object.assign(page.context.window, { __importStart: { book: 'one' } });
   Object.assign(page.context.document, {
     documentElement: { dataset: {} }, querySelectorAll: () => [header],
@@ -317,10 +327,10 @@ it.each(['collapsed', 'expanded', 'other-panel', 'wrong-book'])('visits the impo
   const clock = vi.spyOn(Date, 'now').mockImplementation(() => now += 30_001);
   try {
     const visit = importHistory(page, { detail: true });
-    if (fault === 'other-panel' || fault === 'wrong-book') await expect(visit).rejects.toThrow(fault === 'other-panel' ? 'navigation' : 'history');
+    if (reading || fault === 'other-panel' || fault === 'wrong-book') await expect(visit).rejects.toThrow(fault === 'other-panel' ? 'navigation' : 'history');
     else await visit;
   } finally { clock.mockRestore(); }
-  expect(presses).toEqual(fault === 'other-panel' ? ['书本档案'] : fault === 'wrong-book' ? ['书本档案', '工作概览']
+  expect(presses).toEqual(fault === 'other-panel' ? ['书本档案'] : (reading || fault === 'wrong-book') ? ['书本档案', '工作概览']
     : [...(fault === 'expanded' ? [] : ['书本档案']), '工作概览', '导入记录', '稿件导入记录']);
 });
 

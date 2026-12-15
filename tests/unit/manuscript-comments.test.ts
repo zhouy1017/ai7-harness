@@ -985,6 +985,17 @@ describe('comments command parity and refresh continuity', () => {
     pane.scrollTop = 37; (pane as unknown as MiniElement).dispatchEvent({ type: 'scroll' }); await paint();
     expect(pane.scrollTop).toBe(37);
   });
+  it('keeps the text in place when dismissing a suggestion removes a line of inline preview', async () => {
+    const ui = mount(suggestion);
+    ui.setEnabled(false);
+    await ui.open(); await paint();
+    expect(ui.active).toHaveBeenLastCalledWith({ markId: suggestion.markId, previewText: '改后' });
+    ui.scroll.scrollTop = 2167;
+    ui.active.mockImplementationOnce(() => { ui.scroll.scrollTop -= 33; });
+    mounted!.close();
+    expect(ui.active).toHaveBeenLastCalledWith(null);
+    expect(ui.scroll.scrollTop).toBe(2167);
+  });
   it('keeps 显示更多 focus through a read, ignores a second press, and returns focus to the header (#1661)', async () => {
     const next = { ...suggestion, markId: 'next' }, last = { ...suggestion, markId: 'last' };
     const ui = mount(suggestion); await paint();
@@ -1659,6 +1670,22 @@ describe('comments command parity and refresh continuity', () => {
       expect(cardIds(ui)).toEqual(['m0', 'm1', 'm2']);
     });
 
+    it.each([0, 73])('keeps the first visible paragraph fixed when earlier applied badges add %i pixels', async shift => {
+      const ui = await dense();
+      const previous = document.createElement('p');
+      previous.dataset['blockId'] = 'above';
+      previous.getBoundingClientRect = () => ({ top: -200, bottom: -50 }) as DOMRect;
+      ui.host.insertBefore(previous, ui.block);
+      ui.scroll.scrollTop = 128;
+      const top = () => 100 + (ui.held().length === 5 ? shift : 0) - ui.scroll.scrollTop;
+      ui.block.getBoundingClientRect = () => ({ top: top(), bottom: top() + 450 }) as DOMRect;
+      ui.pageAt.mockResolvedValueOnce(pageOf([3, 4], 2, null));
+      press(ui); await paint();
+      expect(ui.held()).toHaveLength(5);
+      expect(ui.scroll.scrollTop).toBe(128 + shift);
+      expect(ui.block.getBoundingClientRect().top).toBe(-28);
+    });
+
     it('reads the next page at the window start with its digest and appends it without duplicates, the count agreeing with the marks the editor holds (#1604)', async () => {
       const ui = mount(cards[0]!, cards.slice(1), { bookPending: { read: () => ({ places: [], truncated: false }), windowAt: async () => windowOf(), go: async () => true } }); await paint();
       ui.setPage({ marks: [anchor(cards[0]!)] }); await paint();
@@ -1689,6 +1716,41 @@ describe('comments command parity and refresh continuity', () => {
       expect(rowDuring).toEqual([true]);
       expect(ui.pageAt.mock.calls[1]?.[0]).toMatchObject({ marks: { afterOrdinal: 3, digest: 'd2' } });
       expect(cardIds(ui)).toEqual(['m0', 'm1', 'm2', 'm3', 'm4']); expect(rowOf(ui).hidden).toBe(true);
+    });
+
+    it('restores the loaded pages from the latest answer if an Apply replaces the first page again mid-read', async () => {
+      const ui = await dense();
+      ui.pageAt.mockResolvedValueOnce(pageOf([3, 4], 2, null));
+      press(ui); await paint();
+      expect(ui.held()).toHaveLength(5);
+
+      const earlier = deferred<ManuscriptWindowProjection>();
+      ui.pageAt.mockReturnValueOnce(earlier.promise).mockResolvedValueOnce(pageOf([3, 5], 2, null, 'd3'));
+      ui.setPage(pageOf([0, 1, 2], 3, 3, 'd2'));
+      expect(ui.pageAt).toHaveBeenCalledTimes(2);
+      ui.setPage(pageOf([0, 1, 2], 3, 3, 'd3'));
+      earlier.resolve(pageOf([3, 4], 2, null, 'd2'));
+      await paint();
+      expect(ui.held()).toEqual(['m0', 'm1', 'm2', 'm3', 'm5']);
+      expect(ui.pageAt).toHaveBeenCalledTimes(3);
+      expect(ui.pageAt.mock.calls[2]?.[0]).toMatchObject({ marks: { afterOrdinal: 3, digest: 'd3' } });
+      expect(rowOf(ui).hidden).toBe(true);
+    });
+
+    it('drops the old page count if the reader leaves and comes back before a restore finishes', async () => {
+      const ui = await dense();
+      ui.pageAt.mockResolvedValueOnce(pageOf([3, 4], 2, null));
+      press(ui); await paint();
+      const earlier = deferred<ManuscriptWindowProjection>();
+      ui.pageAt.mockReturnValueOnce(earlier.promise);
+      ui.setPage(pageOf([0, 1, 2], 3, 3, 'd2'));
+      ui.setPage({ blocks: [{ ...windowOf().blocks[0]!, blockId: 'elsewhere' }] });
+      ui.setPage(pageOf([0, 1, 2], 3, 3, 'd3'));
+      earlier.resolve(pageOf([3, 4], 2, null, 'd2'));
+      await paint();
+      expect(ui.held()).toEqual(['m0', 'm1', 'm2']);
+      expect(ui.pageAt).toHaveBeenCalledTimes(2);
+      expect(rowOf(ui).hidden).toBe(false);
     });
 
     it('reads again from the first page once when the digest is refused, then stops and says so, keeping what is shown', async () => {

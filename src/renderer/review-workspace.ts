@@ -3281,7 +3281,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       form.append(line);
     }
     procedureField.hidden = state.definition !== null;
-    // The local-check switch, the nine one-line categories and 核查力度 under 事实核查 (Issue #1679).
+    // The local-check switch, the one-line model categories and 核查力度 under 事实核查 (Issue #1679).
     const choices = createReviewChoices({ workspace, state, nextId: uid, levelChanged: () => updateSheet(), changed: (categoryId) => {
       renderSheet(workspace, state);
       // The sheet is drawn again, so focus goes back to the control the editor just used.
@@ -3562,7 +3562,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const bar = el('div', 'review-sheet-bar'); bar.append(title, close);
     state.brief ??= createBookBrief({ bookId: options.bookId, mode: 'launch', api, setStatus: options.setStatus, errorMessage: options.errorMessage,
       changed: () => { estimateGeneration += 1; delete state.clientCommandId; delete state.estimate; state.problem = null; if (sheetState === state) sheetUpdate(); } });
-    form.append(state.brief.element, choices.element, localOptions, scopes, networkNotice, networkSettings, problem, progress, actions);
+    form.append(choices.element, localOptions, scopes, state.brief.element, networkNotice, networkSettings, problem, progress, actions);
     form.addEventListener('submit', (event) => event.preventDefault());
     // Input precedes a checkbox's change handler: invalidate the estimate without repainting its not-yet-stored tick.
     for (const event of ['input', 'change']) form.addEventListener(event, (changed) => {

@@ -436,6 +436,13 @@ it('places a launch popover above or below its whole bar, so a wrapped bar keeps
 });
 
 it('keeps an open launch popover by its summary when a transition of the page moves the summary (#1526 follow-up)', () => {
+  let summaryChanged: (() => void) | undefined;
+  vi.stubGlobal('MutationObserver', class {
+    constructor(private readonly changed: () => void) {}
+    observe(node: HTMLElement, options: MutationObserverInit): void {
+      if (node.tagName === 'SUMMARY' && options.childList) summaryChanged = this.changed;
+    }
+  });
   // Narrowing a window with the Task Drawer docked: the page's padding transition moves 选项 after the resize event, from 3713 px to
   // 323 px; the open options panel follows it when that transition ends, instead of staying where it was placed mid-way.
   vi.stubGlobal('innerWidth', 1008); vi.stubGlobal('innerHeight', 681);
@@ -468,6 +475,11 @@ it('keeps an open launch popover by its summary when a transition of the page mo
     const placed = panel.getBoundingClientRect();
     expect(placed.top).toBe(323 + 35 + 4);
     expect(placed.bottom).toBeLessThanOrEqual(681);
+    // The adjusted label wraps the bar without a window resize, transition, scroll or panel resize.
+    options.querySelector('summary')!.textContent = '选项 · 已调整';
+    Object.assign(bar, { getBoundingClientRect: () => box(270, barTop, 400, 87) });
+    summaryChanged?.();
+    expect(panel.getBoundingClientRect().top).toBe(barTop + 87 + 4);
   } finally {
     Object.defineProperty(proto, 'matches', own);
     Reflect.deleteProperty(proto, 'showPopover'); Reflect.deleteProperty(proto, 'hidePopover');

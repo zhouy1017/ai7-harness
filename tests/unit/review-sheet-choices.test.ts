@@ -357,6 +357,11 @@ describe('the mounted new-review form', () => {
     const switchInput = body.querySelector('[data-review-local-switch] input')!;
     expect(switchInput.getAttribute('role')).toBe('switch');
     expect(switchInput.closest('fieldset') === null).toBe(true);
+    expect(body.querySelector('.sheet-body')?.firstElementChild?.querySelector('input') === switchInput).toBe(true);
+    const fields = Array.from(body.querySelector('.sheet-body')!.children);
+    const scope = fields.indexOf(body.querySelector('.review-scope-options')!);
+    expect(scope).toBeGreaterThan(0);
+    expect(fields.indexOf(body.querySelector('.book-brief')!)).toBeGreaterThan(scope);
     expect(body.querySelectorAll('input').filter((input) => input.name === 'review-category')[0] === switchInput).toBe(true);
     await view.change(view.box('style-and-format'), true);
     const line = () => body.querySelector('.review-local-only-line')!;

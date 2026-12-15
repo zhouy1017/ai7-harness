@@ -1562,7 +1562,19 @@ async function main() {
         // Each form reviews its own tester edit, and takes away what it leaves (below), so the Book is as it found it.
         // Each form edits its own short, unmarked paragraph: the edit and the Apply of its 「……」 together add about 1,100
         // characters, and a paragraph holds at most 2,048 (MAX_BLOCK_GRAPHEMES), so two forms in one paragraph cannot both apply.
-        await assertRenderer(renderer, `(() => {return (() => { const block=Array.from(document.querySelectorAll('[data-testid="manuscript-editor"] > p[data-block-id]')).find((node)=>node.dataset.blockId!==window.__j05TriageBlock && node.querySelector('.editorial-mark')===null && (node.textContent??'').length<600); if(!block)return false; window.__j05TriageBlock=block.dataset.blockId; return window.__j05.place(window.__j05TriageBlock,0,0); })() && ${DIRECT_EDIT} && document.execCommand('insertText',false,'逐条…检查…建议…保留…位置…往返…完成。'+'甲…'.repeat(400));})()`, 'review-triage-tester-edit');
+        // Keep a short paragraph immediately after it for the real caret click. The previous form's expanded
+        // tester edit can otherwise be that neighbour and exceed the height of the entire text pane.
+        await assertRenderer(renderer, `(() => {
+          const block = Array.from(document.querySelectorAll('[data-testid="manuscript-editor"] > p[data-block-id]')).find(node => {
+            const next = node.nextElementSibling;
+            return node.dataset.blockId !== window.__j05TriageBlock && !node.querySelector('.editorial-mark') && node.textContent.length < 600 &&
+              next?.matches('p[data-block-id]') && !next.querySelector('.editorial-mark') && next.textContent.length < 180;
+          });
+          if (!block) return false;
+          window.__j05TriageBlock = block.dataset.blockId;
+          return window.__j05.place(window.__j05TriageBlock,0,0) && ${DIRECT_EDIT} &&
+            document.execCommand('insertText',false,'逐条…检查…建议…保留…位置…往返…完成。'+'甲…'.repeat(400));
+        })()`, 'review-triage-tester-edit');
         await settled(renderer, 'review-triage-edit-saved');
         await renderer.send('Emulation.setDeviceMetricsOverride',{...viewport,deviceScaleFactor:1,mobile:false});
         await sidebarNavigate(renderer, SIDEBAR.section('review'), 'open-review');
@@ -1632,7 +1644,24 @@ async function main() {
         // The large Run reads (#1592): its first page is on screen, no refused read is standing, and a second page is offered.
         await waitFor(renderer, `document.querySelector('.review-workspace-card')?.dataset.reviewRead===undefined && document.querySelector('.review-read-failed')===null && document.querySelector('[data-review-action="more-findings"]')?.disabled===false`, 'review-triage-second-page-offered');
         // 下一条待处理 is #1523's view.nextPending (Alt+↓ on Windows): the review page answers the same command.
-        await press(renderer,'ArrowDown',1);
+        // A pending annotation may come first. R there opens a note and A must never apply it.
+        // Step through the real filter order to the single-ellipsis suggestions on the tester's edited block.
+        const focusTesterEdit = async () => {
+          const walk = await renderer.evaluate(`(async () => {
+            const { run } = await window.ai7.inspectReviewWorkspace({reviewRunId:${JSON.stringify(runId)}, findingsAfterOrdinal:null, categoryId:null, severity:null, status:'pending', chapterBlockId:null});
+            const suggestions = new Set(run.findings.filter(f => f.blockId === window.__j05TriageBlock && f.output === 'change-suggestion' &&
+              f.quote === '…' && f.replacement === '……').map(f => f.findingId));
+            const pending = Array.from(document.querySelectorAll('article.review-finding[data-status="pending"]')).filter(card => card.getClientRects().length);
+            const first = pending.findIndex(card => suggestions.has(card.dataset.findingId));
+            return first < 0 ? [] : pending.slice(0, first + 1).map(card => card.dataset.findingId);
+          })()`);
+          requireJourney(walk.length > 0, 'review-keyboard-suggestions');
+          for (const id of walk) {
+            await press(renderer,'ArrowDown',1);
+            await waitFor(renderer, `(${ACTIVE_CARD})?.dataset.findingId===${JSON.stringify(id)} && (${ACTIVE_CARD})?.dataset.status==='pending'`, 'review-keyboard-next-in-order');
+          }
+        };
+        await focusTesterEdit();
         const decided=[];
         let outside=0;
         // R, A, R, then R until a decision has moved focus to a card that was not wholly in the window before it, at least once.
@@ -1676,7 +1705,7 @@ async function main() {
         const onePage=await renderer.evaluate(`document.querySelectorAll('article.review-finding').length`);
         await triageClick(renderer,'[data-review-action="more-findings"]');
         await waitFor(renderer, `document.querySelectorAll('article.review-finding').length>${onePage} && document.querySelector('.review-read-failed')===null`, 'review-return-second-page-read');
-        await press(renderer,'ArrowDown',1);
+        await focusTesterEdit();
         await waitFor(renderer, `document.activeElement?.matches('article.review-finding[data-status="pending"]')===true`, 'review-return-next-pending-focused');
         const kept=await renderer.evaluate(`document.activeElement.dataset.findingId`);
         const PLACE = `(() => { const groups={}; for (const group of document.querySelectorAll('section.review-group[data-review-category]')) groups[group.dataset.reviewCategory]=group.querySelector('details.review-category-fold')?.open===true; return {groups, history:document.querySelector('.review-history-fold')?.open===true, findings:document.querySelectorAll('article.review-finding').length, more:document.querySelector('[data-review-action="more-findings"]')?.textContent??null, scroll:document.scrollingElement.scrollTop, maxScroll:document.scrollingElement.scrollHeight-innerHeight, card:document.activeElement?.closest('article.review-finding')?.getBoundingClientRect().top??null, layout:(() => { const kept=document.querySelector('article.review-finding[data-finding-id="'+(document.activeElement?.closest('article.review-finding')?.dataset.findingId??'')+'"]'); const stop=document.querySelector('.review-workspace-card'); if(!kept||!stop)return null; const name=(node)=>node.tagName.toLowerCase()+(node.className?'.'+String(node.className).trim().split(/ +/).join('.'):'')+Object.keys(node.dataset).slice(0,2).map((key)=>'['+key+']').join(''); const rows=[]; for (let node=kept; node&&node!==stop; node=node.parentElement) for (let before=node.previousElementSibling; before; before=before.previousElementSibling) { const r=before.getBoundingClientRect(); rows.push([name(before), Math.round(r.top+scrollY), Math.round(r.height)]); } return {kept:Math.round(kept.getBoundingClientRect().top), card:Math.round(stop.getBoundingClientRect().top+scrollY), above:rows}; })()}; })()`;

@@ -3013,6 +3013,9 @@ async function main() {
       return true;
     })()`);
     requireJourney(learningSeeded === true, 'learning-pages-seeded');
+    // 查看来源 focused the manuscript in the other window. Return to the preserved draft.
+    await learningOtherRenderer.send('Page.bringToFront');
+    await waitFor(learningOtherRenderer, `document.hasFocus() && document.visibilityState==='visible'`, 'learning-pages-window-active');
     await clickSelector(learningOtherRenderer, '[data-learning-action="cancel"]', 'learning-pages-close-draft');
     await sidebarNavigate(learningOtherRenderer, SIDEBAR.destination('library'), 'learning-pages-back');
     await waitFor(learningOtherRenderer, `document.querySelector('[data-screen="landing"]')`, 'learning-pages-landing');
@@ -3993,6 +3996,7 @@ async function main() {
     await waitFor(renderer, `window.ai7.inspectLibraryMaterial({materialId:${JSON.stringify(launchReferenceId)}}).then(page=>page.index.state==='complete'&&page.reference.state==='available')`, 'launch-reference-indexed', 60_000);
     await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'launch-reference-books');
     await pointerClick(renderer, waitFor, `button[data-book-id="${thirdId}"]`, 'launch-reference-book');
+    await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id="${thirdId}"] [data-testid="manuscript-editor"] > [data-block-id]')`, 'launch-reference-manuscript');
     await sidebarNavigate(renderer, SIDEBAR.section('evaluation'), 'launch-reference-evaluation');
     const initialBar = '[data-task-launch-kind="initial-evaluation"]';
     // The bar opens while its model chooser still loads; when that read lands, the chooser's words and 去设置 move 参考资料与选项

@@ -325,9 +325,8 @@ export function mountShell(options: MountShellOptions): ShellSurface {
   };
   const addGroup = (parent: HTMLElement, group: { key: string; label: string; icon: string }): HTMLUListElement => {
     const holder = el('div', 'sidebar-group');
-    const toggle = document.createElement('button');
+    const toggle = el('button', 'sidebar-link sidebar-group-toggle');
     toggle.type = 'button';
-    toggle.className = 'sidebar-link sidebar-group-toggle';
     toggle.dataset['navGroup'] = group.key;
     toggle.dataset['navIcon'] = group.icon;
     toggle.append(navigationIcon(group.icon), el('span', 'nav-label', group.label));

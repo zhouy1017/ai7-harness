@@ -184,8 +184,11 @@ export function createLaunchBarPresentation(chooser: HTMLElement, start: HTMLBut
         const landed = panel.getBoundingClientRect();
         if (Math.abs(landed.left - left) > 0.5 || Math.abs(landed.top - top) > 0.5) { panel.style.left = `${2 * left - landed.left}px`; panel.style.top = `${2 * top - landed.top}px`; }
       };
-      // The plan and the references arrive after the panel opens: place it again whenever its size changes.
+      // Results resize the panel. Updating the option label can also wrap the bar under the open panel.
       if (typeof ResizeObserver === 'function') new ResizeObserver(place).observe(panel);
+      if (className === 'task-launch-options' && typeof MutationObserver === 'function') {
+        new MutationObserver(place).observe(summary, { childList: true });
+      }
       // A scroll, a resize or the page's own transition (the padding that makes room for a docked Task Drawer, the sidebar's width)
       // moves the summary under a fixed panel: the panel follows it while it is shown.
       const unfollow = (): void => {

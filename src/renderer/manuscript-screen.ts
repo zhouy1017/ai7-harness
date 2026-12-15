@@ -455,14 +455,16 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   };
   const toolbarActions = element('div', 'button-row');
   if (recoveryAttentionId) {
-    toolbarActions.append(button('返回恢复待确认', 'secondary', async () => {
+    const recovery = button('返回恢复待确认', 'secondary', async () => {
       setStatus('正在返回稿件恢复比较…', 'busy');
       try {
         await returnToRecoveryComparison(recoveryAttentionId);
       } catch (error) {
         setStatus(rendererErrorMessage(error, '无法返回恢复比较。'), 'error');
       }
-    }));
+    });
+    recovery.dataset['recoveryReturn'] = recoveryAttentionId;
+    toolbarActions.append(recovery);
   }
   // 保存为版本 (Issue #415): a document's working text becomes its next version; the manuscript's milestones stay its own.
   const saveVersion = button(DOCUMENT_ACTION_LABELS.saveVersion, 'secondary', () => void saveDocumentVersion());

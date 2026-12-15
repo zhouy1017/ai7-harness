@@ -124,7 +124,15 @@ export async function importHistory(page, { detail = false, at } = {}) {
   at?.('overview');
   await openDestination(page, SIDEBAR.section('overview'));
   const history = '[data-screen="book-overview"] .book-overview[data-manuscript-state="populated"] .book-overview-history';
-  await waitShort(page, `document.querySelector('${history}')?.closest('.book-overview').dataset.bookId === window.__importStart.book`, 'history');
+  // The brief and work summaries above the disclosure have independent reads. Locate it
+  // after they have rendered for this Book, before measuring or moving the pointer.
+  await waitShort(page, `(() => {
+    const book = document.querySelector('${history}')?.closest('.book-overview');
+    if (!book || book.dataset.bookId !== window.__importStart.book) return false;
+    return ['[data-brief-version]', '[data-review-state]', '[data-evaluation-state]', '[data-analysis-state]', '[data-deliverables-state]']
+      .every(selector => book.querySelector(selector)) &&
+      (!book.querySelector('[data-task-authorization-book-id]') || book.querySelector('[data-task-authorization-state]'));
+  })()`, 'history');
   at?.('historyRecord');
   const summary = `${history} > summary`;
   const label = `document.querySelector('${summary}')?.textContent ===

@@ -3,7 +3,7 @@ import { inAttemptOrder } from '../support/gate-occurrence.js';
 
 const load = (path: string) => import(new URL('../../' + path, import.meta.url).href);
 const { ADMITTED_JOURNEYS } = await load('e2e/controller.mjs');
-const { acceptsFull } = await load('tools/ci/desktop.mjs');
+const { acceptsFull, fullFailureStage } = await load('tools/ci/desktop.mjs');
 const { finalPassed, mayMergeAfter } = await load('tools/ci/final.mjs');
 const { FINAL_DEV_JOBS } = await load('tools/release.mjs');
 const { FINAL_WINDOWS, FINAL_CONFIRM_STEPS } = await load('tools/ci/release-authority.mjs');
@@ -19,6 +19,17 @@ it('requires the ordered start and result of each admitted journey and clean ter
     { lines: lines.slice(0, -1) }, { lines: [...lines, 'LOCAL_COMPLETION/J-01/disclosed-skip/other'] },
     { signal: 'SIGINT' }, { status: 1 }]) expect(acceptsFull({ ...good, ...change })).toBe(false);
   expect(acceptsFull(good)).toBe(true);
+});
+
+it('names only an admitted stage of the unfinished journey without relaying child diagnostics', () => {
+  const start = ['LOCAL_COMPLETION/J-01/start'];
+  const stage = 'LOCAL_COMPLETION/J-01/fail/review/journey-failure';
+  const noise = 'LOCAL_COMPLETION/J-01/fail/review/check/arbitrary-string';
+  expect(fullFailureStage(start, [noise, stage, 'unrelated text'].join('\r\n'))).toBe('J-01/review');
+  for (const stderr of [noise, stage.replace('review', 'arbitrary-string'), stage + '\n' + stage, stage.replace('J-01', 'J-04')]) {
+    expect(fullFailureStage(start, stderr)).toBeNull();
+  }
+  expect(fullFailureStage([...start, 'LOCAL_COMPLETION/J-01/pass/22s'], stage)).toBeNull();
 });
 
 it('freezes on absent or failed final evidence and recovers only on the verified integrated tip', () => {
