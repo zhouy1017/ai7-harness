@@ -8,8 +8,8 @@ The GitHub Issue body is the bounded brief. Link the plan slice, accepted ADRs, 
 Brief revision: <n>
 Class: T1 | T2 | T3
 Plan slice: <existing slice or named follow-up> · Journey: <J-xx | N/A>
-Stage: <Gate 0 front | Gate 0 back | Wave x | N/A> · Risk: <ordinary | high-risk: category in the trigger table>
-Dependencies: <Issue/PR links; a business task always lists #1831 and its exit evidence>
+Stage: <governance | Wave x | release preparation | N/A> · Risk: <ordinary | high-risk category>
+Dependencies: <actual prerequisite Issue/PR links and integration point, or none>
 Wave / slice / exact base: <recorded assignment or assignment link>
 
 ## Outcome
@@ -40,15 +40,15 @@ A genuinely unresolved outcome, missing external dependency or action outside cu
 Links to the plan, ADRs, context sections and predecessor work.
 ```
 
-The trigger table in [CI and test boundaries](ci-test-boundaries.md) is the only source for triggers, risk categories and run sizes. A brief cites its entries and does not restate the rules. Before the Gate 0 cutover it cites the controls currently in force there. An unmapped or unclear effect takes the wider selection, never "not affected". Documentation and governance work writes `N/A` with a reason where a field does not apply.
+Cite the [four-layer triggers](ci-test-boundaries.md#four-layer-triggers) by impact. Name the checks to add alongside changed behavior and the point where each must pass. Widen selection when scope is unclear. Use `N/A` with a reason where documentation work has no product impact.
 
-The `#1831` line is the [Gate 0 precondition](orca-dispatch.md#gate-0-precondition-for-business-work). A business brief may be drafted before the exit, but it is not work-ready.
+For Wave 1 link the governance and design integration on `dev` and any specific predecessors. [#1831](https://github.com/zhouy1017/ai7-harness/issues/1831) preserves transition evidence. Its old exit checklist is retired.
 
 Increment the brief revision when outcome, class, risk, scope, dependencies or acceptance changes. Owner session instructions or delegated Commander dispatch take precedence without an exemption; record material outcome changes in the existing brief/PR, and routine base movement follows its candidate revalidation rule. Historical body hashes and receipts are evidence, not new launch prerequisites.
 
 ## Assignment prompt
 
-Give the Issue URL, brief revision and the exact assigned workspace/base. Under [Orca dispatch](orca-dispatch.md), the Owner may manually dispatch one Issue at a time to a single coding agent without a cross-provider Reviewer handoff; repair is required only when E2E or CI tests fail.
+Give the Issue URL, brief revision and the exact assigned workspace/base. Under [Orca dispatch](orca-dispatch.md), the Owner may manually dispatch one Issue at a time to a single coding agent without a cross-provider Reviewer handoff.
 
 ## Pull-request closure
 
@@ -64,7 +64,7 @@ Give the Issue URL, brief revision and the exact assigned workspace/base. Under 
 - For defects: framework rejection of the bad sample and the product repair, reported separately
 - Migration, cleanup, unresolved matters and next action
 - Version: unchanged | raised to x.y.z with its ledger row (wave integration, ADR 0098)
-- Integration status: slice in wave | final wave in dev
+- Integration status: Draft | Ready | slice in wave | final wave in dev
 ```
 
 Product validation and guest requirements are owned by [CI and test boundaries](ci-test-boundaries.md); release responsibility and exact-candidate acceptance by Orca dispatch. Complete necessary related edits and repairs under the current outcome; escalate only a genuinely new outcome or unresolved authorization.

@@ -4,7 +4,7 @@ status: accepted
 
 # Measure editorial quality from editor decisions and gate behavior on it
 
-> [ADR 0111](0111-adopt-four-layers-of-verification-after-gate-0-evidence.md) separates [test detection and editorial evidence](../agents/ci-test-boundaries.md#measurement) at the Gate 0 switch. Deterministic replay can establish handling of a recorded case. Claims about model performance and editorial value need their own observations. The evaluation rules below do not create a separate hosted gate.
+> [ADR 0111](0111-adopt-four-layers-of-verification-after-gate-0-evidence.md) separates [test detection and editorial evidence](../agents/ci-test-boundaries.md#measurement). Deterministic replay can establish handling of a recorded case. Claims about model performance and editorial value need their own observations. The evaluation rules below do not create a separate hosted gate.
 
 AI7 owns the quality evaluator the pinned Harness does not provide. Quality Signals are captured from three families: explicit editor feedback on unsatisfied results; editor-authored content as a style reference rather than a pass/fail signal, routed through the Learning Eligibility Policy; and decision and version differences, which are the strongest family because they are behavioral rather than reported. From these come verbatim acceptance rate, revision distance, survival to the delivered revision, dissatisfaction by Editorial Dimension, and workload displacement. Quality and workload are always reported together, because the accepted success criterion is Editor-comparable Delivery Quality plus measurable workload reduction, and acceptance rate alone is perverse — an agent optimizing for it learns to propose safe, trivial changes.
 
