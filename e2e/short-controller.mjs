@@ -36,6 +36,7 @@ const points = Object.freeze({
   nativeLoad: 33, nativeFocus: 34, nativeProcess: 35, nativeField: 36, nativeDialog: 37,
   nativeType: 38, nativeRecheck: 39, nativeValue: 40, nativeEnter: 41,
   nativeInspect: 42, nativeFileName: 43,
+  nativeEmpty: 59, nativePartial: 60, nativeCase: 61, nativeMismatch: 62,
   closeBefore: 44, closeCommand: 45, processExit: 46,
   // Missing main-process evidence, then explicit failure markers. These are
   // literal CLOSE_STEPS names, never numbers read from the child.

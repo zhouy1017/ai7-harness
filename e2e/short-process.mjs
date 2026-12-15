@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { lstat, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -193,12 +193,23 @@ function entryPoint(bytes) {
   return matches.length === 1 ? matches[0][0] : 'pickerBeforeEntry';
 }
 
-// Keep the executable, environment, policy and budgets fixed.
+// The host runner checks out this guest directory and invokes exactly one short layer.
+// The Owner permits RemoteSigned only on this reviewed picker child, never on the hosted entry.
+export function guestPickerPolicy(root, args, script) {
+  if (root !== 'C:\\ai7\\harness' || args.length !== 2 || args[0] !== root + '\\e2e\\run-short.mjs' ||
+      !['short-edit', 'probe-interrupted', 'probe-recovery'].includes(args[1])) return [];
+  requireShort(createHash('sha256').update(script).digest('hex') ===
+    '6edbeaf97c54576710a97b862aa034c6496004062ae913911623eeb16f3b2697', 'picker');
+  return ['-ExecutionPolicy', 'RemoteSigned'];
+}
+
 export async function pickNative(execute, root, pid, env, at) {
   const script = join(root, 'e2e', 'short-picker.ps1');
+  let policy;
   try {
     requireShort(root === await realpath(fileURLToPath(new URL('..', import.meta.url))) &&
       (await lstat(script)).isFile() && await realpath(script) === script, 'picker');
+    policy = guestPickerPolicy(root, process.argv.slice(1), await readFile(script));
   } catch {
     at('pickerScript');
     throw new ShortFailure('picker');
@@ -211,7 +222,7 @@ export async function pickNative(execute, root, pid, env, at) {
     let started = false;
     try {
       const child = execute(join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-        ['-NoProfile', '-NonInteractive', '-File', script, String(pid), '选择要导入的稿件文件'],
+        ['-NoProfile', '-NonInteractive', ...policy, '-File', script, String(pid), '选择要导入的稿件文件'],
         { env, windowsHide: true, timeout: 30_000, maxBuffer: 1024, encoding: 'buffer' },
         (error, stdout, stderr) => {
           const point = !error ? null : pickerPoint({
