@@ -110,3 +110,55 @@ it('runs Vitest with the external reporter and discards untrusted diagnostics ev
     expect(execute('')).toBe('passed');
   } finally { rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }); }
 });
+
+it('admits only the exact quotation and whole preference tightenings, including after the target advances', async () => {
+  const quote = 'tests/support/quotation-trail.ts', binding = 'tests/support/binding-exceptions.ts';
+  const review = 'tests/support/counterexample-review.ts';
+  const plan = await planContracts(modified(quote, binding, review));
+  expect([...plan.units, ...plan.services].sort()).toEqual([...fixed].sort());
+  const declaration = (name: string, value: string) => 'export const KNOWN_' + name + '_DEFECT: readonly string[] = ' + value + ';\n';
+  const fixture = (quotation: boolean, preference: boolean) => new Map(fixed.map(file => [file, 'original-test']))
+    .set(quote, declaration('QUOTATION', quotation ? '[]' : "['a',\n  'b']") + 'export const helper = 1;\n')
+    .set(binding, ['SELECTOR', 'BUDGET', 'OVERFLOW', 'TRAIL'].map(name =>
+      declaration(name, preference ? '[]' : "['x'].flatMap(value => [value])")).join(''))
+    .set(review, declaration('TASK', preference ? '[]' : "losses('group')"));
+  const original = fixture(false, false), quotes = fixture(true, false), preferences = fixture(false, true), both = fixture(true, true);
+  for (const candidate of [original, quotes, preferences, both]) {
+    expect(() => checkContracts(original, candidate, plan)).not.toThrow();
+  }
+  for (const path of [binding, review]) {
+    expect(() => checkContracts(original, new Map(original).set(path, preferences.get(path)!), plan)).toThrow('control-mismatch');
+  }
+  const strict = both.get(quote)!;
+  for (const edit of [strict.replace('QUOTATION', 'OTHER'), strict.replace('readonly ', ''), strict.replace('1;', '2;'),
+    strict.replace('= [];', "= ['extra'];"), strict.replace('= [];', '= run();'), strict + 'run();\n']) {
+    expect(() => checkContracts(original, new Map(both).set(quote, edit), plan)).toThrow('control-mismatch');
+  }
+  expect(() => checkContracts(both, preferences, plan)).toThrow('control-mismatch');
+  expect(() => checkContracts(original, preferences, plan, quotes)).toThrow('control-mismatch');
+  expect(() => checkContracts(original, both, plan, quotes)).not.toThrow();
+  const added = new Map(both).set(unit('new-regression'), 'new-test');
+  expect(() => checkContracts(original, added, plan)).not.toThrow();
+  expect(() => checkContracts(added, both, plan)).toThrow('missing-test');
+});
+
+it('accepts only a literal release version increase while keeping package bytes and the lock pinned', async () => {
+  const plan = await planContracts(modified('package.json'));
+  expect(plan.units).toContain(unit('check-version'));
+  expect(plan.services).toContain(service('data-version'));
+  expect(plan.excluded.services).toBeGreaterThan(0);
+  const manifest = (version: string) => '{"name":"fixture","version":"' + version + '","scripts":{"test":"run"},"dependencies":{"a":"1"}}\n';
+  const control = new Map<string, string>([...plan.units, ...plan.services].map(file => [file, 'test']))
+    .set('package.json', manifest('1.0.0-rc.9')).set('pnpm-lock.yaml', 'lock');
+  const candidate = (text: string) => new Map(control).set('package.json', text);
+  const next = manifest('1.0.0-rc.10');
+  expect(() => checkContracts(control, candidate(next), plan)).not.toThrow();
+  for (const invalid of [manifest('1.0.0-rc.0'), manifest('01.0.0'), manifest('1.0.0-rc.8'), manifest('1.0.0+build'),
+    next.replace('"name"', '"version":"1.0.0","name"'), next.replace('run', 'other'), next.replace('"1"', '"2"'),
+    next.replace('fixture', 'other'), next.trim()]) {
+    expect(() => checkContracts(control, candidate(invalid), plan)).toThrow('control-mismatch');
+  }
+  expect(() => checkContracts(control, candidate(next).set('pnpm-lock.yaml', 'new'), plan)).toThrow('control-mismatch');
+  expect(() => checkContracts(control, control, plan, candidate(next))).toThrow('control-mismatch');
+  expect(() => checkContracts(control, candidate(manifest('1.0.0')), plan, candidate(next))).not.toThrow();
+});
