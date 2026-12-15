@@ -4,7 +4,7 @@
 
 This section says which results exist for `dev@80e21ec698d0a9e3d762d4ab7b668fda6d3dd2da` (service protocol 207, database revision 120, Data Version 2) and what they leave open. The sections below describe what each stage proves. A section that names a version, commit or branch keeps the evidence of that version only; it is not a result for 0.7.9. [PROGRESS](../../PROGRESS.md) owns the project state.
 
-The admitted set is the 15 Journeys of `ADMITTED_JOURNEYS` in `e2e/controller.mjs`, and the hosted pull-request subset is `GATE_JOURNEYS`: J-08, J-12, J-15, J-03 and J-04. Both stay as they are until [#1831](https://github.com/zhouy1017/ai7-harness/issues/1831) records the switch to the new test rules.
+The admitted set is the 15 Journeys of `ADMITTED_JOURNEYS` in `e2e/controller.mjs`, and the hosted pull-request subset is `GATE_JOURNEYS`: J-08, J-12, J-15, J-03 and J-04. Wave 1 rewrites the verification around its new behavior; the lists stay as they are until that work changes them.
 
 | Evidence | Exact object | Result | Limit |
 | --- | --- | --- | --- |
@@ -24,7 +24,7 @@ No Journey or run above proves any of the following for 0.7.9:
 - the unified recording and the reduced live test, which were not run;
 - the installer and the portable package: no install, first start, upgrade or recovery was run on them.
 
-Two known defects also pass this whole set: a report may print the model's wording as the original text when a quotation cannot be located, and a Book's own general exception may be pushed out of the 20 remembered preferences by house rules of the dimension under review. A green ladder is therefore no proof of either behaviour. Their counterexamples are part of the front stage; their repair comes after it.
+Two known defects also pass this whole set: a report may print the model's wording as the original text when a quotation cannot be located, and a Book's own general exception may be pushed out of the 20 remembered preferences by house rules of the dimension under review. A green ladder is therefore no proof of either behaviour. Their counterexamples came with the front stage, and [#1862](https://github.com/zhouy1017/ai7-harness/issues/1862) and [#1863](https://github.com/zhouy1017/ai7-harness/issues/1863) repair them in Wave 1.
 
 ## Evidence for the 0.7.10 candidate
 
@@ -34,11 +34,11 @@ Two known defects also pass this whole set: a report may print the model's wordi
 | --- | --- | --- |
 | #1845 fix, head `74e21d9df` on base `882029962` | [Full Gate 49465683567](https://github.com/zhouy1017/ai7-harness/actions/runs/49465683567): 15 of 15 Journeys | J-01 skipped its local-only `.doc` scenario |
 | `0f49c9626`, the last tip run in full | Split guest ladder: all 29 items passed. Three window sizes: 44 of 45 Journey runs passed | J-13 failed at 1440×900 in `skill-import-validate-enable / skill-use-review-find`. The failure stands |
-| J-13 test correction `8dd42480d` ([#1856](https://github.com/zhouy1017/ai7-harness/issues/1856), merged by [#1857](https://github.com/zhouy1017/ai7-harness/pull/1857)) | J-13 passed at 1440×900 and 1024×720 and failed at 1920×1080 in `github-assistant-ambiguous` | The correction only waits for the new library form. Controlled runs show that the assistant's enabled 查找 button can lose a real click; that product defect is not fixed |
-| 「查看计划」 in J-04 and J-13 ([#1852](https://github.com/zhouy1017/ai7-harness/issues/1852)) | Failed at 1440×900 on `882029962` with `review-sheet-view-plan-miss-after-press-outside` | Reproduced and not fixed |
-| Short guest paths ([#1848](https://github.com/zhouy1017/ai7-harness/issues/1848)) | The PR smoke, short review and short edit were refused in every recorded run | They are not Journeys, and none is proven |
+| J-13 test correction `8dd42480d` ([#1856](https://github.com/zhouy1017/ai7-harness/issues/1856), merged by [#1857](https://github.com/zhouy1017/ai7-harness/pull/1857)) | J-13 passed at 1440×900 and 1024×720 and failed at 1920×1080 in `github-assistant-ambiguous` | The correction only waits for the new library form. Controlled runs show that the assistant's enabled 查找 button can lose a real click; that product defect is not fixed and is deferred ([#1867](https://github.com/zhouy1017/ai7-harness/issues/1867)) |
+| 「查看计划」 in J-04 and J-13 ([#1852](https://github.com/zhouy1017/ai7-harness/issues/1852)) | Failed at 1440×900 on `882029962` with `review-sheet-view-plan-miss-after-press-outside` | Reproduced, not fixed and deferred |
+| Short guest paths ([#1848](https://github.com/zhouy1017/ai7-harness/issues/1848)) | The PR smoke, short review and short edit were refused in every recorded run, all on versions older than the merged one ([#1860](https://github.com/zhouy1017/ai7-harness/pull/1860), [#1866](https://github.com/zhouy1017/ai7-harness/pull/1866)) | They are not Journeys, and none is proven. The merged version has not run on a guest or on GitHub |
 
-The tips after `0f49c9626` change tests, tools and workflows only. They have no full guest or hosted run.
+The tips after `0f49c9626` change tests, tools and workflows only. They have no full guest or hosted run, and none is planned: Wave 1 checks its own new behavior. These failures are history and do not hold it.
 
 ## Window baseline: 1080p maximised and an ordinary window (Owner decision, 2026-11-25)
 

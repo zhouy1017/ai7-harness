@@ -1,31 +1,27 @@
 # Orca repository dispatch
 
-Status: Owner-approved on 2026-10-12 and amended on 2026-10-26 under [ADR 0089](../adr/0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md); the Gate 0 precondition was added under the Owner's approval of 2026-12-14, with one [time-limited transition](#owner-transition-of-2026-12-15). This is the single current owner of repository-development dispatch (both manual per-Issue dispatch by the Owner and Orca wave dispatch), test-gated repair and integration. It does not define AI7 product Tasks or grant manuscript publication authority.
+Status: Owner-approved on 2026-10-12 and amended on 2026-10-26 under [ADR 0089](../adr/0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md); the [order from Gate 0 to Wave 1](#from-gate-0-to-wave-1) follows the Owner's instructions of 2026-12-14 and 2026-12-15. This is the single current owner of repository-development dispatch (both manual per-Issue dispatch by the Owner and Orca wave dispatch), test-gated repair and integration. It does not define AI7 product Tasks or grant manuscript publication authority.
 
 ## Session precedence
 
 These dispatch modes, model recommendations, branch names and verification sequences are defaults. Owner startup/session instructions and an authorized Commander dispatch apply immediately, including custom models, branch targets, serial/parallel delivery and verification scope; no exemption, receipt or rulebook revision is needed. Wave 23 follows [#1279](https://github.com/zhouy1017/ai7-harness/issues/1279) and its assigned Issues. Keep one active writer per slice and respect the session's merge owner.
 
-## Gate 0 precondition for business work
+<a id="gate-0-precondition-for-business-work"></a>
 
-The Owner approved the four-layer verification design and its order on 2026-12-14: test rules and framework first, then evidence that they work, then business work. [#1831](https://github.com/zhouy1017/ai7-harness/issues/1831) owns the front-stage exit list and its evidence. ADR 0111 records the test decision ([#1833](https://github.com/zhouy1017/ai7-harness/issues/1833)), and [CI and test boundaries](ci-test-boundaries.md) holds the only trigger table. This section owns what may be dispatched.
+## From Gate 0 to Wave 1
 
-- **Closed until the exit.** Every task that changes product behavior, performance or shipped content depends on #1831, including P0 defects and the preference regression. Until every exit item has real evidence and the new rules and controls are in effect on `dev`, or the transition below is recorded as ended, such an Issue is not work-ready, is not dispatched in either mode, and any existing PR for it stays Draft and unmerged.
-- **Open now.** Governance, counterexample, test-framework and tooling slices within the #1831 scope, including the baseline measurement and offline test preparation it names. They are separate from business slices and carry no product repair, even to turn a test green.
-- **Cutover.** When the exit is demonstrated, the Commander records the cutover in #1831 with the `dev` commit, the trusted control version and the evidence for each exit item. Until then the controls currently in force keep binding, including the relevant ladder part for each slice and the full guest ladder at each merged integration tip. Trial runs of the new controls are evidence for #1831 and replace no required result. From the cutover the trigger table alone selects verification, and those per-slice and per-tip defaults end. The [development plan](../development/development-plan.md) owns the order in which business work then opens.
-- **Separate records.** Record a rule's approval, the framework correctly rejecting a known-bad sample, the product defect being repaired, and a release as four different facts. None implies another.
-- **Control failure after the cutover.** Pause the affected business dispatch, merges and distribution. Restore a trusted control version and the affected full assertions under CI and test boundaries, revalidate, and record the recovery in #1831. The earlier pipeline is not a route for continuing business work.
+The Owner approved the redesign and its four-layer verification on 2026-12-14, and set the present order on 2026-12-15 (12:00, 12:50 and 12:51 UTC). That order replaces the earlier rule that product work waits for proof of every [#1831](https://github.com/zhouy1017/ai7-harness/issues/1831) exit item. This section owns what may be dispatched, the [development plan](../development/development-plan.md) owns the sequence, and [CI and test boundaries](ci-test-boundaries.md) holds the only trigger table.
 
-This order is itself an Owner instruction, so a delegated Commander dispatch cannot waive it. Alternating Claude and Codex assignment applies throughout the BC redesign implementation, from Gate 0 through its waves, and changes no repository default below.
+- **Gate 0 is closed.** The front stage takes no further work. Stop diagnosing the old tests, the old Gate and old desktop timing. Known failures and unrun items stay on record as history. They are not passes, and they do not hold new work.
+- **Governance first.** The governance, design, ADR and plan documents merge into `dev` first, together with the tools already on `codex/integration-bc-g0`. #1831 records the actual merge.
+- **Then Wave 1 at once.** From that merge, Wave 1 (Wave A) product work is open for dispatch. It needs no proof of the #1831 exit, no old Gate result and no further approval. Slices may already be written on their own branches, and their code stays out of the governance delivery.
+- **Wave 1 proves its own behavior.** The four-layer verification is rewritten within Wave 1, beside the product. Each slice brings the targeted unit checks, service contracts and necessary new scenes for what it changes. An old result neither clears nor blocks it. A failure in the new behavior is repaired under [section 4](#4-review-gate-fix-only-when-e2e-or-ci-tests-fail), and a missing result is not a pass.
+- **The waiver is limited.** From 2026-12-15 12:00 UTC until Wave 1 starts, governance documents and front-stage tools may become Ready and merge without passing checks. The Commander alone merges them, under the separate merge grant on #1831, and restores protection after each merge. The waiver covers no product change and sets no default.
+- **Unchanged.** Protected samples, secrets, provider-free CI and the background guests keep their rules. Branch protection, tags, releases and promotion of `main` each need their own Owner grant. Automation of the real-package checks waits until a release is actually prepared. The acceptance of both packages and the release grants cannot be skipped then.
+- **Separate records.** A rule's approval, a tool that exists, a trial of it, its use as a control, a repaired defect and a release are different facts. None implies another.
+- **Control failure.** Once a new control is in force, its failure pauses the work that relies on it until the control is restored and checked again.
 
-### Owner transition of 2026-12-15
-
-From 2026-12-15 12:00 UTC the Owner temporarily waived all Gate requirements for this one governance delivery. [#1831](https://github.com/zhouy1017/ai7-harness/issues/1831) holds the decision and its records.
-
-- **Scope.** Governance, test and tool slices of the front stage may become Ready and merge without passing tests or checks. The Commander alone merges them, under the separate merge grant on #1831. Product work stays closed, apart from the already approved [#1845](https://github.com/zhouy1017/ai7-harness/issues/1845).
-- **End.** The waiver ends before the next substantive development starts. The Commander first records on #1831 the exact `dev` delivery, the end of the waiver, the controls then in force and every unverified item. That record stands in for the full exit evidence once, for the step from governance into the Gate 0 back stage.
-- **Afterwards.** The back stage and every later wave need their own real results under the [trigger table](ci-test-boundaries.md#four-layer-triggers) and the controls recorded as in force. A control that is missing or unproven gives no result, and no result is not a pass.
-- **Unchanged.** Failed, unrun and older-baseline results stay as recorded. Once the waiver ends, the rules that a failed check blocks and is repaired, and that a control failure pauses the affected work, apply in full. Package acceptance, protection changes, tags, releases and promotion keep their own conditions and grants. This waiver sets no default and no precedent.
+Alternating Claude and Codex assignment applies throughout the BC redesign implementation and changes no repository default below.
 
 ## 1. Choose the outcome and dispatch mode
 
@@ -51,11 +47,11 @@ Work starts from the [development plan](../development/development-plan.md), [PR
 
 The class selects the agent, not the checks: verification follows the actual change under [CI and test boundaries](ci-test-boundaries.md).
 
-Completion: the Issue has a bounded outcome, landed dependencies (the Gate 0 precondition included), verification selection, hint paths, non-goals and acceptance checks.
+Completion: the Issue has a bounded outcome, landed dependencies, verification selection, hint paths, non-goals and acceptance checks.
 
 ## 2. Branch and workspace setup
 
-A wave uses `codex/integration-<wave>` branched from `dev` (or slices may target `dev` / the active wave branch as specified in the Issue). A slice uses `codex/<issue>-<slug>`. Dependent tasks start after their prerequisites land, and a business task's prerequisites include the [Gate 0 exit](#gate-0-precondition-for-business-work); independent tasks with disjoint ownership may proceed in parallel. Integration stays serial.
+A wave uses `codex/integration-<wave>` branched from `dev` (or slices may target `dev` / the active wave branch as specified in the Issue). A slice uses `codex/<issue>-<slug>`. Dependent tasks start after their prerequisites land, and Wave 1 product work opens with the [governance merge into `dev`](#from-gate-0-to-wave-1); independent tasks with disjoint ownership may proceed in parallel. Integration stays serial.
 
 Record in the Issue/PR:
 
@@ -77,8 +73,8 @@ Each step has its own condition. Passing one does not grant the next:
 
 | Step | Condition | Results come from | Decided by |
 | --- | --- | --- | --- |
-| Issue work-ready | Complete brief and landed dependencies; for business work, the Gate 0 exit | Predecessor records; #1831 | Commander, or the Owner in manual dispatch |
-| PR Ready | Checks selected before hosted verification completed at the committed head, with the closure filled in | The writer's local runs; guest runs through the host runner | Assigned writer, unless the dispatch reserves it; #1831 slices stay Draft until the Commander accepts them |
+| Issue work-ready | Complete brief and landed dependencies; for Wave 1 product work, the governance merge into `dev` | Predecessor records; #1831 for that merge | Commander, or the Owner in manual dispatch |
+| PR Ready | Checks selected before hosted verification completed at the committed head, with the closure filled in | The writer's local runs; guest runs through the host runner | Assigned writer, unless the dispatch reserves it; governance and tool slices under #1831 stay Draft until the Commander accepts them |
 | Merge | Required hosted results for the current head/base and, where the table asks for it, the actual merged tree | Trusted hosted control, never a candidate's own claim | Session merge owner, serially |
 | Nightly package | The final `dev` tip passed the Full Gate; the packages are built from that same source in the same run ([ADR 0093](../adr/0093-automate-nightly-packages-and-windows-version-tag-releases.md)) | Trusted nightly workflow | Automatic under ADR 0093's standing scope; no request per night, and no authority to tag, release or promote |
 | Protection change, two-parent `dev`/`main` convergence, tag, release, `main` promotion | [Releasing](../development/releasing.md) and [development lines](development-lines.md) conditions for that action | The verification those owners name | A separate exact Owner authorization for each action; one never covers another |
@@ -95,7 +91,7 @@ The Review Gate is strictly test-driven:
 
 Slices merge serially into the wave branch (or `dev` when dispatched directly). For wave integration, once the wave's slices are merged, open the wave-to-`dev` PR, raise `package.json` to the wave's version and add the version-ledger row ([ADR 0098](../adr/0098-adopt-one-x-y-z-version-across-releases-and-internal-management.md)).
 
-Merged integration tips, candidates and the final `dev` tip are verified under [CI and test boundaries](ci-test-boundaries.md), with the [cutover](#gate-0-precondition-for-business-work) deciding which controls bind. A failure returns to the slice that caused it. After the cutover, a failed final `dev` verification also holds every merge except its repair, and all packaging and tagging, until a new final tip passes. The final integration candidate passes the provider-free Gate at its current head/base, updates [PROGRESS](../../PROGRESS.md) and closes implemented Issues. The Gate depends on actual build/test results, without Orca JSON comments, model admission, branch-name admission or separate slot-release receipts. Record exact tested head/base and slice merge commits in the PR. Promotion to `main`, release and manuscript publication remain separate Owner decisions. After the wave PR merges into `dev`, the Commander refreshes the Owner's fixed local human-test build with `pwsh tools/human-test-build.ps1` (Windows host; it packages `dev` into one fixed folder, replaces `AI7/app`, preserves the tester's `AI7/data`, keeps the previous application for one generation and writes `BUILD-INFO.txt`) and names that folder and the built commit in the wave closure; human testing uses that folder, never an ad-hoc build. `1.0.0` requires completed human testing and new explicit Owner authorization.
+Merged integration tips, candidates and the final `dev` tip are verified under [CI and test boundaries](ci-test-boundaries.md), with the controls that are actually in force. A failure returns to the slice that caused it. Once the new final check is in force, its failure on `dev` also holds every merge except its repair, and all packaging and tagging, until a new final tip passes. The final integration candidate passes the provider-free Gate at its current head/base, updates [PROGRESS](../../PROGRESS.md) and closes implemented Issues. The Gate depends on actual build/test results, without Orca JSON comments, model admission, branch-name admission or separate slot-release receipts. Record exact tested head/base and slice merge commits in the PR. Promotion to `main`, release and manuscript publication remain separate Owner decisions. After the wave PR merges into `dev`, the Commander refreshes the Owner's fixed local human-test build with `pwsh tools/human-test-build.ps1` (Windows host; it packages `dev` into one fixed folder, replaces `AI7/app`, preserves the tester's `AI7/data`, keeps the previous application for one generation and writes `BUILD-INFO.txt`) and names that folder and the built commit in the wave closure; human testing uses that folder, never an ad-hoc build. `1.0.0` requires completed human testing and new explicit Owner authorization.
 
 ## 6. Keep the three model uses separate
 
@@ -110,7 +106,7 @@ Coding-agent model recommendations do not register models in AI7's product runti
 
 ## 7. Summary of active gate rules
 
-- **Gate 0:** No business task is work-ready, dispatched or merged before the #1831 exit is demonstrated, or the [one-time transition](#owner-transition-of-2026-12-15) is recorded as ended.
-- **Manual per-Issue dispatch:** Allowed at any time within that precondition; the Owner may dispatch one Issue at a time to any coding agent.
+- **Gate 0:** Closed. Wave 1 product work opens when the governance documents merge into `dev`, without proof of the old exit items ([order](#from-gate-0-to-wave-1)).
+- **Manual per-Issue dispatch:** Allowed at any time within that order; the Owner may dispatch one Issue at a time to any coding agent.
 - **Cross-provider check:** Not required; single-writer delivery and same-channel completion are valid.
 - **When to fix:** Only when E2E tests or CI checks fail, or when a merge conflict occurs.
