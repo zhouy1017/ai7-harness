@@ -22,6 +22,36 @@ const PR_GATE_SCOPES = {
 /** The files that decide a PR Gate result. Two control commits agreeing on these are one control. */
 export const PR_CONTROL_PATHS = [PR_GATE_PATH, 'tools/ci/', 'tools/nightly-queue.mjs'];
 
+// What each step of the PR Gate actually does, by the names its consumers require. A job proves its
+// work by step names, so a name must keep its command. Automatic package caching stays off: a
+// candidate's manifest must not choose what a job with the default branch's cache scope restores.
+const checkoutOf = (ref) => ({ fault: 'gate-checkout', uses: 'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803',
+  with: { ref, 'fetch-depth': '0', 'persist-credentials': 'false' } });
+const nodeWith = (more) => ({ fault: 'gate-node-setup', uses: 'actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38',
+  with: { 'node-version': '24.18.1', 'check-latest': 'false', 'package-manager-cache': 'false', ...more } });
+const runs = (run, env = false) => ({ fault: 'gate-command', run, env });
+const controlSteps = (name, run) => ({ 'Check out trusted control source': checkoutOf('${{ github.workflow_sha }}'), 'Select exact Node': nodeWith({}), [name]: runs(run, true) });
+const PR_GATE_STEPS = {
+  route: controlSteps('Bind the woken head to its one open pull request',
+    'node tools/nightly-queue.mjs pr-route --repo "$GITHUB_REPOSITORY" --head "$HEAD_SHA" --output "$GITHUB_OUTPUT"'),
+  gate: {
+    'Check out exact source': checkoutOf('${{ needs.route.outputs.head }}'),
+    'Select exact Node': nodeWith({ architecture: 'x64' }),
+    'Require the selected immutable checkout': runs('[[ "$SELECTED_REF" =~ ^[a-f0-9]{40}$ ]]\n[[ "$(git rev-parse HEAD)" == "$SELECTED_REF" ]]', true),
+    'Activate repository-pinned pnpm': runs('corepack enable\npnpm --version'),
+    'Check supported host and closed inputs': runs('pnpm run doctor'),
+    'Restore optional verified Electron download cache': { fault: 'gate-command', uses: 'actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae',
+      with: { path: '.cache/bootstrap/electron', key: "ai7-electron-v1-${{ runner.os }}-x64-${{ hashFiles('config/dependency-artifacts.json') }}" } },
+    'Restore exact declared inputs': runs('pnpm run bootstrap'),
+    [BUILD_STEP]: runs('pnpm run build'),
+    [JOURNEY_STEPS[0]]: runs('pnpm run e2e:gate'),
+  },
+  result: controlSteps('Publish the actual same-run result for the current candidate',
+    'node tools/nightly-queue.mjs pr-status --repo "$GITHUB_REPOSITORY" --head "$HEAD_SHA"'),
+};
+const PR_GATE_KEYS = ['name', 'run-name', 'on', 'permissions', 'jobs'];
+const PR_GATE_JOB_KEYS = ['name', 'needs', 'if', 'runs-on', 'timeout-minutes', 'permissions', 'outputs', 'concurrency', 'env', 'steps'];
+
 const SHA = /^[a-f0-9]{40}$/u;
 // How long a route waits for an older occurrence of the same head to show which candidate it took.
 const BINDING_ATTEMPTS = 7;
@@ -172,6 +202,54 @@ function scopesOf(entry) {
 /** The keys nested directly under an entry. */
 const keysOf = (entry) => entry.nested.flatMap((line) => new RegExp(`^ {${entry.depth}}([a-z_-]+):`, 'u').exec(line)?.[1] ?? []);
 
+/** An entry's one value: plain or quoted text, or a `>-` or `|` block. */
+function valueOf(entry) {
+  if (entry === undefined || !entry.once) return null;
+  const block = { '>-': ' ', '|': '\n' }[entry.inline];
+  if (block !== undefined) return entry.nested.map((line) => line.trim()).join(block);
+  return entry.nested.length > 0 || /^[&*!|>{[]/u.test(entry.inline) ? null : unquoted(entry.inline);
+}
+
+/** Whether a step does what its name is required to do: `null`, its own fault, or unverified. */
+function stepFault(lines, expected) {
+  const known = ['uses', 'with', 'run'];
+  const others = keysOf({ depth: 8, nested: lines }).filter((key) => !known.includes(key));
+  const shell = entryAt(lines, 8, 'shell');
+  if (others.some((key) => !(['id', 'shell'].includes(key) || (key === 'env' && expected.env))) || (shell !== undefined && valueOf(shell) !== 'bash')) return 'gate-unverified';
+  for (const key of ['uses', 'run']) {
+    const entry = entryAt(lines, 8, key);
+    const value = entry === undefined ? undefined : valueOf(entry);
+    if (value === null) return 'gate-unverified';
+    if (value !== expected[key]) return expected.fault;
+  }
+  const settings = entryAt(lines, 8, 'with');
+  if (settings === undefined) return expected.with === undefined ? null : expected.fault;
+  const keys = keysOf(settings);
+  const values = keys.map((key) => valueOf(entryAt(settings.nested, settings.depth, key)));
+  if (!settings.once || settings.inline !== '' || values.includes(null) || keys.length !== settings.nested.length) return 'gate-unverified';
+  return keys.length === Object.keys(expected.with ?? {}).length && keys.every((key, index) => expected.with[key] === values[index]) ? null : expected.fault;
+}
+
+/** Whether every step of the PR Gate still does its work, as far as this repository's fixed form tells. */
+function gateStepFaults(lines) {
+  const jobs = entryAt(lines, 0, 'jobs');
+  const faults = keysOf({ depth: 0, nested: lines }).every((key) => PR_GATE_KEYS.includes(key)) ? [] : ['gate-unverified'];
+  for (const [id, expected] of Object.entries(PR_GATE_STEPS)) {
+    const job = jobs && entryAt(jobs.nested, 2, id);
+    // A missing job or step is the manifest's to report.
+    if (job === undefined) continue;
+    if (keysOf(job).some((key) => !PR_GATE_JOB_KEYS.includes(key))) faults.push('gate-unverified');
+    const listed = entryAt(job.nested, 4, 'steps')?.nested ?? [];
+    const starts = listed.flatMap((line, index) => (/^ {6}- /u.test(line) ? [index] : []));
+    starts.forEach((start, at) => {
+      const name = /^ {6}- name: (.+)$/u.exec(listed[start])?.[1];
+      if (name === undefined) faults.push('gate-unverified');
+      else if (Object.hasOwn(expected, name)) faults.push(stepFault(listed.slice(start + 1, starts[at + 1]), expected[name]));
+    });
+  }
+  return [...new Set(faults)].filter((fault) => fault !== null);
+}
+
 /** Whether every change to a pull request that matters still sends the wake. */
 function wakeTriggerFault(lines) {
   const event = entryAt(entryAt(lines, 0, 'on').nested, 2, 'pull_request');
@@ -264,7 +342,7 @@ export function workflowFaults({ wake, gate, full }) {
     if (outline.events.includes('pull_request_target')) faults.push('gate-event-blocked-by-github');
     else if (outline.events.length === 0) faults.push('gate-unverified');
     else if (outline.events.join() !== 'workflow_run') faults.push('gate-event');
-    else faults.push(...gateTriggerFaults(meaningfulLines(gate)));
+    else faults.push(...new Set([...gateTriggerFaults(meaningfulLines(gate)), ...gateStepFaults(meaningfulLines(gate))]));
     if (manifestDrift(outline, prGateManifest('${{ needs.route.outputs.identity }}'))) faults.push('gate-manifest');
   }
   if (full === null) faults.push('full-gate-absent');

@@ -490,6 +490,52 @@ describe('the workflow files the control reads', () => {
     expect(faults({ gate: replaced(files.gate, '  route:\n', '') })).toContain('gate-manifest');
   });
 
+  /** The Gate's text with one change inside one job. */
+  const inJob = (id: string, from: string, to: string) => {
+    const at = files.gate.indexOf(`\n  ${id}:\n`);
+    return files.gate.slice(0, at) + replaced(files.gate.slice(at), from, to);
+  };
+  const gateFaults = (text: string) => gate.workflowFaults({ ...files, gate: text });
+
+  it('refuses a step that keeps its name and does something else', () => {
+    expect(gateFaults(files.gate)).toEqual([]);
+    for (const [step, command] of [['Build the production-shaped subject', 'pnpm run build'], ['Run the bounded pull-request Journey set', 'pnpm run e2e:gate'],
+      ['Restore exact declared inputs', 'pnpm run bootstrap'], ['Check supported host and closed inputs', 'pnpm run doctor']]) {
+      expect(gateFaults(inJob('gate', `- name: ${step}\n        run: ${command}\n`, `- name: ${step}\n        run: pnpm run check\n`)), step).toEqual(['gate-command']);
+    }
+    expect(gateFaults(inJob('gate', 'run: pnpm run e2e:gate\n', 'run: pnpm run e2e:gate || true\n'))).toEqual(['gate-command']);
+    expect(gateFaults(inJob('gate', '          [[ "$(git rev-parse HEAD)" == "$SELECTED_REF" ]]\n', ''))).toEqual(['gate-command']);
+    expect(gateFaults(inJob('result', 'pr-status\n', 'gate-preflight\n'))).toEqual(['gate-command']);
+    for (const job of ['route', 'gate', 'result']) {
+      expect(gateFaults(inJob(job, 'persist-credentials: false\n', 'persist-credentials: true\n')), job).toEqual(['gate-checkout']);
+      expect(gateFaults(inJob(job, '          persist-credentials: false\n', '')), job).toEqual(['gate-checkout']);
+      expect(gateFaults(inJob(job, 'package-manager-cache: false\n', 'package-manager-cache: true\n')), job).toEqual(['gate-node-setup']);
+      // Left out, the pinned action caches by itself once a checked-out manifest names npm.
+      expect(gateFaults(inJob(job, '          package-manager-cache: false\n', '')), job).toEqual(['gate-node-setup']);
+      expect(gateFaults(inJob(job, '          check-latest: false\n', '          check-latest: false\n          cache: pnpm\n')), job).toEqual(['gate-node-setup']);
+    }
+    expect(gateFaults(inJob('gate', 'ref: ${{ needs.route.outputs.head }}\n', 'ref: refs/heads/dev\n'))).toEqual(['gate-checkout']);
+    expect(gateFaults(inJob('result', 'ref: ${{ github.workflow_sha }}\n', 'ref: ${{ needs.route.outputs.head }}\n'))).toEqual(['gate-checkout']);
+    expect(gateFaults(files.gate)).toEqual([]);
+  });
+
+  it('says it cannot tell when a step or job could behave differently in a way it does not read', () => {
+    const journeys = '        run: pnpm run e2e:gate\n';
+    const checkoutSettings = /        with:\n(?: {10}.+\n)+/u.exec(files.gate.slice(files.gate.indexOf('\n  gate:\n')))![0];
+    expect(gateFaults(inJob('gate', checkoutSettings, ''))).toEqual(['gate-checkout']);
+    for (const [name, text] of Object.entries({
+      'a failure let through': inJob('gate', journeys, `${journeys}        continue-on-error: true\n`),
+      'a condition': inJob('gate', journeys, `${journeys}        if: \${{ false }}\n`),
+      'another shell': inJob('gate', journeys, `${journeys}        shell: 'true {0}'\n`),
+      'a variable the command would see': inJob('gate', journeys, `${journeys}        env:\n          NODE_OPTIONS: --check\n`),
+      'an aliased command': inJob('gate', journeys, '        run: *journeys\n'),
+      'settings in another form': inJob('gate', checkoutSettings, '        with: { persist-credentials: true }\n'),
+      'a step without a name': inJob('gate', '      - name: Activate', '      - run: pnpm run check\n\n      - name: Activate'),
+      'a job default': inJob('gate', '    runs-on: windows-2025\n', "    runs-on: windows-2025\n    defaults:\n      run:\n        shell: 'true {0}'\n"),
+      'a workflow default': replaced(files.gate, 'permissions:\n  contents: read\n', "permissions:\n  contents: read\n\ndefaults:\n  run:\n    shell: 'true {0}'\n"),
+    })) expect(gateFaults(text), name).toEqual(['gate-unverified']);
+  });
+
   it('gives the wake nothing to read, run, keep or publish', () => {
     expect(files.wake).not.toMatch(/uses:|secrets|github\.token|outputs:/u);
     expect(files.wake.match(/run:/gu)).toHaveLength(1);

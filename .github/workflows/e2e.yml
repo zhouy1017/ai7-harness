@@ -45,6 +45,7 @@ jobs:
         with:
           node-version: 24.18.1
           check-latest: false
+          package-manager-cache: false
 
       # Every eligible pull request runs the whole set. A draft, an unsupported target, a head no open
       # pull request has, or a candidate an unchanged occurrence already covers (a title/body edit) is
@@ -92,6 +93,7 @@ jobs:
           node-version: 24.18.1
           architecture: x64
           check-latest: false
+          package-manager-cache: false
 
       - name: Require the selected immutable checkout
         shell: bash
@@ -152,6 +154,7 @@ jobs:
         with:
           node-version: 24.18.1
           check-latest: false
+          package-manager-cache: false
 
       - name: Publish the actual same-run result for the current candidate
         env:
