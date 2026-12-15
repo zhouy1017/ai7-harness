@@ -470,12 +470,9 @@ async function importSample1(renderer, title, distinct, name) {
   return bookId;
 }
 
-/** Open a Book from the library into its manuscript, then its 分析 (②A) from the 资料与记录 group. */
+/** Each caller navigates to the library once. Wait for that screen before opening 书本档案 → 分析. */
 async function openAnalysisOf(renderer, bookId, name) {
-  await sidebarNavigate(renderer, SIDEBAR.destination('library'), `${name}-open-library`);
-  await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, `${name}-landing`);
-  await clickSelector(renderer, `button[data-book-id=${JSON.stringify(bookId)}]`, `${name}-book`);
-  await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(bookId)}]')`, `${name}-manuscript`);
+  await openManuscriptOf(renderer, bookId, name);
   await sidebarNavigate(renderer, SIDEBAR.section('analysis'), `${name}-analysis-entry`);
   await waitFor(renderer, `document.querySelector('[data-screen="book-analysis"] .book-analysis[data-book-id=${JSON.stringify(bookId)}] .baseline-analysis-card')`, `${name}-analysis`);
 }
@@ -511,7 +508,7 @@ async function toLibrary(renderer, name) {
 
 /** Open a Book from the library into its manuscript. */
 async function openManuscriptOf(renderer, bookId, name) {
-  await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, `${name}-landing`);
+  await waitFor(renderer, `document.querySelector('[data-screen="landing"]') && (${SIDEBAR_LIBRARY_READY})`, `${name}-landing`);
   await clickSelector(renderer, `button[data-book-id=${JSON.stringify(bookId)}]`, `${name}-book`);
   await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(bookId)}]')`, `${name}-manuscript`);
 }
@@ -1264,6 +1261,7 @@ async function main() {
     at('concurrent-second-window');
     const secondWindowStarted = performance.now();
     // Use the existing product chooser, as J-12 does, rather than a test hook that creates a window.
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'second-window-b-workspace-open-library');
     await openAnalysisOf(renderer, bookB, 'second-window-b-workspace');
     await waitFor(renderer, `document.querySelector('[data-screen="book-analysis"] .book-analysis[data-book-id=${JSON.stringify(bookB)}]')`, 'second-window-b-analysis', 30_000);
     await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'second-window-overview');
@@ -1308,6 +1306,7 @@ async function main() {
 
     at('concurrent-pause');
     // 暂停 on 甲, from its own plan: 正在暂停 while its range in flight finishes.
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'concurrent-a-workspace-open-library');
     await openAnalysisOf(renderer, bookA, 'concurrent-a-workspace');
     await waitFor(renderer, `document.querySelector('[data-screen="book-analysis"] .book-analysis[data-book-id=${JSON.stringify(bookA)}] .baseline-analysis-card')?.dataset.analysisState==='executing'`, 'concurrent-a-record', 30_000);
     await clickSelector(renderer, '.baseline-analysis-card [data-task-plan-open="baseline-analysis"]', 'concurrent-a-plan');
@@ -1434,6 +1433,7 @@ async function main() {
       settledB2.resultSetRevision.manuscriptPin?.bookId === bookB && settledB2.resultSetRevision.provenance?.runRecordId === runB &&
       settledB2.run.attempt?.attemptId !== cancelledC.run.attempt.attemptId,
     'concurrent-b-own-revision', { state: settledB2?.state, run: settledB2?.run?.state, transitions: transitionsB.map((transition) => transition.state), ordinal: settledB2?.resultSetRevision?.ordinal });
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'isolation-a-workspace-open-library');
     await openAnalysisOf(renderer, bookA, 'isolation-a-workspace');
     await waitFor(renderer, `document.querySelector('[data-screen="book-analysis"] .book-analysis[data-book-id=${JSON.stringify(bookA)}] .baseline-analysis-card')?.dataset.analysisState==='paused'`, 'isolation-a-record', 30_000);
     const pausedA = await renderer.evaluate(`window.ai7.inspectBaselineAnalysis()`);
