@@ -1,16 +1,45 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 
-const { contractChanges, planContracts, checkContracts, contractResult, runFastContracts } =
+const { contractChanges, planContracts, checkContracts, contractResult, runFastContracts, packObjects } =
   await import(new URL('../../tools/ci/fast-contracts.mjs', import.meta.url).href);
 const { steps, runStep, verifyResults } = await import(new URL('../../tools/l1.mjs', import.meta.url).href);
 const unit = (name: string) => 'tests/unit/' + name + '.test.ts';
 const service = (name: string) => 'tests/service/' + name + '.test.ts';
 const fixed = [unit('quotation-trail'), unit('binding-exceptions'), unit('outward-docx'), service('delivery-counterexamples')];
 const modified = (...paths: string[]) => paths.map(path => ({ status: 'M', paths: [path] }));
+
+it('copies only the requested upgrade objects without staging a pack in the source checkout', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ai7-upgrade-input-'));
+  const source = join(root, 'source'), target = join(root, 'target');
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args,
+    { cwd, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  try {
+    for (const cwd of [source, target]) {
+      mkdirSync(cwd);
+      git(cwd, 'init', '-q', '--template=', '--object-format=sha1');
+    }
+    const blob = (name: string) => {
+      writeFileSync(join(source, name), name);
+      return git(source, 'hash-object', '-w', name);
+    };
+    const needed = blob('needed'), unrelated = blob('unrelated');
+    // Loose objects remain readable. Make it impossible to create a temporary pack here,
+    // even for an administrator, without relying on a particular second drive or ACL.
+    const directory = join(source, '.git', 'objects', 'pack');
+    rmdirSync(directory);
+    writeFileSync(directory, 'unavailable', { flag: 'wx' });
+    expect(() => git(target, 'cat-file', '-e', needed)).toThrow();
+    packObjects(source, target, new Set([needed]));
+    expect(git(target, 'cat-file', 'blob', needed)).toBe('needed');
+    expect(() => git(target, 'cat-file', '-e', unrelated)).toThrow();
+    expect(() => packObjects(source, target, new Set(['0'.repeat(40)]))).toThrow('git-input');
+    expect(git(target, 'cat-file', 'blob', needed)).toBe('needed');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 it('binds both modes to the full Git diff and the actual checkout, with a single current parent for a candidate', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'ai7-contract-git-'));
