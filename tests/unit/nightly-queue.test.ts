@@ -149,6 +149,7 @@ describe('trusted PR Gate trial status publication without role comments', () =>
   // own cases are in pr-gate-control.test.ts.
   it.each([
     { result: 'success', passed: true },
+    { result: 'success', passed: true, prose: true },
     { result: 'failure', passed: false },
     { result: 'cancelled', passed: false },
     // No Markdown exemption: routing always runs the set, so a skipped Journey job is no result.
@@ -168,8 +169,11 @@ describe('trusted PR Gate trial status publication without role comments', () =>
       import { join } from 'node:path';
       const sample = ${JSON.stringify(sample)};
       const head = 'a'.repeat(40), base = 'b'.repeat(40), control = 'd'.repeat(40);
-      const identity = createHash('sha256').update('{"policy":"pr-five-journeys-v1","journeys":"J-08 + J-12 + J-15 + J-03 + J-04","pr":1280,"head":"' +
-        head + '","target":"beta/owner-selected","base":"' + base + '"}').digest('hex');
+      const scope = sample.prose ? 'documentation' : 'product';
+      const identity = createHash('sha256').update('{"policy":"pr-five-journeys-v2","scope":"' + scope + '","journeys":' +
+        (sample.prose ? 'null' : '"J-08 + J-12 + J-15 + J-03 + J-04"') + ',"pr":1280,"head":"' + head +
+        '","target":"beta/owner-selected","base":"' + base + '","mergeBase":"' + base + '"}').digest('hex');
+      const { inAttemptOrder } = await import(${JSON.stringify(new URL('../support/gate-occurrence.ts', import.meta.url).href)});
       Object.assign(process.env, { GITHUB_EVENT_NAME: sample.event ?? 'workflow_run', GITHUB_RUN_ID: '300', GITHUB_RUN_ATTEMPT: '1',
         GITHUB_REPOSITORY: 'owner/repo', GITHUB_WORKFLOW_REF: 'owner/repo/.github/workflows/e2e.yml@refs/heads/dev',
         GATE_CONTROL_SHA: control, ROUTE_DECISION: 'run' });
@@ -179,22 +183,29 @@ describe('trusted PR Gate trial status publication without role comments', () =>
         steps: ['Set up job', ...steps, 'Complete job'].map((step) => ({ name: step, status: 'completed', conclusion: 'success' })) });
       const jobs = [job('Route E2E', 'success', trusted('Bind the woken head to its one open pull request')),
         job('PR (Windows Server 2025 x64 CI) ' + identity, sample.result, ['Check out exact source', 'Select exact Node',
-          'Require the selected immutable checkout', 'Activate repository-pinned pnpm', 'Check supported host and closed inputs',
-          'Restore optional verified Electron download cache', 'Restore exact declared inputs', 'Build the production-shaped subject',
+          'Require the selected immutable checkout', 'Check documentation links', 'Check the complete difference for conflict and whitespace errors',
+          'Activate repository-pinned pnpm', 'Check supported host and closed inputs', 'Restore optional verified Electron download cache', 'Restore exact declared inputs', 'Build the production-shaped subject',
           'Run the bounded pull-request Journey set']),
         { ...job('Publish automatic PR Gate result', null, []), status: 'in_progress' }];
+      if (sample.prose) jobs[1].steps.slice(6, -1).forEach((step) => { step.conclusion = 'skipped'; });
+      const timed = inAttemptOrder({}, jobs);
       const statuses = [];
       childProcess.spawnSync = (command, args) => {
         const call = command + ' ' + args.join(' ');
         let stdout = '', status = 0;
+        // The complete difference is read as bytes by tools/l1-diff.mjs.
+        if (args[0] === '--no-optional-locks') {
+          const read = args[2] === '--show-prefix' ? '' : args[1] === 'merge-base' ? base : args[1] === 'diff' ? null : args.at(-1).slice(0, 40);
+          return { status: 0, stdout: Buffer.from(read === null ? ':100644 100644 ' + head + ' ' + base + ' M\\0' + (sample.prose ? 'docs/adr/0001-x.md' : 'src/main/x.ts') + '\\0' : read + '\\n') };
+        }
         if (args.includes('POST')) statuses.push(...args.filter((arg) => /^(state|context)=/.test(arg)));
         else if (call.includes('repos/owner/repo/pulls?state=open')) stdout = JSON.stringify({ number: 1280, draft: false,
           head: { sha: head, repo: { full_name: 'owner/repo' } },
           base: { ref: 'beta/owner-selected', sha: base, repo: { full_name: 'owner/repo' } } }) + '\\n';
         else if (call.endsWith('repos/owner/repo/git/ref/heads/beta/owner-selected')) stdout = JSON.stringify({ object: { sha: sample.moved ? 'c'.repeat(40) : base } });
         else if (call.includes('actions/workflows/e2e.yml/runs?event=workflow_run')) stdout = '';
-        else if (call.includes('actions/runs/300/attempts/1/jobs')) stdout = JSON.stringify([{ jobs }]);
-        else if (call.endsWith('repos/owner/repo/actions/runs/300')) stdout = JSON.stringify({ id: 300, run_attempt: 1, status: 'in_progress',
+        else if (call.includes('actions/runs/300/attempts/1/jobs')) stdout = JSON.stringify([{ jobs: timed.jobs }]);
+        else if (call.endsWith('repos/owner/repo/actions/runs/300')) stdout = JSON.stringify({ ...timed.run, id: 300, run_attempt: 1, status: 'in_progress',
           conclusion: null, path: '.github/workflows/e2e.yml', event: 'workflow_run', head_branch: 'dev', head_sha: control,
           repository: { full_name: 'owner/repo' }, head_repository: { full_name: 'owner/repo' }, display_title: 'E2E Functional Gate · ' + head });
         else if (call === 'git rev-parse HEAD') stdout = sample.checkout ?? control;
@@ -216,7 +227,7 @@ describe('trusted PR Gate trial status publication without role comments', () =>
       };
       const refusedControl = sample.event ?? sample.checkout ?? sample.superseded;
       if (refusedControl) assert.throws(() => command('pr-route'), /pr-gate-(needs-default-branch-workflow-run|control-mismatch|control-superseded)/);
-      else assert.equal(routeOutput(), sample.moved ? 'decision=refuse\\n' : 'decision=run\\npr=1280\\nhead=' + head + '\\nidentity=' + identity + '\\n');
+      else assert.equal(routeOutput(), sample.moved ? 'decision=refuse\\n' : 'decision=run\\npr=1280\\nhead=' + head + '\\nbase=' + base + '\\nscope=' + scope + '\\nidentity=' + identity + '\\n');
       assert.deepEqual(statuses, []);
       if (sample.passed) assert.equal(command('pr-status'), 0);
       else assert.throws(() => command('pr-status'), refusedControl ? /pr-gate-(needs|control)/ : /pr-gate-tests-failed-or-candidate-refused/);
@@ -230,7 +241,7 @@ describe('trusted PR Gate trial status publication without role comments', () =>
     expect(result.status).toBe(0);
     // The route's log keeps the readable original of the digest, for a candidate it bound and no other.
     const bound = sample.moved !== true && sample.event === undefined && sample.checkout === undefined && sample.superseded === undefined;
-    expect(result.stdout.includes('PR_GATE/record/{"policy":"pr-five-journeys-v1",')).toBe(bound);
+    expect(result.stdout.includes('PR_GATE/record/{"policy":"pr-five-journeys-v2",')).toBe(bound);
   });
 });
 
@@ -246,6 +257,7 @@ describe('reviewed manual full Gate status publication', () => {
       const fullName='J-01 + J-02 + J-08 + J-12 + J-15 + J-03 + J-04 + J-05 + J-06 + J-07 + J-09 + J-10 + J-11 + J-16 + J-13 (Windows Server 2025 x64 CI)';
       const steps=(...names)=>['Set up job',...names,'Complete job'].map(name=>({name,status:'completed',conclusion:'success'}));
       const controlSteps=['Check out dispatched control source','Select exact Node'];
+      const { inAttemptOrder } = await import(${JSON.stringify(new URL('../support/gate-occurrence.ts', import.meta.url).href)});
       const fullSteps=['Check out exact source','Select exact Node','Require the selected immutable checkout','Activate repository-pinned pnpm',
         'Check supported host and closed inputs','Restore optional verified Electron download cache','Restore exact declared inputs',
         ...(scenario==='no-build'?[]:['Build the production-shaped subject']),'Run every admitted Journey'];
@@ -255,11 +267,11 @@ describe('reviewed manual full Gate status publication', () => {
           headRefOid:scenario==='head-moved'||scenario==='move-after-publish'&&views>1?'c'.repeat(40):head,
           baseRefOid:scenario==='base-moved'?'c'.repeat(40):base,headRepository:{nameWithOwner:scenario==='fork'?'other/repo':'owner/repo'}});
         }else if(command==='gh'&&args.includes('POST')){statuses.push(args.find(a=>a.startsWith('state=')));
-        }else if(command==='gh'&&args.includes('--paginate')){stdout=JSON.stringify([{jobs:[
+        }else if(command==='gh'&&args.includes('--paginate')){stdout=JSON.stringify([{jobs:inAttemptOrder({},[
           {name:'Resolve exact Full Gate pull request',status:'completed',conclusion:'success',steps:steps(...controlSteps,'Bind the current same-repository head and base')},
           {name:scenario==='wrong-job'?'Unrelated job':fullName,status:'completed',conclusion:['failure','cancelled','skipped'].includes(scenario)?scenario:'success',steps:steps(...fullSteps)},
-          {name:'Publish E2E Functional Gate result',status:'in_progress',conclusion:null}].map((job,index)=>({...job,id:2001+index,run_id:200,run_attempt:1,head_sha:control}))}]);
-        }else if(command==='gh'&&args[0]==='api'){stdout=JSON.stringify({id:scenario==='wrong-run'?201:200,run_attempt:scenario==='wrong-attempt'?2:1,
+          {name:'Publish E2E Functional Gate result',status:'in_progress',conclusion:null}].map((job,index)=>({...job,id:2001+index,run_id:200,run_attempt:1,head_sha:control}))).jobs}]);
+        }else if(command==='gh'&&args[0]==='api'){stdout=JSON.stringify({...inAttemptOrder({},[]).run,id:scenario==='wrong-run'?201:200,run_attempt:scenario==='wrong-attempt'?2:1,
           repository:{full_name:'owner/repo'},head_branch:'owner/reviewed-control',head_sha:scenario==='wrong-control'?'e'.repeat(40):control,
           path:'.github/workflows/e2e-nightly.yml',event:'workflow_dispatch',status:'in_progress',conclusion:null,
           display_title:'E2E Nightly Full Gate · '+head+' · PR 1290 · '+base});
@@ -297,15 +309,16 @@ describe('the merge helper reads a finished exact-PR Gate under a named control 
       const sample = ${JSON.stringify(sample)};
       const head = 'a'.repeat(40), base = 'b'.repeat(40), prepared = 'c'.repeat(40), control = 'd'.repeat(40), tree = 'f'.repeat(40);
       delete process.env.GITHUB_ACTIONS; delete process.env.GITHUB_RUN_ID;
-      const jobs = FULL_GATE_MANIFEST.map((job, index) => ({ id: 2001 + index, name: job.name, run_id: 200, run_attempt: 1, head_sha: control, status: 'completed',
-        conclusion: 'success', steps: job.steps.map((name) => ({ name, status: 'completed', conclusion: 'success' })) })).slice(0, sample.jobs ?? 3);
+      const { inAttemptOrder } = await import(${JSON.stringify(new URL('../support/gate-occurrence.ts', import.meta.url).href)});
+      const { run: timedRun, jobs } = inAttemptOrder({}, FULL_GATE_MANIFEST.map((job, index) => ({ id: 2001 + index, name: job.name, run_id: 200, run_attempt: 1, head_sha: control, status: 'completed',
+        conclusion: 'success', steps: job.steps.map((name) => ({ name, status: 'completed', conclusion: 'success' })) })).slice(0, sample.jobs ?? 3));
       childProcess.spawnSync = (command, args) => {
         const call = command + ' ' + args.join(' ');
         let stdout = '';
         if (call.startsWith('gh pr view')) stdout = JSON.stringify({ number: 12, state: 'OPEN', isDraft: false, title: 't', body: '',
           baseRefName: 'codex/integration-x', baseRefOid: base, headRefName: 'slice', headRefOid: head, headRepository: { nameWithOwner: 'owner/repo' } });
         else if (call.includes('/attempts/1/jobs')) stdout = JSON.stringify([{ jobs }]);
-        else if (call.endsWith('actions/runs/200')) stdout = JSON.stringify({ id: 200, run_attempt: 1, status: 'completed', conclusion: 'success',
+        else if (call.endsWith('actions/runs/200')) stdout = JSON.stringify({ ...timedRun, id: 200, run_attempt: 1, status: 'completed', conclusion: 'success',
           path: sample.path ?? '.github/workflows/e2e-nightly.yml', event: 'workflow_dispatch', head_branch: 'dev', head_sha: control,
           repository: { full_name: 'owner/repo' }, display_title: 'E2E Nightly Full Gate · ' + head + ' · PR 12 · ' + base });
         else if (call.startsWith('git rev-parse')) stdout = call.endsWith('origin/codex/integration-x') || call.includes('files-base') ? base

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { completedJobInAttempt, requiredStepsInJob, utc } from './attempt-time.mjs';
 
 // Gate evidence is actual build/test output, independent of dispatch records or coding models.
 const SHA = /^[a-f0-9]{40}$/u;
@@ -27,14 +28,15 @@ export const PR_GATE_ACTIVE = false;
 export const REQUIRED_STATUS = 'E2E Functional Gate';
 export const TRIAL_STATUS = 'E2E PR Gate trial (not required)';
 /** Names what the PR Gate runs. Raise it with its Journey set, steps or routing rule. */
-export const PR_GATE_POLICY = 'pr-five-journeys-v1';
+export const PR_GATE_POLICY = 'pr-five-journeys-v2';
 
 export const BUILD_STEP = 'Build the production-shaped subject';
 const PR_JOURNEY_STEP = 'Run the bounded pull-request Journey set';
 const FULL_JOURNEY_STEP = 'Run every admitted Journey';
 export const JOURNEY_STEPS = [PR_JOURNEY_STEP, FULL_JOURNEY_STEP];
-const PREPARE_STEPS = ['Check out exact source', 'Select exact Node', 'Require the selected immutable checkout',
-  'Activate repository-pinned pnpm', 'Check supported host and closed inputs',
+const CHECKOUT_STEPS = ['Check out exact source', 'Select exact Node', 'Require the selected immutable checkout'];
+export const DOCUMENTATION_STEPS = ['Check documentation links', 'Check the complete difference for conflict and whitespace errors'];
+const PREPARE_STEPS = ['Activate repository-pinned pnpm', 'Check supported host and closed inputs',
   'Restore optional verified Electron download cache', 'Restore exact declared inputs'];
 
 /** What an exact-PR full occurrence must have completed, job by job and step by step. */
@@ -42,17 +44,29 @@ export const FULL_GATE_MANIFEST = [
   { name: FULL_GATE_RESOLVE_JOB,
     steps: ['Check out dispatched control source', 'Select exact Node', 'Bind the current same-repository head and base'] },
   ...GATE_PLATFORMS.map((label) => ({ name: `${FULL_JOURNEYS} (${label})`,
-    steps: [...PREPARE_STEPS, BUILD_STEP, FULL_JOURNEY_STEP], optional: ['Save verified Electron download for this occurrence'] })),
+    steps: [...CHECKOUT_STEPS, ...PREPARE_STEPS, BUILD_STEP, FULL_JOURNEY_STEP], optional: ['Save verified Electron download for this occurrence'] })),
   { name: GATE_PUBLISH_JOB, publisher: true,
     steps: ['Check out dispatched control source', 'Select exact Node', 'Publish the actual same-run full Journey result for the current candidate'] },
 ];
 
+/**
+ * What the PR Gate's one Journey job must do for each scope of `change-scope.mjs`, and what it must
+ * have left out. Reviewed prose still has its links and whole difference checked. A smaller product
+ * set (#1848, #1849) replaces `product` here and in `PR_GATE_STEPS`, with a new policy version.
+ */
+const PRODUCT_STEPS = [...PREPARE_STEPS, BUILD_STEP, PR_JOURNEY_STEP];
+const PR_SCOPES = {
+  documentation: { journeys: null, steps: [...CHECKOUT_STEPS, ...DOCUMENTATION_STEPS], skipped: PRODUCT_STEPS },
+  product: { journeys: PR_JOURNEYS, steps: [...CHECKOUT_STEPS, ...DOCUMENTATION_STEPS, ...PRODUCT_STEPS], skipped: [] },
+};
+
 /** The same for the automatic PR Gate, whose Journey job name ends in the identity its trusted route job computed. */
-export function prGateManifest(identity) {
+export function prGateManifest({ identity, scope }) {
+  const { steps, skipped } = PR_SCOPES[scope];
   return [
     { name: PR_ROUTE_JOB,
       steps: ['Check out trusted control source', 'Select exact Node', 'Bind the woken head to its one open pull request'] },
-    { name: `${PR_GATE_JOB} ${identity}`, steps: [...PREPARE_STEPS, BUILD_STEP, PR_JOURNEY_STEP] },
+    { name: `${PR_GATE_JOB} ${identity}`, steps, skipped },
     { name: PR_PUBLISH_JOB, publisher: true,
       steps: ['Check out trusted control source', 'Select exact Node', 'Publish the actual same-run result for the current candidate'] },
   ];
@@ -71,8 +85,8 @@ export function prGateRunTitle(head) {
  * any legal length, so a job name does not carry this: GitHub has been seen to shorten the name of a
  * called matrix job to 100 characters, and a shortened name identifies nothing.
  */
-export function prGateRecord({ pr, head, target, base }) {
-  return JSON.stringify({ policy: PR_GATE_POLICY, journeys: PR_JOURNEYS, pr, head, target, base });
+export function prGateRecord({ pr, head, target, base, mergeBase, scope }) {
+  return JSON.stringify({ policy: PR_GATE_POLICY, scope, journeys: PR_SCOPES[scope].journeys, pr, head, target, base, mergeBase });
 }
 
 /** The full SHA-256 of that record's UTF-8 text: what the job name carries and every reader recomputes. */
@@ -88,25 +102,33 @@ const IDENTITY = /^[1-9][0-9]*$/u;
 
 /**
  * Whether one attempt of one run completed exactly the manifest: every job once under its own
- * identity, from this run, attempt and control commit, its own steps in order, ended and successful.
- * While `publishing`, the asking publisher is itself in progress; a later consumer requires it to
- * have completed as well.
+ * identity, from this run, attempt and control commit, inside the attempt's own time and after the
+ * job before it, its own steps in order, ended and successful, and the steps its scope leaves out
+ * skipped. A re-run can give a carried job a new identity and attempt number, so only the times tell
+ * it apart. While `publishing`, the asking publisher is itself in progress; a later consumer requires
+ * it to have completed as well.
  */
 export function occurrenceComplete({ run, jobs, manifest, publishing = false }) {
   if (!Number.isSafeInteger(run?.run_attempt) || run.run_attempt <= 0 || !Array.isArray(jobs) || jobs.length !== manifest.length ||
       !IDENTITY.test(String(run.id)) || jobs.some((job) => !IDENTITY.test(String(job.id))) ||
       new Set(jobs.map((job) => String(job.id))).size !== jobs.length) return false;
+  const exactRun = { ...run, id: Number(run.id) };
+  const current = publishing ? { runId: exactRun.id, attempt: run.run_attempt, controlSha: run.head_sha } : undefined;
+  let previousEnd = utc(run.run_started_at);
   return manifest.every((expected) => {
     const named = jobs.filter((job) => job.name === expected.name);
     if (named.length !== 1) return false;
     const [job] = named;
-    if (String(job.run_id) !== String(run.id) || job.run_attempt !== run.run_attempt || job.head_sha !== run.head_sha) return false;
+    if (String(job.run_id) !== String(run.id) || job.run_attempt !== run.run_attempt || job.head_sha !== run.head_sha ||
+        !(previousEnd <= utc(job.started_at))) return false;
     if (publishing && expected.publisher) return job.status === 'in_progress' && job.conclusion == null;
-    if (job.status !== 'completed' || job.conclusion !== 'success' || !Array.isArray(job.steps)) return false;
-    const required = job.steps.filter((step) => !RUNNER_STEP.test(step.name) && !expected.optional?.includes(step.name));
-    return required.map((step) => step.name).join('\n') === expected.steps.join('\n') &&
+    previousEnd = utc(job.completed_at);
+    if (!completedJobInAttempt(exactRun, { ...job, run_id: Number(job.run_id) }, current) || !requiredStepsInJob(job, expected.steps)) return false;
+    const skipped = expected.skipped ?? [];
+    const own = job.steps.filter((step) => !RUNNER_STEP.test(step.name) && !expected.optional?.includes(step.name));
+    return own.map((step) => step.name).join('\n') === [...expected.steps, ...skipped].join('\n') &&
       job.steps.every((step) => step.status === 'completed' &&
-        (step.conclusion === 'success' || (step.conclusion === 'skipped' && !required.includes(step))));
+        (skipped.includes(step.name) ? step.conclusion === 'skipped' : step.conclusion === 'success' || (step.conclusion === 'skipped' && !own.includes(step))));
   });
 }
 
@@ -136,30 +158,23 @@ export function manualFullGatePassed({ run, jobs, pr, head, base, currentRun, cu
 /**
  * The automatic PR Gate: the default branch's own workflow, started by `workflow_run`. The upstream
  * wake run, its name, result and pull-request list are never evidence. The pull request, both ends,
- * target, policy and Journey set are recomputed here and must match the whole identity in the job name.
+ * target, merge base, scope, policy and Journey set are recomputed by the caller's own trusted reads
+ * and must match the whole identity in the job name.
  */
-export function automaticPrGatePassed({ run, jobs, repo, pr, head, target, base, currentRun, currentAttempt, controlSha }) {
+export function automaticPrGatePassed({ run, jobs, repo, pr, head, target, base, mergeBase, scope, currentRun, currentAttempt, controlSha }) {
   if (!Number.isSafeInteger(pr) || pr <= 0 || !SHA.test(head ?? '') || !SHA.test(base ?? '') || !queueTarget(target) ||
+      !Object.hasOwn(PR_SCOPES, scope ?? '') || !(mergeBase === null ? scope === 'product' : SHA.test(mergeBase ?? '')) ||
       !SHA.test(controlSha ?? '') || run?.head_sha !== controlSha || run.head_branch !== DEFAULT_BRANCH ||
       typeof repo !== 'string' || run.repository?.full_name !== repo || run.head_repository?.full_name !== repo ||
       run.path !== PR_GATE_PATH || run.event !== 'workflow_run' || run.display_title !== prGateRunTitle(head)) return false;
   const phase = occurrencePhase(run, currentRun, currentAttempt);
   return phase !== null && occurrenceComplete({ run, jobs,
-    manifest: prGateManifest(prGateIdentity({ pr, head, target, base })), publishing: phase === 'publishing' });
+    manifest: prGateManifest({ identity: prGateIdentity({ pr, head, target, base, mergeBase, scope }), scope }), publishing: phase === 'publishing' });
 }
 
 // Branch names are conventions. Main promotion remains a separately authorized action.
 export function queueTarget(target) {
   return typeof target === 'string' && target.length > 0 && target !== 'main';
-}
-
-/**
- * The suffix rule the PR Gate used to skip Journeys by. It also matches Markdown the product builds in
- * or reads, so no Gate path consumes it: every PR runs the whole set until the second stage of #1841
- * wires the trusted complete-diff classification.
- */
-export function documentationOnly(files) {
-  return Array.isArray(files) && files.length > 0 && files.every((file) => typeof file.path === 'string' && file.path.endsWith('.md'));
 }
 
 /** Project only the actual job outcome; a skipped Journey is valid only for a complete docs diff. */
@@ -171,11 +186,11 @@ export function gateResultPassed(result, docs) {
  * The actual successful hosted build/Journey jobs for the exact candidate. `active` selects which
  * exact-PR path is evidence; `controlSha` is the control commit the caller accepts for that path.
  */
-export function hostedGatePassed({ run, jobs, repo, pr, candidate, head, target, base, controlSha, currentRun, candidateRefHead,
+export function hostedGatePassed({ run, jobs, repo, pr, candidate, head, target, base, mergeBase, scope, controlSha, currentRun, candidateRefHead,
   active = PR_GATE_ACTIVE }) {
   if (!SHA.test(run?.head_sha ?? '') || run.repository?.full_name === undefined) return false;
   if (run.path === PR_GATE_PATH) {
-    return active && candidate === head && automaticPrGatePassed({ run, jobs, repo, pr, head, target, base, controlSha });
+    return active && candidate === head && automaticPrGatePassed({ run, jobs, repo, pr, head, target, base, mergeBase, scope, controlSha });
   }
   if (!active && candidate === head && manualFullGatePassed({ run, jobs, pr, head, base, controlSha })) return true;
   if (run.head_branch !== 'dev') return false;

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { inAttemptOrder } from '../support/gate-occurrence.js';
 
 const release = await import(new URL('../../tools/orca-release.mjs', import.meta.url).href) as {
   hostedGatePassed: (input: Record<string, unknown>) => boolean;
@@ -80,7 +81,7 @@ describe('real hosted Gate results independent of coding-agent conventions', () 
 describe('explicitly dispatched full Gate over an exact development PR', () => {
   const control = 'd'.repeat(40);
   const fullName = 'J-01 + J-02 + J-08 + J-12 + J-15 + J-03 + J-04 + J-05 + J-06 + J-07 + J-09 + J-10 + J-11 + J-16 + J-13 (Windows Server 2025 x64 CI)';
-  const run = { id: 200, run_attempt: 1, repository: { full_name: 'owner/repo' }, head_branch: 'owner/reviewed-control', head_sha: control,
+  const untimedRun = { id: 200, run_attempt: 1, repository: { full_name: 'owner/repo' }, head_branch: 'owner/reviewed-control', head_sha: control,
     path: '.github/workflows/e2e-nightly.yml', event: 'workflow_dispatch', status: 'in_progress', conclusion: null,
     display_title: release.fullGateRunTitle(1290, HEAD, BASE) };
   // Job and step names as GitHub returned them for run 49500667024, the runner's own steps included.
@@ -88,7 +89,7 @@ describe('explicitly dispatched full Gate over an exact development PR', () => {
     .map((name) => ({ name, status: 'completed', conclusion: name.startsWith('Save verified') ? 'skipped' : 'success' }));
   const job = (id: number | string, name: string, own: readonly string[]) => ({ id, run_id: 200, run_attempt: 1, head_sha: control, name, status: 'completed',
     conclusion: 'success' as string | null, steps: steps(own) });
-  const jobs = [
+  const untimedJobs = [
     job(2001, 'Resolve exact Full Gate pull request', ['Check out dispatched control source', 'Select exact Node',
       'Bind the current same-repository head and base']),
     job(2002, fullName, ['Check out exact source', 'Select exact Node', 'Require the selected immutable checkout', 'Activate repository-pinned pnpm',
@@ -96,10 +97,12 @@ describe('explicitly dispatched full Gate over an exact development PR', () => {
       'Save verified Electron download for this occurrence', 'Build the production-shaped subject', 'Run every admitted Journey']),
     { ...job(2003, 'Publish E2E Functional Gate result', ['Check out dispatched control source', 'Select exact Node',
       'Publish the actual same-run full Journey result for the current candidate']), status: 'in_progress', conclusion: null },
-  ] as const;
+  ];
+  const { run, jobs: [resolver, full, publisher] } = inAttemptOrder(untimedRun, untimedJobs);
+  const jobs = [resolver!, full!, publisher!] as const;
   const input = { run, jobs, pr: 1290, head: HEAD, base: BASE, currentRun: '200', currentAttempt: '1', controlSha: control };
   const completed = { ...run, status: 'completed', conclusion: 'success' };
-  const completedJobs = jobs.map((entry) => ({ ...entry, status: 'completed', conclusion: 'success' }));
+  const completedJobs = inAttemptOrder(untimedRun, untimedJobs.map((entry) => ({ ...entry, status: 'completed', conclusion: 'success' }))).jobs;
 
   it('uses genuine same-run full tests on reviewed control outside dev, then completed evidence', () => {
     expect(release.manualFullGatePassed(input)).toBe(true);
@@ -178,6 +181,33 @@ describe('explicitly dispatched full Gate over an exact development PR', () => {
     // Text and number are two spellings of one identity, not two jobs or two runs.
     expect(read((list) => list.map((entry) => ({ ...entry, id: String(entry.id), run_id: '200' })))).toEqual([true, true, true]);
     expect(read((list) => list)).toEqual([true, true, true]);
+  });
+
+  it('refuses a success carried over from another attempt, and work outside its run, job or order', () => {
+    const terminal = { run: completed, pr: 1290, candidate: HEAD, head: HEAD, base: BASE, controlSha: control };
+    const later = (seconds: number) => new Date(Date.parse(run.run_started_at) + seconds * 1_000).toISOString();
+    const edit = <T extends object>(list: readonly T[], at: number, change: object) => list.map((entry, index) => (index === at ? { ...entry, ...change } : entry));
+    const build = full!.steps.findIndex((step) => step.name === 'Build the production-shaped subject');
+    const cases: Record<string, (value: { run: object; jobs: readonly object[] }) => { run: object; jobs: readonly object[] }> = {
+      // New job identities and attempt number, old times: what GitHub returned for run 36064129566, attempt 2.
+      'a carried job in a new attempt': (value) => ({ run: { ...value.run, run_started_at: publisher!.started_at },
+        jobs: value.jobs.map((entry, index) => ({ ...entry, id: 9001 + index })) }),
+      'a job after its run ended': (value) => ({ ...value, jobs: edit(value.jobs, 1, { started_at: later(1_100), completed_at: later(1_190) }) }),
+      'a job that began before the one it needs ended': (value) => ({ ...value, jobs: edit(value.jobs, 1, { started_at: later(50) }) }),
+      'a required step before its job': (value) => ({ ...value, jobs: edit(value.jobs, 1, { steps: edit(full!.steps, build, { started_at: later(10), completed_at: later(11) }) }) }),
+      'a job without times': (value) => ({ ...value, jobs: edit(value.jobs, 1, { started_at: null }) }),
+    };
+    const finished = { run: completed, jobs: completedJobs };
+    expect(release.hostedGatePassed({ ...terminal, ...finished })).toBe(true);
+    for (const [name, change] of Object.entries(cases)) {
+      expect(release.manualFullGatePassed({ ...terminal, ...change(finished) }), name).toBe(false);
+      expect(release.hostedGatePassed({ ...terminal, ...change(finished) }), name).toBe(false);
+      // While publishing there is no end of the run yet; the present moment bounds it instead.
+      const unended = name === 'a job after its run ended' ? edit(jobs, 1, { completed_at: new Date(Date.now() + 3_600_000).toISOString() }) : change(input).jobs;
+      expect(release.manualFullGatePassed({ ...input, ...change(input), jobs: unended }), `${name}, publishing`).toBe(false);
+    }
+    expect(release.manualFullGatePassed(input)).toBe(true);
+    expect(release.hostedGatePassed({ ...terminal, ...finished })).toBe(true);
   });
 
   it('reads an unfinished run only for the attempt whose publisher is asking', () => {

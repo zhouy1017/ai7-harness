@@ -7,6 +7,7 @@ import {
   FULL_GATE_PATH, PR_GATE_ACTIVE, PR_GATE_PATH, REQUIRED_STATUS, queueTarget, hostedGatePassed, manualFullGatePassed, fullGateRunTitle,
   prGateIdentity, prGateRecord,
 } from './release-authority.mjs';
+import { readChangeScope } from './change-scope.mjs';
 import {
   PR_CONTROL_PATHS, PR_WAKE_PATH, diagnoseAbsence, diagnoseOccurrence, publishPullRequest, publishSettled, resolveCandidate,
   routePullRequest, workflowFaults,
@@ -724,8 +725,9 @@ function mergeCommand(options) {
   const exactHead = gateRun.path === PR_GATE_PATH || fullHead;
   // A finished exact-PR occurrence is evidence only under the control commit its operator reviewed.
   if (exactHead && options['control-sha'] === undefined) throw new Error('exact-pr-gate-needs-control-sha');
+  const { scope, mergeBase } = gateRun.path === PR_GATE_PATH ? readChangeScope({ cwd: ROOT, base: devTip, head }) : {};
   if (gateRun.repository?.full_name !== repo || !hostedGatePassed({ run: gateRun, jobs: allJobs, repo, pr,
-    candidate: exactHead ? head : tested, head, target: dev, base: devTip, controlSha: options['control-sha'],
+    candidate: exactHead ? head : tested, head, target: dev, base: devTip, mergeBase, scope, controlSha: options['control-sha'],
     currentRun: process.env.GITHUB_ACTIONS === 'true' ? process.env.GITHUB_RUN_ID : undefined, candidateRefHead })) {
     throw new Error('missing-successful-exact-candidate-gate');
   }
@@ -789,6 +791,13 @@ function prGateIo(repo) {
     openPulls: () => listedApi(repo, 'pulls?state=open&per_page=100', '.[]',
       'number,draft,head:{sha:.head.sha,repo:(.head.repo|if . then {full_name} else null end)},base:{ref:.base.ref,sha:.base.sha,repo:{full_name:.base.repo.full_name}}'),
     branchTip: (branch) => api(repo, `git/ref/heads/${branch.split('/').map(encodeURIComponent).join('/')}`).object?.sha,
+    changeScope: ({ pr, head, target, base }) => {
+      // Both commits have to be in this checkout; one that cannot be fetched leaves an unreadable difference.
+      for (const [source, name] of [[`refs/pull/${pr}/head`, `scope-${pr}`], [`refs/heads/${target}`, `scope-base-${pr}`]]) {
+        run('git', ['fetch', '--no-tags', 'origin', `+${source}:refs/remotes/origin/nightly/${name}`]);
+      }
+      return readChangeScope({ cwd: ROOT, base, head });
+    },
     recentOccurrences: () => workflowRuns(repo, 'e2e.yml', 'event=workflow_run'),
     occurrence: (id) => gateOccurrence(repo, id),
     settledOccurrence: (id) => settledOccurrence(repo, id),
@@ -817,13 +826,13 @@ function prGateRun(options, io) {
 
 function prRouteCommand(options) {
   const io = prGateIo(options.repo);
-  const { decision, reason, pr, head, record, identity } = routePullRequest(io, prGateRun(options, io));
+  const { decision, reason, pr, head, base, scope, scopeReason, record, identity } = routePullRequest(io, prGateRun(options, io));
   if (options.output !== undefined) {
-    writeGithubOutput(options.output, { decision, ...(decision === 'run' ? { pr, head, identity } : {}) });
+    writeGithubOutput(options.output, { decision, ...(decision === 'run' ? { pr, head, base, scope, identity } : {}) });
   }
   process.stdout.write(`PR_GATE/${decision}/${reason}\n`);
   // The readable original of what the Journey job's name only carries as a digest.
-  if (record !== undefined) process.stdout.write(`PR_GATE/identity/${identity}\nPR_GATE/record/${record}\n`);
+  if (record !== undefined) process.stdout.write(`PR_GATE/scope/${scope}/${scopeReason}\nPR_GATE/identity/${identity}\nPR_GATE/record/${record}\n`);
   return 0;
 }
 
@@ -870,7 +879,9 @@ function gateDiagnoseCommand(options) {
   const head = pull.head.sha;
   const io = prGateIo(repo);
   const resolved = pull.state === 'open' ? resolveCandidate(io, repo, head) : { decision: 'ignore', reason: 'pull-request-closed' };
-  const bound = { pr, head, target: pull.base.ref, base: pull.base.sha };
+  const ends = { pr, head, target: pull.base.ref, base: pull.base.sha };
+  const change = io.changeScope(ends);
+  const bound = { ...ends, mergeBase: change.mergeBase, scope: change.scope };
   const current = { ...bound, identity: prGateIdentity(bound) };
   const control = fetchRef('origin', `refs/heads/${DEV}`, `refs/remotes/origin/${DEV}`);
   const faults = workflowFaults(workflowTexts(control));
@@ -888,7 +899,7 @@ function gateDiagnoseCommand(options) {
   const occurrences = [...automatic, ...manual].map(describe);
   const wakeRuns = faults.includes('wake-absent') ? [] : workflowRuns(repo, 'e2e-wake.yml', `head_sha=${head}`);
   process.stdout.write(`${JSON.stringify({ pr, head, target: current.target, base: current.base, candidate: `${resolved.decision}/${resolved.reason}`,
-    identity: current.identity, record: JSON.parse(prGateRecord(bound)),
+    scope: `${change.scope}/${change.reason}`, identity: current.identity, record: JSON.parse(prGateRecord(bound)),
     control, faults, automatic: automatic.length === 0 ? diagnoseAbsence({ pull, faults, wakeRuns }) : 'triggered', occurrences }, null, 2)}\n`);
   return 0;
 }

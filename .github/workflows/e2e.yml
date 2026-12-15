@@ -31,6 +31,8 @@ jobs:
       decision: ${{ steps.route.outputs.decision }}
       pr: ${{ steps.route.outputs.pr }}
       head: ${{ steps.route.outputs.head }}
+      base: ${{ steps.route.outputs.base }}
+      scope: ${{ steps.route.outputs.scope }}
       identity: ${{ steps.route.outputs.identity }}
     steps:
       - name: Check out trusted control source
@@ -47,9 +49,10 @@ jobs:
           check-latest: false
           package-manager-cache: false
 
-      # Every eligible pull request runs the whole set. A draft, an unsupported target, a head no open
-      # pull request has, or a candidate an unchanged occurrence already covers (a title/body edit) is
-      # left alone; a fork, a shared head or a moved target is refused without running its code.
+      # A draft, an unsupported target, a head no open pull request has, or a candidate an unchanged
+      # occurrence already covers (a title/body edit) is left alone; a fork, a shared head or a moved
+      # target is refused without running its code. The complete difference decides the scope: only
+      # added or edited reviewed prose skips the product steps, and anything unclear runs them all.
       - name: Bind the woken head to its one open pull request
         id: route
         env:
@@ -103,30 +106,46 @@ jobs:
           [[ "$SELECTED_REF" =~ ^[a-f0-9]{40}$ ]]
           [[ "$(git rev-parse HEAD)" == "$SELECTED_REF" ]]
 
+      - name: Check documentation links
+        run: node tools/check-docs.mjs
+
+      - name: Check the complete difference for conflict and whitespace errors
+        shell: bash
+        env:
+          BASE_SHA: ${{ needs.route.outputs.base }}
+          SELECTED_REF: ${{ needs.route.outputs.head }}
+        run: git diff --check "$BASE_SHA...$SELECTED_REF"
+
       - name: Activate repository-pinned pnpm
+        if: ${{ needs.route.outputs.scope == 'product' }}
         shell: bash
         run: |
           corepack enable
           pnpm --version
 
       - name: Check supported host and closed inputs
+        if: ${{ needs.route.outputs.scope == 'product' }}
         run: pnpm run doctor
 
       # Restore only. This run has the default branch's cache scope, which candidate code must not
       # fill; the nightly and queue occurrences on dev save the download that bootstrap revalidates.
       - name: Restore optional verified Electron download cache
+        if: ${{ needs.route.outputs.scope == 'product' }}
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: .cache/bootstrap/electron
           key: ai7-electron-v1-${{ runner.os }}-x64-${{ hashFiles('config/dependency-artifacts.json') }}
 
       - name: Restore exact declared inputs
+        if: ${{ needs.route.outputs.scope == 'product' }}
         run: pnpm run bootstrap
 
       - name: Build the production-shaped subject
+        if: ${{ needs.route.outputs.scope == 'product' }}
         run: pnpm run build
 
       - name: Run the bounded pull-request Journey set
+        if: ${{ needs.route.outputs.scope == 'product' }}
         run: pnpm run e2e:gate
 
   result:

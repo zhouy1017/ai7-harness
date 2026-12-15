@@ -1,5 +1,5 @@
 import {
-  BUILD_STEP, FULL_GATE_MANIFEST, FULL_GATE_PATH, JOURNEY_STEPS, PR_GATE_ACTIVE, PR_GATE_JOB, PR_GATE_PATH, PR_PUBLISH_JOB, PR_ROUTE_JOB,
+  BUILD_STEP, DOCUMENTATION_STEPS, FULL_GATE_MANIFEST, FULL_GATE_PATH, JOURNEY_STEPS, PR_GATE_ACTIVE, PR_GATE_JOB, PR_GATE_PATH, PR_PUBLISH_JOB, PR_ROUTE_JOB,
   GATE_PUBLISH_JOB, FULL_GATE_RESOLVE_JOB, REQUIRED_STATUS, TRIAL_STATUS, automaticPrGatePassed, manualFullGatePassed,
   prGateIdentity, prGateManifest, prGateRecord, prGateRunTitle, queueTarget,
 } from './release-authority.mjs';
@@ -20,7 +20,7 @@ const PR_GATE_SCOPES = {
   result: { contents: 'read', 'pull-requests': 'read', actions: 'read', statuses: 'write' },
 };
 /** The files that decide a PR Gate result. Two control commits agreeing on these are one control. */
-export const PR_CONTROL_PATHS = [PR_GATE_PATH, 'tools/ci/', 'tools/nightly-queue.mjs'];
+export const PR_CONTROL_PATHS = [PR_GATE_PATH, 'tools/ci/', 'tools/l1-diff.mjs', 'tools/nightly-queue.mjs'];
 
 // What each step of the PR Gate actually does, by the names its consumers require. A job proves its
 // work by step names, so a name must keep its command. Automatic package caching stays off: a
@@ -30,6 +30,7 @@ const checkoutOf = (ref) => ({ fault: 'gate-checkout', uses: 'actions/checkout@d
 const nodeWith = (more) => ({ fault: 'gate-node-setup', uses: 'actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38',
   with: { 'node-version': '24.18.1', 'check-latest': 'false', 'package-manager-cache': 'false', ...more } });
 const runs = (run, env = false) => ({ fault: 'gate-command', run, env });
+const forProduct = (step) => ({ ...step, if: "${{ needs.route.outputs.scope == 'product' }}" });
 const controlSteps = (name, run) => ({ 'Check out trusted control source': checkoutOf('${{ github.workflow_sha }}'), 'Select exact Node': nodeWith({}), [name]: runs(run, true) });
 const PR_GATE_STEPS = {
   route: controlSteps('Bind the woken head to its one open pull request',
@@ -38,13 +39,15 @@ const PR_GATE_STEPS = {
     'Check out exact source': checkoutOf('${{ needs.route.outputs.head }}'),
     'Select exact Node': nodeWith({ architecture: 'x64' }),
     'Require the selected immutable checkout': runs('[[ "$SELECTED_REF" =~ ^[a-f0-9]{40}$ ]]\n[[ "$(git rev-parse HEAD)" == "$SELECTED_REF" ]]', true),
-    'Activate repository-pinned pnpm': runs('corepack enable\npnpm --version'),
-    'Check supported host and closed inputs': runs('pnpm run doctor'),
-    'Restore optional verified Electron download cache': { fault: 'gate-command', uses: 'actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae',
-      with: { path: '.cache/bootstrap/electron', key: "ai7-electron-v1-${{ runner.os }}-x64-${{ hashFiles('config/dependency-artifacts.json') }}" } },
-    'Restore exact declared inputs': runs('pnpm run bootstrap'),
-    [BUILD_STEP]: runs('pnpm run build'),
-    [JOURNEY_STEPS[0]]: runs('pnpm run e2e:gate'),
+    [DOCUMENTATION_STEPS[0]]: runs('node tools/check-docs.mjs'),
+    [DOCUMENTATION_STEPS[1]]: runs('git diff --check "$BASE_SHA...$SELECTED_REF"', true),
+    'Activate repository-pinned pnpm': forProduct(runs('corepack enable\npnpm --version')),
+    'Check supported host and closed inputs': forProduct(runs('pnpm run doctor')),
+    'Restore optional verified Electron download cache': forProduct({ fault: 'gate-command', uses: 'actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae',
+      with: { path: '.cache/bootstrap/electron', key: "ai7-electron-v1-${{ runner.os }}-x64-${{ hashFiles('config/dependency-artifacts.json') }}" } }),
+    'Restore exact declared inputs': forProduct(runs('pnpm run bootstrap')),
+    [BUILD_STEP]: forProduct(runs('pnpm run build')),
+    [JOURNEY_STEPS[0]]: forProduct(runs('pnpm run e2e:gate')),
   },
   result: controlSteps('Publish the actual same-run result for the current candidate',
     'node tools/nightly-queue.mjs pr-status --repo "$GITHUB_REPOSITORY" --head "$HEAD_SHA"'),
@@ -70,8 +73,10 @@ export function resolveCandidate(io, repo, head) {
   if (pull.base?.repo?.full_name !== repo || !queueTarget(pull.base.ref)) return { decision: 'ignore', reason: 'unsupported-target' };
   if (pull.draft !== false) return { decision: 'ignore', reason: 'draft' };
   if (!SHA.test(pull.base.sha ?? '') || io.branchTip(pull.base.ref) !== pull.base.sha) return { decision: 'refuse', reason: 'target-moved' };
-  const bound = { pr: pull.number, head, target: pull.base.ref, base: pull.base.sha };
-  return { decision: 'run', reason: 'new-candidate', ...bound, record: prGateRecord(bound), identity: prGateIdentity(bound) };
+  const ends = { pr: pull.number, head, target: pull.base.ref, base: pull.base.sha };
+  const change = io.changeScope(ends);
+  const bound = { ...ends, mergeBase: change.mergeBase, scope: change.scope };
+  return { decision: 'run', reason: 'new-candidate', ...bound, scopeReason: change.reason, record: prGateRecord(bound), identity: prGateIdentity(bound) };
 }
 
 // Finds the job only; what it proves is decided by its whole name.
@@ -212,15 +217,16 @@ function valueOf(entry) {
 
 /** Whether a step does what its name is required to do: `null`, its own fault, or unverified. */
 function stepFault(lines, expected) {
-  const known = ['uses', 'with', 'run'];
+  const known = ['uses', 'with', 'run', 'if'];
   const others = keysOf({ depth: 8, nested: lines }).filter((key) => !known.includes(key));
   const shell = entryAt(lines, 8, 'shell');
   if (others.some((key) => !(['id', 'shell'].includes(key) || (key === 'env' && expected.env))) || (shell !== undefined && valueOf(shell) !== 'bash')) return 'gate-unverified';
-  for (const key of ['uses', 'run']) {
+  for (const key of ['uses', 'run', 'if']) {
     const entry = entryAt(lines, 8, key);
     const value = entry === undefined ? undefined : valueOf(entry);
     if (value === null) return 'gate-unverified';
-    if (value !== expected[key]) return expected.fault;
+    // A condition the contract does not know could leave the step out.
+    if (value !== expected[key]) return key === 'if' && expected.if === undefined ? 'gate-unverified' : expected.fault;
   }
   const settings = entryAt(lines, 8, 'with');
   if (settings === undefined) return expected.with === undefined ? null : expected.fault;
@@ -343,7 +349,7 @@ export function workflowFaults({ wake, gate, full }) {
     else if (outline.events.length === 0) faults.push('gate-unverified');
     else if (outline.events.join() !== 'workflow_run') faults.push('gate-event');
     else faults.push(...new Set([...gateTriggerFaults(meaningfulLines(gate)), ...gateStepFaults(meaningfulLines(gate))]));
-    if (manifestDrift(outline, prGateManifest('${{ needs.route.outputs.identity }}'))) faults.push('gate-manifest');
+    if (manifestDrift(outline, prGateManifest({ identity: '${{ needs.route.outputs.identity }}', scope: 'product' }))) faults.push('gate-manifest');
   }
   if (full === null) faults.push('full-gate-absent');
   else if (manifestDrift(workflowOutline(full.replace('(${{ matrix.label }})', '(Windows Server 2025 x64 CI)')), FULL_GATE_MANIFEST)) {
@@ -367,7 +373,7 @@ export function diagnoseOccurrence({ run, jobs, statuses, repo, current }) {
   if (entry !== undefined && entry.conclusion !== 'success') return 'control-failure';
   if (tested !== undefined && tested.conclusion !== 'success') {
     const failed = tested.steps?.find((step) => !['success', 'skipped'].includes(step.conclusion))?.name;
-    return failed === BUILD_STEP ? 'build-failure' : JOURNEY_STEPS.includes(failed) ? 'test-failure' : 'preparation-failure';
+    return DOCUMENTATION_STEPS.includes(failed) ? 'documentation-failure' : failed === BUILD_STEP ? 'build-failure' : JOURNEY_STEPS.includes(failed) ? 'test-failure' : 'preparation-failure';
   }
   const full = FULL_TITLE.exec(run.display_title ?? '');
   const bound = full === null ? current : { pr: Number(full[2]), head: full[1], base: full[3] };

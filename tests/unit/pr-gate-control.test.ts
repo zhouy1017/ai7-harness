@@ -1,18 +1,21 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { inAttemptOrder } from '../support/gate-occurrence.js';
 
 // The automatic PR Gate's trusted decisions, run against a double of the GitHub reads they use. It
 // shows the contract only; the events themselves are proven on `dev` in #1831.
 type Job = { id: number | string; name: string; status: string; conclusion: string | null; run_id: number; run_attempt: number; head_sha: string;
-  steps: { name: string; status: string; conclusion: string | null }[] };
-type Run = { id: number; run_attempt: number; run_started_at: string; path: string; event: string; status: string; conclusion: string | null;
+  started_at: string; completed_at: string | null;
+  steps: { name: string; status: string; conclusion: string | null; number: number; started_at: string; completed_at: string }[] };
+type Run = { id: number; run_attempt: number; run_started_at: string; updated_at: string; path: string; event: string; status: string; conclusion: string | null;
   head_branch: string; head_sha: string; display_title: string; repository: { full_name: string }; head_repository: { full_name: string } };
 type Pull = { number: number; draft: boolean; state?: string; mergeable?: boolean | null; head: { sha: string; repo: { full_name: string } | null };
   base: { ref: string; sha: string; repo: { full_name: string } } };
 type Occurrence = { run: Run; jobs: Job[] };
 type Decision = { decision: string; reason: string; identity?: string; record?: string };
-type Io = { openPulls: () => Pull[]; branchTip: (branch: string) => string | undefined; recentOccurrences: () => Run[];
+type Change = { scope: string; reason: string; mergeBase: string | null };
+type Io = { changeScope: (ends: { pr: number; head: string; target: string; base: string }) => Change; openPulls: () => Pull[]; branchTip: (branch: string) => string | undefined; recentOccurrences: () => Run[];
   occurrence: (id: number) => Occurrence; settledOccurrence: (id: number | string) => Occurrence; sameControl: (left: string, right: string) => boolean;
   publish: (head: string, context: string, passed: boolean) => void; pause: (milliseconds: number) => void };
 
@@ -38,16 +41,19 @@ const MOVED = 'c'.repeat(40);
 const CONTROL = 'd'.repeat(40);
 const TARGET = 'codex/integration-x';
 const CONTROL_STEPS = ['Check out trusted control source', 'Select exact Node'];
-const GATE_STEPS = ['Check out exact source', 'Select exact Node', 'Require the selected immutable checkout', 'Activate repository-pinned pnpm',
-  'Check supported host and closed inputs', 'Restore optional verified Electron download cache', 'Restore exact declared inputs',
+const PROSE_STEPS = ['Check out exact source', 'Select exact Node', 'Require the selected immutable checkout', 'Check documentation links',
+  'Check the complete difference for conflict and whitespace errors'];
+const PRODUCT_STEPS = ['Activate repository-pinned pnpm', 'Check supported host and closed inputs', 'Restore optional verified Electron download cache', 'Restore exact declared inputs',
   'Build the production-shaped subject', 'Run the bounded pull-request Journey set'];
+const GATE_STEPS = [...PROSE_STEPS, ...PRODUCT_STEPS];
 const JOURNEY_JOB = 'PR (Windows Server 2025 x64 CI)';
 const PUBLISH_STEP = 'Publish the actual same-run result for the current candidate';
 
-type Bound = { pr: number; head: string; target: string; base: string; policy?: string };
+type Bound = { pr: number; head: string; target: string; base: string; policy?: string; scope?: string; mergeBase?: string | null };
 // Written out here, not imported: the identity must be recomputable from the published record alone.
-const recordOf = ({ pr, head, target, base, policy = 'pr-five-journeys-v1' }: Bound) =>
-  `{"policy":"${policy}","journeys":"J-08 + J-12 + J-15 + J-03 + J-04","pr":${pr},"head":"${head}","target":${JSON.stringify(target)},"base":"${base}"}`;
+const recordOf = ({ pr, head, target, base, policy = 'pr-five-journeys-v2', scope = 'product', mergeBase = base }: Bound) =>
+  `{"policy":"${policy}","scope":"${scope}","journeys":${scope === 'product' ? '"J-08 + J-12 + J-15 + J-03 + J-04"' : 'null'},"pr":${pr},` +
+  `"head":"${head}","target":${JSON.stringify(target)},"base":"${base}","mergeBase":${mergeBase === null ? 'null' : `"${mergeBase}"`}}`;
 const identityOf = (change: Partial<Bound> = {}) =>
   createHash('sha256').update(recordOf({ pr: 12, head: HEAD, target: TARGET, base: BASE, ...change }), 'utf8').digest('hex');
 const isJourney = (job: Job) => job.name.startsWith('PR (');
@@ -65,32 +71,35 @@ const JOB_RESULTS: Record<Exclude<Outcome, 'routing'>, [string | null, (string |
 const done = (name: string) => ({ name, status: 'completed', conclusion: 'success' });
 
 /** One occurrence of e2e.yml as the API returns it, in a given state. */
-function occurrence(id: number, outcome: Outcome, change: { identity?: string; name?: string; head?: string; control?: string } = {}): Occurrence {
+function occurrence(id: number, outcome: Outcome, change: { identity?: string; name?: string; head?: string; control?: string; scope?: string } = {}): Occurrence {
   const { identity = identityOf(), head = HEAD, control = CONTROL } = change;
   const name = change.name ?? `${JOURNEY_JOB} ${identity}`;
   const finished = !['testing', 'publishing', 'routing'].includes(outcome);
   const succeeded = outcome === 'passed' || outcome === 'ignored';
-  const run: Run = { id, run_attempt: 1, run_started_at: new Date(Date.UTC(2026, 11, 15, 0, id)).toISOString(), path: '.github/workflows/e2e.yml',
+  const run = { id, run_attempt: 1, run_started_at: new Date(Date.UTC(2026, 0, 5, 0, id)).toISOString(), path: '.github/workflows/e2e.yml',
     event: 'workflow_run', status: finished ? 'completed' : 'in_progress', conclusion: finished ? (succeeded ? 'success' : 'failure') : null,
     head_branch: 'dev', head_sha: control, display_title: `E2E Functional Gate · ${head}`, repository: { full_name: REPO }, head_repository: { full_name: REPO } };
   let jobId = id * 10;
-  const job = (name: string, steps: readonly string[], conclusion: string | null): Job => ({ id: jobId += 1, name, run_id: id, run_attempt: 1,
+  const job = (name: string, steps: readonly string[], conclusion: string | null) => ({ id: jobId += 1, name, run_id: id, run_attempt: 1,
     head_sha: control, status: conclusion === null ? 'in_progress' : 'completed', conclusion,
     steps: conclusion === 'skipped' ? [] : ['Set up job', ...steps, 'Post Select exact Node', 'Complete job'].map(done) });
   const routing = (conclusion: string | null) => job('Route E2E', [...CONTROL_STEPS, 'Bind the woken head to its one open pull request'], conclusion);
-  if (outcome === 'routing') return { run, jobs: [routing(null)] };
+  if (outcome === 'routing') return inAttemptOrder(run, [routing(null)]);
   const [tested, published] = JOB_RESULTS[outcome];
   const jobs = [routing('success'), job(name, GATE_STEPS, tested)];
+  if (change.scope === 'documentation') {
+    for (const step of jobs[1]!.steps) if (PRODUCT_STEPS.includes(step.name)) step.conclusion = 'skipped';
+  }
   if (published !== undefined) jobs.push(job('Publish automatic PR Gate result', [...CONTROL_STEPS, PUBLISH_STEP], published));
-  return { run, jobs };
+  return inAttemptOrder(run, jobs);
 }
 
 /** A GitHub whose state a case can change between two reads. */
-function github(state: { pulls?: Pull[]; tips?: Record<string, string>; runs?: Occurrence[]; sameControl?: boolean } = {}) {
+function github(state: { pulls?: Pull[]; tips?: Record<string, string>; runs?: Occurrence[]; sameControl?: boolean; change?: Partial<Change> } = {}) {
   const world = { pulls: state.pulls ?? [pull()], tips: state.tips ?? { [TARGET]: BASE, dev: BASE, main: BASE }, runs: state.runs ?? [],
-    written: [] as [string, string, boolean][], paused: 0, onPause: () => {}, onPublish: () => {} };
+    change: { scope: 'product', reason: 'product-or-unreviewed-path', ...state.change }, written: [] as [string, string, boolean][], paused: 0, onPause: () => {}, onPublish: () => {} };
   const find = (id: number | string) => world.runs.find(({ run }) => String(run.id) === String(id))!;
-  const io: Io = { openPulls: () => world.pulls, branchTip: (branch) => world.tips[branch], recentOccurrences: () => world.runs.map(({ run }) => run),
+  const io: Io = { changeScope: ({ base }) => ({ mergeBase: base, ...world.change }), openPulls: () => world.pulls, branchTip: (branch) => world.tips[branch], recentOccurrences: () => world.runs.map(({ run }) => run),
     occurrence: find, settledOccurrence: find, sameControl: (left, right) => left === right || state.sameControl === true,
     publish: (head, context, passed) => { world.written.push([head, context, passed]); world.onPublish(); },
     pause: () => { world.paused += 1; world.onPause(); } };
@@ -139,7 +148,7 @@ describe('the events that wake it', () => {
     ['a cancelled occurrence', [occurrence(800, 'cancelled')], 'run/new-candidate'],
     ['a result that was never written', [occurrence(800, 'unpublished')], 'run/new-candidate'],
     ['another pull request number', [occurrence(800, 'passed', { identity: identityOf({ pr: 11 }) })], 'run/new-candidate'],
-    ['another policy', [occurrence(800, 'passed', { identity: identityOf({ policy: 'pr-five-journeys-v0' }) })], 'run/new-candidate'],
+    ['another policy', [occurrence(800, 'passed', { identity: identityOf({ policy: 'pr-five-journeys-v1' }) })], 'run/new-candidate'],
     ['a control that has changed since', [occurrence(800, 'passed', { control: MOVED })], 'run/new-candidate'],
   ])('decides %s', (_name, runs, expected) => {
     expect(route({ runs })).toBe(expected);
@@ -198,8 +207,8 @@ describe('what the trusted publisher writes', () => {
     expect(active.world.written).toEqual([[HEAD, authority.REQUIRED_STATUS, true]]);
   });
 
-  const withJourneys = (change: Partial<Job>) => (value: Occurrence): Occurrence =>
-    ({ ...value, jobs: value.jobs.map((job) => (isJourney(job) ? { ...job, ...change } : job)) });
+  const withJourneys = (change: Partial<Job> | ((job: Job) => Partial<Job>)) => (value: Occurrence): Occurrence =>
+    ({ ...value, jobs: value.jobs.map((job) => (isJourney(job) ? { ...job, ...(typeof change === 'function' ? change(job) : change) } : job)) });
   it.each<[string, (value: Occurrence) => Occurrence]>([
     ['failed tests', withJourneys({ conclusion: 'failure' })],
     ['cancelled tests', withJourneys({ conclusion: 'cancelled' })],
@@ -208,8 +217,8 @@ describe('what the trusted publisher writes', () => {
     ['a Journey job bound to another base', withJourneys({ name: `${JOURNEY_JOB} ${identityOf({ base: MOVED })}` })],
     ['a Journey job of another attempt', withJourneys({ run_attempt: 2 })],
     ['a run on another attempt than the publisher', (value) => ({ run: { ...value.run, run_attempt: 2 }, jobs: value.jobs.map((job) => ({ ...job, run_attempt: 2 })) })],
-    ['a missing build step', withJourneys({ steps: GATE_STEPS.filter((step) => !step.startsWith('Build')).map(done) })],
-    ['a Journey step that has not ended', withJourneys({ steps: ['Set up job', ...GATE_STEPS, 'Complete job'].map((name) => ({ ...done(name), ...(name.startsWith('Run the bounded') ? { status: 'queued' } : {}) })) })],
+    ['a missing build step', withJourneys((job) => ({ steps: job.steps.filter((step) => !step.name.startsWith('Build')) }))],
+    ['a Journey step that has not ended', withJourneys((job) => ({ steps: job.steps.map((step) => (step.name.startsWith('Run the bounded') ? { ...step, status: 'queued' } : step)) }))],
     ['a Journey job that is the route job again', (value) => ({ ...value, jobs: value.jobs.map((job) => (isJourney(job) ? { ...job, id: value.jobs[0]!.id } : job)) })],
     ['a Journey job that is the asking publisher itself', (value) => ({ ...value, jobs: value.jobs.map((job) => (isJourney(job) ? { ...job, id: value.jobs[2]!.id } : job)) })],
     ['another control commit', (value) => ({ ...value, run: { ...value.run, head_sha: MOVED } })],
@@ -264,7 +273,7 @@ describe('what the trusted publisher writes', () => {
 
 describe('what a merge accepts from the automatic PR Gate', () => {
   const terminal = occurrence(900, 'passed');
-  const input = { ...terminal, repo: REPO, pr: 12, candidate: HEAD, head: HEAD, target: TARGET, base: BASE, controlSha: CONTROL };
+  const input = { ...terminal, repo: REPO, pr: 12, candidate: HEAD, head: HEAD, target: TARGET, base: BASE, mergeBase: BASE, scope: 'product', controlSha: CONTROL };
   const accepted = (change: Record<string, unknown> = {}) => authority.hostedGatePassed({ ...input, active: true, ...change });
 
   it('is nothing before the cutover', () => {
@@ -297,6 +306,36 @@ describe('what a merge accepts from the automatic PR Gate', () => {
   });
 });
 
+describe('a change that only adds or edits reviewed prose', () => {
+  const prose = { scope: 'documentation', reason: 'reviewed-prose-only' };
+  const identity = identityOf({ scope: 'documentation' });
+  const merge = (value: Occurrence, scope: string) => authority.hostedGatePassed({ ...value, repo: REPO, pr: 12, candidate: HEAD, head: HEAD, target: TARGET,
+    base: BASE, mergeBase: BASE, scope, controlSha: CONTROL, active: true });
+
+  it('passes on its documentation checks with every product step left out, and on nothing less', () => {
+    const passed = occurrence(900, 'passed', { identity, scope: 'documentation' });
+    const hub = github({ change: prose, runs: [occurrence(900, 'publishing', { identity, scope: 'documentation' })] });
+    expect(gate.routePullRequest(github({ change: prose }).io, wake)).toMatchObject({ decision: 'run', scope: 'documentation', identity });
+    expect(gate.publishPullRequest(hub.io, { ...wake, decision: 'run' })).toBe(true);
+    expect(merge(passed, 'documentation')).toBe(true);
+    const step = (name: string, conclusion: string) => ({ ...passed, jobs: passed.jobs.map((job) => (!isJourney(job) ? job
+      : { ...job, steps: job.steps.map((entry) => (entry.name === name ? { ...entry, conclusion } : entry)) })) });
+    for (const name of PROSE_STEPS) expect(merge(step(name, 'skipped'), 'documentation'), name).toBe(false);
+    // A product step that ran is not the occurrence this scope describes.
+    expect(merge(step('Build the production-shaped subject', 'success'), 'documentation')).toBe(false);
+    expect(merge(passed, 'unknown')).toBe(false);
+  });
+
+  it('cannot lend its result to a product change, nor leave one out under a product identity', () => {
+    expect(merge(occurrence(900, 'passed', { identity, scope: 'documentation' }), 'product')).toBe(false);
+    expect(merge(occurrence(900, 'passed', { scope: 'documentation' }), 'product')).toBe(false);
+    // The scope read again at publication is not the one that was routed.
+    const hub = github({ runs: [occurrence(900, 'publishing', { identity, scope: 'documentation' })] });
+    expect(gate.publishPullRequest(hub.io, { ...wake, decision: 'run' })).toBe(false);
+    expect(route({ runs: [occurrence(800, 'passed', { identity, scope: 'documentation' })] })).toBe('run/new-candidate');
+  });
+});
+
 // The same identity is computed for routing, for coverage, by the publisher, by a merge and by the
 // diagnosis. The ends are those of #1854 as first recorded; each other case changes one of them.
 describe('one identity for one candidate, wherever it is read', () => {
@@ -319,7 +358,7 @@ describe('one identity for one candidate, wherever it is read', () => {
     const named = (id: number, outcome: Outcome) => occurrence(id, outcome, { head, name });
     const hub = github({ ...state, runs: [named(900, 'publishing')] });
     const asked = { ...wake, head };
-    const merged = { ...named(800, 'passed'), repo: REPO, pr, candidate: head, head, target, base, controlSha: CONTROL, active: true };
+    const merged = { ...named(800, 'passed'), repo: REPO, pr, candidate: head, head, target, base, mergeBase: base, scope: 'product', controlSha: CONTROL, active: true };
     const routed = gate.routePullRequest(github(state).io, asked);
     return {
       routedName: `${JOURNEY_JOB} ${routed.identity}`,
@@ -356,7 +395,7 @@ describe('one identity for one candidate, wherever it is read', () => {
       JOURNEY_JOB, `${JOURNEY_JOB} `, readable, `${readable.slice(0, 97)}...`]) {
       expect(read(ORIGINAL, name), name).toEqual(refused(ORIGINAL, 'evidence-incomplete'));
     }
-    expect(read(ORIGINAL, nameOf({ ...ORIGINAL, policy: 'pr-five-journeys-v0' }))).toEqual(refused(ORIGINAL, 'candidate-moved'));
+    expect(read(ORIGINAL, nameOf({ ...ORIGINAL, policy: 'pr-five-journeys-v1' }))).toEqual(refused(ORIGINAL, 'candidate-moved'));
     expect(read(ORIGINAL, whole)).toEqual(accepted(ORIGINAL));
   });
 
@@ -364,7 +403,7 @@ describe('one identity for one candidate, wherever it is read', () => {
     const { pr, head, target, base } = ORIGINAL;
     const passed = occurrence(800, 'passed', { head, name: nameOf(ORIGINAL) });
     const merge = (change: Record<string, unknown> = {}) => authority.hostedGatePassed({ ...passed, repo: REPO, pr, candidate: head, head, target, base,
-      controlSha: CONTROL, active: true, ...change });
+      mergeBase: base, scope: 'product', controlSha: CONTROL, active: true, ...change });
     const journeys = (change: Partial<Job>) => ({ jobs: passed.jobs.map((job) => (isJourney(job) ? { ...job, ...change } : job)) });
     expect(merge()).toBe(true);
     expect(merge(journeys({ steps: [] }))).toBe(false);
@@ -375,7 +414,7 @@ describe('one identity for one candidate, wherever it is read', () => {
 });
 
 describe('why a pull request has no result', () => {
-  const current = { pr: 12, head: HEAD, target: TARGET, base: BASE, identity: identityOf() };
+  const current = { pr: 12, head: HEAD, target: TARGET, base: BASE, mergeBase: BASE, scope: 'product', identity: identityOf() };
   const state = (value: Occurrence, change: Record<string, unknown> = {}) =>
     gate.diagnoseOccurrence({ ...value, statuses: [], repo: REPO, current, ...change });
   const failedAt = (name: string) => {
@@ -393,6 +432,7 @@ describe('why a pull request has no result', () => {
     // As recorded for runs 49289541889, 49249875157 and 49465111695: this event, first attempt, no job.
     expect(state(run({ event: 'pull_request_target', conclusion: 'startup_failure', display_title: 'E2E Functional Gate' }))).toBe('startup-failure');
     expect(state(failedAt('Restore exact declared inputs'))).toBe('preparation-failure');
+    expect(state(failedAt('Check documentation links'))).toBe('documentation-failure');
     expect(state(failedAt('Build the production-shaped subject'))).toBe('build-failure');
     expect(state(failedAt('Run the bounded pull-request Journey set'))).toBe('test-failure');
     expect(state(occurrence(900, 'cancelled'))).toBe('cancelled');
@@ -501,7 +541,7 @@ describe('the workflow files the control reads', () => {
     expect(gateFaults(files.gate)).toEqual([]);
     for (const [step, command] of [['Build the production-shaped subject', 'pnpm run build'], ['Run the bounded pull-request Journey set', 'pnpm run e2e:gate'],
       ['Restore exact declared inputs', 'pnpm run bootstrap'], ['Check supported host and closed inputs', 'pnpm run doctor']]) {
-      expect(gateFaults(inJob('gate', `- name: ${step}\n        run: ${command}\n`, `- name: ${step}\n        run: pnpm run check\n`)), step).toEqual(['gate-command']);
+      expect(gateFaults(inJob('gate', `        run: ${command}\n`, '        run: pnpm run check\n')), step).toEqual(['gate-command']);
     }
     expect(gateFaults(inJob('gate', 'run: pnpm run e2e:gate\n', 'run: pnpm run e2e:gate || true\n'))).toEqual(['gate-command']);
     expect(gateFaults(inJob('gate', '          [[ "$(git rev-parse HEAD)" == "$SELECTED_REF" ]]\n', ''))).toEqual(['gate-command']);
@@ -521,11 +561,12 @@ describe('the workflow files the control reads', () => {
 
   it('says it cannot tell when a step or job could behave differently in a way it does not read', () => {
     const journeys = '        run: pnpm run e2e:gate\n';
+    const onlyProduct = "        if: ${{ needs.route.outputs.scope == 'product' }}\n";
     const checkoutSettings = /        with:\n(?: {10}.+\n)+/u.exec(files.gate.slice(files.gate.indexOf('\n  gate:\n')))![0];
     expect(gateFaults(inJob('gate', checkoutSettings, ''))).toEqual(['gate-checkout']);
     for (const [name, text] of Object.entries({
       'a failure let through': inJob('gate', journeys, `${journeys}        continue-on-error: true\n`),
-      'a condition': inJob('gate', journeys, `${journeys}        if: \${{ false }}\n`),
+      'a condition': inJob('gate', '        run: node tools/check-docs.mjs\n', '        run: node tools/check-docs.mjs\n        if: ${{ false }}\n'),
       'another shell': inJob('gate', journeys, `${journeys}        shell: 'true {0}'\n`),
       'a variable the command would see': inJob('gate', journeys, `${journeys}        env:\n          NODE_OPTIONS: --check\n`),
       'an aliased command': inJob('gate', journeys, '        run: *journeys\n'),
@@ -534,6 +575,8 @@ describe('the workflow files the control reads', () => {
       'a job default': inJob('gate', '    runs-on: windows-2025\n', "    runs-on: windows-2025\n    defaults:\n      run:\n        shell: 'true {0}'\n"),
       'a workflow default': replaced(files.gate, 'permissions:\n  contents: read\n', "permissions:\n  contents: read\n\ndefaults:\n  run:\n    shell: 'true {0}'\n"),
     })) expect(gateFaults(text), name).toEqual(['gate-unverified']);
+    expect(gateFaults(inJob('gate', onlyProduct, ''))).toEqual(['gate-command']);
+    expect(gateFaults(inJob('gate', onlyProduct, '        if: ${{ false }}\n'))).toEqual(['gate-command']);
   });
 
   it('gives the wake nothing to read, run, keep or publish', () => {
@@ -557,11 +600,11 @@ describe('the workflow files the control reads', () => {
     expect(files.gate).not.toMatch(/workflow_run\.(?:conclusion|pull_requests|head_branch|display_title|id)/u);
   });
 
-  it('exempts no path: neither the workflow nor its control reads a file name to decide', () => {
+  it('leaves every path decision to change-scope.mjs', () => {
     // `resources/builtin/SKILL.md`, the fixture SKILL.md and THIRD_PARTY_NOTICES.md all passed the old suffix rule.
     const control = ['pr-gate.mjs', 'queue.mjs'].map((name) => readFileSync(new URL(`../../tools/ci/${name}`, import.meta.url), 'utf8')).join('\n');
     expect(control).not.toMatch(/documentationOnly|gateResultPassed/u);
-    expect(files.gate).not.toMatch(/\.md|git diff|run_gate/u);
+    expect(files.gate).not.toMatch(/\.md|--name-only|run_gate/u);
   });
 
   it('shares no check name with the manual full Gate', () => {
