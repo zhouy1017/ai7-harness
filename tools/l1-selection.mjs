@@ -21,12 +21,43 @@ function files(cwd, pattern) {
   return globSync(pattern, { cwd }).map(path => path.replaceAll('\\', '/')).sort();
 }
 
+// Tests also inspect source text instead of importing the product module. Collect literal paths
+// anywhere in a reader or its caller (including URL constants, fileURLToPath and helper arguments). A directory
+// or computed suffix implicates that reader for the whole known subtree, without executing its code.
+function sourceReads(path, text) {
+  const reads = new Set();
+  function visit(node, parent) {
+    if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node)) {
+      const value = node.text.replaceAll('\\', '/');
+      if (!/^(?:\.{1,2}\/)*src(?:\/|$)/.test(value)) return;
+      const source = value.startsWith('../') ? posix.join(posix.dirname(path), value) : posix.normalize(value);
+      if (ts.isTemplateHead(node) || ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+        // The prefix can end in the middle of a filename.
+        reads.add(source.slice(0, source.lastIndexOf('/') + 1) || 'src/');
+      } else if (source.endsWith('.ts')) reads.add(source);
+      else if (!posix.extname(source)) reads.add(source.endsWith('/') ? source : source + '/');
+    }
+    ts.forEachChild(node, child => visit(child, node));
+  }
+  visit(ts.createSourceFile(path, text, ts.ScriptTarget.Latest));
+  return reads;
+}
+
 // Follow the repository's relative NodeNext imports, including re-exports, types and test helpers.
-// A missing relationship is not evidence of absence. Widen if there is no usable test in a required layer.
-function importers(cwd) {
+function importers(cwd, includeReads) {
   const consumers = new Map();
+  const readers = new Map();
   for (const path of files(cwd, '{src,tests}/**/*.ts')) {
-    const { importedFiles } = ts.preProcessFile(readFileSync(join(cwd, path), 'utf8'), true, true);
+    const text = readFileSync(join(cwd, path), 'utf8');
+    // A shared reader can take its path from another file. Count explicit source arguments
+    // conservatively even when the filesystem call itself is behind an import.
+    if (includeReads && path.startsWith('tests/') && /\bread(?:File|dir)(?:Sync)?\b|\bsrc[\\/][^\s'"]*\.ts\b/.test(text)) {
+      for (const source of sourceReads(path, text)) {
+        if (!readers.has(source)) readers.set(source, new Set());
+        readers.get(source).add(path);
+      }
+    }
+    const { importedFiles } = ts.preProcessFile(text, true, true);
     for (const { fileName } of importedFiles) {
       if (!fileName.startsWith('.')) continue;
       const source = posix.join(posix.dirname(path), fileName).replace(/\.js$/, '.ts');
@@ -34,21 +65,17 @@ function importers(cwd) {
       consumers.get(source).add(path);
     }
   }
-  return consumers;
+  return { consumers, readers };
 }
 
-function affectedTests(path, consumers, focused) {
-  const reached = new Set([path]);
-  const tests = [];
+function affectedTests(paths, consumers, focused) {
+  const reached = new Set(paths);
   for (const source of reached) {
-    for (const consumer of consumers.get(source) ?? []) {
-      if (reached.has(consumer)) continue;
-      reached.add(consumer);
-      if (consumer.endsWith('.test.ts')) tests.push(consumer);
-    }
-    if (focused && tests.some(test => test.startsWith('tests/unit/'))) break;
+    const direct = consumers.get(source) ?? [];
+    for (const consumer of direct) reached.add(consumer);
+    if (focused && [...direct].some(file => file.startsWith('tests/unit/') && file.endsWith('.test.ts'))) break;
   }
-  return tests;
+  return [...reached].filter(file => file.startsWith('tests/') && file.endsWith('.test.ts'));
 }
 
 // stage = edit (one group), commit (union + types), pr (also affected service shards).
@@ -61,7 +88,7 @@ export function selectTests(stage, changes, cwd = process.cwd()) {
   const inventory = new Set([...units, ...services]);
   const selected = new Set();
   const reasons = new Set();
-  let consumers;
+  let graph;
   function add(reason, tests) {
     reasons.add(reason);
     for (const test of tests) {
@@ -89,8 +116,8 @@ export function selectTests(stage, changes, cwd = process.cwd()) {
       } else if (/^src\/shared\/|(?:^|\/)(?:store|storage|database|data-version|migrations?|.*schema|types)(?:[./-]|$)/.test(path)) {
         widen('shared-or-storage');
       } else if (status !== 'D' && status !== 'R' && /^src\/.*\.ts$/.test(path)) {
-        consumers ??= importers(cwd);
-        const affected = affectedTests(path, consumers, stage === 'edit');
+        graph ??= importers(cwd, stage !== 'edit');
+        const affected = affectedTests([path], graph.consumers, stage === 'edit');
         if (stage !== 'edit') affected.push(...(contracts.get(path) ?? []));
         const relatedUnits = affected.filter(test => test.startsWith('tests/unit/'));
         const relatedServices = affected.filter(test => test.startsWith('tests/service/'));
@@ -99,6 +126,13 @@ export function selectTests(stage, changes, cwd = process.cwd()) {
         if (stage === 'pr') {
           if (!relatedServices.length) add('unmapped-service', services);
           else add('service-consumers', relatedServices);
+        }
+        // Source readers are additive: a broad directory scan must never suppress an unmapped fallback.
+        for (const [source, readers] of graph.readers) {
+          if (source.endsWith('/') ? !path.startsWith(source) : path !== source) continue;
+          const tests = affectedTests(readers, graph.consumers, false)
+            .filter(test => stage === 'pr' || test.startsWith('tests/unit/'));
+          if (tests.length) add('source-readers', tests);
         }
       } else widen('unmapped-or-runtime-input');
     }

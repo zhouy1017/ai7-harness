@@ -87,6 +87,43 @@ it('targets the nearest logic on edit, then adds adjacent contracts and direct s
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
 
+it('adds source readers and their helper consumers alongside an existing import in each layer', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'ai7-l1-read-'));
+  const put = (path: string, value: string) => writeFileSync(join(cwd, path), value);
+  try {
+    for (const dir of ['tests/unit', 'tests/service', 'tests/support']) mkdirSync(join(cwd, dir), { recursive: true });
+    const direct = "import '../../src/renderer/view.js';";
+    put(unit('import'), direct); put(service('import'), direct);
+    put(unit('read'), "readFileSync('src/renderer/view.ts', 'utf8');");
+    put('tests/support/view.ts', "const url = new URL('../../src/renderer/view.ts', import.meta.url); readFile(url);");
+    put(service('helper'), "import '../support/view.js';");
+    put('tests/support/load.ts', "export const load = (file: string) => readFile(file);");
+    put(unit('argument'), "import { load } from '../support/load.js'; load('src/renderer/view.ts');");
+    put(unit('directory'), "readFile(new URL('../../src/renderer/' + name, import.meta.url));");
+    put(unit('dynamic'), "readFile(`src/renderer/v${name}.ts`);");
+    put(unit('other'), "readFile('src/service/other.ts');");
+    const changes = modified('src/renderer/view.ts');
+    for (const stage of ['commit', 'pr']) {
+      const plan = selectTests(stage, changes, cwd);
+      expect(plan.units).toEqual(['argument', 'directory', 'dynamic', 'import', 'read'].map(unit));
+      expect(plan.services).toEqual(stage === 'pr' ? ['helper', 'import'].map(service) : []);
+    }
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
+it('requires both editor source regressions and rejects a result missing either file', () => {
+  const plan = selectTests('commit', modified('src/renderer/editor.ts'));
+  const files = plan.units.map((file: string) => ({ file, passed: 1, skipped: 0, failed: 0, state: 'passed' }));
+  const check = { id: 'check', complete: true, exit: 0, files: [] };
+  const run = { id: 'unit', complete: true, exit: 0, files };
+  for (const name of ['editor-arrival-focus', 'editor-ack-composition']) {
+    expect(plan.units).toContain(unit(name));
+    const partial = files.filter((result: { file: string }) => result.file !== unit(name));
+    expect(verifyResults(plan, [check, { ...run, files: partial }])).toBe('file-mismatch');
+  }
+  expect(verifyResults(plan, [check, run])).toBe('passed');
+});
+
 it('expands every ambiguous change even in a mixed diff, keeping only known explanations narrow', () => {
   const docs = modified('docs/agents/git-conventions.md');
   expect(selectTests('pr', docs)).toMatchObject({ units: [unit('check-docs')], services: [] });
