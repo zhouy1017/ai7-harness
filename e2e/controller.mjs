@@ -2105,6 +2105,13 @@ export function journeyCheckFailure(journey, check, options = {}) {
   return error;
 }
 
+/** Name an otherwise unlabelled failure without replacing its error, stack or existing check. */
+export function attachJourneyCheck(error, label) {
+  if (Object.isExtensible(error) && !(JOURNEY_CHECK in error) && isContentFreeCheckLabel(label)) {
+    Object.defineProperty(error, JOURNEY_CHECK, { value: label, enumerable: false });
+  }
+}
+
 /** The content-free check label a failure carries, or `null` when it carries none or one of any other shape. */
 export function journeyCheckLabel(error) {
   if (error === null || (typeof error !== 'object' && typeof error !== 'function')) return null;

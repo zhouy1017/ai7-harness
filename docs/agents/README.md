@@ -8,14 +8,16 @@ First read [#1279](https://github.com/zhouy1017/ai7-harness/issues/1279) for Wav
 
 ## Design authority
 
-Resolve records at the intended integration target. `dev` is the canonical implementation-facing line; a task branch, prototype, frozen `design-doc` source or archive remains candidate or historical material until its accepted change integrates. [Design authority](design-authority.md) owns the precedence and action-authorization rules.
+For BC work, start with `docs/prd/bc-redesign.md` ([initial design index](https://github.com/zhouy1017/ai7-harness/blob/932e49f8c91579c1d570f4722d178ce6723e1770/docs/prd/bc-redesign.md)) and follow its links to the owners for the assigned change. Read [Orca dispatch](orca-dispatch.md) for the transition from Gate 0 to Wave 1.
+
+Resolve records at the intended integration target. `dev` is the canonical implementation-facing line. [Design authority](design-authority.md) owns precedence and action authorization.
 
 ## Read by task
 
 | Task | Read after the entry set |
 | --- | --- |
 | Dispatch, handoff, review, merge, retention | [Orca dispatch](orca-dispatch.md); [Dispatch Register](dispatch-register.md) |
-| Any product slice | Issue brief; [incremental development](incremental-development.md); linked ADRs and context sections; [CI and test boundaries](ci-test-boundaries.md) |
+| Any product slice | [Change Brief](change-brief.md), [incremental development](incremental-development.md), linked ADRs and contexts, [four-layer triggers](ci-test-boundaries.md#four-layer-triggers) |
 | Editor-facing surface, label or flow | [Editor surfaces](../ui-ux-v2/editor-surfaces.md), the screen's section and clause IDs; [ADR 0077](../adr/0077-adopt-the-editor-facing-surface-specification-as-the-execution-standard.md); [ADR 0096](../adr/0096-edit-manuscript-structure-recognize-structure-and-remove-editor-facing-ceremony.md) for structure editing, recognition and ceremony; named clauses in [requirements](../ui-ux-v2/requirements.md) |
 | Procedure, stage, governor, idle lane, harness tools or review contract | [ADR 0095](../adr/0095-make-procedures-the-central-object-govern-concurrent-execution-and-use-dsh-as-the-complex-task-harness.md); execution CONTEXT procedure and enrollment terms; `src/service/analysis/kind-definition.ts`, `execution.ts`, `src/service/harness/primary-agent-harness.ts` |
 | Covered analysis, factual review, Run Report | ADRs [0047](../adr/0047-separate-targeted-retrieval-from-covered-manuscript-analysis.md), [0048](../adr/0048-enroll-and-evaluate-background-manuscript-analysis.md), [0066](../adr/0066-add-model-driven-cross-unit-reduction-and-assurance-sampling.md), [0095 §5](../adr/0095-make-procedures-the-central-object-govern-concurrent-execution-and-use-dsh-as-the-complex-task-harness.md#5-review-contract-v2-evidence-on-the-card-and-the-derived-report); editorial CONTEXT analysis terms; J-04; `src/service/analysis/` |
@@ -27,7 +29,7 @@ Resolve records at the intended integration target. `dev` is the canonical imple
 | 字表与词表, 规范用语核查 or the local check's tables | [ADR 0106](../adr/0106-keep-standards-tables-as-an-importable-library-and-check-standard-usage-against-it.md); [ADR 0107](../adr/0107-rename-fast-interaction-to-underlying-flash-role-and-unify-low-level-model-services.md); [deterministic checker rules](../development/deterministic-checker-rules.md); [dependency provenance](../development/dependency-provenance.md); editorial CONTEXT Standards Table |
 | Underlying Flash Service, Model Role split or retrieval | [ADR 0107](../adr/0107-rename-fast-interaction-to-underlying-flash-role-and-unify-low-level-model-services.md); execution CONTEXT Underlying Flash Role and Main Editorial Role; `src/service/fast-role/`, `src/service/retrieval/` |
 | Mechanical documentation edit | Bounded brief; named paths; applicable formatting or Git rule |
-| Local Verification Ladder or Electron Journey | [CI and test boundaries](ci-test-boundaries.md), Where the ladder runs; [ADR 0083](../adr/0083-run-every-agent-s-electron-journeys-on-the-background-test-guests.md) |
+| Verification or Electron Journey | [Select checks](ci-test-boundaries.md#four-layer-triggers), [guest rules](ci-test-boundaries.md#where-the-ladder-runs), [ADR 0083](../adr/0083-run-every-agent-s-electron-journeys-on-the-background-test-guests.md) |
 | Bug diagnosis | Nearest Journey and Issue; code path; [CI and test boundaries](ci-test-boundaries.md) |
 | Domain or authority change | [CONTEXT-MAP](../../CONTEXT-MAP.md); context owner; root ADRs; [domain rules](domain.md); scoped Owner decision |
 | Harness, dependency, pin, bootstrap, build or launch | ADRs 0020 and 0041; Runtime section of [project constraints](project-constraints.md); [source-checkout buildability](source-checkout-buildability.md) |

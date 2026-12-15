@@ -11,13 +11,14 @@ Status: **frozen design reference as of `dev@4c50ce31b0f15ff2bfadd2af17fc914c317
 - [ADR 0076](../adr/0076-align-editor-facing-surfaces-to-the-owner-s-september-decisions.md) (2026-09-09) aligns the editor-facing surfaces to the Owner's design-session decisions — manuscript-first entry, marks, review, evaluation, knowledge base, findings center, external evidence retention — and names every clause it changes. The per-screen execution standard is [`editor-surfaces.md`](./editor-surfaces.md) (ADR 0077); there is no separate handoff document.
 - [ADR 0077](../adr/0077-adopt-the-editor-facing-surface-specification-as-the-execution-standard.md) (2026-09-09) adopts [`editor-surfaces.md`](./editor-surfaces.md) as the execution standard for every editor-facing surface, names the clauses the second half of the design session changed, and carries the backend alignment list the development plan draws from.
 - [ADR 0078](../adr/0078-align-the-remaining-references-the-plan-and-the-tracker-to-the-editor-facing-specification.md) (2026-09-10) aligns the remaining references, the development plan and the tracker to the specification and names the clauses it re-reads or rewrites.
+- [ADR 0077's amendment of 2026-12-14](../adr/0077-adopt-the-editor-facing-surface-specification-as-the-execution-standard.md) sets full review first, one review ledger, delivery views last, eight navigation items and the workbench trial.
 
 ## Package map
 
-- [`README.md`](./README.md): accepted directions D-001–D-090 and the target-qualified presentation boundary.
+- [`README.md`](./README.md): accepted directions D-001–D-095 and the target-qualified presentation boundary.
 - [`editor-surfaces.md`](./editor-surfaces.md): the execution standard for editor-facing surfaces — per screen the final form, states, wording, data, backend alignment and the Owner's dated decisions (ADR 0077).
 - [`CONTEXT.md`](./CONTEXT.md) and [`GLOSSARY.md`](./GLOSSARY.md): package-local presentation language and bilingual routing.
-- [`requirements.md`](./requirements.md): 1003 unique V2 UI/UX requirements.
+- [`requirements.md`](./requirements.md): the V2 UI/UX requirements by stable ID.
 - [`information-architecture.md`](./information-architecture.md), [`interaction-spec.md`](./interaction-spec.md), and [`visual-direction.md`](./visual-direction.md): the Book-anchored workbench, interaction contract, and AI7-owned visual language.
 - [`journeys.md`](./journeys.md): J-01–J-16 design journeys. A journey design is not evidence that its branches are implemented.
 - [`migration-from-v1.md`](./migration-from-v1.md): exact retain/reshape/drop provenance; the excluded V1 UI tree is not a baseline.
@@ -32,7 +33,14 @@ Artifact discovery/acquisition/validation/install/scoped enablement, Artifact Up
 
 ## Current implementation route
 
-The Issue #86 policy successor preserves Provider Processing v1 and v2 byte-for-byte and maps trusted operational scopes as development/CI → v1, exact fixture recording → v2, and ordinary production → new v3; External Export remains pinned to unchanged v1. ADR 0065 later added the `developer-live` scope → v4 through active-policy-set v4, and ADR 0079 §2 and §3 then moved `developer-live` → v5, `ordinary-production` → v6 and External Export → v2 through active-policy-set v5, keeping v3 and v4 as immutable predecessors. This is a selection/policy contract only. It provides no trusted launch-selector implementation, credential, endpoint, live Provider call, runtime enforcement, external export, policy activation or cross-scope fallback authority.
+Interface work starts from [`editor-surfaces.md`](./editor-surfaces.md) §13 and §14, approved by the Owner on 2026-12-14 and not implemented in 0.7.9:
+
+- A new manuscript gets one full review first. **Do not build a purpose choice at the start of work**: no 初审 / 精编 / 核红 selector in import, the brief, the start surface or a reminder. Those three are delivery views chosen after the review ledger is complete.
+- The stage field of the five-field brief is background only and never reduces the required checks.
+- The sidebar target is eight items with all 18 present destinations reachable; the two Book groups elsewhere in this package describe 0.7.9.
+- The component trial is limited to the new review workbench, can be withdrawn to native DOM, and leaves the manuscript text to ProseMirror.
+
+Provider and export policy selection belongs to the [policy index](../policies/README.md); this package selects none.
 
 Implementation status lives only in root `PROGRESS.md` and `docs/development/e2e-journeys.md` under ADR 0064; this package claims no implementation.
 

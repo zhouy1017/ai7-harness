@@ -1,13 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isReleaseVersion } from './release-version.mjs';
 
 // ADR 0098: one x.y.z version names the software in package.json, the version ledger, PROGRESS and
 // the development plan. This developer check (L0, run by tools/check.mjs) fails when they disagree.
 // It reads three marked places only — the ledger table, PROGRESS's version line and the plan's
 // "Wave N → x.y.z" pairs — never prose at large, so a wording change elsewhere cannot break it.
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const VERSION = /^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$/u;
 const STATUSES = new Set(['integrated', 'released', 'candidate', 'planned']);
 
 /** The ledger rows of `## Version ledger`, in table order: { version, status, scope }. */
@@ -24,7 +24,7 @@ export function parseLedger(markdown) {
     if (cells.length < 3 || cells[0] === 'Version' || /^-+$/u.test(cells[0])) continue;
     const version = cells[0].replace(/`/gu, '');
     const status = cells[1].toLowerCase();
-    if (!VERSION.test(version)) { findings.push(`ledger-version-invalid:${version}`); continue; }
+    if (!isReleaseVersion(version)) { findings.push(`ledger-version-invalid:${version}`); continue; }
     if (!STATUSES.has(status)) { findings.push(`ledger-status-invalid:${version}`); continue; }
     rows.push({ version, status, scope: cells[2] });
   }
@@ -33,10 +33,14 @@ export function parseLedger(markdown) {
 }
 
 const compare = (left, right) => {
-  const a = left.split('.').map(Number);
-  const b = right.split('.').map(Number);
+  const [leftCore, leftRc] = left.split('-rc.');
+  const [rightCore, rightRc] = right.split('-rc.');
+  const a = leftCore.split('.').map(Number);
+  const b = rightCore.split('.').map(Number);
   for (let index = 0; index < 3; index += 1) if (a[index] !== b[index]) return a[index] - b[index];
-  return 0;
+  if (leftRc === rightRc) return 0;
+  if (!leftRc || !rightRc) return leftRc ? -1 : 1;
+  return BigInt(leftRc) < BigInt(rightRc) ? -1 : 1;
 };
 
 /**
@@ -46,7 +50,7 @@ const compare = (left, right) => {
 export function checkVersionConsistency({ packageJson, ledgerMarkdown, progressMarkdown, planMarkdown }) {
   const findings = [];
   const packageVersion = packageJson?.version;
-  if (typeof packageVersion !== 'string' || !VERSION.test(packageVersion)) findings.push('package-version-invalid');
+  if (!isReleaseVersion(packageVersion)) findings.push('package-version-invalid');
   const ledger = parseLedger(ledgerMarkdown);
   findings.push(...ledger.findings);
   const seen = new Set();
@@ -61,17 +65,19 @@ export function checkVersionConsistency({ packageJson, ledgerMarkdown, progressM
   else if (packageVersion !== integrated.version) findings.push(`package-ledger-mismatch:${packageVersion}!=${integrated.version}`);
   if (integrated && planned.some((row) => compare(row.version, integrated.version) <= 0)) findings.push('ledger-planned-not-after-integrated');
   const normalizedProgress = String(progressMarkdown).replace(/\r\n?/gu, '\n');
-  const progress = /(?:integrated|candidate) [*][*]([0-9]+[.][0-9]+[.][0-9]+)[*][*](?:, next [*][*]([0-9]+[.][0-9]+[.][0-9]+)[*][*])?/u.exec(normalizedProgress);
-  if (!progress) findings.push('progress-version-line-missing');
+  const progress = /(?:integrated|candidate) \*\*([^*\s]+)\*\*(?:, next \*\*([^*\s]+)\*\*)?/u.exec(normalizedProgress);
+  if (!progress || !isReleaseVersion(progress[1]) || (progress[2] && !isReleaseVersion(progress[2]))) findings.push('progress-version-line-missing');
   else {
     if (integrated && progress[1] !== integrated.version) findings.push(`progress-integrated-mismatch:${progress[1]}`);
     if (planned[0] && progress[2] !== planned[0].version) findings.push(`progress-next-mismatch:${progress[2]}`);
     if (!planned[0] && progress[2]) findings.push('progress-next-without-planned-row');
   }
+  const pairs = new Set(Array.from(planMarkdown.matchAll(/\bWave [0-9]+ → [^\s*|]+/gu), ([pair]) => pair));
   for (const row of planned) {
     const wave = /Wave ([0-9]+)/u.exec(row.scope);
     if (!wave) { findings.push(`ledger-planned-without-wave:${row.version}`); continue; }
-    if (!planMarkdown.includes(`Wave ${wave[1]} → ${row.version}`)) findings.push(`plan-pair-missing:Wave ${wave[1]} → ${row.version}`);
+    const pair = `Wave ${wave[1]} → ${row.version}`;
+    if (!pairs.has(pair)) findings.push(`plan-pair-missing:${pair}`);
   }
   return findings;
 }

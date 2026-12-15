@@ -4,7 +4,7 @@ status: accepted
 
 > [ADR 0097](0097-defer-the-macos-platform-indefinitely-and-deliver-windows-only.md) removes the macOS entry of the nightly matrix (2026-10-24; §1, §2, §4 and Consequences below): the full Gate runs on Windows Server 2025 only until the Owner explicitly resumes macOS. The two-occurrence topology is unchanged.
 
-> Gate occurrence topology is retained. Candidate routing and release authority follow [ADR 0089](./0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md) and [Orca dispatch](../agents/orca-dispatch.md); the existing dev-only nightly queue is a disclosed P0 adaptation, not the new wave integration procedure.
+> [ADR 0089](0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md) and [Orca dispatch](../agents/orca-dispatch.md) own routing and integration authority. [ADR 0111](0111-adopt-four-layers-of-verification-after-gate-0-evidence.md) retains both lanes and amends §§1–5 for Wave 1.
 
 # Split the hosted E2E gate into a fast pull-request lane and a nightly full Gate
 
@@ -36,34 +36,19 @@ The two expensive Journeys are also the two unreliable ones. [`PROGRESS.md`](../
 
 ### 1 · Two occurrences, one admitted set
 
-The hosted surface becomes two workflows over one unchanged admitted Journey set:
+Use the [four-layer triggers](../agents/ci-test-boundaries.md#four-layer-triggers) for PR, combined-tree and final execution. Admission still requires an explicit Owner decision. The [checked-in PR path](../agents/ci-test-boundaries.md#pr-startup-and-trusted-full-verification) is a trial. Its legacy subset is part of the admitted set and does not determine Wave 1 coverage.
 
-- **`E2E Functional Gate`** (`.github/workflows/e2e.yml`) stays bound to the pull request on the same `opened`, `reopened`, `ready_for_review`, and `synchronize` triggers behind the same complete-pull-request-diff router. It now runs **Windows Server 2025 only**, and only the **bounded pull-request Journey set** J-08 → J-12 → J-15 → J-03 → J-04, through `pnpm run e2e:gate`. Its budget is three minutes.
-- **`E2E Nightly Full Gate`** (`.github/workflows/e2e-nightly.yml`) runs on a daily `schedule` at 19:00 UTC and on `workflow_dispatch`, on **Windows and macOS**, over **every admitted Journey** through `pnpm run e2e:all`.
+### 2 · What each occurrence proves
 
-`ADMITTED_JOURNEYS` does not change. `GATE_JOURNEYS` in `e2e/controller.mjs` is a subset of it, never a second admission list: a Journey enters the pull-request set only after it is admitted, and admission still requires an explicit Owner routing decision.
+Record each result against its actual scope, tree and attempt. A PR smoke test proves only its named assertions. Preserve the distinction between short checks and complete admitted runs, including when the same status name is used.
 
-### 2 · What each occurrence is evidence of
+### 3 · Import and reimport
 
-The pull-request occurrence answers a narrower question than before, and its name must not outrun it. It is evidence that the production-shaped subject still builds, launches, and completes five supported Journeys on Windows. Because every member launches the same subject through the same renderer, Electron main, service, composed Harness runtime, and private IPC, a broken build, launch, data root, IPC, service, or authority boundary still fails the pull request. It is **not** evidence about manuscript import or reimport, about anything only J-01 or J-02 reaches, or about macOS.
-
-The nightly occurrence is the full Gate: every then-current executable admitted Journey on both platforms. It is the successor to what the paired pull-request Gate proved, moved from once per change to once per day.
-
-A pull-request pass is never reported as a full or paired-platform Gate. `run-gate.mjs` emits `GATE_COMPLETION/…` markers, distinct from `run-all.mjs`'s `LOCAL_COMPLETION/…`, so the two cannot be confused in a log or a Change closure.
-
-### 3 · Where the coverage J-01 and J-02 carried now sits
-
-Three surfaces carry it, and the first is unchanged and mandatory:
-
-- The **Local Verification Ladder** of [ADR 0062](./0062-adopt-a-local-verification-ladder-with-ci-as-delivery-gate.md) is untouched. `pnpm run e2e:all` on an actual Windows host at the exact head, every then-current admitted Journey, still precedes Ready. This ADR moves a hosted occurrence; it grants no relief from local completion, and the Change closure still records every available layer. A Worker who has not run J-01 locally has not finished.
-- The **nightly** runs every currently admitted Journey on both platforms daily.
-- The responsible integration role under Orca dispatch may dispatch the nightly workflow against an exact ref before integrating a change that touches manuscript import, reimport, the J-01 or J-02 runners, or the renderer, service, or domain paths they alone reach. `workflow_dispatch` exists for that judgment and for re-running a red nightly; it is not a per-pull-request step and does not become one.
+Apply impact selection to J-01 and J-02 under the [guest rules](../agents/ci-test-boundaries.md#where-the-ladder-runs). Retain those Journeys in the full set. The PR smoke does not establish import or reimport coverage.
 
 ### 4 · A red nightly
 
-A red nightly is triaged by the Commander the morning it lands, against `dev` rather than against one pull request. The failing Journey is reproduced locally on the developer host through `pnpm run e2e -- --journey <id>`, and the defect is fixed under its own authorized Issue. Integration of unrelated work does not stop while that runs, because the nightly is not a per-change gate; a nightly failure that a specific pull request plainly caused does return that pull request to Draft. The one clearly-external-transient re-run allowance of [CI and test boundaries](../agents/ci-test-boundaries.md) applies to the nightly as it does to the pull-request occurrence, and #345's and #399's recorded intermittencies are the pattern to check before opening anything new.
-
-`fail-fast` is false on the nightly matrix: a Windows failure must not hide the macOS result when the whole point of the occurrence is the daily paired picture. The pull-request lane carries no matrix at all — one Windows job, which stops at its first failing Journey the way `e2e:all` does.
+A failed final run on `dev` invokes [freeze and recovery](../agents/ci-test-boundaries.md#recovery-and-withdrawal). Keep the [single external-transient retry limit](../agents/ci-test-boundaries.md#observed-failures-and-diagnostics).
 
 ### 5 · What does not change
 
@@ -71,11 +56,7 @@ Provider-free execution, public test material, product/platform contracts, paylo
 
 ## Consequences
 
-- A product pull request now waits about 2–3 minutes for its hosted result instead of 10–22, and stops being blocked by macOS runner allocation.
-- The two Journeys responsible for every recorded intermittency no longer fail individual pull requests. #345 and the three J-01 occurrences become nightly triage rather than per-change re-runs.
-- Manuscript import and reimport regressions, and every macOS-specific regression, can now reach `dev` and be caught up to a day later by the nightly rather than at the pull request. This is the cost the Owner accepted for the latency. The Local Verification Ladder is the control that keeps the window small, which is why this ADR strengthens rather than relaxes it.
-- `dev` is the default branch, so the schedule fires from it without a `main` promotion.
-- The pull-request gate's name no longer describes the full admitted set, and neither do its Change closures. Any statement that every then-current admitted Journey passed on both platforms must now name the nightly run or a local completion, not the pull-request check.
+The shorter PR lane can miss a cross-module regression. The integration lane therefore verifies the actual combination and the final `dev` commit. A missed critical interaction requires a regression check and wider selection. Historical timings above describe the original decision only.
 
 ## Rejected alternatives
 
