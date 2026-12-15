@@ -485,13 +485,16 @@ export function mountBoundedEditor(options: MountOptions): BoundedEditor {
   const noteReaderMove = (event: Event): void => { if (event.type !== 'pointerdown' || event.target === options.scrollContainer) readerMoved = true; };
   for (const type of ['wheel', 'touchmove', 'pointerdown']) options.scrollContainer.addEventListener(type, noteReaderMove, { passive: true });
   // An arrival — the screen opening on its window — has no place on this screen to travel from: it stands at its paragraph at
-  // once (Issue #1703). A jump within the screen still travels there.
+  // once (Issue #1703), centred in the whole pane. It does not centre by the scroll padding the status bar gives the pane while
+  // it shows (#1710): the arrival can run on either side of the bar's frame, and the same return would then stand the paragraph
+  // half that padding higher or lower (Issue #1845). A jump within the screen still travels there.
   const scrollToTarget = (target: HTMLElement, arriving = false): void => {
     const pane = options.scrollContainer;
     const box = target.getBoundingClientRect();
-    const desired = Math.max(0, Math.min(pane.scrollHeight - pane.clientHeight, pane.scrollTop + box.top - pane.getBoundingClientRect().top - (pane.clientHeight - box.height) / 2));
+    const desired = Math.max(0, Math.min(pane.scrollHeight - pane.clientHeight, pane.scrollTop + box.top - pane.getBoundingClientRect().top - pane.clientTop - (pane.clientHeight - box.height) / 2));
     smoothJump = !arriving && Math.abs(pane.scrollTop - desired) > 1 && document.documentElement.dataset['reducedMotion'] !== 'true' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    target.scrollIntoView({ block: 'center', behavior: smoothJump ? 'smooth' : 'instant' });
+    if (arriving) pane.scrollTop = desired;
+    else target.scrollIntoView({ block: 'center', behavior: smoothJump ? 'smooth' : 'instant' });
   };
   const markOwnScroll = (): void => {
     const mark = { top: options.scrollContainer.scrollTop };
