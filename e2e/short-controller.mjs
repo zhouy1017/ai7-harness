@@ -15,7 +15,7 @@ const plans = {
 };
 
 const reasons = new Set([
-  'sequence', 'incomplete', 'viewport', 'sample', 'launch', 'disconnect', 'timeout', 'cleanup', 'cancelled',
+  'sequence', 'incomplete', 'viewport', 'sample', 'source', 'launch', 'disconnect', 'timeout', 'cleanup', 'cancelled',
   'outside', 'occluded', 'unreachable', 'focus', 'hover', 'pressed-miss', 'untrusted', 'input',
   'picker', 'import', 'open', 'compose', 'saved', 'local-only', 'preview', 'authorize', 'settled',
   'visible', 'locate', 'return', 'exit', 'interrupt', 'not-recovered', 'probe-missed',

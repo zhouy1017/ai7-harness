@@ -2,7 +2,8 @@ import { readChanges } from '../tools/l1-diff.mjs';
 import { ADMITTED_JOURNEYS } from './controller.mjs';
 
 // Only modifications to these internal implementations have a reviewed
-// no-desktop boundary. Nothing inherits it from a directory or a suffix.
+// no-desktop boundary. Each still affects Book isolation, evidence, export
+// or storage and therefore requires full coverage on the integration tree.
 const internal = new Map([
   ['src/service/learning/retrieval.ts', 'preference-selection'],
   ['src/service/review/review-category-reducers.ts', 'review-reduction'],
@@ -17,15 +18,17 @@ const routes = new Map();
 function route(paths, flows, { layout = false, risk } = {}) {
   for (const path of paths) routes.set(path, { flows, layout, risk });
 }
-route(['src/renderer/review-return.ts', 'src/renderer/review-sheet-choices.ts'], ['review']);
-route(['src/renderer/review-workspace.ts', 'src/renderer/review-labels.ts', 'src/renderer/finding-feedback.css'],
-  ['review'], { layout: true });
+route(['src/renderer/review-return.ts'], ['review'], { risk: 'cross-book-return' });
+route(['src/renderer/review-sheet-choices.ts'], ['review'], { risk: 'review-egress' });
+route(['src/renderer/review-labels.ts'], ['review'], { layout: true, risk: 'review-egress' });
+route(['src/renderer/review-workspace.ts'], ['review'], { layout: true, risk: 'review-authority' });
+route(['src/renderer/finding-feedback.css'], ['review'], { layout: true });
 route(['src/main/review-handlers.ts', 'src/shared/protocol/review-runs.ts', 'src/shared/protocol/review.ts'],
   ['review'], { risk: 'review-ipc' });
-route(['src/renderer/editor-input-mode.ts'], ['edit']);
-route(['src/renderer/manuscript-search-labels.ts', 'src/renderer/editor-modes-labels.ts'], ['edit'], { layout: true });
-route(['src/renderer/editor.ts', 'src/shared/protocol/manuscript-window.ts'], ['edit'], { risk: 'manuscript-write' });
-route(['src/renderer/manuscript-screen.ts', 'src/renderer/manuscript-source.css'],
+route(['src/renderer/editor-modes-labels.ts'], ['edit'], { layout: true });
+route(['src/renderer/editor.ts', 'src/renderer/editor-input-mode.ts', 'src/shared/protocol/manuscript-window.ts'],
+  ['edit'], { risk: 'manuscript-write' });
+route(['src/renderer/manuscript-screen.ts', 'src/renderer/manuscript-source.css', 'src/renderer/manuscript-search-labels.ts'],
   ['edit'], { layout: true, risk: 'manuscript-write' });
 route(['src/main/file-pickers.ts', 'src/main/import-editing-handlers.ts', 'src/shared/protocol/import-intake.ts',
   'src/renderer/import-entry.ts', 'src/renderer/import-review.ts'], ['edit'], { risk: 'native-import' });
@@ -36,7 +39,8 @@ route(['src/renderer/styles.css', 'src/renderer/fonts.css', 'src/renderer/index.
 route(['src/main/application.ts', 'src/main/preload.ts', 'src/shared/protocol.ts', 'src/renderer/index.ts'],
   ['review', 'edit', 'recovery'], { risk: 'shared-runtime' });
 route(['e2e/short-controller.mjs', 'e2e/short-input.mjs', 'e2e/short-scenes.mjs', 'e2e/short-process.mjs',
-  'e2e/run-short.mjs', 'e2e/select-short.mjs', 'tests/unit/short-scenes.test.ts', 'tests/unit/short-selection.test.ts'],
+  'e2e/run-short.mjs', 'e2e/run-short-ci.mjs', 'e2e/short-source.mjs', 'e2e/select-short.mjs',
+  'tests/unit/short-scenes.test.ts', 'tests/unit/short-selection.test.ts', 'tests/unit/short-source.test.ts'],
   ['review', 'edit', 'recovery'], { risk: 'scene-control' });
 route(['e2e/short-picker.ps1'], ['edit'], { risk: 'native-import' });
 
@@ -57,7 +61,7 @@ export function selectShort({ base, head, fingerprint, cwd = process.cwd() }) {
       const boundary = internal.get(path);
       if (boundary && status === 'M') {
         boundaries.add(boundary);
-        if (boundary === 'internal-schema' || boundary === 'docx-run-mapping') risks.add(boundary);
+        risks.add(boundary);
         continue;
       }
       const row = routes.get(path);
