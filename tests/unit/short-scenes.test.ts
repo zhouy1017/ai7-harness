@@ -1,0 +1,253 @@
+import { spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { runInNewContext } from 'node:vm';
+import { expect, it } from 'vitest';
+
+it('refuses a full Journey alias, extra arguments or an unknown window before any launch', () => {
+  for (const [size, ...args] of [
+    ['1440x900', 'J-05'], ['1440x900', 'pr-smoke', 'short-edit'], ['800x600', 'short-review'],
+    ['1440x900', 'constructor'], ['1440x900'], ['', 'pr-smoke'],
+  ]) {
+    const result = spawnSync(process.execPath, ['e2e/run-short.mjs', ...args], {
+      encoding: 'utf8', env: { AI7_E2E_WINDOW: size, SystemRoot: process.env.SystemRoot },
+    });
+    expect(result.status).toBe(2);
+    expect(result.stdout.trim()).toBe('SHORT_DONE/invalid/unknown/unknown/fail/arguments');
+    expect(result.stderr).toBe('');
+  }
+});
+
+const { runShort, acceptsShort, ShortFailure } = await import(new URL('../../e2e/short-controller.mjs', import.meta.url).href);
+type Step = (action: string) => void;
+type Trace = { step: Step; viewport: (width: number, height: number) => void };
+const smoke = ['launch', 'interactive', 'import', 'open', 'compose', 'saved', 'local-only', 'preview', 'authorize', 'settled', 'visible', 'locate', 'exit'];
+const sample = async (actions = smoke, size = 1424, failure?: Error) => {
+  const lines: string[] = [];
+  const status: number = await runShort('pr-smoke', '1440x900', async ({ step, viewport }: Trace) => {
+    viewport(size, 861);
+    for (const action of actions) step(action);
+    if (failure) throw failure;
+  }, (line: string) => lines.push(line));
+  return { lines, status };
+};
+
+it('binds a single-launch smoke to its actual ordered endpoints, measured viewport and process result', async () => {
+  const result = await sample();
+  const accept = (lines: string[], status: number | null = 0) => acceptsShort('pr-smoke', '1440x900', { lines, status });
+  expect(result.status).toBe(0);
+  expect(accept(result.lines)).toBe(true);
+  expect(result.lines.at(-1)).toBe('SHORT_DONE/pr-smoke/1440x900/1424x861/pass/complete');
+  for (const status of [1, null]) expect(accept(result.lines, status)).toBe(false);
+  expect(acceptsShort('pr-smoke', '1440x900', null)).toBe(false);
+  expect(acceptsShort('pr-smoke', '1440x900', { ...result, signal: 'SIGINT' })).toBe(false);
+  for (const i of result.lines.keys()) {
+    expect(accept(result.lines.toSpliced(i, 1))).toBe(false);
+    expect(accept(result.lines.toSpliced(i, 0, result.lines[i]!))).toBe(false);
+  }
+  expect(acceptsShort('short-review', '1440x900', result)).toBe(false);
+  expect(acceptsShort('pr-smoke', '1024x720', result)).toBe(false);
+  expect(result.lines.some(line => line.startsWith('SHORT_SKIP/'))).toBe(false);
+  expect(accept(result.lines.toSpliced(1, 0, 'SHORT_SKIP/pr-smoke/authorize/1'))).toBe(false);
+});
+
+it('stops at the first wrong, repeated or missing action and never prints exception text', async () => {
+  for (const actions of [smoke.toSpliced(8, 1), ['launch', ...smoke], smoke.slice(0, -1), [...smoke, 'arbitrary']]) {
+    const result = await sample(actions);
+    expect(result.status).toBe(1);
+    expect(result.lines.at(-1)).toMatch(/\/fail\/(sequence|incomplete)$/);
+    expect(result.lines.join()).not.toContain('arbitrary');
+  }
+  expect((await sample(smoke, 1008)).lines.at(-1)).toMatch(/\/fail\/viewport$/);
+  for (const error of [new Error('arbitrary'), new ShortFailure('arbitrary')]) {
+    const result = await sample(smoke, 1424, error);
+    expect(result.status).toBe(1);
+    expect(result.lines.at(-1)).toMatch(/\/fail\/unexpected$/);
+    expect(result.lines.join()).not.toContain('arbitrary');
+  }
+});
+
+const { pressShort } = await import(new URL('../../e2e/short-input.mjs', import.meta.url).href);
+
+// A tiny isolated CDP surface executes the actual measurement and input observers.
+// There is no scrollIntoView, DOM click, focus method or writable scroll position.
+function surface(fault = '') {
+  const events: string[] = [];
+  const listeners = new Map<string, (event: object) => void>();
+  let top = ['scroll', 'blocked', 'outside'].includes(fault) ? 800 : 120;
+  let covered = fault === 'cover';
+  let hover = false;
+  const pane = { scrollHeight: fault === 'outside' ? 640 : 1200, clientHeight: 640, clientWidth: 960 };
+  const target = {
+    contains: (hit: unknown) => hit === target, matches: (selector: string) => selector === ':hover' && hover,
+    getBoundingClientRect: () => ({ top, bottom: top + 30, left: 200, right: 280, width: 80, height: 30 }),
+    checkVisibility: () => true, getAnimations: () => [],
+    parentElement: fault !== 'clipped' ? null : { parentElement: null, getAnimations: () => [], clientHeight: 130, clientWidth: 300,
+      clientTop: 0, clientLeft: 0, matches: () => false, getBoundingClientRect: () => ({ top: 0, left: 0 }) },
+  };
+  const window = {
+    addEventListener: (kind: string, callback: (event: object) => void) => listeners.set(kind, callback),
+    removeEventListener: (kind: string) => listeners.delete(kind),
+  };
+  const document = { querySelector: () => target, scrollingElement: pane, elementFromPoint: () => covered ? null : target,
+    hasFocus: () => fault !== 'focus', visibilityState: 'visible' };
+  const context = { document, window, innerWidth: 960, innerHeight: 640, getComputedStyle: () => ({ overflowY: 'hidden' }),
+    requestAnimationFrame: (cb: () => void) => cb() };
+  return { events, evaluate: (expression: string) => runInNewContext(expression, context), send: (_: string, { type }: { type: string }) => {
+    events.push(type);
+    if (type === 'mouseWheel' && fault === 'scroll') top = 120;
+    if (type === 'mouseMoved') hover = fault !== 'hover';
+    if (type === 'mousePressed' && fault === 'miss') covered = true;
+    const emit = (name: string) => listeners.get(name)?.({ type: name, target, isTrusted: fault !== 'untrusted', button: 0 });
+    if (type === 'mousePressed') emit('mousedown');
+    if (type === 'mouseReleased') { emit('mouseup'); emit('click'); }
+    if (type === 'mouseWheel') emit('wheel');
+  } };
+}
+
+it.each(['', 'scroll'])('presses the reached control exactly once (%s)', async fault => {
+  const page = surface(fault);
+  await pressShort(page, 'button');
+  expect(page.events).toEqual([...(fault ? ['mouseWheel'] : []), 'mouseMoved', 'mousePressed', 'mouseReleased']);
+});
+
+it.each([['focus', 'focus'], ['cover', 'occluded'], ['outside', 'outside'], ['clipped', 'outside'], ['blocked', 'unreachable'],
+  ['miss', 'pressed-miss'], ['hover', 'hover'], ['untrusted', 'untrusted']])('refuses %s at the same control', async (fault, reason) => {
+  const page = surface(fault);
+  await expect(pressShort(page, 'button')).rejects.toThrow(reason);
+  expect(page.events.filter(event => event === 'mousePressed')).toHaveLength(['miss', 'untrusted'].includes(fault) ? 1 : 0);
+  if (fault === 'miss') expect(page.events).not.toContain('mouseReleased');
+  if (fault === 'blocked') expect(page.events).toContain('mouseWheel');
+});
+
+const { connectProduct } = await import(new URL('../../e2e/short-process.mjs', import.meta.url).href);
+
+function desktop(outcome: string) {
+  const stdout = new PassThrough(), stderr = new PassThrough();
+  const commands = new PassThrough(), replies = new PassThrough();
+  const child = Object.assign(new EventEmitter(), {
+    pid: 123, stdout, stderr, stdio: [null, stdout, stderr, commands, replies],
+    kill: () => { child.emit('close', null, 'SIGKILL'); return true; },
+  });
+  commands.on('data', (chunk: Buffer) => {
+    const { id, method } = JSON.parse(chunk.toString().slice(0, -1));
+    if (outcome === 'disconnect') { child.emit('close', 0, null); return; }
+    const result = method === 'Target.getTargets' ? { targetInfos: [{ type: 'page', targetId: 'page' }] }
+      : method === 'Target.attachToTarget' ? { sessionId: 'one' } : { result: { value: true } };
+    replies.write(JSON.stringify({ id, result }) + '\0');
+    if (method === 'Browser.close') {
+      if (outcome !== 'missing') for (const step of ['before-quit', 'close-risk-allowed', 'stop-entry', 'service-stop-entry',
+        'service-shutdown-request', 'service-shutdown-answer', 'service-input-ended', 'service-exited', 'service-stop-complete',
+        'stop-complete', 'app-quit', 'quit-ready', 'will-quit']) stderr.write('AI7_CLOSE/' + step + '\n');
+      if (outcome === 'forced') stderr.write('AI7_CLOSE/service-force\n');
+      child.emit('close', outcome === 'nonzero' ? 1 : 0, null);
+    }
+  });
+  const product = connectProduct(child);
+  stdout.write('AI7_READY\n');
+  return product;
+}
+
+it('needs acknowledged service shutdown and the original process exit, even after CDP accepts close', async () => {
+  for (const outcome of ['clean', 'forced', 'missing', 'nonzero']) {
+    const product = desktop(outcome);
+    await product.ready();
+    if (outcome === 'clean') await expect(product.close()).resolves.toBeUndefined();
+    else await expect(product.close()).rejects.toThrow('exit');
+  }
+  await expect(desktop('disconnect').ready()).rejects.toThrow('disconnect');
+});
+
+
+const { localAuthority, locatedMark, finishEdit } = await import(new URL('../../e2e/short-scenes.mjs', import.meta.url).href);
+
+it('refuses mixed categories, broader egress, wrong scope, a prior run or a disabled start before authorizing', async () => {
+  for (const fault of ['', 'model', 'send', 'scope', 'prior', 'disabled']) {
+    const sheet = {
+      querySelectorAll: () => fault === 'model' ? [{}, {}] : [{ value: 'local-text-check' }],
+      querySelector: (selector: string) => {
+        if (selector.includes('scope')) return { value: fault === 'scope' ? 'chapters' : 'whole' };
+        if (selector.includes('consequence')) return { textContent: fault === 'send' ? '' : '只在本机读取，不发送任何内容。' };
+        if (selector.includes('start')) return { disabled: fault === 'disabled', textContent: '开始审阅' };
+        return { hidden: false };
+      },
+    };
+    const document = { querySelector: (selector: string) => selector.includes('dialog') ? sheet : fault === 'prior' ? null : {} };
+    const allowed = runInNewContext(localAuthority, { document });
+    expect(allowed, fault).toBe(fault === '');
+    if (!allowed) {
+      const page = surface();
+      await expect(pressShort(page, 'button', 'false')).rejects.toThrow('authorize');
+      expect(page.events).not.toContain('mousePressed');
+    }
+  }
+});
+
+it('checks a visible exact mark and card for the clicked finding, rejecting a different or hidden result', () => {
+  for (const fault of ['', 'other', 'hidden', 'covered', 'no-card', 'no-return']) {
+    const mark = {
+      dataset: { markId: fault === 'other' ? 'other' : 'chosen' },
+      getBoundingClientRect: () => ({ left: 10, right: 30, top: 15, bottom: 35, width: 20, height: 20 }),
+      checkVisibility: () => fault !== 'hidden',
+      contains: (hit: unknown) => hit === mark,
+    };
+    const document = { hasFocus: () => true, elementFromPoint: () => fault === 'covered' ? null : mark,
+      querySelectorAll: (selector: string) => selector.includes('mark-card') ? fault === 'no-card' ? [] : [{ dataset: { markCard: 'chosen' } }] : [mark],
+      querySelector: () => fault === 'no-return' ? null : {} };
+    expect(runInNewContext(locatedMark, { document, innerHeight: 720, innerWidth: 1024,
+      window: { __shortResult: { mark: 'chosen' } } }), fault).toBe(fault === '');
+  }
+});
+
+
+it('uses the same interrupted edit for a failed reopen and one explicit fresh recovery', async () => {
+  for (const layer of ['short-edit', 'probe-interrupted', 'probe-recovery']) {
+    const steps: string[] = [];
+    const process = desktop('clean');
+    const page = await process.ready();
+    const calls: string[] = [];
+    const check = finishEdit({ layer, step: (name: string) => steps.push(name) }, { process, page },
+      async () => { calls.push('launch'); return { process: desktop('clean'), page: {} }; },
+      async (next: typeof page) => { if (next === page) await next.evaluate('true'); calls.push('read'); });
+    if (layer === 'probe-interrupted') {
+      await expect(check).rejects.toThrow('not-recovered');
+      expect(steps).toEqual(['interrupt']);
+      expect(calls).toEqual([]);
+    } else {
+      await check;
+      expect(calls).toEqual(['launch', 'read']);
+      expect(steps).toEqual([layer === 'short-edit' ? 'close' : 'interrupt', 'relaunch']);
+    }
+  }
+});
+
+it('cannot admit an incomplete negative probe, even when the intended fault was missed', async () => {
+  for (const layer of ['probe-occluded', 'probe-interrupted']) {
+    const lines: string[] = [];
+    const status = await runShort(layer, '1440x900', async ({ viewport }: Trace) => viewport(1424, 861), (line: string) => lines.push(line));
+    expect(status).toBe(1);
+    expect(lines.at(-1)).toMatch(/\/fail\/probe-missed$/);
+    expect(lines.at(-3)).toMatch(/^SHORT_SKIP\/probe-[a-z]+\/not-completed\/[1-9]$/);
+    expect(acceptsShort(layer, '1440x900', { lines, status: 0 })).toBe(false);
+  }
+});
+
+it('keeps native import, clean reopen, recovery and review return distinct across window forms', async () => {
+  const edited = ['launch', 'interactive', 'native-picker', 'import', 'open', 'compose', 'saved'];
+  for (const [layer, size, width, height, actions] of [
+    ['short-edit', '1920x1080', 1920, 1009, [...edited, 'close', 'relaunch', 'reopen', 'persisted', 'exit']],
+    ['probe-recovery', '1440x900', 1424, 861, [...edited, 'interrupt', 'relaunch', 'reopen', 'persisted', 'exit']],
+    ['short-review', '1024x720', 1008, 681, [...smoke.slice(0, -1), 'return', 'exit']],
+  ] as const) {
+    const lines: string[] = [];
+    const status = await runShort(layer, size, async ({ step, viewport }: Trace) => {
+      for (const action of actions) {
+        if (action === 'launch' || action === 'relaunch') viewport(width, height);
+        step(action);
+      }
+    }, (line: string) => lines.push(line));
+    expect(acceptsShort(layer, size, { lines, status }), layer).toBe(true);
+    expect(lines.every(line => /^SHORT_[A-Z]+(?:\/[A-Za-z0-9._:=,+-]+)+$/.test(line))).toBe(true);
+    expect(acceptsShort('pr-smoke', size, { lines, status })).toBe(false);
+  }
+});
