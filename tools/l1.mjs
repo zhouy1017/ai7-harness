@@ -3,17 +3,8 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { localChanges, readChanges } from './l1-diff.mjs';
+import { skipReason } from './l1-reporter.mjs';
 import { selectTests } from './l1-selection.mjs';
-
-// These existing cases require explicit regeneration, local-only inputs or platform privileges.
-// They remain in the manifest and their skips remain visible. An opt-in-only run cannot pass L1.
-const optional = new Map([
-  ['unit/baseline-fixture-upgrade', 2], ['unit/composed-fixture', 1], ['unit/doc-manuscript', 4],
-  ['unit/source-browser', 1], ['service/manuscript-intake', 2], ['service/scoped-ai-edit', 1],
-  ...['custom-analysis', 'evaluation', 'evaluation-rewrite', 'fast-role', 'readers-report',
-    'series-consistency', 'writing', 'review'].map(name => ['service/' + name + '-fixture-generator',
-    ['review', 'writing'].includes(name) ? 2 : 1]),
-].map(([name, count]) => ['tests/' + name + '.test.ts', count]));
 
 export function steps(plan) {
   const list = [];
@@ -41,10 +32,11 @@ export function verifyResults(plan, runs) {
     if (!sameFiles(run.files.map(result => result.file), files)) return 'file-mismatch';
     if (id === 'check') continue;
     if (!run.files.some(result => result.passed > 0)) return 'no-passing-tests';
-    for (const { file, state, passed, skipped, failed } of run.files) {
-      if (failed !== 0 || ![passed, skipped].every(n => Number.isSafeInteger(n) && n >= 0) ||
-          passed + skipped === 0 || state !== (passed ? 'passed' : 'skipped')) return 'incomplete-file';
-      if (skipped > (optional.get(file) ?? 0)) return 'required-skip';
+    for (const { file, state, total, passed, skipped, failed, skipSites = [] } of run.files) {
+      if (failed !== 0 || ![passed, skipped, total].every(n => Number.isSafeInteger(n) && n >= 0) ||
+          total === 0 || total !== passed + skipped || state !== (passed ? 'passed' : 'skipped')) return 'incomplete-file';
+      if (!Array.isArray(skipSites) || skipSites.length !== skipped || new Set(skipSites).size !== skipped ||
+          !skipSites.every(line => skipReason(file, line))) return 'required-skip';
     }
   }
   return 'passed';
@@ -61,7 +53,7 @@ export function runStep({ id, files }, cwd = process.cwd()) {
     }
     const check = id === 'check';
     const args = check ? ['tools/check.mjs'] : ['node_modules/vitest/vitest.mjs', 'run', '--maxWorkers=3',
-      '--reporter=./tools/l1-reporter.mjs', ...files];
+      '--includeTaskLocation', '--reporter=./tools/l1-reporter.mjs', ...files];
     const child = spawnSync(process.execPath, args, {
       cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
     });
@@ -70,10 +62,12 @@ export function runStep({ id, files }, cwd = process.cwd()) {
     const lines = child.stdout?.split('\n').filter(line => line.startsWith('L1_RESULT '));
     if (lines?.length !== 1) return run;
     const report = JSON.parse(lines[0].slice('L1_RESULT '.length));
-    const results = report.files.map(({ file, state, passed, failed, skipped }) => ({
+    const count = value => Number.isSafeInteger(value) ? value : null;
+    const results = report.files.map(({ file, state, total, passed, failed, skipped, skipSites }) => ({
       file: files.includes(file) ? file : 'unexpected-file',
       state: ['passed', 'skipped', 'failed'].includes(state) ? state : 'unfinished',
-      passed: Number(passed), failed: Number(failed), skipped: Number(skipped),
+      total: count(total), passed: count(passed), failed: count(failed), skipped: count(skipped),
+      skipSites: Array.isArray(skipSites) && skipSites.every(line => skipReason(file, line)) ? skipSites : null,
     }));
     return { ...run, complete: report.complete === true, files: results, coldMs: Number(report.coldMs) };
   } finally {

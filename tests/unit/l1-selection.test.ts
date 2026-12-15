@@ -7,6 +7,7 @@ import { expect, it } from 'vitest';
 const { readChanges, localChanges, parseChanges } = await import(new URL('../../tools/l1-diff.mjs', import.meta.url).href);
 const { selectTests } = await import(new URL('../../tools/l1-selection.mjs', import.meta.url).href);
 const { verifyResults } = await import(new URL('../../tools/l1.mjs', import.meta.url).href);
+const { reportFile } = await import(new URL('../../tools/l1-reporter.mjs', import.meta.url).href);
 const unit = (name: string) => 'tests/unit/' + name + '.test.ts';
 const service = (name: string) => 'tests/service/' + name + '.test.ts';
 const modified = (...paths: string[]) => paths.map(path => ({ status: 'M', paths: [path] }));
@@ -113,7 +114,7 @@ it('adds source readers and their helper consumers alongside an existing import 
 
 it('requires both editor source regressions and rejects a result missing either file', () => {
   const plan = selectTests('commit', modified('src/renderer/editor.ts'));
-  const files = plan.units.map((file: string) => ({ file, passed: 1, skipped: 0, failed: 0, state: 'passed' }));
+  const files = plan.units.map((file: string) => ({ file, total: 1, passed: 1, skipped: 0, failed: 0, state: 'passed' }));
   const check = { id: 'check', complete: true, exit: 0, files: [] };
   const run = { id: 'unit', complete: true, exit: 0, files };
   for (const name of ['editor-arrival-focus', 'editor-ack-composition']) {
@@ -144,22 +145,56 @@ it('expands every ambiguous change even in a mixed diff, keeping only known expl
 it('rejects a missing, duplicate, skipped or failed file even when the test process exits cleanly', () => {
   const file = unit('review-report');
   const plan = selectTests('edit', modified(file));
-  const ok = { file, state: 'passed', passed: 1, skipped: 0, failed: 0 };
+  const ok = { file, state: 'passed', total: 1, passed: 1, skipped: 0, failed: 0 };
   const run = { id: 'unit', complete: true, exit: 0, files: [ok] };
   expect(verifyResults({ ...plan, units: [] }, [])).toBe('empty-selection');
   expect(verifyResults(plan, [{ ...run, files: [] }])).toBe('file-mismatch');
   expect(verifyResults(plan, [{ ...run, files: [ok, ok] }])).toBe('file-mismatch');
-  expect(verifyResults(plan, [{ ...run, files: [{ ...ok, skipped: 1 }] }])).toBe('required-skip');
+  expect(verifyResults(plan, [{ ...run, files: [{ ...ok, total: 2, skipped: 1 }] }])).toBe('required-skip');
   expect(verifyResults(plan, [{ ...run, files: [{ ...ok, failed: 1 }] }])).toBe('incomplete-file');
   expect(verifyResults(plan, [{ ...run, exit: 1 }])).toBe('step-failed');
   expect(verifyResults(plan, [{ ...run, complete: false }])).toBe('step-failed');
   expect(verifyResults(plan, [run])).toBe('passed');
 });
 
+it('refuses a substitute at the permitted line, keeping its name and skip note private', () => {
+  const file = unit('source-browser');
+  const plan = selectTests('edit', modified(file));
+  const substitute = { fullName: 'private-marker', options: { mode: 'run' }, result: () => ({ note: 'private-note' }) };
+  for (const line of [undefined, 254, 263]) {
+    const skipped = { ...substitute, location: { line } };
+    const passed = [{ fullName: 'first' }, { fullName: 'second' }];
+    const allTests = (state?: string) => state === 'passed' ? passed : state === 'failed' ? []
+      : state === 'skipped' ? [skipped] : [...passed, skipped];
+    const row = reportFile({ moduleId: join(process.cwd(), file), children: { allTests }, state: () => 'passed' });
+    expect(JSON.stringify(row).includes('private-')).toBe(false);
+    expect(row).toMatchObject({ total: 3, passed: 2, skipped: 1, skipSites: [] });
+    expect(verifyResults(plan, [{ id: 'unit', exit: 0, complete: true, files: [row] }])).toBe('required-skip');
+  }
+});
+
+it('does not transfer an optional skip to another case, file or duplicate result', () => {
+  const file = unit('source-browser');
+  const result = { file, total: 3, passed: 2, failed: 0, skipped: 1, state: 'passed' };
+  const verify = (changes: object) => {
+    const row = { ...result, ...changes };
+    const plan = selectTests('edit', modified(row.file));
+    return verifyResults(plan, [{ id: 'unit', exit: 0, complete: true, files: [row] }]);
+  };
+  expect(verify({})).toBe('required-skip');
+  expect(verify({ skipSites: [254] })).toBe('required-skip');
+  expect(verify({ skipSites: [263], file: unit('composed-fixture') })).toBe('required-skip');
+  expect(verify({ skipSites: [263, 263], passed: 1, skipped: 2 })).toBe('required-skip');
+  expect(verify({ skipSites: [263], passed: 3, skipped: 0 })).toBe('required-skip');
+  expect(verify({ skipSites: [263], total: 4 })).toBe('incomplete-file');
+  expect(verify({ skipSites: [263] })).toBe('passed');
+  expect(verify({ skipped: 0, passed: 3 })).toBe('passed');
+});
+
 it('requires the whole five-file selection even when both trailing shards pass (#1840)', () => {
   const five = ['review-runs', 'deterministic-review', 'task-authorization', 'model-role-cascade', 'upgrade-rehearsal'].map(service);
   const plan = selectTests('pr', modified(...five));
-  const result = (file: string, passed: number) => ({ file, passed, skipped: 0, failed: 0, state: 'passed' });
+  const result = (file: string, passed: number) => ({ file, total: passed, passed, skipped: 0, failed: 0, state: 'passed' });
   const step = (id: string, files: ReturnType<typeof result>[]) => ({ id, files, exit: 0, complete: true });
   const runs = [
     step('check', []),
