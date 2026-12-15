@@ -69,13 +69,19 @@ export function prGateCandidate({ pr, head, target, base }) {
 // What the runner itself adds around a job's own steps.
 const RUNNER_STEP = /^(?:Set up job|Complete job|Post .+)$/u;
 
+// GitHub's identities are positive integers; a caller may hold one as a number or as its text.
+const IDENTITY = /^[1-9][0-9]*$/u;
+
 /**
- * Whether one attempt of one run completed exactly the manifest: every job once, from this run,
- * attempt and control commit, its own steps in order and successful. While `publishing`, the asking
- * publisher is itself in progress; a later consumer requires it to have completed as well.
+ * Whether one attempt of one run completed exactly the manifest: every job once under its own
+ * identity, from this run, attempt and control commit, its own steps in order, ended and successful.
+ * While `publishing`, the asking publisher is itself in progress; a later consumer requires it to
+ * have completed as well.
  */
 export function occurrenceComplete({ run, jobs, manifest, publishing = false }) {
-  if (!Number.isSafeInteger(run?.run_attempt) || run.run_attempt <= 0 || !Array.isArray(jobs) || jobs.length !== manifest.length) return false;
+  if (!Number.isSafeInteger(run?.run_attempt) || run.run_attempt <= 0 || !Array.isArray(jobs) || jobs.length !== manifest.length ||
+      !IDENTITY.test(String(run.id)) || jobs.some((job) => !IDENTITY.test(String(job.id))) ||
+      new Set(jobs.map((job) => String(job.id))).size !== jobs.length) return false;
   return manifest.every((expected) => {
     const named = jobs.filter((job) => job.name === expected.name);
     if (named.length !== 1) return false;
@@ -85,7 +91,8 @@ export function occurrenceComplete({ run, jobs, manifest, publishing = false }) 
     if (job.status !== 'completed' || job.conclusion !== 'success' || !Array.isArray(job.steps)) return false;
     const required = job.steps.filter((step) => !RUNNER_STEP.test(step.name) && !expected.optional?.includes(step.name));
     return required.map((step) => step.name).join('\n') === expected.steps.join('\n') &&
-      job.steps.every((step) => step.conclusion === 'success' || (step.conclusion === 'skipped' && !required.includes(step)));
+      job.steps.every((step) => step.status === 'completed' &&
+        (step.conclusion === 'success' || (step.conclusion === 'skipped' && !required.includes(step))));
   });
 }
 

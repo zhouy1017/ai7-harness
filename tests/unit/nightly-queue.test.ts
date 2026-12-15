@@ -171,8 +171,9 @@ describe('trusted PR Gate trial status publication without role comments', () =>
         GITHUB_REPOSITORY: 'owner/repo', GITHUB_WORKFLOW_REF: 'owner/repo/.github/workflows/e2e.yml@refs/heads/dev',
         GATE_CONTROL_SHA: control, ROUTE_DECISION: 'run' });
       const trusted = (last) => ['Check out trusted control source', 'Select exact Node', last];
-      const job = (name, conclusion, steps) => ({ run_id: 300, run_attempt: 1, head_sha: control, name, status: 'completed', conclusion,
-        steps: ['Set up job', ...steps, 'Complete job'].map((step) => ({ name: step, conclusion: 'success' })) });
+      let jobId = 3000;
+      const job = (name, conclusion, steps) => ({ id: jobId += 1, run_id: 300, run_attempt: 1, head_sha: control, name, status: 'completed', conclusion,
+        steps: ['Set up job', ...steps, 'Complete job'].map((step) => ({ name: step, status: 'completed', conclusion: 'success' })) });
       const jobs = [job('Route E2E', 'success', trusted('Bind the woken head to its one open pull request')),
         job(${JSON.stringify(J)} + ' · ' + candidate, sample.result, ['Check out exact source', 'Select exact Node',
           'Require the selected immutable checkout', 'Activate repository-pinned pnpm', 'Check supported host and closed inputs',
@@ -229,7 +230,7 @@ describe('reviewed manual full Gate status publication', () => {
       Object.assign(process.env,{GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_RUN_ID:'200',GITHUB_RUN_ATTEMPT:'1',GITHUB_REPOSITORY:'owner/repo',
         GITHUB_REF:'refs/heads/owner/reviewed-control',GITHUB_WORKFLOW_REF:'owner/repo/.github/workflows/e2e-nightly.yml@refs/heads/owner/reviewed-control',FULL_GATE_CONTROL_SHA:control});
       const fullName='J-01 + J-02 + J-08 + J-12 + J-15 + J-03 + J-04 + J-05 + J-06 + J-07 + J-09 + J-10 + J-11 + J-16 + J-13 (Windows Server 2025 x64 CI)';
-      const steps=(...names)=>['Set up job',...names,'Complete job'].map(name=>({name,conclusion:'success'}));
+      const steps=(...names)=>['Set up job',...names,'Complete job'].map(name=>({name,status:'completed',conclusion:'success'}));
       const controlSteps=['Check out dispatched control source','Select exact Node'];
       const fullSteps=['Check out exact source','Select exact Node','Require the selected immutable checkout','Activate repository-pinned pnpm',
         'Check supported host and closed inputs','Restore optional verified Electron download cache','Restore exact declared inputs',
@@ -243,7 +244,7 @@ describe('reviewed manual full Gate status publication', () => {
         }else if(command==='gh'&&args.includes('--paginate')){stdout=JSON.stringify([{jobs:[
           {name:'Resolve exact Full Gate pull request',status:'completed',conclusion:'success',steps:steps(...controlSteps,'Bind the current same-repository head and base')},
           {name:scenario==='wrong-job'?'Unrelated job':fullName,status:'completed',conclusion:['failure','cancelled','skipped'].includes(scenario)?scenario:'success',steps:steps(...fullSteps)},
-          {name:'Publish E2E Functional Gate result',status:'in_progress',conclusion:null}].map(job=>({...job,run_id:200,run_attempt:1,head_sha:control}))}]);
+          {name:'Publish E2E Functional Gate result',status:'in_progress',conclusion:null}].map((job,index)=>({...job,id:2001+index,run_id:200,run_attempt:1,head_sha:control}))}]);
         }else if(command==='gh'&&args[0]==='api'){stdout=JSON.stringify({id:scenario==='wrong-run'?201:200,run_attempt:scenario==='wrong-attempt'?2:1,
           repository:{full_name:'owner/repo'},head_branch:'owner/reviewed-control',head_sha:scenario==='wrong-control'?'e'.repeat(40):control,
           path:'.github/workflows/e2e-nightly.yml',event:'workflow_dispatch',status:'in_progress',conclusion:null,
@@ -282,8 +283,8 @@ describe('the merge helper reads a finished exact-PR Gate under a named control 
       const sample = ${JSON.stringify(sample)};
       const head = 'a'.repeat(40), base = 'b'.repeat(40), prepared = 'c'.repeat(40), control = 'd'.repeat(40), tree = 'f'.repeat(40);
       delete process.env.GITHUB_ACTIONS; delete process.env.GITHUB_RUN_ID;
-      const jobs = FULL_GATE_MANIFEST.map((job) => ({ name: job.name, run_id: 200, run_attempt: 1, head_sha: control, status: 'completed',
-        conclusion: 'success', steps: job.steps.map((name) => ({ name, conclusion: 'success' })) })).slice(0, sample.jobs ?? 3);
+      const jobs = FULL_GATE_MANIFEST.map((job, index) => ({ id: 2001 + index, name: job.name, run_id: 200, run_attempt: 1, head_sha: control, status: 'completed',
+        conclusion: 'success', steps: job.steps.map((name) => ({ name, status: 'completed', conclusion: 'success' })) })).slice(0, sample.jobs ?? 3);
       childProcess.spawnSync = (command, args) => {
         const call = command + ' ' + args.join(' ');
         let stdout = '';

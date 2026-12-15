@@ -85,16 +85,16 @@ describe('explicitly dispatched full Gate over an exact development PR', () => {
     display_title: release.fullGateRunTitle(1290, HEAD, BASE) };
   // Job and step names as GitHub returned them for run 49500667024, the runner's own steps included.
   const steps = (own: readonly string[]) => ['Set up job', ...own, 'Post Select exact Node', 'Post Check out exact source', 'Complete job']
-    .map((name) => ({ name, conclusion: name.startsWith('Save verified') ? 'skipped' : 'success' }));
-  const job = (name: string, own: readonly string[]) => ({ run_id: 200, run_attempt: 1, head_sha: control, name, status: 'completed',
+    .map((name) => ({ name, status: 'completed', conclusion: name.startsWith('Save verified') ? 'skipped' : 'success' }));
+  const job = (id: number | string, name: string, own: readonly string[]) => ({ id, run_id: 200, run_attempt: 1, head_sha: control, name, status: 'completed',
     conclusion: 'success' as string | null, steps: steps(own) });
   const jobs = [
-    job('Resolve exact Full Gate pull request', ['Check out dispatched control source', 'Select exact Node',
+    job(2001, 'Resolve exact Full Gate pull request', ['Check out dispatched control source', 'Select exact Node',
       'Bind the current same-repository head and base']),
-    job(fullName, ['Check out exact source', 'Select exact Node', 'Require the selected immutable checkout', 'Activate repository-pinned pnpm',
+    job(2002, fullName, ['Check out exact source', 'Select exact Node', 'Require the selected immutable checkout', 'Activate repository-pinned pnpm',
       'Check supported host and closed inputs', 'Restore optional verified Electron download cache', 'Restore exact declared inputs',
       'Save verified Electron download for this occurrence', 'Build the production-shaped subject', 'Run every admitted Journey']),
-    { ...job('Publish E2E Functional Gate result', ['Check out dispatched control source', 'Select exact Node',
+    { ...job(2003, 'Publish E2E Functional Gate result', ['Check out dispatched control source', 'Select exact Node',
       'Publish the actual same-run full Journey result for the current candidate']), status: 'in_progress', conclusion: null },
   ] as const;
   const input = { run, jobs, pr: 1290, head: HEAD, base: BASE, currentRun: '200', currentAttempt: '1', controlSha: control };
@@ -154,6 +154,30 @@ describe('explicitly dispatched full Gate over an exact development PR', () => {
       expect(both(change), name).toEqual([name === 'the cutover made', false]);
     }
     expect(both({ jobs: editStep(1, 'Save verified Electron download for this occurrence', 'success') })).toEqual([true, true]);
+  });
+
+  // Constructed contradictions; GitHub has not been seen to return either.
+  it('refuses a job counted twice and a successful step that never ended, while publishing and afterwards', () => {
+    const withJob = <T,>(list: readonly T[], at: number, change: object) => list.map((entry, index) => (index === at ? { ...entry, ...change } : entry));
+    const unended = jobs[1].steps.map((step) => ({ ...step, status: step.name === 'Run every admitted Journey' ? 'queued' : step.status }));
+    const terminal = { run: completed, pr: 1290, candidate: HEAD, head: HEAD, base: BASE, controlSha: control };
+    const read = (change: (list: readonly (typeof completedJobs)[number][]) => unknown) => [
+      release.manualFullGatePassed({ ...input, jobs: change(jobs as unknown as typeof completedJobs) }),
+      release.manualFullGatePassed({ ...terminal, jobs: change(completedJobs) }),
+      release.hostedGatePassed({ ...terminal, jobs: change(completedJobs) })];
+    const refused = [false, false, false];
+    expect(read((list) => list)).toEqual([true, true, true]);
+    expect(read((list) => withJob(list, 0, { id: 2002 })), 'resolver is the Windows job').toEqual(refused);
+    expect(read((list) => withJob(list, 0, { id: '2002' })), 'the same identity written as text').toEqual(refused);
+    expect(read((list) => withJob(list, 1, { id: 2003 })), 'Windows job is the publisher').toEqual(refused);
+    for (const id of [undefined, null, 0, -1, '', 'job']) expect(read((list) => withJob(list, 1, { id })), `identity ${String(id)}`).toEqual(refused);
+    expect(read((list) => withJob(list, 1, { steps: unended }))).toEqual(refused);
+    for (const id of [undefined, 0, '']) {
+      expect(release.manualFullGatePassed({ ...terminal, run: { ...completed, id }, jobs: completedJobs.map((entry) => ({ ...entry, run_id: id })) })).toBe(false);
+    }
+    // Text and number are two spellings of one identity, not two jobs or two runs.
+    expect(read((list) => list.map((entry) => ({ ...entry, id: String(entry.id), run_id: '200' })))).toEqual([true, true, true]);
+    expect(read((list) => list)).toEqual([true, true, true]);
   });
 
   it('reads an unfinished run only for the attempt whose publisher is asking', () => {

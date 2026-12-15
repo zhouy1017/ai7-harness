@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 
 // The automatic PR Gate's trusted decisions, run against a double of the GitHub reads they use. It
 // shows the contract only; the events themselves are proven on `dev` in #1831.
-type Job = { name: string; status: string; conclusion: string | null; run_id: number; run_attempt: number; head_sha: string;
-  steps: { name: string; conclusion: string | null }[] };
+type Job = { id: number | string; name: string; status: string; conclusion: string | null; run_id: number; run_attempt: number; head_sha: string;
+  steps: { name: string; status: string; conclusion: string | null }[] };
 type Run = { id: number; run_attempt: number; run_started_at: string; path: string; event: string; status: string; conclusion: string | null;
   head_branch: string; head_sha: string; display_title: string; repository: { full_name: string }; head_repository: { full_name: string } };
 type Pull = { number: number; draft: boolean; state?: string; mergeable?: boolean | null; head: { sha: string; repo: { full_name: string } | null };
@@ -58,6 +58,8 @@ const JOB_RESULTS: Record<Exclude<Outcome, 'routing'>, [string | null, (string |
   cancelled: ['cancelled', 'failure'], ignored: ['skipped', 'skipped'], unpublished: ['success', 'failure'],
 };
 
+const done = (name: string) => ({ name, status: 'completed', conclusion: 'success' });
+
 /** One occurrence of e2e.yml as the API returns it, in a given state. */
 function occurrence(id: number, outcome: Outcome, { candidate = label(), head = HEAD, control = CONTROL } = {}): Occurrence {
   const finished = !['testing', 'publishing', 'routing'].includes(outcome);
@@ -65,9 +67,10 @@ function occurrence(id: number, outcome: Outcome, { candidate = label(), head = 
   const run: Run = { id, run_attempt: 1, run_started_at: new Date(Date.UTC(2026, 11, 15, 0, id)).toISOString(), path: '.github/workflows/e2e.yml',
     event: 'workflow_run', status: finished ? 'completed' : 'in_progress', conclusion: finished ? (succeeded ? 'success' : 'failure') : null,
     head_branch: 'dev', head_sha: control, display_title: `E2E Functional Gate · ${head}`, repository: { full_name: REPO }, head_repository: { full_name: REPO } };
-  const job = (name: string, steps: readonly string[], conclusion: string | null): Job => ({ name, run_id: id, run_attempt: 1,
+  let jobId = id * 10;
+  const job = (name: string, steps: readonly string[], conclusion: string | null): Job => ({ id: jobId += 1, name, run_id: id, run_attempt: 1,
     head_sha: control, status: conclusion === null ? 'in_progress' : 'completed', conclusion,
-    steps: conclusion === 'skipped' ? [] : ['Set up job', ...steps, 'Post Select exact Node', 'Complete job'].map((step) => ({ name: step, conclusion: 'success' })) });
+    steps: conclusion === 'skipped' ? [] : ['Set up job', ...steps, 'Post Select exact Node', 'Complete job'].map(done) });
   const routing = (conclusion: string | null) => job('Route E2E', [...CONTROL_STEPS, 'Bind the woken head to its one open pull request'], conclusion);
   if (outcome === 'routing') return { run, jobs: [routing(null)] };
   const [tested, published] = JOB_RESULTS[outcome];
@@ -193,7 +196,10 @@ describe('what the trusted publisher writes', () => {
     ['a Journey job bound to another base', withJourneys({ name: `${JOURNEYS} · ${label({ base: MOVED })}` })],
     ['a Journey job of another attempt', withJourneys({ run_attempt: 2 })],
     ['a run on another attempt than the publisher', (value) => ({ run: { ...value.run, run_attempt: 2 }, jobs: value.jobs.map((job) => ({ ...job, run_attempt: 2 })) })],
-    ['a missing build step', withJourneys({ steps: GATE_STEPS.filter((step) => !step.startsWith('Build')).map((name) => ({ name, conclusion: 'success' })) })],
+    ['a missing build step', withJourneys({ steps: GATE_STEPS.filter((step) => !step.startsWith('Build')).map(done) })],
+    ['a Journey step that has not ended', withJourneys({ steps: ['Set up job', ...GATE_STEPS, 'Complete job'].map((name) => ({ ...done(name), ...(name.startsWith('Run the bounded') ? { status: 'queued' } : {}) })) })],
+    ['a Journey job that is the route job again', (value) => ({ ...value, jobs: value.jobs.map((job) => (job.name.startsWith('J-') ? { ...job, id: value.jobs[0]!.id } : job)) })],
+    ['a Journey job that is the asking publisher itself', (value) => ({ ...value, jobs: value.jobs.map((job) => (job.name.startsWith('J-') ? { ...job, id: value.jobs[2]!.id } : job)) })],
     ['another control commit', (value) => ({ ...value, run: { ...value.run, head_sha: MOVED } })],
   ])('writes a failure for %s', (_name, change) => {
     const hub = own(change);
@@ -271,6 +277,8 @@ describe('what a merge accepts from the automatic PR Gate', () => {
       'skipped tests': journeys({ conclusion: 'skipped' }), 'no steps': journeys({ steps: [] }),
       'steps out of order': journeys({ steps: [...terminal.jobs[1]!.steps].reverse() }),
       'the same job name without the candidate': journeys({ name: JOURNEYS }),
+      'one job under two names': journeys({ id: String(terminal.jobs[0]!.id) }), 'a job without an identity': journeys({ id: '' }),
+      'a step that has not ended': journeys({ steps: terminal.jobs[1]!.steps.map((step) => ({ ...step, status: step.name.startsWith('Run the bounded') ? 'queued' : step.status })) }),
     };
     for (const [name, change] of Object.entries(refused)) expect(accepted(change), name).toBe(false);
     expect(accepted()).toBe(true);
