@@ -1714,8 +1714,19 @@ async function runJourney(
     await assertRenderer(
       renderer,
       `(() => {
+        // The editor and the receipt both request a frame. All callbacks pending at the
+        // start of one paint share its timestamp. Work requested by them is for a later paint.
         let frameId = 0;
         globalThis.__ai7HeldCompletionFrames = [];
+        globalThis.__ai7AdvancePaint = () => {
+          const frames = globalThis.__ai7HeldCompletionFrames;
+          const batch = [...frames], now = performance.now();
+          for (const frame of batch) {
+            const at = frames.indexOf(frame);
+            if (at >= 0) frames.splice(at, 1)[0].callback(now);
+          }
+          return batch.length > 0;
+        };
         globalThis.__ai7HeldCompletionOriginalAnimationFrame = globalThis.requestAnimationFrame.bind(globalThis);
         globalThis.__ai7HeldCompletionOriginalCancelAnimationFrame = globalThis.cancelAnimationFrame.bind(globalThis);
         globalThis.requestAnimationFrame = (callback) => {
@@ -1766,7 +1777,7 @@ async function runJourney(
     await duringCompletion(
       'held-before-paint',
       async () => {
-        await waitFor(renderer, `globalThis.__ai7HeldCompletionFrames?.length === 1`, 'completion-awaits-first-paint');
+        await waitFor(renderer, `globalThis.__ai7HeldCompletionFrames?.length > 0`, 'completion-awaits-first-paint');
         await assertRenderer(
           renderer,
           `document.documentElement.dataset.ai7ImportCompletionPainted === undefined && document.documentElement.dataset.ai7ImportCompletionAcknowledged === undefined && Boolean(document.querySelector('[data-screen="editor"] [data-import-commit-id]'))`,
@@ -4524,12 +4535,12 @@ async function main() {
     // frame pair crossed by a hidden interval and must not acknowledge an obsolete screen/commit.
     await assertRenderer(
       renderer,
-      `(() => { const frame = globalThis.__ai7HeldCompletionFrames?.shift(); if (typeof frame?.callback !== 'function') return false; frame.callback(performance.now()); return true; })()`,
+      `globalThis.__ai7AdvancePaint()`,
       'completion-visibility-first-frame',
     );
     await waitFor(
       renderer,
-      `globalThis.__ai7HeldCompletionFrames?.length === 1`,
+      `globalThis.__ai7HeldCompletionFrames?.length > 0 && document.documentElement.dataset.ai7ImportCompletionPainted === undefined`,
       'completion-visibility-second-frame-held',
     );
     await assertRenderer(
@@ -4537,14 +4548,18 @@ async function main() {
       `(async () => {
         const descriptor = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState');
         if (descriptor?.configurable !== true || typeof descriptor.get !== 'function') return false;
-        const pendingFrameId = globalThis.__ai7HeldCompletionFrames?.[0]?.id;
-        if (typeof pendingFrameId !== 'number') return false;
+        const frames = globalThis.__ai7HeldCompletionFrames;
+        const pending = [...frames];
         Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
         document.dispatchEvent(new Event('visibilitychange'));
         await new Promise((resolveWait) => setTimeout(resolveWait, 0));
-        const pendingFrameCancelled = globalThis.__ai7HeldCompletionFrames?.length === 0;
-        globalThis.__ai7CancelledCompletionFrameId = pendingFrameId;
+        const cancelled = pending.filter(frame => !frames.includes(frame));
+        const pendingFrameCancelled = cancelled.length === 1;
+        globalThis.__ai7CancelledCompletionFrameId = cancelled[0]?.id;
         await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+        // Unrelated editor callbacks stay pending. Isolate the fresh pair caused by visibility.
+        const held = new Set(frames);
+        globalThis.__ai7FreshFrames = () => frames.filter(frame => !held.has(frame));
         delete document.visibilityState;
         document.dispatchEvent(new Event('visibilitychange'));
         return pendingFrameCancelled && document.visibilityState === 'visible' &&
@@ -4555,23 +4570,30 @@ async function main() {
     );
     await waitFor(
       renderer,
-      `globalThis.__ai7HeldCompletionFrames?.length === 1 && globalThis.__ai7HeldCompletionFrames[0].id !== globalThis.__ai7CancelledCompletionFrameId && document.documentElement.dataset.ai7ImportCompletionPainted === undefined && document.documentElement.dataset.ai7ImportCompletionAcknowledged === undefined`,
+      `globalThis.__ai7FreshFrames().length === 1 && globalThis.__ai7FreshFrames()[0].id !== globalThis.__ai7CancelledCompletionFrameId && document.documentElement.dataset.ai7ImportCompletionPainted === undefined && document.documentElement.dataset.ai7ImportCompletionAcknowledged === undefined`,
       'completion-visibility-restarts-two-frame-proof',
     );
     await assertRenderer(
       renderer,
-      `(() => { const frame = globalThis.__ai7HeldCompletionFrames?.shift(); if (typeof frame?.callback !== 'function') return false; frame.callback(performance.now()); return true; })()`,
+      `(() => {
+        const [frame] = globalThis.__ai7FreshFrames();
+        if (typeof frame?.callback !== 'function') return false;
+        const frames = globalThis.__ai7HeldCompletionFrames;
+        frames.splice(frames.indexOf(frame), 1);
+        frame.callback(performance.now());
+        return true;
+      })()`,
       'completion-presentation-retry-first-frame',
     );
     await waitFor(
       renderer,
-      `globalThis.__ai7HeldCompletionFrames?.length === 1`,
+      `globalThis.__ai7FreshFrames().length === 1 && document.documentElement.dataset.ai7ImportCompletionPainted === undefined`,
       'completion-presentation-retry-second-frame-held',
     );
     await assertRenderer(
       renderer,
       `(async () => {
-        const frames = globalThis.__ai7HeldCompletionFrames;
+        const frames = globalThis.__ai7FreshFrames();
         const screen = document.querySelector('#screen');
         const commit = screen?.querySelector('[data-import-commit-id]');
         const commitId = commit?.dataset.importCommitId;
@@ -4582,7 +4604,7 @@ async function main() {
         commit.dataset.importCommitId = commitId;
         await new Promise((resolveWait) => setTimeout(resolveWait, 0));
         const valid = screen.dataset.screen === 'editor' && commit.dataset.importCommitId === commitId &&
-          frames.length === 0 && document.documentElement.dataset.ai7ImportCompletionPainted === undefined &&
+          globalThis.__ai7FreshFrames().length === 0 && document.documentElement.dataset.ai7ImportCompletionPainted === undefined &&
           document.documentElement.dataset.ai7ImportCompletionAcknowledged === undefined;
         if (globalThis.__ai7HeldCompletionOriginalAnimationFrame) {
           globalThis.requestAnimationFrame = globalThis.__ai7HeldCompletionOriginalAnimationFrame;
@@ -4592,6 +4614,8 @@ async function main() {
         }
         delete globalThis.__ai7HeldCompletionOriginalAnimationFrame;
         delete globalThis.__ai7HeldCompletionOriginalCancelAnimationFrame;
+        delete globalThis.__ai7AdvancePaint;
+        delete globalThis.__ai7FreshFrames;
         delete globalThis.__ai7CancelledCompletionFrameId;
         delete globalThis.__ai7HeldCompletionFrames;
         return valid;

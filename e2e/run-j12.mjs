@@ -1,4 +1,4 @@
-import { IMPORT_LANDING, importHistory } from './short-navigation.mjs';
+import { IMPORT_LANDING, SAME_START, importHistory } from './short-navigation.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { reviewPreferenceLifecycle, inWindowPress } from './review-preferences.mjs';
 import { chooseDispatch, pointerClick, EFFORT_WORDS, EFFORT_UNKNOWN_SENTENCE } from './dispatch-chooser.mjs';
@@ -1728,9 +1728,8 @@ async function main() {
     primary = await findRenderer(manager, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(bookA)}]')`, 'book-a-reused');
     await waitFor(primary, `document.hasFocus() && document.visibilityState==='visible'`, 'book-a-reused-focused');
     await waitFor(primary, `document.querySelector('[data-screen="editor"] [data-testid="manuscript-editor"]')`, 'book-a-entered-manuscript');
-    // Nothing has been remembered for 甲 yet, so the one transient notice says the manuscript opened at
-    // its start instead of claiming a return. It floats rather than taking a row from the manuscript,
-    // and both readings are taken in one pass because the notice is on its way out while they are read.
+    // The import already opened 甲 at its first paragraph. Leaving for its history saved that
+    // position, so a second visit must report a return to the very same book, block and place.
     await assertRenderer(primary, `document.querySelector('[data-toast]') !== null`, 'entry-toast-exists');
     await assertRenderer(primary, `document.querySelector('[data-toast]')?.hidden === false`, 'entry-toast-visible');
     await assertRenderer(primary, `getComputedStyle(document.querySelector('[data-toast]')).position === 'fixed'`, 'entry-toast-fixed');
@@ -1738,9 +1737,9 @@ async function main() {
       const toast=document.querySelector('[data-toast]');
       const notice=toast?.querySelector('span');
       return toast instanceof HTMLElement && !toast.hidden && notice instanceof HTMLElement &&
-        notice.textContent==='从稿件开头打开；这本图书还没有记录上次位置。' &&
-        getComputedStyle(toast).position==='fixed';
-    })()`, 'entry-notice-without-remembered-position');
+        notice.textContent==='回到上次位置。' && getComputedStyle(toast).position==='fixed';
+    })()`, 'entry-notice-after-import');
+    await waitFor(primary, SAME_START, 'entry-after-import-same-start');
     // It goes without any editor action (V2-UX-COPY-015).
     await waitFor(primary, `document.querySelector('[data-toast]')?.hidden === true`, 'entry-notice-self-dismissed');
     // Wave 23 #1286: entering the global destination closes the book-only drawer and releases its column.
@@ -2175,6 +2174,8 @@ async function main() {
     const bookBRendererForPreflight = await findRenderer(manager, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(bookB)}]')`, 'preflight-b-window');
     await sidebarNavigate(bookBRendererForPreflight, SIDEBAR.section('overview'), 'preflight-b-to-overview');
     await waitFor(bookBRendererForPreflight, `document.querySelector('.book-overview[data-book-id=${JSON.stringify(bookB)}]')`, 'preflight-b-overview');
+    await primary.send('Page.bringToFront');
+    await waitFor(primary, `document.hasFocus() && document.visibilityState==='visible'`, 'preflight-focus-a');
     await click(primary, '返回当前图书', 'preflight-return-a');
     await waitFor(primary, `document.querySelector('.book-overview[data-book-id=${JSON.stringify(bookA)}]')`, 'preflight-a-returned');
     await sidebarNavigate(primary, SIDEBAR.destination('library'), 'preflight-release-a');
@@ -2534,7 +2535,7 @@ async function main() {
     requireJourney((await readdir(diagnosticsBundle)).sort().join(',') === 'README.txt,crashes,summary.json', 'diagnostics-allowed-files');
     const diagnosticsSummary = JSON.parse(await readFile(resolve(diagnosticsBundle, 'summary.json'), 'utf8'));
     // 数据版本 and 数据库修订 named apart (Issue #967): the Data Version is 2, the schema revision the store's own.
-    requireJourney(diagnosticsSummary.appVersion === packageVersion && diagnosticsSummary.dataVersion === 2 && diagnosticsSummary.schemaRevision === CREDENTIAL_CLEANUP_SCHEMA_VERSION && diagnosticsSummary.protocol === 207 &&
+    requireJourney(diagnosticsSummary.appVersion === packageVersion && diagnosticsSummary.dataVersion === 2 && diagnosticsSummary.schemaRevision === CREDENTIAL_CLEANUP_SCHEMA_VERSION && diagnosticsSummary.protocol === 209 &&
       diagnosticsSummary.policySetVersion === 'no-policy-lock' && diagnosticsSummary.logs === '无日志文件', 'diagnostics-summary');
     requireJourney((await readFile(resolve(diagnosticsBundle, 'README.txt'), 'utf8')).includes('不含数据库、书稿'), 'diagnostics-exclusions');
     await click(primary, '查看诊断位置', 'diagnostics-reveal');

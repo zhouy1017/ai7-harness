@@ -1284,14 +1284,21 @@ async function main() {
     await clickSelector(observer, `button[data-book-id=${JSON.stringify(bookB)}]`, 'second-window-return-b');
     await waitFor(renderer, `document.hasFocus() && window.ai7.getBookWorkbenchRoute().then((route)=>route?.bookId===${JSON.stringify(bookB)})`, 'main-window-focused', 30_000);
     await waitFor(observer, `!document.hasFocus()`, 'observer-not-focused', 10_000);
+    // The chooser has proved reuse and the focus transfer. Visit each window in turn
+    // for its sidebar press, leaving the observer in the background for the polling check.
+    await observer.send('Page.bringToFront');
+    await waitFor(observer, `document.hasFocus() && document.visibilityState==='visible'`, 'second-window-observer-active');
     await openAttention(observer, 'second-window-observer-attention');
+    await renderer.send('Page.bringToFront');
+    await waitFor(renderer, `document.hasFocus() && document.visibilityState==='visible'`, 'second-window-main-active');
+    await waitFor(observer, `!document.hasFocus()`, 'second-window-observer-background');
     await openAttention(renderer, 'second-window-main-attention');
 
     at('concurrent-attention-in-both-windows');
     const bothQueued = await sameAttentionInBothWindows(renderer, observer, 'both-windows-queued-attention');
     requireJourney(JSON.stringify(bothQueued) === JSON.stringify(concurrentService) && new Set([runA, runB, runC]).size === 3,
       'both-windows-separate-runs-same-queue');
-    // The main window still holds the focus the chooser gave it; subsequent background changes must leave it there.
+    // Subsequent background changes must leave the main window focused.
     await assertRenderer(renderer, `document.hasFocus()`, 'main-window-still-focused');
     let multiWindowAddedMs = performance.now() - secondWindowStarted;
 

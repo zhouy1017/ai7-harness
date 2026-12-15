@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
-import { ADMITTED_JOURNEYS, collectJ02ViewportDisclosures, isAdmittedDisclosure } from '../../e2e/controller.mjs';
+import { ADMITTED_JOURNEYS, collectJ02ViewportDisclosures, isAdmittedDisclosure, isAdmittedLocation } from '../../e2e/controller.mjs';
 import { acceptsShort } from '../../e2e/short-controller.mjs';
 
 const control = resolve(import.meta.dirname, '../..');
@@ -20,6 +20,19 @@ export function acceptsFull({ status, signal, error, lines }) {
     actual.push(line.replace(/(\/pass)\/\d{1,7}s$/u, '$1'));
   }
   return actual.length === expected.length && actual.every((line, i) => line === 'LOCAL_COMPLETION/' + expected[i]);
+}
+
+// Diagnostics only. Use the control's finite stage table and never print the child's output.
+export function fullFailureStage(lines, stderr) {
+  const failures = (stderr ?? '').split(/\r?\n/u).filter(line => line.endsWith('/journey-failure'));
+  if (failures.length !== 1) return null;
+  const match = /^LOCAL_COMPLETION\/(J-\d{2})\/fail\/([a-z0-9-]+)\/journey-failure$/u.exec(failures[0]);
+  if (!match) return null;
+  const [, journey, stage] = match;
+  if (!ADMITTED_JOURNEYS.includes(journey) || !isAdmittedLocation(journey, stage) ||
+      !lines.includes('LOCAL_COMPLETION/' + journey + '/start') ||
+      lines.some(line => line.startsWith('LOCAL_COMPLETION/' + journey + '/pass'))) return null;
+  return journey + '/' + stage;
 }
 
 // Compare the actual scripts with the reviewed Git objects before using the full orchestrator.
@@ -48,7 +61,12 @@ export function desktop(args, cwd = process.cwd()) {
   });
   const lines = (result.stdout ?? '').trimEnd().split(/\r?\n/u);
   const outcome = { status: result.status, signal: result.signal, error: result.error, lines };
-  return full ? clean() && acceptsFull(outcome) : acceptsShort(layer, size, outcome);
+  const passed = full ? clean() && acceptsFull(outcome) : acceptsShort(layer, size, outcome);
+  if (full && !passed && import.meta.main) {
+    const stage = fullFailureStage(lines, result.stderr);
+    if (stage) console.error('DESKTOP/failed-at/' + stage);
+  }
+  return passed;
 }
 
 if (import.meta.main) {
