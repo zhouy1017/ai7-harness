@@ -11,6 +11,7 @@ import { ORDINARY_VIEWPORTS, atBothSizes, buttonRowsAtOneEdge, setDeveloperMode,
 import { launchTaskFromBar, chooseLaunchOption, openLaunchOptions } from './launch-task-bar.mjs';
 import { planViewExpression, statusCardExpression } from './task-status-card.mjs';
 import { launchReviewFromSheet, pressReviewControl } from './launch-review-sheet.mjs';
+import { annotationCard, applicableTypo, sampleFinding, secondOccurrence } from './review-quotation.mjs';
 import { commentsModelFilter } from './comments-pane.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
@@ -3130,12 +3131,15 @@ async function main() {
       reviewed.run.findings.filter((finding) => finding.categoryId !== 'plot-consistency').every((finding) => finding.markId !== null && finding.status === 'pending') &&
       reviewed.run.findings.filter((finding) => finding.categoryId === 'typos-and-usage').every((finding) => finding.output === 'change-suggestion' && finding.replacement !== null || finding.output === 'annotation' && finding.replacement === null),
     'review-run-settled', { state: reviewed?.run?.state, categories: reviewedCategories.map((category) => [category.categoryId, category.state, category.findingsCount, category.excludedCount]) });
-    // H3: the retry still closes the unit; unknown severity and an unmatched quotation become a disclosed annotation.
-    requireJourney(reviewed.run.excluded.length === 0 &&
-      reviewed.run.findings.some((entry) => entry.quote === '合成的无效发现' && entry.output === 'annotation' && entry.replacement === null && entry.note.includes('引文未逐字匹配')) &&
-      reviewed.run.findings.some((entry) => entry.categoryId === 'typos-and-usage' && entry.blockPosition !== null && entry.blockPosition <= SAMPLE1_UNIT_RANGES[0][1]),
+    // The retry keeps the unmatched sibling as paragraph context and the valid
+    // suggestion in the same unit. The model's invented words are never a quote.
+    const contextOnly = sampleFinding(reviewed.run.findings, 'typos-and-usage', 1, 'context');
+    const typosFinding = sampleFinding(reviewed.run.findings, 'typos-and-usage', 10, 'verbatim');
+    requireJourney(reviewed.run.excluded.length === 0 && contextOnly && !JSON.stringify(reviewed.run.findings).includes('合成的无效发现') &&
+      applicableTypo(typosFinding) && typosFinding.blockPosition <= SAMPLE1_UNIT_RANGES[0][1],
     'review-v2-rejected-sibling');
     await assertRenderer(renderer, `document.querySelector('details.review-excluded')===null && document.querySelectorAll('article.review-finding').length>0`, 'review-v2-visible-excluded');
+    await assertRenderer(renderer, annotationCard(contextOnly), 'review-v2-context-only');
     await assertRenderer(renderer, `document.querySelectorAll('ol.review-progress > li[data-category-state="settled"]').length===3 && Array.from(document.querySelectorAll('section.review-group[data-review-category]')).filter(group=>group.querySelector('article.review-finding')).length>=2`, 'review-groups');
     // The drawer beside ②B read the plan again as the Run moved; it now states the Run's end.
     const settledReviewDrawer = await drawerShowing(renderer, preparedReview.reviewRunId, 'settled', 'review-drawer-settled');
@@ -3270,40 +3274,59 @@ async function main() {
     at('review-marks-on-manuscript');
     // A finding of 审阅 is the mark on the manuscript: 回到原文 opens the text at it with its card, which
     // names the category that produced it (MARK-008, MARK-010).
-    const typosFinding = reviewed.run.findings.find((finding) => finding.categoryId === 'typos-and-usage' && finding.markId !== null);
-    requireJourney(typosFinding !== undefined, 'review-typos-finding-marked');
+    const typoCard = `[data-mark-card="${typosFinding.markId}"]`;
+    await assertRenderer(renderer, `document.querySelectorAll('article.review-finding[data-finding-id="${typosFinding.findingId}"][data-mark-id="${typosFinding.markId}"] [data-review-action="accept-apply"]:enabled').length===1`, 'review-typos-finding-marked');
     // development-ci v1 admits no preference excerpt: the governed rule above was pinned by no category, and neither lineage nor a
     // chip may imply it was sent.
     requireJourney(reviewed.run.influence.length === 0 && reviewed.run.findings.every((finding) => (finding.referencedRuleVersions?.length ?? 0) === 0),
       'review-no-preference-references-under-ci', reviewed.run.influence);
     await assertRenderer(renderer, `document.querySelectorAll('article.review-finding [data-referenced-rules]').length===0`, 'review-no-referenced-rules-chip-under-ci');
     await reviewAction(renderer, `article.review-finding[data-finding-id="${typosFinding.findingId}"] [data-review-action="go-to-text"]`, 'review-go-to-text');
-    await waitFor(renderer, `document.querySelector('[data-testid="manuscript-editor"] [data-mark-id="${typosFinding.markId}"]')?.dataset.markSource==='ai7' && document.querySelector('[data-mark-card] [data-mark-source]')?.textContent.startsWith('AI7 本地检查 · ') && document.querySelector('[data-mark-card] [data-mark-source]')?.textContent.includes('审阅「错别字与规范用语」')`, 'review-mark-and-card', 30_000);
-    await assertRenderer(renderer, `(() => {const reject=document.querySelector('[data-mark-card] [data-mark-action="reject"]');if(!(reject instanceof HTMLButtonElement)||reject.disabled)return false;reject.click();return true;})()`, 'review-learning-reject');
-    await waitFor(renderer, `document.querySelector('[data-mark-card] [data-learning-reason-ask]') !== null`, 'review-learning-ask');
-    await assertRenderer(renderer, `(() => {const ask=document.querySelector('[data-learning-reason-ask]');return ask.querySelectorAll('input[type="radio"]').length===3&&ask.querySelectorAll('input:checked').length===0&&ask.querySelector('textarea')?.value===''&&ask.querySelector('[data-learning-ask-answer]')?.disabled===true&&document.querySelector('[data-mark-action="withdraw"]')?.disabled===false;})()`, 'review-learning-ask-unselected-nonblocking');
-    await assertRenderer(renderer, `(() => {document.querySelector('[data-learning-ask-dismiss]').click();return !document.querySelector('[data-learning-reason-ask]');})()`, 'review-learning-ask-dismiss');
+    await waitFor(renderer, `document.querySelector('[data-testid="manuscript-editor"] [data-mark-id="${typosFinding.markId}"]')?.dataset.markSource==='ai7' && document.querySelector('${typoCard} [data-mark-source]')?.textContent.startsWith('AI7 本地检查 · ') && document.querySelector('${typoCard} [data-mark-source]')?.textContent.includes('审阅「错别字与规范用语」')`, 'review-mark-and-card', 30_000);
+    await assertRenderer(renderer, `(() => {
+      const buttons=document.querySelectorAll('${typoCard} [data-mark-action="reject"]');
+      if(buttons.length!==1 || !(buttons[0] instanceof HTMLButtonElement) || buttons[0].disabled)return false;
+      buttons[0].click();return true;
+    })()`, 'review-learning-reject');
+    await waitFor(renderer, `document.querySelector('${typoCard} [data-learning-reason-ask]') !== null`, 'review-learning-ask');
+    await assertRenderer(renderer, `(() => {const ask=document.querySelector('${typoCard} [data-learning-reason-ask]');return ask.querySelectorAll('input[type="radio"]').length===3&&ask.querySelectorAll('input:checked').length===0&&ask.querySelector('textarea')?.value===''&&ask.querySelector('[data-learning-ask-answer]')?.disabled===true&&document.querySelector('${typoCard} [data-mark-action="withdraw"]')?.disabled===false;})()`, 'review-learning-ask-unselected-nonblocking');
+    await assertRenderer(renderer, `(() => {document.querySelector('${typoCard} [data-learning-ask-dismiss]').click();return !document.querySelector('[data-learning-reason-ask]');})()`, 'review-learning-ask-dismiss');
     await openReviewDestination(renderer, 'review-destination-again');
     await waitFor(renderer, `document.querySelector('.review-workspace-card')?.dataset.reviewState==='settled'`, 'review-destination-again-settled');
 
     at('review-batch-apply');
-    // 错别字与规范用语 in one confirmation: the strip states the exact write scope before 确认应用, and one
-    // Effect writes every listed suggestion (V2-UX-REV-006, PDEC-012, EAPP-003).
+    // The one rejection leaves five exact proposals. The two context notes and
+    // the unpinned repeat are annotations, outside the batch and its skipped count.
     const beforeBatch = await renderer.evaluate(`window.ai7.inspectReviewWorkspace()`);
-    const pendingSuggestions = beforeBatch.run.findings.filter((finding) => finding.categoryId === 'typos-and-usage' && finding.output === 'change-suggestion' && finding.status === 'pending');
-    const guessed = pendingSuggestions.filter((finding) => finding.note.replace(/^【未联网核查】/u, '').startsWith('【锚点不唯一】'));
-    const batchable = pendingSuggestions.filter((finding) => !finding.note.replace(/^【未联网核查】/u, '').startsWith('【锚点不唯一】') && finding.markStatus === 'open' && finding.anchorState === 'exact');
-    const batchExcluded = pendingSuggestions.length - batchable.length;
-    requireJourney(batchable.length > 1 && guessed.some((finding) => finding.quote === '古怪' && finding.replacement === '奇异') && batchable.some((finding) => finding.quote === '古怪' && finding.replacement === '奇怪'), 'review-batch-candidates', { count: batchable.length, excluded: batchExcluded });
-    const pinnedRepeated = batchable.find((finding) => finding.quote === '古怪' && finding.replacement === '奇怪');
-    const guessedRepeated = guessed.find((finding) => finding.quote === '古怪' && finding.replacement === '奇异');
+    const typos = beforeBatch.run.findings.filter(f => f.categoryId === 'typos-and-usage');
+    const rejected = typos.filter(f => f.findingId === typosFinding.findingId);
+    requireJourney(rejected.length === 1 && rejected[0].markId === typosFinding.markId &&
+      rejected[0].status === 'handled' && rejected[0].markStatus === 'resolved', 'review-learning-rejection-recorded');
+    const batchable = typos.filter(applicableTypo);
+    const pinnedRepeated = sampleFinding(typos, 'typos-and-usage', 42, 'verbatim');
+    const guessedRepeated = sampleFinding(typos, 'typos-and-usage', 42, 'candidates');
+    requireJourney(!beforeBatch.run.findingsTruncated && beforeBatch.run.reviewRunId === reviewed.run.reviewRunId &&
+      typos.length === 9 && typos.filter(f => f.status === 'pending' && f.output === 'change-suggestion').length === batchable.length &&
+      batchable.map(f => f.blockPosition).sort((a, b) => a - b).join() === '15,21,42,56,64' &&
+      new Set(batchable.map(f => f.markId)).size === batchable.length && new Set(typos.map(f => f.findingId)).size === typos.length &&
+      sampleFinding(typos, 'typos-and-usage', 1, 'context')?.findingId === contextOnly.findingId &&
+      sampleFinding(typos, 'typos-and-usage', 42, 'context') && pinnedRepeated && guessedRepeated,
+    'review-batch-candidates', { count: batchable.length });
     const repeatedBlockBefore = await renderer.evaluate(`(async()=>{const page=await window.ai7.getManuscriptWindowAt({manuscriptId:${JSON.stringify(beforeBatch.manuscript.manuscriptId)},branchId:${JSON.stringify(beforeBatch.manuscript.branchId)},target:{kind:'block',blockId:${JSON.stringify(pinnedRepeated.blockId)}}});return page.blocks.find(block=>block.blockId===${JSON.stringify(pinnedRepeated.blockId)}).text;})()`);
+    const expectedRepeated = secondOccurrence(repeatedBlockBefore, pinnedRepeated, guessedRepeated);
+    requireJourney(expectedRepeated !== null, 'review-repeat-exact-range');
     try {
       for (const [width, height, viewport] of [[1280, 800, 'wide'], [1008, 681, 'gate']]) {
         at(`review-guessed-position-tag-${viewport}`);
         await renderer.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+        await assertRenderer(renderer, annotationCard(guessedRepeated), 'review-candidates-without-apply');
         await reviewAction(renderer, `article.review-finding[data-finding-id="${guessedRepeated.findingId}"] [data-review-action="go-to-text"]`, 'review-guessed-go-to-text');
-        await waitFor(renderer, `Array.from(document.querySelectorAll('[data-mark-card="${guessedRepeated.markId}"] .editorial-mark-note-tag')).some(tag=>tag.textContent==='位置待确认')`, 'review-guessed-position-tag');
+        await waitFor(renderer, `(() => {
+          const cards = document.querySelectorAll('[data-mark-card="${guessedRepeated.markId}"]');
+          return cards.length === 1 && [...cards[0].querySelectorAll('.editorial-mark-note-tag')].some(tag=>tag.textContent==='位置待确认') &&
+            cards[0].querySelector('[data-mark-body="annotation"]')?.textContent.includes('改为「奇异」；选定位置前不能直接应用') &&
+            !cards[0].querySelector('[data-mark-action="accept-and-apply"], [data-mark-action="accept-with-edit"]');
+        })()`, 'review-guessed-position-tag');
         await openReviewDestination(renderer, 'review-guessed-back-to-review');
         await waitFor(renderer, `document.querySelector('.review-workspace-card')?.dataset.reviewState==='settled'`, 'review-guessed-return-settled');
       }
@@ -3312,23 +3335,25 @@ async function main() {
     // 接受并应用全部 applies in one step (Issue #1410 item 5): the result names the count and offers 撤销本批应用.
     await reviewAction(renderer, 'section.review-group[data-review-category="typos-and-usage"] [data-review-action="batch-prepare"]', 'review-batch-prepare');
     await waitFor(renderer, `(() => { const ids=${JSON.stringify(batchable.map((finding) => finding.findingId))}; return ids.every((id)=>document.querySelector('article.review-finding[data-finding-id="'+id+'"]')?.dataset.status==='handled'); })()`, 'review-batch-handled', 60_000);
-    await assertRenderer(renderer, `(() => { const strip=document.querySelector('section.review-batch-applied[data-review-category="typos-and-usage"]'); return strip?.dataset.reviewBatchState==='applied' && (strip.querySelector('.review-batch-scope')?.textContent??'').startsWith('已把 ${batchable.length} 条修改建议写入稿件。') && strip.textContent.includes('另有 ${batchExcluded} 条需要逐条确认') && strip.querySelector('[data-review-action="batch-undo"]')?.textContent==='撤销本批应用' && document.querySelector('[data-review-action="batch-confirm"]')===null; })()`, 'review-batch-applied-with-undo');
+    await assertRenderer(renderer, `(() => { const strip=document.querySelector('section.review-batch-applied[data-review-category="typos-and-usage"]'); return strip?.dataset.reviewBatchState==='applied' && strip.querySelector('.review-batch-scope')?.textContent==='已把 ${batchable.length} 条修改建议写入稿件。' && strip.querySelector('[data-review-action="batch-undo"]:enabled')?.textContent==='撤销本批应用' && document.querySelector('[data-review-action="batch-confirm"]')===null; })()`, 'review-batch-applied-with-undo');
     const afterBatch = await renderer.evaluate(`window.ai7.inspectReviewWorkspace()`);
     requireJourney(afterBatch?.manuscript?.journalSequence === beforeBatch.manuscript.journalSequence + 1 &&
       batchable.every((finding) => afterBatch.run.findings.find((after) => after.findingId === finding.findingId)?.markStatus === 'applied'),
     'review-batch-one-effect', { before: beforeBatch.manuscript.journalSequence, after: afterBatch?.manuscript?.journalSequence });
-    requireJourney(beforeBatch.run.findings.filter((finding) => finding.output === 'annotation' || finding.note.replace(/^【未联网核查】/u, '').startsWith('【锚点不唯一】')).every((finding) =>
-      afterBatch.run.findings.find((after) => after.findingId === finding.findingId)?.markStatus !== 'applied'), 'review-batch-preserves-annotations');
+    requireJourney(beforeBatch.run.findings.filter(f => !batchable.includes(f)).every(f => {
+      const matches = afterBatch.run.findings.filter(after => after.findingId === f.findingId);
+      return matches.length === 1 && matches[0].markId === f.markId && matches[0].markStatus === f.markStatus &&
+        matches[0].markStatus !== 'applied' && matches[0].status === f.status;
+    }), 'review-batch-preserves-annotations');
 
     at('review-repeated-occurrence-result');
     const repeatedBlockAfter = await renderer.evaluate(`(async()=>{const page=await window.ai7.getManuscriptWindowAt({manuscriptId:${JSON.stringify(afterBatch.manuscript.manuscriptId)},branchId:${JSON.stringify(afterBatch.manuscript.branchId)},target:{kind:'block',blockId:${JSON.stringify(pinnedRepeated.blockId)}}});return page.blocks.find(block=>block.blockId===${JSON.stringify(pinnedRepeated.blockId)}).text;})()`);
-    const secondRepeated = repeatedBlockBefore.indexOf('古怪', repeatedBlockBefore.indexOf('古怪') + 2);
-    requireJourney(secondRepeated >= 0 && repeatedBlockAfter === repeatedBlockBefore.slice(0, secondRepeated) + '奇怪' + repeatedBlockBefore.slice(secondRepeated + 2), 'review-batch-second-occurrence-only');
+    requireJourney(repeatedBlockAfter === expectedRepeated, 'review-batch-second-occurrence-only');
 
     at('review-ignore-with-reason');
     // 忽略并说明 needs a reason, recorded as a Quality Signal, and the finding reads 已忽略 (V2-UX-REV-004).
-    const ignorable = afterBatch.run.findings.find((finding) => finding.categoryId === 'style-and-format' && finding.status === 'pending');
-    requireJourney(ignorable !== undefined, 'review-ignorable');
+    const ignorable = sampleFinding(afterBatch.run.findings, 'style-and-format', 2, 'verbatim');
+    requireJourney(ignorable?.output === 'annotation' && ignorable.replacement === null, 'review-ignorable');
     const ignoreReason = '体例由编辑部统一处理，这一处保留作者原样。';
     await pointerClick(renderer, waitFor, `article.review-finding[data-finding-id="${ignorable.findingId}"] .review-card-more > summary`, 'review-ignore-more');
     await pointerClick(renderer, waitFor, `article.review-finding[data-finding-id="${ignorable.findingId}"] [data-review-action="ignore"]`, 'review-ignore');

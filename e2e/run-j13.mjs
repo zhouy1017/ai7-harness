@@ -4,6 +4,7 @@ import { exerciseSkillUse } from './j13-skill-use.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { pointerClick } from './dispatch-chooser.mjs';
 import { launchReviewFromSheet } from './launch-review-sheet.mjs';
+import { annotationCard, sampleFinding } from './review-quotation.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -1796,12 +1797,18 @@ async function main() {
     at('capture-source-set');
     // 将以上工序保存为可复用工序: the source set — both categories, each kept — the classification it recommends and why, what
     // extraction keeps and what it never saves. Removing a step changes what it keeps; nothing can be added or reordered.
-    // #1311/H3 retains unmatched v2 quotes as disclosed whole-block annotations. The unchanged authored fixture must
-    // exercise that salvage behavior here; expecting the former quote-not-found exclusion would discard the usable finding.
-    const salvaged = sourceRun.findings.find((finding) => finding.output === 'annotation' && finding.note.includes('引文未逐字匹配'));
-    requireJourney(sourceRun.excludedTotal === 0 && salvaged !== undefined && salvaged.markId !== null && salvaged.replacement === null, 'capture-v2-salvaged-projection');
+    // Both authored categories keep their unmatched finding as paragraph context.
+    // The literary paragraph also has a distinct verbatim change suggestion.
+    const styleContext = sampleFinding(sourceRun.findings, 'style-and-format', 76, 'context');
+    const literaryContext = sampleFinding(sourceRun.findings, 'literary-expression', 72, 'context');
+    const literaryChange = sampleFinding(sourceRun.findings, 'literary-expression', 72, 'verbatim');
+    requireJourney(sourceRun.excludedTotal === 0 && styleContext && literaryContext &&
+      literaryChange?.output === 'change-suggestion' && literaryChange.quote && literaryChange.replacement !== null &&
+      literaryChange.blockId === literaryContext.blockId && literaryChange.markId !== literaryContext.markId,
+    'capture-v2-salvaged-projection');
     await assertRenderer(renderer, `document.querySelector('details.review-excluded')===null && document.querySelectorAll('article.review-finding').length>0`, 'capture-v2-visible-salvaged');
-    await assertRenderer(renderer, `(() => { const finding=document.querySelector('article[data-finding-id="${salvaged.findingId}"]'); return finding instanceof HTMLElement && finding.textContent.includes('引文未逐字匹配'); })()`, 'capture-v2-visible-salvage');
+    await assertRenderer(renderer, annotationCard(styleContext), 'capture-v2-visible-salvage');
+    await assertRenderer(renderer, annotationCard(literaryContext), 'capture-literary-context-only');
     await clickSelector(renderer, 'section.review-report [data-review-action="capture"]', 'capture-open');
     const captureSheet = await readCapture(renderer, (read) => read.steps.length === 2 && read.focused, 'capture-sheet');
     requireJourney(JSON.stringify(captureSheet.steps.map(([id, eligible, checked]) => [id, eligible, checked])) === JSON.stringify([['style-and-format', 'true', true], ['literary-expression', 'true', true]]) &&

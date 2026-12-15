@@ -750,15 +750,11 @@ async function main() {
     await waitFor(renderer, `(() => { const area=document.querySelector(${JSON.stringify(`${cardSelector} .guideline-versions`)}); return area?.querySelector('[data-guideline-version-row="8"]') && area.querySelectorAll('.guideline-version-list li').length===5 && document.activeElement===area.querySelector('summary'); })()`, 'knowledge-versions-latest-focus');
 
     at('knowledge-procedures');
-    // 工序与规则 (Issue #427, S79d; since Issue #1081, F-26a, the pre-installed procedure library): the nine review categories'
-    // 工序 and baseline analysis by what each does, and since Issue #1164 确定性检查 at version 3 (local-text-check@3) as the
-    // eleventh, plus factual claim stages, four editorial procedures (#1170) and, seventeenth and last, the composite 全文审校 v1 (#1173),
-    // each 已启用 drawn solid with its version and its stages in order — none used
-    // in this Journey — the review-only predecessor named above 可复用工序, and the 方案
-    // in the house's words, 本社方案 v2, installed and enabled for the one Book that enabled it. Both layers (LAYER-008): the
-    // words carry no identifier, and 查看技术详情, closed, holds the carrier's and the 权限侧车's identities and each 工序's id.
+    // 工序与规则: the original catalog through 全文审校 v1 (#1173), followed by
+    // 按章通读与跨章核对 and 全面审阅 (#1884). All are enabled and unused here.
+    const installedCount = 19;
     await click(renderer, '工序与规则', 'knowledge-procedures-tab');
-    await waitFor(renderer, `document.querySelector('.knowledge-base')?.dataset.knowledgeTab==='rules' && document.querySelector('.knowledge-procedures')?.dataset.procedureCount==='17' && document.querySelectorAll('.knowledge-procedure-list > li').length===17 && document.querySelector('[data-procedure-field=template]')`, 'knowledge-procedures-painted');
+    await waitFor(renderer, `document.querySelector('.knowledge-base')?.dataset.knowledgeTab==='rules' && document.querySelector('.knowledge-procedures')?.dataset.procedureCount==='${installedCount}' && document.querySelectorAll('.knowledge-procedure-list > li').length===${installedCount} && document.querySelector('[data-procedure-field=template]')`, 'knowledge-procedures-painted');
     const procedures = await renderer.evaluate(`(() => {
       const section = document.querySelector('.knowledge-procedures');
       const details = section?.querySelector(':scope > details.technical-details') ?? null;
@@ -778,7 +774,42 @@ async function main() {
       };
     })()`);
     const library = await renderer.evaluate(`({ stages: Array.from(document.querySelectorAll('.procedure-stages'), (node) => node.textContent), catalogs: document.querySelectorAll('.knowledge-procedure-list').length, baseline: document.querySelector('[data-procedure-id="ai7-procedure/baseline-analysis"]')?.textContent })`);
-    requireJourney(library.stages.length === 17 && library.stages.every((value) => value.length > 0) && library.catalogs === 1 && library.baseline?.includes('跨单元归并与跨章一致性'), 'preinstalled-procedure-library', library);
+    requireJourney(library.stages.length === installedCount && library.stages.every((value) => value.length > 0) && library.catalogs === 1 && library.baseline?.includes('跨单元归并与跨章一致性'), 'preinstalled-procedure-library', library);
+    // The editable catalog appends the two versions. The knowledge projection
+    // groups read-through with the categories, so match its technical rows by id.
+    const reviewRows = await renderer.evaluate(`(async () => {
+      const { preinstalled } = await window.ai7.inspectKnowledgeProcedures();
+      const { procedures } = await window.ai7.procedureLibrary({ action: 'inspect' });
+      const cards = [...document.querySelectorAll('.knowledge-procedure-list > li')];
+      if ([cards, procedures, preinstalled].some(rows => rows.length !== ${installedCount})) return false;
+      const chapter = ['chunked-review', 'cross-unit-reduction', 'cross-chapter-consistency', 'synthesis'];
+      const scan = ['deterministic-check', 'chunked-review', 'synthesis', ...chapter, ...chapter, 'claim-extraction', 'web-verification'];
+      const reading = ['read-through-ledger', 'judgment-check', 'synthesis'];
+      const expected = [
+        ['full-review', '全文审校', 'review-run', scan],
+        ['review-read-through', '按章通读与跨章核对', 'editorial-review/read-through', reading],
+        ['comprehensive-review', '全面审阅', 'review-run', [...scan, ...reading]],
+      ];
+      return expected.every(([key, title, executor, stages], i) => {
+        const id = 'ai7-procedure/' + key, index = i - expected.length;
+        const card = cards.at(index), entry = procedures.at(index);
+        const rows = preinstalled.filter(row => row.procedureId === id);
+        if (rows.length !== 1 || cards.filter(node => node.dataset.procedureId === id).length !== 1) return false;
+        const [row] = rows;
+        const stageTypes = [...stages, 'derived-report'].join('|');
+        const labels = row.stages.map(stage => stage.label).join(' → ');
+        return entry.procedureId === id && entry.executorKind === executor && entry.preInstalled && !entry.stopped &&
+          row.version === 1 && entry.version === row.version && entry.digest === row.digest && /^[0-9a-f]{64}$/u.test(row.digest) &&
+          row.title === title && row.state === 'enabled' && row.uses === 0 &&
+          row.stages.map(stage => stage.stageType).join('|') === stageTypes &&
+          entry.document.stages.map(stage => stage.stageType).join('|') === stageTypes &&
+          (key === 'full-review' || labels.endsWith('通读记账 → 回读核对与判断修订 → 综合 → 派生报告')) &&
+          card.dataset.procedureId === id && card.dataset.procedureVersion === '1' &&
+          card.querySelector('h4')?.textContent === title + ' · 第 1 版' && card.querySelector('.procedure-stages')?.textContent === labels &&
+          !card.textContent.includes(id) && !card.textContent.includes(row.digest);
+      });
+    })()`);
+    requireJourney(reviewRows === true, 'preinstalled-review-procedure-versions');
     await assertRenderer(renderer, `(() => { const entries=document.querySelectorAll('.procedure-library li[data-procedure-version="2"]'); if(entries.length!==7)return false; return Array.from(entries).every((entry) => { const history=entry.querySelector('details.procedure-previous-versions'); if(!(history instanceof HTMLDetailsElement))return false; history.open=true; const row=history.querySelector('[data-procedure-previous-version="1"]'); return row?.textContent.startsWith('第 1 版 · ') === true && /^[0-9a-f]{64}$/u.test(row.dataset.procedureDigest ?? '') && !/[0-9a-f]{64}/u.test(row.textContent); }); })()`, 'preinstalled-review-v2-with-v1-history');
     await assertRenderer(renderer, `(() => {
       return [['style-and-format', '3', ['1', '2']], ['plot-consistency', '2', ['1']]].every(([category, version, previous]) => {
@@ -793,7 +824,7 @@ async function main() {
             /^[0-9a-f]{64}$/u.test(row.dataset.procedureDigest ?? '') && !/[0-9a-f]{64}/u.test(row.textContent));
       });
     })()`, 'preinstalled-cross-chapter-history');
-    requireJourney(JSON.stringify(procedures?.states) === JSON.stringify(Array(17).fill(['enabled', '已启用', '0', 'solid'])) &&
+    requireJourney(JSON.stringify(procedures?.states) === JSON.stringify(Array(installedCount).fill(['enabled', '已启用', '0', 'solid'])) &&
       procedures.first.includes('错别字与规范用语审阅工序 · 第 2 版') && JSON.stringify(procedures.reasons) === '[]' && procedures.artifact === null,
       'knowledge-procedures-list', procedures);
     // #1287: captured review procedures share the editable catalog; an empty captured section adds no second empty list.
