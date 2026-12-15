@@ -12,6 +12,8 @@ AI7 is proprietary software. The following components remain under their own lic
 | `@napi-rs/keyring` and its exact optional `@napi-rs/keyring-*` native carriers | 1.3.0 | MIT; Copyright (c) 2020 N-API for Rust |
 | `fflate` | 0.8.3 | MIT; Copyright (c) 2026 Arjun Barrett |
 | `pdfjs-dist` | 6.4.299 | Apache License 2.0; Copyright 2024 Mozilla Foundation; PDF.js text extraction only, optional `@napi-rs/canvas` excluded |
+| `preact` | 10.29.8 | MIT; Copyright (c) 2015-present Jason Miller |
+| `@preact/signals`, `@preact/signals-core` | 2.11.4, 1.14.5 | MIT; Copyright (c) 2022-present Preact Team |
 | `prosemirror-commands`, `prosemirror-history`, `prosemirror-keymap`, `prosemirror-model`, `prosemirror-state`, `prosemirror-transform`, `prosemirror-view` | exact versions in `pnpm-lock.yaml` | MIT; Copyright (C) 2015-2017 by Marijn Haverbeke `<marijn@haverbeke.berlin>` and others |
 | `orderedmap`, `w3c-keyname` | 2.1.1, 2.2.8 | MIT; Copyright (C) 2016 by Marijn Haverbeke `<marijn@haverbeke.berlin>` and others |
 | `rope-sequence` | 1.3.4 | MIT; Copyright (C) 2016 by Marijn Haverbeke `<marijn@haverbeke.berlin>` |
@@ -66,6 +68,10 @@ Copyright (c) 2025 Colin McDonnell
 Copyright (c) 2020 N-API for Rust
 
 Copyright (c) 2026 Arjun Barrett
+
+Copyright (c) 2015-present Jason Miller
+
+Copyright (c) 2022-present Preact Team
 
 Copyright (C) 2015-2017 by Marijn Haverbeke <marijn@haverbeke.berlin> and others
 

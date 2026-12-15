@@ -75,4 +75,4 @@ export function refuseQuotations(docx: Uint8Array, pinnedBlocks: readonly string
  * quotation is kept by the reducer as a whole-paragraph annotation, stored as the finding's quotation, and printed as 原文. The repair
  * slice empties this list in the same change; until then the framework passing means the bad output was caught, never that it is right.
  */
-export const KNOWN_QUOTATION_DEFECT: readonly string[] = ['UNFOUNDED_AS_ORIGINAL:earlier-revision', 'UNFOUNDED_AS_ORIGINAL:rewritten'];
+export const KNOWN_QUOTATION_DEFECT: readonly string[] = [];

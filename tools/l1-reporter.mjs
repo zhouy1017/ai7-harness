@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { writeSync } from 'node:fs';
 import { relative } from 'node:path';
 import { LOCAL_ONLY_DOC, LOCAL_ONLY_HEADING_DOCX, localOnlyAvailable } from '../tests/support/local-only-manuscripts.ts';
 
@@ -52,7 +53,8 @@ export function reportFile(module, collected) {
   }
   const count = state => [...module.children.allTests(state)].length;
   return { file, state: module.state(), total: collected ?? tests.length, passed: count('passed'), failed: count('failed'),
-    skipped: skipped.length, skipSites };
+    skipped: skipped.length, skipSites, failedSites: [...module.children.allTests('failed')]
+      .map(test => test.location?.line).filter(Number.isSafeInteger) };
 }
 
 export default class L1Reporter {
@@ -69,6 +71,10 @@ export default class L1Reporter {
   onTestRunEnd(modules, errors, reason) {
     const files = modules.map(module => reportFile(module, this.#collected.get(module.moduleId)));
     const complete = reason === 'passed' && !errors.length;
-    process.stdout.write('\nL1_RESULT ' + JSON.stringify({ complete, files, coldMs: this.coldMs }) + '\n');
+    const report = JSON.stringify({ complete, files, coldMs: this.coldMs });
+    // In supervised runs only the Vitest parent inherits this pipe. Neither a worker's
+    // console nor an early exit with a printed L1_RESULT can complete a run.
+    if (process.env.AI7_L1_PIPE === '1') writeSync(3, report);
+    else process.stdout.write('\nL1_RESULT ' + report + '\n');
   }
 }

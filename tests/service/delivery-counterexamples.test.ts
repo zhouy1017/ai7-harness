@@ -35,7 +35,7 @@ describe('原文 from a model answer to the exported file', () => {
     for (const texts of others) expect(refuseQuotations(docx, texts, cases)).toContain('SOURCE_MISMATCH:unique');
   });
 
-  it('catches this baseline storing and printing an unmatched or former-revision quotation as 原文', async () => {
+  it('prints no unmatched or former-revision quotation as 原文 after a restart', async () => {
     const { docx, pinned, revisions } = await quotationFile(session, QUOTATION_CASES);
     const former = QUOTATION_CASES.find(({ name }) => name === 'earlier-revision')!;
     expect(revisions.some((texts) => texts.some((text) => text.includes(former.quote)))).toBe(true);

@@ -33,7 +33,7 @@ jobs:
       - name: Check out exact source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: refs/heads/dev
+          ref: ${{ github.workflow_sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -51,7 +51,7 @@ jobs:
         run: node tools/nightly-queue.mjs list --repo "$GITHUB_REPOSITORY" --output "$GITHUB_OUTPUT"
 
   candidates:
-    name: Candidate #${{ matrix.number }}
+    name: Candidate ${{ matrix.number }}
     needs: list
     if: ${{ github.ref == 'refs/heads/dev' && needs.list.outputs.count != '0' }}
     # A called workflow can only restrict the caller's token, never widen it: `contents: read` here
@@ -65,6 +65,8 @@ jobs:
       pull-requests: write
       issues: write
       actions: read
+      checks: read
+      statuses: read
     strategy:
       fail-fast: false
       # Candidates are independent runs: one failing never stops the queue, and a merge changes
@@ -75,7 +77,6 @@ jobs:
     with:
       pr: ${{ matrix.number }}
       merge: ${{ matrix.merge }}
-    secrets: inherit
 
   resolve:
     name: Resolve final dev once
@@ -92,7 +93,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: refs/heads/dev
+          ref: ${{ github.workflow_sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -101,7 +102,7 @@ jobs:
           check-latest: false
       - name: Pin the final integrated source
         id: source
-        run: node tools/release.mjs resolve
+        run: node tools/ci/final.mjs resolve
 
   dev:
     name: Full Gate over the final dev
@@ -117,6 +118,7 @@ jobs:
     uses: ./.github/workflows/e2e-nightly.yml
     with:
       ref: ${{ needs.resolve.outputs.sha }}
+      final: true
 
   package:
     name: Package final dev (${{ matrix.platform }})

@@ -215,6 +215,4 @@ export async function frozenRuleRefusals(session: CounterexampleReview, exceptio
   return { refusals: [...refusals].sort() };
 }
 
-const losses = (both: string): string[] => ['20-house', '21-house', ...HOUSE_COUNTS.map((count) => `${count}-house${both}`)].map((at) => `EXCEPTION_DROPPED:cross-dimension@${at}`).sort();
-/** The task layer of the known selection defect; see `binding-exceptions.ts`. Emptied by the repair slice. */
-export const KNOWN_TASK_DEFECT: readonly string[] = losses('-both');
+export const KNOWN_TASK_DEFECT: readonly string[] = [];

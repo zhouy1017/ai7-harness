@@ -3,16 +3,18 @@ import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { verifyReview } from './reviewed.mjs';
 import { readChanges } from '../l1-diff.mjs';
 import { isReleaseVersion } from '../release-version.mjs';
 
 // From a fresh, credential-free, read-only test job, before running other candidate steps:
 // node ../control/tools/ci/fast-contracts.mjs pr        CONTROL BASE HEAD
 // node ../control/tools/ci/fast-contracts.mjs candidate CONTROL BASE COMMIT TREE
+// node ../control/tools/ci/fast-contracts.mjs reviewed  CONTROL BASE HEAD PR
 // The caller pins the control checkout and its dependencies, supplies current refs and
 // revalidates them at publication. This job has no authority to publish its own result.
 const controlRoot = realpathSync(resolve(import.meta.dirname, '../..'));
-const policy = 'fast-contracts-v1';
+const policy = 'wave1-contracts-v2';
 // Counts are the reviewed counterexamples, never the separate product verdicts.
 const fixed = new Map([
   ['tests/unit/quotation-trail.test.ts', 7],
@@ -20,6 +22,10 @@ const fixed = new Map([
   ['tests/unit/outward-docx.test.ts', 71],
   ['tests/service/delivery-counterexamples.test.ts', 17],
 ]);
+// Only the small trusted observation surface is revision-bound. Ordinary unit and service
+// assertions evolve with the product and still run as affected tests. Include the .js aliases
+// used by NodeNext, so a sibling cannot silently replace an imported TypeScript observer.
+const observation = /^(?:tests\/(?:support\/(?:quotation-chain|quotation-trail|binding-exceptions|counterexample-review|captured-ordinary-transport|review-synthesis-answer|outward-docx|sample1-baseline|apply-crash-child|temp-data-root|development-renderer)\.|(?:unit|service)\/product-verdict\.)|(?:.*\/)?(?:package\.json|tsconfig\.json)$)/iu;
 const quotation = 'tests/support/quotation-trail.ts';
 const binding = 'tests/support/binding-exceptions.ts';
 const review = 'tests/support/counterexample-review.ts';
@@ -36,8 +42,8 @@ const consumers = new Map([
 ]);
 
 function git(cwd, ...args) {
-  const run = spawnSync('git', ['--no-optional-locks', '--no-replace-objects', ...args], {
-    cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 32 * 1024 * 1024,
+  const run = spawnSync('git', ['--no-optional-locks', '--no-replace-objects', '-C', cwd, ...args], {
+    cwd: controlRoot, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 32 * 1024 * 1024,
   });
   if (run.error || run.status !== 0) throw new Error('git-input');
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(run.stdout);
@@ -45,8 +51,9 @@ function git(cwd, ...args) {
 
 export function contractChanges(args, cwd) {
   const [mode, control, base, head, tree] = args;
-  if (!((mode === 'pr' && args.length === 4) || (mode === 'candidate' && args.length === 5)) ||
-      !args.slice(1).every(id => /^[a-f0-9]{40}$/.test(id))) throw new Error('invalid-arguments');
+  const review = mode === 'reviewed' && args.length === 5 && /^[1-9]\d*$/u.test(tree);
+  if (!(review || (mode === 'pr' && args.length === 4) || (mode === 'candidate' && args.length === 5)) ||
+      !args.slice(1, review ? 4 : args.length).every(id => /^[a-f0-9]{40}$/.test(id))) throw new Error('invalid-arguments');
   if (git(cwd, 'rev-parse', '--is-shallow-repository') !== 'false\n' || git(cwd, 'replace', '-l')) {
     throw new Error('incomplete-history');
   }
@@ -55,7 +62,7 @@ export function contractChanges(args, cwd) {
   const snapshot = readChanges({ cwd, base, head });
   if (snapshot.base !== base || snapshot.head !== head) throw new Error('wrong-checkout');
   const { mergeBase, changes, fingerprint } = snapshot;
-  return { identity: { policy, mode, control, base, head, tree: actualTree, mergeBase, fingerprint }, changes };
+  return { identity: { policy, mode, ...(review ? { pr: Number(tree) } : {}), control, base, head, tree: actualTree, mergeBase, fingerprint }, changes };
 }
 
 // Never execute an ignored file, symlink, submodule or a candidate dependency installation.
@@ -129,14 +136,13 @@ export function checkContracts(control, subject, plan, base = control) {
     }
     expected.set('package.json', after);
   }
-  const pinned = /^(?:tools\/(?:ci\/fast-contracts|l1(?:-diff|-selection|-reporter)?)\.mjs$|SampleBooks\/|tests\/(?!(?:unit|service)\/.*\.test\.ts$)|vitest\.config\.|tsconfig\.json$|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$)/i;
+  const pinned = /^(?:tools\/(?:ci\/fast-contracts|check[\w-]*|build|bootstrap|doctor|l1(?:-diff|-selection|-reporter)?)\.mjs$|config\/dependency-artifacts\.json$|SampleBooks\/|tests\/fixtures\/model\/|vitest\.config\.|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.npmrc$|\.gitattributes$)/i;
   for (const path of new Set([...control.keys(), ...subject.keys()])) {
-    if (pinned.test(path) && expected.get(path) !== subject.get(path)) throw new Error('control-mismatch');
+    if ((pinned.test(path) || observation.test(path)) && expected.get(path) !== subject.get(path)) throw new Error('control-mismatch');
   }
-  const reviewed = [...control.keys()].filter(path => /^tests\/(unit|service)\/.*\.test\.ts$/.test(path));
-  for (const file of new Set([...reviewed, ...plan.units, ...plan.services])) {
+  for (const file of new Set([...fixed.keys(), ...plan.units, ...plan.services])) {
     if (!subject.has(file)) throw new Error('missing-test');
-    if (control.has(file) && control.get(file) !== subject.get(file)) throw new Error('test-replaced');
+    if (fixed.has(file) && (!control.has(file) || control.get(file) !== subject.get(file))) throw new Error('test-replaced');
   }
 }
 
@@ -177,6 +183,15 @@ export async function planContracts(changes) {
   return selectAdjacentTests(affected, controlRoot, [...fixed.keys()]);
 }
 
+async function reviewedContracts(tests) {
+  const { loadServiceWeights, planServiceShards } = await import('../../tests/support/duration-sequencer.ts');
+  const files = [...new Set([...fixed.keys(), ...tests])];
+  const units = files.filter(path => path.startsWith('tests/unit/'));
+  const services = files.filter(path => path.startsWith('tests/service/'));
+  return { stage: 'contracts', units, services, reasons: ['reviewed-batch'],
+    shards: planServiceShards(services, loadServiceWeights(), Math.min(3, services.length)) };
+}
+
 export async function contractResult(plan, runs) {
   const { verifyResults } = await import('../l1.mjs');
   const actual = runs.flatMap(run => run.files);
@@ -204,27 +219,55 @@ export async function runFastContracts(args, cwd = process.cwd()) {
     const { identity, changes } = contractChanges(args, cwd);
     Object.assign(result, identity);
     checkControl(identity.control, cwd);
-    const { steps, runStep } = await import('../l1.mjs');
-    const plan = await planContracts(changes);
+    const { steps, runStep, productVerdict } = await import('../l1.mjs');
+    const review = identity.mode === 'reviewed' ? verifyReview(controlRoot, identity.control,
+      identity.base, identity.head, identity.pr) : null;
+    if (review && (review.fingerprint !== identity.fingerprint || review.tree !== identity.tree)) throw new Error('invalid-review');
+    const files = inventory(cwd, identity.head);
+    const trusted = comparison(controlRoot, identity.control, inventory(controlRoot, identity.control));
+    const subject = comparison(cwd, identity.head, files);
+    if (review) {
+      // The reviewed inputs replace the original base only for that exact batch.
+      // Even version-only changes or defect tightenings require byte agreement here.
+      for (const path of [...groups.flatMap(Object.keys), 'package.json']) {
+        if (subject.get(path) !== trusted.get(path)) throw new Error('control-mismatch');
+      }
+    }
+    checkContracts(trusted, subject, { units: [], services: [] }, review ? trusted : comparison(cwd, identity.base));
+    const plan = review ? await reviewedContracts(review.tests) : await planContracts(changes);
     const expected = steps(plan);
     Object.assign(result, { units: plan.units.length, services: plan.services.length, reasons: plan.reasons,
       planDigest: createHash('sha256').update(JSON.stringify([identity, expected])).digest('hex') });
-    const files = inventory(cwd, identity.head);
-    checkContracts(comparison(controlRoot, identity.control, inventory(controlRoot, identity.control)),
-      comparison(cwd, identity.head, files), plan, comparison(cwd, identity.base));
+    if ([...plan.units, ...plan.services].some(path => !files.has(path))) throw new Error('missing-test');
+    // Always ask the product the strict question. A known defect can explain a red
+    // verdict, never turn a detection-only framework pass into product clearance.
+    const verdict = runInCopy(cwd, files, 'all', productVerdict);
+    result.productVerdict = verdict.outcome;
+    checkControl(identity.control, cwd);
     const runs = [];
-    for (const step of expected) {
-      const run = runInCopy(cwd, files, step, runStep);
-      runs.push(run);
-      checkControl(identity.control, cwd);
-      if (!run.complete || run.exit !== 0) break;
+    // Run the reviewed files before any candidate-authored test, even on the same shard.
+    for (const core of [true, false]) {
+      for (const step of expected) {
+        const members = step.files.filter(file => fixed.has(file) === core);
+        if (!members.length) continue;
+        const run = runInCopy(cwd, files, { ...step, files: members }, runStep);
+        checkControl(identity.control, cwd);
+        const prior = runs.find(row => row.id === step.id);
+        if (prior) {
+          prior.files.push(...run.files);
+          prior.complete &&= run.complete;
+          prior.exit ||= run.exit;
+        } else runs.push(run);
+        if (!run.complete || run.exit !== 0) return { ...result, outcome: 'step-failed' };
+      }
     }
     if (contractChanges(args, cwd).identity.fingerprint !== identity.fingerprint) throw new Error('inputs-changed');
-    return { ...result, ...await contractResult(plan, runs) };
+    const summary = await contractResult(plan, runs);
+    return { ...result, ...summary, outcome: summary.outcome === 'passed' ? verdict.outcome : summary.outcome };
   } catch (error) {
     const known = ['invalid-arguments', 'incomplete-history', 'wrong-checkout', 'git-input', 'ambiguous-revision',
       'incomplete-diff', 'empty-diff', 'incomplete-tree', 'unsupported-input', 'wrong-control', 'control-mismatch',
-      'missing-test', 'test-replaced', 'empty-selection', 'inputs-changed'];
+      'invalid-review', 'dependent-control', 'manual-retired', 'incomplete-review', 'missing-test', 'test-replaced', 'empty-selection', 'inputs-changed'];
     return { ...result, outcome: known.includes(error.message) ? error.message : 'contract-error' };
   }
 }
