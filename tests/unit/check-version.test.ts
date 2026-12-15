@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error Plain build tooling intentionally has no TypeScript declarations.
 import { checkVersionConsistency, parseLedger } from '../../tools/check-version.mjs';
+// @ts-expect-error Plain build tooling intentionally has no TypeScript declarations.
+import { releaseCandidate } from '../../tools/release.mjs';
 
 // ADR 0098: package.json, the version ledger, PROGRESS and the development plan name one version.
 const ledger = [
@@ -20,6 +22,54 @@ const plan = [
   '5. **Wave 23 → 0.5.0 — functional Beta:** …',
 ].join('\n');
 const agreeing = { packageJson: { version: '0.1.0' }, ledgerMarkdown: ledger, progressMarkdown: progress, planMarkdown: plan };
+
+const withCurrent = (version: string) => ({
+  ...agreeing, packageJson: { version }, ledgerMarkdown: ledger.replace('0.1.0', version),
+  progressMarkdown: progress.replace('0.1.0', version),
+});
+const tagFor = (version: string) => releaseCandidate({ sha: 'a'.repeat(40), gateRun: '1', version }).tag;
+
+describe('reserved Windows versions across the four records and tag selection', () => {
+  it.each(['0.1.0', '0.1.0-rc.1', '0.1.0-rc.10'])('accepts %s without implying publication', (version) => {
+    expect(tagFor(version)).toBe(`v${version}`);
+    expect(checkVersionConsistency(withCurrent(version))).toEqual([]);
+  });
+
+  it.each(['0.1.0-rc.0', '0.1.0-rc.01', '0.1.0-beta.1', '0.1.0+build', '10000.1.0'])('rejects %s even when repeated', (version) => {
+    expect(() => tagFor(version)).toThrow(/input/);
+    expect(checkVersionConsistency(withCurrent(version))).toEqual(expect.arrayContaining([
+      'package-version-invalid', `ledger-version-invalid:${version}`,
+    ]));
+  });
+
+  it('orders RC numbers before stable and compares the whole next version in both projections', () => {
+    const rc = {
+      packageJson: { version: '0.2.0-rc.2' },
+      ledgerMarkdown: ledger.replace('| 0.2.0 | planned', [
+        '| 0.2.0-rc.2 | candidate | Wave 21 | — | none |',
+        '| 0.2.0-rc.10 | planned | Wave 21 | — | — |',
+        '| 0.2.0 | planned',
+      ].join('\n')),
+      progressMarkdown: 'Version: candidate **0.2.0-rc.2**, next **0.2.0-rc.10**',
+      planMarkdown: `Wave 21 → 0.2.0-rc.10\n${plan}`,
+    };
+    expect(checkVersionConsistency(rc)).toEqual([]);
+    const changed = (patch: Partial<typeof rc>) => checkVersionConsistency({ ...rc, ...patch });
+    expect(changed({ packageJson: { version: '0.2.0' } })).toContain('package-ledger-mismatch:0.2.0!=0.2.0-rc.2');
+    expect(changed({ progressMarkdown: rc.progressMarkdown.replace('-rc.2', '') })).toContain('progress-integrated-mismatch:0.2.0');
+    expect(changed({ progressMarkdown: rc.progressMarkdown.replace('-rc.10', '-rc.1') })).toContain('progress-next-mismatch:0.2.0-rc.1');
+    expect(changed({ ledgerMarkdown: rc.ledgerMarkdown.replace('-rc.10', '-rc.2') })).toContain('ledger-version-duplicate:0.2.0-rc.2');
+    expect(changed({ ledgerMarkdown: rc.ledgerMarkdown.replace('-rc.10', '-rc.1') })).toContain('ledger-order:0.2.0-rc.1');
+    expect(changed({ ledgerMarkdown: rc.ledgerMarkdown.replace('-rc.2', '') })).toContain('ledger-order:0.2.0-rc.10');
+    expect(changed({ planMarkdown: 'Wave 21 → 0.2.0-rc.10' })).toContain('plan-pair-missing:Wave 21 → 0.2.0');
+    expect(changed({ planMarkdown: rc.planMarkdown.replace('-rc.10', '-rc.101') })).toContain('plan-pair-missing:Wave 21 → 0.2.0-rc.10');
+  });
+
+  it.each(['0.2.01', '0.2.0+build', '0.2.0-beta.1', '0.2.0.1'])('does not match a plan prefix in %s', (version) => {
+    expect(checkVersionConsistency({ ...agreeing, planMarkdown: plan.replace('0.2.0', version) }))
+      .toContain('plan-pair-missing:Wave 21 → 0.2.0');
+  });
+});
 
 describe('one x.y.z version across package.json, the ledger, PROGRESS and the plan (ADR 0098)', () => {
   it('reads only the ledger section and keeps its row order', () => {
