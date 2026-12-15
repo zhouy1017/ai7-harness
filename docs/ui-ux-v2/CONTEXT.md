@@ -1155,7 +1155,11 @@ _Avoid_: analysis overview, factual-verification lens alone, generic task list
 The Book-level destination for canonical Evaluation Records: 100-point total, scored items with AI7 and editor scores, risk and readiness items, market section with the labeled prediction block, versions, and the 审稿意见 task (ADR 0076).
 _Avoid_: analysis overview, workflow gate, Delivery Quality Metric dashboard
 
-**Findings Center** (`发现`):
+**Review Workbench** (`审读工作台`):
+The one right-hand surface beside the manuscript with the tabs `审读批注`, `任务` and `目录`, approved on 2026-12-14 as the target for starting a full review, deciding its judgments, comparing versions and checking a returned draft; it reads snapshots and sends commands and never owns the text ([editor surfaces §14](./editor-surfaces.md)).
+_Avoid_: the Review Workspace page, a fourth column, a second editor, a chat panel
+
+**Findings Center** (`待办汇总`; formerly `发现`):
 The Book-level projection aggregating every unresolved finding from analysis gaps, review categories, evaluation risk items and other checks; it navigates to exact records and owns no disposition of its own (ADR 0076).
 _Avoid_: Global Attention View, a second ledger, dismissal as resolution
 

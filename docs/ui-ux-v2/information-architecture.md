@@ -147,10 +147,10 @@ Multiple affected Books remain separate `恢复待确认状态` items rather tha
 
 ## Persistent navigation
 
-AI7 uses one Two-level Contextual Sidebar rather than a global sidebar plus a second Book sidebar:
+AI7 uses one Two-level Contextual Sidebar rather than a global sidebar plus a second Book sidebar. The approved target is eight items holding all 18 present destinations ([editor surfaces §14](./editor-surfaces.md), [ADR 0077](../adr/0077-adopt-the-editor-facing-surface-specification-as-the-execution-standard.md) amendment of 2026-12-14); the list below is the 0.7.9 arrangement it replaces:
 
-- the stable global layer contains `待我处理`, `书库`, `书系`, `知识库`, and `质量与学习`; [ADR 0076](../adr/0076-align-editor-facing-surfaces-to-the-owner-s-september-decisions.md) places the native-artifact/Rule management projection inside `知识库`, while the separately disclosed Background Analysis Enrollment presentation still has no fixed entry point;
-- the Book layer contains pinned Books, recent Books, and navigation scoped to the current Book grouped `工作`（稿件 / 审阅 / 评估 / 交付物）, `处理`（发现）, and `资料与记录`（分析 / 来源与证据 / 工作概览 / 历史与恢复）; the collapsed state persists and a toggle sits in the manuscript context header (ADR 0076);
+- the stable global layer contains `待我处理`, `任务`, `书库`, `书系`, `知识库`, `质量与学习`, and `AI 助手`; [ADR 0076](../adr/0076-align-editor-facing-surfaces-to-the-owner-s-september-decisions.md) places the native-artifact/Rule management projection inside `知识库`, while the separately disclosed Background Analysis Enrollment presentation still has no fixed entry point;
+- the Book layer contains pinned Books, recent Books, and navigation scoped to the current Book grouped `工作`（主稿件 / 衍生稿件 / 审阅 / 待办汇总 / 评估 / 交付物 / AI 改稿）and `资料与记录`（分析 / 来源与证据 / 工作概览, which holds 导入记录）; the collapsed state persists and a toggle sits in the manuscript context header (ADR 0076);
 - the searchable library provides the complete Book collection; each Book card leads with the manuscript (revision, last position, last work), shows `作者` / `责编` / `相关人` (BOOK-006) and one count per surface, and offers `打开稿件` first ([ADR 0077](../adr/0077-adopt-the-editor-facing-surface-specification-as-the-execution-standard.md));
 - the bottom application/account area contains Settings; and
 - collapsed navigation retains global destination recognition, current Book identity, and the Global Attention count.
@@ -707,7 +707,7 @@ Every target and relationship starts unselected. Exact matching lists every matc
 
 The import-bound Book Creation Draft becomes authoritative only through the combined final action, which converts it into the exact Book while importing its first Manuscript. Title candidates may be extracted during preflight but are shown and editable only after `新建图书` is selected; non-empty DOCX title metadata is primary, filename stem is the fallback, and bounded title-bearing early content supplies separately labeled alternatives. Relationship-specific Review Before Import or Review Before Source Retention names only its exact created objects and non-effects. `稿件已导入`, `来源材料已导入`, `稿件已重新导入`, and `未发现稿件变化` are distinct completions backed by Manuscript Import Record, Source Import Record, or Manuscript Reimport Record as applicable.
 
-Under [ADR 0077](../adr/0077-adopt-the-editor-facing-surface-specification-as-the-execution-standard.md) DOCX content is retained by default with the Source Version and restored on export (IMP-055); the Import Fidelity Review offers `保留 / 并入` where the editor may fold content into the body and reserves `降级导入` for what cannot be retained. The first import of a Manuscript ends in the Book Work Overview once; a reimport returns to the manuscript (IMP-056). Reimport Comparison maps chapters and resolves ambiguity with `拆分 / 改写与新增 / 删除 / 并入` (IMP-057).
+Under [ADR 0077](../adr/0077-adopt-the-editor-facing-surface-specification-as-the-execution-standard.md) DOCX content is retained by default with the Source Version and restored on export (IMP-055); the Import Fidelity Review offers `保留 / 并入` where the editor may fold content into the body and reserves `降级导入` for what cannot be retained. The first import of a Manuscript ends in the manuscript text, with the Book Work Overview and import record reachable from the completion notice and navigation; a reimport returns to the manuscript (IMP-056; 0.7.9 still enters the overview once). Reimport Comparison maps chapters and resolves ambiguity with `拆分 / 改写与新增 / 删除 / 并入` (IMP-057).
 
 Reimport follows exact manuscript history rather than file replacement:
 

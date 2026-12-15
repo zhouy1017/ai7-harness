@@ -555,3 +555,8 @@ _Avoid_: Policy Document, House Editorial Memory, model weights, hidden runtime 
 The project's sole automated engineering-test surface: one logical provider-free gate running the same complete supported journey IDs and observed-bug regressions on Windows Server 2025 through the launchable product path (the macOS execution is deferred indefinitely under [ADR 0097](../../adr/0097-defer-the-macos-platform-indefinitely-and-deliver-windows-only.md)). It uses only public test material admitted for the exact journey—public synthetic data or an Owner-designated Public SampleBook—fails when its Windows job fails, and makes no separate layer, performance, security, provider, packaging, replay, release, or architecture-closure claim.
 _中文_: 端到端功能关口
 _Avoid_: Factual Verification, Workflow Gate, Effect Receipt, architecture proof
+
+**Check Coverage Record**:
+The execution-side record of one Full Manuscript Review's required checks against the ranges they must cover: done, failed, unread, read only as a summary, or not applicable with its reason, each bound to the manuscript, check and content versions used. It decides whether the review may be called complete, under the same authorization and budget as the Run, and names what a resumed review still owes. Approved on 2026-12-14 and not implemented in 0.7.9 ([ADR 0077, amendment of 2026-12-14](../../adr/0077-adopt-the-editor-facing-surface-specification-as-the-execution-standard.md)).
+_中文_: 检查覆盖记录
+_Avoid_: Coverage Manifest (the plan of what to read), Working Reading Ledger, Task Ledger, the editor's 已处理 count, proof that every problem was found

@@ -158,7 +158,8 @@ Shared artifact, analysis, Enrollment and Apply meanings route to root contexts;
 | Unified Manuscript Navigation | 整体导航 | [AI7 V2 UI/UX](./CONTEXT.md) |
 | Review Workspace | 审阅工作面 | [AI7 V2 UI/UX](./CONTEXT.md) |
 | Evaluation Workspace | 评估工作面 | [AI7 V2 UI/UX](./CONTEXT.md) |
-| Findings Center | 发现 | [AI7 V2 UI/UX](./CONTEXT.md) |
+| Review Workbench | 审读工作台 | [AI7 V2 UI/UX](./CONTEXT.md) |
+| Findings Center | 待办汇总 | [AI7 V2 UI/UX](./CONTEXT.md) |
 | Task Drawer | 任务面 | [AI7 V2 UI/UX](./CONTEXT.md) |
 | Plan Mode | 精简 / 完整 | [AI7 V2 UI/UX](./CONTEXT.md) |
 | Editable Plan | 可编辑计划 | [AI7 V2 UI/UX](./CONTEXT.md) |
@@ -487,6 +488,7 @@ Shared artifact, analysis, Enrollment and Apply meanings route to root contexts;
 | Unified Manuscript Navigation | Two parallel scrollbars, a minimap, or separate 大纲 and 搜索与跳转 entries. |
 | Review Workspace | The analysis overview, the factual-verification lens alone, or a generic task list. |
 | Evaluation Workspace | The analysis overview, a Workflow Gate, or a Delivery Quality Metric dashboard. |
+| Review Workbench | The Review Workspace page, a fourth column, a second editor, or a chat panel. |
 | Findings Center | The Global Attention View, a second ledger, or dismissal as resolution. |
 | Task Drawer | A modal, a chat panel, a second work surface, or the Global Attention View. |
 | Plan Mode | Two plans, a summary that hides a material fact, or the quick-start path. |
