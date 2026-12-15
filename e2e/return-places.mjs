@@ -1,4 +1,4 @@
-import { SIDEBAR } from './controller.mjs';
+import { SIDEBAR, sidebarNavigate } from './controller.mjs';
 import { pressReachable } from './task-card-reach.mjs';
 
 /**
@@ -43,9 +43,9 @@ function place(blockId = null) {
 const rested = (blockId) => `new Promise((resolve) => { const read = () => JSON.stringify(${place(blockId)}); const before = read(); setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve(before !== 'null' && before === read()))), 250); })`;
 
 async function roundTrip(renderer, waitFor, check, name) {
-  await pressReachable(renderer, waitFor, check, SIDEBAR.section('overview'), `${name}-leave`);
+  await sidebarNavigate(renderer, SIDEBAR.section('overview'), `${name}-leave`);
   await waitFor(renderer, `document.querySelector('[data-screen="book-overview"]') !== null && document.querySelector('[data-testid="manuscript-editor"]') === null`, `${name}-overview`);
-  await pressReachable(renderer, waitFor, check, SIDEBAR.section('manuscript'), `${name}-reopen`);
+  await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), `${name}-reopen`);
   await waitFor(renderer, `document.querySelector('[data-screen="editor"] [data-testid="manuscript-editor"] > [data-block-id]') !== null`, `${name}-manuscript`);
 }
 

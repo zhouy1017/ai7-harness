@@ -1,3 +1,4 @@
+import { IMPORT_LANDING, importHistory } from './short-navigation.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { checkRetainedFindingSources } from './retained-finding-sources.mjs';
 import { findingFeedbackJourney } from './finding-feedback.mjs';
@@ -105,7 +106,7 @@ const CHANGE_SUGGESTION_APPLY_MEMBERS = ['applyChangeSuggestion', 'applyChangeSu
 // Synchronized delta with Issue #864: its fourth, `暂停` / `续行` of an Enrollment in force, which holds or releases what it would start.
 const ENROLLMENT_MEMBERS = ['inspectBackgroundAnalysisEnrollment', 'enrollBackgroundAnalysis', 'revokeBackgroundAnalysisEnrollment', 'holdBackgroundAnalysisEnrollment'];
 const EXPORT_MEMBERS = [
-  'reviewManuscriptExport', 'chooseManuscriptExportDestination', 'approveManuscriptExport', 'revealManuscriptExport',
+  'chooseAuthorOutlineExport', 'reviewManuscriptExport', 'chooseManuscriptExportDestination', 'approveManuscriptExport', 'revealManuscriptExport',
   'approveBookDeliveryPackageArchiveExport', 'cancelBookDeliveryPackageArchiveExport',
   'reviewBookDeliveryPackageExport', 'chooseBookDeliveryPackageExportFolder', 'approveBookDeliveryPackageExport', 'cancelBookDeliveryPackageExport',
   // Synchronized delta with Issue #434 (S86a): 导出数据库's three, house-wide, and since its review 取消导出, which only stops one.
@@ -422,7 +423,7 @@ async function assertRenderer(renderer, expression, name) {
  * group (editor-surfaces §3); 工作概览 no longer hosts the card, it names the analysis in one line.
  */
 async function openAnalysisDestination(renderer, name) {
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('analysis')), name);
+  await sidebarNavigate(renderer, SIDEBAR.section('analysis'), name);
   await waitFor(renderer, `document.querySelector('[data-screen="book-analysis"] .book-analysis .baseline-analysis-card')`, `${name}-destination`);
 }
 
@@ -574,7 +575,7 @@ async function readDefaultRule(renderer) {
  * workspace has been read.
  */
 async function openReviewDestination(renderer, name) {
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('review')), `${name}-entry`);
+  await sidebarNavigate(renderer, SIDEBAR.section('review'), `${name}-entry`);
   await waitFor(renderer, `document.querySelector('[data-screen="book-review"] .book-review .review-workspace-card')`, `${name}-card`);
 }
 
@@ -863,9 +864,10 @@ async function importSample1(renderer, cancellation, distinct = false) {
   await waitFor(renderer, `!document.querySelector('#accept-import-degradation')&&Array.from(document.querySelectorAll('button')).some((button)=>button.textContent==='新建图书并导入稿件'&&!button.disabled)`, 'import-review-clean');
   cancellation.throwIfRequested();
   await click(renderer, '新建图书并导入稿件', 'import-commit');
-  await waitFor(renderer, `document.querySelector('[data-screen="imported"] .book-overview[data-manuscript-state="populated"]')`, 'import-completed', 180_000);
+  await waitFor(renderer, IMPORT_LANDING, 'import-completed', 180_000);
   at('sample1-import-completed');
   await waitFor(renderer, `document.documentElement.dataset.ai7ImportCompletionAcknowledged==='true'`, 'import-acknowledged', 180_000);
+  await importHistory(renderer);
   const identity = await renderer.evaluate(`(() => ({
     bookId:document.querySelector('.book-overview')?.dataset.bookId,
     sourceVersionId:document.querySelector('button[data-record-kind="source"]')?.dataset.recordId,
@@ -877,7 +879,7 @@ async function importSample1(renderer, cancellation, distinct = false) {
 
 async function saveEditorSuffix(renderer, suffix, expectedSequence, cancellation) {
   cancellation.throwIfRequested();
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'edit-open');
+  await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'edit-open');
   await waitFor(renderer, `document.querySelector('[data-screen="editor"] [data-testid="manuscript-editor"]')`, 'edit-ready');
   cancellation.throwIfRequested();
   const before = await renderer.evaluate(CAPTURE_JOURNAL_EDIT);
@@ -1348,9 +1350,9 @@ async function main() {
     await assertRenderer(renderer, `!document.querySelector('[data-analysis-action]:not([data-analysis-action="open-analysis"])') && !Array.from(document.querySelectorAll('button')).some((button)=>button.textContent==='开始基线稿件分析')`, 'analysis-no-premature-prepare');
 
     at('model-setup-remove');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'model-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'model-return-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'model-library');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), 'model-open-settings');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'model-open-settings');
     await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'model-open-settings-hub');
     await waitFor(renderer, `document.querySelector('[data-screen="model-service"] [data-model-role="main-editorial"]')`, 'model-ready');
     at('model-settings-ready');
@@ -1376,12 +1378,12 @@ async function main() {
     requireJourney(missingConnection?.credentialReference === readyConnection.credentialReference && missingConnection?.credentialOperationState === 'missing', 'model-missing-stable-reference');
     credentialRemoved = true;
     cancellation.throwIfRequested();
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'model-back');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'model-back');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'model-back-library');
 
     at('procedure-library-starts');
     const openLibraryProcedure = async (kind, name) => {
-      await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('knowledge')), `${name}-knowledge`);
+      await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), `${name}-knowledge`);
       await waitFor(renderer, `document.querySelector('[data-screen="knowledge-base"]')`, `${name}-knowledge-ready`);
       await click(renderer, '工序与规则', `${name}-rules`);
       await waitFor(renderer, `document.querySelector('.knowledge-procedure-list li h4')`, `${name}-library-ready`);
@@ -1397,7 +1399,7 @@ async function main() {
     await openLibraryProcedure('baseline-manuscript-analysis', 'baseline-library');
     await waitFor(renderer, `document.querySelector('[data-screen="book-analysis"]') && !document.querySelector('[data-screen="book-review"]')`, 'baseline-library-analysis-destination');
 
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'procedure-library-return');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'procedure-library-return');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'procedure-library-returned');
 
     at('book-reopen');
@@ -1408,9 +1410,9 @@ async function main() {
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(imported.bookId)}]')`, 'book-reopened-manuscript');
     // Synchronized delta (#406): 工作概览 still opens from 资料与记录 and now names the analysis in one
     // line that leads to its destination; the card itself is reached through 分析.
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('overview')), 'book-reopened-to-overview');
+    await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'book-reopened-to-overview');
     await waitFor(renderer, `document.querySelector('.book-overview[data-book-id=${JSON.stringify(imported.bookId)}] .book-analysis-summary[data-analysis-state="available"] [data-analysis-action="open-analysis"]') && !document.querySelector('.baseline-analysis-card')`, 'book-reopened');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('analysis')), 'book-reopened-open-analysis');
+    await sidebarNavigate(renderer, SIDEBAR.section('analysis'), 'book-reopened-open-analysis');
     await waitFor(renderer, `document.querySelector('[data-screen="book-analysis"] .book-analysis[data-book-id=${JSON.stringify(imported.bookId)}]')`, 'book-reopened-analysis');
     // J-14 dark pass (#935): 深色 through 设置 › 外观, this screen checked, then 跟随系统 again; back through the sidebar.
     await runJ14DarkPass({ renderer, journey: 'J-04', at, representative: '#screen[data-screen="book-analysis"] > .page-content', returnTo: SIDEBAR.section('analysis') });
@@ -2022,7 +2024,7 @@ async function main() {
           at(`historical-policy-result-${viewport}`);
           await renderer.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
           if (viewport === 'gate') {
-            await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'historical-policy-return-library');
+            await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'historical-policy-return-library');
             await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'historical-policy-library');
           }
           await assertRenderer(renderer, `(() => { const button=document.querySelector('button[data-book-id=${JSON.stringify(imported.bookId)}]'); if(!(button instanceof HTMLButtonElement))return false;button.click();return true; })()`, `historical-policy-open-${viewport}`);
@@ -2806,10 +2808,10 @@ async function main() {
 
     // A rule-stopped quick start still produces a prepared task. Its editor keeps the pre-existing revision controls.
     // Use a separate admitted sample1 Book so the ordinary launch history above stays independent.
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'legacy-plan-import-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'legacy-plan-import-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'legacy-plan-import-library-ready');
     const legacyBook = await importSample1(renderer, cancellation, true);
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'legacy-plan-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'legacy-plan-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'legacy-plan-library-ready');
     await reviewAction(renderer, `button[data-book-id="${legacyBook.bookId}"]`, 'legacy-plan-book');
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id="${legacyBook.bookId}"]')`, 'legacy-plan-book-ready');
@@ -2868,13 +2870,13 @@ async function main() {
         requireJourney(decision?.group==='decisions'&&decision.state==='analysis-plan-revision'&&decision.nextStep==='reconfirm-plan','legacy-plan-attention-decision');
         at('open-plan-revision');
         await pointerClick(renderer,waitFor,'#task-drawer [data-task-drawer-control="close"]','legacy-plan-attention-close');
-        await assertRenderer(renderer,sidebarNavigate(SIDEBAR.destination('attention')),'legacy-plan-attention-open');
+        await sidebarNavigate(renderer, SIDEBAR.destination('attention'), 'legacy-plan-attention-open');
         await pointerClick(renderer,waitFor,`[data-attention-open="${decision.itemId}"]`,'legacy-plan-attention-item');
         await waitFor(renderer,`document.querySelector('[data-screen="global-attention"]') && document.querySelector('#task-drawer')?.dataset.taskPlanRef===${JSON.stringify(legacyTask)} && document.querySelector('#task-drawer')?.dataset.taskPlanState==='changed'`,'legacy-plan-attention-target');
         const stillPending=await renderer.evaluate(`window.ai7.taskOverviewCall(${JSON.stringify({operation:'inspectBaselineAnalysis',bookId:legacyBook.bookId,input:{revisionId:null}})})`);
         requireJourney(stillPending.taskIntent.taskIntentId===legacyTask&&stillPending.planRevision?.state==='pending','legacy-plan-attention-open-read-only');
         await pointerClick(renderer,waitFor,'#task-drawer [data-task-drawer-control="close"]','legacy-plan-attention-return');
-        await assertRenderer(renderer,sidebarNavigate(SIDEBAR.destination('library')),'legacy-plan-return-library');
+        await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'legacy-plan-return-library');
         await waitFor(renderer,`document.querySelector('[data-screen="landing"]')`,'legacy-plan-return-library-ready');
         await reviewAction(renderer,`button[data-book-id="${legacyBook.bookId}"]`,'legacy-plan-return-book');
         await waitFor(renderer,`document.querySelector('.editor-shell[data-book-id="${legacyBook.bookId}"]')`,'legacy-plan-return-book-ready');
@@ -2940,13 +2942,13 @@ async function main() {
     await launchForCleanup();
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, 'review-ready');
     // #1374: use the real persisted mode switch so this configuration regression exercises the ordinary UI branch.
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), 'review-memory-ordinary-mode-settings');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'review-memory-ordinary-mode-settings');
     await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'review-memory-ordinary-mode-settings-ready');
     await click(renderer, '帮助', 'review-memory-ordinary-mode-help');
     await waitFor(renderer, `document.querySelector('.help-developer-mode input')?.checked===true && document.querySelector('.help-developer-mode input')?.disabled===false`, 'review-memory-ordinary-mode-toggle-ready');
     await assertRenderer(renderer, `(() => { const toggle=document.querySelector('.help-developer-mode input'); if(!(toggle instanceof HTMLInputElement)||toggle.disabled)return false; toggle.click(); return true; })()`, 'review-memory-ordinary-mode-toggle');
     await waitFor(renderer, `document.documentElement.dataset.technicalLayerVisible==='false' && localStorage.getItem('ai7.technicalLayerVisible')==='false'`, 'review-memory-ordinary-mode');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'review-memory-ordinary-mode-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'review-memory-ordinary-mode-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'review-memory-ordinary-mode-library-ready');
     await assertRenderer(renderer, `(() => { const button=document.querySelector('button[data-book-id=${JSON.stringify(imported.bookId)}]'); if(!(button instanceof HTMLButtonElement))return false; button.click(); return true; })()`, 'review-open-book');
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(imported.bookId)}]')`, 'review-open-book-manuscript');
@@ -2977,24 +2979,64 @@ async function main() {
     await reviewAction(renderer, '[data-review-action="new-review"]', 'review-new');
     await waitFor(renderer, `document.querySelector('dialog.review-sheet')?.open===true`, 'review-sheet-open');
     await assertRenderer(renderer, `(() => { const sheet=document.querySelector('[data-sheet].review-sheet'); return sheet.open && !sheet.matches(':modal') && sheet.getAttribute('aria-modal')==='false' && sheet.querySelector('.sheet-bar') && sheet.querySelector('.sheet-body') && sheet.querySelector('.sheet-foot') && !document.querySelector('.review-filters select'); })()`, 'review-shared-nonmodal-sheet');
-    // Nine model review categories plus the reversible local-only choice, remembered defaults and four pill scopes (#1374).
-    // In ordinary mode the consequences are what it reads, sends and costs; 不会做 is the technical layer's (Issue #1413 cluster 4).
-    await assertRenderer(renderer, `(() => { const sheet=document.querySelector('dialog.review-sheet'); const boxes=Array.from(sheet.querySelectorAll('input[name="review-category"]')); const scopes=Array.from(sheet.querySelectorAll('input[name="review-scope"]')); const disabled=boxes.filter(box=>box.disabled); const start=sheet.querySelector('[data-review-action="start"]'); return boxes.length===10 && boxes.filter(box=>box.checked).map(box=>box.value).join(',')==='typos-and-usage' && boxes.some(box=>box.value==='local-text-check'&&!box.checked&&!box.disabled) && JSON.stringify(disabled.map(box=>box.value).sort())===JSON.stringify(['cross-deliverable-consistency','series-consistency']) && scopes.length===4 && scopes.find(scope=>scope.value==='whole')?.checked===true && sheet.querySelector('[data-review-action="quick-start"]')===null && JSON.stringify(Array.from(sheet.querySelectorAll('dl.review-consequences dt'),(dt)=>dt.textContent))==='["会读取","会发送","费用"]' && sheet.querySelector('[data-consequence="not-do"]')===null && sheet.querySelector('[data-consequence="cost"]')?.textContent.match(/约 [0-9]+ 次模型调用/u) && start instanceof HTMLButtonElement && start.textContent==='开始审阅' && sheet.querySelector('.task-launch-estimate > summary')?.textContent==='先看计划' && sheet.querySelector('.task-launch-estimate [data-review-action="prepare"]')?.textContent==='更新计划' && sheet.querySelector('.sheet-body input, .sheet-body select, .sheet-body button')===boxes.find(box=>box.value==='local-text-check') && boxes.find(box=>box.value==='local-text-check').getAttribute('role')==='switch' && boxes.find(box=>box.value==='local-text-check').closest('fieldset.review-category-options')===null && sheet.querySelectorAll('fieldset.review-category-options input[name="review-category"]').length===9; })()`, 'review-sheet-contract');
+    // The model list gains 按章通读 (#1884). 本地文字检查 remains a separate, reversible switch.
+    const modelReviewIds = [
+      'typos-and-usage', 'style-and-format', 'plot-consistency', 'factual-review', 'academic-integrity',
+      'publication-risk', 'literary-expression', 'series-consistency', 'cross-deliverable-consistency', 'read-through',
+    ];
+    await assertRenderer(renderer, `(() => {
+      const row = document.querySelector('dialog.review-sheet fieldset.review-category-options [data-review-category-option="read-through"]');
+      const box = row?.querySelector('input[type="checkbox"][name="review-category"][value="read-through"]');
+      return row?.querySelector('.review-category-name')?.textContent === '按章通读' &&
+        box?.disabled === false && !box.checked && !box.dataset.unavailableReason;
+    })()`, 'review-sheet-read-through');
+    // In ordinary mode the consequences are what it reads, sends and costs. 不会做 belongs to the technical layer.
+    await assertRenderer(renderer, `(() => {
+      const sheet = document.querySelector('dialog.review-sheet');
+      const boxes = Array.from(sheet.querySelectorAll('input[name="review-category"]'));
+      const models = Array.from(sheet.querySelectorAll('fieldset.review-category-options input[name="review-category"]'));
+      const expected = ${JSON.stringify(modelReviewIds)};
+      const local = boxes.find(box => box.value === 'local-text-check');
+      const disabled = boxes.filter(box => box.disabled);
+      const scopes = Array.from(sheet.querySelectorAll('input[name="review-scope"]'));
+      const start = sheet.querySelector('[data-review-action="start"]');
+      return boxes.length === expected.length + 1 && models.length === expected.length &&
+        models.every((box, index) => box.value === expected[index] && box.closest('[data-review-category-option]')?.dataset.reviewCategoryOption === box.value) &&
+        boxes.filter(box => box.checked).map(box => box.value).join(',') === 'typos-and-usage' &&
+        local && !local.checked && !local.disabled && local.getAttribute('role') === 'switch' &&
+        local.closest('fieldset.review-category-options') === null && sheet.querySelector('.sheet-body input, .sheet-body select, .sheet-body button') === local &&
+        JSON.stringify(disabled.map(box => box.value).sort()) === JSON.stringify(['cross-deliverable-consistency', 'series-consistency']) &&
+        disabled.every(box => {
+          const reason = box.closest('[data-review-category-option]').querySelector('.review-category-reason');
+          return reason?.hidden === false && reason.textContent.trim().length > 0 && box.dataset.unavailableReason?.trim().length > 0;
+        }) &&
+        scopes.length === 4 && scopes.find(scope => scope.value === 'whole')?.checked === true &&
+        sheet.querySelector('[data-review-action="quick-start"]') === null &&
+        JSON.stringify(Array.from(sheet.querySelectorAll('dl.review-consequences dt'), dt => dt.textContent)) === '["会读取","会发送","费用"]' &&
+        sheet.querySelector('[data-consequence="not-do"]') === null && sheet.querySelector('[data-consequence="cost"]')?.textContent.match(/约 [0-9]+ 次模型调用/u) &&
+        start instanceof HTMLButtonElement && start.textContent === '开始审阅' && sheet.querySelector('.task-launch-estimate > summary')?.textContent === '先看计划' &&
+        sheet.querySelector('.task-launch-estimate [data-review-action="prepare"]')?.textContent === '更新计划';
+    })()`, 'review-sheet-contract');
     at('review-sheet-form');
-    // 0.7.4 (I-2): 本地文字检查 is a switch above the categories, the nine categories take one line each, and 核查力度 sits under
+    // 0.7.4 (I-2): 本地文字检查 is a switch above the categories, the model categories take one line each, and 核查力度 sits under
     // 事实核查. Everything below is measured at the window's own size (no emulation), once the sheet has stopped loading.
     await waitFor(renderer, `(() => { const sheet=document.querySelector('dialog.review-sheet'); return sheet?.open===true && sheet.querySelector('.review-preparation-progress')?.hidden===true && sheet.querySelector('[data-review-action="start"]')?.disabled===false; })()`, 'review-form-settled');
     // Issue #1772 (K3): the review sheet's 选项 says the same of this Book: no Skill enabled, none named, nothing added to the start.
     await waitFor(renderer, `(() => { const field=document.querySelector('dialog.review-sheet [data-task-skills]'); return field?.dataset.taskSkills==='none' && !field.querySelector('[data-task-skill], [data-task-skills-preview]') && field.textContent.includes('这本书还没有启用的技能') && document.querySelectorAll('dialog.review-sheet .review-skill-plan p').length===0; })()`, 'review-form-no-skills-said');
     const formGeometry = await renderer.evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve((${reviewFormGeometry.toString()})()))))`);
     process.stderr.write(`REVIEW_FORM_GEOMETRY/${JSON.stringify(formGeometry)}\n`);
-    requireJourney(formGeometry.scrollTop === 0 && formGeometry.rows === 9 && formGeometry.oneLine && formGeometry.switchIn && formGeometry.factualIn && formGeometry.startIn, 'review-form-geometry', formGeometry);
+    requireJourney(formGeometry.scrollTop === 0 && formGeometry.rows === modelReviewIds.length && formGeometry.oneLine && formGeometry.switchIn && formGeometry.factualIn && formGeometry.startIn, 'review-form-geometry', formGeometry);
     // At the larger window the whole of 审阅范围's first choice is on screen with the body unscrolled; the smaller one scrolls for it.
     requireJourney(formGeometry.width < 1100 || formGeometry.wholeIn, 'review-form-whole-in-body', formGeometry);
     const SWITCH = 'dialog.review-sheet input[name="review-category"][value="local-text-check"]';
     const FACTUAL = 'dialog.review-sheet input[name="review-category"][value="factual-review"]';
     const LEVEL_TRIGGER = 'dialog.review-sheet select[data-review-field="evidenceAssuranceLevel"] + .ui-select-trigger';
-    const formRows = (hidden) => `(() => { const sheet=document.querySelector('dialog.review-sheet'); const rows=Array.from(sheet.querySelectorAll('[data-review-category-option]')); return rows.length===9 && rows.every((row)=>(row.getClientRects().length===0)===${hidden}); })()`;
+    const formRows = (hidden) => `(() => {
+      const rows = Array.from(document.querySelectorAll('dialog.review-sheet [data-review-category-option]'));
+      const expected = ${JSON.stringify(modelReviewIds)};
+      return rows.length === expected.length && rows.every((row, index) =>
+        row.dataset.reviewCategoryOption === expected[index] && (row.getClientRects().length === 0) === ${hidden});
+    })()`;
     await pressReviewControl(renderer, waitFor, SWITCH, 'review-form-switch-on', '.sheet-body', { reachable: 'review-form-switch-reachable' });
     await waitFor(renderer, `(() => { const sheet=document.querySelector('dialog.review-sheet'); const line=sheet.querySelector('.review-local-only-line'); const box=sheet.querySelector('input[name="review-category"][value="local-text-check"]'); return box.checked && line.getClientRects().length>0 && line.textContent==='本次只做本地文字检查；关闭后恢复已选的审阅类别。' && ${formRows(true)} && Array.from(sheet.querySelectorAll('[data-review-category-option] input')).every((input)=>input.disabled && !input.checked) && sheet.querySelector('[data-local-check-options]')?.hidden===false; })()`, 'review-form-switch-on-state');
     await pressReviewControl(renderer, waitFor, SWITCH, 'review-form-switch-off', '.sheet-body', { reachable: 'review-form-switch-off-reachable' });
@@ -3017,13 +3059,13 @@ async function main() {
     await assertRenderer(renderer, `(() => { const sheet=document.querySelector('dialog.review-sheet'); const page=document.querySelector('#screen'); const scroll=document.querySelector('.content') ?? page; const before=scroll?.scrollTop; if(scroll)scroll.scrollTop=scroll.scrollHeight; const scrollable=!scroll || scroll.scrollHeight<=scroll.clientHeight || scroll.scrollTop!==before || before>0; sheet.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})); return !sheet.open && scrollable && !page?.inert; })()`, 'review-sheet-escape-and-page');
     // 取消 keeps no level: the form was left at 快速整理, and nothing was started or planned with 事实核查 (Issue #1679).
     requireJourney(await renderer.evaluate(`window.ai7.getPreferences().then((preferences)=>preferences.values['review.evidenceAssuranceLevel']==='standard')`), 'review-form-level-not-kept-on-cancel');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), 'review-memory-development-restored-settings');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'review-memory-development-restored-settings');
     await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'review-memory-development-restored-settings-ready');
     await click(renderer, '帮助', 'review-memory-development-restored-help');
     await waitFor(renderer, `document.querySelector('.help-developer-mode input')?.checked===false && document.querySelector('.help-developer-mode input')?.disabled===false`, 'review-memory-development-restored-toggle-ready');
     await assertRenderer(renderer, `(() => { const toggle=document.querySelector('.help-developer-mode input'); if(!(toggle instanceof HTMLInputElement)||toggle.disabled)return false; toggle.click(); return true; })()`, 'review-memory-development-restored-toggle');
     await waitFor(renderer, `document.documentElement.dataset.technicalLayerVisible==='true' && localStorage.getItem('ai7.technicalLayerVisible')==='true'`, 'review-memory-development-restored');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'review-memory-development-restored-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'review-memory-development-restored-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'review-memory-development-restored-library-ready');
     await assertRenderer(renderer, `(() => { document.querySelector('button[data-book-id=${JSON.stringify(imported.bookId)}]').click(); return true; })()`, 'review-memory-book-reopen');
     await waitFor(renderer, `document.querySelector('.editor-shell')`, 'review-memory-book-ready');
@@ -3127,7 +3169,7 @@ async function main() {
     await waitFor(renderer, `document.querySelector('.help-developer-mode input')?.checked===true && !document.querySelector('.help-developer-mode input').disabled`, 'review-synthesis-mode-ready');
     await pointerClick(renderer, waitFor, '.help-developer-mode input', 'review-synthesis-ordinary');
     await waitFor(renderer, `document.documentElement.dataset.technicalLayerVisible==='false'`, 'review-synthesis-ordinary-ready');
-    await pointerClick(renderer, waitFor, SIDEBAR.section('review'), 'review-synthesis-return');
+    await sidebarNavigate(renderer, SIDEBAR.section('review'), 'review-synthesis-return');
     const synthesisEvidence = reviewed.run.synthesis.evidence.find(evidence => evidence.blockId !== null &&
       reviewed.run.synthesis.summary.recurringProblems.some(problem => problem.evidenceRefs.includes(evidence.ref)));
     requireJourney(synthesisEvidence !== undefined, 'review-synthesis-linked-evidence');
@@ -3197,7 +3239,7 @@ async function main() {
         await waitFor(renderer, `(() => { const selection=getSelection(), anchor=selection?.anchorNode instanceof Element ? selection.anchorNode : selection?.anchorNode?.parentElement; return anchor?.closest('[data-block-id]')?.dataset.blockId===${JSON.stringify(synthesisEvidence.blockId)}; })()`, `review-synthesis-${viewport}-passage`);
         const synthesisMarkId = reviewed.run.findings.find(finding => finding.findingId === synthesisEvidence.findingId)?.markId;
         if (synthesisMarkId != null) await waitFor(renderer, `document.querySelector('[data-mark-card="${synthesisMarkId}"]')!==null`, `review-synthesis-${viewport}-finding-card`);
-        await pointerClick(renderer, waitFor, SIDEBAR.section('review'), `review-synthesis-${viewport}-back`);
+        await sidebarNavigate(renderer, SIDEBAR.section('review'), `review-synthesis-${viewport}-back`);
         await waitFor(renderer, `document.querySelector('[data-screen="book-review"] details.review-synthesis')?.dataset.synthesisState==='completed'`, `review-synthesis-${viewport}-returned`);
       }
     } finally {
@@ -3211,13 +3253,13 @@ async function main() {
     await waitFor(renderer, `document.querySelector('.help-developer-mode input')?.checked===false && !document.querySelector('.help-developer-mode input').disabled`, 'review-synthesis-restore-mode-ready');
     await pointerClick(renderer, waitFor, '.help-developer-mode input', 'review-synthesis-restore-mode');
     await waitFor(renderer, `document.documentElement.dataset.technicalLayerVisible==='true'`, 'review-synthesis-restored-ready');
-    await pointerClick(renderer, waitFor, SIDEBAR.section('review'), 'review-synthesis-restore-review');
+    await sidebarNavigate(renderer, SIDEBAR.section('review'), 'review-synthesis-restore-review');
 
     at('book-findings-center');
     const centerBeforeDisposition = await renderer.evaluate(`window.ai7.inspectBookFindings()`);
     const centerReview = centerBeforeDisposition?.items?.find((item) => item.target.kind === 'review');
     requireJourney(centerBeforeDisposition.total > 0 && centerReview !== undefined && centerBeforeDisposition.groups.some((group) => group.category.startsWith('review:')), 'book-findings-source-counts');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('findings')), 'book-findings-open');
+    await sidebarNavigate(renderer, SIDEBAR.section('findings'), 'book-findings-open');
     await waitFor(renderer, `document.querySelector('.findings-center')?.dataset.findingsState==='ready'`, 'book-findings-ready');
     await assertRenderer(renderer, `(() => { const root=document.querySelector('.findings-center'); return root.querySelectorAll('[data-findings-filter]').length===3 && !root.querySelector('select') && root.querySelector('.finding-row .finding-body .finding-why') && root.querySelector('.finding-row .finding-location'); })()`, 'findings-filter-row-layout');
     // 回到原文 from a row leaves the way back to 待办汇总, said as 待办汇总 (0.7.9 review, BUG-18).
@@ -3307,11 +3349,11 @@ async function main() {
       findingsOffset = page.next;
     }
     requireJourney(!remainingFindings.some((item) => item.id === ignorable.findingId) && remainingFindings.some((item) => item.target.kind === 'review'), 'book-findings-disposition-reflected');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), 'findings-poll-ordinary-settings');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'findings-poll-ordinary-settings');
     await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'findings-poll-ordinary-settings-ready');
     await click(renderer, '帮助', 'findings-poll-ordinary-help');
     await assertRenderer(renderer, `(() => {const input=document.querySelector('.help-developer-mode input');if(!input?.checked||input.disabled)return false;input.click();return true;})()`, 'findings-poll-ordinary-mode');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('findings')), 'book-findings-reopen');
+    await sidebarNavigate(renderer, SIDEBAR.section('findings'), 'book-findings-reopen');
     await waitFor(renderer, `document.querySelector('.findings-center')?.dataset.findingsState==='ready' && document.documentElement.dataset.technicalLayerVisible==='false'`, 'book-findings-reread');
     await assertRenderer(renderer, `!document.querySelector('.findings-center [data-finding-id="${ignorable.findingId}"]')`, 'book-findings-disposed-absent');
     // Stage re-check (0.7.9): in ordinary mode a part that was not read gives its reason without the failure's code in brackets.
@@ -3325,11 +3367,11 @@ async function main() {
       await new Promise(resolve=>setTimeout(resolve,2200));
       await waitFor(renderer, `document.querySelector('.findings-filters')!==globalThis.__j04PollFindings && Number(document.querySelector('.findings-center').dataset.findingsTotal)===globalThis.__j04PollTotal-1 && document.activeElement===document.querySelector('[data-findings-filter="category"] [data-filter-value=""]')`, 'findings-filter-changed-poll-survival');
     }
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), 'findings-poll-developer-settings');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'findings-poll-developer-settings');
     await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'findings-poll-developer-settings-ready');
     await click(renderer,'帮助','findings-poll-developer-help');
     await assertRenderer(renderer, `(() => {const input=document.querySelector('.help-developer-mode input');if(input?.checked!==false||input.disabled)return false;input.click();return true;})()`, 'findings-poll-developer-mode');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('review')), 'book-findings-return-review');
+    await sidebarNavigate(renderer, SIDEBAR.section('review'), 'book-findings-return-review');
     await waitFor(renderer, `document.querySelector('section.review-run')`, 'book-findings-review-ready');
 
     at('review-report');
@@ -3400,7 +3442,16 @@ async function main() {
     at('review-coverage-moves');
     // The batch wrote the manuscript, so what those two categories read is no longer the current text and
     // both need review; the row offers only what changed (V2-UX-REV-007).
-    await assertRenderer(renderer, `(() => { const row=(id)=>document.querySelector('.review-coverage-card[data-review-category="'+id+'"]'); const grid=document.querySelector('ul.review-coverage'); return grid!==null && getComputedStyle(grid).display==='grid' && grid.children.length===9 && Array.from(grid.children).every((card)=>card.querySelector('.state-term') && card.querySelector('.review-coverage-counts')) && row('typos-and-usage')?.dataset.coverage==='needs-review' && row('style-and-format')?.dataset.coverage==='needs-review' && row('typos-and-usage').querySelector('[data-review-action="rereview-changed"]')?.textContent==='只审改动过的章'; })()`, 'review-coverage-needs-review');
+    await assertRenderer(renderer, `(() => {
+      const row = id => document.querySelector('.review-coverage-card[data-review-category="' + id + '"]');
+      const grid = document.querySelector('ul.review-coverage');
+      const expected = ${JSON.stringify(modelReviewIds)};
+      return grid !== null && getComputedStyle(grid).display === 'grid' && grid.children.length === expected.length &&
+        Array.from(grid.children).every((card, index) => card.dataset.reviewCategory === expected[index] &&
+          card.querySelector('.state-term') && card.querySelector('.review-coverage-counts')) &&
+        row('typos-and-usage')?.dataset.coverage === 'needs-review' && row('style-and-format')?.dataset.coverage === 'needs-review' &&
+        row('typos-and-usage').querySelector('[data-review-action="rereview-changed"]')?.textContent === '只审改动过的章';
+    })()`, 'review-coverage-needs-review');
 
     // ---- 来源与证据 (Issue #425, plan slice S70; V2-UX-SRC-013, IA-012) ----
     // Synchronized delta with Issue #425: 资料与记录 gains 来源与证据 between 分析 and 工作概览. This Book's Runs read on the
@@ -3409,23 +3460,23 @@ async function main() {
     // 部分对应 or 未能对应, 来源仅片段, 可能已过期 and 保存为来源材料 — is proven over the real store, owner, harness and gate on a
     // socket-free transport by tests/service/research-evidence-run.test.ts.
     at('research-evidence-source-view');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'sources-open-manuscript');
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'sources-open-manuscript');
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(imported.bookId)}]')`, 'sources-manuscript');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('sources')), 'sources-entry');
+    await sidebarNavigate(renderer, SIDEBAR.section('sources'), 'sources-entry');
     await waitFor(renderer, `document.querySelector('[data-screen="book-sources"] .research-evidence')?.dataset.evidenceCount==='0'`, 'sources-view');
     const sources = await renderer.evaluate(`window.ai7.inspectResearchEvidence({ bookId: ${JSON.stringify(imported.bookId)} })`);
     requireJourney(sources?.bookId === imported.bookId && sources.staleAfterDays === 90 && sources.records.length === 0 && sources.next === null &&
       sources.units.length === 0 && sources.findings.length === 0 && sources.statement === '这本书还没有留存的外部来源：外部来源只在联网核查的运行中留存。',
     'sources-provider-free-reading', sources);
     await assertRenderer(renderer, `(() => { const view=document.querySelector('[data-screen="book-sources"]'); return view?.querySelector('.research-evidence-statement')?.textContent===${JSON.stringify(sources.statement)} && view.querySelectorAll('.research-evidence-card, [data-evidence-action="save-as-material"]').length===0 && !view.querySelector('.workbench-actions') && !!document.querySelector('[data-nav-book-section="manuscript"]'); })()`, 'sources-nothing-to-save');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'sources-back-to-manuscript');
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'sources-back-to-manuscript');
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(imported.bookId)}]')`, 'sources-back-manuscript');
     await openReviewDestination(renderer, 'sources-back-to-review');
     await waitFor(renderer, `document.querySelector('.review-workspace-card')?.dataset.reviewState==='settled'`, 'sources-back-to-review-settled');
     cancellation.throwIfRequested();
 
     at('review-return-to-analysis');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'review-open-manuscript');
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'review-open-manuscript');
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(imported.bookId)}]')`, 'review-manuscript');
     await openAnalysisDestination(renderer, 'review-return-analysis');
     cancellation.throwIfRequested();
@@ -3451,7 +3502,7 @@ async function main() {
     await launchForCleanup();
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, 'overlap-launch-ready');
     const overlapBook = await importSample1(renderer, cancellation, true);
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'overlap-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'overlap-return-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'overlap-library');
     await assertRenderer(renderer, `(() => { const button=document.querySelector('button[data-book-id=${JSON.stringify(overlapBook.bookId)}]'); if(!(button instanceof HTMLButtonElement))return false; button.click(); return true; })()`, 'overlap-open-book');
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(overlapBook.bookId)}]')`, 'overlap-manuscript-ready');
@@ -3624,7 +3675,7 @@ async function main() {
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, 'factual-launch-ready');
     const factualBook = await importSample1(renderer, cancellation, true);
     at('factual-level-plan');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'factual-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'factual-return-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'factual-library');
     await assertRenderer(renderer, `(() => { const button=document.querySelector('button[data-book-id=${JSON.stringify(factualBook.bookId)}]'); if(!(button instanceof HTMLButtonElement))return false; button.click(); return true; })()`, 'factual-open-book');
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(factualBook.bookId)}]')`, 'factual-manuscript-ready');
@@ -3743,7 +3794,7 @@ async function main() {
     // two lines at most, one sentence and its row of controls, all in the window; 展开 shows 结论 → 来源 → 你的决定, and exactly one
     // element frames a source row — the card. Every rectangle is read from this window's own innerWidth / innerHeight.
     await setDeveloperMode(renderer, waitFor, false, 'factual-card-ordinary-mode', pressInWindow);
-    await pressInWindow(renderer, SIDEBAR.section('review'), 'factual-card-ordinary-review');
+    await sidebarNavigate(renderer, SIDEBAR.section('review'), 'factual-card-ordinary-review');
     const factRow = `.fact-lens-row[data-fact-result-id=${JSON.stringify(sourced.resultId)}]`;
     const factToggle = `${factRow} [data-fact-action="fact-workspace"]`;
     await waitFor(renderer, `document.querySelector(${JSON.stringify(`${factRow} article.fact-card`)})?.dataset.factCard==='collapsed'`, 'factual-card-ordinary-lens', 60_000);
@@ -3819,7 +3870,7 @@ async function main() {
     at('native-web-suggestions-ui');
     await checkSuggestionsStrip({ renderer, waitFor, requireJourney }, { codeRoot: ROOT, bookId: factualBook.bookId }, browserRecord);
     await setDeveloperMode(renderer, waitFor, true, 'factual-card-developer-mode', pressInWindow);
-    await pressInWindow(renderer, SIDEBAR.section('review'), 'factual-card-developer-review');
+    await sidebarNavigate(renderer, SIDEBAR.section('review'), 'factual-card-developer-review');
     await waitFor(renderer, `document.querySelectorAll('section.review-group[data-review-category="factual-review"] .fact-lens .fact-lens-row').length > 0`, 'factual-card-developer-lens', 60_000);
     cancellation.throwIfRequested();
     at('factual-evidence-workspace');
@@ -3901,13 +3952,13 @@ async function main() {
     await launchForCleanup();
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, 'factual-range-launch-ready');
     const rangeBook = await importSample1(renderer, cancellation, true);
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), 'factual-range-settings');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'factual-range-settings');
     await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'factual-range-settings-ready');
     await click(renderer, '帮助', 'factual-range-help');
     await waitFor(renderer, `document.querySelector('.help-developer-mode input')?.disabled===false`, 'factual-range-toggle-ready');
     await assertRenderer(renderer, `(() => { const toggle=document.querySelector('.help-developer-mode input'); if(!(toggle instanceof HTMLInputElement))return false; if(toggle.checked)toggle.click(); return true; })()`, 'factual-range-ordinary');
     await waitFor(renderer, `document.documentElement.dataset.technicalLayerVisible==='false'`, 'factual-range-ordinary-ready');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'factual-range-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'factual-range-library');
     await waitFor(renderer, `document.querySelector('button[data-book-id=${JSON.stringify(rangeBook.bookId)}]')`, 'factual-range-library-ready');
     await assertRenderer(renderer, `(() => { document.querySelector('button[data-book-id=${JSON.stringify(rangeBook.bookId)}]').click(); return true; })()`, 'factual-range-book');
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(rangeBook.bookId)}]')`, 'factual-range-book-ready');
@@ -3952,7 +4003,7 @@ async function main() {
     }
     cancellation.throwIfRequested();
 
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), 'factual-range-restore-settings');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'factual-range-restore-settings');
     await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'factual-range-restore-ready');
     await click(renderer, '帮助', 'factual-range-restore-help');
     await waitFor(renderer, `document.querySelector('.help-developer-mode input')?.disabled===false`, 'factual-range-restore-toggle');
@@ -3976,11 +4027,11 @@ async function main() {
     // presses and typing. At 1280×800 「单元开篇」 is created and enabled; at 1008×681 a second one is created, enabled and stopped on its
     // card. In development mode 知识库 › 工序与规则 then still lists them and creates a third.
     await setDeveloperMode(renderer, waitFor, false, 'custom-ordinary');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'custom-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'custom-return-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'custom-library');
     await pointerClick(renderer, waitFor, `button[data-book-id=${JSON.stringify(customBook.bookId)}]`, 'custom-open-book-first');
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(customBook.bookId)}]')`, 'custom-manuscript-first', 120_000);
-    await pointerClick(renderer, waitFor, SIDEBAR.section('analysis'), 'custom-analysis-first');
+    await sidebarNavigate(renderer, SIDEBAR.section('analysis'), 'custom-analysis-first');
     await waitFor(renderer, `document.querySelector('[data-screen="book-analysis"] .book-analysis .baseline-analysis-card')`, 'custom-analysis-first-destination');
     await pointerClick(renderer, waitFor, '.baseline-analysis-card [role="tab"][data-analysis-tab="custom"]', 'custom-tab-first');
     const customPanel = '.baseline-analysis-card [data-analysis-panel="custom"]';
@@ -4019,7 +4070,7 @@ async function main() {
     });
     await setDeveloperMode(renderer, waitFor, true, 'custom-developer');
     // 知识库 › 工序与规则 still lists the house's dimensions, with what AI7 fixes beside the template, and still writes one.
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('knowledge')), 'custom-knowledge-open');
+    await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'custom-knowledge-open');
     await click(renderer, '工序与规则', 'custom-knowledge-rules');
     await waitFor(renderer, `document.querySelector('.knowledge-custom-dimensions')?.dataset.dimensionCount==='2'`, 'custom-knowledge-two');
     await assertRenderer(renderer, `Array.from(document.querySelectorAll('.knowledge-custom-dimensions .custom-dimension-fixed li')).map((item)=>item.textContent).join('').includes('不打分') && document.querySelector('.knowledge-custom-dimensions')?.textContent.includes('名称只在本机显示，不会发送')`, 'custom-knowledge-fixed');
@@ -4039,7 +4090,7 @@ async function main() {
 
     at('custom-dimension-run');
     // 自定义 is its own kind: the tab and its Run require no baseline Result Set Revision on this Book.
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'custom-knowledge-back');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'custom-knowledge-back');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'custom-back-library');
     await assertRenderer(renderer, `(() => { const button=document.querySelector('button[data-book-id=${JSON.stringify(customBook.bookId)}]'); if(!(button instanceof HTMLButtonElement))return false; button.click(); return true; })()`, 'custom-open-book');
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(customBook.bookId)}]')`, 'custom-manuscript-ready');
@@ -4115,7 +4166,7 @@ async function main() {
       entry.capture.capturedAt.startsWith('2026-10-12') && entry.capture.taskPromptContractDigest === RECORDED_PROMPT_CONTRACT_DIGEST) &&
       sameRecord(sourceRecordedUsage, { requests: 12, inputTokens: 38287, outputTokens: 113041 }), 'recorded-source-provenance');
     const recordedBook = await importSample1(renderer, cancellation, true);
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'recorded-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'recorded-return-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'recorded-library');
     await assertRenderer(renderer, `(() => { const button=document.querySelector('button[data-book-id=${JSON.stringify(recordedBook.bookId)}]'); if(!(button instanceof HTMLButtonElement))return false; button.click(); return true; })()`, 'recorded-open-book');
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(recordedBook.bookId)}]')`, 'recorded-manuscript-ready');
@@ -4183,10 +4234,10 @@ async function main() {
     // #1161 rev6: a separate, unedited sample1 Book owns the genuine paused-/1 execution formerly simulated in L2.
     // Keep the completed recorded Book above intact. This replay keeps all three units closed and unit 1's salvage metadata.
     at('recorded-retained-pause');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'recorded-paused-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'recorded-paused-return-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'recorded-paused-library');
     const recordedPausedBook = await importSample1(renderer, cancellation, true);
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'recorded-paused-open-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'recorded-paused-open-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'recorded-paused-open-ready');
     await assertRenderer(renderer, `(() => { const button=document.querySelector('button[data-book-id=${JSON.stringify(recordedPausedBook.bookId)}]'); if(!(button instanceof HTMLButtonElement))return false; button.click(); return true; })()`, 'recorded-paused-open-book');
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(recordedPausedBook.bookId)}]')`, 'recorded-paused-manuscript');
@@ -4274,7 +4325,7 @@ async function main() {
       sameValue(pausedCheckpointRows(dataRoot, recordedPaused.run.runRecordId), recordedPausedCheckpoints) &&
       loopback.healthy() && loopback.observedRequests() === 0,
     'recorded-paused-refusal-no-new-work');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'recorded-paused-current-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'recorded-paused-current-return-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'recorded-paused-current-library');
     await assertRenderer(renderer, `(() => { const button=document.querySelector('button[data-book-id=${JSON.stringify(recordedBook.bookId)}]'); if(!(button instanceof HTMLButtonElement))return false; button.click(); return true; })()`, 'range-recorded-open-book');
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(recordedBook.bookId)}]')`, 'range-recorded-manuscript');
@@ -4373,7 +4424,7 @@ async function main() {
     at('evaluation-relaunch-references');
     // A source with no series in its saved scope. The window stays on its original Book while editing the other Book's references.
     await writeFile(connectivityPath, 'offline');
-    await pressReachable(renderer, waitFor, requireJourney, SIDEBAR.destination('tasks'), 'evaluation-reference-tasks');
+    await sidebarNavigate(renderer, SIDEBAR.destination('tasks'), 'evaluation-reference-tasks');
     const referenceBook = recordedPausedBook.bookId;
     const priorBook = await renderer.evaluate(`window.ai7.getBookWorkbenchRoute().then(route => route?.bookId ?? null)`);
     requireJourney(priorBook === recordedBook.bookId && priorBook !== referenceBook, 'evaluation-reference-foreign-book');
@@ -4437,7 +4488,7 @@ async function main() {
     await launchForCleanup();
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, 'stock-leaf-launch-ready');
     const leafBook = await importSample1(renderer, cancellation, true);
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'stock-leaf-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'stock-leaf-return-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'stock-leaf-library');
     await assertRenderer(renderer, `(() => { const button=document.querySelector('button[data-book-id=${JSON.stringify(leafBook.bookId)}]'); if(!(button instanceof HTMLButtonElement))return false; button.click(); return true; })()`, 'stock-leaf-open-book');
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(leafBook.bookId)}]')`, 'stock-leaf-manuscript-ready');
@@ -4468,7 +4519,7 @@ async function main() {
 
     at('dispatch-model-choice');
     // The fixture remains local. Chosen binding → actual card attribution is proved by captured ordinary L2 transport.
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), 'dispatch-choice-settings');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'dispatch-choice-settings');
     await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'dispatch-choice-settings-ready');
     await waitFor(renderer, `document.querySelector('#main-editorial-credential')`, 'dispatch-choice-credential');
     await renderer.evaluate(`document.querySelector('[data-model-channel="${readyConnection.binding.providerId}"] input').click()`);
@@ -4496,7 +4547,7 @@ async function main() {
         // composition to update the Book the preceding stock review already completed.
         const choiceBook = await importSample1(renderer, cancellation, true);
         at('dispatch-model-choice');
-        await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'dispatch-choice-import-return');
+        await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'dispatch-choice-import-return');
         await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'dispatch-choice-import-library');
         await renderer.evaluate(`document.querySelector('button[data-book-id="${choiceBook.bookId}"]').click()`);
         await waitFor(renderer, `document.querySelector('[data-screen="editor"]')`, 'dispatch-choice-book');
@@ -4536,11 +4587,11 @@ async function main() {
         requireJourney(await renderer.evaluate(`window.ai7.getModelServiceSettings().then(settings=>JSON.stringify(settings.roles.map(role=>[role.roleId,role.binding])))`)===dispatchDefaults, 'dispatch-choice-role-defaults-unchanged');
         if(width===1008) {
           await reviewAction(renderer,'#task-drawer [data-task-drawer-control="close"]','dispatch-plan-close');
-          await assertRenderer(renderer,sidebarNavigate(SIDEBAR.settings),'dispatch-plan-settings');
+          await sidebarNavigate(renderer, SIDEBAR.settings, 'dispatch-plan-settings');
           await waitFor(renderer,`document.querySelector('[data-screen="model-service"] .settings-navigation')`,'dispatch-plan-settings-ready');
           await click(renderer,'帮助','dispatch-plan-help');
           await assertRenderer(renderer,`(() => {const input=document.querySelector('.help-developer-mode input');if(!input||input.disabled)return false;if(input.checked)input.click();return document.documentElement.dataset.technicalLayerVisible==='false';})()`,'dispatch-plan-ordinary');
-          await assertRenderer(renderer,sidebarNavigate(SIDEBAR.destination('library')),'dispatch-plan-library');
+          await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'dispatch-plan-library');
           await waitFor(renderer,`document.querySelector('[data-screen="landing"]')`,'dispatch-plan-library-ready');
           await renderer.evaluate(`document.querySelector('button[data-book-id="${choiceBook.bookId}"]').click()`);
           await waitFor(renderer,`document.querySelector('.editor-shell')`,'dispatch-plan-book');
@@ -4575,7 +4626,7 @@ async function main() {
           }
           await renderer.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
         }
-        await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('tasks')), 'dispatch-choice-tasks');
+        await sidebarNavigate(renderer, SIDEBAR.destination('tasks'), 'dispatch-choice-tasks');
         await waitFor(renderer, `Array.from(document.querySelectorAll('.task-overview-card')).some(card=>card.dataset.taskItem?.includes('${reviewRunId}')&&card.querySelector('.task-overview-model')?.textContent===${JSON.stringify(await frozenModelWords(renderer, `${levelModel.label}@${level}`))})`, 'dispatch-choice-frozen-task-row');
         // #1616 (stage-4/5 rework R6): on 任务, in ordinary mode, a finished analysis that left parts unread counts them in the editor's words.
         if (width===1008) await waitFor(renderer, `(() => { const text=document.querySelector('[data-screen="task-overview"]')?.innerText??''; return document.documentElement.dataset.technicalLayerVisible==='false' && /已完成 · \\d+ 个部分中有 \\d+ 个没有读成/u.test(text) && !text.includes('单元未读成'); })()`, 'dispatch-choice-task-card-words');

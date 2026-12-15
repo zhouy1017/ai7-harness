@@ -1,3 +1,5 @@
+import { IMPORT_LANDING } from './short-navigation.mjs';
+import { openLocalSheet, previewLocal } from './short-scenes.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { pressReachable, assertReachable, wheelIntoView } from './task-card-reach.mjs';
 import { launchReviewFromSheet } from './launch-review-sheet.mjs';
@@ -530,7 +532,7 @@ async function main() {
     const unstructuredTablePath = resolve(runRoot, '合成用语说明.txt');
     await writeFile(unstructuredTablePath, '本社写作中推荐甲词，乙词需要改为甲词。', 'utf8');
     const pickStandardTable = async (renderer) => {
-      await pressReachable(renderer, waitFor, requireJourney, SIDEBAR.destination('knowledge'), 'standard-table-knowledge');
+      await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'standard-table-knowledge');
       await waitFor(renderer, `document.querySelector('[data-knowledge-home-ready=true]')`, 'standard-table-knowledge-ready');
       await pressReachable(renderer, waitFor, requireJourney, '[data-knowledge-category="standard-tables"]', 'standard-table-category');
       await waitFor(renderer, `document.querySelectorAll('[data-standard-table-id]').length===4`, 'standard-table-library-ready');
@@ -574,7 +576,7 @@ async function main() {
       return rows?.length === 1 && rows[0].firstElementChild?.textContent.startsWith('甲词 · ');
     })()`, 'standard-table-workbook-clean-row');
     await pressReachable(renderer, waitFor, requireJourney, '[data-standard-table-action="cancel-preview"]', 'standard-table-cancel');
-    await pressReachable(renderer, waitFor, requireJourney, SIDEBAR.destination('library'), 'standard-table-return');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'standard-table-return');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'standard-table-returned');
     at('initial-empty-book');
     const bookA = await createEmptyBook(renderer, 'J15 空图书甲');
@@ -589,7 +591,7 @@ async function main() {
     await clickBook(renderer, bookA, 'open-book-a-after-restart');
     await waitFor(renderer, `document.querySelector('.book-overview[data-book-id=${JSON.stringify(bookA)}]')`, 'book-a-overview-after-restart');
     await assertRenderer(renderer, `document.querySelector('.native-artifact-card') === null && document.querySelector('[data-agent-workspace-entry="available"]') !== null`, 'book-a-capabilities-after-restart');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'return-after-book-a');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'return-after-book-a');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'landing-before-book-b');
     at('second-book-disabled');
     const bookB = await createEmptyBook(renderer, 'J15 空图书乙');
@@ -600,9 +602,9 @@ async function main() {
     at('knowledge-guidelines');
     // 知识库 from 书库: its seven classes as tabs, opening at 审阅规范文件 — every guideline document the review categories apply,
     // at AI7's built-in first version, with its numbered clauses and a version no review has used yet.
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'knowledge-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'knowledge-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'knowledge-landing');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('knowledge')), 'knowledge-open');
+    await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'knowledge-open');
     await waitFor(renderer, `document.querySelector('[data-knowledge-home-ready=true]') && document.querySelectorAll('[data-knowledge-category]').length===10`, 'knowledge-category-home');
     await assertRenderer(renderer, `document.querySelectorAll('.guideline-card, .library-material').length===0 && document.querySelector('.knowledge-recent') !== null`, 'knowledge-home-has-no-files');
     await click(renderer, '字表与词表', 'knowledge-standard-tables');
@@ -708,7 +710,7 @@ async function main() {
     manager = await launch();
     renderer = await waitForRenderer(manager, 'knowledge-restart-window');
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, 'knowledge-restart-ready');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('knowledge')), 'knowledge-restart-open');
+    await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'knowledge-restart-open');
     await click(renderer, '审阅规范文件', 'knowledge-restart-open-category');
     const restarted = await readKnowledge(renderer, (page) => page.guidelines === 'ready', 'knowledge-restart-ready-page');
     requireJourney(restarted.cards[0].pill === '第 2 版 · 本社' && restarted.cards[0].versions.length === 2 && restarted.cards[0].clauses.length === 5, 'knowledge-restart-kept', restarted.cards[0]);
@@ -731,7 +733,7 @@ async function main() {
         manager = await launch();
         renderer = await waitForRenderer(manager, 'knowledge-page-window');
         await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, 'knowledge-page-ready');
-        await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('knowledge')), 'knowledge-page-open');
+        await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'knowledge-page-open');
         await click(renderer, '审阅规范文件', 'knowledge-page-open-category');
         await readKnowledge(renderer, (page) => page.guidelines === 'ready', 'knowledge-page-loaded');
       }
@@ -829,7 +831,7 @@ async function main() {
     manager = await launch(SAMPLE1_PATH);
     renderer = await waitForRenderer(manager, 'library-picker-window');
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, 'library-picker-ready');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('knowledge')), 'library-picker-knowledge');
+    await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'library-picker-knowledge');
     await click(renderer, '审阅规范文件', 'library-picker-knowledge-category');
     await readKnowledge(renderer, (page) => page.guidelines === 'ready', 'library-picker-knowledge-ready');
     // 放入资料… with sample1 as a book the editor collected: the file as it will arrive, named and said to be a 图书 by the
@@ -900,9 +902,9 @@ async function main() {
     await clickSelector(renderer, '[data-library-action="segments-close"]', 'library-segments-close');
     await waitFor(renderer, `document.querySelector('.material-segments [data-library-action="segments"]') === document.activeElement`, 'library-segments-closed', 10_000);
     await setDeveloperMode(renderer, waitFor, false, 'library-reading-mode');
-    await pressReachable(renderer, waitFor, requireJourney, SIDEBAR.destination('attention'), 'library-index-attention-entry');
+    await sidebarNavigate(renderer, SIDEBAR.destination('attention'), 'library-index-attention-entry');
     await waitFor(renderer, `document.querySelector('[data-screen="global-attention"] .global-attention-host[data-attention-count="0"]') && !document.querySelector('[data-attention-state="indexing-completed"]')`, 'library-index-attention-clear');
-    await pressReachable(renderer, waitFor, requireJourney, SIDEBAR.destination('knowledge'), 'library-index-knowledge');
+    await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'library-index-knowledge');
     await pressReachable(renderer, waitFor, requireJourney, '[data-knowledge-category="library"]', 'library-index-category');
     const indexState = `article.library-material[data-material-id="${materialId}"] .knowledge-file-summary .knowledge-file-index`;
     await readLibrary(renderer, page => page.cards.some(card => card.id === materialId && card.index === 'complete'), 'library-index-complete');
@@ -910,7 +912,7 @@ async function main() {
     await assertReachable(renderer, waitFor, requireJourney, indexState, 'library-index-reading');
     await assertRenderer(renderer, `document.querySelector(${JSON.stringify(indexState)}).textContent === '可阅读'`, 'library-index-reading-words');
     await setDeveloperMode(renderer, waitFor, true, 'library-index-details-mode');
-    await pressReachable(renderer, waitFor, requireJourney, SIDEBAR.destination('knowledge'), 'library-index-details-knowledge');
+    await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'library-index-details-knowledge');
     await pressReachable(renderer, waitFor, requireJourney, '[data-knowledge-category="library"]', 'library-index-details-category');
     await pressReachable(renderer, waitFor, requireJourney, `article.library-material[data-material-id="${materialId}"] > details > summary`, 'library-index-details');
 
@@ -991,7 +993,7 @@ async function main() {
       manager = await launch(referencePath);
       renderer = await waitForRenderer(manager, 'library-page-window');
       await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, 'library-page-ready');
-      await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('knowledge')), 'library-page-knowledge');
+      await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'library-page-knowledge');
       await click(renderer, '资料库', 'library-page-tab');
       await readLibrary(renderer, (page) => page.state === 'ready', 'library-page-loaded');
       await clickSelector(renderer, '[data-library-action="add"]', 'library-page-add');
@@ -1028,7 +1030,7 @@ async function main() {
     manager = await launch(epubPath);
     renderer = await waitForRenderer(manager, 'library-epub-window');
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, 'library-epub-ready');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('knowledge')), 'library-epub-knowledge');
+    await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'library-epub-knowledge');
     await click(renderer, '资料库', 'library-epub-tab');
     await readLibrary(renderer, (page) => page.state === 'ready', 'library-epub-loaded');
     await clickSelector(renderer, '[data-library-action="add"]', 'library-epub-add');
@@ -1056,7 +1058,7 @@ async function main() {
     manager = await launch(pdfPath);
     renderer = await waitForRenderer(manager, 'library-pdf-window');
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, 'library-pdf-ready');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('knowledge')), 'library-pdf-knowledge');
+    await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'library-pdf-knowledge');
     await click(renderer, '资料库', 'library-pdf-tab');
     await readLibrary(renderer, (page) => page.state === 'ready', 'library-pdf-loaded');
     await clickSelector(renderer, '[data-library-action="add"]', 'library-pdf-add');
@@ -1079,14 +1081,14 @@ async function main() {
     at('knowledge-library-bounded-readers');
 
     // Populate the Book chooser through the ordinary creation form, then retain one explicit choice across replacement pages.
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'library-books-landing');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'library-books-landing');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'library-books-landed');
     for (let index = 0; index < 19; index += 1) {
       await createEmptyBook(renderer, `J15 分页图书${String(index).padStart(2, '0')}`);
-      await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'library-books-return');
+      await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'library-books-return');
       await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'library-books-returned');
     }
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('knowledge')), 'library-books-knowledge');
+    await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'library-books-knowledge');
     await click(renderer, '资料库', 'library-books-tab');
     await readLibrary(renderer, (page) => page.state === 'ready', 'library-books-ready');
     await clickSelector(renderer, 'article.library-material [data-library-action="attribute"]', 'library-books-open');
@@ -1102,7 +1104,7 @@ async function main() {
 
     at('knowledge-library-use');
     await setDeveloperMode(renderer, waitFor, false, 'library-use-mode');
-    await pointerClick(renderer, waitFor, SIDEBAR.destination('knowledge'), 'library-use-knowledge');
+    await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'library-use-knowledge');
     await pointerClick(renderer, waitFor, '[data-knowledge-category="library"]', 'library-use-category');
     await waitFor(renderer, `document.querySelector('[data-library-action="use"]')`, 'library-use-ready');
     await assertRenderer(renderer, `document.querySelector('[data-library-action="attribute"], [data-library-action="eligibility"]')===null`, 'library-use-simple');
@@ -1131,7 +1133,7 @@ async function main() {
     await waitFor(renderer, usedCard(usable.materialId, 'house', usable.count + 1), 'library-use-usable-recorded');
     const usableService = await renderer.evaluate(`window.ai7.inspectLibraryMaterial({ materialId: ${JSON.stringify(usable.materialId)} }).then((material)=>[material.notUsed !== undefined, material.reference.state, material.decisions.at(-1)?.decision.notUsed === true])`);
     requireJourney(JSON.stringify(usableService) === JSON.stringify([true, 'pending', true]), 'library-use-usable-service', usableService);
-    await pointerClick(renderer, waitFor, SIDEBAR.destination('attention'), 'library-use-attention');
+    await sidebarNavigate(renderer, SIDEBAR.destination('attention'), 'library-use-attention');
     const attentionOpen = `${attentionItem(useStart.materialId)} button.global-attention-open`;
     await waitFor(renderer, `document.querySelector(${JSON.stringify(attentionOpen)})?.disabled === false`, 'library-use-attention-ready');
     await pressReachable(renderer, waitFor, requireJourney, attentionOpen, 'library-use-attention-open');
@@ -1139,12 +1141,12 @@ async function main() {
     await markNotUsed(useStart.materialId, 'library-use-waiting');
     let useCount = useStart.count + 1;
     await waitFor(renderer, usedCard(useStart.materialId, useStart.attribution, useCount), 'library-use-recorded');
-    await pointerClick(renderer, waitFor, SIDEBAR.destination('attention'), 'library-use-attention-after');
+    await sidebarNavigate(renderer, SIDEBAR.destination('attention'), 'library-use-attention-after');
     // The reading taken before the decision listed the waiting item: once it is gone the list shows the fresh reading, and
     // the usable item marked 暂不使用 is not in it either.
     await waitFor(renderer, `document.querySelector('[data-screen="global-attention"] .global-attention-host[data-attention-count]') !== null && document.querySelector(${JSON.stringify(attentionItem(useStart.materialId))}) === null`, 'library-use-left-attention');
     await assertRenderer(renderer, `document.querySelector(${JSON.stringify(attentionItem(usable.materialId))}) === null`, 'library-use-usable-not-in-attention');
-    await pointerClick(renderer, waitFor, SIDEBAR.destination('knowledge'), 'library-use-knowledge-again');
+    await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'library-use-knowledge-again');
     await pointerClick(renderer, waitFor, '[data-knowledge-category="library"]', 'library-use-category-again');
     await waitFor(renderer, `document.querySelector('article.library-material')?.dataset.materialId === ${JSON.stringify(useStart.materialId)} && document.querySelector('article.library-material [data-library-action="use"]')?.disabled === false`, 'library-use-ready-again');
     // A later choice supersedes 暂不使用: the usable item goes back to the house, as the stages after this one found it.
@@ -1173,12 +1175,12 @@ async function main() {
     manager = await launch(exemplarPath);
     renderer = await waitForRenderer(manager, 'earlier-exemplar-window');
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, 'earlier-exemplar-ready');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), 'exemplar-ordinary-settings');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'exemplar-ordinary-settings');
     await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'exemplar-ordinary-settings-ready');
     await click(renderer, '帮助', 'exemplar-ordinary-help');
     await waitFor(renderer, `document.querySelector('.help-developer-mode input')?.disabled===false`, 'exemplar-mode-ready');
     await assertRenderer(renderer, `(() => { const input=document.querySelector('.help-developer-mode input'); if(!(input instanceof HTMLInputElement)||input.disabled) return false; if(input.checked) input.click(); return document.documentElement.dataset.technicalLayerVisible==='false' && localStorage.getItem('ai7.technicalLayerVisible')==='false'; })()`, 'exemplar-ordinary-mode');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('knowledge')), 'earlier-exemplar-knowledge');
+    await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'earlier-exemplar-knowledge');
     await waitFor(renderer, `document.querySelector('.knowledge-category[data-knowledge-category="exemplars"]')?.textContent.includes('不含图书原稿')`, 'exemplar-category-copy');
     await click(renderer, '范例', 'earlier-exemplar-tab');
     await waitFor(renderer, `document.querySelector('[data-exemplar-action="import"]')`, 'earlier-exemplar-open-ready');
@@ -1212,7 +1214,7 @@ async function main() {
     await assertRenderer(renderer, `document.documentElement.dataset.technicalLayerVisible==='false' && document.querySelectorAll('.exemplar-entry').length===1 && document.querySelector('[data-exemplar-filter="kind"]').dataset.value==='news-release' && document.querySelector('.exemplar-kind-badge').textContent==='衍生稿件 · 新闻稿'`, 'exemplar-combined-filters');
     await clickSelector(renderer, '[data-exemplar-filter="kind"] [data-filter-value=""]', 'exemplar-type-return');
     await assertRenderer(renderer, `document.querySelectorAll('.exemplar-entry').length===1 && document.querySelector('[data-exemplar-filter="book"]').dataset.value!==''`, 'exemplar-book-selection-survives');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), 'exemplar-restore-settings');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'exemplar-restore-settings');
     await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'exemplar-restore-settings-ready');
     await click(renderer, '帮助', 'exemplar-restore-help');
     await waitFor(renderer, `document.querySelector('.help-developer-mode input')?.disabled===false`, 'exemplar-restore-mode-ready');
@@ -1224,7 +1226,7 @@ async function main() {
     const SKILLS = resolve(ROOT, 'tests', 'fixtures', 'skills');
     const openSkills = async (label) => {
       await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, `${label}-ready`);
-      await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('knowledge')), `${label}-knowledge`);
+      await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), `${label}-knowledge`);
       // Issue #1772 (K3): a Skill's versions and updates live under the Skill, on the ordinary 知识库 › 技能库.
       // The page draws itself once before its first reading (`unknown`, no entries): it is ready when it says whether GitHub is read.
       await click(renderer, '技能库', `${label}-library`);
@@ -1380,7 +1382,7 @@ async function main() {
     await click(renderer, '查看导入详情', 'word-lineage-prepare');
     await waitFor(renderer, `document.querySelector('[data-word-reviewed-mode="accepted-baseline"][data-word-reviewed-learning="true"]')`, 'word-lineage-reviewed');
     await click(renderer, '新建图书并导入稿件', 'word-lineage-commit');
-    await waitFor(renderer, `document.querySelector('[data-screen="imported"]')&&document.documentElement.dataset.ai7ImportCompletionAcknowledged==='true'`, 'word-lineage-committed');
+    await waitFor(renderer, `${IMPORT_LANDING}&&document.documentElement.dataset.ai7ImportCompletionAcknowledged==='true'`, 'word-lineage-committed');
     const wordSignal = await renderer.evaluate(`window.ai7.inspectEditorialLearning({signalOffset:0,itemOffset:0}).then(page=>page.signals.find(signal=>signal.kind==='word-tracked-edit'))`);
     requireJourney(wordSignal?.currentEligibility==='house'&&wordSignal.memoryCandidate===null, 'word-lineage-real-admission');
     const wordRead = `(async()=>{const lineage=await window.ai7.inspectLearningLineage({bookId:${JSON.stringify(wordSignal.source.bookId)},materialKey:${JSON.stringify(wordSignal.source.materialKey)}});const detail=await window.ai7.inspectWordTrackedEditSample({bookId:${JSON.stringify(wordSignal.source.bookId)},sampleId:${JSON.stringify(wordSignal.source.sampleId)},sampleDigest:${JSON.stringify(wordSignal.source.sampleDigest)},after:null});return {lineage,detail};})()`;
@@ -1393,7 +1395,7 @@ async function main() {
     // 书库 renders the landing again after its own startup reads; mark the startup landing so paging begins on that new
     // render, which would otherwise replace pages appended meanwhile (Issue #1156 rev 2).
     await assertRenderer(renderer, `(() => { const node=document.querySelector('[data-screen="landing"]')?.firstElementChild; if(!(node instanceof HTMLElement))return false; node.dataset.j15StartupLanding='true'; return true; })()`, 'word-lineage-restart-mark-landing');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'word-lineage-restart-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'word-lineage-restart-library');
     await waitFor(renderer, `(() => { const node=document.querySelector('[data-screen="landing"]')?.firstElementChild; return node instanceof HTMLElement && node.dataset.j15StartupLanding!=='true'; })()`, 'word-lineage-restart-ready');
     while (!(await renderer.evaluate(`Boolean(document.querySelector('button[data-book-id="${wordSignal.source.bookId}"]'))`))) {
       const shownBooks = await renderer.evaluate(`document.querySelectorAll('[data-screen="landing"] .book-summary-item').length`);
@@ -1413,7 +1415,7 @@ async function main() {
     // sheet offers the list as a choice and its own editor, opened by pointer, keeps one top edge per row of buttons.
     const houseWords = ['合成词甲', '合成词乙', '合成词丙'];
     await setDeveloperMode(renderer, waitFor, false, 'house-words-ordinary');
-    await pointerClick(renderer, waitFor, SIDEBAR.section('review'), 'house-words-book-review');
+    await sidebarNavigate(renderer, SIDEBAR.section('review'), 'house-words-book-review');
     await waitFor(renderer, `document.querySelector('[data-review-action="new-local-check"]')?.disabled===false`, 'house-words-review-ready');
     await atBothSizes(renderer, waitFor, 'house-words', async (viewport) => {
       const first = viewport === ORDINARY_VIEWPORTS[0];
@@ -1423,7 +1425,7 @@ async function main() {
         const measured = await renderer.evaluate(HOUSE_DRAFT_MEASURE);
         requireJourney(measured.ok === true, name, measured);
       };
-      await pointerClick(renderer, waitFor, SIDEBAR.destination('knowledge'), `house-words-open-${size}`);
+      await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), `house-words-open-${size}`);
       await waitFor(renderer, `document.querySelector('[data-knowledge-home-ready=true]') && document.querySelector('[data-knowledge-category="house-words"]')`, `house-words-home-${size}`);
       await pointerClick(renderer, waitFor, '[data-knowledge-category="house-words"]', `house-words-card-${size}`);
       await waitFor(renderer, `document.querySelector('.knowledge-base')?.dataset.knowledgeTab==='house-words' && document.querySelector(${JSON.stringify(`${panel}[data-house-state="${first ? 'empty' : 'saved'}"]`)})`, `house-words-page-${size}`);
@@ -1460,8 +1462,7 @@ async function main() {
       await pointerClick(renderer, waitFor, '.knowledge-base > .button-row > button:last-child', `house-words-back-${size}`);
       await waitFor(renderer, `document.querySelector('[data-review-action="new-local-check"]')?.disabled===false`, `house-words-review-again-${size}`);
       // 本地文字检查 sits under 更多: opened by pointer, as the editor does.
-      await pointerClick(renderer, waitFor, '.review-new-actions .review-more > summary', `house-words-more-${size}`);
-      await pointerClick(renderer, waitFor, '[data-review-action="new-local-check"]', `house-words-sheet-${size}`);
+      await openLocalSheet(renderer);
       await waitFor(renderer, `document.querySelector('dialog.review-sheet')?.open===true && document.querySelector('dialog.review-sheet [data-local-house-word-list]')?.disabled===false`, `house-words-selectable-${size}`);
       await assertRenderer(renderer, `(() => { const sheet = document.querySelector('dialog.review-sheet'); const text = sheet.textContent; return text.includes('本社词表') && text.includes('${count} 条启用') && !text.includes('本社自用词表') && !text.includes('本社敏感词表') && Array.from(sheet.querySelectorAll('summary')).some((summary) => summary.textContent === '编辑本社词表'); })()`, `house-words-sheet-words-${size}`);
       await pointerClick(renderer, waitFor, 'dialog.review-sheet [data-local-house-word-list]', `house-words-choose-${size}`);
@@ -1484,7 +1485,7 @@ async function main() {
 
     // Select an editable deterministic version, execute the admitted public Book offline, then capture the completed Run.
     at('knowledge-procedures');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('knowledge')), 'editable-run-knowledge');
+    await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'editable-run-knowledge');
     await waitFor(renderer, `document.querySelector('.knowledge-base')`, 'editable-run-knowledge-ready');
     await click(renderer, '工序与规则', 'editable-run-rules');
     await waitFor(renderer, `document.querySelector('[data-procedure-field="template"]')`, 'editable-run-library-ready');
@@ -1500,15 +1501,16 @@ async function main() {
     await assertRenderer(renderer, `(() => { const select=document.querySelector('[data-procedure-field="book"]'); select.value='${wordSignal.source.bookId}'; return select.value==='${wordSignal.source.bookId}'; })()`, 'editable-local-book-pin');
     await click(renderer, '打开任务', 'editable-local-open-task');
     await waitFor(renderer, `document.querySelector('[data-review-action="new-local-check"]')?.disabled===false`, 'editable-local-entry');
-    await assertRenderer(renderer, `(() => { document.querySelector('[data-review-action="new-local-check"]').click(); return true; })()`, 'editable-local-options');
+    await openLocalSheet(renderer);
     await waitFor(renderer, `document.querySelector('dialog.review-sheet')?.open===true`, 'editable-local-options-ready');
     await waitFor(renderer, `document.querySelector('[data-procedure-definition="${localProcedure.procedureId}@1"]') && document.querySelector('dialog.review-sheet input[name="review-category"][value="local-text-check"]')?.checked===true && document.querySelector('dialog.review-sheet [data-review-action="prepare"]')?.disabled===false`, 'editable-local-definition-ready');
-    await assertRenderer(renderer, `(() => { const sheet=document.querySelector('dialog.review-sheet'); if(sheet.querySelector('[data-local-check-prose]')?.checked!==true)return false; const button=sheet.querySelector('[data-review-action="prepare"]'); if(button.disabled)return false; button.click(); return true; })()`, 'editable-local-prepare');
+    await assertRenderer(renderer, `document.querySelector('dialog.review-sheet [data-local-check-prose]')?.checked === true`, 'editable-local-prepare');
+    await previewLocal(renderer, { repeat: true });
     await launchReviewFromSheet(renderer, waitFor);
     const localRun = await renderer.evaluate(`window.ai7.inspectReviewWorkspace({reviewRunId:null}).then(p=>p.run)`);
     requireJourney(localRun.preinstalledProcedures.some(p=>p.procedure.procedureId===localProcedure.procedureId&&p.procedure.digest===localProcedure.digest), 'editable-run-exact-pin');
     await waitFor(renderer, `document.querySelector('[data-local-check="materialized"]') && document.querySelector('.review-workspace-card')?.dataset.reviewState==='settled'`, 'editable-local-completed');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('knowledge')), 'editable-capture-knowledge');
+    await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'editable-capture-knowledge');
     await waitFor(renderer, `document.querySelector('.knowledge-base')`, 'editable-capture-knowledge-ready');
     await click(renderer, '工序与规则', 'editable-capture-rules');
     await waitFor(renderer, `document.querySelector('[data-procedure-field="capture-run"]')`, 'editable-capture-available');

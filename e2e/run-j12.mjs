@@ -1,3 +1,4 @@
+import { IMPORT_LANDING, importHistory } from './short-navigation.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { reviewPreferenceLifecycle, inWindowPress } from './review-preferences.mjs';
 import { chooseDispatch, pointerClick, EFFORT_WORDS, EFFORT_UNKNOWN_SENTENCE } from './dispatch-chooser.mjs';
@@ -701,8 +702,9 @@ async function importBook(renderer, title, bundled = false, distinct = false) {
   await click(renderer, '查看导入详情', 'import-review');
   await waitFor(renderer, `document.querySelector('[data-screen="review"]')`, 'import-review-ready');
   await click(renderer, '新建图书并导入稿件', 'import-commit');
-  await waitFor(renderer, `document.querySelector('[data-screen="imported"]')`, 'imported', 180_000);
+  await waitFor(renderer, IMPORT_LANDING, 'imported', 180_000);
   await waitFor(renderer, `document.documentElement.dataset.ai7ImportCompletionAcknowledged==='true'`, 'import-acknowledged', 180_000);
+  await importHistory(renderer);
   const identity = await renderer.evaluate(`(async () => { const bookId=document.querySelector('.book-overview')?.dataset.bookId;
     if(!bookId)return null;const overview=await window.ai7.getBookOverview({bookId,historyCursor:null});
     return {bookId,revisionId:overview.manuscriptAnchor?.revisionId}; })()`);
@@ -719,8 +721,9 @@ async function importFirstManuscript(renderer, bookId) {
   await click(renderer, '查看导入详情', 'existing-review');
   await waitFor(renderer, `document.querySelector('[data-screen="review"]')`, 'existing-review-ready');
   await assertRenderer(renderer, `(() => { const node=Array.from(document.querySelectorAll('button')).find((item)=>item.textContent==='导入为首份稿件'||item.textContent==='按上述降级方式导入为首份稿件'); if(!(node instanceof HTMLButtonElement)||node.disabled)return false; node.click(); return true; })()`, 'existing-commit');
-  await waitFor(renderer, `document.querySelector('[data-screen="imported"] .book-overview[data-book-id=${JSON.stringify(bookId)}][data-manuscript-state="populated"]')`, 'existing-imported', 180_000);
+  await waitFor(renderer, `${IMPORT_LANDING} && window.__importStart.book === ${JSON.stringify(bookId)}`, 'existing-imported', 180_000);
   await waitFor(renderer, `document.documentElement.dataset.ai7ImportCompletionAcknowledged==='true'`, 'existing-acknowledged', 180_000);
+  await importHistory(renderer);
 }
 
 async function saveEdit(renderer, suffix) {
@@ -1091,7 +1094,7 @@ async function main() {
       };
       const settings = async page => {
         await waitFor(page,`document.querySelector('[data-screen="landing"]')`,'upgrade-library-landing');
-        await assertRenderer(page,sidebarNavigate(SIDEBAR.settings),'upgrade-settings');
+        await sidebarNavigate(page, SIDEBAR.settings, 'upgrade-settings');
         await waitFor(page,`document.querySelector('.settings-navigation')`,'upgrade-settings-hub');
         await click(page,'数据与存储','upgrade-settings-storage');
         await waitFor(page,`document.querySelector('.database-import')`,'upgrade-settings-ready');
@@ -1215,7 +1218,7 @@ async function main() {
     at('first-run-model-step');
     await firstRunClick(onboardingPage, '[data-onboarding-step-number="1"] button');
     await waitFor(onboardingPage, `document.querySelector('[data-screen="model-service"]')`, 'first-run-model-step-opened');
-    await firstRunClick(onboardingPage, '#app-sidebar [data-nav-destination="library"]');
+    await sidebarNavigate(onboardingPage, SIDEBAR.destination('library'), 'open-library');
     await waitFor(onboardingPage, `document.querySelector('[data-onboarding-card="first-run"]')`, 'first-run-model-step-returned');
     at('first-run-import-step');
     await firstRunClick(onboardingPage, '[data-onboarding-step-number="2"] button');
@@ -1235,13 +1238,13 @@ async function main() {
       await assertRenderer(onboardingPage, `(() => { const box=document.querySelector('[data-help-section="first-review"] h4').getBoundingClientRect(); return box.top>=-1 && box.bottom<=innerHeight+1; })()`, `first-run-help-heading-in-view-${width}`);
       await assertRenderer(onboardingPage, `(() => { const steps=Array.from(document.querySelectorAll('[data-help-step]')); return steps.length===5 && steps.every((step)=>{ const b=step.getBoundingClientRect(); return b.left>=0 && b.right<=innerWidth; }); })()`, `first-run-help-steps-inside-${width}`);
       await assertRenderer(onboardingPage, `document.querySelectorAll('[data-help-step-go]').length===2 && document.querySelectorAll('[data-help-step-needs-book]').length===3`, `first-run-help-no-book-steps-${width}`);
-      await firstRunClick(onboardingPage, '#app-sidebar [data-nav-destination="library"]');
+      await sidebarNavigate(onboardingPage, SIDEBAR.destination('library'), 'open-library');
       await waitFor(onboardingPage, `document.querySelector('[data-onboarding-card="first-run"]')`, `first-run-help-returned-${width}`);
     }
     await onboardingPage.send('Emulation.clearDeviceMetricsOverride');
     await firstRunClick(onboardingPage, '[data-onboarding-help]');
     await pressIntoSettingsPage(onboardingPage, '[data-help-step-go="model"]', '[data-screen="model-service"]', '[data-screen="model-service"] h2', 'first-run-help-model-step');
-    await firstRunClick(onboardingPage, '#app-sidebar [data-nav-destination="library"]');
+    await sidebarNavigate(onboardingPage, SIDEBAR.destination('library'), 'open-library');
     await waitFor(onboardingPage, `document.querySelector('[data-onboarding-card="first-run"]')`, 'first-run-help-model-returned');
     await firstRunClick(onboardingPage, '[data-onboarding-help]');
     await firstRunClick(onboardingPage, '[data-help-step-go="import"]');
@@ -1250,7 +1253,7 @@ async function main() {
     await firstRunClick(onboardingPage, '[data-onboarding-help]');
     await waitFor(onboardingPage, `document.querySelector('[data-screen="help"] .settings-navigation')`, 'first-run-help-nav-opened');
     await pressIntoSettingsPage(onboardingPage, '.settings-navigation [data-settings-nav="data-storage"]', '[data-screen="data-storage"]', '[data-screen="data-storage"] h2', 'first-run-help-nav-data-storage', 'nearest');
-    await firstRunClick(onboardingPage, '#app-sidebar [data-nav-destination="library"]');
+    await sidebarNavigate(onboardingPage, SIDEBAR.destination('library'), 'open-library');
     await waitFor(onboardingPage, `document.querySelector('[data-screen="landing"] [data-onboarding-card="first-run"]')`, 'first-run-help-nav-returned');
     at('first-run-data-location-settings');
     await firstRunClick(onboardingPage, '#app-sidebar [data-nav-settings]');
@@ -1258,7 +1261,7 @@ async function main() {
     await firstRunClick(onboardingPage, '.settings-navigation [data-settings-nav="data-storage"]');
     await waitFor(onboardingPage, `document.querySelector('[data-screen="data-storage"]')`, 'first-run-data-storage-ready');
     await assertRenderer(onboardingPage, `document.documentElement.dataset.technicalLayerVisible==='true' && document.querySelector('[data-product-data-root]')?.textContent===${JSON.stringify(onboardingRoot)}`, 'first-run-location-in-settings');
-    await firstRunClick(onboardingPage, '#app-sidebar [data-nav-destination="library"]');
+    await sidebarNavigate(onboardingPage, SIDEBAR.destination('library'), 'open-library');
     await waitFor(onboardingPage, `document.querySelector('[data-onboarding-card="first-run"]')`, 'first-run-returned-library');
     at('first-run-skip-persists');
     await click(onboardingPage, '跳过引导', 'first-run-skip');
@@ -1277,7 +1280,7 @@ async function main() {
     const sampleBook = await importBook(onboardingPage, 'J12 示例图书', true);
     const onboardingSampleDigest = createHash('sha256').update(await readFile(resolve(ROOT, 'SampleBooks', 'sample1.docx'))).digest('hex');
     await requireJourney(await onboardingPage.evaluate(`(async () => { const overview=await window.ai7.getBookOverview({bookId:${JSON.stringify(sampleBook.bookId)},historyCursor:null}); return overview.records.some(record=>record.kind==='source' && record.sourceDigest===${JSON.stringify(onboardingSampleDigest)}) && (await window.ai7.getPreferences()).values['onboarding.state']==='completed'; })()`), 'sample-admitted-source-and-completion');
-    await firstRunClick(onboardingPage, '#app-sidebar [data-nav-destination="library"]');
+    await sidebarNavigate(onboardingPage, SIDEBAR.destination('library'), 'open-library');
     await waitFor(onboardingPage, `document.querySelector('[data-onboarding-step-number="3"] button')`, 'first-book-review-card-ready');
     for (const [width,height] of [[1280,800],[1008,681]]) {
       at(width === 1280 ? 'first-book-review-wide' : 'first-book-review-gate');
@@ -1287,7 +1290,7 @@ async function main() {
       await firstRunClick(onboardingPage, '[data-onboarding-step-number="3"] button');
       await waitFor(onboardingPage, `document.querySelector('dialog.review-sheet')?.open===true`, 'first-book-review-sheet-opened');
       await firstRunClick(onboardingPage, '[data-review-action="close-sheet"]');
-      await firstRunClick(onboardingPage, '#app-sidebar [data-nav-destination="library"]');
+      await sidebarNavigate(onboardingPage, SIDEBAR.destination('library'), 'open-library');
       await waitFor(onboardingPage, `document.querySelector('[data-onboarding-step-number="3"] button')`, 'first-book-review-returned');
     }
     await onboardingPage.send('Emulation.clearDeviceMetricsOverride');
@@ -1325,7 +1328,7 @@ async function main() {
     await waitFor(onboardingPage, `document.querySelector('[data-screen="editor"]')`, 'first-review-help-reopened-manuscript');
     await helpFromManuscript('first-review-help-f1-model');
     await pressIntoSettingsPage(onboardingPage, '[data-help-step-go="model"]', '[data-screen="model-service"]', '[data-screen="model-service"] h2', 'first-review-help-model');
-    await firstRunClick(onboardingPage, '#app-sidebar [data-nav-destination="library"]');
+    await sidebarNavigate(onboardingPage, SIDEBAR.destination('library'), 'open-library');
     await waitFor(onboardingPage, `document.querySelector('[data-screen="landing"] button[data-book-id="${sampleBook.bookId}"]')`, 'first-review-help-model-library');
     // 0.7.9, the library since #1733: a Book's card is one control for as long as the page lists the Book. The list is refreshed
     // around it — by the pending counts that arrive after the page, by a filter and by the filter's answer — and each refresh used
@@ -1345,7 +1348,7 @@ async function main() {
     await assertRenderer(onboardingPage, `(() => { const card=document.querySelector(${JSON.stringify(bookCard)}); return card!==null && card===window.__j12BookCard && card.isConnected && document.querySelectorAll(${JSON.stringify(bookCard)}).length===1; })()`, 'first-review-help-library-card-kept');
     await reachPress(onboardingPage, waitFor, requireJourney, bookCard, 'first-review-help-library-card');
     await waitFor(onboardingPage, `document.querySelector('[data-screen="editor"]')`, 'first-review-help-returned-manuscript');
-    await firstRunClick(onboardingPage, '#app-sidebar [data-nav-book-section="overview"]');
+    await sidebarNavigate(onboardingPage, SIDEBAR.section('overview'), 'open-overview');
     await waitFor(onboardingPage, `document.querySelector('[data-screen="book-overview"]')`, 'first-book-review-returned-overview');
     at('guided-strip');
     await waitFor(onboardingPage, `document.querySelector('[data-onboarding-guidance="sample-book"]')`, 'guided-strip-visible');
@@ -1365,14 +1368,14 @@ async function main() {
     await assertRenderer(primary, SIDEBAR_LIBRARY_READY, 'sidebar-library-entry');
     await assertRenderer(primary, `(() => { const links=Array.from(document.querySelectorAll('.sidebar-link')); return links.length>0 && links.every((link)=>link.querySelector('svg[data-icon] use') && link.title) && !document.querySelector('button:not([class]), button[class=""]') && Array.from(document.querySelectorAll('button')).every((button)=>button.classList.contains('btn')); })()`, 'shared-svg-and-buttons');
     // #1315 synchronized delta: use the one Help switch, verify its persisted ordinary mode, then restore development mode.
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'technical-mode-settings');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'technical-mode-settings');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'technical-mode-settings-ready');
     await click(primary, '帮助', 'technical-mode-help');
     // #1376 / #1382: the persisted switch is one step from Settings Local.
     await waitFor(primary, `document.querySelector('.help-developer-mode input')?.checked===true && document.querySelector('.help-developer-mode input')?.disabled===false`, 'technical-mode-default-on');
     await assertRenderer(primary, `(() => { const input=document.querySelector('.help-developer-mode input'); if(!(input instanceof HTMLInputElement)||input.disabled)return false; input.click(); return true; })()`, 'technical-mode-off');
     await waitFor(primary, `document.documentElement.dataset.technicalLayerVisible==='false' && !document.querySelector('.help-about') && localStorage.getItem('ai7.technicalLayerVisible')==='false'`, 'technical-mode-off-applied');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'ordinary-settings-hub');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'ordinary-settings-hub');
     // #1543: 评估校准与预测 is an ordinary row now, so 编辑工作 is no empty heading; usage and diagnostics stay developer rows.
     await waitFor(primary, `document.querySelectorAll('#screen .settings-navigation [data-settings-nav]').length===7 && !document.querySelector('[data-settings-nav="usage"]') && document.querySelector('[data-settings-nav="evaluation-calibration"]') && !document.querySelector('[data-settings-nav="diagnostics"]') && Array.from(document.querySelectorAll('#screen .settings-navigation section')).every((section)=>section.querySelector('[data-settings-nav]'))`, 'ordinary-settings-seven-rows');
     await pointerClick(primary, waitFor, '#screen .settings-navigation [data-settings-nav="evaluation-calibration"]', 'ordinary-calibration-open');
@@ -1402,7 +1405,7 @@ async function main() {
     await assertRenderer(primary, `(() => { const input=document.querySelector('input[data-reduced-motion]'); if(!(input instanceof HTMLInputElement)||input.disabled)return false; input.click(); return true; })()`, 'ordinary-reduced-motion');
     await waitFor(primary, `document.documentElement.dataset.reducedMotion==='true' && localStorage.getItem('ai7.reducedMotion')==='true'`, 'ordinary-reduced-motion-applied');
     await assertRenderer(primary, `(() => { const input=document.querySelector('input[data-reduced-motion]'); if(!(input instanceof HTMLInputElement)||input.disabled)return false; input.click(); return true; })()`, 'ordinary-reduced-motion-reset');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'ordinary-model-settings-hub');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'ordinary-model-settings-hub');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'ordinary-model-settings-ready');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] select[aria-label="渠道"]') && document.querySelector('select[aria-label="AI7 使用的模型"]') && document.querySelector('[data-action="use-model-for-both-roles"]') && document.querySelector('[data-action="select-fast-role-model"]') && !document.querySelector('[data-custom-model-id]') && document.querySelector('[data-model-summary]') && document.querySelectorAll('[data-search-backend]').length===5`, 'ordinary-model-single-view');
     // Stage-2 rework (#1547): on the first opening, with no key saved, the one highlighted sentence names only what the editor can do now.
@@ -1479,7 +1482,7 @@ async function main() {
     // #1375: ordinary native controls and an unsent proxy draft survive the settings follow clock.
     await click(primary, '保存网络代理', 'ordinary-proxy-save');
     await waitFor(primary, `document.querySelector('[data-model-service-proxy="proxy"]') && !document.querySelector('.model-service-proxy-form button')?.disabled`, 'ordinary-proxy-saved');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'ordinary-search-roundtrip-settings');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'ordinary-search-roundtrip-settings');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'ordinary-search-roundtrip-ready');
     await waitFor(primary, `document.querySelector('[data-action="always-use-selected-search-backend"]')?.checked===true && document.querySelector('select[aria-label="网络代理方式"]')?.value==='proxy' && document.querySelector('input[aria-label="代理 URL"]')?.value==='http://127.0.0.1:1'`, 'ordinary-search-proxy-roundtrip-restored');
     await assertRenderer(primary, `(() => { document.querySelector('[data-action="always-use-selected-search-backend"]').click(); return true; })()`, 'ordinary-search-source-reset');
@@ -1490,9 +1493,9 @@ async function main() {
     // The deliberately unused loopback proxy reports a persistent error. The save that restores direct mode is the retry
     // that worked (#1519): its success clears that error, so the following page exposes its own ordinary status.
     await waitFor(primary, `document.querySelector('#persistence-status')?.hidden===true && !document.querySelector('#persistence-status')?.textContent.includes('代理不可达')`, 'ordinary-proxy-probe-error-cleared');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.destination('knowledge')), 'ordinary-knowledge-entry');
+    await sidebarNavigate(primary, SIDEBAR.destination('knowledge'), 'ordinary-knowledge-entry');
     await waitFor(primary, `document.querySelectorAll('[data-screen="knowledge-base"] [data-knowledge-category]').length===7 && Array.from(document.querySelectorAll('[data-screen="knowledge-base"] [data-knowledge-category]'), node=>node.getAttribute('aria-label')).join('、')==='审阅规范文件、字表与词表、技能库、审阅偏好、范例、资料库、本社词表'`, 'ordinary-knowledge-seven-categories');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.destination('quality')), 'ordinary-quality-entry');
+    await sidebarNavigate(primary, SIDEBAR.destination('quality'), 'ordinary-quality-entry');
     await waitFor(primary, `Array.from(document.querySelectorAll('[data-screen="quality-learning"] [role="tab"]'), node=>node.textContent).join('|')==='审阅偏好|反馈记录|学习回溯' && document.querySelector('#quality-tab-preferences')?.getAttribute('aria-selected')==='true'`, 'ordinary-quality-three-views');
     await waitFor(primary, `document.querySelector('#persistence-status')?.textContent==='审阅偏好已打开' && document.querySelector('[data-learning-enabled]') && !document.querySelector('[data-memory-candidate-form]')`, 'ordinary-quality-loaded');
     await assertRenderer(primary, `!document.querySelector('#persistence-status')?.textContent.includes('该页在开发者模式下显示') && !document.body.textContent.includes('该页在开发者模式下显示')`, 'ordinary-quality-no-shelved-notice');
@@ -1595,7 +1598,7 @@ async function main() {
     requireJourney(stoppedPreference.items.every((item) => item.state !== 'active') && stoppedPreference.directives === directivesBeforePreference + 3, 'ordinary-preference-stopped');
     await reviewPreferenceLifecycle(primary, waitFor, requireJourney, createdRule.itemId);
     const directivesAfterPreference = (await primary.evaluate(preferenceState(editedPreferenceText))).directives;
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.destination('global-agent')), 'ordinary-agent-entry');
+    await sidebarNavigate(primary, SIDEBAR.destination('global-agent'), 'ordinary-agent-entry');
     await waitFor(primary, `document.querySelector('[data-screen="global-agent"]')`, 'ordinary-agent-ready');
     await assertRenderer(primary, `!/查看技术详情|（第 \\d+ 版）|\\bv\\d{1,3}\\b|ordinary-production|developer-live|gpt-|claude-|deepseek-|gemini-|[0-9a-f]{8,}|主分支|\\d+\\.\\d{3}%/u.test(document.body.textContent)`, 'ordinary-agent-no-technical-text');
     // #1553: ordinary mode keeps the conversation, its history and one fold of what a question may consult. The pills, the
@@ -1656,17 +1659,17 @@ async function main() {
     // #1549: the 学习回溯 button this page offers in ordinary mode opens that page, by a real pointer.
     await pointerClick(primary, waitFor, '[data-global-agent-action="audit"]', 'ordinary-agent-audit-button');
     await waitFor(primary, `document.querySelector('#quality-tab-audit')?.getAttribute('aria-selected')==='true' && document.querySelector('[data-screen="quality-learning"] .learning-audit[data-learning-audit-view="list"]') && document.documentElement.dataset.technicalLayerVisible==='false'`, 'ordinary-agent-audit-opens');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'technical-mode-restore-settings');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'technical-mode-restore-settings');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'technical-mode-restore-settings-ready');
     await click(primary, '帮助', 'technical-mode-restore-help');
     await assertRenderer(primary, `(() => { const input=document.querySelector('.help-developer-mode input'); if(!(input instanceof HTMLInputElement)||input.disabled)return false; input.click(); return true; })()`, 'technical-mode-on');
     await waitFor(primary, `document.documentElement.dataset.technicalLayerVisible==='true' && document.querySelector('.help-about') && localStorage.getItem('ai7.technicalLayerVisible')==='true'`, 'technical-mode-on-applied');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'developer-keyboard-settings');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'developer-keyboard-settings');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'developer-keyboard-settings-ready');
     await click(primary, '键盘与无障碍', 'developer-keyboard-entry');
     await waitFor(primary, `document.querySelector('[data-keyboard-change]') && Array.from(document.querySelectorAll('.keyboard-table th[data-developer-only="true"]')).some(node=>getComputedStyle(node,'::after').content.includes('开发者'))`, 'developer-keyboard-badge');
 
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.destination('global-agent')), 'global-agent-entry');
+    await sidebarNavigate(primary, SIDEBAR.destination('global-agent'), 'global-agent-entry');
     await waitFor(primary, `document.querySelector('[data-screen="global-agent"] [data-global-agent-policy]')?.textContent.includes('暂时无法提问')`, 'global-agent-policy-disclosed');
     // #1553: the developer layer keeps the three pills, the governance form, the directives, the sending preview and the
     // 学习回溯 button, which is offered exactly because that page can be opened here.
@@ -1682,14 +1685,14 @@ async function main() {
     })()`, 'developer-agent-pills-and-pages');
     await requireJourney(await primary.evaluate(`(async () => { const state = await window.ai7.inspectGlobalAgent(); return state.history.length === 0 && state.directives.length === ${directivesAfterPreference} && document.querySelector('#context-title')?.textContent === 'AI 助手'; })()`), 'global-agent-entry-no-work');
     await assertRenderer(primary, `document.querySelector('#context-title')?.textContent==='AI 助手' && document.querySelector('#processing-indicator')?.textContent==='本地处理' && !document.querySelector('#context-header').textContent.includes('模型')`, 'agent-header-title-and-processing');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.destination('library')), 'global-agent-return-library');
+    await sidebarNavigate(primary, SIDEBAR.destination('library'), 'global-agent-return-library');
     await waitFor(primary, `document.querySelector('[data-screen="landing"]')`, 'global-agent-library-ready');
     await primary.send('Page.setBypassCSP', { enabled: true });
     const fetchRejected = await primary.evaluate(`(async()=>{try{await fetch(${JSON.stringify(loopback.url)});return false}catch{return true}})()`);
     await primary.send('Page.setBypassCSP', { enabled: false });
     requireJourney(fetchRejected === true && loopback.healthy() && loopback.observedRequests() === 0, 'offline-product');
     const bookB = await createEmptyBook(primary, 'J12 空图书乙');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.destination('library')), 'empty-return');
+    await sidebarNavigate(primary, SIDEBAR.destination('library'), 'empty-return');
     await waitFor(primary, `document.querySelector('[data-screen="landing"]')`, 'empty-returned');
     const { bookId: bookA, revisionId: revisionOne } = await importBook(primary, 'J12 公开合成图书甲');
     await click(primary, '来源版本与来源记录', 'source-record');
@@ -1705,7 +1708,7 @@ async function main() {
     }
     await primary.send('Emulation.clearDeviceMetricsOverride');
     // The next stage works from Book A's overview, where 打开另一本图书 is.
-    await pointerClick(primary, waitFor, SIDEBAR.section('overview'), 'settings-lands-overview');
+    await sidebarNavigate(primary, SIDEBAR.section('overview'), 'settings-lands-overview');
     await waitFor(primary, `document.querySelector('[data-screen="book-overview"]')`, 'settings-lands-overview-ready');
 
     at('distinct-and-duplicate-book-routing');
@@ -1743,7 +1746,7 @@ async function main() {
     // Wave 23 #1286: entering the global destination closes the book-only drawer and releases its column.
     await assertRenderer(primary, `(() => { const entry=document.querySelector('[data-edge-entry="tasks"]'); if(!(entry instanceof HTMLButtonElement)||entry.disabled)return false; entry.click(); return true; })()`, 'global-agent-book-drawer-open');
     await waitFor(primary, `document.querySelector('#task-drawer')?.hidden===false`, 'global-agent-book-drawer-ready');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.destination('global-agent')), 'global-agent-from-book');
+    await sidebarNavigate(primary, SIDEBAR.destination('global-agent'), 'global-agent-from-book');
     await waitFor(primary, `(() => {
       const root=document.querySelector('[data-global-agent="destination"]');
       const submit=root?.querySelector('[data-global-agent-question-form] button[type="submit"]');
@@ -1753,7 +1756,7 @@ async function main() {
         document.querySelector('#task-drawer')?.hidden===true && document.body.dataset.taskDrawer==='closed' &&
         getComputedStyle(document.body).paddingRight==='0px';
     })()`, 'global-agent-styled-drawer-closed');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.destination('library')), 'global-agent-return-to-library');
+    await sidebarNavigate(primary, SIDEBAR.destination('library'), 'global-agent-return-to-library');
     await waitFor(primary, `document.querySelector('[data-screen="landing"]')`, 'global-agent-library-before-book');
     await clickBook(primary, bookA, 'global-agent-reopen-book');
     await waitFor(primary, `document.querySelector('[data-screen="editor"]') && document.querySelector('#task-drawer')?.hidden===true`, 'global-agent-book-return-closed');
@@ -1913,7 +1916,7 @@ async function main() {
     const imeGuarded = await primary.evaluate(`(() => { const editor=document.querySelector('[data-testid="manuscript-editor"]'); if(!(editor instanceof HTMLElement))return false; editor.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true,data:'组合'})); const command=new KeyboardEvent('keydown',{key:'f',ctrlKey:${process.platform === 'darwin' ? 'false' : 'true'},metaKey:${process.platform === 'darwin' ? 'true' : 'false'},isComposing:true,bubbles:true,cancelable:true}); editor.dispatchEvent(command); editor.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:'组合'})); return command.defaultPrevented && document.activeElement!==document.querySelector('#manuscript-search'); })()`);
     requireJourney(imeGuarded === true, 'j14-ime-command-guard');
     await saveMilestone(primary);
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.section('overview')), 'back-overview');
+    await sidebarNavigate(primary, SIDEBAR.section('overview'), 'back-overview');
     await waitFor(primary, `document.querySelector('[data-screen="book-overview"] .book-overview[data-book-id=${JSON.stringify(bookA)}]')`, 'overview-r2');
     await assertRenderer(primary, `document.querySelectorAll('button[data-record-kind="revision"]').length>=2`, 'revision-history-visible');
 
@@ -1985,7 +1988,7 @@ async function main() {
         landedOnRemembered.rememberedIsNotTheWindowStart === true,
       'entry-lands-on-the-remembered-block',
     );
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.section('overview')), 'draft-a-to-overview');
+    await sidebarNavigate(primary, SIDEBAR.section('overview'), 'draft-a-to-overview');
     await waitFor(primary, `document.querySelector('.book-overview[data-book-id=${JSON.stringify(bookA)}]')`, 'draft-a-overview');
     await click(primary, '打开另一本图书', 'draft-open-other');
     await waitFor(primary, `document.querySelector('[data-screen="book-workbench-chooser"]')`, 'draft-chooser');
@@ -2160,7 +2163,7 @@ async function main() {
     // Synchronized delta with Issue #405: the Book route enters the manuscript; the overview this stage
     // works from is reached back through `资料与记录`.
     await waitFor(primary, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(bookA)}]')`, 'preflight-a-manuscript');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.section('overview')), 'preflight-a-to-overview');
+    await sidebarNavigate(primary, SIDEBAR.section('overview'), 'preflight-a-to-overview');
     await waitFor(primary, `document.querySelector('.book-overview[data-book-id=${JSON.stringify(bookA)}]')`, 'preflight-a-overview');
     await click(primary, '打开另一本图书', 'preflight-open-other');
     await waitFor(primary, `document.querySelector('[data-screen="book-workbench-chooser"]')`, 'preflight-chooser');
@@ -2170,11 +2173,11 @@ async function main() {
     // `sender-owned-editor-capabilities-import-b`, so by now its Book route enters the manuscript as 甲's
     // does; the overview this stage later works from is reached back through `资料与记录`.
     const bookBRendererForPreflight = await findRenderer(manager, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(bookB)}]')`, 'preflight-b-window');
-    await assertRenderer(bookBRendererForPreflight, sidebarNavigate(SIDEBAR.section('overview')), 'preflight-b-to-overview');
+    await sidebarNavigate(bookBRendererForPreflight, SIDEBAR.section('overview'), 'preflight-b-to-overview');
     await waitFor(bookBRendererForPreflight, `document.querySelector('.book-overview[data-book-id=${JSON.stringify(bookB)}]')`, 'preflight-b-overview');
     await click(primary, '返回当前图书', 'preflight-return-a');
     await waitFor(primary, `document.querySelector('.book-overview[data-book-id=${JSON.stringify(bookA)}]')`, 'preflight-a-returned');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.destination('library')), 'preflight-release-a');
+    await sidebarNavigate(primary, SIDEBAR.destination('library'), 'preflight-release-a');
     await waitFor(primary, `document.querySelector('[data-screen="landing"]')`, 'preflight-library-window');
     await click(bookBRendererForPreflight, '打开另一本图书', 'preflight-b-open-other');
     await waitFor(bookBRendererForPreflight, `document.querySelector('[data-screen="book-workbench-chooser"]')`, 'preflight-b-chooser');
@@ -2319,12 +2322,12 @@ async function main() {
     })()`, 'restart-entry-notice-leaves-edit-mode-reachable');
     // #1402: both actual card consumers show the executing model with the recorded effort in ordinary mode — the level in the
     // list's word (0.7.9): the record holds gpt-6-luna@high, the cards say gpt-6-luna@高.
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'model-author-settings');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'model-author-settings');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'model-author-settings-ready');
     await click(primary, '帮助', 'model-author-help');
     await assertRenderer(primary, `(() => { const toggle=document.querySelector('.help-developer-mode input'); if(!toggle)return false; if(toggle.checked)toggle.click(); return true; })()`, 'model-author-ordinary-toggle');
     await waitFor(primary, `document.documentElement.dataset.technicalLayerVisible==='false'`, 'model-author-ordinary-mode');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.destination('library')), 'model-author-library');
+    await sidebarNavigate(primary, SIDEBAR.destination('library'), 'model-author-library');
     await waitFor(primary, `document.querySelector('[data-screen="landing"]')`, 'model-author-library-ready');
     await clickBook(primary, bookA, 'model-author-book');
     await waitFor(primary, `document.querySelector('[data-testid="manuscript-editor"] [data-mark-id="${modelAuthorMark}"]')`, 'model-author-anchor');
@@ -2336,7 +2339,7 @@ async function main() {
     // #1401: the first factual review offers ranges before any whole-book result; no review is started here. This launch has
     // no model adapter, route or search source, so whether 事实核查 can start is the service's own verdict: it is read and
     // told truthfully below, never forced, bypassed or required (true first-range prepare/execute/out-of-scope is J-04's).
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.section('review')), 'factual-first-scope-review');
+    await sidebarNavigate(primary, SIDEBAR.section('review'), 'factual-first-scope-review');
     await waitFor(primary, `document.querySelector('[data-screen="book-review"] .review-workspace-card')?.dataset.reviewState==='empty' && document.documentElement.dataset.technicalLayerVisible==='false'`, 'factual-first-scope-empty');
     const factualVerdict = await primary.evaluate(`window.ai7.inspectReviewWorkspace({reviewRunId:null}).then(workspace=>{
       const factual=workspace.categories.find(category=>category.categoryId==='factual-review');
@@ -2421,16 +2424,16 @@ async function main() {
     await waitFor(primary, `document.querySelector('dialog.review-sheet')?.open===false`, 'factual-first-scope-closed');
     requireJourney(await primary.evaluate(`window.ai7.inspectReviewWorkspace({reviewRunId:null}).then(workspace=>workspace.runs.length===0&&workspace.run===null)`), 'factual-first-scope-no-run');
     requireJourney(await primary.evaluate(`window.ai7.inspectBookTasks().then(tasks=>JSON.stringify(tasks))`) === tasksBeforeFactualSheet, 'factual-first-scope-no-task');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'model-author-restore-settings');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'model-author-restore-settings');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'model-author-restore-settings-ready');
     await click(primary, '帮助', 'model-author-restore-help');
     await assertRenderer(primary, `(() => { const toggle=document.querySelector('.help-developer-mode input'); if(!toggle.checked)toggle.click(); return true; })()`, 'model-author-restore-development');
     await waitFor(primary, `document.documentElement.dataset.technicalLayerVisible==='true'`, 'model-author-development-mode');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.destination('library')), 'model-author-return-library');
+    await sidebarNavigate(primary, SIDEBAR.destination('library'), 'model-author-return-library');
     await waitFor(primary, `document.querySelector('[data-screen="landing"]')`, 'model-author-return-library-ready');
     await clickBook(primary, bookA, 'model-author-return-book');
     await waitFor(primary, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(bookA)}]')`, 'model-author-return-editor');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.section('overview')), 'restart-back-overview');
+    await sidebarNavigate(primary, SIDEBAR.section('overview'), 'restart-back-overview');
     await waitFor(primary, `document.querySelector('[data-screen="book-overview"]')`, 'restart-overview');
     // V2-UX-BOOK-001: the overview leads with the manuscript anchor — 修订版 · 上次位置 · 保存状态 —
     // above the Book's own identity and every record it lists, and it is a destination reached from the
@@ -2448,7 +2451,7 @@ async function main() {
         ['exact','nearest-anchor'].includes(anchorSection.dataset.manuscriptAnchor??'') &&
         readings[1].includes('个段落') && !readings.some((reading)=>/blk_[0-9a-f]{24}/.test(reading));
     })()`, 'overview-leads-with-the-manuscript-anchor');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.destination('library')), 'restart-return-library');
+    await sidebarNavigate(primary, SIDEBAR.destination('library'), 'restart-return-library');
     await waitFor(primary, `document.querySelector('[data-screen="landing"]')`, 'restart-library');
     // Identifiers in the technical layer (ADR 0096 §3, #1177): a 书库 card prints no Book identity inline; its 图书 ID and 稳定标识
     // sit behind a closed 查看技术详情.
@@ -2457,16 +2460,16 @@ async function main() {
     // Global destinations return to the exact Book subpage that opened them; settings children return to Settings.
     await clickBook(primary, bookA, 'return-book-open');
     await waitFor(primary, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(bookA)}]')`, 'return-book-editor-ready');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.section('review')), 'return-book-review');
+    await sidebarNavigate(primary, SIDEBAR.section('review'), 'return-book-review');
     await waitFor(primary, `document.querySelector('[data-screen="book-review"]')`, 'return-book-review-ready');
     for (const [destination, state] of [['knowledge','knowledge-base'], ['quality','quality-learning'], ['series','series-list']]) {
-      await assertRenderer(primary, sidebarNavigate(SIDEBAR.destination(destination)), `return-${destination}-open`);
+      await sidebarNavigate(primary, SIDEBAR.destination(destination), `return-${destination}-open`);
       await waitFor(primary, `document.querySelector('[data-screen="${state}"]')`, `return-${destination}-ready`);
       await click(primary, '返回', `return-${destination}-back`);
       await waitFor(primary, `document.querySelector('[data-screen="book-review"]')`, `return-${destination}-source`);
     }
     for (const [label, state] of [['数据与存储','data-storage'], ['模型服务','model-service'], ['评估校准与预测','evaluation-calibration']]) {
-      await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), `return-${state}-settings`);
+      await sidebarNavigate(primary, SIDEBAR.settings, `return-${state}-settings`);
       await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, `return-${state}-settings-ready`);
       await click(primary, label, `return-${state}-open`);
       await waitFor(primary, `document.querySelector('[data-screen="${state}"]')`, `return-${state}-ready`);
@@ -2479,11 +2482,11 @@ async function main() {
     await pressBack(primary);
     await waitFor(primary, `document.querySelector('[data-screen="book-review"]')`, 'return-settings-source');
     await helpReturnsHere(primary, waitFor, `document.querySelector('[data-screen="book-review"]') !== null`, 'return-help-review');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.section('manuscript')), 'return-help-manuscript-open');
+    await sidebarNavigate(primary, SIDEBAR.section('manuscript'), 'return-help-manuscript-open');
     await helpReturnsHere(primary, waitFor, `document.querySelector('[data-screen="editor"] .editor-shell[data-book-id=${JSON.stringify(bookA)}] [data-testid="manuscript-editor"]') !== null`, 'return-help-manuscript');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.destination('library')), 'return-library');
+    await sidebarNavigate(primary, SIDEBAR.destination('library'), 'return-library');
     await waitFor(primary, `document.querySelector('[data-screen="landing"]')`, 'return-library-ready');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'data-storage-open-settings');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'data-storage-open-settings');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'data-storage-open-settings-hub');
     await click(primary, '数据与存储', 'data-storage-open');
     await waitFor(primary, `document.querySelector('[data-screen="data-storage"]')`, 'data-storage-ready');
@@ -2510,10 +2513,10 @@ async function main() {
     await assertRenderer(primary, `document.querySelector('.data-storage-summary')?.dataset.nativeRevealSuppressedForE2e==='true'`, 'main-owned-zero-argument-reveal');
 
     at('diagnostics-bundle-export');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.destination('library')), 'data-storage-return');
+    await sidebarNavigate(primary, SIDEBAR.destination('library'), 'data-storage-return');
     await waitFor(primary, `document.querySelector('[data-screen="landing"]')`, 'diagnostics-landing');
     // 设置 › 本机 › 诊断 replaces 11a's 即将提供 row (Issue #938 restack onto #934).
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'diagnostics-open-settings');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'diagnostics-open-settings');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'diagnostics-open-settings-hub');
     await assertRenderer(primary, `(() => { const entry=document.querySelector('.settings-navigation [data-settings-nav="diagnostics"]'); return entry instanceof HTMLButtonElement && !entry.disabled && entry.textContent==='诊断'; })()`, 'diagnostics-settings-row');
     await click(primary, '诊断', 'diagnostics-open');
@@ -2536,16 +2539,16 @@ async function main() {
     requireJourney((await readFile(resolve(diagnosticsBundle, 'README.txt'), 'utf8')).includes('不含数据库、书稿'), 'diagnostics-exclusions');
     await click(primary, '查看诊断位置', 'diagnostics-reveal');
     await waitFor(primary, `document.querySelector('[data-reveal-state="requested"]')`, 'diagnostics-revealed');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.destination('library')), 'diagnostics-return');
+    await sidebarNavigate(primary, SIDEBAR.destination('library'), 'diagnostics-return');
 
     at('model-service-first-save');
     await waitFor(primary, `document.querySelector('[data-screen="landing"]')`, 'model-service-landing');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'model-service-open-settings');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'model-service-open-settings');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'model-service-open-settings-hub');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"]')`, 'model-service-ready');
     // J-14 dark pass (#935): 深色 through 设置 › 外观, this screen checked, then 跟随系统 again; back through the sidebar.
     await runJ14DarkPass({ renderer: primary, journey: 'J-12', at, representative: '#screen[data-screen="model-service"] > .settings-layout > .model-service-settings.page-content', returnToScreen: async () => {
-      await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'dark-pass-return-settings');
+      await sidebarNavigate(primary, SIDEBAR.settings, 'dark-pass-return-settings');
       // 设置 opens on 模型服务 itself (#1522).
       await waitFor(primary, `document.querySelector('[data-screen="model-service"]')`, 'dark-pass-return-settings-hub');
     } });
@@ -2630,25 +2633,25 @@ async function main() {
     // #1374: clearing a manually entered ID restores the selected catalogue radio and its effective actions.
     await assertRenderer(primary, `(() => { const flow=document.querySelector('[data-model-service-flow]'); const radio=flow.querySelector('[data-model-choice="deepseek-flash"]'); const custom=flow.querySelector('[data-custom-model-id]'); if(!(custom instanceof HTMLInputElement)||!radio.checked)return false; custom.value='j12-temporary-manual'; custom.dispatchEvent(new Event('input',{bubbles:true})); if(radio.checked)return false; custom.value=''; custom.dispatchEvent(new Event('input',{bubbles:true})); return radio.checked && !flow.querySelector('[data-action="test-flow-connection"]').disabled && flow.querySelector('[data-action="use-model-for-both-roles"]').disabled; })()`, 'model-manual-id-round-trip');
     // Ordinary mode uses the same remembered catalogue choice; channel round trips restore the selection through the owner.
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'model-memory-ordinary-mode-settings');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'model-memory-ordinary-mode-settings');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'model-memory-ordinary-mode-settings-ready');
     await click(primary, '帮助', 'model-memory-ordinary-mode-help');
     await waitFor(primary, `document.querySelector('.help-developer-mode input')?.checked===true && document.querySelector('.help-developer-mode input')?.disabled===false`, 'model-memory-ordinary-mode-toggle-ready');
     await assertRenderer(primary, `(() => { const toggle=document.querySelector('.help-developer-mode input'); if(!(toggle instanceof HTMLInputElement)||toggle.disabled)return false; toggle.click(); return true; })()`, 'model-memory-ordinary-mode-toggle');
     await waitFor(primary, `document.documentElement.dataset.technicalLayerVisible==='false' && localStorage.getItem('ai7.technicalLayerVisible')==='false'`, 'model-memory-ordinary-mode');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'model-memory-ordinary-settings');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'model-memory-ordinary-settings');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'model-memory-ordinary-settings-ready');
     await waitFor(primary, `document.querySelector('select[aria-label="渠道"]')`, 'model-memory-ordinary-ready');
     await assertRenderer(primary, `(() => { const channel=document.querySelector('select[aria-label="渠道"]'); const choose=(value)=>{channel.value=value;channel.dispatchEvent(new Event('change',{bubbles:true}));}; choose('deepseek-open-platform'); const selected=document.querySelector('select[aria-label="AI7 使用的模型"]').value; choose('openai-platform'); choose('deepseek-open-platform'); const model=document.querySelector('select[aria-label="AI7 使用的模型"]'); return selected==='deepseek-flash' && model.value===selected && !model.disabled; })()`, 'model-ordinary-catalogue-round-trip');
     // #1431 item 97: a manual model ID is the developer layer's; ordinary settings keep the searchable catalogue choice.
     await assertRenderer(primary, `(() => { const flow=document.querySelector('[data-model-service-flow]'); const select=flow.querySelector('select[aria-label="AI7 使用的模型"]'); return flow.querySelector('[data-custom-model-id]')===null && select.value==='deepseek-flash' && !flow.querySelector('[data-action="test-flow-connection"]').disabled && flow.querySelector('[data-action="use-model-for-both-roles"]').disabled; })()`, 'model-ordinary-manual-id-hidden');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'model-memory-development-restored-settings');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'model-memory-development-restored-settings');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'model-memory-development-restored-settings-ready');
     await click(primary, '帮助', 'model-memory-development-restored-help');
     await waitFor(primary, `document.querySelector('.help-developer-mode input')?.checked===false && document.querySelector('.help-developer-mode input')?.disabled===false`, 'model-memory-development-restored-toggle-ready');
     await assertRenderer(primary, `(() => { const toggle=document.querySelector('.help-developer-mode input'); if(!(toggle instanceof HTMLInputElement)||toggle.disabled)return false; toggle.click(); return true; })()`, 'model-memory-development-restored-toggle');
     await waitFor(primary, `document.documentElement.dataset.technicalLayerVisible==='true' && localStorage.getItem('ai7.technicalLayerVisible')==='true'`, 'model-memory-development-restored');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'model-memory-return-settings');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'model-memory-return-settings');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'model-memory-return-settings-ready');
     await waitFor(primary, `document.querySelector('[data-model-channel="deepseek-open-platform"] input')`, 'model-memory-return-models-ready');
     await primary.evaluate(`document.querySelector('[data-model-channel="deepseek-open-platform"] input').click()`);
@@ -2696,12 +2699,12 @@ async function main() {
     await pointerClick(primary, waitFor, '[data-action="select-fast-role-model"]', 'model-choice-seed-save');
     await waitFor(primary, `(async()=>{const settings=await window.ai7.getModelServiceSettings();return settings.modelRoles.find(role=>role.roleId==='foreground-flash').binding.modelId==='j12-choice-alternative'&&document.querySelector('.model-service-settings:not([data-choice-seed-old]) select[data-flash-model]')?.value==='j12-choice-alternative';})()`, 'model-choice-seed-saved');
     // #1372: ordinary-mode configuration uses the same role, refresh, filter and persisted favourite operations.
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'ordinary-catalogue-settings');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'ordinary-catalogue-settings');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'ordinary-catalogue-settings-ready');
     await click(primary, '帮助', 'ordinary-catalogue-help');
     await assertRenderer(primary, `(() => { const toggle=document.querySelector('.help-developer-mode input'); if(!toggle||toggle.disabled)return false; toggle.click(); return true; })()`, 'ordinary-catalogue-mode');
     await waitFor(primary, `document.documentElement.dataset.technicalLayerVisible==='false'`, 'ordinary-catalogue-mode-ready');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'ordinary-catalogue-return-settings');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'ordinary-catalogue-return-settings');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'ordinary-catalogue-return-ready');
     await waitFor(primary, `document.querySelector('[data-model-service-mode="ordinary"]') && document.querySelector('[data-model-summary]')`, 'ordinary-catalogue-roles');
     await assertProgressiveSelect(primary);
@@ -2745,7 +2748,7 @@ async function main() {
     }
     await primary.evaluate(`window.ai7.selectMainRoleModel({route:'deepseek-open-platform',modelId:'deepseek-flash'})`);
     // Changing channels only repaints the model controls. Leave settings to discard the unsaved proxy draft.
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'ordinary-poll-discard-proxy-draft');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'ordinary-poll-discard-proxy-draft');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'ordinary-poll-draft-settings-ready');
     await waitFor(primary, `document.querySelector('select[aria-label="网络代理方式"]')?.value==='direct' && document.querySelector('select[aria-label="AI7 使用的模型"]')?.value==='deepseek-flash'`, 'ordinary-poll-draft-cleared');
     await assertOrdinaryModelReachability(primary);
@@ -2832,7 +2835,7 @@ async function main() {
       .then(()=>document.querySelector('#screen')?.dataset.screen==='help' && document.querySelector('.model-service-settings')===null)`), 'late-refresh-stays-away');
     await assertRenderer(primary, `(() => { const toggle=document.querySelector('.help-developer-mode input'); if(!toggle||toggle.disabled)return false; toggle.click(); return true; })()`, 'catalogue-restore-developer');
     await waitFor(primary, `document.documentElement.dataset.technicalLayerVisible==='true'`, 'catalogue-developer-ready');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'catalogue-developer-settings');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'catalogue-developer-settings');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'catalogue-developer-settings-ready');
     await waitFor(primary, `document.querySelector('[data-model-service-mode="developer"]')`, 'catalogue-developer-entry-ready');
     // A manual model ID per role is the developer layer's (#1431 item 97): the role assignments run here, in developer mode.
@@ -2911,7 +2914,7 @@ async function main() {
     requireJourney(candidateRefusals[0] === 'SEARCH_CANDIDATE_PROBE_SCOPE_REFUSED' && candidateRefusals[1] === 'SEARCH_CANDIDATE_UNKNOWN' &&
       candidateRefusals.slice(2).every((code) => typeof code === 'string' && code.length > 0), 'search-candidate-closed-identifiers');
     // Leaving the screen and coming back clears the result: it lives only in that painted section.
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'search-candidate-leave');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'search-candidate-leave');
     await waitFor(primary, `document.querySelector('[data-search-candidate-probe="deepseek-direct-search-v1"]')?.textContent===''`, 'search-candidate-result-cleared-on-navigation');
     at('model-service-first-save');
     const firstConnection = await primary.evaluate(`window.ai7.getModelServiceSettings().then((settings)=>({
@@ -3021,7 +3024,7 @@ async function main() {
     await primary.evaluate(`window.ai7.removeModelServiceCredential({route:'openai-platform'})`);
     requireJourney(await primary.evaluate(`window.ai7.getModelServiceSettings().then((settings)=>settings.routeChoice.routes.find((item)=>item.route==='openai-platform').connection.credentialOperationState==='missing')`), 'openai-removal-state');
     at('model-service-restart-and-replace');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'model-replace-open-settings');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'model-replace-open-settings');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'model-replace-open-settings-hub');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"]')`, 'model-replace-ready');
     await assertRenderer(primary, `(() => { const input=document.querySelector('#main-editorial-credential'); return input instanceof HTMLInputElement && input.value==='' && !document.body.textContent.includes(${JSON.stringify(secretOne)}); })()`, 'model-restart-no-redisplay');
@@ -3047,7 +3050,7 @@ async function main() {
     manager = await launch(undefined, databaseExportPath);
     [primary] = await waitForRendererCount(manager, 1, 'database-export-window');
     await waitFor(primary, `document.querySelector('[data-screen="landing"]')`, 'database-export-landing');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'database-export-open-settings');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'database-export-open-settings');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'database-export-open-settings-hub');
     await click(primary, '数据与存储', 'database-export-open');
     await waitFor(primary, `document.querySelector('.database-export [data-database-export-action="choose"]') && document.querySelector('.database-export-records summary')`, 'database-export-ready');
@@ -3113,7 +3116,7 @@ async function main() {
     };
     const bookTitles = async () => JSON.parse(await primary.evaluate(`window.ai7.listBooks({ after: null }).then((page) => JSON.stringify(page.items.map((book) => book.title).sort()))`));
     const openDataAndStorage = async (name) => {
-      await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), `${name}-open-settings`);
+      await sidebarNavigate(primary, SIDEBAR.settings, `${name}-open-settings`);
       await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, `${name}-open-settings-hub`);
       await click(primary, '数据与存储', `${name}-open`);
       await waitFor(primary, `document.querySelector('.database-import [data-database-import-action="choose"]') && document.querySelector('.database-import')?.dataset.pending === 'false'`, `${name}-ready`);
@@ -3128,7 +3131,7 @@ async function main() {
       const off = await window.ai7.changeEditorialLearning({kind:'switch',enabled:false,expectedEntries:excluded.controlEntries});
       return !off.enabled && off.excludedBooks.some(book=>book.bookId===${JSON.stringify(preReplacementBook)});
     })()`), 'database-backup-book-learning-excluded');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.destination('library')), 'database-import-book-return');
+    await sidebarNavigate(primary, SIDEBAR.destination('library'), 'database-import-book-return');
     await waitFor(primary, `document.querySelector('[data-screen="landing"]')`, 'database-import-book-returned');
     const titlesBeforeReplace = await bookTitles();
     requireJourney(titlesBeforeReplace.length === booksShown + 1 && titlesBeforeReplace.includes('J12 替换前的图书'), 'database-import-titles-before', titlesBeforeReplace);
@@ -3225,7 +3228,7 @@ async function main() {
         page.excludedBooks.some(book=>book.bookId===${JSON.stringify(preReplacementBook)} && book.title==='J12 替换前的图书') &&
         books.items.some(book=>book.bookId===${JSON.stringify(preReplacementBook)} && book.title==='J12 替换前的图书');
     })()`), 'database-merged-book-learning-exclusion');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.destination('knowledge')), 'database-merged-learning-knowledge');
+    await sidebarNavigate(primary, SIDEBAR.destination('knowledge'), 'database-merged-learning-knowledge');
     await click(primary, '社级编辑记忆', 'database-merged-learning-memory');
     await waitFor(primary, `(() => {
       const exclusions = Array.from(document.querySelectorAll('[data-editorial-memory] details'))
@@ -3282,7 +3285,7 @@ async function main() {
     manager = await launch();
     [primary] = await waitForRendererCount(manager, 1, 'model-remove-window');
     await waitFor(primary, `document.querySelector('[data-screen="landing"]')`, 'model-remove-landing');
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'model-remove-open-settings');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'model-remove-open-settings');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'model-remove-open-settings-hub');
     await waitFor(primary, `document.querySelector('[data-credential-state="ready"]')`, 'model-remove-ready');
     await click(primary, '移除密钥', 'model-remove');
@@ -3312,7 +3315,7 @@ async function main() {
     // of the editor's adjustments and touches only AI7's starting scores; turning it off is recorded and reads back, and on
     // again; the prediction switch stays closed until thirty published Books carry actuals; and with no Book yet published
     // the central entry says where the actuals come from.
-    await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'calibration-open-settings');
+    await sidebarNavigate(primary, SIDEBAR.settings, 'calibration-open-settings');
     await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'calibration-open-settings-hub');
     await click(primary, '评估校准与预测', 'calibration-open');
     const calibrationPage = await readCalibration(primary, () => true, 'calibration-page');
@@ -3353,11 +3356,11 @@ async function main() {
         [primary] = await waitForRendererCount(manager, 1, 'dispatch-window');
         await waitFor(primary, `document.querySelector('[data-screen="landing"]')`, 'dispatch-landing');
         await primary.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-        await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'dispatch-settings');
+        await sidebarNavigate(primary, SIDEBAR.settings, 'dispatch-settings');
         await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'dispatch-settings-ready');
         await click(primary, '帮助', 'dispatch-help');
         await assertRenderer(primary, `(() => {const toggle=document.querySelector('.help-developer-mode input');if(!(toggle instanceof HTMLInputElement)||toggle.disabled)return false;if(!toggle.checked)toggle.click();return true;})()`, 'dispatch-development-controls');
-        await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'dispatch-model-settings');
+        await sidebarNavigate(primary, SIDEBAR.settings, 'dispatch-model-settings');
         await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'dispatch-model-settings-ready');
         await waitFor(primary, `document.querySelector('[data-model-channel="deepseek-open-platform"] input')`, 'dispatch-channel');
         await primary.evaluate(`document.querySelector('[data-model-channel="deepseek-open-platform"] input').click()`);
@@ -3370,18 +3373,18 @@ async function main() {
         await waitFor(primary, `window.ai7.getModelServiceSettings().then(settings=>settings.roles.find(role=>role.roleId==='fast-interaction')?.binding?.modelId==='j12-ordinary-fast')`, 'dispatch-alternative-ready');
         const defaults = await primary.evaluate(`window.ai7.getModelServiceSettings().then(settings=>JSON.stringify(settings.roles.map(role=>[role.roleId,role.binding])))`);
         const otherKinds = await primary.evaluate(`window.ai7.getPreferences().then(preferences=>JSON.stringify(Object.entries(preferences.values['model.dispatchChoices']).filter(([kind])=>kind!=='baseline-analysis')))`);
-        await assertRenderer(primary, sidebarNavigate(SIDEBAR.settings), 'dispatch-ordinary-settings');
+        await sidebarNavigate(primary, SIDEBAR.settings, 'dispatch-ordinary-settings');
         await waitFor(primary, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'dispatch-ordinary-settings-ready');
         await click(primary, '帮助', 'dispatch-ordinary-help');
         await assertRenderer(primary, `(() => {const toggle=document.querySelector('.help-developer-mode input');if(!(toggle instanceof HTMLInputElement)||toggle.disabled)return false;if(toggle.checked)toggle.click();return true;})()`, 'dispatch-ordinary-mode');
-        await assertRenderer(primary, sidebarNavigate(SIDEBAR.destination('library')), 'dispatch-library');
+        await sidebarNavigate(primary, SIDEBAR.destination('library'), 'dispatch-library');
         await waitFor(primary, `document.querySelector('[data-screen="landing"]')`, 'dispatch-library-ready');
         const imported = await importBook(primary, `J12 本次模型 ${width}`, false, true);
-        await assertRenderer(primary, sidebarNavigate(SIDEBAR.destination('library')), 'dispatch-import-return');
+        await sidebarNavigate(primary, SIDEBAR.destination('library'), 'dispatch-import-return');
         await waitFor(primary, `document.querySelector('[data-screen="landing"]')`, 'dispatch-import-library');
         await clickBook(primary, imported.bookId, 'dispatch-book');
         await waitFor(primary, `document.querySelector('[data-screen="editor"]')`, 'dispatch-manuscript');
-        await assertRenderer(primary, sidebarNavigate(SIDEBAR.section('analysis')), 'dispatch-analysis');
+        await sidebarNavigate(primary, SIDEBAR.section('analysis'), 'dispatch-analysis');
         await waitFor(primary, `document.querySelector('.baseline-analysis-card [data-analysis-action="prepare"]')?.disabled===false`, 'dispatch-analysis-ready');
         await pointerClick(primary, waitFor, '.baseline-analysis-card [data-analysis-action="prepare"]', 'dispatch-open-bar');
         await waitFor(primary, `document.querySelector('[data-task-launch-kind] [data-task-drawer-control="launch"]')?.disabled===false && document.querySelector('[data-task-launch-kind] .dispatch-chooser select')?.options.length>1`, 'dispatch-bar-ready');
@@ -3406,7 +3409,7 @@ async function main() {
         requireJourney(await primary.evaluate(`window.ai7.getModelServiceSettings().then(settings=>JSON.stringify(settings.roles.map(role=>[role.roleId,role.binding])))`) === defaults, 'dispatch-keeps-role-defaults');
         requireJourney(await primary.evaluate(`window.ai7.getPreferences().then(preferences=>JSON.stringify(Object.entries(preferences.values['model.dispatchChoices']).filter(([kind])=>kind!=='baseline-analysis')))` ) === otherKinds, 'dispatch-keeps-other-task-choices');
         if (width === 1008) requireJourney(await primary.evaluate(`window.ai7.getPreferences().then(preferences=>JSON.stringify(preferences.values['model.dispatchChoices']['baseline-analysis'])==='{}')`), 'dispatch-restores-default');
-        await assertRenderer(primary, sidebarNavigate(SIDEBAR.destination('tasks')), 'dispatch-tasks');
+        await sidebarNavigate(primary, SIDEBAR.destination('tasks'), 'dispatch-tasks');
         await waitFor(primary, `Array.from(document.querySelectorAll('.task-overview-model')).some(node=>node.textContent===${JSON.stringify(label)})`, 'dispatch-frozen-task-row');
         // The card names that model after the word 模型, apart from the time and the working time before it (stage-4/5 R3).
         const frozenFacts = await primary.evaluate(taskCardFactsExpression(`Array.from(document.querySelectorAll('.task-overview-model')).find(node=>node.textContent===${JSON.stringify(label)})?.closest('.task-overview-card')`, label));

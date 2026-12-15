@@ -1,3 +1,4 @@
+import { IMPORT_LANDING } from './short-navigation.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { pressReachable } from './task-card-reach.mjs';
 import { commentsLayouts, commentsOrdinaryForEditor } from './comments-pane.mjs';
@@ -864,7 +865,7 @@ async function waitForStagedTarget(renderer, dataRoot) {
 }
 
 /**
- * Wait for the commit's `imported` screen, then for its completion to be acknowledged (#690). The commit re-parses the
+ * Wait for the commit's editor, then for its completion to be acknowledged (#690). The commit re-parses the
  * staged file to prove it unchanged, prepares its attempt, then writes the Book and its manuscript in one transaction that
  * shows the store no change until it commits. So the stall rule holds only until the attempt is prepared: after that the
  * write is bounded by the product's own deadline, and reaching it is `quiet`, not `stalled`. The store is read every second
@@ -877,7 +878,7 @@ async function waitForImportCommitted(renderer, dataRoot) {
   const committed = await watchImportStep(
     renderer,
     dataRoot,
-    `(() => { const state = document.querySelector('#screen')?.dataset.screen; if (state === 'imported') return 'done'; if (state !== 'review') return 'refused'; const commit = Array.from(document.querySelectorAll('button')).find((button) => button.textContent === ${commitButton}); return commit instanceof HTMLButtonElement && !commit.disabled ? 'refused' : 'waiting'; })()`,
+    `(() => { const state = document.querySelector('#screen')?.dataset.screen; if (state === 'editor') return 'done'; if (state !== 'review') return 'refused'; const commit = Array.from(document.querySelectorAll('button')).find((button) => button.textContent === ${commitButton}); return commit instanceof HTMLButtonElement && !commit.disabled ? 'refused' : 'waiting'; })()`,
     { interval: IMPORT_COMMIT_SAMPLE_INTERVAL, quietPhase: (progress) => progress.attempts > 0 },
   );
   if (committed.outcome !== 'done') {
@@ -898,7 +899,7 @@ async function waitForImportCommitted(renderer, dataRoot) {
   const acknowledged = await watchImportStep(
     renderer,
     dataRoot,
-    `(() => { if (document.querySelector('#screen')?.dataset.screen !== 'imported') return 'refused'; const open = Array.from(document.querySelectorAll('button')).find((button) => button.textContent === '继续编辑稿件'); return document.documentElement.dataset.ai7ImportCompletionAcknowledged === 'true' && open instanceof HTMLButtonElement && !open.disabled ? 'done' : 'waiting'; })()`,
+    `(() => { if (document.querySelector('#screen')?.dataset.screen !== 'editor') return 'refused'; return ${IMPORT_LANDING} && document.documentElement.dataset.ai7ImportCompletionAcknowledged === 'true' ? 'done' : 'waiting'; })()`,
   );
   if (acknowledged.outcome === 'done') return;
   if (acknowledged.outcome === 'refused') requireJourney(false, 'completion-acknowledged-before-open-refused');
@@ -932,7 +933,6 @@ async function importAndOpen(renderer, dataRoot) {
   await clickButton(renderer, '新建图书并导入稿件', 'commit-click');
   await waitForImportCommitted(renderer, dataRoot);
   at('import-editor-open');
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'editor-open');
   await waitFor(renderer, `document.querySelector('[data-screen="editor"]')`, 'editor');
   // J-14 dark pass (#935): 深色 through 设置 › 外观, this screen checked, then 跟随系统 again; back through the sidebar.
   await runJ14DarkPass({ renderer, journey: 'J-02', at, representative: '#screen[data-screen="editor"] .editor-window', returnTo: SIDEBAR.section('manuscript') });
@@ -1575,7 +1575,7 @@ async function runScreenLifecycleJourney(renderer) {
   const journalBefore = await renderer.evaluate(JOURNAL_SEQUENCE_PROBE);
   requireJourney(Number.isSafeInteger(journalBefore), 'screen-lifecycle-journal-before');
   at('screen-lifecycle-leave');
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('overview')), 'screen-lifecycle-leave');
+  await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'screen-lifecycle-leave');
   await waitForChecks(renderer, `(() => {
     const status = document.querySelector('#persistence-status');
     return { overview: document.querySelector('#screen')?.dataset.screen === 'book-overview', editorGone: document.querySelector('[data-testid="manuscript-editor"]') === null,
@@ -1585,7 +1585,7 @@ async function runScreenLifecycleJourney(renderer) {
   })()`, 'screen-lifecycle-departed');
   requireJourney(await renderer.evaluate(`(async () => { const overview = await window.ai7.getBookOverview({ bookId: ${JSON.stringify(place.bookId)}, historyCursor: null }); return overview.manuscriptAnchor?.entry?.blockId === ${JSON.stringify(place.blockId)} && overview.manuscriptAnchor.entry.grapheme === ${place.grapheme}; })()`) === true, 'screen-lifecycle-remembered-entry');
   at('screen-lifecycle-reopen');
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'screen-lifecycle-reopen');
+  await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'screen-lifecycle-reopen');
   await waitForChecks(renderer, `(() => {
     const selection = window.getSelection();
     const block = selection?.anchorNode?.parentElement?.closest('[data-block-id]');
@@ -1952,7 +1952,7 @@ async function runProtectionJourney(renderer) {
   }
   await renderer.send('Emulation.clearDeviceMetricsOverride');
   at('protection-blocked-action');
-  await assertRenderer(renderer, `(() => { const back = document.querySelector('#app-sidebar [data-nav-book-section="overview"]'); if (!(back instanceof HTMLElement) || back.getAttribute('aria-disabled') === 'true') return false; back.focus(); back.click(); return true; })()`, 'protection-blocked-action-click');
+  await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'protection-blocked-action-click');
   await waitForChecks(renderer, `(() => { const back = document.querySelector('#app-sidebar [data-nav-book-section="overview"]'); const label = (back?.getAttribute('aria-label') ?? back?.textContent ?? '').trim(); const note = back?.nextElementSibling; return { stayed: document.querySelector('#screen')?.dataset.screen === 'editor', reason: note instanceof HTMLElement && note.dataset.protectionBlocked === label && note.textContent.includes('暂不能执行'), noEntry: ${JOURNAL_SEQUENCE_PROBE} === ${durable} }; })()`, 'protection-blocked-action', 30_000);
   at('protection-blocked-close');
   // The product's own close request (现在关闭 AI7) meets the close guard as the window's close button does; a page script's

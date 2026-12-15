@@ -26,7 +26,7 @@ async function commentsReadingSize(renderer, waitFor, size, leg) {
   try {
     await waitFor(renderer, `(({control,root,focus})=>control===${size} && root===${size} && focus==='slider')(${state})`, `${name}-saved`);
     receipt=await renderer.evaluate(state);
-    await pointerClick(renderer,waitFor,SIDEBAR.section('manuscript'),'comments-reading-return');
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'comments-reading-return');
     await waitFor(renderer, `document.querySelector('.manuscript-comments-pane') && document.querySelector('.ProseMirror')`, 'comments-reading-editor-ready');
     await waitFor(renderer, `${editorSize}===${JSON.stringify(size+'px')}`, `${name}-editor-size`);
   } catch (error) {
@@ -100,9 +100,9 @@ async function commentsSeedConnectorCases(renderer, check, waitFor) {
     }
     return false;
   })()`), 'comments-seed-real-connector-ranges');
-  check(await renderer.evaluate(sidebarNavigate(SIDEBAR.section('overview'))), 'comments-connector-reload-overview');
+  await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'comments-connector-reload-overview');
   await waitFor(renderer, `document.querySelector('[data-screen="book-overview"]')`, 'comments-connector-overview-ready');
-  check(await renderer.evaluate(sidebarNavigate(SIDEBAR.section('manuscript'))), 'comments-connector-reload-manuscript');
+  await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'comments-connector-reload-manuscript');
   await waitFor(renderer, `document.querySelector('[data-testid="manuscript-editor"]')`, 'comments-connector-editor-ready');
   await renderer.evaluate(`(() => { const entry=document.querySelector('[data-edge-entry="comments"]');if(entry.getAttribute('aria-expanded')!=='true')entry.click();document.querySelector('.editor-window [data-block-id="'+__connectorCases.blockId+'"]').scrollIntoView({block:'center',behavior:'instant'}); })()`);
   for(const index of [0,1,2]) {
@@ -125,13 +125,13 @@ async function commentsSeedConnectorCases(renderer, check, waitFor) {
 
 export async function commentsOrdinaryMode(renderer, check, waitFor) {
   await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady === 'true' && document.querySelector('[data-screen="landing"]')`, 'comments-startup-landing');
-  check(await renderer.evaluate(sidebarNavigate(SIDEBAR.settings)), 'comments-settings');
+  await sidebarNavigate(renderer, SIDEBAR.settings, 'comments-settings');
   await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'comments-settings-ready');
   check(await renderer.evaluate(`(() => { const help=document.querySelector('.settings-navigation [data-settings-nav="help"]'); if(!help||help.disabled)return false; help.click(); return true; })()`), 'comments-settings-help');
   await waitFor(renderer, `document.querySelector('.help-developer-mode input[aria-label="开发者模式"]')?.disabled===false`, 'comments-enabled-mode-toggle');
   check(await renderer.evaluate(`(() => { const input=document.querySelector('.help-developer-mode input[aria-label="开发者模式"]'); if(input.checked)input.click(); return true; })()`), 'comments-mode-off');
   await waitFor(renderer, `document.documentElement.dataset.technicalLayerVisible==='false'`, 'comments-ordinary-mode');
-  check(await renderer.evaluate(sidebarNavigate(SIDEBAR.destination('library'))), 'comments-return-library');
+  await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'comments-return-library');
   await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'comments-library-ready');
 }
 
@@ -237,9 +237,9 @@ export async function seedCommentsPane(renderer, check, waitFor, size = {width:1
     await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
     return true;
   })()`), 'comments-seed-five');
-  check(await renderer.evaluate(sidebarNavigate(SIDEBAR.section('overview'))), 'comments-reload-overview');
+  await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'comments-reload-overview');
   await waitFor(renderer, `document.querySelector('[data-screen="book-overview"]')`, 'comments-overview-ready');
-  check(await renderer.evaluate(sidebarNavigate(SIDEBAR.section('manuscript'))), 'comments-reload-manuscript');
+  await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'comments-reload-manuscript');
   await waitFor(renderer, `document.querySelector('[data-testid="manuscript-editor"]')`, 'comments-editor-ready');
   check(await renderer.evaluate(`(async () => { const entry=document.querySelector('[data-edge-entry="comments"]'); if(entry.getAttribute('aria-expanded')!=='true')entry.click(); document.querySelector('[data-mark-filter-toggle]').focus({preventScroll:true}); await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))); const editor=document.querySelector('[data-testid="manuscript-editor"]'); editor.querySelector('[data-block-id="'+__comments.blockId+'"]').scrollIntoView({block:'center',behavior:'instant'}); await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))); return true; })()`), 'comments-open');
   // A window that holds more marks than one answer carries (#1604) shows the seeds only once the pages are read.
@@ -699,14 +699,14 @@ export async function commentsReplyAndResolve(renderer, check, waitFor, at, call
 
 
 export async function commentsBookMemory(renderer, check, waitFor) {
-  check(await renderer.evaluate(sidebarNavigate(SIDEBAR.destination('library'))), 'comments-book-library');
+  await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'comments-book-library');
   await waitFor(renderer, `document.querySelector('.recent-work-item')`, 'comments-books-ready');
   check(await renderer.evaluate(`(() => { const other=Array.from(document.querySelectorAll('.recent-work-item button')).find(button=>button.textContent.includes('无关工作乙')); if(!other)return false; other.click(); return true; })()`), 'comments-other-book-open');
   await waitFor(renderer, `document.querySelector('[data-screen="editor"]') && document.querySelector('.editor-shell').dataset.bookId!==__comments.bookId`, 'comments-other-book-ready');
   check(await renderer.evaluate(`(() => { const pane=document.querySelector('.manuscript-comments-pane'); if(!pane.hidden || pane.querySelector('[data-comment-card]'))return false; document.querySelector('[data-edge-entry="comments"]').click(); return true; })()`), 'comments-other-book-own-toggle');
   await waitFor(renderer, `document.querySelector('.manuscript-comments-pane')?.hidden===false`, 'comments-other-book-pane');
   check(await renderer.evaluate(`__comments.ids.every(id=>!document.querySelector('[data-comment-card="'+id+'"]'))`), 'comments-no-cross-book-data');
-  check(await renderer.evaluate(sidebarNavigate(SIDEBAR.destination('library'))), 'comments-return-book-library');
+  await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'comments-return-book-library');
   await waitFor(renderer, `document.querySelector('.recent-work-item')`, 'comments-return-books-ready');
   check(await renderer.evaluate(`(() => { const original=document.querySelector('.recent-work-item button[data-manuscript-id="'+__comments.manuscriptId+'"]'); if(!original)return false; original.click(); return true; })()`), 'comments-original-book-open');
   await waitFor(renderer, `document.querySelector('.editor-shell')?.dataset.bookId===__comments.bookId && document.querySelector('[data-edge-entry="comments"]').getAttribute('aria-expanded')==='true' && document.querySelector('.manuscript-comments-pane').hidden===false`, 'comments-per-book-toggle-restored');
@@ -730,7 +730,7 @@ export async function commentsBookMemory(renderer, check, waitFor) {
 
 export async function commentsOrdinaryForEditor(renderer, check, waitFor) {
   check(await renderer.evaluate(`(async () => { const bookId=document.querySelector('.editor-shell').dataset.bookId; const work=(await window.ai7.listPriorWork()).find(item=>item.bookId===bookId); globalThis.__commentsOriginalManuscript=work.manuscriptId; return true; })()`), 'comments-remember-original-book');
-  check(await renderer.evaluate(sidebarNavigate(SIDEBAR.destination('library'))), 'comments-ordinary-library');
+  await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'comments-ordinary-library');
   await commentsOrdinaryMode(renderer, check, waitFor);
   check(await renderer.evaluate(`(() => { const button=document.querySelector('.recent-work-item button[data-manuscript-id="'+__commentsOriginalManuscript+'"]'); if(!button)return false; button.click(); return true; })()`), 'comments-ordinary-open-original');
   await waitFor(renderer, `document.querySelector('[data-testid="manuscript-editor"]') && document.documentElement.dataset.technicalLayerVisible==='false'`, 'comments-ordinary-editor');
@@ -754,9 +754,9 @@ export async function commentsModelFilter(renderer, check, waitFor, markId) {
     const result=await window.ai7.createEditorialMark({...binding,windowStartBlockId:page.blocks[0].blockId,clientMarkId:crypto.randomUUID(),baseRevisionId:page.revisionId,expectedJournalSequence:page.journalSequence,blockId:comparison.blockId,baseBlockDigest:comparison.digest,fromGrapheme:from,toGrapheme:to,selectedText:text,kind:'annotation',highlightColor:null,body:'公开合成模型筛选对照',proposedText:null,rationale:null});
     globalThis.__commentsModel={mark:${JSON.stringify(markId)},other:result.markId,block:block.blockId,source:card.source.modelLabel};return card.source.modelLabel==='AI7 本地检查';
   })()`), 'comments-model-frozen-local-source');
-  check(await renderer.evaluate(sidebarNavigate(SIDEBAR.section('overview'))), 'comments-model-reload-overview');
+  await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'comments-model-reload-overview');
   await waitFor(renderer, `document.querySelector('[data-screen="book-overview"]')`, 'comments-model-overview-ready');
-  check(await renderer.evaluate(sidebarNavigate(SIDEBAR.section('manuscript'))), 'comments-model-reload-manuscript');
+  await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'comments-model-reload-manuscript');
   await waitFor(renderer, `document.querySelector('[data-testid="manuscript-editor"]')`, 'comments-model-editor-ready');
   check(await renderer.evaluate(`(() => {
     const entry=document.querySelector('[data-edge-entry="comments"]');if(entry.getAttribute('aria-expanded')!=='true')entry.click();
@@ -876,9 +876,9 @@ async function commentsTriage(renderer, check, waitFor, form, keyword) {
     __triage.ids=ids; return true;
   })()`), 'comments-triage-seed');
   // The manuscript opens again on the first page and reads the Book's pending list anew.
-  check(await renderer.evaluate(sidebarNavigate(SIDEBAR.section('overview'))), 'comments-triage-reload-overview');
+  await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'comments-triage-reload-overview');
   await waitFor(renderer, `document.querySelector('[data-screen="book-overview"]')`, 'comments-triage-overview-ready');
-  check(await renderer.evaluate(sidebarNavigate(SIDEBAR.section('manuscript'))), 'comments-triage-reload-manuscript');
+  await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'comments-triage-reload-manuscript');
   await waitFor(renderer, `document.querySelector('[data-testid="manuscript-editor"] [data-block-id]') && ${TRIAGE_FIRST}===__triage.start`, 'comments-triage-editor-ready');
   if (!(await renderer.evaluate(`document.querySelector('[data-edge-entry="comments"]').getAttribute('aria-expanded')==='true'`))) {
     check((await commentsNativeClick(renderer, await triageCentre(renderer, '[data-edge-entry="comments"]'))).real, 'comments-triage-open-pane');

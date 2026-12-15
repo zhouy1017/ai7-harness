@@ -1,4 +1,5 @@
-import { SIDEBAR, SIDEBAR_LIBRARY_READY, MANUSCRIPT_JOURNAL_SEQUENCE } from './controller.mjs';
+import { MANUSCRIPT_JOURNAL_SEQUENCE } from './controller.mjs';
+import { SIDEBAR, SIDEBAR_LIBRARY_READY, IMPORT_LANDING, SAME_START, sidebarBookCurrent, openDestination, importHistory } from './short-navigation.mjs';
 import { requireShort, ShortFailure } from './short-controller.mjs';
 import { pollShort, pressShort, reachShort, waitShort } from './short-input.mjs';
 
@@ -12,10 +13,10 @@ const finding = `${result} section.review-group[data-review-category="local-text
 const locate = `${finding} [data-review-action="go-to-text"]`;
 
 // Only read the launch controls. Never ask the service for an authorization,
-// run, manuscript or result. The fresh book must still have *no* run.
-export const localAuthority = `(() => {
+// run, manuscript or result. J-05 also exercises repeated local checks.
+const localChoices = `(() => {
   const sheet = document.querySelector('dialog.review-sheet[open]');
-  if (!sheet || !document.querySelector('.review-workspace-card[data-review-state="empty"]:not([data-review-run-id])')) return false;
+  if (!sheet) return false;
   const selected = sheet.querySelectorAll('input[name="review-category"]:checked');
   const start = sheet.querySelector('[data-review-action="start"]');
   return selected.length === 1 && selected[0].value === 'local-text-check'
@@ -24,6 +25,9 @@ export const localAuthority = `(() => {
     && sheet.querySelector('[data-consequence="send"]')?.textContent === '只在本机读取，不发送任何内容。'
     && start?.disabled === false && start.textContent === '开始审阅';
 })()`;
+// Neither short path may authorize over a previous run.
+export const localAuthority = `!!document.querySelector('.review-workspace-card[data-review-state="empty"]:not([data-review-run-id])')
+  && ${localChoices}`;
 
 export const locatedMark = `(() => {
   const id = window.__shortResult.mark;
@@ -39,26 +43,44 @@ export const locatedMark = `(() => {
   });
 })()`;
 
-async function reviewLocal(page, { layer, step }) {
-  await pressShort(page, SIDEBAR.section('review'));
-  const local = '[data-review-action="new-local-check"]';
-  await waitShort(page, `document.querySelector('${local}')?.disabled === false`, 'local-only');
-  await pressShort(page, local);
+export async function openLocalSheet(page) {
+  const more = '.review-new-actions details.review-more';
+  const local = `${more} [data-review-action="new-local-check"]`;
+  const ready = `document.querySelector('${local}')?.disabled === false &&
+    document.querySelector('${local}').textContent === '本地文字检查'`;
+  await waitShort(page, ready, 'local-only');
+  if (!await page.evaluate(`document.querySelector('${more}').open`)) {
+    await pressShort(page, `${more} > summary`, ready);
+  }
+  await pressShort(page, local, ready);
   await waitShort(page, `document.querySelector('${begin}')?.disabled === false`, 'local-only');
-  requireShort(await page.evaluate(localAuthority), 'local-only');
-  step('local-only');
+}
 
+export async function previewLocal(page, { repeat = false } = {}) {
+  const guard = repeat ? localChoices : localAuthority;
   // Opening 先看计划 starts the read-only preview. Require its completed
   // feedback and the visible offline boundary before closing it and starting.
   const toggle = `${estimate} > summary button`;
-  await pressShort(page, toggle, localAuthority);
+  await pressShort(page, toggle, guard);
   await waitShort(page, `document.querySelector('${estimate}[open]') &&
-    document.querySelector('#persistence-status[data-tone="success"] .status-line')?.textContent === '已显示审阅估计。'`, 'preview');
+    document.querySelector('[data-toast][data-tone="success"]:not([hidden])')?.textContent === '已显示审阅估计。'`, 'preview');
   await reachShort(page, `${estimate} [data-consequence="send"]`);
-  await pressShort(page, toggle, localAuthority);
+  await pressShort(page, toggle, guard);
   await waitShort(page, `!document.querySelector('${estimate}[open]')`, 'preview');
+}
+
+export async function startLocal(page, { repeat = false } = {}) {
+  await pressShort(page, begin, repeat ? localChoices : localAuthority);
+}
+
+async function reviewLocal(page, { layer, step }) {
+  await openDestination(page, SIDEBAR.section('review'));
+  await openLocalSheet(page);
+  requireShort(await page.evaluate(localAuthority), 'local-only');
+  step('local-only');
+  await previewLocal(page);
   step('preview');
-  await pressShort(page, begin, localAuthority);
+  await startLocal(page);
   step('authorize');
   await waitShort(page, `!document.querySelector('dialog.review-sheet[open]') &&
     document.querySelector('${result}[data-review-run-ordinal="1"] [data-local-check="materialized"]')`, 'settled', 90_000);
@@ -91,6 +113,7 @@ async function reviewLocal(page, { layer, step }) {
       return document.hasFocus() && item.matches('${finding}') && item.dataset.findingId === finding &&
         item.dataset.markId === mark && item.closest('.review-workspace-card').dataset.reviewRunId === run;
     })()`, 'return');
+    await reachShort(page, `${finding}:focus .review-finding-heading`);
     step('return');
   }
 }
@@ -105,6 +128,39 @@ const safeToClose = `document.documentElement.dataset.ai7CloseRisk !== 'true'`;
 const confirmed = `${persisted} && ${safeToClose}`;
 const editorReady = `document.querySelector('[data-screen="editor"] .editor-shell[data-book-id]') &&
   document.querySelector('${paragraph}') && ${confirmed}`;
+const selectedBook = `document.querySelector('#import-book option:checked')?.dataset.importTargetChoice === 'new-book'
+    && document.querySelector('#book-title')?.value === 'sample1'`;
+
+export async function importSample(page, at) {
+  at('relationship');
+  const relation = 'input[data-import-relationship="first-manuscript"]';
+  const checked = `document.querySelector('${relation}')?.checked === true`;
+  if (!await page.evaluate(checked)) await pressShort(page, relation, selectedBook);
+  await waitShort(page, checked, 'import');
+
+  // 查看导入详情 delegates to confirm.click(), generating a second, synthetic
+  // click. Use the visible 导入 action itself on the reviewed clean sample.
+  at('importPress');
+  const commit = '[data-screen="title"] .import-page-actions .button-row > button.primary';
+  const guard = `${selectedBook} && ${checked}
+    && document.querySelector('[data-import-title-for-relationship="first-manuscript"] #book-title')?.value === 'sample1'
+    && document.querySelector('${commit}')?.textContent === '导入'`;
+  await pressShort(page, commit, guard);
+  at('receipt');
+  await pollShort(async () => {
+    const state = await page.evaluate(`(() => {
+      const receipt = document.querySelector('[data-screen="editor"] .editor-shell [data-import-commit-id]');
+      if (!receipt) return 'pending';
+      if (receipt.querySelector('strong[role="status"]')?.textContent !== '稿件已导入' ||
+          receipt.querySelector('button[aria-controls="initial-import-record"]')?.textContent !== '查看导入记录' ||
+          receipt.querySelector('.attention-note')) return 'invalid';
+      return ${IMPORT_LANDING} ? 'ready' : 'position';
+    })()`);
+    at(state === 'position' ? 'firstBlock' : 'receipt');
+    requireShort(state !== 'invalid', 'import');
+    return state === 'ready';
+  }, 'import', 180_000);
+}
 
 async function importBook(page, trace, pick) {
   const { step, layer, at } = trace;
@@ -128,24 +184,54 @@ async function importBook(page, trace, pick) {
   step('interactive');
   if (pick) await pick();
   at('selectedBook');
-  await waitShort(page, `document.querySelector('#import-book option:checked')?.dataset.importTargetChoice === 'new-book'
-    && document.querySelector('#book-title')?.value === 'sample1'`, 'import');
+  await waitShort(page, selectedBook, 'import');
   if (pick) step('native-picker');
-  at();
-  const relation = 'input[data-import-relationship="first-manuscript"]';
-  await pressShort(page, relation);
-  await waitShort(page, `document.querySelector('${relation}')?.checked === true`, 'import');
-  const preview = '.import-page-actions button.primary + button.quiet';
-  await pressShort(page, preview, `document.querySelector('${preview}')?.textContent === '查看导入详情'`);
-  const commit = '[data-screen="review"] .commit-bar button.primary';
-  await waitShort(page, `document.querySelector('${commit}')?.textContent === '新建图书并导入稿件'`, 'import');
-  await pressShort(page, commit);
-  await waitShort(page, `document.querySelector('[data-screen="imported"]') &&
-    document.documentElement.dataset.ai7ImportCompletionAcknowledged === 'true'`, 'import', 180_000);
+  await importSample(page, at);
   step('import');
-  await pressShort(page, SIDEBAR.section('manuscript'));
-  await waitShort(page, editorReady, 'open');
+  at('editorOpen');
+  await waitShort(page, `document.documentElement.dataset.ai7ImportCompletionAcknowledged === 'true'
+    && ${editorReady} && ${SAME_START} && ${sidebarBookCurrent(null, 'manuscript')}`, 'open');
   step('open');
+  if (layer === 'short-review') {
+    await importHistory(page, { detail: true, at });
+    step('history');
+    at('resume');
+    await openDestination(page, SIDEBAR.section('manuscript'));
+    await waitShort(page, `${editorReady} && ${SAME_START}`, 'resume');
+    step('resume');
+    await inspectCommission(page, at);
+    step('commission');
+  }
+}
+
+// Inspect the new commission without granting it permission. Only the
+// independent, local-only sheet below may actually start a review.
+export async function inspectCommission(page, at) {
+  at?.('lead');
+  const lead = '[data-workbench-lead]';
+  const action = `${lead} button[data-lead-action="full-review"][aria-controls="manuscript-workbench"]`;
+  const panel = '.editor-workspace > aside#manuscript-workbench';
+  const sheet = `${panel} [data-workbench-surface="commission"]`;
+  const expanded = `document.querySelector('${action}')?.getAttribute('aria-expanded')`;
+  const closed = `${expanded} === 'false' && document.querySelector('${panel}')?.hidden === true`;
+  const ready = `document.querySelectorAll('${lead} [data-lead-action]').length === 1 &&
+    ${closed} && document.querySelector('${action}')?.disabled === false && document.querySelector('${action}').textContent === '全面审阅' &&
+    document.querySelector('${lead} [data-lead-line]')?.textContent.trim().length > 0 && ${SAME_START}`;
+  await waitShort(page, ready, 'commission');
+  await reachShort(page, `${lead} [data-lead-line]`);
+  await pressShort(page, action, ready);
+  at?.('commissionOpen');
+  const opened = `${expanded} === 'true' && document.querySelector('${panel}')?.hidden === false &&
+    document.querySelector('${sheet}')?.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
+    document.querySelector('${sheet} [data-workbench-title]')?.textContent === '全面审阅' &&
+    document.querySelector('${sheet} [data-commission-action="start"]')?.textContent === '开始全面审阅'`;
+  await waitShort(page, opened, 'commission');
+  // The tab strip is a sibling of the panel. Closing hides the mounted view
+  // and returns focus to its opener. Never press the commission's start.
+  at?.('commissionClose');
+  await pressShort(page, '.editor-workspace > .workbench-tabs > button[data-workbench-close][aria-label="关闭工作台"]', opened);
+  await waitShort(page, `${closed} && document.activeElement === document.querySelector('${action}')
+    && ${SAME_START}`, 'commission');
 }
 
 async function key(page, key, code, windowsVirtualKeyCode, modifiers = 0) {
@@ -362,9 +448,9 @@ async function reopen(page, saved, step) {
   step('persisted');
 }
 
-export async function finishEdit({ layer, step }, current, launch, verify) {
+export async function finishEdit({ layer, step, at }, current, launch, verify) {
   if (layer === 'short-edit') {
-    await current.process.close();
+    await current.process.close(at);
     step('close');
   } else {
     await current.process.interrupt();
@@ -398,7 +484,7 @@ export async function performShort(trace) {
     } else {
       current = await finishEdit(trace, current, launch, page => reopen(page, saved, step));
     }
-    await current.process.close();
+    await current.process.close(trace.at);
     step('exit');
   });
 }

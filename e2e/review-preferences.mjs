@@ -1,6 +1,6 @@
 import { pointerClick } from './dispatch-chooser.mjs';
 import { pressEscape, buttonRowsAtOneEdge } from './ordinary-pages.mjs';
-import { SIDEBAR } from './controller.mjs';
+import { SIDEBAR, sidebarNavigate } from './controller.mjs';
 
 // Issue #1684, J-12: lifecycle actions through both ordinary entries.
 export async function reviewPreferenceLifecycle(renderer, waitFor, requireJourney, itemId) {
@@ -26,7 +26,7 @@ export async function reviewPreferenceLifecycle(renderer, waitFor, requireJourne
   requireJourney((await renderer.evaluate(`window.ai7.inspectGlobalAgent().then(p=>p.directives.length===${beforeReenable + 1}&&p.items.some(i=>i.itemId===${JSON.stringify(itemId)}&&i.state==='active'))`))===true,'lifecycle-held-enter-once');
   await press(await button('停用'),'lifecycle-stop-again');
   await waitFor(renderer,`document.querySelector('[data-disabled-preferences] ${row}')!==null`,'lifecycle-disabled-again');
-  await press(SIDEBAR.destination('knowledge'),'lifecycle-knowledge');
+  await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'lifecycle-knowledge');
   await waitFor(renderer,`document.querySelector('[data-knowledge-category="memory"]')!==null`,'lifecycle-knowledge-home');
   await press('[data-knowledge-category="memory"]','lifecycle-memory-entry');
   await waitFor(renderer,`document.querySelector('[data-disabled-preferences] ${row}')!==null`,'lifecycle-knowledge-parity');
@@ -45,7 +45,7 @@ export async function reviewPreferenceLifecycle(renderer, waitFor, requireJourne
   })()`,'lifecycle-open-strip-layout');
   await press(await button('确认删除'),'lifecycle-delete-confirm');
   await waitFor(renderer,`document.querySelector(${JSON.stringify(row)})===null`,'lifecycle-deleted-knowledge');
-  await press(SIDEBAR.destination('quality'),'lifecycle-quality');
+  await sidebarNavigate(renderer, SIDEBAR.destination('quality'), 'lifecycle-quality');
   await waitFor(renderer,`document.querySelector('[data-screen="quality-learning"] [data-memory-preferences]')!==null&&document.querySelector('[data-screen="quality-learning"] [data-editorial-memory] ${row}')===null`,'lifecycle-deleted-quality');
   requireJourney((await renderer.evaluate(`(async () => {const [global,learning]=await Promise.all([window.ai7.inspectGlobalAgent(),window.ai7.inspectEditorialLearning({signalOffset:0,itemOffset:0})]);return !global.items.some(i=>i.itemId===${JSON.stringify(itemId)})&&!learning.items.some(i=>i.current.itemId===${JSON.stringify(itemId)});})()`))===true,'lifecycle-deleted-service');
   requireJourney((await renderer.evaluate(`window.ai7.inspectGlobalAgent().then(p=>p.directives.length===${beforeReenable + 3})`))===true,'lifecycle-directive-count');
