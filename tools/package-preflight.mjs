@@ -10,7 +10,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { unzipSync } from 'fflate';
 import { ADMITTED_JOURNEYS } from '../e2e/controller.mjs';
-import { assetNames, releaseCandidate, selectArtifacts, verifyArchiveEntries, verifyGate, verifyIdentity } from './release.mjs';
+import { FINAL_DEV_JOBS, assetNames, releaseCandidate, releaseRecordDigest, selectArtifacts, verifyArchiveEntries,
+  verifyGate, verifyIdentity, verifyPublicationRecord } from './release.mjs';
+import { utc } from './ci/attempt-time.mjs';
+import { SAMPLE1_PUBLIC_SAMPLEBOOK } from '../src/shared/public-samplebooks.ts';
+import { refuseOutwardDocx } from '../tests/support/outward-docx.ts';
 import { selfCheckEnvironment } from './package.mjs';
 
 function requireCheck(condition, reason) {
@@ -24,12 +28,17 @@ const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const inputNames = ['package.json', 'pnpm-lock.yaml', 'config/dependency-artifacts.json'];
 const provenance = 'provenance-win-x64.json';
 const checksums = 'SHA256SUMS-win-x64.txt';
-const resolveJob = (jobs) => jobs.find(({ name }) => name === 'Resolve final dev once');
 const cellIds = ['installer-empty', 'installer-0.7.9', 'portable-empty', 'portable-0.7.9'];
-const emptyCells = cellIds.filter((id) => id.endsWith('-empty'));
-const actions = ['prepare', 'first-start', 'reopen', 'move', 'uninstall'];
-const allowedAction = (stage, id) => actions.includes(stage) && emptyCells.includes(id) &&
-  (stage !== 'move' || id === 'portable-empty') && (stage !== 'uninstall' || id === 'installer-empty');
+const receipts = { prepare: 'prepared', seed: 'seeded', 'first-start': 'started', reopen: 'reopened',
+  'review-export': 'reviewed', recover: 'recovered', rollback: 'rolledBack', move: 'moved', uninstall: 'uninstalled' };
+const actions = Object.keys(receipts);
+const oldCell = (id) => id?.endsWith('-0.7.9');
+function stages(id, full = true) {
+  return ['prepare', ...(oldCell(id) ? ['seed'] : []), 'first-start', 'reopen',
+    ...(full || oldCell(id) ? ['review-export'] : []), ...(oldCell(id) ? ['recover', 'rollback'] : []),
+    id.startsWith('portable-') ? 'move' : 'uninstall'];
+}
+const allowedAction = (stage, id) => cellIds.includes(id) && stages(id).includes(stage);
 
 function readJson(bytes, reason) {
   try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
@@ -136,7 +145,7 @@ function checkSource(pin, { run, jobs, artifacts }) {
   const { identity, workflowSha, runId, attempt, gateJobId, packageJobId, artifact, originals } = pin;
   const candidate = releaseCandidate({ sha: identity.sourceCommit, version: identity.softwareVersion, gateRun: String(runId) });
   verifyIdentity(identity, candidate);
-  verifyGate(candidate, run, jobs);
+  const ids = verifyGate(candidate, run, jobs);
   const [actual] = selectArtifacts(candidate, run, artifacts);
   requireCheck(exactKeys(pin, ['scope', 'repositoryId', 'identity', 'inputs', 'workflowSha', 'runId', 'attempt',
     'gateJobId', 'packageJobId', 'artifact', 'originals']) && pin.scope === 'rehearsal' &&
@@ -147,21 +156,11 @@ function checkSource(pin, { run, jobs, artifacts }) {
     actual.expires_at === artifact.expiresAt && exactKeys(pin.inputs, inputNames) &&
     inputNames.every((name) => digest(pin.inputs[name])), 'source');
 
-  // verifyGate owns the run/attempt, success and ordering. Pin the individual jobs too.
-  const resolved = resolveJob(jobs);
-  const gate = jobs.find(({ name }) => name === `Full Gate over the final dev / ${ADMITTED_JOURNEYS.join(' + ')} (Windows Server 2025 x64 CI)`);
-  const pack = jobs.find(({ name }) => name === 'Package final dev (win-x64)');
-  requireCheck(positive(resolved.id) && gate.id === gateJobId && pack.id === packageJobId &&
-    new Set([resolved.id, gate.id, pack.id]).size === 3, 'source');
-  for (const [job, steps] of [[resolved, ['Pin the final integrated source']],
-    [gate, ['Require the selected immutable checkout', 'Run every admitted Journey']],
-    [pack, ['Package without launching and stage only named outputs', 'Upload explicit inspection files']]]) {
-    for (const name of steps) {
-      const matches = job.steps.filter((step) => step.name === name);
-      requireCheck(matches.length === 1 && matches[0].status === 'completed' && matches[0].conclusion === 'success', 'source');
-    }
-  }
+  // The shared control verifies ordered jobs, steps and times for this attempt.
+  requireCheck(ids.length === FINAL_DEV_JOBS.length && ids.at(-2) === gateJobId && ids.at(-1) === packageJobId &&
+    ids.every(positive), 'source');
   checkOriginalNames(candidate.version, originals, artifact);
+  return ids;
 }
 
 function checkOriginalNames(version, originals, artifact) {
@@ -299,6 +298,16 @@ async function inspectBackup(path, seed) {
       const data = files[member.path];
       requireCheck(data.length === member.bytes && sha256(data) === member.sha256 &&
         (member.path === database || isDeepStrictEqual(member, source.get(member.path))), 'backup');
+      if (member.path === database && seed.origin === 'original-app') {
+        // The ordinary online snapshot can differ from the closed store. Check
+        // its SQLite header and page extent before update. The unopened restore
+        // must additionally pass quick_check and the original ledger comparison.
+        const sqlite = Buffer.from(data.buffer, data.byteOffset, data.length);
+        const page = sqlite.readUInt16BE(16) === 1 ? 65536 : sqlite.readUInt16BE(16);
+        requireCheck(sqlite.subarray(0, 16).equals(Buffer.from('SQLite format 3\0')) &&
+          page >= 512 && (page & (page - 1)) === 0 && page * sqlite.readUInt32BE(28) === sqlite.length &&
+          sqlite.readUInt32BE(60) === manifest.schemaRevision, 'backup');
+      }
     }
     return members;
   } catch { requireCheck(false, 'backup'); }
@@ -416,14 +425,14 @@ async function planGuest(guest, summary, recheck, receivedFiles) {
 export function preparePackageChecks(expected, observed) {
   const pin = structuredClone(expected);
   function recheck(source) {
-    try { checkSource(pin, source); }
+    try { return checkSource(pin, source); }
     catch { requireCheck(false, 'source'); }
   }
-  recheck(observed);
+  const jobIds = recheck(observed);
   return {
-    artifactId: pin.artifact.id,
+    artifactId: pin.artifact.id, jobIds: Object.freeze(jobIds),
     verifyPair(source, archive) {
-      recheck(source);
+      requireCheck(isDeepStrictEqual(recheck(source), jobIds), 'source');
       const { repositoryId, identity, workflowSha, runId, attempt, gateJobId, packageJobId, artifact, originals } = pin;
       requireCheck(archive instanceof Uint8Array && archive.length === artifact.size && sha256(archive) === artifact.sha256, 'archive-digest');
       const repository = source.run.repository.full_name;
@@ -448,14 +457,15 @@ export function preparePackageChecks(expected, observed) {
 // root. pair is the host-pair report, fresh the new host-source report and guest
 // the ESM guest fields except root (always cwd). Use one root per cell.
 // cell <id> remains read-only with purpose <id>, received, inspection and
-// (0.7.9 only) seed. Two additional guest-only actions are for empty cells:
-// prepare <id> adds received + lease, needs purpose prepare-<id>.
-// first-start <id> additionally needs prepared and purpose first-start-<id>.
-// It closes normally inside the bridge. reopen <id> adds started (its receipt).
-// move portable-empty or uninstall installer-empty adds reopened (reopen receipt).
+// (0.7.9 only) seed. For actions use received + lease and accumulate the
+// receipts in stages(id) order. Old cells require approval from prepare, plus
+// old:{pair,fresh} from a separately checked original at seed and rollback.
+// Stage the approved input/sample1.docx only before seed or, for empty cells,
+// review-export. Keep approval through disposition. Only the bridge writes
+// outward/review.docx. Never relay expected text or a command to a candidate.
 // Fetch purpose <stage>-<id> anew after each close, using the same supervisor,
 // root and lease. Keep failed sessions quarantined. No receipt is a cell result.
-const correlation = (values) => sha256(JSON.stringify(values));
+const correlation = releaseRecordDigest;
 const envelope = { scope: 'rehearsal', status: 'checked', completed: [] };
 const reportFields = [...Object.keys(envelope), 'stage', 'batchSha256', 'observedAt'];
 const hostFields = [...reportFields, 'artifactId', 'validUntil'];
@@ -465,8 +475,8 @@ function transferDigest({ sourceSha256, artifactId, expiresAt, identity, origina
 }
 
 function timestamp(value) {
-  const ms = Date.parse(value);
-  requireCheck(Number.isFinite(ms) && [new Date(ms).toISOString(), new Date(ms).toISOString().replace('.000Z', 'Z')].includes(value), 'freshness');
+  const ms = utc(value);
+  requireCheck(Number.isFinite(ms), 'freshness');
   return ms;
 }
 
@@ -487,22 +497,26 @@ function checkObservation(report, purpose, pair) {
 async function hostCheck(stage, input) {
   const { pin, observed, observedAt, validUntil, purpose, prior } = input;
   const before = stage === 'host-source';
-  requireCheck(exactKeys(input, ['pin', 'observed', 'observedAt', 'validUntil', before ? 'purpose' : 'prior']), 'input');
+  const results = stage === 'host-results';
+  requireCheck(exactKeys(input, ['pin', 'observed', 'observedAt', 'validUntil',
+    ...(results ? ['batch', 'policySha', 'cells'] : [before ? 'purpose' : 'prior'])]), 'input');
   const request = preparePackageChecks(pin, observed);
   const { artifact, identity, originals } = pin;
   requireFresh(input, artifact.expiresAt);
   const sourceSha256 = correlation([pin.repositoryId, pin.workflowSha, pin.runId, pin.attempt,
-    resolveJob(observed.jobs).id, pin.gateJobId, pin.packageJobId,
+    ...request.jobIds,
     artifact.size, artifact.sha256, inputNames.map((name) => pin.inputs[name])]);
   const transfer = { sourceSha256, artifactId: request.artifactId, expiresAt: artifact.expiresAt, identity, originals };
   const report = { ...envelope, stage, artifactId: request.artifactId, batchSha256: transferDigest(transfer), observedAt, validUntil };
   if (before) {
     requireCheck(['download', 'receive', ...cellIds].includes(purpose) ||
-      actions.some((action) => emptyCells.some((id) => allowedAction(action, id) && purpose === action + '-' + id)), 'input');
+      cellIds.some((id) => stages(id).some((action) => purpose === action + '-' + id)), 'input');
     return { ...report, purpose };
   }
-  checkObservation(prior, 'download', { ...report, ...transfer });
-  requireCheck(timestamp(prior.observedAt) < timestamp(observedAt), 'freshness');
+  if (!results) {
+    checkObservation(prior, 'download', { ...report, ...transfer });
+    requireCheck(timestamp(prior.observedAt) < timestamp(observedAt), 'freshness');
+  }
   const root = process.cwd();
   requireCheck(/^ai7-l4-[a-zA-Z0-9_-]+$/u.test(basename(root)) && canonical(root) && !contains(dirname(import.meta.dirname), root), 'isolation');
   await directory(root);
@@ -510,9 +524,52 @@ async function hostCheck(stage, input) {
     requireCheck(size === artifact.size, 'archive-digest');
     return file.readFile();
   });
-  request.verifyPair(observed, archive);
+  const { summary } = request.verifyPair(observed, archive);
   requireFresh(input, artifact.expiresAt);
+  if (results) return checkedResults(input, report, summary);
   return { ...report, ...transfer };
+}
+
+// host-results re-reads the same outer archive and the independent pins kept
+// by #1851. The original order of #1849's JSON batch is significant. No issuer,
+// grants or success verdicts here, even with four structurally complete cells.
+function checkedResults({ batch, observed, cells, policySha }, report, summary) {
+  const { identity, runId, attempt, workflowSha, originals, sidecars } = summary;
+  const candidate = releaseCandidate({ sha: identity.sourceCommit, version: identity.softwareVersion, gateRun: String(runId) });
+  try { verifyPublicationRecord(batch, candidate, identity); }
+  catch { requireCheck(false, 'batch'); }
+  const ids = verifyGate(candidate, observed.run, observed.jobs);
+  const packaged = timestamp(observed.jobs.find((job) => job.id === ids.at(-1)).completed_at);
+  const { id, name, digest: archiveDigest } = selectArtifacts(candidate, observed.run, observed.artifacts)[0];
+  requireCheck(isDeepStrictEqual(batch.repository, { id: summary.repositoryId, full_name: summary.repository }) &&
+    String(batch.runId) === String(runId) && String(batch.attempt) === String(attempt) && batch.workflowSha === workflowSha &&
+    /^[a-f0-9]{40}$/u.test(policySha) && batch.policySha === policySha && isDeepStrictEqual(batch.jobIds, ids) &&
+    isDeepStrictEqual(batch.journeys, ADMITTED_JOURNEYS) && isDeepStrictEqual(batch.artifacts, [{ id, name, digest: archiveDigest }]) &&
+    [...originals, ...sidecars].every((file) => batch.assets.some((asset) =>
+      isDeepStrictEqual(asset, { name: file.name, size: file.size, sha256: file.sha256 }))), 'batch');
+  const batchDigest = releaseRecordDigest(batch);
+  requireCheck(Array.isArray(cells) && cells.length === 4 &&
+    ['id', 'rootId', 'leaseId'].every((key) => new Set(cells.map((cell) => cell[key])).size === 4), 'cells');
+  const verified = cellIds.map((cellId) => {
+    const bound = cells.find((cell) => cell.id === cellId);
+    const result = bound?.receipt;
+    const portable = cellId.startsWith('portable-');
+    const fields = [...reportFields, 'id', 'rootId', 'leaseId', 'treeSha256', 'approvalSha256', 'batchDigest',
+      'exportSha256', 'closedAt', 'closed', 'stateSha256', ...(portable ? ['interactive', 'moved'] : ['retained']),
+      ...(oldCell(cellId) ? ['seedSha256', 'recoverySha256', 'rollbackSha256'] : [])];
+    requireCheck(checked(result, portable ? 'move' : 'uninstall') && exactKeys(result, fields) &&
+      exactKeys(bound, ['id', 'rootId', 'leaseId', 'approvalSha256', 'receipt']) && result.id === cellId &&
+      ['rootId', 'leaseId', 'approvalSha256'].every((key) => digest(bound[key]) && result[key] === bound[key]) &&
+      fields.filter((key) => key.endsWith('Sha256')).every((key) => digest(result[key])) &&
+      result.batchDigest === batchDigest && result.batchSha256 === report.batchSha256 && result.closed === true &&
+      (portable ? result.moved === true && result.interactive === true : result.retained === true), 'cells');
+    const start = timestamp(result.observedAt);
+    const end = timestamp(result.closedAt);
+    requireCheck(packaged < start && start <= end && end - start < 300_000 && end < timestamp(report.observedAt), 'freshness');
+    return { id: cellId, completedAt: result.closedAt, receiptSha256: correlation(result) };
+  });
+  return { ...report, batchDigest, results: originals.map((original, index) => ({ ...original, batchDigest,
+    empty: verified[index * 2], upgrade: verified[index * 2 + 1] })) };
 }
 
 function validateLease(cell, lease, received) {
@@ -555,7 +612,7 @@ async function extractPortable(base, tree, recheck) {
 // installer-created uninstaller differ from the portable app subtree.
 const fileId = (stat) => [stat.dev, stat.ino, stat.birthtimeNs].map(String);
 
-async function checkPreparedTree(cell, tree, registration, moved = false) {
+async function checkPreparedTree(cell, tree, registration, moved = false, extra = []) {
   const portable = cell.channel === 'windows-portable';
   const prefix = portable ? 'AI7/' : 'AI7/app/';
   const base = dirname(cell.profileRoot);
@@ -597,7 +654,7 @@ async function checkPreparedTree(cell, tree, registration, moved = false) {
   }
   try {
     await directory(base);
-    verifyArchiveEntries(await readdir(base), portable ? ['profile', moved ? 'moved' : folder] : ['profile', 'data', folder]);
+    verifyArchiveEntries(await readdir(base), [...(portable ? ['profile', moved ? 'moved' : folder] : ['profile', 'data', folder]), ...extra]);
     if (moved) {
       await directory(join(base, 'moved'));
       verifyArchiveEntries(await readdir(join(base, 'moved')), [folder]);
@@ -612,7 +669,7 @@ async function checkPreparedTree(cell, tree, registration, moved = false) {
 // A closed store must be readable without recovery or sidecar creation. The
 // product assigns its first immutable store_versions record on initial open.
 // Use it, and the physical database identity, across legitimate SQLite writes.
-async function storeMarker(dataRoot, identity) {
+async function storeMarker(dataRoot, identity, openedWith = identity) {
   try {
     await directory(dataRoot);
     const store = join(dataRoot, 'store');
@@ -631,7 +688,10 @@ async function storeMarker(dataRoot, identity) {
           record.dataVersion === identity.dataVersion && record.dataVersion === row.data_version &&
           record.schemaRevision === row.schema_revision && row.schema_revision === db.prepare('PRAGMA user_version').get().user_version &&
           sha256(row.canonical_json) === row.sha256 && db.prepare('PRAGMA quick_check(1)').get().quick_check === 'ok', 'store');
-        return correlation([fileId(await file.stat({ bigint: true })), row.sha256]);
+        const latest = db.prepare('SELECT software_version, data_version FROM store_versions ORDER BY ordinal DESC LIMIT 1').get();
+        requireCheck(latest.software_version === openedWith.softwareVersion && latest.data_version === openedWith.dataVersion &&
+          (identity.softwareVersion !== '0.7.9' || row.schema_revision === 120), 'store');
+        return { file: correlation(fileId(await file.stat({ bigint: true }))), origin: row.sha256 };
       } finally { db.close(); }
     });
   } catch { requireCheck(false, 'store'); }
@@ -655,8 +715,9 @@ async function snapshot(folder) {
   return correlation(records);
 }
 
+const previousVersion = { softwareVersion: '0.7.9', dataVersion: 2 };
 async function closedState(cell, identity) {
-  const marker = await storeMarker(cell.dataRoot, identity);
+  const marker = correlation(await storeMarker(cell.dataRoot, cell.seedRoot ? previousVersion : identity, identity));
   const data = await snapshot(cell.dataRoot);
   const profile = await snapshot(cell.profileRoot);
   try {
@@ -680,30 +741,44 @@ async function closedState(cell, identity) {
   return { marker, data, profile };
 }
 
+// V9 empty-cell smoke calls remain available. Only the full chain can reach
+// host-results. #1851 keeps the receipts in its own session, never in the package.
+function history(stage, id, full) {
+  const order = stages(id, full);
+  return order.slice(0, order.indexOf(stage));
+}
+
 function stateDigest(report, input, state) {
-  const chain = [input.received.observedAt, input.prepared.observedAt];
-  if (report.stage !== 'first-start') chain.push(input.started.observedAt, input.started.closedAt, input.started.stateSha256);
-  if (report.stage === 'move') chain.push(input.reopened.observedAt, input.reopened.closedAt, input.reopened.stateSha256);
+  const chain = history(report.stage, report.id, Boolean(input.approval)).map((stage) => {
+    const prior = input[receipts[stage]];
+    return [stage, prior.observedAt, prior.closedAt, prior.stateSha256, prior.exportSha256];
+  });
   return correlation([report.stage, report.batchSha256, report.rootId, report.leaseId, report.id,
-    report.treeSha256, report.observedAt, report.closedAt, chain, state.marker, state.data, state.profile]);
+    report.treeSha256, report.observedAt, report.closedAt, input.received.observedAt, chain,
+    report.approvalSha256, report.exportSha256, state]);
 }
 
 function checkHistory(stage, input, bound) {
   let last = timestamp(input.received.observedAt);
-  const fields = [...reportFields, 'rootId', 'id', 'leaseId', 'treeSha256'];
-  for (const [expected, key] of [['prepare', 'prepared'], ['first-start', 'started'], ['reopen', 'reopened']]) {
-    if (stage === expected) break;
-    const prior = input[key];
-    const closed = expected !== 'prepare';
-    requireCheck(checked(prior, expected) && exactKeys(prior, closed ?
-      [...fields, 'interactive', 'closed', 'closedAt', 'stateSha256'] : fields) &&
+  for (const expected of history(stage, bound.id, Boolean(input.approval))) {
+    const prior = input[receipts[expected]];
+    const fields = [...reportFields, 'rootId', 'id', 'leaseId', 'treeSha256'];
+    const approved = oldCell(bound.id) || ['review-export', 'recover', 'rollback'].includes(expected);
+    if (approved) fields.push('approvalSha256');
+    if (expected !== 'prepare') fields.push('closed', 'closedAt', 'stateSha256');
+    if (['first-start', 'reopen', 'review-export'].includes(expected)) fields.push('interactive');
+    if (expected === 'review-export') fields.push('exportSha256');
+    requireCheck(checked(prior, expected) && exactKeys(prior, fields) &&
       prior.id === bound.id && prior.leaseId === bound.leaseId && prior.rootId === bound.rootId &&
       prior.batchSha256 === bound.batchSha256 && digest(prior.treeSha256) &&
-      (!closed || (prior.closed === true && prior.interactive === true && digest(prior.stateSha256) &&
+      (!approved || prior.approvalSha256 === bound.approvalSha256) &&
+      (!fields.includes('interactive') || prior.interactive === true) &&
+      (expected !== 'review-export' || digest(prior.exportSha256)) &&
+      (expected === 'prepare' || (prior.closed === true && digest(prior.stateSha256) &&
         prior.treeSha256 === input.prepared.treeSha256)), 'binding');
     requireCheck(timestamp(prior.observedAt) > last, 'freshness');
     last = timestamp(prior.observedAt);
-    if (closed) {
+    if (expected !== 'prepare') {
       requireCheck(timestamp(prior.closedAt) >= last && timestamp(prior.closedAt) - last < 300_000, 'freshness');
       last = timestamp(prior.closedAt);
     }
@@ -712,7 +787,7 @@ function checkHistory(stage, input, bound) {
 }
 
 function checkWindow(window, context) {
-  const installer = context.lease.cellId === 'installer-empty';
+  const installer = context.lease.cellId.startsWith('installer-');
   const chooser = installer && context.stage === 'first-start';
   requireCheck(window?.owned === true && positive(window.pid) && positive(window.initialPid) &&
     window.pid === window.windowPid && window.sessionId === context.lease.sessionId, 'window');
@@ -727,9 +802,9 @@ function checkWindow(window, context) {
 
 // The supervisor must retain the initially absent cache by directory handle.
 // Its final location is fixed and inside this cell. No cleanup fallback.
-async function checkRetainedCache(base, { cacheId, cacheFileId, originals: [setup] }) {
+async function checkRetainedCache(base, { cacheId, cacheFileId, originals: [setup] }, extra) {
   try {
-    verifyArchiveEntries(await readdir(base), ['data', 'profile', 'installer-cache']);
+    verifyArchiveEntries(await readdir(base), ['data', 'profile', 'installer-cache', ...extra]);
     const cache = join(base, 'installer-cache');
     requireCheck(correlation(fileId(await directory(cache))) === cacheId, 'installer-cache');
     verifyArchiveEntries(await readdir(cache), ['installer.exe']);
@@ -740,16 +815,214 @@ async function checkRetainedCache(base, { cacheId, cacheFileId, originals: [setu
   } catch { requireCheck(false, 'installer-cache'); }
 }
 
-async function emptyCellAction(stage, plan, cell, input, native, recheck) {
+// #1851 supplies this independent approval over the control channel. No
+// expected words, seed paths or stage arguments are forwarded to the app.
+function admitApproval(input, id, sample) {
+  const { approval, lease, received } = input;
+  const keys = ['batchDigest', 'sampleSha256', 'expected'];
+  if (oldCell(id)) keys.push('seed');
+  requireCheck(approval && exactKeys(approval, keys) && digest(approval.batchDigest) &&
+    approval.sampleSha256 === sample.sha256, 'approval');
+  const { expected, seed } = approval;
+  const { required, internal, parts, allow } = expected;
+  requireCheck(Object.keys(expected).every((key) => ['required', 'internal', 'parts', 'allow'].includes(key)) &&
+    Array.isArray(required) && Array.isArray(internal) && internal.length > 0 &&
+    [...required, ...internal].every((term) => typeof term.name === 'string' && typeof term.text === 'string' && term.text.trim()) &&
+    required.some((term) => term.name === 'original' && (term.channel ?? 'visible') === 'visible') &&
+    required.some((term) => term.name === 'approved') &&
+    required.every(({ channel = 'visible' }) => channel === 'visible' ||
+      (channel === 'comment' && allow?.comments === true) || (channel === 'inserted' && allow?.revisions === true)) &&
+    (!parts || (Array.isArray(parts) && parts.every((name) => typeof name === 'string'))) &&
+    (!allow || Object.keys(allow).every((key) => ['comments', 'revisions'].includes(key) && allow[key] === true)), 'approval');
+  if (oldCell(id)) {
+    requireCheck(seed && exactKeys(seed, ['cellId', 'rootId', 'runId', 'origin', 'version', 'sourceBatchSha256',
+      'sampleSha256', 'files', 'backupSha256', 'comparison']) && seed.cellId === id && seed.rootId === received.rootId &&
+      seed.runId === lease.runId && seed.origin === 'original-app' && seed.version === '0.7.9' &&
+      digest(seed.sourceBatchSha256) && seed.sampleSha256 === approval.sampleSha256 && digest(seed.backupSha256) &&
+      exactKeys(seed.comparison, ['text', 'decision', 'house']) && Object.values(seed.comparison).every(digest) &&
+      Array.isArray(seed.files) && seed.files.length > 1 && seed.files.every((entry) =>
+        exactKeys(entry, ['path', 'bytes', 'sha256']) && typeof entry.path === 'string' && positive(entry.bytes) && digest(entry.sha256)), 'seed');
+  }
+  return correlation(approval);
+}
+
+async function checkInput(base, sample) {
+  try {
+    const folder = join(base, 'input');
+    await directory(folder);
+    verifyArchiveEntries(await readdir(folder), ['sample1.docx']);
+    const actual = await fingerprint(join(folder, 'sample1.docx'));
+    requireCheck(actual.size === sample.bytes && actual.sha256 === sample.sha256, 'sample');
+  } catch { requireCheck(false, 'sample'); }
+}
+
+async function checkExport(base, approval) {
+  try {
+    const folder = join(base, 'outward');
+    await directory(folder);
+    verifyArchiveEntries(await readdir(folder), ['review.docx']);
+    const bytes = await inspectFile(join(folder, 'review.docx'), (file, size) => {
+      requireCheck(size > 0 && size <= 64 * 1024 * 1024, 'export');
+      return file.readFile();
+    });
+    const hash = sha256(bytes);
+    requireCheck(hash !== approval.sampleSha256 && refuseOutwardDocx(bytes, approval.expected).length === 0, 'export');
+    return hash;
+  } catch { requireCheck(false, 'export'); }
+}
+
+function checkReview(window, context) {
+  checkWindow(window, context);
+  const steps = ['imported', 'whole-book', 'local-only', 'prepared', 'confirmed', 'settled', 'located', 'exported'];
+  requireCheck(window.sampleSha256 === context.sampleSha256 &&
+    isDeepStrictEqual(window.steps, steps), 'review');
+}
+
+// Read only the closed package store. A visible result or a newly named DOCX
+// alone does not establish who produced it, or whether a model task ran.
+async function reviewLedger(cell, context, before, exportSha256) {
+  const path = join(cell.dataRoot, database);
+  try {
+    return await inspectFile(path, () => {
+      const db = new DatabaseSync(pathToFileURL(path).href + '?immutable=1', { readOnly: true });
+      try {
+        const counts = db.prepare(`SELECT (SELECT count(*) FROM review_runs) runs,
+          (SELECT count(*) FROM export_receipts) exports, (SELECT count(*) FROM analysis_execution_attempts) attempts,
+          (SELECT count(*) FROM source_versions WHERE source_digest=?) sources`).get(context.sampleSha256);
+        if (!before) return counts;
+        requireCheck(counts.runs === before.runs + 1 && counts.exports === before.exports + 1 &&
+          counts.sources === before.sources + 1 && counts.attempts === before.attempts, 'review');
+        const rows = db.prepare(`SELECT r.review_run_id, s.created_at imported, r.created_at prepared, a.authorized_at,
+            p.created_at exported, e.approved_at, x.recorded_at
+          FROM review_runs r JOIN review_run_authorizations a USING(review_run_id)
+          JOIN source_versions s ON s.book_id=r.book_id
+          JOIN export_preparations p ON p.book_id=r.book_id AND p.revision_id=r.manuscript_revision_id
+          JOIN export_approvals e ON e.preparation_id=p.preparation_id AND e.payload_sha256=p.payload_sha256
+          JOIN export_receipts x ON x.approval_id=e.approval_id AND x.preparation_id=p.preparation_id
+          WHERE s.source_digest=? AND s.format='DOCX' AND r.scope_kind='whole'
+            AND p.format='docx' AND p.disposition='create' AND p.payload_sha256=? AND p.payload_bytes=x.byte_length
+            AND e.interaction='export-as-stated' AND x.outcome='created' AND x.file_sha256=p.payload_sha256 AND x.final_path=?
+            AND EXISTS (SELECT 1 FROM review_findings f WHERE f.review_run_id=r.review_run_id
+              AND f.category_id='local-text-check' AND f.mark_id IS NOT NULL AND f.anchor='marked')
+            AND NOT EXISTS (SELECT 1 FROM review_run_category_events c WHERE c.review_run_id=r.review_run_id)`)
+          .all(context.sampleSha256, exportSha256, join(dirname(cell.profileRoot), 'outward/review.docx'));
+        requireCheck(rows.length === 1, 'review');
+        const [row] = rows;
+        const actions = db.prepare('SELECT state, recorded_at, plan_digest, attempt_id FROM review_local_stage_artifacts WHERE review_run_id=? ORDER BY sequence').all(row.review_run_id);
+        requireCheck(isDeepStrictEqual(actions.map((entry) => entry.state), ['started', 'completed', 'materialized']) &&
+          actions.every((entry) => entry.attempt_id === actions[0].attempt_id && digest(entry.plan_digest) &&
+            entry.plan_digest === actions[0].plan_digest), 'review');
+        const times = [context.observedAt, row.imported, row.prepared, row.authorized_at, ...actions.map((entry) => entry.recorded_at),
+          row.exported, row.approved_at, row.recorded_at].map(timestamp);
+        requireCheck(times.every((time, index) => (!index || time >= times[index - 1]) && time <= Date.now()), 'review');
+      } finally { db.close(); }
+    });
+  } catch { requireCheck(false, 'review'); }
+}
+
+function checkOldSource(stage, input, id) {
+  const { pair, fresh } = input.old;
+  requireCheck(exactKeys(input.old, ['pair', 'fresh']) && checked(pair, 'host-pair') &&
+    transferDigest(pair) === input.approval.seed.sourceBatchSha256 && pair.batchSha256 === input.approval.seed.sourceBatchSha256 &&
+    pair.batchSha256 !== input.pair.batchSha256 && pair.identity.softwareVersion === previousVersion.softwareVersion &&
+    pair.identity.dataVersion === previousVersion.dataVersion && digest(pair.sourceSha256) &&
+    positive(pair.artifactId) && pair.artifactId !== input.pair.artifactId, 'seed');
+  verifyIdentity(pair.identity, { sha: pair.identity.sourceCommit, version: '0.7.9' });
+  checkOriginalNames('0.7.9', pair.originals, { id: pair.artifactId });
+  checkObservation(fresh, stage + '-' + id, pair);
+  requireCheck(timestamp(fresh.observedAt) > timestamp(pair.observedAt) &&
+    timestamp(fresh.observedAt) > timestamp(stage === 'rollback' ? input.recovered.closedAt : input.prepared.observedAt), 'freshness');
+}
+
+async function seedState(cell, seed) {
+  const base = dirname(cell.profileRoot);
+  try {
+    // Four independently materialized copies. No links or borrowing the live database.
+    const rollback = join(base, 'rollback');
+    const copies = [cell.seedRoot, cell.dataRoot, cell.interruptionRoot, rollback];
+    await checkCopy(rollback, seed.files);
+    const records = await Promise.all(copies.map((path) => storeMarker(path, previousVersion)));
+    requireCheck(new Set(records.map((record) => record.file)).size === copies.length &&
+      records.every((record) => record.origin === records[0].origin), 'seed');
+    return { marker: records[1], copies: await Promise.all(copies.map(snapshot)), backup: seed.backupSha256 };
+  } catch { requireCheck(false, 'seed'); }
+}
+
+function checkComparison(result, seed, version) {
+  requireCheck(result?.owned === true && result.closed === true && result.exit === 0 && result.remaining === 0 &&
+    result.version === version && result.dataMatches === true && result.fallback === false &&
+    isDeepStrictEqual(result.comparison, seed.comparison), 'comparison');
+}
+
+// A real interruption is a supervised application event, never a claim based
+// on folder contents. Compare the unopened restore before any app can write it.
+async function recoverStore(cell, input, invoke) {
+  const { seed } = input.approval;
+  const base = dirname(cell.profileRoot);
+  const rollback = join(base, 'rollback');
+  await checkCopy(cell.interruptionRoot, seed.files);
+  await checkCopy(rollback, seed.files);
+  const interruptedDb = join(cell.interruptionRoot, database);
+  const before = await fingerprint(interruptedDb);
+  const interruption = await invoke('interrupt');
+  requireCheck(interruption?.owned === true && interruption.phase === 'update-in-progress' &&
+    interruption.interrupted === true && interruption.remaining === 0 &&
+    interruption.backupSha256 === seed.backupSha256, 'interruption');
+  // A new log, directory or unrelated sentinel cannot witness interruption.
+  await directory(cell.interruptionRoot);
+  await directory(dirname(interruptedDb));
+  const wal = interruptedDb + '-wal';
+  const changed = (await fingerprint(interruptedDb)).sha256 !== before.sha256;
+  requireCheck(changed || ((await readdir(dirname(wal))).includes(basename(wal)) &&
+    (await fingerprint(wal)).size > 32), 'interruption');
+  await checkCopy(cell.seedRoot, seed.files);
+  await checkCopy(rollback, seed.files);
+  const members = await inspectBackup(cell.backup, seed);
+  requireCheck(!(await readdir(base)).includes('restored'), 'restore');
+  const restoration = await invoke('restore');
+  requireCheck(restoration?.owned === true && restoration.backupSha256 === seed.backupSha256 &&
+    restoration.source === 'ordinary-backup' && restoration.unopened === true, 'restore');
+  try { await checkCopy(cell.restoreRoot, members); } catch { requireCheck(false, 'restore'); }
+  const original = await storeMarker(cell.seedRoot, previousVersion);
+  const restored = await storeMarker(cell.restoreRoot, previousVersion);
+  requireCheck(original.origin === restored.origin && original.file !== restored.file, 'restore');
+  const result = await invoke('inspect-restored');
+  checkComparison(result, seed, input.pair.identity.softwareVersion);
+  requireCheck(isDeepStrictEqual(restored, await storeMarker(cell.restoreRoot, previousVersion, input.pair.identity)), 'restore');
+  await checkCopy(rollback, seed.files);
+}
+
+async function rollbackApp(cell, input, invoke) {
+  const { seed } = input.approval;
+  const path = join(dirname(cell.profileRoot), 'rollback');
+  await checkCopy(path, seed.files);
+  const before = await storeMarker(path, previousVersion);
+  const original = input.old.pair.originals[cell.channel === 'windows-installer' ? 0 : 1];
+  const result = await invoke('rollback');
+  requireCheck(result?.originalSha256 === original.sha256 && result.channel === cell.channel &&
+    result.sourceCommit === input.old.pair.identity.sourceCommit, 'rollback');
+  checkComparison(result, seed, previousVersion.softwareVersion);
+  requireCheck(isDeepStrictEqual(before, await storeMarker(path, previousVersion)), 'rollback');
+}
+
+async function cellAction(stage, plan, cell, input, runtime, recheck) {
+  const { native, sample = SAMPLE1_PUBLIC_SAMPLEBOOK } = runtime;
   const { lease, received, fresh, pair, prepared, started, reopened } = input;
   const leaseId = validateLease(cell, lease, received);
   const { id, profileRoot, dataRoot } = cell;
   const base = dirname(profileRoot);
   const bound = { ...envelope, id, rootId: plan.rootId, batchSha256: pair.batchSha256, leaseId };
+  const { approval, reviewed } = input;
+  if (approval) bound.approvalSha256 = admitApproval(input, id, sample);
   checkHistory(stage, input, bound);
   const tree = await plan.recheckOriginals(fresh, true);
   const context = { stage, lease, observedAt: fresh.observedAt, validUntil: fresh.validUntil, originals: pair.originals,
     entrySha256: sha256(tree['AI7/app/AI7.exe']), version: pair.identity.softwareVersion };
+  if (stage === 'review-export') context.sampleSha256 = sample.sha256;
+  if (input.old) {
+    context.validUntil = timestamp(input.old.fresh.validUntil) < timestamp(fresh.validUntil) ? input.old.fresh.validUntil : fresh.validUntil;
+    context.oldOriginal = input.old.pair.originals[cell.channel === 'windows-installer' ? 0 : 1];
+  }
   const installer = cell.channel === 'windows-installer';
   const invoke = async (action) => {
     recheck();
@@ -799,22 +1072,63 @@ async function emptyCellAction(stage, plan, cell, input, native, recheck) {
     }
   }
   const registration = installer ? [context.registrationSha256, context.cacheId, context.cacheFileId] : null;
-  const { treeSha256, uninstallerSha256 } = await checkPreparedTree(cell, tree, registration);
+  const seeded = oldCell(id) && stage !== 'prepare';
+  const seed = approval?.seed;
+  const extra = approval && stage !== 'prepare' ? ['input'] : [];
+  if (seeded) extra.push('seed', 'rollback', 'interruption', 'ordinary.ai7db');
+  if (reviewed) extra.push('outward');
+  if (input.recovered) extra.push('restored');
+  const { treeSha256, uninstallerSha256 } = await checkPreparedTree(cell, tree, registration, false, extra);
   const report = { ...bound, stage, observedAt: fresh.observedAt, treeSha256 };
+  if (stage === 'prepare' && oldCell(id)) {
+    requireCheck(!(await readdir(profileRoot)).length && !(await readdir(dataRoot)).length, 'empty');
+    await plan.recheckOriginals(fresh);
+    await checkEntry(cell, { entrySha256: context.entrySha256, identity: pair.identity });
+    recheck();
+    return report;
+  }
   if (!started) {
-    await plan.checkCell(fresh, { ...cell, activeProcesses: probe.activeProcesses });
+    await plan.checkCell(fresh, { ...cell, activeProcesses: probe.activeProcesses }, seed);
     if (stage === 'prepare') return report;
   }
   requireCheck(prepared.treeSha256 === treeSha256, 'tree');
+  if (approval) await checkInput(base, sample);
+  if (seeded) {
+    await checkCopy(cell.seedRoot, seed.files);
+    await inspectBackup(cell.backup, seed);
+  }
+  if (reviewed) requireCheck(await checkExport(base, approval) === reviewed.exportSha256, 'export');
+
+  function closeReceipt(state, fields = {}) {
+    const closed = { ...report, ...fields, closed: true, closedAt: new Date().toISOString() };
+    recheck();
+    return { ...closed, stateSha256: stateDigest(closed, input, state) };
+  }
+  let original;
+  if (seeded && !started) {
+    const snapshot = await seedState(cell, seed);
+    if (stage === 'seed') return closeReceipt(snapshot);
+    requireCheck(stateDigest(input.seeded, input, snapshot) === input.seeded.stateSha256, 'seed');
+    original = correlation(snapshot.marker);
+  }
+
   let current = cell;
+  async function observedState() {
+    const state = await closedState(current, pair.identity);
+    if (seeded) {
+      state.seed = await snapshot(cell.seedRoot);
+      state.interruption = await snapshot(cell.interruptionRoot);
+      state.rollback = await snapshot(join(base, 'rollback'));
+      if (extra.includes('restored')) state.restored = await snapshot(cell.restoreRoot);
+    }
+    return state;
+  }
   let previous;
   if (started) {
-    previous = await closedState(cell, pair.identity);
-    const prior = reopened ?? started;
+    previous = await observedState();
+    const prior = input.rolledBack ?? input.recovered ?? reviewed ?? reopened ?? started;
     requireCheck(prior.stateSha256 === stateDigest(prior, input, previous), 'state');
     if (stage === 'uninstall') {
-      // Pass only the hash that was part of the original preparation check.
-      // A later, independent hash must agree with it before native use.
       requireCheck(digest(uninstallerSha256) &&
         (await fingerprint(join(base, 'installed', 'Uninstall AI7.exe'))).sha256 === uninstallerSha256, 'tree');
       context.uninstallerSha256 = uninstallerSha256;
@@ -822,31 +1136,69 @@ async function emptyCellAction(stage, plan, cell, input, native, recheck) {
       requireCheck(result?.owned === true && result.exit === 0 && result.remaining === 0 &&
         !(await readdir(base)).some((name) => name.toLowerCase() === 'installed'), 'uninstall');
       await idle('verify-uninstall');
-      await checkRetainedCache(base, context);
+      await checkRetainedCache(base, context, extra);
       try {
-        const after = await closedState(cell, pair.identity);
-        requireCheck(after.data === previous.data && after.marker === previous.marker, 'retention');
+        const after = await observedState();
+        requireCheck(after.data === previous.data && after.marker === previous.marker &&
+          (!seeded || (after.seed === previous.seed && after.rollback === previous.rollback &&
+            after.restored === previous.restored && after.interruption === previous.interruption)), 'retention');
       } catch { requireCheck(false, 'retention'); }
-      await plan.recheckOriginals(fresh);
-      return { ...report, retained: true };
-    }
-    if (stage === 'move') {
+    } else if (stage === 'move') {
       requireCheck((await invoke('move'))?.moved === true, 'move');
       current = { ...cell, dataRoot: cell.movedDataRoot, entry: join(base, 'moved/AI7/app/AI7.exe') };
-      requireCheck((await checkPreparedTree(current, tree, registration, true)).treeSha256 === treeSha256, 'tree');
-      requireCheck(isDeepStrictEqual(await closedState(current, pair.identity), previous), 'move');
+      requireCheck((await checkPreparedTree(current, tree, registration, true, extra)).treeSha256 === treeSha256, 'tree');
+      requireCheck(isDeepStrictEqual(await observedState(), previous), 'move');
       await plan.recheckOriginals(fresh);
     }
   }
-  checkWindow(await invoke(started ? 'reopen' : 'first-start'), context);
-  const state = await closedState(current, pair.identity);
-  await idle();
-  requireCheck(!previous || previous.marker === state.marker, 'continuity');
-  requireCheck((await checkPreparedTree(current, tree, registration, stage === 'move')).treeSha256 === treeSha256, 'tree');
+
+  const fields = {};
+  if (stage === 'recover') {
+    await recoverStore(cell, input, invoke);
+    extra.push('restored');
+  } else if (stage === 'rollback') {
+    await rollbackApp(cell, input, invoke);
+  } else if (stage === 'review-export') {
+    const before = await reviewLedger(cell, context);
+    await mkdir(join(base, 'outward'));
+    extra.push('outward');
+    checkReview(await invoke('review-export'), context);
+    fields.exportSha256 = await checkExport(base, approval);
+    await storeMarker(cell.dataRoot, seeded ? previousVersion : pair.identity, pair.identity);
+    await reviewLedger(cell, context, before, fields.exportSha256);
+    fields.interactive = true;
+  } else if (stage !== 'uninstall') {
+    checkWindow(await invoke(started ? 'reopen' : 'first-start'), context);
+    fields.interactive = true;
+  }
+  const state = await observedState();
+  if (stage !== 'uninstall') {
+    await idle();
+    requireCheck((await checkPreparedTree(current, tree, registration, stage === 'move', extra)).treeSha256 === treeSha256, 'tree');
+  }
+  requireCheck((!original || original === state.marker) && (!previous || previous.marker === state.marker), 'continuity');
+  if (approval) await checkInput(base, sample);
+  if (reviewed) requireCheck(await checkExport(base, approval) === reviewed.exportSha256, 'export');
+  if (seeded) {
+    await checkCopy(cell.seedRoot, seed.files);
+    await inspectBackup(cell.backup, seed);
+    requireCheck(!previous || (previous.seed === state.seed &&
+      (stage === 'recover' || (previous.interruption === state.interruption && previous.restored === state.restored)) &&
+      (stage === 'rollback' || previous.rollback === state.rollback)), 'continuity');
+  }
   await plan.recheckOriginals(fresh);
-  const closed = { ...report, interactive: true, closed: true, closedAt: new Date().toISOString() };
-  return { ...closed, stateSha256: stateDigest(closed, input, state),
-    ...(stage === 'move' && { moved: true }) };
+  if (stage === 'move') fields.moved = true;
+  if (stage === 'uninstall') fields.retained = true;
+  if (reviewed && ['move', 'uninstall'].includes(stage)) {
+    fields.batchDigest = approval.batchDigest;
+    fields.exportSha256 = reviewed.exportSha256;
+    if (seeded) {
+      fields.recoverySha256 = input.recovered.stateSha256;
+      fields.rollbackSha256 = input.rolledBack.stateSha256;
+      fields.seedSha256 = input.seeded.stateSha256;
+    }
+  }
+  return closeReceipt(state, fields);
 }
 
 function checked(report, stage) {
@@ -858,12 +1210,18 @@ export async function runGuestStage(stage, id, input, runtime) {
   const { pair, guest, fresh, received, inspection, seed } = input;
   const action = actions.includes(stage);
   requireCheck(action ? allowedAction(stage, id) : stage === 'receive' ? !id : stage === 'cell' && cellIds.includes(id), 'arguments');
+  if (action && oldCell(id)) requireCheck(input.approval, 'arguments');
   const keys = ['pair', 'guest', 'fresh'];
   if (id) keys.push('received', action ? 'lease' : 'inspection');
-  if (action && stage !== 'prepare') keys.push('prepared');
-  if (['reopen', 'move', 'uninstall'].includes(stage)) keys.push('started');
-  if (['move', 'uninstall'].includes(stage)) keys.push('reopened');
-  if (id?.endsWith('-0.7.9')) keys.push('seed');
+  if (action) {
+    const approved = oldCell(id) || stage === 'review-export' || (['move', 'uninstall'].includes(stage) && input.approval);
+    if (approved) {
+      requireCheck(input.approval, 'approval');
+      keys.push('approval');
+    }
+    if (stage === 'seed' || stage === 'rollback') keys.push('old');
+    for (const prior of history(stage, id, approved)) keys.push(receipts[prior]);
+  } else if (oldCell(id)) keys.push('seed');
   requireCheck(exactKeys(input, keys) && exactKeys(guest, ['excluded', 'controlSha', 'runnerSha256']) &&
     exactKeys(guest.excluded, ['checkout', 'editors', 'humanTests']), 'input');
   requireCheck(checked(pair, 'host-pair') && exactKeys(pair, [...hostFields, 'sourceSha256', 'expiresAt', 'identity', 'originals']) &&
@@ -874,6 +1232,7 @@ export async function runGuestStage(stage, id, input, runtime) {
   checkOriginalNames(identity.softwareVersion, originals, { id: pair.artifactId });
   const recheck = () => {
     checkObservation(fresh, action ? stage + '-' + id : id ?? 'receive', pair);
+    if (input.old) checkOldSource(stage, input, id);
     if (!id) requireFresh(pair, pair.expiresAt);
   };
   recheck();
@@ -887,7 +1246,7 @@ export async function runGuestStage(stage, id, input, runtime) {
     requireCheck(timestamp(fresh.observedAt) > timestamp(received.observedAt) &&
       timestamp(received.observedAt) > timestamp(pair.observedAt) &&
       timestamp(received.observedAt) < timestamp(pair.validUntil), 'freshness');
-    if (action) return emptyCellAction(stage, plan, plan.cells[id], input, runtime.native, recheck);
+    if (action) return cellAction(stage, plan, plan.cells[id], input, runtime, recheck);
     requireCheck(inspection.id === id && exactKeys(inspection, ['id', 'entry', 'profileRoot', 'dataRoot', 'activeProcesses']), 'binding');
     if (seed) requireCheck(exactKeys(seed, ['cellId', 'files', 'backupSha256']) &&
       seed.files.every((file) => exactKeys(file, ['path', 'bytes', 'sha256'])), 'seed');
@@ -912,7 +1271,7 @@ function nativeGuest(action, context) {
   ], { env, windowsHide: true, timeout: 300_000, encoding: 'utf8', maxBuffer: 8192,
     input: JSON.stringify({ ...context, action, nodePid: process.pid }) });
   const failure = ['lease', 'ownership', 'installation', 'location', 'window', 'restart', 'interaction', 'freshness', 'staged',
-    'unsaved', 'close', 'move', 'uninstall', 'installer-cache'];
+    'unsaved', 'close', 'move', 'uninstall', 'installer-cache', 'review', 'export', 'recovery-unavailable'];
   if (child.status !== 0) {
     const code = child.stdout?.trim();
     requireCheck(false, failure.includes(code) ? code : 'native');
@@ -924,7 +1283,7 @@ function nativeGuest(action, context) {
 async function main(args) {
   const [stage, id] = args;
   try {
-    requireCheck((args.length === 1 && ['host-source', 'host-pair', 'receive'].includes(stage)) ||
+    requireCheck((args.length === 1 && ['host-source', 'host-pair', 'host-results', 'receive'].includes(stage)) ||
       (args.length === 2 && ((stage === 'cell' && cellIds.includes(id)) ||
         allowedAction(stage, id))), 'arguments');
     let json = '';

@@ -223,6 +223,87 @@ function Close-OwnedWindow($Window) {
     Assert-GuestIdle
 }
 
+# Only native controls belonging to this process and this owned window.
+# Picker titles and confirmation labels come from the packaged Chinese UI.
+function Wait-ReviewControl([string] $Label, $Kind) {
+    return Wait-GuestElement {
+        Find-GuestControl $window $name $Label $Kind | Where-Object { !$_.Current.IsOffscreen }
+    } 'review'
+}
+
+function Invoke-ReviewPicker([string] $Title, [string] $Path) {
+    $picker = Wait-GuestElement { Get-OwnedWindow $owner $Title |
+        Where-Object { $_.Current.ClassName -eq '#32770' } } 'review'
+    $edit = Wait-GuestElement {
+        Find-GuestControl $picker $type ([Windows.Automation.ControlType]::Edit) $null |
+            Where-Object { $_.Current.AutomationId -in '1148','1152','1001' -and !$_.Current.IsOffscreen }
+    } 'review'
+    Invoke-OwnedControl $picker $edit $Path
+    $confirm = Wait-GuestElement {
+        Find-GuestControl $picker ([Windows.Automation.AutomationElement]::AutomationIdProperty) '1' $button
+    } 'review'
+    Invoke-OwnedControl $picker $confirm
+}
+
+function Invoke-LocalReviewExport {
+    $script:failure = 'review'
+    $source = Join-Path $base 'input\sample1.docx'
+    $destination = Join-Path $base 'outward\review.docx'
+    Assert-GuestCondition ((Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash -eq $request.sampleSha256 -and
+        !(Test-Path -LiteralPath $destination)) 'review'
+    $link = [Windows.Automation.ControlType]::Hyperlink
+    $text = [Windows.Automation.ControlType]::Text
+    $steps = [Collections.Generic.List[string]]::new()
+    Invoke-OwnedControl $window (Wait-ReviewControl '书库' $link)
+    Invoke-OwnedControl $window (Wait-ReviewControl '导入稿件' $button)
+    Invoke-ReviewPicker '选择要导入的稿件文件' $source
+    # Only a new Book. Never attach to, replace or re-import into an old one.
+    $title = Wait-GuestElement { Find-GuestControl $window ([Windows.Automation.AutomationElement]::AutomationIdProperty) 'book-title' ([Windows.Automation.ControlType]::Edit) } 'review'
+    Assert-GuestCondition ($title.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'sample1') 'review'
+    Invoke-OwnedControl $window (Wait-ReviewControl '导入' $button)
+    $bookWindow = Wait-GuestElement {
+        Get-OwnedWindow $owner '' | Where-Object {
+            $_.Current.ClassName -eq 'Chrome_WidgetWin_1' -and @(Find-GuestControl $_ $name '审阅' $link).Count -eq 1
+        }
+    } 'review'
+    $window = $bookWindow
+    $steps.Add('imported')
+    Invoke-OwnedControl $window (Wait-ReviewControl '审阅' $link)
+    Invoke-OwnedControl $window (Wait-ReviewControl '本地文字检查' $button)
+    $whole = Wait-ReviewControl '全书' ([Windows.Automation.ControlType]::RadioButton)
+    Assert-GuestCondition ($whole.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) 'review'
+    $steps.Add('whole-book')
+    $localOnly = '本次只做本地文字检查；关闭后恢复已选的审阅类别。'
+    $null = Wait-ReviewControl $localOnly $text
+    $steps.Add('local-only')
+    Invoke-OwnedControl $window (Wait-ReviewControl '先看计划' $button)
+    $null = Wait-ReviewControl '只在本机读取，不发送任何内容。' $text
+    # Opening the disclosure alone does not prove previewTaskLaunch returned.
+    $null = Wait-ReviewControl '已显示审阅估计。' $text
+    $steps.Add('prepared')
+    $start = Wait-ReviewControl '开始审阅' $button
+    $null = Wait-ReviewControl $localOnly $text
+    Assert-GuestCondition ($whole.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) 'review'
+    Invoke-OwnedControl $window $start
+    $steps.Add('confirmed')
+    $finding = Wait-GuestElement {
+        Find-GuestControl $window $name '回到原文' $button | Where-Object { !$_.Current.IsOffscreen } | Select-Object -First 1
+    } 'review'
+    $steps.Add('settled')
+    Invoke-OwnedControl $window $finding
+    $menu = Wait-ReviewControl '导出 ▾' $button
+    $steps.Add('located')
+    Invoke-OwnedControl $window $menu
+    $export = Wait-ReviewControl '导出 稿件 · DOCX' $button
+    Assert-GuestCondition (!(Test-Path -LiteralPath $destination)) 'export'
+    Invoke-OwnedControl $window $export
+    Invoke-ReviewPicker '选择导出位置' $destination
+    $null = Wait-ReviewControl '已导出到所选位置' $text
+    Assert-GuestCondition (Test-Path -LiteralPath $destination -PathType Leaf) 'export'
+    $steps.Add('exported')
+    return @{ steps = $steps.ToArray(); handle = $window.Current.NativeWindowHandle }
+}
+
 function Invoke-GuestWindow {
     $script:failure = 'window'
     Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
@@ -326,6 +407,13 @@ public static class GuestWindow {
     $result = @{ owned = $true; interactive = $true; sessionId = $owner.SessionId; initialPid = $initial; pid = $owner.Id
         windowPid = [GuestWindow]::WindowOwner($window.Current.NativeWindowHandle); chooserExit = $chooserExit
         selected = ($installer -and $first); stored = $installer; dataMatches = ($shown.Current.Name -eq $data); fallback = $false; moved = $moved }
+    if ($request.action -ceq 'review-export') {
+        $review = Invoke-LocalReviewExport
+        $window = Wait-GuestElement { Get-OwnedWindow $owner '' |
+            Where-Object { $_.Current.NativeWindowHandle -eq $review.handle } } 'window'
+        $result.steps = $review.steps
+        $result.sampleSha256 = $request.sampleSha256
+    }
     Close-OwnedWindow $window
     $result.closed = $true
     $result.unsaved = $false
@@ -341,7 +429,7 @@ function Invoke-GuestAction {
     Assert-GuestCondition ($request.nodePid -eq $node.ParentProcessId -and $caller.Name -eq 'node.exe' -and
         $caller.ParentProcessId -eq $lease.runnerPid -and $caller.SessionId -eq $lease.sessionId -and
         $lease.sessionId -gt 0 -and $lease.guestId -eq [Environment]::MachineName -and
-        $lease.guestId -cmatch '^ai7-testbed-0[123]$' -and $lease.cellId -cin 'installer-empty','portable-empty' -and
+        $lease.guestId -cmatch '^ai7-testbed-0[123]$' -and $lease.cellId -cin 'installer-empty','portable-empty','installer-0.7.9','portable-0.7.9' -and
         $lease.exclusive -and $lease.background -and $lease.testAccount -and $lease.offline -and
         $request.version -cmatch '^\d+\.\d+\.\d+(-rc\.\d+)?$' -and $root -match '^[A-Z]:\\(?:[^:]+\\)?ai7-l4-[a-z0-9_-]+$') 'lease'
     $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -355,6 +443,9 @@ function Invoke-GuestAction {
         # No native install/uninstall until a persistent supervisor holds it.
         Assert-GuestCondition $false 'installer-cache'
     }
+    # No native interruption/restore or previous-version driver has been
+    # authorized. In particular do not fake this with a kill or a DB rewrite.
+    if ($request.stage -cin 'recover','rollback') { Assert-GuestCondition $false 'recovery-unavailable' }
     Assert-GuestIdle
     if ($request.action -eq 'probe') {
         return @{ guestId = $lease.guestId; sessionId = $lease.sessionId; runnerPid = $lease.runnerPid
@@ -387,6 +478,7 @@ function Invoke-GuestAction {
         return @{ moved = $true }
     }
     Assert-GuestCondition (($request.action -ceq 'first-start' -and $request.stage -ceq 'first-start') -or
+        ($request.action -ceq 'review-export' -and $request.stage -ceq 'review-export') -or
         ($request.action -ceq 'reopen' -and $request.stage -cin 'reopen','move')) 'lease'
     return Invoke-GuestWindow
 }
@@ -400,7 +492,7 @@ try {
     $observed = ([DateTimeOffset]$request.observedAt).UtcDateTime
     $deadline = ([DateTimeOffset]$request.validUntil).UtcDateTime
     $root = (Get-Location).Path
-    $installer = $lease.cellId -ceq 'installer-empty'
+    $installer = $lease.cellId -cin 'installer-empty','installer-0.7.9'
     $base = Join-Path $root $lease.cellId
     $profileFolder = Join-Path $base 'profile'
     $installed = Join-Path $base 'installed'

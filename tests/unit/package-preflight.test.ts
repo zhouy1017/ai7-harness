@@ -10,6 +10,10 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fixedArchiveTime } from '../../src/shared/archive-time.js';
 // @ts-expect-error Plain build tooling intentionally has no TypeScript declarations.
 import { preparePackageChecks, runGuestStage } from '../../tools/package-preflight.mjs';
+// @ts-expect-error Plain build tooling intentionally has no TypeScript declarations.
+import { FINAL_DEV_JOBS as jobsManifest } from '../../tools/release.mjs';
+// @ts-expect-error Same trusted inventory as the release verifier.
+import { ADMITTED_JOURNEYS } from '../../e2e/controller.mjs';
 
 const sha256 = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex');
 const repository = { id: 7, full_name: 'zhouy1017/ai7-harness' };
@@ -19,11 +23,8 @@ const expiresAt = '2099-01-01T00:00:00Z';
 const inputs = { 'package.json': sha256('manifest'), 'pnpm-lock.yaml': sha256('lock'), 'config/dependency-artifacts.json': sha256('dependencies') };
 const setup = 'AI7-0.8.0-win-x64-setup.exe';
 const portable = 'AI7-0.8.0-win-x64-portable.zip';
-const gate = 'Full Gate over the final dev / J-01 + J-02 + J-08 + J-12 + J-15 + J-03 + J-04 + J-05 + J-06 + J-07 + J-09 + J-10 + J-11 + J-16 + J-13 (Windows Server 2025 x64 CI)';
-
-const checkout = ['Run actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803',
-  'Run actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38'];
-const bootstrap = ['Activate repository-pinned pnpm', 'Check supported host and closed inputs'];
+const finalJobs: { name: string; steps: string[] }[] = jobsManifest;
+const gate = finalJobs[1]!.name;
 function job(id: number, name: string, ...steps: string[]) {
   const time = (second: number) => `2026-12-15T01:0${id}:${String(second).padStart(2, '0')}Z`;
   return { id, name, run_id: 123, run_attempt: 2, head_sha: workflowSha, status: 'completed', conclusion: 'success',
@@ -39,11 +40,7 @@ function source(archive: Uint8Array = Buffer.from('synthetic'), files: Record<st
   const run = { id: 123, run_attempt: 2, repository, head_repository: repository, path: '.github/workflows/e2e-nightly-queue.yml',
     event: 'schedule', head_sha: workflowSha, head_branch: 'dev', status: 'completed', conclusion: 'success',
     run_started_at: '2026-12-15T01:00:00Z', updated_at: '2026-12-15T01:04:00Z' };
-  const jobs = [job(1, 'Resolve final dev once', ...checkout, 'Pin the final integrated source'),
-    job(2, gate, 'Check out exact source', 'Select exact Node', 'Require the selected immutable checkout', ...bootstrap,
-      'Restore exact declared inputs', 'Build the production-shaped subject', 'Run every admitted Journey'),
-    job(3, 'Package final dev (win-x64)', ...checkout, ...bootstrap, 'Restore exact declared dependencies',
-      'Package without launching and stage only named outputs', 'Upload explicit inspection files')];
+  const jobs = finalJobs.map(({ name, steps }, index) => job(index + 1, name, ...steps));
   const artifact = { id: 10, name: `inspection-${identity.sourceCommit}-123-2-win-x64`, size_in_bytes: archive.length,
     expired: false, expires_at: expiresAt, digest: `sha256:${sha256(archive)}`,
     workflow_run: { id: 123, repository_id: 7, head_repository_id: 7, head_branch: 'dev', head_sha: workflowSha } };
@@ -163,27 +160,111 @@ async function transferFixture() {
   return { root, host, entries, guest, observe, pair, fresh: observe('receive', 40) };
 }
 
-function initializeStore(path: string, uuid = 'c2d80f54-9d11-43bf-a921-c752a47e392e') {
+function initializeStore(path: string, uuid = 'c2d80f54-9d11-43bf-a921-c752a47e392e', version = identity.softwareVersion) {
   const db = new DatabaseSync(path);
   try {
     db.exec('PRAGMA user_version=120; CREATE TABLE store_versions(record_id, ordinal, software_version, data_version, schema_revision, canonical_json, sha256)');
     const record = JSON.stringify({ schema: 'ai7.store-version/1', recordId: uuid, ordinal: 1,
-      softwareVersion: identity.softwareVersion, dataVersion: identity.dataVersion, schemaRevision: 120 });
-    db.prepare('INSERT INTO store_versions VALUES (?, 1, ?, ?, 120, ?, ?)').run(uuid, identity.softwareVersion, identity.dataVersion, record, sha256(record));
+      softwareVersion: version, dataVersion: identity.dataVersion, schemaRevision: 120 });
+    db.prepare('INSERT INTO store_versions VALUES (?, 1, ?, ?, 120, ?, ?)').run(uuid, version, identity.dataVersion, record, sha256(record));
+    db.exec(`CREATE TABLE IF NOT EXISTS source_versions(book_id,source_digest,format,created_at);
+      CREATE TABLE IF NOT EXISTS review_runs(review_run_id,book_id,manuscript_revision_id,scope_kind,created_at);
+      CREATE TABLE IF NOT EXISTS review_run_authorizations(review_run_id,authorized_at);
+      CREATE TABLE IF NOT EXISTS review_findings(review_run_id,category_id,mark_id,anchor);
+      CREATE TABLE IF NOT EXISTS review_run_category_events(review_run_id);
+      CREATE TABLE IF NOT EXISTS review_local_stage_artifacts(review_run_id,sequence,state,recorded_at,plan_digest,attempt_id);
+      CREATE TABLE IF NOT EXISTS analysis_execution_attempts(attempt_id);
+      CREATE TABLE IF NOT EXISTS export_preparations(book_id,preparation_id,revision_id,format,disposition,payload_sha256,payload_bytes,created_at);
+      CREATE TABLE IF NOT EXISTS export_approvals(approval_id,preparation_id,payload_sha256,interaction,approved_at);
+      CREATE TABLE IF NOT EXISTS export_receipts(approval_id,preparation_id,outcome,file_sha256,byte_length,final_path,recorded_at);`);
   } finally { db.close(); }
 }
 
-async function actionFixture(id: 'portable-empty' | 'installer-empty') {
+const sampleBytes = Buffer.from('isolated toy sample');
+const sample = { bytes: sampleBytes.length, sha256: sha256(sampleBytes) };
+const comparison = { text: sha256('initial text'), decision: sha256('decision'), house: sha256('house') };
+const expected = {
+  required: [{ name: 'original', text: 'Alpha' }, { name: 'approved', text: 'Beta' }],
+  internal: [{ name: 'private', text: 'Gamma' }],
+};
+
+function updateVersion(data: string) {
+  const db = new DatabaseSync(join(data, database));
+  try { db.prepare('INSERT INTO store_versions(ordinal,software_version,data_version) VALUES(2,?,2)').run(identity.softwareVersion); }
+  finally { db.close(); }
+}
+
+function outward(body: string) {
+  const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const pkg = 'http://schemas.openxmlformats.org/package/2006';
+  const word = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const relationships = (type: string, target: string) => Buffer.from(`<Relationships xmlns="${pkg}/relationships"><Relationship Id="r1" Type="${rel}/${type}" Target="${target}"/></Relationships>`);
+  return zipSync({
+    '[Content_Types].xml': Buffer.from(`<Types xmlns="${pkg}/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`),
+    '_rels/.rels': relationships('officeDocument', 'word/document.xml'),
+    'word/document.xml': Buffer.from(`<w:document ${word}><w:body><w:p><w:r><w:t>${body}</w:t></w:r></w:p></w:body></w:document>`),
+    'word/_rels/document.xml.rels': relationships('styles', 'styles.xml'),
+    'word/styles.xml': Buffer.from(`<w:styles ${word}/>`),
+    'docProps/core.xml': Buffer.from(`<cp:coreProperties xmlns:cp="${pkg}/metadata/core-properties"/>`),
+  }, { mtime: fixedArchiveTime() });
+}
+
+async function toyExport(base: string, data: string, body: string) {
+  const bytes = outward(body);
+  const file = join(base, 'outward/review.docx');
+  await writeFile(file, bytes, { flag: 'wx' });
+  const db = new DatabaseSync(join(data, database));
+  const time = new Date().toISOString();
+  const hash = sha256(bytes);
+  try {
+    db.prepare("INSERT INTO source_versions VALUES (1,?,'DOCX',?)").run(sample.sha256, time);
+    db.prepare("INSERT INTO review_runs VALUES (1,1,1,'whole',?)").run(time);
+    db.prepare('INSERT INTO review_run_authorizations VALUES (1,?)').run(time);
+    for (const [index, step] of ['started', 'completed', 'materialized'].entries()) {
+      db.prepare('INSERT INTO review_local_stage_artifacts VALUES(1,?,?,?,?,1)').run(index + 1, step, time, sha256('plan'));
+    }
+    db.exec("INSERT INTO review_findings VALUES (1,'local-text-check',1,'marked')");
+    db.prepare("INSERT INTO export_preparations VALUES (1,1,1,'docx','create',?,?,?)").run(hash, bytes.length, time);
+    db.prepare("INSERT INTO export_approvals VALUES (1,1,?,'export-as-stated',?)").run(hash, time);
+    db.prepare("INSERT INTO export_receipts VALUES (1,1,'created',?,?,?,?)").run(hash, bytes.length, file, time);
+  } finally { db.close(); }
+}
+
+async function toySeed(base: string, data: string, id: TestCell) {
+  const temp = join(dirname(dirname(base)), 'toy.sqlite');
+  initializeStore(temp, undefined, '0.7.9');
+  const db = await readFile(temp);
+  const files = [{ path: database, bytes: db.length, sha256: sha256(db) }, member(material, 'object')];
+  const manifest = { schema: 'ai7.database-package/1', credentials: 'excluded', dataVersion: 2, schemaRevision: 120,
+    softwareVersion: '0.7.9', origin: 'database-export', contents: { books: 1 }, members: files };
+  const backup = zipSync({ 'manifest.json': Buffer.from(JSON.stringify(manifest)), [database]: db,
+    [material]: Buffer.from('object') }, { mtime: fixedArchiveTime() });
+  const interrupted = join(base, 'interruption', id.startsWith('installer') ? 'data' : 'AI7/data');
+  async function copy(folder: string) {
+    await mkdir(join(folder, 'store'), { recursive: true });
+    await mkdir(join(folder, 'objects'), { recursive: true });
+    await writeFile(join(folder, database), db, { flag: 'wx' });
+    await writeFile(join(folder, material), 'object', { flag: 'wx' });
+  }
+  return { interrupted, backupSha256: sha256(backup), files, copy,
+    async stage() {
+      for (const folder of [join(base, 'seed'), data, interrupted, join(base, 'rollback')]) await copy(folder);
+      await writeFile(join(base, 'ordinary.ai7db'), backup);
+    } };
+}
+
+type TestCell = `${'portable' | 'installer'}-${'empty' | '0.7.9'}`;
+async function actionFixture(id: TestCell) {
   const { root, pair, guest, fresh, observe } = await transferFixture();
+  const installer = id.startsWith('installer');
   const received = run(root, ['receive'], { pair, guest, fresh });
   const lease = { runId: 'bf9340dc-8f87-40ee-a868-5603364e4613', guestId: 'ai7-testbed-02', sessionId: 3,
     runnerPid: 400, runnerStartedAt: new Date(Date.now() - 90_000).toISOString(), rootId: received.rootId, cellId: id,
     background: true, exclusive: true, testAccount: true, offline: true,
-    ...(id === 'installer-empty' && { installation: { clean: true, uninstallGuard: true } }) };
+    ...(installer && { installation: { clean: true, uninstallGuard: true } }) };
   const input = { pair, guest, received, lease, fresh: observe('prepare-' + id, 30) };
   const start = observe('first-start-' + id, 20);
   const base = join(root, id);
-  const installer = id === 'installer-empty';
   const data = join(base, installer ? 'data' : 'AI7/data');
   const profile = join(base, 'profile');
   // Model the supervisor's exclusive, newly acquired cache in the toy root only.
@@ -196,9 +277,9 @@ async function actionFixture(id: 'portable-empty' | 'installer-empty') {
     cacheEntries: [] as { name: string; size: number; sha256: string }[], cacheFileId: null as string | null,
     cacheId: stat && sha256(JSON.stringify([stat.dev, stat.ino, stat.birthtimeNs].map(String))), cacheVacated: false,
     runnerStartedAt: lease.runnerStartedAt, activeProcesses: [], redirected: false, installed: false };
-  const window = { initialPid: id === 'installer-empty' ? 599 : 600, pid: 600, windowPid: 600, sessionId: 3,
-    owned: true, interactive: true, selected: id === 'installer-empty', stored: id === 'installer-empty',
-    chooserExit: id === 'installer-empty' ? 0 : null, dataMatches: true, fallback: false,
+  const window = { initialPid: installer ? 599 : 600, pid: 600, windowPid: 600, sessionId: 3,
+    owned: true, interactive: true, selected: installer, stored: installer,
+    chooserExit: installer ? 0 : null, dataMatches: true, fallback: false,
     closed: true, unsaved: false, exit: 0, remaining: 0, moved: false };
   const faults = { replaceStore: false, retainProgram: false, retainRegistration: false, damageData: false,
     extraCache: false, oldCache: false, replaceCache: false };
@@ -228,8 +309,10 @@ async function actionFixture(id: 'portable-empty' | 'installer-empty') {
         await mkdir(join(profile, 'LOCALAPPDATA/ai7'));
         await writeFile(join(profile, 'LOCALAPPDATA/ai7/startup-data-location.json'), JSON.stringify({ version: 1, dataRoot: data }));
       }
-      await mkdir(join(data, 'store'));
-      initializeStore(join(data, database));
+      if (id.endsWith('empty')) {
+        await mkdir(join(data, 'store'));
+        initializeStore(join(data, database));
+      } else updateVersion(data);
       return window;
     }
     if (action === 'move') {
@@ -269,15 +352,114 @@ async function actionFixture(id: 'portable-empty' | 'installer-empty') {
     runGuestStage('first-start', id, { ...input, prepared, fresh: start, ...change }, { root, native });
   // The next independent observation must be strictly later than the close,
   // even if both calls would otherwise land on the same clock tick.
-  const next = async (stage: string, history: object, change = {}) => {
+  const next = async (stage: string, history: object, change = {}, oldPair?: { batchSha256: string; artifactId: number }) => {
     const tick = Date.now();
     while (Date.now() === tick) await new Promise((resolve) => setTimeout(resolve, 1));
-    return runGuestStage(stage, id, { ...input, ...history, fresh: observe(stage + '-' + id, 0), ...change }, { root, native });
+    const fresh = observe(stage + '-' + id, 0);
+    const old = oldPair && { pair: oldPair, fresh: { ...fresh, batchSha256: oldPair.batchSha256, artifactId: oldPair.artifactId } };
+    return runGuestStage(stage, id, { ...input, ...history, fresh, ...(old && { old }), ...change }, { root, native, sample });
   };
   return { base, root, id, native, probe, input, prepare, launch, window, next, faults, data, profile };
 }
 
 describe('L4 original pair preflight', () => {
+  it('links four isolated offline lifecycles to one unsigned batch and refuses an incomplete handoff', async () => {
+    const fixture = await guestFixture();
+    const { root, observed, archive, entries } = fixture;
+    const policySha = 'c'.repeat(40);
+    const batch = { repository, sha: identity.sourceCommit, version: identity.softwareVersion, tag: 'v0.8.0', identity,
+      runId: '123', attempt: '2', workflowSha, policySha, jobIds: observed.jobs.map((item) => item.id), journeys: ADMITTED_JOURNEYS,
+      artifacts: observed.artifacts.map(({ id, name, digest }) => ({ id, name, digest })),
+      assets: Object.entries(entries).map(([name, bytes]) => ({ name, size: bytes.length, sha256: sha256(bytes) })) };
+    const batchDigest = sha256(JSON.stringify(batch));
+    const cells = [];
+    for (const id of ['portable-empty', 'installer-empty', 'portable-0.7.9', 'installer-0.7.9'] as const) {
+      const { base, data, input, native, next, window, probe } = await actionFixture(id);
+      const seed = id.endsWith('0.7.9') ? await toySeed(base, data, id) : undefined;
+      const methods = native.getMockImplementation()!;
+      const oldIdentity = { ...identity, softwareVersion: '0.7.9', sourceCommit: 'd'.repeat(40), buildNumber: 494 };
+      const originals = [setup, portable].map((name) => ({ name: name.replace('0.8.0', '0.7.9'), artifactId: 15, size: 10, sha256: sha256(name) }));
+      const sourceHash = sha256('earlier attempt');
+      const oldBatch = sha256(JSON.stringify([sourceHash, 15, expiresAt, '0.7.9', 2, oldIdentity.sourceCommit, 494,
+        originals.map(({ name, size, sha256 }) => [name, size, sha256])]));
+      const oldPair = { ...input.pair, sourceSha256: sourceHash, artifactId: 15, identity: oldIdentity, originals, batchSha256: oldBatch };
+      const approval = { expected, sampleSha256: sample.sha256, batchDigest, ...(seed && { seed: {
+        origin: 'original-app', version: '0.7.9', cellId: id, rootId: input.received.rootId, runId: input.lease.runId,
+        sampleSha256: sample.sha256, sourceBatchSha256: oldBatch, comparison, files: seed.files, backupSha256: seed.backupSha256 } }) };
+      const done = { owned: true, remaining: 0, closed: true, exit: 0, dataMatches: true, fallback: false, comparison };
+      native.mockImplementation(async (action: string) => {
+        if (action === 'review-export') {
+          await toyExport(base, data, 'Alpha Beta');
+          return { ...window, initialPid: window.pid, selected: false, chooserExit: null, sampleSha256: sample.sha256,
+            steps: ['imported', 'whole-book', 'local-only', 'prepared', 'confirmed', 'settled', 'located', 'exported'] };
+        }
+        if (action === 'interrupt') {
+          updateVersion(seed!.interrupted);
+          return { ...done, interrupted: true, phase: 'update-in-progress', backupSha256: seed!.backupSha256 };
+        }
+        if (action === 'restore') {
+          await seed!.copy(join(base, 'restored'));
+          return { owned: true, source: 'ordinary-backup', unopened: true, backupSha256: seed!.backupSha256 };
+        }
+        if (action === 'inspect-restored') {
+          updateVersion(join(base, 'restored'));
+          return { ...done, version: identity.softwareVersion };
+        }
+        if (action === 'rollback') {
+          const installer = id.startsWith('installer');
+          return { ...done, version: '0.7.9', sourceCommit: oldIdentity.sourceCommit, channel: installer ? 'windows-installer' : 'windows-portable',
+            originalSha256: originals[installer ? 0 : 1]!.sha256 };
+        }
+        return methods(action);
+      });
+      const history: Record<string, unknown> = {};
+      async function approveInput() {
+        await mkdir(join(base, 'input'));
+        await writeFile(join(base, 'input/sample1.docx'), sampleBytes);
+        history['approval'] = approval;
+      }
+      if (seed) history['approval'] = approval;
+      history['prepared'] = await next('prepare', history);
+      if (seed) {
+        await approveInput();
+        await seed.stage();
+        await expect(next('seed', history)).rejects.toThrow(/input/);
+        history['seeded'] = await next('seed', history, {}, oldPair);
+      }
+      history['started'] = await next('first-start', history);
+      history['reopened'] = await next('reopen', history);
+      if (!seed) await approveInput();
+      const reviewed = await next('review-export', history);
+      history['reviewed'] = reviewed;
+      expect(JSON.stringify(reviewed)).not.toMatch(/Alpha|Beta|Gamma|testbed|sample1/);
+      const final = id.startsWith('installer') ? 'uninstall' : 'move';
+      if (seed) {
+        await expect(next(final, history)).rejects.toThrow(/input/);
+        native.mockResolvedValueOnce(probe)
+          .mockResolvedValueOnce({ ...done, interrupted: true, phase: 'update-in-progress', backupSha256: seed.backupSha256 });
+        await expect(next('recover', history)).rejects.toThrow(/interruption/);
+        history['recovered'] = await next('recover', history);
+        history['rolledBack'] = await next('rollback', history, {}, oldPair);
+      }
+      const doc = join(base, 'outward/review.docx');
+      for (const body of ['Alpha', 'Alpha Beta Gamma']) {
+        await writeFile(doc, outward(body));
+        await expect(next(final, history)).rejects.toThrow(/export/);
+      }
+      await writeFile(doc, outward('Alpha Beta'));
+      const receipt = await next(final, history);
+      expect(receipt).toMatchObject({ stage: final, batchDigest, completed: [], exportSha256: reviewed.exportSha256 });
+      cells.push({ id, rootId: receipt.rootId, leaseId: receipt.leaseId, approvalSha256: sha256(JSON.stringify(approval)), receipt });
+    }
+    await writeFile(join(root, 'archive.zip'), archive);
+    const request = { ...hostRequest(fixture, 0), cells, batch, policySha };
+    expect(run(root, ['host-results'], { ...request, cells: cells.slice(1) }, 1).reason).toBe('cells');
+    expect(run(root, ['host-results'], { ...request, batch: { ...batch, attempt: '3' } }, 1).reason).toBe('batch');
+    const results = run(root, ['host-results'], request);
+    expect(results.results).toHaveLength(2);
+    expect(JSON.stringify(results)).not.toMatch(/success|issuedAt|grants|Alpha|Beta|Gamma/);
+  }, 60_000);
+
   it('requires a new purpose and matching exclusive guest before unpacking just the original portable tree', async () => {
     const { root, base, input, probe, prepare, native } = await actionFixture('portable-empty');
     expect(run(root, ['prepare', 'portable-0.7.9'], input, 2).reason).toBe('arguments');
