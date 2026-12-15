@@ -29,28 +29,16 @@ const points = Object.freeze({
   menuPress: 10, menuOpen: 11, directPress: 12, directMode: 13, paragraph: 14, caret: 15,
   home: 16, homeCaret: 17, journalBefore: 18, observeIME: 19, beginIME: 20, startedIME: 21,
   insert: 22, endedIME: 23, saveKey: 24, confirmed: 25, book: 26,
+  pickerScript: 27, pickerEnvironment: 28, pickerAccess: 29,
   pickerDenied: 30, pickerFailed: 31, pickerKilled: 32,
   // Only these exits from short-picker.ps1 carry a script position.
   nativeLoad: 33, nativeFocus: 34, nativeProcess: 35, nativeField: 36, nativeDialog: 37,
   nativeType: 38, nativeRecheck: 39, nativeValue: 40, nativeEnter: 41,
   nativeInspect: 42, nativeFileName: 43,
-  imeObserver: 44, imeMissing: 45, imeReplaced: 46,
-  // Each row distinguishes data-composing true, false and absent/unknown.
-  noEndOpen: 47, noEndClosed: 48, noEndUnknown: 49,
-  noEndWindowOpen: 50, noEndWindowClosed: 51, noEndWindowUnknown: 52,
-  noEndEditorOpen: 53, noEndEditorClosed: 54, noEndEditorUnknown: 55,
-  untrustedEndOpen: 56, untrustedEndClosed: 57, untrustedEndUnknown: 58,
-  endWindowOpen: 59, endWindowClosed: 60, endWindowUnknown: 61,
-  endEditorOpen: 62, endEditorClosed: 63, endEditorUnknown: 64,
-  focusedEndOpen: 65, focusedEndClosed: 66, focusedEndUnknown: 67,
   unconfirmed: 68, closeRisk: 69, journalAfter: 70,
   pickerPrepare: 71, pickerSpawn: 72, pickerBuffer: 73, pickerLimit: 74,
   pickerBeforeEntry: 75, pickerOtherExit: 76, pickerAfterEntry: 77, pickerSignal: 78, pickerReceipt: 79,
   pickerSecurity: 80, pickerBinding: 81, pickerParse: 82, pickerNotFound: 83,
-  // Same candidate checks, split by the first compositionend's trust.
-  imeFocus: 84, imeTarget: 85, imeUpdate: 86, preeditPair: 87, preeditKind: 88, commitPair: 89, commitKind: 90, candidate: 91,
-  untrustedFocus: 92, untrustedTarget: 93, untrustedUpdate: 94, untrustedPreeditPair: 95,
-  untrustedPreeditKind: 96, untrustedCommitPair: 97, untrustedCommitKind: 98, untrustedCandidate: 99,
 });
 
 const undetailed = new Set(['unexpected', 'sequence', 'incomplete', 'cleanup', 'cancelled', 'probe-missed', 'occluded', 'not-recovered']);
@@ -64,13 +52,6 @@ export function pickerPoint({ started, denied, overflow, killed, signal, empty, 
   if (empty) return code === 1 ? 'pickerBeforeEntry' : 'pickerOtherExit';
   if (!entered) return 'pickerReceipt';
   return Object.keys(points).find(key => key.startsWith('native') && points[key] === code) ?? 'pickerAfterEntry';
-}
-
-export function imePoint(code) {
-  if (Number.isInteger(code) && ((code >= 44 && code <= 67) || (code >= 84 && code <= 99))) {
-    return Object.keys(points).find(name => points[name] === code);
-  }
-  return 'endedIME';
 }
 
 export class ShortFailure extends Error {
@@ -109,8 +90,14 @@ export async function runShort(layer, size, perform, write = console.log) {
   let measuredWindows = 0;
   let completed = 0;
   let point;
-  const at = name => { point = typeof name === 'string' && Object.hasOwn(points, name) ? points[name] : undefined; };
   const plan = plans[layer];
+  const at = (name, observation) => {
+    point = typeof name === 'string' && Object.hasOwn(points, name) ? points[name] : undefined;
+    // Only the composition wait may expose the renderer's fixed evidence code.
+    // Native picker and save codes belong to their own plan positions.
+    if (name === 'endedIME' && plan[completed] === 'compose' &&
+        Number.isInteger(observation) && observation >= 32 && observation <= 99) point = observation;
+  };
   write(planLine(layer, size));
   const viewport = (width, height) => {
     at('measure');

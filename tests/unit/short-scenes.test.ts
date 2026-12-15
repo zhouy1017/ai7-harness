@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { realpath } from 'node:fs/promises';
 import { PassThrough } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
 import { runInNewContext } from 'node:vm';
@@ -125,6 +126,7 @@ it.each([['focus', 'focus'], ['cover', 'occluded'], ['outside', 'outside'], ['cl
 });
 
 const { connectProduct, pickNative } = await import(new URL('../../e2e/short-process.mjs', import.meta.url).href);
+const checkout = await realpath(new URL('../..', import.meta.url));
 
 function desktop(outcome: string) {
   const stdout = new PassThrough(), stderr = new PassThrough();
@@ -217,12 +219,12 @@ it('separates picker launch, script entry, limits and admitted exits without for
       });
       return child;
     });
-    const env = { SystemRoot: 'test' };
+    const env = { SystemRoot: checkout };
     const lines = await refused(async ({ viewport, step, at }) => {
       viewport(1424, 861);
       step('launch');
       step('interactive');
-      await pickNative(run, 'test', 123, env, at);
+      await pickNative(run, checkout, 123, env, at);
     }, '1424x861/fail/picker-d' + code, 'short-edit');
     expect(run).toHaveBeenCalledOnce();
     expect(run).toHaveBeenCalledWith(expect.any(String),
@@ -242,18 +244,23 @@ it('does not turn a clean picker process into evidence of a selected manuscript'
     viewport(1424, 861);
     step('launch');
     step('interactive');
-    await pickNative(run, 'test', 123, { SystemRoot: 'test' }, at);
+    await pickNative(run, checkout, 123, { SystemRoot: checkout }, at);
   }, '1424x861/fail/incomplete', 'short-edit');
   expect(run).toHaveBeenCalledOnce();
   expect(lines).not.toContain('SHORT_STEP/short-edit/native-picker');
 });
 
 it('categorizes only an unambiguous type on the original pre-entry failure and can recover on the same invocation', async () => {
-  for (const [name, code] of [
+  for (const [name, code, encoding = 'utf8'] of [
     ['PSSecurityException', 80], ['ParameterBindingException', 81], ['ParseException', 82],
     ['CommandNotFoundException', 83], ['[System.Management.Automation.PSSecurityException]', 80],
     ['PrefixPSSecurityException', 75], ['PSSecurityException.ps1', 75],
-    ['PSSecurityException ParseException', 75], ['UnauthorizedAccess', 75],
+    ['PSSecurityException ParseException', 75], ['UnauthorizedAccess', 29],
+    ['SecurityError: (:) [], PSSecurityException\r\nUnauthorizedAccess', 80, 'utf16le'],
+    ['SecurityError: (:) [], UnauthorizedAccess', 29, 'utf16le'],
+    ['NamedParameterNotFound,short-picker.ps1', 81, 'utf16le'], ['PositionalParameterNotFound', 81],
+    ['ParserError: (:) [], UnexpectedToken', 82, 'utf16le'], ['PathNotFound', 83, 'utf16le'],
+    ['SecurityError ParseException', 75, 'utf16le'], ['UnauthorizedAccess.ps1', 75, 'utf16le'],
   ] as const) {
     let reject = true;
     let discarded = false;
@@ -261,13 +268,13 @@ it('categorizes only an unambiguous type on the original pre-entry failure and c
       const child = new EventEmitter();
       queueMicrotask(() => {
         child.emit('spawn');
-        const bytes = Buffer.from('arbitrary : ' + name + '\r\n');
+        const bytes = Buffer.from('arbitrary : ' + name + '\r\n', encoding);
         done(reject ? { code: 1, message: 'arbitrary' } : null, Buffer.from(reject ? '' : '184805'), bytes);
         discarded = bytes.every(byte => byte === 0);
       });
       return child;
     });
-    const pick = (at: Trace['at']) => pickNative(run, 'test', 123, { SystemRoot: 'test' }, at);
+    const pick = (at: Trace['at']) => pickNative(run, checkout, 123, { SystemRoot: checkout }, at);
     await refused(async ({ at }) => pick(at), 'unknown/fail/picker-d' + code, 'short-edit');
     expect(discarded).toBe(true);
     reject = false;
@@ -279,32 +286,47 @@ it('categorizes only an unambiguous type on the original pre-entry failure and c
   }
 });
 
+it('refuses the wrong picker root or missing launcher environment before calling the child', async () => {
+  const run = vi.fn(() => { throw new Error('arbitrary'); });
+  await refused(({ at }) => pickNative(run, checkout + '/other', 123, { SystemRoot: checkout }, at), 'unknown/fail/picker-d27', 'short-edit');
+  await refused(({ at }) => pickNative(run, checkout, 123, {}, at), 'unknown/fail/picker-d28', 'short-edit');
+  expect(run).not.toHaveBeenCalled();
+});
+
 // Exercise the actual waits against a stalled menu, mode change, IME or journal.
 function editSurface(fault: string, trustedEnd = fault !== 'untrusted-end') {
   const page = surface();
   const inputs: string[] = [];
   const dataset = { inputMode: 'reading-revision', composing: 'false', journalSequence: '1', editorPersistence: 'confirmed', bookId: 'one' };
-  const editor = Object.assign(page.target, { dataset, ...page.context.window });
+  let textNode = {};
+  const makeBlock = (blockId: string) => ({ ...page.target, dataset: { blockId },
+    contains: (node: unknown) => node === page.target || node === textNode });
+  let block = makeBlock('one');
+  const other = makeBlock('two');
+  let paragraphs = [block, other];
+  const editor = Object.assign(page.target, { dataset, ...page.context.window, querySelectorAll: () => paragraphs });
   let clicks = 0, anchorOffset = 0;
   let removed: () => void;
   let current: typeof editor | null = editor;
   const document = { ...page.context.document, activeElement: editor, documentElement: { dataset: { ai7CloseRisk: 'false' } },
-    createTreeWalker: () => { let first = true; return { nextNode: () => { if (!first) return null; first = false; return editor; } }; },
+    createTreeWalker: () => { let first = true; return { nextNode: () => { if (!first) return null; first = false; return textNode; } }; },
     evaluate: (expression: string) => {
       if (expression.startsWith('contains(')) return { booleanValue: fault === 'existing' };
       if (expression.startsWith('substring(')) return { booleanValue: fault !== 'wrong-position' };
       return { booleanValue: expression.startsWith('not(contains(substring-after(') && fault !== 'duplicate' };
     },
-    querySelector: (selector: string) => selector === '.edit-method-menu[open]' && (clicks < 1 || fault === 'menu') ? null : current };
+    querySelector: (selector: string) => selector.includes('p[data-block-id] + p[data-block-id]') ? paragraphs[0]
+      : selector === '.edit-method-menu[open]' && (clicks < 1 || fault === 'menu') ? null : current };
+  let away = false;
   const context = { ...page.context, document, XPathResult: { BOOLEAN_TYPE: 3 }, NodeFilter: { SHOW_TEXT: 4 },
     MutationObserver: class {
       constructor(callback: (records: object[]) => void) { removed = () => callback([{ removedNodes: [editor] }]); }
       observe() {}
       disconnect() {}
     },
-    getSelection: () => ({ anchorNode: editor, anchorOffset, isCollapsed: true, getRangeAt: () => ({}) }) };
+    getSelection: () => ({ anchorNode: away ? other : textNode, anchorOffset, isCollapsed: true, getRangeAt: () => ({}) }) };
   const emit = (type: string, data: string, trusted = true, composing = true) =>
-    page.listeners.get(type)?.({ type, target: editor, data, isTrusted: trusted, isComposing: composing, inputType: 'insertCompositionText' });
+    page.listeners.get(type)?.({ type, target: fault === 'other-target' ? other : editor, data, isTrusted: trusted, isComposing: composing, inputType: 'insertCompositionText' });
   return {
     inputs,
     evaluate: (expression: string) => runInNewContext(expression, context),
@@ -312,6 +334,7 @@ function editSurface(fault: string, trustedEnd = fault !== 'untrusted-end') {
       if (method === 'Input.dispatchMouseEvent') {
         page.send(method, event);
         if (event.type === 'mouseReleased' && ++clicks === 2 && fault !== 'mode') dataset.inputMode = 'direct-edit';
+        if (clicks === 3 && fault === 'wrong-click') block.dataset.blockId = 'wrong';
       } else if (method === 'Input.dispatchKeyEvent') {
         page.listeners.get(event.type === 'rawKeyDown' ? 'keydown' : 'keyup')?.({ isTrusted: true, code: event.code, ctrlKey: event.modifiers === 2 });
         if (event.code === 'KeyS') {
@@ -325,7 +348,7 @@ function editSurface(fault: string, trustedEnd = fault !== 'untrusted-end') {
         emit('compositionstart', '');
         if (fault !== 'update') emit('compositionupdate', event.text, fault !== 'fake-update');
         emit('beforeinput', event.text, fault !== 'fake-preedit', fault !== 'preedit-kind');
-        emit('input', event.text);
+        emit('input', event.text, fault !== 'fake-preedit-input');
       } else if (method === 'Input.insertText') {
         inputs.push(event.text);
         dataset.composing = fault === 'end' || fault === 'still-open' ? 'true' : fault === 'unknown' ? 'arbitrary' : 'false';
@@ -333,8 +356,17 @@ function editSurface(fault: string, trustedEnd = fault !== 'untrusted-end') {
         if (fault === 'replaced') current = { ...editor };
         if (fault === 'observer') Object.assign(context.window, { __shortIME: [] });
         if (fault === 'switch') removed();
+        if (fault === 'new-dom') {
+          block = makeBlock('one');
+          paragraphs = [other, block];
+        }
+        if (fault === 'wrong-id') block.dataset.blockId = 'wrong';
+        if (fault === 'duplicate-id') paragraphs.push(makeBlock('one'));
         if (fault === 'blur') page.listeners.get('blur')?.({ target: editor });
-        if (fault !== 'missing-before') emit('beforeinput', event.text);
+        away = fault === 'transient';
+        if (fault !== 'missing-before') emit('beforeinput', event.text, fault !== 'fake-commit-before');
+        away = false;
+        textNode = {};
         anchorOffset = event.text.length + (fault === 'offset' ? 1 : 0);
         emit('input', fault === 'data' ? 'arbitrary' : event.text, fault !== 'fake-commit', fault !== 'commit-kind');
         if (fault === 'repeat-input') emit('input', event.text);
@@ -342,6 +374,7 @@ function editSurface(fault: string, trustedEnd = fault !== 'untrusted-end') {
         if (fault.endsWith('editor')) document.activeElement = { ...editor };
         if (!fault.startsWith('end') && !['observer', 'missing', 'replaced'].includes(fault)) {
           emit('compositionend', event.text, trustedEnd);
+          if (fault === 'later') emit('compositionend', event.text);
           if (fault === 'sequence') runInNewContext('window.__shortIME.reverse()', context);
           // Focus at delivery must not be inferred from a later poll.
           document.hasFocus = () => true;
@@ -360,19 +393,23 @@ it('composes distinct preedit text and commits the original candidate once', asy
   expect(page.inputs[1] === '短程核对…定位成功。').toBe(true);
 });
 
+it('recognizes a replacement paragraph with the same unique identity, but refuses a changed click identity', async () => {
+  const trace = { at: () => {}, step: () => {} };
+  await expect(compose(editSurface('wrong-click'), trace)).rejects.toThrow('focus');
+  await expect(compose(editSurface('new-dom'), trace)).resolves.toEqual({ book: 'one', journal: 2 });
+});
+
 it('separates all three compose waits, first composition and save without adding steps', async () => {
   let now = 0;
   const clock = vi.spyOn(Date, 'now').mockImplementation(() => now += 30_001);
   try {
     for (const [fault, reason] of [['menu', 'compose-d11'], ['mode', 'compose-d13'], ['start', 'compose-d21'],
-      ['observer', 'compose-d44'], ['missing', 'compose-d45'], ['replaced', 'compose-d46'],
-      ['end', 'compose-d47'], ['end-closed', 'compose-d48'], ['end-window', 'compose-d51'], ['end-editor', 'compose-d54'],
-      ['untrusted-end', 'compose-d57'], ['lost-window', 'compose-d60'], ['lost-editor', 'compose-d63'],
-      ['still-open', 'compose-d65'], ['sequence', 'compose-d66'], ['unknown', 'compose-d67'],
-      ['switch', 'compose-d46'], ['blur', 'compose-d84'], ['offset', 'compose-d85'],
-      ['update', 'compose-d86'], ['fake-update', 'compose-d86'], ['fake-preedit', 'compose-d87'], ['preedit-kind', 'compose-d88'],
-      ['missing-before', 'compose-d89'], ['fake-commit', 'compose-d89'], ['repeat-input', 'compose-d89'], ['commit-kind', 'compose-d90'],
-      ['data', 'compose-d91'], ['existing', 'compose-d91'], ['wrong-position', 'compose-d91'], ['duplicate', 'compose-d91'],
+      ['observer', 'compose-d23'], ['missing', 'compose-d23'], ['replaced', 'compose-d23'], ['switch', 'compose-d23'],
+      ['end', 'compose-d96'], ['end-closed', 'compose-d96'], ['end-window', 'compose-d96'], ['end-editor', 'compose-d96'],
+      ['untrusted-end', 'compose-d95'], ['still-open', 'compose-d97'], ['unknown', 'compose-d97'],
+      ...['lost-window', 'lost-editor', 'sequence', 'blur', 'offset', 'update', 'fake-update', 'fake-preedit', 'preedit-kind',
+        'missing-before', 'fake-commit', 'repeat-input', 'commit-kind', 'data', 'existing', 'wrong-position', 'duplicate',
+        'wrong-id', 'duplicate-id', 'transient', 'other-target'].map(fault => [fault, 'compose-d99'] as const),
       ['pending', 'saved-d68'], ['risk', 'saved-d69'], ['journal', 'saved-d70']] as const) {
       const lines = await refused(async trace => {
         trace.viewport(1424, 861);
@@ -381,16 +418,32 @@ it('separates all three compose waits, first composition and save without adding
       }, '1424x861/fail/' + reason);
       expect(lines.at(-3)).toBe('SHORT_SKIP/pr-smoke/not-completed/' + (reason.startsWith('saved-') ? 8 : 9));
     }
-    for (const [i, fault] of ['blur', 'offset', 'fake-update', 'fake-preedit', 'preedit-kind', 'fake-commit', 'commit-kind', 'duplicate'].entries()) {
-      await refused(async trace => {
-        trace.viewport(1424, 861);
-        smoke.slice(0, 4).forEach(trace.step);
-        await compose(editSurface(fault, false), trace);
-      }, '1424x861/fail/compose-d' + (92 + i));
-    }
     const steps: string[] = [];
     expect(await compose(editSurface(''), { at: () => {}, step: (name: string) => steps.push(name) })).toEqual({ book: 'one', journal: 2 });
     expect(steps).toEqual(['compose', 'saved']);
+  } finally { clock.mockRestore(); }
+});
+
+it.each(['short-review', 'pr-smoke'])('reports independent evidence on %s without admitting an untrusted first end', async layer => {
+  let now = 0;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now += 30_001);
+  try {
+    // Expected missing bits in the result and input reports, respectively.
+    for (const [fault, result, input] of [
+      ['', 0, 0], ['new-dom', 0, 0], ['other-target', 2, 0], ['blur', 2, 0], ['transient', 4, 0],
+      ['offset', 8, 0], ['duplicate', 16, 0], ['data', 32, 0], ['wrong-id', 1 + 4 + 8 + 16, 0],
+      ['fake-update', 0, 1], ['fake-preedit', 0, 2], ['fake-preedit-input', 0, 4], ['fake-commit-before', 0, 8],
+      ['fake-commit', 0, 16], ['commit-kind', 0, 32], ['missing-before', 0, 8 + 32], ['repeat-input', 0, 16 + 32],
+      ['later', 0, 0],
+    ] as const) {
+      const code = fault === 'later' ? 98 : 95 - (layer === 'pr-smoke' ? input : result);
+      const lines = await refused(async trace => {
+        trace.viewport(1424, 861);
+        smoke.slice(0, 4).forEach(trace.step);
+        await compose(editSurface(fault, false), trace);
+      }, '1424x861/fail/compose-d' + code, layer);
+      expect(lines.at(-3)).toBe('SHORT_SKIP/' + layer + '/not-completed/' + (layer === 'pr-smoke' ? 9 : 10));
+    }
   } finally { clock.mockRestore(); }
 });
 

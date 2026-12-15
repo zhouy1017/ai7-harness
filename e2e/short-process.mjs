@@ -126,35 +126,57 @@ async function admittedSample(root) {
 // exit 1. Never decode a message, infer policy from exit status, or retain it.
 const pickerTypes = [
   ['pickerSecurity', ['PSSecurityException']],
-  ['pickerBinding', ['ParameterBindingException', 'ParameterBindingValidationException', 'ParameterBindingArgumentTransformationException']],
-  ['pickerParse', ['ParseException', 'ParserError']],
-  ['pickerNotFound', ['FileNotFoundException', 'CommandNotFoundException', 'ItemNotFoundException']],
+  ['pickerBinding', ['ParameterBindingException', 'ParameterBindingValidationException', 'ParameterBindingArgumentTransformationException',
+    'NamedParameterNotFound', 'PositionalParameterNotFound', 'MissingMandatoryParameter', 'AmbiguousParameter', 'ParameterArgumentValidationError']],
+  ['pickerParse', ['ParseException', 'ParserError', 'IncompleteParseException', 'UnexpectedToken', 'MissingEndCurlyBrace', 'TerminatorExpectedAtEndOfString']],
+  ['pickerNotFound', ['FileNotFoundException', 'CommandNotFoundException', 'ItemNotFoundException', 'PathNotFound']],
 ];
-const typePrefix = Buffer.from(' \t\r\n([,:');
-const typeSuffix = Buffer.from(' \t\r\n)],:');
+const typePrefix = new Set(' \t\r\n([,:，：\ufeff');
+const typeSuffix = new Set(' \t\r\n)],:，：');
 
 function entryPoint(bytes) {
   if (!Buffer.isBuffer(bytes)) return 'pickerBeforeEntry';
-  const token = name => {
-    for (let i = bytes.indexOf(name); i !== -1; i = bytes.indexOf(name, i + 1)) {
-      const end = i + name.length;
-      if ((i === 0 || typePrefix.includes(bytes[i - 1])) &&
-          (end === bytes.length || typeSuffix.includes(bytes[end]))) return true;
+  // Windows PowerShell can return single-byte or UTF-16LE category and
+  // error IDs. Compare fixed tokens in place, without decoding a whole line.
+  const token = name => ['ascii', 'utf16le'].some(encoding => {
+    const needle = Buffer.from(name, encoding);
+    const width = encoding === 'ascii' ? 1 : 2;
+    const unit = i => String.fromCharCode(width === 1 ? bytes[i] : bytes.readUInt16LE(i));
+    for (let i = bytes.indexOf(needle); i !== -1; i = bytes.indexOf(needle, i + width)) {
+      const end = i + needle.length;
+      const prefix = i === 0 || (i >= width && typePrefix.has(unit(i - width)));
+      if (prefix && (end === bytes.length || (end + width <= bytes.length && typeSuffix.has(unit(end))))) return true;
     }
     return false;
-  };
+  });
   const matches = pickerTypes.filter(([, types]) => types.some(name =>
     token(name) || token((name === 'FileNotFoundException' ? 'System.IO.' : 'System.Management.Automation.') + name)));
+  if (token('SecurityError') || token('UnauthorizedAccess')) {
+    if (!matches.length) return 'pickerAccess';
+    if (matches.some(([name]) => name !== 'pickerSecurity')) return 'pickerBeforeEntry';
+  }
   return matches.length === 1 ? matches[0][0] : 'pickerBeforeEntry';
 }
 
 // Keep the executable, environment, policy and budgets fixed.
 export async function pickNative(execute, root, pid, env, at) {
+  const script = join(root, 'e2e', 'short-picker.ps1');
+  try {
+    requireShort(root === await realpath(fileURLToPath(new URL('..', import.meta.url))) &&
+      (await lstat(script)).isFile() && await realpath(script) === script, 'picker');
+  } catch {
+    at('pickerScript');
+    throw new ShortFailure('picker');
+  }
+  if (!isAbsolute(env.SystemRoot ?? '')) {
+    at('pickerEnvironment');
+    throw new ShortFailure('picker');
+  }
   const point = await new Promise(resolve => {
     let started = false;
     try {
       const child = execute(join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-        ['-NoProfile', '-NonInteractive', '-File', join(root, 'e2e', 'short-picker.ps1'), String(pid), '选择要导入的稿件文件'],
+        ['-NoProfile', '-NonInteractive', '-File', script, String(pid), '选择要导入的稿件文件'],
         { env, windowsHide: true, timeout: 30_000, maxBuffer: 1024, encoding: 'buffer' },
         (error, stdout, stderr) => {
           const point = !error ? null : pickerPoint({

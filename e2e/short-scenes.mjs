@@ -1,5 +1,5 @@
 import { SIDEBAR, SIDEBAR_LIBRARY_READY, MANUSCRIPT_JOURNAL_SEQUENCE } from './controller.mjs';
-import { imePoint, requireShort, ShortFailure } from './short-controller.mjs';
+import { requireShort, ShortFailure } from './short-controller.mjs';
 import { pollShort, pressShort, reachShort, waitShort } from './short-input.mjs';
 
 const editor = '[data-testid="manuscript-editor"]';
@@ -163,17 +163,23 @@ async function key(page, key, code, windowsVirtualKeyCode, modifiers = 0) {
   requireShort(await page.evaluate("window.__shortKeys.join() === 'keydown,keyup'"), 'untrusted');
 }
 
-// Runs entirely in the renderer. Keep the Home caret as an offset even if
-// the editor splits a text node. XPath tests only the fixed synthetic marker.
-function observeCandidate(selector, blockSelector, preedit, candidate) {
+// Run in the same pre-press guard as the hit test. The adjacent-paragraph
+// selector can match many blocks. Pin the one actually targeted by the first
+// hit and resolve its unique block ID again after ProseMirror redraws.
+function pinParagraph(selector, blockSelector) {
   const editor = document.querySelector(selector);
-  const block = document.querySelector(blockSelector);
-  const test = (node, expression) => document.evaluate(expression, node, null, XPathResult.BOOLEAN_TYPE, null).booleanValue;
-  const contains = 'contains(., "' + candidate + '")';
-  const absent = !test(editor, contains);
-  const offset = () => {
+  const hit = document.querySelector(blockSelector);
+  const id = hit?.dataset.blockId;
+  if (!editor || !id) return false;
+  window.__shortBlock = () => {
+    if (document.querySelector(selector) !== editor) return null;
+    const matches = [...editor.querySelectorAll(':scope > p[data-block-id]')].filter(node => node.dataset.blockId === id);
+    return matches.length === 1 ? matches[0] : null;
+  };
+  window.__shortOffset = () => {
+    const block = window.__shortBlock();
     const selection = getSelection();
-    if (!selection?.isCollapsed || !block.contains(selection.anchorNode)) return -1;
+    if (!selection?.isCollapsed || !block?.contains(selection.anchorNode)) return -1;
     const caret = selection.getRangeAt(0);
     const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
     let position = 0;
@@ -184,12 +190,22 @@ function observeCandidate(selector, blockSelector, preedit, candidate) {
     }
     return position;
   };
-  const start = offset();
+  return window.__shortBlock() === hit;
+}
+
+// Only fixed evidence codes leave this observer. No text, ID or offset
+// crosses the renderer boundary. Both reports enforce the same conjunction.
+function observeCandidate(selector, preedit, candidate, reportEvents) {
+  const editor = document.querySelector(selector);
+  const test = (node, expression) => document.evaluate(expression, node, null, XPathResult.BOOLEAN_TYPE, null).booleanValue;
+  const absent = !test(editor, 'contains(., "' + candidate + '")');
+  const start = window.__shortHome;
+  const atHome = start >= 0 && window.__shortOffset() === start;
   const events = window.__shortIME = [];
-  const pair = () => ({ order: '', trusted: true, composing: true });
+  const pair = () => ({ order: '', beforeinput: null, input: null, composing: true });
   const first = pair(), last = pair();
-  let phase = first, end, update = false, updatesTrusted = true, data = true;
-  let focused = true, same = true, targeted = start >= 0;
+  let phase = first, end, laterTrusted = false, update = false, updatesTrusted = true, data = true;
+  let focused = true, same = true, targeted = true, within = true;
   const changed = new MutationObserver(records => {
     for (const record of records) for (const node of record.removedNodes) {
       if (node.contains(editor)) same = false;
@@ -204,10 +220,12 @@ function observeCandidate(selector, blockSelector, preedit, candidate) {
     const editorFocused = document.activeElement === editor, windowFocused = document.hasFocus();
     focused &&= editorFocused && windowFocused;
     same &&= document.querySelector(selector) === editor;
-    targeted &&= event.target === editor && block.contains(getSelection()?.anchorNode);
+    targeted &&= event.target === editor;
+    within &&= window.__shortBlock()?.contains(getSelection()?.anchorNode) === true;
     if (type === 'compositionstart' || type === 'compositionend') {
       if (type === 'compositionend') {
-        end ??= { trusted: isTrusted, editorFocused, windowFocused };
+        if (!end) end = { trusted: isTrusted };
+        else if (isTrusted) laterTrusted = true;
         data &&= phase === last && event.data === candidate;
       }
       if (isTrusted && editorFocused && windowFocused) events.push(type);
@@ -216,7 +234,7 @@ function observeCandidate(selector, blockSelector, preedit, candidate) {
       updatesTrusted &&= isTrusted;
     } else {
       phase.order += type === 'beforeinput' ? 'b' : 'i';
-      phase.trusted &&= isTrusted;
+      phase[type] = phase[type] === null && isTrusted;
       phase.composing &&= event.isComposing && event.inputType === 'insertCompositionText';
       if (type === 'input') data &&= event.data === (phase === first ? preedit : candidate);
     }
@@ -225,37 +243,36 @@ function observeCandidate(selector, blockSelector, preedit, candidate) {
   window.__shortCommit = () => { phase = last; return true; };
   window.__shortEndState = () => {
     const current = document.querySelector(selector);
-    if (events !== window.__shortIME) return 44;
-    if (!current) return 45;
-    if (!same || editor !== current) return 46;
-    const state = current.dataset.composing === 'true' ? 0 : current.dataset.composing === 'false' ? 1 : 2;
-    if (!end) return (!document.hasFocus() ? 50 : document.activeElement !== editor ? 53 : 47) + state;
-    if (!end.trusted && state !== 1) return 56 + state;
-    if (end.trusted && !end.windowFocused) return 59 + state;
-    if (end.trusted && !end.editorFocused) return 62 + state;
-    if (state !== 1 || (end.trusted && events.join() !== 'compositionstart,compositionend')) return 65 + state;
-
-    const shift = end.trusted ? 0 : 8;
-    if (!focused || !document.hasFocus() || document.activeElement !== editor) return 84 + shift;
-    if (!targeted || document.querySelector(blockSelector) !== block || offset() !== start + candidate.length) return 85 + shift;
-    if (!update || !updatesTrusted) return 86 + shift;
-    if (!first.trusted || first.order !== 'bi') return 87 + shift;
-    if (!first.composing) return 88 + shift;
-    if (!last.trusted || last.order !== 'bi') return 89 + shift;
-    if (!last.composing) return 90 + shift;
-    if (!data || !absent || !test(block, 'substring(., ' + (start + 1) + ', ' + candidate.length + ') = "' + candidate + '"')
-        || !test(editor, 'not(contains(substring-after(., "' + candidate + '"), "' + candidate + '"))')) return 91 + shift;
-    if (!end.trusted) return 57;
+    if (events !== window.__shortIME || !current || editor !== current || !same) return 23;
+    if (!end) return 96;
+    if (!end.trusted && laterTrusted) return 98;
+    if (current.dataset.composing !== 'false') return 97;
+    const block = window.__shortBlock();
+    const placed = block && absent && test(block, 'substring(., ' + (start + 1) + ', ' + candidate.length + ') = "' + candidate + '"')
+      && test(editor, 'not(contains(substring-after(., "' + candidate + '"), "' + candidate + '"))');
+    // Bit weights in order: 1, 2, 4, 8, 16, 32. Sample the live selection
+    // separately from all event-time selections; never use one for the other.
+    const mask = checks => checks.reduce((value, ok, i) => ok ? value | (1 << i) : value, 0);
+    const result = mask([atHome && block, targeted && focused && document.hasFocus() && document.activeElement === editor,
+      within, window.__shortOffset() === start + candidate.length, placed, data]);
+    const input = mask([update && updatesTrusted, first.beforeinput, first.input, last.beforeinput, last.input,
+      first.order === 'bi' && first.composing && last.order === 'bi' && last.composing]);
+    // A complete six-bit report is still a refusal for an untrusted first end.
+    if (!end.trusted) return 32 + (reportEvents ? input : result);
+    if (input !== 63 || result !== 63 || events.join() !== 'compositionstart,compositionend') return 99;
     changed.disconnect();
     window.removeEventListener('blur', blur, true);
     for (const type of types) editor.removeEventListener(type, observe, true);
     delete window.__shortCommit;
     delete window.__shortEndState;
+    delete window.__shortBlock;
+    delete window.__shortOffset;
+    delete window.__shortHome;
     return 0;
   };
 }
 
-export async function compose(page, { step, at }) {
+export async function compose(page, { step, at, layer }) {
   at('menuPress');
   await pressShort(page, '[data-editor-input-mode-toggle]');
   at('menuOpen');
@@ -265,20 +282,20 @@ export async function compose(page, { step, at }) {
   at('directMode');
   await waitShort(page, `document.querySelector('${editor}')?.dataset.inputMode === 'direct-edit'`, 'compose');
   at('paragraph');
-  await pressShort(page, paragraph);
+  await pressShort(page, paragraph, `(${pinParagraph.toString()})(...${JSON.stringify([editor, paragraph])})`);
   at('caret');
   const focused = `document.hasFocus() && document.activeElement === document.querySelector('${editor}')
-    && document.querySelector('${paragraph}').contains(getSelection()?.anchorNode) && getSelection().isCollapsed`;
+    && window.__shortBlock()?.contains(getSelection()?.anchorNode) && getSelection().isCollapsed`;
   requireShort(await page.evaluate(focused), 'focus');
   at('home');
   await key(page, 'Home', 'Home', 36);
   at('homeCaret');
-  requireShort(await page.evaluate(focused), 'focus');
+  requireShort(await page.evaluate(`${focused} && (window.__shortHome = window.__shortOffset()) >= 0`), 'focus');
   at('journalBefore');
   const before = await page.evaluate(MANUSCRIPT_JOURNAL_SEQUENCE);
   requireShort(Number.isSafeInteger(before) && before >= 0, 'saved');
   at('observeIME');
-  await page.evaluate(`(${observeCandidate.toString()})(...${JSON.stringify([editor, paragraph, preedit, token])})`);
+  await page.evaluate(`(${observeCandidate.toString()})(...${JSON.stringify([editor, preedit, token, layer === 'pr-smoke'])})`);
   at('beginIME');
   await page.send('Input.imeSetComposition', { text: preedit, selectionStart: preedit.length, selectionEnd: preedit.length });
   at('startedIME');
@@ -291,9 +308,9 @@ export async function compose(page, { step, at }) {
   // different editor, completed autosave or restored focus.
   await pollShort(async () => {
     at('endedIME');
-    const state = await page.evaluate('window.__shortEndState?.() ?? 44');
+    const state = await page.evaluate('window.__shortEndState?.() ?? 23');
     if (state === 0) return true;
-    at(imePoint(state));
+    at('endedIME', state);
     return false;
   }, 'compose');
   step('compose');
