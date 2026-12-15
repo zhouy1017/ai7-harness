@@ -6,7 +6,8 @@ import { hostname } from 'node:os';
 import { lstat, mkdir, open, readdir, realpath, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 import { unzipSync } from 'fflate';
 import { ADMITTED_JOURNEYS } from '../e2e/controller.mjs';
 import { assetNames, releaseCandidate, selectArtifacts, verifyArchiveEntries, verifyGate, verifyIdentity } from './release.mjs';
@@ -26,7 +27,9 @@ const checksums = 'SHA256SUMS-win-x64.txt';
 const resolveJob = (jobs) => jobs.find(({ name }) => name === 'Resolve final dev once');
 const cellIds = ['installer-empty', 'installer-0.7.9', 'portable-empty', 'portable-0.7.9'];
 const emptyCells = cellIds.filter((id) => id.endsWith('-empty'));
-const actions = ['prepare', 'first-start'];
+const actions = ['prepare', 'first-start', 'reopen', 'move', 'uninstall'];
+const allowedAction = (stage, id) => actions.includes(stage) && emptyCells.includes(id) &&
+  (stage !== 'move' || id === 'portable-empty') && (stage !== 'uninstall' || id === 'installer-empty');
 
 function readJson(bytes, reason) {
   try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
@@ -448,8 +451,10 @@ export function preparePackageChecks(expected, observed) {
 // (0.7.9 only) seed. Two additional guest-only actions are for empty cells:
 // prepare <id> adds received + lease, needs purpose prepare-<id>.
 // first-start <id> additionally needs prepared and purpose first-start-<id>.
-// Both require the same supervisor and test session, before and after the
-// native choice/relaunch. Neither is a cell result or a deployment grant.
+// It closes normally inside the bridge. reopen <id> adds started (its receipt).
+// move portable-empty or uninstall installer-empty adds reopened (reopen receipt).
+// Fetch purpose <stage>-<id> anew after each close, using the same supervisor,
+// root and lease. Keep failed sessions quarantined. No receipt is a cell result.
 const correlation = (values) => sha256(JSON.stringify(values));
 const envelope = { scope: 'rehearsal', status: 'checked', completed: [] };
 const reportFields = [...Object.keys(envelope), 'stage', 'batchSha256', 'observedAt'];
@@ -492,7 +497,8 @@ async function hostCheck(stage, input) {
   const transfer = { sourceSha256, artifactId: request.artifactId, expiresAt: artifact.expiresAt, identity, originals };
   const report = { ...envelope, stage, artifactId: request.artifactId, batchSha256: transferDigest(transfer), observedAt, validUntil };
   if (before) {
-    requireCheck(['download', 'receive', ...cellIds, ...actions.flatMap((action) => emptyCells.map((id) => action + '-' + id))].includes(purpose), 'input');
+    requireCheck(['download', 'receive', ...cellIds].includes(purpose) ||
+      actions.some((action) => emptyCells.some((id) => allowedAction(action, id) && purpose === action + '-' + id)), 'input');
     return { ...report, purpose };
   }
   checkObservation(prior, 'download', { ...report, ...transfer });
@@ -547,7 +553,9 @@ async function extractPortable(base, tree, recheck) {
 
 // The installer carries win-unpacked too. Only its channel marker and the
 // installer-created uninstaller differ from the portable app subtree.
-async function checkPreparedTree(cell, tree) {
+const fileId = (stat) => [stat.dev, stat.ino, stat.birthtimeNs].map(String);
+
+async function checkPreparedTree(cell, tree, registration, moved = false) {
   const portable = cell.channel === 'windows-portable';
   const prefix = portable ? 'AI7/' : 'AI7/app/';
   const base = dirname(cell.profileRoot);
@@ -567,88 +575,278 @@ async function checkPreparedTree(cell, tree) {
     expected.set('Uninstall AI7.exe', null);
   }
   const records = [];
+  let uninstallerSha256;
   async function walk(path, parent) {
-    await directory(path);
+    records.push([parent, fileId(await directory(path))]);
     for (const item of await readdir(path, { withFileTypes: true })) {
       const key = parent + item.name;
       const child = join(path, item.name);
       if (item.isDirectory()) {
         requireCheck(dirs.delete(key), 'tree');
-        await walk(child, key + '/');
+        // The initialized data subtree has its own closed-store check.
+        if (!portable || key !== 'data') await walk(child, key + '/');
       } else {
         requireCheck(item.isFile() && expected.has(key), 'tree');
         const actual = await fingerprint(child);
         requireCheck(expected.get(key) === null ? actual.size > 0 : actual.sha256 === expected.get(key), 'tree');
-        records.push([key, actual.sha256]);
+        if (!portable && key === 'Uninstall AI7.exe') uninstallerSha256 = actual.sha256;
+        records.push([key, actual.sha256, fileId(await lstat(child, { bigint: true }))]);
         expected.delete(key);
       }
     }
   }
   try {
     await directory(base);
-    verifyArchiveEntries(await readdir(base), portable ? ['profile', folder] : ['profile', 'data', folder]);
-    await walk(join(base, folder), '');
+    verifyArchiveEntries(await readdir(base), portable ? ['profile', moved ? 'moved' : folder] : ['profile', 'data', folder]);
+    if (moved) {
+      await directory(join(base, 'moved'));
+      verifyArchiveEntries(await readdir(join(base, 'moved')), [folder]);
+    }
+    await walk(join(base, moved ? 'moved' : '', folder), '');
     requireCheck(!expected.size && !dirs.size, 'tree');
-    return correlation(records.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+    const treeSha256 = correlation([registration, records.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)]);
+    return { treeSha256, uninstallerSha256 };
   } catch { requireCheck(false, 'tree'); }
 }
 
+// A closed store must be readable without recovery or sidecar creation. The
+// product assigns its first immutable store_versions record on initial open.
+// Use it, and the physical database identity, across legitimate SQLite writes.
+async function storeMarker(dataRoot, identity) {
+  try {
+    await directory(dataRoot);
+    const store = join(dataRoot, 'store');
+    await directory(store);
+    const path = join(dataRoot, database);
+    requireCheck(!(await readdir(store)).some((name) => /^ai7\.sqlite-(wal|shm|journal)$/iu.test(name)), 'store');
+    return await inspectFile(path, async (file, size) => {
+      requireCheck(size > 0, 'store');
+      const db = new DatabaseSync(pathToFileURL(path).href + '?immutable=1', { readOnly: true });
+      try {
+        const row = db.prepare('SELECT record_id, software_version, data_version, schema_revision, canonical_json, sha256 FROM store_versions WHERE ordinal=1').get();
+        const record = JSON.parse(row.canonical_json);
+        requireCheck(record.schema === 'ai7.store-version/1' && record.ordinal === 1 &&
+          typeof record.recordId === 'string' && record.recordId.length === 36 && record.recordId === row.record_id &&
+          record.softwareVersion === identity.softwareVersion && record.softwareVersion === row.software_version &&
+          record.dataVersion === identity.dataVersion && record.dataVersion === row.data_version &&
+          record.schemaRevision === row.schema_revision && row.schema_revision === db.prepare('PRAGMA user_version').get().user_version &&
+          sha256(row.canonical_json) === row.sha256 && db.prepare('PRAGMA quick_check(1)').get().quick_check === 'ok', 'store');
+        return correlation([fileId(await file.stat({ bigint: true })), row.sha256]);
+      } finally { db.close(); }
+    });
+  } catch { requireCheck(false, 'store'); }
+}
+
+// Only the disposable cell's generated trees. Never follow a link, parse logs
+// or return names. A move must preserve every file, including its identity.
+async function snapshot(folder) {
+  const records = [];
+  async function walk(path, prefix) {
+    records.push([prefix, fileId(await directory(path))]);
+    for (const item of (await readdir(path)).sort()) {
+      const child = join(path, item);
+      const stat = await lstat(child, { bigint: true });
+      if (stat.isDirectory()) await walk(child, prefix + item + '/');
+      else records.push([prefix + item, fileId(stat), (await fingerprint(child)).sha256]);
+    }
+  }
+  try { await walk(folder, ''); }
+  catch { requireCheck(false, 'state'); }
+  return correlation(records);
+}
+
+async function closedState(cell, identity) {
+  const marker = await storeMarker(cell.dataRoot, identity);
+  const data = await snapshot(cell.dataRoot);
+  const profile = await snapshot(cell.profileRoot);
+  try {
+    const local = join(cell.profileRoot, 'LOCALAPPDATA');
+    verifyArchiveEntries(await readdir(cell.profileRoot), ['TEMP', 'TMP', 'LOCALAPPDATA', 'APPDATA']);
+    await directory(local);
+    const ai7 = join(local, 'ai7');
+    const paths = (await readdir(local)).map((name) => name.toLowerCase());
+    const names = paths.includes('ai7') ? (await readdir(ai7)).map((name) => name.toLowerCase()) : [];
+    const choice = 'startup-data-location.json';
+    requireCheck(!names.includes('production'), 'location');
+    if (cell.channel === 'windows-portable') requireCheck(!names.includes(choice), 'location');
+    else {
+      const saved = await inspectFile(join(ai7, choice), (file, size) => {
+        requireCheck(size < 4096, 'location');
+        return file.readFile();
+      });
+      requireCheck(isDeepStrictEqual(readJson(saved, 'location'), { version: 1, dataRoot: cell.dataRoot }), 'location');
+    }
+  } catch { requireCheck(false, 'location'); }
+  return { marker, data, profile };
+}
+
+function stateDigest(report, input, state) {
+  const chain = [input.received.observedAt, input.prepared.observedAt];
+  if (report.stage !== 'first-start') chain.push(input.started.observedAt, input.started.closedAt, input.started.stateSha256);
+  if (report.stage === 'move') chain.push(input.reopened.observedAt, input.reopened.closedAt, input.reopened.stateSha256);
+  return correlation([report.stage, report.batchSha256, report.rootId, report.leaseId, report.id,
+    report.treeSha256, report.observedAt, report.closedAt, chain, state.marker, state.data, state.profile]);
+}
+
+function checkHistory(stage, input, bound) {
+  let last = timestamp(input.received.observedAt);
+  const fields = [...reportFields, 'rootId', 'id', 'leaseId', 'treeSha256'];
+  for (const [expected, key] of [['prepare', 'prepared'], ['first-start', 'started'], ['reopen', 'reopened']]) {
+    if (stage === expected) break;
+    const prior = input[key];
+    const closed = expected !== 'prepare';
+    requireCheck(checked(prior, expected) && exactKeys(prior, closed ?
+      [...fields, 'interactive', 'closed', 'closedAt', 'stateSha256'] : fields) &&
+      prior.id === bound.id && prior.leaseId === bound.leaseId && prior.rootId === bound.rootId &&
+      prior.batchSha256 === bound.batchSha256 && digest(prior.treeSha256) &&
+      (!closed || (prior.closed === true && prior.interactive === true && digest(prior.stateSha256) &&
+        prior.treeSha256 === input.prepared.treeSha256)), 'binding');
+    requireCheck(timestamp(prior.observedAt) > last, 'freshness');
+    last = timestamp(prior.observedAt);
+    if (closed) {
+      requireCheck(timestamp(prior.closedAt) >= last && timestamp(prior.closedAt) - last < 300_000, 'freshness');
+      last = timestamp(prior.closedAt);
+    }
+  }
+  requireCheck(timestamp(input.fresh.observedAt) > last, 'freshness');
+}
+
+function checkWindow(window, context) {
+  const installer = context.lease.cellId === 'installer-empty';
+  const chooser = installer && context.stage === 'first-start';
+  requireCheck(window?.owned === true && positive(window.pid) && positive(window.initialPid) &&
+    window.pid === window.windowPid && window.sessionId === context.lease.sessionId, 'window');
+  requireCheck(chooser ? window.initialPid !== window.pid && window.chooserExit === 0 :
+    window.initialPid === window.pid && window.chooserExit === null, 'restart');
+  requireCheck(window.interactive === true, 'interaction');
+  requireCheck(window.selected === chooser && window.stored === installer && window.moved === (context.stage === 'move') &&
+    window.fallback === false && window.dataMatches === true, 'location');
+  requireCheck(window.unsaved === false, 'unsaved');
+  requireCheck(window.closed === true && window.exit === 0 && window.remaining === 0, 'close');
+}
+
+// The supervisor must retain the initially absent cache by directory handle.
+// Its final location is fixed and inside this cell. No cleanup fallback.
+async function checkRetainedCache(base, { cacheId, cacheFileId, originals: [setup] }) {
+  try {
+    verifyArchiveEntries(await readdir(base), ['data', 'profile', 'installer-cache']);
+    const cache = join(base, 'installer-cache');
+    requireCheck(correlation(fileId(await directory(cache))) === cacheId, 'installer-cache');
+    verifyArchiveEntries(await readdir(cache), ['installer.exe']);
+    const path = join(cache, 'installer.exe');
+    requireCheck(correlation(fileId(await lstat(path, { bigint: true }))) === cacheFileId, 'installer-cache');
+    const actual = await fingerprint(path);
+    requireCheck(actual.sha256 === setup.sha256 && actual.size === setup.size, 'installer-cache');
+  } catch { requireCheck(false, 'installer-cache'); }
+}
+
 async function emptyCellAction(stage, plan, cell, input, native, recheck) {
-  const { lease, received, fresh, pair, prepared } = input;
+  const { lease, received, fresh, pair, prepared, started, reopened } = input;
   const leaseId = validateLease(cell, lease, received);
   const { id, profileRoot, dataRoot } = cell;
   const base = dirname(profileRoot);
   const bound = { ...envelope, id, rootId: plan.rootId, batchSha256: pair.batchSha256, leaseId };
-  if (stage === 'first-start') {
-    requireCheck(checked(prepared, 'prepare') && exactKeys(prepared, [...reportFields, 'rootId', 'id', 'leaseId', 'treeSha256']) &&
-      prepared.id === id && prepared.leaseId === leaseId && prepared.rootId === plan.rootId &&
-      prepared.batchSha256 === pair.batchSha256 && digest(prepared.treeSha256), 'binding');
-    requireCheck(timestamp(prepared.observedAt) > timestamp(received.observedAt) &&
-      timestamp(fresh.observedAt) > timestamp(prepared.observedAt), 'freshness');
-  }
+  checkHistory(stage, input, bound);
   const tree = await plan.recheckOriginals(fresh, true);
-  const context = { stage, lease, validUntil: fresh.validUntil, originals: pair.originals,
+  const context = { stage, lease, observedAt: fresh.observedAt, validUntil: fresh.validUntil, originals: pair.originals,
     entrySha256: sha256(tree['AI7/app/AI7.exe']), version: pair.identity.softwareVersion };
-  const probe = await native('probe', context);
-  requireCheck(probe && ['guestId', 'runnerPid', 'runnerStartedAt', 'sessionId'].every((key) => probe[key] === lease[key]) &&
-    Array.isArray(probe.activeProcesses) && !probe.activeProcesses.length && probe.redirected === false, 'ownership');
-  recheck();
   const installer = cell.channel === 'windows-installer';
-  if (installer) requireCheck(probe.installed === (stage === 'first-start'), 'installation');
+  const invoke = async (action) => {
+    recheck();
+    const result = await native(action, context);
+    recheck();
+    return result;
+  };
+  async function idle(action = 'probe', beforeInstall = false) {
+    const probe = await invoke(action);
+    requireCheck(probe && ['guestId', 'runnerPid', 'runnerStartedAt', 'sessionId'].every((key) => probe[key] === lease[key]) &&
+      Array.isArray(probe.activeProcesses) && !probe.activeProcesses.length && probe.redirected === false, 'ownership');
+    if (installer) {
+      requireCheck(probe.cacheIsolated === true && digest(probe.cacheId) && (!context.cacheId || probe.cacheId === context.cacheId), 'installer-cache');
+      context.cacheId = probe.cacheId;
+      if (action === 'verify-uninstall') {
+        requireCheck(probe.installed === false && probe.registrationSha256 === null, 'uninstall');
+        requireCheck(probe.cacheVacated === true, 'installer-cache');
+      } else {
+        requireCheck(beforeInstall ? probe.installed === false && probe.registrationSha256 === null :
+          probe.installed === true && digest(probe.registrationSha256) &&
+          (!context.registrationSha256 || context.registrationSha256 === probe.registrationSha256), 'installation');
+        context.registrationSha256 = probe.registrationSha256;
+        const [setup] = pair.originals;
+        requireCheck(probe.cacheVacated === false && (beforeInstall ? probe.cacheFileId === null &&
+          isDeepStrictEqual(probe.cacheEntries, []) : digest(probe.cacheFileId) &&
+          (!context.cacheFileId || context.cacheFileId === probe.cacheFileId) &&
+          isDeepStrictEqual(probe.cacheEntries, [{ name: 'installer.exe', size: setup.size, sha256: setup.sha256 }])), 'installer-cache');
+        context.cacheFileId = probe.cacheFileId;
+      }
+    }
+    return probe;
+  }
+  const probe = await idle('probe', stage === 'prepare');
   if (stage === 'prepare') {
     await mkdir(base);
     await mkdir(profileRoot);
     if (installer) {
       await mkdir(dataRoot);
-      recheck();
-      const result = await native('install', context);
-      requireCheck(result?.exit === 0 && result.owned === true && result.registered === true, 'installation');
+      const result = await invoke('install');
+      requireCheck(result?.exit === 0 && result.owned === true && result.registered === true &&
+        digest(result.registrationSha256), 'installation');
+      context.registrationSha256 = result.registrationSha256;
+      await idle();
     } else {
       await extractPortable(base, tree, recheck);
       if (!tree['AI7/data/']) await mkdir(dataRoot);
     }
   }
-  const treeSha256 = await checkPreparedTree(cell, tree);
-  await plan.checkCell(fresh, { ...cell, activeProcesses: probe.activeProcesses });
+  const registration = installer ? [context.registrationSha256, context.cacheId, context.cacheFileId] : null;
+  const { treeSha256, uninstallerSha256 } = await checkPreparedTree(cell, tree, registration);
   const report = { ...bound, stage, observedAt: fresh.observedAt, treeSha256 };
-  if (stage === 'prepare') return report;
+  if (!started) {
+    await plan.checkCell(fresh, { ...cell, activeProcesses: probe.activeProcesses });
+    if (stage === 'prepare') return report;
+  }
   requireCheck(prepared.treeSha256 === treeSha256, 'tree');
-  recheck();
-  const window = await native('first-start', context);
-  requireCheck(window?.owned === true && positive(window.pid) && positive(window.initialPid) &&
-    window.pid === window.windowPid && window.sessionId === lease.sessionId, 'window');
-  requireCheck(installer ? window.initialPid !== window.pid && window.chooserExit === 0 :
-    window.initialPid === window.pid && window.chooserExit === null, 'restart');
-  requireCheck(window.interactive === true, 'interaction');
-  requireCheck(window.selected === installer && window.stored === installer &&
-    window.fallback === false && window.dataMatches === true, 'location');
-  try {
-    await directory(dataRoot);
-    await directory(join(dataRoot, 'store'));
-    await inspectFile(join(dataRoot, database), (_, size) => requireCheck(size > 0, 'store'));
-  } catch { requireCheck(false, 'store'); }
-  recheck();
-  return { ...report, interactive: true };
+  let current = cell;
+  let previous;
+  if (started) {
+    previous = await closedState(cell, pair.identity);
+    const prior = reopened ?? started;
+    requireCheck(prior.stateSha256 === stateDigest(prior, input, previous), 'state');
+    if (stage === 'uninstall') {
+      // Pass only the hash that was part of the original preparation check.
+      // A later, independent hash must agree with it before native use.
+      requireCheck(digest(uninstallerSha256) &&
+        (await fingerprint(join(base, 'installed', 'Uninstall AI7.exe'))).sha256 === uninstallerSha256, 'tree');
+      context.uninstallerSha256 = uninstallerSha256;
+      const result = await invoke('uninstall');
+      requireCheck(result?.owned === true && result.exit === 0 && result.remaining === 0 &&
+        !(await readdir(base)).some((name) => name.toLowerCase() === 'installed'), 'uninstall');
+      await idle('verify-uninstall');
+      await checkRetainedCache(base, context);
+      try {
+        const after = await closedState(cell, pair.identity);
+        requireCheck(after.data === previous.data && after.marker === previous.marker, 'retention');
+      } catch { requireCheck(false, 'retention'); }
+      await plan.recheckOriginals(fresh);
+      return { ...report, retained: true };
+    }
+    if (stage === 'move') {
+      requireCheck((await invoke('move'))?.moved === true, 'move');
+      current = { ...cell, dataRoot: cell.movedDataRoot, entry: join(base, 'moved/AI7/app/AI7.exe') };
+      requireCheck((await checkPreparedTree(current, tree, registration, true)).treeSha256 === treeSha256, 'tree');
+      requireCheck(isDeepStrictEqual(await closedState(current, pair.identity), previous), 'move');
+      await plan.recheckOriginals(fresh);
+    }
+  }
+  checkWindow(await invoke(started ? 'reopen' : 'first-start'), context);
+  const state = await closedState(current, pair.identity);
+  await idle();
+  requireCheck(!previous || previous.marker === state.marker, 'continuity');
+  requireCheck((await checkPreparedTree(current, tree, registration, stage === 'move')).treeSha256 === treeSha256, 'tree');
+  await plan.recheckOriginals(fresh);
+  const closed = { ...report, interactive: true, closed: true, closedAt: new Date().toISOString() };
+  return { ...closed, stateSha256: stateDigest(closed, input, state),
+    ...(stage === 'move' && { moved: true }) };
 }
 
 function checked(report, stage) {
@@ -659,10 +857,12 @@ function checked(report, stage) {
 export async function runGuestStage(stage, id, input, runtime) {
   const { pair, guest, fresh, received, inspection, seed } = input;
   const action = actions.includes(stage);
-  requireCheck(action ? emptyCells.includes(id) : stage === 'receive' ? !id : stage === 'cell' && cellIds.includes(id), 'arguments');
+  requireCheck(action ? allowedAction(stage, id) : stage === 'receive' ? !id : stage === 'cell' && cellIds.includes(id), 'arguments');
   const keys = ['pair', 'guest', 'fresh'];
   if (id) keys.push('received', action ? 'lease' : 'inspection');
-  if (stage === 'first-start') keys.push('prepared');
+  if (action && stage !== 'prepare') keys.push('prepared');
+  if (['reopen', 'move', 'uninstall'].includes(stage)) keys.push('started');
+  if (['move', 'uninstall'].includes(stage)) keys.push('reopened');
   if (id?.endsWith('-0.7.9')) keys.push('seed');
   requireCheck(exactKeys(input, keys) && exactKeys(guest, ['excluded', 'controlSha', 'runnerSha256']) &&
     exactKeys(guest.excluded, ['checkout', 'editors', 'humanTests']), 'input');
@@ -711,7 +911,8 @@ function nativeGuest(action, context) {
     '-NoLogo', '-NoProfile', '-NonInteractive', '-File', join(import.meta.dirname, 'package-guest.ps1'),
   ], { env, windowsHide: true, timeout: 300_000, encoding: 'utf8', maxBuffer: 8192,
     input: JSON.stringify({ ...context, action, nodePid: process.pid }) });
-  const failure = ['lease', 'ownership', 'installation', 'location', 'window', 'restart', 'interaction', 'freshness', 'staged'];
+  const failure = ['lease', 'ownership', 'installation', 'location', 'window', 'restart', 'interaction', 'freshness', 'staged',
+    'unsaved', 'close', 'move', 'uninstall', 'installer-cache'];
   if (child.status !== 0) {
     const code = child.stdout?.trim();
     requireCheck(false, failure.includes(code) ? code : 'native');
@@ -725,7 +926,7 @@ async function main(args) {
   try {
     requireCheck((args.length === 1 && ['host-source', 'host-pair', 'receive'].includes(stage)) ||
       (args.length === 2 && ((stage === 'cell' && cellIds.includes(id)) ||
-        (actions.includes(stage) && emptyCells.includes(id)))), 'arguments');
+        allowedAction(stage, id))), 'arguments');
     let json = '';
     for await (const chunk of process.stdin.setEncoding('utf8')) json += chunk;
     const input = JSON.parse(json);

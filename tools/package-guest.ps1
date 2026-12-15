@@ -1,8 +1,9 @@
 ﻿# Guest-only fixed actions for package-preflight.mjs. No direct operator entry.
 # #1851 must hold the exclusive, offline test-account session through cleanup.
-# NSIS may register a per-user uninstall entry and a Start Menu shortcut. Before
-# another run, the supervisor must verify removal of this installation and its
-# registrations. Quarantine on failure. Never repair, unregister or kill here.
+# NSIS registers a per-user uninstall entry, a Start Menu shortcut and a
+# separate updater cache. The short-lived bridge cannot own that cache across
+# stages. Keep native installation blocked until the supervisor can do so.
+# Quarantine on failure. Never repair, unregister, force quit or take over.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -13,7 +14,8 @@ function Assert-GuestCondition([bool] $Condition, [string] $Reason) {
 }
 
 function Assert-GuestTime {
-    Assert-GuestCondition ([DateTime]::UtcNow -lt $deadline) 'freshness'
+    $now = [DateTime]::UtcNow
+    Assert-GuestCondition ($observed -le $now -and $now -lt $deadline -and ($deadline - $observed).TotalSeconds -le 300) 'freshness'
 }
 
 function Test-GuestRegistration([bool] $Expected) {
@@ -26,18 +28,32 @@ function Test-GuestRegistration([bool] $Expected) {
         if ($Expected -and $hive -eq 'HKCU:\Software') {
             $location = Get-ItemPropertyValue -LiteralPath $app -Name InstallLocation
             $command = Get-ItemPropertyValue -LiteralPath $record -Name UninstallString
+            $quiet = Get-ItemPropertyValue -LiteralPath $record -Name QuietUninstallString
+            $shortcut = Get-ItemPropertyValue -LiteralPath $app -Name ShortcutName
             $version = Get-ItemPropertyValue -LiteralPath $record -Name DisplayVersion
             Assert-GuestCondition ($location -eq $installed -and $version -ceq $request.version -and
-                $command -eq ('"' + $installed + '\Uninstall AI7.exe" /currentuser')) 'installation'
+                $command -eq ('"' + $installed + '\Uninstall AI7.exe" /currentuser') -and
+                $quiet -eq ($command + ' /S') -and $shortcut -ceq 'AI7' -and
+                !((Get-Item -LiteralPath $app).GetValueNames() -contains 'MenuDirectory')) 'installation'
         } else {
             Assert-GuestCondition (!(Test-Path -LiteralPath $app) -and !(Test-Path -LiteralPath $record)) 'installation'
         }
     }
-    if (!$Expected) {
-        foreach ($location in 'Programs', 'CommonPrograms', 'DesktopDirectory', 'CommonDesktopDirectory') {
-            $folder = [Environment]::GetFolderPath($location)
-            Assert-GuestCondition ($folder -and !(Test-Path -LiteralPath (Join-Path $folder 'AI7.lnk'))) 'installation'
+    foreach ($location in 'Programs', 'CommonPrograms', 'DesktopDirectory', 'CommonDesktopDirectory') {
+        $folder = [Environment]::GetFolderPath($location)
+        Assert-GuestCondition (![string]::IsNullOrEmpty($folder)) 'installation'
+        $link = Join-Path $folder 'AI7.lnk'
+        if ($Expected -and $location -eq 'Programs') {
+            $item = Get-Item -LiteralPath $link
+            Assert-GuestCondition (!$item.PSIsContainer -and !($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'installation'
+            $target = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+            Assert-GuestCondition ($target.TargetPath -eq (Join-Path $installed 'AI7.exe') -and !$target.Arguments) 'installation'
+            $script:registration = (Get-FileHash -Algorithm SHA256 -LiteralPath $link).Hash.ToLowerInvariant()
+        } else {
+            Assert-GuestCondition (!(Test-Path -LiteralPath $link)) 'installation'
         }
+    }
+    if (!$Expected) {
         foreach ($folder in $env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)}) {
             foreach ($name in 'AI7', 'ai7-harness', 'Programs\AI7', 'Programs\ai7-harness') {
                 Assert-GuestCondition (!(Test-Path -LiteralPath (Join-Path $folder $name))) 'installation'
@@ -46,11 +62,19 @@ function Test-GuestRegistration([bool] $Expected) {
     }
 }
 
-function Assert-GuestIdle {
+function Assert-GuestSupervisor {
+    Assert-GuestTime
+    $prior = $script:failure
+    $script:failure = 'lease'
     $runner = Get-Process -Id $lease.runnerPid
     $start = $runner.StartTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
     Assert-GuestCondition ($start -ceq $lease.runnerStartedAt -and $runner.SessionId -eq $lease.sessionId -and
-        $runner.ProcessName -in 'powershell','pwsh') 'lease'
+        $runner.ProcessName -in 'powershell','pwsh' -and !$runner.HasExited) 'lease'
+    $script:failure = $prior
+}
+
+function Assert-GuestIdle {
+    Assert-GuestSupervisor
     $names = @('AI7', 'Uninstall AI7', [IO.Path]::GetFileNameWithoutExtension($request.originals[0].name))
     $busy = @(Get-Process | Where-Object { $_.ProcessName -in $names })
     Assert-GuestCondition ($busy.Count -eq 0) 'ownership'
@@ -58,7 +82,7 @@ function Assert-GuestIdle {
         !(Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'ai7\production\shell'))) 'location'
     if ($installer) {
         $script:failure = 'installation'
-        Test-GuestRegistration ($request.stage -eq 'first-start')
+        Test-GuestRegistration ($request.stage -ne 'prepare' -and $request.action -ne 'verify-uninstall')
     }
     Assert-GuestTime
 }
@@ -100,11 +124,11 @@ function Invoke-GuestInstall {
     foreach ($key in 'TEMP','TMP','APPDATA','LOCALAPPDATA') {
         [IO.Directory]::Delete($info.EnvironmentVariables[$key], $false)
     }
-    return @{ exit = $child.ExitCode; registered = $true; owned = $true }
+    return @{ exit = $child.ExitCode; registered = $true; owned = $true; registrationSha256 = $script:registration }
 }
 
 function Assert-OwnedProcess([Diagnostics.Process] $Process) {
-    Assert-GuestTime
+    Assert-GuestSupervisor
     Assert-GuestCondition (!$Process.HasExited -and $Process.SessionId -eq $lease.sessionId -and
         $Process.Path -eq $entry -and [GuestWindow]::Owned($jobHandle, $Process.Handle)) 'window'
 }
@@ -156,7 +180,50 @@ function Invoke-OwnedControl($Window, $Control, [string] $Folder = '') {
     }
 }
 
-function Invoke-GuestFirstStart {
+function Assert-NoUnsavedWork($Window) {
+    $labels = $Window.FindAll([Windows.Automation.TreeScope]::Descendants,
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [Windows.Automation.ControlType]::Text))
+    foreach ($label in $labels) {
+        if (!$label.Current.IsOffscreen -and $label.Current.Name -match '未保存|还没有保存|窗口未关闭|unsaved') {
+            Assert-GuestCondition $false 'unsaved'
+        }
+    }
+}
+
+function Close-OwnedWindow($Window) {
+    $script:failure = 'close'
+    Assert-OwnedProcess $owner
+    $handle = $Window.Current.NativeWindowHandle
+    Assert-GuestCondition ($handle -ne 0 -and [GuestWindow]::WindowOwner($handle) -eq $owner.Id -and
+        $Window.Current.ProcessId -eq $owner.Id) 'window'
+    Assert-NoUnsavedWork $Window
+    $pattern = $Window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern)
+    $owner.Refresh()
+    $windows = @(Get-OwnedWindow $owner '')
+    Assert-GuestCondition ($windows.Count -eq 1 -and $windows[0].Current.NativeWindowHandle -eq $handle -and
+        $owner.MainWindowHandle -eq [IntPtr]$handle -and !$pattern.Current.IsModal) 'close'
+    Assert-OwnedProcess $owner
+    Assert-GuestCondition ([GuestWindow]::WindowOwner($handle) -eq $owner.Id) 'window'
+    # One normal close request to this UIA window only. Never answer a prompt,
+    # discard a document, send global keys or escalate after a timeout.
+    $pattern.Close()
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (!$owner.WaitForExit(200)) {
+        Assert-OwnedProcess $owner
+        Assert-GuestCondition ($timer.Elapsed.TotalSeconds -lt 30) 'close'
+        if ([GuestWindow]::WindowOwner($handle) -eq $owner.Id) { Assert-NoUnsavedWork $Window }
+    }
+    Assert-GuestCondition ($owner.ExitCode -eq 0) 'close'
+    while ([GuestWindow]::Remaining($jobHandle) -ne 0) {
+        Assert-GuestSupervisor
+        Assert-GuestCondition ($timer.Elapsed.TotalSeconds -lt 30) 'close'
+        Start-Sleep -Milliseconds 100
+    }
+    Assert-GuestIdle
+}
+
+function Invoke-GuestWindow {
     $script:failure = 'window'
     Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
     # A private job tracks the relaunch helper and its descendants. It has
@@ -168,6 +235,18 @@ public static class GuestWindow {
     [DllImport("kernel32.dll")] public static extern IntPtr CreateJobObject(IntPtr attributes, string name);
     [DllImport("kernel32.dll")] public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
     [DllImport("kernel32.dll")] static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool result);
+    [StructLayout(LayoutKind.Sequential)]
+    struct Accounting {
+        public long User, Kernel, PeriodUser, PeriodKernel;
+        public uint Faults, Total, Active, Terminated;
+    }
+    [DllImport("kernel32.dll")] static extern bool QueryInformationJobObject(IntPtr job, int kind, out Accounting info, int size, IntPtr length);
+    public static uint Remaining(IntPtr job) {
+        Accounting info;
+        if (!QueryInformationJobObject(job, 1, out info, Marshal.SizeOf(typeof(Accounting)), IntPtr.Zero))
+            throw new InvalidOperationException();
+        return info.Active;
+    }
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     public static bool Owned(IntPtr job, IntPtr process) {
         bool result;
@@ -179,11 +258,17 @@ public static class GuestWindow {
     }
 }
 '@
-    $entry = if ($installer) { Join-Path $installed 'AI7.exe' } else { Join-Path $base 'AI7\app\AI7.exe' }
-    $data = if ($installer) { Join-Path $base 'data' } else { Join-Path $base 'AI7\data' }
+    $first = $request.stage -ceq 'first-start'
+    $moved = $request.stage -ceq 'move'
+    $portable = if ($moved) { Join-Path $base 'moved\AI7' } else { Join-Path $base 'AI7' }
+    $entry = if ($installer) { Join-Path $installed 'AI7.exe' } else { Join-Path $portable 'app\AI7.exe' }
+    $data = if ($installer) { Join-Path $base 'data' } else { Join-Path $portable 'data' }
     $info = New-GuestStartInfo $entry
     foreach ($key in 'TEMP','TMP','APPDATA','LOCALAPPDATA') {
-        $null = New-Item -ItemType Directory -Path $info.EnvironmentVariables[$key]
+        $path = $info.EnvironmentVariables[$key]
+        if ($first) { $null = New-Item -ItemType Directory -Path $path }
+        $dir = Get-Item -LiteralPath $path
+        Assert-GuestCondition ($dir.PSIsContainer -and !($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'location'
     }
     $local = Join-Path $info.EnvironmentVariables['LOCALAPPDATA'] 'ai7'
     $choice = Join-Path $local 'startup-data-location.json'
@@ -200,11 +285,12 @@ public static class GuestWindow {
     Assert-GuestCondition ([GuestWindow]::AssignProcessToJobObject($jobHandle, $owner.Handle)) 'window'
     $initial = $owner.Id
     $chooserExit = $null
-    if ($installer) {
+    if ($installer -and $first) {
         $chooser = Wait-GuestElement { Get-OwnedWindow $owner '选择数据位置' } 'location'
         $choose = Wait-GuestElement { Find-GuestControl $chooser $name '选择文件夹…' $button } 'location'
         Invoke-OwnedControl $chooser $choose
-        $picker = Wait-GuestElement { Get-OwnedWindow $owner '选择产品数据位置' } 'location'
+        $picker = Wait-GuestElement { Get-OwnedWindow $owner '选择产品数据位置' |
+            Where-Object { $_.Current.ClassName -eq '#32770' } } 'location'
         $edit = Wait-GuestElement { Find-GuestControl $picker $type ([Windows.Automation.ControlType]::Edit) $null |
             Where-Object { $_.Current.AutomationId -in '1148','1152','1001' } } 'location'
         Invoke-OwnedControl $picker $edit $data
@@ -237,9 +323,15 @@ public static class GuestWindow {
     if (!$installer) {
         Assert-GuestCondition (!(Test-Path -LiteralPath $choice) -and !(Test-Path -LiteralPath (Join-Path $local 'production'))) 'location'
     }
-    return @{ owned = $true; interactive = $true; sessionId = $owner.SessionId; initialPid = $initial; pid = $owner.Id
+    $result = @{ owned = $true; interactive = $true; sessionId = $owner.SessionId; initialPid = $initial; pid = $owner.Id
         windowPid = [GuestWindow]::WindowOwner($window.Current.NativeWindowHandle); chooserExit = $chooserExit
-        selected = $installer; stored = $installer; dataMatches = ($shown.Current.Name -eq $data); fallback = $false }
+        selected = ($installer -and $first); stored = $installer; dataMatches = ($shown.Current.Name -eq $data); fallback = $false; moved = $moved }
+    Close-OwnedWindow $window
+    $result.closed = $true
+    $result.unsaved = $false
+    $result.exit = $owner.ExitCode
+    $result.remaining = [GuestWindow]::Remaining($jobHandle)
+    return $result
 }
 
 function Invoke-GuestAction {
@@ -254,12 +346,20 @@ function Invoke-GuestAction {
         $request.version -cmatch '^\d+\.\d+\.\d+(-rc\.\d+)?$' -and $root -match '^[A-Z]:\\(?:[^:]+\\)?ai7-l4-[a-z0-9_-]+$') 'lease'
     $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     Assert-GuestCondition (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 'lease'
-    if ($installer) { Assert-GuestCondition ($lease.installation.clean -and $lease.installation.uninstallGuard) 'lease' }
+    if ($installer) {
+        Assert-GuestCondition ($lease.installation.clean -and $lease.installation.uninstallGuard) 'lease'
+        # electron-builder 26.15.3 include/installer.nsh copies installer.exe
+        # to the LocalAppData Known Folder's ai7-harness-updater directory.
+        # Its uninstaller leaves that copy. Environment strings and a boolean
+        # cannot prove prior absence, exclusive ownership or atomic retention.
+        # No native install/uninstall until a persistent supervisor holds it.
+        Assert-GuestCondition $false 'installer-cache'
+    }
     Assert-GuestIdle
     if ($request.action -eq 'probe') {
         return @{ guestId = $lease.guestId; sessionId = $lease.sessionId; runnerPid = $lease.runnerPid
             runnerStartedAt = $lease.runnerStartedAt; activeProcesses = @(); redirected = $false
-            installed = ($installer -and $request.stage -eq 'first-start') }
+            installed = ($installer -and $request.stage -ne 'prepare') }
     }
     $script:failure = 'staged'
     foreach ($file in $request.originals) {
@@ -268,8 +368,27 @@ function Invoke-GuestAction {
         Assert-GuestCondition ($hash.Hash -eq $file.sha256) 'staged'
     }
     if ($request.action -ceq 'install') { return Invoke-GuestInstall }
-    Assert-GuestCondition ($request.action -ceq 'first-start' -and $request.stage -ceq 'first-start') 'lease'
-    return Invoke-GuestFirstStart
+    if ($request.action -ceq 'move') {
+        $script:failure = 'move'
+        Assert-GuestCondition (!$installer -and $request.stage -ceq 'move') 'move'
+        $source = Join-Path $base 'AI7'
+        $parent = Join-Path $base 'moved'
+        foreach ($path in $root, $base, $source) {
+            $dir = Get-Item -LiteralPath $path
+            Assert-GuestCondition ($dir.PSIsContainer -and $dir.FullName -eq $path -and
+                !($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'move'
+        }
+        Assert-GuestCondition (!(Test-Path -LiteralPath $parent)) 'move'
+        Assert-GuestIdle
+        $created = New-Item -ItemType Directory -Path $parent
+        Assert-GuestCondition ($created.FullName -eq $parent -and !($created.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'move'
+        Assert-GuestSupervisor
+        [IO.Directory]::Move($source, (Join-Path $parent 'AI7'))
+        return @{ moved = $true }
+    }
+    Assert-GuestCondition (($request.action -ceq 'first-start' -and $request.stage -ceq 'first-start') -or
+        ($request.action -ceq 'reopen' -and $request.stage -cin 'reopen','move')) 'lease'
+    return Invoke-GuestWindow
 }
 
 try {
@@ -278,6 +397,7 @@ try {
     if ($lease.runnerStartedAt -is [datetime]) {
         $lease.runnerStartedAt = $lease.runnerStartedAt.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
     }
+    $observed = ([DateTimeOffset]$request.observedAt).UtcDateTime
     $deadline = ([DateTimeOffset]$request.validUntil).UtcDateTime
     $root = (Get-Location).Path
     $installer = $lease.cellId -ceq 'installer-empty'

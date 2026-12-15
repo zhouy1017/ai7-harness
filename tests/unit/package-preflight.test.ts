@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { link, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { unzipSync, zipSync } from 'fflate';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fixedArchiveTime } from '../../src/shared/archive-time.js';
@@ -162,6 +163,16 @@ async function transferFixture() {
   return { root, host, entries, guest, observe, pair, fresh: observe('receive', 40) };
 }
 
+function initializeStore(path: string, uuid = 'c2d80f54-9d11-43bf-a921-c752a47e392e') {
+  const db = new DatabaseSync(path);
+  try {
+    db.exec('PRAGMA user_version=120; CREATE TABLE store_versions(record_id, ordinal, software_version, data_version, schema_revision, canonical_json, sha256)');
+    const record = JSON.stringify({ schema: 'ai7.store-version/1', recordId: uuid, ordinal: 1,
+      softwareVersion: identity.softwareVersion, dataVersion: identity.dataVersion, schemaRevision: 120 });
+    db.prepare('INSERT INTO store_versions VALUES (?, 1, ?, ?, 120, ?, ?)').run(uuid, identity.softwareVersion, identity.dataVersion, record, sha256(record));
+  } finally { db.close(); }
+}
+
 async function actionFixture(id: 'portable-empty' | 'installer-empty') {
   const { root, pair, guest, fresh, observe } = await transferFixture();
   const received = run(root, ['receive'], { pair, guest, fresh });
@@ -172,14 +183,33 @@ async function actionFixture(id: 'portable-empty' | 'installer-empty') {
   const input = { pair, guest, received, lease, fresh: observe('prepare-' + id, 30) };
   const start = observe('first-start-' + id, 20);
   const base = join(root, id);
+  const installer = id === 'installer-empty';
+  const data = join(base, installer ? 'data' : 'AI7/data');
+  const profile = join(base, 'profile');
+  // Model the supervisor's exclusive, newly acquired cache in the toy root only.
+  const cache = join(dirname(root), 'toy-cache');
+  if (installer) await mkdir(cache);
+  const stat = installer ? await lstat(cache, { bigint: true }) : null;
+  const registration = sha256('owned shortcut and registration');
   const probe = { guestId: lease.guestId, sessionId: lease.sessionId, runnerPid: lease.runnerPid,
+    cacheIsolated: true, registrationSha256: null as string | null,
+    cacheEntries: [] as { name: string; size: number; sha256: string }[], cacheFileId: null as string | null,
+    cacheId: stat && sha256(JSON.stringify([stat.dev, stat.ino, stat.birthtimeNs].map(String))), cacheVacated: false,
     runnerStartedAt: lease.runnerStartedAt, activeProcesses: [], redirected: false, installed: false };
   const window = { initialPid: id === 'installer-empty' ? 599 : 600, pid: 600, windowPid: 600, sessionId: 3,
     owned: true, interactive: true, selected: id === 'installer-empty', stored: id === 'installer-empty',
-    chooserExit: id === 'installer-empty' ? 0 : null, dataMatches: true, fallback: false };
+    chooserExit: id === 'installer-empty' ? 0 : null, dataMatches: true, fallback: false,
+    closed: true, unsaved: false, exit: 0, remaining: 0, moved: false };
+  const faults = { replaceStore: false, retainProgram: false, retainRegistration: false, damageData: false,
+    extraCache: false, oldCache: false, replaceCache: false };
   const native = vi.fn(async (action: string): Promise<unknown> => {
-    if (action === 'probe') return probe;
+    if (action === 'probe' || action === 'verify-uninstall') return { ...probe };
     if (action === 'install') {
+      const bytes = Buffer.from('synthetic installer');
+      await writeFile(join(cache, 'installer.exe'), bytes, { flag: 'wx' });
+      const file = await lstat(join(cache, 'installer.exe'), { bigint: true });
+      probe.cacheFileId = sha256(JSON.stringify([file.dev, file.ino, file.birthtimeNs].map(String)));
+      probe.cacheEntries = [{ name: 'installer.exe', size: bytes.length, sha256: sha256(bytes) }];
       const folder = join(base, 'installed');
       for (const [name, bytes] of Object.entries(contents)) {
         if (!name.startsWith('AI7/app/')) continue;
@@ -189,20 +219,62 @@ async function actionFixture(id: 'portable-empty' | 'installer-empty') {
       }
       await writeFile(join(folder, 'Uninstall AI7.exe'), 'synthetic uninstaller');
       probe.installed = true;
-      return { exit: 0, registered: true, owned: true };
+      probe.registrationSha256 = registration;
+      return { exit: 0, registered: true, owned: true, registrationSha256: registration };
     }
     if (action === 'first-start') {
-      const data = join(base, id === 'installer-empty' ? 'data' : 'AI7/data');
+      for (const folder of ['TEMP', 'TMP', 'APPDATA', 'LOCALAPPDATA']) await mkdir(join(profile, folder));
+      if (installer) {
+        await mkdir(join(profile, 'LOCALAPPDATA/ai7'));
+        await writeFile(join(profile, 'LOCALAPPDATA/ai7/startup-data-location.json'), JSON.stringify({ version: 1, dataRoot: data }));
+      }
       await mkdir(join(data, 'store'));
-      await writeFile(join(data, database), 'synthetic initialized store');
+      initializeStore(join(data, database));
       return window;
+    }
+    if (action === 'move') {
+      await mkdir(join(base, 'moved'));
+      await rename(join(base, 'AI7'), join(base, 'moved/AI7'));
+      return { moved: true };
+    }
+    if (action === 'reopen') {
+      const moved = (await readdir(base)).includes('moved');
+      if (faults.replaceStore) {
+        const path = join(moved ? join(base, 'moved/AI7/data') : data, database);
+        const db = new DatabaseSync(path);
+        db.exec('DROP TABLE store_versions');
+        db.close();
+        initializeStore(path, 'c2d80f54-9d11-43bf-a921-c752a47e392f');
+      }
+      return { ...window, initialPid: window.pid, chooserExit: null, selected: false, moved };
+    }
+    if (action === 'uninstall') {
+      const retained = join(base, 'installer-cache');
+      await rename(cache, retained);
+      probe.cacheVacated = !faults.oldCache;
+      if (faults.extraCache) await writeFile(join(retained, 'foreign'), 'unowned');
+      if (faults.replaceCache) {
+        await rename(join(retained, 'installer.exe'), join(dirname(root), 'previous-toy'));
+        await writeFile(join(retained, 'installer.exe'), 'synthetic installer');
+      }
+      if (!faults.retainProgram) await rename(join(base, 'installed'), join(dirname(root), 'removed-toy'));
+      if (!faults.retainRegistration) { probe.installed = false; probe.registrationSha256 = null; }
+      if (faults.damageData) await unlink(join(data, database));
+      return { exit: 0, owned: true, remaining: 0 };
     }
     throw new Error('unexpected action');
   });
   const prepare = (change = {}) => runGuestStage('prepare', id, { ...input, ...change }, { root, native });
   const launch = (prepared: unknown, change = {}) =>
     runGuestStage('first-start', id, { ...input, prepared, fresh: start, ...change }, { root, native });
-  return { base, root, id, native, probe, input, prepare, launch, window };
+  // The next independent observation must be strictly later than the close,
+  // even if both calls would otherwise land on the same clock tick.
+  const next = async (stage: string, history: object, change = {}) => {
+    const tick = Date.now();
+    while (Date.now() === tick) await new Promise((resolve) => setTimeout(resolve, 1));
+    return runGuestStage(stage, id, { ...input, ...history, fresh: observe(stage + '-' + id, 0), ...change }, { root, native });
+  };
+  return { base, root, id, native, probe, input, prepare, launch, window, next, faults, data, profile };
 }
 
 describe('L4 original pair preflight', () => {
@@ -265,9 +337,19 @@ describe('L4 original pair preflight', () => {
     await expect(launch(ready)).rejects.toThrow(/tree/);
     await writeFile(marker, 'notices');
     expect(native.mock.calls.some(([action]) => action === 'first-start')).toBe(false);
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      const expired = Date.now() + 301_000;
+      native.mockResolvedValueOnce(probe).mockImplementationOnce(async () => {
+        clock.mockReturnValue(expired);
+        return window;
+      });
+      await expect(launch(ready)).rejects.toThrow(/freshness/);
+    } finally { clock.mockRestore(); }
     for (const [patch, reason] of [
       [{ exit: 0, owned: false }, /window/], [{ windowPid: 700 }, /window/], [{ sessionId: 7 }, /window/],
       [{ interactive: false }, /interaction/], [{ fallback: true }, /location/], [{ dataMatches: false }, /location/],
+      [{ closed: false }, /close/], [{ unsaved: true }, /unsaved/], [{ exit: 1 }, /close/], [{ remaining: 1 }, /close/],
       [{}, /store/],
       [id === 'installer-empty' ? { initialPid: 600 } : { initialPid: 601 }, /restart/],
       [id === 'installer-empty' ? { selected: false } : { stored: true }, /location/],
@@ -276,9 +358,111 @@ describe('L4 original pair preflight', () => {
       await expect(launch(ready)).rejects.toThrow(reason);
     }
     const result = await launch(ready);
-    expect(result).toMatchObject({ stage: 'first-start', id, interactive: true, completed: [], scope: 'rehearsal' });
+    expect(result).toMatchObject({ stage: 'first-start', id, interactive: true, closed: true,
+      stateSha256: expect.stringMatching(/^[a-f0-9]{64}$/), completed: [], scope: 'rehearsal' });
     expect(JSON.stringify(result)).not.toMatch(/runnerPid|windowPid|sessionId|testbed|[\\/]/);
   });
+  it.each(['installer-empty', 'portable-empty'] as const)('reopens only the same closed %s and verifies its final disposition', async (id) => {
+    const { base, data, profile, input, native, prepare, launch, next, probe, root } = await actionFixture(id);
+    const prepared = await prepare();
+    const started = await launch(prepared);
+    const history = { prepared, started };
+    const installer = id === 'installer-empty';
+    const final = installer ? 'uninstall' : 'move';
+    const wrong = installer ? 'move' : 'uninstall';
+    expect(run(root, [wrong, id], {}, 2).reason).toBe('arguments');
+    await expect(next('reopen', history, { lease: { ...input.lease, runId: '9030303a-a13e-4af0-9900-00404d71ed38' } })).rejects.toThrow(/binding/);
+    for (const patch of [{ closed: false }, { completed: [id] }, { rootId: sha256('another') }, { id: 'wrong' }]) {
+      await expect(next('reopen', { prepared, started: { ...started, ...patch } })).rejects.toThrow(/binding/);
+    }
+    await expect(next('reopen', history, { fresh: { ...input.fresh, purpose: 'reopen-' + id } })).rejects.toThrow(/freshness/);
+    await expect(next('reopen', history, { fresh: input.fresh })).rejects.toThrow(/binding/);
+    const local = join(profile, 'LOCALAPPDATA/ai7');
+    const invalid = join(local, installer ? 'startup-data-location.json' : 'production');
+    if (installer) await writeFile(invalid, JSON.stringify({ version: 1, dataRoot: base }));
+    else await mkdir(invalid, { recursive: true });
+    await expect(next('reopen', history)).rejects.toThrow(/location|state/);
+    if (installer) await writeFile(invalid, JSON.stringify({ version: 1, dataRoot: data }));
+    else await rm(local, { recursive: true });
+    expect(native.mock.calls.some(([action]) => action === 'reopen')).toBe(false);
+    const reopened = await next('reopen', history);
+    expect(reopened).toMatchObject({ stage: 'reopen', closed: true, interactive: true, completed: [] });
+    const reports = { ...history, reopened };
+    await expect(next(final, { ...reports, reopened: started })).rejects.toThrow(/binding/);
+    await expect(next(final, { ...reports, reopened: { ...reopened, stateSha256: sha256('borrowed') } })).rejects.toThrow(/state/);
+    await expect(next(final, reports, { path: 'forbidden' })).rejects.toThrow(/input/);
+    const foreign = join(data, 'foreign');
+    await link(join(data, database), foreign);
+    await expect(next(final, reports)).rejects.toThrow(/store|state/);
+    await unlink(foreign);
+    await writeFile(foreign, 'unknown');
+    await expect(next(final, reports)).rejects.toThrow(/state/);
+    await unlink(foreign);
+    if (installer) {
+      const registered = probe.registrationSha256;
+      native.mockResolvedValueOnce({ ...probe, cacheEntries: [{ ...probe.cacheEntries[0], sha256: sha256('swapped') }] });
+      await expect(next(final, reports)).rejects.toThrow(/installer-cache/);
+      native.mockResolvedValueOnce({ ...probe, cacheId: sha256('replacement directory') });
+      await expect(next(final, reports)).rejects.toThrow(/tree/);
+      probe.registrationSha256 = sha256('different shortcut');
+      await expect(next(final, reports)).rejects.toThrow(/tree|installation/);
+      probe.registrationSha256 = registered;
+      const uninstaller = join(base, 'installed/Uninstall AI7.exe');
+      await writeFile(uninstaller, 'swapped');
+      await expect(next(final, reports)).rejects.toThrow(/tree/);
+      await writeFile(uninstaller, 'synthetic uninstaller');
+    } else {
+      await mkdir(join(base, 'moved'));
+      await expect(next(final, reports)).rejects.toThrow(/tree/);
+      await rm(join(base, 'moved'), { recursive: true });
+    }
+    native.mockResolvedValueOnce({ ...probe, activeProcesses: [800] });
+    await expect(next(final, reports)).rejects.toThrow(/ownership/);
+    expect(native.mock.calls.some(([action]) => action === final)).toBe(false);
+    if (!installer) {
+      // A success reply without a physical move cannot advance to another launch.
+      native.mockResolvedValueOnce(probe).mockResolvedValueOnce({ moved: true });
+      await expect(next(final, reports)).rejects.toThrow(/tree/);
+      expect(native.mock.calls.filter(([action]) => action === 'reopen')).toHaveLength(1);
+    }
+    const result = await next(final, reports);
+    expect(result).toMatchObject({ stage: final, completed: [], ...(installer ? { retained: true } : { moved: true, closed: true }) });
+    expect(JSON.stringify(result)).not.toMatch(/runnerPid|windowPid|sessionId|testbed|[\\/]|c2d80f54/);
+    expect(native.mock.calls.filter(([action]) => action === 'reopen')).toHaveLength(installer ? 1 : 2);
+    expect(await readdir(base)).not.toContain(installer ? 'installed' : 'AI7');
+    await expect(next(final, reports)).rejects.toThrow(/tree|installation/);
+  }, 30_000);
+
+  it('blocks an unisolated installer cache before invoking setup', async () => {
+    const { prepare, native, probe } = await actionFixture('installer-empty');
+    native.mockResolvedValueOnce({ ...probe, cacheEntries: [{ name: 'installer.exe' }] });
+    await expect(prepare()).rejects.toThrow(/installer-cache/);
+    probe.cacheIsolated = false;
+    await expect(prepare()).rejects.toThrow(/installer-cache/);
+    expect(native.mock.calls.map(([action]) => action)).toEqual(['probe', 'probe']);
+    probe.cacheIsolated = true;
+    await expect(prepare()).resolves.toMatchObject({ stage: 'prepare', completed: [] });
+  });
+
+  it.each(['retainProgram', 'retainRegistration', 'damageData', 'extraCache', 'oldCache', 'replaceCache'] as const)('refuses a zero-exit uninstaller with %s', async (fault) => {
+    const { prepare, launch, next, faults } = await actionFixture('installer-empty');
+    const prepared = await prepare();
+    const started = await launch(prepared);
+    const reopened = await next('reopen', { prepared, started });
+    faults[fault] = true;
+    const reason = fault === 'damageData' ? /retention/ : fault.endsWith('Cache') ? /installer-cache/ : /uninstall/;
+    await expect(next('uninstall', { prepared, started, reopened })).rejects.toThrow(reason);
+  });
+
+  it('detects a silently recreated store on opening the moved portable even at the same version', async () => {
+    const { prepare, launch, next, faults } = await actionFixture('portable-empty');
+    const prepared = await prepare();
+    const started = await launch(prepared);
+    const reopened = await next('reopen', { prepared, started });
+    faults.replaceStore = true;
+    await expect(next('move', { prepared, started, reopened })).rejects.toThrow(/continuity/);
+  });
+
   it('checks fresh host observations on both sides of download without relaying jobs or paths', async () => {
     const fixture = await guestFixture();
     const { root, archive, pin } = fixture;
