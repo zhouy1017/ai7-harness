@@ -113,13 +113,16 @@ it('rests the pointer on a target the page moves before the press, follows it, a
 
 const { pressReviewControl, launchReviewFromSheet } = await import(pathToFileURL(resolve('e2e/launch-review-sheet.mjs')).href);
 const controller = await import(pathToFileURL(resolve('e2e/controller.mjs')).href);
-it.each([false, true])('J-07 checks the writing search field below a sheet overlay before pressing (permanent=%s)', async permanent => {
+it.each(['clears', 'fixed', 'late', 'late-fixed'] as const)('J-07 waits for the writing field through a %s obstruction', async mode => {
+  const permanent = mode.endsWith('fixed');
   const source = readFileSync(new URL('../../e2e/run-j07.mjs', import.meta.url), 'utf8');
   const call = source.split('\n').find(line => line.includes("'writing-retrieval-field'") && line.includes('await '));
   expect(call).toBeDefined();
-  const run = Function('renderer', 'waitFor', 'similar', 'pressReviewControl', `return (async () => { ${call} })()`);
+  const helper = source.match(/async function pressWritingSearch\([\s\S]+?^\}/mu)?.[0] ?? '';
+  const run = Function('renderer', 'similar', 'pointerClick', 'journeyCheckFailure',
+    helper + '\n' + `return (async () => { ${call} })()`);
   // Inside the scroll box but covered near its lower edge. Only a real wheel moves the field.
-  let y = 505, time = 0;
+  let y = 505, time = 0, shifted = false;
   const events: string[] = [];
   const body = { clientWidth: 740, clientHeight: 440, clientLeft: 0, clientTop: 0, scrollHeight: 1200,
     getBoundingClientRect: () => ({ left: 132, top: 120 }) };
@@ -130,30 +133,39 @@ it.each([false, true])('J-07 checks the writing search field below a sheet overl
   }
   const field = new Field();
   const document = { querySelector: (s: string) => s === '.similar textarea' ? field : null,
-    elementFromPoint: (x: number, at: number) => !permanent && y <= 460 && x === 550 && at === y ? field : {} };
+    elementFromPoint: (x: number, at: number) => {
+      if (x === 138 && at === 340) return body;
+      return (!permanent || (mode === 'late-fixed' && !shifted)) && y <= 460 && x === 550 && at === y ? field : {};
+    } };
   const renderer = {
-    evaluate: (expression: string) => Function('document', 'innerWidth', 'innerHeight', 'requestAnimationFrame',
-      `return (${expression})`)(document, 1008, 681, queueMicrotask),
+    evaluate: (expression: string) => {
+      // A delayed scroll reaches the compositor while the first stability check is waiting.
+      if (mode.startsWith('late') && !shifted && y === 340) {
+        y = 505;
+        shifted = true;
+      }
+      return Function('document', 'innerWidth', 'innerHeight', 'requestAnimationFrame',
+        `return (${expression})`)(document, 1008, 681, queueMicrotask);
+    },
     send: async (_: string, input: { type: string; deltaY: number; x: number; y: number }) => {
       events.push(input.type);
       if (input.type === 'mouseWheel') { expect(input.y).toBe(340); y -= input.deltaY; }
       if (input.type === 'mousePressed') expect(document.elementFromPoint(input.x, input.y)).toBe(field);
     },
   };
-  const wait = async (_: unknown, expression: string, label: string) => {
-    if (!await renderer.evaluate(expression)) throw new Error(label);
-  };
   const clock = vi.spyOn(Date, 'now').mockImplementation(() => time += 500);
   try {
-    const press = run(renderer, wait, '.similar', pressReviewControl);
+    const press = run(renderer, '.similar', pointerClick, (_: string, label: string) => new Error(label));
     if (permanent) {
-      await expect(press).rejects.toThrow('writing-retrieval-field-reachable');
+      await expect(press).rejects.toThrow('writing-retrieval-field-pointer-target');
       expect(events).not.toContain('mousePressed');
     } else {
       await press;
       expect(events[0]).toBe('mouseWheel');
       expect(events).toContain('mouseMoved');
-      expect(events.filter(type => type !== 'mouseMoved')).toEqual(['mouseWheel', 'mousePressed', 'mouseReleased']);
+      expect(events.filter(type => type !== 'mouseMoved')).toEqual([
+        'mouseWheel', ...(mode === 'late' ? ['mouseWheel'] : []), 'mousePressed', 'mouseReleased',
+      ]);
     }
   } finally { clock.mockRestore(); }
 });

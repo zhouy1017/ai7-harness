@@ -1,10 +1,11 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
+import { channel } from 'node:diagnostics_channel';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { journeyClose, type JourneyCloseStep } from '../../src/main/service-client.js';
 
 // Issue #518: the readiness trace a Journey prints when it waits past its budget, read from Playwright's `browser` debug
@@ -419,14 +420,49 @@ describe('the readiness trace (Issue #518)', () => {
     expect(trace.cpuShares(idle, [...idle, { pid: 99, ppid: 10, cpuSeconds: 0.6, path: 'powershell.exe' }], 10, 5_000, 4).product).toBeCloseTo(0.12);
   });
 
-  it('names the listing process, which is in its own listing as a child of this one (review P2-1)', async () => {
-    const listing = await trace.listHostProcessesWithListing();
-    expect(listing).not.toBeNull();
-    expect(typeof listing!.listingPid).toBe('number');
-    const own = listing!.rows.find((row) => row.pid === listing!.listingPid);
-    expect(own).toBeDefined();
-    expect(own!.ppid).toBe(process.pid);
-  }, 30_000);
+  describe('real process samples', () => {
+    // Keep timeout / launch failure distinct from an unreadable parent.
+    let listing: Awaited<ReturnType<typeof trace.listHostProcessesWithListing>>;
+    const probe = { started: false, killed: false, modern: false };
+    beforeAll(async () => {
+      const observe = (value: unknown) => {
+        const child = (value as { process: ChildProcess }).process;
+        child.once('spawn', () => {
+          probe.started = true;
+          probe.modern = basename(child.spawnfile).toLowerCase() === 'pwsh.exe';
+        });
+        child.once('close', () => { probe.killed = child.killed; });
+      };
+      const launches = channel('child_process');
+      launches.subscribe(observe);
+      try { listing = await trace.listHostProcessesWithListing(); }
+      finally { launches.unsubscribe(observe); }
+    }, 30_000);
+
+    it('uses the installed system PowerShell 7 for native parent information on Windows', () => {
+      expect(probe.started).toBe(true);
+      if (process.platform !== 'win32') return;
+      const root = process.env.SystemRoot ?? process.env.WINDIR!;
+      const programFiles = process.env.ProgramFiles ?? resolve(root, '..', 'Program Files');
+      const shell = join(programFiles, 'PowerShell', '7', 'pwsh.exe');
+      expect(probe.modern).toBe(lstatSync(shell, { throwIfNoEntry: false })?.isFile() === true);
+    });
+
+    it('finishes within the sampler limits', () => {
+      expect(probe.killed).toBe(false);
+    });
+
+    it('can start the system sampler and obtain its listing', () => {
+      expect(listing).not.toBeNull();
+      expect(typeof listing!.listingPid).toBe('number');
+    });
+
+    it('names the listing process, which is in its own listing as a child of this one (review P2-1)', () => {
+      const own = listing!.rows.find((row) => row.pid === listing!.listingPid);
+      expect(own).toBeDefined();
+      expect(own!.ppid).toBe(process.pid);
+    });
+  });
 
   it('measures a real busy process below this one (#621)', async () => {
     const child = spawn(process.execPath, ['-e', 'const end = Date.now() + 20_000; while (Date.now() < end);'], { stdio: 'ignore' });

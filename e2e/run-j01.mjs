@@ -1305,7 +1305,7 @@ async function rewindEditorPages(renderer, scenario) {
   }
 }
 
-async function collectEditorBlockIdentities(renderer, scenario, openEditor = true) {
+async function prepareEditorScan(renderer, scenario, openEditor) {
   if (openEditor) {
     await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), `${scenario}-open-editor`);
     await waitFor(renderer, `document.querySelector('[data-screen="editor"] [data-testid="manuscript-editor"]')`, `${scenario}-editor`);
@@ -1313,6 +1313,10 @@ async function collectEditorBlockIdentities(renderer, scenario, openEditor = tru
     await waitFor(renderer, `document.querySelector('[data-screen="editor"] [data-testid="manuscript-editor"]')`, `${scenario}-editor-already-open`);
   }
   await rewindEditorPages(renderer, scenario);
+}
+
+async function collectEditorBlockIdentities(renderer, scenario, openEditor = true) {
+  await prepareEditorScan(renderer, scenario, openEditor);
   const identities = {};
   for (;;) {
     const page = await renderer.evaluate(`Array.from(document.querySelectorAll('[data-testid="manuscript-editor"] [data-block-id]'), (block) => { const copy = block.cloneNode(true); for (const marker of copy.querySelectorAll('[data-note-reference]')) marker.remove(); return { id: block.dataset.blockId, text: copy.textContent }; })`);
@@ -1331,10 +1335,8 @@ async function collectEditorBlockIdentities(renderer, scenario, openEditor = tru
   return identities;
 }
 
-async function collectEditorBlockIdentitySequence(renderer, scenario) {
-  await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), `${scenario}-open-editor`);
-  await waitFor(renderer, `document.querySelector('[data-screen="editor"] [data-testid="manuscript-editor"]')`, `${scenario}-editor`);
-  await rewindEditorPages(renderer, scenario);
+async function collectEditorBlockIdentitySequence(renderer, scenario, openEditor = true) {
+  await prepareEditorScan(renderer, scenario, openEditor);
   const identities = [];
   for (;;) {
     const page = await renderer.evaluate(`Array.from(document.querySelectorAll('[data-testid="manuscript-editor"] [data-block-id]'), (block) => { const copy = block.cloneNode(true); for (const marker of copy.querySelectorAll('[data-note-reference]')) marker.remove(); return { id: block.dataset.blockId, text: copy.textContent }; })`);
@@ -1977,7 +1979,9 @@ async function runNativeWordImport(renderer, scenario, restart, recoverCommitted
     renderer = await recoverCommitted();
   }
   await waitFor(renderer, `${IMPORT_LANDING} && document.documentElement.dataset.ai7ImportCompletionAcknowledged === 'true'`, 'word-committed');
-  const selectedReading = await collectEditorBlockIdentitySequence(renderer, 'word-selected-reading');
+  // IMPORT_LANDING already checked the manuscript and its first block. A
+  // second open could replace the editor while its first page is advancing.
+  const selectedReading = await collectEditorBlockIdentitySequence(renderer, 'word-selected-reading', false);
   requireJourney(JSON.stringify(selectedReading.map(block => block.text)) === JSON.stringify(expectedTexts),
     'word-selected-baseline-exact', { expectedTexts, selectedReading });
   if (notes) await assertRenderer(renderer, `(() => { const reference = document.querySelector('[aria-label="跳转到脚注 1"]'); const note = document.querySelector('.manuscript-note [data-block-id]'); return reference && note && reference.dataset.noteReference === note.dataset.blockId && document.querySelector('.manuscript-note-label')?.textContent.includes('脚注 1'); })()`, 'word-selected-note-source-link');
