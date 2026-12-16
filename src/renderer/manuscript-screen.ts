@@ -74,7 +74,7 @@ import type { RendererApi } from '../shared/protocol.js';
 import type { CommandDispatcher } from './commands.js';
 import { createDispatchChooser, rememberedDispatchChoice } from './components/dispatch-chooser.js';
 import { workbenchCommands } from './workbench/adapters.js';
-import type { MountWorkbenchPart } from './workbench/contract.js';
+import type { MountWorkbenchPart, WorkbenchHost } from './workbench/contract.js';
 import { localMemory } from './workbench/memory.js';
 import { mountWorkbench, type WorkbenchSurface } from './workbench/mount.js';
 import type { DeliveryKey, DeliveryScope } from '../shared/protocol/delivery-drafts.js';
@@ -161,9 +161,11 @@ interface ManuscriptScreenOptions {
 export interface ManuscriptWorkbenchOptions {
   /** `workbenchCommands(api, bookId)` unless given. */
   readonly commands?: ReturnType<typeof workbenchCommands>;
+  readonly returned?: WorkbenchHost['returned'];
   /** 整理交付 (#1881). It stands until the Book, revision or review changes, and is destroyed only once its words are written. */
   mountDelivery?(root: HTMLElement, scope: DeliveryScope, resume?: Pick<DeliveryKey, 'view' | 'audience'>): {
-    flush(): Promise<boolean>; place?(): Pick<DeliveryKey, 'view' | 'audience'> | undefined; destroy(): void;
+    onDelivered?(listener: () => void): void;
+    flush(): Promise<boolean>; refresh?(): Promise<boolean>; place?(): Pick<DeliveryKey, 'view' | 'audience'> | undefined; destroy(): void;
   };
   /** 轻改 (#1885): opened by the editor under the judgements, with this manuscript's editor seat. */
   mountLightEdit?(scope: WorkbenchEditorSeat['scope'] & { readonly reviewRunId: string; readonly revisionId: string }, editor: WorkbenchEditorSeat): {
@@ -950,6 +952,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
         openRun: (reviewRunId) => taskDrawer.open({ bookId: initialWindow.bookId, kind: 'review-run', ref: reviewRunId }, () => tasksEntry, undefined, { view: 'run' }),
         openSettings: () => document.querySelector<HTMLElement>('#app-sidebar [data-nav-settings]')?.click(),
         reimport: () => void startNewVersionImport(initialWindow.bookId),
+        returned: options.workbench?.returned,
         started: (reviewRunId) => { followReviewMarks(initialWindow.bookId, reviewRunId); void readTaskBadge(); },
         setStatus, errorMessage: rendererErrorMessage, errorCode: rendererErrorCode,
         ...workbenchParts(),
@@ -2571,7 +2574,8 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
     return {
       ...(given?.mountDelivery === undefined ? {} : { mountDelivery: (root, scope, resume) => {
         const held = given.mountDelivery!(root, { ...scope }, resume === null ? undefined : resume as Pick<DeliveryKey, 'view' | 'audience'>);
-        return { flush: () => held.flush(), destroy: () => held.destroy(), place: () => { const place = held.place?.(); return place === undefined ? undefined : { view: place.view, audience: place.audience }; } };
+        held.onDelivered?.(() => void workbench?.store.readReturns());
+        return { flush: () => held.flush(), refresh: () => void held.refresh?.(), destroy: () => held.destroy(), place: () => { const place = held.place?.(); return place === undefined ? undefined : { view: place.view, audience: place.audience }; } };
       } }),
       ...(given?.mountLightEdit === undefined ? {} : { mountLightEdit: (root, { runId, revisionId }) => {
         // Its preview reads the whole revision's mechanical items, so it is made when the editor asks for it.

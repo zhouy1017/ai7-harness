@@ -32,9 +32,15 @@ interface Point {
   paragraphs: DeliveryParagraph[];
 }
 
+/** Which item of which earlier review a point came from (Issue #1909). It stays with the member and is never shown or sent. */
+export interface DraftOrigin { runId: string; id: string; claimed: boolean }
+
 interface Member extends Point {
   excerptDigest: string | null;
+  /** The latest round first. Absent until an earlier outline is taken over. */
+  origins?: DraftOrigin[];
 }
+export type DraftMember = Member;
 
 interface Group extends Point {
   memberIds: string[];
@@ -122,14 +128,20 @@ export function projectPoints(content: DraftContent, items: DeliveryCandidate[])
 type Refresh = Extract<DeliveryChange, { kind: 'refresh' }>;
 
 /** Calculate on a private copy. Inspection never commits a proposal or consumes a hand edit. */
-export function compareDraft(content: DraftContent, items: DeliveryCandidate[], choices?: Refresh['choices']) {
+export function compareDraft(content: DraftContent, items: DeliveryCandidate[], choices?: Refresh['choices'], locked: ReadonlySet<string> = new Set()) {
   const next = structuredClone(content);
   const byId = new Map(items.map(item => [item.id, item]));
   const comparison: DeliveryDraft['comparison'] = [];
   const decisions = new Map(choices?.map(choice => [JSON.stringify([choice.id, choice.field]), choice.use]));
-  function compare(point: Point, proposed: DeliveryParagraph[], location: string) {
+  function compare(point: Point, proposed: DeliveryParagraph[], location: string, held: boolean) {
     point.paragraphs.forEach((p, index) => {
       const proposal = proposed[index]!.generated;
+      // Agreed words stand as they are; the new suggestion is only kept beside them.
+      if (held && p.handEdit === null && proposal !== p.generated) {
+        p.handEdit = p.generated;
+        p.generated = proposal;
+        return;
+      }
       if (p.handEdit !== null) {
         comparison.push({ ...p, id: point.id, location, proposal });
         if (choices) {
@@ -144,7 +156,7 @@ export function compareDraft(content: DraftContent, items: DeliveryCandidate[], 
   const members = new Map(next.members.map(member => [member.id, member]));
   for (const member of next.members) {
     const item = byId.get(member.id);
-    if (item) compare(member, fresh(item).paragraphs, item.location);
+    if (item) compare(member, fresh(item).paragraphs, item.location, locked.has(member.id));
     // A changed or missing quote must be explicitly selected again.
     if (member.excerptDigest && (!item?.verifiedExcerpt || sha256(item.verifiedExcerpt) !== member.excerptDigest)) {
       member.excerptDigest = null;
@@ -152,7 +164,7 @@ export function compareDraft(content: DraftContent, items: DeliveryCandidate[], 
   }
   for (const group of next.groups) {
     const originals = group.memberIds.map(id => members.get(id)!);
-    compare(group, combined(originals), '合并的讨论点');
+    compare(group, combined(originals), '合并的讨论点', group.memberIds.some(id => locked.has(id)));
   }
   requireStore(!choices || comparison.length === choices.length, 'DELIVERY_CHOICE_INVALID', '对照内容已变，请重新查看。');
   for (const item of items) if (!members.has(item.id)) next.members.push(fresh(item));
@@ -212,5 +224,33 @@ export function editDraft(content: DraftContent, items: DeliveryCandidate[], cha
       return;
     }
     default: requireStore(false, 'DELIVERY_CHANGE_INVALID', '无法识别这项整理操作。');
+  }
+}
+
+const wordsOf = (point: Point) => point.paragraphs.map(p => p.handEdit ?? p.generated);
+
+function pointOf(content: DraftContent, id: string) {
+  const member = content.members.find(m => m.id === id);
+  if (!member) return null;
+  const group = content.groups.find(g => g.memberIds.includes(id));
+  return {
+    selected: (group ?? member).selected, excerpt: member.excerptDigest, origins: JSON.stringify(member.origins ?? []),
+    words: JSON.stringify([wordsOf(member), group ? [group.id, [...group.memberIds].sort(), wordsOf(group)] : null]),
+  };
+}
+
+/**
+ * Points the Author Agreement Record protects keep their words, quotation and merge through every change, and are not put back into
+ * the outgoing outline (Issue #1909). Taking one out, moving points and every change to another point stay possible.
+ */
+export function requireProtected(before: DraftContent, after: DraftContent, locked: ReadonlySet<string>, kind: DeliveryChange['kind']) {
+  for (const id of locked) {
+    const old = pointOf(before, id);
+    const now = pointOf(after, id);
+    // Undoing a whole takeover puts this round's own, unselected item back. The agreed words stay in the outline they came from.
+    const returned = kind === 'undo' && (!now || (old !== null && old.origins !== now.origins && !now.selected));
+    const kept = now !== null && (old === null ? !now.selected
+      : old.words === now.words && (old.selected || !now.selected) && (old.excerpt === now.excerpt || (kind === 'refresh' && now.excerpt === null)));
+    requireStore(returned || kept, 'DELIVERY_AGREEMENT_LOCKED', '这一项已有共识或约定保留，未更改。需要改动时，请先在协商记录中重开。');
   }
 }

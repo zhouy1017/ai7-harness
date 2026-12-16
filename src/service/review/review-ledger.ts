@@ -234,12 +234,13 @@ export class ReviewLedgers {
   }
 
   /** 接受 / 本处保留 / 拒绝, or taking the last one back. It records the choice and does nothing else. */
-  decide(input: DecideReviewLedgerInput): ReviewLedgerWriteResult {
+  decide(input: DecideReviewLedgerInput, carriedFrom?: ReviewLedgerDecision['carriedFrom']): ReviewLedgerWriteResult {
     requireLedger(UUID_PATTERN.test(input.clientCommandId) && Object.hasOwn(REVIEW_LEDGER_DECISION_LABELS, input.choice) && (input.subject.kind === 'member' || input.subject.kind === 'judgment') &&
       (input.note === null || (input.note.trim().length > 0 && input.note.isWellFormed() && input.note.length <= MAX_NOTE_CHARACTERS)),
     'REVIEW_LEDGER_DECISION_INVALID', `决定无效；说明须为 1–${MAX_NOTE_CHARACTERS} 个字，或留空。`);
     return transact(this.#db, () => {
-      const request = sha256Hex(canonicalJson({ subject: input.subject, choice: input.choice, note: input.note }));
+      const origin = carriedFrom === undefined ? {} : { carriedFrom };
+      const request = sha256Hex(canonicalJson({ subject: input.subject, choice: input.choice, note: input.note, ...origin }));
       const { latest } = this.#require(input.bookId, input.ledgerId);
       const repeated = this.#db.prepare('SELECT revision, canonical_json, sha256 FROM review_ledger_revisions WHERE ledger_id = ? AND client_command_id = ?').get(input.ledgerId, input.clientCommandId);
       if (repeated !== undefined) {
@@ -256,7 +257,7 @@ export class ReviewLedgers {
       requireLedger(input.choice !== 'keep-here' || ('anchor' in item ? [item.anchor] : item.primaryAnchors).some((anchor) => anchor.blockId !== null),
         'REVIEW_LEDGER_PLACE_UNKNOWN', '这一项没有可定位的原文，无法按「本处」保留。');
       const decision: StoredDecision = { subject: input.subject, subjectDigest: digestOf(item), choice: input.choice, note: input.note, revision: latest + 1,
-        recordedAt: new Date().toISOString(), previous: previous?.choice ?? null };
+        recordedAt: new Date().toISOString(), previous: previous?.choice ?? null, ...origin };
       if (previous !== null && previous.choice === input.choice && previous.note === input.note && previous.subjectDigest === decision.subjectDigest) {
         return { ledgerId: input.ledgerId, revision: latest, outcome: 'unchanged' };
       }
@@ -489,7 +490,8 @@ export class ReviewLedgers {
     const standing = (subject: ReviewLedgerSubject, refusal: string | null): ReviewLedgerStanding => {
       const stored = state.decisions.get(keyOf(subject)), recheck = rechecks.get(keyOf(subject)) ?? [];
       const decision: ReviewLedgerDecision | null = stored === undefined ? null
-        : { choice: stored.choice, note: stored.note, revision: stored.revision, recordedAt: stored.recordedAt, previous: stored.previous };
+        : { choice: stored.choice, note: stored.note, revision: stored.revision, recordedAt: stored.recordedAt, previous: stored.previous,
+          ...(stored.carriedFrom === undefined ? {} : { carriedFrom: stored.carriedFrom }) };
       const reason = refusal ?? (recheck.length > 0 ? `需要复核：${recheck[0]!.detail}${recheck[0]!.recovery}`
         : decision?.choice === 'keep-here' || decision?.choice === 'reject' ? `编辑已决定${REVIEW_LEDGER_DECISION_LABELS[decision.choice]}。` : null);
       return { decision, recheck, delivery: { eligible: reason === null, reason } };

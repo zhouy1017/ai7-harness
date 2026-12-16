@@ -56,6 +56,27 @@ export function createFilePickers(context: {
   };
 
   /**
+   * 取回作者回复 (Issue #1912): the platform's own open dialog for the Word file the author sent back. The service reads the file's own
+   * marks to say which delivery it answers; the choice stays between main and the service, and `undefined` is a cancelled dialog.
+   */
+  const chooseReturnedOutlineFile = async (owned: OwnedRendererWindow): Promise<string | undefined> => {
+    let selectedPath = owned.injectedPickerPath;
+    owned.injectedPickerPath = undefined;
+    if (!selectedPath) {
+      const selected = await dialog.showOpenDialog(owned.window, {
+        title: '选择作者回复的文件',
+        buttonLabel: '取回回复',
+        properties: ['openFile'],
+        filters: [{ name: 'Word 文档', extensions: ['docx'] }],
+      });
+      if (selected.canceled || selected.filePaths.length !== 1) return undefined;
+      selectedPath = selected.filePaths[0];
+    }
+    requireDesktop(selectedPath !== undefined && isAbsolute(selectedPath));
+    return selectedPath;
+  };
+
+  /**
    * 放入资料… (Issue #427, S79c): the platform's own open dialog. 资料库 keeps a file whole whatever it is and names its format
    * from its content, so the dialog suggests the usual ones without restricting to them. J-15 answers it through its picker
    * control, and J-07 through its own for the 资料库 item its last 写作任务 lists (Issue #428); each serves one choice per window
@@ -239,7 +260,7 @@ export function createFilePickers(context: {
     requireDesktop(isAbsolute(chosen.filePath));
     return chosen.filePath;
   };
-  return { chooseManuscript, chooseGuidelineFile, chooseLibraryMaterialFile, chooseExportDestination, chooseDeveloperProposalFile, chooseDatabaseExportFile, chooseUsageCsvFile, chooseDatabaseImportFile, chooseExportFolder, choosePackageArchiveFile };
+  return { chooseManuscript, chooseGuidelineFile, chooseReturnedOutlineFile, chooseLibraryMaterialFile, chooseExportDestination, chooseDeveloperProposalFile, chooseDatabaseExportFile, chooseUsageCsvFile, chooseDatabaseImportFile, chooseExportFolder, choosePackageArchiveFile };
 }
 
 const EXPORT_DIALOG_FORMATS = {

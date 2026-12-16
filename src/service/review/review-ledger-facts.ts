@@ -59,6 +59,7 @@ export interface LedgerRun {
   readonly scopeKind: ReviewScopeKind;
   readonly authorized: boolean;
   readonly configurationDigest: string;
+  readonly composite?: ProcedureDefinitionPin;
   readonly createdAt: string;
   readonly categories: ReadonlyArray<RunCategory>;
   readonly localPlan: AnyLocalCheckPlan | null;
@@ -76,7 +77,7 @@ export function readLedgerRun(db: DatabaseSync, bookId: string, reviewRunId: str
   const manuscript = record.manuscript as { manuscriptId: string; branchId: string; revisionLabel: string };
   const pins = (record.preinstalledProcedures ?? []) as ReadonlyArray<{ categoryId: string; procedure: ProcedureDefinitionPin }>;
   const procedures = new Map(pins.map((pin) => [pin.categoryId, pin.procedure] as const));
-  const composite = record.composite as { document: ProcedureDefinitionDocument } | undefined;
+  const composite = record.composite as { document: ProcedureDefinitionDocument; procedure: ProcedureDefinitionPin } | undefined;
   const executors = new Map(procedures);
   if (composite !== undefined) for (const { member, executor } of compositeMembers(composite.document)) executors.set(member.categoryId, executor);
   return {
@@ -84,6 +85,7 @@ export function readLedgerRun(db: DatabaseSync, bookId: string, reviewRunId: str
     manuscriptRevisionId: String(row.manuscript_revision_id), manuscriptRevisionLabel: manuscript.revisionLabel,
     scopeKind: String(row.scope_kind) as ReviewScopeKind, authorized: row.authorized === 1, configurationDigest: String(row.configuration_digest), createdAt: String(row.created_at),
     categories: record.categories as ReadonlyArray<RunCategory>, localPlan: (record.localPlan ?? null) as AnyLocalCheckPlan | null, procedures, executors,
+    ...(composite === undefined ? {} : { composite: composite.procedure }),
   };
 }
 
@@ -264,7 +266,6 @@ function taskCoverage(db: DatabaseSync, run: LedgerRun, revision: LedgerRevision
   requireLedger(manifest.digest === row.coverage_manifest_sha256 && manifestDigestIsExact(manifest), 'REVIEW_LEDGER_RECORD_INVALID', '审阅结果与它的覆盖清单不一致。');
   const results = new Map(db.prepare('SELECT * FROM analysis_unit_results WHERE revision_id = ?').all(String(row.revision_id))
     .map((unit) => [Number(unit.unit_ordinal), { state: String(unit.state), record: storedRecord(unit.canonical_json, unit.sha256) }] as const));
-  const lineage = new Map(((body.lineage ?? []) as ReadonlyArray<{ unitOrdinal: number; kind: string }>).map((unit) => [unit.unitOrdinal, unit.kind] as const));
   // A unit answers for its paragraphs only under the exact words this revision holds; anything else is left uncovered.
   const pieces = manifest.units.flatMap((unit): ScanPiece[] => {
     const stored = results.get(unit.ordinal);
@@ -273,7 +274,11 @@ function taskCoverage(db: DatabaseSync, run: LedgerRun, revision: LedgerRevision
       return block?.blockId === blockId && block.digest === unit.blockDigests[index];
     });
     if (stored === undefined || !exact) return [];
-    const place = { startPosition: unit.startPosition, endPosition: unit.endPosition, unitOrdinal: unit.ordinal, reused: lineage.get(unit.ordinal) === 'reused' };
+    // The result row names the new ordinal. Its nested lineage (also on old records) names the source ordinal.
+    const origin = stored.record.lineage as { kind: string; revisionId: string; unitOrdinal: number } | undefined;
+    const reusedFrom = origin?.kind === 'reused' ? { revisionId: origin.revisionId, unitOrdinal: origin.unitOrdinal } : undefined;
+    const place = { startPosition: unit.startPosition, endPosition: unit.endPosition, unitOrdinal: unit.ordinal, reused: reusedFrom !== undefined,
+      ...(reusedFrom === undefined ? {} : { reusedFrom }) };
     if (stored.state === 'closed') return [{ ...place, state: 'closed', code: null, reason: null, resume: null }];
     const gap = stored.record.gap as { code: string; reason: string };
     return [{ ...place, state: 'unfinished', code: gap.code, reason: gap.reason, resume: gap.code === 'outcome-unknown' ? 'reconcile-first' : 'supplement-run' }];

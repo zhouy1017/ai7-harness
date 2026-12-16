@@ -1,4 +1,5 @@
 import { MAX_FRAME_BYTES, type ServiceOperation } from '../protocol.js';
+import { RETURNED_REVIEW_PARTED_OPERATIONS } from './returned-review.js';
 import { WHOLE_REVIEW_PARTED_OPERATIONS } from './whole-review.js';
 
 /**
@@ -25,7 +26,7 @@ export function isMemoryLibraryOperation(operation: ServiceOperation): boolean {
 
 /** Every operation whose answer may cross as parts: the library's, and those that name each paragraph or member of one Book. */
 export function isPartedOperation(operation: ServiceOperation): boolean {
-  return isMemoryLibraryOperation(operation) || WHOLE_REVIEW_PARTED_OPERATIONS.some((known) => known === operation);
+  return isMemoryLibraryOperation(operation) || [...WHOLE_REVIEW_PARTED_OPERATIONS, ...RETURNED_REVIEW_PARTED_OPERATIONS].some((known) => known === operation);
 }
 
 /** Bytes of the answer one part carries: whole base64 groups, with the rest of the frame left for the part's own envelope. */

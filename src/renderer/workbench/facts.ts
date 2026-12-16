@@ -149,12 +149,13 @@ export function coverageOf(run: ReviewRunProjection, ledger: ReviewLedgerProject
   return { revisionLabel: run.manuscript.revisionLabel, scans, reading, gaps, complete: false, handled };
 }
 
-export type LeadAction = 'full-review' | 'complete-review' | 'check-import' | 'view-gaps' | 'view-progress' | 'prepare-delivery';
+export type LeadAction = 'full-review' | 'complete-review' | 'check-import' | 'view-gaps' | 'view-progress' | 'prepare-delivery' | 'compare-return';
 export interface Lead { readonly action: LeadAction; readonly label: string; readonly line: string }
 
 export const LEAD_LABELS = {
   'full-review': '全面审阅', 'complete-review': '补齐全面审阅', 'check-import': '检查导入',
   get 'view-gaps'() { return technicalWords('查看缺口', '查看未完成的部分'); }, 'view-progress': '查看进度', 'prepare-delivery': '整理交付',
+  'compare-return': '对照上稿',
 } as const satisfies Record<LeadAction, string>;
 
 /** The one action beside the text, from this manuscript's own records (§13.1). `null` until they are read. */
@@ -164,10 +165,12 @@ export function leadOf(input: {
   readonly ledger: ReviewLedgerProjection | null;
   readonly plan: StartPlan | null;
   readonly canDeliver: boolean;
+  readonly hasReturn?: boolean;
 }): Lead | null {
   const { workspace, full, ledger, plan } = input;
   if (workspace === null || workspace.manuscript === null) return null;
   const lead = (action: LeadAction, line: string): Lead => ({ action, label: LEAD_LABELS[action], line });
+  if (input.hasReturn) return lead('compare-return', '本书有重新导入的稿件，请核对送达记录和作者回复');
   if (full !== null && isUnderWay(full)) {
     if (full.state === 'waiting') return lead('view-progress', '全面审阅已经保存，联网后开始');
     const view = coverageOf(full, null);

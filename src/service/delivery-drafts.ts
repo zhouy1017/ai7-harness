@@ -3,7 +3,7 @@ import type {
   ChooseAuthorOutlineInput, DeliveryChange, DeliveryDraft, DeliveryKey, DeliveryRef, DeliveryScope, DeliveryStatus, OutlineReceipt,
 } from '../shared/protocol/delivery-drafts.js';
 import { authorDocx, authorPreview } from './author-outline.js';
-import { compareDraft, createDraft, editDraft, projectPoints } from './delivery-draft-edit.js';
+import { compareDraft, createDraft, editDraft, projectPoints, requireProtected, type DraftContent, type DraftMember } from './delivery-draft-edit.js';
 import { appendDraft, loadDraft, outlineReceipts } from './delivery-draft-store.js';
 import { exportOutline } from './delivery-outline-export.js';
 import { deliveryCandidates, deliveryStatus, type DeliveryLedgerReader } from './delivery-source.js';
@@ -22,6 +22,8 @@ export interface DeliveryEnvironment {
   readLedger: DeliveryLedgerReader;
   manuscriptExport: Pick<ManuscriptExportStore, 'requireAvailable'>;
   allowed(scope: DeliveryScope, action: 'read' | 'author' | 'editorial' | 'export' | 'delivery'): boolean;
+  /** Which of these members of an author draft the Author Agreement Record protects now, read again on every change (Issue #1909). */
+  protectedMembers?(scope: DeliveryScope, members: readonly Pick<DraftMember, 'id' | 'origins'>[]): ReadonlySet<string>;
 }
 
 function ready(status: DeliveryStatus) {
@@ -96,6 +98,10 @@ export class DeliveryDrafts {
     };
   }
 
+  private locked(key: DeliveryKey, ...drafts: DraftContent[]): ReadonlySet<string> {
+    return key.audience === 'author' ? this.env.protectedMembers?.(key, drafts.flatMap(draft => draft.members)) ?? new Set() : new Set();
+  }
+
   changeDeliveryDraft({ ref, change }: { ref: DeliveryRef; change: DeliveryChange }): DeliveryDraft {
     const { key, version } = ref;
     return transact(this.db, () => {
@@ -105,11 +111,11 @@ export class DeliveryDrafts {
       requireStore(change.kind === 'refresh' ? stale && change.ledgerRevision === status.ledgerRevision : !stale,
         'DELIVERY_LEDGER_STALE', '底账已变，请查看最新对照后刷新。');
       if (!saved) appendDraft(this.db, ref, null, content, pin);
-      let next = content;
+      let next = structuredClone(content);
       let undo: number | null = version;
       if (change.kind === 'refresh') {
         requireStore(Array.isArray(change.choices), 'DELIVERY_CHOICE_REQUIRED', '请先逐段对照手改。');
-        next = compareDraft(content, items, change.choices).next;
+        next = compareDraft(content, items, change.choices, this.locked(key, content)).next;
         undo = null;
       } else if (change.kind === 'undo') {
         const prior = saved?.undoVersion == null ? null : loadDraft(this.db, key, saved.undoVersion);
@@ -117,8 +123,9 @@ export class DeliveryDrafts {
         next = prior.content;
         undo = prior.undoVersion;
       } else {
-        editDraft(content, items, change);
+        editDraft(next, items, change);
       }
+      requireProtected(content, next, this.locked(key, content, next), change.kind);
       appendDraft(this.db, { key, version: version + 1, ledgerRevision: status.ledgerRevision }, undo, next, pin);
       return this.readDeliveryDraft(key);
     });

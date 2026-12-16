@@ -127,6 +127,16 @@ it('reads committed input through the trusted documentation, guest and final sou
     const backendOnly = guestPlan({ cwd, base: records, head: returned });
     expect(backendOnly).toMatchObject({ mode: 'zero', batches: [], candidate: { mode: 'full' } });
     expect(verifyGuest(backendOnly, [])).toBe(true);
+    const panel = commit({ 'src/renderer/returned-workspace.ts': 'user interface' });
+    const side = guestPlan({ cwd, base: returned, head: panel });
+    expect(side).toMatchObject({ mode: 'batch', flows: ['review'], candidate: { mode: 'full' } });
+    expect(side.batches.map((row: { window: string }) => row.window)).toEqual(['1440x900', '1920x1080', '1024x720']);
+    expect(verifyGuest(side, [])).toBe(false);
+    const mixedApi = commit({ 'src/shared/protocol.ts': 'another change', 'e2e/run-j04.mjs': 'a script' });
+    expect(guestPlan({ cwd, base: panel, head: mixedApi }).mode).toBe('blocked');
+    const workflow = commit({ '.github/workflows/e2e.yml': 'unreviewed workflow edit' });
+    expect(guestPlan({ cwd, base: mixedApi, head: workflow }).mode).toBe('blocked');
+    git('checkout', '-q', '--detach', returned);
     const unexpected = commit({ 'src/service/returned/unassigned.ts': 'new' });
     expect(guestPlan({ cwd, base: records, head: unexpected }).mode).toBe('blocked');
     git('checkout', '-q', '--detach', returned);

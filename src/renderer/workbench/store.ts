@@ -1,4 +1,5 @@
 import type { ReviewRunProjection, ReviewWorkspaceProjection } from '../../shared/protocol.js';
+import type { ReturnedReviewView } from '../../shared/protocol/returned-review.js';
 import type { ReviewLedgerDecisionChoice, ReviewLedgerJudgmentProjection, ReviewLedgerProjection } from '../../shared/protocol/review-ledger.js';
 import type { RuntimeExecutionConfig, TaskLaunchPreviewProjection } from '../../shared/runtime-execution-config.js';
 import type { BookBriefFields } from '../../shared/protocol/book-brief.js';
@@ -47,6 +48,8 @@ export interface WorkbenchState {
   readonly panel: WorkbenchPanel;
   readonly surface: TasksSurface;
   readonly delivering: boolean;
+  readonly comparing: boolean;
+  readonly returns: ReturnedReviewView | null;
   readonly brief: BriefState | null;
   readonly commission: CommissionState;
   readonly continuing: boolean;
@@ -116,7 +119,7 @@ export class WorkbenchStore {
     this.#parts = { ...kept?.parts };
     this.#state = {
       workspace: null, full: null, ledger: null, plan: null, readProblem: null,
-      panel: kept?.panel ?? 'tasks', surface: kept?.surface ?? 'commission', delivering: false, brief: null,
+      panel: kept?.panel ?? 'tasks', surface: kept?.surface ?? 'commission', delivering: false, comparing: false, returns: null, brief: null,
       commission: { maxTotalTokens: kept?.maxTotalTokens ?? null, confirmedWithoutChapters: null, executionConfig: {}, rememberedChoice: false, modelRead: false, modelProblem: null, preview: NOTHING_READ, launching: false, problem: null },
       continuing: false, order: [], arrived: 0, showAll: kept?.showAll ?? false, expandedId: kept?.expandedId ?? null, side: 'primary', deciding: null, feedback: {},
     };
@@ -143,8 +146,31 @@ export class WorkbenchStore {
   get subscribers(): number { return this.#listeners.size; }
 
   lead(): Lead | null {
-    const { workspace, full, ledger, plan } = this.#state;
-    return leadOf({ workspace, full, ledger, plan, canDeliver: this.host.mountDelivery !== undefined });
+    const { workspace, full, ledger, plan, returns } = this.#state;
+    return leadOf({ workspace, full, ledger, plan, canDeliver: this.host.mountDelivery !== undefined,
+      hasReturn: !!returns?.deliveries.length && !!returns.returns.length });
+  }
+
+  #returnRead = 0;
+  async readReturns(): Promise<void> {
+    const { returned } = this.host;
+    if (!returned?.inspectReturnedReview || this.#destroyed) return;
+    const read = ++this.#returnRead;
+    const { bookId } = this.options.scope;
+    try {
+      const records = await returned.inspectReturnedReview({ bookId });
+      if (read === this.#returnRead && records.bookId === bookId) this.useReturns(records);
+    } catch {
+      if (!this.#destroyed && read === this.#returnRead) this.host.setStatus('返稿记录暂时没有读到，原记录仍在。请重新打开本书。', 'error');
+    }
+  }
+  useReturns(returns: ReturnedReviewView): void {
+    if (returns.bookId !== this.options.scope.bookId) throw new Error('记录与本书不符，请重新打开。');
+    this.#returnRead++;
+    this.#set(state => ({ ...state, returns }), true);
+  }
+  compareReturn(): void {
+    this.#set(state => ({ ...state, panel: 'tasks', surface: 'progress', comparing: true, delivering: false }));
   }
 
   destroy(): void {
@@ -165,9 +191,9 @@ export class WorkbenchStore {
     this.#waiting = [];
     if (waiting.length > 0 && !this.#destroyed) this.#write(waiting.reduce((state, change) => change(state), this.#state));
   }
-  draft(key: string): string { return this.#drafts.get(key) ?? ''; }
-  setDraft(key: string, text: string): void {
-    if (text === '') this.#drafts.delete(key); else this.#drafts.set(key, text);
+  draft(key: string, initial = ''): string { return this.#drafts.get(key) ?? initial; }
+  setDraft(key: string, text: string, keepEmpty = false): void {
+    if (text === '' && !keepEmpty) this.#drafts.delete(key); else this.#drafts.set(key, text);
     this.#remember();
   }
 
@@ -254,14 +280,14 @@ export class WorkbenchStore {
   // ---- Moving about -----------------------------------------------------------------------------------------------
 
   show(panel: WorkbenchPanel, surface: TasksSurface = this.#state.surface): void {
-    this.#set((state) => ({ ...state, panel, surface, delivering: false }));
+    this.#set((state) => ({ ...state, panel, surface, delivering: false, comparing: false }));
     if (panel === 'tasks' && surface === 'commission') void this.openCommission();
   }
-  deliver(): void { if (this.host.mountDelivery !== undefined) this.#set((state) => ({ ...state, panel: 'tasks', surface: 'progress', delivering: true })); }
+  deliver(): void { if (this.host.mountDelivery !== undefined) this.#set((state) => ({ ...state, panel: 'tasks', surface: 'progress', delivering: true, comparing: false })); }
   toggle(id: string): void { this.#set((state) => ({ ...state, expandedId: state.expandedId === id ? null : id, side: 'primary' })); }
   /** 正文里的通读标记 opens its judgement: expanded, and past the first twelve when it stands there. */
   openJudgment(id: string): void {
-    this.#set((state) => ({ ...state, panel: 'judgments', delivering: false, expandedId: id, side: 'primary', showAll: state.showAll || state.order.indexOf(id) >= FIRST_JUDGMENTS }));
+    this.#set((state) => ({ ...state, panel: 'judgments', delivering: false, comparing: false, expandedId: id, side: 'primary', showAll: state.showAll || state.order.indexOf(id) >= FIRST_JUDGMENTS }));
   }
   showSide(side: WorkbenchState['side']): void { this.#set((state) => ({ ...state, side })); }
   showEvery(): void { this.#set((state) => ({ ...state, showAll: true })); }
@@ -284,6 +310,31 @@ export class WorkbenchStore {
 
   /** 重新看计划: the manuscript and its plan are read once more, and only what is then on screen can be started. */
   async planAgain(): Promise<void> { this.#commission({ problem: null }); await this.openCommission(); }
+
+  /** The same brief, model, offline choice and limits as the commission. Only the continuation reads its own plan. */
+  async continuationRequest(confirm?: string): Promise<StartRequest | null> {
+    const { commands } = this.options;
+    const { workspace, full, commission } = this.#state;
+    if (!workspace?.manuscript || full && isUnderWay(full) || commission.launching) throw new Error('请先核对正在进行的审阅。');
+    if (!workspace.newReview.available) throw new Error(workspace.newReview.unavailableReason ?? '暂时不能新建审阅。');
+    if (!commission.modelRead) throw new Error(commission.modelProblem ?? '还没有读到模型设置，请稍后重试。');
+    if (commands.brief && !this.#state.brief) await this.#readBrief();
+    if (this.#destroyed) return null;
+    if (commands.brief && !this.#state.brief) throw new Error('没有读到本书编辑简报，请重新读取。');
+    if (confirm) this.#commission({ confirmedWithoutChapters: confirm });
+    const plan = await commands.readPlan(workspace, this.#state.commission.confirmedWithoutChapters);
+    this.#set(state => ({ ...state, plan }));
+    if (this.#destroyed || plan.state !== 'ready') return null;
+    const blocked = plan.checks.find(check => check.unavailable);
+    if (blocked) throw new Error(blocked.label + '：' + blocked.unavailable);
+    return this.#request(plan);
+  }
+
+  acceptContinuation(launched: ReviewWorkspaceProjection): void {
+    if (!this.#mine(launched) || !launched.run) throw new Error('尚未核实开始结果，请查看本书的审阅任务。');
+    this.#started(launched);
+    this.show('tasks', 'progress');
+  }
 
   async #readBrief(): Promise<void> {
     try {

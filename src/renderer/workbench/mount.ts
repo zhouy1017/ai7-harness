@@ -1,5 +1,6 @@
 import type { MountWorkbenchPart, WorkbenchCommands, WorkbenchHost, WorkbenchPart, WorkbenchPartScope, WorkbenchScope } from './contract.js';
 import { judgedMarks } from './facts.js';
+import { mountReturnedWorkspace } from '../returned-workspace.js';
 import { mountNativeView } from './native-view.js';
 import { WorkbenchStore, type TasksSurface, type WorkbenchMemoryStore, type WorkbenchPanel } from './store.js';
 import { mountPreactView, type MountWorkbenchView } from './view.js';
@@ -86,7 +87,11 @@ export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface
   const deliveryHost = el('section', 'workbench-part'), lightEditHost = el('section', 'workbench-part');
   deliveryHost.dataset['workbenchSurface'] = 'delivery'; deliveryHost.setAttribute('aria-label', '整理交付'); deliveryHost.tabIndex = -1; deliveryHost.hidden = true;
   lightEditHost.dataset['workbenchSurface'] = 'light-edit'; lightEditHost.setAttribute('aria-label', '轻改'); lightEditHost.hidden = true;
-  panel.append(body, deliveryHost, lightEditHost);
+  const returnHost = el('section', 'workbench-part returned-workspace');
+  returnHost.dataset['workbenchSurface'] = 'returned';
+  returnHost.setAttribute('aria-label', '对照上稿'); returnHost.tabIndex = -1; returnHost.hidden = true;
+  panel.append(body, deliveryHost, lightEditHost, returnHost);
+  let returned: ReturnType<typeof mountReturnedWorkspace> | undefined;
 
   const tabs = el('div', 'workbench-tabs');
   tabs.hidden = true;
@@ -169,7 +174,8 @@ export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface
       if (show && mount !== undefined && scope !== null && (held === undefined || !same(held.scope, scope))) void mountPart(name, host, mount, scope);
       host.hidden = !(show && standing.has(name));
     }
-    body.hidden = store.get().delivering && standing.has('delivery');
+    returnHost.hidden = !(shown === 'workbench' && store.get().comparing);
+    body.hidden = !returnHost.hidden || store.get().delivering && standing.has('delivery');
   };
   let ledgerSeen = '';
   /** A part reads the same ledger; a newer revision of it is the part's to take up, with its own words kept. */
@@ -201,7 +207,9 @@ export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface
   };
 
   // A component view draws in the microtask its change queued: the title to focus is there in the one after it.
-  const focusTitle = (): void => queueMicrotask(() => { if (!destroyed) (deliveryHost.hidden ? body.querySelector<HTMLElement>('[data-workbench-title]') : deliveryHost)?.focus(); });
+  const focusTitle = (): void => queueMicrotask(() => {
+    if (!destroyed) (!returnHost.hidden ? returnHost : !deliveryHost.hidden ? deliveryHost : body.querySelector<HTMLElement>('[data-workbench-title]'))?.focus();
+  });
   let surfaceSeen = '';
   /** Another surface took the place of the control the editor had just used: the keyboard goes to its title, not to nowhere. */
   const followFocus = (): void => {
@@ -231,11 +239,20 @@ export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface
     (back?.isConnected === true && !back.hidden ? back : leadButton.hidden ? null : leadButton)?.focus();
   }
 
-  leadButton.addEventListener('click', () => {
+  leadButton.addEventListener('click', async () => {
     const now = store.lead();
     if (now === null) return;
     opener = leadButton;
-    if (now.action === 'prepare-delivery') { column.showWorkbench(); draw(); store.deliver(); }
+    if (now.action === 'compare-return' && store.host.returned) {
+      if (!(await settleParts()) || destroyed) return;
+      column.showWorkbench();
+      draw();
+      store.compareReturn();
+      returned ??= mountReturnedWorkspace(returnHost, store, store.host.returned, {
+        settleParts, focusTitle, draftChanged: () => standing.get('delivery')?.part.refresh?.(),
+      });
+      returned.open();
+    } else if (now.action === 'prepare-delivery') { column.showWorkbench(); draw(); store.deliver(); }
     else openPanel('tasks', now.action === 'view-gaps' || now.action === 'view-progress' ? 'progress' : 'commission');
     focusTitle();
   });
@@ -285,7 +302,7 @@ export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface
 
   return {
     store, lead, tabs, panel,
-    start: () => void store.refresh(),
+    start: () => { void store.readReturns(); void store.refresh(); },
     openTab,
     columnShows(tab) {
       shown = tab;
@@ -302,9 +319,10 @@ export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface
       store.openJudgment(id);
       queueMicrotask(() => { const card = body.querySelector<HTMLElement>(`[data-judgment-id="${CSS.escape(id)}"]`); card?.scrollIntoView({ block: 'nearest' }); card?.focus({ preventScroll: true }); });
     },
-    settle: settleParts,
+    settle: async () => (returned?.flush() ?? true) && await settleParts(),
     destroy() {
       destroyed = true;
+      returned?.destroy();
       for (const [name, held] of standing) { keepPlace(name); held.part.destroy(); }
       standing.clear();
       off();
