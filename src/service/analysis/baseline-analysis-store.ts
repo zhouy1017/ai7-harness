@@ -940,7 +940,7 @@ export class BaselineAnalysisStore {
     const update = planned ? this.#updateProjection(intent, reusePlan, digests['reuse-plan'] ?? null, revision) : null;
     // A frozen scope plan the chain no longer derives (#711 review P3-4) — one prepared before a release changed how it
     // derives — is never authorized: the Task reads as changed, and preparing again makes a new one.
-    const planDerives = authorization !== undefined || this.#frozenPlanDerives(update, manifest);
+    const planDerives = authorization !== undefined || this.#frozenPlanDerives(update, manifest, asString(envelope.promptContractDigest));
     // Drift detection (Issue #48): before authorization the material inputs are re-derived from durable
     // state and compared with the frozen version; a stored pending Plan Revision takes precedence over a
     // live difference. After authorization the bound plan is final for its Run and nothing is compared.
@@ -2874,13 +2874,15 @@ export class BaselineAnalysisStore {
    * Task; the baseline's reuse plan never moves. A plan that no longer derives would be refused at dispatch, so it is
    * refused before it is authorized instead, with 请重新准备.
    */
-  #frozenPlanDerives(update: AnalysisProjection['update'], manifest: CoverageManifestProjection): boolean {
+  #frozenPlanDerives(update: AnalysisProjection['update'], manifest: CoverageManifestProjection, promptContractDigest: string): boolean {
     if (this.#definition.outOfScope !== 'leave-unreviewed' || update === null || update.reusePlan === null || update.predecessor === null ||
         !update.predecessorCurrent) return true;
     try {
       const predecessor = this.#planPredecessor(this.#revisionRowById(update.predecessor.revisionId));
       const returned = frozenContinuation(update.reusePlan);
-      const definition = returned === undefined ? undefined : this.definitionForDigest(returned.prompt);
+      // The comprehensive procedure is selected only while launching. Resolve this member's frozen contract as dispatch does.
+      const definition = this.definitionForDigest(promptContractDigest);
+      if (definition.promptContractDigest !== promptContractDigest || (returned !== undefined && returned.prompt !== promptContractDigest)) return false;
       return reusePlanRecord(this.#derivePlan(update.mode, update.reusePlan.selectedRange, manifest, predecessor, definition, returned)).digest === update.reusePlanDigest;
     } catch (error) {
       if (error instanceof AnalysisError) return false;
@@ -3432,7 +3434,8 @@ export class BaselineAnalysisStore {
       (existing.executionPlan === null ||
         !assuranceContractMoved(currentDefinition, frozenAssurancePromptContractDigest(existing.executionPlan as unknown as Record<string, unknown>))));
     // Nor is a Task whose frozen scope plan the chain no longer derives (#711 review P3-4): 重新准备 makes it anew.
-    const planDerives = existing.coverageManifest === null || existing.authorization !== null || this.#frozenPlanDerives(existing.update, existing.coverageManifest);
+    const planDerives = existing.coverageManifest === null || existing.authorization !== null ||
+      (existing.planEnvelope !== null && this.#frozenPlanDerives(existing.update, existing.coverageManifest, existing.planEnvelope.promptContractDigest));
     // A Task the 后台分析登记 dispatcher prepared is never the editor's to revise or resume, and the dispatcher never takes up any
     // Task Intent but the one it creates now (#713 review, P1-2): each side's preparation is a Task of its own.
     const selectedProcedure = background === null ? selectedProcedureForBook(this.#db, input.bookId, this.#definition.kind) : null;
