@@ -1,0 +1,25 @@
+import { randomUUID } from 'node:crypto';
+import { expect, it } from 'vitest';
+import { deriveCoverageManifest } from '../../src/service/analysis/coverage-manifest.js';
+import { sha256Hex } from '../../src/service/analysis/canonical.js';
+import { deriveScopePlan, type ScopePlanInput } from '../../src/service/analysis/reuse-plan.js';
+
+function book() {
+  const manuscript = { bookId: randomUUID(), manuscriptId: randomUUID(), branchId: randomUUID() };
+  return (words: string) => deriveCoverageManifest({ ...manuscript, revisionId: randomUUID(), revisionLabel: 'r1', revisionDigest: sha256Hex(words),
+    blocks: [...words].map((text, index) => ({ text, position: index + 1, blockId: 'blk_' + text.codePointAt(0)!.toString(16).padStart(24, '0'),
+      digest: sha256Hex(text), kind: 'heading', level: 1, graphemes: 1 })) });
+}
+
+it('reuses a closed factual unit only on the delivered chain and never skips a remote dependency or its own gap', () => {
+  const revision = book(), old = revision('甲乙丙丁戊己'), manifest = revision('甲乙丙丁戊庚');
+  const input: ScopePlanInput = { kind: 'factual-review', contractVersion: 'v2', schemaDigest: 'v2', mode: 'review-again', recompute: 'everything',
+    selectedRange: null, manifest, predecessor: { manifest: old, contractVersion: 'v2', schemaDigest: 'v2', revisionId: randomUUID(), ordinal: 1,
+      coverageManifestDigest: old.digest, digest: sha256Hex('old'), unreviewedUnitOrdinals: [], unitStates: old.units.map(({ ordinal }) =>
+        ({ unitOrdinal: ordinal, state: ordinal === 3 ? 'gap' : 'closed' })) } };
+  const returned = { ...input, continuation: { source: input.predecessor!.revisionId, affected: [1, 5, 6] } };
+  expect(deriveScopePlan(returned).units.filter(u => u.disposition === 'reused').map(u => u.unitOrdinal)).toEqual([2, 4]);
+  expect(deriveScopePlan(input).counts.recomputed).toBe(6);
+  expect(deriveScopePlan({ ...returned, schemaDigest: 'v3' }).counts.recomputed).toBe(6);
+  expect(deriveScopePlan({ ...returned, continuation: { ...returned.continuation, source: randomUUID() } }).counts.recomputed).toBe(6);
+});
