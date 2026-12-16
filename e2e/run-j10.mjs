@@ -281,6 +281,34 @@ async function attachRenderer(browser) {
   await send('Runtime.enable');
   return {
     send,
+    // Between fixtures only, ask the attached window to close and let
+    // Electron's last-window handler shut down the service. Acknowledgement
+    // alone cannot authorize reopening the same data root.
+    async closeForFixture(owner) {
+      const deadline = Date.now() + BROWSER_CLOSE_TIMEOUT_MS;
+      async function within(operation, label) {
+        const failure = journeyCheckFailure('J-10', label);
+        try {
+          const result = await awaitFixedOperation(operation, Math.max(0, deadline - Date.now()), failure);
+          if (Date.now() >= deadline) throw failure;
+          return result;
+        } catch { throw failure; }
+      }
+      requireJourney(browser === owner && browser.isConnected(), 'fixture-browser-owner');
+      const info = await within(root.send('Target.getTargets'), 'fixture-window-query');
+      const pages = info.targetInfos.filter(item => item.type === 'page');
+      requireJourney(pages.length === 1 && pages[0].attached === true && typeof target.targetId === 'string' &&
+        target.targetId.length > 0 && pages[0].targetId === target.targetId && browser.isConnected(), 'fixture-window-identity');
+      const stopped = Promise.withResolvers();
+      browser.once('disconnected', stopped.resolve);
+      try {
+        const ack = await within(root.send('Target.closeTarget', { targetId: target.targetId }), 'fixture-close-answer');
+        requireJourney(ack?.success === true, 'fixture-close-refused');
+        await within(stopped.promise, 'fixture-close-disconnect');
+      } finally {
+        browser.off('disconnected', stopped.resolve);
+      }
+    },
     evaluate: async (expression) => {
       const response = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
       requireJourney(!response.exceptionDetails, `renderer-evaluate-${location}`);
@@ -570,29 +598,32 @@ async function main() {
   let activeBrowserClose;
   let browserCloseRejected = false;
   let journeyCompleted = false;
-  const closeBrowserBounded = async (ownedBrowser) => {
-    if (ownedBrowser === undefined || !ownedBrowser.isConnected()) return;
+  const closeBrowserBounded = async (ownedBrowser, forFixture) => {
+    if (!forFixture && !ownedBrowser?.isConnected()) return;
     if (activeBrowserClose !== undefined) return activeBrowserClose;
-    const closePromise = ownedBrowser.close();
-    closePromise.catch(() => undefined);
-    const boundedClose = awaitFixedOperation(closePromise, BROWSER_CLOSE_TIMEOUT_MS, BROWSER_CLOSE_TIMEOUT);
+    const boundedClose = (async () => {
+      if (forFixture) {
+        requireJourney(renderer && ownedBrowser, 'fixture-renderer-present');
+        await renderer.closeForFixture(ownedBrowser);
+      } else {
+        await awaitFixedOperation(ownedBrowser.close(), BROWSER_CLOSE_TIMEOUT_MS, BROWSER_CLOSE_TIMEOUT);
+      }
+      requireJourney(!ownedBrowser.isConnected(), 'browser-close-unconfirmed');
+    })();
     activeBrowserClose = boundedClose;
     try {
       await boundedClose;
     } catch (error) {
       browserCloseRejected = true;
       runnerLifecycleIncomplete = true;
+      // Do not replace the failing check with the cleanup guard in finally.
+      cleanupFailure ??= error;
       throw error;
     } finally {
       if (activeBrowserClose === boundedClose) activeBrowserClose = undefined;
     }
-    if (ownedBrowser.isConnected()) {
-      browserCloseRejected = true;
-      runnerLifecycleIncomplete = true;
-      throw journeyCheckFailure('J-10', 'browser-close-unconfirmed');
-    }
   };
-  const closeOwnedBrowser = async () => {
+  const closeOwnedBrowser = async ({ forFixture = false } = {}) => {
     const ownedBrowser = browser;
     const ownedAcquisition = browserAcquisition;
     let acquiredBrowser = ownedBrowser;
@@ -605,7 +636,7 @@ async function main() {
         return;
       }
     }
-    await closeBrowserBounded(acquiredBrowser);
+    await closeBrowserBounded(acquiredBrowser, forFixture);
     if (browser === acquiredBrowser) browser = undefined;
     if (browserAcquisition === ownedAcquisition) browserAcquisition = undefined;
     renderer = undefined;
@@ -1123,7 +1154,7 @@ async function main() {
     // ---- 任务已中断 · 可续行: AI7 closes under a Run, and the Run goes on after it (CONT-014, CONT-015) ---------
     at('relaunch-for-second-book');
     // One range of the second Book's Run may settle; the second is in flight when AI7 closes.
-    await closeOwnedBrowser();
+    await closeOwnedBrowser({ forFixture: true });
     cancellation.throwIfRequested();
     await writeFile(holdPath, '1', 'utf8');
     await launchForCleanup();
@@ -1324,7 +1355,7 @@ async function main() {
     // ---- Clarification Requests (Issue #422, S76d; CLAR-001 to CLAR-007, PLAN-011, PLAN-012) ------------------------
     at('relaunch-for-clarification');
     // A launch over the transient-retry fixture: unit 2 fails for good, and unit 5's first attempt fails retry-safe.
-    await closeOwnedBrowser();
+    await closeOwnedBrowser({ forFixture: true });
     cancellation.throwIfRequested();
     await writeFile(holdPath, 'release', 'utf8');
     adapterFixture = TRANSIENT_FIXTURE_IDENTITY;
@@ -1520,7 +1551,7 @@ async function main() {
     // ---- The Run Budget Ceiling (Issue #51, S16a; MODEL-013, MODEL-015 to MODEL-017) ----------------------------------
     at('relaunch-for-budget');
     // A launch over the happy fixture again, whose turns report the tokens a ceiling counts; nothing is held.
-    await closeOwnedBrowser();
+    await closeOwnedBrowser({ forFixture: true });
     cancellation.throwIfRequested();
     await writeFile(holdPath, 'release', 'utf8');
     adapterFixture = FIXTURE_IDENTITY;
@@ -1656,7 +1687,7 @@ async function main() {
     at('relaunch-for-account-limit');
     // A launch over the account-limit fixture: unit 4's first turn is refused on the account's limit, and its next is the
     // happy fixture's result — the provider-side condition clearing.
-    await closeOwnedBrowser();
+    await closeOwnedBrowser({ forFixture: true });
     cancellation.throwIfRequested();
     adapterFixture = ACCOUNT_LIMIT_FIXTURE_IDENTITY;
     await launchForCleanup();
@@ -1725,7 +1756,7 @@ async function main() {
     at('relaunch-for-outcome-unknown');
     // A launch over the outcome-unknown fixture, which only J-10 may bind: unit 4's first request is sent and its answer
     // never comes back whole, and its next turn is the happy fixture's result.
-    await closeOwnedBrowser();
+    await closeOwnedBrowser({ forFixture: true });
     cancellation.throwIfRequested();
     adapterFixture = OUTCOME_UNKNOWN_FIXTURE_IDENTITY;
     await launchForCleanup();
@@ -1839,7 +1870,7 @@ async function main() {
     at('relaunch-for-reduction-unknown');
     // A launch over the reduction fixture, which only J-10 may bind: every range is answered, and the reduction over the eight
     // is sent and its answer never comes back whole.
-    await closeOwnedBrowser();
+    await closeOwnedBrowser({ forFixture: true });
     cancellation.throwIfRequested();
     adapterFixture = REDUCTION_UNKNOWN_FIXTURE_IDENTITY;
     await launchForCleanup();
@@ -1902,7 +1933,7 @@ async function main() {
 
     // #866 synchronized delta: the shared drawer controls a category Run inside a multi-category review.
     at('review-controls-prepare');
-    await closeOwnedBrowser();
+    await closeOwnedBrowser({ forFixture: true });
     cancellation.throwIfRequested();
     adapterFixture = 'sample1-review-authored';
     await launchForCleanup();
