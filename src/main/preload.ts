@@ -580,6 +580,38 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<Awaited<ReturnType<RendererApi['prepareLightEdit']>>>(IPC_CHANNELS.prepareLightEdit, input),
   confirmLightEdit: (input: Parameters<RendererApi['confirmLightEdit']>[0]) =>
     invoke<Awaited<ReturnType<RendererApi['confirmLightEdit']>>>(IPC_CHANNELS.confirmLightEdit, input),
+  inspectReturnedReview: (input: Parameters<RendererApi['inspectReturnedReview']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['inspectReturnedReview']>>>(IPC_CHANNELS.inspectReturnedReview, input),
+  previewReturnedLink: (input: Parameters<RendererApi['previewReturnedLink']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['previewReturnedLink']>>>(IPC_CHANNELS.previewReturnedLink, input),
+  confirmReturnedLink: (input: Parameters<RendererApi['confirmReturnedLink']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['confirmReturnedLink']>>>(IPC_CHANNELS.confirmReturnedLink, input),
+  withdrawReturnedLink: (input: Parameters<RendererApi['withdrawReturnedLink']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['withdrawReturnedLink']>>>(IPC_CHANNELS.withdrawReturnedLink, input),
+  compareReturned: (input: Parameters<RendererApi['compareReturned']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['compareReturned']>>>(IPC_CHANNELS.compareReturned, input),
+  readReturnedPremises: (input: Parameters<RendererApi['readReturnedPremises']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['readReturnedPremises']>>>(IPC_CHANNELS.readReturnedPremises, input),
+  previewReplyOutline: (input: Parameters<RendererApi['previewReplyOutline']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['previewReplyOutline']>>>(IPC_CHANNELS.previewReplyOutline, input),
+  listSentOutlines: (input: Parameters<RendererApi['listSentOutlines']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['listSentOutlines']>>>(IPC_CHANNELS.listSentOutlines, input),
+  listReturnedReplies: (input: Parameters<RendererApi['listReturnedReplies']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['listReturnedReplies']>>>(IPC_CHANNELS.listReturnedReplies, input),
+  confirmReturnedReply: (input: Parameters<RendererApi['confirmReturnedReply']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['confirmReturnedReply']>>>(IPC_CHANNELS.confirmReturnedReply, input),
+  readAgreement: (input: Parameters<RendererApi['readAgreement']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['readAgreement']>>>(IPC_CHANNELS.readAgreement, input),
+  listLockedAgreements: (input: Parameters<RendererApi['listLockedAgreements']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['listLockedAgreements']>>>(IPC_CHANNELS.listLockedAgreements, input),
+  recordAgreement: (input: Parameters<RendererApi['recordAgreement']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['recordAgreement']>>>(IPC_CHANNELS.recordAgreement, input),
+  acknowledgeAgreement: (input: Parameters<RendererApi['acknowledgeAgreement']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['acknowledgeAgreement']>>>(IPC_CHANNELS.acknowledgeAgreement, input),
+  chooseReplyOutlineExport: (input: Parameters<RendererApi['chooseReplyOutlineExport']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['chooseReplyOutlineExport']>>>(IPC_CHANNELS.chooseReplyOutlineExport, input),
+  chooseReturnedOutline: (input: Parameters<RendererApi['chooseReturnedOutline']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['chooseReturnedOutline']>>>(IPC_CHANNELS.chooseReturnedOutline, input),
   prepareNewBookReview: (input: ServiceOperationMap['prepareNewBookReview']['input']) =>
     invoke<ServiceOperationMap['prepareNewBookReview']['output']>(IPC_CHANNELS.prepareNewBookReview, input),
   commitNewBookImport: (input: CommitNewBookRendererInput) =>

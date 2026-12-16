@@ -106,6 +106,7 @@ import { SERIES_EXCLUSION_ACTIONS, SERIES_EXCLUSION_TARGET_KINDS, type SeriesExc
 import { BACKGROUND_ANALYSIS_CEILING_MAX, FACTUAL_VERIFICATION_OUTCOMES, VERIFICATION_REVIEW_DISPOSITIONS } from '../shared/protocol.js';
 import { CONFLICT_RESOLUTIONS, type ConflictResolution } from '../shared/conflict-units.js';
 import { readBookBriefFields, readBookBriefLaunchChoice } from '../shared/protocol/book-brief.js';
+import { isReturnedReviewOperation, validReturnedReviewInput } from './returned/review-frames.js';
 import { isWholeReviewOperation, validWholeReviewInput } from './whole-review-frames.js';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -466,6 +467,10 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
   if (isLearningFoundationOperation(op) && isRecord(value.input)) return value as ServiceRequest;
   if (isWholeReviewOperation(op)) {
     if (!validWholeReviewInput(op, value.input)) throw new ProtocolError(tentativeId);
+    return value as unknown as ServiceRequest;
+  }
+  if (isReturnedReviewOperation(op)) {
+    if (!validReturnedReviewInput(op, value.input)) throw new ProtocolError(tentativeId);
     return value as unknown as ServiceRequest;
   }
 

@@ -6,12 +6,10 @@ import type { DatabaseSync } from 'node:sqlite';
 import { ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { graphemeCount } from '../../src/service/analysis/canonical.js';
 import { DeliveryDrafts, deliveryLedgerReader, type DeliveryEnvironment } from '../../src/service/delivery-drafts.js';
-import { installReturnedAgreementSchema } from '../../src/service/returned/agreement.js';
-import { installReturnedThreadsSchema, ReturnedThreads } from '../../src/service/returned/threads.js';
+import { ReturnedThreads } from '../../src/service/returned/threads.js';
 import { parseReviewCategoryUnitMessageHeader } from '../../src/service/review/review-category-contract.js';
 import { ReviewLedgers } from '../../src/service/review/review-ledger.js';
 import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
-import { schemaHas } from '../../src/service/statement-cache.js';
 import { EditorialStore } from '../../src/service/store.js';
 import type { DeliveryKey } from '../../src/shared/protocol/delivery-drafts.js';
 import { capturedOrdinaryExecution, type CapturedOrdinaryAnswer } from './captured-ordinary-transport.js';
@@ -83,10 +81,6 @@ export async function reviewedBook({ dataRoot, book, scope, ledger }: Awaited<Re
       dataRoot: roots.dataRoot, allowed: () => true, readLedger: deliveryLedgerReader(new ReviewLedgers(connection)),
       manuscriptExport: { requireAvailable(available) { if (!available) throw new Error('export disabled'); } },
     });
-    db.exec('BEGIN');
-    if (!schemaHas(db, 'returned_thread_files')) installReturnedThreadsSchema(db);
-    if (!schemaHas(db, 'returned_agreement_revisions')) installReturnedAgreementSchema(db);
-    db.exec('COMMIT');
     const drafts = new DeliveryDrafts(db, env(db)), threads = new ReturnedThreads(db, env(db));
     let draft = drafts.readDeliveryDraft(key);
     for (const item of ledger.judgments.filter((entry) => entry.standing === 'standing')) {

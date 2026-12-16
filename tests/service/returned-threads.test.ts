@@ -7,7 +7,7 @@ import { DeliveryDrafts } from '../../src/service/delivery-drafts.js';
 import * as manuscriptExport from '../../src/service/manuscript-export.js';
 import { EditorialContentService } from '../../src/service/editorial-content/service.js';
 import * as readThroughContent from '../../src/service/review/read-through-content.js';
-import { installReturnedThreadsSchema, ReturnedThreads } from '../../src/service/returned/threads.js';
+import { ReturnedThreads } from '../../src/service/returned/threads.js';
 import type { DeliveryChange, DeliveryKey, DeliveryRef } from '../../src/shared/protocol/delivery-drafts.js';
 import type { ConfirmReplyInput } from '../../src/shared/protocol/returned-threads.js';
 import { answered, CANARIES, edited, partsOf, renumbered, ReplyWorld } from '../support/returned-threads.js';
@@ -24,9 +24,6 @@ const author = { kind: 'author' } as const;
 
 beforeAll(async () => {
   world = await ReplyWorld.open();
-  world.db.exec('BEGIN');
-  installReturnedThreadsSchema(world.db);
-  world.db.exec('COMMIT');
 });
 afterAll(async () => { vi.restoreAllMocks(); await world?.close(); });
 beforeEach(async () => {

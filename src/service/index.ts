@@ -1392,6 +1392,24 @@ async function dispatch(
     case 'exportAuthorOutline':
       return { id: request.id, ok: true, op: request.op,
         result: await store.wholeReview(request.op, request.input, launchPolicy.externalExport.currentExportEffectAvailable) } as Extract<ServiceResponse, { ok: true }>;
+    case 'inspectReturnedReview':
+    case 'previewReturnedLink':
+    case 'confirmReturnedLink':
+    case 'withdrawReturnedLink':
+    case 'compareReturned':
+    case 'readReturnedPremises':
+    case 'previewReplyOutline':
+    case 'exportReplyOutline':
+    case 'listSentOutlines':
+    case 'receiveReturnedOutline':
+    case 'listReturnedReplies':
+    case 'confirmReturnedReply':
+    case 'readAgreement':
+    case 'listLockedAgreements':
+    case 'recordAgreement':
+    case 'acknowledgeAgreement':
+      return { id: request.id, ok: true, op: request.op,
+        result: await store.returnedReview(request.op, request.input, launchPolicy.externalExport.currentExportEffectAvailable) } as Extract<ServiceResponse, { ok: true }>;
     case 'prepareNewBookReview':
       return {
         id: request.id,
