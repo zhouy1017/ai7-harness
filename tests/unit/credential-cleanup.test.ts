@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -27,7 +27,9 @@ afterEach(async () => {
 });
 
 async function runRoot(): Promise<{ runRoot: string; dataRoot: string }> {
-  const root = await mkdtemp(join(tmpdir(), 'ai7-credential-cleanup-'));
+  // A Windows TEMP alias can differ from the file's canonical name. Give the
+  // metadata reader a real run root, as the Journey does, and keep its path check.
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'ai7-credential-cleanup-'));
   roots.push(root);
   const dataRoot = resolve(root, 'data');
   await mkdir(resolve(dataRoot, 'store'), { recursive: true });
