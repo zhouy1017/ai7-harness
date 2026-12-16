@@ -2,7 +2,7 @@ import { E2E_WINDOW_BASELINES } from '../../e2e/controller.mjs';
 import { selectShort } from '../../e2e/select-short.mjs';
 import { acceptsShort } from '../../e2e/short-controller.mjs';
 import { readChanges } from '../l1-diff.mjs';
-import { journeyForRepair, returnedModule } from '../l1-selection.mjs';
+import { journeyForRepair, returnedModule, reviewedImpacts } from '../l1-selection.mjs';
 import { documentationPath } from './change-scope.mjs';
 
 // These four integration records affect L1 and the hosted Gate, but have
@@ -18,7 +18,10 @@ export function guestPlan({ cwd = process.cwd(), base, head }) {
   const { l2, candidate } = selectShort({ cwd, base, head, fingerprint });
   // One full-Journey script is not a change to the editor layout. Route it to
   // its own host layer. Never infer a zero-guest plan for a mixed or unknown path.
-  const journeys = [...new Set(snapshot.paths.map(journeyForRepair).filter(Boolean))];
+  const edges = reviewedImpacts(snapshot.changes);
+  // The reviewed IPC addition only expands three exact lists of exposed
+  // methods. Any other script change still requires its own Journey.
+  const journeys = [...new Set(snapshot.paths.filter(path => edges.get(path) !== 'assembly').map(journeyForRepair).filter(Boolean))];
   const tooling = snapshot.changes.every(({ status, paths }) =>
     ['A', 'M'].includes(status) && paths.length === 1 && (recordOnly(paths[0]) || journeyForRepair(paths[0]) ||
       /^tests\/(?:support|unit|service)\/.*\.ts$/u.test(paths[0]) ||
@@ -27,6 +30,18 @@ export function guestPlan({ cwd = process.cwd(), base, head }) {
     if (!tooling || l2.mode === 'batch') return { base, head, fingerprint, mode: 'blocked', candidate };
     return { base, head, fingerprint, mode: 'journeys', boundaries: ['journey-repair'],
       batches: [{ window: '1440x900', layers: journeys.map(id => 'e2e:' + id) }], diagnostics: [], candidate };
+  }
+  if (snapshot.paths.some(path => /^src\/renderer\/returned-workspace(?:-[a-z0-9]+)*\.(?:ts|css)$/u.test(path))) {
+    const layers = [...new Set(['short-review', ...l2.batches.flatMap(batch => batch.layers)])];
+    return { base, head, fingerprint, ...l2, mode: 'batch', candidate,
+      flows: [...new Set(['review', ...l2.flows])],
+      batches: ['1440x900', '1920x1080', '1024x720'].map(window => ({ window, layers })) };
+  }
+  if (l2.mode === 'blocked' && edges.size && snapshot.changes.every(({ status, paths: [path] }) =>
+    ['A', 'M'].includes(status) && (edges.has(path) || returnedModule(path) === 'continuation' ||
+      /^tests\/(?:support|unit|service)\/.*\.ts$/u.test(path)))) {
+    return { base, head, fingerprint, ...l2, mode: 'batch', candidate,
+      flows: ['review'], batches: [{ window: '1440x900', layers: ['short-review'] }] };
   }
   const internal = snapshot.changes.every(({ status, paths }) =>
     ['A', 'M'].includes(status) && paths.length === 1 && (recordOnly(paths[0]) ||
