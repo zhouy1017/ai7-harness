@@ -134,6 +134,8 @@ it('reads committed input through the trusted documentation, guest and final sou
     expect(verifyGuest(side, [])).toBe(false);
     const mixedApi = commit({ 'src/shared/protocol.ts': 'another change', 'e2e/run-j04.mjs': 'a script' });
     expect(guestPlan({ cwd, base: panel, head: mixedApi }).mode).toBe('blocked');
+    const workflow = commit({ '.github/workflows/e2e.yml': 'unreviewed workflow edit' });
+    expect(guestPlan({ cwd, base: mixedApi, head: workflow }).mode).toBe('blocked');
     git('checkout', '-q', '--detach', returned);
     const unexpected = commit({ 'src/service/returned/unassigned.ts': 'new' });
     expect(guestPlan({ cwd, base: records, head: unexpected }).mode).toBe('blocked');

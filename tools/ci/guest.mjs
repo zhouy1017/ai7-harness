@@ -1,7 +1,7 @@
 import { E2E_WINDOW_BASELINES } from '../../e2e/controller.mjs';
 import { selectShort } from '../../e2e/select-short.mjs';
 import { acceptsShort } from '../../e2e/short-controller.mjs';
-import { readChanges } from '../l1-diff.mjs';
+import { changeDigest, readChanges } from '../l1-diff.mjs';
 import { journeyForRepair, returnedModule, reviewedImpacts } from '../l1-selection.mjs';
 import { documentationPath } from './change-scope.mjs';
 
@@ -19,11 +19,16 @@ export function guestPlan({ cwd = process.cwd(), base, head }) {
   // One full-Journey script is not a change to the editor layout. Route it to
   // its own host layer. Never infer a zero-guest plan for a mixed or unknown path.
   const edges = reviewedImpacts(snapshot.changes);
+  // Only the reviewed 30 -> 120 minute outer Windows job limit. A different
+  // workflow edit needs its own impact assessment.
+  const workflow = '.github/workflows/e2e.yml';
+  const limitOnly = changeDigest(snapshot.changes, [workflow]) === '7a1c10592669f70c55c9f1c4a4beae91bdcbe346402b6df5aedde0a059a9b259';
   // The reviewed IPC addition only expands three exact lists of exposed
   // methods. Any other script change still requires its own Journey.
   const journeys = [...new Set(snapshot.paths.filter(path => edges.get(path) !== 'assembly').map(journeyForRepair).filter(Boolean))];
   const tooling = snapshot.changes.every(({ status, paths }) =>
     ['A', 'M'].includes(status) && paths.length === 1 && (recordOnly(paths[0]) || journeyForRepair(paths[0]) ||
+      (limitOnly && paths[0] === workflow) ||
       /^tests\/(?:support|unit|service)\/.*\.ts$/u.test(paths[0]) ||
       /^tools\/(?:l1(?:-diff|-selection|-reporter)?\.mjs|ci\/(?:README\.md|(?:pr-gate|pr-evidence|queue|guest|change-scope|release-authority|desktop|fast-contracts|final|candidate-plan)\.mjs))$/u.test(paths[0])));
   if (journeys.length) {
