@@ -6,6 +6,7 @@ import { curationEnvelope, type EditorialLearningStoreHost } from '../house-revi
 import { requireStore } from '../store-records.js';
 import { claimLearningBatch, dueLearningBatch, inspectLearningEventQueue, recoverLearningBatches } from './background-queue.js';
 import { BACKGROUND_LEARNING } from './configuration.js';
+import { recordingCaseOf } from '../recording-entries.js';
 import { validCurationBudget } from './curation.js';
 
 const SOURCE_KINDS: readonly LearningEventKind[] = ['review-finding', 'proposal-decision', 'manual-edit-journal', 'word-tracked-edit', 'supervision-directive'];
@@ -18,11 +19,23 @@ export class BackgroundLearning {
   /** `admitted`: the policy versions under which a granted pass may leave the device. */
   constructor(readonly host: EditorialLearningStoreHost, private readonly admitted: readonly string[] = BACKGROUND_LEARNING.synthesisPolicies) {}
 
+  /** The one recording case that runs both automatic stages over its fixed synthetic events (#1829). */
+  get recording(): boolean {
+    const { launch } = this.host.baselineAnalysis;
+    return launch.operationalScope === 'developer-live' && launch.liveForKind !== undefined &&
+      launch.policy?.providerProcessing.admittedRules.some((rule) => rule.taskKinds.includes('learning-curation') && recordingCaseOf(rule) === 'automatic-learning') === true;
+  }
+
+  /** Events are the editor's, typed in an ordinary session; a recording launch reads that queue and adds nothing to it. */
+  get #scope() { return this.recording ? 'ordinary-production' as const : this.host.baselineAnalysis.launch.operationalScope; }
+
+  #admits(version: string, versions: readonly string[]): boolean { return this.recording || versions.includes(version); }
+
   /** The grant the current models and policy would give, at the same two roles the organizing already uses. */
   #offer(budget: LearningCurationBudget): BackgroundLearningGrant | null {
     const roles = curationEnvelope(this.host, budget);
-    if (roles?.tidying === undefined || !BACKGROUND_LEARNING.synthesisPolicies.includes(roles.policy.providerProcessingVersion) ||
-      this.host.baselineAnalysis.launch.operationalScope !== 'ordinary-production' ||
+    if (roles?.tidying === undefined || !this.#admits(roles.policy.providerProcessingVersion, BACKGROUND_LEARNING.synthesisPolicies) ||
+      this.host.baselineAnalysis.launch.operationalScope !== 'ordinary-production' && !this.recording ||
       this.host.baselineAnalysis.launch.policy?.providerProcessing.version !== roles.policy.providerProcessingVersion) return null;
     const { binding: synthesis, tidying: { binding: tidying }, policy } = roles;
     return { schema: 'ai7.enabled-learning-envelope/2', budget, policy, tidying, synthesis, sourceKinds: SOURCE_KINDS, activation: 'automatic',
@@ -46,9 +59,9 @@ export class BackgroundLearning {
       const controls = host.memoryFacade().learningControls();
       const current = this.current();
       const offer = this.#offer({ maxPasses: 1, totalTokens: 1, perPassTokens: 1 });
-      const queue = inspectLearningEventQueue(host.authority, host.baselineAnalysis.launch.operationalScope);
+      const queue = inspectLearningEventQueue(host.authority, this.#scope);
       const blockedBy = !controls.enabled || current === null || queue.currentRunId !== null ? null
-        : !this.admitted.includes(current.grant.policy.providerProcessingVersion) ? 'synthesis-unavailable' : this.#spent(current) ? 'budget' : null;
+        : !this.#admits(current.grant.policy.providerProcessingVersion, this.admitted) ? 'synthesis-unavailable' : this.#spent(current) ? 'budget' : null;
       return { ...queue, blockedBy, controlEntries: controls.entries,
         state: !controls.enabled ? 'disabled' : current === null ? 'awaiting-authorization' : queue.currentRunId !== null ? 'running'
           : blockedBy !== null ? 'blocked' : 'waiting',
@@ -80,9 +93,9 @@ export class BackgroundLearning {
     const { host } = this;
     const reserve = () => {
       const current = host.replacementFrozen() ? null : this.current();
-      if (current === null || !this.admitted.includes(current.grant.policy.providerProcessingVersion) || this.#spent(current)) return null;
+      if (current === null || !this.#admits(current.grant.policy.providerProcessingVersion, this.admitted) || this.#spent(current)) return null;
       const learning = host.memoryFacade();
-      const due = dueLearningBatch(host.authority, { scope: host.baselineAnalysis.launch.operationalScope, now,
+      const due = dueLearningBatch(host.authority, { scope: this.#scope, now,
         standing: (bookId, materialKey) => learning.manualEditStanding(bookId, materialKey) });
       if (due === null) return null;
       const batch = select ? select(due, current.grant) : due;

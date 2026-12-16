@@ -105,7 +105,7 @@ export function analysisResultUnitLine(gap: Pick<AnalysisGapProjection, 'reason'
 
 /** One finding of a 审阅: its words, cut short at a line. */
 export function reviewResultFindingLine(finding: Pick<ReviewFindingProjection, 'quote' | 'note'>): string {
-  const words = finding.note.trim().length > 0 ? finding.note.trim() : `「${finding.quote}」`;
+  const words = finding.note.trim().length > 0 ? finding.note.trim() : finding.quote === '' ? '原文未能逐字核对' : `「${finding.quote}」`;
   return [...words].length > 60 ? `${[...words].slice(0, 60).join('')}…` : words;
 }
 

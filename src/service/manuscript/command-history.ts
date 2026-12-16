@@ -91,10 +91,8 @@ export class CommandEvidenceReader {
        FROM manuscript_command_edits
        WHERE command_group_id = ? AND position > ? ORDER BY position LIMIT ?`,
     ).all(this.header.groupId, this.#position, HISTORY_BATCH) as SqlRow[];
-    if (edits.length === 0) {
-      this.#exhausted = true;
-      return [];
-    }
+    // A short batch already proves this is the end, including the usual single-block command.
+    this.#exhausted = edits.length < HISTORY_BATCH;
     return edits.map((edit) => {
       this.#position = asNumber(edit.position);
       const member: CommandEvidenceMember = {
@@ -171,7 +169,6 @@ export function validateCommandHistoryGroup(db: DatabaseSync, groupId: string): 
        LEFT JOIN working_blocks wb ON wb.branch_id = cg.branch_id AND wb.block_id = ce.block_id
        WHERE ce.command_group_id = ? AND ce.position > ? ORDER BY ce.position LIMIT ?`,
     ).all(groupId, position, HISTORY_BATCH) as SqlRow[];
-    if (rows.length === 0) break;
     for (const row of rows) {
       position = asNumber(row.position);
       requireBounded(position === expectedPosition, 'HISTORY_CORRUPT', '历史命令内容块顺序或绑定无效。');
@@ -214,6 +211,7 @@ export function validateCommandHistoryGroup(db: DatabaseSync, groupId: string): 
       );
       expectedPosition += 1;
     }
+    if (rows.length < HISTORY_BATCH) break;
   }
   requireBounded(expectedPosition > 1, 'HISTORY_CORRUPT', '历史命令组没有可重放内容。');
 }

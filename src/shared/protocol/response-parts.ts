@@ -1,4 +1,5 @@
 import { MAX_FRAME_BYTES, type ServiceOperation } from '../protocol.js';
+import { WHOLE_REVIEW_PARTED_OPERATIONS } from './whole-review.js';
 
 /**
  * Private to the service and main: how one answer that carries the preference library, which has no text limit (ADR 0109 §3),
@@ -20,6 +21,11 @@ export const MEMORY_LIBRARY_OPERATIONS = [
 
 export function isMemoryLibraryOperation(operation: ServiceOperation): boolean {
   return MEMORY_LIBRARY_OPERATIONS.some((known) => known === operation);
+}
+
+/** Every operation whose answer may cross as parts: the library's, and those that name each paragraph or member of one Book. */
+export function isPartedOperation(operation: ServiceOperation): boolean {
+  return isMemoryLibraryOperation(operation) || WHOLE_REVIEW_PARTED_OPERATIONS.some((known) => known === operation);
 }
 
 /** Bytes of the answer one part carries: whole base64 groups, with the rest of the frame left for the part's own envelope. */

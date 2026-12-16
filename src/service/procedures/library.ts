@@ -6,7 +6,7 @@ import { LOCAL_REVIEW_CATEGORY_V3 } from '../review/category-configuration.js';
 import { BASELINE_ANALYSIS_KIND } from '../../shared/protocol.js';
 import { BUILTIN_REVIEW_CATEGORY_CONFIGURATION } from '../review/category-configuration.js';
 import { resolveProcedureDefinition } from './definition-store.js';
-import { BASELINE_PROCEDURE_ID, FULL_REVIEW_PROCEDURE_ID, allPreinstalledProcedureDefinitions, preinstalledProcedureDefinitions, reviewProcedureId } from './preinstalled.js';
+import { BASELINE_PROCEDURE_ID, COMPREHENSIVE_REVIEW_PROCEDURE_ID, FULL_REVIEW_PROCEDURE_ID, allPreinstalledProcedureDefinitions, preinstalledProcedureDefinitions, reviewProcedureId } from './preinstalled.js';
 import { compositeUses, readProcedureLibrary } from './editable.js';
 import { compositeMembers } from './composite.js';
 import { PROCEDURE_STAGE_LABELS } from './stage-types.js';
@@ -24,6 +24,7 @@ export function readPreinstalledProcedures(db: DatabaseSync, reviewRuns: Readonl
     [BASELINE_PROCEDURE_ID, Number(db.prepare(`SELECT count(*) total FROM analysis_run_records r
       JOIN analysis_task_intents t ON t.task_intent_id = r.task_intent_id WHERE t.kind = ?`).get(BASELINE_ANALYSIS_KIND)!.total)] as const,
     [FULL_REVIEW_PROCEDURE_ID, compositeUses(db, FULL_REVIEW_PROCEDURE_ID)] as const,
+    [COMPREHENSIVE_REVIEW_PROCEDURE_ID, compositeUses(db, COMPREHENSIVE_REVIEW_PROCEDURE_ID)] as const,
   ]);
   return preinstalledProcedureDefinitions().map((definition) => {
     const { document, pin } = resolveProcedureDefinition(db, definition.id);

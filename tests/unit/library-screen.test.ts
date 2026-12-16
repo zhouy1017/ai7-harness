@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLibraryScreen } from '../../src/renderer/library-screen.js';
 import { navigation } from '../../src/renderer/navigation-generation.js';
 import { localDayTimeLabel } from '../../src/shared/report-wording.js';
-import type { BookSummaryProjection, PriorWorkItemProjection } from '../../src/shared/protocol.js';
+import type { BookSummaryProjection, ImportCommitProjection, ManuscriptImportCommitProjection, PriorWorkItemProjection } from '../../src/shared/protocol.js';
 import { installMiniDom, miniDocument, MiniElement } from '../support/mini-dom.js';
 
 let restore: () => void;
@@ -44,8 +44,104 @@ async function mount(items: BookSummaryProjection[], recent: PriorWorkItemProjec
   const input = screen.querySelector('[id="book-filter-text"]')!;
   const type = (words: string) => { input.value = words; input.dispatchEvent({ type: 'input' }); };
   const ids = () => screen.querySelectorAll('article button[data-book-id]').map(node => node.dataset['bookId']);
-  return { screen, input, type, ids, api, open, recover, status };
+  return { screen, input, type, ids, api, open, recover, status, options };
 }
+
+describe('import completion beside the manuscript', () => {
+  const identity = { bookId: 'a', manuscriptId: 'manuscript', branchId: 'branch', revisionId: 'revision' };
+  const record = { ...identity, kind: 'import-record', commitId: 'commit', importRecordId: 'record', resultingRevisionId: 'revision' };
+  const result = {
+    ...identity, completionLabel: '稿件已导入', commitId: 'commit', importRecordId: 'record',
+    firstWindow: { ...identity, previousCursor: null }, importRecord: { degradationDecision: null },
+    overview: { book: book('a'), manuscriptAnchor: identity, records: [{ ...record, commitId: 'other' }, record] },
+  } as unknown as ManuscriptImportCommitProjection;
+  const recovery = { attentionId: 'recovery', attentionVersion: 1, bookTitle: '恢复图书' };
+  async function completion() {
+    const { options, screen, status } = await mount([]);
+    vi.stubGlobal('document', { ...miniDocument, documentElement: new MiniElement('html') });
+    const paint = Promise.withResolvers<boolean>();
+    const acknowledge = vi.fn(() => paint.promise);
+    const openOverview = vi.fn(), renderBookOverview = vi.fn(), renderImportedManuscript = vi.fn();
+    const recordPresentation = vi.fn(() => document.createElement('section'));
+    const settle = vi.fn(async () => true);
+    const library = createLibraryScreen({ ...options, renderImportedManuscript, renderBookOverview, openOverview, recordPresentation,
+      acknowledgeCompletionAfterPaint: acknowledge, leaveThen: async (open) => { if (await settle()) await open(); } });
+    const show = (commit: ManuscriptImportCommitProjection) => {
+      const notice = library.importLandingSection(commit);
+      options.screen.replaceChildren(notice);
+      return notice;
+    };
+    const action = (name: string) => screen.querySelectorAll('button').find(node => node.textContent === name)!;
+    status.mockClear();
+    return { ...library, action, show, settle, openOverview, recordPresentation, renderImportedManuscript, renderBookOverview, paint, acknowledge, status };
+  }
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('opens the first window, shows only this receipt, and settles edits before opening the live overview', async () => {
+    const app = await completion();
+    app.renderImported(result, recovery);
+    expect(app.renderImportedManuscript).toHaveBeenCalledExactlyOnceWith(result.firstWindow, result, recovery);
+    expect(app.renderBookOverview).not.toHaveBeenCalled();
+    expect(app.acknowledge).toHaveBeenCalledExactlyOnceWith(result);
+    const notice = app.show(result);
+    expect(notice.dataset['importCommitId']).toBe(result.commitId);
+    expect(notice.textContent).toContain('稿件已导入');
+    expect(notice.textContent).not.toContain('revision');
+    expect(app.status).not.toHaveBeenCalled();
+    app.paint.resolve(true);
+    await flush();
+    expect(app.status).toHaveBeenCalledExactlyOnceWith('稿件已导入', 'success');
+    const view = app.action('查看导入记录');
+    view.click();
+    expect(app.recordPresentation).toHaveBeenCalledExactlyOnceWith(record);
+    expect(view.getAttribute('aria-expanded')).toBe('true');
+    view.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true, isComposing: true });
+    expect(view.getAttribute('aria-expanded')).toBe('true');
+    view.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true });
+    expect(view.getAttribute('aria-expanded')).toBe('false');
+    expect(miniDocument.activeElement).toBe(view);
+    app.settle.mockResolvedValueOnce(false);
+    app.action('工作概览').click(); await flush();
+    expect(app.openOverview).not.toHaveBeenCalled();
+    app.action('工作概览').click(); await flush();
+    expect(app.openOverview).toHaveBeenCalledExactlyOnceWith(result.overview.book);
+    app.action('知道了').click();
+    expect(notice.isConnected).toBe(false);
+  });
+
+  it('shows accepted losses and a safe way to inspect them without presenting a different receipt', async () => {
+    const app = await completion();
+    const degraded: ManuscriptImportCommitProjection = { ...result, importRecord: { ...result.importRecord, degradationDecision: {
+      degradationDecisionId: 'decision', summaryLabel: '含已接受的降级', acceptedItems: [{ categoryKey: 'tables', label: '表格', count: 2 }],
+    } } };
+    const notice = app.show(degraded);
+    expect(notice.textContent).toContain('表格 2 项未能完整保留');
+    app.action('检查导入记录').click();
+    expect(app.recordPresentation).toHaveBeenCalledExactlyOnceWith(record);
+    app.show({ ...result, importRecordId: 'not-on-page' });
+    expect(app.action('查看导入记录')).toBeUndefined();
+    expect(app.action('工作概览')).toBeDefined();
+  });
+
+  it('rejects mismatched windows before paint, keeps source-only imports in the overview and mapped reimports in the editor', async () => {
+    const app = await completion();
+    for (const mismatch of [{ bookId: 'elsewhere' }, { branchId: 'other' }, { manuscriptId: 'other' }, { revisionId: 'old' }]) {
+      expect(() => app.renderImported({ ...result, firstWindow: { ...result.firstWindow, ...mismatch } })).toThrow('AI7_IMPORT_RESULT_INVALID');
+    }
+    const source = { overview: { book: book('b'), manuscriptAnchor: null }, sourceImportRecordId: 'source' } as unknown as ImportCommitProjection;
+    app.renderImported(source, recovery);
+    expect(app.renderBookOverview).toHaveBeenCalledExactlyOnceWith(source.overview, source, recovery);
+    expect(app.renderImportedManuscript).not.toHaveBeenCalled();
+    expect(app.acknowledge).not.toHaveBeenCalled();
+    const mapped = { ...identity, focusBlockId: 'next' };
+    const reimport = { ...identity, overview: result.overview, reimportRecordId: 'changed', window: mapped } as unknown as ImportCommitProjection;
+    app.renderImported(reimport);
+    expect(app.renderImportedManuscript).toHaveBeenCalledExactlyOnceWith(mapped, reimport, undefined);
+    navigation.commit('editor-b', 'b');
+    app.paint.resolve(true); await flush();
+    expect(app.status).not.toHaveBeenCalled();
+  });
+});
 
 describe('library cards (I-8)', () => {
   it('puts recent work first and deduplicates catalog pages, prior work and recovery branches', async () => {

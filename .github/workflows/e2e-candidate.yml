@@ -1,13 +1,12 @@
 name: E2E Nightly Candidate
 
-# ADR 0081: one candidate of the nightly merge queue — build the tree that would land, run the full
-# admitted Journey set on it, merge it if that passed and `dev` has not moved. Called once per open
-# pull request by `e2e-nightly-queue.yml`, serially. Under ADR 0097 (2026-10-24) the candidate has
-# one Windows Server 2025 test job; the macOS job is deferred indefinitely with the macOS platform.
+# ADR 0081 and ADR 0111: one candidate of the nightly merge queue. Trusted control builds the tree that
+# would land, decides from its complete difference what it must pass, and merges it if that passed, the
+# target has not moved and final dev is not frozen. Called once per open pull request by
+# `e2e-nightly-queue.yml`, serially, with one Windows Server 2025 test job (ADR 0097).
 #
-# The Windows job deliberately repeats what `e2e-nightly.yml` runs today — `doctor`, `bootstrap`,
-# `build`, `e2e:all` on the same runner — so a candidate occurrence is the same Gate over a
-# different tree. A change to one is a synchronized delta of the other.
+# `tools/ci/candidate-plan.mjs` owns the plan and `candidateManifest` in `tools/ci/release-authority.mjs`
+# the steps each plan must have completed or left out. A change to either is a change here.
 
 on:
   workflow_call:
@@ -17,13 +16,14 @@ on:
         required: true
         type: number
       merge:
-        description: Whether the queue may merge this candidate when the Windows job passes
+        description: Whether the queue may merge this candidate when its test job passes
         required: true
         type: boolean
 
 # No workflow-level `permissions`. A called workflow cannot widen the caller's token, so this file
 # states each job's need instead: `contents: read` on the job that only tests, and
-# `contents: write` plus `pull-requests: write` on the three that push a ref, comment or merge.
+# `contents: write` plus `pull-requests: write` on the ones that push a ref, comment or merge. Each of
+# those runs the commit the queue's run started from, never the `dev` its earlier merges have made.
 
 jobs:
   prepare:
@@ -36,16 +36,21 @@ jobs:
     outputs:
       ref: ${{ steps.prepare.outputs.ref }}
       commit: ${{ steps.prepare.outputs.commit }}
+      tree: ${{ steps.prepare.outputs.tree }}
       head: ${{ steps.prepare.outputs.head }}
       dev_tip: ${{ steps.prepare.outputs.devTip }}
       target: ${{ steps.prepare.outputs.dev }}
+      mode: ${{ steps.prepare.outputs.mode }}
+      scenes: ${{ steps.prepare.outputs.scenes }}
+      identity: ${{ steps.prepare.outputs.identity }}
+      control_tree: ${{ steps.prepare.outputs.controlTree }}
     steps:
-      - name: Check out exact source
+      - name: Check out trusted control source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: refs/heads/dev
+          ref: ${{ github.workflow_sha }}
           # The squash needs the merge base between the candidate and dev; a shallow checkout has
-          # none and would report every candidate as a conflict.
+          # none and would report every candidate as a conflict. This job pushes the prepared ref.
           fetch-depth: 0
 
       - name: Select exact Node
@@ -54,6 +59,7 @@ jobs:
           node-version: 24.18.1
           architecture: x64
           check-latest: false
+          package-manager-cache: false
 
       - name: Squash the candidate onto its current target tip
         id: prepare
@@ -62,22 +68,36 @@ jobs:
         run: >-
           node tools/nightly-queue.mjs prepare
           --pr "${{ inputs.pr }}" --repo "$GITHUB_REPOSITORY" --output "$GITHUB_OUTPUT"
+          --control-sha "${{ github.workflow_sha }}"
 
   windows:
-    name: J-01 + J-02 + J-08 + J-12 + J-15 + J-03 + J-04 + J-05 + J-06 + J-07 + J-09 + J-10 + J-11 + J-16 + J-13 (Windows Server 2025 x64 CI)
+    # The digest stands for the pull request, both ends, the prepared commit and tree, the control and
+    # the planned checks; the prepare job's log shows the record. The whole name is under 100 characters.
+    name: Test (Windows Server 2025 x64 CI) ${{ needs.prepare.outputs.identity }}
     needs: prepare
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 75
+    # The only job that executes candidate code: read only, no persisted credential, no cache.
     permissions:
       contents: read
     env:
       AI7_CI_WINDOWS_SERVER_2025: '1'
       NPM_CONFIG_PREFIX: ''
     steps:
+      # The exact prepared commit, never the temporary name, which could move before this starts.
       - name: Check out exact source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ needs.prepare.outputs.ref }}
+          ref: ${{ needs.prepare.outputs.commit }}
+          path: subject
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out the reviewed control
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: control
           fetch-depth: 0
           persist-credentials: false
 
@@ -87,59 +107,116 @@ jobs:
           node-version: 24.18.1
           architecture: x64
           check-latest: false
+          package-manager-cache: false
+
+      - name: Require the prepared commit, tree and parent
+        shell: bash
+        env:
+          CONTROL_SHA: ${{ github.workflow_sha }}
+          CONTROL_TREE: ${{ needs.prepare.outputs.control_tree }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          TREE: ${{ needs.prepare.outputs.tree }}
+          BASE_SHA: ${{ needs.prepare.outputs.dev_tip }}
+        run: |
+          [[ "$(git -C control rev-parse HEAD 'HEAD^{tree}')" == "$CONTROL_SHA"$'\n'"$CONTROL_TREE" ]]
+          [[ "$(git -C subject rev-parse HEAD 'HEAD^{tree}')" == "$COMMIT"$'\n'"$TREE" ]]
+          [[ "$(git -C subject show -s --format=%P HEAD)" == "$BASE_SHA" ]]
+
+      # Until the contracts start, every program is the control's and the candidate is only read.
+      - name: Check documentation links
+        shell: bash
+        working-directory: subject
+        run: node ../control/tools/ci/check-prose.mjs
+
+      - name: Check the complete difference for conflict and whitespace errors
+        shell: bash
+        working-directory: subject
+        env:
+          BASE_SHA: ${{ needs.prepare.outputs.dev_tip }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: git --no-pager diff --no-ext-diff --no-textconv --check "$BASE_SHA...$COMMIT" > /dev/null
 
       - name: Activate repository-pinned pnpm
+        if: ${{ needs.prepare.outputs.mode != 'documentation' }}
         shell: bash
+        working-directory: control
         run: |
           corepack enable
           pnpm --version
 
-      - name: Check supported host and closed inputs
-        run: pnpm run doctor
+      - name: Restore the control dependencies
+        if: ${{ needs.prepare.outputs.mode != 'documentation' }}
+        shell: bash
+        working-directory: control
+        run: git fetch --quiet --no-tags --no-write-fetch-head --no-recurse-submodules --no-auto-maintenance origin 2f2d909c916f842afd5ba13f9a72ef9db8e1263a && pnpm run bootstrap
 
-      - name: Restore optional verified Electron download cache
-        id: electron-cache
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: .cache/bootstrap/electron
-          key: ai7-electron-v1-${{ runner.os }}-x64-${{ hashFiles('config/dependency-artifacts.json') }}
+      # While the candidate's checkout is clean and none of its scripts has run.
+      - name: Run the fixed counterexamples and affected fast contracts
+        if: ${{ needs.prepare.outputs.mode != 'documentation' }}
+        shell: bash
+        working-directory: subject
+        env:
+          CONTROL_SHA: ${{ github.workflow_sha }}
+          BASE_SHA: ${{ needs.prepare.outputs.dev_tip }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          TREE: ${{ needs.prepare.outputs.tree }}
+        run: env -u GITHUB_ENV -u GITHUB_PATH node ../control/tools/ci/fast-contracts.mjs candidate "$CONTROL_SHA" "$BASE_SHA" "$COMMIT" "$TREE"
+
+      - name: Check supported host and closed inputs
+        if: ${{ needs.prepare.outputs.mode != 'documentation' }}
+        shell: bash
+        working-directory: subject
+        run: env -u GITHUB_ENV -u GITHUB_PATH pnpm run doctor
 
       - name: Restore exact declared inputs
-        run: pnpm run bootstrap
+        if: ${{ needs.prepare.outputs.mode != 'documentation' }}
+        shell: bash
+        working-directory: subject
+        run: env -u GITHUB_ENV -u GITHUB_PATH pnpm run bootstrap
 
-      - name: Save verified Electron download for this occurrence
-        if: ${{ steps.electron-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: .cache/bootstrap/electron
-          key: ${{ steps.electron-cache.outputs.cache-primary-key }}
+      - name: Check types, scripts and versions
+        if: ${{ needs.prepare.outputs.mode != 'documentation' }}
+        shell: bash
+        working-directory: subject
+        run: env -u GITHUB_ENV -u GITHUB_PATH pnpm run check > /dev/null 2>&1
 
       - name: Build the production-shaped subject
-        run: pnpm run build
-
-      - name: Run every admitted Journey
-        # The occurrence's own marker lines are kept as well as shown, so the queue can name the
-        # failing Journey and location without quoting anything else the run printed.
+        if: ${{ needs.prepare.outputs.mode != 'documentation' }}
         shell: bash
-        run: |
-          set -o pipefail
-          # The result lines are kept whatever the outcome: a failed run is exactly the one the
-          # merge job reports from, and the shell's -e would otherwise end the script at the failure.
-          status=0
-          pnpm run e2e:all 2>&1 | tee "$RUNNER_TEMP/admitted-journeys.log" || status=$?
-          grep -E '^(LOCAL_COMPLETION|DISCLOSED_SKIP)/' "$RUNNER_TEMP/admitted-journeys.log" > "$RUNNER_TEMP/gate-lines.log" || true
-          exit "$status"
+        working-directory: subject
+        run: env -u GITHUB_ENV -u GITHUB_PATH pnpm run build
 
-      - name: Keep this platform's payload-safe result
-        if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          # One name per candidate: artifact names are unique within a run, and every candidate of
-          # the night shares this run.
-          name: gate-lines-windows-${{ inputs.pr }}
-          path: ${{ runner.temp }}/gate-lines.log
-          if-no-files-found: ignore
-          retention-days: 7
+      - name: Run the short review path
+        if: ${{ needs.prepare.outputs.mode == 'short' && contains(needs.prepare.outputs.scenes, 'short-review') }}
+        shell: bash
+        working-directory: subject
+        env:
+          CONTROL_SHA: ${{ github.workflow_sha }}
+          CONTROL_TREE: ${{ needs.prepare.outputs.control_tree }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          TREE: ${{ needs.prepare.outputs.tree }}
+        run: node ../control/tools/ci/desktop.mjs short-review 1024x720 "$CONTROL_SHA" "$CONTROL_TREE" "$COMMIT" "$TREE"
+
+      - name: Run the short editing path
+        if: ${{ needs.prepare.outputs.mode == 'short' && contains(needs.prepare.outputs.scenes, 'short-edit') }}
+        shell: bash
+        working-directory: subject
+        env:
+          CONTROL_SHA: ${{ github.workflow_sha }}
+          CONTROL_TREE: ${{ needs.prepare.outputs.control_tree }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          TREE: ${{ needs.prepare.outputs.tree }}
+        run: node ../control/tools/ci/desktop.mjs short-edit 1024x720 "$CONTROL_SHA" "$CONTROL_TREE" "$COMMIT" "$TREE"
+
+      # A high-risk, unmapped or unclear candidate runs the whole admitted set.
+      - name: Run every admitted Journey
+        if: ${{ needs.prepare.outputs.mode == 'full' }}
+        shell: bash
+        working-directory: subject
+        env:
+          CONTROL_SHA: ${{ github.workflow_sha }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: node ../control/tools/ci/desktop.mjs full "$CONTROL_SHA" "$COMMIT"
 
   merge:
     name: Merge if the Windows job passed
@@ -156,12 +233,15 @@ jobs:
       pull-requests: write
       issues: write
       actions: read
+      checks: read
+      statuses: read
     steps:
-      - name: Check out exact source
+      - name: Check out trusted control source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: refs/heads/dev
+          ref: ${{ github.workflow_sha }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Select exact Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -169,12 +249,7 @@ jobs:
           node-version: 24.18.1
           architecture: x64
           check-latest: false
-
-      - name: Read the Windows payload-safe result
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: gate-lines-*-${{ inputs.pr }}
-          path: ${{ runner.temp }}/gate-lines
+          package-manager-cache: false
 
       - name: Report what Windows found
         if: ${{ needs.windows.result != 'success' }}
@@ -184,8 +259,8 @@ jobs:
           node tools/nightly-queue.mjs report
           --pr "${{ inputs.pr }}" --repo "$GITHUB_REPOSITORY"
           --platform 'Windows Server 2025 x64 CI'
-          --log "$RUNNER_TEMP/gate-lines/gate-lines-windows-${{ inputs.pr }}/gate-lines.log"
 
+      # The command derives the plan again, reads this run's own jobs and judges the freeze before it merges.
       - name: Squash-merge the candidate
         if: ${{ inputs.merge && needs.windows.result == 'success' }}
         env:
@@ -197,6 +272,7 @@ jobs:
           --expected-dev-tip "${{ needs.prepare.outputs.dev_tip }}"
           --candidate "${{ needs.prepare.outputs.commit }}"
           --gate-run "${{ github.run_id }}"
+          --control-sha "${{ github.workflow_sha }}"
 
       - name: Leave an Owner-reserved candidate open
         if: ${{ !inputs.merge && needs.windows.result == 'success' }}
@@ -216,10 +292,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Check out exact source
+      - name: Check out trusted control source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: refs/heads/dev
+          ref: ${{ github.workflow_sha }}
+          # This job deletes the prepared ref with the checkout's own credential.
           fetch-depth: 1
 
       - name: Select exact Node
@@ -228,6 +305,7 @@ jobs:
           node-version: 24.18.1
           architecture: x64
           check-latest: false
+          package-manager-cache: false
 
       - name: Delete the temporary candidate ref
         # A candidate skipped at prepare pushed no ref; there is nothing to delete.

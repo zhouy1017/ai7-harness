@@ -28,8 +28,8 @@ interface Received { readonly marker: string; readonly clauseId: string; }
 const RECEIVED = new Map<string, Received>([[canonicalJson([FIRST]), { marker: JOURNEY_MARKERS.first, clauseId: JOURNEY_CLAUSES.first }],
   [canonicalJson([SECOND]), { marker: JOURNEY_MARKERS.second, clauseId: JOURNEY_CLAUSES.second }]]);
 /** 统合总结's request names that clause: the digest of the one the fixture answers, and of the same request with either other clause. */
-export const JOURNEY_SUMMARIES = { none: '31e7f02891aa2cf12976887d691203be70246ff909c5eca86738720cc35c65ed',
-  first: '8df71c05648aa3e857a6a98474eb381bd98a189c160fb7da09d22a01913e1c52', second: 'ccf5c41313946b0984c29fa6338f7eac9be4c97c4bdd0074239d2eb18b86c3be' } as const;
+export const JOURNEY_SUMMARIES = { none: '0336d246c61f78a162444499c905678dcb1dce60d031c3a3a9ca8453bdeff213',
+  first: '8a439e7a02f50a7fb14f537132380dbad447fe401f0253bc5dedf941f5548c04', second: '0a9b9251e1b277165289a769081bdf5d89daed68a9e37b59ea64ddeb8604b08e' } as const;
 
 const REQUEST = skillWritingMessage('write', { intent: JOURNEY_INTENT },
   { name: 'j13-style', description: '合成体例乙', instructions: FIRST.text, declarations: ['license: MIT'], files: [] }, []);

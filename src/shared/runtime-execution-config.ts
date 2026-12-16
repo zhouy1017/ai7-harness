@@ -4,6 +4,7 @@
  */
 import type { ServiceOperationMap, PrepareReviewRunInput, EvidenceAssuranceLevel } from './protocol.js';
 import type { PlanEditsProjection } from './protocol/analysis-plan.js';
+import type { BookBriefLaunchChoice, BookBriefUseProjection } from './protocol/book-brief.js';
 
 export interface RuntimeExecutionConfig {
   readonly modelConnectionId?: string;
@@ -51,6 +52,8 @@ export interface LedgerTaskExecutionLaunchInput extends TaskExecutionLaunchInput
   /** Existing optional budget/retry controls, frozen in the first plan rather than a later plan revision. */
   readonly planEdits?: PlanEditsProjection;
   readonly startWhen?: 'now' | 'idle' | 'when-online';
+  /** The `startReceipt` of the plan the editor read. Named, nothing starts unless its recipients are still the ones read; a start with no plan read names none. */
+  readonly previewed?: string;
 }
 
 export interface TaskExecutionLaunchResult {
@@ -66,6 +69,15 @@ export type ReviewExecutionLaunchInput = PrepareReviewRunInput & TaskExecutionLa
   readonly startWhen?: 'now' | 'idle' | 'when-online';
   /** The editor's choice of imported Skills for this review (Issue #1772). */
   readonly skills?: import('./protocol/skill-library.js').TaskSkillChoices;
+  /** The 本书编辑简报 version this start was read under, and what holds for this review alone (Issue #1872). */
+  readonly brief?: BookBriefLaunchChoice;
+  /**
+   * The `startReceipt` of the preview the editor read. Named, the start is refused unless every recipient is still that preview's;
+   * 全面审阅 always names one. It is a comparison and permits nothing by itself.
+   */
+  readonly previewed?: string;
+  /** 全面审阅 of a manuscript without chapter titles: the exact text the editor confirmed is meant so (Issue #1884). */
+  readonly confirmedWithoutChapters?: string;
 };
 export type TaskLaunchPreviewOperation = LedgerTaskLaunchOperation | 'launchReviewRun' | 'startScopedAiEdit';
 export type TaskLaunchPreviewInput = { bookId: string; launch: { [K in TaskLaunchPreviewOperation]: {
@@ -84,6 +96,10 @@ export interface TaskLaunchPreviewProjection {
   readonly estimate?: import('./protocol/task-plan.js').TaskEstimateProjection;
   /** What the `skills` of the launch come to under this plan (Issue #1772); present only when it names them. */
   readonly skills?: import('./protocol/skill-library.js').TaskSkillsPreview;
+  /** What each check would carry of the Book's brief, and what stays out (Issue #1872); present on a review. */
+  readonly bookBrief?: BookBriefUseProjection;
+  /** Names every recipient this preview froze, for the `previewed` of the start it is shown for; present on a review and on every task's plan. */
+  readonly startReceipt?: string;
 }
 
 export function validReasoningEffort(value: unknown): value is string {

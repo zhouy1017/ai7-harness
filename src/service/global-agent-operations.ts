@@ -1,6 +1,6 @@
-import { supportsEditorialMemoryPolicy } from '../shared/protocol.js';
+import { lostRoleChoiceReason, supportsEditorialMemoryPolicy } from '../shared/protocol.js';
 import { SAMPLE1_PUBLIC_SAMPLEBOOK } from '../shared/public-samplebooks.js';
-import type { ResolvedModelRole } from './model-search-settings.js';
+import { modelRoleProjection, type ResolvedModelRole } from './model-search-settings.js';
 import { MODEL_EFFORT_STALE_REASON } from './provider/model-efforts.js';
 import { editorialMemoryGovernanceItem, governedPreferences, preferenceItems, preferenceRow, supervisionSourceCandidates } from './learning/supervision-directives.js';
 import { reviewCategoryDisplayLabel } from '../shared/review-synthesis-wording.js';
@@ -100,7 +100,8 @@ export function inspectGlobalAgent(host: GlobalAgentOperationsHost, live: (attem
       ? MODEL_SERVICE_SETUP_REQUIRED_REASON : GLOBAL_AGENT_POLICY_BLOCKED;
     return { operationalScope, dialogueState: dialogueAdmitted ? 'available' : blocked,
       scopedDialogueState: scopedAdmitted ? 'available' : blocked, procedures: internalGlobalAgentProcedures(host),
-      explanation: dialogueAdmitted ? '只使用明确勾选的已启用记忆版本，不读取稿件；治理仍须单独操作。'
+      explanation: !dialogueAdmitted && blocked === MODEL_SERVICE_SETUP_REQUIRED_REASON
+        ? lostRoleChoiceReason(modelRoleProjection(host.resolveModelRole('foreground-flash'))) ?? '请先在「设置 › 模型服务」里设置好模型密钥和模型。' : dialogueAdmitted ? '只使用明确勾选的已启用记忆版本，不读取稿件；治理仍须单独操作。'
         : '此处暂不能调用模型。记忆与学习监督操作仅在本机记录，不读取稿件。',
       categories: BUILTIN_REVIEW_CATEGORY_CONFIGURATION.categories.map(({ categoryId, label }) => ({ categoryId, label })),
       books: host.authority.prepare('SELECT book_id, title FROM books ORDER BY title, book_id').all().map((row) => ({ bookId: String(row.book_id), title: String(row.title) })),

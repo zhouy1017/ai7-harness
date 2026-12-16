@@ -1,3 +1,4 @@
+import { IMPORT_LANDING } from './short-navigation.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { pointerClick } from './dispatch-chooser.mjs';
 import { launchTaskFromBar, chooseLaunchOption, openLaunchOptions, setLaunchBudget } from './launch-task-bar.mjs';
@@ -462,20 +463,17 @@ async function importSample1(renderer, title, distinct, name) {
   // the file, so its review asks for no Import Degradation Decision.
   await waitFor(renderer, `!document.querySelector('#accept-import-degradation')&&Array.from(document.querySelectorAll('button')).some((button)=>button.textContent==='新建图书并导入稿件'&&!button.disabled)`, `${name}-review-clean`);
   await click(renderer, '新建图书并导入稿件', `${name}-commit`);
-  await waitFor(renderer, `document.querySelector('[data-screen="imported"] .book-overview[data-manuscript-state="populated"]')`, `${name}-completed`, 180_000);
+  await waitFor(renderer, IMPORT_LANDING, `${name}-completed`, 180_000);
   await waitFor(renderer, `document.documentElement.dataset.ai7ImportCompletionAcknowledged==='true'`, `${name}-acknowledged`, 180_000);
-  const bookId = await renderer.evaluate(`document.querySelector('.book-overview')?.dataset.bookId ?? null`);
+  const bookId = await renderer.evaluate(`document.querySelector('.editor-shell')?.dataset.bookId ?? null`);
   requireJourney(UUID_PATTERN.test(bookId ?? ''), `${name}-book-identity`);
   return bookId;
 }
 
-/** Open a Book from the library into its manuscript, then its 分析 (②A) from the 资料与记录 group. */
+/** Each caller navigates to the library once. Wait for that screen before opening 书本档案 → 分析. */
 async function openAnalysisOf(renderer, bookId, name) {
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), `${name}-open-library`);
-  await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, `${name}-landing`);
-  await clickSelector(renderer, `button[data-book-id=${JSON.stringify(bookId)}]`, `${name}-book`);
-  await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(bookId)}]')`, `${name}-manuscript`);
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('analysis')), `${name}-analysis-entry`);
+  await openManuscriptOf(renderer, bookId, name);
+  await sidebarNavigate(renderer, SIDEBAR.section('analysis'), `${name}-analysis-entry`);
   await waitFor(renderer, `document.querySelector('[data-screen="book-analysis"] .book-analysis[data-book-id=${JSON.stringify(bookId)}] .baseline-analysis-card')`, `${name}-analysis`);
 }
 
@@ -504,13 +502,13 @@ async function prepareRange(renderer, unitOrdinal, name) {
 /** 书库 from wherever the window is: the header's 待我处理, then its 返回图书列表. */
 async function toLibrary(renderer, name) {
   await openAttention(renderer, `${name}-attention`);
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), `${name}-library`);
+  await sidebarNavigate(renderer, SIDEBAR.destination('library'), `${name}-library`);
   await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, `${name}-landing`);
 }
 
 /** Open a Book from the library into its manuscript. */
 async function openManuscriptOf(renderer, bookId, name) {
-  await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, `${name}-landing`);
+  await waitFor(renderer, `document.querySelector('[data-screen="landing"]') && (${SIDEBAR_LIBRARY_READY})`, `${name}-landing`);
   await clickSelector(renderer, `button[data-book-id=${JSON.stringify(bookId)}]`, `${name}-book`);
   await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(bookId)}]')`, `${name}-manuscript`);
 }
@@ -628,7 +626,7 @@ async function clickIn(renderer, scope, label, name) {
 
 /** 待我处理 from the shell's header: the screen opens in the library state and paints the service's answer. */
 async function openAttention(renderer, name) {
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('attention')), `${name}-entry`);
+  await sidebarNavigate(renderer, SIDEBAR.destination('attention'), `${name}-entry`);
   await waitAttentionPainted(renderer, name);
 }
 async function waitAttentionPainted(renderer, name) {
@@ -966,12 +964,12 @@ async function main() {
     // With no task the 任务 page is one sentence: no box per empty group, no second title, no 「› 全局」 in the header (#1522); at both Gate window sizes.
     for (const [overviewWidth, overviewHeight] of [[1280, 800], [1008, 681]]) {
       await renderer.send('Emulation.setDeviceMetricsOverride', { width: overviewWidth, height: overviewHeight, deviceScaleFactor: 1, mobile: false });
-      await pointerClick(renderer, waitFor, SIDEBAR.destination('tasks'), `overview-empty-entry-${overviewWidth}`);
+      await sidebarNavigate(renderer, SIDEBAR.destination('tasks'), `overview-empty-entry-${overviewWidth}`);
       await waitFor(renderer, `innerWidth === ${overviewWidth} && innerHeight === ${overviewHeight} && document.querySelector('[data-screen="task-overview"] [data-task-overview-start]')?.disabled===false`, `overview-empty-ready-${overviewWidth}`);
       await assertRenderer(renderer, `(() => { const page = document.querySelector('[data-screen="task-overview"]'); const none = page.querySelector('.task-overview-none'); const rect = none?.getBoundingClientRect(); const position = document.querySelector('#context-position'); return document.querySelector('#context-title')?.textContent === '任务' && position.hidden === true && getComputedStyle(position).display === 'none' && page.querySelectorAll('.task-overview-group').length === 0 && none?.textContent === '现在没有任务，可以用上面的「发起任务」开始一项。' && rect.width > 0 && rect.right <= innerWidth && rect.bottom <= innerHeight && rect.top < innerHeight / 2 && !page.querySelector('h1:not(.visually-hidden)'); })()`, `overview-empty-sentence-${overviewWidth}`);
     }
     await renderer.send('Emulation.clearDeviceMetricsOverride');
-    await pointerClick(renderer, waitFor, SIDEBAR.destination('library'), 'overview-empty-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'overview-empty-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'overview-empty-library-ready');
 
     at('first-book-import');
@@ -981,9 +979,9 @@ async function main() {
     // The analysis's prerequisites through the product's own setup: the editorial workspace profile at
     // Revision 2 for this Book, and one Main Editorial Role connection whose synthetic credential is saved and
     // removed again, so the route's credential is `missing` and only its reference is recorded.
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'model-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'model-return-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'model-library');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), 'model-open-settings');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'model-open-settings');
     await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'model-open-settings-hub');
     await waitFor(renderer, `document.querySelector('[data-screen="model-service"] [data-model-role="main-editorial"]')`, 'model-ready');
     cancellation.throwIfRequested();
@@ -1003,7 +1001,7 @@ async function main() {
     at('model-credential-removed');
     await waitFor(renderer, `document.querySelector('[data-model-role="main-editorial"]')?.dataset.modelRoleStatus==='setup-required' && document.querySelector('[data-credential-state="missing"]')`, 'model-removed');
     credentialRemoved = true;
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'model-back');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'model-back');
 
     at('first-book-blocked-run');
     // Nothing can execute a Run in this launch: 开始任务 records it, and it is blocked before dispatch.
@@ -1016,7 +1014,7 @@ async function main() {
     at('count-after-blocked');
     // The header's number follows the screens: going on to 工作概览, one item needs the editor, said in words
     // and in a badge with its own outline.
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('overview')), 'count-overview');
+    await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'count-overview');
     await waitFor(renderer, `document.querySelector('#global-attention-entry')?.dataset.attentionCount==='1' && document.querySelector('#global-attention-entry .global-attention-badge')?.textContent==='1' && !document.querySelector('#global-attention-entry .global-attention-badge').hidden && document.querySelector('#global-attention-entry')?.getAttribute('aria-label')==='待我处理，1 项需要你处理'`, 'count-one', 30_000);
     await closeOwnedBrowser();
     cancellation.throwIfRequested();
@@ -1031,7 +1029,7 @@ async function main() {
     at('second-book-import');
     const bookB = await importSample1(renderer, SECOND.title, true, 'second-import');
     requireJourney(bookB !== bookA, 'two-books');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'second-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'second-return-library');
 
     at('second-book-completed-run');
     await openAnalysisOf(renderer, bookB, 'second-analysis');
@@ -1120,9 +1118,9 @@ async function main() {
       const { itemId, revisionId } = item;
       requireJourney(typeof revisionId === 'string', `${name}-revision-ref`);
       // The global attention route releases the current Book. A different Book opened from a bound workbench belongs in a separate window.
-      await pressReachable(renderer, waitFor, requireJourney, SIDEBAR.destination('attention'), `${name}-attention`);
+      await sidebarNavigate(renderer, SIDEBAR.destination('attention'), `${name}-attention`);
       await waitFor(renderer, `document.querySelector('[data-screen="global-attention"]') && window.ai7.getBookWorkbenchRoute().then(route => route === null)`, `${name}-global-route`);
-      await pressReachable(renderer, waitFor, requireJourney, SIDEBAR.destination('tasks'), `${name}-page`);
+      await sidebarNavigate(renderer, SIDEBAR.destination('tasks'), `${name}-page`);
       const selector = `[data-task-group="recent"] [data-task-item=${JSON.stringify(itemId)}] [data-task-action="result"]`;
       await pressReachable(renderer, waitFor, requireJourney, selector, `${name}-result`);
       const card = `[data-screen="book-analysis"] .book-analysis[data-book-id=${JSON.stringify(bookB)}] .baseline-analysis-card`;
@@ -1131,9 +1129,16 @@ async function main() {
     await openCompletedTask(completionItem, 'completion');
 
     at('j14-attention-keyboard');
-    // Without a pointer: Enter on the header's 待我处理 opens the screen with its heading focused, Tab reaches the
-    // first item's way in with visible focus, and Enter opens that item's record.
-    await assertRenderer(renderer, `(() => { const entry=document.querySelector('#global-attention-entry'); if(!(entry instanceof HTMLButtonElement)||entry.disabled)return false; entry.focus(); return document.activeElement===entry; })()`, 'keyboard-entry-focused');
+    // Right opens the group and moves focus to its first child. Enter opens
+    // 待我处理, Tab reaches the first item, and Enter opens that item's record.
+    await assertRenderer(renderer, `(() => {
+      const group = document.querySelector('#app-sidebar button[data-nav-group="attention"]');
+      if (group?.querySelector('.nav-label')?.textContent !== '待我处理') return false;
+      group.focus();
+      return document.activeElement === group;
+    })()`, 'keyboard-group-focused');
+    await press(renderer, 'ArrowRight');
+    await assertRenderer(renderer, `(() => { const entry=document.querySelector('#global-attention-entry'); return entry instanceof HTMLButtonElement && !entry.disabled && document.activeElement===entry; })()`, 'keyboard-entry-focused');
     await pressEnter(renderer);
     await waitAttentionPainted(renderer, 'keyboard');
     await waitFor(renderer, `document.activeElement === document.querySelector('[data-screen="global-attention"] h2.global-attention-title')`, 'keyboard-heading-focused', 10_000);
@@ -1179,7 +1184,7 @@ async function main() {
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, 'third-ready');
     const bookC = await importSample1(renderer, THIRD.title, true, 'third-import');
     requireJourney(bookC !== bookA && bookC !== bookB, 'three-books');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'third-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'third-return-library');
 
     at('concurrent-first-run');
     // From here each Run holds its second reading range in flight once it has read one. 甲's first baseline starts
@@ -1256,9 +1261,10 @@ async function main() {
     at('concurrent-second-window');
     const secondWindowStarted = performance.now();
     // Use the existing product chooser, as J-12 does, rather than a test hook that creates a window.
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'second-window-b-workspace-open-library');
     await openAnalysisOf(renderer, bookB, 'second-window-b-workspace');
     await waitFor(renderer, `document.querySelector('[data-screen="book-analysis"] .book-analysis[data-book-id=${JSON.stringify(bookB)}]')`, 'second-window-b-analysis', 30_000);
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('overview')), 'second-window-overview');
+    await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'second-window-overview');
     await waitFor(renderer, `document.querySelector('.book-overview[data-book-id=${JSON.stringify(bookB)}]')`, 'second-window-overview-ready', 30_000);
     await click(renderer, '打开另一本图书', 'second-window-open-other');
     await waitFor(renderer, `document.querySelector('[data-screen="book-workbench-chooser"]')`, 'second-window-chooser', 30_000);
@@ -1269,21 +1275,28 @@ async function main() {
     requireJourney((await observer.evaluate(`window.ai7.getBookWorkbenchRoute()`))?.bookId === bookC, 'second-window-c-route');
     // The editor returns to the main window through the same chooser: 乙 is already open there, so AI7 focuses that
     // window rather than opening a third (J-12's reuse) — the product's own focus, not a debugging command.
-    await assertRenderer(observer, sidebarNavigate(SIDEBAR.section('overview')), 'second-window-c-overview');
+    await sidebarNavigate(observer, SIDEBAR.section('overview'), 'second-window-c-overview');
     await waitFor(observer, `document.querySelector('.book-overview[data-book-id=${JSON.stringify(bookC)}]')`, 'second-window-c-overview-ready', 30_000);
     await click(observer, '打开另一本图书', 'second-window-c-open-other');
     await waitFor(observer, `document.querySelector('[data-screen="book-workbench-chooser"]')`, 'second-window-c-chooser', 30_000);
     await clickSelector(observer, `button[data-book-id=${JSON.stringify(bookB)}]`, 'second-window-return-b');
     await waitFor(renderer, `document.hasFocus() && window.ai7.getBookWorkbenchRoute().then((route)=>route?.bookId===${JSON.stringify(bookB)})`, 'main-window-focused', 30_000);
     await waitFor(observer, `!document.hasFocus()`, 'observer-not-focused', 10_000);
+    // The chooser has proved reuse and the focus transfer. Visit each window in turn
+    // for its sidebar press, leaving the observer in the background for the polling check.
+    await observer.send('Page.bringToFront');
+    await waitFor(observer, `document.hasFocus() && document.visibilityState==='visible'`, 'second-window-observer-active');
     await openAttention(observer, 'second-window-observer-attention');
+    await renderer.send('Page.bringToFront');
+    await waitFor(renderer, `document.hasFocus() && document.visibilityState==='visible'`, 'second-window-main-active');
+    await waitFor(observer, `!document.hasFocus()`, 'second-window-observer-background');
     await openAttention(renderer, 'second-window-main-attention');
 
     at('concurrent-attention-in-both-windows');
     const bothQueued = await sameAttentionInBothWindows(renderer, observer, 'both-windows-queued-attention');
     requireJourney(JSON.stringify(bothQueued) === JSON.stringify(concurrentService) && new Set([runA, runB, runC]).size === 3,
       'both-windows-separate-runs-same-queue');
-    // The main window still holds the focus the chooser gave it; subsequent background changes must leave it there.
+    // Subsequent background changes must leave the main window focused.
     await assertRenderer(renderer, `document.hasFocus()`, 'main-window-still-focused');
     let multiWindowAddedMs = performance.now() - secondWindowStarted;
 
@@ -1293,6 +1306,7 @@ async function main() {
 
     at('concurrent-pause');
     // 暂停 on 甲, from its own plan: 正在暂停 while its range in flight finishes.
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'concurrent-a-workspace-open-library');
     await openAnalysisOf(renderer, bookA, 'concurrent-a-workspace');
     await waitFor(renderer, `document.querySelector('[data-screen="book-analysis"] .book-analysis[data-book-id=${JSON.stringify(bookA)}] .baseline-analysis-card')?.dataset.analysisState==='executing'`, 'concurrent-a-record', 30_000);
     await clickSelector(renderer, '.baseline-analysis-card [data-task-plan-open="baseline-analysis"]', 'concurrent-a-plan');
@@ -1378,7 +1392,7 @@ async function main() {
     at('concurrent-cancel');
     // 取消任务 on 丙, from its own plan: its range in flight finishes, it stops there, and what it read forms 丙's own
     // partial revision — while 乙 runs to its end beside it.
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('analysis')), 'concurrent-c-analysis-entry');
+    await sidebarNavigate(renderer, SIDEBAR.section('analysis'), 'concurrent-c-analysis-entry');
     await waitFor(renderer, `document.querySelector('[data-screen="book-analysis"] .book-analysis[data-book-id=${JSON.stringify(bookC)}] .baseline-analysis-card')?.dataset.analysisState==='executing'`, 'concurrent-c-record', 30_000);
     await clickSelector(renderer, '.baseline-analysis-card [data-task-plan-open="baseline-analysis"]', 'concurrent-c-plan');
     await waitFor(renderer, `document.querySelector('#task-drawer')?.dataset.taskPlanRef===${JSON.stringify(taskC)} && document.querySelector('#task-drawer')?.dataset.taskPlanState==='running' && document.querySelector('#task-drawer [data-task-drawer-control="cancel-run"]')?.disabled===false`, 'concurrent-c-cancel-ready', 30_000);
@@ -1419,6 +1433,7 @@ async function main() {
       settledB2.resultSetRevision.manuscriptPin?.bookId === bookB && settledB2.resultSetRevision.provenance?.runRecordId === runB &&
       settledB2.run.attempt?.attemptId !== cancelledC.run.attempt.attemptId,
     'concurrent-b-own-revision', { state: settledB2?.state, run: settledB2?.run?.state, transitions: transitionsB.map((transition) => transition.state), ordinal: settledB2?.resultSetRevision?.ordinal });
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'isolation-a-workspace-open-library');
     await openAnalysisOf(renderer, bookA, 'isolation-a-workspace');
     await waitFor(renderer, `document.querySelector('[data-screen="book-analysis"] .book-analysis[data-book-id=${JSON.stringify(bookA)}] .baseline-analysis-card')?.dataset.analysisState==='paused'`, 'isolation-a-record', 30_000);
     const pausedA = await renderer.evaluate(`window.ai7.inspectBaselineAnalysis()`);
@@ -1579,7 +1594,7 @@ async function main() {
       afterRevoke.items.filter((item) => item.group === 'recent' && item.bookId === bookB).length ===
         settledBackground.items.filter((item) => item.group === 'recent' && item.bookId === bookB).length,
     'background-nothing-started', afterRevoke.items.map((item) => [item.group, item.state]));
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('analysis')), 'background-revoked-analysis-entry');
+    await sidebarNavigate(renderer, SIDEBAR.section('analysis'), 'background-revoked-analysis-entry');
     await waitFor(renderer, `document.querySelector('[data-screen="book-analysis"] .book-analysis[data-book-id=${JSON.stringify(bookB)}] .baseline-analysis-card')`, 'background-revoked-card', 30_000);
     const unchanged = await renderer.evaluate(`window.ai7.inspectBaselineAnalysis()`);
     requireJourney(JSON.stringify({ task: unchanged?.taskIntent, authorization: unchanged?.authorization, run: unchanged?.run?.state, revision: unchanged?.resultSetRevision?.revisionId }) === keptRecord &&
@@ -1645,7 +1660,7 @@ async function main() {
     at('idle-yield-card-words');
     // Issue #1680: on the 任务 page the yielded Run's card says what its record says — 让位给你的任务, never 「你 … 暂停」 — with
     // 继续 · 重新开始… · 取消任务, each inside the window.
-    await pressReachable(renderer, waitFor, requireJourney, SIDEBAR.destination('tasks'), 'idle-yield-tasks');
+    await sidebarNavigate(renderer, SIDEBAR.destination('tasks'), 'idle-yield-tasks');
     const yieldedCard = '[data-screen="task-overview"] .task-overview-card[data-task-state="analysis-yielded"]';
     await waitFor(renderer, `document.querySelector(${JSON.stringify(yieldedCard + ' [data-task-action="redo"]')})`, 'idle-yield-card', 30_000);
     const yieldedWords = await renderer.evaluate(`(() => { const card=document.querySelector(${JSON.stringify(yieldedCard)}); return { pill: card.querySelector('.task-overview-state')?.textContent ?? null, line: card.querySelector('.task-overview-card-line')?.textContent ?? null,
@@ -1714,11 +1729,11 @@ async function main() {
       overviewBooks.push(await importSample1(renderer, title, true, 'overview-import'));
     }
     await writeFile(holdPath, '1', 'utf8');
-    await assertRenderer(renderer,sidebarNavigate(SIDEBAR.settings),'overview-poll-ordinary-settings');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'overview-poll-ordinary-settings');
     await waitFor(renderer,`document.querySelector('[data-screen="model-service"] .settings-navigation')`,'overview-poll-ordinary-settings-ready');
     await click(renderer,'帮助','overview-poll-ordinary-help');
     await assertRenderer(renderer,`(() => {const input=document.querySelector('.help-developer-mode input');if(!input?.checked||input.disabled)return false;input.click();return true;})()`,'overview-poll-ordinary-mode');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('tasks')), 'overview-entry');
+    await sidebarNavigate(renderer, SIDEBAR.destination('tasks'), 'overview-entry');
     await waitFor(renderer, `document.querySelector('[data-screen="task-overview"] [data-task-overview-start]')?.disabled===false`, 'overview-ready');
     await pointerClick(renderer, waitFor, '[data-task-overview-start]', 'overview-sheet');
     await waitFor(renderer, `(() => { const sheet=document.querySelector('.task-overview-sheet'); return sheet?.open && sheet.contains(document.activeElement) && document.activeElement!==sheet; })()`, 'overview-sheet-focus');
@@ -1910,7 +1925,7 @@ async function main() {
     }
     await renderer.send('Emulation.clearDeviceMetricsOverride');
 
-    await assertRenderer(renderer,sidebarNavigate(SIDEBAR.settings),'overview-poll-developer-settings');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'overview-poll-developer-settings');
     await waitFor(renderer,`document.querySelector('[data-screen="model-service"] .settings-navigation')`,'overview-poll-developer-settings-ready');
     await click(renderer,'帮助','overview-poll-developer-help');
     await assertRenderer(renderer,`(() => {const input=document.querySelector('.help-developer-mode input');if(input?.checked!==false||input.disabled)return false;input.click();return true;})()`,'overview-poll-developer-mode');
@@ -1923,7 +1938,7 @@ async function main() {
     await launchForCleanup();
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, 'model-question-ready');
     const questionBook = await importSample1(renderer, '模型提问旅程', true, 'model-question-import');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'model-question-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'model-question-library');
     await openAnalysisOf(renderer, questionBook, 'model-question-analysis');
     const beforeQuestion = await readSettledAttention(renderer);
     const recentBeforeQuestion = (beforeQuestion.groups.find((group) => group.key === 'recent')?.items ?? []).map((item) => item.itemId);
@@ -1934,7 +1949,7 @@ async function main() {
     await startFirstBaseline(renderer, 'ready', 'model-question-baseline');
     await renderer.send('Emulation.setFocusEmulationEnabled', { enabled: true });
     try {
-      await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'model-question-manuscript-entry');
+      await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'model-question-manuscript-entry');
       await waitFor(renderer, `document.querySelector('[data-screen="editor"] [data-testid="manuscript-editor"] [data-block-id]')`, 'model-question-manuscript');
       // At 1008 px the drawer the start left open overlays the text: closed by pointer, as an editor going on to type would.
       await closeTaskDrawer(renderer, waitFor, 'model-question');
@@ -1962,7 +1977,7 @@ async function main() {
     } finally {
       await renderer.send('Emulation.setFocusEmulationEnabled', { enabled: false });
     }
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('analysis')), 'model-question-analysis-return');
+    await sidebarNavigate(renderer, SIDEBAR.section('analysis'), 'model-question-analysis-return');
     await waitFor(renderer, `document.querySelector('.baseline-analysis-card')?.dataset.analysisState==='awaiting-clarification'`, 'model-question-waits', 120_000);
     const questionRun = await renderer.evaluate('window.ai7.inspectBaselineAnalysis()');
     const questionTask = questionRun.taskIntent.taskIntentId;
@@ -2003,12 +2018,12 @@ async function main() {
     await launchForCleanup();
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, 'second-question-ready');
     const secondQuestionBook = await importSample1(renderer, '模型提问旅程乙', true, 'second-question-import');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'second-question-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'second-question-library');
     await openAnalysisOf(renderer, secondQuestionBook, 'second-question-analysis');
     await startFirstBaseline(renderer, 'ready', 'second-question-baseline');
     await renderer.send('Emulation.setFocusEmulationEnabled', { enabled: true });
     try {
-      await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'second-question-manuscript-entry');
+      await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'second-question-manuscript-entry');
       await waitFor(renderer, `document.querySelector('[data-screen="editor"] [data-testid="manuscript-editor"] [data-block-id]')`, 'second-question-manuscript');
       // At 1008 px the drawer the start left open overlays the text: closed by pointer, as an editor going on to type would.
       await closeTaskDrawer(renderer, waitFor, 'second-question');

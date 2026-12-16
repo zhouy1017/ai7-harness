@@ -2,6 +2,9 @@ import { STANDARD_TABLE_CHANNELS, type StandardTableOperations, type StandardTab
 export * from './protocol/standard-tables.js';
 import type { SkillLibraryRendererApi, SkillLibraryServiceOperations, TaskSkillChoices } from './protocol/skill-library.js';
 export type * from './protocol/skill-library.js';
+import type { BookBriefOperationMap } from './protocol/book-brief.js';
+import type { WholeReviewOperationMap, WholeReviewRendererApi } from './protocol/whole-review.js';
+export type * from './protocol/book-brief.js';
 import type { ImportReviewServiceOperations, ReturnImportToEditingProjection } from './protocol/import-intake.js';
 export type { ReturnImportToEditingProjection, ImportEditingChoices } from './protocol/import-intake.js';
 import { type FidelityCategoryKey, type FidelityStatus, type FidelityCategoryProjection, type TextBoxDisposition, fidelityStatusLabel, type ImportDegradationItemProjection, type ImportDegradationDecisionReviewProjection, type ImportFidelityOutcome, type NewBookImportTargetChoiceId, type ImportTargetSelection, type SourceImportTargetSelection, type ReimportLineageSelection, type ManuscriptReimportTargetSelection, type SourceFormat, type SourceImportRetainedBoundaryLabel, sourceImportRetainedBoundaryLabel, acceptedSourceImportRetainedBoundaryLabels, type WordTrackedChangesChoice, type WordIntakeRefusalCode, type WordTrackedChangesIntakeProjection, type StagedImportProjection, type ReviewBeforeImportProjection, type ReviewBeforeSourceImportProjection, type ManuscriptImportCommitProjection, type SourceImportCommitProjection, type ManuscriptReimportCommitProjection, type ImportCommitProjection, type OriginalFileAccessProjection, type ImportDraftRecoveryProjection, type ImportStartupProjection, type ContinueImportProjection, type CommitNewBookRendererInput, type CommitSourceImportRendererInput, type CommitManuscriptReimportRendererInput } from './protocol/import-intake.js';
@@ -368,6 +371,7 @@ export * from './protocol/task-kinds.js';
 export * from './protocol/analysis-plan.js';
 export * from './protocol/baseline-synopsis.js';
 export * from './protocol/factual-verification.js';
+export * from './protocol/review-quotation.js';
 export * from './protocol/review-runs.js';
 export * from './protocol/review-synthesis.js';
 export * from './protocol/evaluation.js';
@@ -399,6 +403,13 @@ export * from './protocol/scoped-edit.js';
  * Schema 116 (PR #1503's in-place 115 -> 116 migration) and Data Version 1
  * remain separate compatibility identities; closure adds no migration.
  *
+ * Protocol 209 (Wave 1): the whole review's offer, 统一审阅底账, the delivery drafts, the built-in content and 轻改, as
+ * protocol/whole-review.ts names them. Schema 122 adds their relations; Data Version 2 is unchanged.
+ * `startReceipt` on a review's preview and `previewed` / `confirmedWithoutChapters` on its launch hold 全面审阅 to what its editor read.
+ *
+ * Protocol 208 (#1872, Wave 1): the Book's five-field editorial brief — inspectBookBrief, updateBookBrief, an optional
+ * `brief` on launchReviewRun and `bookBrief` on its preview. Schema 121 adds one relation; Data Version 2 is unchanged.
+ *
  * Protocol 206 (#1539/#1540 0.7.9 Alpha closure): standard-tables library IPC, 4-role model matrix, version history & upgrade;
  * Review Run) and optional modelLabel, canGenerate and runChoice on ReviewSynthesisProjection. It is the round's one
  * protocol change. Schema 116 and Data Version 1 are unchanged; closure adds no migration.
@@ -413,7 +424,7 @@ export * from './protocol/scoped-edit.js';
  * Protocol 202 (#1459 R1 closure, 0.7.0): PR #1462 (#1435) adds `guessed-anchor` to
  * ProposalDraftBatchProjection.excluded.reason. No other R1 change alters IPC.
  */
-export const SERVICE_PROTOCOL_VERSION = 207 as const;
+export const SERVICE_PROTOCOL_VERSION = 209 as const;
 
 export { BOOK_FINDINGS_PAGE_SIZE } from './protocol/review.js';
 export type { BookFindingProjection, BookFindingsProjection, BookFindingsReadProjection, InspectBookFindingsInput, InspectBookFindingsServiceInput, BookFindingsFilters, BookFindingPlace, BookFindingDecision } from './protocol/review.js';
@@ -692,6 +703,24 @@ export const IPC_CHANNELS = {
   inspectReviewFindingOfMark: 'ai7:j04:inspect-review-finding-of-mark',
   listBooks: 'ai7:j01:list-books',
   updateBookPeople: 'ai7:j11:update-book-people',
+  inspectBookBrief: 'ai7:inspect-book-brief',
+  updateBookBrief: 'ai7:update-book-brief',
+  offerComprehensiveReview: 'ai7:offer-comprehensive-review',
+  inspectReviewLedger: 'ai7:inspect-review-ledger',
+  syncReviewLedger: 'ai7:sync-review-ledger',
+  attachReviewLedgerRun: 'ai7:attach-review-ledger-run',
+  decideReviewLedger: 'ai7:decide-review-ledger',
+  inspectDelivery: 'ai7:inspect-delivery',
+  readDeliveryDraft: 'ai7:read-delivery-draft',
+  changeDeliveryDraft: 'ai7:change-delivery-draft',
+  previewAuthorOutline: 'ai7:preview-author-outline',
+  chooseAuthorOutlineExport: 'ai7:choose-author-outline-export',
+  recordAuthorDelivery: 'ai7:record-author-delivery',
+  inspectEditorialContent: 'ai7:inspect-editorial-content',
+  chooseEditorialContent: 'ai7:choose-editorial-content',
+  previewLightEdit: 'ai7:preview-light-edit',
+  prepareLightEdit: 'ai7:prepare-light-edit',
+  confirmLightEdit: 'ai7:confirm-light-edit',
   prepareNewBookReview: 'ai7:j01:prepare-new-book-review',
   commitNewBookImport: 'ai7:j01:commit-new-book-import',
   prepareSourceImportReview: 'ai7:j01:prepare-source-import-review',
@@ -3794,7 +3823,7 @@ export interface UsageProjection {
 /** The result of 导出为 CSV…: a file of numbers and ids, written where the editor chose. */
 export type UsageCsvExportResult = { outcome: 'cancelled' } | { outcome: 'written'; rows: number };
 
-export interface ServiceOperationMap extends StandardTableOperations, GlobalAgentOperations, HouseWordListOperations, ReviewPreferenceLifecycleOperations, ImportReviewServiceOperations, BackgroundLearningOperations, FindingDialogueOperations, NativeWebSwitchOperations, SearchSuggestionsOperations, SkillLibraryServiceOperations {
+export interface ServiceOperationMap extends StandardTableOperations, GlobalAgentOperations, HouseWordListOperations, ReviewPreferenceLifecycleOperations, ImportReviewServiceOperations, BackgroundLearningOperations, FindingDialogueOperations, NativeWebSwitchOperations, SearchSuggestionsOperations, SkillLibraryServiceOperations, BookBriefOperationMap, WholeReviewOperationMap {
   getSearchBackendSettings: { input: Record<string, never>; output: SearchBackendSettingsProjection };
   selectSearchBackend: { input: SearchBackendSelectionInput; output: SearchBackendSettingsProjection };
   probeSearchBackend: { input: { backendId: string; candidateId?: SearchCandidateId }; output: SearchBackendProbeProjection };
@@ -4869,7 +4898,7 @@ export type PickerReselectResult =
   | { status: 'cancelled' }
   | { status: 'reselected'; continuation: ContinueImportProjection };
 
-export interface RendererApi extends StandardTableRendererApi, GlobalAgentRendererApi, HouseWordListApi, ReviewPreferenceLifecycleRendererApi, BackgroundLearningRendererApi, FindingDialogueRendererApi, NativeWebSwitchApi, SearchSuggestionsApi, SkillLibraryRendererApi {
+export interface RendererApi extends StandardTableRendererApi, GlobalAgentRendererApi, HouseWordListApi, ReviewPreferenceLifecycleRendererApi, BackgroundLearningRendererApi, FindingDialogueRendererApi, NativeWebSwitchApi, SearchSuggestionsApi, SkillLibraryRendererApi, WholeReviewRendererApi {
   selectSearchBackend(input: SearchBackendSelectionInput): Promise<ModelServiceSettingsProjection>;
   probeSearchBackend(input: { backendId: string; candidateId?: SearchCandidateId }): Promise<SearchBackendProbeProjection>;
   saveSearchBackendCredential(input: { backendId: string; secret: string } | { backendId: string; reuseModelCredential: true }): Promise<ModelServiceSettingsProjection>;
@@ -5123,6 +5152,9 @@ export interface RendererApi extends StandardTableRendererApi, GlobalAgentRender
   listBooks(input: ServiceOperationMap['listBooks']['input']): Promise<BookSummaryPageProjection>;
   /** `保存人员` on a Book's 工作概览 (Issue #431, S83): the Book the window shows or is about to. */
   updateBookPeople(input: UpdateBookPeopleInput): Promise<BookPeopleResultProjection>;
+  /** 本书编辑简报 (Issue #1872): the Book the window shows or is about to; a save applies from the next start on. */
+  inspectBookBrief(input: BookBriefOperationMap['inspectBookBrief']['input']): Promise<BookBriefOperationMap['inspectBookBrief']['output']>;
+  updateBookBrief(input: BookBriefOperationMap['updateBookBrief']['input']): Promise<BookBriefOperationMap['updateBookBrief']['output']>;
   prepareNewBookReview(input: ServiceOperationMap['prepareNewBookReview']['input']): Promise<ReviewBeforeImportProjection>;
   commitNewBookImport(input: CommitNewBookRendererInput): Promise<ManuscriptImportCommitProjection>;
   prepareSourceImportReview(input: ServiceOperationMap['prepareSourceImportReview']['input']): Promise<ReviewBeforeSourceImportProjection>;

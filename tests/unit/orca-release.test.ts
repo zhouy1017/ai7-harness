@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { inAttemptOrder } from '../support/gate-occurrence.js';
 
 const release = await import(new URL('../../tools/orca-release.mjs', import.meta.url).href) as {
+  candidateManifest: (bound: object) => { name: string; steps: string[]; order?: string[] }[];
   hostedGatePassed: (input: Record<string, unknown>) => boolean;
   queueTarget: (target: unknown) => boolean;
   gateResultPassed: (result: string, docs: boolean) => boolean;
@@ -11,6 +12,7 @@ const release = await import(new URL('../../tools/orca-release.mjs', import.meta
 const HEAD = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
 const CORRECTED = 'c'.repeat(40);
+const macJob = { name: 'Candidate #806 / Journeys (macOS 15 arm64)', status: 'completed', conclusion: 'success' };
 
 describe('test-result admission without dispatch ceremony (#1280)', () => {
   it('accepts custom development targets and keeps main promotion separate', () => {
@@ -31,33 +33,37 @@ describe('test-result admission without dispatch ceremony (#1280)', () => {
 });
 
 describe('real hosted Gate results independent of coding-agent conventions', () => {
-  const run = { id: 100, repository: { full_name: 'owner/repo' }, head_branch: 'dev', head_sha: BASE,
-    path: '.github/workflows/e2e-nightly-queue.yml', event: 'schedule', status: 'in_progress' };
-  // ADR 0097: the queue and the full Gate have one Windows job; a macOS job is neither required nor counted.
-  const jobs = [{ name: 'Candidate #806 / Journeys (Windows Server 2025 x64 CI)', status: 'completed', conclusion: 'success' }];
-  const macJob = { name: 'Candidate #806 / Journeys (macOS 15 arm64)', status: 'completed', conclusion: 'success' };
-  const input = { run, jobs, pr: 806, candidate: HEAD, currentRun: '100', candidateRefHead: HEAD };
+  const bound = { repo: 'owner/repo', pr: 806, head: HEAD, target: 'dev', base: BASE, controlSha: BASE };
+  const plan = { base: BASE, commit: CORRECTED, tree: 'e'.repeat(40), fingerprint: 'f'.repeat(64), mode: 'full', scenes: [] };
+  const manifest = release.candidateManifest({ ...bound, ...plan });
+  const { run, jobs } = inAttemptOrder({
+    id: 100, run_attempt: 1, repository: { full_name: bound.repo }, head_repository: { full_name: bound.repo },
+    head_branch: 'dev', head_sha: BASE, path: '.github/workflows/e2e-nightly-queue.yml', event: 'schedule', status: 'in_progress', conclusion: null,
+  }, manifest.map(({ name, steps, order }, index) => ({
+    id: 1001 + index, name, run_id: 100, run_attempt: 1, head_sha: BASE, status: 'completed', conclusion: 'success',
+    steps: (order ?? steps).map((step) => ({ name: step, status: 'completed', conclusion: steps.includes(step) ? 'success' : 'skipped' })),
+  })));
+  const input = { ...bound, run, jobs, candidate: plan.commit, currentRun: '100', currentAttempt: '1', candidateRefHead: plan.commit, plan };
   it('requires exactly the Windows job in the current trusted serial queue occurrence', () => {
+    const prepare = jobs[0]!, windows = jobs[1]!;
+    expect(prepare.name).toBe('Candidate 806 / Build the tree that would land on the current target');
+    expect(windows.name).toMatch(/^Candidate 806 \/ Test \(Windows Server 2025 x64 CI\) [a-f0-9]{64}$/u);
     expect(release.hostedGatePassed(input)).toBe(true);
     expect(release.hostedGatePassed({ ...input, jobs: [] })).toBe(false);
     expect(release.hostedGatePassed({ ...input, jobs: [macJob] })).toBe(false);
-    expect(release.hostedGatePassed({ ...input, jobs: [jobs[0], jobs[0]] })).toBe(false);
-    expect(release.hostedGatePassed({ ...input, jobs: [{ ...jobs[0], conclusion: 'failure' }] })).toBe(false);
-    expect(release.hostedGatePassed({ ...input, jobs: [{ ...jobs[0], status: 'in_progress', conclusion: null }] })).toBe(false);
-    expect(release.hostedGatePassed({ ...input, candidateRefHead: CORRECTED })).toBe(false);
-    expect(release.hostedGatePassed({ ...input, currentRun: '101' })).toBe(false);
-    expect(release.hostedGatePassed({ ...input, run: { ...run, head_branch: 'codex/806-orca-ci' } })).toBe(false);
-  });
-  it('accepts the existing exact-ref full Gate and rejects another tested commit', () => {
-    const nightly = { ...run, path: '.github/workflows/e2e-nightly.yml', event: 'workflow_dispatch',
-      status: 'completed', conclusion: 'success', display_title: `E2E Nightly Full Gate · ${HEAD}` };
-    expect(release.hostedGatePassed({ ...input, run: nightly })).toBe(true);
-    for (const incomplete of [[], [macJob], [jobs[0], jobs[0]],
-      [{ ...jobs[0], conclusion: 'failure' }], [{ ...jobs[0], status: 'in_progress', conclusion: null }]]) {
-      expect(release.hostedGatePassed({ ...input, run: nightly, jobs: incomplete })).toBe(false);
+    expect(release.hostedGatePassed({ ...input, jobs: [windows] })).toBe(false);
+    expect(release.hostedGatePassed({ ...input, jobs: [prepare, windows, windows] })).toBe(false);
+    expect(release.hostedGatePassed({ ...input, jobs: [prepare, windows, { ...windows, id: 1003 }] })).toBe(false);
+    for (const change of [macJob, { conclusion: 'failure' }, { status: 'in_progress', conclusion: null }, { run_attempt: 2 },
+      { steps: windows.steps.filter((step) => step.name !== 'Run every admitted Journey') }]) {
+      expect(release.hostedGatePassed({ ...input, jobs: [prepare, { ...windows, ...change }] })).toBe(false);
     }
-    expect(release.hostedGatePassed({ ...input, run: nightly, candidate: CORRECTED })).toBe(false);
-    expect(release.hostedGatePassed({ ...input, run: { ...nightly, conclusion: 'cancelled' } })).toBe(false);
+    expect(release.hostedGatePassed({ ...input, candidateRefHead: HEAD })).toBe(false);
+    expect(release.hostedGatePassed({ ...input, plan: { ...plan, tree: HEAD } })).toBe(false);
+    expect(release.hostedGatePassed({ ...input, currentRun: '101' })).toBe(false);
+    expect(release.hostedGatePassed({ ...input, currentAttempt: '2' })).toBe(false);
+    expect(release.hostedGatePassed({ ...input, run: { ...run, head_branch: 'codex/806-orca-ci' } })).toBe(false);
+    expect(release.hostedGatePassed(input)).toBe(true);
   });
   it('accepts no occurrence of the event GitHub blocks, and no Markdown-only skip', () => {
     // The automatic PR Gate is `workflow_run` now; its acceptance and refusals are in pr-gate-control.test.ts.
@@ -70,7 +76,7 @@ describe('real hosted Gate results independent of coding-agent conventions', () 
     for (const active of [false, true]) {
       for (const event of ['pull_request_target', 'pull_request']) {
         for (const jobsOfRun of [fastJobs, skipped]) {
-          expect(release.hostedGatePassed({ ...input, active, run: { ...fast, event }, jobs: jobsOfRun, head: HEAD, base: BASE, docs: true,
+          expect(release.hostedGatePassed({ ...input, candidate: HEAD, active, run: { ...fast, event }, jobs: jobsOfRun, head: HEAD, base: BASE, docs: true,
             repo: 'owner/repo', target: 'dev', controlSha: BASE })).toBe(false);
         }
       }
@@ -81,20 +87,22 @@ describe('real hosted Gate results independent of coding-agent conventions', () 
 describe('explicitly dispatched full Gate over an exact development PR', () => {
   const control = 'd'.repeat(40);
   const fullName = 'J-01 + J-02 + J-08 + J-12 + J-15 + J-03 + J-04 + J-05 + J-06 + J-07 + J-09 + J-10 + J-11 + J-16 + J-13 (Windows Server 2025 x64 CI)';
-  const untimedRun = { id: 200, run_attempt: 1, repository: { full_name: 'owner/repo' }, head_branch: 'owner/reviewed-control', head_sha: control,
+  const untimedRun = { id: 200, run_attempt: 1, repository: { full_name: 'owner/repo' }, head_repository: { full_name: 'owner/repo' },
+    head_branch: 'verification/wave1-' + BASE, head_sha: control,
     path: '.github/workflows/e2e-nightly.yml', event: 'workflow_dispatch', status: 'in_progress', conclusion: null,
     display_title: release.fullGateRunTitle(1290, HEAD, BASE) };
-  // Job and step names as GitHub returned them for run 49500667024, the runner's own steps included.
+  // Mirror the manual PR path in e2e-nightly.yml, including runner-generated steps.
   const steps = (own: readonly string[]) => ['Set up job', ...own, 'Post Select exact Node', 'Post Check out exact source', 'Complete job']
-    .map((name) => ({ name, status: 'completed', conclusion: name.startsWith('Save verified') ? 'skipped' : 'success' }));
+    .map((name) => ({ name, status: 'completed', conclusion: 'success' }));
   const job = (id: number | string, name: string, own: readonly string[]) => ({ id, run_id: 200, run_attempt: 1, head_sha: control, name, status: 'completed',
     conclusion: 'success' as string | null, steps: steps(own) });
   const untimedJobs = [
     job(2001, 'Resolve exact Full Gate pull request', ['Check out dispatched control source', 'Select exact Node',
       'Bind the current same-repository head and base']),
-    job(2002, fullName, ['Check out exact source', 'Select exact Node', 'Require the selected immutable checkout', 'Activate repository-pinned pnpm',
+    job(2002, fullName, ['Check out exact source', 'Check out the reviewed control', 'Select exact Node', 'Require the selected immutable checkout',
+      'Activate repository-pinned pnpm', 'Restore the control dependencies', 'Run the fixed counterexamples and affected fast contracts',
       'Check supported host and closed inputs', 'Restore optional verified Electron download cache', 'Restore exact declared inputs',
-      'Save verified Electron download for this occurrence', 'Build the production-shaped subject', 'Run every admitted Journey']),
+      'Check types, scripts and versions', 'Build the production-shaped subject', 'Run the one short desktop smoke', 'Run every admitted Journey']),
     { ...job(2003, 'Publish E2E Functional Gate result', ['Check out dispatched control source', 'Select exact Node',
       'Publish the actual same-run full Journey result for the current candidate']), status: 'in_progress', conclusion: null },
   ];
@@ -103,11 +111,24 @@ describe('explicitly dispatched full Gate over an exact development PR', () => {
   const input = { run, jobs, pr: 1290, head: HEAD, base: BASE, currentRun: '200', currentAttempt: '1', controlSha: control };
   const completed = { ...run, status: 'completed', conclusion: 'success' };
   const completedJobs = inAttemptOrder(untimedRun, untimedJobs.map((entry) => ({ ...entry, status: 'completed', conclusion: 'success' }))).jobs;
+  const terminal = { run: completed, jobs: completedJobs, pr: 1290, candidate: HEAD, head: HEAD, base: BASE, controlSha: control };
+
+  it('accepts the exact PR full Gate and rejects a bare ref or another tested commit', () => {
+    const [resolve, windows, publish] = completedJobs;
+    expect(release.hostedGatePassed(terminal)).toBe(true);
+    expect(release.hostedGatePassed({ ...terminal, run: { ...completed, display_title: `E2E Nightly Full Gate · ${HEAD}` } })).toBe(false);
+    for (const incomplete of [[], [macJob], [resolve, windows, windows, publish], [resolve, windows, { ...windows, id: 2004 }, publish],
+      [resolve, { ...windows, conclusion: 'failure' }, publish], [resolve, { ...windows, status: 'in_progress', conclusion: null }, publish]]) {
+      expect(release.hostedGatePassed({ ...terminal, jobs: incomplete })).toBe(false);
+    }
+    expect(release.hostedGatePassed({ ...terminal, candidate: CORRECTED })).toBe(false);
+    expect(release.hostedGatePassed({ ...terminal, run: { ...completed, conclusion: 'cancelled' } })).toBe(false);
+    expect(release.hostedGatePassed(terminal)).toBe(true);
+  });
 
   it('uses genuine same-run full tests on reviewed control outside dev, then completed evidence', () => {
     expect(release.manualFullGatePassed(input)).toBe(true);
     expect(release.manualFullGatePassed({ ...input, run: { ...run, head_branch: 'main' } })).toBe(true);
-    const terminal = { run: completed, jobs: completedJobs, pr: 1290, candidate: HEAD, head: HEAD, base: BASE, controlSha: control };
     expect(release.hostedGatePassed(terminal)).toBe(true);
     expect(release.hostedGatePassed({ ...terminal, candidate: CORRECTED })).toBe(false);
     expect(release.hostedGatePassed({ ...input, candidate: HEAD })).toBe(false);
@@ -129,7 +150,6 @@ describe('explicitly dispatched full Gate over an exact development PR', () => {
   });
 
   it('accepts a finished run only with every job and step of one attempt under the accepted control', () => {
-    const terminal = { run: completed, jobs: completedJobs, pr: 1290, candidate: HEAD, head: HEAD, base: BASE, controlSha: control };
     const both = (change: Record<string, unknown>) => [release.manualFullGatePassed({ ...terminal, ...change }),
       release.hostedGatePassed({ ...terminal, ...change })];
     const editStep = (index: number, name: string, conclusion: string | null) => completedJobs.map((entry, at) => at !== index ? entry : {
@@ -143,7 +163,11 @@ describe('explicitly dispatched full Gate over an exact development PR', () => {
       'a job of another control': { jobs: [completedJobs[0], { ...completedJobs[1], head_sha: CORRECTED }, completedJobs[2]] },
       'an unexpected job': { jobs: [...completedJobs, { ...completedJobs[0], name: 'Another job' }] },
       'no checkout verification': { jobs: editStep(1, 'Require the selected immutable checkout', null) },
+      'no control checkout': { jobs: editStep(1, 'Check out the reviewed control', null) },
+      'no contracts': { jobs: editStep(1, 'Run the fixed counterexamples and affected fast contracts', null) },
+      'static checks failed': { jobs: editStep(1, 'Check types, scripts and versions', 'failure') },
       'no build': { jobs: editStep(1, 'Build the production-shaped subject', null) },
+      'smoke skipped': { jobs: editStep(1, 'Run the one short desktop smoke', 'skipped') },
       'Journeys skipped': { jobs: editStep(1, 'Run every admitted Journey', 'skipped') },
       'a runner step that failed': { jobs: editStep(1, 'Complete job', 'failure') },
       'no status write': { jobs: editStep(2, 'Publish the actual same-run full Journey result for the current candidate', null) },
@@ -156,14 +180,18 @@ describe('explicitly dispatched full Gate over an exact development PR', () => {
     for (const [name, change] of Object.entries(refused)) {
       expect(both(change), name).toEqual([name === 'the cutover made', false]);
     }
-    expect(both({ jobs: editStep(1, 'Save verified Electron download for this occurrence', 'success') })).toEqual([true, true]);
+    for (const conclusion of ['success', 'skipped']) {
+      const stale = completedJobs.map((entry, index) => index === 1 ? { ...entry, steps: entry.steps.map((step) =>
+        step.name === 'Check types, scripts and versions' ? { ...step, name: 'Save verified Electron download for this occurrence', conclusion } : step) } : entry);
+      expect(both({ jobs: stale })).toEqual([false, false]);
+    }
+    expect(both({})).toEqual([true, true]);
   });
 
   // Constructed contradictions; GitHub has not been seen to return either.
   it('refuses a job counted twice and a successful step that never ended, while publishing and afterwards', () => {
     const withJob = <T,>(list: readonly T[], at: number, change: object) => list.map((entry, index) => (index === at ? { ...entry, ...change } : entry));
     const unended = jobs[1].steps.map((step) => ({ ...step, status: step.name === 'Run every admitted Journey' ? 'queued' : step.status }));
-    const terminal = { run: completed, pr: 1290, candidate: HEAD, head: HEAD, base: BASE, controlSha: control };
     const read = (change: (list: readonly (typeof completedJobs)[number][]) => unknown) => [
       release.manualFullGatePassed({ ...input, jobs: change(jobs as unknown as typeof completedJobs) }),
       release.manualFullGatePassed({ ...terminal, jobs: change(completedJobs) }),
@@ -184,7 +212,6 @@ describe('explicitly dispatched full Gate over an exact development PR', () => {
   });
 
   it('refuses a success carried over from another attempt, and work outside its run, job or order', () => {
-    const terminal = { run: completed, pr: 1290, candidate: HEAD, head: HEAD, base: BASE, controlSha: control };
     const later = (seconds: number) => new Date(Date.parse(run.run_started_at) + seconds * 1_000).toISOString();
     const edit = <T extends object>(list: readonly T[], at: number, change: object) => list.map((entry, index) => (index === at ? { ...entry, ...change } : entry));
     const build = full!.steps.findIndex((step) => step.name === 'Build the production-shaped subject');

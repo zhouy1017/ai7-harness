@@ -1,18 +1,20 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { verifyReview } from './reviewed.mjs';
 import { readChanges } from '../l1-diff.mjs';
 import { isReleaseVersion } from '../release-version.mjs';
 
 // From a fresh, credential-free, read-only test job, before running other candidate steps:
 // node ../control/tools/ci/fast-contracts.mjs pr        CONTROL BASE HEAD
 // node ../control/tools/ci/fast-contracts.mjs candidate CONTROL BASE COMMIT TREE
+// node ../control/tools/ci/fast-contracts.mjs reviewed  CONTROL BASE HEAD PR
 // The caller pins the control checkout and its dependencies, supplies current refs and
 // revalidates them at publication. This job has no authority to publish its own result.
 const controlRoot = realpathSync(resolve(import.meta.dirname, '../..'));
-const policy = 'fast-contracts-v1';
+const policy = 'wave1-contracts-v2';
 // Counts are the reviewed counterexamples, never the separate product verdicts.
 const fixed = new Map([
   ['tests/unit/quotation-trail.test.ts', 7],
@@ -20,6 +22,10 @@ const fixed = new Map([
   ['tests/unit/outward-docx.test.ts', 71],
   ['tests/service/delivery-counterexamples.test.ts', 17],
 ]);
+// Only the small trusted observation surface is revision-bound. Ordinary unit and service
+// assertions evolve with the product and still run as affected tests. Include the .js aliases
+// used by NodeNext, so a sibling cannot silently replace an imported TypeScript observer.
+const observation = /^(?:tests\/(?:support\/(?:quotation-chain|quotation-trail|binding-exceptions|counterexample-review|captured-ordinary-transport|review-synthesis-answer|outward-docx|sample1-baseline|apply-crash-child|temp-data-root|development-renderer)\.|(?:unit|service)\/product-verdict\.)|(?:.*\/)?(?:package\.json|tsconfig\.json)$)/iu;
 const quotation = 'tests/support/quotation-trail.ts';
 const binding = 'tests/support/binding-exceptions.ts';
 const review = 'tests/support/counterexample-review.ts';
@@ -36,17 +42,18 @@ const consumers = new Map([
 ]);
 
 function git(cwd, ...args) {
-  const run = spawnSync('git', ['--no-optional-locks', '--no-replace-objects', ...args], {
-    cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 32 * 1024 * 1024,
+  const run = spawnSync('git', ['--no-optional-locks', '--no-replace-objects', '-C', cwd, ...args], {
+    cwd: controlRoot, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 32 * 1024 * 1024,
   });
-  if (run.error || run.status !== 0) throw new Error('git-input');
+  if (run.error || run.status !== 0) throw new Error('git-input', { cause: args[0] });
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(run.stdout);
 }
 
 export function contractChanges(args, cwd) {
   const [mode, control, base, head, tree] = args;
-  if (!((mode === 'pr' && args.length === 4) || (mode === 'candidate' && args.length === 5)) ||
-      !args.slice(1).every(id => /^[a-f0-9]{40}$/.test(id))) throw new Error('invalid-arguments');
+  const review = mode === 'reviewed' && args.length === 5 && /^[1-9]\d*$/u.test(tree);
+  if (!(review || (mode === 'pr' && args.length === 4) || (mode === 'candidate' && args.length === 5)) ||
+      !args.slice(1, review ? 4 : args.length).every(id => /^[a-f0-9]{40}$/.test(id))) throw new Error('invalid-arguments');
   if (git(cwd, 'rev-parse', '--is-shallow-repository') !== 'false\n' || git(cwd, 'replace', '-l')) {
     throw new Error('incomplete-history');
   }
@@ -55,7 +62,7 @@ export function contractChanges(args, cwd) {
   const snapshot = readChanges({ cwd, base, head });
   if (snapshot.base !== base || snapshot.head !== head) throw new Error('wrong-checkout');
   const { mergeBase, changes, fingerprint } = snapshot;
-  return { identity: { policy, mode, control, base, head, tree: actualTree, mergeBase, fingerprint }, changes };
+  return { identity: { policy, mode, ...(review ? { pr: Number(tree) } : {}), control, base, head, tree: actualTree, mergeBase, fingerprint }, changes };
 }
 
 // Never execute an ignored file, symlink, submodule or a candidate dependency installation.
@@ -129,14 +136,13 @@ export function checkContracts(control, subject, plan, base = control) {
     }
     expected.set('package.json', after);
   }
-  const pinned = /^(?:tools\/(?:ci\/fast-contracts|l1(?:-diff|-selection|-reporter)?)\.mjs$|SampleBooks\/|tests\/(?!(?:unit|service)\/.*\.test\.ts$)|vitest\.config\.|tsconfig\.json$|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$)/i;
+  const pinned = /^(?:tools\/(?:ci\/fast-contracts|check[\w-]*|build|bootstrap|doctor|l1(?:-diff|-selection|-reporter)?)\.mjs$|config\/dependency-artifacts\.json$|SampleBooks\/|tests\/fixtures\/model\/|vitest\.config\.|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.npmrc$|\.gitattributes$)/i;
   for (const path of new Set([...control.keys(), ...subject.keys()])) {
-    if (pinned.test(path) && expected.get(path) !== subject.get(path)) throw new Error('control-mismatch');
+    if ((pinned.test(path) || observation.test(path)) && expected.get(path) !== subject.get(path)) throw new Error('control-mismatch');
   }
-  const reviewed = [...control.keys()].filter(path => /^tests\/(unit|service)\/.*\.test\.ts$/.test(path));
-  for (const file of new Set([...reviewed, ...plan.units, ...plan.services])) {
+  for (const file of new Set([...fixed.keys(), ...plan.units, ...plan.services])) {
     if (!subject.has(file)) throw new Error('missing-test');
-    if (control.has(file) && control.get(file) !== subject.get(file)) throw new Error('test-replaced');
+    if (fixed.has(file) && (!control.has(file) || control.get(file) !== subject.get(file))) throw new Error('test-replaced');
   }
 }
 
@@ -149,6 +155,63 @@ function readBlob(source, oid) {
   return data;
 }
 
+// The migration tests execute specific historical services. Supply only the Git
+// objects needed by their normal archive commands, without a working repository's
+// configuration, refs, parent history, hooks or alternates.
+const released = '790acbcbde8ca268217b152194f83241d1f13d10';
+const learning = ['2f2d909c916f842afd5ba13f9a72ef9db8e1263a',
+  '7bea0e75d2c5de10484f0b0c0f981c051628b662'];
+const history = new Map([
+  ['upgrade-rehearsal', [released, '3031f87a1b7cf01899ff25e99fba94867d4ad31c']],
+  ['review-synthesis', [released]],
+  ['native-web-runs', [learning[1]]],
+  ['learning-curation', learning],
+  ['ordinary-production', [...learning, 'a5183b239606678d30ff05242b04d973344e6c5b',
+    '985f4e10f4b155605f71a000877cd12fe3c91fcc', '3b18a7512a6010e5f208db8f3396f158d763e71c']],
+  ['in-app-upgrade', [released, 'da44971a048719e18cbaa7f59436f3ea477d8309',
+    '416adb15a9dcf76b2f49e202775597645286c18e', '19d26391cab7393251fea4b8dfeb9c3492569459',
+    '2a49562074529baf25f5073a22d561d6eaecf132', '75b616b3d9979cacebc419c573fa264d73782457']],
+]);
+
+export function packObjects(source, root, ids) {
+  // A named pack is staged in the source object store and then renamed. The
+  // checkout may be read-only or on a different drive from the temporary copy.
+  // Send a self-contained pack and let only the destination install it.
+  const pack = spawnSync('git', ['--no-replace-objects', '--no-optional-locks', '-C', source,
+    'pack-objects', '--quiet', '--threads=1', '--stdout'], {
+    cwd: controlRoot, windowsHide: true, input: [...ids].join('\n') + '\n',
+    stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 32 * 1024 * 1024,
+  });
+  if (pack.error || pack.status !== 0) throw new Error('git-input', { cause: 'pack-objects' });
+  const index = spawnSync('git', ['--no-replace-objects', '--no-optional-locks', '-C', root,
+    'index-pack', '--stdin'], {
+    cwd: controlRoot, windowsHide: true, input: pack.stdout, stdio: ['pipe', 'ignore', 'ignore'],
+  });
+  if (index.error || index.status !== 0) throw new Error('git-input', { cause: 'index-pack' });
+}
+
+function copyUpgradeInputs(cwd, root, step) {
+  const revisions = new Set();
+  for (const [suite, ids] of history) {
+    if (step.files?.includes('tests/service/' + suite + '.test.ts')) for (const id of ids) revisions.add(id);
+  }
+  if (!revisions.size) return;
+  git(root, 'init', '--quiet', '--template=', '--object-format=sha1');
+  const objects = new Set(revisions);
+  for (const id of revisions) {
+    objects.add(git(controlRoot, 'rev-parse', '--verify', id + '^{tree}').trim());
+    // git archive traverses directory entries even for a path-limited export.
+    for (const oid of git(controlRoot, 'ls-tree', '-rd', '--format=%(objectname)', id).trim().split('\n')) objects.add(oid);
+    const blobs = git(controlRoot, 'ls-tree', '-r', '--format=%(objectname)', id, '--', 'src', 'config', 'package.json', '.gitattributes');
+    for (const oid of blobs.trim().split('\n')) objects.add(oid);
+  }
+  packObjects(controlRoot, root, objects);
+  // The maintenance build reads only the exact source commit as its build identity.
+  const head = git(cwd, 'rev-parse', 'HEAD').trim();
+  packObjects(cwd, root, [head]);
+  git(root, 'update-ref', '--no-deref', 'HEAD', head);
+}
+
 // A fresh tracked copy per step prevents one shard planting inputs for another.
 // The runner, config, reporter and restored dependencies come from the control checkout.
 function runInCopy(cwd, files, step, runStep) {
@@ -159,6 +222,7 @@ function runInCopy(cwd, files, step, runStep) {
       mkdirSync(dirname(dest), { recursive: true });
       writeFileSync(dest, readBlob(join(cwd, path), oid), { flag: 'wx' });
     }
+    copyUpgradeInputs(cwd, root, step);
     symlinkSync(join(controlRoot, 'node_modules'), join(root, 'node_modules'), 'junction');
     const run = runStep(step, root, controlRoot);
     for (const [path, oid] of files) readBlob(join(root, path), oid);
@@ -177,6 +241,15 @@ export async function planContracts(changes) {
   return selectAdjacentTests(affected, controlRoot, [...fixed.keys()]);
 }
 
+async function reviewedContracts(tests) {
+  const { loadServiceWeights, planServiceShards } = await import('../../tests/support/duration-sequencer.ts');
+  const files = [...new Set([...fixed.keys(), ...tests])];
+  const units = files.filter(path => path.startsWith('tests/unit/'));
+  const services = files.filter(path => path.startsWith('tests/service/'));
+  return { stage: 'contracts', units, services, reasons: ['reviewed-batch'],
+    shards: planServiceShards(services, loadServiceWeights(), Math.min(3, services.length)) };
+}
+
 export async function contractResult(plan, runs) {
   const { verifyResults } = await import('../l1.mjs');
   const actual = runs.flatMap(run => run.files);
@@ -192,40 +265,103 @@ export async function contractResult(plan, runs) {
     skipped: actual.reduce((sum, row) => sum + row.skipped, 0) };
 }
 
+// Resolve locations against the exact test file, never a worker's output or file name.
+// No report, an early exit or an unlocated failure still has its original position.
+export function failedChecks(members, rows, source) {
+  const positions = [], failedSites = [];
+  for (const [i, file] of members.entries()) {
+    const row = rows.find(entry => entry.file === file);
+    if (row?.state === 'passed') continue;
+    const position = i + 1;
+    positions.push(position);
+    if (row?.state === 'failed' && Array.isArray(row.failedSites) && failedSites.length < 10) {
+      const lines = source(file).split('\n');
+      for (const line of new Set(row.failedSites)) {
+        if (Number.isSafeInteger(line) && line > 0 && line <= lines.length &&
+            /^\s*(?:it|test)\s*[.(<]/u.test(lines[line - 1])) failedSites.push({ position, line });
+        if (failedSites.length === 10) break;
+      }
+    }
+    if (positions.length === 10) break;
+  }
+  return { positions, failedSites };
+}
+
 function checkControl(control, cwd) {
-  if (cwd === controlRoot || git(controlRoot, 'rev-parse', 'HEAD') !== control + '\n' ||
+  // An isolated test copy lacks its own checkout. Never let Git discover an enclosing repository.
+  if (cwd === controlRoot || !existsSync(join(controlRoot, '.git')) ||
+      git(controlRoot, 'rev-parse', 'HEAD') !== control + '\n' ||
       git(controlRoot, 'status', '--porcelain', '--untracked-files=all')) throw new Error('wrong-control');
 }
 
 export async function runFastContracts(args, cwd = process.cwd()) {
   const result = { policy, productVerdict: 'not-run' };
+  let stage;
   try {
     cwd = realpathSync(cwd);
     const { identity, changes } = contractChanges(args, cwd);
     Object.assign(result, identity);
     checkControl(identity.control, cwd);
-    const { steps, runStep } = await import('../l1.mjs');
-    const plan = await planContracts(changes);
+    const { steps, runStep, productVerdict } = await import('../l1.mjs');
+    const review = identity.mode === 'reviewed' ? verifyReview(controlRoot, identity.control,
+      identity.base, identity.head, identity.pr) : null;
+    if (review && (review.fingerprint !== identity.fingerprint || review.tree !== identity.tree)) throw new Error('invalid-review');
+    const files = inventory(cwd, identity.head);
+    const trusted = comparison(controlRoot, identity.control, inventory(controlRoot, identity.control));
+    const subject = comparison(cwd, identity.head, files);
+    if (review) {
+      // The reviewed inputs replace the original base only for that exact batch.
+      // Even version-only changes or defect tightenings require byte agreement here.
+      for (const path of [...groups.flatMap(Object.keys), 'package.json']) {
+        if (subject.get(path) !== trusted.get(path)) throw new Error('control-mismatch');
+      }
+    }
+    checkContracts(trusted, subject, { units: [], services: [] }, review ? trusted : comparison(cwd, identity.base));
+    const plan = review ? await reviewedContracts(review.tests) : await planContracts(changes);
     const expected = steps(plan);
     Object.assign(result, { units: plan.units.length, services: plan.services.length, reasons: plan.reasons,
       planDigest: createHash('sha256').update(JSON.stringify([identity, expected])).digest('hex') });
-    const files = inventory(cwd, identity.head);
-    checkContracts(comparison(controlRoot, identity.control, inventory(controlRoot, identity.control)),
-      comparison(cwd, identity.head, files), plan, comparison(cwd, identity.base));
+    if ([...plan.units, ...plan.services].some(path => !files.has(path))) throw new Error('missing-test');
+    // Always ask the product the strict question. A known defect can explain a red
+    // verdict, never turn a detection-only framework pass into product clearance.
+    stage = 'verdict';
+    const verdict = runInCopy(cwd, files, 'all', productVerdict);
+    result.productVerdict = verdict.outcome;
+    checkControl(identity.control, cwd);
     const runs = [];
-    for (const step of expected) {
-      const run = runInCopy(cwd, files, step, runStep);
-      runs.push(run);
-      checkControl(identity.control, cwd);
-      if (!run.complete || run.exit !== 0) break;
+    // Run the reviewed files before any candidate-authored test, even on the same shard.
+    for (const core of [true, false]) {
+      for (const step of expected) {
+        const members = step.files.filter(file => fixed.has(file) === core);
+        if (!members.length) continue;
+        stage = (core ? 'fixed-' : '') + step.id;
+        const run = runInCopy(cwd, files, { ...step, files: members }, runStep);
+        checkControl(identity.control, cwd);
+        const prior = runs.find(row => row.id === step.id);
+        if (prior) {
+          prior.files.push(...run.files);
+          prior.complete &&= run.complete;
+          prior.exit ||= run.exit;
+        } else runs.push(run);
+        if (!run.complete || run.exit !== 0) {
+          const diagnosis = failedChecks(members, run.files,
+            file => readBlob(join(cwd, file), files.get(file)).toString('utf8'));
+          return { ...result, outcome: 'step-failed', stage, ...diagnosis };
+        }
+      }
     }
+    stage = 'recheck';
     if (contractChanges(args, cwd).identity.fingerprint !== identity.fingerprint) throw new Error('inputs-changed');
-    return { ...result, ...await contractResult(plan, runs) };
+    const summary = await contractResult(plan, runs);
+    return { ...result, ...summary, outcome: summary.outcome === 'passed' ? verdict.outcome : summary.outcome };
   } catch (error) {
     const known = ['invalid-arguments', 'incomplete-history', 'wrong-checkout', 'git-input', 'ambiguous-revision',
       'incomplete-diff', 'empty-diff', 'incomplete-tree', 'unsupported-input', 'wrong-control', 'control-mismatch',
-      'missing-test', 'test-replaced', 'empty-selection', 'inputs-changed'];
-    return { ...result, outcome: known.includes(error.message) ? error.message : 'contract-error' };
+      'invalid-review', 'dependent-control', 'manual-retired', 'incomplete-review', 'missing-test', 'test-replaced', 'empty-selection', 'inputs-changed'];
+    const operations = ['init', 'rev-parse', 'ls-tree', 'pack-objects', 'index-pack', 'update-ref', 'status'];
+    const operation = error.message === 'git-input' && operations.includes(error.cause) ? error.cause : undefined;
+    return { ...result, outcome: known.includes(error.message) ? error.message : 'contract-error',
+      ...(stage ? { stage } : {}), ...(operation ? { operation } : {}) };
   }
 }
 

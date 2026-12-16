@@ -251,7 +251,10 @@ describe('导入数据库 over the real store', () => {
       const original = await readFile(packagePath);
       const entries = unzipSync(original);
       const manifest = parseCanonicalJson(strFromU8(entries['manifest.json']!)) as Record<string, unknown>;
-      entries['manifest.json'] = Buffer.from(canonicalRecord({ ...manifest, softwareVersion: '9.9.9' }).json);
+      // Change one digit so the replacement has the same length even with a multi-digit patch version.
+      const otherVersion = String(manifest.softwareVersion).replace(/\d$/u, digit => digit === '0' ? '1' : '0');
+      expect(otherVersion).not.toBe(manifest.softwareVersion);
+      entries['manifest.json'] = Buffer.from(canonicalRecord({ ...manifest, softwareVersion: otherVersion }).json);
       const replacement = zipSync(entries, { level: 0, mtime: fixedArchiveTime() });
       // Store both equally sized archives uncompressed so the overwrite changes no size checks.
       entries['manifest.json'] = Buffer.from(canonicalRecord(manifest).json);

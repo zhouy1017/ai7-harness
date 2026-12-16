@@ -165,8 +165,8 @@ describe('the protection words (ED-055, DUR-003, DUR-004, DUR-005, DUR-009)', ()
 });
 
 describe('the Edit Journal write-failure injection launch rule (T0-1)', () => {
-  it('pins protocol 207 for the learning and finding dialogue contracts (Issue #1768)', () => {
-    expect(SERVICE_PROTOCOL_VERSION).toBe(207);
+  it('pins protocol 209 for the whole review, its ledger and its deliveries (Wave 1)', () => {
+    expect(SERVICE_PROTOCOL_VERSION).toBe(209);
   });
 
   it('arms only J-02\'s `armed` launch in the development-ci scope and refuses every other present control', () => {

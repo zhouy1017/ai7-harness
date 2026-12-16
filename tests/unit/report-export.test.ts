@@ -206,7 +206,7 @@ describe('the 审阅报告 as a file', () => {
       expect(digest(renderReportExport(input(), format, { emit: true }).bytes!)).toBe(digest(first));
       expect(renderReportExport(input(), format, { emit: false }).bytes).toBeNull();
     }
-    expect(REPORT_EXPORT_WRITER_IDENTITIES).toEqual({ docx: 'ai7-report-docx/2', pdf: 'ai7-report-pdf/1', markdown: 'ai7-report-markdown/1' });
+    expect(REPORT_EXPORT_WRITER_IDENTITIES).toEqual({ docx: 'ai7-report-docx/3', pdf: 'ai7-report-pdf/2', markdown: 'ai7-report-markdown/2' });
   });
 
   it('lays out a /2 record\'s DOCX as the published report: styles, title block, four parts, the statistics table and each finding (Issue #1430)', async () => {

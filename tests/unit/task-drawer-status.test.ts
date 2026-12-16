@@ -104,7 +104,7 @@ async function referenceBridge(sender: { routeGeneration: number; bookId: string
   } as unknown as Parameters<typeof registerProductionAndPackageHandlers>[0]);
   expect((await handlers.get(IPC_CHANNELS.inspectTaskOverview)!(sender)).ok).toBe(true);
   return {
-    getModelServiceSettings: async () => { throw new Error('no settings'); },
+    getModelServiceSettings: async () => ({ channels: [], roles: [], routeChoice: { routes: [] } }),
     getPreferences: async () => ({ version: PREFERENCES_ENVELOPE_VERSION, notice: null, values: preferenceDefaults() } as const),
     taskOverviewCall: async (request: TaskOverviewCall) => {
       const reply = await handlers.get(IPC_CHANNELS.taskOverviewCall)!(sender, request);

@@ -5,14 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 interface Renderer {
   evaluate(expression: string): Promise<unknown>;
+  enterLibrary(): void;
 }
 
-const { journeyCheckFailure, SIDEBAR, sidebarNavigate } = (await import(
+const { journeyCheckFailure, SIDEBAR } = (await import(
   new URL('../../e2e/controller.mjs', import.meta.url).href
 )) as {
   journeyCheckFailure(journey: string, label: string): Error;
   SIDEBAR: { destination(key: string): string };
-  sidebarNavigate(selector: string): string;
 };
 
 // Execute J-15's actual post-restart statements, from the restart window to opening the Word Book, with the
@@ -44,6 +44,14 @@ function reopenWordBookFromJourney(renderer: Renderer, bookId: string): Promise<
   const helpers = source.statements.filter((node) => ts.isFunctionDeclaration(node) &&
     ['requireJourney', 'waitFor', 'waitForRenderer', 'assertRenderer', 'click', 'clickBook'].includes(node.name?.text ?? '')).map((node) => node.getText(source));
   const manager = { list: async () => [renderer] };
+  // Navigation owns the disclosure and real input. This fixture owns the
+  // asynchronous arrival of the requested library in the restarted window.
+  const sidebarNavigate = async (page: Renderer, selector: string, name: string) => {
+    if (page !== renderer || selector !== SIDEBAR.destination('library') || name !== 'word-lineage-restart-library') {
+      throw new Error('Unexpected restart destination');
+    }
+    page.enterLibrary();
+  };
   return runInContext(`(async () => { let renderer; ${helpers.join('\n')} ${statements.map((statement) => statement.getText(source)).join('\n')} })()`,
     createContext({
       manager, journeyCheckFailure, SIDEBAR, sidebarNavigate, wordSignal: { source: { bookId } },
@@ -100,19 +108,17 @@ function restartedLibrary({ total, target, navigationLast, pagesHang = false, na
     if (loadMore !== null) loadMore.disabled = loadMoreDisabled;
     screen.firstElementChild = new Landing(shown, loadMore);
   };
-  const library = new Button('', () => {
+  const enterLibrary = () => {
     navigations += 1;
     if (navigationHangs) return;
     const timer = setTimeout(() => pendingNavigation?.(), navigationLast ? 1_000 : 100);
     pendingNavigation = () => { clearTimeout(timer); pendingNavigation = null; render(books.slice(0, PAGE)); };
-  });
-  library.dataset['navDestination'] = 'library';
+  };
   render(books.slice(0, PAGE));
   const document = {
     documentElement: { dataset: { ai7ProductReady: 'true' } },
     querySelector(selector: string) {
       if (selector === '[data-screen="landing"]') return screen.dataset['screen'] === 'landing' ? screen : null;
-      if (selector === SIDEBAR.destination('library')) return library;
       const book = /^button\[data-book-id="([^"]+)"\]$/u.exec(selector)?.[1];
       if (book !== undefined) return screen.firstElementChild.books.includes(book) ? new Button('', () => { opened.push(book); }) : null;
       unexpected.push(selector);
@@ -126,7 +132,7 @@ function restartedLibrary({ total, target, navigationLast, pagesHang = false, na
     },
   };
   const page = createContext({ document, HTMLElement: Element, HTMLButtonElement: Button });
-  const renderer: Renderer = { evaluate: async (expression) => runInContext(expression, page) as unknown };
+  const renderer: Renderer = { enterLibrary, evaluate: async (expression) => runInContext(expression, page) as unknown };
   return { renderer, bookId: books[target] ?? '00000000-0000-4000-8000-999999999999', opened, unexpected, navigations: () => navigations };
 }
 

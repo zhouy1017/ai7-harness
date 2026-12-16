@@ -1,3 +1,4 @@
+import { COMPREHENSIVE_REVIEW_PROCEDURE_ID } from '../../shared/protocol/whole-review.js';
 import {
   PROCEDURE_DEFINITION_SCHEMA,
   type ProcedureDefinitionDocument,
@@ -7,6 +8,7 @@ import {
 import { baselineAnalysisKindDefinition, factualReviewKindDefinition, type AnalysisKindDefinition } from '../analysis/kind-definition.js';
 import { BUILTIN_REVIEW_CATEGORY_CONFIGURATION, HISTORICAL_REVIEW_CATEGORY_CONFIGURATION, type ReviewCategoryConfigurationEntry } from '../review/category-configuration.js';
 import { RUN_SYNTHESIS_ENTRY } from '../review/run-synthesis-kind.js';
+import { READ_THROUGH_CATEGORY, READ_THROUGH_CHECK_RESULT_SCHEMA, READ_THROUGH_STAGE_LIMITS, READ_THROUGH_WINDOW_RESULT_SCHEMA } from '../review/read-through-contract.js';
 import { REVIEW_CATEGORY_UNIT_RESULT_SCHEMA, REVIEW_CATEGORY_UNIT_RESULT_SCHEMA_V1 } from '../review/review-category-contract.js';
 import { BASELINE_ANALYSIS_KIND, FACTUAL_REVIEW_KIND, reviewCategoryIdOfKind } from '../../shared/protocol.js';
 import { canonicalJson, sha256Hex } from '../analysis/canonical.js';
@@ -99,6 +101,26 @@ export function fullReviewProcedureDefinition(): ProcedureDefinitionDocument {
       categoryId, stageCount: document.stages.filter((entry) => entry.stageType !== 'derived-report').length })) };
 }
 
+export { COMPREHENSIVE_REVIEW_PROCEDURE_ID };
+
+/**
+ * 全面审阅 v1 (Issue #1884; ADR 0113 §§1–2): the five members of 全文审校 v1, unchanged and each at the version it pins there, then
+ * 按章通读. It has its own identity because an editor may already have saved 全文审校 as its version 2 or later; 全文审校 v1 stays
+ * as it was. No delivery purpose is asked for or recorded, and the required members are the version's, never a choice at the start.
+ */
+export function comprehensiveReviewProcedureDefinition(): ProcedureDefinitionDocument {
+  const scan = fullReviewProcedureDefinition(), reading = reviewProcedureDefinition(BUILTIN_REVIEW_CATEGORY_CONFIGURATION.categories.find((entry) => entry.categoryId === READ_THROUGH_CATEGORY)!);
+  const own = reading.stages.filter((entry) => entry.stageType !== 'derived-report');
+  // The scan keeps its members' proportions inside 70% of the one ceiling; the read-through has the rest.
+  const scaled = scan.stages.filter((entry) => entry.stageType !== 'derived-report').map((entry) => ({ ...entry, budgetShare: Math.round(entry.budgetShare * 700) / 1000 }));
+  const shares: Partial<Record<ProcedureStageType, number>> = { 'read-through-ledger': 0.22, 'judgment-check': 0.08 };
+  return { ...scan, id: COMPREHENSIVE_REVIEW_PROCEDURE_ID, version: 1, title: '全面审阅',
+    role: '先做全部必要检查，再逐章通读并跨章核对判断；结果进入统一审阅底账，之后再选择怎样交付',
+    editorInstruction: '这是一次全面审阅中的一个方面；只报告本方面的问题，每条都须精确引用原文。',
+    stages: [...scaled, ...own.map((entry) => ({ ...entry, budgetShare: shares[entry.stageType] ?? 0 })), stage('derived-report', ['review-findings'], 'ai7.review.report/1')],
+    members: [...scan.members!, { procedureId: reading.id, version: reading.version, digest: sha256Hex(canonicalJson(reading)), categoryId: READ_THROUGH_CATEGORY, stageCount: own.length }] };
+}
+
 /** The pre-installed procedure one built-in review category runs (ADR 0095 §1). */
 export function reviewProcedureId(categoryId: string): string {
   return `ai7-procedure/review-${categoryId}`;
@@ -135,12 +157,16 @@ export function reviewProcedureDefinition(entry: ReviewCategoryConfigurationEntr
   return {
     schema: PROCEDURE_DEFINITION_SCHEMA,
     id: reviewProcedureId(entry.categoryId),
-    version: version === 3 ? entry.crossChapter !== undefined ? entry.categoryId === 'style-and-format' ? 3 : 2 : !leads && !factual ? 2 : 1 : !leads && !factual ? version : 1,
+    version: entry.readThrough !== undefined ? 1 : version === 3 ? entry.crossChapter !== undefined ? entry.categoryId === 'style-and-format' ? 3 : 2 : !leads && !factual ? 2 : 1 : !leads && !factual ? version : 1,
     title: entry.procedure.title,
     role: entry.description,
     editorInstruction: '',
     stages: [
-      ...(leads ? [] : [
+      ...(entry.readThrough !== undefined ? [
+        { ...stage('read-through-ledger', ['manuscript-scope', 'category-guidelines'], READ_THROUGH_WINDOW_RESULT_SCHEMA), budgetShare: 0.75 },
+        { ...stage('judgment-check', ['reading-ledger', 'window-judgments'], READ_THROUGH_CHECK_RESULT_SCHEMA), toolWhitelist: [...READ_THROUGH_STAGE_LIMITS.tools], budgetShare: 0.25 },
+        stage('synthesis', ['unit-results', 'judgment-check'], 'ai7.editorial-review.result-set-revision/1'),
+      ] : leads ? [] : [
         { ...stage('chunked-review', ['manuscript-scope', 'category-guidelines'], resultSchema, entry.searchEngine), budgetShare: 1 },
         ...(entry.crossChapter === undefined || version !== 3 ? [] : [
           stage('cross-unit-reduction', ['unit-results'], 'ai7.editorial-review.cross-chapter-input/1'),
@@ -157,7 +183,7 @@ export function reviewProcedureDefinition(entry: ReviewCategoryConfigurationEntr
 export function preinstalledProcedureDefinitions(version: 1 | 2 | 3 = 3): readonly ProcedureDefinitionDocument[] {
   return [...(version === 3 ? BUILTIN_REVIEW_CATEGORY_CONFIGURATION : HISTORICAL_REVIEW_CATEGORY_CONFIGURATION).categories.map((entry) => reviewProcedureDefinition(entry, version)), baselineProcedureDefinition(),
     ...(version >= 2 ? [localCheckProcedureDefinition()] : []),
-    ...(version === 3 ? [factualClaimProcedureDefinition(), ...editorialProcedureDefinitions(), fullReviewProcedureDefinition()] : [])];
+    ...(version === 3 ? [factualClaimProcedureDefinition(), ...editorialProcedureDefinitions(), fullReviewProcedureDefinition(), comprehensiveReviewProcedureDefinition()] : [])];
 }
 
 export function runSynthesisProcedureDefinition(): ProcedureDefinitionDocument {
@@ -167,11 +193,19 @@ export function runSynthesisProcedureDefinition(): ProcedureDefinitionDocument {
     outputKinds: ['record'] };
 }
 
+/**
+ * Pre-installed versions the product added after the baseline's seed. They are new rows under new identities, with no table
+ * changed, so an existing store receives them when it opens; a store or package written earlier is valid without them.
+ */
+export function addedPreinstalledProcedureDefinitions(): readonly ProcedureDefinitionDocument[] {
+  return [reviewProcedureDefinition(BUILTIN_REVIEW_CATEGORY_CONFIGURATION.categories.find((entry) => entry.categoryId === READ_THROUGH_CATEGORY)!), comprehensiveReviewProcedureDefinition()];
+}
+
 /** Immutable predecessors remain admitted beside the current versions. */
 export function allPreinstalledProcedureDefinitions(): readonly ProcedureDefinitionDocument[] {
   return [...preinstalledProcedureDefinitions(1), ...preinstalledProcedureDefinitions(2).filter((document) => document.version === 2 || document.id === 'ai7-procedure/local-text-check'), localCheckProcedureDefinitionV2(), localCheckProcedureDefinitionV3(),
     ...preinstalledProcedureDefinitions(3).filter((document) => document.id === reviewProcedureId('style-and-format') || document.id === reviewProcedureId('plot-consistency')),
-    factualClaimProcedureDefinition(), ...editorialProcedureDefinitions(), runSynthesisProcedureDefinition(), fullReviewProcedureDefinition()];
+    factualClaimProcedureDefinition(), ...editorialProcedureDefinitions(), runSynthesisProcedureDefinition(), fullReviewProcedureDefinition(), ...addedPreinstalledProcedureDefinitions()];
 }
 
 /** Kind identity selects the behavior-preserving pre-installed procedure. */

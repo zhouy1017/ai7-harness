@@ -4,11 +4,13 @@ import { serviceWords } from './service-wording.js';
 import { clearReviewReturn } from './review-return.js';
 import { navigation, rendererApi } from './navigation-generation.js';
 import { createLaunchBarPresentation, syncLaunchModelSettings } from './components/launch-bar.js';
+import { createBookBrief, createRunBrief } from './book-brief.js';
 import { createTaskSkillChoices } from './components/task-skill-choices.js';
 import { taskSkillPreviewLines } from './skill-library-labels.js';
-import { createDispatchChooser } from './components/dispatch-chooser.js';
+import { createDispatchChooser, rememberedDispatchChoice } from './components/dispatch-chooser.js';
 import type { RuntimeExecutionConfig } from '../shared/runtime-execution-config.js';
-import { standingBatchSuggestions } from '../shared/review-basis.js';
+import { standingBatchSuggestions, withoutAnchorMarkers } from '../shared/review-basis.js';
+import { QUOTATION_CHECK_LABEL, QUOTATION_CONTEXT_LABEL, quotationLine, reviewConstraintLine } from '../shared/quotation-wording.js';
 import { reviewReportExportButton } from './review-report-export.js';
 import { reviewSynthesisGenerateRow, reviewSynthesisNode } from './review-synthesis.js';
 import { technicalWords, identityWords, technicalLayerVisible } from './technical-layer.js';
@@ -237,7 +239,7 @@ export interface ReviewWorkspaceSurface {
   destroy(): void;
 }
 
-type ReviewApi = Partial<Pick<RendererApi, 'inspectBookSeries' | 'inspectHouseWordList' | 'saveHouseWordList' | 'skillLibrary'>> & Pick<
+type ReviewApi = Partial<Pick<RendererApi, 'inspectBookSeries' | 'inspectHouseWordList' | 'saveHouseWordList' | 'skillLibrary' | 'inspectBookBrief' | 'updateBookBrief'>> & Pick<
   RendererApi,
   'getModelServiceSettings' | 'previewTaskLaunch' | 'launchReviewRun' | 'inspectReviewWorkspace' | 'prepareReviewRun' | 'continueReviewRun' | 'cancelReviewRun' | 'recordReviewFindingDisposition' | 'recordLearningReasonAsk' |
   'getTaskPlanPage' | 'searchReferableMaterials' |
@@ -1426,6 +1428,13 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
 
   // ---- the opened Run ---------------------------------------------------------------------------------
 
+  /** 本次采用的简报 of the open Run: one node kept across redraws, so a poll neither closes it nor reads it again. */
+  let runBrief: HTMLDetailsElement | null = null;
+  function runBriefOf(reviewRunId: string): HTMLDetailsElement {
+    if (runBrief?.dataset['briefRun'] !== reviewRunId) runBrief = createRunBrief({ bookId: options.bookId, reviewRunId, api, errorMessage: options.errorMessage });
+    return runBrief!;
+  }
+
   function renderRun(next: ReviewWorkspaceProjection, run: ReviewRunProjection, hasFindings: boolean): HTMLElement {
     const section = el('section', 'review-run');
     section.dataset['reviewRunId'] = run.reviewRunId;
@@ -1469,7 +1478,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       const fold = el('details', 'review-history-fold');
       fold.open = historyOpen;
       fold.addEventListener('toggle', () => { historyOpen = fold.open; });
-      fold.append(el('summary', undefined, '历史 ▾'), el('p', 'review-history-categories', `已审 ${run.categories.length} 类`), ...history);
+      fold.append(el('summary', undefined, '历史 ▾'), el('p', 'review-history-categories', `已审 ${run.categories.length} 类`), runBriefOf(run.reviewRunId), ...history);
       heading.append(fold);
       heading.append(renderNewReview(next, reasonId));
     }
@@ -1477,6 +1486,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     appendProposalOffer(heading, run);
     followOffer(run);
     section.append(heading);
+    if (!runHasResults(run)) section.append(runBriefOf(run.reviewRunId));
     if (run.synthesis !== undefined) {
       const summary = reviewSynthesisNode(run.synthesis, run.synthesis.modelLabel ?? run.modelLabel, (evidence) => {
         if (destroyed || evidence.blockId === null) return;
@@ -1513,7 +1523,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         const runId = run.reviewRunId;
         if (synthesisGenerate?.runId !== runId) synthesisGenerate = { runId, row: reviewSynthesisGenerateRow(run.synthesis.runChoice, async () => {
           const [settings, preferences] = await Promise.allSettled([api.getModelServiceSettings(), rendererApi.getPreferences()]);
-          return settings.status !== 'fulfilled' ? null : { settings: settings.value, favourites: preferences.status === 'fulfilled' ? preferences.value.values['model.favourites'] : {} };
+          if (settings.status === 'rejected') throw settings.reason;
+          return { settings: settings.value, favourites: preferences.status === 'fulfilled' ? preferences.value.values['model.favourites'] : {} };
         }, (config) => void generateSynthesis(runId, config)) };
         // The row is kept across redraws, so it takes the page's current working state each time it is put back.
         const generate = synthesisGenerate.row.querySelector<HTMLButtonElement>('[data-review-action="generate-synthesis"]');
@@ -2015,7 +2026,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       el('dt', undefined, '标记'), el('dd', 'technical-identity', finding.markId === null ? '无（原文已变）' : `${finding.markId} · ${finding.markStatus ?? '—'} · ${finding.anchorState}`),
       el('dt', undefined, '段落'), el('dd', 'technical-identity', `${finding.blockId} · 字素 ${finding.fromGrapheme}–${finding.toGrapheme}`)));
     const ignorable = finding !== undefined && finding.status === 'pending' && (finding.output === 'annotation' || finding.markId === null);
-    const row = renderFactCard({ result, finding, quote: reviewQuote(result.quote), workspace: fact.open.get(result.resultId), toggle: () => toggleFact(run, result, jump),
+    const row = renderFactCard({ result, finding, quote: reviewQuote(finding?.quote || result.quote), workspace: fact.open.get(result.resultId), toggle: () => toggleFact(run, result, jump),
       actions, hooks: { lead, note, translation: (cardId) => translations.get(cardId) ?? null }, openIgnore: ignorable ? () => openIgnore(finding) : null,
       busy: () => working, hold: holdForWork, after });
     // The claim's own card says it, folded or open, from the category's one read (Issue #1771).
@@ -2100,9 +2111,11 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     // one-line actions on the right.
     article.classList.add('is-split');
     const main = el('div', 'review-finding-main');
-    main.append(heading, el('blockquote', 'review-finding-quote', reviewQuote(finding.quote)));
+    main.append(heading, ...findingQuotation(finding));
     if (finding.replacement !== null) main.append(el('p', 'review-finding-replacement', reviewReplacementLine(finding.replacement)));
-    main.append(el('p', 'review-finding-note', houseAnnotationWords(finding.note)));
+    main.append(el('p', 'review-finding-note', houseAnnotationWords(finding.quotation === undefined ? finding.note : withoutAnchorMarkers(finding.note))));
+    // The words and the rules are two questions: each says its own reason, and neither stands for the other.
+    if (finding.constraintReason !== undefined) main.append(el('p', 'review-finding-state', reviewConstraintLine(serviceWords(finding.constraintReason))));
     const referencedRules = findingReferencedRules(finding);
     if (referencedRules !== null) main.append(referencedRules);
     if (finding.clauseRefs.length === 0) main.append(el('p', 'review-finding-basis', reviewBasisWords(category.basis)));
@@ -2157,6 +2170,17 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     return article;
   }
 
+  /** The manuscript's words, or why none are shown with the paragraph labelled as context; `到稿件` below is the next step (Issue #1862). */
+  function findingQuotation(finding: ReviewFindingProjection): HTMLElement[] {
+    const check = finding.quotation === undefined ? null : quotationLine(finding.quotation);
+    const context = finding.quotation?.context;
+    return [
+      ...(finding.quote === '' ? [] : [el('blockquote', 'review-finding-quote', reviewQuote(finding.quote))]),
+      ...(check === null ? [] : [el('p', 'review-finding-state', `${QUOTATION_CHECK_LABEL}：${check}`)]),
+      ...(context === undefined ? [] : [el('p', 'review-finding-basis', `${QUOTATION_CONTEXT_LABEL}：${context}`)]),
+    ];
+  }
+
   function renderFindingActions(run: ReviewRunProjection, finding: ReviewFindingProjection): HTMLElement {
     const actions = el('div', 'button-row review-finding-actions');
     const add = (control: HTMLElement): void => {
@@ -2169,9 +2193,10 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     if (finding.status === 'pending') {
       const standing = finding.markId !== null && finding.markStatus === 'open';
       if (finding.output === 'change-suggestion') {
-        add(standing && finding.anchorState === 'exact' && originalApplyBlock(finding) === null
+        const held = finding.constraintReason ?? originalApplyBlock(finding);
+        add(standing && finding.anchorState === 'exact' && held === null
           ? actionButton('accept-apply', 'primary', () => void acceptApply(run, finding))
-          : unavailableAction('accept-apply', originalApplyBlock(finding) ?? REVIEW_CANNOT_APPLY));
+          : unavailableAction('accept-apply', held === null ? REVIEW_CANNOT_APPLY : serviceWords(held)));
         if (standing) add(actionButton('reject', 'secondary', () => void rejectFinding(run, finding)));
       } else if (standing) {
         add(actionButton('mark-handled', 'secondary', () => void markHandled(run, finding)));
@@ -3133,7 +3158,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       await chooseProcedure(sheetState, procedureId);
       return;
     }
-    sheet.querySelector<HTMLElement>('input:not(:disabled), button:not(:disabled)')?.focus();
+    // The brief may be skipped, so the first check is where the editor starts.
+    Array.from(sheet.querySelectorAll<HTMLElement>('input:not(:disabled), button:not(:disabled)')).find((control) => control.closest('.book-brief') === null)?.focus();
   }
 
   /**
@@ -3255,7 +3281,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       form.append(line);
     }
     procedureField.hidden = state.definition !== null;
-    // The local-check switch, the nine one-line categories and 核查力度 under 事实核查 (Issue #1679).
+    // The local-check switch, the one-line model categories and 核查力度 under 事实核查 (Issue #1679).
     const choices = createReviewChoices({ workspace, state, nextId: uid, levelChanged: () => updateSheet(), changed: (categoryId) => {
       renderSheet(workspace, state);
       // The sheet is drawn again, so focus goes back to the control the editor just used.
@@ -3506,14 +3532,15 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const actions = el('div', 'button-row review-sheet-actions');
     const newChooser = state.chooser === undefined;
     const chooser = state.chooser ??= createDispatchChooser({ role: 'main-editorial', changed: config => { void updateExecutionChoice(state, config); } });
-    if (newChooser) { state.choicePending = true; state.choiceReady = (async () => {
-      const [settings, preferences] = await Promise.allSettled([api.getModelServiceSettings(), rendererApi.getPreferences()]);
-      if (!state.dismissed) {
-        if (state.executionConfig === undefined) { state.executionConfig = preferences.status === 'fulfilled' ? preferences.value.values['model.dispatchChoices']['review-run'] ?? {} : {}; state.rememberedChoice = Object.keys(state.executionConfig).length > 0; }
-        if (settings.status === 'fulfilled') chooser.render(settings.value, preferences.status === 'fulfilled' ? preferences.value.values['model.favourites'] : {}, state.executionConfig);
-        else chooser.unavailable();
-      }
-    })().catch(() => { chooser.unavailable(); }).finally(() => { if (!state.dismissed) { state.choicePending = false; sheetUpdate();
+    if (newChooser) { state.choicePending = true; state.choiceReady = chooser.read(async () => {
+      const reading = await rememberedDispatchChoice('review-run', () => api.getModelServiceSettings(), () => rendererApi.getPreferences());
+      return state.executionConfig === undefined ? reading : { ...reading, selection: state.executionConfig };
+    }, (config, remembered) => {
+      if (state.dismissed) return;
+      if (state.executionConfig === undefined) { state.executionConfig = config; state.rememberedChoice = remembered; }
+      // 重新读取 answers after the sheet was drawn: the refusal it lifts goes with it.
+      if (!state.choicePending) { state.problem = null; sheetUpdate(); }
+    }).finally(() => { if (!state.dismissed) { state.choicePending = false; sheetUpdate();
       const bar = sheet.querySelector<HTMLElement>('.task-launch-bar'); if (bar !== null) syncLaunchModelSettings(bar); } }); }
     const timing = el('select'); timing.setAttribute('aria-label', '开始时间');
     for (const [value, title] of [['now', '立即'], ['when-online', '联网后开始']]) { const option = el('option', undefined, title); option.value = value!; timing.append(option); }
@@ -3533,11 +3560,14 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     estimatePanel.addEventListener('toggle', () => { if (estimatePanel.open) void startOrEstimateRun(state); });
     actions.append(procedureField, primaryActions, el('small', 'review-management-note', technicalWords('规范文件与工序在知识库里管理；这里只选用', '规范文件在知识库里管理；这里只选用')));
     const bar = el('div', 'review-sheet-bar'); bar.append(title, close);
-    form.append(choices.element, localOptions, scopes, networkNotice, networkSettings, problem, progress, actions);
+    state.brief ??= createBookBrief({ bookId: options.bookId, mode: 'launch', api, setStatus: options.setStatus, errorMessage: options.errorMessage,
+      changed: () => { estimateGeneration += 1; delete state.clientCommandId; delete state.estimate; state.problem = null; if (sheetState === state) sheetUpdate(); } });
+    form.append(choices.element, localOptions, scopes, state.brief.element, networkNotice, networkSettings, problem, progress, actions);
     form.addEventListener('submit', (event) => event.preventDefault());
     // Input precedes a checkbox's change handler: invalidate the estimate without repainting its not-yet-stored tick.
     for (const event of ['input', 'change']) form.addEventListener(event, (changed) => {
       estimateGeneration += 1; delete state.clientCommandId; delete state.estimate; delete state.skillLines;
+      state.brief?.showUse(undefined);
       // The Skill choices clear their own preview when they change; any other change makes the plan they were read under stale.
       if (state.skills !== undefined && !(changed.target instanceof HTMLElement && state.skills.element.contains(changed.target))) state.skills.showPreview(undefined);
       updateConsequences();
@@ -3562,6 +3592,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       const loading = state.requests.loading;
       const effective = effectiveCategories(workspace, state);
       choices.update({ effective, preparing });
+      state.brief?.showCategories(effective.map((categoryId) => ({ categoryId, label: offeredCategories.find((entry) => entry.categoryId === categoryId)?.label ?? categoryId })));
       const skillsFor = effective.join('\n');
       if (state.skills !== undefined && effective.length > 0 && state.skillsFor !== skillsFor) { state.skillsFor = skillsFor; void state.skills.refresh({ kind: 'review', categoryIds: effective }); }
       const blocked = sheetPreparationReason(workspace, state);
@@ -3664,9 +3695,24 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       sheetUpdate();
       return;
     }
+    // An edit of the brief left open is neither the Book's nor this review's: the editor says which before anything is sent.
+    const unsaved = state.brief?.blocker() ?? null;
+    if (unsaved !== null) {
+      state.problem = unsaved;
+      sheetUpdate();
+      return;
+    }
     const { categoryIds, scope } = request;
+    // 本地文字检查 alone asks no model, so it goes on whatever could not be read; every other review waits for who would receive it.
+    const unread = categoryIds.every((categoryId) => categoryId === 'local-text-check') ? null : state.chooser?.problem() ?? null;
+    if (unread !== null) {
+      state.problem = unread;
+      sheetUpdate();
+      return;
+    }
     const skills = state.skills?.read();
-    const launchRequest = skills === undefined ? request.launch : { ...request.launch, skills };
+    const brief = state.brief?.launchChoice();
+    const launchRequest = { ...request.launch, ...(skills === undefined ? {} : { skills }), ...(brief === undefined ? {} : { brief }) };
     void rememberActionDefaults({ reviewCategories: categoryIds, reviewScope: scope.kind,
       reviewFrom: state.from, reviewTo: state.to }).catch(() => options.setStatus('未能记住本次审阅设置。', 'error'));
     // The 核查力度 in use is kept only when 事实核查 runs, and only by 先看计划 or 开始审阅 (取消 keeps nothing).
@@ -3679,6 +3725,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         } } });
         if (destroyed || state.dismissed || sheetState !== state || previewGeneration !== estimateGeneration) return;
         state.estimate = preview.estimate?.sentence ?? '用时暂无可靠估计。';
+        state.previewed = { input: JSON.stringify({ taskInput: launchRequest, executionConfig: state.executionConfig ?? {} }), receipt: preview.startReceipt };
+        state.brief?.showUse(preview.bookBrief);
         // What the Skill choices come to under this plan; a choice the plan cannot take is said as a problem and never as a start.
         const categoryLabel = (categoryId: string): string | null => projection?.categories.find((entry) => entry.categoryId === categoryId)?.label ?? null;
         state.skills?.showPreview(preview.skills, categoryLabel);
@@ -3691,7 +3739,10 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       }
       options.setStatus(REVIEW_STATUS_LINES.launching, 'busy');
       state.launchPending = true;
-      const taskInput = launchRequest;
+      // The plan on show answers for this start only while the sheet still asks for the same: the service then holds it to its recipients.
+      const asked = JSON.stringify({ taskInput: launchRequest, executionConfig: state.executionConfig ?? {} });
+      const previewed = state.previewed?.input === asked ? state.previewed.receipt : undefined;
+      const taskInput = { ...launchRequest, ...(previewed === undefined ? {} : { previewed }) };
       const launchInput = JSON.stringify({ taskInput, executionConfig: state.executionConfig ?? {} });
       if (state.launchInput !== launchInput) delete state.clientCommandId;
       state.launchInput = launchInput;
@@ -3725,6 +3776,10 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         options.setStatus(options.errorMessage(error, REVIEW_STATUS_LINES.launchFailed), 'error');
         return;
       }
+      // A newer version is on file: it is read and shown, and the next press starts under what is then on screen.
+      if (options.errorCode(error) === 'BOOK_BRIEF_CHANGED') void state.brief?.refresh();
+      // What the sheet showed is no longer who would receive it: only another 先看计划 says so now.
+      if (options.errorCode(error) === 'REVIEW_PREVIEW_CHANGED') { delete state.estimate; }
       announceReasonOnce(state, options.errorMessage(error, REVIEW_STATUS_LINES.launchFailed), options.setStatus);
       sheetUpdate();
     }
@@ -3741,6 +3796,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     sheetState = null;
     if (state) {
       state.dismissed = true;
+      state.brief?.destroy();
     }
     sheet.replaceChildren();
     sheetUpdate = () => undefined;

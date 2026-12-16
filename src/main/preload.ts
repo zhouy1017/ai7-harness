@@ -544,6 +544,42 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<ServiceOperationMap['listBooks']['output']>(IPC_CHANNELS.listBooks, input),
   updateBookPeople: (input: Parameters<RendererApi['updateBookPeople']>[0]) =>
     invoke<Awaited<ReturnType<RendererApi['updateBookPeople']>>>(IPC_CHANNELS.updateBookPeople, input),
+  inspectBookBrief: (input: Parameters<RendererApi['inspectBookBrief']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['inspectBookBrief']>>>(IPC_CHANNELS.inspectBookBrief, input),
+  updateBookBrief: (input: Parameters<RendererApi['updateBookBrief']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['updateBookBrief']>>>(IPC_CHANNELS.updateBookBrief, input),
+  offerComprehensiveReview: (input: Parameters<RendererApi['offerComprehensiveReview']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['offerComprehensiveReview']>>>(IPC_CHANNELS.offerComprehensiveReview, input),
+  inspectReviewLedger: (input: Parameters<RendererApi['inspectReviewLedger']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['inspectReviewLedger']>>>(IPC_CHANNELS.inspectReviewLedger, input),
+  syncReviewLedger: (input: Parameters<RendererApi['syncReviewLedger']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['syncReviewLedger']>>>(IPC_CHANNELS.syncReviewLedger, input),
+  attachReviewLedgerRun: (input: Parameters<RendererApi['attachReviewLedgerRun']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['attachReviewLedgerRun']>>>(IPC_CHANNELS.attachReviewLedgerRun, input),
+  decideReviewLedger: (input: Parameters<RendererApi['decideReviewLedger']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['decideReviewLedger']>>>(IPC_CHANNELS.decideReviewLedger, input),
+  inspectDelivery: (input: Parameters<RendererApi['inspectDelivery']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['inspectDelivery']>>>(IPC_CHANNELS.inspectDelivery, input),
+  readDeliveryDraft: (input: Parameters<RendererApi['readDeliveryDraft']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['readDeliveryDraft']>>>(IPC_CHANNELS.readDeliveryDraft, input),
+  changeDeliveryDraft: (input: Parameters<RendererApi['changeDeliveryDraft']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['changeDeliveryDraft']>>>(IPC_CHANNELS.changeDeliveryDraft, input),
+  previewAuthorOutline: (input: Parameters<RendererApi['previewAuthorOutline']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['previewAuthorOutline']>>>(IPC_CHANNELS.previewAuthorOutline, input),
+  chooseAuthorOutlineExport: (input: Parameters<RendererApi['chooseAuthorOutlineExport']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['chooseAuthorOutlineExport']>>>(IPC_CHANNELS.chooseAuthorOutlineExport, input),
+  recordAuthorDelivery: (input: Parameters<RendererApi['recordAuthorDelivery']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['recordAuthorDelivery']>>>(IPC_CHANNELS.recordAuthorDelivery, input),
+  inspectEditorialContent: (input: Parameters<RendererApi['inspectEditorialContent']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['inspectEditorialContent']>>>(IPC_CHANNELS.inspectEditorialContent, input),
+  chooseEditorialContent: (input: Parameters<RendererApi['chooseEditorialContent']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['chooseEditorialContent']>>>(IPC_CHANNELS.chooseEditorialContent, input),
+  previewLightEdit: (input: Parameters<RendererApi['previewLightEdit']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['previewLightEdit']>>>(IPC_CHANNELS.previewLightEdit, input),
+  prepareLightEdit: (input: Parameters<RendererApi['prepareLightEdit']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['prepareLightEdit']>>>(IPC_CHANNELS.prepareLightEdit, input),
+  confirmLightEdit: (input: Parameters<RendererApi['confirmLightEdit']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['confirmLightEdit']>>>(IPC_CHANNELS.confirmLightEdit, input),
   prepareNewBookReview: (input: ServiceOperationMap['prepareNewBookReview']['input']) =>
     invoke<ServiceOperationMap['prepareNewBookReview']['output']>(IPC_CHANNELS.prepareNewBookReview, input),
   commitNewBookImport: (input: CommitNewBookRendererInput) =>

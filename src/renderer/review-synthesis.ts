@@ -3,7 +3,7 @@ import { modelEffortWords } from './model-effort-labels.js';
 import type { ModelServiceSettingsProjection, ReviewSynthesisProjection } from '../shared/protocol.js';
 import type { ModelFavourites } from '../shared/preferences.js';
 import type { RuntimeExecutionConfig } from '../shared/runtime-execution-config.js';
-import { reviewSynthesisLines } from '../shared/review-synthesis-wording.js';
+import { reviewSynthesisLines, reviewSynthesisQuote } from '../shared/review-synthesis-wording.js';
 import { createDispatchChooser } from './components/dispatch-chooser.js';
 import { REVIEW_ACTION_LABELS } from './review-labels.js';
 
@@ -12,15 +12,20 @@ import { REVIEW_ACTION_LABELS } from './review-labels.js';
  * 恢复默认 hands the role's default back, as every other start does.
  */
 export function reviewSynthesisGenerateRow(runChoice: RuntimeExecutionConfig | undefined,
-  load: () => Promise<{ settings: ModelServiceSettingsProjection; favourites: ModelFavourites } | null>, generate: (config: RuntimeExecutionConfig) => void): HTMLElement {
+  load: () => Promise<{ settings: ModelServiceSettingsProjection; favourites: ModelFavourites }>, generate: (config: RuntimeExecutionConfig) => void): HTMLElement {
   let config: RuntimeExecutionConfig = runChoice ?? {};
   const chooser = createDispatchChooser({ role: 'main-editorial', changed: (next) => { config = next; } });
   const button = document.createElement('button');
   button.type = 'button'; button.className = 'secondary'; button.dataset['reviewAction'] = 'generate-synthesis'; button.textContent = REVIEW_ACTION_LABELS['generate-synthesis'];
-  button.addEventListener('click', () => generate(config));
+  const problem = document.createElement('p'); problem.className = 'task-bar-refusal'; problem.setAttribute('role', 'status');
+  button.addEventListener('click', () => {
+    problem.textContent = chooser.problem() ?? '';
+    if (chooser.problem() === null) generate(config);
+  });
   const row = document.createElement('div'); row.className = 'button-row review-synthesis-generate';
-  row.append(chooser.element, button);
-  void load().then((value) => { if (value === null) chooser.unavailable(); else chooser.render(value.settings, value.favourites, config); }, () => chooser.unavailable());
+  row.append(chooser.element, button, problem);
+  // The Run's own choice is on record here, so only the settings it is shown and checked against are read.
+  void chooser.read(async () => ({ ...await load(), selection: config }), () => { problem.textContent = ''; });
   return row;
 }
 
@@ -47,11 +52,11 @@ export function reviewSynthesisNode(value: ReviewSynthesisProjection, modelLabel
       const evidence = value.evidence.find((entry) => entry.ref === ref);
       if (evidence === undefined) continue;
       if (evidence.blockId === null) {
-        const absent = document.createElement('span'); absent.textContent = ` [${ref}] ${evidence.chapterLabel}（已不在当前稿件中）「${evidence.quote}」`; node.append(absent);
+        const absent = document.createElement('span'); absent.textContent = ` [${ref}] ${evidence.chapterLabel}（已不在当前稿件中）${reviewSynthesisQuote(evidence.quote)}`; node.append(absent);
       } else {
         const link = document.createElement('button'); link.type = 'button'; link.className = 'quiet';
         link.dataset['synthesisEvidence'] = ref;
-        link.textContent = `[${ref}] ${evidence.chapterLabel}${evidence.status === 'pending' ? '' : evidence.status === 'absent' ? '（原发现已不在，查看原文）' : '（已处理）'}「${evidence.quote}」`;
+        link.textContent = `[${ref}] ${evidence.chapterLabel}${evidence.status === 'pending' ? '' : evidence.status === 'absent' ? '（原发现已不在，查看原文）' : '（已处理）'}${reviewSynthesisQuote(evidence.quote)}`;
         link.addEventListener('click', () => jump?.(evidence)); node.append(' ', link);
       }
     }

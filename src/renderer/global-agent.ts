@@ -522,9 +522,10 @@ export function mountGlobalAgent(options: {
       if (next === undefined) selectedSources.delete(id); else selectedSources.set(id, next);
     }
     invalidatePreview();
-    // Ordinary mode writes its own blocked sentence: the service explanation names operations the page no longer offers.
+    // Without a usable model the service says which case this is: none chosen yet, or a chosen one that cannot send now (#1887).
+    // Every other block gets the page's own sentence: that explanation names operations the page no longer offers.
     const ordinaryBlocked = projection.dialogueState === MODEL_SERVICE_SETUP_REQUIRED_REASON
-      ? '暂时无法提问 · 请先在「设置 › 模型服务」里设置好模型密钥和模型。'
+      ? `暂时无法提问 · ${projection.explanation}`
       : '暂时无法提问 · 此处暂不能调用模型。';
     state.textContent = projection.dialogueState === 'available'
       ? technicalWords('可以提问 · 只参考你选入的来源；审阅偏好的管理在本机单独记录。', '可以提问 · 只参考你选入的内容。')

@@ -266,7 +266,7 @@ async function main() {
   const receiptPath = join(root, 'shell/human-test-preset-0.7.9.json');
   const marker = () => optionalJson(markerPath);
   // The converter publishes 117. A normal open adds the subsequent revisions in place.
-  const current = found => found?.softwareVersion === version && found.dataVersion === 2 && [117, 118, 119, 120].includes(found.schemaRevision);
+  const current = found => found?.softwareVersion === version && found.dataVersion === 2 && [117, 118, 119, 120, 121, 122].includes(found.schemaRevision);
   requirePreset(!await optionalJson(journalPath), 'An interrupted storage operation needs recovery in AI7 before running the preset.');
   // The service updates writtenAt on every open, even for Settings reads. Avoid another
   // open on an immediate rerun. The receipt holds no connection data or references.

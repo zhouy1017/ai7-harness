@@ -74,7 +74,9 @@ function readBusinessRecords(store: EditorialStore, { book, derivative, illustra
     milestone: manuscript(store, manuscriptId, branchId, milestone.revisionId),
     marks: digest([marks(store, manuscriptId, branchId), marks(store, illustrated.manuscriptId, illustrated.branchId)]),
     analysis: [baseline.resultSetRevision!.digest, baseline.taskOutcome!.report!.reportDigest],
-    review: digest([review.report, review.synthesis?.summary]),
+    // The recorded version by the digest its bytes are checked against on every read; what is shown of its quotations is read
+    // again from the reviewed revision and is this version's own (#1862).
+    review: digest([review.report!.reportId, review.report!.version, review.report!.generatedAt, review.report!.digest, review.synthesis?.summary]),
     evaluation: digest([evaluation.initial.latest, evaluation.record]),
     memory: digest(memory.items.map(item => item.current)),
     connections: digest(store.getModelServiceConnections().map(({ connectionId, credentialReference, connectionName, credentialOperationState, binding }) =>

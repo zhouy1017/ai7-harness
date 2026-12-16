@@ -261,6 +261,45 @@ it('gives a Book-less AI 助手 question the house rules alone and records them 
   expect(use(attempt().attemptId)).toEqual([store.inspectHouseReviewPreference().current!.versionId, memory!.versionId].sort());
 });
 
+it('switches between polish, a review with a Book exception and another Book without rewriting ordinary advice', async () => {
+  const other = await importSample1Book(store, roots.codeRoot, '合成未设例外');
+  await pinEditorialWorkspaceProfileRevision2(store, other.bookId);
+  const [memory] = remember(['合成公共参考']);
+  prefer('合成本书确认例外', { kind: 'book', bookId: book.bookId });
+  prefer('合成本社参考');
+  store.recordLearningSupervision({ operation: 'create', targets: [], scope: { kind: 'book', bookId: other.bookId },
+    text: '合成无关维度', categoryId: 'plot-consistency', effect: 'guide' });
+  const published = store.inspectHouseReviewPreference().current!;
+  const normal = '- [自动归纳·本社·typos-and-usage] 合成公共参考';
+  const polished = await polish();
+  expect(memoryLines(bodies[0]!)).toEqual(['- [编辑规则·本书·typos-and-usage] 合成本书确认例外',
+    '- [编辑规则·本社·typos-and-usage] 合成本社参考', normal]);
+  expect(use(polished.taskId)).toEqual([published.versionId, memory!.versionId].sort());
+  for (const current of [book, other, book]) {
+    bodies = [];
+    const run = review(current.bookId);
+    await run.drive();
+    const sent = units();
+    expect(sent.length).toBeGreaterThan(1);
+    for (const body of sent) {
+      const lines = memoryLines(body).filter(line => line.includes('合成'));
+      expect(body.includes('合成无关维度')).toBe(false);
+      if (current === book) {
+        const index = published.lines.findIndex(line => line.text === '合成本书确认例外');
+        expect(lines[0]).toBe(`- [编辑规则·本书·typos-and-usage] 合成本书确认例外（v${published.ordinal} 第${index + 1}条）`);
+        expect(lines).toContain(normal + '（v1 第1条）');
+      } else {
+        expect(body.includes('合成本书确认例外')).toBe(false);
+        expect(lines).toEqual(['- [typos-and-usage] 合成本社参考', normal]);
+      }
+    }
+    expect(use(run.reviewRunId)).toEqual([published.versionId, memory!.versionId].sort());
+  }
+  bodies = [];
+  await polish();
+  expect(memoryLines(bodies[0]!)).toContain(normal);
+});
+
 it('carries one joint twenty in every request of a category review, its house pin and its plan together', async () => {
   for (let index = 0; index < 14; index += 1) prefer(`编者规则${index}`);
   const memories = remember(Array.from({ length: 30 }, (_, index) => `全社规则${index}`));

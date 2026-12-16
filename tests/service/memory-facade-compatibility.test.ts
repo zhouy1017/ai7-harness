@@ -7,7 +7,7 @@ import { editorialMemoryOf } from '../../src/service/learning/editorial-memory.j
 import type { PreferenceLineCandidate } from '../../src/service/learning/retrieval.js';
 
 type Pins = { blocks: Array<{ surface: string; block: string | null }>; snapshots: Record<string, unknown>;
-  contexts: Array<{ surface: string; bookId: string | null; taskKind: string }>; events: Array<{ unitPreferenceReferences: unknown }>;
+  contexts: Array<{ surface: string; bookId: string | null; taskKind: string }>; events: Array<{ reviewRunId: string; unitPreferenceReferences: unknown }>;
   records: Record<string, unknown[]>; attributionLists: unknown[]; timing: { points: unknown[]; order: string }; frozen: unknown[];
   automaticDigest: string; preferenceDigests: string[] };
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -17,7 +17,6 @@ const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(va
 const curationPins: Record<'snapshots' | 'records', Record<string, string>> = {
   "snapshots": {
     "redactedSources": "ac285b05010022a33371daa9b4c746d45f46c061fdabd3fd0bf01d86a4629bb3",
-    "legacyPreferences": "32d988600c111b417f0b79f8ab1f7afb4a52f1a15540b8175d6a26c1c2944ca1",
     "curation": "61361f78bc6295687e90511de7b0557c61bc76f7ad9d133c0490aa5eb768a2d2"
   },
   "records": {
@@ -35,18 +34,26 @@ const curationPins: Record<'snapshots' | 'records', Record<string, string>> = {
 Object.assign(curationPins.snapshots, {
   customCategory: '98579f443ca538103dfa4d9212b820092ead1233217f20bcca530160f2a83335',
   lineLimit: 'f9c9535042d9bd9269c27b9d7c61ea8f869cc31d81a1a8f2a4a8b7d23a65ba16',
-  characterLimit: '0d39e98318aa183064b36d928a5afa9fa623d5ee4878a83f13f24e721115d6e8',
   characterCount: digest(2634),
   restored: 'bd83defbafb0e5bc527b78048103f94945df434d9bb3cb693422e277018b2239',
-  reviewAttribution: '7ec128faeb20c3ed0e7aca758d61b7ffa592f1769d6f356d72fcf0ea8031bb2d',
   governanceBound: digest(Array(8).fill('accepted')),
 });
+// #1863 reserves the eight long Book rules before the optional factual rule. The legacy recovery
+// publishes one deactivation, advancing the subsequent IDs. Review pins now carry rule revisions.
+Object.assign(curationPins.snapshots, {
+  characterLimit: '4390ab9973685121a75e6f679eff1d9dfdaf5845577de8cd9885f786e6619529',
+  legacyPreferences: '58adba9acae81967bd396cb75767130a2e0760ec172e6667a0ff2988ea990da8',
+});
 Object.assign(curationPins.records, {
-  learning_supervision_directives: '2aade6016c20b214d969c87675d0cbd7a4dfe5f2c849b13aab3a84f0b0eec1be',
-  review_run_preference_pins: '22be396e8622e54fdf74834c757e36a0c55bdeb324c2ce93f240047fe452fd55',
-  house_review_preference_versions: '5bea1f894c9a385494bf4aeda8f73fb060d6177a859468538238b0fb953668a7',
+  learning_supervision_directives: '90e053b2137c61aaedcab99b06a396323f62e6fd35a375dfdeefe8fc875627a0',
+  review_run_preference_pins: '0bb08b52521f20d01c80a4985a9b7f52a97809c8daadce3fdc614463bc5ec20a',
+  house_review_preference_versions: '066a5067bab7b844185f09a961514ca123f5c58c86f1e65e26e5c83afeecb97c',
 });
 type Snapshot = { lines: PreferenceLineCandidate[]; block: string };
+type Preference = { lines: string[]; ordinal: number; versionId: string; selection: { lineIndexes: number[] };
+  editorialMemory?: { categories: string[] } };
+type ReviewEvidence = { findings: unknown[]; blocks: Pins['blocks']; held: unknown[] };
+type LegacyEvidence = { pins: Preference[][]; lengths: number[]; refusal: string; sent: number; otherRuns: number };
 const sorted = (values: readonly unknown[]) => values.map((value) => JSON.stringify(value)).sort();
 /** Every line the base carried is still carried, exactly as it was, and its own recorded block still assembles byte for byte. */
 function expectCarried(key: string): void {
@@ -56,6 +63,8 @@ function expectCarried(key: string): void {
 }
 let expected: Pins;
 let actual: Pins;
+let review: ReviewEvidence;
+let legacy: LegacyEvidence;
 // These literals were produced by the BASE, not by the facade. A future memory behaviour change must
 // deliberately review/update the affected memory literals; unrelated prompts and transport bytes are not pinned.
 // The full request/table packet is opt-in one-time PR evidence in .cache, never a permanent expectation.
@@ -64,6 +73,9 @@ beforeAll(async () => {
   expect(base).toBe('73a3e75fa16e5ba48d8467c4fbb98a68f62fd90c'); expected = pins;
   const interpreter: { memoryCompatibilityPacketFrom(): Promise<Pins> } = await import(pathToFileURL(resolve('tools/memory-compatibility-packet.mjs')).href);
   actual = await interpreter.memoryCompatibilityPacketFrom();
+  review = actual.snapshots.reviewAttribution as ReviewEvidence;
+  legacy = actual.snapshots.legacyPreferences as LegacyEvidence;
+  actual.snapshots = { ...actual.snapshots, reviewAttribution: review.findings, legacyPreferences: legacy.pins };
 }, 180_000);
 
 // A Word admission names the learning switch by the digest of its entry. That entry holds the editor's authorization, whose policy
@@ -110,17 +122,42 @@ function expectPin(section: 'snapshots' | 'records', key: string): void {
 
 it('pins original rule indexes in stored category events and finding attribution (#1498)', () => {
   expect(actual.events.length).toBeGreaterThan(0);
-  // The same lines keep their indexes and version; only their order follows the task's own dimension now.
-  expect(actual.attributionLists.map((list) => sorted(list as unknown[]))).toEqual(expected.attributionLists.map((list) => sorted(list as unknown[])));
-  expect(digest(actual.attributionLists)).toBe('81be6ea4383064b6b88814700fd577982e6b21c62a8ce2134a17bb08b42e9787');
-  expect(actual.events).toEqual(expected.events);
+  // Book-first attribution restores the original order as well as the exact lines and indexes.
+  expect(actual.attributionLists).toEqual(expected.attributionLists);
+  expect(review.held).toEqual(Array(3).fill({ output: 'annotation', replacement: null, constraintReason: expect.any(String) }));
+  // Only the two repeat runs straddle the new client IDs and held annotations.
+  const runIds = new Map([
+    ['00000000-0000-4000-8000-00000000010b', '00000000-0000-4000-8000-000000000109'],
+    ['00000000-0000-4000-8000-0000000001c7', '00000000-0000-4000-8000-0000000001c8'],
+  ]);
+  expect(actual.events).toEqual(expected.events.map(event => ({ ...event, reviewRunId: runIds.get(event.reviewRunId) ?? event.reviewRunId })));
   expectPin('snapshots', 'reviewAttribution');
+});
+it('refuses BOOK_EXCEPTION_OVERFLOW before committing a legacy run and recovers at exactly 200 graphemes (#1863)', () => {
+  expect(legacy).toMatchObject({ lengths: [100, 100, 100], refusal: 'BOOK_EXCEPTION_OVERFLOW', sent: 0, otherRuns: 0 });
+  const base = expected.snapshots.legacyPreferences as Preference[][];
+  expect(legacy.pins.map(group => group.map(pin => pin.lines.length))).toEqual([[5, 5], [2, 2]]);
+  // Both the category and synthesis still carry every previously pinned byte and original line index.
+  // Version 10 is published by withdrawing the third 100-grapheme rule after the refused v9.
+  expect(legacy.pins).toEqual(base.map((group, index) => group.map(pin => index === 0
+    ? { ...pin, versionId: '00000000-0000-4000-8000-000000000344' }
+    : { ...pin, ordinal: 10, versionId: '00000000-0000-4000-8000-00000000036a' })));
+  for (const pin of legacy.pins[1]!) {
+    expect(pin.selection.lineIndexes).toEqual([6, 7]);
+    expect(pin.lines).toEqual([0, 1].map(i => ('长' + i + '：').padEnd(100, '字')));
+  }
+  expect(actual.records.review_run_preference_pins!.slice(-4)).toEqual(legacy.pins.flat());
 });
 it('pins whole lines past the recorded 15-line and 1200-grapheme boundaries (#1498, #1768)', () => {
   expect(expected.snapshots.characterCount).toBe(1200);
   expect(actual.snapshots.characterCount).toBeGreaterThan(1200);
   for (const key of ['lineLimit', 'characterLimit', 'restored']) { expectCarried(key); expectPin('snapshots', key); }
   expect(['lineLimit', 'characterLimit'].map((key) => [expected, actual].map((pins) => (pins.snapshots[key] as Snapshot).lines.length))).toEqual([[15, 18], [4, 20]]);
+  const { lines } = actual.snapshots.characterLimit as Snapshot;
+  expect(lines.slice(0, 8).map(line => line.lineIndex)).toEqual([25, 26, 27, 28, 29, 30, 31, 32]);
+  expect(lines[8]!.categoryId).toBe('factual-review');
+  // Moving just the optional factual line back to the front must reproduce the exact #1768 packet.
+  expect(digest(editorialMemoryOf([lines[8]!, ...lines.slice(0, 8), ...lines.slice(9)]))).toBe('0d39e98318aa183064b36d928a5afa9fa623d5ee4878a83f13f24e721115d6e8');
   for (const key of ['excluded', 'disabled']) expect(actual.snapshots[key]).toEqual(expected.snapshots[key]);
 });
 it('pins ignored, decision, manual and both Word capture rows plus curation publication (#1498)', () => {
@@ -142,9 +179,27 @@ it('pins custom-category selection and the distinct workspace request context (#
   expect(actual.contexts).toContainEqual(expect.objectContaining({ surface: 'agent-workspace', taskKind: 'agent-workspace' }));
 });
 it('pins memory blocks carried by every exercised ordinary request family (#1498)', () => {
-  const lines = ({ surface, block }: Pins['blocks'][number]) => [surface, block?.split('\n').sort() ?? null];
-  expect(actual.blocks.map(lines)).toEqual(expected.blocks.map(lines));
-  expect(digest(actual.blocks)).toBe('c76cc705d3af2bfff438c07e9e5cd39a6cfbe08b43a92dcd4c845cba10297209');
+  const versioned = (entry: Pins['blocks'][number]) => entry.block?.startsWith('『本社审阅与编辑偏好』');
+  expect(review.blocks.map(entry => entry.surface)).toEqual(expected.blocks.map(entry => entry.surface));
+  const ordinary = expected.blocks.filter((_, index) => !versioned(review.blocks[index]!));
+  expect(review.blocks.filter(entry => !versioned(entry))).toEqual(ordinary);
+  expect(actual.blocks.filter(entry => entry.block !== null || entry.surface === 'curation')).toEqual(ordinary);
+  // Check the new wire format against the original stored selection, independent of the prompt builder.
+  const pins = (expected.records.review_run_preference_pins as Preference[]).filter(pin => pin.editorialMemory);
+  // The new metadata links to the original eight directives or the ninth line's accepted memory.
+  const directives = expected.records.learning_supervision_directives as Array<{ directive_id: string; canonical_json: string }>;
+  const accepted = (expected.records.global_editorial_memory_item_versions as Array<{ version_id: string }>)[1]!;
+  const revisions = directives.slice(0, 8).map(row => ({ bookId: JSON.parse(row.canonical_json).scope.bookId ?? null, directiveId: row.directive_id }));
+  revisions.push({ bookId: null, directiveId: accepted.version_id });
+  expect(actual.records.review_run_preference_pins!.slice(0, 7)).toEqual(pins.map(pin => ({ ...pin,
+    editorialMemory: { ...pin.editorialMemory, rules: pin.selection.lineIndexes.map(index => revisions[index]) } })));
+  const changed = review.blocks.filter(versioned);
+  expect(changed).toHaveLength(7);
+  expect(digest(changed)).toBe('6439bd74b5761530417b1a370de94be74d1fe92ff4e7660f270ae7ad247696c3');
+  expect(changed.map(entry => entry.block!.split('\n').slice(4, -1))).toEqual(pins.map(pin => pin.lines.map((text, i) => {
+    const index = pin.selection.lineIndexes[i]!;
+    return `- [编辑规则·${index === 5 ? '本书' : '本社'}·${pin.editorialMemory!.categories[i]}] ${text}（v${pin.ordinal} 第${index + 1}条）`;
+  })));
   for (const surface of ['analysis', 'clarification', 'review', 'review-synthesis', 'factual-first-synthesis', 'fast-role', 'scoped-edit', 'conflict-regenerate', 'dialogue', 'agent-workspace', 'global-agent', 'curation'])
     expect(actual.blocks.some(entry => entry.surface === surface)).toBe(true);
 });
@@ -154,7 +209,7 @@ it('pins memory snapshots, separate digest formulas and preference records (#149
     for (const key of Object.keys(expected[section])) expectPin(section, key);
   }
   expect(actual.automaticDigest).toBe(expected.automaticDigest);
-  expect(digest(actual.preferenceDigests)).toBe('fd690a477d1686425d99b4f8d2d418baadef996a23293a2e7567d4840a0ea901');
+  expect(digest(actual.preferenceDigests)).toBe('bf34a519d843d23b90981daf99227e52ec2d23eb8806eacd6838f47879c15922');
   expect(actual.frozen).toEqual(expected.frozen);
 });
 it('pins distinct memory read order and transaction placement (#1498)', () => {
@@ -171,15 +226,18 @@ it('pins distinct memory read order and transaction placement (#1498)', () => {
   const [head, base] = [split(actual.timing), split(expected.timing)];
   expect(base.open).toHaveLength(8);
   expect(head.open).toEqual(base.open.slice(2));
-  // Every memory write stands in its recorded place; only the admissions the former bound refused add any.
+  // Keep the original write order and check the two writes of the newly required recovery separately.
   const writes = (points: string[]) => points.filter((point) => {
     const { operation, surface } = JSON.parse(point) as { operation: string; surface: string };
     return operation !== 'SELECT' && surface !== 'governance-bound';
   });
-  expect(writes(head.after)).toEqual(writes(base.after));
-  // The reads changed with their reasons (#1768): S1's intake and S3's background memories read the learning switch first, and no
-  // publication reads every directive and accepted title for a library bound any more.
-  expect(digest(head.after)).toBe('635f8ca0ab26b8e8f7d839b95d4516006caaf3f290cd7d90696462bfad0e7760');
+  const recovery = (point: string) => JSON.parse(point).surface === 'legacy-exception-recovery';
+  expect(writes(head.after).filter(recovery).map(point => JSON.parse(point))).toEqual(
+    ['learning_supervision_directives', 'house_review_preference_versions'].map(table =>
+      ({ surface: 'legacy-exception-recovery', operation: 'INSERT', table, inTransaction: true })));
+  expect(writes(head.after).filter(point => !recovery(point))).toEqual(writes(base.after));
+  // #1863 rechecks decisions before use and reads the legacy publication again on recovery.
+  expect(digest(head.after)).toBe('ccf2bab6c1b50b377952a2da0c6d5e96b93ad87cefe82df1fc50a183261e4f20');
   // Excluding a material reads the controls once as before, now after its signal: the read belongs to the events it suspends.
   expect(digest(head.curation)).toBe('5194b69b5f2aa3c3c4d27baf862438f994ef488a7b31d0cf1db62c4c3397bb32');
 });

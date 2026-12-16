@@ -13,7 +13,7 @@ import { replacementRevisionRationale } from '../shared/editor-revision-words.js
 
 export interface ReplacementRevisionsInput {
   previewId: string;
-  /** The window the editor is reading, whose marks come back with each revision. */
+  /** The window the editor issued the replacement from. */
   windowStartBlockId: string;
 }
 
@@ -50,7 +50,7 @@ export function commitReplacementAsRevisions(stores: ReplacementRevisionStores, 
     const markIds: string[] = [];
     for (const match of plan.matches) {
       const pin = stores.manuscript.revisionPin(plan.manuscriptId, plan.branchId, match.blockId);
-      const created = stores.marks.create({
+      const markId = stores.marks.createRecord({
         ...binding,
         clientMarkId: randomUUID(),
         baseRevisionId: pin.revisionId,
@@ -68,13 +68,13 @@ export function commitReplacementAsRevisions(stores: ReplacementRevisionStores, 
       });
       stores.apply.apply({
         ...binding,
-        markId: created.markId,
+        markId,
         clientEffectId: randomUUID(),
         interaction: 'accept-and-apply',
         editedText: null,
         reason: null,
       }, false);
-      markIds.push(created.markId);
+      markIds.push(markId);
     }
     stores.manuscript.closeReplacementAsRevisions(input.previewId);
     const after = stores.manuscript.revisionPin(plan.manuscriptId, plan.branchId, plan.matches[0]!.blockId);

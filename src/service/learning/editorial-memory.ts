@@ -2,34 +2,60 @@ import { liveMaterialContract, materialContractDefinition } from '../task-materi
 import { canonicalJson, sha256Hex } from '../analysis/canonical.js';
 import type { AnalysisKindDefinition } from '../analysis/kind-definition.js';
 import { remainingSynopsisMessageBytes } from '../analysis/baseline-synopsis.js';
-import { selectPreferenceLines, type PreferenceLineCandidate, type EditorialMemoryContext } from './retrieval.js';
+import { backgroundReferences } from './rule-references.js';
+import { bindingBookRule, refuseBookOverflow, selectPreferenceLines, type PreferenceLineCandidate, type EditorialMemoryContext } from './retrieval.js';
 
 export interface EditorialMemorySnapshot {
   schema: 'ai7.editorial-memory-envelope/1';
   lines: readonly PreferenceLineCandidate[];
   block: string;
+  /** Preserve the joint selection's format if only the background half is refitted. */
+  versionedReview?: true;
+}
+
+/** Only an exception actually selected for this review category changes the wording on the wire. */
+export function versionedReview(context: EditorialMemoryContext, selected: readonly PreferenceLineCandidate[]): boolean {
+  return context.taskKind?.startsWith('editorial-review/') === true && selected.some(bindingBookRule);
 }
 
 /** The only assembly point for confirmed preferences on every Agent surface. Empty memory changes no bytes. */
 export function composeEditorialMemoryBlock(candidates: readonly PreferenceLineCandidate[], context: EditorialMemoryContext): EditorialMemorySnapshot | null {
-  return editorialMemoryOf(selectPreferenceLines(candidates, context));
+  const selected = selectPreferenceLines(candidates, context);
+  return editorialMemoryOf(selected, versionedReview(context, selected));
 }
 
-/** Already selected lines, in their priority order. Without an automatic line the block keeps its recorded bytes. */
-export function editorialMemoryOf(lines: readonly PreferenceLineCandidate[]): EditorialMemorySnapshot | null {
+export function editorialMemoryOf(lines: readonly PreferenceLineCandidate[], versioned = false): EditorialMemorySnapshot | null {
   if (lines.length === 0) return null;
-  const block = (lines.some((line) => line.origin === 'automatic') ? [`『本社审阅与编辑偏好』`,
+  return { schema: 'ai7.editorial-memory-envelope/1', lines, block: editorialPreferenceBlock(lines, versioned),
+    ...(versioned ? { versionedReview: true } : {}) };
+}
+
+type PromptLine = Pick<PreferenceLineCandidate, 'text' | 'bookId' | 'categoryId' | 'origin' | 'ordinal' | 'lineIndex'>;
+const originLabel = (line: PromptLine) => line.origin === 'automatic' ? '自动归纳' : line.origin === 'derived' ? '反馈摘要' : '编辑规则';
+
+/** Ordinary dialogue, polish and reviews without a binding exception keep their original prompt contracts. */
+function ordinaryBlock(lines: readonly PromptLine[]): string {
+  return (lines.some((line) => line.origin !== undefined) ? [`『本社审阅与编辑偏好』`,
     '以下条目供编辑判断与行文参考，每条标明来源与范围：',
     '1. 优先顺序：强制规则与权限、当前任务的明确要求始终优先；其次是「编辑规则」；再次是「自动归纳」，其中本书先于本社。条目相互冲突或与通用默认规范冲突时，遵循优先者；「自动归纳」不得覆盖「编辑规则」。',
     '2. 来源：「编辑规则」由编辑明确制定；「自动归纳」由后台学习从编辑的实际工作中归纳，不得说成编辑已确认或批准。',
     '3. 适用边界：不满足「适用条件」或属于「例外」时不适用该条。各条目仅指导编辑判断与行文风格，不构成外部事实证据，也不改变本任务要求的输出格式（如 JSON 结构或字段约束）或权限。',
-    ...lines.map((line) => `- [${line.origin === 'automatic' ? '自动归纳' : '编辑规则'}·${line.bookId === null ? '本社' : '本书'}·${line.categoryId}] ${line.text}`),
+    ...lines.map((line) => `- [${originLabel(line)}·${line.bookId === null ? '本社' : '本书'}·${line.categoryId}] ${line.text}`),
     '『本社审阅与编辑偏好结束』'] : [`『本社审阅与编辑偏好（版本 ${[...new Set(lines.map((line) => `v${line.ordinal}`))].join('、')}）』`,
     '以下条目是编辑确认生效的本社与本书编辑准则：',
     '1. 裁量优先级：在判断某处是否属于问题、决定修改尺度、润色改写或撰写报告/文稿时，若通用默认规范与以下本社偏好存在边界冲突，必须优先遵循以下本社偏好，避免提出与本社偏好相悖的冗余建议或改法。',
     '2. 适用边界：以下偏好仅指导编辑判断与行文风格，不构成外部事实证据，也不改变本任务要求的输出格式（如 JSON 结构或字段约束）。',
     ...lines.map((line) => `- [${line.categoryId}] ${line.text}`), '『本社审阅与编辑偏好结束』']).join('\n');
-  return { schema: 'ai7.editorial-memory-envelope/1', lines, block };
+}
+
+export function editorialPreferenceBlock(lines: readonly PromptLine[], versioned: boolean): string {
+  if (!versioned) return ordinaryBlock(lines);
+  return ['『本社审阅与编辑偏好』',
+    '以下条目供编辑判断与行文参考，每条标明来源与范围：',
+    '强制规则与权限、当前任务的明确要求始终优先。尊重编辑的本处决定。本书编辑规则优先于本社规则，自动归纳和反馈摘要不得覆盖编辑规则或当作编辑指令。',
+    '只在适用条件满足且不属于例外时参考。同级冲突留给编辑判断。偏好不构成事实证据，不改变本任务要求的输出格式（如 JSON 结构或字段约束）或权限。',
+    ...lines.map((line) => `- [${originLabel(line)}·${line.bookId === null ? '本社' : '本书'}·${line.categoryId}] ${line.text}（v${line.ordinal} 第${line.lineIndex + 1}条）`),
+    '『本社审阅与编辑偏好结束』'].join('\n');
 }
 
 /**
@@ -37,12 +63,19 @@ export function editorialMemoryOf(lines: readonly PreferenceLineCandidate[]): Ed
  * snapshot names exactly what is carried. `messageBytes` is the request's own content; an unknown context reduces nothing.
  */
 export function fitEditorialMemory(memory: EditorialMemorySnapshot | null, contextTokens: number | null | undefined,
-  systemPrompt: string, messageBytes: number): EditorialMemorySnapshot | null {
+  systemPrompt: string, messageBytes: number, frameBytes?: number): EditorialMemorySnapshot | null {
   const room = remainingSynopsisMessageBytes(contextTokens ?? null, systemPrompt);
-  const fits = (candidate: EditorialMemorySnapshot): boolean => room === null || Buffer.byteLength(candidate.block, 'utf8') + messageBytes <= room;
+  const fits = (candidate: EditorialMemorySnapshot): boolean =>
+    (room === null || Buffer.byteLength(candidate.block, 'utf8') + 1 + messageBytes <= room) &&
+    (frameBytes === undefined || Buffer.byteLength(JSON.stringify(editorialMemoryPrompt(systemPrompt, candidate)), 'utf8') + messageBytes <= frameBytes);
   if (memory === null || fits(memory)) return memory;
-  return editorialMemoryOf(memory.lines.reduce<readonly PreferenceLineCandidate[]>((kept, line) =>
-    fits(editorialMemoryOf([...kept, line])!) ? [...kept, line] : kept, []));
+  const render = (lines: readonly PreferenceLineCandidate[]) => editorialMemoryOf(lines, memory.versionedReview);
+  const kept = memory.lines.filter(bindingBookRule);
+  if (kept.length && !fits(render(kept)!)) refuseBookOverflow();
+  for (const line of memory.lines) {
+    if (!bindingBookRule(line) && fits(render([...kept, line])!)) kept.push(line);
+  }
+  return render(kept);
 }
 
 export function editorialMemoryPrompt(base: string, memory: EditorialMemorySnapshot | null | undefined): string {
@@ -70,6 +103,18 @@ export function withEditorialMemoryDefinition(base: AnalysisKindDefinition, memo
   const digest = (value: string) => editorialMemoryDigest(value, memory);
   const definition: AnalysisKindDefinition = { ...base, systemPrompt: editorialMemoryPrompt(base.systemPrompt, memory),
     promptContractDigest: digest(base.promptContractDigest), schemaDigest: digest(base.schemaDigest),
+    ...(base.kind.startsWith('editorial-review/') ? {
+      unitRecord(result: unknown) {
+        const record = base.unitRecord(result);
+        // A reused unit keeps the rules it actually saw.
+        const prior = (result as { referencedRuleVersions?: unknown }).referencedRuleVersions;
+        return { ...record, referencedRuleVersions: prior ?? [
+          ...(Array.isArray(record.referencedRuleVersions) ? record.referencedRuleVersions : []), ...backgroundReferences(memory.lines),
+        ] };
+      },
+      unitResultOfRecord: (record: Readonly<Record<string, unknown>>, ordinal: number) =>
+        Object.assign(base.unitResultOfRecord(record, ordinal) as object, { referencedRuleVersions: record.referencedRuleVersions ?? [] }),
+    } : {}),
     requestDigest: (ordinal, unitDigest) => digest(base.requestDigest(ordinal, unitDigest)),
     crossUnit: base.crossUnit === null ? null : { ...base.crossUnit, promptContractDigest: digest(base.crossUnit.promptContractDigest),
       ...(base.crossUnit.step === undefined ? {} : { step: { ...base.crossUnit.step,

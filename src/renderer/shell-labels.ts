@@ -17,35 +17,50 @@ export function globalAgentAnswerStatus(attempt: DialogueAttemptProjection | und
 
 export type ShellDestination = 'attention' | 'tasks' | 'library' | 'series' | 'knowledge' | 'quality' | 'global-agent';
 
-/** The seven global destinations in their fixed order (IA-007): 待我处理 · 任务 · 书库 · 书系 · 知识库 · 质量与学习 · AI 助手（Issue #1083; named by #1521）. */
-export const SHELL_DESTINATIONS: ReadonlyArray<{ readonly key: ShellDestination; readonly label: string; readonly icon: IconId }> = Object.freeze([
-  { key: 'attention', label: '待我处理', icon: 'i-inbox' },
-  { key: 'tasks', label: '任务', icon: 'i-checklist' },
-  { key: 'library', label: '书库', icon: 'i-library' },
-  { key: 'series', label: '书系', icon: 'i-series' },
-  { key: 'knowledge', label: '知识库', icon: 'i-kb' },
-  { key: 'quality', label: '质量与学习', icon: 'i-learn' },
-  { key: 'global-agent', label: 'AI 助手', icon: 'i-agent' },
+interface NavigationRow<Key extends string> {
+  readonly key: Key;
+  readonly label: string;
+  readonly icon: IconId;
+}
+
+/** The global groups above the persistent Settings entry (editor-surfaces §14.1). */
+export const SHELL_GLOBAL_GROUPS: ReadonlyArray<NavigationRow<string> & {
+  readonly destinations: ReadonlyArray<NavigationRow<ShellDestination>>;
+}> = Object.freeze([
+  { key: 'collection', label: '书库与书系', icon: 'i-bookshelf', destinations: [
+    { key: 'library', label: '书库', icon: 'i-library' },
+    { key: 'series', label: '书系', icon: 'i-series' },
+  ] },
+  { key: 'attention', label: '待我处理', icon: 'i-bell', destinations: [
+    { key: 'attention', label: '待我处理', icon: 'i-inbox' },
+    { key: 'tasks', label: '任务', icon: 'i-checklist' },
+  ] },
+  { key: 'practice', label: '编辑经验与规范', icon: 'i-guide', destinations: [
+    { key: 'knowledge', label: '知识库', icon: 'i-kb' },
+    { key: 'quality', label: '质量与学习', icon: 'i-learn' },
+    { key: 'global-agent', label: 'AI 助手', icon: 'i-agent' },
+  ] },
 ]);
 
-/**
- * The current Book's two groups (IA-012; #1521): 工作 · 资料与记录. 待办汇总 (the Book's open items, once 发现) sits after 审阅;
- * 历史与恢复 is no row — its records are 工作概览's 导入记录. `history` stays a stored section only (a recent Book may hold it).
- */
-export const SHELL_BOOK_GROUPS: ReadonlyArray<{
-  readonly key: 'work' | 'records';
-  readonly label: string;
-  readonly sections: ReadonlyArray<{ readonly key: ShellBookSection; readonly label: string; readonly icon: IconId }>;
+export const SHELL_DESTINATIONS = SHELL_GLOBAL_GROUPS.flatMap((group) => group.destinations);
+
+/** The stored history section still points to 工作概览 › 导入记录. */
+export const SHELL_BOOK_GROUPS: ReadonlyArray<NavigationRow<string> & {
+  readonly sections: ReadonlyArray<NavigationRow<ShellBookSection>>;
 }> = Object.freeze([
-  { key: 'work', label: '工作', sections: [
+  { key: 'manuscripts', label: '文稿', icon: 'i-drafts', sections: [
     { key: 'manuscript', label: '主稿件', icon: 'i-ms' },
     { key: 'derivatives', label: '衍生稿件', icon: 'i-derivative' },
+  ] },
+  { key: 'reading', label: '审读与待办', icon: 'i-read', sections: [
     { key: 'review', label: '审阅', icon: 'i-review' },
     { key: 'findings', label: '待办汇总', icon: 'i-flag' },
+  ] },
+  { key: 'delivery', label: '评估与交付', icon: 'i-delivery', sections: [
     { key: 'evaluation', label: '评估', icon: 'i-star' },
     { key: 'deliverables', label: '交付物', icon: 'i-box' },
   ] },
-  { key: 'records', label: '资料与记录', sections: [
+  { key: 'records', label: '书本档案', icon: 'i-folder', sections: [
     { key: 'analysis', label: '分析', icon: 'i-analysis' },
     { key: 'sources', label: '来源与证据', icon: 'i-source' },
     { key: 'overview', label: '工作概览', icon: 'i-overview' },
@@ -53,11 +68,11 @@ export const SHELL_BOOK_GROUPS: ReadonlyArray<{
 ]);
 
 /**
- * AI 改稿 (Issue #90, wave 13 slice 13a; UI ADR 0015; AGENT-001, 004; named by #1521), developer name Agent 工作区: the 工作 group's
+ * AI 改稿 (AGENT-001, 004), developer name Agent 工作区: the 文稿 group's
  * one row that is no Book section. It is an explicit choice of a work surface for the current Book, entered on the Book's own
  * route; it records no recent section, and nothing opens it on its own.
  */
-export const SHELL_AGENT_WORKSPACE_ROW = Object.freeze({ group: 'work' as const, get label(): string { return technicalWords('Agent 工作区', 'AI 改稿'); },
+export const SHELL_AGENT_WORKSPACE_ROW = Object.freeze({ group: 'manuscripts' as const, get label(): string { return technicalWords('Agent 工作区', 'AI 改稿'); },
   icon: 'i-workspace' as const, state: 'agent-workspace' as const });
 
 export const SHELL_SETTINGS = Object.freeze({ label: '设置', icon: 'i-settings' });
@@ -110,7 +125,7 @@ export const SETTINGS_PAGE_TITLES: Readonly<Record<string, string>> = Object.fre
 
 /** A section the preference file may still hold but the sidebar no longer has: 历史与恢复 was folded into 工作概览 (#1521). */
 const FOLDED_SECTIONS: Readonly<Partial<Record<ShellBookSection, ShellBookSection>>> = Object.freeze({ history: 'overview' });
-const shownSection = (section: ShellBookSection): ShellBookSection => FOLDED_SECTIONS[section] ?? section;
+export const shownSection = (section: ShellBookSection): ShellBookSection => FOLDED_SECTIONS[section] ?? section;
 
 const SECTION_LABELS: Readonly<Partial<Record<ShellBookSection, string>>> = Object.freeze(Object.fromEntries(
   SHELL_BOOK_GROUPS.flatMap((group) => group.sections.map((section) => [section.key, section.label])),

@@ -5,6 +5,7 @@ import type { DispatchTaskKind, RuntimeExecutionConfig } from '../shared/runtime
 import { registerProductionAndPackageHandlers, registerDeliverablesHandlers } from './deliverables-handlers.js';
 import { registerMilestoneHandlers } from './milestone-handlers.js';
 import { registerReviewHandlers } from './review-handlers.js';
+import { registerWholeReviewHandlers } from './whole-review-handlers.js';
 import { registerReviewGuidelineVersionHandlers, registerKnowledgeBaseHandlers } from './knowledge-base-handlers.js';
 import { registerLearningDecisionHandlers, registerLibraryLearningHandlers } from './library-learning-handlers.js';
 import { registerDataVersionHandler, registerDataStorageHandlers } from './data-storage-handlers.js';
@@ -2823,6 +2824,7 @@ export function registerRendererHandlers(
   registerLearningDecisionHandlers({ requireSender, requireAuthority, service, serializeEffect });
   registerReviewGuidelineVersionHandlers({ chooseGuidelineFile, requireSender, serializeEffect, requireAuthority, service });
   registerReviewHandlers({ rememberDispatchChoice, requireSender, serializeEffect, requireAuthority, requireCurrentBookRoute, service, requireCurrentRouteReadEpoch, rememberEditorResource, requireCurrentRouteGeneration, requireManuscriptCapability });
+  registerWholeReviewHandlers({ requireSender, serializeEffect, requireAuthority, requireCurrentBookRoute, requireCurrentRouteReadEpoch, requireCurrentRouteGeneration, requireManuscriptCapability, chooseExportDestination, service });
   registerDeliverablesHandlers({ requireSender, requireAuthority, requireCurrentBookRoute, service, requireCurrentRouteReadEpoch, serializeEffect, requireCurrentRouteGeneration });
 
   // ① 任务面 (Issue #423, S77a): a read of the route's Book's Tasks, bound to its read epoch like every route read.
@@ -3127,7 +3129,8 @@ export function registerRendererHandlers(
           baseRevisionId: input.baseRevisionId, expectedJournalSequence: input.expectedJournalSequence, expectedLocksDigest: input.expectedLocksDigest,
           instruction: input.instruction, scope: input.scope, ...(input.clientCommandId === undefined ? {} : { clientCommandId: input.clientCommandId }),
           ...(input.executionConfig === undefined ? {} : { executionConfig: input.executionConfig }),
-          ...(input.rememberedChoice === undefined ? {} : { rememberedChoice: input.rememberedChoice }) });
+          ...(input.rememberedChoice === undefined ? {} : { rememberedChoice: input.rememberedChoice }),
+          ...(input.shownDefault === undefined ? {} : { shownDefault: input.shownDefault }) });
         try {
           requireCurrentRouteGeneration(owned, routeGeneration);
           if (result.bookId !== route.bookId) throw new ServiceCallError('AI7_SERVICE_ROUTE_INVALID', 'AI 局部修改不属于当前图书工作台。');
@@ -3435,6 +3438,31 @@ export function registerRendererHandlers(
           bookId: input.bookId, expectedVersion: input.expectedVersion, authors: input.authors, editors: input.editors, related: input.related,
         });
         requireDesktop(result.bookId === input.bookId, 'AI7_SERVICE_ROUTE_INVALID');
+        return result;
+      });
+    }),
+  );
+  // 本书编辑简报 (Issue #1872): read and saved for the Book this window shows, or the one its 工作概览 is about to.
+  ipcMain.handle(IPC_CHANNELS.inspectBookBrief, (event, input: Parameters<RendererApi['inspectBookBrief']>[0]) =>
+    envelope(async () => {
+      const owned = requireSender(event);
+      requireAuthority();
+      const route = owned.route;
+      requireDesktop(route === null || (route.kind === 'book' && route.bookId === input.bookId), 'AI7_RENDERER_BOUNDARY_INVALID');
+      const result = await service.call('inspectBookBrief', { bookId: input.bookId, reviewRunId: input.reviewRunId });
+      requireDesktop(result.brief.bookId === input.bookId, 'AI7_SERVICE_ROUTE_INVALID');
+      return result;
+    }),
+  );
+  ipcMain.handle(IPC_CHANNELS.updateBookBrief, (event, input: Parameters<RendererApi['updateBookBrief']>[0]) =>
+    envelope(async () => {
+      const owned = requireSender(event);
+      return serializeEffect(async () => {
+        requireAuthority();
+        const route = owned.route;
+        requireDesktop(route === null || (route.kind === 'book' && route.bookId === input.bookId), 'AI7_RENDERER_BOUNDARY_INVALID');
+        const result = await service.call('updateBookBrief', { bookId: input.bookId, expectedVersion: input.expectedVersion, fields: input.fields });
+        requireDesktop(result.brief.bookId === input.bookId, 'AI7_SERVICE_ROUTE_INVALID');
         return result;
       });
     }),
@@ -3807,7 +3835,7 @@ export async function runApplication(): Promise<void> {
     await requireSameCanonicalDataDirectory(shellRoot, app.getPath('userData'));
     // The Data Version (数据版本) and the store's schema revision (数据库修订) apart (Issue #967): the unit suite holds each to its owner.
     const crashFacts = () => ({
-      appVersion: softwareVersion, buildIdentity, dataVersion: buildIdentity.dataVersion, schemaRevision: 120, protocol: SERVICE_PROTOCOL_VERSION,
+      appVersion: softwareVersion, buildIdentity, dataVersion: buildIdentity.dataVersion, schemaRevision: 122, protocol: SERVICE_PROTOCOL_VERSION,
       platform: process.platform, arch: process.arch, electron: process.versions.electron ?? 'unknown',
       uptimeSeconds: process.uptime(),
     });

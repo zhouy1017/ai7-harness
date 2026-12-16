@@ -1,5 +1,5 @@
 import { capturePointerFailure, pointerFailureDetail } from './dispatch-chooser.mjs';
-import { SIDEBAR } from './controller.mjs';
+import { SIDEBAR, sidebarNavigate } from './controller.mjs';
 import { railJump } from './marks-paging.mjs';
 
 /** Preserve the original failure and use the existing closed, text-free hosted geometry channel. */
@@ -152,9 +152,9 @@ export async function replyDraftKept(renderer,check,waitFor,at) {
   await draftClick(renderer,check,waitFor,'[data-edge-entry="comments"]','reply-draft-pane-return');
   replyWords='公开合成会话回复 · 浮卡补充';
   await waitFor(renderer,kept(),'reply-draft-pane-kept');
-  await draftClick(renderer,check,waitFor,SIDEBAR.section('overview'),'reply-draft-overview');
+  await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'reply-draft-overview');
   await waitFor(renderer,`!document.querySelector('.editor-shell')`,'reply-draft-left-screen');
-  await draftClick(renderer,check,waitFor,SIDEBAR.section('manuscript'),'reply-draft-screen-return');
+  await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'reply-draft-screen-return');
   const anchor=`.editor-window [data-mark-id="${id}"]`;
   await draftWheelToAnchor(renderer,check,waitFor,anchor,'reply-draft-screen-place');
   await draftGeometry(renderer,input,()=>waitFor(renderer,kept(),'reply-draft-screen-kept'),{fallbackSelectors:[card,anchor,'.manuscript-comments-pane','.editor-shell']});
@@ -169,9 +169,9 @@ export async function replyDraftKept(renderer,check,waitFor,at) {
   await draftClick(renderer,check,waitFor,reply,'reply-draft-late-open');
   await renderer.send('Input.insertText',{text:'公开合成离页回复'});
   await draftKey(renderer,'Enter',13);
-  await draftClick(renderer,check,waitFor,SIDEBAR.section('overview'),'reply-draft-leave-sending');
+  await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'reply-draft-leave-sending');
   await waitFor(renderer,`!document.querySelector('.editor-shell')`,'reply-draft-late-left');
-  await draftClick(renderer,check,waitFor,SIDEBAR.section('manuscript'),'reply-draft-late-return');
+  await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'reply-draft-late-return');
   await draftWheelToAnchor(renderer,check,waitFor,anchor,'reply-draft-late-place');
   await waitFor(renderer,`document.querySelector(${JSON.stringify(card+' [data-mark-region="replies"]')})?.textContent.includes('公开合成离页回复')&&!document.querySelector(${JSON.stringify(input)})?.value`,'reply-draft-late-cleared');
 }
@@ -323,13 +323,13 @@ export async function markDraftKept(renderer,check,waitFor,at,blockId) {
   await railJump(renderer,waitFor,check,0,'draft-page-back');
   await waitFor(renderer,kept,'draft-page-kept');
   await verifyComposerWords(renderer,check,waitFor,row,field,'draft-page-kept',blockId);
-  await draftClick(renderer,check,waitFor,SIDEBAR.section('overview'),'draft-overview');
+  await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'draft-overview');
   await waitFor(renderer,`!document.querySelector('.editor-shell')`,'draft-overview-ready');
-  await draftClick(renderer,check,waitFor,SIDEBAR.section('manuscript'),'draft-manuscript');
+  await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'draft-manuscript');
   await waitFor(renderer,kept,'draft-screen-kept');
   await verifyComposerWords(renderer,check,waitFor,row,field,'draft-screen-kept',blockId);
   const manuscript=await renderer.evaluate(`(async()=> (await window.ai7.listPriorWork()).find(item=>item.bookId===document.querySelector('.editor-shell').dataset.bookId).manuscriptId)()`);
-  await draftClick(renderer,check,waitFor,SIDEBAR.destination('library'),'draft-library');
+  await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'draft-library');
   await waitFor(renderer,`document.querySelector('.recent-work-item button[data-manuscript-id="${manuscript}"]')`,'draft-library-ready');
   await draftTabTo(renderer,`.recent-work-item button[data-manuscript-id="${manuscript}"]`,check,'draft-book-return-focus');
   await draftClick(renderer,check,waitFor,`.recent-work-item button[data-manuscript-id="${manuscript}"]`,'draft-book-return');
@@ -341,9 +341,9 @@ export async function markDraftKept(renderer,check,waitFor,at,blockId) {
   await draftClick(renderer,check,waitFor,'[data-mark-composer] [data-mark-action="cancel"]','draft-discard');
   await waitFor(renderer,`!document.querySelector('${row}')&&!document.querySelector('[data-mark-composer]')`,'draft-discarded');
   check(await renderer.evaluate(`Array.from(__draftProof.text).every(([id,text])=>window.__j05.text(id)===text)`),'draft-text-unchanged');
-  await draftClick(renderer,check,waitFor,SIDEBAR.section('overview'),'draft-cancel-leave');
+  await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'draft-cancel-leave');
   await waitFor(renderer,`!document.querySelector('.editor-shell')`,'draft-cancel-left');
-  await draftClick(renderer,check,waitFor,SIDEBAR.section('manuscript'),'draft-cancel-return');
+  await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'draft-cancel-return');
   await waitFor(renderer,`document.querySelector('.editor-shell')&&!document.querySelector('${row}')&&!document.querySelector('[data-mark-composer]')`,'draft-cancel-stays-gone');
   await draftClick(renderer,check,waitFor,'.manuscript-comments-heading [aria-label="关闭批注栏"]','draft-pane-reset');
 }

@@ -1,5 +1,6 @@
 import { SOURCE_TRANSLATION_LABEL } from './protocol.js';
-import type { EvidenceSourceCardProjection, ResearchEvidenceProjection, ReviewEvidenceSource, ReviewFindingCountsProjection } from './protocol.js';
+import type { EvidenceSourceCardProjection, ResearchEvidenceProjection, ReviewEvidenceSource, ReviewFindingCountsProjection, ReviewQuotationProjection } from './protocol.js';
+import { QUOTATION_CHECK_LABEL, QUOTATION_CONTEXT_LABEL, QUOTATION_WITHHELD, quotationLine } from './quotation-wording.js';
 
 /**
  * The words a 审阅报告 is written in (V2-UX-REV-009), on screen and in the file it exports to (Issue #500, S64b
@@ -60,8 +61,9 @@ export function reviewReportVersionLine(version: number, generatedAtLabel: strin
   return `第 ${version} 版 · 生成于 ${generatedAtLabel}`;
 }
 
-export function reviewReportMustItemLine(item: { categoryLabel: string; locationLabel: string; quote: string; note: string; statusLabel: string }): string {
-  return `${item.categoryLabel} · ${item.locationLabel} · 「${item.quote}」 · ${item.note} · ${item.statusLabel}`;
+export function reviewReportMustItemLine(item: { categoryLabel: string; locationLabel: string; quote: string; quotation?: ReviewQuotationProjection; note: string; statusLabel: string }): string {
+  const words = item.quote === '' ? QUOTATION_WITHHELD : `「${item.quote}」${item.quotation?.level === 'candidates' ? '（待选位置）' : ''}`;
+  return `${item.categoryLabel} · ${item.locationLabel} · ${words} · ${item.note} · ${item.statusLabel}`;
 }
 
 export function reviewReportExcludedLine(excluded: number): string {
@@ -131,10 +133,13 @@ export function reviewReportFindingHeading(index: number, entry: { categoryLabel
 }
 
 /** The lines under a 发现详单 row's heading: place, quotation, suggested text when there is one, and reason. */
-export function reviewReportFindingLines(entry: { chapterLabel: string; locationLabel: string; quote: string; suggestedText: string | null; reason: string }): string[] {
+export function reviewReportFindingLines(entry: { chapterLabel: string; locationLabel: string; quote: string; quotation?: ReviewQuotationProjection; suggestedText: string | null; reason: string }): string[] {
+  const check = entry.quotation === undefined ? null : quotationLine(entry.quotation);
   return [
     entry.chapterLabel.length === 0 ? entry.locationLabel : `${entry.chapterLabel} · ${entry.locationLabel}`,
-    `引文：「${entry.quote}」`,
+    entry.quote === '' ? `引文：${QUOTATION_WITHHELD}` : `引文：「${entry.quote}」`,
+    ...(check === null ? [] : [`${QUOTATION_CHECK_LABEL}：${check}`]),
+    ...(entry.quotation?.context === undefined ? [] : [`${QUOTATION_CONTEXT_LABEL}：${entry.quotation.context}`]),
     ...(entry.suggestedText === null ? [] : [`建议改为：${entry.suggestedText.length === 0 ? '（删去）' : `「${entry.suggestedText}」`}`]),
     `理由：${entry.reason}`,
   ];

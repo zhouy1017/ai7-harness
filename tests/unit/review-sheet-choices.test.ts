@@ -1,3 +1,4 @@
+import { preferenceDefaults } from '../../src/shared/preferences.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_QUICK_ACTIONS } from '../../src/shared/preferences.js';
 import { mountReviewWorkspace, type MountReviewWorkspaceOptions, type ReviewWorkspaceSurface } from '../../src/renderer/review-workspace.js';
@@ -184,7 +185,7 @@ beforeEach(() => {
   surfaces = [];
   readLevel.mockReset().mockResolvedValue('standard');
   rememberLevel.mockClear();
-  vi.stubGlobal('window', { setTimeout, clearTimeout, getSelection: () => null, addEventListener: () => undefined, removeEventListener: () => undefined });
+  vi.stubGlobal('window', { setTimeout, clearTimeout, getSelection: () => null, addEventListener: () => undefined, removeEventListener: () => undefined, ai7: { getPreferences: async () => ({ values: preferenceDefaults(), notice: null }) } });
   Object.defineProperty(MiniElement.prototype, 'options', { configurable: true, get(this: MiniElement) { return this.querySelectorAll('option'); } });
   vi.stubGlobal('Option', class extends MiniElement { constructor(text: string, value: string) { super('option'); this.textContent = text; this.value = value; } });
   Object.defineProperty(MiniElement.prototype, 'prepend', { configurable: true, value(this: MiniElement, ...nodes: MiniElement[]) {
@@ -217,7 +218,8 @@ async function openSheet(launch: (input: unknown) => Promise<unknown> = async ()
   const launchReviewRun = vi.fn(launch);
   const unexpected = vi.fn(async () => { throw new Error('unexpected API operation'); });
   const previewTaskLaunch = vi.fn(preview);
-  const calls = { inspectReviewWorkspace: vi.fn(async () => ws), launchReviewRun, previewTaskLaunch, ...(skillLibrary === undefined ? {} : { skillLibrary }) };
+  const getModelServiceSettings = vi.fn(async () => ({ channels: [], roles: [], routeChoice: { routes: [] } }) as never);
+  const calls = { getModelServiceSettings, inspectReviewWorkspace: vi.fn(async () => ws), launchReviewRun, previewTaskLaunch, ...(skillLibrary === undefined ? {} : { skillLibrary }) };
   const api = new Proxy(calls, { get: (target, key) => Reflect.get(target, key) ?? unexpected }) as unknown as MountReviewWorkspaceOptions['api'];
   const surface = mountReviewWorkspace({ root: root as unknown as HTMLElement, bookId: BOOK, bookTitle: '公开合成图书', focus: null, api, procedureId: null,
     awaitServiceJob: async (initial) => initial, technicalDetails: () => miniDocument.createElement('div') as unknown as HTMLElement,
@@ -235,7 +237,7 @@ async function openSheet(launch: (input: unknown) => Promise<unknown> = async ()
     node.dispatchEvent({ type: 'change', bubbles: true }); await flush();
   };
   const level = () => root.querySelector('[data-review-field="evidenceAssuranceLevel"]') as MiniElement | null;
-  return { root, surface, dialog, press, box, change, level, launchReviewRun, previewTaskLaunch, open: () => press('[data-review-action="new-review"]') };
+  return { root, surface, dialog, press, box, change, level, launchReviewRun, previewTaskLaunch, getModelServiceSettings, open: () => press('[data-review-action="new-review"]') };
 }
 
 describe('the mounted new-review form', () => {
@@ -253,6 +255,28 @@ describe('the mounted new-review form', () => {
     expect(view.root.querySelector('[data-consequence="cost"]')!.textContent).not.toBe(estimated);
     await view.press('[data-review-action="start"]');
     expect(view.launchReviewRun.mock.calls[0]![0]).toMatchObject({ categoryIds: ['style-and-format', 'factual-review'], scope: WHOLE });
+  });
+
+  it('plans and starts no model review while the model settings cannot be read, keeps the local check going, and starts once they are read again (#1887)', async () => {
+    const view = await openSheet(); view.getModelServiceSettings.mockRejectedValueOnce(new Error('unreadable'));
+    await view.open();
+    const problem = () => view.root.querySelector('.review-sheet-problem')!.textContent;
+    expect(view.root.querySelector('.dispatch-chooser summary')!.textContent).toBe('模型 没有读到 ▾');
+    for (const action of ['prepare', 'start']) { await view.press(`[data-review-action="${action}"]`); expect(problem()).toContain('没有读到模型设置'); }
+    expect([view.previewTaskLaunch.mock.calls, view.launchReviewRun.mock.calls]).toEqual([[], []]);
+    expect(view.box('typos-and-usage').checked).toBe(true);
+    await view.press('[data-dispatch-reread]');
+    expect(problem()).not.toContain('没有读到模型设置');
+    await view.press('[data-review-action="start"]');
+    expect(view.launchReviewRun).toHaveBeenCalledOnce();
+  });
+
+  it('starts the local check although nothing about the model can be read (#1887)', async () => {
+    const view = await openSheet(); view.getModelServiceSettings.mockRejectedValue(new Error('unreadable'));
+    await view.open();
+    await view.change(view.box('local-text-check'), true);
+    await view.press('[data-review-action="start"]');
+    expect(view.launchReviewRun.mock.calls[0]![0]).toMatchObject({ categoryIds: ['local-text-check'] });
   });
 
   it.each([false, true])('shows the service estimate for the selected launch request (local check: %s)', async local => {
@@ -333,6 +357,11 @@ describe('the mounted new-review form', () => {
     const switchInput = body.querySelector('[data-review-local-switch] input')!;
     expect(switchInput.getAttribute('role')).toBe('switch');
     expect(switchInput.closest('fieldset') === null).toBe(true);
+    expect(body.querySelector('.sheet-body')?.firstElementChild?.querySelector('input') === switchInput).toBe(true);
+    const fields = Array.from(body.querySelector('.sheet-body')!.children);
+    const scope = fields.indexOf(body.querySelector('.review-scope-options')!);
+    expect(scope).toBeGreaterThan(0);
+    expect(fields.indexOf(body.querySelector('.book-brief')!)).toBeGreaterThan(scope);
     expect(body.querySelectorAll('input').filter((input) => input.name === 'review-category')[0] === switchInput).toBe(true);
     await view.change(view.box('style-and-format'), true);
     const line = () => body.querySelector('.review-local-only-line')!;

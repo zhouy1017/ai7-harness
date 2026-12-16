@@ -13,6 +13,7 @@ export const DOCUMENTATION_FILES = ['AGENTS.md', 'CLAUDE.md', 'CONTEXT-MAP.md', 
 const SKILL_MANIFEST = /(?:^|\/)SKILL\.md$/iu;
 
 export function documentationPath(path) {
+  if (typeof path !== 'string' || /[\\:\x00-\x1f]|(?:^|\/)\.{1,2}(?:\/|$)|\/\//u.test(path)) return false;
   return DOCUMENTATION_FILES.includes(path) ||
     (path.endsWith('.md') && !SKILL_MANIFEST.test(path) && DOCUMENTATION_DIRECTORIES.some((directory) => path.startsWith(directory)));
 }

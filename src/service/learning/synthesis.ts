@@ -3,6 +3,7 @@ import type { BackgroundLearningGrant, LearningBatch, BackgroundLearningMemoryVe
 import { graphemesOf } from '../../shared/mark-anchor.js';
 import { canonicalJson, canonicalRecord, hasExactKeys, isRecord, sha256Hex } from '../analysis/canonical.js';
 import type { EditorialLearningStoreHost as Host } from '../house-review-preference.js';
+import { isSyntheticSynthesisRecording } from '../fast-role/recording-inputs.js';
 import { reviewCategoryEntry } from '../review/category-configuration.js';
 import { BackgroundLearning } from './background-operations.js';
 import { learningBatchEvents } from './background-queue.js';
@@ -105,12 +106,18 @@ function boundedBatch(host: Host, batch: LearningBatch, grant: BackgroundLearnin
 
 export function startSynthesis(host: Host, checkedEntryId?: string): CurationRun | null {
   let run: CurationRun | null = null;
-  new BackgroundLearning(host).start(({ batch, grant, entryId }) => {
+  const queue = new BackgroundLearning(host);
+  queue.start(({ batch, grant, entryId }) => {
     verify(checkedEntryId === undefined || checkedEntryId === entryId);
     const { bundle } = packet(host, batch.bookId, batch.events, grant.budget.perPassTokens);
     run = host.baselineAnalysis.startCuration(bundle, { entryId, envelope: executionEnvelope(grant) });
     return run.runRecordId;
-  }, Date.now(), (batch, grant) => boundedBatch(host, batch, grant));
+  }, Date.now(), (batch, grant) => {
+    const bounded = boundedBatch(host, batch, grant);
+    // A recording takes the fixed synthetic events alone; a batch holding anything else stays in the queue, unsent.
+    return !queue.recording || bounded.events.length > 0 && isSyntheticSynthesisRecording(packet(host, bounded.bookId, bounded.events, grant.budget.perPassTokens).bundle.emittedText)
+      ? bounded : { ...bounded, events: [] };
+  });
   return run;
 }
 

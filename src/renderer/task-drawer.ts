@@ -3084,7 +3084,7 @@ export function mountTaskDrawer(options: MountTaskDrawerOptions): TaskDrawerSurf
         let entry = inlineLaunches.get(key);
         if (entry === undefined) {
           const mounted = mountLaunchBar({ api, request: next,
-            errorMessage: options.errorMessage, setStatus: options.setStatus, settle: options.settle,
+            errorMessage: options.errorMessage, errorCode: options.errorCode, setStatus: options.setStatus, settle: options.settle,
             onRecorded: (kind, bookId, ref) => { inlineLaunches.delete(key); options.onRecorded(kind, bookId, ref); },
             openRun: (bookId, kind, ref, notice) => { surface.open({ bookId, kind, ref }, finder, notice, { view: 'run' }); mounted.dispose(); },
             interrupted, ...(next.startLabel === undefined ? {} : { startLabel: next.startLabel }), openSettings: options.openConnectionSettings });
@@ -3104,7 +3104,7 @@ export function mountTaskDrawer(options: MountTaskDrawerOptions): TaskDrawerSurf
       }
       showLaunch(next.bookId, next.title, LEDGER_TASK_LAUNCH_KINDS[next.operation], finder, () => ({ lead: [], bar: mountLaunchBar({
         api, request: next,
-        errorMessage: options.errorMessage, setStatus: options.setStatus, settle: options.settle, onRecorded: options.onRecorded,
+        errorMessage: options.errorMessage, errorCode: options.errorCode, setStatus: options.setStatus, settle: options.settle, onRecorded: options.onRecorded,
         openRun: (bookId, kind, ref, launchNotice) => surface.open({ bookId, kind, ref }, finder, launchNotice, { view: 'run' }),
         interrupted, openSettings: options.openConnectionSettings,
       }) }));

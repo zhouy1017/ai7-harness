@@ -1,5 +1,5 @@
 /** The surfaces that can temporarily replace the 批注栏 in the one right-hand column. */
-export type RightColumnReplacer = 'navigation' | 'analysis' | 'drawer';
+export type RightColumnReplacer = 'navigation' | 'analysis' | 'drawer' | 'workbench';
 
 export interface RightColumnState {
   /** The 批注栏 is explicitly open (the stored preference), not merely visible. */
@@ -78,7 +78,7 @@ export function mountColumnMeasure(workspace: HTMLElement, editor: HTMLElement):
   const update = (): void => {
     const style = getComputedStyle(root), rem = parseFloat(style.fontSize);
     const drawer = document.body.dataset['taskDrawer'] === 'open';
-    const panel = workspace.querySelector<HTMLElement>(':scope > .manuscript-comments-pane:not([hidden]), :scope > .manuscript-navigator:not([hidden])');
+    const panel = workspace.querySelector<HTMLElement>(':scope > .manuscript-comments-pane:not([hidden]), :scope > .manuscript-workbench:not([hidden]), :scope > .manuscript-navigator:not([hidden])');
     if (!drawer && !panel) { apply('none'); return; }
     const padding = getComputedStyle(editor);
     const minimum = parseFloat(style.getPropertyValue('--manuscript-min-measure')) * parseFloat(getComputedStyle(editor.querySelector('.ProseMirror') ?? editor).fontSize)
@@ -97,7 +97,7 @@ export function mountColumnMeasure(workspace: HTMLElement, editor: HTMLElement):
   resize.observe(workspace); resize.observe(editor);
   const mutation = new MutationObserver(update);
   // Only the columns' own `hidden` matters; a subtree watch would also fire on every scroll and card relayout.
-  for (const column of workspace.querySelectorAll(':scope > :is(.manuscript-comments-pane, .manuscript-navigator)')) mutation.observe(column, { attributes: true, attributeFilter: ['hidden'] });
+  for (const column of workspace.querySelectorAll(':scope > :is(.manuscript-comments-pane, .manuscript-workbench, .manuscript-navigator)')) mutation.observe(column, { attributes: true, attributeFilter: ['hidden'] });
   mutation.observe(document.body, { attributes: true, attributeFilter: ['data-task-drawer', 'style'] });
   mutation.observe(root, { attributes: true, attributeFilter: ['style'] });
   window.addEventListener('resize', update);

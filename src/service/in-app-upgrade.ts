@@ -14,7 +14,7 @@ import {
 import { DATABASE_PACKAGE_STORE_MEMBER, databasePackageSources, openPackageStore, verifyCopiedPayloads, type DatabasePackageMember } from './database-exports.js';
 import { MAX_DIRECTORY_BYTES, MAX_MANIFEST_BYTES, isDatabasePackageMember, readKnownPackageManifest, verifyDatabasePackage } from './database-package-reader.js';
 import { extractReplacement, readSmallFile, replacementStagingFor, writeAtomic } from './database-replacement.js';
-import { fileDigest } from './manuscript-export.js';
+import { EXPORT_STAGING_DIRECTORY, fileDigest } from './manuscript-export.js';
 import { backupLocationFor, ensureBackupLocation } from './scheduled-backups.js';
 import { requireStore } from './store-records.js';
 import { backUpBeforeUpgrade, prepareUpgradeBackupAttempt, readPendingUpgrade } from './upgrade-backup.js';
@@ -214,10 +214,11 @@ async function backupMembers(root: string, state: UpgradeState, verifyContents =
   let manifest;
   if (verifyContents) {
     const note = await ensureCanonicalDataDirectory(root,'shell','upgrade-'+state.id);
-    const scratch = join(note,'archive-verification');
+    // The verifier already owns a staging directory within this attempt. Another
+    // directory level can put its SQLite copy over the Windows path limit.
+    const scratch = join(note,EXPORT_STAGING_DIRECTORY);
     await rm(scratch,{recursive:true,force:true});
-    await ensureCanonicalDataDirectory(note,'archive-verification');
-    try { ({manifest} = await verifyDatabasePackage(archive,{dataRoot:scratch,expectedSha256:state.backup!.backup.sha256})); }
+    try { ({manifest} = await verifyDatabasePackage(archive,{dataRoot:note,expectedSha256:state.backup!.backup.sha256})); }
     finally { await rm(scratch,{recursive:true,force:true}); }
   } else manifest = await readKnownPackageManifest(archive,state.backup!.backup);
   const files = manifest.members.filter(member => member.path !== DATABASE_PACKAGE_STORE_MEMBER);
@@ -794,14 +795,16 @@ async function runUpgrade(root: string, softwareVersion: string, before?: Upgrad
   const store = join(root, 'store');
   const old = keptOldStore(root, state);
   const newer = parkedNewStore(root, state);
-  const note = join(root, 'shell', 'upgrade-' + state.id);
+  const note = await ensureCanonicalDataDirectory(root, 'shell', 'upgrade-' + state.id);
   // Both versions exclude shell from exports. Even a locked staging directory stays private to this attempt.
   const staging = join(note, 'converted');
   const archiveRoot = join(note,'restore');
   const legacyFiles = join(note,'old-payloads');
   const extraction = replacementStagingFor(archiveRoot);
   const incoming = join(extraction,'incoming');
-  for (const scratch of [join(note,'archive-verification'),join(note,'recover-files'),replacementStagingFor(join(note,'recover-files'))]) {
+  // Interrupted older builds kept their verification copy one directory deeper.
+  for (const scratch of [join(note,EXPORT_STAGING_DIRECTORY),join(note,'archive-verification'),
+    join(note,'recover-files'),replacementStagingFor(join(note,'recover-files'))]) {
     await rm(scratch,{recursive:true,force:true});
   }
   const rollbackSource = () => state.fallback ? join(incoming,'store') : old;

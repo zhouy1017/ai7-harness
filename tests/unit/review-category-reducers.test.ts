@@ -167,7 +167,7 @@ describe('a review category reduction', () => {
   });
   it.each([
     { name: 'preserves a declared success even with another match', texts: ['目标', '目标'], ordinal: 1, state: 'verified' },
-    { name: 'keeps a guessed suggestion for declared ambiguity', texts: ['目标目标', '目标'], ordinal: 1, state: 'quote-ambiguous', expectedReplacement: '替换' },
+    { name: 'offers the places of a declared ambiguity without a replacement', texts: ['目标目标', '目标'], ordinal: 1, state: 'quote-ambiguous' },
     { name: 'refuses matches across blocks', texts: ['没有', '目标', '目标'], ordinal: 1, state: 'quote-ambiguous' },
     { name: 'refuses repeated matches within another block', texts: ['没有', '目标目标'], ordinal: 1, state: 'quote-ambiguous' },
     { name: 'refuses an absent quote', texts: ['没有', '仍然没有'], ordinal: 1, state: 'quote-not-found' },
@@ -178,7 +178,7 @@ describe('a review category reduction', () => {
     { name: 'rejects an identical resolved replacement', texts: ['没有', '目标'], ordinal: 1, replacement: '目标', state: 'replacement-identical' },
     { name: 'preserves Exact Fetch exclusion after recovery', texts: ['没有', '目标'], ordinal: 1, notFetched: true, state: 'not-exact-fetched' },
     { name: 'preserves Exact Fetch exclusion before whole-block fallback', texts: ['没有', '仍然没有'], ordinal: 1, notFetched: true, state: 'not-exact-fetched' },
-  ])('$name (#1022)', ({ texts, ordinal, missing, repeatedId, outside, replacement, notFetched, state, expectedReplacement }) => {
+  ])('$name (#1022)', ({ texts, ordinal, missing, repeatedId, outside, replacement, notFetched, state }) => {
     const inputs = texts.map((text, index) => block(index + 1, 'paragraph', text));
     const unit = { ...manifest.units[0]!, blockIds: inputs.map((entry) => entry.blockId), overlapBlockIds: repeatedId ? [inputs[1]!.blockId] : [] };
     const records = new Map(inputs.filter((_, index) => index !== missing).map((entry) => [entry.blockId, entry]));
@@ -192,7 +192,8 @@ describe('a review category reduction', () => {
       const finding = reduction.findings[0]!;
       if (state === 'quote-ambiguous') {
         expect(finding.note).toContain('锚点不唯一');
-        expect(finding.replacement).toBe(expectedReplacement ?? null);
+        expect(finding.replacement).toBeNull();
+        expect(finding.quotation?.level).toBe('candidates');
       }
       if (state === 'replacement-identical') expect(finding.replacement).toBeNull();
       if (outside) expect(finding.blockId).not.toBe(block(99, 'paragraph', '目标').blockId);
@@ -259,13 +260,21 @@ describe('a review category reduction', () => {
 
 // #1435: all inputs below are public synthetic editorial examples.
 describe('paragraph occurrence retention', () => {
-  it.each([undefined, 2, 0, 1.5, 99])('keeps a change on the selected repeated quotation (%s)', (occurrence) => {
+  it.each([1, 2, undefined, 0, 1.5, 99])('keeps a change only on an explicitly selected repeated quotation (%s)', (occurrence) => {
     const result = reduceReviewCategory({ categoryId: 'typos-and-usage', manifest, blocks: byId,
       outcomes: [{ unitOrdinal: 1, state: 'closed', result: { schema: REVIEW_CATEGORY_UNIT_RESULT_SCHEMA,
         unitOrdinal: 1, findings: [{ ...findings[1]!, ...(occurrence === undefined ? {} : { occurrence }) }] } }] });
     const finding = result.findings[0]!;
-    const start = occurrence === 2 ? 7 : 2;
-    expect(finding).toMatchObject({ quote: '明天', replacement: '次日', sourceRange: { fromGrapheme: start, toGrapheme: start + 2 } });
+    if (occurrence === 1 || occurrence === 2) {
+      const start = occurrence === 2 ? 7 : 2;
+      expect(finding).toMatchObject({ quote: '明天', replacement: '次日', quotation: { level: 'verbatim' }, sourceRange: { fromGrapheme: start, toGrapheme: start + 2 } });
+      return;
+    }
+    // No valid occurrence: both places are offered, and the proposal stays words until the editor settles one.
+    const blockId = blocks[2]!.blockId;
+    expect(finding).toMatchObject({ quote: '明天', replacement: null, quotation: { level: 'candidates', candidateCount: 2,
+      candidates: [{ blockId, fromGrapheme: 2, toGrapheme: 4 }, { blockId, fromGrapheme: 7, toGrapheme: 9 }] } });
+    expect(finding.note).toContain('改为「次日」');
   });
   it('restores punctuation to the paragraph slice and retains the replacement', () => {
     const text = '他说「明天……再来——好吗」。';
@@ -334,13 +343,14 @@ describe('anchoring repair regressions (#1435)', () => {
         sourceRange: { fromGrapheme: 0, toGrapheme: 3 } });
     }
   });
-  it('labels missing or invalid occurrence and punctuation matches for individual acceptance only', () => {
+  it('offers places for a missing or invalid occurrence, and keeps a punctuation match for individual acceptance only', () => {
     for (const occurrence of [undefined, 1.5, 99]) {
       const result = run(['我的书放在桌上，他慢慢的走。'], [{ ...entry, quote: '的', replacement: '地', ...(occurrence === undefined ? {} : { occurrence }) }]);
-      expect(result.findings[0]).toMatchObject({ replacement: '地', note: '【锚点不唯一】合成建议。', sourceRange: { fromGrapheme: 1, toGrapheme: 2 } });
+      expect(result.findings[0]).toMatchObject({ replacement: null, quotation: { level: 'candidates', candidateCount: 2 },
+        note: '【锚点不唯一】合成建议。（建议改法：改为「地」；选定位置前不能直接应用）', sourceRange: { fromGrapheme: 1, toGrapheme: 2 } });
     }
     const result = run(['他说「明天再来」。'], [{ ...entry, quote: '"明天再来"', replacement: '"次日再来"' }]);
-    expect(result.findings[0]).toMatchObject({ quote: '「明天再来」', replacement: '"次日再来"', note: '【锚点不唯一】（标点已与原稿对齐）合成建议。' });
+    expect(result.findings[0]).toMatchObject({ quote: '「明天再来」', replacement: '"次日再来"', quotation: { level: 'verbatim', punctuationAligned: true }, note: '【锚点不唯一】（标点已与原稿对齐）合成建议。' });
   });
 });
 

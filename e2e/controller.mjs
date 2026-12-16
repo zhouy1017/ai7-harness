@@ -4,6 +4,8 @@ import { appendFileSync, createWriteStream, mkdirSync, statSync, writeFileSync }
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readReadinessTrace } from './readiness-trace.mjs';
+import { SIDEBAR, openDestination } from './short-navigation.mjs';
+import { pressShort } from './short-input.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -233,19 +235,19 @@ export function e2eWindowLine(journey, size) {
   return `E2E_WINDOW/${journey}/${size}${baseline ? `/${baseline.name}` : ''}`;
 }
 
-// The shell's sidebar (Issue #934, wave 11 slice 11a): every Journey reaches a global destination, 设置 and a Book's
-// sections through it, by its data attributes; each row's text is exactly its Chinese name. The library keeps its
-// screen state `landing`, so a Journey still waits for that.
-export const SIDEBAR = Object.freeze({
-  destination: (key) => `#app-sidebar [data-nav-destination="${key}"]`,
-  section: (key) => `#app-sidebar [data-nav-book-section="${key}"]`,
-  settings: '#app-sidebar [data-nav-settings]',
-});
+export { SIDEBAR, SIDEBAR_LIBRARY_READY, sidebarBookCurrent } from './short-navigation.mjs';
 
-/** An expression that follows one sidebar row, `false` while that row is missing, hidden or unavailable. */
-export function sidebarNavigate(selector) {
-  const labels = { attention: '待我处理', tasks: '任务', library: '书库', series: '书系', knowledge: '知识库', quality: '质量与学习', 'global-agent': 'AI 助手', manuscript: '主稿件', derivatives: '衍生稿件', review: '审阅', evaluation: '评估', deliverables: '交付物', findings: '待办汇总', analysis: '分析', sources: '来源与证据', overview: '工作概览', hub: '设置' };
-  return `(() => { const node=document.querySelector(${JSON.stringify(selector)}); if(!(node instanceof HTMLElement)||node.closest('[hidden]')||node.getAttribute('aria-disabled')==='true'||(node instanceof HTMLButtonElement&&node.disabled))return false; const key=node.dataset.navDestination??node.dataset.navBookSection??node.dataset.navSettings; const labels=${JSON.stringify(labels)}; if(key && (node.querySelector('.nav-label, .global-attention-entry-label')?.textContent??'')!==labels[key])return false; node.click(); return true; })()`;
+export async function sidebarNavigate(renderer, selector, name) {
+  try {
+    if (selector === '#sidebar-toggle' || selector.startsWith('#app-sidebar [data-nav-pin=')) {
+      await pressShort(renderer, selector);
+    } else {
+      await openDestination(renderer, selector);
+    }
+  } catch (error) {
+    attachJourneyCheck(error, name);
+    throw error;
+  }
 }
 
 /**
@@ -280,16 +282,6 @@ export function statusBarOverlaps(selectors = []) {
     return { bar: round(box), hidden: bar.hidden, position: getComputedStyle(bar).position, view: [innerWidth, innerHeight], scroll: [bar.scrollWidth, bar.clientWidth],
       vars: ['--bottom-controls', '--status-area-right', '--status-bar-height'].map((name) => document.documentElement.style.getPropertyValue(name)), over };
   })()`;
-}
-
-/** The sidebar on the library: the seven destinations in their order with their exact names, 书库 current, 设置 at the foot. */
-export const SIDEBAR_LIBRARY_READY = `(() => { const rows=Array.from(document.querySelectorAll('#app-sidebar .sidebar-destinations [data-nav-destination]')); const names=rows.map((row)=>row.dataset.navDestination+':'+(row.querySelector('.nav-label, .global-attention-entry-label')?.textContent??'')); return JSON.stringify(names)===${JSON.stringify(JSON.stringify(['attention:待我处理', 'tasks:任务', 'library:书库', 'series:书系', 'knowledge:知识库', 'quality:质量与学习', 'global-agent:AI 助手']))} && document.querySelector('#app-sidebar [data-nav-destination="library"]')?.getAttribute('aria-current')==='page' && document.querySelector('#app-sidebar [data-nav-settings]')?.textContent==='设置' && document.querySelector('#context-title')?.textContent==='书库'; })()`;
-
-/** The current Book's groups in the sidebar — for that Book, or any when `bookId` is null — with one section marked current. */
-export function sidebarBookCurrent(bookId, section) {
-  const book = bookId === null ? 'true' : `group.dataset.bookId===${JSON.stringify(bookId)}`;
-  const groups = [['工作', ['主稿件', '衍生稿件', '审阅', '待办汇总', '评估', '交付物']], ['资料与记录', ['分析', '来源与证据', '工作概览']]];
-  return `(() => { const group=document.querySelector('#app-sidebar .sidebar-book'); const groups=Array.from(group?.querySelectorAll('[data-nav-book-group]')??[], node=>[node.getAttribute('aria-label'),Array.from(node.querySelectorAll('[data-nav-book-section] .nav-label'),item=>item.textContent)]); return group instanceof HTMLElement && !group.hidden && ${book} && JSON.stringify(groups)===${JSON.stringify(JSON.stringify(groups))} && group.querySelector('[data-nav-book-section="${section}"]')?.getAttribute('aria-current')==='page'; })()`;
 }
 
 /** At the 200% reflow width (640 CSS px) the sidebar shows icons only, every row keeping its name, and fits its column. */
@@ -866,7 +858,9 @@ export const JOURNEY_LOCATIONS = Object.freeze({
     'upgrade-release-library',
     'upgrade-failure',
     'upgrade-decline',
-    'upgrade-consent',
+    'upgrade-launch', 'upgrade-consent', 'upgrade-progress', 'upgrade-notice', 'upgrade-home',
+    'upgrade-fallback-launch', 'upgrade-fallback-consent', 'upgrade-fallback-progress',
+    'upgrade-fallback-notice', 'upgrade-fallback-home',
     'upgrade-card',
     'upgrade-retained-rollback',
     'upgrade-backup-rollback',
@@ -2668,7 +2662,7 @@ export async function runJ14DarkPass({ renderer, journey, at, representative = '
   };
   const node = `document.querySelector(${JSON.stringify(representative)})`;
   const open = async () => {
-    await wait(sidebarNavigate(SIDEBAR.settings), 'j14-dark-pass-open-settings');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'j14-dark-pass-open-settings');
     // 设置 opens through `leaveThen`, so its first page paints after the click: wait for the 外观 entry in the navigation before following it.
     await wait(`(() => { const button = document.querySelector('#screen .settings-navigation [data-settings-nav="appearance"]'); return button instanceof HTMLButtonElement && !button.disabled; })()`, 'j14-dark-pass-settings');
     await wait(`(() => { const button = document.querySelector('#screen .settings-navigation [data-settings-nav="appearance"]'); if (!(button instanceof HTMLButtonElement) || button.disabled) return false; button.click(); return true; })()`, 'j14-dark-pass-open-appearance');
@@ -2676,7 +2670,7 @@ export async function runJ14DarkPass({ renderer, journey, at, representative = '
     await wait(`window.ai7.getPreferences().then((preferences) => { const inputs = Array.from(document.querySelectorAll('#screen[data-screen="appearance"] input[data-appearance-theme]')); return inputs.length === 3 && inputs.filter((input) => input.checked).map((input) => input.value).join() === (preferences.values['appearance.theme'] ?? 'system'); })`, 'j14-dark-pass-appearance');
   };
   const back = returnToScreen ?? (async () => {
-    await wait(sidebarNavigate(returnTo), 'j14-dark-pass-return');
+    await sidebarNavigate(renderer, returnTo, 'j14-dark-pass-return');
   });
   const choose = async (theme) => {
     await open();

@@ -20,10 +20,6 @@ async function lookup(scenario: 'away' | 'restart' | 'never' | 'disabled') {
   const actions: string[] = [];
   class Button {
     constructor(readonly click: () => void, public disabled = false) {}
-    closest() { return null; }
-    getAttribute() { return null; }
-    dataset = { navDestination: 'library' };
-    querySelector() { return { textContent: '书库' }; }
   }
   class Input {
     readonly form = {};
@@ -36,15 +32,17 @@ async function lookup(scenario: 'away' | 'restart' | 'never' | 'disabled') {
   }
   const old = new Input();
   let current = scenario === 'restart' || scenario === 'never' ? old : null;
-  const library = new Button(() => {
+  const sidebarNavigate = async (page: unknown, selector: string, name: string) => {
+    if (page !== renderer || selector !== controller.SIDEBAR.destination('library') || name !== 'skill-use-library') {
+      throw new Error('Unexpected library destination');
+    }
     actions.push('navigate');
     if (scenario !== 'never') setTimeout(() => { current = new Input(); }, 10);
-  });
+  };
   const book = new Button(() => actions.push('book'));
   const screen = {};
   const document = {
     querySelector(selector: string) {
-      if (selector === controller.SIDEBAR.destination('library')) return library;
       if (selector === '[data-screen="landing"]') return current && screen;
       if (selector === '[data-screen="landing"] form.book-filter') return current?.form ?? null;
       if (selector === '#book-filter-text') return current;
@@ -67,7 +65,7 @@ async function lookup(scenario: 'away' | 'restart' | 'never' | 'disabled') {
     (async () => {
       await (${toLibrary})(renderer);
       await openFoundBook(renderer, 'x', 'member', 'skill-use-review');
-    })()`, { ...controller, renderer, performance, setTimeout, clearTimeout }) as Promise<void>;
+    })()`, { ...controller, sidebarNavigate, renderer, performance, setTimeout, clearTimeout }) as Promise<void>;
   const check = run.then(() => null, error => controller.journeyCheckLabel(error) ?? 'unclassified');
   await vi.runAllTimersAsync();
   return { actions, check: await check };

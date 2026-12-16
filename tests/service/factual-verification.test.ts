@@ -32,6 +32,8 @@ import {
   type FactualVerificationResultProjection,
   type LaunchPolicyProjection,
 } from '../../src/shared/protocol.js';
+import { ReviewLedgers } from '../../src/service/review/review-ledger.js';
+import { ledgerDatabase } from '../support/review-ledger.js';
 import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 import { sample1Seed, type Sample1Seed } from '../support/sample1-seed.js';
@@ -688,6 +690,23 @@ describe('factual claim occurrence ledger', () => {
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     expect(store.factualReviewLedger.factualVerification.claimAllowance(session.sessionId).model).toBe(128);
     expect(sends.model).toBe(before);
+  });
+
+  it('opens a ledger conclusion again once the editor excludes the source it quotes (#1880)', async () => {
+    await setup({ claimStages: true, relations: [{ sourceRef: MUSEUM, relation: '支持', excerptRef: HELD, lineage: 'original' }] });
+    const book = await newBook('底账中的外部依据'), { reviewRunId, results: [result] } = await review(book), db = ledgerDatabase(roots);
+    try {
+      const ledgers = new ReviewLedgers(db), { ledgerId } = ledgers.open(book.bookId, reviewRunId), read = () => ledgers.read(book.bookId, ledgerId);
+      const hit = () => read().members.find((member) => member.sources.some((source) => source.findingId === result!.reviewFindingId))!;
+      const state = () => read().checks.find((check) => check.checkId === 'factual-review')!.state;
+      expect([result!.states.factualVerification, state(), hit().relies.map((source) => source.kind), hit().delivery.eligible]).toEqual(['证据支持', 'done-with-findings', ['research-evidence'], true]);
+      store.recordVerificationReviewDecision({ bookId: book.bookId, resultId: result!.resultId, resultVersion: result!.version,
+        disposition: 'request-evidence', ownWords: null, reason: null, excludedSourceRefs: [MUSEUM] });
+      expect(hit().recheck).toMatchObject([{ cause: 'source-withdrawn', detail: expect.stringContaining('编辑已在本书排除外部来源') as string, recovery: '用其他来源重新核查这条断言。' }]);
+      expect(hit().delivery.eligible).toBe(false);
+      expect(ledgers.refresh({ bookId: book.bookId, ledgerId, expectedRevision: 1 })).toMatchObject({ revision: 2, outcome: 'recorded' });
+      expect([state(), ledgers.read(book.bookId, ledgerId, 1).checks.find((check) => check.checkId === 'factual-review')!.state]).toEqual(['needs-verification', 'done-with-findings']);
+    } finally { db.close(); }
   });
 
   it('preserves claim reservations and source exclusion history through selected-Book merge', async () => {

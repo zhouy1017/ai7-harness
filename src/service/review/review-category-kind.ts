@@ -48,6 +48,7 @@ import type { LocalToolsRule } from '../provider/local-tools.js';
 import { ruleNamedToolSchemas } from '../provider/platform-tools.js';
 import { mapTaskMaterialBase } from '../task-material-references.js';
 import { withModelClarification } from '../provider/clarification-contract.js';
+import { readThroughKindDefinition } from './read-through-kind.js';
 
 /**
  * One Review Category as an analysis kind (Issue #417, plan slice S69): `editorial-review/<categoryId>`,
@@ -131,6 +132,12 @@ export function historicalReviewCategoryDefinitions(input: ReviewCategoryContrac
 }
 
 function compileReviewCategory(input: ReviewCategoryContractInput, version: 1 | 2, names: readonly string[], occurrencePrompt = version !== 1): AnalysisKindDefinition {
+  if (input.readThrough !== undefined) {
+    // Its tools are the stage's own declared ones, so a rule's tool list never changes these prompt bytes.
+    const { readThrough, ...category } = input;
+    const definition = readThroughKindDefinition(input, readThrough, compileReviewCategory(category, 2, []));
+    return Object.assign(definition, { reviewToolInput: input, reviewToolPromptDigest: definition.promptContractDigest });
+  }
   const contract = reviewCategoryContract(input, version, names, occurrencePrompt);
   const category = contract.category;
   const promptContractDigest = reviewCategoryContractDigest(contract);

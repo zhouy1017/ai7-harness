@@ -15,6 +15,9 @@ import { BASELINE_ANALYSIS_TASK_GOAL } from '../../src/shared/protocol.js';
 import { ICON_IDS } from '../../src/renderer/components/icon-sprite.js';
 import { SHELL_AGENT_WORKSPACE_ROW, SHELL_BOOK_GROUPS, SHELL_DESTINATIONS, SHELL_MORE_BOOKS_ICON, SHELL_SETTINGS } from '../../src/renderer/shell-labels.js';
 import { installMiniDom, miniDocument, MiniElement } from '../support/mini-dom.js';
+import { installPreactDom } from '../support/preact-dom.js';
+import { judgmentOf, ledgerOf, READY, runOf, workspaceOf } from '../support/review-workbench.js';
+import type { WorkbenchEditorSeat } from '../../src/renderer/manuscript-screen.js';
 import type { ManuscriptRailProjection, ManuscriptWindowProjection, RendererApi } from '../../src/shared/protocol.js';
 
 const { watchReturnArrival } = await import(new URL('../../e2e/return-arrival.mjs', import.meta.url).href) as {
@@ -1128,5 +1131,85 @@ describe('the one right-hand column (#1542)', () => {
     expect([app.pane().hidden, app.drawerRoot.hidden]).toEqual([false, true]);
     expect(setItem).not.toHaveBeenCalled();
     app.showing!.destroy();
+  });
+});
+
+describe('the review workbench beside the manuscript (#1886)', () => {
+  const ids = (bookId: string) => ({ manuscriptId: `${bookId}-manuscript`, branchId: 'branch-main', revisionId: 'rev-2', revisionLabel: 'r2', journalSequence: 4, workingDigest: 'a'.repeat(64) });
+  const commandsFor = (bookId: string, run = false) => ({
+    readReview: vi.fn(async () => workspaceOf({ bookId, manuscript: { ...ids(bookId), totalBlocks: 3 }, ...(run ? { run: runOf({ manuscript: ids(bookId) }) } : {}) })),
+    readPlan: vi.fn(async () => READY), previewStart: vi.fn(async () => ({ steps: [], scope: '全书', units: 1, reference: [], send: '合成', usage: '', adaptations: [] })),
+    start: vi.fn(), startLocalCheck: vi.fn(), continueRun: vi.fn(),
+    ...(run ? { ledger: { read: async () => ledgerOf([], { key: { ...ledgerOf([]).key, bookId, manuscriptRevisionId: 'rev-2' } }), decide: vi.fn() } } : {}),
+  });
+  beforeEach(() => installPreactDom());
+
+  it('puts one action under the toolbar, opens in the right column over the 批注栏 and gives it back without remounting the text', async () => {
+    const app = shell(), commands = commandsFor('book-one');
+    const notice = document.createElement('div'), slot = document.createElement('div');
+    slot.dataset['manuscriptPrimaryAction'] = ''; notice.append(slot);
+    app.open(windowOf('book-one'), { workbench: { commands }, reimportNotice: notice });
+    await vi.advanceTimersByTimeAsync(0);
+    const host = app.screen.querySelector('.editor-window')!.children[0]!, panel = app.screen.querySelector<HTMLElement>('[id="manuscript-workbench"]')!;
+    const lead = slot.querySelector<HTMLButtonElement>('[data-lead-action="full-review"]')!, pane = app.screen.querySelector<HTMLElement>('.manuscript-comments-pane')!;
+    expect([app.screen.querySelectorAll('[data-lead-action]').length, panel.hidden]).toEqual([1, true]);
+    app.screen.querySelector<HTMLButtonElement>('[data-edge-entry="comments"]')!.click();
+    expect([pane.hidden, app.screen.querySelector('[data-workbench-tab="comments"]')!.getAttribute('aria-selected')]).toEqual([false, 'true']);
+    lead.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([panel.hidden, pane.hidden, app.screen.querySelector('[data-workbench-surface="commission"]') !== null]).toEqual([false, true, true]);
+    app.screen.querySelector<HTMLButtonElement>('[data-workbench-close]')!.click();
+    expect([panel.hidden, pane.hidden, document.activeElement === lead]).toEqual([true, false, true]);
+    expect([children.editors.length, app.screen.querySelector('.editor-window')!.children[0] === host, children.editorSurfaces[0]!.loadWindow.mock.calls.length, commands.start.mock.calls.length]).toEqual([1, true, 0, 0]);
+    app.showing!.destroy();
+    expect(app.screen.querySelector('[data-workbench-lead]')).toBeNull();
+  });
+
+  it('never offers a whole review on a derivative document', async () => {
+    const app = shell(), commands = commandsFor('book-one');
+    app.open(windowOf('book-one'), { workbench: { commands }, productionDocument: { typeId: 'news-release', typeLabel: '新闻稿', document: { documentId: 'book-one-manuscript', title: '通稿', versions: [], deliveries: [], changedSinceVersion: false, changedSinceDelivery: false, origin: { sourceVersionId: 'source', displayName: '通稿.docx', marksNotCarried: 0, drafted: false, blank: true },
+      workflow: { profile: { id: 'p', name: '流程', version: '1', activatedAt: '2026-11-07T00:00:00.000Z' }, summary: '', next: [], phases: [], transitions: 0 } } as never } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect([app.screen.querySelector('[data-workbench-lead]'), app.screen.querySelector('[data-workbench-tab="tasks"]'), commands.readReview.mock.calls.length]).toEqual([null, null, 0]);
+    app.showing!.destroy();
+  });
+
+  it('keeps the editor on the manuscript while a part cannot write its words, and holds the text during a part’s own write', async () => {
+    const app = shell(); let writes = false, seat: WorkbenchEditorSeat | undefined, lightScope: unknown;
+    const part = { flush: vi.fn(async () => writes), place: () => ({ view: 'proof' as const, audience: 'editorial' as const }), destroy: vi.fn() }, mountDelivery = vi.fn(() => part);
+    const light = { panel: document.createElement('section'), preview: vi.fn(async () => undefined), invalidate: vi.fn(), dispose: vi.fn() };
+    app.open(windowOf('book-one'), { workbench: { commands: commandsFor('book-one', true), mountDelivery, mountLightEdit: (scope, editor) => { seat = editor; lightScope = scope; return light; } } });
+    await vi.advanceTimersByTimeAsync(0);
+    app.screen.querySelector<HTMLButtonElement>('[data-lead-action="prepare-delivery"]')!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await app.showing!.settle()).toBe(false);
+    expect([part.destroy.mock.calls.length, app.persistenceStatus.textContent]).toEqual([0, '还有没保存的整理内容，请先处理。']);
+    writes = true;
+    expect(await app.showing!.settle()).toBe(true);
+    expect(mountDelivery).toHaveBeenCalledExactlyOnceWith(expect.anything(), { bookId: 'book-one', revisionId: 'rev-2', runId: 'run-1' }, undefined);
+
+    app.screen.querySelector<HTMLButtonElement>('[data-workbench-tab="comments"]')!.click();
+    app.showing!.destroy();
+    app.open(windowOf('book-one'), { workbench: { commands: { ...commandsFor('book-one', true), ledger: { read: async () => ledgerOf([judgmentOf('j1')], { key: { ...ledgerOf([]).key, bookId: 'book-one', manuscriptRevisionId: 'rev-2' } }), decide: vi.fn() } }, mountDelivery, mountLightEdit: (scope, editor) => { seat = editor; lightScope = scope; return light; } } });
+    await vi.advanceTimersByTimeAsync(0);
+    app.screen.querySelector<HTMLButtonElement>('[data-lead-action="prepare-delivery"]')!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect((mountDelivery.mock.calls as unknown[][])[1]![2]).toEqual({ view: 'proof', audience: 'editorial' });
+    app.screen.querySelector<HTMLButtonElement>('[data-workbench-tab="comments"]')!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    app.screen.querySelector<HTMLButtonElement>('[data-light-edit-open]')!.click();
+    expect([light.preview.mock.calls.length, lightScope]).toEqual([1, { bookId: 'book-one', manuscriptId: 'book-one-manuscript', branchId: 'branch-main', reviewRunId: 'run-1', revisionId: 'rev-2' }]);
+
+    const editor = children.editorSurfaces.at(-1)!, locks = (editor as unknown as { setOperationLocked: ReturnType<typeof vi.fn> }).setOperationLocked;
+    locks.mockClear();
+    expect(await seat!.locked(async () => { expect(seat!.ready()).toBe(false); return 'written'; })).toBe('written');
+    await expect(seat!.locked(async () => { throw new Error('refused'); })).rejects.toThrow('refused');
+    expect([locks.mock.calls.at(-1), seat!.ready()]).toEqual([[false], true]);
+    (editor as unknown as { isComposing: () => boolean }).isComposing = () => true;
+    const write = vi.fn();
+    await expect(seat!.locked(write)).rejects.toThrow('没写完');
+    expect(write).not.toHaveBeenCalled();
+    app.showing!.destroy();
+    expect([part.destroy.mock.calls.length, light.dispose.mock.calls.length]).toEqual([2, 1]);
   });
 });

@@ -6,6 +6,7 @@ import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { DIGEST_PATTERN, canonicalJson, isRecord, parseCanonicalJson } from './analysis/canonical.js';
 import { LIBRARY_OBJECT_DIRECTORY } from './library-materials.js';
 import { HARNESS_SESSION_LOG_DIRECTORY, harnessSessionLogBytes, harnessSessionLogPath, readHarnessSessionLog } from './harness/session-log.js';
+import { importBookContentChoices } from './editorial-content/state.js';
 import { importBookLearningControls } from './learning/ledger.js';
 
 /**
@@ -263,6 +264,15 @@ export const MERGE_TABLE_POLICY: Readonly<Record<string, MergeTablePolicy>> = {
   book_dimension_sets: 'owned',
   book_dimensions: 'owned',
   book_people_versions: 'owned',
+  book_brief_versions: 'owned',
+  // 统一审阅底账 and the delivery drafts made from it (#1880, #1881) travel with the review they name.
+  review_ledgers: 'owned',
+  review_ledger_revisions: 'owned',
+  review_ledger_entries: 'owned',
+  delivery_draft_versions: 'owned',
+  author_outline_exports: 'owned',
+  author_outline_receipts: 'owned',
+  author_outline_deliveries: 'owned',
   // Its enablement of the 编辑工作区方案 and the 权限侧车 revisions it pinned, which its prepared Tasks name (Issue #434 review).
   native_artifact_book_enablements: 'owned',
   editorial_workspace_profile_book_pins: 'owned',
@@ -306,6 +316,8 @@ export const MERGE_TABLE_POLICY: Readonly<Record<string, MergeTablePolicy>> = {
   manuscript_replacement_previews: 'transient',
   manuscript_replacement_matches: 'transient',
   // The house's own records.
+  // Mixed ownership (#1882): the house's choices about the built-in content stay here; mergeListedBooks appends the selected Books' own.
+  editorial_content_events: 'house',
   model_service_connections: 'house',
   model_role_choices: 'house', // R5-F1a: choices are this house's settings, never a merged Book's
   search_backend_connections: 'house',
@@ -1174,6 +1186,7 @@ function mergeListedBooks(
     }
     const selectedBook = db.prepare('SELECT 1 FROM temp.merge_books WHERE book_id = ?');
     rows += importBookLearningControls(db, (bookId) => selectedBook.get(bookId) !== undefined);
+    rows += importBookContentChoices(db, (bookId) => selectedBook.get(bookId) !== undefined);
     // The search index over the working text the Book brought, each row under its block's rowid here (Issue #1654).
     db.prepare(
       `INSERT INTO main.working_block_search (rowid, branch_id, block_id, text)

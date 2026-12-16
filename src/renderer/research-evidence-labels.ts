@@ -100,9 +100,15 @@ export function findingSourceLine(record: ResearchEvidenceProjection, staleAfter
     .filter((part): part is string => part !== null).join(' · ');
 }
 
+/** The retained row of one finding: by the result identity both name, or by its place and words where an older projection has none. */
+export function researchFindingOf(projection: Pick<ResearchEvidenceBookProjection, 'findings'>, finding: { blockId: string; quote: string; sourceFindingId?: string }): ResearchEvidenceFindingProjection | undefined {
+  return projection.findings.find((entry) => entry.findingId === finding.sourceFindingId)
+    ?? projection.findings.find((entry) => entry.blockId === finding.blockId && entry.quote === finding.quote);
+}
+
 /** The research reading of one finding: a line per retained source, or why there is none. `null` outside research Runs. */
-export function findingResearchLines(projection: ResearchEvidenceBookProjection, finding: { blockId: string; quote: string }, instant: InstantLabel): string[] | null {
-  const research: ResearchEvidenceFindingProjection | undefined = projection.findings.find((entry) => entry.blockId === finding.blockId && entry.quote === finding.quote);
+export function findingResearchLines(projection: ResearchEvidenceBookProjection, finding: { blockId: string; quote: string; sourceFindingId?: string }, instant: InstantLabel): string[] | null {
+  const research = researchFindingOf(projection, finding);
   if (research === undefined) return null;
   const records = projection.records.filter((record) => record.findingId === research.findingId && record.runRecordId === research.runRecordId);
   if (records.length === 0) return [research.label];

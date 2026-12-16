@@ -1,0 +1,281 @@
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ModelRequestGovernor } from '../../src/service/analysis/execution.js';
+import { resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
+import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
+import { decodeRequest } from '../../src/service/request-frames.js';
+import { EditorialStore } from '../../src/service/store.js';
+import { BASELINE_ANALYSIS_TASK_GOAL } from '../../src/shared/protocol.js';
+import type { LocalCheckOptions } from '../../src/shared/protocol/procedures.js';
+import { WRITING_REQUEST } from '../support/writing-task.js';
+import { capturedOrdinaryExecution } from '../support/captured-ordinary-transport.js';
+import { comprehensiveOffer, previewed } from '../support/comprehensive-review.js';
+import { seedModelEfforts } from '../support/model-effort-catalogue.js';
+import { CHAPTERS, importReadThroughBook, readThroughAnswer } from '../support/read-through-book.js';
+import { LedgerSession } from '../support/review-ledger.js';
+import { sample1Seed } from '../support/sample1-seed.js';
+import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+
+// 全面审阅 starts only as its editor last read it (#1872): the recipients of the plan on screen, and the manuscript a 确认没有章名 was
+// given for. Real store, offer, preview, launch and driver over authored books; the transport is in process.
+const LOCAL: LocalCheckOptions = { punctuation: 'chinese-prose', numerals: 'off', publication: 'unknown', numeralRules: [], numeralsConfirmed: false,
+  excludedRanges: [], doubledEllipsisBlockIds: [], tables: { characters: true, variantWords: true, houseWordList: null, bookTerms: [] } };
+const offlineSeed = sample1Seed({ title: '离线启动' });
+const PRO = ['opencode-go', 'kimi-k3'] as const;
+
+let roots: ServiceTestRoots, governor: ModelRequestGovernor, store: EditorialStore, close: () => Promise<void>;
+let capture: ReturnType<typeof capturedOrdinaryExecution>, driver: ReviewRunDriver;
+async function open(): Promise<void> {
+  const opened = store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+  const held = capture = capturedOrdinaryExecution(store, roots.codeRoot, roots.dataRoot, governor, readThroughAnswer);
+  const driving = driver = new ReviewRunDriver(store.reviewRunDriveSteps, capture.owner);
+  close = async () => { const stopped = driving.dispose(); await held.owner.dispose(); await stopped; opened.markCleanShutdown(); opened.close(); close = async () => undefined; };
+}
+/** The service's own opening: the saved connections are read again and none is saved anew, as the captured transport's setup does. */
+async function restart(): Promise<void> {
+  await close();
+  const opened = store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+  close = async () => { opened.markCleanShutdown(); opened.close(); close = async () => undefined; };
+  const binding = store.getConfiguredModelRoleBinding('foreground-pro')!, policy = resolveSourceCheckoutLaunchPolicySync(roots.codeRoot, 'ordinary-production', binding);
+  for (const ledger of [store.baselineAnalysisLedger, store.factualReviewLedger]) ledger.bindLaunch({ operationalScope: 'ordinary-production', policy, live: { ...binding, scope: 'ordinary-production', runBudgetCeiling: 'unset' } } as never);
+}
+const connect = (route: 'openai-platform') => { const saved = store.saveModelServiceConnection('合成另一连接', null, 'needs-attention', route); store.saveModelServiceConnection(saved.connectionName, saved.credentialReference, 'ready', route); };
+const search = (id: 'search-tinyfish' | 'search-brave') => { store.saveSearchBackendCredential(id, store.getSearchBackendConnections().find((entry) => entry.backendId === id)?.credentialReference ?? null, 'ready'); store.selectSearchBackend(id); };
+beforeEach(async () => {
+  roots = await createServiceTestRoots('ai7-comprehensive-start-'); governor = new ModelRequestGovernor();
+  await open();
+  store.selectMainRoleModel(...PRO);
+  seedModelEfforts(store, PRO[0], { [PRO[1]]: ['low', 'high'] });
+  connect('openai-platform'); search('search-tinyfish');
+});
+afterEach(async () => { await close(); governor.close(); await governor.whenIdle(); await roots.dispose(); });
+
+function file<Value>(work: (db: DatabaseSync) => Value): Value {
+  const db = new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'), { readOnly: true });
+  try { return work(db); } finally { db.close(); }
+}
+/** Everything a start writes. A refused one leaves each of these as it was, the manuscript's own 稿次 among them. */
+const written = () => file((db) => ['review_runs', 'task_launch_snapshots', 'analysis_task_intents', 'analysis_plan_records', 'analysis_run_records', 'review_run_authorizations', 'manuscript_revisions', 'procedure_run_choices', 'review_ledgers']
+  .map((table) => Number(db.prepare(`SELECT count(*) n FROM ${table}`).get()!.n)));
+const code = (work: () => unknown): string => { try { work(); } catch (error) { return String((error as { code?: string }).code); } return 'started'; };
+const plan = async (bookId: string, more: object = {}) => previewed(store, capture.policy, bookId, await comprehensiveOffer(store, bookId, LOCAL), more);
+const start = (input: Awaited<ReturnType<typeof plan>>) => store.launchReviewRun(input, capture.policy);
+
+describe('the recipients of the plan the editor read', () => {
+  it.each([
+    ['the default model', () => store.selectMainRoleModel(PRO[0], 'deepseek-v4.1-flash'), () => store.selectMainRoleModel(...PRO)],
+    ['the connection', () => store.selectMainRoleModel('openai-platform', 'gpt-5.6-luna'), () => store.selectMainRoleModel(...PRO)],
+    ['思考强度', () => store.selectMainRoleModel(...PRO, 'high'), null],
+    ['the key behind the same connection', () => { const { connectionName, credentialReference } = store.getModelServiceRouteConnection(PRO[0])!; store.saveModelServiceConnection(connectionName, credentialReference, 'ready', PRO[0]); }, null],
+    ['the service that looks things up', () => search('search-brave'), null],
+  ] as const)('refuses a start once %s has changed, records and sends nothing, and starts after the plan is read again', async (_name, change, back) => {
+    const { bookId } = await importReadThroughBook(store, roots.inputRoot), seen = await plan(bookId), before = written();
+    change();
+    expect([code(() => start(seen)), code(() => start({ ...seen, clientCommandId: randomUUID() }))]).toEqual(['REVIEW_PREVIEW_CHANGED', 'REVIEW_PREVIEW_CHANGED']);
+    expect([written(), capture.requests]).toEqual([before, []]);
+    const again = await plan(bookId);
+    expect(again.previewed).not.toBe(seen.previewed);
+    // The receipt names the recipients, so it holds again exactly when they are what was read.
+    if (back !== null) { back(); expect((await plan(bookId)).previewed).toBe(seen.previewed); change(); }
+    expect(start(again).projection.run!.state).not.toBe('failed');
+  });
+
+  it('keeps an explicit choice through a changed default, and refuses a choice that is gone by its own name', async () => {
+    const { bookId } = await importReadThroughBook(store, roots.inputRoot), explicit = { modelConnectionId: store.getModelServiceRouteConnection(PRO[0])!.connectionId, modelId: PRO[1], reasoningEffort: 'off' };
+    const seen = await plan(bookId, { executionConfig: explicit }), before = written();
+    store.selectMainRoleModel('openai-platform', 'gpt-5.6-luna');
+    const { credentialReference } = store.getModelServiceRouteConnection(PRO[0])!;
+    store.setModelServiceCredentialState(credentialReference, 'needs-attention');
+    expect([code(() => start(seen)), written(), capture.requests]).toEqual(['MODEL_CONNECTION_NEEDS_ATTENTION', before, []]);
+    // Ready again under another key is another recipient; the editor reads the plan once more.
+    store.setModelServiceCredentialState(credentialReference, 'ready');
+    expect([code(() => start(seen)), written()]).toEqual(['REVIEW_PREVIEW_CHANGED', before]);
+    const { reviewRunId } = start(await plan(bookId, { executionConfig: explicit })).projection.run!;
+    await driver.drive(reviewRunId);
+    expect([...new Set(capture.wireRequests.map((request) => request.model))]).toEqual([PRO[1]]);
+  });
+
+  it('falls back to no other model for a remembered choice the editor read as something else', async () => {
+    const { bookId } = await importReadThroughBook(store, roots.inputRoot), remembered = { modelConnectionId: store.getModelServiceRouteConnection('openai-platform')!.connectionId, modelId: 'gpt-5.6-luna' };
+    const seen = await plan(bookId, { executionConfig: remembered, rememberedChoice: true }), before = written();
+    store.setModelServiceCredentialState(store.getModelServiceRouteConnection('openai-platform')!.credentialReference, 'needs-attention');
+    expect([code(() => start(seen)), written(), capture.requests]).toEqual(['MODEL_CONNECTION_NEEDS_ATTENTION', before, []]);
+  });
+
+  it('never starts 全面审阅 from an older request that names no plan, and leaves a single check and the local one as they were', async () => {
+    const { bookId } = await importReadThroughBook(store, roots.inputRoot), { previewed: _seen, ...older } = await plan(bookId), before = written();
+    const { localCheck: _local, ...bare } = older;
+    for (const input of [older, { ...older, clientCommandId: randomUUID(), categoryIds: ['plot-consistency'] }, { ...bare, clientCommandId: randomUUID(), categoryIds: older.categoryIds.slice(1) }]) {
+      expect(code(() => start(input as never))).toBe('REVIEW_PREVIEW_REQUIRED');
+    }
+    expect(code(() => store.createReviewRunPreparationWork(bookId, older.categoryIds, older.scope, capture.policy, null, [], null, null, null, LOCAL, undefined, older.procedureDefinition))).toBe('REVIEW_PREVIEW_REQUIRED');
+    expect([written(), capture.requests]).toEqual([before, []]);
+    const local = { bookId, clientCommandId: randomUUID(), categoryIds: ['local-text-check'], scope: older.scope, localCheck: LOCAL };
+    await driver.drive(start(local as never).projection.run!.reviewRunId);
+    const single = { bookId, clientCommandId: randomUUID(), categoryIds: ['read-through'], scope: older.scope };
+    const receipt = store.previewTaskLaunch({ bookId, launch: { operation: 'launchReviewRun', input: single } }, capture.policy).startReceipt!;
+    store.selectMainRoleModel('openai-platform', 'gpt-5.6-luna');
+    // A single check that does name its plan is held to it too.
+    expect(code(() => start({ ...single, previewed: receipt }))).toBe('REVIEW_PREVIEW_CHANGED');
+    expect(code(() => start(single))).toBe('started');
+    expect(capture.requests).toEqual([]);
+  });
+
+  it('answers a repeated command with the review it started, whatever was chosen since and after a restart', async () => {
+    const { bookId } = await importReadThroughBook(store, roots.inputRoot), seen = await plan(bookId), first = start(seen), after = written();
+    store.selectMainRoleModel('openai-platform', 'gpt-5.6-luna');
+    expect(start(seen)).toMatchObject({ repeated: true, projection: { run: { reviewRunId: first.projection.run!.reviewRunId } } });
+    expect(code(() => start({ ...seen, previewed: '0'.repeat(64) }))).toBe('TASK_LAUNCH_COMMAND_CHANGED');
+    await restart();
+    expect(start(seen)).toMatchObject({ repeated: true, projection: { run: { reviewRunId: first.projection.run!.reviewRunId } } });
+    expect(written()).toEqual(after);
+  });
+
+  it('holds a plan read before a restart to the same recipients after it, and writes no credential into the receipt’s record', async () => {
+    const { bookId } = await importReadThroughBook(store, roots.inputRoot), seen = await plan(bookId);
+    await restart();
+    expect(start(seen).repeated).toBe(false);
+    const snapshot = file((db) => String(db.prepare('SELECT canonical_json FROM task_launch_snapshots').get()!.canonical_json));
+    expect([snapshot.includes('synthetic-placeholder'), snapshot.includes(seen.previewed!)]).toEqual([false, false]);
+  });
+});
+
+describe('a start whose plan has not changed', () => {
+  const WHOLE = { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null } as const;
+  type Single = { categoryIds: string[]; scope: typeof WHOLE; localCheck?: LocalCheckOptions; executionConfig?: object; rememberedChoice?: boolean };
+  const read = (bookId: string, input: object) => store.previewTaskLaunch({ bookId, launch: { operation: 'launchReviewRun', input: { ...input, clientCommandId: randomUUID() } as never } }, capture.policy).startReceipt!;
+  const runOf = (bookId: string, reviewRunId: string) => store.inspectReviewWorkspace(bookId, reviewRunId).run!;
+
+  it.each([
+    ['as it stands', {}],
+    ['with the model choice a sheet sends beside it', { executionConfig: { modelId: PRO[1], reasoningEffort: 'off' }, rememberedChoice: true }],
+  ])('starts the local check under its own plan and settles it without a request, %s', async (_name, beside) => {
+    const { bookId, manuscriptId, branchId } = await importReadThroughBook(store, roots.inputRoot), local: Single = { categoryIds: ['local-text-check'], scope: WHOLE, localCheck: LOCAL, ...beside };
+    const previewed = read(bookId, local), before = written();
+    expect([code(() => start({ ...local, bookId, clientCommandId: randomUUID(), previewed: '0'.repeat(64) })), written()]).toEqual(['REVIEW_PREVIEW_CHANGED', before]);
+    // It goes to nobody, so nothing about a model or an unsaved word makes its plan another.
+    store.selectMainRoleModel('openai-platform', 'gpt-5.6-luna');
+    const window = store.getManuscriptWindow(manuscriptId, branchId, null), block = window.blocks[1]!;
+    store.flushJournalEdit({ clientEditId: randomUUID(), manuscriptId, branchId, baseRevisionId: window.revisionId, blockId: block.blockId, windowStartBlockId: window.blocks[0]!.blockId, baseBlockDigest: block.digest,
+      expectedJournalSequence: window.journalSequence, fromGrapheme: 0, toGrapheme: 0, insertText: '又' });
+    expect(read(bookId, local)).toBe(previewed);
+    const { reviewRunId } = start({ ...local, bookId, clientCommandId: randomUUID(), previewed }).projection.run!;
+    await driver.drive(reviewRunId);
+    expect([runOf(bookId, reviewRunId).state, runOf(bookId, reviewRunId).categories.map((category) => [category.categoryId, category.state]), capture.requests]).toEqual(['settled', [['local-text-check', 'settled']], []]);
+    // Started again from the task it left, as 重新开始 does.
+    const relaunch = store.inspectTaskPlan({ bookId, kind: 'review-run', ref: reviewRunId }).relaunch!;
+    if (relaunch.operation !== 'launchReviewRun') throw new Error(relaunch.operation);
+    const { bookId: _book, ...again } = relaunch.input, next = start({ ...again, bookId, clientCommandId: randomUUID(), previewed: read(bookId, again) } as never).projection.run!;
+    await driver.drive(next.reviewRunId);
+    expect([runOf(bookId, next.reviewRunId).state, capture.requests]).toEqual(['settled', []]);
+  });
+
+  it.each([[['read-through']], [['typos-and-usage', 'plot-consistency']], [['factual-review']]])('starts %j under the plan just read, also over words not saved as a 稿次 yet', async (categoryIds) => {
+    const { bookId, manuscriptId, branchId } = await importReadThroughBook(store, roots.inputRoot), single: Single = { categoryIds, scope: WHOLE };
+    const window = store.getManuscriptWindow(manuscriptId, branchId, null), block = window.blocks[1]!;
+    store.flushJournalEdit({ clientEditId: randomUUID(), manuscriptId, branchId, baseRevisionId: window.revisionId, blockId: block.blockId, windowStartBlockId: window.blocks[0]!.blockId, baseBlockDigest: block.digest,
+      expectedJournalSequence: window.journalSequence, fromGrapheme: 0, toGrapheme: 0, insertText: '又' });
+    const previewed = read(bookId, single);
+    for (const startWhen of ['when-online', 'now'] as const) expect(read(bookId, { ...single, startWhen })).toBe(previewed);
+    expect(code(() => start({ ...single, bookId, clientCommandId: randomUUID(), previewed } as never))).toBe('started');
+  });
+});
+
+it('holds in the offline fixture launch too: the local check, one check and its later round each start under the plan just read', async () => {
+  const apart = await createServiceTestRoots('ai7-offline-start-');
+  (await offlineSeed()).place(apart.dataRoot);
+  const { book } = await offlineSeed(), session = await LedgerSession.open(apart, 'sample1-review-cross-chapter-authored');
+  try {
+    const go = async (input: object): Promise<string> => {
+      const request = { ...input, clientCommandId: randomUUID() } as never;
+      const { startReceipt } = session.store.previewTaskLaunch({ bookId: book.bookId, launch: { operation: 'launchReviewRun', input: request } }, session.policy);
+      const { reviewRunId } = session.store.launchReviewRun({ ...(request as object), bookId: book.bookId, previewed: startReceipt } as never, session.policy).projection.run!;
+      await session.driver.drive(reviewRunId);
+      return session.store.inspectReviewWorkspace(book.bookId, reviewRunId).run!.state;
+    };
+    const scope = (kind: 'whole' | 'changed') => ({ kind, fromChapterBlockId: null, toChapterBlockId: null });
+    expect(await go({ categoryIds: ['local-text-check'], scope: scope('whole'), localCheck: LOCAL })).toBe('settled');
+    expect(await go({ categoryIds: ['typos-and-usage'], scope: scope('whole') })).not.toBe('waiting');
+    session.append(book, 10, '（改）');
+    expect(await go({ categoryIds: ['typos-and-usage'], scope: scope('changed') })).not.toBe('waiting');
+  } finally { await session.close(); await apart.dispose(); }
+});
+
+describe('a book without chapter titles', () => {
+  const PLAIN = [{ title: '', paragraphs: CHAPTERS.flatMap((chapter) => chapter.paragraphs) }];
+  async function plain(title = '合成不分章') {
+    const { writeSyntheticDocx } = await import('../support/synthetic-docx.js'), { importRehearsalDocx } = await import('../support/upgrade-rehearsal.js');
+    const path = join(roots.inputRoot, `${title}.docx`);
+    await writeSyntheticDocx(path, { paragraphs: PLAIN[0]!.paragraphs.map((text) => ({ text })) });
+    return importRehearsalDocx(store, path, title);
+  }
+  const ask = (bookId: string, confirmedWithoutChapters: string | null) => store.wholeReview('offerComprehensiveReview', { bookId, localCheck: LOCAL, confirmedWithoutChapters }, false);
+  function edit({ manuscriptId, branchId }: { manuscriptId: string; branchId: string }, insertText = '又'): void {
+    const window = store.getManuscriptWindow(manuscriptId, branchId, null), block = window.blocks[0]!;
+    store.flushJournalEdit({ clientEditId: randomUUID(), manuscriptId, branchId, baseRevisionId: window.revisionId, blockId: block.blockId, windowStartBlockId: block.blockId, baseBlockDigest: block.digest,
+      expectedJournalSequence: window.journalSequence, fromGrapheme: 0, toGrapheme: 0, insertText });
+  }
+
+  it('is planned and started only as its editor confirmed that exact text, and asks again after an edit', async () => {
+    const book = await plain(), { bookId } = book, asked = await ask(bookId, null);
+    if (asked.state !== 'needs-confirmation') throw new Error(asked.state);
+    const seen = await plan(bookId), { confirmedWithoutChapters, ...unconfirmed } = seen, before = written();
+    expect(confirmedWithoutChapters).toBe(asked.manuscript);
+    const read = (input: object) => code(() => { const { bookId: _book, previewed: _seen, ...rest } = input as typeof seen; store.previewTaskLaunch({ bookId, launch: { operation: 'launchReviewRun', input: rest } }, capture.policy); });
+    for (const input of [unconfirmed, { ...seen, confirmedWithoutChapters: 'f'.repeat(64) }]) expect([read(input), code(() => start({ ...input, clientCommandId: randomUUID() }))]).toEqual(['COMPREHENSIVE_REVIEW_UNCONFIRMED', 'COMPREHENSIVE_REVIEW_UNCONFIRMED']);
+    edit(book);
+    expect([read(seen), code(() => start(seen)), (await ask(bookId, confirmedWithoutChapters!)).state]).toEqual(['COMPREHENSIVE_REVIEW_UNCONFIRMED', 'COMPREHENSIVE_REVIEW_UNCONFIRMED', 'needs-confirmation']);
+    expect([written(), capture.requests]).toEqual([before, []]);
+    const again = await plan(bookId);
+    expect(again.confirmedWithoutChapters).not.toBe(confirmedWithoutChapters);
+    expect(start(again).projection.run!.categories).toHaveLength(6);
+  });
+
+  it('lends its confirmation to no other book and to no chapter that is missing', async () => {
+    const first = await plain(), second = await plain('合成另一部不分章'), broken = await importReadThroughBook(store, roots.inputRoot, '合成缺章', CHAPTERS.filter((_, at) => at !== 2));
+    const seen = await plan(first.bookId), before = written();
+    expect(code(() => start({ ...seen, bookId: second.bookId }))).toBe('COMPREHENSIVE_REVIEW_UNCONFIRMED');
+    const blocked = await ask(broken.bookId, null);
+    expect(blocked).toMatchObject({ state: 'blocked', manuscript: expect.stringMatching(/^[0-9a-f]{64}$/u) as string });
+    const confirmed = blocked.state === 'ready' ? '' : blocked.manuscript!;
+    expect((await ask(broken.bookId, confirmed)).state).toBe('blocked');
+    expect(code(() => start({ ...seen, bookId: broken.bookId, confirmedWithoutChapters: confirmed }))).toBe('COMPREHENSIVE_REVIEW_BLOCKED');
+    expect([written(), capture.requests]).toEqual([before, []]);
+  });
+
+  it('is offered again with the confirmation it was started under while the text is the same, and without it once the text moved', async () => {
+    const book = await plain(), { bookId } = book, { reviewRunId } = start(await plan(bookId)).projection.run!;
+    await driver.drive(reviewRunId);
+    const again = () => { const relaunch = store.inspectTaskPlan({ bookId, kind: 'review-run', ref: reviewRunId }).relaunch!; if (relaunch.operation !== 'launchReviewRun') throw new Error(relaunch.operation); return relaunch; };
+    const { bookId: _book, ...input } = again().input;
+    expect(input.confirmedWithoutChapters).toMatch(/^[0-9a-f]{64}$/u);
+    const preview = store.previewTaskLaunch({ bookId, launch: { operation: 'launchReviewRun', input: { ...input, clientCommandId: randomUUID() } } }, capture.policy);
+    expect(code(() => start({ ...input, bookId, clientCommandId: randomUUID() } as never))).toBe('REVIEW_PREVIEW_REQUIRED');
+    edit(book);
+    expect(again().input.confirmedWithoutChapters).toBeUndefined();
+    expect(code(() => start({ ...input, bookId, clientCommandId: randomUUID(), previewed: preview.startReceipt! } as never))).toBe('COMPREHENSIVE_REVIEW_UNCONFIRMED');
+  });
+});
+
+it('takes a receipt and a confirmation as exact digests on a review’s start, and on nothing prepared the older way', () => {
+  const uuid = randomUUID(), base = { bookId: uuid, clientCommandId: randomUUID(), categoryIds: ['read-through'], scope: { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null } };
+  const frame = (op: string, input: object) => () => decodeRequest(Buffer.from(JSON.stringify({ id: randomUUID(), op, input })));
+  const digest = 'b'.repeat(64);
+  expect(frame('launchReviewRun', { ...base, previewed: digest, confirmedWithoutChapters: digest })).not.toThrow();
+  for (const bad of [{ previewed: null }, { previewed: digest.slice(1) }, { previewed: digest.toUpperCase() }, { confirmedWithoutChapters: true }, { confirmedWithoutChapters: null }]) expect(frame('launchReviewRun', { ...base, ...bad })).toThrow();
+  // The six ledger tasks name the plan they were read for the same way; what is prepared the older way names none.
+  for (const [op, input] of [['launchBaselineAnalysis', { goal: BASELINE_ANALYSIS_TASK_GOAL, update: null }], ['launchCustomAnalysis', { dimensionId: randomUUID(), update: null }], ['launchWritingTask', WRITING_REQUEST],
+    ['launchInitialEvaluation', {}], ['launchReadersReport', { template: 'author' }], ['launchEvaluationRewrite', { recordId: randomUUID() }]] as const) {
+    const task = { bookId: uuid, clientCommandId: randomUUID(), ...input };
+    expect(frame(op, task), op).not.toThrow();
+    expect(frame(op, { ...task, previewed: digest }), op).not.toThrow();
+    for (const bad of [null, true, digest.slice(1), digest.toUpperCase()]) expect(frame(op, { ...task, previewed: bad }), op).toThrow();
+    const { clientCommandId: _id, ...prepared } = task;
+    expect(frame(op.replace('launch', 'prepare'), { ...prepared, ...(op === 'launchBaselineAnalysis' ? { reconfirm: false } : {}), previewed: digest }), op).toThrow();
+  }
+  const { clientCommandId: _command, ...prepare } = base;
+  expect(frame('prepareReviewRun', prepare)).not.toThrow();
+  expect(frame('prepareReviewRun', { ...prepare, confirmedWithoutChapters: digest })).toThrow();
+});

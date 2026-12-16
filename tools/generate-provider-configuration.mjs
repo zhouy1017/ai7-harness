@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, posix, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { validatePolicyDocument } from './validate-policies.mjs';
 
 /**
@@ -20,7 +21,8 @@ import { validatePolicyDocument } from './validate-policies.mjs';
  *   node tools/generate-provider-configuration.mjs                        write the four files
  *   node tools/generate-provider-configuration.mjs --check                exit 1 naming every file that is not current
  *   node tools/generate-provider-configuration.mjs --ledger <cache root>  developer host only: compare the recorded
- *                                                                         evidence with the Provider Test Ledger
+ *                                                                         evidence with the Provider Test Ledger;
+ *                                                                         repeat `--ledger` for each further ledger
  *
  * Generation is deterministic: the same documents give the same bytes, with no clock reading and no
  * hash of the output. A document is a claim about the request shape (ADR 0073 §3): nothing generated
@@ -783,18 +785,45 @@ function continuousIntegrationPresent(env) {
   return env.CI !== undefined || env.GITHUB_ACTIONS !== undefined || env.AI7_E2E_JOURNEY !== undefined;
 }
 
+const isTransmission = (line) => (line.kind === undefined || line.kind === 'model-call') && line.outcome === 'transmitted' && line.stale !== true;
+
+/**
+ * The effective transmissions of several ledgers as one list (Issue #1033). Every ledger numbers its own items and
+ * invalidates its own captures, so each is read alone first: a failed call or an invalidation in one says nothing about a
+ * call of the same id in another. A line two ledgers hold word for word is one send; two different sends under one id
+ * cannot share one record and are refused.
+ */
+function effectiveTransmissions(ledgers, captureRetired) {
+  const merged = new Map();
+  const conflicts = new Set();
+  for (const lines of ledgers) {
+    const own = new Map();
+    for (const line of lines) {
+      if (isTransmission(line) && !captureRetired(lines, line.itemId)) own.set(line.itemId, [...(own.get(line.itemId) ?? []), line]);
+    }
+    for (const [itemId, sends] of own) {
+      const held = merged.get(itemId);
+      if (held === undefined) merged.set(itemId, sends);
+      else if (!isDeepStrictEqual(held, sends)) conflicts.add(itemId);
+    }
+  }
+  refuse(conflicts.size === 0, `PROVIDER_CONFIGURATION/ledger-conflict: ${[...conflicts].join(', ')} (two ledgers transmitted different calls under one item id)`);
+  return [...merged.values()].flat();
+}
+
 /**
  * Compare the recorded live test items with the Provider Test Ledger's lines, on a developer host only: the record
- * names exactly the ledger's transmitted, non-stale model-call lines, each under the model and on the UTC day the
- * ledger recorded. Returns every difference as one sentence; an empty list is agreement. Reads no response, no cache
- * entry and no clock, and refuses to run where CI is present, because CI has no ledger and must never need one.
+ * names exactly the ledger's transmitted, non-stale model-call lines, each under the model, on the route where the line
+ * carries one, and on the UTC day the ledger recorded. Returns every difference as one sentence; an empty list is
+ * agreement. Reads no response, no cache entry and no clock, and refuses to run where CI is present, because CI has no
+ * ledger and must never need one.
  */
 export function compareRecordedEvidenceWithLedger(recordedEvidence, lines, env = process.env) {
   refuse(!continuousIntegrationPresent(env), 'PROVIDER_CONFIGURATION/ledger-on-ci (the Provider Test Ledger is compared on a developer host only)');
   const recorded = resolveRecordedEvidence(recordedEvidence);
   const transmitted = new Map();
   for (const line of lines) {
-    if ((line.kind !== undefined && line.kind !== 'model-call') || line.outcome !== 'transmitted' || line.stale === true) continue;
+    if (!isTransmission(line)) continue;
     const held = transmitted.get(line.itemId) ?? [];
     held.push(line);
     transmitted.set(line.itemId, held);
@@ -808,6 +837,7 @@ export function compareRecordedEvidenceWithLedger(recordedEvidence, lines, env =
     }
     for (const line of held) {
       if (line.model !== item.model) differences.push(`${itemId} is recorded for ${item.model} but the ledger transmitted it to ${line.model}`);
+      if (line.route !== undefined && line.route !== item.route) differences.push(`${itemId} is recorded on ${item.route} but the ledger transmitted it on ${line.route}`);
       const recordedAt = new Date(typeof line.recordedAt === 'string' ? line.recordedAt : NaN);
       const day = Number.isNaN(recordedAt.getTime()) ? 'no day' : recordedAt.toISOString().slice(0, 10);
       if (day !== item.observedOn) differences.push(`${itemId} is recorded as observed on ${item.observedOn} but the ledger recorded it on ${day}`);
@@ -1236,7 +1266,7 @@ function renderSupport({ providers, recordedEvidence, searchBackends = [] }) {
   lines.push('');
   if (searchBackends.length > 0) lines.push(...renderSearchBackendSupport(searchBackends));
   lines.push('## Recorded evidence', '');
-  lines.push(`The evidence no page can supply — the live test items the ADR 0067 Provider Test Ledger holds and the production route's frozen request baseline — is recorded row by row in [\`config/providers/${RECORDED_EVIDENCE_DIRECTORY}/${RECORDED_EVIDENCE_FILE}\`](../../config/providers/${RECORDED_EVIDENCE_DIRECTORY}/${RECORDED_EVIDENCE_FILE}), validated by [\`${RECORDED_EVIDENCE_SCHEMA_FILE}\`](../../config/providers/${RECORDED_EVIDENCE_DIRECTORY}/${RECORDED_EVIDENCE_SCHEMA_FILE}) (its own subdirectory, because the record is not a provider document and everything that reads \`config/providers/*.json\` reads one). A document cites an item or a baseline only from the row it was observed on: a route for its route-wide facts only when every item was sent on that route, a model only when every item was sent to that model on that route. The ledger itself lives outside every checkout and CI has none, so the record is its reviewed mirror: the pull request that records a new live item adds it here and runs \`node tools/generate-provider-configuration.mjs --ledger <cache root>\` on the developer host, which compares the record with the ledger's transmitted, non-stale model-call lines by item, model and UTC day and prints every difference. CI never runs it. A ledger line is never withdrawn, but a model row can leave the documents: its items then stay in the record marked \`withdrawn\` with the Issue that took the row out, are listed below as a row no longer declared, and keep \`--ledger\` comparing every transmitted line; an undeclared row without the marker is refused.`);
+  lines.push(`The evidence no page can supply — the live test items the ADR 0067 Provider Test Ledger holds and the production route's frozen request baseline — is recorded row by row in [\`config/providers/${RECORDED_EVIDENCE_DIRECTORY}/${RECORDED_EVIDENCE_FILE}\`](../../config/providers/${RECORDED_EVIDENCE_DIRECTORY}/${RECORDED_EVIDENCE_FILE}), validated by [\`${RECORDED_EVIDENCE_SCHEMA_FILE}\`](../../config/providers/${RECORDED_EVIDENCE_DIRECTORY}/${RECORDED_EVIDENCE_SCHEMA_FILE}) (its own subdirectory, because the record is not a provider document and everything that reads \`config/providers/*.json\` reads one). A document cites an item or a baseline only from the row it was observed on: a route for its route-wide facts only when every item was sent on that route, a model only when every item was sent to that model on that route. The ledger itself lives outside every checkout and CI has none, so the record is its reviewed mirror: the pull request that records a new live item adds it here and runs \`node tools/generate-provider-configuration.mjs --ledger <cache root>\` on the developer host, which compares the record with the ledger's transmitted, non-stale model-call lines by item, model, UTC day and, where the line carries one, route, and prints every difference. Items held by several ledgers are compared in one run by repeating \`--ledger <cache root>\`: each ledger is read with its own invalidations first, and two different sends under one item id are refused. CI never runs it. A ledger line is never withdrawn, but a model row can leave the documents: its items then stay in the record marked \`withdrawn\` with the Issue that took the row out, are listed below as a row no longer declared, and keep \`--ledger\` comparing every transmitted line; an undeclared row without the marker is refused.`);
   lines.push('');
   lines.push('| Item | Route | Model | Observed | Stated on |', '| --- | --- | --- | --- | --- |');
   for (const item of recordedEvidence.liveTestItems) {
@@ -1297,13 +1327,15 @@ export function isLedgerRoot(cacheRoot, platform = process.platform) {
 
 /**
  * `--ledger <cache root>`: read the Provider Test Ledger through the ADR 0067 fixture tooling's own reader and compare
- * it with the record. A developer-host step for the pull request that records a live item; never a `check` rung.
+ * it with the record; several roots are merged first. A developer-host step for the pull request that records a live
+ * item; never a `check` rung.
  */
-async function compareWithLedgerAt(cacheRoot) {
-  refuse(isLedgerRoot(cacheRoot), 'PROVIDER_CONFIGURATION/ledger-root (--ledger names the cache root as an absolute path, drive letter included on Windows)');
-  const { readLedgerLines } = await import('./generate-model-fixture.mjs');
+async function compareWithLedgersAt(cacheRoots) {
+  refuse(cacheRoots.every((cacheRoot) => isLedgerRoot(cacheRoot)), 'PROVIDER_CONFIGURATION/ledger-root (--ledger names the cache root as an absolute path, drive letter included on Windows)');
+  const { captureRetired, readLedgerLines } = await import('./generate-model-fixture.mjs');
   const { recordedEvidence } = readProviderDocuments();
-  const differences = compareRecordedEvidenceWithLedger(recordedEvidence, await readLedgerLines(cacheRoot));
+  const ledgers = await Promise.all(cacheRoots.map((cacheRoot) => readLedgerLines(cacheRoot)));
+  const differences = compareRecordedEvidenceWithLedger(recordedEvidence, effectiveTransmissions(ledgers, captureRetired));
   return { differences, items: recordedEvidence.data.liveTestItems.length };
 }
 
@@ -1311,10 +1343,10 @@ const invokedDirectly = process.argv[1] !== undefined && resolve(process.argv[1]
 if (invokedDirectly) {
   const args = process.argv.slice(2);
   const check = args.includes('--check');
-  const ledger = args.indexOf('--ledger');
+  const ledgerRoots = args.flatMap((arg, index) => arg === '--ledger' ? [args[index + 1]] : []);
   try {
-    if (ledger >= 0) {
-      const { differences, items } = await compareWithLedgerAt(args[ledger + 1]);
+    if (ledgerRoots.length > 0) {
+      const { differences, items } = await compareWithLedgersAt(ledgerRoots);
       for (const difference of differences) console.error(`PROVIDER_CONFIGURATION/ledger-differs: ${difference}`);
       if (differences.length > 0) process.exitCode = 1;
       else console.log(`PROVIDER_CONFIGURATION/ledger-agrees: ${items} items`);

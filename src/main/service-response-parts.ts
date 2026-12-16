@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ServiceOperation, ServiceResponse } from '../shared/protocol.js';
-import { isMemoryLibraryOperation, MAX_PARTED_RESPONSE_BYTES, RESPONSE_PART_BYTES, RESPONSE_PART_OP, type ServiceResponsePart } from '../shared/protocol/response-parts.js';
+import { isPartedOperation, MAX_PARTED_RESPONSE_BYTES, RESPONSE_PART_BYTES, RESPONSE_PART_OP, type ServiceResponsePart } from '../shared/protocol/response-parts.js';
 
 function requirePart(condition: unknown): asserts condition {
   if (!condition) throw new Error('SERVICE_RESPONSE_PART_INVALID');
@@ -19,7 +19,7 @@ export class ServiceResponseParts {
   #text = '';
 
   constructor(readonly id: string, readonly operation: ServiceOperation, { base64: _base64, ...first }: ServiceResponsePart['part']) {
-    requirePart(isMemoryLibraryOperation(operation) && Number.isSafeInteger(first.totalBytes) && first.totalBytes > 0 &&
+    requirePart(isPartedOperation(operation) && Number.isSafeInteger(first.totalBytes) && first.totalBytes > 0 &&
       first.totalBytes <= MAX_PARTED_RESPONSE_BYTES && first.count === Math.ceil(first.totalBytes / RESPONSE_PART_BYTES));
     this.#first = { ...first, base64: '' };
   }

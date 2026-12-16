@@ -121,6 +121,7 @@ async function ensureClosedOutputs() {
     'renderer/manuscript-source.css',
     'renderer/finding-feedback.css',
     'renderer/native-web-suggestions.css',
+    'renderer/review-workbench.css',
     'renderer/fonts.css',
     'renderer/fonts/NotoSansSC-Regular.woff2',
     'renderer/fonts/NotoSansSC-Bold.woff2',
@@ -380,6 +381,7 @@ async function main() {
   await copyFile(resolve(ROOT, 'src', 'renderer', 'manuscript-source.css'), outputPath('renderer', 'manuscript-source.css'));
   await copyFile(resolve(ROOT, 'src', 'renderer', 'finding-feedback.css'), outputPath('renderer', 'finding-feedback.css'));
   await copyFile(resolve(ROOT, 'src', 'renderer', 'native-web-suggestions.css'), outputPath('renderer', 'native-web-suggestions.css'));
+  await copyFile(resolve(ROOT, 'src', 'renderer', 'review-workbench.css'), outputPath('renderer', 'review-workbench.css'));
   await copyFile(resolve(ROOT, 'src/renderer/fonts.css'), outputPath('renderer', 'fonts.css'));
   await mkdir(outputPath('renderer', 'fonts'), { recursive: true });
   await mkdir(outputPath('notices', 'fonts'), { recursive: true });

@@ -90,9 +90,10 @@ export function admittedFastRoleRoute(policy: LaunchPolicyProjection, kindId: st
   const { ruleId, modelRole, route, endpoint, model, credentialSlot } = rule;
   const skill = kindId === 'skill-writing' || kindId === 'skill-label-translation';
   if (!skill && (category === 'editor-selected-skill-text' || category === 'github-skill-labels')) return null;
-  if (skill && (rules.filter(entry => isRecord(entry) && strings(entry.taskKinds)?.includes(kindId)).length !== 1 || scope !== 'ordinary-production' || processing.bindingState !== 'configured' || processing.version !== 'v40' ||
-      policy.selectedPolicyIdentity?.providerProcessingVersion !== 'v40' || processing.authorizedLiveTransmissionCount !== 'bounded-by-run' ||
-      ruleId !== 'ordinary-production-' + kindId || modelRole !== 'Fast Interaction Role' ||
+  if (skill && (rules.filter(entry => isRecord(entry) && strings(entry.taskKinds)?.includes(kindId)).length !== 1 ||
+      !(scope === 'ordinary-production' ? processing.bindingState === 'configured' && processing.version === 'v40' &&
+        policy.selectedPolicyIdentity?.providerProcessingVersion === 'v40' && ruleId === 'ordinary-production-' + kindId
+        : rule.recordingCase === kindId && ruleId === 'recording-080-' + kindId) || processing.authorizedLiveTransmissionCount !== 'bounded-by-run' || modelRole !== 'Fast Interaction Role' ||
       category !== (kindId === 'skill-writing' ? 'editor-selected-skill-text' : 'github-skill-labels') ||
       strings(rule.taskKinds)?.length !== 1 || strings(rule.outboundDataCategories)?.length !== 1 ||
       rule.webSearchToolAllowed !== false || rule.platformTools !== null || rule.nativeWeb !== undefined ||

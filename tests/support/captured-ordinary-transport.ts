@@ -16,7 +16,8 @@ import { ownBlockIdsOf, substituteBlockPlaceholders, substituteCrossUnitBlockPla
 import { resolveFixtureEntry, type ModelFixtureEntry, type ModelFixtureResponse } from '../../src/service/provider/model-fixture.js';
 import type { EditorialStore } from '../../src/service/store.js';
 
-export type CapturedOrdinaryAnswer = (request: AnalysisRequestIdentity, message: string) => ModelFixtureResponse | undefined;
+/** `toolResults` are the local tool answers the request carried back, in order, as the model would read them. */
+export type CapturedOrdinaryAnswer = (request: AnalysisRequestIdentity, message: string, toolResults?: readonly string[]) => ModelFixtureResponse | undefined;
 
 /** A response schedule, not a policy fixture: entries carry no admitted fixture identity or digest on this route. */
 export function capturedMapAnswer(entries: ReadonlyMap<string, ModelFixtureEntry>): CapturedOrdinaryAnswer {
@@ -62,7 +63,7 @@ export function capturedOrdinaryExecution(store: EditorialStore, codeRoot: strin
   const unmatched: string[] = [];
   const requests: AnalysisRequestIdentity[] = [];
   const runRecordIds = new Map<string, string>();
-  const wireRequests: Array<{ model: string; reasoning_effort?: string; messages: Array<{ role: string; content: string }> }> = [];
+  const wireRequests: Array<{ model: string; reasoning_effort?: string; max_tokens?: number; messages: Array<{ role: string; content: string }> }> = [];
   const nativeFetch: typeof fetch = async (url, init) => {
     const refuse = (reason = 'unmatched-request'): never => { unmatched.push(reason); throw new Error('CAPTURED_ORDINARY_UNMATCHED_REQUEST'); };
     if (String(url) !== allowed.endpoint || init === undefined) return refuse();
@@ -106,7 +107,8 @@ export function capturedOrdinaryExecution(store: EditorialStore, codeRoot: strin
       });
     }
     let response: ModelFixtureResponse | undefined;
-    try { response = answer(request, message); } catch (error) { unmatched.push('invalid-response-schedule'); throw error; }
+    const toolResults = body.messages.filter((entry) => entry.role === 'tool').map((entry) => entry.content);
+    try { response = answer(request, message, toolResults); } catch (error) { unmatched.push('invalid-response-schedule'); throw error; }
     if (response === undefined) return refuse(`${request.stage}:${request.unitOrdinal ?? 'none'}:response-missing`);
     // A fixture's status-less permanent adapter error becomes an actual non-retryable HTTP failure on this route.
     if (response.kind === 'adapter-failure') return new Response(JSON.stringify({ error: { message: response.message } }), { status: response.status ?? 400 });
@@ -114,6 +116,9 @@ export function capturedOrdinaryExecution(store: EditorialStore, codeRoot: strin
     // An accepted HTTP response cut off mid-JSON exercises the real adapter's AI7_OUTCOME_UNKNOWN classification.
     if (response.kind === 'outcome-unknown') return new Response('{"choices":[', { status: 200, headers: { 'content-type': 'application/json' } });
     if (response.kind === 'interrupted') throw new Error(response.kind);
+    if (response.kind === 'tool-calls') return new Response(JSON.stringify({ model: body.model, choices: [{ finish_reason: 'tool_calls', message: { content: null,
+      tool_calls: response.calls.map((call, index) => ({ id: `call_${toolResults.length}_${index}`, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.arguments) } })) } }],
+      usage: { prompt_tokens: response.usage.inputTokens, completion_tokens: response.usage.outputTokens } }), { status: 200 });
     if (response.kind !== 'unit-result') return refuse();
     const text = substituteAssuranceSamplingBlockPlaceholders(substituteAssuranceSamplingRefPlaceholders(
       substituteCrossUnitBlockPlaceholders(substituteBlockPlaceholders(response.text, ownBlockIdsOf(message)), parseCrossUnitCitedBlocks(message)),

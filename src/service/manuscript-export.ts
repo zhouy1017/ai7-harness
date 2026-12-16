@@ -55,6 +55,7 @@ import { WORD_DOCX_PARSER_IDENTITY, compileWordTrackedDocxBytes, type WordTracke
 import { revisionNoteSources } from './manuscript/note-blocks.js';
 import { readWordImportChoiceRecord, readWordParentSourcePin, requireWordRevisionSource,
   requireWordManuscriptSourceSegments, wordCompilationForReadings, WORD_EXTRACTOR_IDENTITY } from './import-retention.js';
+import { ReviewQuotations } from './review/review-quotation.js';
 import { REPORT_EXPORT_WRITER_IDENTITIES, renderReportExport, type ReportExportInput } from './report-export.js';
 import { MARKDOWN_EXPORT_WRITER_IDENTITY, PDF_EXPORT_WRITER_IDENTITY, renderMarkdownExport, renderPdfHtmlExport } from './text-export.js';
 import { schemaHas } from './statement-cache.js';
@@ -1546,13 +1547,15 @@ export class ManuscriptExportStore {
     const json = text(row.canonical_json);
     const digest = text(row.sha256);
     requireExport(sha256Hex(json) === digest, 'EXPORT_RECORD_INVALID', '审阅报告记录与其摘要不一致。');
-    const record = parseCanonicalJson(json) as ReviewReportRecord;
+    const recorded = parseCanonicalJson(json) as ReviewReportRecord;
     const version = integer(row.version);
     requireExport(
-      isRecord(record) && REVIEW_REPORT_SCHEMAS.includes(record.schema) && record.version === version && record.reviewRunId === text(row.review_run_id),
+      isRecord(recorded) && REVIEW_REPORT_SCHEMAS.includes(recorded.schema) && recorded.version === version && recorded.reviewRunId === text(row.review_run_id),
       'EXPORT_RECORD_INVALID',
       '审阅报告记录无效。',
     );
+    // The recorded version stays as it is; what the file may call 原文 is read again from the revision each finding names.
+    const record = new ReviewQuotations(this.#db).report(recorded);
     const head = this.#head(bookId);
     return {
       kind: 'report', targetKind: 'report', targetId: reportId, milestoneId: null, milestoneLabel: null,
@@ -1706,7 +1709,7 @@ export class ManuscriptExportStore {
       return { kind: 'manifest', markdown: target.manifest.markdown, inputDigest, sourceVersionId: null, writer: writerOf(target, format) };
     }
     if (target.report !== null) {
-      // A report is written from its recorded version alone: no block, no mark and no file of the manuscript.
+      // A report is written from its recorded version, its quotations from the revision they were reviewed in, and nothing else.
       const report = target.report;
       const input: ReportExportInput = { bookTitle: target.bookTitle, version: report.version, generatedAt: report.generatedAt, record: report.record };
       const inputDigest = canonicalRecord({
@@ -1714,6 +1717,8 @@ export class ManuscriptExportStore {
         writer: REPORT_EXPORT_WRITER_IDENTITIES[format],
         reportId: report.reportId,
         reportDigest: report.digest,
+        // The words the file will hold, as verified now: an approval writes exactly what its review showed.
+        verifiedDigest: canonicalRecord(report.record).digest,
         title: target.bookTitle,
       }).digest;
       return { kind: 'report', input, inputDigest, sourceVersionId: null, writer: REPORT_EXPORT_WRITER_IDENTITIES[format] };

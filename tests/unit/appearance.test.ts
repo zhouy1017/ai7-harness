@@ -18,6 +18,14 @@ import { installMiniDom, miniDocument } from '../support/mini-dom.js';
 const directories: string[] = [];
 afterEach(async () => { for (const path of directories.splice(0)) await rm(path, { recursive: true, force: true }); vi.unstubAllGlobals(); });
 
+async function darkPassNavigation() {
+  const navigation = await import(new URL('../../e2e/short-navigation.mjs', import.meta.url).href) as {
+    openDestination(page: unknown, selector: string): Promise<void>;
+    SIDEBAR: { settings: string; destination(key: string): string };
+  };
+  return { open: vi.spyOn(navigation, 'openDestination').mockResolvedValue(undefined), sidebar: navigation.SIDEBAR };
+}
+
 describe('application appearance', () => {
   it('defaults to system through the shared preferences owner and restores a validated choice after relaunch', async () => {
     const path = await mkdtemp(join(tmpdir(), 'ai7-appearance-')); directories.push(path);
@@ -81,6 +89,7 @@ describe('application appearance', () => {
       journeyCheckLabel(error: unknown): string | null;
     };
     const representative = '#screen[data-screen="landing"] > .page-content';
+    const { open, sidebar } = await darkPassNavigation();
     const painted = `Promise.resolve(document.querySelector(${JSON.stringify(representative)})).then(Boolean)`;
     const labelOf = async (evaluate: (expression: string) => Promise<unknown>) => {
       const outcome = controller.runJ14DarkPass({ renderer: { evaluate, send: async () => undefined }, journey: 'J-08', at: () => undefined, representative })
@@ -96,11 +105,15 @@ describe('application appearance', () => {
     try {
       expect(await labelOf(screenWord('none'))).toBe('j14-dark-pass-ready-on-none');
       expect(await labelOf(screenWord(new Error('J-08/renderer-evaluate')))).toBe('j14-dark-pass-ready-on-none');
+      expect(open).not.toHaveBeenCalled();
       const landing = screenWord('landing');
-      expect(await labelOf(async (expression) => expression === painted || landing(expression))).toBe('j14-dark-pass-open-settings-on-landing');
-      expect(await labelOf(async (expression) => expression === painted || expression.includes('data-nav-settings') || landing(expression)))
-        .toBe('j14-dark-pass-settings-on-landing');
+      const paintedLanding = async (expression: string) => expression === painted || landing(expression);
+      open.mockRejectedValueOnce(new Error('navigation'));
+      expect(await labelOf(paintedLanding)).toBe('j14-dark-pass-open-settings');
+      expect(await labelOf(paintedLanding)).toBe('j14-dark-pass-settings-on-landing');
+      expect(open.mock.calls.map(([, selector]) => selector)).toEqual([sidebar.settings, sidebar.settings]);
     } finally {
+      open.mockRestore();
       vi.useRealTimers();
     }
   });
@@ -111,7 +124,9 @@ describe('application appearance', () => {
       runJ14DarkPass(options: object): Promise<void>;
       journeyCheckLabel(error: unknown): string | null;
     };
+    const { open, sidebar } = await darkPassNavigation();
     const run = async (probe: (call: number) => string) => {
+      open.mockClear();
       let calls = 0;
       const locations: string[] = [];
       const evaluate = async (expression: string): Promise<unknown> => {
@@ -122,7 +137,9 @@ describe('application appearance', () => {
       const outcome = controller.runJ14DarkPass({ renderer: { evaluate, send: async () => undefined }, journey: 'J-02', at: (location: string) => locations.push(location), representative: '.editor-window' })
         .then(() => null, (error: unknown) => controller.journeyCheckLabel(error));
       await vi.runAllTimersAsync();
-      return { label: await outcome, locations, calls };
+      const label = await outcome;
+      expect(open.mock.calls.map(([, selector]) => selector)).toEqual(Array(3).fill([sidebar.settings, sidebar.destination('library')]).flat());
+      return { label, locations, calls };
     };
     vi.useFakeTimers();
     try {
@@ -136,6 +153,7 @@ describe('application appearance', () => {
       expect((await run(() => 'scrolling')).label).toBe('j14-dark-pass-restored-settled-on-editor');
       expect((await run(() => 'absent')).label).toBe('j14-dark-pass-restored-settled-on-editor');
     } finally {
+      open.mockRestore();
       vi.useRealTimers();
     }
   });

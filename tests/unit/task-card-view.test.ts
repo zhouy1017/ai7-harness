@@ -196,6 +196,25 @@ describe('the card\'s actions (Issue #1680)', () => {
     expect(options.openTarget).toHaveBeenCalledWith(expect.anything(), 'unconfirmed');
   });
 
+  it('explains a failed part on both task cards without rewriting a title or a different reason (#1616)', () => {
+    const render = (reason: string, inBook = false) => {
+      const row = card(attention('analysis-completed-with-gaps', 'recent', { completion: { reason, gaps: 1, total: 3 } }));
+      return taskOverviewCard({ ...row, label: '适配器失败。' }, vi.fn(), inBook);
+    };
+    const task = render('适配器失败。');
+    expect(task.querySelector('strong')?.textContent).toBe('适配器失败。');
+    expect(task.querySelector('.task-overview-state')?.textContent).toBe('已完成 · 3 个部分中有 1 个没有读成');
+    expect(task.querySelector('.task-overview-card-line')?.textContent).toBe('模型服务没有给出可用的回答。');
+    const coded = '适配器失败（AI7_UNKNOWN · 500）。';
+    expect(render(coded, true).querySelector('.task-overview-card-line')?.textContent).toBe('模型服务出错，没有给出可用的回答。');
+    for (const reason of ['保留「适配器失败」这个说法。', '适配器失败（原文如此）。', '未能核对（MY_NOTE）']) {
+      expect(render(reason).querySelector('.task-overview-card-line')?.textContent).toBe(reason);
+    }
+    setTechnicalLayerVisible(true);
+    expect(render(coded).querySelector('.task-overview-card-line')?.textContent).toBe(coded);
+    expect(render('适配器失败。').querySelector('.task-overview-card-line')?.textContent).toBe('适配器失败。');
+  });
+
   it('keeps the recorded reason and usage and puts the selection jump in More during cancellation', () => {
     const original = card(attention('analysis-completed-with-gaps', 'recent', { completion: { reason: '读到一处尚待确认。', total: 3, gaps: 1 } }));
     const work = { workedMs: 120000, workingSince: null, finished: { requests: 3, modelLabel: 'model@high' } };

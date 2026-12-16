@@ -22,7 +22,7 @@ export function refusalCode(action: () => unknown): string {
 }
 
 /** A repair may stop a task that cannot hold its exceptions: it lists its own refusal code here. No other code explains a loss. */
-export const EXPLICIT_OVERFLOW_REFUSALS: readonly string[] = [];
+export const EXPLICIT_OVERFLOW_REFUSALS: readonly string[] = ['BOOK_EXCEPTION_OVERFLOW'];
 export function isExplicitOverflow(error: unknown, codes = EXPLICIT_OVERFLOW_REFUSALS): boolean {
   return error instanceof StoreError && codes.includes(error.code);
 }
@@ -195,15 +195,8 @@ export function contextFitRefusals(exceptionGraphemes: number): string[] {
   return refuseCarried(kept, [{ name: 'long', text: own.text }], []).map((code) => `${code}@context`);
 }
 
-/**
- * What this baseline (0.7.9) is known to lose, and the only refusals the framework may accept for it. The selector ranks a rule of the
- * task's own dimension above every other one, so twenty house rules leave a Book's cross-dimension exception no place; nothing later
- * says so. The repair slice empties these lists in the same change.
- */
-export const KNOWN_SELECTOR_DEFECT: readonly string[] = ['EXCEPTION_DROPPED:cross-dimension@19-house-both', 'EXCEPTION_DROPPED:cross-dimension@20-house',
-  'EXCEPTION_DROPPED:cross-dimension@20-house-both', 'EXCEPTION_DROPPED:cross-dimension@21-house', 'EXCEPTION_DROPPED:cross-dimension@21-house-both'];
-/** With one place in the request, every Book's cross-dimension exception goes and nothing says so. */
-export const KNOWN_BUDGET_DEFECT: readonly string[] = HOUSE_COUNTS.flatMap((house) => [`EXCEPTION_DROPPED:cross-dimension@${house}-house`, `EXCEPTION_DROPPED:cross-dimension@${house}-house-both`]);
-export const KNOWN_OVERFLOW_DEFECT: readonly string[] = ['EXCEPTION_DROPPED:long@context', 'EXCEPTION_DROPPED:over-capacity@21-exceptions'];
-/** The same loss followed through one Run: every layer that could have noticed, and did not. */
-export const KNOWN_TRAIL_DEFECT: readonly string[] = ['task:EXCEPTION_DROPPED:cross-dimension', 'request:EXCEPTION_DROPPED:cross-dimension', 'apply:EXCEPTION_UNCHECKED:cross-dimension'];
+/** No remaining accepted losses after #1863. Broken selector and trail injections still have to name each fault. */
+export const KNOWN_SELECTOR_DEFECT: readonly string[] = [];
+export const KNOWN_BUDGET_DEFECT: readonly string[] = [];
+export const KNOWN_OVERFLOW_DEFECT: readonly string[] = [];
+export const KNOWN_TRAIL_DEFECT: readonly string[] = [];

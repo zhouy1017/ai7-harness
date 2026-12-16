@@ -37,11 +37,11 @@ function host(overrides: Partial<ScopedAiEditHost['api']> = {}) {
   const value: ScopedAiEditHost = {
     api: {
       startScopedAiEdit: vi.fn(), inspectScopedAiEdit: vi.fn(), setAiEditLocks: vi.fn(),
-      getModelServiceSettings: vi.fn(async () => { throw new Error('settings unavailable'); }),
+      getModelServiceSettings: vi.fn(async () => ({ channels: [], roles: [], routeChoice: { routes: [] } }) as never),
       inspectAiEditLocks: vi.fn(async () => ({ manuscriptId: 'doc', branchId: 'branch', blockIds: [], sectionHeadingBlockIds: [], digest: LOCKS, label: '' })),
       ...overrides,
     } as ScopedAiEditHost['api'],
-    preferences: async () => preferenceDefaults(),
+    preferences: async () => ({ values: preferenceDefaults(), notice: null }),
     flush: flushed,
     current: () => window0,
     refresh: async (result) => { refreshed.push(result); },
@@ -82,7 +82,7 @@ it('sends the selected pins on the window base and lock set, reads the request u
   const result = await settled;
   expect(flushed).toHaveBeenCalled();
   expect(started).toEqual({ manuscriptId: 'doc', branchId: 'branch', baseRevisionId: 'rev', expectedJournalSequence: 7, expectedLocksDigest: LOCKS,
-    instruction: '改得更紧凑', scope: { mode: 'selected-only', span: span.span }, clientCommandId: expect.any(String), executionConfig: {}, rememberedChoice: false });
+    instruction: '改得更紧凑', scope: { mode: 'selected-only', span: span.span }, clientCommandId: expect.any(String), executionConfig: {}, rememberedChoice: false, shownDefault: {} });
   expect(result?.state).toBe('applied');
   expect(refreshed).toEqual([result]);
   expect(statuses.at(-1)).toEqual([result!.label, 'success']);
@@ -107,7 +107,7 @@ it.each(['selected', 'section'] as const)('polishes in one click using the curre
   const startScopedAiEdit = vi.fn(async (_input: StartScopedAiEditInput) => projection('applied', ['polished']));
   const { value, refreshed, flushed } = host({ startScopedAiEdit });
   const model = { modelConnectionId: 'connection', modelId: 'chosen-model' };
-  value.preferences = async () => ({ ...preferenceDefaults(), 'model.dispatchChoices': { 'scoped-ai-edit': model } });
+  value.preferences = async () => ({ values: { ...preferenceDefaults(), 'model.dispatchChoices': { 'scoped-ai-edit': model } }, notice: null });
   const settled = new Promise(resolve => openScopedAiEditComposer(value, { selection: span, sectionHeadingBlockId: 'blk_h',
     mount: miniDocument.body as unknown as HTMLElement, onSettled: resolve }));
   for (const radio of miniDocument.body.querySelectorAll('[data-scoped-ai-edit-scope]')) radio.checked = radio.value === mode;
@@ -173,7 +173,7 @@ it('sends the remembered scoped-edit choice and keeps its unavailable-model noti
   const remembered = { modelConnectionId: 'previous-connection', modelId: 'previous-model', reasoningEffort: 'high' };
   const startScopedAiEdit = vi.fn(async (_input: StartScopedAiEditInput) => ({ ...projection('unchanged'), launchNotice: notice }));
   const { value, statuses } = host({ startScopedAiEdit });
-  value.preferences = async () => ({ ...preferenceDefaults(), 'model.dispatchChoices': { 'scoped-ai-edit': remembered } });
+  value.preferences = async () => ({ values: { ...preferenceDefaults(), 'model.dispatchChoices': { 'scoped-ai-edit': remembered } }, notice: null });
   const settled = new Promise(resolve => openScopedAiEditComposer(value, { selection: null, mount: miniDocument.body as unknown as HTMLElement, onSettled: resolve }));
   miniDocument.querySelector('[data-scoped-ai-edit="instruction"]')!.value = '保留原意';
   miniDocument.querySelector('[data-scoped-ai-edit="composer"]')!.dispatchEvent({ type: 'submit' }); await settled;
@@ -193,4 +193,24 @@ it('locks a selection against the lock set on screen, reloads, and the badge unl
   expect(badge.title).toContain(AI_LOCK_TOOLTIP);
   badge.click();
   expect(unlock).toHaveBeenCalledOnce();
+});
+
+it('keeps what the editor wrote and asks nobody while the model settings cannot be read, and sends it once they are (#1887)', async () => {
+  const { value, statuses } = host({ startScopedAiEdit: vi.fn(async (_input: StartScopedAiEditInput) => projection('unchanged')) });
+  value.errorMessage = (error, fallback) => error instanceof Error ? error.message : fallback;
+  let broken = true;
+  value.api.getModelServiceSettings = vi.fn(async () => { if (broken) throw new Error('unreadable'); return { channels: [], roles: [], routeChoice: { routes: [] } } as never; });
+  openScopedAiEditComposer(value, { selection: span, quote: span.selectedText, sectionHeadingBlockId: null, mount: miniDocument.body as unknown as HTMLElement });
+  const form = miniDocument.querySelector('[data-scoped-ai-edit="composer"]')!, words = miniDocument.querySelector('[data-scoped-ai-edit="instruction"]')!;
+  words.value = '改得更紧凑';
+  form.dispatchEvent({ type: 'submit' });
+  await vi.waitFor(() => expect(statuses.at(-1)![0]).toContain('没有读到模型设置'));
+  expect(words.value).toBe('改得更紧凑');
+  expect(vi.mocked(value.api.startScopedAiEdit)).not.toHaveBeenCalled();
+  broken = false;
+  form.querySelector('[data-dispatch-reread]')!.click();
+  await vi.waitFor(() => expect(form.querySelector('.dispatch-chooser summary')!.textContent).not.toMatch(/没有读到|读取中/u));
+  form.dispatchEvent({ type: 'submit' });
+  await vi.waitFor(() => expect(value.api.startScopedAiEdit).toHaveBeenCalledOnce());
+  expect(vi.mocked(value.api.startScopedAiEdit).mock.calls[0]![0].instruction).toBe('改得更紧凑');
 });

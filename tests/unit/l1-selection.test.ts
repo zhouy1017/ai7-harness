@@ -82,6 +82,8 @@ it('targets the nearest logic on edit, then adds adjacent contracts and direct s
     expect(commit.services).toEqual([]);
     expect(selectTests('pr', changes, cwd).services).toEqual(['direct', 'review-runs'].map(service));
     put(unit('report-export'));
+    expect(selectTests('edit', changes, cwd)).toMatchObject({ units: [], services: [service('direct')] });
+    put(service('direct'));
     expect(selectTests('edit', changes, cwd).units).toContain(unit('unrelated'));
     rmSync(join(cwd, unit('review-report')));
     expect(() => selectTests('commit', changes, cwd)).toThrow('missing-test');

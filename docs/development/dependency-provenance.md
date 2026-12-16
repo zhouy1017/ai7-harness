@@ -13,6 +13,7 @@ The admitted runtime owners are:
 - DSH/Cordis: `@deepseek-ai/cordis@4.0.1`; `@deepseek-ai/cosmokit@1.8.2`; `@deepseek-ai/schemastery@3.18.1`; `@standard-schema/spec@1.1.0`; and the exact `@deepseek-ai/` scoped `0.1.0-rc.6` set `dsh-agent`, `dsh-agent-loop`, `dsh-attachment`, `dsh-brand`, `dsh-code-runtime`, `dsh-invariants`, `dsh-llm`, `dsh-scope`, `dsh-session`, `dsh-session-persistence`, `dsh-settings`, `dsh-system-prompt`, `dsh-timeout`, `dsh-tools`, `dsh-typert-protocol`, and `dsh-user-approval`.
 - DOCX parsing: `fflate@0.8.3`, `saxes@6.0.0`, and transitive `xmlchars@2.2.0`.
 - Editor: `prosemirror-commands@1.7.2`, `prosemirror-history@1.5.0`, `prosemirror-keymap@1.2.3`, `prosemirror-model@1.25.11`, `prosemirror-state@1.4.4`, `prosemirror-transform@1.12.0`, `prosemirror-view@1.42.3`, with transitive `orderedmap@2.1.1`, `rope-sequence@1.3.4`, and `w3c-keyname@2.2.8`.
+- Review workbench trial: `preact@10.29.8`, `@preact/signals@2.11.4` and its one dependency `@preact/signals-core@1.14.5`, bundled into the renderer. See [Review workbench component trial](#review-workbench-component-trial).
 - Protected Secret Store: `@napi-rs/keyring@1.3.0` plus the publisher-declared exact optional native-carrier set. Product support selects only `@napi-rs/keyring-win32-x64-msvc@1.3.0` on Windows x64 or `@napi-rs/keyring-darwin-arm64@1.3.0` on macOS arm64; no other carrier becomes a supported product route.
 - Sub-agent seam, installed for dependency validation only: `@deepseek-ai/dsh-subagent`, `@deepseek-ai/dsh-subagent-in-process-driver` and `@deepseek-ai/dsh-subagent-spawn-in-process` at `0.1.0-rc.6`, plus `zod@4.4.3`, the seam's one new runtime dependency. No production composition mounts them; see [Sub-agent seam carriers](#sub-agent-seam-carriers).
 
@@ -54,6 +55,18 @@ All four declare and carry MIT: the three DSH archives carry one identical `LICE
 
 These packages are installed and type-checked, and only `tests/unit/dsh-subagent-dependencies.test.ts` composes them: the native seam, driver and spawn provider behind network denial with one synthetic in-memory adapter, as a provider-free compatibility witness. Production is unchanged — the dormant six-service mount, `HARNESS_PACKAGE_PINS`, every composition descriptor and `subagents: false` stay as they were, and no policy, fixture or Plan grants a sub-agent. A production consumer (the restricted one-shot facade on the accepted per-unit governor and fences, with the parent attempt's scope, binding, policy, ceiling and counters, and a selected fixture) remains a separate assigned outcome of [#1068](https://github.com/zhouy1017/ai7-harness/issues/1068).
 
+## Review workbench component trial
+
+[Issue #1886](https://github.com/zhouy1017/ai7-harness/issues/1886) admits these three packages for the trial that editor-surfaces §14.4 approves. They are drawn into one container of the manuscript screen and bundled by esbuild into `dist/renderer/renderer.js`. Nothing is loaded from a network at run time.
+
+| Package | SHA-512 SRI | `LICENSE` SHA-256 |
+| --- | --- | --- |
+| `preact@10.29.8` | `sha512-ej2aVZ+vZ8WO7tvlQWRM9N63A0KzF9q4mWJfDUHgYaIofWY9hu74QdnQrjoPMmZi2/nZ5gN0bJCQF49xQqx09Q==` | `1fe6958409c8c257a70c587a18b6f7f412b179b456630790d30b2ec9a8e4b7d4` |
+| `@preact/signals@2.11.4` | `sha512-Rb+5RPo9gWSaHtzJeauhHxiC8KP/IF2DEPkHPEOGOnuy2wnJzRqyeLRankUCYd6ADqtxS6GnWGv6Ie343d8aYw==` | `a11fc89e4c6b118854c7a667734a0b2e6bf2af5e45c6686de31adbccc8f3ae8d` |
+| `@preact/signals-core@1.14.5` | `sha512-vcRv7Ityz5JVmeiVqIluLFzT/PDS/AlhHUpw3/aUWqcVUs6bDGIPXE/6RSC4evBNWYvnniozg5Syfj33al3gkg==` | `a11fc89e4c6b118854c7a667734a0b2e6bf2af5e45c6686de31adbccc8f3ae8d` |
+
+All three declare and carry MIT. The two Signals packages declare no scripts, and Preact declares no `preinstall`, `install` or `postinstall` hook, so `esbuild@0.28.2` stays the only build-script allowlist entry. Preact's optional peer `preact-render-to-string` stays absent. The 10.x line is used because it is the long-maintained one; a move to 11 is its own pin change. The size and response limits, and the way back, are in the [trial record](workbench-pilot.md).
+
 ## Toolchain and non-registry carriers
 
 | Identity | Host | Immutable source | SHA-256 | Use and verification |
@@ -69,7 +82,7 @@ No mirror is admitted by this baseline: bootstrap hardcodes the official npm and
 
 ## License audit
 
-The runtime npm closure is MIT except `saxes@6.0.0` (ISC); `@napi-rs/keyring` and its native carriers use the MIT license with Copyright (c) 2020 N-API for Rust. The saxes npm tarball omits a license file, so its exact two applicable ISC blocks are reproduced from the authoritative [`v6.0.0` tag license](https://github.com/lddubeau/saxes/blob/v6.0.0/LICENSE). Development tooling adds Apache-2.0 (`playwright-core@1.62.1` and `typescript@6.0.3`). Esbuild and its platform carriers are MIT. The vitest closure is MIT except Apache-2.0 (`detect-libc@2.1.2`, `expect-type@1.4.0`), MPL-2.0 (`lightningcss@1.33.0` and its `lightningcss-*` carriers, redistributed unmodified), ISC (`picocolors@1.1.1`, `siginfo@2.0.0`), and BSD-3-Clause (`source-map-js@1.2.1`); `stackback@0.0.2` declares MIT in its manifest without a license file. Electron brings its MIT license and its complete Chromium/third-party notice carrier. The package/version/copyright groups and license texts or carrier routes are maintained in [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md).
+The runtime npm closure, including Preact and Signals, is MIT except `saxes@6.0.0` (ISC); `@napi-rs/keyring` and its native carriers use the MIT license with Copyright (c) 2020 N-API for Rust. The saxes npm tarball omits a license file, so its exact two applicable ISC blocks are reproduced from the authoritative [`v6.0.0` tag license](https://github.com/lddubeau/saxes/blob/v6.0.0/LICENSE). Development tooling adds Apache-2.0 (`playwright-core@1.62.1` and `typescript@6.0.3`). Esbuild and its platform carriers are MIT. The vitest closure is MIT except Apache-2.0 (`detect-libc@2.1.2`, `expect-type@1.4.0`), MPL-2.0 (`lightningcss@1.33.0` and its `lightningcss-*` carriers, redistributed unmodified), ISC (`picocolors@1.1.1`, `siginfo@2.0.0`), and BSD-3-Clause (`source-map-js@1.2.1`); `stackback@0.0.2` declares MIT in its manifest without a license file. Electron brings its MIT license and its complete Chromium/third-party notice carrier. The package/version/copyright groups and license texts or carrier routes are maintained in [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md).
 
 
 ## F08 external validation — retained results and limits

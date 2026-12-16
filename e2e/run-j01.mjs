@@ -1,3 +1,4 @@
+import { IMPORT_LANDING, SAME_START, importHistory } from './short-navigation.mjs';
 import { chooseImportTarget, assertImportPrimary, assertFidelityFold, reachImportControl, pressImportControl } from './import-page.mjs';
 import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createReadStream, existsSync, readFileSync } from 'node:fs';
@@ -1147,7 +1148,7 @@ async function assertCommittedManuscriptReimport(renderer, expectation) {
   requireJourney(/^[0-9a-f-]{36}$/i.test(recordIdentity?.sourceVersionId ?? ''), `${scenario}-source-version`);
   // The Book's records are one step away, through the manuscript's 资料与记录 group.
   at('reimport-history');
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('overview')), `${scenario}-to-overview`);
+  await sidebarNavigate(renderer, SIDEBAR.section('overview'), `${scenario}-to-overview`);
   await waitFor(renderer, `document.querySelector('[data-screen="book-overview"] .book-overview[data-book-id=${JSON.stringify(identities.bookId)}]')`, `${scenario}-overview`);
   await assertBoundedHistoryGraph(renderer, expectedRevisionCount, expectedRecordCount, scenario);
   return { ...identities, ...recordIdentity };
@@ -1246,7 +1247,7 @@ async function resolveAndCommitManuscriptReimport(renderer, expectation) {
 }
 
 async function createDurableJournalEdit(renderer) {
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'reimport-dirty-open-editor');
+  await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'reimport-dirty-open-editor');
   await waitFor(renderer, `document.querySelector('[data-screen="editor"]')`, 'reimport-dirty-editor');
   const before = await renderer.evaluate(CAPTURE_JOURNAL_EDIT);
   requireJourney(before !== null, 'reimport-dirty-scope');
@@ -1271,7 +1272,7 @@ async function importInitialManuscriptForReimport(renderer, sourceSha256, source
     scenario,
     'post-completion-identities',
     async () => {
-      const identity = await renderer.evaluate(`document.querySelector('[data-screen="imported"] .book-overview')?.dataset.bookId`);
+      const identity = await renderer.evaluate(`document.querySelector('[data-screen="book-overview"] .book-overview')?.dataset.bookId`);
       requireJourney(/^[0-9a-f-]{36}$/i.test(identity ?? ''), `${scenario}-initial-identities`);
       return identity;
     },
@@ -1280,7 +1281,7 @@ async function importInitialManuscriptForReimport(renderer, sourceSha256, source
     scenario,
     'source-graph',
     async () => {
-      const sourceVersionId = await renderer.evaluate(`document.querySelector('[data-screen="imported"] [data-record-kind="source"]')?.dataset.recordId`);
+      const sourceVersionId = await renderer.evaluate(`document.querySelector('[data-screen="book-overview"] [data-record-kind="source"]')?.dataset.recordId`);
       requireJourney(
         /^[0-9a-f-]{36}$/i.test(sourceVersionId ?? ''),
         `${scenario}-initial-source-graph`,
@@ -1306,7 +1307,7 @@ async function rewindEditorPages(renderer, scenario) {
 
 async function collectEditorBlockIdentities(renderer, scenario, openEditor = true) {
   if (openEditor) {
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), `${scenario}-open-editor`);
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), `${scenario}-open-editor`);
     await waitFor(renderer, `document.querySelector('[data-screen="editor"] [data-testid="manuscript-editor"]')`, `${scenario}-editor`);
   } else {
     await waitFor(renderer, `document.querySelector('[data-screen="editor"] [data-testid="manuscript-editor"]')`, `${scenario}-editor-already-open`);
@@ -1331,7 +1332,7 @@ async function collectEditorBlockIdentities(renderer, scenario, openEditor = tru
 }
 
 async function collectEditorBlockIdentitySequence(renderer, scenario) {
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), `${scenario}-open-editor`);
+  await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), `${scenario}-open-editor`);
   await waitFor(renderer, `document.querySelector('[data-screen="editor"] [data-testid="manuscript-editor"]')`, `${scenario}-editor`);
   await rewindEditorPages(renderer, scenario);
   const identities = [];
@@ -1556,7 +1557,7 @@ async function runJourney(
   await assertRenderer(
     renderer,
     // #1433 adds optional summary and aggregate usage fields to existing review replies; this method allowlist remains exact.
-    `typeof globalThis.process === 'undefined' && typeof globalThis.require === 'undefined' && Object.keys(window.ai7).sort().join(',') === 'abandonImportDraft,acceptEditorialMemory,acceptReimportDegradation,acknowledgeImportCompletion,addLibraryMaterial,admitReadersReportExemplar,adoptImportedSkillUpdate,adoptReviewFindingRevision,answerBaselineAnalysisClarification,appendMaintenanceCaseRevision,applyChangeSuggestion,applyChangeSuggestionBatch,approveBookDeliveryPackageArchiveExport,approveBookDeliveryPackageExport,approveDatabaseExport,approveManuscriptExport,askAboutSelection,askGlobalAgent,authorizeBackgroundLearning,authorizeBaselineAnalysis,authorizeEvaluationRewrite,authorizeInitialEvaluation,authorizeReadersReport,authorizeReviewRun,authorizeTaskAuthorization,authorizeWritingTask,batchProposalDecisionDraft,cancelBaselineAnalysisRun,cancelBookDeliveryPackageArchiveExport,cancelBookDeliveryPackageExport,cancelDatabaseExport,cancelDatabaseReplacement,cancelReviewRun,cancelServiceJob,cancelWaitingBaselineAnalysis,cancelWaitingTask,changeBackgroundLearningMemory,changeEditorialLearning,changeSeriesMembership,checkImportedSkillUpdate,chooseBookDeliveryPackageArchiveDestination,chooseBookDeliveryPackageExportFolder,chooseDatabaseExportDestination,chooseDatabaseImportFile,chooseManuscriptExportDestination,clearFlashModel,commitBookCreation,commitManuscriptReimport,commitNewBookImport,commitReplacement,commitReplacementRevisions,commitSourceImport,commitStandardTableImport,continueDialogueAnswer,continueGlobalAgentAnswer,continueImportDraft,continueReviewRun,controlAllTasks,controlTaskRun,convertDialogueToChangeSuggestion,createEditorialMark,createEditorialMemory,createImportedSkillUpdateRule,createProductionDocument,createReadersReportDraft,createSeries,createWritingDraft,deactivateDefaultExecutionRule,deactivateEditorialMemory,decideEvaluationRewrite,decideImportedExemplar,decideLearningMaterial,decideLibraryMaterial,decideProductionDocumentType,deferRecovery,deleteProductionDocumentType,deleteReviewPreference,deleteStandardTable,designatePublicationVersion,discardAgentWorkspaceProposals,dismissImportedSkillUpdate,dismissReplacementPreview,editBaselineAnalysisPlan,editSeriesKnowledgeCandidate,editTaskPlan,enableCapturedProcedure,enableCustomAnalysisDimension,enableEditorialWorkspaceProfile,enableImportedSkill,enrollBackgroundAnalysis,exportDiagnosticsBundle,exportUsageCsv,findPendingMark,flushJournalEdit,followUpReviewFinding,freezeReplacement,generateReviewReport,generateReviewSynthesis,getAnalysisRevisionOverview,getAnalysisRevisionUnits,getAnalysisRunReportRows,getBaselineAnalysisPage,getBaselineAnalysisRangePlan,getBookOverview,getBookWorkbenchRoute,getCoverageManifestUnits,getEditorialMarkCard,getHistoricalRevision,getImportStartup,getManuscriptApplyOutcome,getManuscriptRail,getManuscriptWindow,getManuscriptWindowAt,getModelServiceSettings,getOutline,getPreferences,getProductDataLocation,getRecoveryComparison,getReimportLineageSourceVersionPage,getReimportMappingPage,getSearchResults,getStartup,getTaskPlanPage,holdBackgroundAnalysisEnrollment,importBundledSampleBook,importEarlierExemplar,importReviewGuidelineVersion,importSkillPackage,inspectAgentWorkspace,inspectAiEditLocks,inspectAnalysisFeedback,inspectApplyReceipt,inspectBackgroundAnalysisEnrollment,inspectBackgroundLearningMemory,inspectBackgroundLearningMemoryHistory,inspectBaselineAnalysis,inspectBookDeliveryPackage,inspectBookFindings,inspectBookSeries,inspectBookTasks,inspectCapturedProcedure,inspectCapturedProcedureApplicability,inspectCapturedProcedureRun,inspectCapturedProcedures,inspectCustomAnalysisDimensions,inspectDataVersion,inspectDatabaseExports,inspectDatabaseReplacements,inspectDefaultExecutionRules,inspectDeliverables,inspectDeveloperProposal,inspectDialogue,inspectEditQualitySignals,inspectEditorHistory,inspectEditorialLearning,inspectEditorialWorkspaceProfile,inspectEvaluation,inspectEvaluationCalibration,inspectEvaluationProfiles,inspectEvidenceWorkspace,inspectExemplars,inspectFactualVerification,inspectFastInteractionRequest,inspectFastInteractionRoutes,inspectFeedbackHistory,inspectForegroundExecutionBoundary,inspectGlobalAgent,inspectGlobalAgentDialogue,inspectGlobalAttention,inspectHouseReviewPreference,inspectHouseWordList,inspectImportedSkillUpdate,inspectImportedSkills,inspectKnowledgeProcedures,inspectLearningAudit,inspectLearningLineage,inspectLearningMaterial,inspectLearningMaterials,inspectLearningQueue,inspectLibraryMaterial,inspectLibraryMaterialSegments,inspectLibraryMaterials,inspectMaintenanceCase,inspectNativeWebSwitch,inspectParagraphAnalysis,inspectProcedureCapture,inspectProductionDocuments,inspectProposalConflict,inspectProposalWorkspace,inspectResearchEvidence,inspectReviewFindingDialogue,inspectReviewFindingOfMark,inspectReviewGuidelines,inspectReviewWorkspace,inspectScheduledBackups,inspectScopedAiEdit,inspectSeries,inspectSeriesCandidates,inspectSeriesExclusionHistory,inspectSeriesExclusionTargets,inspectSeriesHistory,inspectSeriesKnowledgeCandidates,inspectSeriesKnowledgeConflicts,inspectSeriesKnowledgeItems,inspectSeriesKnowledgeReview,inspectSeriesKnowledgeRevisions,inspectSeriesList,inspectSeriesMembers,inspectStandardTable,inspectStandardTables,inspectTaskAuthorization,inspectTaskIntentDrafts,inspectTaskOverview,inspectTaskPlan,inspectUsage,inspectWordTrackedEditSample,inspectWritingTask,installEditorialWorkspaceProfile,installImportedSkill,launchBaselineAnalysis,launchCustomAnalysis,launchEvaluationRewrite,launchInitialEvaluation,launchReadersReport,launchReviewRun,launchWritingTask,leaveBookWorkbench,listBookVersions,listBooks,listCrashRecords,listMaintenanceCases,listPriorWork,notify,onAppearanceChanged,onNotificationNavigate,openBookWorkbench,openSourceInBrowser,pauseBaselineAnalysisRun,platform,polishSelection,pollServiceJob,prepareBaselineAnalysis,prepareBookCreation,prepareBookDeliveryPackage,prepareCorrectionProposal,prepareCustomAnalysis,prepareDatabaseMerge,prepareDatabaseReplacement,prepareEvaluationRewrite,prepareGlobalAgentTurn,prepareInitialEvaluation,prepareManuscriptReimport,prepareNewBookReview,prepareReadersReport,prepareReplacement,prepareReverseApply,prepareReviewRun,prepareSourceImportReview,prepareTaskAuthorization,prepareWritingTask,previewCapturedProcedureStop,previewCapturedProcedureValidation,previewImportedExemplar,previewLearningRemediation,previewLibraryMaterial,previewReviewGuidelineVersion,previewSeriesExclusion,previewSeriesMembershipChange,previewStandardTableImport,previewTaskLaunch,probeSearchBackend,procedureLibrary,promoteAgentWorkspaceProposals,promoteAnswerToTaskIntentDraft,promoteSeriesKnowledge,promoteTaskIntentDraft,proposeAgentWorkspaceChangeSet,proposeSeriesKnowledge,queryMaterialVectors,quickStartBaselineAnalysis,quickStartReviewRun,quickStartWritingTask,quitApplication,readLibraryDecisionReason,readManuscriptImageChunk,rebuildHouseReviewPreference,recommendProcedures,recordAnalysisFeedback,recordChangeSuggestionDecision,recordLearningReasonAsk,recordLearningRemediation,recordLearningSupervision,recordMaintenanceCase,recordManuscriptEntryPosition,recordProductionDocumentDelivery,recordProposalDecision,recordProposalDecisionFeedback,recordProposalDecisionReason,recordPublicationActuals,recordReviewFindingDisposition,recordSeriesExclusion,recordVerificationReviewDecision,redoManuscript,redoTaskPlan,reenableReviewPreference,refreshModelServiceModels,regenerateDialogueAnswer,regenerateGlobalAgentAnswer,regenerateProposalConflictUnit,rememberReviewFindingFeedback,removeModelServiceCredential,removeSearchBackendCredential,renameProductionDocument,renderSearchSuggestions,reorderProductionDocumentTypes,reorderQueuedRun,requestMaterialTranslation,reselectImportDraft,resolveProposalConflict,resolveReimportMapping,resolveUnconfirmedOutcomes,restoreBookVersion,restorePreinstalledStandardTables,restoreRecovery,resumeBaselineAnalysisRun,returnImportToEditing,revealDiagnosticsLocation,revealManuscriptExport,revealProductDataLocation,reverseAppliedChangeSuggestion,reviewBookDeliveryPackageExport,reviewManuscriptExport,revokeBackgroundAnalysisEnrollment,revokeImportedSkillUpdateRule,rollBackDatabaseReplacement,rollbackImportedSkill,runEditorClipboardCommand,runReconnectPreflight,saveCapturedProcedure,saveCorrectionProposal,saveCustomAnalysisDimension,saveDeveloperProposal,saveDeveloperProposalFile,saveEvaluation,saveEvaluationProfile,saveEvidenceAsMaterial,saveHouseWordList,saveMaintenanceErrata,saveMilestone,saveModelServiceCredential,saveModelServiceProxy,savePreference,saveProductionDocumentType,saveProductionDocumentVersion,saveProposalConflictDraft,saveProposalDecisionDraft,saveSearchBackendCredential,saveStandardTable,saveTaskIntentDraft,searchReferableMaterials,selectAndStageManuscript,selectBothRoleModels,selectFastRoleModel,selectFlashModel,selectMainRoleModel,selectProModel,selectSearchBackend,selectUnderlyingModel,setAiEditLocks,setDefaultExecutionRule,setEvaluationPreferences,setScheduledBackup,setStandardTableEnabled,skillLibrary,stageDroppedManuscript,startBaselineAnalysisWhenOnline,startEvaluation,startQuickTasks,startReplacementCommit,startScopedAiEdit,startSearch,startTaskWhenIdle,startTaskWhenOnline,stopCapturedProcedure,stopCustomAnalysisDimension,stopDialogueAnswer,stopGlobalAgentAnswer,switchFailedNativeWeb,taskOverviewCall,testModelServiceConnection,transitionProductionDocumentPhase,undoManuscript,updateBookPeople,updateEditorialMark,updateProductionDocumentMeta,validateImportedSkill,viewBookVersion,viewRecoveryCandidate'`,
+    `typeof globalThis.process === 'undefined' && typeof globalThis.require === 'undefined' && Object.keys(window.ai7).sort().join(',') === 'abandonImportDraft,acceptEditorialMemory,acceptReimportDegradation,acknowledgeImportCompletion,addLibraryMaterial,admitReadersReportExemplar,adoptImportedSkillUpdate,adoptReviewFindingRevision,answerBaselineAnalysisClarification,appendMaintenanceCaseRevision,applyChangeSuggestion,applyChangeSuggestionBatch,approveBookDeliveryPackageArchiveExport,approveBookDeliveryPackageExport,approveDatabaseExport,approveManuscriptExport,askAboutSelection,askGlobalAgent,attachReviewLedgerRun,authorizeBackgroundLearning,authorizeBaselineAnalysis,authorizeEvaluationRewrite,authorizeInitialEvaluation,authorizeReadersReport,authorizeReviewRun,authorizeTaskAuthorization,authorizeWritingTask,batchProposalDecisionDraft,cancelBaselineAnalysisRun,cancelBookDeliveryPackageArchiveExport,cancelBookDeliveryPackageExport,cancelDatabaseExport,cancelDatabaseReplacement,cancelReviewRun,cancelServiceJob,cancelWaitingBaselineAnalysis,cancelWaitingTask,changeBackgroundLearningMemory,changeDeliveryDraft,changeEditorialLearning,changeSeriesMembership,checkImportedSkillUpdate,chooseAuthorOutlineExport,chooseBookDeliveryPackageArchiveDestination,chooseBookDeliveryPackageExportFolder,chooseDatabaseExportDestination,chooseDatabaseImportFile,chooseEditorialContent,chooseManuscriptExportDestination,clearFlashModel,commitBookCreation,commitManuscriptReimport,commitNewBookImport,commitReplacement,commitReplacementRevisions,commitSourceImport,commitStandardTableImport,confirmLightEdit,continueDialogueAnswer,continueGlobalAgentAnswer,continueImportDraft,continueReviewRun,controlAllTasks,controlTaskRun,convertDialogueToChangeSuggestion,createEditorialMark,createEditorialMemory,createImportedSkillUpdateRule,createProductionDocument,createReadersReportDraft,createSeries,createWritingDraft,deactivateDefaultExecutionRule,deactivateEditorialMemory,decideEvaluationRewrite,decideImportedExemplar,decideLearningMaterial,decideLibraryMaterial,decideProductionDocumentType,decideReviewLedger,deferRecovery,deleteProductionDocumentType,deleteReviewPreference,deleteStandardTable,designatePublicationVersion,discardAgentWorkspaceProposals,dismissImportedSkillUpdate,dismissReplacementPreview,editBaselineAnalysisPlan,editSeriesKnowledgeCandidate,editTaskPlan,enableCapturedProcedure,enableCustomAnalysisDimension,enableEditorialWorkspaceProfile,enableImportedSkill,enrollBackgroundAnalysis,exportDiagnosticsBundle,exportUsageCsv,findPendingMark,flushJournalEdit,followUpReviewFinding,freezeReplacement,generateReviewReport,generateReviewSynthesis,getAnalysisRevisionOverview,getAnalysisRevisionUnits,getAnalysisRunReportRows,getBaselineAnalysisPage,getBaselineAnalysisRangePlan,getBookOverview,getBookWorkbenchRoute,getCoverageManifestUnits,getEditorialMarkCard,getHistoricalRevision,getImportStartup,getManuscriptApplyOutcome,getManuscriptRail,getManuscriptWindow,getManuscriptWindowAt,getModelServiceSettings,getOutline,getPreferences,getProductDataLocation,getRecoveryComparison,getReimportLineageSourceVersionPage,getReimportMappingPage,getSearchResults,getStartup,getTaskPlanPage,holdBackgroundAnalysisEnrollment,importBundledSampleBook,importEarlierExemplar,importReviewGuidelineVersion,importSkillPackage,inspectAgentWorkspace,inspectAiEditLocks,inspectAnalysisFeedback,inspectApplyReceipt,inspectBackgroundAnalysisEnrollment,inspectBackgroundLearningMemory,inspectBackgroundLearningMemoryHistory,inspectBaselineAnalysis,inspectBookBrief,inspectBookDeliveryPackage,inspectBookFindings,inspectBookSeries,inspectBookTasks,inspectCapturedProcedure,inspectCapturedProcedureApplicability,inspectCapturedProcedureRun,inspectCapturedProcedures,inspectCustomAnalysisDimensions,inspectDataVersion,inspectDatabaseExports,inspectDatabaseReplacements,inspectDefaultExecutionRules,inspectDeliverables,inspectDelivery,inspectDeveloperProposal,inspectDialogue,inspectEditQualitySignals,inspectEditorHistory,inspectEditorialContent,inspectEditorialLearning,inspectEditorialWorkspaceProfile,inspectEvaluation,inspectEvaluationCalibration,inspectEvaluationProfiles,inspectEvidenceWorkspace,inspectExemplars,inspectFactualVerification,inspectFastInteractionRequest,inspectFastInteractionRoutes,inspectFeedbackHistory,inspectForegroundExecutionBoundary,inspectGlobalAgent,inspectGlobalAgentDialogue,inspectGlobalAttention,inspectHouseReviewPreference,inspectHouseWordList,inspectImportedSkillUpdate,inspectImportedSkills,inspectKnowledgeProcedures,inspectLearningAudit,inspectLearningLineage,inspectLearningMaterial,inspectLearningMaterials,inspectLearningQueue,inspectLibraryMaterial,inspectLibraryMaterialSegments,inspectLibraryMaterials,inspectMaintenanceCase,inspectNativeWebSwitch,inspectParagraphAnalysis,inspectProcedureCapture,inspectProductionDocuments,inspectProposalConflict,inspectProposalWorkspace,inspectResearchEvidence,inspectReviewFindingDialogue,inspectReviewFindingOfMark,inspectReviewGuidelines,inspectReviewLedger,inspectReviewWorkspace,inspectScheduledBackups,inspectScopedAiEdit,inspectSeries,inspectSeriesCandidates,inspectSeriesExclusionHistory,inspectSeriesExclusionTargets,inspectSeriesHistory,inspectSeriesKnowledgeCandidates,inspectSeriesKnowledgeConflicts,inspectSeriesKnowledgeItems,inspectSeriesKnowledgeReview,inspectSeriesKnowledgeRevisions,inspectSeriesList,inspectSeriesMembers,inspectStandardTable,inspectStandardTables,inspectTaskAuthorization,inspectTaskIntentDrafts,inspectTaskOverview,inspectTaskPlan,inspectUsage,inspectWordTrackedEditSample,inspectWritingTask,installEditorialWorkspaceProfile,installImportedSkill,launchBaselineAnalysis,launchCustomAnalysis,launchEvaluationRewrite,launchInitialEvaluation,launchReadersReport,launchReviewRun,launchWritingTask,leaveBookWorkbench,listBookVersions,listBooks,listCrashRecords,listMaintenanceCases,listPriorWork,notify,offerComprehensiveReview,onAppearanceChanged,onNotificationNavigate,openBookWorkbench,openSourceInBrowser,pauseBaselineAnalysisRun,platform,polishSelection,pollServiceJob,prepareBaselineAnalysis,prepareBookCreation,prepareBookDeliveryPackage,prepareCorrectionProposal,prepareCustomAnalysis,prepareDatabaseMerge,prepareDatabaseReplacement,prepareEvaluationRewrite,prepareGlobalAgentTurn,prepareInitialEvaluation,prepareLightEdit,prepareManuscriptReimport,prepareNewBookReview,prepareReadersReport,prepareReplacement,prepareReverseApply,prepareReviewRun,prepareSourceImportReview,prepareTaskAuthorization,prepareWritingTask,previewAuthorOutline,previewCapturedProcedureStop,previewCapturedProcedureValidation,previewImportedExemplar,previewLearningRemediation,previewLibraryMaterial,previewLightEdit,previewReviewGuidelineVersion,previewSeriesExclusion,previewSeriesMembershipChange,previewStandardTableImport,previewTaskLaunch,probeSearchBackend,procedureLibrary,promoteAgentWorkspaceProposals,promoteAnswerToTaskIntentDraft,promoteSeriesKnowledge,promoteTaskIntentDraft,proposeAgentWorkspaceChangeSet,proposeSeriesKnowledge,queryMaterialVectors,quickStartBaselineAnalysis,quickStartReviewRun,quickStartWritingTask,quitApplication,readDeliveryDraft,readLibraryDecisionReason,readManuscriptImageChunk,rebuildHouseReviewPreference,recommendProcedures,recordAnalysisFeedback,recordAuthorDelivery,recordChangeSuggestionDecision,recordLearningReasonAsk,recordLearningRemediation,recordLearningSupervision,recordMaintenanceCase,recordManuscriptEntryPosition,recordProductionDocumentDelivery,recordProposalDecision,recordProposalDecisionFeedback,recordProposalDecisionReason,recordPublicationActuals,recordReviewFindingDisposition,recordSeriesExclusion,recordVerificationReviewDecision,redoManuscript,redoTaskPlan,reenableReviewPreference,refreshModelServiceModels,regenerateDialogueAnswer,regenerateGlobalAgentAnswer,regenerateProposalConflictUnit,rememberReviewFindingFeedback,removeModelServiceCredential,removeSearchBackendCredential,renameProductionDocument,renderSearchSuggestions,reorderProductionDocumentTypes,reorderQueuedRun,requestMaterialTranslation,reselectImportDraft,resolveProposalConflict,resolveReimportMapping,resolveUnconfirmedOutcomes,restoreBookVersion,restorePreinstalledStandardTables,restoreRecovery,resumeBaselineAnalysisRun,returnImportToEditing,revealDiagnosticsLocation,revealManuscriptExport,revealProductDataLocation,reverseAppliedChangeSuggestion,reviewBookDeliveryPackageExport,reviewManuscriptExport,revokeBackgroundAnalysisEnrollment,revokeImportedSkillUpdateRule,rollBackDatabaseReplacement,rollbackImportedSkill,runEditorClipboardCommand,runReconnectPreflight,saveCapturedProcedure,saveCorrectionProposal,saveCustomAnalysisDimension,saveDeveloperProposal,saveDeveloperProposalFile,saveEvaluation,saveEvaluationProfile,saveEvidenceAsMaterial,saveHouseWordList,saveMaintenanceErrata,saveMilestone,saveModelServiceCredential,saveModelServiceProxy,savePreference,saveProductionDocumentType,saveProductionDocumentVersion,saveProposalConflictDraft,saveProposalDecisionDraft,saveSearchBackendCredential,saveStandardTable,saveTaskIntentDraft,searchReferableMaterials,selectAndStageManuscript,selectBothRoleModels,selectFastRoleModel,selectFlashModel,selectMainRoleModel,selectProModel,selectSearchBackend,selectUnderlyingModel,setAiEditLocks,setDefaultExecutionRule,setEvaluationPreferences,setScheduledBackup,setStandardTableEnabled,skillLibrary,stageDroppedManuscript,startBaselineAnalysisWhenOnline,startEvaluation,startQuickTasks,startReplacementCommit,startScopedAiEdit,startSearch,startTaskWhenIdle,startTaskWhenOnline,stopCapturedProcedure,stopCustomAnalysisDimension,stopDialogueAnswer,stopGlobalAgentAnswer,switchFailedNativeWeb,syncReviewLedger,taskOverviewCall,testModelServiceConnection,transitionProductionDocumentPhase,undoManuscript,updateBookBrief,updateBookPeople,updateEditorialMark,updateProductionDocumentMeta,validateImportedSkill,viewBookVersion,viewRecoveryCandidate'`,
     'renderer-isolation',
   );
   await assertRenderer(
@@ -1713,8 +1714,19 @@ async function runJourney(
     await assertRenderer(
       renderer,
       `(() => {
+        // The editor and the receipt both request a frame. All callbacks pending at the
+        // start of one paint share its timestamp. Work requested by them is for a later paint.
         let frameId = 0;
         globalThis.__ai7HeldCompletionFrames = [];
+        globalThis.__ai7AdvancePaint = () => {
+          const frames = globalThis.__ai7HeldCompletionFrames;
+          const batch = [...frames], now = performance.now();
+          for (const frame of batch) {
+            const at = frames.indexOf(frame);
+            if (at >= 0) frames.splice(at, 1)[0].callback(now);
+          }
+          return batch.length > 0;
+        };
         globalThis.__ai7HeldCompletionOriginalAnimationFrame = globalThis.requestAnimationFrame.bind(globalThis);
         globalThis.__ai7HeldCompletionOriginalCancelAnimationFrame = globalThis.cancelAnimationFrame.bind(globalThis);
         globalThis.requestAnimationFrame = (callback) => {
@@ -1745,30 +1757,30 @@ async function runJourney(
       `document.documentElement.dataset.ai7ServiceState === 'interrupted'`,
       'commit-interruption-visible',
     );
-    await assertRenderer(renderer, `!document.querySelector('[data-screen="imported"]')`, 'no-optimistic-import-success');
+    await assertRenderer(renderer, `!document.querySelector('[data-screen="editor"]')`, 'no-optimistic-import-success');
     return;
   }
   await duringCompletion(
     'imported-transition',
-    () => waitFor(renderer, `document.querySelector('[data-screen="imported"]')`, 'imported'),
+    () => waitFor(renderer, IMPORT_LANDING, 'imported'),
   );
   await duringCompletion(
     'content-contract',
     () => assertRenderer(
       renderer,
-      `Boolean(document.querySelector('[data-screen="imported"] [data-import-commit-id]')) && document.querySelector('[data-screen="imported"]')?.textContent.includes('工作概览')`,
+      `Boolean(document.querySelector('[data-screen="editor"] [data-import-commit-id]')) && ${SAME_START}`,
       'import-completion',
     ),
   );
-  await assertRenderer(renderer, `document.querySelector('.manuscript-anchor .primary')?.textContent==='继续编辑稿件' && !document.querySelector('.book-overview .success-note') && !document.querySelector('.import-steps')`, 'overview-anchor-first');
+  await assertRenderer(renderer, `${SAME_START} && !document.querySelector('.book-overview, .import-steps')`, 'editor-first-paragraph');
   if (holdCompletionPaint) {
     await duringCompletion(
       'held-before-paint',
       async () => {
-        await waitFor(renderer, `globalThis.__ai7HeldCompletionFrames?.length === 1`, 'completion-awaits-first-paint');
+        await waitFor(renderer, `globalThis.__ai7HeldCompletionFrames?.length > 0`, 'completion-awaits-first-paint');
         await assertRenderer(
           renderer,
-          `document.documentElement.dataset.ai7ImportCompletionPainted === undefined && document.documentElement.dataset.ai7ImportCompletionAcknowledged === undefined && Boolean(document.querySelector('[data-screen="imported"] [data-import-commit-id]'))`,
+          `document.documentElement.dataset.ai7ImportCompletionPainted === undefined && document.documentElement.dataset.ai7ImportCompletionAcknowledged === undefined && Boolean(document.querySelector('[data-screen="editor"] [data-import-commit-id]'))`,
           'completion-unacknowledged-before-paint',
         );
       },
@@ -1779,17 +1791,15 @@ async function runJourney(
     'durable-paint-ack',
     () => waitFor(
       renderer,
-      `document.visibilityState === 'visible' && document.documentElement.dataset.ai7ProductReady === 'true' && document.documentElement.dataset.ai7ImportCompletionPainted === 'true' && document.documentElement.dataset.ai7ImportCompletionAcknowledged === 'true' && Boolean(document.querySelector('[data-screen="imported"] [data-import-commit-id]'))`,
+      `document.visibilityState === 'visible' && document.documentElement.dataset.ai7ProductReady === 'true' && document.documentElement.dataset.ai7ImportCompletionPainted === 'true' && document.documentElement.dataset.ai7ImportCompletionAcknowledged === 'true' && Boolean(document.querySelector('[data-screen="editor"] [data-import-commit-id]'))`,
       'completion-observed-durable',
     ),
   );
+  await importHistory(renderer);
+  await assertRenderer(renderer, `document.querySelector('.manuscript-anchor .primary')?.textContent==='继续编辑稿件' && !document.querySelector('.book-overview .success-note') && !document.querySelector('.import-steps')`, 'overview-anchor-first');
   if (!editAfterCommit) return;
   at('fidelity-one-sentence');
-  // Recovery returns to the overview with 导入记录 folded; open the actual route before its record.
-  if (await renderer.evaluate(`document.querySelector('.book-overview-history')?.open===false`)) {
-    await pressImportControl(renderer, waitFor, '.book-overview-history > summary', 'record-history-expand');
-  }
-  await assertRenderer(renderer, `!document.querySelector('.book-overview-history') || document.querySelector('.book-overview-history').open===true`, 'record-history-open');
+  await assertRenderer(renderer, `document.querySelector('.book-overview-history')?.open === true`, 'record-history-open');
   await pressImportControl(renderer, waitFor, '.record-navigation button[data-record-kind="import-record"]', 'record-open');
   await assertRenderer(renderer, `!document.querySelector('#screen').textContent.includes('后续提供') && document.querySelector('.record-detail').textContent.includes('导出 DOCX 时从原文件恢复')`, 'record-current-export');
   await pressImportControl(renderer, waitFor, '.record-detail details.degradation-disclosure > summary', 'record-fidelity-expand');
@@ -1801,7 +1811,8 @@ async function runJourney(
     `(() => { const record = document.querySelector('.record-detail[data-record-kind="import-record"]'); const buttons = Array.from(document.querySelectorAll('.record-navigation button'), (button) => button.textContent); const exact = ['图书','主稿件','修订版 r1','来源版本与来源记录','工作流实例与精确 Profile 绑定','稿件导入记录']; const items = Array.from(record?.querySelectorAll('[data-degradation-category]') ?? []); const values = Object.fromEntries(Array.from(record?.querySelectorAll('dt') ?? [], (label) => [label.textContent, label.nextElementSibling?.textContent])); return record?.textContent.includes('稿件导入记录 ID') && record.textContent.includes('导入保真审阅 ID') && values['导入降级决定 ID'] === '—' && values['保真结果'] === '完整保留 · 原文件随来源版本保留' && record.textContent.includes('查看导入保真审阅 · 9 类与预计往返') && record.textContent.includes('完整保留（随文件保留）') && !record.textContent.includes('查看受影响类别、示例与导出后果') && items.length === 0 && buttons.length === exact.length && buttons.every((label, index) => label === exact[index]); })()`,
     'exact-record-navigation',
   );
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'editor-open');
+  await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'editor-open');
+  await waitFor(renderer, SAME_START, 'editor-same-place');
   await waitFor(renderer, `document.querySelector('[data-screen="editor"]')`, 'editor-screen');
   // J-14 dark pass (#935): 深色 through 设置 › 外观, this screen checked, then 跟随系统 again; back through the sidebar.
   if (!j14DarkPassDone) {
@@ -1961,11 +1972,11 @@ async function runNativeWordImport(renderer, scenario, restart, recoverCommitted
   }
   await assertRenderer(renderer, `(() => { const commit = document.querySelector('.commit-bar button'); if (!commit || commit.disabled) return false; commit.click(); return true; })()`, 'word-actual-commit');
   if (scenario.interruptAfterCommit) {
-    await waitFor(renderer, `document.documentElement.dataset.ai7ServiceState === 'interrupted' && !document.querySelector('[data-screen="imported"]')`, 'word-no-optimistic-commit-success');
+    await waitFor(renderer, `document.documentElement.dataset.ai7ServiceState === 'interrupted' && !document.querySelector('[data-screen="editor"]')`, 'word-no-optimistic-commit-success');
     requireJourney(typeof recoverCommitted === 'function', 'word-owned-commit-recovery');
     renderer = await recoverCommitted();
   }
-  await waitFor(renderer, `document.querySelector('[data-screen="imported"]') && document.documentElement.dataset.ai7ImportCompletionAcknowledged === 'true'`, 'word-committed');
+  await waitFor(renderer, `${IMPORT_LANDING} && document.documentElement.dataset.ai7ImportCompletionAcknowledged === 'true'`, 'word-committed');
   const selectedReading = await collectEditorBlockIdentitySequence(renderer, 'word-selected-reading');
   requireJourney(JSON.stringify(selectedReading.map(block => block.text)) === JSON.stringify(expectedTexts),
     'word-selected-baseline-exact', { expectedTexts, selectedReading });
@@ -1975,7 +1986,7 @@ async function runNativeWordImport(renderer, scenario, restart, recoverCommitted
     capture.pages >= (learnFromEdits && sampleCount > 30 ? 2 : 1), 'word-entire-signal-manifest');
   if (scenario.detailPages) {
     requireJourney(capture.source !== null, 'word-detail-real-source');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('quality')), 'word-detail-quality');
+    await sidebarNavigate(renderer, SIDEBAR.destination('quality'), 'word-detail-quality');
     await waitFor(renderer, `document.querySelector('[data-material-key="${capture.source.materialKey}"] [data-learning-action="open"]')`, 'word-detail-material');
     await assertRenderer(renderer, `(() => { document.querySelector('[data-material-key="${capture.source.materialKey}"] [data-learning-action="open"]').click(); return true; })()`, 'word-detail-material-open');
     await assertRenderer(renderer, `(() => { document.querySelector('[data-learning-action="word-detail"]').click(); return true; })()`, 'word-detail-reader-open');
@@ -2000,12 +2011,12 @@ async function runEmptyBookFirstImport(renderer, expectation, restartReviewedImp
   // The shell (Issue #934): the library is 书库 in the sidebar, the five destinations in their order.
   await assertRenderer(renderer, SIDEBAR_LIBRARY_READY, 'empty-book-sidebar-library');
   // 收起侧栏 at the context header's left end leaves icons, each row keeping its name; 展开侧栏 brings the names back.
-  await assertRenderer(renderer, sidebarNavigate('#sidebar-toggle'), 'empty-book-sidebar-collapse');
+  await sidebarNavigate(renderer, '#sidebar-toggle', 'empty-book-sidebar-collapse');
   await waitFor(renderer, `document.documentElement.dataset.sidebar === 'icons' && document.documentElement.dataset.sidebarCollapsed === 'true' && document.querySelector('#sidebar-toggle')?.getAttribute('aria-expanded') === 'false' && document.querySelector('#sidebar-toggle')?.getAttribute('aria-label') === '展开侧栏' && document.querySelector('#app-sidebar [data-nav-destination="library"]')?.title === '书库'`, 'empty-book-sidebar-collapsed');
-  await assertRenderer(renderer, sidebarNavigate('#sidebar-toggle'), 'empty-book-sidebar-expand');
+  await sidebarNavigate(renderer, '#sidebar-toggle', 'empty-book-sidebar-expand');
   await waitFor(renderer, `document.documentElement.dataset.sidebar === 'full' && document.documentElement.dataset.sidebarCollapsed === 'false' && document.querySelector('#sidebar-toggle')?.getAttribute('aria-expanded') === 'true'`, 'empty-book-sidebar-expanded');
   // Help is read-only navigation inside this existing launch stage; it adds no preload member or stage.
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), 'help-settings');
+  await sidebarNavigate(renderer, SIDEBAR.settings, 'help-settings');
   await waitFor(renderer, `document.querySelector('.settings-navigation [data-settings-nav="help"]') && !document.querySelector('[data-shell-slot="help"], .sidebar-help-slot, [data-nav-help]')`, 'help-settings-entry');
   await clickExactButton(renderer, '帮助', 'help-open');
   await waitFor(renderer, `document.querySelector('[data-screen="help"] [data-help-ready="true"]') && document.activeElement?.id === 'help-tab-usage'`, 'help-usage-focus');
@@ -2024,7 +2035,7 @@ async function runEmptyBookFirstImport(renderer, expectation, restartReviewedImp
     const shown = [...document.querySelectorAll('.help-license')].filter((item) => !item.hidden);
     return shown.length === 1 && shown[0].dataset.licenseName === filter.value;
   })()`, 'help-licenses-filter');
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'help-return-library');
+  await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'help-return-library');
   await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'help-library-return');
   await clickExactButton(renderer, '新建图书', 'empty-book-create-open');
   await waitFor(renderer, `document.querySelector('[data-screen="book-create"]')`, 'empty-book-form');
@@ -2074,16 +2085,16 @@ async function runEmptyBookFirstImport(renderer, expectation, restartReviewedImp
     'empty-book-exact-identity',
   );
 
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'empty-book-return-library');
+  await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'empty-book-return-library');
   await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'empty-book-library');
   // Back in 书库 the window holds no Book: its groups go, and it is 最近打开 with where it was last seen. Pinning it and
   // unpinning it again move the row and change nothing else (IA-009).
   const recentRow = `document.querySelector('#app-sidebar [data-nav-books="recent"] [data-nav-book=${JSON.stringify(bookId)}]')`;
   await waitFor(renderer, `document.querySelector('#app-sidebar .sidebar-book')?.hidden === true && ${recentRow}?.querySelector('.nav-label')?.textContent === ${JSON.stringify(title)} && !${recentRow}?.querySelector('.nav-state') && ${recentRow}?.getAttribute('aria-label')?.includes('上次在「工作概览」') && getComputedStyle(${recentRow}.querySelector('.nav-label')).whiteSpace==='nowrap'`, 'empty-book-sidebar-recent');
   await assertRenderer(renderer, `(() => { const pin=document.querySelector('#app-sidebar [data-nav-pin=${JSON.stringify(bookId)}]'); if(!(pin instanceof HTMLButtonElement))return false; pin.focus(); return document.activeElement===pin; })()`, 'empty-book-sidebar-pin-focus');
-  await assertRenderer(renderer, sidebarNavigate(`#app-sidebar [data-nav-pin=${JSON.stringify(bookId)}]`), 'empty-book-sidebar-pin');
+  await sidebarNavigate(renderer, `#app-sidebar [data-nav-pin=${JSON.stringify(bookId)}]`, 'empty-book-sidebar-pin');
   await waitFor(renderer, `document.querySelector('#app-sidebar [data-nav-books="pinned"] [data-nav-pin=${JSON.stringify(bookId)}]')?.getAttribute('aria-pressed') === 'true' && !${recentRow} && document.activeElement === document.querySelector('#app-sidebar [data-nav-pin=${JSON.stringify(bookId)}]')`, 'empty-book-sidebar-pinned');
-  await assertRenderer(renderer, sidebarNavigate(`#app-sidebar [data-nav-pin=${JSON.stringify(bookId)}]`), 'empty-book-sidebar-unpin');
+  await sidebarNavigate(renderer, `#app-sidebar [data-nav-pin=${JSON.stringify(bookId)}]`, 'empty-book-sidebar-unpin');
   await waitFor(renderer, `${recentRow}?.parentElement?.querySelector('[data-nav-pin]')?.getAttribute('aria-pressed') === 'false' && !document.querySelector('#app-sidebar [data-nav-books="pinned"]') && document.activeElement === document.querySelector('#app-sidebar [data-nav-pin=${JSON.stringify(bookId)}]')`, 'empty-book-sidebar-unpinned');
   await assertRenderer(
     renderer,
@@ -2115,7 +2126,7 @@ async function runEmptyBookFirstImport(renderer, expectation, restartReviewedImp
   // The Book's records are 工作概览's 导入记录 (#1521): the sidebar has no 历史与恢复 row, and the Book with no manuscript yet shows the
   // records section open under its own name (精确记录 in the developer layer); 工作概览 again through the sidebar.
   await assertRenderer(renderer, `(() => { const names = Array.from(document.querySelectorAll('#app-sidebar .sidebar-book .nav-label'), (node) => node.textContent); const records = document.querySelector('[data-screen="book-overview"] .book-overview-history'); const name = document.documentElement.dataset.technicalLayerVisible === 'true' ? '精确记录' : '导入记录'; return !document.querySelector('#app-sidebar [data-nav-book-section="history"]') && !names.includes('历史与恢复') && records instanceof HTMLDetailsElement && records.open && records.querySelector(':scope > summary')?.textContent === name && records.querySelector('.record-navigation') instanceof HTMLElement; })()`, 'empty-book-sidebar-no-history-row');
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('overview')), 'empty-book-sidebar-overview-again');
+  await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'empty-book-sidebar-overview-again');
   await waitFor(renderer, `${sidebarBookCurrent(bookId, 'overview')} && document.querySelector('[data-screen="book-overview"] .book-overview[data-book-id=${JSON.stringify(bookId)}]')`, 'empty-book-sidebar-overview-again-ready');
 
   const dropPoint = await renderer.evaluate(`(() => { const b=document.querySelector('.book-overview').getBoundingClientRect(); return {x:Math.min(innerWidth-20,b.left+b.width/2),y:Math.min(innerHeight-20,b.top+50)}; })()`);
@@ -2161,15 +2172,17 @@ async function runEmptyBookFirstImport(renderer, expectation, restartReviewedImp
   );
   if (restartReviewedImport) renderer = await restartReviewedImport({ bookId, title });
   await clickExactButton(renderer, '导入为首份稿件', 'existing-book-commit');
-  await waitFor(renderer, `document.querySelector('[data-screen="imported"] .book-overview[data-manuscript-state="populated"]')`, 'existing-book-imported');
+  await waitFor(renderer, IMPORT_LANDING, 'existing-book-imported');
   await waitFor(
     renderer,
     `document.documentElement.dataset.ai7ImportCompletionAcknowledged === 'true'`,
     'existing-book-completion-acknowledged',
   );
+  await assertRenderer(renderer, `!!document.querySelector('[data-screen="editor"] [data-import-commit-id]')`, 'existing-book-commit');
+  await importHistory(renderer);
   await assertRenderer(
     renderer,
-    `(() => { const screen = document.querySelector('[data-screen="imported"]'); const overview = screen?.querySelector('.book-overview'); const buttons = Array.from(screen?.querySelectorAll('.record-navigation [data-record-kind]') ?? [], (button) => button.textContent); const exact = ['图书','主稿件','修订版 r1','来源版本与来源记录','工作流实例与精确 Profile 绑定','稿件导入记录']; return overview?.dataset.bookId === ${JSON.stringify(bookId)} && Boolean(overview?.dataset.importCommitId) && screen.textContent.includes('已有主稿件') && buttons.length === exact.length && buttons.every((label, index) => label === exact[index]); })()`,
+    `(() => { const screen = document.querySelector('[data-screen="book-overview"]'); const overview = screen?.querySelector('.book-overview'); const buttons = Array.from(screen?.querySelectorAll('.record-navigation [data-record-kind]') ?? [], (button) => button.textContent); const exact = ['图书','主稿件','修订版 r1','来源版本与来源记录','工作流实例与精确 Profile 绑定','稿件导入记录']; return overview?.dataset.bookId === ${JSON.stringify(bookId)} && screen.textContent.includes('已有主稿件') && buttons.length === exact.length && buttons.every((label, index) => label === exact[index]); })()`,
     'existing-book-result-overview',
   );
   const importedRoute = await renderer.evaluate(`window.ai7.getBookWorkbenchRoute()`);
@@ -2901,13 +2914,13 @@ async function main() {
     // and 工作概览 is reached back through the manuscript's 资料与记录 group (V2-UX-IA-012).
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(populatedBookId)}]')`, 'populated-book-manuscript-before-source');
     // #1374 / J-01: an imported Book's deterministic-check choices survive temporary checking modes. No task starts.
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('review')), 'import-selection-review');
+    await sidebarNavigate(renderer, SIDEBAR.section('review'), 'import-selection-review');
     await waitFor(renderer, `document.querySelector('[data-review-action="new-review"]')`, 'import-selection-review-ready');
     await assertRenderer(renderer, `(() => { document.querySelector('[data-review-action="new-review"]').click(); return true; })()`, 'import-selection-sheet-open');
     await waitFor(renderer, `document.querySelector('dialog.review-sheet')?.open===true`, 'import-selection-sheet-ready');
     // Issue #1410 item 16: choosing a 数字依据 is the confirmation; its note shows only while numerals are on.
     await assertRenderer(renderer, `(() => { const sheet=document.querySelector('dialog.review-sheet'); const local=()=>sheet.querySelector('input[value="local-text-check"]'); const note=()=>sheet.querySelector('p[data-local-check-numerals-note]'); local().click(); const numerals=sheet.querySelector('[data-local-check-numerals]'); if(sheet.querySelector('[data-local-check-confirmation]'))return false; numerals.value='editor-convention'; numerals.dispatchEvent(new Event('change',{bubbles:true})); if(!(note() instanceof HTMLElement)||note().hidden)return false; numerals.value='off'; numerals.dispatchEvent(new Event('change',{bubbles:true})); if(note() instanceof HTMLElement&&!note().hidden)return false; numerals.value='editor-convention'; numerals.dispatchEvent(new Event('change',{bubbles:true})); local().click(); local().click(); const kept=sheet.querySelector('[data-local-check-numerals]').value==='editor-convention'&&note() instanceof HTMLElement&&!note().hidden; sheet.querySelector('[data-review-action="close-sheet"]').click(); return kept; })()`, 'import-local-selection-round-trip');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('overview')), 'populated-book-to-overview-before-source');
+    await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'populated-book-to-overview-before-source');
     await waitFor(renderer, `document.querySelector('[data-screen="book-overview"]')`, 'populated-book-overview-before-source');
     const populatedBefore = await renderer.evaluate(`Array.from(document.querySelectorAll('.record-navigation button[data-record-kind]'), (button) => ({ kind: button.dataset.recordKind, id: button.dataset.recordId }))`);
     const populatedSourceVersionId = populatedBefore.find((record) => record.kind === 'source')?.id;
@@ -2924,9 +2937,9 @@ async function main() {
     let shownProvenance;
     for (const visit of ['first', 'again']) {
       if (visit === 'again') {
-        await pointerClick(renderer, waitFor, '#app-sidebar [data-nav-book-section="review"]', 'book-records-leave');
+        await sidebarNavigate(renderer, SIDEBAR.section('review'), 'book-records-leave');
         await waitFor(renderer, `document.querySelector('[data-screen="book-review"]')`, 'book-records-left');
-        await pointerClick(renderer, waitFor, '#app-sidebar [data-nav-book-section="overview"]', 'book-records-return');
+        await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'book-records-return');
         await waitFor(renderer, `document.querySelector('[data-screen="book-overview"] .book-overview[data-book-id=${JSON.stringify(populatedBookId)}]')`, 'book-records-returned');
       }
       await waitFor(renderer, `document.querySelector('${recordsFold}')?.open === false`, `book-records-folded-${visit}`);
@@ -2945,7 +2958,7 @@ async function main() {
       'populated-source-record-before',
     );
     const populatedProvenanceBefore = await renderer.evaluate(`(() => { const labels = Array.from(document.querySelectorAll('.record-detail dt')); return labels.find((item) => item.textContent === '来源记录 ID')?.nextElementSibling?.textContent; })()`);
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'populated-book-return-before-source');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'populated-book-return-before-source');
     const populatedReview = await prepareSourceImportReview(renderer, {
       ...sample1Expectation,
       targetBookId: populatedBookId,
@@ -3009,7 +3022,7 @@ async function main() {
       `(() => { const record = document.querySelector('.record-detail[data-record-kind="import-record"]'); const items = Array.from(record?.querySelectorAll('[data-degradation-category]') ?? []); return record?.textContent.includes('含已接受的降级 · 原文件随来源版本保留') && record.textContent.includes('查看受影响类别、示例与导出后果') && items.length === 1 && items[0].dataset.degradationCategory === 'fields' && items[0].dataset.degradationCount === '1'; })()`,
       'retention-degraded-record',
     );
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'note-reference-editor');
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'note-reference-editor');
     await waitFor(renderer, `Boolean(document.querySelector('sup[data-note-reference]'))`, 'note-reference-visible');
     await assertRenderer(renderer, `(() => { const link = document.querySelector('sup[data-note-reference]'); window.__noteJump = { note: link.dataset.noteReference, body: link.closest('[data-block-id]').dataset.blockId }; link.click(); return true; })()`, 'note-reference-forward');
     await waitFor(renderer, `getSelection()?.anchorNode?.parentElement?.closest('[data-block-id]')?.dataset.blockId === window.__noteJump.note`, 'note-reference-arrived');
@@ -3034,7 +3047,7 @@ async function main() {
         `retention-text-box-${disposition}-record-choice`,
       );
       // Merged, the box's two paragraphs are blocks of r1 beside the six of the body; kept, they are not.
-      await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), `retention-text-box-${disposition}-editor-open`);
+      await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), `retention-text-box-${disposition}-editor-open`);
       await waitFor(
         renderer,
         `document.querySelectorAll('[data-testid="manuscript-editor"] > [data-block-id]').length === ${blocks}`,
@@ -3057,8 +3070,8 @@ async function main() {
     renderer = await launchProduct({ dataRoot: structureRoot, pickerPath: structurePath, launchScenario: 'candidate-structure' });
     await runJourney(renderer, { sourceSha256: await digestFile(structurePath), sourceBytes: (await lstat(structurePath)).size, degraded: false,
       structure: { candidates: 2 } }, { diagnosticReviewLocation: 'structure-review', diagnosticScenario: 'candidate-structure' });
-    const structureIdentity = await renderer.evaluate(`({ bookId: document.querySelector('[data-screen="imported"] .book-overview')?.dataset.bookId, sourceVersionId: document.querySelector('[data-screen="imported"] [data-record-kind="source"]')?.dataset.recordId })`);
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'candidate-structure-editor-open');
+    const structureIdentity = await renderer.evaluate(`({ bookId: document.querySelector('[data-screen="book-overview"] .book-overview')?.dataset.bookId, sourceVersionId: document.querySelector('[data-screen="book-overview"] [data-record-kind="source"]')?.dataset.recordId })`);
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'candidate-structure-editor-open');
     await waitFor(
       renderer,
       `(() => { const blocks = Array.from(document.querySelectorAll('[data-testid="manuscript-editor"] > [data-block-id]')); return blocks.length > 19 && blocks.filter((block) => block.tagName === 'H2').length === 1 && blocks[1].tagName === 'H2'; })()`,
@@ -3101,7 +3114,7 @@ async function main() {
       'imported-marks-record-row',
     );
     at('imported-marks-editor');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'imported-marks-editor-open');
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'imported-marks-editor-open');
     await waitFor(
       renderer,
       `document.querySelectorAll('[data-testid="manuscript-editor"] > [data-block-id]').length === ${IMPORTED_MARKS_REJECTED_BLOCKS.length}`,
@@ -3281,7 +3294,7 @@ async function main() {
       'text-manuscript-review-conversion-note',
     );
     await clickExactButton(renderer, '新建图书并导入稿件', 'text-manuscript-commit');
-    await waitFor(renderer, `document.querySelector('[data-screen="imported"]')`, 'text-manuscript-imported');
+    await waitFor(renderer, IMPORT_LANDING, 'text-manuscript-imported');
     await waitFor(
       renderer,
       `document.documentElement.dataset.ai7ImportCompletionAcknowledged === 'true'`,
@@ -3289,9 +3302,10 @@ async function main() {
     );
     await assertRenderer(
       renderer,
-      `Boolean(document.querySelector('[data-screen="imported"] [data-import-commit-id]')) && document.querySelector('[data-screen="imported"]')?.textContent.includes('工作概览')`,
+      `Boolean(document.querySelector('[data-screen="editor"] [data-import-commit-id]')) && ${SAME_START}`,
       'text-manuscript-completion-wording',
     );
+    await importHistory(renderer);
     await clickExactButton(renderer, '来源版本与来源记录', 'text-manuscript-view-source');
     const textManuscriptRecord = await renderer.evaluate(`(() => { const detail = document.querySelector('.record-detail[data-record-kind="source"]'); const values = {}; for (const label of detail?.querySelectorAll('dt') ?? []) values[label.textContent] = label.nextElementSibling?.textContent; return values; })()`);
     // The record names the original as the digest of record and the working representation beside
@@ -3373,7 +3387,7 @@ async function main() {
         'doc-manuscript-review-conversion-note',
       );
       await clickExactButton(renderer, '按上述降级方式新建图书并导入稿件', 'doc-manuscript-commit');
-      await waitFor(renderer, `document.querySelector('[data-screen="imported"]')`, 'doc-manuscript-imported');
+      await waitFor(renderer, IMPORT_LANDING, 'doc-manuscript-imported');
       await waitFor(
         renderer,
         `document.documentElement.dataset.ai7ImportCompletionAcknowledged === 'true'`,
@@ -3381,9 +3395,10 @@ async function main() {
       );
       await assertRenderer(
         renderer,
-        `Boolean(document.querySelector('[data-screen="imported"] [data-import-commit-id]')) && document.querySelector('[data-screen="imported"]')?.textContent.includes('工作概览')`,
+        `Boolean(document.querySelector('[data-screen="editor"] [data-import-commit-id]')) && ${SAME_START}`,
         'doc-manuscript-completion-wording',
       );
+      await importHistory(renderer);
       await clickExactButton(renderer, '来源版本与来源记录', 'doc-manuscript-view-source');
       const docManuscriptRecord = await renderer.evaluate(`(() => { const detail = document.querySelector('.record-detail[data-record-kind="source"]'); const values = {}; for (const label of detail?.querySelectorAll('dt') ?? []) values[label.textContent] = label.nextElementSibling?.textContent; return values; })()`);
       // The record names the original as the digest of record and the working representation beside
@@ -3427,7 +3442,7 @@ async function main() {
         sameBookKinds.filter((kind) => kind === 'source-import-record').length === 2,
       'source-same-book-record-counts',
     );
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'source-return-for-empty-book');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'source-return-for-empty-book');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'source-returned-for-empty-book');
     await clickExactButton(renderer, '新建图书', 'source-create-empty-book');
     await waitFor(renderer, `document.querySelector('[data-screen="book-create"]')`, 'source-empty-book-form');
@@ -3481,7 +3496,7 @@ async function main() {
       'source-populated-cross-book',
       'post-completion-identities',
       async () => {
-        const identity = await renderer.evaluate(`document.querySelector('[data-screen="imported"] .book-overview')?.dataset.bookId`);
+        const identity = await renderer.evaluate(`document.querySelector('[data-screen="book-overview"] .book-overview')?.dataset.bookId`);
         requireJourney(/^[0-9a-f-]{36}$/i.test(identity ?? ''), 'source-populated-cross-book-before');
         return identity;
       },
@@ -3704,7 +3719,7 @@ async function main() {
     // Synchronized delta with Issue #405: the Book route enters the manuscript now (V2-UX-RET-002),
     // and 工作概览 is reached back through the manuscript's 资料与记录 group (V2-UX-IA-012).
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(reimportBookId)}]')`, 'reimport-no-change-lineage-restart-manuscript');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('overview')), 'reimport-no-change-lineage-restart-to-overview');
+    await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'reimport-no-change-lineage-restart-to-overview');
     await waitFor(renderer, `document.querySelector('[data-screen="book-overview"]')`, 'reimport-no-change-lineage-restart-overview');
     await assertRenderer(
       renderer,
@@ -3740,7 +3755,7 @@ async function main() {
       await pressReachable(entryButtonIo(), book, `${name}-open`);
       await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(reimportBookId)}]')`, `${name}-manuscript`);
       if (section !== 'overview') return;
-      await pressReachable(entryButtonIo(), SIDEBAR.section('overview'), `${name}-to-overview`);
+      await sidebarNavigate(renderer, SIDEBAR.section('overview'), `${name}-to-overview`);
       await waitFor(renderer, `document.querySelector('[data-screen="book-overview"] .book-overview[data-book-id=${JSON.stringify(reimportBookId)}]')`, `${name}-overview`);
     };
     at('new-version-overview-entry');
@@ -4308,7 +4323,7 @@ async function main() {
     await waitFor(renderer, `document.querySelector('[data-screen="error"]')`, 'reimport-reselection-mismatch-rejected');
     await assertRenderer(
       renderer,
-      `document.querySelector('.error-panel')?.textContent.includes('重选文件与原暂存来源身份不一致') && !document.querySelector('[data-screen="imported"]')`,
+      `document.querySelector('.error-panel')?.textContent.includes('重选文件与原暂存来源身份不一致') && !document.querySelector('[data-screen="editor"]')`,
       'reimport-reselection-mismatch-no-authority-change',
     );
     await closeProduct();
@@ -4508,24 +4523,24 @@ async function main() {
     at('completion-visibility-transition');
     await waitFor(
       renderer,
-      `document.querySelector('[data-screen="imported"] .book-overview') && !document.querySelector('[data-native-artifact-state]')`,
+      `document.querySelector('[data-screen="editor"] .editor-shell') && !document.querySelector('[data-native-artifact-state]')`,
       'completion-pre-ack-book-shown-without-profile-card',
     );
     await assertRenderer(
       renderer,
-      `(async () => { await new Promise((resolveWait) => setTimeout(resolveWait, 0)); return Boolean(document.querySelector('[data-task-authorization-book-id]')) && !document.querySelector('[data-task-authorization-state]') && document.documentElement.dataset.ai7ImportCompletionPainted === undefined && document.documentElement.dataset.ai7ImportCompletionAcknowledged === undefined; })()`,
+      `(async () => { await new Promise((resolveWait) => setTimeout(resolveWait, 0)); return Boolean(document.querySelector('[data-screen="editor"] [data-import-commit-id]')) && !document.querySelector('[data-task-authorization-state]') && document.documentElement.dataset.ai7ImportCompletionPainted === undefined && document.documentElement.dataset.ai7ImportCompletionAcknowledged === undefined; })()`,
       'completion-defers-task-authorization-inspection',
     );
     // Issue #178 / nearest supported Journey J-01: a visible imported result must reject a
     // frame pair crossed by a hidden interval and must not acknowledge an obsolete screen/commit.
     await assertRenderer(
       renderer,
-      `(() => { const frame = globalThis.__ai7HeldCompletionFrames?.shift(); if (typeof frame?.callback !== 'function') return false; frame.callback(performance.now()); return true; })()`,
+      `globalThis.__ai7AdvancePaint()`,
       'completion-visibility-first-frame',
     );
     await waitFor(
       renderer,
-      `globalThis.__ai7HeldCompletionFrames?.length === 1`,
+      `globalThis.__ai7HeldCompletionFrames?.length > 0 && document.documentElement.dataset.ai7ImportCompletionPainted === undefined`,
       'completion-visibility-second-frame-held',
     );
     await assertRenderer(
@@ -4533,14 +4548,18 @@ async function main() {
       `(async () => {
         const descriptor = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState');
         if (descriptor?.configurable !== true || typeof descriptor.get !== 'function') return false;
-        const pendingFrameId = globalThis.__ai7HeldCompletionFrames?.[0]?.id;
-        if (typeof pendingFrameId !== 'number') return false;
+        const frames = globalThis.__ai7HeldCompletionFrames;
+        const pending = [...frames];
         Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
         document.dispatchEvent(new Event('visibilitychange'));
         await new Promise((resolveWait) => setTimeout(resolveWait, 0));
-        const pendingFrameCancelled = globalThis.__ai7HeldCompletionFrames?.length === 0;
-        globalThis.__ai7CancelledCompletionFrameId = pendingFrameId;
+        const cancelled = pending.filter(frame => !frames.includes(frame));
+        const pendingFrameCancelled = cancelled.length === 1;
+        globalThis.__ai7CancelledCompletionFrameId = cancelled[0]?.id;
         await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+        // Unrelated editor callbacks stay pending. Isolate the fresh pair caused by visibility.
+        const held = new Set(frames);
+        globalThis.__ai7FreshFrames = () => frames.filter(frame => !held.has(frame));
         delete document.visibilityState;
         document.dispatchEvent(new Event('visibilitychange'));
         return pendingFrameCancelled && document.visibilityState === 'visible' &&
@@ -4551,34 +4570,41 @@ async function main() {
     );
     await waitFor(
       renderer,
-      `globalThis.__ai7HeldCompletionFrames?.length === 1 && globalThis.__ai7HeldCompletionFrames[0].id !== globalThis.__ai7CancelledCompletionFrameId && document.documentElement.dataset.ai7ImportCompletionPainted === undefined && document.documentElement.dataset.ai7ImportCompletionAcknowledged === undefined`,
+      `globalThis.__ai7FreshFrames().length === 1 && globalThis.__ai7FreshFrames()[0].id !== globalThis.__ai7CancelledCompletionFrameId && document.documentElement.dataset.ai7ImportCompletionPainted === undefined && document.documentElement.dataset.ai7ImportCompletionAcknowledged === undefined`,
       'completion-visibility-restarts-two-frame-proof',
     );
     await assertRenderer(
       renderer,
-      `(() => { const frame = globalThis.__ai7HeldCompletionFrames?.shift(); if (typeof frame?.callback !== 'function') return false; frame.callback(performance.now()); return true; })()`,
+      `(() => {
+        const [frame] = globalThis.__ai7FreshFrames();
+        if (typeof frame?.callback !== 'function') return false;
+        const frames = globalThis.__ai7HeldCompletionFrames;
+        frames.splice(frames.indexOf(frame), 1);
+        frame.callback(performance.now());
+        return true;
+      })()`,
       'completion-presentation-retry-first-frame',
     );
     await waitFor(
       renderer,
-      `globalThis.__ai7HeldCompletionFrames?.length === 1`,
+      `globalThis.__ai7FreshFrames().length === 1 && document.documentElement.dataset.ai7ImportCompletionPainted === undefined`,
       'completion-presentation-retry-second-frame-held',
     );
     await assertRenderer(
       renderer,
       `(async () => {
-        const frames = globalThis.__ai7HeldCompletionFrames;
+        const frames = globalThis.__ai7FreshFrames();
         const screen = document.querySelector('#screen');
         const commit = screen?.querySelector('[data-import-commit-id]');
         const commitId = commit?.dataset.importCommitId;
         if (!screen || !commitId || frames?.length !== 1) return false;
         screen.dataset.screen = 'review';
-        screen.dataset.screen = 'imported';
+        screen.dataset.screen = 'editor';
         commit.dataset.importCommitId = 'obsolete-completion-presentation';
         commit.dataset.importCommitId = commitId;
         await new Promise((resolveWait) => setTimeout(resolveWait, 0));
-        const valid = screen.dataset.screen === 'imported' && commit.dataset.importCommitId === commitId &&
-          frames.length === 0 && document.documentElement.dataset.ai7ImportCompletionPainted === undefined &&
+        const valid = screen.dataset.screen === 'editor' && commit.dataset.importCommitId === commitId &&
+          globalThis.__ai7FreshFrames().length === 0 && document.documentElement.dataset.ai7ImportCompletionPainted === undefined &&
           document.documentElement.dataset.ai7ImportCompletionAcknowledged === undefined;
         if (globalThis.__ai7HeldCompletionOriginalAnimationFrame) {
           globalThis.requestAnimationFrame = globalThis.__ai7HeldCompletionOriginalAnimationFrame;
@@ -4588,6 +4614,8 @@ async function main() {
         }
         delete globalThis.__ai7HeldCompletionOriginalAnimationFrame;
         delete globalThis.__ai7HeldCompletionOriginalCancelAnimationFrame;
+        delete globalThis.__ai7AdvancePaint;
+        delete globalThis.__ai7FreshFrames;
         delete globalThis.__ai7CancelledCompletionFrameId;
         delete globalThis.__ai7HeldCompletionFrames;
         return valid;
@@ -4598,14 +4626,20 @@ async function main() {
     renderer = await launchProduct({ dataRoot: beforePaintRoot, launchScenario: 'before-paint-recovery' });
     await waitFor(
       renderer,
-      `document.documentElement.dataset.ai7ProductReady === 'true' && document.querySelector('[data-screen="imported"]')`,
+      `document.documentElement.dataset.ai7ProductReady === 'true' && ${IMPORT_LANDING}`,
       'before-paint-completion-recovered',
     );
     await assertRenderer(
       renderer,
-      `Boolean(document.querySelector('[data-screen="imported"] [data-import-commit-id]'))`,
+      `Boolean(document.querySelector('[data-screen="editor"] [data-import-commit-id]'))`,
       'before-paint-exact-completion',
     );
+    await waitFor(
+      renderer,
+      `document.visibilityState === 'visible' && document.documentElement.dataset.ai7ImportCompletionPainted === 'true' && document.documentElement.dataset.ai7ImportCompletionAcknowledged === 'true' && ${SAME_START}`,
+      'before-paint-recovery-editor',
+    );
+    await importHistory(renderer);
     await waitFor(
       renderer,
       `document.visibilityState === 'visible' && document.documentElement.dataset.ai7ImportCompletionPainted === 'true' && document.documentElement.dataset.ai7ImportCompletionAcknowledged === 'true' && Boolean(document.querySelector('[data-task-authorization-state]'))`,
@@ -4763,17 +4797,17 @@ async function main() {
     renderer = await launchProduct({ dataRoot: afterCommitRoot, launchScenario: 'after-commit-recovery' });
     await waitFor(
       renderer,
-      `document.documentElement.dataset.ai7ProductReady === 'true' && document.querySelector('[data-screen="imported"]')`,
+      `document.documentElement.dataset.ai7ProductReady === 'true' && ${IMPORT_LANDING}`,
       'after-commit-completion-recovered',
     );
     await assertRenderer(
       renderer,
-      `Boolean(document.querySelector('[data-screen="imported"] [data-import-commit-id]')) && !document.body.textContent.includes('导入提交结果待确认')`,
+      `Boolean(document.querySelector('[data-screen="editor"] [data-import-commit-id]')) && !document.body.textContent.includes('导入提交结果待确认')`,
       'after-commit-exact-completion',
     );
     await waitFor(
       renderer,
-      `document.visibilityState === 'visible' && document.documentElement.dataset.ai7ProductReady === 'true' && document.documentElement.dataset.ai7ImportCompletionPainted === 'true' && document.documentElement.dataset.ai7ImportCompletionAcknowledged === 'true' && Boolean(document.querySelector('[data-screen="imported"] [data-import-commit-id]'))`,
+      `document.visibilityState === 'visible' && document.documentElement.dataset.ai7ProductReady === 'true' && document.documentElement.dataset.ai7ImportCompletionPainted === 'true' && document.documentElement.dataset.ai7ImportCompletionAcknowledged === 'true' && Boolean(document.querySelector('[data-screen="editor"] [data-import-commit-id]'))`,
       'after-commit-completion-acknowledged',
     );
     await closeProduct();

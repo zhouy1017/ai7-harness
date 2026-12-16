@@ -154,7 +154,18 @@ export function createMarksPaging(host: MarksPagingHost): MarksPaging {
     if (loaded !== null && loaded.key === key && page !== undefined && page.nextOrdinal !== null && window.marks.length < loaded.count) {
       const want = loaded.count;
       restoring = true;
-      restoreDone = run(() => pages(want)).then(() => { restoring = false; restoreDone = null; if (host.alive()) { paint(); host.changed(); } });
+      const born = epoch;
+      restoreDone = run(async () => {
+        // Applying a suggestion can deliver the refreshed manuscript and the command's own first
+        // page separately. Discard a superseded read, but keep the reader's original page count
+        // while the same window is still open. Never carry it across a navigation or a failed read.
+        while (host.alive() && epoch === born && windowKey(host.window()) === key) {
+          if (host.window().marks.length >= want || await pages(want)) return true;
+          if (!abandoned) return false;
+          abandoned = false;
+        }
+        return false;
+      }).then(() => { restoring = false; restoreDone = null; if (host.alive()) { paint(); host.changed(); } });
       return;
     }
     loaded = { key, count: window.marks.length };

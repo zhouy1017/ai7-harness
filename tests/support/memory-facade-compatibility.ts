@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { EditorialStore } from '../../src/service/store.js';
+import { StoreError } from '../../src/service/store-records.js';
 import { BaselineAnalysisExecutionOwner, ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { parseReviewCategoryUnitMessageHeader } from '../../src/service/review/review-category-contract.js';
 import { parseUnitMessageHeader } from '../../src/service/analysis/contract.js';
@@ -108,9 +109,15 @@ export async function memoryCompatibilityPacket() {
   };
   const guide = (categoryId: string, text: string, scope: { kind: 'house' } | { kind: 'book'; bookId: string } = { kind: 'house' }) =>
     store.recordLearningSupervision({ operation: 'create', targets: [], scope, categoryId, text, effect: 'guide', actionId: randomUUID() });
-  const review = async (categories: string[]) => {
+  // Repeating the two edited suggestions now allocates four server IDs for the held annotations.
+  // Give this phase's four client commands their own IDs so the later journal and Word evidence keeps its exact IDs.
+  const client = {
+    analysis: '10000000-0000-4000-8000-000000000001', review: '10000000-0000-4000-8000-000000000002',
+    factual: '10000000-0000-4000-8000-000000000003', conflict: '10000000-0000-4000-8000-000000000004',
+  };
+  const review = async (categories: string[], clientCommandId: string = randomUUID()) => {
     const phase = surface; surface = phase + '-prepare';
-    const launched = store.launchReviewRun({ bookId: book.bookId, clientCommandId: randomUUID(), categoryIds: categories,
+    const launched = store.launchReviewRun({ bookId: book.bookId, clientCommandId, categoryIds: categories,
       ...(categories.includes('factual-review') ? { evidenceAssuranceLevel: 'quick' as const } : {}), scope: { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null } }, capture.policy);
     const id = launched.projection.run!.reviewRunId;
     surface = phase; await driver.driveLaunch(id);
@@ -146,7 +153,7 @@ export async function memoryCompatibilityPacket() {
       editorInstruction: '仅按已给出的叙述作出判断。', stages: procedure.document.stages.map((stage, index) => index === 1 ? { ...stage, exemptionRules: ['保留明确写出的设定。'] } : stage) } }).procedures.find(entry => entry.procedureId === procedure.procedureId)!;
     store.procedureLibrary({ action: 'select', bookId: book.bookId, procedure: { procedureId: edited.procedureId, version: edited.version, digest: edited.digest } });
     surface = 'analysis-prepare';
-    const launched = store.launchBaselineAnalysis({ bookId: book.bookId, clientCommandId: randomUUID(), goal: BASELINE_ANALYSIS_TASK_GOAL, update: null }, capture.policy);
+    const launched = store.launchBaselineAnalysis({ bookId: book.bookId, clientCommandId: client.analysis, goal: BASELINE_ANALYSIS_TASK_GOAL, update: null }, capture.policy);
     surface = 'analysis';
     owner.admitAndDispatch(launched.runRecordId, store.baselineAnalysisLedger); await owner.whenIdle();
     const clarification = store.baselineAnalysisLedger.clarificationsOf(launched.runRecordId)[0]!;
@@ -155,13 +162,15 @@ export async function memoryCompatibilityPacket() {
     surface = 'clarification'; owner.continueAnswered(launched.runRecordId); await owner.whenIdle();
     strictEqual(store.baselineAnalysisLedger.currentRunState(launched.runRecordId), 'completed');
     surface = 'review';
-    const reviewed = await review(['typos-and-usage', 'style-and-format']);
-    snapshots.reviewAttribution = reviewed.findings.map(finding => finding.referencedRuleVersions);
+    const reviewed = await review(['typos-and-usage', 'style-and-format'], client.review);
+    const findings = reviewed.findings.map(finding => finding.referencedRuleVersions);
+    const held = reviewed.findings.filter(finding => finding.categoryId === 'typos-and-usage')
+      .map(({ output, replacement, constraintReason }) => ({ output, replacement, constraintReason }));
     snapshots.reviewSynthesis = reviewed.synthesis;
     surface = 'factual-first';
     const search = store.saveSearchBackendCredential('search-tinyfish', null, 'needs-attention');
     store.saveSearchBackendCredential('search-tinyfish', search.credentialReference, 'ready'); store.selectSearchBackend('search-tinyfish');
-    snapshots.factualSynthesis = (await review(['factual-review', 'typos-and-usage'])).synthesis;
+    snapshots.factualSynthesis = (await review(['factual-review', 'typos-and-usage'], client.factual)).synthesis;
     const connection = store.getModelServiceRouteConnection('opencode-go')!;
     const binding = { ...capture.launch.live!, credentialReference: connection.credentialReference };
     store.selectFastRoleModel(connection.binding.providerId, binding.model);
@@ -184,7 +193,7 @@ export async function memoryCompatibilityPacket() {
       instruction: '保留叙述尺度。', scope: { mode: 'selected-only', span: [{ blockId: scoped.blockId, blockDigest: scoped.baseBlockDigest, fromGrapheme: scoped.fromGrapheme, toGrapheme: scoped.toGrapheme }] } }));
     surface = 'conflict-regenerate';
     const conflictSelection = selection(store, book);
-    const mark = store.createEditorialMark({ ...conflictSelection, clientMarkId: randomUUID(), kind: 'change-suggestion', highlightColor: null, body: '', proposedText: '合成的建议表达。', rationale: '保留尺度。' });
+    const mark = store.createEditorialMark({ ...conflictSelection, clientMarkId: client.conflict, kind: 'change-suggestion', highlightColor: null, body: '', proposedText: '合成的建议表达。', rationale: '保留尺度。' });
     const { selectedText: _conflictWords, ...conflictEdit } = conflictSelection;
     store.flushJournalEdit({ ...conflictEdit, clientEditId: randomUUID(), fromGrapheme: conflictSelection.fromGrapheme + 2, toGrapheme: conflictSelection.fromGrapheme + 4, insertText: '合成' });
     const conflict = store.inspectProposalConflict({ manuscriptId: book.manuscriptId, branchId: book.branchId, markId: mark.markId });
@@ -277,7 +286,24 @@ export async function memoryCompatibilityPacket() {
     const legacyLines = freezeLegacy(book.bookId);
     const second = await importSample1Book(store, roots.codeRoot, 'sample1 旧版字符预算');
     await pinEditorialWorkspaceProfileRevision2(store, second.bookId);
-    for (let index = 0; index < 3; index++) guide('typos-and-usage', ('长' + index + '：').padEnd(100, '字'), { kind: 'book', bookId: second.bookId });
+    const scope = { kind: 'book' as const, bookId: second.bookId };
+    const longRules = Array.from({ length: 3 }, (_, index) => ('长' + index + '：').padEnd(100, '字'));
+    for (const text of longRules) guide('typos-and-usage', text, scope);
+    const before = requests.length;
+    let refusal = 'accepted';
+    try { freezeLegacy(second.bookId); } catch (error) {
+      if (!(error instanceof StoreError)) throw error;
+      refusal = error.code;
+    }
+    const sent = requests.length - before;
+    surface = 'legacy-exception-recovery';
+    const activeRules = store.inspectGlobalAgent().items.filter(item => item.kind === 'preference' && item.state === 'active' &&
+      item.bookId === second.bookId && item.categoryId === 'typos-and-usage');
+    const lengths = activeRules.map(rule => graphemesOf(rule.text).length);
+    const third = activeRules.find(item => item.text === longRules[2])!;
+    store.recordLearningSupervision({ operation: 'deactivate', targets: [{ itemId: third.itemId, revisionId: third.revisionId }],
+      scope, categoryId: 'typos-and-usage', text: '', effect: 'guide', actionId: randomUUID() });
+    surface = 'legacy-preference-plan';
     const legacyCharacters = freezeLegacy(second.bookId);
     surface = 'governance-bound';
     const legacyLaunch = store.baselineAnalysisLedger.launch;
@@ -293,6 +319,15 @@ export async function memoryCompatibilityPacket() {
     snapshots.governanceBound = bound;
     store.baselineAnalysisLedger.bindLaunch(legacyLaunch);
     capture.assertMatched();
+    // #1498's extractor recognises the original publication header only. Also observe requests with
+    // per-line versions, including a missing or repeated block on any one of the review units.
+    const blocks: Array<{ surface: string; block: string | null }> = [];
+    for (const request of requests) {
+      const system: string = JSON.parse(request.body).messages.find((message: { role: string }) => message.role === 'system')?.content ?? '';
+      const block = system.match(/『本社审阅与编辑偏好(?:（版本 [^』]*）)?』[\s\S]*?『本社审阅与编辑偏好结束』/gu)?.join('\n') ?? null;
+      if (!blocks.some(entry => entry.surface === request.surface && entry.block === block)) blocks.push({ surface: request.surface, block });
+    }
+    snapshots.reviewAttribution = { findings, held, blocks };
     const db = new DatabaseSync(join(roots.dataRoot, 'store/ai7.sqlite'), { readOnly: true });
     try {
       surface = 'transaction-placement';
@@ -304,9 +339,9 @@ export async function memoryCompatibilityPacket() {
       const records = Object.fromEntries(tables.map(table => [table, db.prepare('SELECT * FROM ' + table + ' ORDER BY rowid').all()]));
       const envelopes = db.prepare("SELECT t.kind,p.canonical_json,p.sha256 FROM analysis_plan_records p JOIN analysis_task_intents t ON t.task_intent_id=p.task_intent_id WHERE p.component='plan-envelope' ORDER BY p.rowid").all();
       const frozen = envelopes.map(row => { const value = JSON.parse(String(row.canonical_json)); return { kind: row.kind, editorialMemory: value.editorialMemory, editorialMemoryBasePromptContractDigest: value.editorialMemoryBasePromptContractDigest, promptContractDigest: value.promptContractDigest }; });
-      snapshots.legacyPreferences = [legacyLines, legacyCharacters].map(id => db.prepare('SELECT canonical_json FROM review_run_preference_pins WHERE review_run_id=?').all(id).map(row => JSON.parse(String(row.canonical_json)).preference));
-      strictEqual((snapshots.legacyPreferences as Array<Array<{ lines: string[] }>>)[0]![0]!.lines.length, 5);
-      strictEqual((snapshots.legacyPreferences as Array<Array<{ lines: string[] }>>)[1]![0]!.lines.length, 2);
+      const pins = [legacyLines, legacyCharacters].map(id => db.prepare('SELECT canonical_json FROM review_run_preference_pins WHERE review_run_id=?').all(id).map(row => JSON.parse(String(row.canonical_json)).preference));
+      const otherRuns = db.prepare('SELECT count(*) n FROM review_runs WHERE book_id=? AND review_run_id<>?').get(second.bookId, legacyCharacters)!.n;
+      snapshots.legacyPreferences = { pins, lengths, refusal, sent, otherRuns };
       const bindings = db.prepare('SELECT canonical_json FROM dialogue_execution_bindings ORDER BY rowid').all();
       const digestSnapshot = snapshots.accepted as Record<string, Parameters<typeof editorialMemoryDigest>[1]>;
       const automaticDigest = editorialMemoryDigest('memory-contract-for-base-pins', digestSnapshot['baseline-manuscript-analysis']);

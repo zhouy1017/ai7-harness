@@ -1,5 +1,7 @@
 import { icon as svgIcon, navigationIcon } from './components/icon-sprite.js';
 import { shortcutHint } from './commands.js';
+import { visibleGlobalAttention, type GlobalAttentionReader } from './global-attention.js';
+import { technicalLayerVisible } from './technical-layer.js';
 import {
   MAX_RECENT_BOOKS,
   MAX_SHELL_BOOK_TITLE_CHARACTERS,
@@ -16,7 +18,7 @@ import {
 import {
   SHELL_AGENT_WORKSPACE_ROW,
   SHELL_BOOK_GROUPS,
-  SHELL_DESTINATIONS,
+  SHELL_GLOBAL_GROUPS,
   SHELL_LABELS,
   SHELL_MORE_BOOKS_ICON,
   SHELL_SETTINGS,
@@ -25,13 +27,12 @@ import {
   shellRecentStateLine,
   shellSectionGroupLabel,
   shellSectionLabel,
+  shownSection,
   type ShellDestination,
 } from './shell-labels.js';
 
-// The shell around every screen (Issue #934, wave 11 slice 11a; Issue #1002, wave 16 slice 16a; editor-surfaces §0.3; IA-006 to IA-013, ADR 0076, ADR 0092):
-// a two-level sidebar — the seven global destinations, 置顶 and 最近打开 Books,
-// the current Book's two groups and 设置 — and a context header naming where the window is. The screens stay their own
-// owners: they still replace `#screen`, and they tell the shell which Book and section they show through `follow`. The
+// The shell around every screen (editor-surfaces §14.1): four Book groups, four global entries and the Book switcher.
+// Each screen replaces `#screen` and tells the shell which Book and section it shows through `follow`. The
 // shell owns no record: pinning, recency and the collapsed state are preferences, written through the main process's file and nothing else.
 
 /** Where a Book screen is: its Book and the section of the current-Book groups it belongs to. */
@@ -85,7 +86,7 @@ const SCREEN_ACTIVE: Readonly<Record<string, ShellActive>> = Object.freeze({
 const IMPORT_STATES = new Set(['target', 'relationship', 'title', 'review', 'book-create', 'book-create-review']);
 
 export function screenActive(state: string, place: ShellPlace | null): ShellActive {
-  if (place !== null) return { kind: 'section', section: place.section };
+  if (place !== null) return { kind: 'section', section: shownSection(place.section) };
   return SCREEN_ACTIVE[state] ?? (IMPORT_STATES.has(state) ? { kind: 'destination', destination: 'library' } : { kind: 'none' });
 }
 
@@ -258,6 +259,8 @@ export interface MountShellOptions {
   readonly sidebar: HTMLElement;
   /** 待我处理's entry, which keeps its own mount (count, badge, opening) and moves into the sidebar. */
   readonly attentionEntry: HTMLButtonElement;
+  readonly attentionReader: Pick<GlobalAttentionReader, 'subscribe'>;
+  composing(): boolean;
   readonly toggle: HTMLButtonElement;
   readonly title: HTMLElement;
   readonly position: HTMLElement;
@@ -312,32 +315,88 @@ export function mountShell(options: MountShellOptions): ShellSurface {
   const narrowQuery = window.matchMedia(`(max-width: ${SIDEBAR_ICONS_ONLY_BELOW_PX - 0.02}px)`);
 
   sidebar.setAttribute('aria-label', SHELL_LABELS.navigation);
-  const destinations = el('ul', 'sidebar-destinations');
+  // Keep every child mounted so commands, badge subscriptions and focus keep the same destination.
+  const groups: Array<{ toggle: HTMLButtonElement; list: HTMLUListElement }> = [];
+  const expand = (opened: HTMLUListElement | null): void => {
+    for (const { toggle, list } of groups) {
+      list.hidden = list !== opened;
+      toggle.setAttribute('aria-expanded', String(!list.hidden));
+    }
+  };
+  const addGroup = (parent: HTMLElement, group: { key: string; label: string; icon: string }): HTMLUListElement => {
+    const holder = el('div', 'sidebar-group');
+    const toggle = el('button', 'sidebar-link sidebar-group-toggle');
+    toggle.type = 'button';
+    toggle.dataset['navGroup'] = group.key;
+    toggle.dataset['navIcon'] = group.icon;
+    toggle.append(navigationIcon(group.icon), el('span', 'nav-label', group.label));
+    const list = el('ul', 'sidebar-children');
+    list.id = `nav-${group.key}`;
+    list.setAttribute('aria-label', group.label);
+    list.hidden = true;
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.setAttribute('aria-controls', list.id);
+    groups.push({ toggle, list });
+    toggle.addEventListener('click', () => expand(list.hidden ? list : null));
+    holder.addEventListener('keydown', (event) => {
+      if (event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||
+          interrupted || event.isComposing || event.keyCode === 229 || options.composing()) return;
+      if (event.key === 'ArrowRight' && event.target === toggle) {
+        event.preventDefault();
+        expand(list);
+        list.querySelector<HTMLElement>('.sidebar-link')?.focus();
+      } else if ((event.key === 'ArrowLeft' || event.key === 'Escape') && !list.hidden) {
+        event.preventDefault();
+        expand(null);
+        toggle.focus();
+      }
+    });
+    if (group.key === 'attention') {
+      // Reuse the reader's two independent counts, even when the child links are folded away.
+      const waiting = el('span', 'global-attention-badge');
+      const running = el('span', 'task-navigation-badge');
+      waiting.hidden = running.hidden = true;
+      waiting.setAttribute('aria-hidden', 'true');
+      running.setAttribute('aria-hidden', 'true');
+      toggle.append(waiting, running);
+      options.attentionReader.subscribe((reading) => {
+        if (reading.kind !== 'projection') return;
+        const { actionableCount, inProgress } = visibleGlobalAttention(reading.projection, reading.tasks, technicalLayerVisible);
+        waiting.hidden = actionableCount === 0;
+        running.hidden = inProgress === 0;
+        waiting.textContent = waiting.hidden ? '' : String(actionableCount);
+        running.textContent = running.hidden ? '' : String(inProgress);
+        const counts = [waiting.hidden ? '' : `${actionableCount} 项待处理`, running.hidden ? '' : `${inProgress} 项任务进行中`].filter(Boolean);
+        toggle.setAttribute('aria-description', counts.join('，'));
+        toggle.title = [group.label, ...counts].join('，');
+      });
+    }
+    holder.append(toggle, list);
+    parent.append(holder);
+    return list;
+  };
+  const destinations = el('div', 'sidebar-destinations');
   const destinationLinks = new Map<ShellDestination, HTMLElement>();
-  for (const entry of SHELL_DESTINATIONS) {
-    const item = el('li');
-    if (entry.key === 'attention') {
-      const node = options.attentionEntry;
-      node.dataset['navDestination'] = 'attention';
-      node.dataset['navIcon'] = entry.icon;
-      node.classList.add('sidebar-link');
-      node.title = entry.label;
-      if (node.children.length === 0) node.append(el('span', 'nav-label', entry.label));
-      node.append(navigationIcon(entry.icon));
-      item.append(node);
-      destinationLinks.set(entry.key, node);
-    } else {
+  for (const group of SHELL_GLOBAL_GROUPS) {
+    const list = addGroup(destinations, group);
+    for (const entry of group.destinations) {
+      const item = el('li');
       const key = entry.key;
-      const link = navLink(entry.label, entry.icon, () => options.openDestination(key));
+      const link = key === 'attention' ? options.attentionEntry : navLink(entry.label, entry.icon, () => options.openDestination(key));
+      if (key === 'attention') {
+        link.dataset['navIcon'] = entry.icon;
+        link.classList.add('sidebar-link');
+        if (link.children.length === 0) link.append(el('span', 'nav-label', entry.label));
+        link.append(navigationIcon(entry.icon));
+      }
       link.dataset['navDestination'] = key;
-      // The 书系 / 知识库 / 质量与学习 entries keep the routes the old landing gave them, for one wave (Issue #934).
       if (key === 'series') link.dataset['settingsRoute'] = 'series';
       if (key === 'knowledge') link.dataset['settingsRoute'] = 'knowledge-base';
       if (key === 'quality') link.dataset['settingsRoute'] = 'quality-learning';
       item.append(link);
       destinationLinks.set(key, link);
+      list.append(item);
     }
-    destinations.append(item);
   }
 
   const books = el('section', 'sidebar-books');
@@ -361,13 +420,8 @@ export function mountShell(options: MountShellOptions): ShellSurface {
   const sectionLinks = new Map<ShellBookSection, HTMLAnchorElement>();
   let agentWorkspaceLink: HTMLAnchorElement | null = null;
   for (const group of SHELL_BOOK_GROUPS) {
-    const holder = el('div', 'sidebar-group');
-    holder.setAttribute('role', 'group');
-    holder.setAttribute('aria-label', group.label);
-    holder.dataset['navBookGroup'] = group.key;
-    const heading = el('p', 'sidebar-group-label', group.label);
-    heading.setAttribute('aria-hidden', 'true');
-    const list = el('ul');
+    const list = addGroup(bookGroup, group);
+    list.dataset['navBookGroup'] = group.key;
     for (const section of group.sections) {
       const key = section.key;
       const link = navLink(section.label, section.icon, () => {
@@ -390,14 +444,12 @@ export function mountShell(options: MountShellOptions): ShellSurface {
       item.append(link);
       list.append(item);
     }
-    holder.append(heading, list);
-    bookGroup.append(holder);
   }
 
   const foot = el('div', 'sidebar-foot');
   const settings = navLink(SHELL_SETTINGS.label, SHELL_SETTINGS.icon, () => options.openSettings());
   settings.dataset['navSettings'] = 'hub';
-  // 帮助 (slice 11f) takes this slot beside 设置.
+  settings.dataset['navGroup'] = 'settings';
   foot.append(settings);
   const bookMenu = el('div', 'sidebar-book-menu');
   bookMenu.setAttribute('popover', 'auto');
@@ -438,7 +490,7 @@ export function mountShell(options: MountShellOptions): ShellSurface {
   sidebar.replaceChildren(bookGroup, destinations, books, foot, bookMenu);
 
   const allLinks = (): ReadonlyArray<HTMLElement> => [
-    ...sidebar.querySelectorAll<HTMLElement>('a.sidebar-link, button.sidebar-pin'),
+    ...sidebar.querySelectorAll<HTMLElement>('a.sidebar-link, button.sidebar-link, button.sidebar-pin'),
   ];
 
   let moreBooksOpen = false;
@@ -535,8 +587,9 @@ export function mountShell(options: MountShellOptions): ShellSurface {
     options.toggle.title = options.toggle.getAttribute('aria-label') ?? '';
     // A collapsed row says its name on hover too; a full row shows it already.
     for (const link of sidebar.querySelectorAll<HTMLElement>('.sidebar-link')) {
-      const name = link.getAttribute('aria-label') ?? link.querySelector('.nav-label')?.textContent ?? '';
-      link.title = name;
+      const name = link.getAttribute('aria-label') ?? link.querySelector('.nav-label, .global-attention-entry-label')?.textContent ?? '';
+      link.dataset['shortcutBase'] = name;
+      link.title = [name, link.getAttribute('aria-description')].filter(Boolean).join('，');
     }
     if (interrupted) for (const link of allLinks()) disable(link);
   };
@@ -564,6 +617,10 @@ export function mountShell(options: MountShellOptions): ShellSurface {
     else agentWorkspaceLink?.removeAttribute('aria-current');
     if (active.kind === 'settings') settings.setAttribute('aria-current', 'page');
     else settings.removeAttribute('aria-current');
+    for (const { toggle, list } of groups) {
+      if (list.querySelector('[aria-current="page"]')) toggle.setAttribute('aria-current', 'true');
+      else toggle.removeAttribute('aria-current');
+    }
     bookGroup.hidden = book === null;
     if (book !== null) {
       bookGroup.dataset['bookId'] = book.bookId;
@@ -603,6 +660,7 @@ export function mountShell(options: MountShellOptions): ShellSurface {
   return {
     follow: (nextState, place) => {
       state = nextState;
+      if (place !== null && place.bookId !== book?.bookId) expand(null);
       if (place !== null) book = { bookId: place.bookId, title: place.title };
       active = screenActive(nextState, place);
       options.actions.replaceChildren();
@@ -612,6 +670,7 @@ export function mountShell(options: MountShellOptions): ShellSurface {
     },
     leaveBook: () => {
       book = null;
+      if (groups.some(({ list }) => !list.hidden && bookGroup.contains(list))) expand(null);
       paintActive();
       paintBooks(preferences.current);
     },

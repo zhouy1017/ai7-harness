@@ -19,7 +19,7 @@ const BOOK = '00000000-0000-4000-8000-000000000001';
 const SOURCE = { ref: '00000000-0000-4000-8000-000000000002', runRecordId: '00000000-0000-4000-8000-000000000003', revision: 'a'.repeat(64) };
 const SKILL = '00000000-0000-4000-8000-00000000000d';
 const LIMIT = { skills: 4, characters: 8192 };
-const SHOWN = { steps: ['读稿'], scope: '全书', units: 1, reference: [], send: '稿件', usage: '用量', adaptations: [] };
+const SHOWN = { steps: ['读稿'], scope: '全书', units: 1, reference: [], send: '稿件', usage: '用量', startReceipt: 'a'.repeat(64), adaptations: [] };
 const HELD = '尚未开始，这项任务也没有取消。请先确认「取消任务」，查看计划后再开始。';
 const SKILLS_CANCEL_FIRST = '要先取消这项任务，才能核对本次任务的技能；取消后，这些技能仍可能不能使用。';
 const WITHDRAWN = '工序引用的技能《校对》：这个 Skill 已停用。';
@@ -53,7 +53,7 @@ afterEach(() => { setTechnicalLayerVisible(true); vi.unstubAllGlobals(); uninsta
 function mount(relaunch: Recipe, previewTaskLaunch: (asked: Asked) => Promise<unknown> = async (asked) => answered(asked)) {
   const review = relaunch.operation === 'launchReviewRun';
   const api = {
-    getModelServiceSettings: async () => { throw new Error('none'); }, getPreferences: async () => ({ values: preferenceDefaults() }),
+    getModelServiceSettings: async () => ({ channels: [], roles: [], routeChoice: { routes: [] } }), getPreferences: async () => ({ values: preferenceDefaults() }),
     // An empty library: the Book offers no Skill of its own.
     skillLibrary: vi.fn(async () => ({ available: true, message: null, skills: [], limit: LIMIT })),
     previewTaskLaunch: vi.fn(previewTaskLaunch),

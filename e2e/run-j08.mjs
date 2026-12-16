@@ -1,3 +1,4 @@
+import { IMPORT_LANDING } from './short-navigation.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { commentsRangeInside, commentsNativeClick, commentsPaneForms, commentsBookMemory } from './comments-pane.mjs';
 import { existsSync } from 'node:fs';
@@ -246,7 +247,7 @@ async function click(renderer, label, name) {
 }
 // Settings > Help remains compatible with the one-step Settings Local switch (#1376 / #1382).
 async function recoveryTechnicalMode(renderer, visible, name) {
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), `${name}-settings`);
+  await sidebarNavigate(renderer, SIDEBAR.settings, `${name}-settings`);
   await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, `${name}-settings-ready`);
   await click(renderer, '帮助', `${name}-help`);
   await waitFor(renderer, `document.querySelector('.help-developer-mode input')?.disabled===false`, `${name}-toggle-ready`);
@@ -275,10 +276,9 @@ async function importBook(renderer, title, token, openEditor = false) {
   await click(renderer, '查看导入详情', `${token}-review`);
   await waitFor(renderer, `document.querySelector('[data-screen="review"]')`, `${token}-review-ready`);
   await click(renderer, '新建图书并导入稿件', `${token}-commit`);
-  await waitFor(renderer, `document.querySelector('[data-screen="imported"]')`, `${token}-committed`, 180_000);
+  await waitFor(renderer, IMPORT_LANDING, `${token}-committed`, 180_000);
   await waitFor(renderer, `document.documentElement.dataset.ai7ImportCompletionAcknowledged === 'true'`, `${token}-acknowledged`, 180_000);
   if (openEditor) {
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), `${token}-open`);
     await waitFor(renderer, `document.querySelector('[data-screen="editor"]')`, `${token}-editor`);
   }
 }
@@ -489,19 +489,19 @@ async function main() {
     await fill(renderer, '#book-title', '待处理导入丙', 'lower-import-title-fill');
     await click(renderer, '查看导入详情', 'lower-import-review');
     await waitFor(renderer, `document.querySelector('[data-screen="review"]')`, 'lower-import-review-ready');
-    await assertRenderer(renderer, `document.querySelector('[data-recovery-return]')`, 'return-route-review');
+    await assertRenderer(renderer, `Boolean(window.__deferredRecovery = document.querySelector('[data-recovery-return]')?.dataset.recoveryReturn)`, 'return-route-review');
     await click(renderer, '新建图书并导入稿件', 'lower-import-commit');
-    await waitFor(renderer, `document.querySelector('[data-screen="imported"]')`, 'lower-import-committed', 180_000);
+    await waitFor(renderer, IMPORT_LANDING, 'lower-import-committed', 180_000);
     await waitFor(renderer, `document.documentElement.dataset.ai7ImportCompletionAcknowledged === 'true'`, 'lower-import-acknowledged', 180_000);
-    await assertRenderer(renderer, `document.querySelector('[data-recovery-return]')`, 'return-route-completion');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'lower-import-open');
+    const sameReturn = `document.querySelector('button[data-recovery-return]')?.dataset.recoveryReturn === window.__deferredRecovery`;
+    await assertRenderer(renderer, sameReturn, 'return-route-completion');
     await waitFor(renderer, `document.querySelector('[data-screen="editor"]')`, 'lower-import-editor');
     await assertRenderer(renderer, `Array.from(document.querySelectorAll('button')).some((item)=>item.textContent==='返回恢复待确认')`, 'return-route-imported-editor');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('overview')), 'return-route-sidebar-overview');
-    await waitFor(renderer, `document.querySelector('[data-screen="book-overview"] [data-recovery-return]')`, 'return-route-sidebar-overview-ready');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'return-route-sidebar-editor');
+    await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'return-route-sidebar-overview');
+    await waitFor(renderer, `document.querySelector('[data-screen="book-overview"] [data-recovery-return]') && ${sameReturn}`, 'return-route-sidebar-overview-ready');
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'return-route-sidebar-editor');
     await waitFor(renderer, `document.querySelector('[data-screen="editor"]')`, 'return-route-sidebar-editor-ready');
-    await assertRenderer(renderer, `Array.from(document.querySelectorAll('button')).some((item)=>item.textContent==='返回恢复待确认')`, 'return-route-sidebar-editor-preserved');
+    await assertRenderer(renderer, `${sameReturn} && document.querySelector('button[data-recovery-return]').textContent === '返回恢复待确认'`, 'return-route-sidebar-editor-preserved');
     await click(renderer, '返回恢复待确认', 'return-from-imported-editor');
     await assertRecoveryScreen(renderer, 'eligible');
     await click(renderer, '稍后处理', 'defer-after-import');
@@ -600,7 +600,7 @@ async function main() {
     // #1379: the recovered manuscript keeps an ordinary-mode note card's hierarchy and registered editor.
     // The current Help switch moves under #1376/#1382 in Batch 3.
     await recoveryTechnicalMode(renderer, false, 'recovered-card-ordinary');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'recovered-card-manuscript');
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'recovered-card-manuscript');
     await waitFor(renderer, `document.querySelector('[data-testid="manuscript-editor"]')`, 'recovered-card-editor');
     await assertRenderer(renderer, `(async () => { const work=(await window.ai7.listPriorWork()).find((item)=>item.bookTitle==='恢复边界甲'); await window.ai7.updateBookPeople({bookId:work.bookId,expectedVersion:0,authors:[],editors:['恢复责编'],related:[]}); return true; })()`, 'recovered-card-editor-name');
     await assertRenderer(renderer, `(() => { const editor=document.querySelector('[data-testid="manuscript-editor"]'); const paragraph=Array.from(editor.querySelectorAll('p[data-block-id]')).find((node)=>node.firstChild?.nodeType===Node.TEXT_NODE && node.firstChild.length>=4); if(!paragraph)return false; editor.focus(); const range=document.createRange(); range.setStart(paragraph.firstChild,0); range.setEnd(paragraph.firstChild,4); const selection=getSelection(); selection.removeAllRanges(); selection.addRange(range); return selection.toString().length===4; })()`, 'recovered-card-select-note');

@@ -36,7 +36,7 @@ describe('workbench forms (#1287)', () => {
     expect(root.textContent).toContain('正在读取工序');
     resolve({ procedures, completedRuns: [] }); await mounted;
     expect(root.querySelectorAll('.knowledge-procedure-list').length).toBe(1);
-    expect(root.querySelectorAll('.knowledge-procedure-list li').length).toBe(17);
+    expect(root.querySelectorAll('.knowledge-procedure-list li').length).toBe(19);
     expect(root.textContent).toContain('已使用 2 次');
     expect(root.textContent).not.toContain('审阅专用前身');
     root.querySelectorAll('button').find((button) => button.textContent === '运行此工序…')!.click(); await flush();

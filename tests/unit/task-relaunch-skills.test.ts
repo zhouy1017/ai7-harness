@@ -25,7 +25,7 @@ const FILES: RepositoryFiles = {
   'checks/citations/SKILL.md': skill('citations', 'Check academic citations.', '逐条核对。'),
 };
 const SOURCE = { ref: '00000000-0000-4000-8000-000000000002', runRecordId: '00000000-0000-4000-8000-000000000003', revision: 'a'.repeat(64) };
-const SHOWN = { steps: ['读稿'], scope: '全书', units: 1, reference: [], send: '稿件', usage: '用量', adaptations: [] };
+const SHOWN = { steps: ['读稿'], scope: '全书', units: 1, reference: [], send: '稿件', usage: '用量', startReceipt: 'a'.repeat(64), adaptations: [] };
 const CANCEL_FIRST = '先取消这项未完成的任务，再重新开始。';
 
 let bridge: SkillLibraryBridge;
@@ -75,7 +75,7 @@ function skillsUnder(operation: string, input: Launched) {
 function mount(relaunch: Recipe, overrides: Record<string, unknown> = {}, settle: () => Promise<boolean> = async () => true) {
   const review = relaunch.operation === 'launchReviewRun';
   const api = {
-    getModelServiceSettings: async () => { throw new Error('none'); }, getPreferences: async () => ({ values: preferenceDefaults() }), skillLibrary: bridge.skillLibrary,
+    getModelServiceSettings: async () => ({ channels: [], roles: [], routeChoice: { routes: [] } }), getPreferences: async () => ({ values: preferenceDefaults() }), skillLibrary: bridge.skillLibrary,
     previewTaskLaunch: vi.fn(async ({ launch }: { launch: { operation: string; input: Launched } }) => ({ ...SHOWN, ...(launch.input.skills === undefined ? {} : { skills: skillsUnder(launch.operation, launch.input) }) })),
     inspectTaskPlan: vi.fn(async () => ({ kind: review ? 'review-run' : 'baseline-analysis', state: { key: 'cancelled' }, runControl: null })),
     cancelReviewRun: vi.fn(async (_input: unknown) => ({})), cancelBaselineAnalysisRun: vi.fn(async (_input: unknown) => ({})),
@@ -130,9 +130,28 @@ describe('重新开始… with the Skills of one task (#1772 K6)', () => {
     start();
     await vi.waitFor(() => expect(calls.openRun).toHaveBeenCalledWith(bridge.bookId, 'review-run', 'review-new', undefined));
     const launched = api.launchReviewRun.mock.calls[0]![0];
-    expect(launched).toEqual(previewed.input);
+    expect(launched).toEqual({ ...previewed.input, previewed: 'a'.repeat(64) });
     expect(launched).toMatchObject({ categoryIds: ['typos-and-usage'], relaunchOf: (reviewRecipe(false).input as { relaunchOf: unknown }).relaunchOf });
     expect(launched).not.toHaveProperty('bookId');
+  });
+
+  it('starts 全面审阅 again only from the plan on show, and cancels nothing for a start the service would refuse', async () => {
+    const base = reviewRecipe(true) as unknown as { input: object }, recipe = { ...base, input: { ...base.input, procedureDefinition: { procedureId: 'ai7-procedure/comprehensive-review', version: 1, digest: 'd'.repeat(64) }, confirmedWithoutChapters: 'c'.repeat(64) } } as unknown as Recipe;
+    let startReceipt = 'a'.repeat(64);
+    const { mounted, api, calls, ready, refusal, start } = mount(recipe, { previewTaskLaunch: vi.fn(async (_input: unknown) => ({ ...SHOWN, startReceipt })) });
+    await ready('none');
+    start();
+    await vi.waitFor(() => expect(refusal()).toContain('请先展开计划'));
+    await mounted.bar.openPlan();
+    startReceipt = 'b'.repeat(64);
+    start();
+    await vi.waitFor(() => expect(refusal()).toContain('请更新计划再开始'));
+    expect([api.cancelReviewRun.mock.calls, api.launchReviewRun.mock.calls]).toEqual([[], []]);
+    await mounted.bar.openPlan();
+    start();
+    await vi.waitFor(() => expect(calls.openRun).toHaveBeenCalledOnce());
+    expect([api.cancelReviewRun.mock.calls.length, api.launchReviewRun.mock.calls.length]).toEqual([1, 1]);
+    expect(api.launchReviewRun.mock.calls[0]![0]).toMatchObject({ previewed: 'b'.repeat(64), confirmedWithoutChapters: 'c'.repeat(64) });
   });
 
   it('sends nothing about Skills where there is nothing to choose, and offers no choice on a relaunch of another kind', async () => {

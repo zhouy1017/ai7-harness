@@ -31,6 +31,7 @@ import { MAX_DATABASE_REPLACEMENTS_LISTED } from '../../src/shared/protocol.js';
 import { fixedArchiveTime } from '../../src/shared/archive-time.js';
 import { J03_TASK_GOAL } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeRevisedDocx } from '../support/composed-fixture.js';
+import { asEarlierRevision } from '../support/earlier-revision.js';
 import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 import { WRITING_REQUEST } from '../support/writing-task.js';
@@ -782,6 +783,102 @@ describe('Book learning controls across database merge (#1115)', () => {
         excludedBooks: [{ bookId: book.bookId, title: '原子合并图书' }] });
       expect((await reopened.inspectDatabaseReplacements()).replacements[0]).toMatchObject({ outcome: 'applied', mergedCount: 1 });
     } finally { reopened.close(); }
+  }, 120_000);
+});
+
+describe('a Book’s own choices about the built-in content across a merge (#1882; ADR 0079 §1.5)', () => {
+  type Choice = { bookId: string | null; groupId: 'K01' | 'K02' | 'K03' | 'K04'; action: 'enable' | 'disable' | 'withdraw'; ruleId?: string | null; reason: string };
+  const content = (store: EditorialStore, bookId: string | null) => store.wholeReview('inspectEditorialContent', { bookId }, false);
+  const choose = async (store: EditorialStore, { bookId, groupId, action, ruleId = null, reason }: Choice): Promise<void> => {
+    const { sequence } = await content(store, bookId);
+    await store.wholeReview('chooseEditorialContent', { bookId, groupId, version: 1, ruleId, action, reason, expectedSequence: sequence }, false);
+  };
+  const events = (root: string) => withDatabase(root, (db) => db.prepare('SELECT * FROM editorial_content_events ORDER BY sequence').all().map((row) => ({ ...row })));
+  const withDatabase = <T>(root: string, run: (db: DatabaseSync) => T): T => { const db = new DatabaseSync(storeOf(root)); try { return run(db); } finally { db.close(); } };
+  const close = (store: EditorialStore): void => { store.markCleanShutdown(); store.close(); };
+  const state = async (store: EditorialStore, bookId: string | null, groupId: string) => (await content(store, bookId)).groups.find((group) => group.groupId === groupId)!.state;
+
+  /** Two Books with interleaved choices beside the source house's own, and a destination with house choices of its own. */
+  async function twoHouses() {
+    const source = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+    const selected = emptyBook(source, '所选图书'), unselected = emptyBook(source, '未选图书');
+    const ruleId = (await content(source, null)).groups.find((group) => group.groupId === 'K01')!.rules[0]!.ruleId;
+    await choose(source, { bookId: null, groupId: 'K02', action: 'disable', reason: '来源本社停用' });
+    await choose(source, { bookId: selected, groupId: 'K04', action: 'disable', reason: '本书停用时序规则' });
+    await choose(source, { bookId: unselected, groupId: 'K01', action: 'disable', reason: '另一本书停用' });
+    await choose(source, { bookId: selected, groupId: 'K01', action: 'disable', ruleId, reason: '本书停用一条' });
+    await choose(source, { bookId: selected, groupId: 'K03', action: 'enable', reason: '本书要用' });
+    await choose(source, { bookId: null, groupId: 'K04', action: 'withdraw', reason: '来源本社撤回' });
+    const target = await EditorialStore.open(otherRoot, roots.codeRoot);
+    const local = emptyBook(target, '本机图书');
+    await choose(target, { bookId: null, groupId: 'K03', action: 'withdraw', reason: '本机本社撤回' });
+    await choose(target, { bookId: local, groupId: 'K02', action: 'disable', reason: '本机图书停用' });
+    return { source, target, selected, unselected, local, ruleId };
+  }
+
+  it('brings the selected Book’s choices as the same events after the local ones, and lets no import touch the house', async () => {
+    const { source, target, selected, unselected, local, ruleId } = await twoHouses();
+    const packagePath = await exportedFrom(source, 'content-choices.ai7db');
+    close(source);
+    await target.prepareDatabaseMerge((await target.inspectDatabaseImport(packagePath)).previewId, T);
+    close(target);
+    const before = events(otherRoot), origin = events(roots.dataRoot);
+    let opened = await EditorialStore.open(otherRoot, roots.codeRoot);
+    // The public merge takes every Book of the package; each keeps its own order, and the two source house rows stay where they were.
+    const carried = origin.filter((event) => event.book_id !== null);
+    expect(events(otherRoot)).toEqual([...before, ...carried.map((event, at) => ({ ...event, sequence: before.length + at + 1 }))]);
+    expect(await Promise.all([state(opened, selected, 'K04'), state(opened, unselected, 'K01'), state(opened, local, 'K02'), state(opened, null, 'K02'), state(opened, null, 'K04')])).toEqual(['disabled', 'disabled', 'disabled', 'ready', 'ready']);
+    expect((await content(opened, selected)).groups.find((group) => group.groupId === 'K01')!.rules.find((rule) => rule.ruleId === ruleId)).toMatchObject({ enabled: false, decidedBy: 'book' });
+    // The Book asked for K03 there; what this house withdrew stays withdrawn for it as well.
+    expect([await state(opened, selected, 'K03'), await state(opened, null, 'K03')]).toEqual(['withdrawn', 'withdrawn']);
+    // The joined ledger goes on as one: the next choice here follows it, also after a reopen.
+    await choose(opened, { bookId: selected, groupId: 'K04', action: 'enable', reason: '在本机重新启用' });
+    close(opened);
+    opened = await EditorialStore.open(otherRoot, roots.codeRoot);
+    try {
+      expect(await state(opened, selected, 'K04')).toBe('ready');
+      expect(events(otherRoot).map((event) => event.sequence)).toEqual(Array.from({ length: before.length + carried.length + 1 }, (_, at) => at + 1));
+    } finally { close(opened); }
+  }, 120_000);
+
+  it('takes nothing of a Book that was not chosen, and puts every row back when the source’s or this ledger’s record is damaged', async () => {
+    const { source, target, selected } = await twoHouses();
+    close(source); close(target);
+    const before = events(otherRoot), books = () => withDatabase(otherRoot, (db) => Number(db.prepare('SELECT count(*) n FROM books').get()!.n)), had = books();
+    const merge = () => withAttached(otherRoot, roots.dataRoot, (db) => mergeBooks(db, [selected], { source: roots.dataRoot, target: otherRoot }));
+    const damage = (root: string, sql: string) => {
+      const kept = events(root);
+      tamper(root, 'editorial_content_events', (db) => db.exec(sql));
+      expect(merge).toThrow();
+      expect(books()).toBe(had);
+      tamper(root, 'editorial_content_events', (db) => { db.exec('DELETE FROM editorial_content_events'); const put = db.prepare('INSERT INTO editorial_content_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'); for (const row of kept) put.run(...Object.values(row) as never[]); });
+    };
+    damage(roots.dataRoot, 'DELETE FROM editorial_content_events WHERE sequence = 3');
+    damage(otherRoot, 'UPDATE editorial_content_events SET sequence = 9 WHERE sequence = 2');
+    // The same event already here under another Book is a conflict, never a second copy or a replacement.
+    damage(otherRoot, `UPDATE editorial_content_events SET event_id = '${String(events(roots.dataRoot)[1]!.event_id)}' WHERE sequence = 2`);
+    expect(events(otherRoot)).toEqual(before);
+    merge();
+    expect(events(otherRoot).slice(before.length).map((event) => [event.book_id, event.reason])).toEqual([[selected, '本书停用时序规则'], [selected, '本书停用一条'], [selected, '本书要用']]);
+    expect(events(otherRoot).slice(0, before.length)).toEqual(before);
+    // Once here, the Book is this data's own: asking again takes nothing twice and changes nothing.
+    const merged = events(otherRoot);
+    expect(merge).toThrow('已在本机');
+    expect([events(otherRoot), books()]).toEqual([merged, had + 1]);
+  }, 120_000);
+
+  it('still merges two libraries from before these choices existed, and reads their Book as having made none', async () => {
+    const source = await EditorialStore.open(roots.dataRoot, roots.codeRoot), selected = emptyBook(source, '旧库图书');
+    close(source); close(await EditorialStore.open(otherRoot, roots.codeRoot));
+    // A merge waiting through an upgrade runs before either store is brought forward.
+    for (const root of [roots.dataRoot, otherRoot]) expect(withDatabase(root, (db) => asEarlierRevision(db, 121))).toContain('editorial_content_events');
+    withAttached(otherRoot, roots.dataRoot, (db) => mergeBooks(db, [selected], { source: roots.dataRoot, target: otherRoot }));
+    const opened = await EditorialStore.open(otherRoot, roots.codeRoot);
+    try {
+      expect([titles(opened), events(otherRoot), (await content(opened, selected)).sequence]).toEqual([['旧库图书'], [], 0]);
+      await choose(opened, { bookId: selected, groupId: 'K04', action: 'disable', reason: '升级后第一次选择' });
+      expect(await state(opened, selected, 'K04')).toBe('disabled');
+    } finally { close(opened); }
   }, 120_000);
 });
 

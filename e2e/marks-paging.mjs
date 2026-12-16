@@ -1,3 +1,4 @@
+import { SIDEBAR, sidebarNavigate } from './controller.mjs';
 import { pointerClick, capturePointerFailure, pointerElementDescription, pointerFailureDetail } from './dispatch-chooser.mjs';
 
 // J-05, #1604: a stretch of text with more than 400 open marks. The 批注栏 says how many it shows and reads the rest by 显示更多;
@@ -20,7 +21,9 @@ const READ_WINDOW = `(async () => {
 const PLACE = `(() => {
   const scroll=document.querySelector('.editor-window'), top=scroll.getBoundingClientRect().top;
   const first=Array.from(document.querySelectorAll('[data-testid="manuscript-editor"] > [data-block-id]')).find((node)=>node.getBoundingClientRect().bottom>top+1);
+  const badgesAbove=Array.from(scroll.querySelectorAll('.editorial-mark-applied-badge')).filter(node=>first && (node.compareDocumentPosition(first)&Node.DOCUMENT_POSITION_FOLLOWING)).length;
   return {scrollTop:Math.round(scroll.scrollTop), first:first?.dataset.blockId??null, firstTop:first?Math.round(first.getBoundingClientRect().top-top):null,
+    firstOffset:first?.offsetTop??null, badgesAbove,
     selected:document.querySelector('[data-comment-card][data-selected="true"]')?.dataset.commentCard??null, active:document.activeElement?.closest('[data-comment-card]')?.dataset.commentCard??null,
     // The head of the selected card and of the focused element stand inside the window.
     boxes:(() => { const box=(node)=>{const r=node?.getBoundingClientRect(); return r?[Math.round(r.left),Math.round(r.top),Math.round(r.right),Math.round(r.bottom)]:null;}; return {selected:box(document.querySelector('[data-comment-card][data-selected="true"]')),active:box(document.activeElement),activeTag:document.activeElement?.tagName+'.'+(document.activeElement?.className??'')+'['+(document.activeElement?.dataset?.markAction??'')+']',pane:box(document.querySelector('.manuscript-comments-scroll')),window:[innerWidth,innerHeight]}; })(),
@@ -287,7 +290,13 @@ export async function commentsMarksPaging(renderer, check, waitFor, at, wide) {
   }
   await waitFor(renderer,`new Promise(resolve=>{const before=JSON.stringify(${PLACE});requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(before===JSON.stringify(${PLACE}))));})`,'marks-paging-more-place-rest');
   const morePlaceAfter=await renderer.evaluate(PLACE);
-  check(morePlaceAfter.selected===morePlaceBefore.selected && morePlaceAfter.first===morePlaceBefore.first && morePlaceAfter.firstTop===morePlaceBefore.firstTop && morePlaceAfter.scrollTop===morePlaceBefore.scrollTop,'marks-paging-more-keeps-place',{before:morePlaceBefore,after:morePlaceAfter});
+  // The earlier round can add applied badges above the first visible paragraph on page two.
+  // Only their measured reflow may change scrollTop. The paragraph must stay at the exact screen position.
+  const shift = morePlaceAfter.badgesAbove > morePlaceBefore.badgesAbove ? morePlaceAfter.firstOffset - morePlaceBefore.firstOffset : 0;
+  check(morePlaceBefore.first !== null && morePlaceAfter.first === morePlaceBefore.first &&
+    morePlaceAfter.firstTop === morePlaceBefore.firstTop && morePlaceAfter.selected === morePlaceBefore.selected &&
+    morePlaceAfter.scrollTop === morePlaceBefore.scrollTop + shift,
+    'marks-paging-more-keeps-place', { before: morePlaceBefore, after: morePlaceAfter });
   // The marks the pane did not have before the press: those past the first page (an earlier stage's mark may stand undrawn on page 1).
   const open = facts.marks.slice(400).filter((mark) => mark.status === 'open' && mark.anchorState === 'exact' && mark.kind !== 'personal-highlight');
   const drawn = await renderer.evaluate(`(() => { const ids=${JSON.stringify(open.map((mark) => mark.markId))};
@@ -296,9 +305,9 @@ export async function commentsMarksPaging(renderer, check, waitFor, at, wide) {
 
   // The way back loads the first page again. 上一条待处理 from the end of the text, under the category the marks share, goes
   // straight to the last of them, which is beyond the 400th, whatever page the pane holds.
-  await pointerClick(renderer, waitFor, '[data-nav-book-section="review"]', 'marks-paging-leave');
+  await sidebarNavigate(renderer, SIDEBAR.section('review'), 'marks-paging-leave');
   await waitFor(renderer, `document.querySelector('.review-workspace-card')!==null`, 'marks-paging-left');
-  await pointerClick(renderer, waitFor, '[data-nav-book-section="manuscript"]', 'marks-paging-return');
+  await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'marks-paging-return');
   await opened();
   await waitFor(renderer, `document.querySelector('[data-marks-paging]')?.hidden===false && document.querySelector('[data-marks-paging] span')?.textContent===${JSON.stringify(sentence)}`, 'marks-paging-sentence-again');
   // The caret in the paragraph after the last mark's, by a real click: the step then goes back to that mark. The caret stands in the

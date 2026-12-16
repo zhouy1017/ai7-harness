@@ -4,6 +4,8 @@ import type { ReviewCategoryOutputKind, ReviewBaselineSource } from '../../share
 import type { ReviewCategoryContractInput } from './review-category-contract.js';
 import type { ResearchDeclaration } from '../analysis/kind-definition.js';
 import type { DatabaseSync } from 'node:sqlite';
+import { freezeReadThroughContent } from './read-through-content.js';
+import { READ_THROUGH_CATEGORY, READ_THROUGH_CONTRACT, type ReadThroughInput } from './read-through-contract.js';
 import { REVIEW_DELIVERABLES_ABSENT, reviewDeliverables, type ReviewDeliverableReading } from '../production-documents.js';
 
 /**
@@ -67,6 +69,8 @@ export interface ReviewCategoryConfigurationEntry {
   readonly synthesisSource?: { budgetCeiling?: import('../../shared/protocol.js').RunBudgetCeilingState; categoryId: string; kind: import('../../shared/protocol.js').AnalysisKindId;
     procedure: import('../../shared/protocol.js').ProcedureDefinitionPin | null; document?: import('../../shared/protocol.js').ProcedureDefinitionDocument };
   readonly crossChapter?: { readonly baseline: ReviewBaselineSource | null };
+  /** 按章通读 (Issue #1884): whole reading windows and one bounded dynamic stage instead of review units. */
+  readonly readThrough?: ReadThroughInput;
   readonly seriesScopes?: ReadonlyArray<import('../../shared/protocol.js').FrozenSeriesScope>;
   readonly researchDeclaration?: ResearchDeclaration;
   readonly categoryId: string;
@@ -281,15 +285,33 @@ export const HISTORICAL_REVIEW_CATEGORY_CONFIGURATION: ReviewCategoryConfigurati
   ],
 };
 
+/**
+ * 按章通读 (Issue #1884; ADR 0113 §2): the second track of a whole review. It reads every chapter as manuscript text and answers
+ * with judgements, so its clauses say what a whole-book reading is for and never repeat another category's line check.
+ */
+export const READ_THROUGH_ENTRY: ReviewCategoryConfigurationEntry = {
+  categoryId: READ_THROUGH_CATEGORY, label: '按章通读',
+  description: '逐章读完原文并记读书账本，跨章寻找反例后提出值得讨论的判断；没有读到的章节会单独列出。',
+  output: 'annotation', riskPointsOnly: false, batchApply: false, searchEngine: false,
+  executor: 'review-category-contract', unavailableReason: null, readThrough: { contract: READ_THROUGH_CONTRACT, content: null },
+  guidelineDocuments: [builtinDocument('ai7-builtin/read-through', '通读判断条款', [
+    { clauseId: 'read-through/1', text: '人物的动机、所知与行动在全书范围内说得通；指出读者此时还不知道或前文相反的地方。' },
+    { clauseId: 'read-through/2', text: '时间、年龄、地点与事件次序跨章一致；指出不能同时成立的两处。' },
+    { clauseId: 'read-through/3', text: '伏笔、承诺与悬念有着落；指出没有回收或回收与铺垫不符之处。' },
+    { clauseId: 'read-through/4', text: '结构、详略与重复影响全书阅读时，指出最能说明问题的一处。' },
+  ])],
+  procedure: { procedureId: 'ai7-review-procedure/read-through', title: '按章通读与跨章核对', version: '1' },
+};
+
 /** Current categories add the bounded model stage; immutable historical procedure/configuration bytes remain above. */
 export const BUILTIN_REVIEW_CATEGORY_CONFIGURATION: ReviewCategoryConfiguration = {
-  ...HISTORICAL_REVIEW_CATEGORY_CONFIGURATION, version: '2',
-  categories: HISTORICAL_REVIEW_CATEGORY_CONFIGURATION.categories.map((entry) => {
+  ...HISTORICAL_REVIEW_CATEGORY_CONFIGURATION, version: '3',
+  categories: [...HISTORICAL_REVIEW_CATEGORY_CONFIGURATION.categories.map((entry): ReviewCategoryConfigurationEntry => {
     if (!['style-and-format', 'plot-consistency'].includes(entry.categoryId)) return entry;
     return { ...entry, executor: 'review-category-contract', crossChapter: { baseline: null },
       description: entry.categoryId === 'plot-consistency' ? '逐单元审阅并结合基线线索检查人物、年代、年龄、地点、机构与时间线的跨章一致性，以精确批注提示编辑核对。' : entry.description,
       procedure: { ...entry.procedure, title: `${entry.label}与跨章一致性`, version: '2' } };
-  }),
+  }), READ_THROUGH_ENTRY],
 };
 
 /** The digest a Review Run snapshots beside the entries it selected. */
@@ -306,6 +328,8 @@ export function reviewCategoryEntry(
 
 /** Resolve only this Book-dependent category; the house configuration and its digest remain unchanged (#813). */
 export function reviewCategoryEntryForBook(entry: ReviewCategoryConfigurationEntry, db: DatabaseSync, bookId: string): ReviewCategoryConfigurationEntry {
+  // 按章通读 freezes the built-in content as it applies to this Book; the Run's snapshot of this entry keeps it.
+  if (entry.readThrough !== undefined) return { ...entry, readThrough: { ...entry.readThrough, content: freezeReadThroughContent(db, bookId) } };
   if (entry.categoryId !== 'cross-deliverable-consistency') return entry;
   const deliverables = reviewDeliverables(db, bookId);
   // A Book with no deliverable at all keeps the built-in entry exactly: its reason and basis read as they did before.
@@ -333,6 +357,7 @@ export function reviewCategoryContractInput(entry: ReviewCategoryConfigurationEn
     procedure: { procedureId: entry.procedure.procedureId, title: entry.procedure.title, version: entry.procedure.version },
     ...(entry.deliverables === undefined ? {} : { deliverables: entry.deliverables.participants }),
     ...(entry.crossChapter === undefined ? {} : { crossChapter: structuredClone(entry.crossChapter) }),
+    ...(entry.readThrough === undefined ? {} : { readThrough: structuredClone(entry.readThrough) }),
   };
 }
 

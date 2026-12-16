@@ -121,18 +121,20 @@ function offerOf(host: NativeWebSwitchHost, bookId: string, run: FailedRun, abil
     settings: { connections: readSearchBackendConnections(host.authority), alwaysUseSelected: readSearchOverride(host.authority) } });
   const to = next.next === 'switch' ? next.to : next.next === 'continue-unverified' ? next.offer : null;
   if (to === null) return null;
-  let starts: NativeWebSwitchScope | null = null;
+  let starts: NativeWebSwitchScope | null = null, launch = again.launch;
   if (to.source !== 'setup-required') {
     try {
-      const { scope, units, reference, send, usage } = host.preview({ bookId, launch: again.launch });
+      const { scope, units, reference, send, usage, startReceipt } = host.preview({ bookId, launch });
       starts = { task: again.kind, categoryId: again.categoryId, scope, units, reference: reference.join('；'), send, usage };
+      // The press starts exactly what this offer shows, and the digest below covers it.
+      if (startReceipt !== undefined) launch = { ...launch, input: { ...launch.input, previewed: startReceipt } } as Launch;
     } catch (error) {
       // The ordinary start would refuse this Task now, a withdrawn model or material for one: there is nothing to offer.
       if (error instanceof StoreError) return null;
       throw error;
     }
   }
-  return { offer: { ability, to, starts, digest: sha256(canonicalJson({ runRecordId: run.runRecordId, ability, to, starts, launch: again.launch })) }, launch: again.launch, kind: again.kind };
+  return { offer: { ability, to, starts, digest: sha256(canonicalJson({ runRecordId: run.runRecordId, ability, to, starts, launch })) }, launch, kind: again.kind };
 }
 
 /** What the editor may do about each native ability that failed in one settled Run. Read-only, and read again at the press. */

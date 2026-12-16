@@ -184,10 +184,11 @@ export function mountProposalConflict(options: MountProposalConflictOptions): Pr
     try {
       const [next, routes] = await Promise.all([
         api.inspectProposalConflict(binding),
-        regenerateRoute === null ? api.inspectFastInteractionRoutes().catch(() => null) : Promise.resolve(null),
+        // An answer that allowed it stands; one that did not is asked again, since the model may have been put right since (#1887).
+        regenerateRoute?.available === true ? Promise.resolve(null) : api.inspectFastInteractionRoutes().catch(() => null),
       ]);
       if (destroyed) return;
-      if (regenerateRoute === null) {
+      if (regenerateRoute?.available !== true) {
         regenerateRoute = routes?.conflictRegenerate ?? { available: false, reason: CONFLICT_REGENERATE_STATUS.unreadable };
       }
       if (next.markId !== markId || next.manuscriptId !== options.manuscriptId || next.branchId !== options.branchId) {
@@ -515,6 +516,7 @@ export function mountProposalConflict(options: MountProposalConflictOptions): Pr
       }
       pathDetail = el('div', 'proposal-conflict-path-detail');
       fieldset.append(actions, pathDetail, more);
+      if (regenerateRoute !== null && !regenerateRoute.available) more.append(regenerateUnavailable(regenerateRoute));
       if (!next.newVersion.available) fieldset.append(el('p', 'muted', '原文已被删去，可保留当前稿件或稍后处理。'));
       return fieldset;
     }
@@ -554,7 +556,21 @@ export function mountProposalConflict(options: MountProposalConflictOptions): Pr
     pathDetail = el('div', 'proposal-conflict-path-detail');
     pathDetail.dataset['conflictPathDetail'] = 'none';
     fieldset.append(pathDetail);
+    if (regenerateRoute !== null && !regenerateRoute.available) fieldset.append(regenerateUnavailable(regenerateRoute));
     return fieldset;
+  }
+
+  /** Why AI cannot suggest again now, and the one step that asks again. The draft and the choice on screen stay as they are. */
+  function regenerateUnavailable(route: FastInteractionRouteProjection): HTMLElement {
+    const line = el('p', 'muted', technicalLayerVisible ? '' : `让 AI 重新建议：${route.reason ?? CONFLICT_REGENERATE_READING}`);
+    line.dataset['conflictRegenerateUnavailable'] = '';
+    line.append(button('reread-regenerate', '重新读取', 'quiet', () => void (async () => {
+      const routes = await api.inspectFastInteractionRoutes().catch(() => null);
+      if (destroyed) return;
+      regenerateRoute = routes?.conflictRegenerate ?? { available: false, reason: CONFLICT_REGENERATE_STATUS.unreadable };
+      if (!working && !regenerating) render();
+    })()));
+    return line;
   }
 
   function renderPathDetail(focus: string | null): void {

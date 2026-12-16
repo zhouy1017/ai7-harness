@@ -10,7 +10,7 @@ import { ORDINARY_PRODUCTION_ALLOWED_BINDINGS, allowedProductionBindingOf, readR
 import { DialogueExecutionOwner, productionDialogueRoute } from '../../src/service/dialogue/dialogue-execution.js';
 import { admittedGlobalAgentRoute, prepareGlobalAgentDisclosure, startGlobalAgentTurn } from '../../src/service/dialogue/global-agent-session.js';
 import { buildDialogueMessage } from '../../src/service/dialogue/contract.js';
-import { GLOBAL_AGENT_POLICY_BLOCKED, type GlobalMemoryPin, type LaunchPolicyProjection, type PrepareGlobalAgentTurnInput, type TrustedOperationalScope } from '../../src/shared/protocol.js';
+import { GLOBAL_AGENT_POLICY_BLOCKED, MODEL_SERVICE_SETUP_REQUIRED_REASON, type GlobalMemoryPin, type LaunchPolicyProjection, type PrepareGlobalAgentTurnInput, type TrustedOperationalScope } from '../../src/shared/protocol.js';
 import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
 import { importSample1Book } from '../support/sample1-baseline.js';
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
@@ -141,6 +141,32 @@ describe('v30 Book-less Global Agent', () => {
     expect(bound).toHaveProperty('reasoningEffort');
   });
 
+  it('names a lost dialogue model and how to bring it back, sends it to no other, and answers again once it is usable or cleared (#1887)', async () => {
+    governance('保留人物说话的节奏。');
+    const flash = store.saveModelServiceConnection('合成较轻模型', null, 'ready', 'deepseek-open-platform');
+    store.selectFastRoleModel('deepseek-open-platform', flash.binding.modelId);
+    // The service's own composition after a settings change.
+    const bind = () => {
+      const fast = store.getConfiguredModelRoleBinding('foreground-flash');
+      policy = resolveSourceCheckoutLaunchPolicySync(roots.codeRoot, 'ordinary-production', store.getConfiguredModelRoleBinding('main-editorial'), fast);
+      credentialReference = fast?.credentialReference ?? '';
+    };
+    const asked = input();
+    store.setModelServiceCredentialState(flash.credentialReference, 'needs-attention'); bind();
+    const lost = `已选的模型「${flash.binding.modelLabel}」现在不能使用：它的渠道需要处理。没有发送，也没有改用其他模型；请在「设置 › 模型服务」里处理这个渠道，或重新选择模型。`;
+    expect(() => owner.requireReady()).toThrow(expect.objectContaining({ code: 'DIALOGUE_ROUTE_UNAVAILABLE', message: lost }) as Error);
+    expect(() => owner.requireGlobalReady(policy)).toThrow(expect.objectContaining({ code: 'GLOBAL_AGENT_MODEL_SETUP_REQUIRED', message: lost }) as Error);
+    expect(store.inspectGlobalAgent()).toMatchObject({ dialogueState: MODEL_SERVICE_SETUP_REQUIRED_REASON, explanation: lost });
+    expect(() => start(asked)).toThrow();
+    expect(calls).toEqual([]);
+    store.setModelServiceCredentialState(flash.credentialReference, 'ready'); bind();
+    expect(() => owner.requireReady()).not.toThrow();
+    // Cleared by the editor, the role follows 前台 Pro again and the same question is answered there.
+    store.clearFlashModel(); bind();
+    const turn = start(asked);
+    await waitFor(() => inspect(turn.dialogueId).attempts[0]?.state === 'completed');
+    expect(calls.map((call) => [call.url, JSON.parse(call.body).model])).toEqual([[binding.endpoint, binding.model]]);
+  });
   it('original-field qualification carries authentic predecessor /1 words into a new /2 without de-redaction or restamping', async () => {
     // Build the predecessor through its real pinned interpreter and Store/transport owners, never by inserting success rows.
     const selected = { ...binding, credentialReference };

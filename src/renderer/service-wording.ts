@@ -290,9 +290,16 @@ const EXACT: ReadonlyArray<ExactRule> = [
   exact('review/category-configuration.ts', '事实核查契约', '事实核查规则'),
   // The fallback when a part failed with no classified reason (stage re-check).
   exact('analysis/execution.ts', '适配器失败。', '模型服务没有给出可用的回答。'),
+  exact('light-edit.ts', '这次确认已失效，请查看应用凭据或重新预览。', '这次确认已失效，请查看修改记录或重新预览。'),
+  exact('manuscript/editor-steps.ts', '整批修改需要同一份应用凭据。', '整批修改必须记在同一份修改记录里。'),
   exact('review/review-runs.ts', '本地检查未能完成；请重新准备。', '本地检查未能完成；请另做一份计划。'),
   exact('review/review-runs.ts', 'AI7 上次关闭时这项任务还在等待空闲，没有开始；请重新准备并开始。', 'AI7 上次关闭时这项任务还在等待空闲，没有开始；请另做一份计划再开始。'),
   exact('review/review-runs.ts', '无法读取的本社审阅偏好记录', '无法读取的审阅偏好记录'),
+  exact('review/review-runs.ts', '本书例外或本次采用的偏好已变化，请重新准备这一类审阅。', '本书例外或本次采用的偏好已变化，请为这一类审阅另做一份计划。'),
+  exact('learning/review-constraints.ts', '本书例外或本次采用的偏好已变化，请重新准备这一类审阅。', '本书例外或本次采用的偏好已变化，请为这一类审阅另做一份计划。'),
+  exact('learning/review-constraints.ts', '无法核对本书的审阅依据，请重新准备这一类审阅。', '无法核对本书的审阅依据，请为这一类审阅另做一份计划。'),
+  exact('learning/retrieval.ts', '本次范围内的本书例外无法完整带入，已停止。请缩小审阅范围或调整本书例外后重新准备。', '本次范围内的本书例外无法完整带入，已停止。请缩小审阅范围或调整本书例外，再另做一份计划。'),
+  exact('house-review-preference.ts', '本书例外无法完整核实，已停止。请检查规则内容后重新准备。', '本书例外无法完整核实，已停止。请检查规则内容，再另做一份计划。'),
   exact('review/review-scope.ts', '这份稿件还没有可选的章：它既没有标题，也还没有可分的结构单元。', '这份稿件还没有可选的章：它既没有标题，也还没有可分的部分。'),
   exact('series-exclusions.ts', '图书、稿件和来源版本不会被删除或隐藏；书系成员和学习准入都不变。', '图书、稿件和来源版本不会被删除或隐藏；书系成员和是否可用于学习的决定都不变。'),
   exact('series-exclusions.ts', '它们只能「修改计划并重新授权」或「取消任务」，不能续行、重试，也不会改用别的材料。', '它们只能「修改计划并重新授权」或「取消任务」，不能继续、重试，也不会改用别的材料。'),
@@ -424,6 +431,8 @@ const EXACT: ReadonlyArray<ExactRule> = [
 
 /** Composed sentences, by shape: the captured parts are kept as they are, the rest is the rule's words. */
 const FAMILIES: ReadonlyArray<FamilyRule> = [
+  // The list can include chapter titles and recovery instructions. Keep it intact, even across sentence breaks.
+  family('delivery-drafts.ts', /^审阅尚有缺口，请先补查：(.+)$/su, (_, gaps) => `审阅未完成，补查后才能交付。${gaps}`),
   family('analysis/baseline-analysis-store.ts', /^(.*?)(所选文字已扩展为所在的) (\d+) 个完整段落；任务按包含这些段落的阅读范围处理。$/u,
     (_, prefix, lead, count) => `${ordinaryServiceWords(prefix)}${lead} ${count} 个完整段落；任务按包含这些段落的部分处理。`),
   family('review/review-runs.ts', /^(.*?)(所选文字已扩展为所在的) (\d+) 个完整段落；任务按包含这些段落的阅读范围处理。$/u,
@@ -655,6 +664,11 @@ export function serviceWords(sentence: string): string;
 export function serviceWords(sentence: string | null): string | null;
 export function serviceWords(sentence: string | null): string | null {
   return sentence === null ? null : technicalWords(sentence, ordinaryServiceWords(sentence));
+}
+
+/** A completion reason can include model prose. Only the whole adapter fallback, with or without its code, is service copy. */
+export function completionReasonWords(reason: string): string {
+  return /^适配器失败(?:（[A-Z][A-Z0-9_:-]*(?: · \d+)?）)?。$/u.test(reason) ? serviceWords(reason) : reason;
 }
 
 /** The service prefixes this mixed-author field only when the projection marks it; model limitations stay verbatim. */

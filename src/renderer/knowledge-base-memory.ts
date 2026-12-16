@@ -7,6 +7,7 @@ import { learningChoiceLabel, REVIEW_PREFERENCES_NOTE } from './quality-learning
 import { editorialPreferenceEditor, mountWordTrackedEditDetail, restorePreferenceDraft } from './quality-learning.js';
 import { mountLearningManagement } from './learning-management.js';
 import { DEFAULT_LEARNING_BUDGET } from './learning-management-labels.js';
+import { editorialContentPanel } from './editorial-content.js';
 
 /** A retired entry (Issue #1655) is never listed, so its history never reaches these labels. */
 type ListedState = 'proposed' | 'active' | 'inactive' | 'frozen';
@@ -14,6 +15,7 @@ type ListedState = 'proposed' | 'active' | 'inactive' | 'frozen';
 /** Both entrances use the same controls and current preference/memory owners (#1377). */
 export async function mountReviewPreferences(root: HTMLElement, api: RendererApi,
   openSourceVersion: (bookId: string, sourceVersionId: string) => Promise<void>, openLearningMaterial?: (bookId: string, materialKey: string) => void): Promise<void> {
+  root.append(editorialContentPanel(api, null));
   if (technicalLayerVisible) {
     const house = el('div', ''); root.append(house);
     renderHouseReviewPreference(house, await api.inspectHouseReviewPreference(), api);

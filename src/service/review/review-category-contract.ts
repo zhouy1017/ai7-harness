@@ -14,6 +14,7 @@ export type { ReviewCrossChapterResult } from '../../shared/protocol.js';
 import type { ManifestBlockInput } from '../analysis/coverage-manifest.js';
 import { graphemeCount } from '../analysis/factual-review-contract.js';
 import type { ReviewDeliverableParticipant } from '../production-documents.js';
+import type { ReadThroughInput } from './read-through-contract.js';
 
 /**
  * Editorial Review Contract (v1 retained from #417; numbered, tolerant v2 in #1084): the one product-built, exact-versioned
@@ -77,6 +78,8 @@ export interface ReviewCategoryContractInput {
   readonly deliverables?: readonly ReviewDeliverableParticipant[];
   /** Present only on the successor category; frozen in the Review Run's existing entry snapshot. */
   readonly crossChapter?: { readonly baseline: ReviewBaselineSource | null };
+  /** Present only on 按章通读 (Issue #1884): the contract its windows and its bounded dynamic stage run under. */
+  readonly readThrough?: ReadThroughInput;
 }
 
 export const REVIEW_CROSS_CHAPTER_RESULT_SCHEMA = 'ai7.editorial-review.cross-chapter-result/1' as const;

@@ -22,7 +22,8 @@ export async function pollShort(check, reason, timeout = 30_000) {
 function measure(selector) {
   if (!document.hasFocus() || document.visibilityState !== 'visible') return { fault: 'focus' };
   const node = document.querySelector(selector);
-  if (!node || node.disabled || !node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return { fault: 'outside' };
+  if (!node || node.disabled || node.getAttribute?.('aria-disabled') === 'true'
+      || !node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return { fault: 'outside' };
   const r = node.getBoundingClientRect();
   const x = r.left + r.width / 2, y = r.top + r.height / 2;
   if (!(r.width > 0 && r.height > 0 && r.left >= 0 && r.right <= innerWidth)) return { fault: 'outside' };
@@ -54,12 +55,12 @@ function observePress(selector) {
   const target = document.querySelector(selector);
   const events = [];
   const record = event => {
-    if (!event.isTrusted) return;
-    events.push(target.contains(event.target) && event.button === 0 && document.hasFocus() ? event.type : 'miss');
+    events.push(event.isTrusted && target.contains(event.target) && event.button === 0 && document.hasFocus() ? event.type : 'miss');
   };
   const types = ['mousedown', 'mouseup', 'click'];
   for (const type of types) window.addEventListener(type, record, true);
-  window.__shortPress = () => {
+  window.__shortPress = (held = false) => {
+    if (held) return document.querySelector(selector) === target && events.join() === 'mousedown';
     for (const type of types) window.removeEventListener(type, record, true);
     delete window.__shortPress;
     return events.join(',') === types.join(',');
@@ -110,6 +111,10 @@ export async function pressShort(page, selector, guard = 'true') {
     async send(method, event) {
       requireShort(event.x === x && event.y === y, 'hover');
       requireShort(await page.evaluate('document.hasFocus()'), 'focus');
+      if (event.type === 'mouseReleased') {
+        requireShort(await page.evaluate('window.__shortPress(true)'), 'untrusted');
+        requireShort(await page.evaluate(guard), 'authorize');
+      }
       await page.send(method, event);
     },
   };

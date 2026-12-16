@@ -102,6 +102,9 @@ const STYLE = STYLE_AND_FORMAT.categoryId;
 const LITERARY = LITERARY_EXPRESSION.categoryId;
 const PLOT = 'plot-consistency';
 const FACTUAL = 'factual-review';
+/** The authored quotation that stands nowhere: its paragraph and reason, and none of the model's words as 原文 (#1862). */
+const unmatched = (finding: ReviewRunProjection['findings'][number]): boolean => finding.output === 'annotation' && finding.replacement === null && finding.quote === '' &&
+  finding.quotation?.level === 'context' && finding.quotation.reason === 'not-in-text' && (finding.quotation.context ?? '').length > 0;
 
 /** Count every relation around a preview, without reading editorial payloads. */
 function previewRowCounts(): unknown {
@@ -181,7 +184,7 @@ describe('review launch options and read-only preview (#1657)', () => {
       expect(frozenReviewCeiling(roots.dataRoot, run.reviewRunId, 'run-synthesis')).toEqual({ kind: 'tokens', maxTotalTokens: categoryIds.length === 3 ? 30000 : 10000 });
       const plan = session.store.inspectTaskPlan({ bookId: book.bookId, kind: 'review-run', ref: run.reviewRunId });
       expect(plan.boundary.adaptable.every(entry => entry.movable === false)).toBe(true);
-      expect(preview).toEqual(launchPreviewProjection(plan, frozenReviewUnits(roots.dataRoot, run.reviewRunId)));
+      expect({ ...preview, bookBrief: undefined, startReceipt: undefined }).toEqual(launchPreviewProjection(plan, frozenReviewUnits(roots.dataRoot, run.reviewRunId)));
       expect(preview.adaptations.some(line => line.endsWith('不允许'))).toBe(true);
       expect(session.store.launchReviewRun({ ...input, bookId: book.bookId }, launchPolicy).repeated).toBe(true);
       expect(() => session.store.launchReviewRun({ ...input, bookId: book.bookId, startWhen: 'now' }, launchPolicy))
@@ -219,7 +222,7 @@ describe('review launch options and read-only preview (#1657)', () => {
         expect(previewRowCounts()).toEqual(before);
       }
       const run = session.store.launchReviewRun({ ...input, executionConfig: { modelId: 'ignored-choice' }, rememberedChoice: true, startWhen: 'when-online' }, launchPolicy).projection.run!;
-      expect(preview).toEqual(launchPreviewProjection(session.store.inspectTaskPlan({ bookId: book.bookId, kind: 'review-run', ref: run.reviewRunId }), frozenReviewUnits(roots.dataRoot, run.reviewRunId)));
+      expect({ ...preview, bookBrief: undefined, startReceipt: undefined }).toEqual(launchPreviewProjection(session.store.inspectTaskPlan({ bookId: book.bookId, kind: 'review-run', ref: run.reviewRunId }), frozenReviewUnits(roots.dataRoot, run.reviewRunId)));
     });
   });
 });
@@ -1040,7 +1043,7 @@ describe('a Review Run over the real store on exact sample1', () => {
       }
       const run = await authorizeAndDrive(session, book, prepare(session, book, [TYPOS], WHOLE));
       expect(run.excludedTotal).toBe(0);
-      expect(run.findings.some((finding) => finding.quote === '合成的无效发现' && finding.output === 'annotation' && finding.note === `【未联网核查】【引文未逐字匹配】${'合成说明'.repeat(50)}`)).toBe(true);
+      expect(run.findings.some((finding) => unmatched(finding) && finding.note === `【未联网核查】【引文未逐字匹配】${'合成说明'.repeat(50)}`)).toBe(true);
     });
   }, 300_000);
 
@@ -1063,7 +1066,7 @@ describe('a Review Run over the real store on exact sample1', () => {
       for (const suffix of [J04_EDIT_SUFFIX, '，J-04 计划版本形成后的确认编辑', '，J-04 快速开始前的确认编辑']) appendToBlockAt(session, book, 1, suffix);
       const settled = await authorizeAndDrive(session, book, prepare(session, book, [TYPOS], WHOLE));
       expect(settled.categories[0]).toMatchObject({ state: 'settled', excludedCount: 0 });
-      expect(settled.findings.some((entry) => entry.quote === '合成的无效发现' && entry.output === 'annotation')).toBe(true);
+      expect(settled.findings.some(unmatched)).toBe(true);
       const projection = session.store.inspectReviewCategory(book.bookId, reviewCategoryKindDefinition(TYPOS_AND_USAGE));
       expect(projection.run!.adaptations!.map((entry) => [entry.adaptationClass, entry.unitOrdinal])).toEqual([['contract-retry', 1]]);
       expect(projection.resultSetRevision!.gaps).toEqual([]);
@@ -1080,7 +1083,7 @@ describe('a Review Run over the real store on exact sample1', () => {
       runId = settled.reviewRunId;
       expect(settled.categories[0]!.state).toBe('settled');
       expect(settled.findings.length).toBeGreaterThan(0);
-      expect(settled.findings.some((entry) => entry.quote === '合成的无效发现' && entry.output === 'annotation')).toBe(true);
+      expect(settled.findings.some(unmatched)).toBe(true);
       const ledger = session.store.reviewCategoryLedger(reviewCategoryKindDefinition(TYPOS_AND_USAGE));
       const projection = ledger.inspect(book.bookId);
       expect(projection.run!.adaptations).toHaveLength(1);
@@ -1093,10 +1096,11 @@ describe('a Review Run over the real store on exact sample1', () => {
       expect(frozen.contractIdentity).toMatchObject({ contractId: 'ai7.editorial-review', version: 2 });
       expect(projection.planEnvelope!.procedure?.version).toBe(2);
       expect(settled.excluded).toHaveLength(settled.excludedTotal!);
-      expect(settled.findings.some((finding) => finding.quote === '合成的无效发现')).toBe(true);
+      expect(JSON.stringify(settled.findings)).not.toContain('合成的无效发现');
+      expect(JSON.stringify(revision)).toContain('合成的无效发现');
     } finally { await close(session); }
     const reopened = await open('sample1-review-contract-v2-controls');
-    try { expect(workspace(reopened, book, runId).run!.findings.some((entry) => entry.quote === '合成的无效发现' && entry.output === 'annotation')).toBe(true); }
+    try { expect(workspace(reopened, book, runId).run!.findings.some(unmatched)).toBe(true); }
     finally { await close(reopened); }
   }, 300_000);
 
@@ -1406,7 +1410,7 @@ describe('a Review Run over the real store on exact sample1', () => {
         const oldCalls = workspaceSpy.mock.calls.length;
         querySpy.mockClear(); workspaceSpy.mockClear();
         const merged = session.store.inspectBookFindings(book.bookId, { whole: true });
-        const findingReads = () => querySpy.mock.contexts.filter(statement => statement instanceof StatementSync && statement.sourceSQL.includes('FROM review_findings f')).length;
+        const findingReads = () => querySpy.mock.contexts.filter(statement => statement instanceof StatementSync && /FROM review_findings f\s+LEFT JOIN editorial_marks em/u.test(statement.sourceSQL)).length;
         expect(findingReads()).toBe(3);
         expect(workspaceSpy).not.toHaveBeenCalled();
         console.info(`FINDINGS_COST/${JSON.stringify({ legacyWorkspaceReads: oldCalls, mergedFindingReads: findingReads() })}`);
@@ -1742,9 +1746,9 @@ describe('a Review Run over the real store on exact sample1', () => {
         expect(finding.quote).toBe(slice);
       }
 
-      expect(whole.findings.filter((finding) => finding.output === 'annotation')).toHaveLength(1);
+      expect(whole.findings.filter((finding) => finding.output === 'annotation').map((finding) => finding.quotation!.level).sort()).toEqual(['candidates', 'context']);
       expect(whole.findings.filter((finding) => finding.note.includes('锚点不唯一'))).toEqual([
-        expect.objectContaining({ quote: '古怪', output: 'change-suggestion', replacement: '奇异', note: expect.stringMatching(/^【锚点不唯一】/u) }),
+        expect.objectContaining({ quote: '古怪', output: 'annotation', replacement: null, note: expect.stringMatching(/^【锚点不唯一】.*改为「奇异」/u) }),
       ]);
       const firstMarks = new Map(chosen.findings.map((finding) => [finding.quote, finding.markId] as const));
       expect(whole.findings.filter((finding) => firstMarks.has(finding.quote)).every((finding) => finding.markId === firstMarks.get(finding.quote))).toBe(true);
@@ -2548,19 +2552,22 @@ describe('the 审阅报告 exported in the manuscript\'s formats (Issue #500, S6
           kind: 'report', milestoneId: null, revisionId: run.manuscript.revisionId, revisionLabel: run.manuscript.revisionLabel,
           report: { reportId: report.reportId, version: 1, reviewRunId: run.reviewRunId, runLabel: '第 1 次' },
         },
-        technical: { sourceVersionId: null, writerIdentity: 'ai7-report-docx/2', revisionDigest: report.digest },
+        technical: { sourceVersionId: null, writerIdentity: 'ai7-report-docx/3', revisionDigest: report.digest },
       });
       expect(docx.formats).toEqual(REPORT_EXPORT_FORMATS);
       // A /2 record's DOCX is the published report (Issue #1430); PDF and Markdown keep the four parts 审阅 shows.
       const entries = report.record.findings!.entries;
+      // The authored answers hold a mismatch, which the review of the file names before it is written (#1862).
+      const unsettled = entries.filter((entry) => entry.quotation!.level !== 'verbatim').length;
+      expect(unsettled).toBeGreaterThan(0);
       expect(docx.fidelity.map((row) => `${row.key}:${row.status}:${row.count}`)).toEqual([
         'report-explanation:preserved:2', `report-statistics:preserved:${entries.length}`,
-        `report-priorities:preserved:${entries.filter((entry) => entry.priority === 'must').length}`, `report-findings:preserved:${entries.length}`,
+        `report-priorities:preserved:${entries.filter((entry) => entry.priority === 'must').length}`, `report-findings:preserved:${entries.length}`, `report-quotations:preserved:${unsettled}`,
       ]);
       const must = report.record.mustItems.items.length;
       expect((await review('pdf')).fidelity.map((row) => `${row.key}:${row.status}:${row.count}`)).toEqual([
         'report-overview:preserved:2', `report-must-items:preserved:${must}`, `report-statistics:preserved:${report.record.statistics!.rows.length + 1}`,
-        `report-findings:preserved:${entries.length}`, 'report-summaries:preserved:2', 'report-appendix:preserved:3',
+        `report-findings:preserved:${entries.length}`, 'report-summaries:preserved:2', 'report-appendix:preserved:3', `report-quotations:preserved:${unsettled}`,
       ]);
       expect((await review('markdown')).fidelity[0]).toMatchObject({ key: 'report-overview', status: 'degraded' });
     });
@@ -3142,12 +3149,31 @@ it('blocks button intake for excluded Books and disabled learning (#1768)', asyn
     const target = await askCard(session, card);
     const change = (input: { kind: 'switch'; enabled: boolean } | { kind: 'book'; bookId: string; excluded: boolean }) =>
       store.changeEditorialLearning({ ...input, expectedEntries: store.backgroundLearning.inspect().controlEntries });
+    const dialogue = store.findingDialogue;
+    const blocked = (reason: string) => {
+      // Restoring a Book can re-admit its material as a new version. Compare across the button press only.
+      const before = learnedCard(card)!;
+      expect(before.explicitIntent).toBeNull();
+      expect(dialogue.inspect(card)).toMatchObject({ rememberedTarget: null, rememberUnavailable: reason });
+      expect(dialogue.remember({ ...card, target }).state).toBe('ineligible');
+      expect(learnedCard(card)).toMatchObject({ version: before.version, explicitIntent: null });
+    };
+
     change({ kind: 'book', bookId: book.bookId, excluded: true });
-    expect(store.findingDialogue.remember({ ...card, target }).state).toBe('ineligible');
+    blocked('本书已排除学习。');
     change({ kind: 'book', bookId: book.bookId, excluded: false });
+    expect(dialogue.inspect(card).rememberUnavailable).toBeNull();
     change({ kind: 'switch', enabled: false });
-    expect(store.findingDialogue.remember({ ...card, target }).state).toBe('ineligible');
-    expect(learnedCard(card)?.explicitIntent).toBeNull();
+    blocked('学习已关闭。');
+
+    change({ kind: 'switch', enabled: true });
+    expect(dialogue.inspect(card)).toMatchObject({ rememberedTarget: null, rememberUnavailable: null });
+    const restored = learnedCard(card)!;
+    expect(restored.explicitIntent).toBeNull();
+    expect(dialogue.remember({ ...card, target }).state).toBe('recorded');
+    expect(learnedCard(card)).toMatchObject({ version: restored.version + 1, explicitIntent: { kind: 'button', target } });
+    expect(dialogue.remember({ ...card, target }).state).toBe('already-recorded');
+    expect(learnedCard(card)?.version).toBe(restored.version + 1);
   });
 });
 
@@ -3249,13 +3275,15 @@ describe('one-step review launch (#1455)', () => {
       expect(recipe.operation).toBe('launchReviewRun');
       if (recipe.operation !== 'launchReviewRun') throw new Error('expected review launch');
       expect(recipe.input).toMatchObject({ categoryIds: input.categoryIds, scope: input.scope });
-      const request = { ...recipe.input, clientCommandId: randomUUID(), rememberedChoice: remembered,
-        executionConfig: remembered ? { modelConnectionId: randomUUID(), modelId: 'removed-review-model' } : { modelId: 'account-future-model', reasoningEffort: 'low' } };
+      // A remembered model that is gone starts nothing and gives way to no other (#1887); cleared, the role's own is used.
+      if (remembered) expect(() => session.store.launchReviewRun({ ...recipe.input, clientCommandId: randomUUID(), rememberedChoice: true,
+        executionConfig: { modelConnectionId: randomUUID(), modelId: 'removed-review-model' } }, launchPolicy)).toThrowError(expect.objectContaining({ code: 'MODEL_CONNECTION_REMOVED' }));
+      const request = { ...recipe.input, clientCommandId: randomUUID(), executionConfig: remembered ? {} : { modelId: 'account-future-model', reasoningEffort: 'low' } };
       const launched = session.store.launchReviewRun(request, launchPolicy).projection;
       const next = launched.run!;
       const after = session.store.inspectReviewCategory(book.bookId, definition);
       expect(after.providerResolutionPlan!.executionRoute).toMatchObject(remembered ? { model: session.store.getConfiguredModelRoleBinding('main-editorial')!.model } : { model: 'account-future-model', reasoningEffort: 'low' });
-      if (remembered) expect(launched.launchNotice).toBe('上次选择的模型已不可用，本次已使用角色默认模型。');
+      expect(launched.launchNotice).toBeUndefined();
       expect(after.planEnvelope!.promptContractDigest).toBe(before.planEnvelope!.promptContractDigest);
       expect(session.store.launchReviewRun(request, launchPolicy).projection.run!.reviewRunId).toBe(next.reviewRunId);
       expect(() => session.store.launchReviewRun({ ...request, clientCommandId: randomUUID() }, launchPolicy)).toThrowError(expect.objectContaining({ code: 'TASK_RELAUNCH_STALE' }));
@@ -3408,7 +3436,7 @@ describe.each(['development-ci', 'ordinary-production'] as const)('%s launched r
       session.store.cancelReviewRun(book.bookId, first.reviewRunId);
       expect(workspace(session, book, first.reviewRunId).run).toMatchObject({ state: 'cancelled', canContinue: false });
       const next = session.store.launchReviewRun(request, launchPolicy).projection.run!;
-      expect(preview).toEqual(launchPreviewProjection(session.store.inspectTaskPlan({ bookId: book.bookId, kind: 'review-run', ref: next.reviewRunId }), frozenReviewUnits(roots.dataRoot, next.reviewRunId)));
+      expect({ ...preview, bookBrief: undefined, startReceipt: undefined }).toEqual(launchPreviewProjection(session.store.inspectTaskPlan({ bookId: book.bookId, kind: 'review-run', ref: next.reviewRunId }), frozenReviewUnits(roots.dataRoot, next.reviewRunId)));
       await session.driver.drive(next.reviewRunId);
     } finally { await close(session); }
   });
@@ -3438,7 +3466,7 @@ describe.each(['development-ci', 'ordinary-production'] as const)('%s launched r
         .toThrowError(expect.objectContaining({ code: 'TASK_RELAUNCH_STALE' }));
       const next = session.store.launchReviewRun(request, launchPolicy).projection.run!;
       expect(next.reviewRunId).not.toBe(first.reviewRunId);
-      expect(preview).toEqual(launchPreviewProjection(session.store.inspectTaskPlan({ bookId: book.bookId, kind: 'review-run', ref: next.reviewRunId }), frozenReviewUnits(roots.dataRoot, next.reviewRunId)));
+      expect({ ...preview, bookBrief: undefined, startReceipt: undefined }).toEqual(launchPreviewProjection(session.store.inspectTaskPlan({ bookId: book.bookId, kind: 'review-run', ref: next.reviewRunId }), frozenReviewUnits(roots.dataRoot, next.reviewRunId)));
       await session.driver.drive(next.reviewRunId);
     } finally { (gated as GatedOwner | null)?.release(); await close(session); }
   });

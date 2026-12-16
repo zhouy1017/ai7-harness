@@ -7,6 +7,10 @@ import { RUN_CHECKPOINT_SCHEMA_SQL, RUN_CHECKPOINT_TRIGGER_SQL } from './analysi
 import { BACKGROUND_PROCESSING_ENROLLMENT_SCHEMA_SQL, BACKGROUND_ANALYSIS_ENROLLMENT_TRIGGER_SQL } from './background-analysis-enrollments.js';
 import { BOOK_DELIVERY_PACKAGE_EXPORT_SCHEMA_SQL, BOOK_DELIVERY_PACKAGE_EXPORT_TRIGGER_SQL } from './book-delivery-package-exports.js';
 import { BOOK_DELIVERY_PACKAGE_SCHEMA_SQL, BOOK_DELIVERY_PACKAGE_TRIGGER_SQL } from './book-delivery-packages.js';
+import { BOOK_BRIEF_SCHEMA_SQL, BOOK_BRIEF_TRIGGER_SQL } from './book-brief.js';
+import { DELIVERY_DRAFT_SCHEMA_SQL, DELIVERY_DRAFT_TRIGGER_SQL } from './delivery-draft-store.js';
+import { EDITORIAL_CONTENT_SCHEMA_SQL, EDITORIAL_CONTENT_TRIGGER_SQL } from './editorial-content/state.js';
+import { REVIEW_LEDGER_SCHEMA_SQL, REVIEW_LEDGER_TRIGGER_SQL } from './review/review-ledger-schema.js';
 import { BOOK_PEOPLE_SCHEMA_SQL, BOOK_PEOPLE_TRIGGER_SQL } from './book-people.js';
 import { CAPTURED_PROCEDURE_SCHEMA_SQL, CAPTURED_PROCEDURE_TRIGGER_SQL } from './captured-procedures.js';
 import { CUSTOM_ANALYSIS_DIMENSION_SCHEMA_SQL, CUSTOM_ANALYSIS_DIMENSION_TRIGGER_SQL } from './custom-analysis-dimensions.js';
@@ -100,8 +104,8 @@ import { WRITING_TASK_SCHEMA_SQL, WRITING_TASK_TRIGGER_SQL } from './writing-tas
  * `BASELINE_SCHEMA_REVISION`, and writes the small step that brings a 117 store to it; `requireBaselineSchema` then checks the
  * whole list, so the step and the list can never disagree. The converter uses the unchanged revision-117 shape.
  */
-export const BASELINE_SCHEMA_REVISION = 120;
-export type BaselineSchemaRevision = 117 | 118 | 119 | typeof BASELINE_SCHEMA_REVISION;
+export const BASELINE_SCHEMA_REVISION = 122;
+export type BaselineSchemaRevision = 117 | 118 | 119 | 120 | 121 | typeof BASELINE_SCHEMA_REVISION;
 
 type Definitions = Readonly<Record<string, string>>;
 
@@ -170,6 +174,9 @@ const additions = [
   { revision: 118, definitions: REVISION_118 },
   { revision: 119, definitions: [IMPORTED_SKILL_EXECUTION_SCHEMA_SQL, IMPORTED_SKILL_EXECUTION_TRIGGER_SQL] },
   { revision: 120, definitions: [SKILL_AUTHORING_SQL] },
+  { revision: 121, definitions: [BOOK_BRIEF_SCHEMA_SQL, BOOK_BRIEF_TRIGGER_SQL] },
+  { revision: 122, definitions: [REVIEW_LEDGER_SCHEMA_SQL, REVIEW_LEDGER_TRIGGER_SQL, DELIVERY_DRAFT_SCHEMA_SQL, DELIVERY_DRAFT_TRIGGER_SQL,
+    EDITORIAL_CONTENT_SCHEMA_SQL, EDITORIAL_CONTENT_TRIGGER_SQL] },
 ] as const;
 
 export function isBaselineRevision(revision: number | null): revision is BaselineSchemaRevision {

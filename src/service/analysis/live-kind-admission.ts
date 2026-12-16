@@ -1,4 +1,5 @@
 import { supportsEditorialMemoryPolicy } from '../../shared/protocol.js';
+import { BOOK_BRIEF_OUTBOUND_CATEGORY, bookBriefDefinition, bookBriefDigest, bookBriefPrompt, carriesBookBrief } from '../book-brief-contract.js';
 import { editorialMemoryDefinition, editorialMemoryDigest, editorialMemoryPrompt } from '../learning/editorial-memory.js';
 import { RUN_SYNTHESIS_PROMPT, RUN_SYNTHESIS_PROMPT_DIGEST } from '../review/run-synthesis-contract.js';
 import { liveHouseReviewPreferenceContract } from '../house-review-preference.js';
@@ -66,6 +67,7 @@ export interface LiveKindDefinition {
   readonly structuredOnly?: boolean;
   readonly procedureBinding?: AnalysisKindDefinition['procedureBinding'];
   readonly reviewCrossChapter?: AnalysisKindDefinition['reviewCrossChapter'];
+  readonly readThrough?: AnalysisKindDefinition['readThrough'];
   readonly kind: string;
   readonly contractVersion?: string;
   readonly promptContractDigest: string;
@@ -214,7 +216,7 @@ function liveKindExpectation(definition: LiveKindDefinition, policy?: LaunchPoli
   const review = BUILTIN_REVIEW_CATEGORY_CONFIGURATION.categories.find((category) => reviewCategoryKindId(category.categoryId) === definition.kind);
   if (review !== undefined) {
     if (review.executor !== 'review-category-contract' || review.seriesKnowledge !== undefined) return null;
-    const input = reviewCategoryContractInput(definition.reviewCrossChapter === undefined
+    const input = reviewCategoryContractInput(review.readThrough !== undefined ? { ...review, readThrough: definition.readThrough ?? review.readThrough } : definition.reviewCrossChapter === undefined
       ? HISTORICAL_REVIEW_CATEGORY_CONFIGURATION.categories.find((entry) => entry.categoryId === review.categoryId && entry.executor === 'review-category-contract') ?? review
       : { ...review, crossChapter: definition.reviewCrossChapter });
     const candidates = [reviewCategoryKindDefinition(input, definition.contractVersion === 'ai7.editorial-review/1' ? 1 : 2),
@@ -244,6 +246,13 @@ export function liveKindAdmission(
       definition.promptContractDigest !== editorialMemoryDigest(memory.base.promptContractDigest, memory.memory) ||
       definition.systemPrompt !== editorialMemoryPrompt(memory.base.systemPrompt, memory.memory)) return null;
     return liveKindAdmission(policy, memory.base, binding);
+  }
+  const brief = bookBriefDefinition(definition);
+  if (brief !== null) {
+    if (!carriesBookBrief(policy, definition.kind, liveKindRule(policy, definition.kind)) ||
+      definition.promptContractDigest !== bookBriefDigest(brief.base.promptContractDigest, brief.envelope) ||
+      definition.systemPrompt !== bookBriefPrompt(brief.base.systemPrompt, brief.envelope)) return null;
+    return liveKindAdmission(policy, brief.base, binding);
   }
   if (definition.procedureBinding !== undefined) {
     const { base, document, pin } = definition.procedureBinding;
@@ -293,6 +302,8 @@ export function liveKindAdmission(
 export function liveKindContractCategories(kind: string, definition?: LiveKindDefinition): readonly OutboundDataCategory[] {
   const memory = definition === undefined ? null : editorialMemoryDefinition(definition);
   if (memory !== null) return [...liveKindContractCategories(kind, memory.base), 'house-review-preference-excerpt'];
+  const brief = definition === undefined ? null : bookBriefDefinition(definition);
+  if (brief !== null) return [...liveKindContractCategories(kind, brief.base), BOOK_BRIEF_OUTBOUND_CATEGORY];
   if (definition?.procedureBinding !== undefined) return [...liveKindContractCategories(kind, definition.procedureBinding.base), 'editor-task-instruction'];
   if (definition !== undefined && liveSeriesConsistencyContract(definition) !== null) return ['series-knowledge-excerpt'];
   const series = definition === undefined ? null : liveSeriesContract(definition);

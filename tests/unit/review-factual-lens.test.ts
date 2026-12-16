@@ -1,3 +1,4 @@
+import { preferenceDefaults } from '../../src/shared/preferences.js';
 import { buildReviewReport } from '../../src/service/review/review-report.js';
 import { DEFAULT_QUICK_ACTIONS } from '../../src/shared/preferences.js';
 import { technicalDisclosure } from '../../src/renderer/technical-layer.js';
@@ -92,7 +93,7 @@ let surfaces: ReviewWorkspaceSurface[];
 beforeEach(() => {
   restoreDom = installMiniDom();
   surfaces = [];
-  vi.stubGlobal('window', { setTimeout, clearTimeout, getSelection: () => null, addEventListener: () => undefined, removeEventListener: () => undefined });
+  vi.stubGlobal('window', { setTimeout, clearTimeout, getSelection: () => null, addEventListener: () => undefined, removeEventListener: () => undefined, ai7: { getPreferences: async () => ({ values: preferenceDefaults(), notice: null }) } });
   Object.defineProperty(MiniElement.prototype, 'options', { configurable: true, get(this: MiniElement) { return this.querySelectorAll('option'); } });
   vi.stubGlobal('Option', class extends MiniElement { constructor(text: string, value: string) { super('option'); this.textContent = text; this.value = value; } });
   Object.defineProperty(MiniElement.prototype, 'prepend', { configurable: true, value(this: MiniElement, ...nodes: MiniElement[]) {
@@ -127,7 +128,7 @@ function mount(state: ReviewRunCategoryState = 'failed', findingsCount = 1, proc
   const unexpected = vi.fn(async () => { throw new Error('unexpected API operation'); });
   // The steps Ctrl+Z would take (Issue #1654): none until a case says which batch step is the newest.
   const inspectEditorHistory = vi.fn<RendererApi['inspectEditorHistory']>().mockImplementation(async (input) => ({ branchId: input.branchId, undo: null, redo: null }));
-  const calls = { inspectReviewWorkspace, inspectFactualVerification, inspectEvidenceWorkspace, inspectEditorHistory };
+  const calls = { getModelServiceSettings: async () => ({ channels: [], roles: [], routeChoice: { routes: [] } }), inspectReviewWorkspace, inspectFactualVerification, inspectEvidenceWorkspace, inspectEditorHistory };
   const api = new Proxy(calls, { get: (target, key) => Reflect.get(target, key) ?? unexpected }) as unknown as MountReviewWorkspaceOptions['api'];
   const status = vi.fn(); const searchSettings = vi.fn(); const goToText = vi.fn(async () => undefined);
   const surface = mountReviewWorkspace({ root: root as unknown as HTMLElement, bookId: BOOK, bookTitle: '公开合成图书', focus: resume ? null : { reviewRunId: RUN, findingId: null }, api, procedureId,
@@ -240,7 +241,7 @@ describe('terminal factual results through the mounted review workspace (#1058 /
     view.root.querySelector('dialog')!.close();
     Object.assign(window, { ai7: { getPreferences: async () => ({ values: { 'model.dispatchChoices': {}, 'model.favourites': {} } }) } });
     let finishSettings!: () => void;
-    view.api.getModelServiceSettings = vi.fn(() => new Promise<Awaited<ReturnType<RendererApi['getModelServiceSettings']>>>((_resolve, reject) => { finishSettings = () => reject(new Error('unavailable')); }));
+    view.api.getModelServiceSettings = vi.fn(() => new Promise<Awaited<ReturnType<RendererApi['getModelServiceSettings']>>>((resolve) => { finishSettings = () => resolve({ channels: [], roles: [], routeChoice: { routes: [] } } as never); }));
     view.root.querySelector('[data-review-repeat]')!.click(); await flush();
     expect(view.prepare).not.toHaveBeenCalled();
     finishSettings(); await flush();
@@ -384,6 +385,32 @@ describe('terminal factual results through the mounted review workspace (#1058 /
     expect(card().querySelectorAll('.evidence-workspace')).toHaveLength(1);
     expect(card().querySelectorAll('.evidence-decision [data-review-action="mark-handled"]')).toHaveLength(1);
     expect(card().querySelector('.evidence-decision-more summary')!.getAttribute('aria-label')).toBe('更多决定');
+  });
+
+  it.each([false, true])('keeps the cited words and unmarked limitations on an open card (developer %s, #1616)', async developer => {
+    setTechnicalLayerVisible(developer);
+    const page = workspace(RUN, 'settled');
+    const clause = { clauseId: 'typos-and-usage/1', documentTitle: '本社用语', text: '保留「已冻结」的原话。' };
+    page.run!.findings[0]!.clauseRefs = [clause];
+    const prefix = '这条断言尚未开始联网核查；同一阅读范围内其他断言的证据不代表已核查本条。';
+    const unmarked = ['这次运行的核查契约不判断证据关系；结论保持待核查。', '核查结果是证据评估，不是事实定论，也不构成审阅决定或任何授权。', prefix];
+    const entry: FactualVerificationResultProjection = { ...result(), normalizedStatement: '适配器失败。', unattemptedDisclosure: true,
+      limitations: [prefix, ...unmarked], states: { referenceIntegrity: 'verified', claimSupport: '未核查', factualVerification: '待核查' },
+      sourceCondition: 'no-source', sourceCounts: { checked: 0, candidates: 0, independent: 0, reused: 0 } };
+    const view = mount('settled', 1, null, false, () => page);
+    view.inspectFactualVerification.mockResolvedValue(lens(RUN, [entry]));
+    view.inspectEvidenceWorkspace.mockResolvedValue(evidence(entry));
+    await flush();
+    view.root.querySelector('[data-fact-action="fact-workspace"]')!.click(); await flush();
+    const card = view.root.querySelector('.evidence-conclusion')!;
+    expect(card.querySelector('.review-finding-basis')?.textContent).toBe(developer
+      ? '依据：条款 typos-and-usage/1 · 本社用语：保留「已冻结」的原话。' : '依据：本社用语：保留「已冻结」的原话。');
+    expect(card.querySelector('.evidence-statement p')?.textContent).toBe(entry.normalizedStatement);
+    expect(card.querySelector('.evidence-quote')?.textContent).toBe(entry.quote);
+    expect(card.querySelector('.evidence-states')?.textContent).toContain('断言支持：未核查');
+    expect(card.querySelectorAll('.evidence-limitations li').map(node => node.textContent)).toEqual([
+      developer ? prefix : '这条断言尚未开始联网核查；同一部分内其他断言的证据不代表已核查本条。', ...unmarked,
+    ]);
   });
 
   it('keeps findings actionable when a partial run produced no evidence result', async () => {

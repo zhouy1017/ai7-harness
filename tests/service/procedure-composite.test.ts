@@ -87,22 +87,27 @@ describe('composite procedures and 全文审校 (#1173)', () => {
     const db = new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'), { readOnly: true });
     const count = () => db.prepare("SELECT (SELECT count(*) FROM review_runs) reviews, (SELECT count(*) FROM analysis_plan_records) plans, (SELECT count(*) FROM task_launch_snapshots) launches").get();
     try {
-      const before = count(), preview = target.previewTaskLaunch({ bookId: second, launch: { operation: 'launchReviewRun', input } }, policy);
+      const before = count(), { bookBrief, startReceipt, ...preview } = target.previewTaskLaunch({ bookId: second, launch: { operation: 'launchReviewRun', input } }, policy);
       expect(count()).toEqual(before);
+      // What each member would carry of the Book's brief (#1872): the local check reads none.
+      expect(startReceipt).toMatch(/^[0-9a-f]{64}$/u);
+      expect(bookBrief!.categories.map(({ categoryId, carried }) => [categoryId, carried])).toEqual(MEMBERS.map((id) => [id, id !== 'local-text-check']));
       const launched = target.launchReviewRun({ ...input, bookId: second }, policy).projection.run!;
       if (planEdits.runBudgetCeiling !== undefined) expect(frozenReviewCeiling(roots.dataRoot, launched.reviewRunId, 'run-synthesis')).toEqual({ kind: 'tokens', maxTotalTokens: 10000 });
       expect(frozenReviewOptions(roots.dataRoot, launched.reviewRunId)).toEqual(frozenReviewOptions(roots.dataRoot, prepared.reviewRunId));
       expect(preview).toEqual(launchPreviewProjection(target.inspectTaskPlan({ bookId: second, kind: 'review-run', ref: launched.reviewRunId }), frozenReviewUnits(roots.dataRoot, launched.reviewRunId)));
     } finally { db.close(); }
   });
-  it('lists 全文审校 v1 last, edits it into a new version, chooses it on any Book and recommends it from the library', async () => {
+  it('lists 全文审校 v1 before 全面审阅, edits it into a new version, chooses it on any Book and recommends it from the library', async () => {
     const target = await open('ai7-procedure-composite-library-');
     const [first, second] = [await book(target, '全文审校公开样书一'), await book(target, '全文审校公开样书二')];
     const listed = target.procedureLibrary({ action: 'inspect' }).procedures;
-    expect(listed.at(-1)).toMatchObject({ procedureId: FULL_REVIEW, version: 1, executorKind: 'review-run', preInstalled: true, stopped: false, uses: 0 });
+    // The versions added since (#1884) follow it: 按章通读 and 全面审阅.
+    expect(listed.slice(-2).map((entry) => entry.procedureId)).toEqual(['ai7-procedure/review-read-through', 'ai7-procedure/comprehensive-review']);
+    expect(listed.at(-3)).toMatchObject({ procedureId: FULL_REVIEW, version: 1, executorKind: 'review-run', preInstalled: true, stopped: false, uses: 0 });
     const preinstalled = (await target.inspectKnowledgeProcedures()).preinstalled;
-    expect([preinstalled.length, preinstalled.at(-1)!.procedureId, preinstalled.at(-1)!.state]).toEqual([17, FULL_REVIEW, 'enabled']);
-    const original = listed.at(-1)!;
+    expect([preinstalled.length, preinstalled.at(-2)!.procedureId, preinstalled.at(-2)!.state]).toEqual([19, FULL_REVIEW, 'enabled']);
+    const original = listed.at(-3)!;
     const stages = original.document.stages.map((stage, index) => index === 1 ? { ...stage, exemptionRules: ['方言对白不算语病。'] } : stage);
     const edited = target.procedureLibrary({ action: 'save', input: { procedureId: FULL_REVIEW, basedOn: pinOf(original), title: original.document.title,
       editorInstruction: original.document.editorInstruction, stages } }).procedures.find((entry) => entry.procedureId === FULL_REVIEW)!;
@@ -110,8 +115,9 @@ describe('composite procedures and 全文审校 (#1173)', () => {
     for (const bookId of [first, second]) target.procedureLibrary({ action: 'select', bookId, procedure: pinOf(edited) });
     const library = target.procedureLibrary({ action: 'recommend', input: { bookId: second, goal: '', taskKind: 'review-run', scope: 'whole', categoryIds: [] } });
     expect(library.procedures).toEqual(target.procedureLibrary({ action: 'inspect' }).procedures);
-    expect(library.recommendation).toMatchObject({ status: 'clear', selectedVersionId: null, excludedSkillReason: IMPORTED_SKILL_RECOMMENDATION_EXCLUSION });
-    expect(library.recommendation!.candidates).toMatchObject([{ procedureId: FULL_REVIEW, versionId: `${FULL_REVIEW}@2`, version: 2, kind: '预装工序', fit: 'all' }]);
+    // Two whole-book procedures fit a request that names no category (#1884): both are offered and the editor chooses.
+    expect(library.recommendation).toMatchObject({ status: 'ambiguous', selectedVersionId: null, excludedSkillReason: IMPORTED_SKILL_RECOMMENDATION_EXCLUSION });
+    expect(library.recommendation!.candidates.filter((candidate) => candidate.fit === 'all')).toMatchObject([{ procedureId: 'ai7-procedure/comprehensive-review', version: 1, fit: 'all' }, { procedureId: FULL_REVIEW, versionId: `${FULL_REVIEW}@2`, version: 2, kind: '预装工序', fit: 'all' }]);
     const typos = target.procedureLibrary({ action: 'recommend', input: { bookId: first, goal: '', taskKind: 'review-run', scope: 'whole', categoryIds: ['typos-and-usage'] } });
     expect(typos.recommendation!.candidates.map((candidate) => [candidate.procedureId, candidate.fit])).toContainEqual([FULL_REVIEW, 'all']);
     // The 新建审阅 sheet's reading is the Captured Procedures' alone, as before.

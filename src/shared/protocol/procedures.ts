@@ -3,7 +3,7 @@ import type { ProcedureRecommendationInput, ProcedureRecommendationProjection } 
 /** ADR 0095 §1: product-built stage identities; declaring a stage grants no execution authority. */
 export const PROCEDURE_DEFINITION_SCHEMA = 'ai7.procedure-definition/2' as const;
 export const PROCEDURE_STAGE_TYPES = [
-  'read-through-ledger', 'chunked-review', 'deterministic-check', 'claim-extraction', 'web-verification',
+  'read-through-ledger', 'judgment-check', 'chunked-review', 'deterministic-check', 'claim-extraction', 'web-verification',
   'cross-unit-reduction', 'cross-chapter-consistency', 'synthesis', 'drafting', 'derived-report',
 ] as const;
 export type ProcedureStageType = (typeof PROCEDURE_STAGE_TYPES)[number];
@@ -162,6 +162,7 @@ export const COMPOSITE_PROCEDURE_EXECUTOR = 'review-run' as const;
 
 export const PROCEDURE_STAGE_LABELS: Readonly<Record<ProcedureStageType, string>> = {
   'read-through-ledger': '通读记账',
+  'judgment-check': '回读核对与判断修订',
   'chunked-review': '分块审读',
   'deterministic-check': '确定性检查',
   'claim-extraction': '断言抽取',
@@ -172,6 +173,14 @@ export const PROCEDURE_STAGE_LABELS: Readonly<Record<ProcedureStageType, string>
   drafting: '起草',
   'derived-report': '派生报告',
 };
+
+/**
+ * The two execution forms of ADR 0113 §2. A bounded dynamic stage runs the existing agent loop toward its declared goal inside the
+ * limits its contract fixes; every other stage keeps the ordered steps of ADR 0095 §1.
+ */
+export function procedureStageForm(stageType: ProcedureStageType): 'fixed-steps' | 'bounded-dynamic' {
+  return stageType === 'judgment-check' ? 'bounded-dynamic' : 'fixed-steps';
+}
 
 /** Existing deterministic owners cannot interpret text rules or spend a model budget. */
 export function procedureStageUsesModel(stage: ProcedureStageDefinition, stages: readonly ProcedureStageDefinition[]): boolean {

@@ -130,7 +130,7 @@ describe('the 审阅报告 record, version /2', () => {
       chapterLabel: '章节 1（内容块 1–4）', locationLabel: '内容块 3', quote: '甲乙', suggestedText: '甲丙', reason: '改。；前后不一。', sources: [SOURCE],
       // The published report's fields (Issue #1430): the first member's category, the chapter's title and 段落 from its heading.
       index: '001', categoryKey: 'language', categoryLabel: '错别字与规范用语', chapterTitle: '第一章 示例', chapterOrder: 1, paragraphOrdinal: 2,
-      priority: 'must', summary: '改。', originalText: '甲乙', rationale: '改。；前后不一。',
+      priority: 'must', summary: '改。', originalText: '甲乙', quotation: { level: 'verbatim' }, rationale: '改。；前后不一。',
       citations: [{ urlOrSource: SOURCE.url, snippet: null, translation: null, explanation: SOURCE.note }],
     });
     expect(report.findings!.entries.map((entry) => entry.findingIds)).toEqual([['rvf_1', 'rvf_4'], ['rvf_2'], ['rvf_3']]);

@@ -17,7 +17,7 @@ export const STANDARD_TABLE_SEED_OUTPUTS = [
 
 /** Main binds these process/browser outputs before any application data is opened. */
 export const IDENTITY_BOUND_OUTPUTS = ['main/preload.cjs', 'service/index.mjs', 'service/standard-table-seed.cjs', ...STANDARD_TABLE_SEED_OUTPUTS, 'service/wal-checkpoint-worker.mjs', 'renderer/index.html',
-  'renderer/renderer.js', 'renderer/styles.css', 'renderer/global-agent.css', 'renderer/learning-management.css', 'renderer/manuscript-source.css', 'renderer/finding-feedback.css', 'renderer/fonts.css',
+  'renderer/renderer.js', 'renderer/styles.css', 'renderer/global-agent.css', 'renderer/learning-management.css', 'renderer/manuscript-source.css', 'renderer/finding-feedback.css', 'renderer/review-workbench.css', 'renderer/fonts.css',
   'renderer/fonts/NotoSansSC-Regular.woff2', 'renderer/fonts/NotoSansSC-Bold.woff2',
   'renderer/fonts/NotoSerifSC-Regular.woff2', 'renderer/fonts/NotoSerifSC-Bold.woff2'] as const;
 

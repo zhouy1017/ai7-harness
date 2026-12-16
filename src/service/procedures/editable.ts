@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { EditableProcedureProjection, ProcedureDefinitionDocument, ProcedureDefinitionPin, ProcedureLibraryProjection, SaveProcedureDefinitionInput } from '../../shared/protocol/procedures.js';
 import { canonicalJson, canonicalRecord, requireAnalysis } from '../analysis/canonical.js';
 import { resolveProcedureDefinition, readProcedurePlanPin, readProcedurePlanDocument } from './definition-store.js';
-import { allPreinstalledProcedureDefinitions, FULL_REVIEW_PROCEDURE_ID } from './preinstalled.js';
+import { allPreinstalledProcedureDefinitions, COMPREHENSIVE_REVIEW_PROCEDURE_ID, FULL_REVIEW_PROCEDURE_ID } from './preinstalled.js';
 import { compositeMembers, preinstalledExecutorKind } from './composite.js';
 import { resolveProcedureSkills, validateProcedureSkills } from './skill-references.js';
 export { resolveProcedureForKind, readProcedurePlanView } from './composite.js';
@@ -23,7 +23,7 @@ export function resolveProcedurePin(db: DatabaseSync, pin: ProcedureDefinitionPi
 export function procedureExecutorKind(db: DatabaseSync, pin: ProcedureDefinitionPin): string {
   const origin = db.prepare('SELECT executor_kind FROM procedure_version_origins WHERE version_id = ?').get(procedureVersionId(pin));
   if (origin !== undefined) return String(origin.executor_kind);
-  return pin.procedureId === FULL_REVIEW_PROCEDURE_ID ? COMPOSITE_PROCEDURE_EXECUTOR : preinstalledExecutorKind(pin.procedureId);
+  return pin.procedureId === FULL_REVIEW_PROCEDURE_ID || pin.procedureId === COMPREHENSIVE_REVIEW_PROCEDURE_ID ? COMPOSITE_PROCEDURE_EXECUTOR : preinstalledExecutorKind(pin.procedureId);
 }
 
 export function procedureStopped(db: DatabaseSync, pin: ProcedureDefinitionPin): boolean {
@@ -160,7 +160,28 @@ export function compositeUses(db: DatabaseSync, procedureId: string): number {
     WHERE json_extract(r.canonical_json, '$.composite.procedure.procedureId') = ?`).get(procedureId)!.total);
 }
 
+/** What one launch runs its members under, by connection: the Book's stored choices are neither read for those members nor written. */
+const runProcedures = new WeakMap<DatabaseSync, { readonly bookId: string; readonly pin: ProcedureDefinitionPin; readonly kinds: ReadonlySet<string> }>();
+
+/**
+ * Runs `work` with every model member of the composite `pin` chosen for this Book, for this call alone (#1886). A preview and a
+ * launch are synchronous, so nothing else reads the choice, and it is gone when `work` returns or throws. It grants no version:
+ * the caller has already settled that this exact one may run, and a stopped or changed one is refused as it is for a stored choice.
+ */
+export function withProcedureForRun<Value>(db: DatabaseSync, bookId: string, pin: ProcedureDefinitionPin, work: () => Value): Value {
+  const document = resolveProcedurePin(db, pin);
+  requireAnalysis(!procedureStopped(db, pin), 'PROCEDURE_STOPPED', '这个工序版本已停用，请选择另一个版本。');
+  const kinds = new Set(compositeMembers(document).map((member) => member.executorKind).filter((kind) => kind !== 'local-text-check'));
+  const outer = runProcedures.get(db);
+  runProcedures.set(db, { bookId, pin, kinds });
+  try { return work(); } finally {
+    if (outer === undefined) runProcedures.delete(db); else runProcedures.set(db, outer);
+  }
+}
+
 export function selectedProcedureForBook(db: DatabaseSync, bookId: string, kind: string): ProcedureDefinitionPin | null {
+  const run = runProcedures.get(db);
+  if (run?.bookId === bookId && run.kinds.has(kind)) return run.pin;
   const row = db.prepare(`SELECT v.procedure_id, v.version FROM procedure_run_choices c JOIN procedure_definition_versions v ON v.version_id = c.version_id
     WHERE c.book_id = ? AND c.executor_kind = ?`).get(bookId, kind);
   if (row === undefined) return null;

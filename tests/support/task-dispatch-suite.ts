@@ -11,7 +11,10 @@ import { MODEL_SERVICE_CONNECTION_IDS, MODEL_SERVICE_ROUTES, type ModelServiceRo
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mountLaunchBar } from '../../src/renderer/components/launch-bar.js';
+import { preferenceDefaults } from '../../src/shared/preferences.js';
+import { installMiniDom, miniDocument } from './mini-dom.js';
 import { BaselineAnalysisExecutionOwner, driveLaunchedLedgerRun, ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
 import { loadModelFixture } from '../../src/service/provider/model-fixture.js';
@@ -658,8 +661,11 @@ if (ONE_STEP_KINDS[subject].length > 0) describe.each(ONE_STEP_KINDS[subject])('
     const expected = store.repeatTaskRequest(target.bookId, { kind: taskKind, ref: first.taskIntentId });
     if (expected.kind === 'writing') expect(editorial).toEqual(expected.request);
     if (expected.kind === 'readers-report') expect(editorial).toMatchObject({ template: expected.template, materialIds: expected.materialIds });
-    const launch = { operation: recipe.operation, input: { ...recipe.input, clientCommandId: randomUUID(), rememberedChoice: remembered,
-      executionConfig: remembered ? { modelConnectionId: randomUUID(), modelId: 'removed-relaunch-model' } : { modelId: 'custom-relaunch-model', reasoningEffort: 'low' } } };
+    // A remembered model that is gone starts nothing and gives way to no other (#1887); cleared, the role's own is used.
+    if (remembered) expect(() => commitLaunch(target, { operation: recipe.operation, input: { ...recipe.input, clientCommandId: randomUUID(), rememberedChoice: true,
+      executionConfig: { modelConnectionId: randomUUID(), modelId: 'removed-relaunch-model' } } } as import('../../src/shared/protocol.js').TaskLaunchPreviewInput['launch'])).toThrowError(expect.objectContaining({ code: 'MODEL_CONNECTION_REMOVED' }));
+    const launch = { operation: recipe.operation, input: { ...recipe.input, clientCommandId: randomUUID(),
+      executionConfig: remembered ? {} : { modelId: 'custom-relaunch-model', reasoningEffort: 'low' } } };
     if (launch.operation === 'launchReviewRun') throw new Error('unexpected review');
     const run = commitLaunch(target, launch as import('../../src/shared/protocol.js').TaskLaunchPreviewInput['launch']);
     expect(run.taskIntentId).not.toBe(first.taskIntentId);
@@ -668,7 +674,7 @@ if (ONE_STEP_KINDS[subject].length > 0) describe.each(ONE_STEP_KINDS[subject])('
     expect(after.manifest.units.map(unit => unit.digest)).toEqual(before.manifest.units.map(unit => unit.digest));
     expect(run.ledger.frozenPlan(run.taskIntentId, after.planEnvelopeDigest).components['provider-resolution-plan']).toMatchObject({ executionRoute: remembered
       ? { model: store.getConfiguredModelRoleBinding('main-editorial')!.model } : { model: 'custom-relaunch-model', reasoningEffort: 'low' } });
-    if (remembered) expect(run.launchNotice).toBe('上次选择的模型已不可用，本次已使用角色默认模型。');
+    expect(run.launchNotice).toBeUndefined();
     expect(commitLaunch(target, launch as import('../../src/shared/protocol.js').TaskLaunchPreviewInput['launch']).runRecordId).toBe(run.runRecordId);
     expect(() => commitLaunch(target, { ...launch, input: { ...launch.input, clientCommandId: randomUUID() } } as import('../../src/shared/protocol.js').TaskLaunchPreviewInput['launch']))
       .toThrowError(expect.objectContaining({ code: 'TASK_RELAUNCH_STALE', message: '这项任务已经变化，请重新打开任务后再开始。' }));
@@ -831,6 +837,88 @@ if (ONE_STEP_KINDS[subject].length > 0) describe.each(ONE_STEP_KINDS[subject])('
     expect(capture!.wireRequests.some(request=>request.model==='account-future-a' && request.reasoning_effort==='high')).toBe(true);
     expect(capture!.wireRequests.some(request=>request.model==='account-future-b' && request.reasoning_effort==='low')).toBe(true);
   });
+  // A plan read on the 启动栏 says who receives this task; the start is held to that (#1872, #1887).
+  const PREVIEW_CHANGED = expect.objectContaining({ code: 'TASK_PREVIEW_CHANGED', message: expect.stringContaining('请重新看计划再开始') }) as Error;
+  const resaveKey = () => { const { connectionName, credentialReference } = store.getModelServiceRouteConnection('opencode-go')!; store.saveModelServiceConnection(connectionName, credentialReference, 'ready', 'opencode-go'); };
+  const requestsOf = (runRecordId: string) => capture!.requests.flatMap((request, index) => capture!.runRecordIds.get(request.requestId) === runRecordId ? [capture!.wireRequests[index]!.model] : []);
+
+  it('starts under the plan just read whatever other option it carries, and refuses another recipient without a trace', async () => {
+    const target = await book(kind, true), answer = await lifecycleAnswers(kind); let started: LaunchedTask | undefined;
+    ordinary(request => answer(request, started!.ledger.definition));
+    const launch = (more: object = {}) => { const request = launchRequest(kind, target, {}); return { ...request, input: { ...request.input, ...more } } as typeof request; };
+    const read = (more: object = {}) => store.previewTaskLaunch({ bookId: target.bookId, launch: launch(more) }, policy).startReceipt!;
+    const seen = read();
+    expect(seen).toMatch(/^[0-9a-f]{64}$/u);
+    // Neither a 用量 ceiling, a retry rule, a start time nor unsaved words makes the recipient another.
+    typeBeforeLaunch(target);
+    for (const same of [{}, { startWhen: 'idle' }, { startWhen: 'when-online' }, { planEdits: { removedSteps: [], disallowedAdaptations: ['safe-retry'], runBudgetCeiling: { kind: 'tokens', maxTotalTokens: 12345 } } }]) expect(read(same)).toBe(seen);
+    const db = new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'), { readOnly: true });
+    try {
+      const version = () => db.prepare('PRAGMA data_version').get();
+      const refusedAfter = (change: () => void, previewed: string): string => {
+        change();
+        const before = version(), tasks = db.prepare('SELECT (SELECT count(*) FROM analysis_task_intents) intents, (SELECT count(*) FROM task_launch_snapshots) launches, (SELECT count(*) FROM manuscript_revisions) revisions').get();
+        for (const _press of [1, 2]) expect(() => commitLaunch(target, launch({ previewed }))).toThrow(PREVIEW_CHANGED);
+        expect([version(), db.prepare('SELECT (SELECT count(*) FROM analysis_task_intents) intents, (SELECT count(*) FROM task_launch_snapshots) launches, (SELECT count(*) FROM manuscript_revisions) revisions').get(), capture!.requests.length]).toEqual([before, tasks, 0]);
+        const again = read();
+        expect(again).not.toBe(previewed);
+        return again;
+      };
+      const other = refusedAfter(() => store.selectMainRoleModel('opencode-go', 'account-future-b', 'off'), seen);
+      const rekeyed = refusedAfter(resaveKey, other);
+      // Read again, it starts once, for the recipient then shown; its own command answers the same after the next change.
+      const request = launch({ previewed: rekeyed });
+      started = commitLaunch(target, request);
+      store.selectMainRoleModel('opencode-go', 'account-future-a', 'off');
+      expect(commitLaunch(target, request)).toMatchObject({ repeated: true, runRecordId: started.runRecordId });
+      driveLaunchedLedgerRun(capture!.owner, started); await capture!.owner.whenIdle();
+      expect([...new Set(requestsOf(started.runRecordId))]).toEqual(['account-future-b']);
+    } finally { db.close(); }
+  });
+
+  it('keeps a start no plan was read for, and an explicit choice beside a changed default', async () => {
+    const target = await book(kind, true); ordinary();
+    const explicit = { modelConnectionId: MODEL_SERVICE_CONNECTION_IDS['opencode-go'], modelId: 'account-future-a', reasoningEffort: 'high' };
+    const request = launchRequest(kind, target, explicit), previewed = store.previewTaskLaunch({ bookId: target.bookId, launch: request }, policy).startReceipt!;
+    store.selectMainRoleModel('opencode-go', 'account-future-b', 'off');
+    const first = commitLaunch(target, { ...request, input: { ...request.input, previewed, startWhen: 'when-online' } } as typeof request);
+    expect(first.ledger.loadExecutionPlan(first.runRecordId).productionBinding).toMatchObject({ model: 'account-future-a' });
+    cancelQueued(kind, target, first);
+    const unread = command(kind, target, {}, randomUUID(), false, undefined, 'when-online')();
+    expect(unread.ledger.loadExecutionPlan(unread.runRecordId).productionBinding).toMatchObject({ model: 'account-future-b' });
+    expect(capture!.requests).toHaveLength(0);
+  });
+
+  it('holds the real 启动栏 to the plan it showed: refuses visibly, stays refused, and starts once after another reading', async () => {
+    const target = await book(kind, true); ordinary();
+    const restoreDom = installMiniDom(); vi.stubGlobal('window', { setTimeout, clearTimeout, getSelection: () => null });
+    const launch = launchRequest(kind, target, {}), { clientCommandId: _id, executionConfig: _choice, rememberedChoice: _remembered, ...input } = launch.input;
+    const sent = vi.fn(async (request: object) => commitLaunch(target, { operation: launch.operation, input: request } as typeof launch)), onRecorded = vi.fn();
+    const api = { [launch.operation]: sent, previewTaskLaunch: async (request: { launch: typeof launch }) => store.previewTaskLaunch({ ...request, bookId: target.bookId }, policy),
+      inspectEvaluation: async () => ({ bookId: target.bookId, materials: { items: [], more: 0 }, market: { series: [] } }), getPreferences: async () => ({ version: 1, values: preferenceDefaults(), notice: null }),
+      getModelServiceSettings: async () => ({ channels: [], roles: [], routeChoice: { routes: [] } }) };
+    const bar = mountLaunchBar({ api: api as never, request: { operation: launch.operation, bookId: target.bookId, title: '任务', input } as never, interrupted: false, setStatus: vi.fn(), settle: async () => true, onRecorded, openRun: vi.fn(),
+      errorMessage: (error, fallback) => (error as Error).message || fallback, errorCode: error => (error as { code?: string }).code ?? null });
+    try {
+      document.body.append(...bar.body, ...bar.bar);
+      const find = (selector: string) => miniDocument.querySelector(selector)!, problem = () => find('.task-bar-refusal').textContent, plan = () => find('.task-launch-estimate').textContent;
+      await vi.waitFor(() => expect(find('[data-task-drawer-control="launch"]').disabled).toBe(false));
+      await bar.openPlan();
+      expect(plan()).toContain('发往');
+      store.selectMainRoleModel('opencode-go', 'account-future-b', 'off');
+      // Another option changed meanwhile: the plan reads stale, and the recipients it named are still the ones the start is held to.
+      const budget = find('[data-task-launch-option="budget"]'); budget.value = '50000'; budget.dispatchEvent({ type: 'change', bubbles: true });
+      await bar.start();
+      expect([sent.mock.calls.length, problem(), plan().includes('发往'), plan().includes('请重新看计划再开始')]).toEqual([1, expect.stringContaining('请重新看计划再开始'), false, true]);
+      await bar.start();
+      expect([sent.mock.calls.length, onRecorded.mock.calls.length, capture!.requests.length]).toEqual([1, 0, 0]);
+      await bar.openPlan();
+      expect([problem(), plan()]).toEqual(['', expect.stringContaining('account-future-b')]);
+      await bar.start();
+      expect([problem(), onRecorded.mock.calls.length, sent.mock.calls.length]).toEqual(['', 1, 2]);
+    } finally { bar.dispose(); vi.unstubAllGlobals(); restoreDom(); }
+  });
+
   it('previews current manuscript and options without writing a task or checkpoint', async () => {
     const target = await book(kind, true); ordinary(); typeBeforeLaunch(target);
     const launch = launchRequest(kind, target, { modelId: 'account-future-model', reasoningEffort: 'high' }, randomUUID(), false,
@@ -1035,9 +1123,9 @@ if (ONE_STEP_KINDS[subject].length > 0) describe.each(ONE_STEP_KINDS[subject])('
     expect(recovered.ledger.loadExecutionPlan(recovered.runRecordId).productionBinding).toMatchObject({ model: defaults.model, reasoningEffort: 'high' });
     const goneConnection = await previousConnectionId(store.getModelServiceConnections().map(connection => connection.connectionId));
     expect(store.getModelServiceConnections().some(connection => connection.connectionId === goneConnection)).toBe(false);
-    const fallback = command(kind, fallbackBook, { modelConnectionId: goneConnection, modelId: defaults.model }, randomUUID(), true)();
-    expect(fallback.launchNotice).toBe('上次选择的模型已不可用，本次已使用角色默认模型。');
-    expect(fallback.ledger.loadExecutionPlan(fallback.runRecordId).productionBinding).toMatchObject({ model: defaults.model });
+    expect(() => command(kind, fallbackBook, { modelConnectionId: goneConnection, modelId: defaults.model }, randomUUID(), true)()).toThrowError(expect.objectContaining({ code: 'MODEL_CONNECTION_REMOVED' }));
+    const cleared = command(kind, fallbackBook, {}, randomUUID())();
+    expect(cleared.ledger.loadExecutionPlan(cleared.runRecordId).productionBinding).toMatchObject({ model: defaults.model });
     expect(capture!.requests).toHaveLength(0);
   });
 });

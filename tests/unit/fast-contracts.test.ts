@@ -1,16 +1,45 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 
-const { contractChanges, planContracts, checkContracts, contractResult, runFastContracts } =
+const { contractChanges, planContracts, checkContracts, contractResult, failedChecks, runFastContracts, packObjects } =
   await import(new URL('../../tools/ci/fast-contracts.mjs', import.meta.url).href);
 const { steps, runStep, verifyResults } = await import(new URL('../../tools/l1.mjs', import.meta.url).href);
 const unit = (name: string) => 'tests/unit/' + name + '.test.ts';
 const service = (name: string) => 'tests/service/' + name + '.test.ts';
 const fixed = [unit('quotation-trail'), unit('binding-exceptions'), unit('outward-docx'), service('delivery-counterexamples')];
 const modified = (...paths: string[]) => paths.map(path => ({ status: 'M', paths: [path] }));
+
+it('copies only the requested upgrade objects without staging a pack in the source checkout', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ai7-upgrade-input-'));
+  const source = join(root, 'source'), target = join(root, 'target');
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args,
+    { cwd, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  try {
+    for (const cwd of [source, target]) {
+      mkdirSync(cwd);
+      git(cwd, 'init', '-q', '--template=', '--object-format=sha1');
+    }
+    const blob = (name: string) => {
+      writeFileSync(join(source, name), name);
+      return git(source, 'hash-object', '-w', name);
+    };
+    const needed = blob('needed'), unrelated = blob('unrelated');
+    // Loose objects remain readable. Make it impossible to create a temporary pack here,
+    // even for an administrator, without relying on a particular second drive or ACL.
+    const directory = join(source, '.git', 'objects', 'pack');
+    rmdirSync(directory);
+    writeFileSync(directory, 'unavailable', { flag: 'wx' });
+    expect(() => git(target, 'cat-file', '-e', needed)).toThrow();
+    packObjects(source, target, new Set([needed]));
+    expect(git(target, 'cat-file', 'blob', needed)).toBe('needed');
+    expect(() => git(target, 'cat-file', '-e', unrelated)).toThrow();
+    expect(() => packObjects(source, target, new Set(['0'.repeat(40)]))).toThrow('git-input');
+    expect(git(target, 'cat-file', 'blob', needed)).toBe('needed');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 it('binds both modes to the full Git diff and the actual checkout, with a single current parent for a candidate', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'ai7-contract-git-'));
@@ -38,7 +67,7 @@ it('binds both modes to the full Git diff and the actual checkout, with a single
     expect(() => contractChanges(['candidate', control, base, head, base], cwd)).toThrow('wrong-checkout');
     expect(await runFastContracts(pr, cwd)).toMatchObject({ outcome: 'wrong-control' });
     expect(await runFastContracts([...pr, 'private-marker'], cwd)).toEqual({
-      policy: 'fast-contracts-v1', productVerdict: 'not-run', outcome: 'invalid-arguments',
+      policy: 'wave1-contracts-v2', productVerdict: 'not-run', outcome: 'invalid-arguments',
     });
     expect(contractChanges(pr, cwd)).toEqual(snapshot);
   } finally { rmSync(cwd, { recursive: true, force: true }); }
@@ -61,8 +90,12 @@ it('refuses a shortened counterexample, a rewritten helper or reporter and a mis
   const plan = await planContracts(modified(adjacent));
   const paths = [...fixed, adjacent, 'tests/support/quotation-trail.ts', 'tools/l1-reporter.mjs', 'vitest.config.ts'];
   const control = new Map(paths.map(file => [file, 'reviewed']));
-  for (const file of paths) {
+  for (const file of paths.filter(path => path !== adjacent)) {
     expect(() => checkContracts(control, new Map(control).set(file, 'replacement'), plan)).toThrow();
+  }
+  expect(() => checkContracts(control, new Map(control).set(adjacent, 'new business expectation'), plan)).not.toThrow();
+  for (const alias of ['tests/support/quotation-trail.js', 'tests/unit/product-verdict.verdict.ts', 'tests/service/package.json']) {
+    expect(() => checkContracts(control, new Map(control).set(alias, 'fake'), plan)).toThrow('control-mismatch');
   }
   const missing = new Map(control);
   missing.delete(adjacent);
@@ -96,9 +129,13 @@ it('runs Vitest with the external reporter and discards untrusted diagnostics ev
   const file = unit('fixture');
   const plan = { stage: 'contracts', units: [file], services: [], shards: [] };
   const execute = (body: string) => {
-    writeFileSync(join(cwd, file), "import { it } from 'vitest'; it('private-marker', () => { " + body + " });");
+    const source = "import { it } from 'vitest';\nit('private-marker', () => { " + body + " });";
+    writeFileSync(join(cwd, file), source);
     const run = runStep(steps(plan)[0], cwd, process.cwd());
     expect(JSON.stringify(run)).not.toContain('private-marker');
+    const diagnostics = failedChecks([file], run.files, () => source);
+    expect(diagnostics).toEqual(body ? { positions: [1], failedSites: [{ position: 1, line: 2 }] }
+      : { positions: [], failedSites: [] });
     return verifyResults(plan, [run]);
   };
   try {
@@ -109,6 +146,19 @@ it('runs Vitest with the external reporter and discards untrusted diagnostics ev
     expect(execute("throw new Error('private-marker')")).toBe('step-failed');
     expect(execute('')).toBe('passed');
   } finally { rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }); }
+});
+
+it('limits a failed group to verified test definitions in the expected member order', () => {
+  const members = Array.from({ length: 12 }, (_, i) => unit('slot-' + i));
+  const rows = [
+    { file: 'private-marker', state: 'failed', failedSites: [2] },
+    { file: members[3], state: 'failed', failedSites: [2, 2, 0, 1, 3, -4, 99999, 'private-marker', null, 1.5] },
+    { file: members[0], state: 'passed', failedSites: [2] },
+  ];
+  // Missing reports keep their positions. Neither a path nor a reported integer is a test identity.
+  expect(failedChecks(members, rows, () => "// private-marker\r\n  it.each([1])('case', () => {});\r\n")).toEqual({
+    positions: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11], failedSites: [{ position: 4, line: 2 }],
+  });
 });
 
 it('admits only the exact quotation and whole preference tightenings, including after the target advances', async () => {
@@ -139,7 +189,7 @@ it('admits only the exact quotation and whole preference tightenings, including 
   expect(() => checkContracts(original, both, plan, quotes)).not.toThrow();
   const added = new Map(both).set(unit('new-regression'), 'new-test');
   expect(() => checkContracts(original, added, plan)).not.toThrow();
-  expect(() => checkContracts(added, both, plan)).toThrow('missing-test');
+  expect(() => checkContracts(added, both, plan)).not.toThrow();
 });
 
 it('accepts only a literal release version increase while keeping package bytes and the lock pinned', async () => {

@@ -6,7 +6,7 @@ import { withModelClarification } from '../provider/clarification-contract.js';
 import { runSynthesisKind } from './run-synthesis-kind.js';
 import { launchFromSnapshot, TaskLaunchError, type SwitchedLaunch } from '../task-launch-snapshots.js';
 import type { RuntimeExecutionConfig } from '../../shared/runtime-execution-config.js';
-import { type HouseReviewPreferenceUse, isReviewCategoryKindId, type CoverageManifestProjection, type InspectTaskPlanInput, type TaskPlanProjection, type ManuscriptExportReviewProjection, type ReviewManuscriptExportInput, type LaunchPolicyProjection, type DefaultExecutionRuleBinding, type TaskPlanDefaultRuleProjection, type ReviewCategoryGoal, type ReviewCategoryProjection, type ReviewCategoryTaskRequest, type ReviewFindingPageRequest, type ReviewRunScopeRequest, type ReviewWorkspaceProjection, MAX_WRITING_MATERIALS } from '../../shared/protocol.js';
+import { type HouseReviewPreferenceUse, isReviewCategoryKindId, reviewCategoryKindId, type CoverageManifestProjection, type InspectTaskPlanInput, type TaskPlanProjection, type ManuscriptExportReviewProjection, type ReviewManuscriptExportInput, type LaunchPolicyProjection, type DefaultExecutionRuleBinding, type TaskPlanDefaultRuleProjection, type ReviewCategoryGoal, type ReviewCategoryProjection, type ReviewCategoryTaskRequest, type ReviewFindingPageRequest, type ReviewRunScopeRequest, type ReviewWorkspaceProjection, MAX_WRITING_MATERIALS } from '../../shared/protocol.js';
 import { AnalysisError, BaselineAnalysisStore, type AnalysisPreparationResult, type ProgressReader, type ResendPlan } from '../analysis/baseline-analysis-store.js';
 import { reviewRunConclusions, reviewRunEvidence, ReviewRunStore, type ReviewRunPlanFacts, type ReviewRunPreparationProgress } from './review-runs.js';
 import { canonicalRecord } from '../analysis/canonical.js';
@@ -32,6 +32,16 @@ import { historicalReviewCategoryDefinitions, reviewCategoryKindDefinition, with
 import { type DraftPromotion, type StoreControl, unwrappedPlanPromptDigest } from '../store-operation-support.js';
 import type { ReviewEvidenceReader } from './report-evidence.js';
 import type { LaunchChoice } from '../task-launch-snapshots.js';
+import type { BookBriefPin, BookBriefUseProjection } from '../../shared/protocol/book-brief.js';
+import { BRIEF_LOCAL_CHECK_REASON, BRIEF_ROUTE_REASON } from '../../shared/protocol/book-brief.js';
+import { BookBriefs, briefUse, launchingWithBrief, pinnedBookBrief, reviewedUnderAnotherBrief } from '../book-brief.js';
+import { carriesBookBrief } from '../book-brief-contract.js';
+import { withProcedureForRun } from '../procedures/editable.js';
+import { COMPREHENSIVE_REVIEW_PROCEDURE_ID } from '../procedures/preinstalled.js';
+import { comprehensiveReviewLaunch } from './comprehensive-review.js';
+import { chosenConnection, PREVIEW_CHANGED_REASON, withStartReceipt } from './start-receipt.js';
+import { FACTUAL_REVIEW_KIND } from '../analysis/factual-review-contract.js';
+import { LOCAL_REVIEW_CATEGORY_V3, reviewCategoryEntry } from './category-configuration.js';
 
 /** Live dependencies owned by EditorialStore; this module owns no connections or caches. */
 export interface ReviewOperationsHost extends ReviewEvidenceReader {
@@ -288,7 +298,36 @@ export function createReviewRunPreparationWork(host: ReviewOperationsHost,
   localCheck?: import('../../shared/protocol/procedures.js').LocalCheckOptions,
   decisionId?: string, procedureDefinition: import('../../shared/protocol/procedures.js').ProcedureDefinitionPin | null = null,
 ): AnalysisPreparationResult<ReviewWorkspaceProjection> {
-  return reviewPreparation(host, () => host.reviewRuns.prepare(reviewRunRequest(host, bookId, categoryIds, scope, launchPolicy, capturedProcedure, materialIds, redoOf, intentDraft, seriesId, localCheck, decisionId, procedureDefinition)));
+  // The older prepare-then-approve path carries neither the preview the editor read nor the manuscript's confirmation.
+  requireStore(!isComprehensive(procedureDefinition), 'REVIEW_PREVIEW_REQUIRED', '全面审阅请在审读工作台看过计划再开始。');
+  // One prepared Run freezes one brief, however many steps its checks take: the version that stood when it was asked for.
+  const brief = new BookBriefs(host.authority).pin(bookId);
+  const result = reviewPreparation(host, () => launchingWithBrief(host.authority, brief,
+    () => host.reviewRuns.prepare(reviewRunRequest(host, bookId, categoryIds, scope, launchPolicy, capturedProcedure, materialIds, redoOf, intentDraft, seriesId, localCheck, decisionId, procedureDefinition))));
+  if (result.workId !== null) preparationBriefs(host).set(result.workId, brief);
+  return result;
+}
+
+const briefsInPreparation = new WeakMap<ReviewRunStore, Map<string, BookBriefPin>>();
+function preparationBriefs(host: ReviewOperationsHost): Map<string, BookBriefPin> {
+  let briefs = briefsInPreparation.get(host.reviewRuns);
+  if (briefs === undefined) { briefs = new Map(); briefsInPreparation.set(host.reviewRuns, briefs); }
+  return briefs;
+}
+
+/** What the chosen checks would carry of `brief`, by the same rule their plans are frozen under. */
+function launchBriefUse(host: ReviewOperationsHost, brief: BookBriefPin, categoryIds: ReadonlyArray<string>, scope: ReviewRunScopeRequest, policy: LaunchPolicyProjection): BookBriefUseProjection {
+  const use = briefUse(brief, categoryIds.map((categoryId) => {
+    if (categoryId === LOCAL_REVIEW_CATEGORY_V3.categoryId) return { categoryId, label: LOCAL_REVIEW_CATEGORY_V3.label, carried: false, reason: BRIEF_LOCAL_CHECK_REASON };
+    const kind = categoryId === 'factual-review' ? FACTUAL_REVIEW_KIND : reviewCategoryKindId(categoryId);
+    const carried = carriesBookBrief(policy, kind, liveKindRule(policy, kind));
+    return { categoryId, label: reviewCategoryEntry(categoryId)?.label ?? categoryId, carried, reason: carried ? null : BRIEF_ROUTE_REASON };
+  }));
+  if (scope.kind !== 'changed') return use;
+  // Chapters that did not change keep the results the last review gave them, under the brief it was started with (ADR 0113).
+  const kept = use.categories.filter((entry) => entry.carried && reviewedUnderAnotherBrief(host.authority, brief, entry.categoryId));
+  return kept.length === 0 ? use : { ...use, notices: [...use.notices, { kind: 'not-carried',
+    text: `${kept.map((entry) => `「${entry.label}」`).join('')}没有改动的章沿用上次审阅的结果，当时的简报与现在不同；要按现在的尺度重看，请选择全书。` }] };
 }
 
 export function reviewRunRequest(host: ReviewOperationsHost,
@@ -335,6 +374,31 @@ export function reviewRunRequest(host: ReviewOperationsHost,
   };
 }
 
+type ReviewLaunchInput = import('../../shared/runtime-execution-config.js').ReviewExecutionLaunchInput;
+const isComprehensive = (pin: ReviewLaunchInput['procedureDefinition']): boolean => pin?.procedureId === COMPREHENSIVE_REVIEW_PROCEDURE_ID;
+
+/**
+ * 全面审阅 runs the version the service itself offers for this manuscript, whatever this Book's single checks are set to, and leaves
+ * those choices alone (#1886). Only that exact offer is meant: the offered version and digest, all its members in order, the whole
+ * manuscript. Anything else, an older version or another procedure among them, still needs the Book's own stored choice.
+ *
+ * Every launch that names the procedure is held to the manuscript as it stands, for its preview and again for its start: a missing or
+ * damaged chapter refuses, and a book without chapter titles needs the editor's confirmation of this exact text.
+ */
+function underComprehensiveOffer<Value>(host: ReviewOperationsHost, input: ReviewLaunchInput, work: () => Value): Value {
+  if (!isComprehensive(input.procedureDefinition)) return work();
+  const offer = comprehensiveReviewLaunch(host.authority, input.bookId, { localCheck: input.localCheck!, confirmedWithoutChapters: input.confirmedWithoutChapters ?? null });
+  requireStore(offer.state !== 'needs-confirmation', 'COMPREHENSIVE_REVIEW_UNCONFIRMED',
+    input.confirmedWithoutChapters === undefined ? '这本书没有章名。请在审读工作台确认原稿本来就不分章，再看计划并开始。' : '确认没有章名之后稿件有改动。请按现在的稿件重新确认，再看计划并开始。');
+  if (offer.state !== 'ready') throw new StoreError('COMPREHENSIVE_REVIEW_BLOCKED', offer.issues.map((issue) => issue.detail).join(''));
+  const { procedureDefinition, categoryIds, scope } = offer.launch;
+  return canonicalJson([input.procedureDefinition, input.categoryIds, input.scope]) === canonicalJson([procedureDefinition, categoryIds, scope])
+    ? withProcedureForRun(host.authority, input.bookId, procedureDefinition, work) : work();
+}
+
+/** What a review without a model resolves to, for its plan and its start alike: whatever choice came with it is not used. */
+const NO_MODEL: LaunchChoice = { executionConfig: {}, binding: null };
+
 export function previewReviewRun(host: ReviewOperationsHost, input: import('../../shared/runtime-execution-config.js').ReviewExecutionLaunchInput & SwitchedLaunch,
   launchPolicy: LaunchPolicyProjection, bookTitle: string): import('../../shared/runtime-execution-config.js').TaskLaunchPreviewProjection {
   return host.reviewCall(() => {
@@ -343,12 +407,15 @@ export function previewReviewRun(host: ReviewOperationsHost, input: import('../.
     requireStore(model || (input.planEdits === undefined && input.startWhen !== 'idle'),
       'REVIEW_LAUNCH_OPTIONS_UNAVAILABLE', '这次审阅不使用模型，无需选择运行选项。');
     requireReviewRetryChoice(input.planEdits);
-    const choice = model ? host.launchChoice('main-editorial', input.executionConfig ?? {}, input.rememberedChoice) : { binding: null };
+    const choice = model ? host.launchChoice('main-editorial', input.executionConfig ?? {}, input.rememberedChoice) : NO_MODEL;
     const policy = choice.binding !== null && host.baselineAnalysis.launch.operationalScope === 'ordinary-production'
       ? resolveSourceCheckoutLaunchPolicySync(host.codeRoot, 'ordinary-production', choice.binding) : launchPolicy;
     const planned = reviewRunRequest(host, input.bookId, input.categoryIds, input.scope, policy,
       input.capturedProcedure ?? null, input.materialIds ?? [], null, null, input.seriesId ?? null, input.localCheck, input.decisionId, input.procedureDefinition ?? null);
-    return host.reviewRuns.preview(planned, choice.binding, input, bookTitle, input.relaunchOf?.cancelsFirst === true);
+    const brief = new BookBriefs(host.authority).pin(input.bookId, input.brief);
+    const { value, receipt } = withStartReceipt(host.authority, chosenConnection(host.authority, choice), () => launchingWithBrief(host.authority, brief,
+      () => underComprehensiveOffer(host, input, () => host.reviewRuns.preview(planned, choice.binding, input, bookTitle, input.relaunchOf?.cancelsFirst === true))));
+    return { ...value, startReceipt: receipt, bookBrief: launchBriefUse(host, brief, input.categoryIds, input.scope, policy) };
   });
 }
 
@@ -359,7 +426,8 @@ export function launchReviewRun(host: ReviewOperationsHost, input: import('../..
     let modelBacked = false;
     const launched = launchFromSnapshot(host.authority, { clientCommandId, bookId: input.bookId, kind: 'review-run', input: { ...request, executionConfig } },
       () => { modelBacked = host.reviewRuns.requiresModel(input.bookId, input.categoryIds);
-        return !modelBacked ? { executionConfig: {}, binding: null } : host.launchChoice('main-editorial', executionConfig, input.rememberedChoice); }, (choice, snapshotId) => {
+        return !modelBacked ? NO_MODEL : host.launchChoice('main-editorial', executionConfig, input.rememberedChoice); }, (choice, snapshotId) => {
+        requireStore(input.previewed !== undefined || !isComprehensive(input.procedureDefinition), 'REVIEW_PREVIEW_REQUIRED', '请先看过这次全面审阅的计划，再开始。');
         host.requireRelaunchSource(input.bookId, input.relaunchOf);
         requireStore(modelBacked || (input.planEdits === undefined && input.startWhen !== 'idle'),
           'REVIEW_LAUNCH_OPTIONS_UNAVAILABLE', '这次审阅不使用模型，无需选择运行选项。');
@@ -368,13 +436,17 @@ export function launchReviewRun(host: ReviewOperationsHost, input: import('../..
           ? resolveSourceCheckoutLaunchPolicySync(host.codeRoot, 'ordinary-production', choice.binding) : launchPolicy;
         const planned = reviewRunRequest(host, input.bookId, input.categoryIds, input.scope, policy,
           input.capturedProcedure ?? null, input.materialIds ?? [], null, null, input.seriesId ?? null, input.localCheck, input.decisionId, input.procedureDefinition ?? null);
-        const run = host.reviewRuns.launch(planned, snapshotId, choice.binding, {
+        const bookBrief = new BookBriefs(host.authority).pin(input.bookId, input.brief);
+        const { value: run, receipt } = withStartReceipt(host.authority, chosenConnection(host.authority, choice), () => launchingWithBrief(host.authority, bookBrief, () => underComprehensiveOffer(host, input, () => host.reviewRuns.launch(planned, snapshotId, choice.binding, {
           ...(input.evidenceAssuranceLevel === undefined ? {} : { evidenceAssuranceLevel: input.evidenceAssuranceLevel }),
           ...(input.planEdits === undefined ? {} : { planEdits: input.planEdits }), ...(input.nativeWebSwitch === undefined ? {} : { nativeWebSwitch: input.nativeWebSwitch }),
           // Check every category before a switch starts, even when only the previous Run named Skills.
           ...(input.skills === undefined && input.nativeWebSwitch === undefined ? {} : { skills: input.skills ?? { requestedSkillIds: [], excludedSkillIds: [] } }),
-          startWhen: input.startWhen ?? startWhen });
-        return { runId: run.reviewRunId, manuscript: run.manuscript };
+          startWhen: input.startWhen ?? startWhen }))));
+        // Compared with the very plans this transaction froze: a recipient the editor did not read takes the whole start back with it.
+        requireStore(input.previewed === undefined || input.previewed === receipt, 'REVIEW_PREVIEW_CHANGED', PREVIEW_CHANGED_REASON);
+        return { runId: run.reviewRunId, manuscript: run.manuscript, bookBrief,
+          ...(input.confirmedWithoutChapters === undefined ? {} : { confirmedWithoutChapters: input.confirmedWithoutChapters }) };
       });
     return { projection: { ...host.reviewRuns.workspace(input.bookId, launched.runId), ...(launched.notice === undefined ? {} : { launchNotice: launched.notice }) }, repeated: launched.repeated };
   } catch (error) {
@@ -395,9 +467,11 @@ export function launchReviewSynthesis(host: ReviewOperationsHost, input: import(
       () => host.launchChoice('main-editorial', executionConfig, rememberedChoice), (choice, snapshotId) => {
         const policy = choice.binding !== null && host.baselineAnalysis.launch.operationalScope === 'ordinary-production'
           ? resolveSourceCheckoutLaunchPolicySync(host.codeRoot, 'ordinary-production', choice.binding) : launchPolicy;
-        const run = host.reviewRuns.launchSynthesis(input.bookId, input.reviewRunId, snapshotId, choice.binding, policy, startWhen);
+        // The summary reads findings made under that Run's brief, so it keeps it; a Run from before the brief takes the Book's now.
+        const bookBrief = pinnedBookBrief(host.authority, input.reviewRunId) ?? new BookBriefs(host.authority).pin(input.bookId);
+        const run = launchingWithBrief(host.authority, bookBrief, () => host.reviewRuns.launchSynthesis(input.bookId, input.reviewRunId, snapshotId, choice.binding, policy, startWhen));
         // The command's own record names the request, never the Run: a Run may be asked for its summary more than once.
-        return { runId: host.reviewRuns.synthesisRequestOf(run.reviewRunId), manuscript: run.manuscript };
+        return { runId: host.reviewRuns.synthesisRequestOf(run.reviewRunId), manuscript: run.manuscript, bookBrief };
       });
     return { projection: { ...host.reviewRuns.workspace(input.bookId, input.reviewRunId), ...(launched.notice === undefined ? {} : { launchNotice: launched.notice }) }, repeated: launched.repeated };
   } catch (error) {
@@ -407,11 +481,16 @@ export function launchReviewSynthesis(host: ReviewOperationsHost, input: import(
 }
 
 export function advanceReviewRunPreparationWork(host: ReviewOperationsHost, workId: string): AnalysisPreparationResult<ReviewWorkspaceProjection> {
-  return reviewPreparation(host, () => host.reviewRuns.prepare({ phase: 'advance', workId }));
+  const brief = preparationBriefs(host).get(workId);
+  const advance = (): ReviewRunPreparationProgress => host.reviewRuns.prepare({ phase: 'advance', workId });
+  const result = reviewPreparation(host, brief === undefined ? advance : () => launchingWithBrief(host.authority, brief, advance));
+  if (result.done) preparationBriefs(host).delete(workId);
+  return result;
 }
 
 export function cancelReviewRunPreparationWork(host: ReviewOperationsHost, workId: string): boolean {
   host.reviewCall(() => host.reviewRuns.prepare({ phase: 'cancel', workId }));
+  preparationBriefs(host).delete(workId);
   return true;
 }
 

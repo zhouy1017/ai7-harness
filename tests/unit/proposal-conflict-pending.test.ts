@@ -105,6 +105,31 @@ describe('the conflict surface while regeneration is pending', () => {
   });
 });
 
+it('says why AI cannot suggest again, keeps the draft on screen, and offers it once 重新读取 finds the model usable (#1887)', async () => {
+  const restore = installMiniDom();
+  vi.stubGlobal('window', { setTimeout, clearTimeout });
+  const root = document.createElement('main'); document.body.append(root);
+  const reason = '已选的模型「合成轻模型」现在不能使用：它的渠道没有可用的密钥。没有发送，也没有改用其他模型；请在「设置 › 模型服务」里处理这个渠道，或重新选择模型。';
+  const routes = vi.fn().mockResolvedValueOnce({ conflictRegenerate: { available: false, reason } }).mockResolvedValue({ conflictRegenerate: { available: true, reason: null } });
+  const regenerate = vi.fn(), save = vi.fn();
+  const surface = mountProposalConflict({ root, manuscriptId: 'manuscript', branchId: 'branch', markId: 'mark', bookTitle: '合成测试', platform: 'win32',
+    api: { inspectProposalConflict: vi.fn().mockResolvedValue(conflict), inspectFastInteractionRoutes: routes, saveProposalConflictDraft: save, resolveProposalConflict: vi.fn(), regenerateProposalConflictUnit: regenerate, inspectFastInteractionRequest: vi.fn() },
+    technicalDetails: () => document.createElement('details'), setStatus: vi.fn(), errorMessage: (_error, fallback) => fallback, errorCode: () => null, returnToManuscript: vi.fn(), openConflict: vi.fn() });
+  const offer = () => root.querySelector<HTMLButtonElement>('[data-conflict-action="regenerate"]')!;
+  try {
+    surface.start();
+    await vi.waitFor(() => expect(root.querySelector('[data-conflict-regenerate-unavailable]')).not.toBeNull());
+    expect(root.querySelector('[data-conflict-regenerate-unavailable]')!.textContent).toContain(reason);
+    expect(offer().disabled).toBe(true);
+    root.querySelector<HTMLElement>('[data-conflict-action="take-proposed"]')!.click();
+    root.querySelector<HTMLElement>('[data-conflict-action="reread-regenerate"]')!.click();
+    await vi.waitFor(() => expect(offer().disabled).toBe(false));
+    expect(root.querySelector('[data-conflict-regenerate-unavailable]')).toBeNull();
+    expect(root.querySelector<HTMLButtonElement>('[data-conflict-action="save-version"]')!.disabled).toBe(false);
+    expect(regenerate).not.toHaveBeenCalled();
+  } finally { surface.destroy(); vi.unstubAllGlobals(); restore(); }
+});
+
 it('opens ordinary conflicts at the text choices and saves the chosen writing without a path-selection ceremony', async () => {
   const restore = installMiniDom();
   vi.stubGlobal('window', { setTimeout, clearTimeout });

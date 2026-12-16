@@ -3,6 +3,7 @@
 @import './manuscript-source.css';
 @import './finding-feedback.css';
 @import './native-web-suggestions.css';
+@import './review-workbench.css';
 @import './fonts.css';
 
 :root {
@@ -214,7 +215,7 @@ body { padding-left: var(--sidebar-width); }
 .app-sidebar { position: fixed; z-index: 25; top: 0; bottom: 0; left: 0; display: flex; flex-direction: column; gap: .4rem; width: var(--sidebar-width); padding: .5rem .55rem; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; border-right: 1px solid var(--boundary); background: var(--shell); color: var(--text); }
 .app-sidebar ul { margin: 0; padding: 0; list-style: none; }
 .app-sidebar li + li { margin-top: .1rem; }
-.sidebar-link { position: relative; display: flex; align-items: center; gap: .55rem; width: 100%; min-height: 30px; padding: .15rem .5rem; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-weight: 600; text-align: left; text-decoration: none; cursor: pointer; }
+.sidebar-link, .sidebar-link.btn { position: relative; display: flex; align-items: center; gap: .55rem; width: 100%; min-height: 30px; padding: .15rem .5rem; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-weight: 600; text-align: left; text-decoration: none; cursor: pointer; }
 .sidebar-link:hover:not([aria-disabled="true"]):not(:disabled) { background: var(--surface-subdued); }
 .sidebar-link[aria-current="page"] { border-color: var(--selection-boundary); background: var(--selection); color: var(--selection-text); box-shadow: inset 3px 0 0 var(--selection-boundary); }
 .sidebar-link[aria-current="true"] { border-color: var(--boundary-strong); }
@@ -229,20 +230,22 @@ body { padding-left: var(--sidebar-width); }
 .sidebar-book:not([hidden]) { order: -1; padding: .35rem 0 .45rem; border-top: 0; border-bottom: 1px solid var(--boundary); }
 .sidebar-book .sidebar-current-book { color: var(--text); font-size: .9rem; letter-spacing: 0; }
 .sidebar-current-book-row .sidebar-current-book { flex: 1 1 auto; min-width: 0; margin-bottom: 0; }
-.sidebar-current-book-row:hover .sidebar-current-book, .sidebar-current-book-row:focus-within .sidebar-current-book { padding-right: 30px; }
+.sidebar-current-book-row:hover .sidebar-current-book, .sidebar-current-book-row:focus-within .sidebar-current-book { padding-right: var(--pin-space); }
 .sidebar-more-books > summary { list-style: none; color: var(--text-subdued); font-size: .82rem; font-weight: 600; }
 .sidebar-more-books > summary::-webkit-details-marker { display: none; }
 .sidebar-more-books[open] > summary { color: var(--text); }
-.sidebar-books, .sidebar-book { display: grid; flex: 0 0 auto; gap: .2rem; padding-top: .35rem; border-top: 1px solid var(--boundary); }
+/* Keep long book titles inside their ellipsis row without widening every navigation button. */
+.sidebar-books, .sidebar-book { display: grid; grid-template-columns: minmax(0, 1fr); flex: 0 0 auto; gap: .2rem; padding-top: .35rem; border-top: 1px solid var(--boundary); }
 .sidebar-books > div { max-height: clamp(80px, calc(100dvh - 720px), 260px); overflow: auto; scrollbar-width: thin; }
 .sidebar-books[hidden], .sidebar-book[hidden] { display: none; }
-.sidebar-book-row { position: relative; display: flex; align-items: center; }
+.sidebar-book-row { position: relative; display: flex; align-items: center; --pin-width: max(34px, 2.25rem); --pin-space: calc(var(--pin-width) + 8px); }
 .sidebar-book-row .sidebar-link { flex: 1 1 auto; flex-wrap: nowrap; min-width: 0; min-height: 26px; }
 .sidebar-book-row .nav-label { flex: 1 1 auto; font-family: var(--font-serif); }
 .nav-state { flex: 0 0 auto; padding: 0; color: var(--text-subdued); font-size: .7rem; font-weight: 400; }
-.sidebar-pin { position: absolute; right: 0; opacity: 0; pointer-events: none; min-width: 26px; min-height: 26px; border: 0; border-radius: 6px; background: var(--shell); color: var(--action-text); font-size: 1rem; cursor: pointer; }
+.sidebar-pin { position: absolute; right: 4px; width: var(--pin-width); opacity: 0; pointer-events: none; min-width: 26px; min-height: 26px; border: 0; border-radius: 6px; background: var(--shell); color: var(--action-text); font-size: 1rem; cursor: pointer; }
+.sidebar-book-row .sidebar-pin:focus-visible { outline-offset: -3px; }
 .sidebar-book-row:hover .sidebar-pin, .sidebar-book-row:focus-within .sidebar-pin { opacity: 1; pointer-events: auto; }
-.sidebar-book-row:hover .sidebar-link, .sidebar-book-row:focus-within .sidebar-link { padding-right: 30px; }
+.sidebar-book-row:hover .sidebar-link, .sidebar-book-row:focus-within .sidebar-link { padding-right: var(--pin-space); }
 .sidebar-current-book { margin-bottom: .1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: "Noto Serif SC", serif; letter-spacing: 0; }
 .nav-book-initial { position: absolute; width: 18px; opacity: 0; overflow: hidden; font-family: "Noto Serif SC", serif; text-align: center; }
 .sidebar-book-menu { position: fixed; inset: auto; margin: 0; padding: .25rem; border: 1px solid var(--boundary); border-radius: 8px; background: var(--surface); color: var(--text); box-shadow: 0 4px 16px var(--shadow); }
@@ -250,6 +253,21 @@ body { padding-left: var(--sidebar-width); }
 .sidebar-pin:hover:not(:disabled) { background: var(--surface-subdued); }
 .sidebar-empty { margin: 0 .5rem; font-size: .82rem; }
 .sidebar-group + .sidebar-group { margin-top: .1rem; }
+.app-sidebar .sidebar-group-toggle { min-height: 36px; font-weight: 700; }
+.app-sidebar .sidebar-group-toggle .nav-label { flex: 1; }
+.app-sidebar .sidebar-group-toggle::after { content: ""; flex: none; width: 6px; height: 6px; margin-right: 4px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.app-sidebar .sidebar-group-toggle[aria-expanded="true"]::after { transform: rotate(45deg); }
+.app-sidebar .sidebar-group-toggle[aria-expanded="true"] :is(.task-navigation-badge, .global-attention-badge) { display: none; }
+.app-sidebar .sidebar-group-toggle[aria-current="true"][aria-expanded="false"],
+.app-sidebar .sidebar-children .sidebar-link[aria-current="page"] { background: var(--selection); color: var(--selection-text); border-color: var(--selection-boundary); box-shadow: inset 3px 0 0 var(--selection-boundary); }
+.app-sidebar .sidebar-children { padding: 4px 0 4px 16px; }
+.app-sidebar .sidebar-children .sidebar-link { font-weight: 400; }
+.app-sidebar .sidebar-destinations { flex: none; }
+.app-sidebar:has(.sidebar-group-toggle) .sidebar-books > div { max-height: clamp(120px, calc(100dvh - 480px), 260px); }
+:root[data-sidebar="icons"] .app-sidebar .sidebar-children { padding-inline: 0; border-block: 1px solid var(--boundary); background: var(--surface); }
+:root[data-sidebar="icons"] .app-sidebar .sidebar-group-toggle::after { position: absolute; right: 4px; width: 4px; height: 4px; margin: 0; }
+:root[data-sidebar="icons"] .app-sidebar .sidebar-group-toggle .global-attention-badge { position: absolute; top: 0; left: 0; font-size: .7rem; }
+:root[data-sidebar="icons"] .app-sidebar .sidebar-group-toggle .task-navigation-badge { top: auto; bottom: 0; font-size: .7rem; }
 /* 设置 is pinned by layout, not by a second scroller (#1521): the foot sticks to the bottom edge of the sidebar's own scroll, so it
    is in view at any window height, in the full and in the icon form alike; the rows above it scroll under its background. */
 .sidebar-foot { position: sticky; bottom: 0; z-index: 1; display: grid; flex: 0 0 auto; gap: .1rem; margin-top: auto; padding: .35rem 0 .5rem; border-top: 1px solid var(--boundary); background: var(--shell); }
@@ -607,7 +625,8 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .review-scope-option:focus-within { outline: 2px solid var(--selection-boundary); outline-offset: 2px; }
 .review-scope-options > .review-chapter-range, .review-scope-options > .review-changed-scope-note { flex-basis: 100%; }
 .review-sheet-bar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-.review-sheet .review-sheet-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .5rem 1rem; }
+/* A long model name must not squeeze the procedure and its version into a column one character wide. */
+.review-sheet .review-sheet-actions { display: grid; grid-template-columns: minmax(min(16rem, 40%), 1fr) auto; align-items: center; gap: .5rem 1rem; }
 .review-sheet .review-sheet-procedure { padding: 0; margin: 0; border: 0; background: none; }
 .review-sheet .review-sheet-procedure label { font-size: .85rem; }
 .review-management-note { grid-column: 1 / -1; color: var(--text-subdued); }
@@ -1015,6 +1034,16 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .custom-head, .custom-create, .custom-body { display: grid; gap: .7rem; min-width: 0; }
 .custom-head:empty, .custom-create:empty, .custom-body:empty { display: none; }
 .custom-head .button-row, .custom-empty .button-row { margin-top: 0; }
+/* The model and its availability can fill a line. Keep that explanation above the actions
+   so the plan and Stop stay alongside Start, with room to wrap when zoomed. */
+.custom-dimension-card > .button-row { align-items: flex-end; gap: .4rem; }
+.custom-dimension-card > .button-row > .task-launch-bar { flex: 1 1 min(24rem, 100%); }
+.custom-dimension-card > .button-row > button,
+.custom-dimension-card .task-launch-bar > button,
+.custom-dimension-card .task-launch-estimate > summary > button { padding-block: .3rem; }
+.custom-dimension-card .task-launch-bar > .dispatch-chooser { flex-basis: 100%; }
+.custom-dimension-card .task-launch-bar > .task-launch-estimate > summary { padding-block: 0; }
+.custom-dimension-card > .button-row > .task-bar-refusal { order: 1; flex-basis: 100%; }
 .custom-empty { display: grid; gap: .7rem; }
 .custom-empty p { margin: 0; }
 .custom-dimension-fixed-fold > summary { cursor: pointer; color: var(--text-subdued); font-size: .86rem; font-weight: 700; }
@@ -1441,6 +1470,17 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .book-people-related-row { display: flex; flex-wrap: wrap; gap: .4rem .6rem; align-items: flex-end; min-width: 0; }
 .book-people-related-row label { display: grid; gap: .2rem; min-width: 0; }
 .book-people-reason[hidden] { display: none; }
+/* 本书编辑简报 (Issue #1872): the five fields on 工作概览 and the review form, and what one Run was started under. */
+.book-brief-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .2rem .8rem; margin: .4rem 0; }
+.book-brief-fields dd { margin: 0; overflow-wrap: anywhere; }
+.book-brief-form { display: grid; gap: .5rem; margin-top: .4rem; }
+.book-brief-field { display: grid; gap: .25rem; min-width: 0; }
+.book-brief-field input { width: 100%; box-sizing: border-box; }
+.book-brief-people { display: flex; flex-wrap: wrap; gap: .3rem .9rem; margin: 0; padding: .4rem .6rem; border: 1px solid var(--boundary); border-radius: 8px; }
+.book-brief-fold > summary, .book-brief-run > summary { cursor: pointer; overflow-wrap: anywhere; }
+.book-brief-notices { display: grid; gap: .2rem; margin: .4rem 0 0; padding-left: 1.2rem; }
+.book-brief-notices .attention-note { margin: 0; }
+.book-brief-reason[hidden] { display: none; }
 .book-filter { display: flex; flex-wrap: wrap; gap: .4rem .8rem; align-items: flex-end; margin: .6rem 0; }
 .book-filter label { display: grid; gap: .2rem; min-width: 0; }
 .book-filter-legend { flex-basis: 100%; margin: 0; font-weight: 700; }
@@ -3087,7 +3127,15 @@ body[data-task-drawer="open"] .technical-layer-control { right: calc(min(var(--t
 @media (max-width: 1119.98px) {
   .editor-workspace:has(> .manuscript-navigator:not([hidden])),
   .editor-workspace.document-workspace:has(> .manuscript-navigator:not([hidden])) { grid-template-columns: minmax(0, 1fr) 3.4rem; grid-template-rows: minmax(0, 1fr); }
-  .editor-workspace > .manuscript-navigator { position: absolute; grid-area: auto; z-index: 8; inset: 0 3.4rem 0 auto; width: min(21rem, calc(100% - 3.4rem)); border: 1px solid var(--boundary); }
+  /* Below 1120 the navigator overlays even when the measured column fits beside the text.
+     Keep the tabs over that same panel and outside the edge controls. */
+  .editor-workspace > .manuscript-navigator,
+  .editor-workspace:has(> .manuscript-navigator:not([hidden])) > .workbench-tabs {
+    position: absolute; grid-area: auto; z-index: 8; inset: 0 3.4rem 0 auto; width: min(21rem, calc(100% - 3.4rem));
+  }
+  .editor-workspace > .manuscript-navigator { border: 1px solid var(--boundary); }
+  .editor-workspace:has(> .manuscript-navigator:not([hidden])) > .workbench-tabs { bottom: auto; height: 40px; }
+  .editor-workspace:has(> .workbench-tabs:not([hidden])) > .manuscript-navigator { grid-area: auto; top: 40px; }
   .editor-workspace > .region-separator { display: none !important; }
 }
 
@@ -3154,6 +3202,15 @@ body[data-task-drawer="open"] .technical-layer-control { right: calc(min(var(--t
 .book-overview-history { margin-top: 1rem; border-radius: 12px; }
 .book-overview-history > summary { padding: .5rem .2rem; color: var(--text-subdued); font-weight: 700; cursor: pointer; }
 .book-overview-history > .record-navigation { margin-top: .3rem; }
+.editorial-content { margin-block: 1rem; padding: .5rem 1rem; border: 1px solid var(--boundary); border-radius: 10px; overflow-wrap: anywhere; }
+.editorial-content summary { padding-block: .5rem; font-weight: 700; cursor: pointer; }
+.editorial-content summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+.editorial-content summary .state-term { margin-inline-start: .6rem; }
+.editorial-content details { border-top: 1px solid var(--boundary); padding-block: .25rem; }
+.editorial-content p { margin-block: .35rem; }
+.editorial-content .button-row { margin-block: .5rem; gap: .5rem; }
+.editorial-content .content-rule { padding: .65rem .85rem; margin-block: .5rem; border-radius: 8px; background: var(--surface-subdued); }
+.editorial-content .btn[aria-disabled="true"] { cursor: wait; opacity: .6; }
 @media (max-width: 760px) { .book-overview-grid { grid-template-columns: minmax(0, 1fr); } }
 .book-people-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem; }
 .book-people-line .button-row { display: inline-flex; margin: 0 0 0 .5rem; }
@@ -3579,8 +3636,10 @@ button.danger:hover { box-shadow: inset 0 0 0 1px var(--status-blocked); }
 .import-book-choice select { min-width: 12rem; max-width: 100%; }
 .import-page-actions { z-index: 3; flex-shrink: 0; }
 .import-page-actions .button-row { margin: 0; }
-/* On the import page the developer disclosure follows the page, clear of its sticky actions. */
-body:has(#screen .import-page-actions) > .technical-layer-control { position: static; align-self: flex-end; margin: .75rem 1rem; }
+/* Keep the disclosure in document flow where it could cover an import, recovery or analysis action. */
+body:has(#screen[data-screen="book-analysis"]) > .technical-layer-control,
+body:has(#screen .import-page-actions) > .technical-layer-control,
+body:has(#screen .recovery-decision-actions) > .technical-layer-control { position: static; align-self: flex-end; margin: .75rem 1rem; }
 
 /* Session drafts: only folded rows make room below their paragraph. */
 .editorial-mark-draft-row { position: absolute; height: 28px; box-sizing: border-box; padding: 0 .6rem; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; z-index: 1; }

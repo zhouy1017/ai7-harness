@@ -96,6 +96,20 @@ it('escalates writes, outbound authority, cross-book navigation and controller c
   expect(mixed.candidate).toMatchObject({ mode: 'full', journeys: ADMITTED_JOURNEYS });
 });
 
+it('covers the Wave 1 editor and navigation in all windows and keeps the control probes separate', () => {
+  const windows = ['1440x900', '1920x1080', '1024x720'];
+  const layers = ['short-review', 'short-edit'];
+  const book = selectShort({ cwd, base, head: commit('src/renderer/shell.ts', 'src/renderer/manuscript-screen.ts') });
+  expect(book.l2.batches).toEqual(windows.map(window => ({ window, layers })));
+  expect(book.candidate).toMatchObject({ mode: 'full', journeys: ADMITTED_JOURNEYS });
+  const panel = selectShort({ cwd, base, head: commit('src/renderer/manuscript-workbench.tsx') });
+  expect(panel.l2.batches).toEqual(windows.map(window => ({ window, layers: ['short-review'] })));
+  const control = selectShort({ cwd, base, head: commit('e2e/short-navigation.mjs') });
+  expect(control.l2.batches).toEqual([{ window: '1440x900', layers }]);
+  expect(control.l2.diagnostics).toEqual(['probe-occluded', 'probe-interrupted', 'probe-recovery']);
+  expect(control.candidate.journeys).toEqual(ADMITTED_JOURNEYS);
+});
+
 it('keeps both rename endpoints and deletions and never infers an exemption for an unknown service', () => {
   const unknown = cli(base, commit(logic, 'src/service/not-reviewed.ts'));
   expect(unknown.status).toBe(1);

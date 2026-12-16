@@ -1,4 +1,5 @@
 import { graphemesOf } from '../../shared/mark-anchor.js';
+import { StoreError } from '../store-records.js';
 import { BACKGROUND_LEARNING } from './configuration.js';
 
 /** Only governed preference lines enter this selector; reference-only memory/examples have no input here. */
@@ -13,12 +14,23 @@ export interface PreferenceLineCandidate {
   /** Unknown confidence is zero, rather than an invented probability. */
   confidence: number;
   recordedAt: string;
-  /** Present only on a rule the background learning agent activated (ADR 0109); every other line is the editor's. */
-  origin?: 'automatic';
+  /** An inferred preference is never an editor instruction, including a legacy feedback summary. */
+  origin?: 'automatic' | 'derived';
+  /** The editor's own revision survives unrelated changes to the publication. */
+  directiveId?: string;
 }
 
 /** ADR 0109 §3: at most this many whole memories per request, editor-authored and automatic together. Their text has no bound. */
 export const EDITORIAL_MEMORY_REQUEST_LINES = BACKGROUND_LEARNING.request.maxMemories;
+
+/** Eligibility (including the consuming Book and dimension) is checked before reserving space. */
+export function bindingBookRule(line: PreferenceLineCandidate): boolean {
+  return line.bookId !== null && line.origin === undefined;
+}
+
+export function refuseBookOverflow(): never {
+  throw new StoreError('BOOK_EXCEPTION_OVERFLOW', '本次范围内的本书例外无法完整带入，已停止。请缩小审阅范围或调整本书例外后重新准备。');
+}
 
 export interface EditorialMemoryContext {
   bookId: string | null;
@@ -30,8 +42,8 @@ const CORE = new Set(['typos-and-usage', 'style-and-format', 'literary-expressio
 const WRITING = new Set([...CORE, 'publication-risk']);
 const REVIEW_KIND = 'editorial-review/';
 
-/** Book rules win ties; house rules are recalled by the actual task dimension. */
-export function preferenceRelevant(line: PreferenceLineCandidate, context: EditorialMemoryContext): boolean {
+/** Each review category is a separate scope. General and style rules apply to every such category. */
+export function preferenceRelevant(line: Pick<PreferenceLineCandidate, 'bookId' | 'categoryId'>, context: EditorialMemoryContext): boolean {
   const kind = context.taskKind;
   if (kind === undefined) return line.categoryId === context.categoryId;
   if (kind === 'global-agent') return line.bookId === null;
@@ -66,7 +78,7 @@ export function samePreferenceLine(a: PreferenceLineCandidate, b: PreferenceLine
 }
 
 /**
- * Whole lines in priority order: relevance, then the editor's rules before automatic ones, then this Book's before the house's.
+ * Reserve all applicable editor-authored Book rules before ranking optional references.
  * `graphemes` is the bound of the historical developer-live selection alone; the current one has none.
  */
 export function selectPreferenceLines(
@@ -76,7 +88,10 @@ export function selectPreferenceLines(
 ): PreferenceLineCandidate[] {
   const first = (a: boolean, b: boolean): number => Number(b) - Number(a);
   const ranked = candidates.filter((line) => preferenceEligible(line, unit))
-    .sort((a, b) => first(ownDimension(a, unit), ownDimension(b, unit)) || first(a.origin === undefined, b.origin === undefined) ||
+    .sort((a, b) => first(bindingBookRule(a), bindingBookRule(b)) ||
+      // Ordinary feedback summaries still compete for discretionary places in the publication.
+      first(a.origin !== 'automatic', b.origin !== 'automatic') ||
+      first(ownDimension(a, unit), ownDimension(b, unit)) ||
       first(a.bookId !== null, b.bookId !== null) ||
       b.confidence - a.confidence || Date.parse(b.recordedAt) - Date.parse(a.recordedAt) ||
       a.versionId.localeCompare(b.versionId, 'en') || a.lineIndex - b.lineIndex);
@@ -84,14 +99,23 @@ export function selectPreferenceLines(
   const seen = new Set<string>();
   let characters = 0;
   for (const line of ranked) {
-    if (selected.length >= budget.lines) break;
     const key = `${line.versionId}/${line.lineIndex}`;
-    const length = budget.graphemes === undefined ? 0 : graphemesOf(line.text).length;
-    if (seen.has(key) || budget.graphemes !== undefined && characters + length > budget.graphemes) continue;
+    if (seen.has(key)) continue;
     seen.add(key);
+    if (selected.length >= Math.min(budget.lines, EDITORIAL_MEMORY_REQUEST_LINES)) {
+      if (bindingBookRule(line)) refuseBookOverflow();
+      break;
+    }
+    const length = budget.graphemes === undefined ? 0 : graphemesOf(line.text).length;
+    if (budget.graphemes !== undefined && characters + length > budget.graphemes) {
+      if (bindingBookRule(line)) refuseBookOverflow();
+      continue;
+    }
     selected.push({ versionId: line.versionId, ordinal: line.ordinal, lineIndex: line.lineIndex, text: line.text,
       bookId: line.bookId, categoryId: line.categoryId, active: line.active, confidence: line.confidence, recordedAt: line.recordedAt,
-      ...(line.origin === undefined ? {} : { origin: line.origin }) });
+      ...(line.origin === undefined ? {} : { origin: line.origin }),
+      // Only a review pin needs the directive's revision to detect a later withdrawal.
+      ...(unit.taskKind?.startsWith(REVIEW_KIND) && line.directiveId !== undefined ? { directiveId: line.directiveId } : {}) });
     characters += length;
   }
   return selected;

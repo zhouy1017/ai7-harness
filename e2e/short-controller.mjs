@@ -1,13 +1,13 @@
 import { E2E_WINDOW_BASELINES } from './controller.mjs';
 
-// #1848 trials only. J-01 intake, J-02 editing, J-05 local review and J-08 restart
-// supply actions, never completion identities. Neither standing list consumes these.
+// The short paths borrow actions from J-01/02/05/08, never their completion identities.
 const manuscript = ['import', 'open', 'compose', 'saved'];
 const edit = ['launch', 'interactive', 'native-picker', ...manuscript];
-const review = ['launch', 'interactive', ...manuscript, 'local-only', 'preview', 'authorize', 'settled', 'visible', 'locate'];
+const review = ['local-only', 'preview', 'authorize', 'settled', 'visible', 'locate'];
 const plans = {
-  'pr-smoke': [...review, 'exit'],
-  'short-review': [...review, 'return', 'exit'],
+  'pr-smoke': ['launch', 'interactive', ...manuscript, ...review, 'exit'],
+  'short-review': ['launch', 'interactive', 'import', 'open', 'history', 'resume', 'commission',
+    'compose', 'saved', ...review, 'return', 'exit'],
   'short-edit': [...edit, 'close', 'relaunch', 'reopen', 'persisted', 'exit'],
   'probe-occluded': ['launch', 'cover', 'interactive'],
   'probe-interrupted': [...edit, 'interrupt', 'reopen'],
@@ -18,6 +18,7 @@ const reasons = new Set([
   'sequence', 'incomplete', 'viewport', 'sample', 'source', 'launch', 'disconnect', 'timeout', 'cleanup', 'cancelled',
   'outside', 'occluded', 'unreachable', 'focus', 'hover', 'pressed-miss', 'untrusted', 'input',
   'picker', 'import', 'open', 'compose', 'saved', 'local-only', 'preview', 'authorize', 'settled',
+  'navigation', 'history', 'resume', 'commission',
   'visible', 'locate', 'return', 'exit', 'interrupt', 'not-recovered', 'probe-missed',
 ]);
 
@@ -35,10 +36,21 @@ const points = Object.freeze({
   nativeLoad: 33, nativeFocus: 34, nativeProcess: 35, nativeField: 36, nativeDialog: 37,
   nativeType: 38, nativeRecheck: 39, nativeValue: 40, nativeEnter: 41,
   nativeInspect: 42, nativeFileName: 43,
+  nativeEmpty: 59, nativePartial: 60, nativeCase: 61, nativeMismatch: 62,
+  recoveryPage: 63, recoveryJournal: 64, recoveryCommit: 65, recoveryEditor: 66, recoverySearch: 67,
+  closeBefore: 44, closeCommand: 45, processExit: 46,
+  // Missing main-process evidence, then explicit failure markers. These are
+  // literal CLOSE_STEPS names, never numbers read from the child.
+  'service-shutdown-answer': 47, 'service-exited': 48, 'service-stop-complete': 49,
+  'stop-complete': 50, 'will-quit': 51,
+  'service-shutdown-failed': 52, 'service-faulted': 53, 'service-force': 54,
+  'service-stop-timeout': 55, 'app-exit': 56, 'close-risk-blocked': 57, 'service-already-stopped': 58,
   unconfirmed: 68, closeRisk: 69, journalAfter: 70,
   pickerPrepare: 71, pickerSpawn: 72, pickerBuffer: 73, pickerLimit: 74,
   pickerBeforeEntry: 75, pickerOtherExit: 76, pickerAfterEntry: 77, pickerSignal: 78, pickerReceipt: 79,
   pickerSecurity: 80, pickerBinding: 81, pickerParse: 82, pickerNotFound: 83,
+  relationship: 84, importPress: 85, receipt: 86, firstBlock: 87, editorOpen: 88,
+  overview: 89, historyRecord: 90, resume: 91, lead: 92, commissionOpen: 93, commissionClose: 94,
 });
 
 const undetailed = new Set(['unexpected', 'sequence', 'incomplete', 'cleanup', 'cancelled', 'probe-missed', 'occluded', 'not-recovered']);
@@ -122,7 +134,13 @@ export async function runShort(layer, size, perform, write = console.log) {
     requireShort(completed === plan.length && measuredWindows === (plan.includes('relaunch') ? 2 : 1), 'incomplete');
   } catch (error) {
     const reason = error instanceof ShortFailure && reasons.has(error.message) ? error.message : 'unexpected';
-    const detail = point && !undetailed.has(reason);
+    // Keep the dedicated negative probes' receipts unchanged. Pipe errors
+    // carry only the fixed location, never the transport's error text.
+    const detail = point && (!undetailed.has(reason) ||
+      (point >= points.closeBefore && point <= points.processExit && reason === 'unexpected') ||
+      ((point >= points.relationship && point <= points.commissionClose ||
+        layer === 'probe-recovery' && point >= points.recoveryPage && point <= points.recoverySearch) &&
+        (reason === 'occluded' || reason === 'unexpected')));
     result = `fail/${reason}` + (detail ? `-d${String(point).padStart(2, '0')}` : '');
   }
   if (completed < plan.length) write(`SHORT_SKIP/${layer}/not-completed/${plan.length - completed}`);

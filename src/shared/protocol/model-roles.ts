@@ -34,9 +34,34 @@ export function modelTierOf(role: ModelRoleId): ModelTier {
 }
 
 /**
- * The role of each task (ADR 0107). Unlisted editorial tasks default to foreground Pro.
+ * The role of each registered task (ADR 0107, docs/development/model-routing.md). A row names a responsibility and grants nothing:
+ * only a launch rule sends, and ordinary production refuses a member without a row (#1887).
  */
 export const MODEL_ROLE_OF_TASK_KIND: Readonly<Record<string, ModelRoleId>> = {
+  'baseline-manuscript-analysis': 'foreground-pro',
+  'custom-analysis/*': 'foreground-pro',
+  'editorial-review/typos-and-usage': 'foreground-pro',
+  'editorial-review/style-and-format': 'foreground-pro',
+  'editorial-review/literary-expression': 'foreground-pro',
+  'editorial-review/cross-deliverable-consistency': 'foreground-pro',
+  'editorial-review/factual-review': 'foreground-pro',
+  'editorial-review/academic-integrity': 'foreground-pro',
+  'editorial-review/series-consistency': 'foreground-pro',
+  'editorial-review/publication-risk': 'foreground-pro',
+  'editorial-review/plot-consistency': 'foreground-pro',
+  'editorial-review/read-through': 'foreground-pro',
+  'editorial-review/run-synthesis': 'foreground-pro',
+  'review-finding-dialogue': 'foreground-pro',
+  'factual-review': 'foreground-pro',
+  'factual-recheck': 'foreground-pro',
+  writing: 'foreground-pro',
+  evaluation: 'foreground-pro',
+  'readers-report': 'foreground-pro',
+  'evaluation-rewrite': 'foreground-pro',
+  'chapter-read': 'foreground-pro',
+  'cross-check': 'foreground-pro',
+  'judgment-revise': 'foreground-pro',
+  'explain-selection': 'foreground-flash',
   'editorial-dialogue': 'foreground-flash',
   'global-agent-dialogue': 'foreground-flash',
   'global-agent-scoped-dialogue': 'foreground-flash',
@@ -58,9 +83,18 @@ export const MODEL_ROLE_OF_TASK_KIND: Readonly<Record<string, ModelRoleId>> = {
   'review-reduction': 'underlying-pro',
 };
 
-/** The kinds ADR 0107 §1–§2 names that no launch-policy rule runs yet (R5-F1 and later slices add them). */
-export const MODEL_ROLE_KINDS_NOT_YET_LAUNCHED: ReadonlySet<string> = new Set(['learning-synthesis']);
+/**
+ * Kinds whose responsibility is named and whose own sending is not implemented. Ordinary production opens no route for one, even
+ * where a rule lists it. 按章通读 does its reading, checking and revising inside the one `editorial-review/read-through` Task.
+ */
+export const MODEL_ROLE_KINDS_NOT_YET_LAUNCHED: ReadonlySet<string> = new Set(['learning-synthesis', 'chapter-read', 'cross-check', 'judgment-revise', 'explain-selection']);
 
+/** The role a new ordinary request of this kind takes; `null` refuses a kind nobody registered or nothing sends yet. */
+export function launchedModelRoleOf(kind: string): ModelRoleId | null {
+  return Object.hasOwn(MODEL_ROLE_OF_TASK_KIND, kind) && !MODEL_ROLE_KINDS_NOT_YET_LAUNCHED.has(kind) ? MODEL_ROLE_OF_TASK_KIND[kind]! : null;
+}
+
+/** The role a recorded or displayed kind reads as. An unregistered one keeps reading as 前台 Pro; that reading never admits a request. */
 export function modelRoleOfTaskKind(kind: string): ModelRoleId {
   return Object.hasOwn(MODEL_ROLE_OF_TASK_KIND, kind) ? MODEL_ROLE_OF_TASK_KIND[kind]! : 'foreground-pro';
 }
@@ -86,8 +120,8 @@ export const MODEL_ROLE_SOURCE_LABELS: Readonly<Record<ModelRoleSource, string>>
   'flash-tier': '使用所选 Flash 模型',
   'channel-recommended-flash': '使用渠道推荐的 Flash 模型',
   'follows-foreground-pro': '跟随前台 Pro',
-  'flash-unavailable-follows-foreground-pro': '已选的 Flash 模型暂时不可用，现在跟随前台 Pro',
-  'flash-not-served-follows-foreground-pro': '这个渠道暂时还不能使用已选的 Flash 模型，现在跟随前台 Pro',
+  'flash-unavailable-follows-foreground-pro': '已选的 Flash 模型暂时不可用，这些任务不会发送，也没有改用其他模型',
+  'flash-not-served-follows-foreground-pro': '这个渠道暂时还不能使用已选的 Flash 模型，这些任务不会发送，也没有改用其他模型',
 };
 
 export type ModelRoleStatus = 'available' | 'setup-required' | 'needs-attention' | 'unavailable';
@@ -108,6 +142,13 @@ export interface ModelRoleResolutionProjection {
   statusLabel: ModelRoleStatusLabel;
   /** Why the role needs attention although its key is ready — the stored model cannot be sent (#1582); `null` otherwise. */
   statusDetail: string | null;
+}
+
+/** Why a role whose model was chosen cannot send now, and what brings it back (#1887); `null` when it can send, or when nothing is chosen. */
+export function lostRoleChoiceReason(role: ModelRoleResolutionProjection | undefined): string | null {
+  if (role === undefined || role.binding === null || role.status === 'available') return null;
+  const why = role.statusDetail ?? (role.status === 'setup-required' ? '它的渠道没有可用的密钥。' : role.status === 'needs-attention' ? '它的渠道需要处理。' : '本机安全存储暂时不可用。');
+  return `已选的模型「${role.binding.modelLabel}」现在不能使用：${why.split('。')[0]}。没有发送，也没有改用其他模型；请在「设置 › 模型服务」里处理这个渠道，或重新选择模型。`;
 }
 
 /** Choose the Pro or the Flash model (Issue #1620), with its own 思考强度. */

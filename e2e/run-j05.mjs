@@ -1,3 +1,5 @@
+import { inspectCommission, openLocalSheet, previewLocal, startLocal } from './short-scenes.mjs';
+import { IMPORT_LANDING } from './short-navigation.mjs';
 import { LOCAL_CHECK_CARDS_CARRY_NO_FEEDBACK } from './finding-feedback.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { draftClick, draftKey, draftGeometry, draftSelect, draftWheelToAnchor, markDraftKept, draftReviewRunIds, draftReviewRunsUnchanged } from './mark-drafts.mjs';
@@ -224,7 +226,7 @@ async function click(renderer, label, name) {
 }
 // Settings > Help remains compatible with the one-step Settings Local switch (#1376 / #1382).
 async function markTechnicalMode(renderer, visible, name) {
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), `${name}-settings`);
+  await sidebarNavigate(renderer, SIDEBAR.settings, `${name}-settings`);
   await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, `${name}-settings-ready`);
   await click(renderer, '帮助', `${name}-help`);
   await waitFor(renderer, `document.querySelector('.help-developer-mode input')?.disabled===false`, `${name}-toggle-ready`);
@@ -356,9 +358,8 @@ async function importAndOpen(renderer, title) {
   await click(renderer, '查看导入详情', 'import-review');
   await waitFor(renderer, `document.querySelector('[data-screen="review"]')`, 'import-review-ready');
   await click(renderer, '新建图书并导入稿件', 'import-commit');
-  await waitFor(renderer, `document.querySelector('[data-screen="imported"]')`, 'import-committed', 180_000);
+  await waitFor(renderer, IMPORT_LANDING, 'import-committed', 180_000);
   await waitFor(renderer, `document.documentElement.dataset.ai7ImportCompletionAcknowledged === 'true'`, 'import-acknowledged', 180_000);
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'import-open');
   await waitFor(renderer, `document.querySelector('[data-screen="editor"]') && document.querySelector('[data-testid="manuscript-editor"] > [data-block-id]')`, 'import-editor');
   // J-14 dark pass (#935): 深色 through 设置 › 外观, this screen checked, then 跟随系统 again; back through the sidebar.
   await runJ14DarkPass({ renderer, journey: 'J-05', at, representative: '#screen[data-screen="editor"] .editor-window', returnTo: SIDEBAR.section('manuscript') });
@@ -557,7 +558,7 @@ async function main() {
     await renderer.evaluate(`window.ai7.selectFastRoleModel({route:'deepseek-open-platform',modelId:'deepseek-flash'})`);
     // Reuse J-12's product-authored catalogue choice; the placeholder credential remains the existing cleanup owner's.
     await markTechnicalMode(renderer, true, 'dispatch-catalogue');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), 'dispatch-catalogue-settings');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'dispatch-catalogue-settings');
     await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'dispatch-catalogue-settings-ready');
     await waitFor(renderer, `document.querySelector('[data-custom-model-id]')`, 'dispatch-catalogue-field');
     await fill(renderer, '[data-custom-model-id]', 'j05-dispatch-alternative', 'dispatch-catalogue-alternative');
@@ -565,7 +566,7 @@ async function main() {
     await waitFor(renderer, `window.ai7.getModelServiceSettings().then(settings=>settings.roles.find(role=>role.roleId==='main-editorial')?.binding?.modelId==='j05-dispatch-alternative')`, 'dispatch-catalogue-ready');
     // #1379 explicitly exercises the ordinary card branch.
     await markTechnicalMode(renderer, false, 'mark-ordinary');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'mark-ordinary-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'mark-ordinary-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'mark-ordinary-library-ready');
     await importAndOpen(renderer, EXCERPT.title);
     await assertRenderer(renderer, PAGE_HELPERS, 'page-helpers');
@@ -582,7 +583,7 @@ async function main() {
       const routes=await window.ai7.inspectFastInteractionRoutes({bookId:book.bookId});
       return JSON.stringify(routes).includes('当前运行范围未允许');
     })`), 'selected-fast-ci-text-task-refused');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('review')), 'dispatch-chooser-entry');
+    await sidebarNavigate(renderer, SIDEBAR.section('review'), 'dispatch-chooser-entry');
     await waitFor(renderer, `document.querySelector('[data-review-action="new-review"]')?.disabled===false`, 'dispatch-chooser-entry-ready');
     await renderer.evaluate(`window.ai7.getModelServiceSettings().then(settings=>{window.__j05RolesBefore=JSON.stringify(settings.roles)})`);
     try {
@@ -602,7 +603,7 @@ async function main() {
         await assertRenderer(renderer, `(() => { document.querySelector('dialog.review-sheet [data-review-action="close-sheet"]').click();return true; })()`, 'dispatch-chooser-close-sheet');
       }
     } finally { await renderer.send('Emulation.clearDeviceMetricsOverride'); }
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'dispatch-chooser-back-to-text');
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'dispatch-chooser-back-to-text');
     await waitFor(renderer, `document.querySelector('[data-testid="manuscript-editor"] > [data-block-id]')`, 'dispatch-chooser-back-ready');
     await renderer.evaluate(`window.ai7.removeModelServiceCredential()`);
     fastCredentialSaved = false;
@@ -876,7 +877,7 @@ async function main() {
     await openMarkCard(renderer, 'change-suggestion', first, 'applied-card-again');
     // Preserve the developer disclosure checks without assuming the whole Journey runs in that mode.
     await markTechnicalMode(renderer, true, 'mark-developer-roundtrip');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'mark-developer-manuscript');
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'mark-developer-manuscript');
     await waitFor(renderer, `document.querySelector('[data-testid="manuscript-editor"]')`, 'mark-developer-editor');
     await openMarkCard(renderer, 'change-suggestion', first, 'mark-developer-card');
     await assertRenderer(renderer, `(() => { const card=window.__j05.card(); card.querySelector('.editorial-mark-more').open=true; const receipt=card.querySelector('[data-mark-receipt]'); const collection=document.querySelector('[data-technical-collection]'); return receipt!==null && (collection ? collection.open===false && receipt.hidden : receipt.open===false); })()`, 'mark-developer-more');
@@ -888,7 +889,7 @@ async function main() {
     await press(renderer, 'Escape');
 
     await markTechnicalMode(renderer, false, 'mark-ordinary-roundtrip');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'mark-ordinary-manuscript');
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'mark-ordinary-manuscript');
     await waitFor(renderer, `document.querySelector('[data-testid="manuscript-editor"]')`, 'mark-ordinary-editor');
 
     at('apply-accept-and-apply');
@@ -1355,15 +1356,15 @@ async function main() {
       return window.__j05.place(window.__j05AdvisoryBlock,0,0) && ${DIRECT_EDIT} && document.execCommand('insertText',false,'苹裹。');
     })()`, 'local-advisory-edit');
     await settled(renderer, 'local-advisory-edit-saved');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('review')), 'local-advisory-review');
+    await sidebarNavigate(renderer, SIDEBAR.section('review'), 'local-advisory-review');
     await waitFor(renderer, `document.querySelector('[data-review-action="new-local-check"]')?.disabled===false`, 'local-advisory-review-ready');
-    await assertRenderer(renderer, `(() => { document.querySelector('[data-review-action="new-local-check"]').click(); return true; })()`, 'local-advisory-open');
+    await openLocalSheet(renderer);
     await waitFor(renderer, `document.querySelector('dialog.review-sheet[open] [data-review-action="start"]')?.disabled===false`, 'local-advisory-ready');
     await assertRenderer(renderer, `(() => {
       const tables = [...document.querySelectorAll('dialog.review-sheet input[data-local-table]')];
       return tables.length === 4 && tables.every(input => input.checked) && tables.some(input => input.parentElement.textContent.includes('现代汉语常用词表'));
     })()`, 'local-enabled-library-tables-selected');
-    await triageClick(renderer,'dialog.review-sheet [data-review-action="start"]');
+    await startLocal(renderer, { repeat: true });
     await waitFor(renderer, `document.querySelector('[data-local-check="materialized"]') && document.querySelector('.review-workspace-card')?.dataset.reviewState==='settled' && document.querySelector('dialog.review-sheet')?.open===false`, 'local-advisory-complete');
     await assertRenderer(renderer, `(async () => {
       const run = (await window.ai7.inspectReviewWorkspace({reviewRunId:null})).run;
@@ -1390,27 +1391,30 @@ async function main() {
     await importAndOpen(renderer, '本地文字检查旅程');
     // importAndOpen's J-14 dark pass names its own locations; a failure from here on is the local sequence's.
     at('local-check-exact-sample1');
+    await inspectCommission(renderer);
     await assertRenderer(renderer, PAGE_HELPERS, 'local-page-helpers');
     await assertRenderer(renderer, `(() => { const block=document.querySelector('[data-testid="manuscript-editor"] > p[data-block-id] + p[data-block-id]'); if(!block)return false; window.__j05LocalBlock=block.dataset.blockId; return window.__j05.place(window.__j05LocalBlock,0,0) && ${DIRECT_EDIT} && document.execCommand('insertText',false,'本地检查…保留原文。'); })()`, 'local-tester-edit');
     await settled(renderer, 'local-edit-durable');
     await assertRenderer(renderer, `(() => { window.__j05LocalOriginal=window.__j05.text(window.__j05LocalBlock); return window.__j05LocalOriginal.startsWith('本地检查…保留原文。'); })()`, 'local-frozen-words-kept');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('review')), 'local-review-entry');
+    await sidebarNavigate(renderer, SIDEBAR.section('review'), 'local-review-entry');
     await waitFor(renderer, `document.querySelector('[data-review-action="new-local-check"]')?.disabled===false`, 'local-explicit-entry-ready');
-    await assertRenderer(renderer, `(() => { document.querySelector('[data-review-action="new-local-check"]').click(); return true; })()`, 'local-entry-click');
+    await openLocalSheet(renderer);
     await waitFor(renderer, `document.querySelector('dialog.review-sheet')?.open===true && document.querySelector('[data-local-check-options]')?.hidden===false`, 'local-options-open');
     try {
       for (const viewport of [{ width: 1280, height: 800 }, { width: 1008, height: 681 }]) {
         at(viewport.width === 1280 ? 'dispatch-review-wide' : 'dispatch-review-gate');
         await renderer.send('Emulation.setDeviceMetricsOverride', { ...viewport, deviceScaleFactor: 1, mobile: false });
         if (viewport.width === 1008) {
-          await assertRenderer(renderer, `(() => { document.querySelector('[data-review-action="new-local-check"]').click(); return true; })()`, 'dispatch-reopen-local');
+          await openLocalSheet(renderer);
           await waitFor(renderer, `document.querySelector('dialog.review-sheet')?.open===true`, 'dispatch-local-sheet');
         }
         await omitCommonWords();
         const before=await renderer.evaluate(`window.ai7.inspectReviewWorkspace({reviewRunId:null}).then(workspace=>workspace.runs.length)`);
-        await assertRenderer(renderer, `(() => { const sheet=document.querySelector('dialog.review-sheet'), start=sheet.querySelector('[data-review-action="start"]'), estimate=sheet.querySelector('[data-review-action="prepare"]'), chooser=sheet.querySelector('.dispatch-chooser'); if(!start||start.disabled||!estimate||estimate.disabled||!chooser)return false; const bounds=start.getBoundingClientRect(); if(bounds.left<0||bounds.right>innerWidth||bounds.top<0||bounds.bottom>innerHeight)return false; estimate.click();return true; })()`, 'dispatch-estimate-read-only');
+        await assertRenderer(renderer, `(() => { const sheet=document.querySelector('dialog.review-sheet'), start=sheet.querySelector('[data-review-action="start"]'), estimate=sheet.querySelector('[data-review-action="prepare"]'), chooser=sheet.querySelector('.dispatch-chooser'); if(!start||start.disabled||!estimate||estimate.disabled||!chooser)return false; const bounds=start.getBoundingClientRect(); return bounds.left>=0 && bounds.right<=innerWidth && bounds.top>=0 && bounds.bottom<=innerHeight; })()`, 'dispatch-estimate-read-only');
+        const options = { repeat: before > 0 };
+        await previewLocal(renderer, options);
         requireJourney(await renderer.evaluate(`window.ai7.inspectReviewWorkspace({reviewRunId:null}).then(workspace=>workspace.runs.length)`)===before, 'dispatch-estimate-no-run');
-        await assertRenderer(renderer, `(() => { const button=document.querySelector('dialog.review-sheet [data-review-action="start"]'); if(!button||button.disabled)return false;button.click();return true; })()`, 'dispatch-one-step-start');
+        await startLocal(renderer, options);
         await waitFor(renderer, `document.querySelector('[data-local-check="materialized"]') && document.querySelector('.review-workspace-card')?.dataset.reviewState==='settled' && document.querySelector('dialog.review-sheet')?.open===false`, 'dispatch-local-complete');
         requireJourney(await renderer.evaluate(`(async () => { const workspace=await window.ai7.inspectReviewWorkspace({reviewRunId:null}), run=workspace.run; window.__j05LocalRun=run.reviewRunId;window.__j05LocalDigest=run.localCheck.planDigest;const plan=await window.ai7.inspectTaskPlan({kind:'review-run',ref:run.reviewRunId});const finding=run.findings.find(item=>item.markId!==null);if(!finding)return false;const card=await window.ai7.getEditorialMarkCard({manuscriptId:run.manuscript.manuscriptId,branchId:run.manuscript.branchId,markId:finding.markId});return card.source.modelLabel==='AI7 本地检查'&&run.localCheck.options.numerals==='off'&&run.preinstalledProcedures.some(pin=>pin.procedure.procedureId==='ai7-procedure/local-text-check'&&pin.procedure.version===3)&&plan.service.provider==='不调用模型'; })()`), 'dispatch-local-pinned-plan');
       }
@@ -1469,9 +1473,9 @@ async function main() {
     requireJourney(await renderer.evaluate(`(async () => { const {manuscript}=await window.ai7.inspectReviewWorkspace({reviewRunId:window.__j05LocalRun}); const card=await window.ai7.getEditorialMarkCard({manuscriptId:manuscript.manuscriptId,branchId:manuscript.branchId,markId:window.__j05LocalMark}); return card.suggestion?.application!=null; })()`), 'local-batch-committed');
     // 撤销本批应用 is the batch's editor step (Issue #1654): it stands again after leaving the review page and coming back.
     at('review-batch-undo-after-leaving');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'batch-leave-review');
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'batch-leave-review');
     await waitFor(renderer, `document.querySelector('[data-screen="editor"]') !== null && document.querySelector('section.review-batch-applied') === null`, 'batch-left-review');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('review')), 'batch-back-to-review');
+    await sidebarNavigate(renderer, SIDEBAR.section('review'), 'batch-back-to-review');
     await waitFor(renderer, `document.querySelector('section.review-batch-applied[data-review-category="local-text-check"] [data-review-action="batch-undo"]')?.disabled === false`, 'batch-undo-stands-after-leaving', 30_000);
     try {
       for (const viewport of [{width:1280,height:800},{width:1008,height:681}]) {
@@ -1538,7 +1542,7 @@ async function main() {
     })()`, 'review-joined-reject-reachable');
     await pointerClick(renderer, waitFor, reject, 'review-joined-reject', { scroll: false });
     await waitFor(renderer, `document.querySelector(${JSON.stringify(joinedCard)})?.dataset.status === 'handled' && window.__j05.notice().includes('已拒绝这条修改建议；原文保留。')`, 'review-joined-rejection-succeeds');
-    await pointerClick(renderer, waitFor, '[data-nav-book-section="manuscript"]', 'review-join-back-to-manuscript', { scroll: false });
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'review-join-back-to-manuscript');
     await waitFor(renderer, `document.querySelector('[data-screen="editor"]') !== null`, 'review-join-manuscript-ready');
 
     // The large Run (#1592) leaves more than 400 open marks in one paragraph, more than one answer of the manuscript window
@@ -1558,18 +1562,29 @@ async function main() {
         // Each form reviews its own tester edit, and takes away what it leaves (below), so the Book is as it found it.
         // Each form edits its own short, unmarked paragraph: the edit and the Apply of its 「……」 together add about 1,100
         // characters, and a paragraph holds at most 2,048 (MAX_BLOCK_GRAPHEMES), so two forms in one paragraph cannot both apply.
-        await assertRenderer(renderer, `(() => {return (() => { const block=Array.from(document.querySelectorAll('[data-testid="manuscript-editor"] > p[data-block-id]')).find((node)=>node.dataset.blockId!==window.__j05TriageBlock && node.querySelector('.editorial-mark')===null && (node.textContent??'').length<600); if(!block)return false; window.__j05TriageBlock=block.dataset.blockId; return window.__j05.place(window.__j05TriageBlock,0,0); })() && ${DIRECT_EDIT} && document.execCommand('insertText',false,'逐条…检查…建议…保留…位置…往返…完成。'+'甲…'.repeat(400));})()`, 'review-triage-tester-edit');
+        // Keep a short paragraph immediately after it for the real caret click. The previous form's expanded
+        // tester edit can otherwise be that neighbour and exceed the height of the entire text pane.
+        await assertRenderer(renderer, `(() => {
+          const block = Array.from(document.querySelectorAll('[data-testid="manuscript-editor"] > p[data-block-id]')).find(node => {
+            const next = node.nextElementSibling;
+            return node.dataset.blockId !== window.__j05TriageBlock && !node.querySelector('.editorial-mark') && node.textContent.length < 600 &&
+              next?.matches('p[data-block-id]') && !next.querySelector('.editorial-mark') && next.textContent.length < 180;
+          });
+          if (!block) return false;
+          window.__j05TriageBlock = block.dataset.blockId;
+          return window.__j05.place(window.__j05TriageBlock,0,0) && ${DIRECT_EDIT} &&
+            document.execCommand('insertText',false,'逐条…检查…建议…保留…位置…往返…完成。'+'甲…'.repeat(400));
+        })()`, 'review-triage-tester-edit');
         await settled(renderer, 'review-triage-edit-saved');
         await renderer.send('Emulation.setDeviceMetricsOverride',{...viewport,deviceScaleFactor:1,mobile:false});
-        await triageClick(renderer,'[data-nav-book-section="review"]');
+        await sidebarNavigate(renderer, SIDEBAR.section('review'), 'open-review');
         await waitFor(renderer, `document.querySelector('[data-review-action="new-local-check"]')?.disabled===false`, 'review-triage-ready');
         // The Run on screen before this start: the findings waited on below must be this start's, never the previous form's.
         const before=await renderer.evaluate(`document.querySelector('.review-workspace-card')?.dataset.reviewRunId??null`);
-        await triageClick(renderer,'.review-new-actions > details > summary');
-        await triageClick(renderer,'[data-review-action="new-local-check"]');
+        await openLocalSheet(renderer);
         await waitFor(renderer, `document.querySelector('dialog.review-sheet[open] [data-review-action="start"]')?.disabled===false`, 'review-triage-start-ready');
         await omitCommonWords();
-        await triageClick(renderer,'dialog.review-sheet [data-review-action="start"]');
+        await startLocal(renderer, { repeat: before !== null });
         try {
           await waitFor(renderer, `(() => { const card=document.querySelector('.review-workspace-card'); return card?.dataset.reviewRunId!==undefined && card.dataset.reviewRunId!==${JSON.stringify(before)} && card.dataset.reviewState==='settled' && document.querySelectorAll('article.review-finding[data-status="pending"]').length>=3; })()`, 'review-triage-findings');
         } catch (error) {
@@ -1629,7 +1644,24 @@ async function main() {
         // The large Run reads (#1592): its first page is on screen, no refused read is standing, and a second page is offered.
         await waitFor(renderer, `document.querySelector('.review-workspace-card')?.dataset.reviewRead===undefined && document.querySelector('.review-read-failed')===null && document.querySelector('[data-review-action="more-findings"]')?.disabled===false`, 'review-triage-second-page-offered');
         // 下一条待处理 is #1523's view.nextPending (Alt+↓ on Windows): the review page answers the same command.
-        await press(renderer,'ArrowDown',1);
+        // A pending annotation may come first. R there opens a note and A must never apply it.
+        // Step through the real filter order to the single-ellipsis suggestions on the tester's edited block.
+        const focusTesterEdit = async () => {
+          const walk = await renderer.evaluate(`(async () => {
+            const { run } = await window.ai7.inspectReviewWorkspace({reviewRunId:${JSON.stringify(runId)}, findingsAfterOrdinal:null, categoryId:null, severity:null, status:'pending', chapterBlockId:null});
+            const suggestions = new Set(run.findings.filter(f => f.blockId === window.__j05TriageBlock && f.output === 'change-suggestion' &&
+              f.quote === '…' && f.replacement === '……').map(f => f.findingId));
+            const pending = Array.from(document.querySelectorAll('article.review-finding[data-status="pending"]')).filter(card => card.getClientRects().length);
+            const first = pending.findIndex(card => suggestions.has(card.dataset.findingId));
+            return first < 0 ? [] : pending.slice(0, first + 1).map(card => card.dataset.findingId);
+          })()`);
+          requireJourney(walk.length > 0, 'review-keyboard-suggestions');
+          for (const id of walk) {
+            await press(renderer,'ArrowDown',1);
+            await waitFor(renderer, `(${ACTIVE_CARD})?.dataset.findingId===${JSON.stringify(id)} && (${ACTIVE_CARD})?.dataset.status==='pending'`, 'review-keyboard-next-in-order');
+          }
+        };
+        await focusTesterEdit();
         const decided=[];
         let outside=0;
         // R, A, R, then R until a decision has moved focus to a card that was not wholly in the window before it, at least once.
@@ -1673,7 +1705,7 @@ async function main() {
         const onePage=await renderer.evaluate(`document.querySelectorAll('article.review-finding').length`);
         await triageClick(renderer,'[data-review-action="more-findings"]');
         await waitFor(renderer, `document.querySelectorAll('article.review-finding').length>${onePage} && document.querySelector('.review-read-failed')===null`, 'review-return-second-page-read');
-        await press(renderer,'ArrowDown',1);
+        await focusTesterEdit();
         await waitFor(renderer, `document.activeElement?.matches('article.review-finding[data-status="pending"]')===true`, 'review-return-next-pending-focused');
         const kept=await renderer.evaluate(`document.activeElement.dataset.findingId`);
         const PLACE = `(() => { const groups={}; for (const group of document.querySelectorAll('section.review-group[data-review-category]')) groups[group.dataset.reviewCategory]=group.querySelector('details.review-category-fold')?.open===true; return {groups, history:document.querySelector('.review-history-fold')?.open===true, findings:document.querySelectorAll('article.review-finding').length, more:document.querySelector('[data-review-action="more-findings"]')?.textContent??null, scroll:document.scrollingElement.scrollTop, maxScroll:document.scrollingElement.scrollHeight-innerHeight, card:document.activeElement?.closest('article.review-finding')?.getBoundingClientRect().top??null, layout:(() => { const kept=document.querySelector('article.review-finding[data-finding-id="'+(document.activeElement?.closest('article.review-finding')?.dataset.findingId??'')+'"]'); const stop=document.querySelector('.review-workspace-card'); if(!kept||!stop)return null; const name=(node)=>node.tagName.toLowerCase()+(node.className?'.'+String(node.className).trim().split(/ +/).join('.'):'')+Object.keys(node.dataset).slice(0,2).map((key)=>'['+key+']').join(''); const rows=[]; for (let node=kept; node&&node!==stop; node=node.parentElement) for (let before=node.previousElementSibling; before; before=before.previousElementSibling) { const r=before.getBoundingClientRect(); rows.push([name(before), Math.round(r.top+scrollY), Math.round(r.height)]); } return {kept:Math.round(kept.getBoundingClientRect().top), card:Math.round(stop.getBoundingClientRect().top+scrollY), above:rows}; })()}; })()`;
@@ -1698,7 +1730,7 @@ async function main() {
         await commentsMarksPaging(renderer, requireJourney, waitFor, at, viewport.width===1280);
         // The Book as the stage found it: this Run's remaining 「…」 suggestions are accepted together with the product's own
         // 批量采纳机械修正, so no pending suggestion of this stage is left for the stages after it.
-        await triageClick(renderer,'[data-nav-book-section="review"]');
+        await sidebarNavigate(renderer, SIDEBAR.section('review'), 'open-review');
         await waitFor(renderer, `document.querySelector('.review-workspace-card')?.dataset.reviewRunId===${JSON.stringify(runId)} && document.querySelector('section[data-review-category="local-text-check"] [data-review-action="batch-prepare"]')?.disabled===false`, 'review-triage-cleanup-ready');
         await triageClick(renderer,'section[data-review-category="local-text-check"] [data-review-action="batch-prepare"]');
         await waitFor(renderer, `document.querySelector('[data-review-action="batch-confirm"]')?.disabled===false`, 'review-triage-cleanup-confirm-ready');
@@ -1725,7 +1757,7 @@ async function main() {
         } catch {
           requireJourney(false, 'review-triage-cleanup-none-pending', await renderer.evaluate(leftover));
         }
-        await triageClick(renderer,'[data-nav-book-section="manuscript"]');
+        await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'open-manuscript');
         await waitFor(renderer, `document.querySelector('[data-screen="editor"]')!==null`, 'review-triage-cleanup-back-on-text');
         // Home again: the stages after this block read the Book's first page.
         await railJump(renderer, waitFor, requireJourney, 0, 'review-triage-home-jump');

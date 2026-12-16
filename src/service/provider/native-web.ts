@@ -15,6 +15,9 @@ import { nativeRequests, nativeWebOf, type NativeReadTool, type NativeWebAbility
  * source, or decides whether a task may use the web.
  */
 
+/** How AI7's own words mark a step sent for the web alone, and one asked again after its tool failed. */
+export const NATIVE_WEB_MARKS = { search: '【联网查找步骤】', read: '【网页阅读步骤】', retry: '【联网工具重试】' } as const;
+
 /** The native tools of one request, as the task's frozen choice holds them. */
 export interface NativeWebRequest {
   readonly search: NativeWebTool | null;

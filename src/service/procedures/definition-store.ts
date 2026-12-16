@@ -2,7 +2,7 @@ import { appendOnly } from '../append-only.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ProcedureDefinitionDocument, ProcedureDefinitionPin } from '../../shared/protocol/procedures.js';
 import { canonicalJson, canonicalRecord, parseCanonicalJson, requireAnalysis, sha256Hex } from '../analysis/canonical.js';
-import { allPreinstalledProcedureDefinitions } from './preinstalled.js';
+import { addedPreinstalledProcedureDefinitions, allPreinstalledProcedureDefinitions } from './preinstalled.js';
 
 export const PROCEDURE_DEFINITION_SCHEMA_SQL = {
   procedure_definitions: `CREATE TABLE procedure_definitions (
@@ -64,9 +64,22 @@ export function seedPreinstalledProcedures(db: DatabaseSync): void {
   insertProcedureVersions(db, allPreinstalledProcedureDefinitions());
 }
 
+/** An existing store receives the versions the product added since, once and in one transaction; nothing it holds is changed. */
+export function installAddedPreinstalledProcedures(db: DatabaseSync): void {
+  const held = db.prepare('SELECT 1 FROM procedure_definition_versions WHERE version_id = ?');
+  const missing = addedPreinstalledProcedureDefinitions().filter((document) => held.get(`${document.id}@${document.version}`) === undefined);
+  if (missing.length === 0) return;
+  db.exec('BEGIN IMMEDIATE');
+  try { insertProcedureVersions(db, missing); db.exec('COMMIT'); }
+  catch (error) { if (db.isTransaction) db.exec('ROLLBACK'); throw error; }
+}
+
 /** Check the finite product catalogue by key. Historical content is immutable and validated when written/read. */
 export function validateProcedureDefinitions(db: DatabaseSync, allowPreCrossChapter = false): void {
+  const added = new Set(addedPreinstalledProcedureDefinitions().map((document) => document.id));
   for (const document of allPreinstalledProcedureDefinitions()) {
+    // A store or package written before the product added it is complete without it; opening the store installs it.
+    if (added.has(document.id)) continue;
     if (allowPreCrossChapter && ((document.id === 'ai7-procedure/review-style-and-format' && document.version === 3) ||
       (document.id === 'ai7-procedure/review-plot-consistency' && document.version === 2))) continue;
     requireAnalysis(db.prepare('SELECT 1 FROM procedure_definition_versions WHERE version_id = ?').get(`${document.id}@${document.version}`) !== undefined,

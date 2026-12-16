@@ -13,7 +13,8 @@ import { parseFactualClaimVerification } from './factual-claim-contract.js';
 import { withProviderResponseSalvage } from '../provider/response-normalization.js';
 import type { FactualRecheckCandidate, FactualRecheckRun } from './factual-recheck.js';
 import { learningTidying, runStructuredFlashTask } from '../fast-role/flash-task-contract.js';
-import { isSyntheticLearningRecording } from '../fast-role/recording-inputs.js';
+import { isSyntheticLearningRecording, isSyntheticSynthesisRecording } from '../fast-role/recording-inputs.js';
+import { recordingEntryAdmitted, recordingLearningAdmitted } from '../recording-entries.js';
 import { CURATION_CONTRACT, type CurationRun } from '../learning/curation.js';
 import { flashPrompt, proPrompt, synthesize } from '../learning/synthesis.js';
 import { learningCurationRule } from './live-kind-admission.js';
@@ -29,7 +30,7 @@ import { admitTicketHost } from '../../shared/network-denial.js';
 import { PUBLIC_SAMPLEBOOK_SOURCE_DIGESTS } from '../../shared/public-samplebooks.js';
 import { randomUUID } from 'node:crypto';
 import { backgroundAnalysisShare, backgroundShareFullReason } from '../background-analysis-enrollments.js';
-import { BASELINE_ANALYSIS_KIND, LEARNING_INFLUENCE_STOP_SUMMARY, MODEL_SERVICE_SETUP_REQUIRED_REASON } from '../../shared/protocol.js';
+import { BASELINE_ANALYSIS_KIND, isReviewCategoryKindId, LEARNING_INFLUENCE_STOP_SUMMARY, MODEL_SERVICE_SETUP_REQUIRED_REASON } from '../../shared/protocol.js';
 import { liveKindAdmission, liveKindContractCategories, liveKindRule, kindLocalTools, type LiveKindRule } from './live-kind-admission.js';
 import { RetrievalIndex } from '../retrieval/index.js';
 import { prepareRetrievalResult, markRetrievalResult } from '../retrieval/result-validator.js';
@@ -48,6 +49,7 @@ import {
   type OrdinaryProductionRuntime,
   type ConfiguredProviderBinding,
 } from '../launch-policy.js';
+import { unsentKindReason } from '../launch-role-dispatch.js';
 import { CredentialBroker, CredentialBrokerError, type CredentialSlotBinding, type SecretResolver } from '../provider/credential-broker.js';
 import { classifyModelFailure, evaluateRunBudgetCeiling, totalTokens, type ClassifiedModelFailure, type DshFailureCodes, type RunBudgetCeiling, type UsageFacts } from '../provider/classification.js';
 import { DeepSeekOpenAiCompatibleAdapter, type DeepSeekAdapterDependencies, modelRequestNotSent, OPENCODE_GO_ROUTE_PROFILE, PROVIDER_ROUTE_PROFILES, type ProviderRouteProfile } from '../provider/deepseek-adapter.js';
@@ -79,6 +81,8 @@ import { assuranceContractMoved, CARRIED_STAGES, OUTCOME_UNKNOWN_NO_RESUME, RUN_
 import type { BaselineUnitResult } from './contract.js';
 import type { ManifestBlockInput } from './coverage-manifest.js';
 import { ExecutionAdmissionError } from './execution-error.js';
+import { RequestReservations, requestTokenBound } from './request-reservations.js';
+import { DynamicStage } from '../provider/dynamic-stage.js';
 import { OUTCOME_UNKNOWN_NOT_RESENT, carriedOutcomeUnknownReason } from './outcome-unknown.js';
 import { applyAssuranceSample, type AnalysisKindDefinition, type AnalysisReductionResult } from './kind-definition.js';
 import { ASSURANCE_SAMPLING_REMOVED, SAFE_RETRY_WITHHELD, adaptationMode, assuranceSamplingKept } from './plan-edits.js';
@@ -193,6 +197,11 @@ export function holdsGovernorSlot(state: string): boolean { return state !== 'aw
 export const EXECUTION_WAITING_CAPACITY = 64;
 export { remapReusedResult } from './reused-result.js';
 
+export interface ConnectionRefusal { readonly code: string; readonly message: string }
+/** The secret behind a frozen connection is gone although the connection still reads as ready. */
+const FROZEN_SECRET_MISSING: ConnectionRefusal = { code: 'MODEL_CONNECTION_CREDENTIAL_MISSING',
+  message: '这项任务固定的模型服务没有可用的密钥，也没有改用其他模型。请在 设置 › 模型服务 重新保存密钥后再继续，或另选模型重新开始。' };
+
 export interface ExecutionOwnerDependencies {
   readonly requestGovernor: ModelRequestGovernor;
   /** The Run's disposable retrieval index over exactly its pinned sources (#893); a manuscript-only index when absent. */
@@ -220,6 +229,12 @@ export interface ExecutionOwnerDependencies {
   readonly currentLaunchPolicy?: () => LaunchPolicyProjection;
   /** Re-resolve the verified policy for an authorized production Run's frozen connection, independently of settings. */
   readonly productionPolicyFor?: (binding: ConfiguredProviderBinding) => LaunchPolicyProjection;
+  /**
+   * Whether a Run's frozen model connection may still be sent to (#1887), read before a start, before a continuation and before every
+   * request. A non-`null` answer names why not: nothing more is sent, what the Run read is kept, and no other connection is taken.
+   * Ordinary production alone has connections; the service wires it whenever `production` is present.
+   */
+  readonly connectionGuard?: ((frozen: ConfiguredProviderBinding) => ConnectionRefusal | null) | null;
   /** J-10's unit hold (Issue #422); absent in every other launch, where a unit settles as soon as its turn returns. */
   readonly unitHold?: UnitHold | null;
   /**
@@ -431,6 +446,12 @@ const LIVE_INTERRUPTIONS = {
     summary: LEARNING_INFLUENCE_STOP_SUMMARY,
     safeNextAction: '重新执行（不含该影响），或取消任务；这次运行不能续行、重试，也不会改用别的偏好版本。',
   },
+  // The frozen model connection was removed, marked 需处理 or no longer serves the frozen recipient (#1887). Its own sentence replaces these.
+  'model-connection-unavailable': {
+    detail: '这项任务固定的模型服务连接现在不能使用；没有再发送任何内容，已完成的单元保留。',
+    summary: '模型服务连接不能使用，任务已中断；已完成的单元保留。',
+    safeNextAction: '在 设置 › 模型服务 处理这个连接或另选模型，再重新开始没有读完的部分；这次运行不会改用其他连接。',
+  },
   'material-reference-changed': {
     detail: '参考资料在任务运行中已不可用，任务已中断；已完成的单元保留。',
     summary: '参考资料在任务运行中已不可用，任务已中断；已完成的单元保留。',
@@ -565,7 +586,7 @@ export class BaselineAnalysisExecutionOwner {
   startLearningCuration(store: Pick<EditorialStore, 'pendingLearningControl' | 'nextLearningCuration' | 'learningCurationCurrent' | 'publishLearningCuration'>): void {
     if (this.#disposed || this.#curation !== null || !this.#idleConfirmed || !this.#placeForOrigin('background-analysis-enrollment')) return;
     const live = this.#live();
-    if (live === null || !isOrdinaryProductionRuntime(live) && (live.launch.recordingProvider === undefined || live.launch.validation?.case !== 'learning-curation')) return;
+    if (live === null || !isOrdinaryProductionRuntime(live) && !recordingLearningAdmitted(live.launch, this.#policy())) return;
     const active = { abort: new AbortController(), done: Promise.resolve() };
     this.#curation = active;
     active.done = this.#executeCuration(store, active.abort.signal).finally(() => { this.#curation = null; this.#drain(); this.#changed(); });
@@ -577,7 +598,7 @@ export class BaselineAnalysisExecutionOwner {
     if (live === null) return;
     const production = isOrdinaryProductionRuntime(live);
     const validation = production ? null : live.launch.validation;
-    if (!production && (live.launch.recordingProvider === undefined || validation?.case !== 'learning-curation')) return;
+    if (!production && !recordingLearningAdmitted(live.launch, this.#policy())) return;
     const ledger = this.#deps.ledger;
     let run: CurationRun | null = null, harness: PrimaryAgentHarnessHandle | null = null;
     let adapter: DeepSeekOpenAiCompatibleAdapter | null = null, producer: ModelRequestProducer | null = null;
@@ -593,7 +614,8 @@ export class BaselineAnalysisExecutionOwner {
       run = store.nextLearningCuration(control.entryId);
       if (run === null) return;
       const frozen = run;
-      if (!production && (frozen.bundle.schema === 'ai7.learning-synthesis/2' || !isSyntheticLearningRecording(frozen.bundle))) throw new ExecutionAdmissionError('RECORDING_SOURCE_NOT_ADMITTED', '录制任务只接受固定公开测试材料。');
+      if (!production && !(frozen.bundle.schema === 'ai7.learning-synthesis/2' ? validation?.case === 'automatic-learning' && isSyntheticSynthesisRecording(frozen.bundle.emittedText)
+        : validation?.case === 'learning-curation' && isSyntheticLearningRecording(frozen.bundle))) throw new ExecutionAdmissionError('RECORDING_SOURCE_NOT_ADMITTED', '录制任务只接受固定公开测试材料。');
       const cache = production ? null : new ProviderResultCache(live.launch.providerCacheRoot);
       if (cache !== null) await cache.open();
       const flash = frozen.envelope.tidying;
@@ -613,10 +635,12 @@ export class BaselineAnalysisExecutionOwner {
         const promptContractDigest = tidying ? flash.contractDigest : frozen.envelope.contractDigest;
         const current = (): boolean => {
           const policy = this.#policy();
-          if (frozen.envelope.schema === 'ai7.learning-execution/2' && (policy.operationalScope !== 'ordinary-production' ||
+          if (!production && !recordingEntryAdmitted(live.launch, policy, stage, binding)) return false;
+          if (frozen.envelope.schema === 'ai7.learning-execution/2' && (production && policy.operationalScope !== 'ordinary-production' ||
             policy.providerProcessing.version !== frozen.envelope.grant.policy.providerProcessingVersion ||
             canonicalJson(policy.selectedPolicyIdentity ?? null) !== canonicalJson(frozen.envelope.grant.policy))) return false;
           return !signal.aborted && !this.#disposed && this.#backgroundIdle && store.learningCurationCurrent(frozen) &&
+            (!production || this.#deps.connectionGuard?.(binding) == null) &&
             learningCurationRule(policy, binding, stage) !== null;
         };
         const requireCurrent = (): void => { if (!current()) throw new ExecutionAdmissionError('CURATION_STALE', '学习来源或启用范围已经变化。'); };
@@ -772,6 +796,7 @@ export class BaselineAnalysisExecutionOwner {
       const binding = frozen.binding;
       const bound = ledger.bindFactualRecheck(frozen);
       const current = (): boolean => !signal.aborted && !this.#disposed && store.factualRecheckCurrent(frozen) &&
+        (!production || this.#deps.connectionGuard?.(binding) == null) &&
         liveKindRule(this.#policy(), 'factual-recheck', [], 'background')?.factualRecheck !== undefined;
       const requireCurrent = (): void => { if (!current()) throw new ExecutionAdmissionError('FACTUAL_RECHECK_STALE', '复核登记、决定或来源已经变化。'); };
       const rule = liveKindRule(this.#policy(), 'factual-recheck', [], 'background');
@@ -1041,7 +1066,7 @@ export class BaselineAnalysisExecutionOwner {
     if (rule === null || rule.modelRole !== 'Main Editorial Role' || rule.route !== binding.route || rule.model !== binding.model ||
         rule.credentialSlot !== binding.credentialSlot || rule.endpoint !== productionRouteProfile(binding.route).endpoint ||
         production && definition.kind !== BASELINE_ANALYSIS_KIND && liveKindAdmission(policy, definition, facts.productionBinding!) === null) {
-      throw new ExecutionAdmissionError('EXECUTION_KIND_NOT_ADMITTED', '当前策略未唯一准许本任务固定连接的实际执行规则。');
+      throw new ExecutionAdmissionError('EXECUTION_KIND_NOT_ADMITTED', (production ? unsentKindReason(definition.kind) : null) ?? '当前策略未唯一准许本任务固定连接的实际执行规则。');
     }
     const receipt = ledger.requestAdmissionOf(facts.runRecordId);
     if (receipt !== null && receipt.pins.policyRuleId !== rule.ruleId) {
@@ -1245,6 +1270,24 @@ export class BaselineAnalysisExecutionOwner {
     throw new ExecutionAdmissionError(refusal.code, refusal.message);
   }
 
+  /** The exact connection an ordinary Run froze, and why it may not be sent to now; `null` when it may, or when the launch has none. */
+  #connectionRefusal(facts: ExecutionPlanFacts): ConnectionRefusal | null {
+    return facts.productionBinding === null ? null : this.#deps.connectionGuard?.({ ...facts.productionBinding, credentialReference: facts.credentialReference }) ?? null;
+  }
+
+  /**
+   * The connection guard at admission (#1887). A start is blocked before dispatch with the reason. A stopped Run keeps its state and
+   * everything it read, so it goes on under the same connection once that is usable again. A Review Run's member is the exception: a
+   * refused hand-off ends that category, so its execution ends it instead, forming what it read into the partial revision.
+   */
+  #requireConnection(facts: ExecutionPlanFacts, ledger: BaselineAnalysisStore): void {
+    const refusal = this.#connectionRefusal(facts);
+    if (refusal === null) return;
+    if (ledger.currentRunState(facts.runRecordId) === 'authorized')
+      ledger.recordRunState(facts.runRecordId, 'blocked-before-dispatch', { detail: refusal.message, reasons: [refusal.message], cause: refusal.code });
+    throw new ExecutionAdmissionError(refusal.code, refusal.message);
+  }
+
   /**
    * What admitting a just-authorized start checks, whatever the governor's places (Issue #49 review): this launch has a
    * route and froze the ledger under the same launch, the plan still reads under this launch's route, its Book may be
@@ -1331,7 +1374,8 @@ export class BaselineAnalysisExecutionOwner {
       // The editor's configured connection (Issue #811); none configured reads as missing, which is 需设置.
       const configured = binding === undefined ? this.#deps.ledger.launch.live : binding;
       const allowed = allowedProductionBindingOf(configured);
-      return configured === null || allowed === null ? 'missing' : this.#broker.checkPlanReadiness(allowed.credentialSlot, configured.credentialReference);
+      // A lost connection is not ready either, so a Run waiting for it goes on waiting.
+      return configured === null || allowed === null || this.#deps.connectionGuard?.(configured) != null ? 'missing' : this.#broker.checkPlanReadiness(allowed.credentialSlot, configured.credentialReference);
     }
     const configured = developerLiveBindingFor(live.launch);
     return this.#broker.checkPlanReadiness(configured.credentialSlot, configured.credentialReference);
@@ -1392,6 +1436,7 @@ export class BaselineAnalysisExecutionOwner {
     // before its first request instead, so a reference withdrawn meanwhile ends it 任务已中断 with its kept units formed into
     // the partial revision, never one that drops them (Issue #759).
     if (options.cancel !== true && !resuming) this.#requireMaterials(runRecordId, ledger);
+    if (options.cancel !== true && !(resuming && (isReviewCategoryKindId(ledger.definition.kind) || ledger.definition.kind === FACTUAL_REVIEW_KIND))) this.#requireConnection(facts, ledger);
     // 结果待确认 (Issue #51, S16c; ADR 0034, CONT-011, CONT-016): a Run stopped there never goes on — only its cancellation runs.
     // Only Runs recorded before #1080 carry that stop; a Run now completes with its unknown units as gaps.
     if (resuming && options.cancel !== true && ledger.outcomeUnknownOf(runRecordId) !== null) {
@@ -1963,6 +2008,13 @@ export class BaselineAnalysisExecutionOwner {
     // Usage accumulated so far, in the shape the ceiling evaluator reads. Every attempt counts, so the
     // ceiling sees exactly what the Run has spent at the instant the gate asks, before each dispatch.
     const accumulated: UsageFacts[] = [];
+    // A bounded dynamic stage's kind holds each request's upper bound before it is sent (ADR 0113 §3). Its requests carry an output
+    // cap for it, and a finite ceiling already runs one request at a time, so one open bound is all there can be.
+    const reservations = definition.dynamicStage === undefined || live === null || runBudgetCeiling.kind === 'unset' ? null : new RequestReservations();
+    const outputCap = reservations === null ? null : Math.min(definition.dynamicStage!.maxOutputTokens, routeProfile.maxOutputTokens ?? Infinity);
+    const settleReservation = (turn: HarnessTurnOutcome, used: UsageFacts | null): void => {
+      if (turn.terminal === 'ambiguous' || turn.terminal === 'completed' && used === null) reservations?.keepUnknown(); else reservations?.settle();
+    };
     if (definition.structuredOnly === true && definition.priorBudgetUsage !== undefined) accumulated.push(definition.priorBudgetUsage());
     const stageUsage: Record<RunReportRevisionUsageStageId, { requests: number; inputTokens: number; outputTokens: number }> = {
       units: { requests: 0, inputTokens: 0, outputTokens: 0 },
@@ -1983,15 +2035,24 @@ export class BaselineAnalysisExecutionOwner {
       terminalClassification = 'interrupted';
       return true;
     };
+    let connectionRefusal: ConnectionRefusal | null = null;
+    const connectionStopped = (found: ConnectionRefusal | null = connectionRefusal ?? this.#connectionRefusal(facts)): boolean => {
+      if (connectionRefusal !== null) return true;
+      if (found === null || active.cancelRequested || liveInterruption !== null) return false;
+      connectionRefusal = found;
+      liveInterruption = 'model-connection-unavailable';
+      terminalClassification = 'interrupted';
+      return true;
+    };
     const scopeChanged = (): boolean => {
-      if (materialChanged()) return true;
+      if (materialChanged() || connectionStopped()) return true;
       if (!active.cancelRequested && liveInterruption === null && this.#deps.influenceGuard?.(facts.runRecordId) != null) {
         liveInterruption = 'learning-influence-withdrawn'; terminalClassification = 'interrupted'; return true;
       }
       if (active.cancelRequested || liveInterruption !== null || this.#deps.seriesScopeGuard?.(facts.runRecordId) == null) return false;
       liveInterruption = 'series-retrieval-scope-changed'; terminalClassification = 'interrupted'; return true;
     };
-    const sourceStopped = (): boolean => liveInterruption === 'material-reference-changed' ||
+    const sourceStopped = (): boolean => liveInterruption === 'material-reference-changed' || liveInterruption === 'model-connection-unavailable' ||
       liveInterruption === 'learning-influence-withdrawn' || liveInterruption === 'series-retrieval-scope-changed';
     // A bound continuation can settle its retained evidence locally without starting model or search work.
     if (stored !== null) scopeChanged();
@@ -2096,15 +2157,27 @@ export class BaselineAnalysisExecutionOwner {
           pendingLoopUsage.push(last.usage); seenLoopResults.add(last);
         }
       };
+      const stageTokens = (stage: string): number => {
+        const used = stageUsage[stage as RunReportRevisionUsageStageId], web = webUsage.inputTokens + webUsage.outputTokens;
+        return stage === 'web-verification' ? web : used === undefined ? 0 : used.inputTokens + used.outputTokens - (stage === 'units' ? web : 0);
+      };
       const ceilingState = (stage = claimSession === undefined ? turnIdentity?.stage ?? 'units' : 'web-verification'): EgressCeilingState => {
         if (runBudgetCeiling.kind === 'unset') return 'unset';
+        if (reservations?.exhausted === true) return 'reached';
         capturePendingLoopUsage();
         const cap = procedure === null ? null : procedureStageBudget(procedure, stage, runBudgetCeiling.maxTotalTokens);
-        const used = stageUsage[stage as RunReportRevisionUsageStageId];
-        const webVerificationTokens = webUsage.inputTokens + webUsage.outputTokens;
-        const tokens = stage === 'web-verification' ? webVerificationTokens : used === undefined ? 0 : used.inputTokens + used.outputTokens - (stage === 'units' ? webVerificationTokens : 0);
-        if (cap !== null && tokens + totalTokens(pendingLoopUsage) >= cap) return 'reached';
-        return evaluateRunBudgetCeiling([...accumulated, ...pendingLoopUsage], runBudgetCeiling).state === 'reached' ? 'reached' : 'within';
+        if (cap !== null && stageTokens(stage) + totalTokens(pendingLoopUsage) >= cap) return 'reached';
+        return evaluateRunBudgetCeiling([...accumulated, ...pendingLoopUsage, ...(reservations === null ? [] : [{ inputTokens: reservations.unknown, outputTokens: 0 }])], runBudgetCeiling).state === 'reached' ? 'reached' : 'within';
+      };
+      /** Hold this request's upper bound inside the Run's ceiling and its stage's share, or leave the ceiling reached. */
+      const reserveRequest = (payload: AssembledModelPayload): void => {
+        if (reservations === null || runBudgetCeiling.kind === 'unset' || reservations.exhausted) return;
+        // The loop's previous request is answered: its usage is pending above, and counted once below.
+        reservations.settle();
+        const stage = turnIdentity?.stage ?? 'units', pending = totalTokens(pendingLoopUsage);
+        const cap = procedure === null ? null : procedureStageBudget(procedure, stage, runBudgetCeiling.maxTotalTokens);
+        reservations.reserve(requestTokenBound({ system: payload.system ?? '', tools: payload.tools ?? [], messages: payload.messages }, outputCap!),
+          [{ limit: runBudgetCeiling.maxTotalTokens, settled: totalTokens(accumulated) + pending }, ...(cap === null ? [] : [{ limit: cap, settled: stageTokens(stage) + pending }])]);
       };
       // The single-use ticket the gate issued for the step in flight; the adapter takes it or refuses.
       let pendingTicket: TransmitTicket | null = null;
@@ -2175,12 +2248,14 @@ export class BaselineAnalysisExecutionOwner {
         if (childProfile && (turnIdentity === null || identity.child !== (turnIdentity.stage === 'units')))
           return { decision: 'refuse', reason: 'binding-stale', detail: '子代理只能执行当前已授权单元。' };
         capturePendingLoopUsage();
+        reserveRequest(payload);
         const decision = evaluateEgress(payload, {
           ...bindingFacts, ...skills?.categories(turnIdentity?.unitOrdinal, bindingFacts.contractCategories), seriesScopeGuard: () => this.#deps.seriesScopeGuard === undefined || this.#deps.seriesScopeGuard === null
             ? definition.seriesScopes === undefined ? null : '无法核对书系检索范围'
             : this.#deps.seriesScopeGuard(facts.runRecordId)
         }, platformSession?.egressScope ?? { currentBindingDigest: () => currentBindingDigest, acceptedOutputDigests, ceilingState }, step);
         admittedPayloadDigest = decision.decision === 'refuse' ? null : decision.payloadDigest;
+        if (decision.decision === 'refuse') reservations?.settle();
         return decision;
       };
       // A paused turn's next request keeps the slot its turn holds and passes every other check again (ADR 0110 §5).
@@ -2207,11 +2282,12 @@ export class BaselineAnalysisExecutionOwner {
         codes,
         signal: active.requestAbort.signal,
         beforeSend: () => { requireRequestCurrent(); const activity = unitActivity(); if (activity !== undefined) activity.attemptState = 'awaiting-response'; },
-        onRequestNotSent: () => {
+        onRequestNotSent: (error) => {
+          if (production !== null && error instanceof CredentialBrokerError && error.code === 'CREDENTIAL_MISSING') connectionStopped(FROZEN_SECRET_MISSING);
           if (currentRequestId !== null) ledger.recordModelRequestNotSent(facts.runRecordId, currentRequestId);
         },
         ...(policy.providerProcessing.transport === undefined ? {} : { transportSettings: policy.providerProcessing.transport }),
-        profile: routeProfile,
+        profile: outputCap === null ? routeProfile : { ...routeProfile, maxOutputTokens: outputCap, taskOutputTokenLimit: outputCap },
         modelProfile,
         sessionId: (request) => {
           if (request.sessionId === undefined) throw new ExecutionAdmissionError('EXECUTION_REQUEST_IDENTITY_ABSENT', '请求缺少已核对的会话身份。');
@@ -2225,9 +2301,19 @@ export class BaselineAnalysisExecutionOwner {
           requireRequestCurrent();
           if (validation === null && production && turnIdentity?.stage === 'units') skills?.sent(turnIdentity.unitOrdinal, currentRequestId, admittedPayloadDigest, turnIdentity.message);
           if (validation === null) return live!.nativeFetch(url, init);
+          // A recorded review with a Skill is admitted again for each request, under the same guard the ledger asks next (#1829). The send
+          // itself is witnessed below, where the request leaves: a refusal, a cancellation, a replay or a withheld retry never gets there.
+          const skilled = skills === null ? null : { unitOrdinal: turnIdentity?.stage === 'units' ? turnIdentity.unitOrdinal : null,
+            requestId: currentRequestId, payloadDigest: admittedPayloadDigest, message: turnIdentity?.message ?? '' };
+          if (skilled !== null && !recordingEntryAdmitted((live as DeveloperLiveRuntime).launch, policy, definition.kind,
+            { route, endpoint: routeProfile.endpoint, model, credentialSlot, credentialReference, ...effortConfig })) {
+            throw modelRequestNotSent(init, new ExecutionAdmissionError('EXECUTION_BINDING_STALE', '录制任务的用例、接收方或发送前守卫已失效；未发送任何内容。'));
+          }
           let nativeEntered = false;
           const send: import('../provider/deepseek-adapter.js').DeepSeekTransport = (target, request) => {
-            requireRequestCurrent(); nativeEntered = true; return live!.nativeFetch(target, request);
+            requireRequestCurrent(); nativeEntered = true;
+            if (skilled !== null) skills?.sent(skilled.unitOrdinal, skilled.requestId, skilled.payloadDigest, skilled.message);
+            return live!.nativeFetch(target, request);
           };
           try {
             return await transmitOnce(cache!, send, {
@@ -2328,7 +2414,8 @@ export class BaselineAnalysisExecutionOwner {
               searchResult: (digest: string) => ledger.factualVerification.claimSearchResult(claimSession.sessionId, digest),
               recordSearchResult: (digest: string, result: { text: string; sourceUrl: string | null }) => ledger.factualVerification.recordClaimSearchResult(claimSession.sessionId, digest, result),
             } }),
-            binding: bindingFacts, scope: { currentBindingDigest: () => currentBindingDigest, acceptedOutputDigests, ceilingState },
+            // A search or page the model asked for is a send of its own: none leaves once the Run's connection may not be used.
+            binding: bindingFacts, scope: { currentBindingDigest: () => connectionStopped() ? null : currentBindingDigest, acceptedOutputDigests, ceilingState },
             ...(retrieval === null ? {} : { retrieval }),
             fetch: live.nativeFetch, admitHost: admitTicketHost, broker: broker, cache, snapshots, purpose: testItemPurpose, evidenceSearchRoundTripOnly: bootstrap,
             onUsage: (usage) => accumulated.push(usage), ...(fallback === undefined ? {} : { searchFallback: fallback }),
@@ -2422,7 +2509,9 @@ export class BaselineAnalysisExecutionOwner {
           const persisted = ledger.persistAttemptAndBinding({ runRecordId: facts.runRecordId, binding: bindingRecord, credentialReadiness });
           if (persisted.bindingDigest !== bindingDigest) throw new ExecutionAdmissionError('EXECUTION_BINDING_DIGEST_DRIFT', '执行绑定摘要在持久化时发生变化。');
         }
-        if (live !== null && credentialReadiness !== 'present' && !active.cancelRequested) {
+        // A continuation has results to keep: it ends like any other lost connection, instead of failing without them.
+        if (production !== null && stored !== null && credentialReadiness !== 'present') connectionStopped(FROZEN_SECRET_MISSING);
+        else if (live !== null && credentialReadiness !== 'present' && !active.cancelRequested) {
           throw new ExecutionAdmissionError('EXECUTION_CREDENTIAL_ABSENT', production !== null
             ? `受保护凭据库中没有你为 ${route} 保存的凭据；请在 设置 › 模型服务 重新输入。未发起任何传输。`
             : '受保护凭据库中没有 opencode-go 开发凭据；未发起任何传输。');
@@ -2680,6 +2769,15 @@ export class BaselineAnalysisExecutionOwner {
         readonly wallMs: number;
       };
       const waiting = new Map<number, WaitingUnit>();
+      // A request whose result stayed unknown before this continuation is never assumed free: its upper bound is held again.
+      if (reservations !== null && stored !== null) {
+        const unknown = new Set([...checkpoints.flatMap(({ unit }) => unit.closed.state === 'gap' && unit.closed.gap.code === 'outcome-unknown' ? [unit.unitOrdinal] : []),
+          ...(ledger.requestAdmissionOf(facts.runRecordId)?.unavailable ?? []).flatMap((request) => request.unitOrdinal === null ? [] : [request.unitOrdinal])]);
+        for (const ordinal of unknown) {
+          const message = unitMessages.get(ordinal);
+          if (message !== undefined) reservations.restoreUnknown(requestTokenBound({ system: definition.systemPrompt, message }, outputCap!));
+        }
+      }
       for (const request of ledger.clarificationsOf(facts.runRecordId)) {
         const unit = submittedUnits.find((entry) => entry.ordinal === request.unitOrdinal);
         if (unit === undefined || checkpointed.has(unit.ordinal)) continue;
@@ -2770,6 +2868,7 @@ export class BaselineAnalysisExecutionOwner {
         const turnUsage = native !== undefined ? native.usage : usageSignal?.kind === 'usage' ? usageSignal.usage : null;
         const unitUsage = turnUsage === null ? null : context.platformSession === null ? { inputTokens: turnUsage.inputTokens, outputTokens: turnUsage.outputTokens } : { ...turnUsage };
         countTurn('units', unitUsage, turn.signals, native?.extraRequests);
+        settleReservation(turn, unitUsage);
         // One model turn came back. It counts whether it transmitted, replayed from the Provider Result
         // Cache, or read the deterministic fixture: what the reader learns is that the Run is moving.
         active.progress.completedAttempts += 1;
@@ -3121,10 +3220,10 @@ export class BaselineAnalysisExecutionOwner {
           // — once every other answer given is applied too, each as the editor chose. The ceiling is read before a pause or
           // AI7 stopping, as at every boundary (Issue #541): a retry it keeps back is never left for a pause to hide.
           // 再试一次 once the scope changed (Issue #64, S29b): the retry is not sent, and the Run stops as the scope changed.
-          if (retry && (liveInterruption === 'series-retrieval-scope-changed' || liveInterruption === 'material-reference-changed' || liveInterruption === 'learning-influence-withdrawn' || scopeChanged())) {
+          if (retry && (sourceStopped() || scopeChanged())) {
             waiting.delete(entry.unitOrdinal);
             settleGap(w.unit, w.requestDigest, { unitOrdinal: w.unit.ordinal, attempts: w.attempts, wallMs: w.wallMs, usage: w.usage },
-              'adapter-failure', `${w.failure.reason}（${w.failure.code}）；${materialRefusal !== null ? materialInterruptionMessage(materialRefusal) : liveInterruption === 'learning-influence-withdrawn' ? '本社审阅偏好已停止使用，没有再试一次' : SAFE_RETRY_SCOPE_CHANGED}`);
+              'adapter-failure', `${w.failure.reason}（${w.failure.code}）；${materialRefusal !== null ? materialInterruptionMessage(materialRefusal) : connectionRefusal !== null ? connectionRefusal.message : liveInterruption === 'learning-influence-withdrawn' ? '本社审阅偏好已停止使用，没有再试一次' : SAFE_RETRY_SCOPE_CHANGED}`);
             keepSettled(w.unit, w.wallMs);
             spent = true;
             continue;
@@ -3199,8 +3298,7 @@ export class BaselineAnalysisExecutionOwner {
         // The current-read guard (Issue #64, S29b; SER-023): an exclusion recorded since the last range stops the Run before this
         // one forms a request — before a pause or AI7 stopping, which would leave it to be continued past the exclusion.
         // A scope stop decided anywhere since — a retry it kept back included — ends the ranges too (Issue #64 review).
-        if ((liveInterruption as LiveInterruption | null) === 'series-retrieval-scope-changed' || (liveInterruption as LiveInterruption | null) === 'material-reference-changed' ||
-            (liveInterruption as LiveInterruption | null) === 'learning-influence-withdrawn' || scopeChanged()) {
+        if (sourceStopped() || scopeChanged()) {
           unitsEnded = true;
           return;
         }
@@ -3274,7 +3372,7 @@ export class BaselineAnalysisExecutionOwner {
             // An exclusion recorded while the first attempt was out keeps the retry back (Issue #64, S29b).
             if (withheld === null && mode === 'automatic' && scopeChanged()) {
               firstFailure = failed.failure;
-              withheld = materialRefusal === null ? SAFE_RETRY_SCOPE_CHANGED : materialInterruptionMessage(materialRefusal);
+              withheld = connectionRefusal !== null ? connectionRefusal.message : materialRefusal === null ? SAFE_RETRY_SCOPE_CHANGED : materialInterruptionMessage(materialRefusal);
             }
             if (withheld === null && mode === 'automatic') {
               firstFailure = failed.failure;
@@ -3689,6 +3787,7 @@ export class BaselineAnalysisExecutionOwner {
           throw new ExecutionAdmissionError('EXECUTION_CHECKPOINT_INVALID', '已保存的归纳输入或契约无法核对；未发送。');
         }
         crossUnit = stages.reduction.outcome;
+        if (reservations !== null && crossUnit.state === 'gap' && crossUnit.code === 'outcome-unknown') reservations.restoreUnknown(requestTokenBound({ system: definition.systemPrompt, message: reductionMessage() }, outputCap!));
       } else if (definition.crossUnit === null) {
         // A kind that declares no cross-unit contract never forms the request, never counts a turn,
         // and says so exactly. The baseline path below is unchanged, request counts included.
@@ -3744,8 +3843,12 @@ export class BaselineAnalysisExecutionOwner {
           active.transmissionsAtDispatch = active.transmissions?.() ?? 0;
           context.beginTurn({ stage: 'cross-unit-reduction', unitOrdinal: null, attemptIndex: 1, adaptationId: null, message,
             requestDigest, inputDigest: reductionInput, contractDigest: reductionContract });
-          context.platformSession?.startUnit();
+          context.platformSession?.startUnit(definition.dynamicStage !== undefined && context.freshToolSession);
+          // A bounded dynamic stage reads back only what the frozen plan made readable; nothing the model asks for widens it.
+          const dynamicStage = definition.dynamicStage === undefined ? null : new DynamicStage(definition.dynamicStage.limits, { manuscript: new Set(blocksById.keys()), authorized: readableBlocks });
+          if (dynamicStage !== null) context.platformSession?.beginDynamicStage(dynamicStage);
           const turn = await harness.submitStage(message);
+          const readBack = dynamicStage?.readBack();
           if (context.platformSession?.evidenceNeedsCommander === true) throw new ExecutionAdmissionError('PLATFORM_TOOL_EVIDENCE_MORE_SEARCH_REQUIRED', '本证据项需要第二次新检索；等待 Commander。');
           pendingLoopUsage.length = 0;
           // Every later turn of the Run keeps the Run's own category again.
@@ -3760,6 +3863,7 @@ export class BaselineAnalysisExecutionOwner {
             ? { inputTokens: usageSignal.usage.inputTokens, outputTokens: usageSignal.usage.outputTokens }
             : null;
           countTurn('cross-unit-reduction', crossUnitUsage, turn.signals);
+          settleReservation(turn, crossUnitUsage);
           active.progress.completedAttempts += 1;
           const candidate = turn.signals.find((signal) => signal.kind === 'contentCandidate');
           if (turn.terminal === 'completed' && candidate?.kind === 'contentCandidate') {
@@ -3768,7 +3872,7 @@ export class BaselineAnalysisExecutionOwner {
               crossUnit = gap('contract-invalid', named(crossUnitEmptyAnswerGapReason(canonical.reasoningPresent)));
             } else if (step !== null) {
               const validated = prepareRetrievalResult(candidate.text, retrieval);
-              const parsed = withProviderResponseSalvage(step.parse(validated.text, closedOutcomes, crossUnitContext), canonical);
+              const parsed = withProviderResponseSalvage(step.parse(validated.text, closedOutcomes, readBack === undefined ? crossUnitContext : { ...crossUnitContext, readBack }), canonical);
               if (parsed.ok) markRetrievalResult(parsed.result, validated.rejected);
               const refused = parsed.ok ? null : step.refusalReason?.(parsed.code, parsed.detail) ?? null;
               crossUnit = parsed.ok
@@ -3791,7 +3895,7 @@ export class BaselineAnalysisExecutionOwner {
           } else if (turn.terminal === 'failed') {
             const failure = turn.signals.find((signal) => signal.kind === 'failed');
             // No safe retry here: one attempt, and a retry-safe failure is a gap like any other.
-            crossUnit = gap('adapter-failure', failure?.kind === 'failed' ? `${failure.failure.reason}（${failure.failure.code}）` : '适配器失败。');
+            crossUnit = gap('adapter-failure', `${readBack?.stop?.detail ?? ''}${failure?.kind === 'failed' ? `${failure.failure.reason}（${failure.failure.code}）` : '适配器失败。'}`);
             // 模型服务账户限额 (Issue #51, S16b): the Run stops before the reduction settles, and 续行 forms it again.
             if (failure?.kind === 'failed' && failure.failure.failureClass === 'provider-account-limit' && active.resumableOnInterrupt &&
                 (live === null || production !== null)) {
@@ -3807,7 +3911,12 @@ export class BaselineAnalysisExecutionOwner {
           } else {
             const failure = turn.signals.find((signal) => signal.kind === 'interrupted');
             const egress = failure?.kind === 'interrupted' && failure.failure.failureClass === 'egress-refused';
-            crossUnit = gap(egress ? 'egress-refused' : 'interrupted', failure?.kind === 'interrupted' ? failure.failure.reason : named('跨单元归纳被中断。'));
+            if (egress && reservations?.exhausted === true) {
+              // The stage's next request did not fit beside what is spent and held: the ceiling ends the Run here, as it does between steps.
+              crossUnit = gap('run-budget-ceiling-reached', named(CROSS_UNIT_BUDGET_REACHED));
+              liveInterruption = 'run-budget-ceiling-reached';
+              terminalClassification = 'interrupted';
+            } else crossUnit = gap(egress ? 'egress-refused' : 'interrupted', failure?.kind === 'interrupted' ? failure.failure.reason : named('跨单元归纳被中断。'));
           }
         }
       }
@@ -3926,9 +4035,11 @@ export class BaselineAnalysisExecutionOwner {
       scopeChanged();
       const interruptionKey = liveInterruption as LiveInterruption | null;
       const materialStop = materialRefusal as MaterialGuardRefusal | null;
+      const connectionStop = interruptionKey === 'model-connection-unavailable' ? connectionRefusal as ConnectionRefusal | null : null;
       const interruption = interruptionKey === null ? null : interruptionKey === 'material-reference-changed' && materialStop !== null
         ? { ...LIVE_INTERRUPTIONS[interruptionKey], detail: materialInterruptionMessage(materialStop), summary: materialInterruptionMessage(materialStop),
             safeNextAction: materialInterruptionNextAction(materialStop.code) ?? LIVE_INTERRUPTIONS[interruptionKey].safeNextAction }
+        : connectionStop !== null ? { ...LIVE_INTERRUPTIONS['model-connection-unavailable'], detail: `${connectionStop.message}已完成的单元保留。`, summary: `${connectionStop.message}已完成的单元保留。` }
         : LIVE_INTERRUPTIONS[interruptionKey];
       ledger.recordRunState(facts.runRecordId, terminalClassification, {
         detail: noClosedReason ?? (terminalClassification === 'cancelled'
@@ -3945,7 +4056,7 @@ export class BaselineAnalysisExecutionOwner {
         unitsTotal: reduction.coverage.unitsTotal,
         gapCount: reduction.gaps.length,
         conflictCount: reduction.conflictCount,
-        ...(interruptionKey === 'material-reference-changed' && materialStop !== null ? { cause: materialStop.code } : {}),
+        ...(interruptionKey === 'material-reference-changed' && materialStop !== null ? { cause: materialStop.code } : connectionStop !== null ? { cause: connectionStop.code } : {}),
       });
       // The Run Report (ADR 0066 §Run Report). Its facts are the ones this Run already recorded, and
       // its accounting is the persisted revision's, because the revision is persisted above.

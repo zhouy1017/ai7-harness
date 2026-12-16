@@ -152,8 +152,10 @@ describe('trusted PR Gate trial status publication without role comments', () =>
     { result: 'success', passed: true, prose: true },
     { result: 'failure', passed: false },
     { result: 'cancelled', passed: false },
-    // No Markdown exemption: routing always runs the set, so a skipped Journey job is no result.
+    // Even documentation has required steps. Skipping the entire job supplies no evidence.
     { result: 'skipped', passed: false },
+    { result: 'success', passed: false, staleAttempt: true },
+    { result: 'success', passed: false, noSmoke: true },
     { result: 'success', passed: false, moved: true },
     { result: 'success', passed: false, event: 'pull_request' },
     { result: 'success', passed: false, checkout: 'e'.repeat(40) },
@@ -170,9 +172,9 @@ describe('trusted PR Gate trial status publication without role comments', () =>
       const sample = ${JSON.stringify(sample)};
       const head = 'a'.repeat(40), base = 'b'.repeat(40), control = 'd'.repeat(40);
       const scope = sample.prose ? 'documentation' : 'product';
-      const identity = createHash('sha256').update('{"policy":"pr-five-journeys-v2","scope":"' + scope + '","journeys":' +
-        (sample.prose ? 'null' : '"J-08 + J-12 + J-15 + J-03 + J-04"') + ',"pr":1280,"head":"' + head +
-        '","target":"beta/owner-selected","base":"' + base + '","mergeBase":"' + base + '"}').digest('hex');
+      const identity = createHash('sha256').update(JSON.stringify({ policy: 'wave1-pr-v3', scope,
+        checks: sample.prose ? null : ['static', 'wave1-contracts-v2', 'build', 'pr-smoke@1024x720'],
+        pr: 1280, head, target: 'beta/owner-selected', base, mergeBase: base })).digest('hex');
       const { inAttemptOrder } = await import(${JSON.stringify(new URL('../support/gate-occurrence.ts', import.meta.url).href)});
       Object.assign(process.env, { GITHUB_EVENT_NAME: sample.event ?? 'workflow_run', GITHUB_RUN_ID: '300', GITHUB_RUN_ATTEMPT: '1',
         GITHUB_REPOSITORY: 'owner/repo', GITHUB_WORKFLOW_REF: 'owner/repo/.github/workflows/e2e.yml@refs/heads/dev',
@@ -182,26 +184,31 @@ describe('trusted PR Gate trial status publication without role comments', () =>
       const job = (name, conclusion, steps) => ({ id: jobId += 1, run_id: 300, run_attempt: 1, head_sha: control, name, status: 'completed', conclusion,
         steps: ['Set up job', ...steps, 'Complete job'].map((step) => ({ name: step, status: 'completed', conclusion: 'success' })) });
       const jobs = [job('Route E2E', 'success', trusted('Bind the woken head to its one open pull request')),
-        job('PR (Windows Server 2025 x64 CI) ' + identity, sample.result, ['Check out exact source', 'Select exact Node',
+        job('PR (Windows Server 2025 x64 CI) ' + identity, sample.result, ['Check out exact source', 'Check out the reviewed control', 'Select exact Node',
           'Require the selected immutable checkout', 'Check documentation links', 'Check the complete difference for conflict and whitespace errors',
-          'Activate repository-pinned pnpm', 'Check supported host and closed inputs', 'Restore optional verified Electron download cache', 'Restore exact declared inputs', 'Build the production-shaped subject',
-          'Run the bounded pull-request Journey set']),
+          'Activate repository-pinned pnpm', 'Restore the control dependencies', 'Run the fixed counterexamples and affected fast contracts',
+          'Check supported host and closed inputs', 'Restore exact declared inputs', 'Check types, scripts and versions',
+          'Build the production-shaped subject', ...(sample.noSmoke ? [] : ['Run the one short desktop smoke'])]),
         { ...job('Publish automatic PR Gate result', null, []), status: 'in_progress' }];
-      if (sample.prose) jobs[1].steps.slice(6, -1).forEach((step) => { step.conclusion = 'skipped'; });
+      if (sample.staleAttempt) jobs[1].run_attempt = 2;
+      if (sample.prose) jobs[1].steps.slice(7, -1).forEach((step) => { step.conclusion = 'skipped'; });
       const timed = inAttemptOrder({}, jobs);
       const statuses = [];
       childProcess.spawnSync = (command, args) => {
         const call = command + ' ' + args.join(' ');
-        let stdout = '', status = 0;
+        let stdout = '';
         // The complete difference is read as bytes by tools/l1-diff.mjs.
         if (args[0] === '--no-optional-locks') {
-          const read = args[2] === '--show-prefix' ? '' : args[1] === 'merge-base' ? base : args[1] === 'diff' ? null : args.at(-1).slice(0, 40);
+          assert.deepEqual(args.slice(0, 3), ['--no-optional-locks', '--no-replace-objects', '-C']);
+          const params = args.slice(4);
+          const read = params[1] === '--show-prefix' ? '' : params[0] === 'merge-base' ? base : params[0] === 'diff' ? null : params.at(-1).slice(0, 40);
           return { status: 0, stdout: Buffer.from(read === null ? ':100644 100644 ' + head + ' ' + base + ' M\\0' + (sample.prose ? 'docs/adr/0001-x.md' : 'src/main/x.ts') + '\\0' : read + '\\n') };
         }
         if (args.includes('POST')) statuses.push(...args.filter((arg) => /^(state|context)=/.test(arg)));
         else if (call.includes('repos/owner/repo/pulls?state=open')) stdout = JSON.stringify({ number: 1280, draft: false,
           head: { sha: head, repo: { full_name: 'owner/repo' } },
           base: { ref: 'beta/owner-selected', sha: base, repo: { full_name: 'owner/repo' } } }) + '\\n';
+        else if (call.endsWith('repos/owner/repo/git/ref/heads/dev')) stdout = JSON.stringify({ object: { sha: sample.superseded ? 'e'.repeat(40) : control } });
         else if (call.endsWith('repos/owner/repo/git/ref/heads/beta/owner-selected')) stdout = JSON.stringify({ object: { sha: sample.moved ? 'c'.repeat(40) : base } });
         else if (call.includes('actions/workflows/e2e.yml/runs?event=workflow_run')) stdout = '';
         else if (call.includes('actions/runs/300/attempts/1/jobs')) stdout = JSON.stringify([{ jobs: timed.jobs }]);
@@ -209,15 +216,15 @@ describe('trusted PR Gate trial status publication without role comments', () =>
           conclusion: null, path: '.github/workflows/e2e.yml', event: 'workflow_run', head_branch: 'dev', head_sha: control,
           repository: { full_name: 'owner/repo' }, head_repository: { full_name: 'owner/repo' }, display_title: 'E2E Functional Gate · ' + head });
         else if (call === 'git rev-parse HEAD') stdout = sample.checkout ?? control;
-        else if (call.startsWith('git rev-parse')) stdout = 'f'.repeat(40);
-        else if (call.startsWith('git diff --quiet')) status = sample.superseded ? 1 : 0;
+        else if (call === 'git rev-parse --verify HEAD^{tree}') stdout = 'e'.repeat(40);
+        else if (call === 'git rev-parse --verify ' + head + '^{tree}') stdout = 'f'.repeat(40);
         else if (!call.startsWith('git fetch')) throw new Error('Unexpected command: ' + call);
-        return { status, stdout, stderr: '' };
+        return { status: 0, stdout, stderr: '' };
       };
       syncBuiltinESMExports();
       const queue = await import(${JSON.stringify(entry)});
       const command = (name, ...more) => queue.main([name, '--repo', 'owner/repo', '--head', head, ...more]);
-      // What the workflow puts in the Journey job's name is exactly what the publisher then recomputes.
+      // The job name binds the checks selected by the route to the exact PR.
       const routeOutput = () => {
         const folder = mkdtempSync(join(${JSON.stringify(tmpdir())}, 'ai7-pr-route-'));
         try {
@@ -227,7 +234,8 @@ describe('trusted PR Gate trial status publication without role comments', () =>
       };
       const refusedControl = sample.event ?? sample.checkout ?? sample.superseded;
       if (refusedControl) assert.throws(() => command('pr-route'), /pr-gate-(needs-default-branch-workflow-run|control-mismatch|control-superseded)/);
-      else assert.equal(routeOutput(), sample.moved ? 'decision=refuse\\n' : 'decision=run\\npr=1280\\nhead=' + head + '\\nbase=' + base + '\\nscope=' + scope + '\\nidentity=' + identity + '\\n');
+      else assert.equal(routeOutput(), sample.moved ? 'decision=refuse\\n' : 'decision=run\\npr=1280\\nhead=' + head +
+        '\\nheadTree=' + 'f'.repeat(40) + '\\ncontrolTree=' + 'e'.repeat(40) + '\\nbase=' + base + '\\nscope=' + scope + '\\nidentity=' + identity + '\\n');
       assert.deepEqual(statuses, []);
       if (sample.passed) assert.equal(command('pr-status'), 0);
       else assert.throws(() => command('pr-status'), refusedControl ? /pr-gate-(needs|control)/ : /pr-gate-tests-failed-or-candidate-refused/);
@@ -241,48 +249,62 @@ describe('trusted PR Gate trial status publication without role comments', () =>
     expect(result.status).toBe(0);
     // The route's log keeps the readable original of the digest, for a candidate it bound and no other.
     const bound = sample.moved !== true && sample.event === undefined && sample.checkout === undefined && sample.superseded === undefined;
-    expect(result.stdout.includes('PR_GATE/record/{"policy":"pr-five-journeys-v2",')).toBe(bound);
+    expect(result.stdout.includes('PR_GATE/record/{"policy":"wave1-pr-v3",')).toBe(bound);
   });
 });
 
 describe('reviewed manual full Gate status publication', () => {
   it.each(['success', 'head-moved', 'base-moved', 'move-after-publish', 'fork', 'main-base', 'main-head',
-    'failure', 'cancelled', 'skipped', 'wrong-job', 'wrong-run', 'wrong-control', 'wrong-attempt', 'no-build'])('handles %s from actual same-run evidence', (scenario) => {
+    'failure', 'cancelled', 'skipped', 'wrong-job', 'wrong-run', 'wrong-control', 'wrong-attempt', 'no-build',
+    'invalid-dispatch', 'invalid-control', 'mixed-attempt', 'no-smoke', 'control-moved'])('handles %s from actual same-run evidence', (scenario) => {
     const entry = new URL('../../tools/nightly-queue.mjs', import.meta.url).href;
     const script = `
       import assert from 'node:assert/strict';import childProcess from 'node:child_process';import{syncBuiltinESMExports}from'node:module';
       const scenario=${JSON.stringify(scenario)},head='a'.repeat(40),base='b'.repeat(40),control='d'.repeat(40),statuses=[];let views=0;
       Object.assign(process.env,{GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_RUN_ID:'200',GITHUB_RUN_ATTEMPT:'1',GITHUB_REPOSITORY:'owner/repo',
-        GITHUB_REF:'refs/heads/owner/reviewed-control',GITHUB_WORKFLOW_REF:'owner/repo/.github/workflows/e2e-nightly.yml@refs/heads/owner/reviewed-control',FULL_GATE_CONTROL_SHA:control});
+        GITHUB_REF:'refs/heads/dev',GITHUB_WORKFLOW_REF:scenario==='invalid-dispatch'?'other':'owner/repo/.github/workflows/e2e-nightly.yml@refs/heads/dev',
+        GITHUB_WORKFLOW_SHA:control,FULL_GATE_CONTROL_SHA:scenario==='invalid-control'?control.slice(0,12):control,REVIEW_CONTROL:''});
       const fullName='J-01 + J-02 + J-08 + J-12 + J-15 + J-03 + J-04 + J-05 + J-06 + J-07 + J-09 + J-10 + J-11 + J-16 + J-13 (Windows Server 2025 x64 CI)';
       const steps=(...names)=>['Set up job',...names,'Complete job'].map(name=>({name,status:'completed',conclusion:'success'}));
       const controlSteps=['Check out dispatched control source','Select exact Node'];
       const { inAttemptOrder } = await import(${JSON.stringify(new URL('../support/gate-occurrence.ts', import.meta.url).href)});
-      const fullSteps=['Check out exact source','Select exact Node','Require the selected immutable checkout','Activate repository-pinned pnpm',
-        'Check supported host and closed inputs','Restore optional verified Electron download cache','Restore exact declared inputs',
-        ...(scenario==='no-build'?[]:['Build the production-shaped subject']),'Run every admitted Journey'];
+      const fullSteps=['Check out exact source','Check out the reviewed control','Select exact Node','Require the selected immutable checkout',
+        'Activate repository-pinned pnpm','Restore the control dependencies','Run the fixed counterexamples and affected fast contracts',
+        'Check supported host and closed inputs','Restore optional verified Electron download cache','Restore exact declared inputs','Check types, scripts and versions',
+        ...(scenario==='no-build'?[]:['Build the production-shaped subject']),...(scenario==='no-smoke'?[]:['Run the one short desktop smoke']),'Run every admitted Journey'];
       childProcess.spawnSync=(command,args)=>{let stdout='';
         if(command==='gh'&&args[0]==='pr'){views++;stdout=JSON.stringify({number:1290,state:'OPEN',isDraft:false,
           baseRefName:scenario==='main-base'?'main':'beta/owner-selected',headRefName:scenario==='main-head'?'main':'wave/1290',
           headRefOid:scenario==='head-moved'||scenario==='move-after-publish'&&views>1?'c'.repeat(40):head,
           baseRefOid:scenario==='base-moved'?'c'.repeat(40):base,headRepository:{nameWithOwner:scenario==='fork'?'other/repo':'owner/repo'}});
-        }else if(command==='gh'&&args.includes('POST')){statuses.push(args.find(a=>a.startsWith('state=')));
+        }else if(command==='gh'&&args.includes('POST')){
+          assert.ok(args.includes('repos/owner/repo/statuses/'+head)&&args.includes('context=E2E Functional Gate'));
+          statuses.push(args.find(a=>a.startsWith('state=')));
+        }else if(command==='gh'&&args.includes('repos/owner/repo/git/ref/heads/dev')){
+          stdout=JSON.stringify({object:{sha:scenario==='control-moved'?'e'.repeat(40):control}});
         }else if(command==='gh'&&args.includes('--paginate')){stdout=JSON.stringify([{jobs:inAttemptOrder({},[
           {name:'Resolve exact Full Gate pull request',status:'completed',conclusion:'success',steps:steps(...controlSteps,'Bind the current same-repository head and base')},
           {name:scenario==='wrong-job'?'Unrelated job':fullName,status:'completed',conclusion:['failure','cancelled','skipped'].includes(scenario)?scenario:'success',steps:steps(...fullSteps)},
-          {name:'Publish E2E Functional Gate result',status:'in_progress',conclusion:null}].map((job,index)=>({...job,id:2001+index,run_id:200,run_attempt:1,head_sha:control}))).jobs}]);
+          {name:'Confirm final dev '+head,status:'completed',conclusion:'skipped'},
+          {name:'Publish E2E Functional Gate result',status:'in_progress',conclusion:null}].map((job,index)=>({...job,id:2001+index,run_id:200,
+            run_attempt:scenario==='mixed-attempt'&&index===1?2:1,head_sha:control}))).jobs}]);
         }else if(command==='gh'&&args[0]==='api'){stdout=JSON.stringify({...inAttemptOrder({},[]).run,id:scenario==='wrong-run'?201:200,run_attempt:scenario==='wrong-attempt'?2:1,
-          repository:{full_name:'owner/repo'},head_branch:'owner/reviewed-control',head_sha:scenario==='wrong-control'?'e'.repeat(40):control,
+          repository:{full_name:'owner/repo'},head_repository:{full_name:'owner/repo'},head_branch:'dev',head_sha:scenario==='wrong-control'?'e'.repeat(40):control,
           path:'.github/workflows/e2e-nightly.yml',event:'workflow_dispatch',status:'in_progress',conclusion:null,
           display_title:'E2E Nightly Full Gate · '+head+' · PR 1290 · '+base});
         }else if(command==='git'&&args[0]==='fetch'){
-        }else if(command==='git'&&args[0]==='rev-parse'){stdout=args[1].endsWith('beta/owner-selected')?base:head;
+        }else if(command==='git'&&args[0]==='rev-parse'){stdout=args[1]==='HEAD'?control:args[1].endsWith('beta/owner-selected')?base:head;
         }else if(command==='git'&&args[0]==='merge-base'){
         }else throw Error('Unexpected command');return{status:0,stdout,stderr:''};};
       syncBuiltinESMExports();const queue=await import(${JSON.stringify(entry)});
       const publish=()=>queue.main(['full-gate-status','--pr','1290','--repo','owner/repo','--head',head,'--expected-dev-tip',base]);
-      if(['success','main-head'].includes(scenario))assert.equal(publish(),0);else assert.throws(publish);
-      assert.deepEqual(statuses,['success','main-head'].includes(scenario)?['state=success']:scenario==='wrong-control'?[]:
+      const passed=['success','main-head'].includes(scenario),unauthorized=['invalid-dispatch','invalid-control'].includes(scenario);
+      if(passed)assert.equal(publish(),0);
+      else if(unauthorized)assert.throws(publish,/full-gate-needs-dispatched-workflow-control/);
+      else if(scenario==='wrong-control')assert.throws(publish,/full-gate-control-mismatch/);
+      else assert.throws(publish,/full-gate-tests-failed-or-candidate-moved/);
+      // An invalid dispatch cannot write. Once authorized, an occurrence mismatch invalidates any prior success.
+      assert.deepEqual(statuses,passed?['state=success']:unauthorized?[]:
         scenario==='move-after-publish'?['state=success','state=failure']:['state=failure']);
     `;
     const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], { cwd: tmpdir(), encoding: 'utf8', windowsHide: true });
@@ -291,13 +313,15 @@ describe('reviewed manual full Gate status publication', () => {
   });
 });
 
-describe('the merge helper reads a finished exact-PR Gate under a named control commit', () => {
+describe('manual integration and the queue verify the finished exact-PR Gate under a named control commit', () => {
   it.each([
-    { name: 'the reviewed control', control: 'd'.repeat(40), merges: true },
-    { name: 'no control', merges: false, error: 'exact-pr-gate-needs-control-sha' },
-    { name: 'another control', control: 'e'.repeat(40), merges: false, error: 'missing-successful-exact-candidate-gate' },
-    { name: 'a run without its publisher', control: 'd'.repeat(40), jobs: 2, merges: false, error: 'missing-successful-exact-candidate-gate' },
-    { name: 'the automatic trial', control: 'd'.repeat(40), path: '.github/workflows/e2e.yml', merges: false, error: 'missing-successful-exact-candidate-gate' },
+    { name: 'the reviewed control', control: 'd'.repeat(40), verified: true },
+    { name: 'no control', verified: false, error: 'wrong-control' },
+    { name: 'another control', control: 'e'.repeat(40), verified: false, error: 'wrong-control' },
+    { name: 'a run without its publisher', control: 'd'.repeat(40), jobs: 2, verified: false, error: 'missing-current-pr-gate' },
+    { name: 'the automatic trial', control: 'd'.repeat(40), path: '.github/workflows/e2e.yml', verified: false, error: 'missing-current-pr-gate' },
+    { name: 'another publisher app', control: 'd'.repeat(40), app: 999, verified: false, error: 'missing-current-pr-gate' },
+    { name: 'a newer attempt', control: 'd'.repeat(40), rerun: true, verified: false, error: 'missing-current-pr-gate' },
   ])('for $name', (sample) => {
     const entry = new URL('../../tools/nightly-queue.mjs', import.meta.url).href;
     const manifest = new URL('../../tools/ci/release-authority.mjs', import.meta.url).href;
@@ -305,22 +329,46 @@ describe('the merge helper reads a finished exact-PR Gate under a named control 
       import assert from 'node:assert/strict';
       import childProcess from 'node:child_process';
       import { syncBuiltinESMExports } from 'node:module';
-      const { FULL_GATE_MANIFEST } = await import(${JSON.stringify(manifest)});
+      const { FULL_GATE_MANIFEST, candidateManifest, FINAL_CONFIRM_STEPS, FINAL_WINDOWS, QUEUE_PATH } = await import(${JSON.stringify(manifest)});
+      const repo = 'zhouy1017/ai7-harness', repository = { full_name: repo }, target = 'codex/integration-x';
       const sample = ${JSON.stringify(sample)};
       const head = 'a'.repeat(40), base = 'b'.repeat(40), prepared = 'c'.repeat(40), control = 'd'.repeat(40), tree = 'f'.repeat(40);
       delete process.env.GITHUB_ACTIONS; delete process.env.GITHUB_RUN_ID;
       const { inAttemptOrder } = await import(${JSON.stringify(new URL('../support/gate-occurrence.ts', import.meta.url).href)});
-      const { run: timedRun, jobs } = inAttemptOrder({}, FULL_GATE_MANIFEST.map((job, index) => ({ id: 2001 + index, name: job.name, run_id: 200, run_attempt: 1, head_sha: control, status: 'completed',
-        conclusion: 'success', steps: job.steps.map((name) => ({ name, status: 'completed', conclusion: 'success' })) })).slice(0, sample.jobs ?? 3));
+      const occurrence = (run, manifest) => inAttemptOrder(run, manifest.map(({ name, steps, order }, index) => ({
+        id: run.id * 10 + index + 1, name, run_id: run.id, run_attempt: run.run_attempt, head_sha: run.head_sha, status: 'completed', conclusion: 'success',
+        steps: (order ?? steps).map(name => ({ name, status: 'completed', conclusion: steps.includes(name) ? 'success' : 'skipped' })) })));
+      const { run: timedRun, jobs } = occurrence({ id: 200, run_attempt: 1, head_sha: control }, FULL_GATE_MANIFEST);
+      jobs[2].check_run_url = 'https://api.github.com/repos/' + repo + '/check-runs/456';
+      const batches = new Map();
+      let checked = false;
       childProcess.spawnSync = (command, args) => {
         const call = command + ' ' + args.join(' ');
         let stdout = '';
+        if (args[0] === '--no-optional-locks') {
+          const params = args.slice(4);
+          const read = params[1] === '--show-prefix' ? '' : params[0] === 'merge-base' ? base : params[0] === 'diff' ? null : params.at(-1).slice(0, 40);
+          return { status: 0, stdout: Buffer.from(read === null ? ':100644 100644 ' + head + ' ' + base + ' M\\0src/main/x.ts\\0' : read + '\\n') };
+        }
         if (call.startsWith('gh pr view')) stdout = JSON.stringify({ number: 12, state: 'OPEN', isDraft: false, title: 't', body: '',
-          baseRefName: 'codex/integration-x', baseRefOid: base, headRefName: 'slice', headRefOid: head, headRepository: { nameWithOwner: 'owner/repo' } });
-        else if (call.includes('/attempts/1/jobs')) stdout = JSON.stringify([{ jobs }]);
-        else if (call.endsWith('actions/runs/200')) stdout = JSON.stringify({ ...timedRun, id: 200, run_attempt: 1, status: 'completed', conclusion: 'success',
+          baseRefName: target, baseRefOid: base, headRefName: 'slice', headRefOid: head, headRepository: { nameWithOwner: repo } });
+        else if (call.includes('repos/' + repo + '/pulls?state=open')) stdout = JSON.stringify({ number: 12, draft: false,
+          head: { sha: head, repo: repository }, base: { ref: target, sha: base, repo: repository } });
+        else if (call.includes('actions/workflows/e2e-nightly-queue.yml/runs?')) stdout = JSON.stringify({ id: 300, run_number: 20 });
+        else if (call.endsWith('git/ref/heads/nightly/candidate-12-301')) stdout = JSON.stringify({ object: { sha: prepared } });
+        else if (batches.has(args.at(-1))) stdout = JSON.stringify(batches.get(args.at(-1)));
+        else if (call.endsWith('git/ref/heads/dev')) stdout = JSON.stringify({ object: { sha: control } });
+        else if (call.endsWith('git/ref/heads/codex/integration-x')) stdout = JSON.stringify({ object: { sha: base } });
+        else if (call.includes('commits/' + head + '/statuses?')) stdout = JSON.stringify([[{ id: 123, state: 'success', context: 'E2E Functional Gate',
+          creator: { login: 'github-actions[bot]', type: 'Bot' }, target_url: 'https://github.com/' + repo + '/actions/runs/200', created_at: jobs[2].started_at }]]);
+        else if (call.endsWith('check-runs/456')) {
+          checked = true;
+          stdout = JSON.stringify({ app: { id: sample.app ?? 15368 }, id: 456, name: jobs[2].name, status: 'completed', conclusion: 'success', head_sha: control });
+        } else if (call.includes('actions/runs/200/attempts/1/jobs')) stdout = JSON.stringify([{ jobs: jobs.slice(0, sample.jobs ?? 3) }]);
+        else if (call.endsWith('actions/runs/200')) stdout = JSON.stringify({ ...timedRun, id: 200, run_attempt: sample.rerun && checked ? 2 : 1, status: 'completed', conclusion: 'success',
           path: sample.path ?? '.github/workflows/e2e-nightly.yml', event: 'workflow_dispatch', head_branch: 'dev', head_sha: control,
-          repository: { full_name: 'owner/repo' }, display_title: 'E2E Nightly Full Gate · ' + head + ' · PR 12 · ' + base });
+          repository, head_repository: repository, display_title: 'E2E Nightly Full Gate · ' + head + ' · PR 12 · ' + base });
+        else if (call === 'git rev-parse HEAD') stdout = control;
         else if (call.startsWith('git rev-parse')) stdout = call.endsWith('origin/codex/integration-x') || call.includes('files-base') ? base
           : call.includes('/tested-') ? prepared : head;
         else if (call.includes('--format=%P')) stdout = base;
@@ -331,10 +379,43 @@ describe('the merge helper reads a finished exact-PR Gate under a named control 
       };
       syncBuiltinESMExports();
       const queue = await import(${JSON.stringify(entry)});
-      const merge = () => queue.main(['merge', '--pr', '12', '--repo', 'owner/repo', '--head', head, '--expected-dev-tip', base, '--candidate', prepared,
-        '--gate-run', '200', '--dry-run', ...(sample.control === undefined ? [] : ['--control-sha', sample.control])]);
-      if (sample.merges) assert.equal(merge(), 0);
-      else assert.throws(merge, { message: sample.error });
+      const args = ['--pr', '12', '--repo', repo, '--head', head, '--expected-dev-tip', base,
+        ...(sample.control === undefined ? [] : ['--control-sha', sample.control])];
+      // A finished PR occurrence alone never authorizes the queue to merge a prepared tree.
+      assert.throws(() => queue.main(['merge', ...args, '--candidate', prepared, '--gate-run', '200', '--dry-run']),
+        { message: 'candidate-control-mismatch' });
+      const verify = () => queue.main(['gate-verify', ...args]);
+      if (sample.verified) { assert.equal(verify(), 0); assert.equal(checked, true); }
+      else assert.throws(verify, { message: sample.error });
+
+      // The automatic merge also needs its own combination and the preceding final dev check.
+      const { planCandidate } = await import(new URL('./candidate-plan.mjs', ${JSON.stringify(manifest)}));
+      const { FINAL_DEV_JOBS } = await import(new URL('../release.mjs', ${JSON.stringify(manifest)}));
+      const plan = planCandidate({ cwd: process.cwd(), base, commit: prepared });
+      const batch = { workflow_id: 9, run_attempt: 1, path: QUEUE_PATH, event: 'schedule', head_branch: 'dev',
+        repository, head_repository: repository, head_sha: control };
+      const previous = occurrence({ ...batch, id: 300, run_number: 20, status: 'completed', conclusion: 'success' },
+        [FINAL_DEV_JOBS[0], { ...FINAL_DEV_JOBS[1], ...FINAL_WINDOWS }, { name: 'Full Gate over the final dev / Confirm final dev ' + control, steps: FINAL_CONFIRM_STEPS }]);
+      const current = occurrence({ ...batch, id: 301, run_number: 21, status: 'in_progress', conclusion: null },
+        candidateManifest({ ...plan, pr: 12, head, target, controlSha: control }));
+      for (const { run, jobs } of [previous, current]) {
+        const path = 'repos/' + repo + '/actions/runs/' + run.id;
+        batches.set(path, run);
+        batches.set(path + '/attempts/1/jobs?per_page=100', [{ jobs }]);
+      }
+      Object.assign(process.env, { GITHUB_ACTIONS: 'true', GITHUB_RUN_ID: '301', GITHUB_RUN_ATTEMPT: '1' });
+      const merge = () => queue.main(['merge', ...args, '--candidate', prepared, '--gate-run', '301', '--dry-run']);
+      checked = false;
+      if (sample.verified) {
+        current.jobs[1].run_attempt = 2;
+        assert.throws(merge, { message: 'missing-successful-exact-candidate-gate' });
+        current.jobs[1].run_attempt = 1;
+        previous.jobs[2].conclusion = 'failure';
+        assert.throws(merge, { message: 'final-dev-frozen' });
+        previous.jobs[2].conclusion = 'success';
+        assert.equal(merge(), 0);
+        assert.equal(checked, true);
+      } else assert.throws(merge, { message: sample.control === control ? 'missing-current-pr-gate' : 'candidate-control-mismatch' });
     `;
     const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], { cwd: tmpdir(), encoding: 'utf8', windowsHide: true });
     expect(result.stderr).toBe('');
@@ -588,7 +669,8 @@ describe('the queue reads the marker lines as printed', () => {
     const body = queue
       .formatResultComment({ platform: 'Windows', runUrl: 'u', attempt: 2, result: null })
       .join('\n');
-    expect(body).toContain('ended before');
+    expect(body).toContain('Windows verification did not complete successfully');
+    expect(body).not.toMatch(/LOCAL_COMPLETION|SHORT_DONE|Journey set passed/u);
     expect(body).toContain('(attempt 2)');
   });
 
@@ -775,11 +857,19 @@ describe('the orchestrator grants every scope the workflows it calls ask for', (
     }
     for (const job of ['prepare', 'merge', 'cleanup']) {
       const body = candidate.split(`\n  ${job}:`)[1]!.split(/\n  [a-z]+:/)[0]!;
-      expect(body).toContain('ref: refs/heads/dev');
+      expect(body).toContain('ref: ${{ github.workflow_sha }}');
+      expect(body).not.toContain('ref: refs/heads/dev');
+      expect(body).not.toContain('ref: ${{ needs.prepare.outputs.commit }}');
       expect(body).not.toContain('ref: ${{ needs.prepare.outputs.ref }}');
     }
     const queueWorkflow = (await readFile(new URL('e2e-nightly-queue.yml', WORKFLOWS), 'utf8')).replace(/\r\n/gu, '\n');
     expect(queueWorkflow).toContain('max-parallel: 1');
+    expect(queueWorkflow).not.toContain('secrets: inherit');
+    expect(permissionBlocks(windows)).toEqual([new Map([['contents', 'read']])]);
+    expect(windows).toContain('ref: ${{ needs.prepare.outputs.commit }}');
+    expect(windows).toContain('ref: ${{ github.workflow_sha }}');
+    expect(windows.match(/persist-credentials: false/gu)).toHaveLength(2);
+    expect(candidate).toContain('--control-sha "${{ github.workflow_sha }}"');
     expect(queueWorkflow).toContain("github.ref == 'refs/heads/dev'");
     expect(candidate).toContain('--candidate "${{ needs.prepare.outputs.commit }}"');
     expect(candidate).toContain('--gate-run "${{ github.run_id }}"');
@@ -819,9 +909,10 @@ describe('the orchestrator grants every scope the workflows it calls ask for', (
     const { readFile } = await import('node:fs/promises');
     const nightly = (await readFile(new URL('e2e-nightly.yml', WORKFLOWS), 'utf8')).replace(/\r\n/gu, '\n');
     const resolve = nightly.split('\n  resolve:')[1]!.split('\n  full:')[0]!;
-    const full = nightly.split('\n  full:')[1]!.split('\n  result:')[0]!;
+    const full = nightly.split('\n  full:')[1]!.split('\n  confirm:')[0]!;
+    const confirm = nightly.split('\n  confirm:')[1]!.split('\n  result:')[0]!;
     const result = nightly.split('\n  result:')[1]!;
-    for (const control of [resolve, result]) {
+    for (const control of [resolve, confirm, result]) {
       expect(control).toContain('ref: ${{ github.workflow_sha }}');
       expect(control).toContain('persist-credentials: false');
       expect(control).not.toContain('ref: ${{ inputs.ref }}');
@@ -830,7 +921,13 @@ describe('the orchestrator grants every scope the workflows it calls ask for', (
     expect(full).toContain('ref: ${{ inputs.ref }}');
     expect(full).toContain('permissions:\n      contents: read');
     expect(full).not.toContain('statuses: write');
-    expect(full).toContain('run: pnpm run e2e:all');
+    expect(permissionBlocks(full)).toEqual([new Map([['contents', 'read']])]);
+    expect(full).toContain('ref: ${{ github.workflow_sha }}');
+    expect(full.match(/persist-credentials: false/gu)).toHaveLength(2);
+    expect(full).toContain('node ../control/tools/ci/fast-contracts.mjs reviewed');
+    expect(full).toContain('node ../control/tools/ci/desktop.mjs pr-smoke 1024x720');
+    expect(full).toContain('node ../control/tools/ci/desktop.mjs full "$CONTROL_SHA" "$SELECTED_REF"');
+    expect(confirm).not.toContain(': write');
     expect(full).toContain("inputs.pr == '' || needs.resolve.result == 'success'");
     expect(result).toContain('statuses: write');
     expect(result).toContain('actions: read');

@@ -667,12 +667,13 @@ async function reopenToolReview({ coupled, source }: { coupled: boolean; source:
   reopened.baselineAnalysisLedger.bindLaunch({ operationalScope: 'ordinary-production', policy: current, live: null });
   const kept = reopened.executionLedgerForRun(runRecordId); const before = result.requests.length;
   const restored = kept.definitionForRun(runRecordId, facts.promptContractDigest);
-  const restoredBase = kept.definitionForDigest(originalBase.promptContractDigest);
+  // The contract the model saw, whichever wrappers (procedure, 本书编辑简报, memory) the plan froze around the kind's own.
+  const contractOf = (definition: AnalysisKindDefinition) => { const { promptContractDigest, systemPrompt, schemaDigest } = definition.clarificationBase ?? definition;
+    return { promptContractDigest, systemPrompt, schemaDigest }; };
   expect(restored.systemPrompt).toBe(originalDefinition.systemPrompt); expect(restored.schemaDigest).toBe(originalDefinition.schemaDigest);
-  expect(restored.clarificationBase ?? restored).toBe(restoredBase);
+  expect(contractOf(restored)).toEqual(contractOf(originalDefinition));
   kept.bindLaunch({ operationalScope: 'ordinary-production', policy: current, live: null }); void kept.definition;
-  expect(kept.definitionForDigest(originalBase.promptContractDigest)).toBe(restoredBase);
-  expect(kept.definitionForDigest(facts.promptContractDigest).clarificationBase ?? restoredBase).toBe(restoredBase);
+  expect(contractOf(kept.definitionForDigest(facts.promptContractDigest))).toEqual(contractOf(originalDefinition));
   expect(kept.unitCheckpoints(runRecordId)).toEqual(checkpoints); expect(kept.executionBindingOf(runRecordId)).toEqual(originalBinding);
   expect(kept.loadExecutionPlan(runRecordId)).toEqual(facts);
   const priorState = kept.inspect(application.bookId); let deniedEffects = 0;
@@ -1253,7 +1254,7 @@ it('settles a unit whose whole answer arrives after 180 s, within the first-byte
   } finally { vi.useRealTimers(); }
 }, 120_000);
 
-it.each([undefined, 2, 99])('accepts a repeated paragraph quotation in one click (#1435 occurrence %s)', async (occurrence) => {
+it.each([undefined, 2, 99])('applies a repeated paragraph quotation only where its occurrence is named (#1435 occurrence %s)', async (occurrence) => {
   const { store: opened, bookId, reviewRunId } = await productionReview(['typos-and-usage'], () => 'valid',
     (policy) => policy, false, false, { response: async (response, _signal, body) => {
       const request = JSON.parse(body) as { messages: Array<{ role: string; content: string }> };
@@ -1274,17 +1275,28 @@ it.each([undefined, 2, 99])('accepts a repeated paragraph quotation in one click
   const text = opened.baselineAnalysisLedger.readWorkingBlocks(run.manuscript.branchId).find((block) => block.blockId === finding.blockId)!.text;
   const first = text.indexOf('的');
   const expectedStart = graphemeCount(text.slice(0, occurrence === 2 ? text.indexOf('的', first + 1) : first));
-  expect(finding).toMatchObject({ quote: '的', replacement: '之', fromGrapheme: expectedStart, toGrapheme: expectedStart + 1 });
+  expect(finding).toMatchObject({ quote: '的', replacement: occurrence === 2 ? '之' : null, output: occurrence === 2 ? 'change-suggestion' : 'annotation', fromGrapheme: expectedStart, toGrapheme: expectedStart + 1 });
   expect(finding.note.startsWith(REVIEW_UNCHECKED_DISCLOSURE)).toBe(true);
   expect(reviewFindingHasGuessedAnchor(finding.note)).toBe(occurrence !== 2);
   const aggregate = opened.inspectBookFindings(bookId).items.find((item) => item.target.kind === 'review' && item.target.findingId === finding.findingId)!;
-  expect(aggregate.suggestion!.batchAllowed).toBe(occurrence === 2);
+  if (occurrence !== 2) {
+    // #1862: no valid occurrence leaves every place open. Nothing offers or accepts an Apply, and the manuscript keeps its words.
+    expect(finding.quotation).toMatchObject({ level: 'candidates', reason: 'repeated', placeCount: text.split('的').length - 1 });
+    expect(finding.note).toContain('改为「之」');
+    expect(aggregate.suggestion).toBeUndefined();
+    expect(() => opened.applyChangeSuggestion({ manuscriptId: run.manuscript.manuscriptId, branchId: run.manuscript.branchId,
+      windowStartBlockId: finding.blockId, markId: finding.markId!, clientEffectId: randomUUID(), interaction: 'accept-and-apply', editedText: null, reason: null })).toThrow();
+    expect(opened.baselineAnalysisLedger.readWorkingBlocks(run.manuscript.branchId).find((block) => block.blockId === finding.blockId)!.text).toBe(text);
+    return;
+  }
+  expect(finding.quotation).toEqual({ level: 'verbatim' });
+  expect(aggregate.suggestion!.batchAllowed).toBe(true);
   const applied = opened.applyChangeSuggestion({ manuscriptId: run.manuscript.manuscriptId, branchId: run.manuscript.branchId,
     windowStartBlockId: finding.blockId, markId: finding.markId!, clientEffectId: randomUUID(), interaction: 'accept-and-apply', editedText: null, reason: null });
   expect(applied.card!.suggestion!.decision).toBeTruthy();
 });
 
-it('leaves a guessed Review Run proposal undecided in bulk, then applies it after individual acceptance', async () => {
+it('keeps a guessed Review Run place out of the proposals, and applies only the one whose occurrence is named', async () => {
   const { store: opened, bookId, reviewRunId } = await productionReview(['typos-and-usage'], () => 'valid',
     (policy) => policy, false, false, { response: async (response, _signal, body) => {
       const message = (JSON.parse(body) as { messages: Array<{ role: string; content: string }> }).messages.findLast((entry) => entry.role === 'user')!.content;
@@ -1305,16 +1317,17 @@ it('leaves a guessed Review Run proposal undecided in bulk, then applies it afte
     review: 'unreviewed' as const, disposition: 'accepted' as const, confirmDigest: null };
   const preview = opened.batchProposalDecisionDraft(request);
   expect(preview.included).toEqual([pinned.markId]);
-  expect(preview.excluded).toEqual([{ markId: guessed.markId, reason: 'guessed-anchor' }]);
-  expect(preview.workspace.items.find((item) => item.markId === guessed.markId)!.conflict).toBe(false);
+  // #1862: the guess is an annotation with its places, so there is no proposal to leave out, accept or apply.
+  expect(guessed).toMatchObject({ output: 'annotation', replacement: null, quotation: { level: 'candidates' } });
+  expect(preview.excluded).toEqual([]);
+  expect(preview.workspace.items.map((item) => item.markId)).toEqual([pinned.markId]);
   let workspace = opened.batchProposalDecisionDraft({ ...request, confirmDigest: preview.scopeDigest }).workspace;
-  expect(workspace.items.find((item) => item.markId === guessed.markId)).toMatchObject({ draft: null, disposition: null });
   expect(workspace.items.find((item) => item.markId === pinned.markId)!.draft).toBe('accepted');
-  workspace = opened.saveProposalDecisionDraft({ ...input, expectedScopeDigest: workspace.scopeDigest, markIds: [guessed.markId!], atomicGroupId: null, disposition: 'accepted' });
   workspace = opened.recordProposalDecision({ ...input, expectedScopeDigest: workspace.scopeDigest, clientDecisionId: randomUUID() });
   expect(workspace.decision!.items.every((item) => item.disposition === 'accepted')).toBe(true);
-  const applied = opened.applyChangeSuggestionBatch({ ...input, windowStartBlockId: guessed.blockId, markIds: [guessed.markId!, pinned.markId!], clientEffectId: randomUUID() });
-  expect(applied.application.changeCount).toBe(2);
+  const applied = opened.applyChangeSuggestionBatch({ ...input, windowStartBlockId: guessed.blockId, markIds: [pinned.markId!], clientEffectId: randomUUID() });
+  expect(applied.application.changeCount).toBe(1);
+  const second = before.indexOf('的', before.indexOf('的') + 1);
   expect(opened.baselineAnalysisLedger.readWorkingBlocks(input.branchId).find((block) => block.blockId === guessed.blockId)!.text)
-    .toBe(before.replace('的', '之').replace('的', '之'));
+    .toBe(`${before.slice(0, second)}之${before.slice(second + 1)}`);
 });

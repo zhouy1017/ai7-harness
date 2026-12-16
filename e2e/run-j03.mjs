@@ -1,3 +1,4 @@
+import { IMPORT_LANDING, importHistory } from './short-navigation.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { rightColumnGeometry } from './comments-pane.mjs';
 import { createHash, randomBytes } from 'node:crypto';
@@ -116,7 +117,7 @@ async function checkSettingsPinned(renderer) {
       await assertRenderer(renderer, drawnIcons('.sidebar-link svg.icon'), `sidebar-icons-drawn-${name}`);
       await pointerClick(renderer, waitFor, '#app-sidebar [data-nav-settings]', `sidebar-settings-press-${name}`);
       await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, `sidebar-settings-opened-${name}`);
-      await pointerClick(renderer, waitFor, '#app-sidebar [data-nav-book-section="manuscript"]', `sidebar-settings-return-${name}`);
+      await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), `sidebar-settings-return-${name}`);
       await waitFor(renderer, `document.querySelector('.editor-window')`, `sidebar-settings-returned-${name}`);
       if (form === 'icons') {
         await pointerClick(renderer, waitFor, '#sidebar-toggle', `sidebar-settings-expand-${width}`);
@@ -195,8 +196,8 @@ async function checkSidebarPrototype(renderer) {
     const row=books.querySelector('.sidebar-book-row'), copies=[];
     try {
       for(let i=0;i<28;i++){ const copy=row.cloneNode(true); books.append(copy); copies.push(copy); }
-      const groups=[...bar.querySelectorAll('[data-nav-book-group], .sidebar-foot')];
-      return document.documentElement.dataset.sidebar==='full' && bar.scrollHeight<=bar.clientHeight+2 && groups.every(group=>group.getBoundingClientRect().bottom<=1080)
+      const groups=[...bar.querySelectorAll('button[data-nav-group], .sidebar-foot')];
+      return document.documentElement.dataset.sidebar==='full' && bar.scrollHeight<=bar.clientHeight+2 && groups.length===8 && groups.every(group=>group.getBoundingClientRect().bottom<=1080)
         && [...bar.querySelectorAll('[data-nav-book]')].every(link=>link.getBoundingClientRect().height<=30)
         && bar.querySelector('.sidebar-current-book')?.textContent===document.querySelector('#context-title')?.textContent
         && !bar.querySelector('.sidebar-book-title, [data-shell-book-switcher]');
@@ -415,7 +416,7 @@ async function runSettingsPages(renderer, cancellation) {
 
   at('usage-settings');
   cancellation.throwIfRequested();
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), 'usage-open-settings');
+  await sidebarNavigate(renderer, SIDEBAR.settings, 'usage-open-settings');
   await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'usage-hub-ready');
   await clickSelector(renderer, '.settings-navigation [data-settings-nav="usage"]', 'usage-open');
   await waitFor(renderer, `document.querySelector('[data-screen="usage"] .usage-page[data-usage-range]') && document.querySelector('[data-usage-empty]')`, 'usage-ready');
@@ -511,7 +512,7 @@ async function runSettingsPages(renderer, cancellation) {
 
   at('keyboard-restore-default');
   cancellation.throwIfRequested();
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), 'series-back');
+  await sidebarNavigate(renderer, SIDEBAR.settings, 'series-back');
   await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'series-back-library');
   await click(renderer, '键盘与无障碍', 'keyboard-reopen');
   await waitFor(renderer, `document.querySelector('[data-screen="keyboard"]')`, 'keyboard-reopen-screen');
@@ -547,7 +548,7 @@ async function runSettingsPages(renderer, cancellation) {
   await clickSelector(renderer, '[data-keyboard-reset-all]', 'keyboard-reset-all');
   await waitFor(renderer, `${label('nav.series')}===${JSON.stringify(seriesDefault)}`, 'keyboard-all-restored');
   await waitForValue(renderer, `${bindings}.then((held)=>held==='{}')`, 'keyboard-all-restored-kept');
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'keyboard-done-library');
+  await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'keyboard-done-library');
   await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'keyboard-done-library-ready');
 }
 
@@ -658,9 +659,10 @@ async function importSample1(renderer, cancellation) {
   await waitFor(renderer, `!document.querySelector('#accept-import-degradation')&&Array.from(document.querySelectorAll('button')).some((button)=>button.textContent==='新建图书并导入稿件'&&!button.disabled)`, 'import-review-clean');
   cancellation.throwIfRequested();
   await click(renderer, '新建图书并导入稿件', 'import-commit');
-  await waitFor(renderer, `document.querySelector('[data-screen="imported"] .book-overview[data-manuscript-state="populated"]')`, 'import-completed', 180_000);
+  await waitFor(renderer, IMPORT_LANDING, 'import-completed', 180_000);
   at('sample1-import-completed');
   await waitFor(renderer, `document.documentElement.dataset.ai7ImportCompletionAcknowledged==='true'`, 'import-acknowledged', 180_000);
+  await importHistory(renderer);
   const identity = await renderer.evaluate(`(() => ({
     bookId:document.querySelector('.book-overview')?.dataset.bookId,
     sourceVersionId:document.querySelector('button[data-record-kind="source"]')?.dataset.recordId,
@@ -681,7 +683,7 @@ async function createEmptyBook(renderer, cancellation) {
   await waitFor(renderer, `document.querySelector('.book-overview[data-manuscript-state="empty"]')`, 'cross-book-created');
   const bookId = await renderer.evaluate(`document.querySelector('.book-overview')?.dataset.bookId`);
   requireJourney(UUID_PATTERN.test(bookId), 'cross-book-id');
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'cross-book-return');
+  await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'cross-book-return');
   await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'cross-book-returned');
   await assertRenderer(renderer, SIDEBAR_LIBRARY_READY, 'sidebar-library-entry');
   return bookId;
@@ -689,7 +691,7 @@ async function createEmptyBook(renderer, cancellation) {
 
 async function saveEditorSuffix(renderer, suffix, expectedSequence, cancellation) {
   cancellation.throwIfRequested();
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'edit-open');
+  await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'edit-open');
   await waitFor(renderer, `document.querySelector('[data-screen="editor"] [data-testid="manuscript-editor"]')`, 'edit-ready');
   cancellation.throwIfRequested();
   const before = await renderer.evaluate(CAPTURE_JOURNAL_EDIT);
@@ -702,7 +704,7 @@ async function saveEditorSuffix(renderer, suffix, expectedSequence, cancellation
   await waitFor(renderer, journalEditPersisted(before, suffix), 'edit-durable', 120_000);
   cancellation.throwIfRequested();
   await assertRenderer(renderer, `${MANUSCRIPT_JOURNAL_SEQUENCE} === ${expectedSequence}`, 'edit-sequence');
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('overview')), 'edit-return');
+  await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'edit-return');
   await waitFor(renderer, `document.querySelector('[data-screen="book-overview"]')`, 'edit-returned');
 }
 
@@ -992,9 +994,9 @@ async function main() {
     await assertRenderer(renderer, `!document.querySelector('[data-task-authorization-action="prepare"]') && !Array.from(document.querySelectorAll('.task-authorization-card button')).some((button)=>button.textContent==='准备任务') && document.querySelector('#task-drawer')?.hidden===true`, 'task-no-premature-prepare');
 
     at('model-setup-remove');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'model-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'model-return-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'model-library');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), 'model-open-settings');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'model-open-settings');
     await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'model-open-settings-hub');
     await waitFor(renderer, `document.querySelector('[data-screen="model-service"] [data-model-role="main-editorial"]')`, 'model-ready');
     at('model-settings-ready');
@@ -1020,7 +1022,7 @@ async function main() {
     requireJourney(missingConnection?.credentialReference === readyConnection.credentialReference && missingConnection?.credentialOperationState === 'missing', 'model-missing-stable-reference');
     credentialRemoved = true;
     cancellation.throwIfRequested();
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'model-back');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'model-back');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'model-back-library');
     cancellation.throwIfRequested();
     await runSettingsPages(renderer, cancellation);
@@ -1034,7 +1036,7 @@ async function main() {
     await waitFor(renderer, `document.querySelector('.book-overview')?.dataset.bookId===${JSON.stringify(crossBookId)}`, 'book-row-route');
     // #1521: the open Book is the heading of its groups and has no row of its own.
     await assertRenderer(renderer, `(() => { const group=document.querySelector('#app-sidebar .sidebar-book'); return group?.hidden===false && group.dataset.bookId===${JSON.stringify(crossBookId)} && group.querySelector('.sidebar-current-book')?.textContent===document.querySelector('#context-title')?.textContent && !document.querySelector('[data-nav-book=${JSON.stringify(crossBookId)}], [data-nav-book][aria-current]'); })()`, 'book-row-current');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'book-row-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'book-row-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'book-row-library-route');
 
     cancellation.throwIfRequested();
@@ -1046,15 +1048,15 @@ async function main() {
     await rightColumnGeometry(renderer, requireJourney, waitFor);
     await assertCardFrames(renderer);
     for (const section of ['overview', 'analysis', 'review', 'evaluation', 'deliverables']) {
-      await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section(section)), `shell-frame-open-${section}`);
+      await sidebarNavigate(renderer, SIDEBAR.section(section), `shell-frame-open-${section}`);
       await waitFor(renderer, `document.querySelector('[data-screen="book-${section}"]')`, `shell-frame-ready-${section}`);
       await assertShellFrame(renderer, `shell-frame-${section}`);
     }
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('knowledge')), 'shell-frame-open-knowledge');
+    await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'shell-frame-open-knowledge');
     await waitFor(renderer, `document.querySelector('[data-screen="knowledge-base"]')`, 'shell-frame-ready-knowledge');
     await assertShellFrame(renderer, 'shell-frame-knowledge');
     await assertRenderer(renderer, `document.querySelector('#context-title').dataset.contextBook==='false'`, 'shell-global-header-no-book');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'shell-frame-back-manuscript');
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'shell-frame-back-manuscript');
     await waitFor(renderer, `document.querySelector('.editor-window')`, 'shell-frame-back-ready');
     at('sidebar-settings-pinned');
     await checkSettingsPinned(renderer);
@@ -1085,7 +1087,7 @@ async function main() {
     await renderer.send('Emulation.setEmulatedMedia', { features: [] });
     // Restore the expanded preference before the pre-existing Journey proceeds.
     await assertRenderer(renderer, `(() => { if(document.documentElement.dataset.sidebar==='icons')document.querySelector('#sidebar-toggle').click(); return true; })()`, 'sidebar-restore-expanded');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('overview')), 'book-reopened-to-overview');
+    await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'book-reopened-to-overview');
     await waitFor(renderer, `document.querySelector('.book-overview[data-book-id=${JSON.stringify(imported.bookId)}]')`, 'book-reopened');
 
     at('acknowledged-edit');
@@ -1306,7 +1308,7 @@ async function main() {
     // The drawer stays beside the manuscript of the same Book (D3); 导航 opening takes the one side slot
     // and closes it (IA). The manuscript's 任务 entry waits for the 任务 panel (S77).
     cancellation.throwIfRequested();
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('manuscript')), 'drawer-manuscript-open');
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'drawer-manuscript-open');
     await waitFor(renderer, `document.querySelector('[data-screen="editor"] [data-testid="manuscript-editor"]') && document.querySelector('#task-drawer')?.dataset.taskDrawer==='open' && document.querySelector('#task-drawer')?.dataset.taskPlanKind==='fixed-task' && document.querySelector('#task-drawer')?.dataset.taskPlanState==='ready' && document.querySelector('#manuscript-navigation-panel')?.hidden===true`, 'drawer-beside-manuscript');
     await clickSelector(renderer, '[data-edge-entry="navigation"]', 'drawer-navigation-open');
     await waitFor(renderer, `document.querySelector('#manuscript-navigation-panel')?.hidden===false && document.querySelector('#task-drawer')?.hidden===true && document.body.dataset.taskDrawer==='closed'`, 'drawer-one-slot');
@@ -1316,7 +1318,7 @@ async function main() {
     await waitFor(renderer, `(() => { const drawer = document.querySelector('#task-drawer'); return drawer?.hidden === false && drawer.dataset.taskDrawerView === 'panel' && drawer.querySelector('.task-panel')?.dataset.taskPanel === 'ready' && document.querySelector('#manuscript-navigation-panel')?.hidden === true; })()`, 'drawer-tasks-panel-one-slot');
     await clickSelector(renderer, '[data-edge-entry="tasks"]', 'drawer-tasks-entry-close');
     await waitFor(renderer, `document.querySelector('#task-drawer')?.hidden === true && document.body.dataset.taskDrawer === 'closed'`, 'drawer-tasks-panel-closed');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('overview')), 'drawer-manuscript-return');
+    await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'drawer-manuscript-return');
     await waitFor(renderer, `document.querySelector('.task-authorization-card')?.dataset.taskAuthorizationState==='prepared' && document.querySelector('#task-drawer')?.hidden===true`, 'drawer-manuscript-returned');
 
     at('cross-book-route-guard');
@@ -1436,7 +1438,7 @@ async function main() {
     // Synchronized delta with Issue #405: the Book route enters the manuscript now
     // (V2-UX-RET-002); this card lives on 工作概览, reached back through 资料与记录 (V2-UX-IA-012).
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(imported.bookId)}]')`, 'restart-open-book-manuscript');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('overview')), 'restart-open-book-to-overview');
+    await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'restart-open-book-to-overview');
     await waitFor(renderer, `document.querySelector('.task-authorization-card')?.dataset.taskAuthorizationState==='authorized'`, 'restart-record-visible');
     const restarted = await renderer.evaluate(`window.ai7.inspectTaskAuthorization()`);
     requireJourney(restarted?.taskIntent?.taskIntentId === authorized.taskIntent.taskIntentId &&
@@ -1485,7 +1487,7 @@ async function main() {
     // Synchronized delta with Issue #405: the Book route enters the manuscript now
     // (V2-UX-RET-002); this card lives on 工作概览, reached back through 资料与记录 (V2-UX-IA-012).
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(imported.bookId)}]')`, 'interruption-open-book-manuscript');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('overview')), 'interruption-open-book-to-overview');
+    await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'interruption-open-book-to-overview');
     await waitFor(renderer, `document.querySelector('.task-authorization-card')?.dataset.taskAuthorizationState==='authorized'`, 'interruption-record-visible');
     await clickSelector(renderer, '[data-task-plan-open="fixed-task"]', 'interruption-drawer-open');
     await waitFor(renderer, `document.querySelector('#task-drawer')?.dataset.taskPlanState==='recorded'`, 'interruption-drawer-ready');

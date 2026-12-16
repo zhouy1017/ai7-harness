@@ -1,5 +1,5 @@
 import { MODEL_SERVICE_CONNECTION_IDS } from '../../src/shared/protocol/model-service.js';
-import { createDispatchChooser } from '../../src/renderer/components/dispatch-chooser.js';
+import { createDispatchChooser, lostDispatchChoice } from '../../src/renderer/components/dispatch-chooser.js';
 import { collectTechnicalDisclosures, setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
 import { expectNoTechnicalText } from '../support/technical-layer-scan.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -733,6 +733,32 @@ it('scans connection-test feedback and the repainted model page when discovery u
 });
 
 
+it('shows a lost choice as itself with its reason, never as the role default, until the editor chooses again or clears it (#1887)', () => {
+  setTechnicalLayerVisible(false);
+  const projection = settings(['opencode-go']), model = projection.channels.find(channel => channel.channelId === 'opencode-go')!.models.find(entry => entry.main !== 'route-not-served')!;
+  const go = { modelConnectionId: MODEL_SERVICE_CONNECTION_IDS['opencode-go'], modelId: model.modelId };
+  const withState = (state: string) => ({ ...projection, routeChoice: { routes: projection.routeChoice.routes.map(route => route.connection === null ? route : { ...route, connection: { ...route.connection, credentialOperationState: state } }) } }) as unknown as ModelServiceSettingsProjection;
+  expect(lostDispatchChoice(projection, 'main-editorial', go)).toBeNull();
+  expect(lostDispatchChoice(withState('needs-attention'), 'main-editorial', go)!.note).toContain('它的渠道没有可用的密钥');
+  expect(lostDispatchChoice(projection, 'main-editorial', { ...go, modelId: 'gone-model' })!.note).toContain('它已不在这个渠道可用的模型里');
+  expect(lostDispatchChoice(withState('needs-attention'), 'main-editorial', {})!.note).toContain('设置里选的模型现在不能使用');
+  const changed = vi.fn(), chooser = createDispatchChooser({ role: 'main-editorial', changed }), root = chooser.element as unknown as MiniElement;
+  const summary = () => root.querySelector('summary')!.textContent, note = () => root.querySelector('.dispatch-chooser-effort-note')!.textContent;
+  const role = projection.roles.find(entry => entry.roleId === 'main-editorial')!.binding!.modelLabel;
+  chooser.render(projection, {}, { modelConnectionId: 'removed-connection', modelId: 'gone-model', reasoningEffort: 'high' });
+  expect(summary()).toBe('模型 gone-model · 现在不能使用 ▾');
+  expect(note()).toBe('上次为这类任务选的模型现在不能使用：它的渠道已经没有保存的连接。开始不会发送，也不会改用其他模型。请重新选择，或点「恢复默认」。');
+  expect(changed).not.toHaveBeenCalled();
+  const models = root.querySelector('select[aria-label="本次任务的模型"]')!;
+  Object.assign(models, { selectedIndex: 0 }); models.dispatchEvent({ type: 'change' });
+  expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ modelConnectionId: go.modelConnectionId }));
+  expect(summary()).not.toContain('现在不能使用');
+  chooser.render(projection, {}, { modelConnectionId: 'removed-connection', modelId: 'gone-model' });
+  root.querySelector('button')!.click();
+  expect(changed).toHaveBeenLastCalledWith({});
+  expect(summary()).toContain(role);
+});
+
 it('offers ready channels, favourites first, and resets the task choice without saving role defaults (#1455)', () => {
   const changed = vi.fn();
   const projection = withEfforts(settings(['opencode-go', 'openai-platform']), 'opencode-go', ['low', 'high', 'max']);
@@ -952,13 +978,18 @@ it('shows all four developer roles, their sources and their own effort', async (
   } finally { vi.unstubAllGlobals(); }
 });
 
-it.each(['flash-unavailable-follows-foreground-pro', 'flash-not-served-follows-foreground-pro'] as const)('explains the unused lighter choice (%s) and keeps its connection test', source => {
+it.each([['flash-unavailable-follows-foreground-pro', 'setup-required', null, '请保存对应渠道的密钥'], ['flash-not-served-follows-foreground-pro', 'needs-attention', '这个渠道暂时还不能使用这个模型，请换一个模型。这次没有发送任何内容。', '请换一个模型'],
+  ['flash-tier', 'needs-attention', '之前选的强度现在不可用，请重新选择。', '之前选的强度现在不可用']] as const)('says a lost lighter choice sends nothing and goes to no other model (%s), and keeps its connection test', (source, status, statusDetail, why) => {
   setTechnicalLayerVisible(false);
-  const projection = settings(['anthropic-claude']);
-  const adjusted = { ...projection, modelRoles: projection.modelRoles.map(role => role.roleId === 'foreground-flash' ? { ...role, source } : role) };
-  const { node } = flow(adjusted);
-  expect(node.querySelector('[data-model-summary]')!.textContent).toContain('单独选择的较轻模型');
-  expect(node.querySelector('[data-model-summary]')!.textContent).toContain('现在这些任务使用主要模型');
+  const projection = settings(['anthropic-claude']), chosen = projection.modelRoles.find(role => role.roleId === 'foreground-flash')!.binding!;
+  const adjusted = { ...projection, modelRoles: projection.modelRoles.map(role => role.roleId === 'foreground-flash' ? { ...role, source, status, statusDetail, binding: { ...chosen, modelLabel: '合成轻模型', modelId: 'synthetic-light' } } : role) };
+  const { node } = flow(adjusted as never);
+  const said = node.querySelector('[data-model-summary]')!;
+  expect(said.textContent).toContain('合成轻模型，现在不能使用，这些任务不会发送，也不会改用主要模型');
+  expect(said.textContent).toContain(why);
+  expect(said.textContent).toContain('想改用主要模型，请点「不单独选择」');
+  expect(said.textContent).not.toMatch(/也使用同一个模型|现在这些任务使用主要模型|这次没有发送/u);
+  expect(said.className).toBe('attention-note');
   expect(button(node, 'clear-flash-model').disabled).toBe(false);
   expect(button(node, 'test-fast-flow-connection').hidden).toBe(false);
 });

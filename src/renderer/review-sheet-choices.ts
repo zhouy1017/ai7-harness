@@ -29,6 +29,8 @@ export interface SheetState {
   /** The 核查力度 on show: the remembered one when the sheet opened, then the editor's own choice. */
   evidenceAssuranceLevel: EvidenceAssuranceLevel;
   estimate?: string;
+  /** The request the plan on show was read for, with what that plan named as its recipients. */
+  previewed?: { readonly input: string; readonly receipt: string | undefined };
   launchInput?: string;
   rememberedChoice?: boolean;
   executionConfig?: RuntimeExecutionConfig;
@@ -72,6 +74,8 @@ export interface SheetState {
   procedure: CapturedProcedureRunProjection | null;
   /** Its choices in flight (Issue #66, S31 review P2-1): only the newest answer fills the sheet, and 先看计划 waits for it. */
   readonly requests: ProcedureChoiceRequests;
+  /** 本书编辑简报 on the form (Issue #1872), kept across redraws with what is being typed into it. */
+  brief?: import('./book-brief.js').BookBriefView;
   /** A composite Procedure Definition version opened by 运行此工序… (Issue #1173): its members are the categories, in its order. */
   definition: { readonly composite: boolean; readonly pin: ProcedureDefinitionPin; readonly title: string; readonly categoryIds: readonly string[] } | null;
 }
@@ -229,7 +233,7 @@ export interface ReviewChoices {
 }
 
 /**
- * The top of the form: 本地文字检查 as a switch, then one line for each of the nine categories — checkbox, name, short state, basis
+ * The top of the form: 本地文字检查 as a switch, then one line for each of the ten categories — checkbox, name, short state, basis
  * link, call estimate — with 核查力度 directly under 事实核查. The description sentence sits in the detail the basis link opens.
  */
 export function createReviewChoices(input: {

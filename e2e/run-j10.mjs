@@ -1,3 +1,4 @@
+import { IMPORT_LANDING } from './short-navigation.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { chooseDispatch, pointerClick } from './dispatch-chooser.mjs';
 import { launchTaskFromBar, chooseLaunchOption, openLaunchOptions, setLaunchBudget, popoverShownInside } from './launch-task-bar.mjs';
@@ -353,28 +354,28 @@ async function importSample1(renderer, title, distinct, name) {
   // the file, so its review asks for no Import Degradation Decision.
   await waitFor(renderer, `!document.querySelector('#accept-import-degradation')&&Array.from(document.querySelectorAll('button')).some((button)=>button.textContent==='新建图书并导入稿件'&&!button.disabled)`, `${name}-review-clean`);
   await click(renderer, '新建图书并导入稿件', `${name}-commit`);
-  await waitFor(renderer, `document.querySelector('[data-screen="imported"] .book-overview[data-manuscript-state="populated"]')`, `${name}-completed`, 180_000);
+  await waitFor(renderer, IMPORT_LANDING, `${name}-completed`, 180_000);
   await waitFor(renderer, `document.documentElement.dataset.ai7ImportCompletionAcknowledged==='true'`, `${name}-acknowledged`, 180_000);
-  const bookId = await renderer.evaluate(`document.querySelector('.book-overview')?.dataset.bookId ?? null`);
+  const bookId = await renderer.evaluate(`document.querySelector('.editor-shell')?.dataset.bookId ?? null`);
   requireJourney(UUID_PATTERN.test(bookId ?? ''), `${name}-book-identity`);
   return bookId;
 }
 
 /** Open a Book from the library into its manuscript, then its 分析 (②A) from the 资料与记录 group. */
 async function openAnalysisOf(renderer, bookId, name) {
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), `${name}-open-library`);
+  await sidebarNavigate(renderer, SIDEBAR.destination('library'), `${name}-open-library`);
   await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, `${name}-landing`);
   await clickSelector(renderer, `button[data-book-id=${JSON.stringify(bookId)}]`, `${name}-book`);
   await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(bookId)}]')`, `${name}-manuscript`);
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('analysis')), `${name}-analysis-entry`);
+  await sidebarNavigate(renderer, SIDEBAR.section('analysis'), `${name}-analysis-entry`);
   await waitFor(renderer, `document.querySelector('[data-screen="book-analysis"] .book-analysis[data-book-id=${JSON.stringify(bookId)}] .baseline-analysis-card')`, `${name}-analysis`);
 }
 
 /** Return through 待我处理 to the library without stopping another Book's Run. */
 async function toLibrary(renderer, name) {
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('attention')), `${name}-attention`);
+  await sidebarNavigate(renderer, SIDEBAR.destination('attention'), `${name}-attention`);
   await waitFor(renderer, `document.querySelector('[data-screen="global-attention"] .global-attention-host')`, `${name}-attention-ready`);
-  await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), `${name}-library`);
+  await sidebarNavigate(renderer, SIDEBAR.destination('library'), `${name}-library`);
   await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, `${name}-landing`);
 }
 
@@ -792,7 +793,7 @@ async function main() {
     }
 
     at('notification-settings');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), 'notification-settings-hub');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'notification-settings-hub');
     await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'notification-settings-landed');
     await clickSelector(renderer, '.settings-navigation [data-settings-nav="notifications"]', 'notification-settings-open');
     await waitFor(renderer, `document.querySelector('[data-screen="notifications"] [data-notification-settings]')`, 'notification-settings-shown');
@@ -810,7 +811,7 @@ async function main() {
     await assertRenderer(renderer, `window.ai7.getPreferences().then((preferences) => preferences.values['notifications.enabled'] === true)`, 'notification-settings-saved');
     await clickNotificationSwitch(renderer, 'notifications.enabled', 'notification-settings-disable');
     await waitFor(renderer, `document.querySelector('[data-notification-preference="notifications.completions"]')?.disabled === true`, 'notification-completions-disabled');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'notification-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'notification-return-library');
 
     at('book-import');
     const bookId = await importSample1(renderer, BOOK.title, false, 'import');
@@ -819,9 +820,9 @@ async function main() {
     // The analysis's prerequisites through the product's own setup: the editorial workspace profile at Revision 2
     // for this Book, and one Main Editorial Role connection whose synthetic credential is saved and removed again,
     // so only its reference is recorded — J-04's route sends nothing and needs no credential.
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'model-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'model-return-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'model-library');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.settings), 'model-open-settings');
+    await sidebarNavigate(renderer, SIDEBAR.settings, 'model-open-settings');
     await waitFor(renderer, `document.querySelector('[data-screen="model-service"] .settings-navigation')`, 'model-open-settings-hub');
     await waitFor(renderer, `document.querySelector('[data-screen="model-service"] [data-model-role="main-editorial"]')`, 'model-ready');
     cancellation.throwIfRequested();
@@ -841,7 +842,7 @@ async function main() {
     at('model-credential-removed');
     await waitFor(renderer, `document.querySelector('[data-model-role="main-editorial"]')?.dataset.modelRoleStatus==='setup-required' && document.querySelector('[data-credential-state="missing"]')`, 'model-removed');
     credentialRemoved = true;
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'model-back');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'model-back');
 
     at('run-under-way');
     // 开始任务 from the drawer: the drawer follows the Run, two ranges settle, and the third stays in flight.
@@ -1131,7 +1132,7 @@ async function main() {
     at('second-book-import');
     const secondBookId = await importSample1(renderer, SECOND_BOOK.title, true, 'second-import');
     requireJourney(secondBookId !== bookId, 'two-books');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'second-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'second-return-library');
 
     at('second-run-held');
     await openAnalysisOf(renderer, secondBookId, 'second-analysis');
@@ -1175,25 +1176,26 @@ async function main() {
       stillStopped.run.attempt?.spans?.length === 2, 'resumable-sends-nothing');
 
     at('resumable-task-card');
-    await pressReachable(renderer, waitFor, requireJourney, SIDEBAR.destination('attention'), 'resumable-attention-entry');
+    await sidebarNavigate(renderer, SIDEBAR.destination('attention'), 'resumable-attention-entry');
     await waitFor(renderer, `document.querySelector('[data-attention-group="exceptions"] [data-attention-state="analysis-resumable"][data-book-id=${JSON.stringify(secondBookId)}]')`, 'resumable-attention-exception');
     // Issue #1680: on the 任务 page and in the Book's 任务 panel the Run AI7 closed under says so — 任务已中断 · AI7 关闭时正在运行,
     // never 「你 … 暂停」 — with 继续 · 重新开始… · 取消任务, each inside the window.
-    await pressReachable(renderer, waitFor, requireJourney, SIDEBAR.destination('tasks'), 'resumable-tasks-page');
+    await sidebarNavigate(renderer, SIDEBAR.destination('tasks'), 'resumable-tasks-page');
     await waitFor(renderer, `document.querySelector('[data-screen="task-overview"] .task-overview-card[data-task-state="analysis-resumable"]')`, 'resumable-tasks-card', 30_000);
     await assertResumableCard(renderer, '[data-screen="task-overview"] .task-overview-card[data-task-state="analysis-resumable"]', 'resumable-page');
     // Attention released the Book route. Reopen this interrupted Book from the shelf before checking its own task panel.
-    await pressReachable(renderer, waitFor, requireJourney, SIDEBAR.destination('library'), 'resumable-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'resumable-library');
     const interruptedBook = `[data-screen="landing"] button[data-book-id=${JSON.stringify(secondBookId)}]`;
     await pressReachable(renderer, waitFor, requireJourney, interruptedBook, 'resumable-manuscript');
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(secondBookId)}] [data-edge-entry="tasks"]')`, 'resumable-manuscript-ready', 120_000);
-    await assertReachable(renderer, waitFor, requireJourney, SIDEBAR.section('manuscript'), 'resumable-manuscript-section');
+    await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'resumable-manuscript-section');
+    await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(secondBookId)}] [data-edge-entry="tasks"]')`, 'resumable-manuscript-reopened');
     await pressReachable(renderer, waitFor, requireJourney, '[data-edge-entry="tasks"]', 'resumable-panel-entry');
     await waitFor(renderer, `document.querySelector('#task-drawer .task-panel .task-overview-card[data-task-state="analysis-resumable"]')`, 'resumable-panel-card', 30_000);
     // Never measured while the docked drawer still moves (240 ms).
     await waitFor(renderer, `document.getAnimations().every((animation) => animation.playState !== 'running')`, 'resumable-panel-settled');
     await assertResumableCard(renderer, '#task-drawer .task-panel .task-overview-card[data-task-state="analysis-resumable"]', 'resumable-panel');
-    await pressReachable(renderer, waitFor, requireJourney, SIDEBAR.section('analysis'), 'resumable-back-analysis');
+    await sidebarNavigate(renderer, SIDEBAR.section('analysis'), 'resumable-back-analysis');
     await waitFor(renderer, `document.querySelector('.baseline-analysis-card')?.dataset.analysisState==='resumable'`, 'resumable-back-card', 30_000);
     await clickSelector(renderer, '.baseline-analysis-card [data-task-plan-open="baseline-analysis"]', 'resumable-reopen-plan');
     await waitForBar(renderer, { state: 'resumable', pill: '任务已中断 · 可继续', status: '任务已中断 · AI7 关闭时正在运行', statement: SHUTDOWN_STATEMENT, note: RESUMABLE_NOTE, actions: STOPPED_ACTIONS }, 'resumable-bar-again', 30_000);
@@ -1218,12 +1220,12 @@ async function main() {
     // ---- 改计划重做 from a stopped Run (Issue #422, S76c; V2-UX-AUTH-010, CONT-013) ------------------------------
     at('third-book-import');
     // A third Book, reached from the library by way of 工作概览.
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('overview')), 'third-overview');
+    await sidebarNavigate(renderer, SIDEBAR.section('overview'), 'third-overview');
     await waitFor(renderer, `document.querySelector('[data-screen="book-overview"]') && document.querySelector('[data-nav-destination="library"]')?.getAttribute('aria-disabled')!=='true'`, 'third-overview-ready');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'third-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'third-library');
     const thirdBookId = await importSample1(renderer, THIRD_BOOK.title, true, 'third-import');
     requireJourney(thirdBookId !== bookId && thirdBookId !== secondBookId, 'three-books');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'third-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'third-return-library');
 
     at('third-run-paused');
     // One range may settle and the second is in flight when the editor pauses; it finishes and is kept, and the Run
@@ -1332,7 +1334,7 @@ async function main() {
     at('fourth-book-import');
     const fourthBookId = await importSample1(renderer, FOURTH_BOOK.title, true, 'fourth-import');
     requireJourney(![bookId, secondBookId, thirdBookId].includes(fourthBookId), 'four-books');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'fourth-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'fourth-return-library');
 
     at('ask-first-edit');
     // Ask-first retry is an optional launch choice, frozen in the first plan.
@@ -1528,7 +1530,7 @@ async function main() {
     at('fifth-book-import');
     const fifthBookId = await importSample1(renderer, FIFTH_BOOK.title, true, 'fifth-import');
     requireJourney(![bookId, secondBookId, thirdBookId, fourthBookId].includes(fifthBookId), 'five-books');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'fifth-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'fifth-return-library');
 
     at('budget-set');
     // ⑤ reads 未设置任务预算上限 and what any ceiling leaves to the model service's account (MODEL-013). 设置上限… opens one
@@ -1663,7 +1665,7 @@ async function main() {
     at('sixth-book-import');
     const sixthBookId = await importSample1(renderer, SIXTH_BOOK.title, true, 'sixth-import');
     requireJourney(![bookId, secondBookId, thirdBookId, fourthBookId, fifthBookId].includes(sixthBookId), 'six-books');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'sixth-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'sixth-return-library');
 
     at('account-limit-stop');
     // 开始任务: ranges 1 to 3 are read, and the model service refuses the fourth on the account's limit. The Run stops at that
@@ -1698,7 +1700,7 @@ async function main() {
     await waitFor(renderer, `document.querySelector('.model-service-settings')!==null`, 'account-limit-settings', 30_000);
     const whileAway = await renderer.evaluate(`window.ai7.inspectBaselineAnalysis()`);
     requireJourney(whileAway?.run?.state === 'resumable' && JSON.stringify(whileAway.run.transitions) === JSON.stringify(limited.run.transitions), 'account-limit-unmoved');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'account-limit-settings-back');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'account-limit-settings-back');
     await openAnalysisOf(renderer, sixthBookId, 'account-limit-return');
     await clickSelector(renderer, '.baseline-analysis-card [data-task-plan-open="baseline-analysis"]', 'account-limit-open-plan');
     await waitFor(renderer, `document.querySelector('#task-drawer')?.dataset.taskPlanState==='account-limit' && document.querySelector('#task-drawer [data-task-drawer-control="resume"]')?.disabled===false`, 'account-limit-plan-again', 30_000);
@@ -1732,7 +1734,7 @@ async function main() {
     at('seventh-book-import');
     const seventhBookId = await importSample1(renderer, SEVENTH_BOOK.title, true, 'seventh-import');
     requireJourney(![bookId, secondBookId, thirdBookId, fourthBookId, fifthBookId, sixthBookId].includes(seventhBookId), 'seven-books');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'seventh-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'seventh-return-library');
 
     at('outcome-unknown-paused-checkpoint');
     // Pause explicitly after the unknown fourth unit; it is kept once and is never read again by continuation.
@@ -1846,7 +1848,7 @@ async function main() {
     at('eighth-book-import');
     const eighthBookId = await importSample1(renderer, EIGHTH_BOOK.title, true, 'eighth-import');
     requireJourney(![bookId, secondBookId, thirdBookId, fourthBookId, fifthBookId, sixthBookId, seventhBookId].includes(eighthBookId), 'eight-books');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'eighth-return-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'eighth-return-library');
 
     at('outcome-unconfirmed-completed');
     // 开始任务: the Run reads all eight ranges and completes — no stop, nothing to cancel — its reduction a gap whose request was
@@ -1864,7 +1866,7 @@ async function main() {
       reductionFailures.length === 1 && reductionFailures[0].stage === 'cross-unit-reduction' && reductionFailures[0].reason.includes('（AI7_OUTCOME_UNKNOWN）；这次运行不会再发它，结果待确认。'),
     'reduction-unknown-record', { run: reductionUnknown?.run?.state, gaps: reductionUnknown?.resultSetRevision?.gaps?.length ?? null, failures: reductionFailures });
     const unconfirmedItemId = `unconfirmed:${eighthBookId}:baseline-analysis`;
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('attention')), 'unconfirmed-attention-entry');
+    await sidebarNavigate(renderer, SIDEBAR.destination('attention'), 'unconfirmed-attention-entry');
     await waitFor(renderer, `document.querySelector('[data-screen="global-attention"] li.global-attention-item[data-attention-item=${JSON.stringify(unconfirmedItemId)}]')`, 'unconfirmed-attention-painted', 30_000);
     const unconfirmedRow = await renderer.evaluate(`(() => {
       const item = document.querySelector('[data-screen="global-attention"] li.global-attention-item[data-attention-item=${JSON.stringify(unconfirmedItemId)}]');
@@ -1906,12 +1908,12 @@ async function main() {
     await launchForCleanup();
     await waitFor(renderer, `document.documentElement.dataset.ai7ProductReady==='true' && document.querySelector('[data-screen="landing"]')`, 'review-controls-ready');
     const reviewBookId = await importSample1(renderer, '审阅任务控制旅程', true, 'review-controls-import');
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.destination('library')), 'review-controls-library');
+    await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'review-controls-library');
     await waitFor(renderer, `document.querySelector('[data-screen="landing"] button[data-book-id=${JSON.stringify(reviewBookId)}]')`, 'review-controls-landing');
     await clickSelector(renderer, `button[data-book-id=${JSON.stringify(reviewBookId)}]`, 'review-controls-book');
     await waitFor(renderer, `document.querySelector('.editor-shell[data-book-id=${JSON.stringify(reviewBookId)}]')`, 'review-controls-editor');
     // 审阅 is a 工作 destination, entered as J-04 enters it.
-    await assertRenderer(renderer, sidebarNavigate(SIDEBAR.section('review')), 'review-controls-destination');
+    await sidebarNavigate(renderer, SIDEBAR.section('review'), 'review-controls-destination');
     await waitFor(renderer, `document.querySelector('[data-screen="book-review"] .book-review .review-workspace-card')`, 'review-controls-workspace');
     await clickSelector(renderer, '[data-review-action="new-review"]', 'review-controls-new');
     await waitFor(renderer, `document.querySelector('dialog.review-sheet')?.open===true`, 'review-controls-sheet');
@@ -2007,7 +2009,7 @@ async function main() {
     await renderer.send('Input.insertText', { text: alternateReviewModel });
     await pressReachable(renderer, waitFor, requireJourney, '[data-action="select-fast-role-model"]:not(:disabled)', 'review-model-add');
     await waitFor(renderer, `window.ai7.getModelServiceSettings().then(settings => settings.roles.find(role => role.roleId === 'fast-interaction')?.binding?.modelId === ${JSON.stringify(alternateReviewModel)})`, 'review-model-catalogue-ready');
-    await pressReachable(renderer, waitFor, requireJourney, SIDEBAR.destination('tasks'), 'review-interrupted-tasks');
+    await sidebarNavigate(renderer, SIDEBAR.destination('tasks'), 'review-interrupted-tasks');
     const interruptedCard = `[data-screen="task-overview"] .task-overview-card[data-task-item*=${JSON.stringify(secondReviewRef)}]`;
     await waitFor(renderer, `document.querySelector(${JSON.stringify(interruptedCard)})`, 'review-interrupted-source-card');
     const sourceReadable = `(() => {
@@ -2031,7 +2033,7 @@ async function main() {
     for (const developer of [!originalDeveloper, originalDeveloper]) {
       const mode = `review-interrupted-${developer ? 'developer' : 'ordinary'}`;
       await setDeveloperMode(renderer, waitFor, developer, mode, (page, selector, name) => pressReachable(page, waitFor, requireJourney, selector, name));
-      await pressReachable(renderer, waitFor, requireJourney, SIDEBAR.destination('tasks'), `${mode}-tasks`);
+      await sidebarNavigate(renderer, SIDEBAR.destination('tasks'), `${mode}-tasks`);
       await wheelIntoView(renderer, waitFor, `${interruptedCard} .task-overview-card-line`, `${mode}-source`);
       await assertReachable(renderer, waitFor, requireJourney, `${interruptedCard} .task-overview-state`, `${mode}-pill-before`);
       await assertRenderer(renderer, sourceReadable, `${mode}-source-before`);
@@ -2070,7 +2072,7 @@ async function main() {
     const thirdReviewRef = await renderer.evaluate(`document.querySelector('#task-drawer').dataset.taskPlanRef`);
     const endedSource = await renderer.evaluate(inspectReviewSource);
     requireJourney(endedSource?.runControl === null && endedSource.relaunch === null, 'review-interrupted-source-ended', { state: endedSource?.state ?? null });
-    await pressReachable(renderer, waitFor, requireJourney, SIDEBAR.destination('tasks'), 'review-interrupted-model-tasks');
+    await sidebarNavigate(renderer, SIDEBAR.destination('tasks'), 'review-interrupted-model-tasks');
     await waitFor(renderer, `Array.from(document.querySelectorAll('.task-overview-card')).some(card=>card.dataset.taskItem?.includes(${JSON.stringify(thirdReviewRef)})&&card.querySelector('.task-overview-model')?.textContent===${JSON.stringify(chosenReviewModel)})`, 'review-interrupted-model-frozen', 60_000);
 
     await removeCredentialThroughProduct();

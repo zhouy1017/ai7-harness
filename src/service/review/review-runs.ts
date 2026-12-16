@@ -89,6 +89,7 @@ import {
   type ReviewFindingStatus,
   type ReviewReportProjection,
   type ReviewEvidenceSource,
+  type ReviewQuotationRecord,
   type ReviewReportRecord,
   type ReviewRunCategoryPlanProjection,
   type ReviewRunCategoryProjection,
@@ -145,7 +146,9 @@ import {
 } from './category-configuration.js';
 import { reviewBaselineSource, reviewLeadBody, reviewLeadsOf } from './review-leads.js';
 import { resolveSeriesConsistency, seriesConsistencyEntry, seriesKnowledgePinsCurrent, freezeSeriesScope, seriesKnowledgeAllowed, frozenSeriesScopes, seriesScopeMaterials, seriesScopeChanged, SERIES_POLICY_CLOSED, type SeriesKnowledgeReadings } from './series-consistency.js';
-import { MAX_REPORT_FINDING_BYTES, REVIEW_REPORT_SCHEMAS, buildReviewReport, reportChapterOf, reportContentDigest, reportQuote, reviewFindingCounts } from './review-report.js';
+import { reviewConstraintCheck } from '../learning/review-constraints.js';
+import { ReviewQuotations, judgeQuotation, type JudgedQuotation, type QuotationSource } from './review-quotation.js';
+import { MAX_REPORT_FINDING_BYTES, REVIEW_REPORT_SCHEMAS, boundedQuotation, buildReviewReport, reportChapterOf, reportContentDigest, reportQuote, reportSynthesisOf, reviewFindingCounts } from './review-report.js';
 export { reviewRunConclusions, reviewRunEvidence } from './report-evidence.js';
 import {
   REVIEW_CATEGORY_PLACE_WAIT_DETAIL,
@@ -843,7 +846,11 @@ interface MaterializedFinding {
   readonly toGrapheme: number;
   /** The exact words the reviewed revision held at the range: what the mark pins, and what must still stand. */
   readonly pinnedText: string;
+  /** The manuscript's own words, never the model's; a lead keeps the first 80 graphemes (Issue #1862). */
   readonly quote: string;
+  readonly quotation: ReviewQuotationRecord;
+  /** The saved revision the words were read from; absent for a local check, whose plan froze its own text. */
+  readonly quotedRevisionId?: string;
   readonly note: string;
   readonly replacement: string | null;
   readonly clauseId: string | null;
@@ -852,6 +859,8 @@ interface MaterializedFinding {
   readonly body: string;
   readonly basis: ReadonlyArray<EditorialMarkBasisProjection>;
   readonly referencedRuleVersions?: ReadonlyArray<ReferencedRuleVersion>;
+  /** Set by the write alone: the proposal was held, so only the annotation and this reason are recorded (Issue #1863). */
+  readonly constraintReason?: string;
 }
 
 /** One finding row read back with the mark it names and everything its status is derived from. */
@@ -881,7 +890,8 @@ interface FindingView {
   readonly blockId: string;
   readonly fromGrapheme: number;
   readonly toGrapheme: number;
-  readonly quote: string;
+  /** The one judgement of its words, read from the reviewed revision when a surface needs it and held from then on (Issue #1862). */
+  readonly quoted: () => JudgedQuotation;
   readonly note: string;
   readonly referencedRuleVersions: ReadonlyArray<ReferencedRuleVersion>;
   readonly learningDecisionId: string | null;
@@ -895,6 +905,8 @@ interface FindingView {
   readonly markStatus: ReviewMarkStatus | null;
   readonly anchorState: ReviewFindingProjection['anchorState'];
   readonly originalApplyBlockedByRevision?: true;
+  /** The recorded hold, or for a proposal that could still be applied the one that stands now; asked once per projection, never kept. */
+  readonly constraint: () => string | null;
   readonly blockPosition: number | null;
   readonly ignoreReason: string | null;
   readonly status: ReviewFindingStatus;
@@ -1150,6 +1162,7 @@ export class ReviewRunStore {
   /** Each Book's compiled 审阅报告 awaiting its save destination (Issue #1446); never written until `recordPendingReport`. */
   readonly #pendingReports = new Map<string, ComposedReport>();
   readonly #marks: EditorialMarkStore;
+  readonly #quotations: ReviewQuotations;
   readonly #ledgers: ReviewRunLedgers;
   /** The configuration as it applies now (Issue #427, S79a): each guideline document at its latest version. */
   readonly #configuration: () => ReviewCategoryConfiguration;
@@ -1183,6 +1196,7 @@ export class ReviewRunStore {
   ) {
     this.#db = db;
     this.#marks = marks;
+    this.#quotations = new ReviewQuotations(db);
     this.#ledgers = ledgers;
     this.#configuration = configuration;
     validateLocalStageArtifacts(db);
@@ -1342,7 +1356,7 @@ export class ReviewRunStore {
         const note = anyLocalCandidateNote(snapshot.localPlan!, candidate);
         return { kindRef: `loc_${(isLocalTablePlan(snapshot.localPlan!) ? sha256Hex(snapshot.localPlan!.digest + candidate.id) : candidate.id).slice(0, 56)}`,
           output: replacement === null ? 'annotation' : 'change-suggestion', severity: 'note', blockId: candidate.blockId, fromGrapheme: candidate.from, toGrapheme: candidate.to,
-          pinnedText: candidate.quote, quote: candidate.quote, note, replacement, clauseId: null,
+          pinnedText: candidate.quote, quote: candidate.quote, quotation: { level: 'verbatim' }, note, replacement, clauseId: null,
           ...('entries' in candidate && candidate.entries ? { standardTableIds: [...new Set(candidate.entries.map(entry => entry.tableId))],
             standardStrengths: [...new Set(candidate.entries.map(entry => entry.strength))] } : {}),
           stateLine: `${candidate.ruleId}/v${candidate.version} · ${replacement === null ? '请编辑复核' : '机械修正'}`, body: note,
@@ -3052,7 +3066,7 @@ export class ReviewRunStore {
       const unit = manifestUnits.find((candidate) => finding.blockPosition !== null && finding.blockPosition >= candidate.startPosition && finding.blockPosition <= candidate.endPosition);
       const chapterOrdinal = unit?.sectionOrdinal ?? 1;
       return { findingId: finding.findingId, categoryId: finding.categoryId, clauseId: finding.clauseRef ?? '', severity: finding.severity,
-        note: finding.note, quote: finding.quote, blockId: finding.blockId, chapterOrdinal, chapterLabel: unit?.headingText ?? (unit === undefined ? '全书' : `第 ${unit.ordinal} 部分 · 段落 ${unit.startPosition}–${unit.endPosition}`) };
+        note: finding.note, quote: finding.quoted().words, blockId: finding.blockId, chapterOrdinal, chapterLabel: unit?.headingText ?? (unit === undefined ? '全书' : `第 ${unit.ordinal} 部分 · 段落 ${unit.startPosition}–${unit.endPosition}`) };
     }), missingCategories, coverage, baseline }, requestBytes);
     const record = canonicalRecord(input);
     const priorUsage = { inputTokens: 0, outputTokens: 0 };
@@ -3132,7 +3146,7 @@ export class ReviewRunStore {
     const writer = summary === null || attempt === null ? undefined
       : markModelLabels(recordedMarkModel(this.#db, attempt.category.task!.taskIntentId, new Date().toISOString())).modelLabel;
     const waiting = attempt !== null && this.#waits(snapshot);
-    return { synthesis: { state: saved?.budgetReached === true ? 'budget' : summary !== null ? 'completed' : terminal && !paused ? 'missing' : event?.state === 'dispatched' && !paused ? 'running' : 'pending',
+    const synthesis: import('../../shared/protocol.js').ReviewSynthesisProjection = { state: saved?.budgetReached === true ? 'budget' : summary !== null ? 'completed' : terminal && !paused ? 'missing' : event?.state === 'dispatched' && !paused ? 'running' : 'pending',
       detail: saved?.budgetReached === true ? `本次审阅已用完预算，未再发送统合请求；逐条发现仍可处理。${canGenerate ? '可单独生成统合总结。' : ''}` : summary !== null ? (input?.missingCategories.length ? '统合仅依据已读范围；未读部分仍需审阅。' : '已形成全书审阅统合总结。')
         : terminal && !paused ? `统合总结暂缺，逐条发现仍可处理；${canGenerate ? '可单独生成统合总结。' : '可新建一次审阅重试。'}`
         : paused ? '统合已暂停；继续审阅后接着完成。' : event?.state === 'dispatched' ? '正在统合各章发现。'
@@ -3146,7 +3160,8 @@ export class ReviewRunStore {
         return { ref: entry.ref, findingId: entry.findingId, chapterLabel: entry.chapterLabel, quote: entry.quote,
           status: finding === undefined || finding.blockPosition === null ? 'absent' : finding.ignoreReason !== null ? 'ignored' : finding.markStatus === 'removed' ? 'absent' : finding.status,
           blockId: finding?.blockPosition != null ? finding.blockId : entry.blockId != null && this.#db.prepare('SELECT 1 FROM working_blocks WHERE branch_id = ? AND block_id = ?').get(snapshot.manuscript.branchId, entry.blockId) !== undefined ? entry.blockId : null };
-      }) } };
+      }) };
+    return { synthesis: reportSynthesisOf(synthesis, this.#quotations.judgeAll(snapshot.reviewRunId, synthesis.evidence.map((entry) => entry.findingId))) };
   }
 
   /**
@@ -3535,7 +3550,7 @@ export class ReviewRunStore {
     // category is this Run's to put on the manuscript; one recorded before — marked, ignored, or with its words changed — is not.
     const recorded = new Set((this.#db.prepare(
       `SELECT DISTINCT f.kind_ref FROM review_findings f JOIN review_runs r ON r.review_run_id = f.review_run_id
-       WHERE r.book_id = ? AND f.category_id = ?`,
+       WHERE r.book_id = ? AND f.category_id = ? AND instr(f.canonical_json, '"constraintReason":') = 0`,
     ).all(snapshot.bookId, category.categoryId) as SqlRow[]).map((row) => text(row.kind_ref)));
     // Only within the Run's own scope (review P3-1): a 选章 puts on the manuscript what was left off in its chapters, never elsewhere.
     const chapters = snapshot.scope.kind === 'chapters' ? snapshot.scope.selectedRange : null;
@@ -3579,7 +3594,9 @@ export class ReviewRunStore {
         fromGrapheme: finding.sourceRange.fromGrapheme,
         toGrapheme: finding.sourceRange.toGrapheme,
         pinnedText: pinned(finding.sourceRange.blockId, finding.sourceRange.fromGrapheme, finding.sourceRange.toGrapheme),
-        quote: finding.quote,
+        quote: pinned(finding.sourceRange.blockId, finding.sourceRange.fromGrapheme, finding.sourceRange.toGrapheme),
+        quotation: { level: 'verbatim' },
+        quotedRevisionId: revision.manuscriptPin.revisionId,
         note: finding.question,
         replacement: null,
         clauseId: null,
@@ -3599,23 +3616,36 @@ export class ReviewRunStore {
       // result into both its finding and its mark; model confidence cannot turn it into verification.
       const unverified = revision.policyPin.operationalScope === 'developer-live' || revision.policyPin.operationalScope === 'ordinary-production';
       const disclosure = unverified ? REVIEW_UNCHECKED_DISCLOSURE : '';
-      findings = review.findings.filter((finding) => read(finding) && blocks.has(finding.sourceRange.blockId)).map((finding) => ({
+      const text: QuotationSource = { block: (blockId) => { const block = revisionBlocks.find((entry) => entry.blockId === blockId); return block === undefined ? null : block; }, blocks: () => revisionBlocks };
+      const levelOf = (finding: ReviewCategoryResultSetRevisionProjection['findings'][number]): ReviewQuotationRecord => {
+        if (finding.quotation !== undefined) return finding.quotation;
+        const { level } = judgeQuotation({ ...finding.sourceRange, quote: finding.quote, note: finding.note, record: null }, text).quotation;
+        return { level: level === 'unlocated' ? 'context' : level };
+      };
+      findings = review.findings.filter((finding) => read(finding) && blocks.has(finding.sourceRange.blockId)).map((finding) => {
+        const quotation = levelOf(finding);
+        // A proposal goes onto the manuscript only where the words are proved, also for a result recorded before the levels.
+        const replacement = quotation.level === 'verbatim' ? finding.replacement : null;
+        return {
         kindRef: finding.findingId,
         severity: finding.severity,
         blockId: finding.sourceRange.blockId,
         fromGrapheme: finding.sourceRange.fromGrapheme,
         toGrapheme: finding.sourceRange.toGrapheme,
         pinnedText: pinned(finding.sourceRange.blockId, finding.sourceRange.fromGrapheme, finding.sourceRange.toGrapheme),
-        quote: finding.quote,
+        quote: pinned(finding.sourceRange.blockId, finding.sourceRange.fromGrapheme, finding.sourceRange.toGrapheme),
+        quotation,
+        quotedRevisionId: revision.manuscriptPin.revisionId,
         note: `${disclosure}${finding.note}`,
-        replacement: finding.replacement,
-        ...(finding.replacement === null ? { output: 'annotation' as const } : {}),
+        replacement,
+        ...(replacement === null ? { output: 'annotation' as const } : {}),
         clauseId: finding.clauseId,
         stateLine: unverified ? '未联网核查' : null,
         body: `${disclosure}${category.entry.riskPointsOnly ? RISK_POINT_PREFIX : ''}${finding.note}`,
         basis: this.#clauseBasis(category.entry, finding.clauseId),
         referencedRuleVersions: rulesOf(finding),
-      }));
+        };
+      });
       excluded = review.excluded.filter((finding) => finding.unitOrdinal === 0 || recomputed.has(finding.unitOrdinal)).map((finding) => ({
         categoryId: category.categoryId, categoryLabel: category.entry.label, unitOrdinal: finding.unitOrdinal,
         text: finding.rawText ?? JSON.stringify({ quote: finding.quote, note: finding.note, replacement: finding.replacement }),
@@ -3717,6 +3747,8 @@ export class ReviewRunStore {
         toGrapheme,
         pinnedText,
         quote: reportQuote(pinnedText),
+        quotation: { level: 'verbatim' },
+        quotedRevisionId: revision.manuscriptPin.revisionId,
         note: lead.description,
         replacement: null,
         clauseId: null,
@@ -3759,7 +3791,7 @@ export class ReviewRunStore {
   #writeFindings(
     snapshot: RunSnapshot,
     category: SnapshotCategory,
-    findings: ReadonlyArray<MaterializedFinding>,
+    proposed: ReadonlyArray<MaterializedFinding>,
     source: {
       runRecordId: string | null;
       resultSetRevisionId: string | null;
@@ -3786,13 +3818,25 @@ export class ReviewRunStore {
         const record = canonicalRecord(finding);
         excludedInsert.run(reviewRunId, category.categoryId, index + 1, source.resultSetRevisionId, record.json, record.digest);
       });
+      // The Book's rules and the editor's decisions are read once for this one write (Issue #1863), before any mark is made or
+      // named again: a held proposal is recorded as its annotation and the reason, and nothing it could be applied from.
+      const constraint = reviewConstraintCheck(this.#db, reviewRunId, category.categoryId);
+      const findings = proposed.map((finding): MaterializedFinding => {
+        const constraintReason = constraint({ blockId: finding.blockId, fromGrapheme: finding.fromGrapheme, toGrapheme: finding.toGrapheme,
+          replacement: finding.replacement, referencedRuleVersions: finding.referencedRuleVersions ?? [] });
+        return constraintReason === null ? finding : { ...finding, output: 'annotation', replacement: null, constraintReason };
+      });
+      // A proposal names again only a mark made as a proposal, so one held earlier comes back whole. A held one names again
+      // only a mark that can no longer be applied: what the editor ignored stays ignored and is not made twice.
       const earlier = this.#db.prepare(
-        `SELECT f.mark_id FROM review_findings f JOIN review_runs r ON r.review_run_id = f.review_run_id
-         WHERE r.book_id = ? AND f.category_id = ? AND f.kind_ref = ? AND f.mark_id IS NOT NULL
+        `SELECT f.mark_id FROM review_findings f JOIN review_runs r ON r.review_run_id = f.review_run_id JOIN editorial_marks m ON m.mark_id = f.mark_id
+         WHERE r.book_id = ? AND f.category_id = ? AND f.kind_ref = ?
+           AND CASE ? WHEN 'suggestion' THEN f.output = 'change-suggestion' WHEN 'held' THEN m.kind <> 'change-suggestion' OR m.status <> 'open' ELSE 1 END
          ORDER BY r.ordinal DESC, f.ordinal DESC LIMIT 1`,
       );
       const carried = findings.map((finding) => {
-        const row = earlier.get(snapshot.bookId, category.categoryId, finding.kindRef) as SqlRow | undefined;
+        const row = earlier.get(snapshot.bookId, category.categoryId, finding.kindRef, finding.constraintReason !== undefined ? 'held'
+          : (finding.output ?? category.entry.output) === 'change-suggestion' ? 'suggestion' : 'annotation') as SqlRow | undefined;
         return row === undefined ? null : text(row.mark_id);
       });
       const fresh = findings.filter((_finding, index) => carried[index] === null);
@@ -3834,6 +3878,7 @@ export class ReviewRunStore {
             fromGrapheme: finding.fromGrapheme,
             toGrapheme: finding.toGrapheme,
             quote: finding.quote,
+            quotation: { ...finding.quotation, ...(finding.quotedRevisionId === undefined ? {} : { revisionId: finding.quotedRevisionId }) },
             note: finding.note,
             replacement: output === 'change-suggestion' ? finding.replacement : null,
             clauseId: finding.clauseId,
@@ -3841,6 +3886,7 @@ export class ReviewRunStore {
             basis: finding.basis,
             ...(finding.standardTableIds ? { standardTableIds: finding.standardTableIds, standardStrengths: finding.standardStrengths } : {}),
             ...((finding.referencedRuleVersions?.length ?? 0) === 0 ? {} : { referencedRuleVersions: finding.referencedRuleVersions }),
+            ...(finding.constraintReason === undefined ? {} : { constraintReason: finding.constraintReason }),
             markId,
             carried: carried[index] !== null,
             anchor,
@@ -3854,6 +3900,9 @@ export class ReviewRunStore {
         const detail = [
           `已形成 ${findings.length} 条发现：${marked} 条在稿件上`,
           ...(changed > 0 ? [`${changed} 条原文已变，未能标出`] : []),
+          ...quotationDetail(findings),
+          ...(findings.some((finding) => finding.constraintReason !== undefined)
+            ? [`${findings.filter((finding) => finding.constraintReason !== undefined).length} 条与本书规则或本处决定不符，只留批注`] : []),
           // A local candidate has no quotation to locate; its exclusions are listed with the local check, not in the appendix.
           ...(source.excludedCount > 0
             ? [source.local !== undefined ? `另有 ${source.excludedCount} 个本地候选未通过精确定位或超出结果界限，未生成批注，列在本次本地检查的排除记录中`
@@ -4067,7 +4116,8 @@ export class ReviewRunStore {
           categoryId: finding.categoryId,
           severity: finding.severity,
           status: finding.status,
-          quote: finding.quote,
+          quote: finding.quoted().words,
+          quotation: finding.quoted().quotation,
           note: finding.note,
           conclusion: conclusions.get(finding.findingId) ?? null,
           locationLabel: finding.blockPosition === null ? '内容块已不在当前稿件中' : `内容块 ${finding.blockPosition}`,
@@ -4134,8 +4184,9 @@ export class ReviewRunStore {
 
   #reports(reviewRunId: string): ReviewReportProjection[] {
     return (this.#db.prepare('SELECT * FROM review_reports WHERE review_run_id = ? ORDER BY version').all(reviewRunId) as SqlRow[]).map((row) => {
-      const record = recordOf(text(row.canonical_json), text(row.sha256)) as unknown as ReviewReportRecord;
-      requireReview(REVIEW_REPORT_SCHEMAS.includes(record.schema) && record.version === integer(row.version), 'REVIEW_RECORD_INVALID', '审阅报告记录无效。');
+      const recorded = recordOf(text(row.canonical_json), text(row.sha256)) as unknown as ReviewReportRecord;
+      requireReview(REVIEW_REPORT_SCHEMAS.includes(recorded.schema) && recorded.version === integer(row.version), 'REVIEW_RECORD_INVALID', '审阅报告记录无效。');
+      const record = this.#quotations.report(recorded);
       // A Book report (Issue #1430) is recorded whole for its file; what crosses to 审阅 keeps the 发现详单's byte bound.
       if (record.findings !== undefined) {
         let bytes = 0;
@@ -4682,15 +4733,25 @@ export class ReviewRunStore {
     }
   }
 
+  /** Whether the rules a category's plan was prepared with changed since; a record that cannot be read is a change. */
+  #rulesChanged(category: SnapshotCategory): boolean {
+    if (category.task === null) return false;
+    try { return this.#memoryFacade().governanceChanged(category.task.taskIntentId); } catch (error) {
+      if (!(error instanceof LearningEligibilityError)) throw error;
+      return true;
+    }
+  }
+
   /**
    * The stop a withdrawal makes for a category that has not begun (Issue #912; LAUD-008): it records the stop in the
    * withdrawal's words, and every start an earlier hand-off authorized is blocked before dispatch with it, inside one
-   * transaction. `false` when the category reads no withdrawn material.
+   * transaction. `false` when the category reads no withdrawn material and the rules it was prepared with still stand.
    */
   #stopForWithdrawnInfluence(snapshot: RunSnapshot, category: SnapshotCategory): boolean {
     const withdrawn = this.#withdrawnInfluence(category);
-    if (withdrawn === null) return false;
-    const detail = influenceStopDetail(category.entry.label, withdrawn);
+    // No material was withdrawn, but a Book exception or a rule this plan adopted may have changed since (Issue #1863).
+    if (withdrawn === null && !this.#rulesChanged(category)) return false;
+    const detail = withdrawn === null ? RULES_CHANGED_DETAIL : influenceStopDetail(category.entry.label, withdrawn);
     transact(this.#db, () => {
       const runRecordId = category.task === null ? null : this.#runRecordOf(category.task.taskIntentId);
       this.#recordEvent(snapshot.reviewRunId, category.categoryId, 'refused', detail, { runRecordId, extra: { code: LEARNING_INFLUENCE_WITHDRAWN } });
@@ -5369,6 +5430,9 @@ export class ReviewRunStore {
       const reviewRunId = snapshot.reviewRunId;
       const category = snapshot.categories.find((entry) => entry.categoryId === finding.categoryId);
       const standing = finding.markId !== null && finding.markStatus === 'open';
+      const constraintReason = finding.constraint();
+      const suggested = standing && finding.output === 'change-suggestion' && finding.anchorState === 'exact' && finding.replacement !== null && !finding.originalApplyBlockedByRevision &&
+        constraintReason === null ? finding.quoted() : null;
       const currentBlock = standing && finding.output === 'change-suggestion' ? markBlock.get(finding.markId!) : undefined;
       const canIgnore = finding.markId === finding.originMarkId && (finding.output === 'annotation' || finding.markId === null);
       items.push({
@@ -5380,10 +5444,12 @@ export class ReviewRunStore {
         decision: currentBlock !== undefined
           ? { kind: 'reject', input: { manuscriptId, branchId, windowStartBlockId: text(currentBlock.block_id), markId: finding.markId!, disposition: 'rejected', editedText: null, reason: null } }
           : canIgnore ? { kind: 'ignore', input: { bookId, reviewRunId, findingId: finding.findingId, disposition: 'ignored', reason: '编辑决定忽略' } } : null,
-        ...(finding.originalApplyBlockedByRevision ? { originalApplyBlockedByRevision: true } : standing && finding.output === 'change-suggestion' && finding.anchorState === 'exact' && finding.replacement !== null ? {
-          suggestion: { manuscriptId, branchId, markId: finding.markId!, blockId: finding.blockId, batchAllowed: !reviewFindingHasGuessedAnchor(finding.note) && category?.entry.batchApply === true,
-            quote: finding.quote, replacement: finding.replacement },
+        ...(finding.originalApplyBlockedByRevision ? { originalApplyBlockedByRevision: true } : suggested !== null && suggested.words !== '' ? {
+          suggestion: { manuscriptId, branchId, markId: finding.markId!, blockId: finding.blockId,
+            batchAllowed: !reviewFindingHasGuessedAnchor(finding.note) && suggested.quotation.level === 'verbatim' && category?.entry.batchApply === true,
+            quote: suggested.words, replacement: finding.replacement! },
         } : {}),
+        ...(constraintReason === null ? {} : { constraintReason }),
         target: { kind: 'review', reviewRunId, findingId: finding.findingId, blockId: finding.blockId },
       });
     }
@@ -5427,6 +5493,10 @@ export class ReviewRunStore {
     const pins = !localPlan || !isLocalTablePlan(localPlan) ? [] : localPlan.schema === 'ai7.review.local-plan/5'
       ? localPlan.standardTables
       : Object.values(legacyTables).map(key => ({ tableId: preinstalledTableId(key), versionId: preinstalledVersionId(key), digest: preinstalledDigest(key) }));
+    // One reading of each category's rules for this projection alone; the next one asks again.
+    const checks = new Map<string, ReturnType<typeof reviewConstraintCheck>>();
+    const proposal = this.#db.prepare(`SELECT coalesce((SELECT CASE d.disposition WHEN 'accepted-with-edit' THEN d.edited_text END FROM proposal_item_decisions d
+      WHERE d.item_id = i.item_id ORDER BY d.ordinal DESC LIMIT 1), i.proposed_text) words FROM proposal_change_items i WHERE i.mark_id = ?`);
     const missingTables = pins.length ? missingStandardTableIds(this.#db, pins) : new Set<string>();
     return views.map(({ row, mark }): FindingView => {
       const originMarkId = nullableText(row.mark_id);
@@ -5445,6 +5515,23 @@ export class ReviewRunStore {
       const evidence = text(row.canonical_json).includes('"standardTableIds"') ? recordOf(text(row.canonical_json),text(row.sha256)) : null;
       const tableIds = evidence?.standardTableIds as string[] | undefined ?? (legacy ? [preinstalledTableId(legacy)] : []);
       const missing = tableIds.some(id => missingTables.has(id));
+      const fromGrapheme = markId === null || mark.from === null ? integer(row.from_grapheme) : mark.from;
+      const toGrapheme = markId === null || mark.to === null ? integer(row.to_grapheme) : mark.to;
+      const recorded = text(row.canonical_json);
+      const referencedRuleVersions = recorded.includes('"referencedRuleVersions"')
+        ? (recordOf(recorded, text(row.sha256)).referencedRuleVersions ?? []) as ReadonlyArray<ReferencedRuleVersion> : [];
+      const recordedHold = recorded.includes('"constraintReason"') ? recordOf(recorded, text(row.sha256)).constraintReason : undefined;
+      let constrained: string | null | undefined = typeof recordedHold === 'string' ? recordedHold : undefined;
+      // What Apply will ask: the mark's own place now, and the words its newest version would write.
+      const constraint = (): string | null => {
+        if (constrained !== undefined) return constrained;
+        if (status !== 'pending' || markId === null || markStatus !== 'open' || text(row.output) !== 'change-suggestion') return constrained = null;
+        const categoryId = text(row.category_id);
+        let check = checks.get(categoryId);
+        if (check === undefined) checks.set(categoryId, check = reviewConstraintCheck(this.#db, reviewRunId, categoryId));
+        return constrained = check({ blockId, fromGrapheme, toGrapheme,
+          replacement: nullableText(proposal.get(markId)?.words) ?? nullableText(row.replacement), referencedRuleVersions });
+      };
       return {
         findingId: text(row.finding_id),
         categoryId: text(row.category_id),
@@ -5454,13 +5541,13 @@ export class ReviewRunStore {
         output: text(row.output) as FindingView['output'],
         riskPoint: integer(row.risk_point) === 1,
         blockId,
-        fromGrapheme: markId === null || mark.from === null ? integer(row.from_grapheme) : mark.from,
-        toGrapheme: markId === null || mark.to === null ? integer(row.to_grapheme) : mark.to,
-        quote: text(row.quote),
+        fromGrapheme,
+        toGrapheme,
+        quoted: () => this.#quotations.judge(row),
         note: text(row.note) + (missing ? ' · 依据的字表已删除' : ''),
         ...(evidence ? { standardStrengths: evidence.standardStrengths as (keyof typeof STRENGTH)[] } : {}),
-        referencedRuleVersions: text(row.canonical_json).includes('"referencedRuleVersions"')
-          ? (recordOf(text(row.canonical_json), text(row.sha256)).referencedRuleVersions ?? []) as ReadonlyArray<ReferencedRuleVersion> : [],
+        referencedRuleVersions,
+        constraint,
         learningDecisionId: nullableText(row.learning_decision_id),
         replacement: nullableText(row.replacement),
         clauseRef: nullableText(row.clause_ref),
@@ -5627,7 +5714,9 @@ export class ReviewRunStore {
         blockPosition: finding.blockPosition,
         chapterBlockId: chapter?.blockId ?? null,
         chapterTitle: chapter?.title ?? null,
-        quote: finding.quote,
+        quote: finding.quoted().words,
+        quotation: boundedQuotation(finding.quoted().quotation),
+        ...(finding.categoryId === 'factual-review' ? { sourceFindingId: finding.kindRef } : {}),
         note: finding.note,
         replacement: finding.replacement,
         clauseRefs: clauseRefs(finding.categoryId, finding.clauseRef),
@@ -5638,6 +5727,7 @@ export class ReviewRunStore {
         markStatus: finding.markStatus,
         anchorState: finding.anchorState,
         ...(finding.originalApplyBlockedByRevision ? { originalApplyBlockedByRevision: true } : {}),
+        ...(finding.constraint() === null ? {} : { constraintReason: finding.constraint()! }),
         ignoreReason: finding.ignoreReason,
         historicalMarker: view.historicallyAffected.get(finding.categoryId) ?? null,
       };
@@ -5681,7 +5771,7 @@ export class ReviewRunStore {
           const last = readLocalStageArtifacts(this.#db, snapshot.reviewRunId).at(-1)?.record;
           const result = last?.result;
           const valid = result === undefined || result === null ? new Set<string>() : exactLocalCandidateIds(snapshot.localPlan!, result.candidates);
-          const batch = standingBatchSuggestions(view.findings.filter(f => f.categoryId === LOCAL_CHECK_CATEGORY && f.output === 'change-suggestion' && f.status === 'pending'), true)
+          const batch = standingBatchSuggestions(view.findings.filter(f => f.categoryId === LOCAL_CHECK_CATEGORY && f.output === 'change-suggestion' && f.status === 'pending' && f.constraint() === null), true)
             .slice(0, MAX_BATCH_APPLY_SUGGESTIONS);
           const strengths = (Object.keys(STRENGTH) as (keyof typeof STRENGTH)[]).map(strength => ({
             label: STRENGTH[strength], count: batch.filter(f => f.standardStrengths?.includes(strength)).length,
@@ -5748,6 +5838,15 @@ export class ReviewRunStore {
       candidates: after === null ? matching : matching.filter((finding) => finding.ordinal > after),
     };
   }
+}
+
+const RULES_CHANGED_DETAIL = '本书例外或本次采用的偏好已变化，请重新准备这一类审阅。';
+
+/** How many of a category's findings are not settled quotations, in its own line; nothing when all are. */
+function quotationDetail(findings: ReadonlyArray<MaterializedFinding>): string[] {
+  const count = (level: ReviewQuotationRecord['level']): number => findings.filter((finding) => finding.quotation.level === level).length;
+  const named = [...(count('candidates') > 0 ? [`${count('candidates')} 条位置待选`] : []), ...(count('context') > 0 ? [`${count('context')} 条只定位到段落`] : [])];
+  return named.length === 0 ? [] : [`其中 ${named.join('、')}，未列为逐字原文`];
 }
 
 /** Why one approval is refused for a category whose pinned 本社审阅偏好 version reads a withdrawn material (Issue #912). */

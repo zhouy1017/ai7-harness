@@ -1,3 +1,4 @@
+import { createContext, runInContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // Issue #1843: J-16's second return from 工作概览 made one check of five different failures, so a red Gate named none of them.
@@ -22,7 +23,48 @@ const reading = (change: Record<string, unknown> = {}) => ({
   blockId: BLOCK, top: 300, scrollTop: 900, room: 900, height: 600, window: [1008, 681], shows: true, painted: true,
   caretBlockId: BLOCK, caretShows: true, first: 'synthetic-first', wheel: { x: 400, y: 340 }, ...change,
 });
-const REACHED = { rect: [0, 0, 20, 20], inWindow: true, inScroller: true, hit: true, delta: 0 };
+// Run the same navigation as the full Journey. The two disclosures share
+// one open panel, and each link is reachable only after its group opens.
+function sidebar() {
+  const actions: string[] = [];
+  const listeners = new Map<string, (event: object) => void>();
+  let active = '', hit: ReturnType<typeof control>;
+  function control(name: string, group: string, toggle = false) {
+    return {
+      name, group, toggle, closest: () => !toggle && active !== group ? {} : null,
+      querySelector: () => ({ textContent: name }),
+      getAttribute: (key: string) => key === 'aria-controls' ? group : key === 'aria-expanded' ? String(group === active) : null,
+      checkVisibility: () => toggle || group === active, getAnimations: () => [], matches: () => true,
+      contains(node: unknown): boolean { return this === node; },
+      getBoundingClientRect() { hit = this; return { left: 5, right: 25, width: 20, top: 5, bottom: 25, height: 20 }; },
+    };
+  }
+  const entries = new Map([
+    ['#app-sidebar button[data-nav-group="records"]', control('书本档案', 'records', true)],
+    ['#app-sidebar button[data-nav-group="manuscripts"]', control('文稿', 'manuscripts', true)],
+    ['#app-sidebar [data-nav-book-section="overview"]', control('工作概览', 'records')],
+    ['#app-sidebar [data-nav-book-section="manuscript"]', control('主稿件', 'manuscripts')],
+  ]);
+  const context = createContext({
+    innerWidth: 1008, innerHeight: 681, requestAnimationFrame: (callback: () => void) => callback(),
+    window: { addEventListener: listeners.set.bind(listeners), removeEventListener: listeners.delete.bind(listeners) },
+    document: {
+      hasFocus: () => true, visibilityState: 'visible', elementFromPoint: () => hit,
+      querySelector: (selector: string) => entries.get(selector),
+      querySelectorAll: (selector: string) => entries.has(selector) ? [entries.get(selector)] : [],
+      getElementById: (id: string) => ({ contains: (node: typeof hit) => id === node.group }),
+    },
+  });
+  const emit = (type: string) => listeners.get(type)?.({ type, target: hit, button: 0, isTrusted: true });
+  return { actions, evaluate: (expression: string) => runInContext(expression, context), send: async (_method: string, event: { type: string }) => {
+    if (event.type === 'mousePressed') emit('mousedown');
+    if (event.type === 'mouseReleased') {
+      emit('mouseup'); emit('click');
+      actions.push(hit.name);
+      if (hit.toggle) active = hit.group;
+    }
+  } };
+}
 
 /** The whole helper over five synthetic readings — the pane, the place read, both reads of the first return, the second. */
 async function secondReturn(again: Reading, back: Reading = reading()) {
@@ -30,9 +72,10 @@ async function secondReturn(again: Reading, back: Reading = reading()) {
   const waits: string[] = [];
   const checks: string[] = [];
   let read = 0;
+  const navigation = sidebar();
   const renderer: Renderer = {
-    evaluate: async (expression) => expression.includes('manuscript-editor') ? readings[read++] : REACHED,
-    send: async () => undefined,
+    evaluate: async (expression) => expression.includes('manuscript-editor') ? readings[read++] : navigation.evaluate(expression),
+    send: navigation.send,
   };
   const check: Check = (condition, name) => {
     checks.push(name);
@@ -43,6 +86,7 @@ async function secondReturn(again: Reading, back: Reading = reading()) {
     await readingPlaceSurvivesOverview(renderer, async (_renderer, _expression, name) => { waits.push(name); }, check, 'reading-place');
   } catch (thrown) { error = thrown; }
   expect(read).toBe(readings.length);
+  expect(navigation.actions).toEqual(Array(2).fill(['书本档案', '工作概览', '文稿', '主稿件']).flat());
   const line = controller.formatJourneyCheckLine('J-16', LOCATION, error);
   // What the orchestration reads of the child: the line the controller prints, through the collector the Gate already uses.
   const label = controller.collectJourneyCheck({ stderr: `J-16/${LOCATION}\n${line}` }, 'J-16', { location: LOCATION, errorClass: 'journey-failure' });
