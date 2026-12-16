@@ -1438,7 +1438,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     title.tabIndex = -1;
     const status = pillElement(serviceWords(run.stateLabel), REVIEW_RUN_STATE_PILLS[run.state]);
     const leading = runHasResults(run);
-    const meta = el('span', 'review-run-meta', `${reviewRunMetaLine(run.scope.label, run.manuscript.revisionLabel)} · ${reviewCreatedLine(reviewMinuteLabel(run.createdAt))}`);
+    const meta = el('span', run.state === 'prepared' ? 'review-run-meta' : 'review-run-detail', `${reviewRunMetaLine(run.scope.label, run.manuscript.revisionLabel)} · ${reviewCreatedLine(reviewMinuteLabel(run.createdAt))}`);
     meta.append(el('span', 'technical-identity', run.createdAt));
     if (run.authorization !== null) {
       const authorized = el('span', 'review-run-authorized', reviewAuthorizedLine(reviewMinuteLabel(run.authorization.authorizedAt)));
@@ -1450,18 +1450,12 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       // Even at scrollTop=0 the first result must not move it out from under a resting pointer (#1852).
       const viewPlan = actionButton('view-plan', 'quiet', () => options.openPlan(run.reviewRunId), '查看计划');
       viewPlan.dataset['taskPlanOpen'] = 'review-run';
-      heading.append(title, viewPlan, status);
-    } else {
-      heading.append(status, title);
-    }
-    heading.append(meta);
-    if (run.state !== 'prepared') {
+      // Multi-line revision and authorization details in this centered row moved
+      // the button vertically when the first findings replaced them with one line.
+      const summary = el('span', 'review-run-meta', `${run.scope.label.replaceAll('内容块', '段落')} · 创建于 ${reviewMinuteLabel(run.createdAt)}`);
+      summary.title = summary.textContent;
+      heading.append(title, viewPlan, status, summary);
       section.classList.add('review-run-leading');
-      if (leading) {
-        meta.textContent = `${run.scope.label.replaceAll('内容块', '段落')} · 创建于 ${reviewMinuteLabel(run.createdAt)}`;
-        // Where the one-row header is too narrow these words are cut short; hovering says them whole.
-        meta.title = meta.textContent;
-      }
       // One row (Issue #1524 6.1): the Run's state, name, scope and date share it with the history fold, the 新建审阅
       // actions and the one export entry. The synthesis header below keeps its own one-line behaviour (#1433 / #1510).
       const reasonId = uid('new-review-reason');
@@ -1475,11 +1469,13 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       const fold = el('details', 'review-history-fold');
       fold.open = historyOpen;
       fold.addEventListener('toggle', () => { historyOpen = fold.open; });
-      fold.append(el('summary', undefined, '历史 ▾'), el('p', 'review-history-categories', `已审 ${run.categories.length} 类`));
+      fold.append(el('summary', undefined, '历史 ▾'), el('p', 'review-history-categories', `已审 ${run.categories.length} 类`), meta);
       if (leading) fold.append(runBriefOf(run.reviewRunId));
       fold.append(...history);
       heading.append(fold);
       heading.append(renderNewReview(next, reasonId));
+    } else {
+      heading.append(status, title, meta);
     }
     heading.append(renderHeaderExport(run, hasFindings));
     appendProposalOffer(heading, run);

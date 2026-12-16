@@ -806,8 +806,12 @@ describe('the control under a resting pointer stays where it stands when the car
       const [plan, ...extra] = view.root.querySelectorAll('[data-review-action="view-plan"]');
       expect(extra).toHaveLength(0);
       const heading = plan!.parentElement!, run = heading.parentElement!;
+      // Center alignment means a multi-line metadata sibling can lift the
+      // button even when no row or previous sibling changes.
+      const meta = heading.querySelector('.review-run-meta')!;
       return { rows: card(view.root).children.indexOf(run), layout: run.className,
-        header: run.children.indexOf(heading), preceding: heading.children.slice(0, heading.children.indexOf(plan!)).map(item => item.textContent) };
+        header: run.children.indexOf(heading), preceding: heading.children.slice(0, heading.children.indexOf(plan!)).map(item => item.textContent),
+        meta: meta.textContent, extraLines: meta.querySelectorAll('.review-run-authorized, .technical-identity').length };
     };
     const plan = () => view.root.querySelector('[data-review-action="view-plan"]')!;
     const hover = plan(), before = seat();
@@ -822,6 +826,8 @@ describe('the control under a resting pointer stays where it stands when the car
     expect(seat()).toEqual(before);
     expect(before.rows).toBe(0);
     expect(before.header).toBe(0);
+    expect(before.extraLines).toBe(0);
+    expect(view.root.querySelector('details.review-history-fold .review-run-authorized')).not.toBeNull();
     const hit = atOriginalPosition()!;
     expect(hit).toBe(plan());
     for (const type of ['pointerdown', 'pointerup']) hit.dispatchEvent(Object.assign({ type, bubbles: true }, { button: 0 }));
