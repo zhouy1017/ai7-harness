@@ -451,6 +451,20 @@ function validLearningMaterialKey(value: unknown): boolean {
   return isBoundedString(value, 160) && LEARNING_MATERIAL_KEY_PATTERN.test(value);
 }
 
+/** What every start of a review may choose beside its scope, checked by the one rule wherever the start is named from. */
+function validReviewExecution(input: Record<string, unknown>): boolean {
+  return [input.previewed, input.confirmedWithoutChapters].every((value) => value === undefined || (isBoundedString(value, 64) && HEX_DIGEST_PATTERN.test(value))) &&
+    validTaskSkillChoices(input.skills) && (input.brief === undefined || readBookBriefLaunchChoice(input.brief) !== null) &&
+    (input.rememberedChoice === undefined || typeof input.rememberedChoice === 'boolean') &&
+    (input.executionConfig === undefined || validRuntimeExecutionConfig(input.executionConfig)) &&
+    (input.startWhen === undefined || input.startWhen === 'now' || input.startWhen === 'idle' || input.startWhen === 'when-online') &&
+    (input.evidenceAssuranceLevel === undefined || EVIDENCE_ASSURANCE_LEVELS.some(level => level === input.evidenceAssuranceLevel)) &&
+    (input.planEdits === undefined || (isRecord(input.planEdits) &&
+      Object.keys(input.planEdits).every(key => ['removedSteps', 'disallowedAdaptations', 'askFirstAdaptations', 'runBudgetCeiling'].includes(key)) &&
+      canonicalPlanEdits({ removedSteps: input.planEdits.removedSteps, disallowedAdaptations: input.planEdits.disallowedAdaptations,
+        askFirstAdaptations: input.planEdits.askFirstAdaptations, runBudgetCeiling: input.planEdits.runBudgetCeiling }) !== null));
+}
+
 export function decodeRequest(frame: Uint8Array): ServiceRequest {
   let value: unknown;
   try {
@@ -470,7 +484,7 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
     return value as unknown as ServiceRequest;
   }
   if (isReturnedReviewOperation(op)) {
-    if (!validReturnedReviewInput(op, value.input)) throw new ProtocolError(tentativeId);
+    if (!validReturnedReviewInput(op, value.input) || ((op === 'previewContinuation' || op === 'launchContinuation') && !validReviewExecution(value.input as Record<string, unknown>))) throw new ProtocolError(tentativeId);
     return value as unknown as ServiceRequest;
   }
 
@@ -1924,20 +1938,11 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
     case 'prepareReviewRun': {
       // A sheet pre-filled from a Captured Procedure (Issue #65, S30) names the exact version and digest it was filled from.
       const input = requireInputWithOptional(value.input, ['bookId', 'categoryIds', 'scope'], ['capturedProcedure', 'procedureDefinition', 'materialIds', 'seriesId', 'localCheck', 'decisionId', ...(value.op === 'launchReviewRun' ? ['clientCommandId', 'executionConfig', 'rememberedChoice', 'evidenceAssuranceLevel', 'startWhen', 'relaunchOf', 'planEdits', 'skills', 'brief', 'previewed', 'confirmedWithoutChapters'] : [])], tentativeId);
-      if ([input.previewed, input.confirmedWithoutChapters].some((value) => value !== undefined && !(isBoundedString(value, 64) && HEX_DIGEST_PATTERN.test(value)))) throw new ProtocolError(tentativeId);
-      if (!validTaskSkillChoices(input.skills)) throw new ProtocolError(tentativeId);
-      if (input.brief !== undefined && readBookBriefLaunchChoice(input.brief) === null) throw new ProtocolError(tentativeId);
+      if (!validReviewExecution(input)) throw new ProtocolError(tentativeId);
       if (input.relaunchOf !== undefined && !validTaskRelaunchSource(input.relaunchOf)) throw new ProtocolError(tentativeId);
-      if (input.rememberedChoice !== undefined && typeof input.rememberedChoice !== 'boolean') throw new ProtocolError(tentativeId);
       if (input.decisionId !== undefined && (!validUuid(input.decisionId) || !Array.isArray(input.categoryIds) || input.categoryIds.length !== 1 || input.categoryIds[0] !== 'factual-review')) throw new ProtocolError(tentativeId);
-      if (value.op === 'launchReviewRun' && (!validUuid(input.clientCommandId) || (input.executionConfig !== undefined && !validRuntimeExecutionConfig(input.executionConfig)))) throw new ProtocolError(tentativeId);
-      if (value.op === 'launchReviewRun' && ((input.startWhen !== undefined && input.startWhen !== 'now' && input.startWhen !== 'idle' && input.startWhen !== 'when-online') ||
-          (input.evidenceAssuranceLevel !== undefined && (!EVIDENCE_ASSURANCE_LEVELS.some(level => level === input.evidenceAssuranceLevel) ||
-            !Array.isArray(input.categoryIds) || !input.categoryIds.includes('factual-review'))))) throw new ProtocolError(tentativeId);
-      if (input.planEdits !== undefined && (!isRecord(input.planEdits) ||
-          !Object.keys(input.planEdits).every(key => ['removedSteps', 'disallowedAdaptations', 'askFirstAdaptations', 'runBudgetCeiling'].includes(key)) ||
-          canonicalPlanEdits({ removedSteps: input.planEdits.removedSteps, disallowedAdaptations: input.planEdits.disallowedAdaptations,
-            askFirstAdaptations: input.planEdits.askFirstAdaptations, runBudgetCeiling: input.planEdits.runBudgetCeiling }) === null)) throw new ProtocolError(tentativeId);
+      if (value.op === 'launchReviewRun' && (!validUuid(input.clientCommandId) ||
+          (input.evidenceAssuranceLevel !== undefined && (!Array.isArray(input.categoryIds) || !input.categoryIds.includes('factual-review'))))) throw new ProtocolError(tentativeId);
       // A composite version (Issue #1173) names the exact Procedure Definition; its members, 确定性检查 first, are the categories.
       const composite = input.procedureDefinition != null;
       if (!optionalOrNull(input, 'procedureDefinition', procedureDefinitionPin) || (composite && (input.capturedProcedure != null || input.decisionId !== undefined))) throw new ProtocolError(tentativeId);

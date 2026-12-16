@@ -1,11 +1,13 @@
 import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 import { IPC_CHANNELS, type ResolvedBookWorkbenchRoute } from '../shared/protocol.js';
 import type { ChooseAuthorOutlineInput } from '../shared/protocol/delivery-drafts.js';
+import type { LaunchContinuationInput } from '../shared/protocol/returned-continuation.js';
 import type { ReturnedReviewOperationMap } from '../shared/protocol/returned-review.js';
 import { REPLY_OUTLINE_FILE_NAME, type ReceiveReturnedInput } from '../shared/protocol/returned-threads.js';
 import { chooseAuthorOutlineExport } from './author-outline-export.js';
 import type { OwnedRendererWindow } from './application-types.js';
 import type { NativeFilePickers } from './file-pickers.js';
+import type { DispatchTaskKind, RuntimeExecutionConfig } from '../shared/runtime-execution-config.js';
 import { envelope } from './handler-guards.js';
 import { ServiceCallError, type ServiceClient } from './service-client.js';
 
@@ -13,11 +15,11 @@ import { ServiceCallError, type ServiceClient } from './service-client.js';
 const READS = {
   inspectReturnedReview: ['bookId'], previewReturnedLink: ['bookId'], compareReturned: ['bookId'], readReturnedPremises: ['bookId'], previewReplyOutline: ['key', 'bookId'],
   listSentOutlines: ['bookId'], listReturnedReplies: ['bookId'], readAgreement: ['scope', 'bookId'], listLockedAgreements: ['bookId'],
-  openReturnedOutline: ['scope', 'bookId'],
+  openReturnedOutline: ['scope', 'bookId'], inspectContinuation: ['bookId'], previewContinuation: ['bookId'],
 } as const;
 const WRITES = {
   confirmReturnedLink: ['bookId'], withdrawReturnedLink: ['bookId'], confirmReturnedReply: ['bookId'], recordAgreement: ['ref', 'scope', 'bookId'], acknowledgeAgreement: ['ref', 'scope', 'bookId'],
-  confirmReturnedOutline: ['request', 'scope', 'bookId'],
+  confirmReturnedOutline: ['request', 'scope', 'bookId'], carryContinuation: ['bookId'],
 } as const;
 
 /**
@@ -34,6 +36,7 @@ export function registerReturnedReviewHandlers(context: {
   requireCurrentRouteGeneration: (owned: OwnedRendererWindow, routeGeneration: number) => void;
   chooseExportDestination: NativeFilePickers['chooseExportDestination'];
   chooseReturnedOutlineFile: NativeFilePickers['chooseReturnedOutlineFile'];
+  rememberDispatchChoice(kind: DispatchTaskKind, choice: RuntimeExecutionConfig | undefined, notice?: string): void;
   service: Pick<ServiceClient, 'call'>;
 }): void {
   const { requireSender, serializeEffect, requireAuthority, requireCurrentBookRoute, requireCurrentRouteReadEpoch, requireCurrentRouteGeneration, service } = context;
@@ -68,6 +71,20 @@ export function registerReturnedReviewHandlers(context: {
       });
     }));
   }
+
+  // The start of a check is a review's start: it keeps the choice of model for the next one as `launchReviewRun` does.
+  ipcMain.handle(IPC_CHANNELS.launchContinuation, (event, input: LaunchContinuationInput) => envelope(async () => {
+    const owned = requireSender(event);
+    return serializeEffect(async () => {
+      requireAuthority();
+      requireRouteBook(owned, field(input, ['bookId']));
+      const generation = owned.routeGeneration;
+      const result = await service.call('launchContinuation', input);
+      if (input.executionConfig !== undefined) context.rememberDispatchChoice('review-run', input.executionConfig, result.launchNotice);
+      requireCurrentRouteGeneration(owned, generation);
+      return result;
+    });
+  }));
 
   ipcMain.handle(IPC_CHANNELS.chooseReplyOutlineExport, (event, input: ChooseAuthorOutlineInput) => envelope(async () => {
     const owned = requireSender(event);

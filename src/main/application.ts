@@ -2826,7 +2826,7 @@ export function registerRendererHandlers(
   registerReviewGuidelineVersionHandlers({ chooseGuidelineFile, requireSender, serializeEffect, requireAuthority, service });
   registerReviewHandlers({ rememberDispatchChoice, requireSender, serializeEffect, requireAuthority, requireCurrentBookRoute, service, requireCurrentRouteReadEpoch, rememberEditorResource, requireCurrentRouteGeneration, requireManuscriptCapability });
   registerWholeReviewHandlers({ requireSender, serializeEffect, requireAuthority, requireCurrentBookRoute, requireCurrentRouteReadEpoch, requireCurrentRouteGeneration, requireManuscriptCapability, chooseExportDestination, service });
-  registerReturnedReviewHandlers({ requireSender, serializeEffect, requireAuthority, requireCurrentBookRoute, requireCurrentRouteReadEpoch, requireCurrentRouteGeneration, chooseExportDestination, chooseReturnedOutlineFile, service });
+  registerReturnedReviewHandlers({ rememberDispatchChoice, requireSender, serializeEffect, requireAuthority, requireCurrentBookRoute, requireCurrentRouteReadEpoch, requireCurrentRouteGeneration, chooseExportDestination, chooseReturnedOutlineFile, service });
   registerDeliverablesHandlers({ requireSender, requireAuthority, requireCurrentBookRoute, service, requireCurrentRouteReadEpoch, serializeEffect, requireCurrentRouteGeneration });
 
   // ① 任务面 (Issue #423, S77a): a read of the route's Book's Tasks, bound to its read epoch like every route read.

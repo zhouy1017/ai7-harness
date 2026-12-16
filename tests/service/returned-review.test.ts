@@ -4,17 +4,18 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { strFromU8, unzipSync } from 'fflate';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { ReturnedReviewCall } from '../../src/service/returned/review.js';
 import { ReturnedLinks } from '../../src/service/returned/review-links.js';
 import { EditorialStore } from '../../src/service/store.js';
 import type { DeliveryChange, DeliveryDraft, DeliveryKey } from '../../src/shared/protocol/delivery-drafts.js';
-import type { ConfirmReturnInput, ReturnedLinkKey, ReturnedReviewOperation, ReturnedReviewOperationMap } from '../../src/shared/protocol/returned-review.js';
+import type { ConfirmReturnInput, ReturnedLinkKey, ReturnedReviewOperationMap } from '../../src/shared/protocol/returned-review.js';
 import { asEarlierRevision } from '../support/earlier-revision.js';
 import { CHAPTERS } from '../support/read-through-book.js';
 import { reviewedBook, reviewSeed } from '../support/returned-agreement.js';
 import { judged, ReturnedRounds, type Round } from '../support/returned-identity.js';
-import { askReturned, damage, mergeInto, otherRecords, reimportInto } from '../support/returned-review.js';
+import { askReturned, damage, exporting, mergeInto, otherRecords, rechecking, reimportInto } from '../support/returned-review.js';
 import { answered } from '../support/returned-threads.js';
-import type { LedgerBook } from '../support/review-ledger.js';
+import { LOCAL_CHECK, type LedgerBook } from '../support/review-ledger.js';
 import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
 
 const TABLES = ['returned_thread_files', 'returned_thread_reads', 'returned_thread_claims', 'returned_agreement_revisions', 'returned_agreement_acknowledgements', 'returned_review_confirmations', 'returned_review_withdrawals'];
@@ -46,7 +47,7 @@ describe('which return answers which delivery', () => {
   afterEach(async () => { await rounds?.close(); await roots.dispose(); });
 
   const opening = (of = book): Promise<Round> => rounds.review(of, (place) => [judged('opening', '开头进入太慢', [place(1, '清晨')])]);
-  const ask = <Name extends ReturnedReviewOperation>(operation: Name, input: ReturnedReviewOperationMap[Name]['input']) => askReturned(rounds.store, operation, input);
+  const ask = <Name extends ReturnedReviewCall>(operation: Name, input: ReturnedReviewOperationMap[Name]['input']) => askReturned(rounds.store, operation, input);
   const keyOf = (exportId: string, { reimportRecordId, revisionId }: { reimportRecordId: string; revisionId: string }, { bookId } = book): ReturnedLinkKey => ({ bookId, exportId, reimportRecordId, revisionId });
   const confirm = (key: ReturnedLinkKey, change: Partial<ConfirmReturnInput> = {}) => ask('confirmReturnedLink', { ...key, ...command(), doubts: [], ...change });
   /** The port #1909 and #1911 read, over a connection of its own. */
@@ -196,7 +197,7 @@ describe('from the sent outline to the next round', () => {
   beforeEach(async () => { world = await reviewedBook(seed); store = world.store; running = true; });
   afterEach(async () => { shut(); if (world.db.isOpen) world.db.close(); await world.roots.dispose(); });
 
-  const ask = <Name extends ReturnedReviewOperation>(operation: Name, input: ReturnedReviewOperationMap[Name]['input'], exportAvailable = true) => askReturned(store, operation, input, exportAvailable);
+  const ask = <Name extends ReturnedReviewCall>(operation: Name, input: ReturnedReviewOperationMap[Name]['input'], exportAvailable = true) => askReturned(store, operation, input, exporting(exportAvailable));
   const shut = () => { if (running) store.close(); running = false; };
   const reopen = async () => { shut(); store = await EditorialStore.open(world.roots.dataRoot, world.roots.codeRoot); running = true; };
 
@@ -286,6 +287,61 @@ describe('from the sent outline to the next round', () => {
     expect((await replyWords()).join('\n')).toContain('换个说法再提');
     await ask('recordAgreement', { ref: agreement, action: 'agree', expectedRevision: revision, ...command(), ...TERMS, source: CALL });
     await expect(change(key, asked(id, '又换一个说法'))).rejects.toEqual(locked);
+  });
+
+  it('checks the returned manuscript only on a standing confirmation, and carries the lock and the outline into the next round', async () => {
+    const round = await sent();
+    await round.deliver();
+    const agreement = await agreed(round), id = settledId(), { bookId, exportId } = round;
+    const confirm = async (key: ReturnedLinkKey) => (await ask('confirmReturnedLink', { ...key, ...command(), doubts: [] })).confirmations[0]!;
+    const withdraw = (confirmationId: string) => ask('withdrawReturnedLink', { bookId, confirmationId, ...command(), reason: '重新核对' });
+    const key = await back(bookId, exportId), recheck = { ...key, localCheck: LOCAL_CHECK }, unconfirmed = code('RETURNED_UNCONFIRMED');
+    const runs = () => world.db.prepare('SELECT count(*) n FROM review_runs').get()!.n, reviewRunId = await rechecking(store, world.roots, async ({ policy, sent, launch, drive }) => {
+      const preview = () => askReturned(store, 'previewContinuation', recheck, policy);
+      await expect(preview()).rejects.toEqual(unconfirmed);
+      const wrong = await confirm(key), before = runs(), shown = await preview(), start = { ...recheck, previewed: shown.plan.startReceipt, ...command() };
+      expect((await askReturned(store, 'inspectContinuation', key, policy))).toMatchObject({ coverage: null, returned: { ledger: null } });
+      expect(shown.checks.some(({ reused }) => reused.length > 0)).toBe(true);
+      // Reading the plan sends and starts nothing. Once the relation is taken back neither does its receipt, also after a new confirmation.
+      await withdraw(wrong.confirmationId);
+      await expect(launch(start)).rejects.toEqual(unconfirmed);
+      await confirm(key);
+      await expect(launch(start)).rejects.toEqual(code('REVIEW_PREVIEW_CHANGED'));
+      expect([runs(), sent.length]).toEqual([before, 0]);
+      const again = { ...recheck, previewed: (await preview()).plan.startReceipt, ...command() };
+      const launched = await launch(again), { reviewRunId } = launched.projection.run!;
+      expect([launched.repeated, (await launch(again)).repeated, (await launch(again)).projection.run!.reviewRunId]).toEqual([false, true, reviewRunId]);
+      await drive(reviewRunId);
+      expect(sent.length).toBeGreaterThan(0);
+      return reviewRunId;
+    });
+    const [standing] = (await ask('inspectReturnedReview', { bookId })).confirmations;
+    expect(standing).toMatchObject({ state: 'standing', latestRevisionId: key.revisionId, reviews: [{ reviewRunId, revisionId: key.revisionId }] });
+    expect(await ask('inspectContinuation', { ...key, reviewRunId })).toMatchObject({ coverage: { complete: true, deliverable: true, gaps: [] } });
+
+    // The same lock holds in the next round's ordinary outline and in the comparison, which asks the confirmation again.
+    const scope = { bookId, revisionId: key.revisionId, runId: reviewRunId }, now: DeliveryKey = { ...scope, view: 'outline', audience: 'author' };
+    const request = { exportId, reimportRecordId: key.reimportRecordId, scope, claims: [] }, opened = await ask('openReturnedOutline', request), point = opened.points.find(({ lastId }) => lastId === id)!;
+    expect([opened.problems, point.lock]).toMatchObject([[], { exportId, threadId: agreement.threadId, state: 'consensus' }]);
+    expect(point.fields.flatMap(({ choices }) => choices)).not.toContain('proposal');
+    const accept = (digest: string) => ask('confirmReturnedOutline', { request, digest, choices: [], leave: [] }), taken = await accept(opened.digest);
+    await expect(accept(opened.digest)).rejects.toEqual(code('RETURN_OUTLINE_STALE'));
+    await expect(change(now, asked(point.id, '换个说法再提'))).rejects.toEqual(code('DELIVERY_AGREEMENT_LOCKED'));
+    await reopen();
+    expect(await draftOf(now)).toEqual(taken);
+    const { revision } = await ask('recordAgreement', { ref: agreement, action: 'reopen', expectedRevision: 2, ...command(), reason: '作者希望再谈一次。' });
+    const reworded = await change(now, asked(point.id, '换个说法再提'));
+    expect([wordsOf(reworded, point.id), revision]).toEqual(['换个说法再提', 3]);
+
+    // A relation taken back leaves the saved round alone, and nothing new rests on it until it is confirmed again.
+    await withdraw(standing!.confirmationId);
+    const doubtful = await ask('openReturnedOutline', request);
+    expect(doubtful.problems).toMatchObject([{ code: 'return-unconfirmed' }]);
+    await expect(accept(doubtful.digest)).rejects.toEqual(code('RETURN_OUTLINE_UNVERIFIED'));
+    await expect(ask('inspectContinuation', key)).rejects.toEqual(unconfirmed);
+    expect(await draftOf(now)).toEqual(reworded);
+    await confirm(key);
+    expect((await ask('openReturnedOutline', request)).problems).toEqual([]);
   });
 
   it('opens a revision 122 library, keeps its delivery and lets that delivery be answered', async () => {

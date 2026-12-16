@@ -1,5 +1,8 @@
+import { mkdir, readFile, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const native = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => Promise<unknown>>(),
@@ -18,6 +21,7 @@ import { ProtocolError, decodeRequest } from '../../src/service/request-frames.j
 import { oversizedResponsePayloads } from '../../src/service/response-parts.js';
 import { IPC_CHANNELS, type ServiceResponse } from '../../src/shared/protocol.js';
 import type { ReturnedReviewOperation, ReturnedReviewOperationMap, ReturnedReviewRendererApi } from '../../src/shared/protocol/returned-review.js';
+import { LOCAL_CHECK } from '../support/review-ledger.js';
 
 const id = (n: number): string => `a0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const BOOK = id(1), OTHER = id(2), HEX = 'a'.repeat(64), MARK = 'b'.repeat(32), PATH = resolve('作者回复.docx');
@@ -25,6 +29,7 @@ const scope = { bookId: BOOK, revisionId: id(3), runId: id(4) }, link = { bookId
 const ref = { key: { ...scope, view: 'outline' as const, audience: 'author' as const }, version: 2, ledgerRevision: 3 };
 const exchange = { scope, exportId: id(5), threadId: MARK }, entry = { ref: exchange, expectedRevision: 1, clientCommandId: id(7) }, terms = { appliesTo: '第一章', exceptions: '' };
 const outline = { exportId: id(5), reimportRecordId: id(6), scope, claims: [{ lastId: 'judgment:1', toId: 'judgment:2' }] };
+const recheck = { ...link, localCheck: LOCAL_CHECK };
 const agree = { ...entry, ...terms, action: 'agree' as const, source: { kind: 'reply' as const, replyId: HEX, revision: 1 } };
 
 /** One right request of each, as main hands it on. */
@@ -36,6 +41,8 @@ const VALID: { readonly [Name in ReturnedReviewOperation]: ReturnedReviewOperati
   listReturnedReplies: { bookId: BOOK, exportId: id(5) }, confirmReturnedReply: { bookId: BOOK, replyId: HEX, revision: 0, source: { kind: 'other', label: '同事' }, distinct: true },
   readAgreement: exchange, listLockedAgreements: scope, recordAgreement: agree, acknowledgeAgreement: { ref: exchange, expectedRevision: 1, changeId: HEX },
   openReturnedOutline: outline, confirmReturnedOutline: { request: outline, digest: HEX, choices: [{ id: 'judgment:1', field: 'question', use: 'last' }], leave: ['judgment:2'] },
+  inspectContinuation: { ...link, reviewRunId: id(4) }, previewContinuation: recheck, launchContinuation: { ...recheck, clientCommandId: id(7), previewed: HEX, startWhen: 'when-online', rememberedChoice: true },
+  carryContinuation: { ...link, reviewRunId: id(4), subject: { kind: 'judgment', id: 'jdg_1' }, expectedOldRevision: 1, expectedRevision: 2, clientCommandId: id(7) },
 };
 const OPERATIONS = Object.keys(VALID) as ReturnedReviewOperation[];
 const PRIVATE = ['exportReplyOutline', 'receiveReturnedOutline'] as const;
@@ -60,6 +67,9 @@ describe('the closed request shapes', () => {
       ['previewReplyOutline', { ...ref, key: { ...ref.key, audience: 'editorial' } }], ['exportReplyOutline', { ref, digest: HEX, destination: '作者回复.docx' }], ['receiveReturnedOutline', { bookId: BOOK, path: '..\\作者回复.docx' }],
       ['confirmReturnedReply', { ...VALID.confirmReturnedReply, source: { kind: 'author', label: '林晚' } }], ['readAgreement', { ...exchange, threadId: HEX }],
       ['recordAgreement', { ...agree, state: 'consensus' }], ['recordAgreement', { ...agree, source: { kind: 'editor', reason: '同意' } }], ['recordAgreement', { ...agree, action: 'propose' }], ['recordAgreement', { ...entry, action: 'reopen' }],
+      ['previewContinuation', { ...recheck, scope: { kind: 'whole' } }], ['previewContinuation', { ...recheck, categoryIds: ['local-text-check'] }], ['previewContinuation', { ...recheck, startWhen: 'tonight' }], ['previewContinuation', { ...recheck, brief: {} }],
+      ['launchContinuation', { ...VALID.launchContinuation, previewed: '' }], ['launchContinuation', { ...VALID.launchContinuation, executionConfig: { model: 'other' } }], ['launchContinuation', { ...VALID.launchContinuation, planEdits: { scope: [] } }],
+      ['carryContinuation', { ...VALID.carryContinuation, choice: 'accept' }],
       ['openReturnedOutline', { ...outline, confirmationId: id(8) }], ['confirmReturnedOutline', { ...VALID.confirmReturnedOutline, choices: [{ id: 'judgment:1', field: 'question', use: 'hand' }] }],
     ];
     for (const [op, input] of wrong) expect(() => decode(op, input), JSON.stringify(input)).toThrow(ProtocolError);
@@ -157,5 +167,39 @@ describe('the window’s calls, through the application’s own registration', (
     native.save.mockImplementation(async () => { show(OTHER); return { canceled: false, filePath: PATH }; });
     expect(await ask('chooseReplyOutlineExport')).toMatchObject(refused('AI7_SERVICE_ROUTE_STALE'));
     expect(call).not.toHaveBeenCalled();
+  });
+});
+
+// The production dispatcher itself, cut off before it starts a process: the same seam as task-launch-service-entry.test.ts.
+describe('the service’s own request loop', () => {
+  const adapter = resolve('.cache/service', `returned-entry-${process.pid}.mjs`);
+  let respond: (context: Record<string, unknown>) => Promise<unknown>;
+  beforeAll(async () => {
+    await mkdir(resolve('.cache/service'), { recursive: true });
+    const source = await readFile('src/service/index.ts', 'utf8'), boundary = source.lastIndexOf('\nawait run().catch(');
+    await build({ stdin: { resolveDir: resolve('src/service'), sourcefile: 'index.ts', loader: 'ts', contents: `${source.slice(0, boundary)}
+export const respond = (c) => dispatch(c.store, undefined, undefined, undefined, c.reviewRuns, undefined, undefined, undefined, c.request, undefined, c.policy, c.connectivity, undefined);` },
+    outfile: adapter, bundle: true, packages: 'external', platform: 'node', format: 'esm', target: 'node24.18', logLevel: 'silent' });
+    ({ respond } = await import(pathToFileURL(adapter).href) as { respond: typeof respond });
+  });
+  afterAll(async () => { await rm(adapter, { force: true }); });
+
+  it('hands a started check to the review driver, lets it wait while offline, and starts nothing for a plan that is only read', async () => {
+    const policy = { operationalScope: 'development-ci' }, input = VALID.launchContinuation, projection = { run: { reviewRunId: 'run', state: 'running' } };
+    const drive = vi.fn(async () => undefined), preflight = vi.fn(async () => undefined), returnedReview = vi.fn(async () => ({ read: true }));
+    const start = async (reading: 'online' | 'offline', state: string) => {
+      const launchContinuation = vi.fn(async () => ({ projection: { run: { ...projection.run, state } }, repeated: false }));
+      const answer = await respond({ policy, reviewRuns: { driveLaunch: drive }, connectivity: { planConnectivity: { reading: () => reading }, preflight }, request: { id: BOOK, op: 'launchContinuation', input },
+        store: { replacementWaiting: () => false, launchContinuation, inspectReviewWorkspace: () => projection } });
+      expect(launchContinuation).toHaveBeenCalledExactlyOnceWith(input, policy, reading === 'offline' ? 'when-online' : 'now');
+      return answer;
+    };
+    expect(await start('online', 'running')).toMatchObject({ ok: true, op: 'launchContinuation', result: projection });
+    expect(drive).toHaveBeenCalledExactlyOnceWith('run');
+    await start('offline', 'waiting');
+    await vi.waitFor(() => expect(preflight).toHaveBeenCalledOnce());
+    expect(await respond({ policy, store: { replacementWaiting: () => false, returnedReview }, request: { id: BOOK, op: 'previewContinuation', input: recheck } })).toMatchObject({ ok: true, result: { read: true } });
+    expect(returnedReview).toHaveBeenCalledExactlyOnceWith('previewContinuation', recheck, policy);
+    expect(drive).toHaveBeenCalledOnce();
   });
 });

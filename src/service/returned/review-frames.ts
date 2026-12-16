@@ -1,6 +1,7 @@
 import { isAbsolute } from 'node:path';
 import type { ReturnedReviewOperation } from '../../shared/protocol/returned-review.js';
 import { UUID_PATTERN, isRecord } from '../analysis/canonical.js';
+import { validLocalOptions } from '../review/deterministic/plan.js';
 
 /** The closed shape of each 返稿续审 request (protocol 210). What a value means, and whether it still stands, is its owner's. */
 type Rule = (value: unknown) => boolean;
@@ -29,6 +30,7 @@ const absolute: Rule = (value) => text(1_024)(value) && isAbsolute(value as stri
 const scope = { bookId: uuid, revisionId: uuid, runId: uuid };
 const ref = shape({ key: shape({ ...scope, view: oneOf('outline'), audience: oneOf('author') }), ledgerRevision: count(1), version: count(0) });
 const link = { bookId: uuid, exportId: uuid, reimportRecordId: uuid, revisionId: uuid };
+const subject = shape({ kind: oneOf('member', 'judgment'), id: text(200) });
 const exchange = shape({ scope: shape(scope), exportId: uuid, threadId: mark });
 
 const terms = { appliesTo: text(MAX_WORDING), exceptions: text(MAX_WORDING, 0) };
@@ -40,6 +42,10 @@ const source = kinds('kind', {
 const answered = shape({ ...entry, ...terms, source, action: oneOf('object', 'agree', 'retain', 'escalate') });
 
 const outline = { exportId: uuid, reimportRecordId: uuid, scope: shape(scope), claims: list(shape({ lastId: text(200), toId: text(200) }), MAX_ITEMS) };
+/** The start's other choices are the review's own (`validReviewExecution`); here they only may be named, and a scope may not. */
+const named: Rule = () => true;
+const recheck = { ...link, localCheck: validLocalOptions };
+const choices = { executionConfig: named, rememberedChoice: named, brief: named, evidenceAssuranceLevel: named, planEdits: named, skills: named, startWhen: named, confirmedWithoutChapters: named };
 
 const FRAMES: { readonly [Name in ReturnedReviewOperation]: Rule } = {
   inspectReturnedReview: shape({ bookId: uuid }),
@@ -48,7 +54,7 @@ const FRAMES: { readonly [Name in ReturnedReviewOperation]: Rule } = {
   withdrawReturnedLink: shape({ bookId: uuid, confirmationId: uuid, clientCommandId: uuid, reason: text(1_000) }),
 
   compareReturned: shape({ bookId: uuid, exportId: uuid, revisionId: uuid, reimportRecordId: orNull(uuid) },
-    { reviewRunId: uuid, subjects: list(shape({ kind: oneOf('member', 'judgment'), id: text(200) }), MAX_ITEMS) }),
+    { reviewRunId: uuid, subjects: list(subject, MAX_ITEMS) }),
   readReturnedPremises: shape({ bookId: uuid, ledgerId: uuid }, { revision: count(1), targetRevisionId: uuid }),
 
   previewReplyOutline: ref,
@@ -68,6 +74,11 @@ const FRAMES: { readonly [Name in ReturnedReviewOperation]: Rule } = {
   openReturnedOutline: shape(outline),
   confirmReturnedOutline: shape({ request: shape(outline), digest, leave: list(text(200), MAX_ITEMS),
     choices: list(shape({ id: text(200), field: oneOf('topic', 'question', 'request'), use: oneOf('proposal', 'last') }), MAX_ITEMS) }),
+
+  inspectContinuation: shape(link, { reviewRunId: uuid }),
+  previewContinuation: shape(recheck, choices),
+  launchContinuation: shape({ ...recheck, clientCommandId: uuid, previewed: digest }, choices),
+  carryContinuation: shape({ ...link, reviewRunId: uuid, subject, expectedOldRevision: count(1), expectedRevision: count(1), clientCommandId: uuid }),
 };
 
 export function isReturnedReviewOperation(operation: string): operation is ReturnedReviewOperation {

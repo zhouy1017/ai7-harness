@@ -404,7 +404,7 @@ export * from './protocol/scoped-edit.js';
  * Schema 116 (PR #1503's in-place 115 -> 116 migration) and Data Version 1
  * remain separate compatibility identities; closure adds no migration.
  *
- * Protocol 210 (#1912, Wave 2): 返稿续审 — the confirmed return, the comparisons with it, Word replies and author agreements, as
+ * Protocol 210 (#1912, Wave 2): 返稿续审 — the confirmed return, the comparisons with it, Word replies, author agreements and the checks it still needs, as
  * protocol/returned-review.ts names them. Schema 123 adds their relations; Data Version 2 is unchanged.
  *
  * Protocol 209 (Wave 1): the whole review's offer, 统一审阅底账, the delivery drafts, the built-in content and 轻改, as
@@ -741,6 +741,10 @@ export const IPC_CHANNELS = {
   acknowledgeAgreement: 'ai7:acknowledge-agreement',
   openReturnedOutline: 'ai7:open-returned-outline',
   confirmReturnedOutline: 'ai7:confirm-returned-outline',
+  inspectContinuation: 'ai7:inspect-continuation',
+  previewContinuation: 'ai7:preview-continuation',
+  launchContinuation: 'ai7:launch-continuation',
+  carryContinuation: 'ai7:carry-continuation',
   chooseReplyOutlineExport: 'ai7:choose-reply-outline-export',
   chooseReturnedOutline: 'ai7:choose-returned-outline',
   prepareNewBookReview: 'ai7:j01:prepare-new-book-review',
