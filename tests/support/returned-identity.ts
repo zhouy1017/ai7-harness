@@ -22,6 +22,7 @@ import type { ServiceTestRoots } from './temp-data-root.js';
  */
 export interface Round { readonly reviewRunId: string; readonly revisionId: string; readonly ledgerId: string }
 export type Passage = string | { readonly heading: string };
+type Lineage = 'first-source' | 'unconfirmed' | { readonly sourceVersionId: string };
 
 async function manuscript(roots: ServiceTestRoots, passages: ReadonlyArray<Passage>): Promise<string> {
   const path = join(roots.inputRoot, '合成稿.docx');
@@ -59,7 +60,13 @@ export class ReturnedRounds {
   }
 
   /** The author's file comes back: changed paragraphs keep the identity the import gives them, as `rewrite` does. */
-  async reimport(book: LedgerBook, returned: ReadonlyArray<Passage> | string, lineage: 'first-source' | 'unconfirmed' | { readonly sourceVersionId: string } = 'first-source') {
+  async reimport(book: LedgerBook, returned: ReadonlyArray<Passage> | string, lineage: Lineage = 'first-source') {
+    const result = await this.receive(book, returned, lineage);
+    return { reimportRecordId: result.reimportRecordId, revisionId: result.resultingRevisionId ?? result.previousRevisionId, sourceVersionId: result.sourceVersionId };
+  }
+
+  /** The actual commit result, including the source name and provenance of this submission. */
+  async receive(book: LedgerBook, returned: ReadonlyArray<Passage> | string, lineage: Lineage = 'first-source') {
     const { store } = this;
     const sourceVersionId = lineage === 'unconfirmed' ? null : lineage !== 'first-source' ? lineage.sourceVersionId
       : String(this.db.prepare('SELECT source_version_id id FROM manuscript_import_records WHERE book_id = ?').get(book.bookId)!.id);
@@ -84,7 +91,7 @@ export class ReturnedRounds {
       ({ result } = await store.advanceManuscriptReimportCommitWork(work.workId!));
     }
     await store.acknowledgeImportCompletion(commitId);
-    return { reimportRecordId: result.reimportRecordId, revisionId: result.resultingRevisionId ?? result.previousRevisionId, sourceVersionId: result.sourceVersionId };
+    return result;
   }
 
   /** 确定性检查 of the manuscript as it stands, or the named model checks, with the judgements handed over for its revision. */

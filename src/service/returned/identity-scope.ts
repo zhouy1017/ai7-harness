@@ -1,8 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { ReturnedIdentityComparison, ReturnedIdentityRefusal, ReturnedIdentitySources, ReturnedRefusalCode, ReturnedTraceGap } from '../../shared/protocol/returned-identity.js';
 import { loadDraft } from '../delivery-draft-store.js';
+import { safeDisplayName } from '../import-review-records.js';
 import { blockDigest } from '../manuscript/command-history.js';
-import { asNumber, asString } from '../store-records.js';
+import { asNumber, asString, StoreError } from '../store-records.js';
 import type { RevisionBlock } from './identity-text.js';
 
 /**
@@ -123,10 +124,26 @@ export function returnedSources(db: DatabaseSync, bookId: string): ReturnedIdent
       JOIN manuscript_revisions v ON v.revision_id = d.revision_id JOIN manuscripts m ON m.manuscript_id = v.manuscript_id AND m.book_id = d.book_id AND m.role = 'primary'
       WHERE d.book_id = ? AND r.outcome IN ('created', 'replaced') ORDER BY a.delivered_at DESC, e.export_id`).all(bookId).map((row) => ({ exportId: asString(row.export_id), fileName: asString(row.file_name),
       deliveredAt: asString(row.delivered_at), revisionId: asString(row.revision_id), revisionLabel: asString(row.revision_label), reviewRunId: asString(row.run_id) })),
-    returns: db.prepare(`SELECT r.reimport_record_id, r.imported_at, r.lineage_status, s.display_name, v.revision_id, v.revision_label
-      FROM manuscript_reimport_records r JOIN source_versions s USING(source_version_id) JOIN manuscripts m ON m.manuscript_id = r.manuscript_id AND m.book_id = r.book_id AND m.role = 'primary'
+    // Identical files share a source version. The receipt identifies which provenance recorded this return's name.
+    returns: db.prepare(`SELECT r.reimport_record_id, r.imported_at, r.lineage_status, p.sanitized_identity, v.revision_id, v.revision_label
+      FROM manuscript_reimport_records r
+      JOIN import_commits c ON c.commit_id = r.commit_id AND c.operation_kind = 'manuscript-reimport'
+        AND json_valid(c.result_json) AND json_extract(c.result_json, '$.reimportRecordId') = r.reimport_record_id
+        AND json_extract(c.result_json, '$.provenanceId') = r.provenance_id
+        AND json_extract(c.result_json, '$.sourceVersionId') = r.source_version_id
+      JOIN source_versions s ON s.source_version_id = r.source_version_id AND s.book_id = r.book_id
+      JOIN source_provenance p ON p.provenance_id = r.provenance_id AND p.source_version_id = r.source_version_id
+      JOIN manuscripts m ON m.manuscript_id = r.manuscript_id AND m.book_id = r.book_id AND m.role = 'primary'
       JOIN manuscript_revisions v ON v.revision_id = coalesce(r.resulting_revision_id, r.previous_revision_id)
-      WHERE r.book_id = ? ORDER BY r.imported_at DESC, r.reimport_record_id`).all(bookId).map((row) => ({ reimportRecordId: asString(row.reimport_record_id), fileName: asString(row.display_name),
-      importedAt: asString(row.imported_at), revisionId: asString(row.revision_id), revisionLabel: asString(row.revision_label), lineageConfirmed: row.lineage_status === 'verified' })),
+      WHERE r.book_id = ? ORDER BY r.imported_at DESC, r.reimport_record_id`).all(bookId).flatMap((row) => {
+        let fileName: string;
+        try { fileName = safeDisplayName(asString(row.sanitized_identity)); }
+        catch (error) {
+          if (error instanceof StoreError && error.code === 'SOURCE_IDENTITY_INVALID') return [];
+          throw error;
+        }
+        return [{ reimportRecordId: asString(row.reimport_record_id), fileName, importedAt: asString(row.imported_at),
+          revisionId: asString(row.revision_id), revisionLabel: asString(row.revision_label), lineageConfirmed: row.lineage_status === 'verified' }];
+      }),
   };
 }
