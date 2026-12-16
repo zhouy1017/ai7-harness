@@ -20,6 +20,47 @@ export function journeyForRepair(path) {
   return journeyScripts.get(path);
 }
 
+// A returned manuscript crosses persisted records, so an import graph alone
+// cannot identify all consumers. Each named module also owns a unit/service pair.
+const returnedChecks = new Map([
+  ['identity', ['review-ledger', 'manuscript-structural-reimport']],
+  ['premises', ['review-ledger-sources', 'read-through']],
+  ['threads', ['delivery-drafts', 'delivery-review-ledger']],
+  ['agreement', ['delivery-review-ledger', 'review-ledger']],
+  ['outline', ['delivery-drafts', 'delivery-review-ledger']],
+  ['continuation', ['review-ledger', 'reimport-chapters', 'read-through']],
+  ['review', ['whole-review', 'delivery-review-ledger']],
+  ['workspace', ['whole-review']],
+]);
+export function returnedModule(path) {
+  if (path === 'src/service/delivery-drafts.ts' || path === 'src/service/delivery-outline-export.ts') return 'delivery-drafts';
+  if (path === 'src/main/returned-review-handlers.ts') return 'review';
+  if (/^src\/renderer\/returned-workspace(?:-[a-z0-9]+)*\.(?:ts|css)$/u.test(path)) return 'workspace';
+  const name = /^src\/service\/returned\/([a-z]+)(?:-[a-z0-9]+)*\.ts$/u.exec(path)?.[1] ??
+    /^(?:src\/shared\/protocol|tests\/support)\/returned-([a-z]+)\.ts$/u.exec(path)?.[1];
+  return returnedChecks.has(name) ? name : undefined;
+}
+function returnedTests(name, path, stage, inventory) {
+  const drafts = name === 'delivery-drafts';
+  const own = drafts ? name : 'returned-' + name;
+  const tests = [unit(own)];
+  if (stage === 'edit') return tests;
+  tests.push(service(own));
+  if (drafts || name === 'threads' || name === 'outline') tests.push(unit('outward-docx'));
+  if (name === 'review') tests.push(unit('request-frames'));
+  if (drafts) {
+    for (const module of ['returned-threads', 'returned-outline']) {
+      if (inventory.has(service(module)) || inventory.has(unit(module))) tests.push(unit(module), service(module));
+    }
+  }
+  if (stage === 'pr') {
+    if (drafts) tests.push(service('delivery-review-ledger'), service('whole-review'));
+    else tests.push(...returnedChecks.get(name).map(service));
+    if (/-(?:store|schema)(?:-|\.)/u.test(path)) tests.push(...['database-merge', 'store-inventory', 'upgrade-rehearsal'].map(service));
+  }
+  return tests;
+}
+
 // Additional contracts not expressed by imports, including consumers of persisted/serialized values.
 const contracts = new Map([
   ['tests/support/quotation-trail.ts', [unit('quotation-trail'), service('delivery-counterexamples')]],
@@ -116,7 +157,7 @@ function select(stage, changes, cwd, fixed) {
   const selected = new Set();
   const reasons = new Set();
   let unbounded = false;
-  let graph;
+  let localGraph, adjacentGraph;
   let journeyReaders;
   function add(reason, tests) {
     reasons.add(reason);
@@ -131,16 +172,21 @@ function select(stage, changes, cwd, fixed) {
     if (stage === 'pr') add(reason, services);
   }
   if (fixed) add('fixed-counterexamples', fixed);
+  // The trusted graph predates the candidate. Index additions before selecting
+  // any consumers, even if the new source sorts ahead of its tests.
+  if (fixed) for (const { status, paths } of changes) {
+    const [path] = paths;
+    if (status !== 'A' || paths.length !== 1 || !/^tests\/(unit|service)\/.*\.test\.ts$/.test(path) || inventory.has(path)) continue;
+    inventory.add(path);
+    (path.startsWith('tests/unit/') ? units : services).push(path);
+  }
   for (const { status, paths } of changes) {
     if (!['A', 'M', 'D', 'T', 'R'].includes(status) || paths.length !== (status === 'R' ? 2 : 1) ||
       !paths.every(path => typeof path === 'string' && path.length)) throw new Error('incomplete-diff');
     if (!['A', 'M'].includes(status)) widen('rename-delete-or-type-change');
     for (const path of paths) {
+      const returned = (status === 'M' || status === 'A') && returnedModule(path);
       if (/^tests\/(unit|service)\/.*\.test\.ts$/.test(path)) {
-        if (fixed && status === 'A' && !inventory.has(path)) {
-          inventory.add(path);
-          (path.startsWith('tests/unit/') ? units : services).push(path);
-        }
         add('changed-test', [path]);
       } else if (path.startsWith('tests/support/') && contracts.has(path)) {
         add('observation-consumers', contracts.get(path));
@@ -188,16 +234,26 @@ function select(stage, changes, cwd, fixed) {
         add('selector-and-sequencer', [unit('l1-selection'), unit('service-shard-plan'), unit('l1-focus')]);
         if (stage !== 'edit') add('runner', [service('l1-execution')]);
         if (stage === 'pr' && path.startsWith('tests/support/')) add('weighted-service-controls', serviceControls);
-      } else if (stage !== 'edit' && /^src\/shared\/|(?:^|\/)(?:store|storage|database|data-version|migrations?|.*schema|types)(?:[./-]|$)/.test(path)) {
+      } else if (!returned && (stage !== 'edit' && /^src\/shared\/|(?:^|\/)(?:store|storage|database|data-version|migrations?|.*schema|types)(?:[./-]|$)/.test(path))) {
         widen('shared-or-storage');
-      } else if (status !== 'D' && status !== 'R' && /^src\/.*\.tsx?$/.test(path)) {
-        graph ??= importers(cwd, stage !== 'edit', Boolean(fixed));
+      } else if (returned || (status !== 'D' && status !== 'R' && /^src\/.*\.tsx?$/.test(path))) {
+        if (returned) {
+          add('returned-' + returned, returnedTests(returned, path, stage, inventory));
+          if (stage === 'edit') continue;
+        }
+        // Follow direct imports, support code and source readers for each named
+        // contract. Store and renderer composition roots serve many unrelated features.
+        const graph = fixed || returned
+          ? adjacentGraph ??= importers(cwd, stage !== 'edit', true)
+          : localGraph ??= importers(cwd, stage !== 'edit', false);
         const aliases = path.endsWith('.tsx') ? [path, path.slice(0, -1)] : [path];
         const affected = affectedTests(aliases, graph.consumers, stage === 'edit');
         if (stage !== 'edit') affected.push(...(contracts.get(path) ?? []));
         const relatedUnits = affected.filter(test => test.startsWith('tests/unit/'));
         const relatedServices = affected.filter(test => test.startsWith('tests/service/'));
-        if (stage === 'edit' && !relatedUnits.length && relatedServices.length) {
+        if (returned) {
+          add('adjacent-contracts', stage === 'pr' ? affected : relatedUnits);
+        } else if (stage === 'edit' && !relatedUnits.length && relatedServices.length) {
           add('nearest-service', relatedServices.slice(0, 1));
         } else if (fixed) {
           if (!affected.length && !affectedTests(graph.readers.get(path) ?? [], graph.consumers, false).length) widen('unmapped-source');
@@ -206,7 +262,7 @@ function select(stage, changes, cwd, fixed) {
           unbounded = true;
           add('unmapped-unit', units);
         } else add(stage === 'edit' ? 'nearest-unit' : 'consumers-and-contracts', relatedUnits);
-        if (!fixed && stage === 'pr') {
+        if (!returned && !fixed && stage === 'pr') {
           if (!relatedServices.length) {
             unbounded = true;
             add('unmapped-service', services);
