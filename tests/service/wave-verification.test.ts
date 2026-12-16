@@ -3,6 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
+import { inAttemptOrder } from '../support/gate-occurrence.js';
 
 const load = (path: string) => import(new URL('../../' + path, import.meta.url).href);
 const { checkProse } = await load('tools/ci/check-prose.mjs');
@@ -10,6 +11,62 @@ const { guestPlan, verifyGuest } = await load('tools/ci/guest.mjs');
 const { runShort } = await load('e2e/short-controller.mjs');
 const { ADMITTED_JOURNEYS, E2E_WINDOW_BASELINES } = await load('e2e/controller.mjs');
 const { finalSource } = await load('tools/ci/final.mjs');
+
+const { finalDevJobs } = await load('tools/release.mjs');
+
+it('confirms from the real Node entry after all Windows jobs in the same attempt, with no extra output', () => {
+  const sha = 'a'.repeat(40), repository = { full_name: 'zhouy1017/ai7-harness' };
+  const run = { id: 101, run_attempt: 2, event: 'workflow_dispatch', path: '.github/workflows/e2e-nightly-queue.yml',
+    repository, head_repository: repository, head_branch: 'dev', head_sha: sha, status: 'in_progress', conclusion: null };
+  type Entry = { name: string; steps: string[]; order?: string[]; parallel?: boolean; publisher?: boolean };
+  const manifest: Entry[] = finalDevJobs(sha).slice(0, -1);
+  const proof = inAttemptOrder(run, manifest.map(({ name, steps, order, parallel, publisher }, i) => ({
+    id: i + 1, name, parallel: Boolean(parallel), run_id: run.id, run_attempt: run.run_attempt, head_sha: sha,
+    status: publisher ? 'in_progress' : 'completed', conclusion: publisher ? null : 'success',
+    steps: (order ?? steps).map(step => ({ name: step, status: 'completed', conclusion: steps.includes(step) ? 'success' : 'skipped' })),
+  })));
+
+  // Intercept only the subprocess boundary. Importing final.mjs in Vitest never executes its
+  // entry point and missed a top-level await on the queue which itself imports the final check.
+  const offline = `
+    import child from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { readFileSync } from 'node:fs';
+    const {run, jobs, tip} = JSON.parse(readFileSync(0, 'utf8'));
+    child.execFileSync = (cmd, args) => {
+      if (cmd === 'git' && args.join(' ') === '--no-replace-objects rev-parse HEAD') return run.head_sha;
+      throw Error('unexpected command');
+    };
+    const repo = 'repos/' + run.repository.full_name + '/';
+    const reads = new Map([
+      ['api ' + repo + 'actions/runs/101', run],
+      ['api --paginate --slurp ' + repo + 'actions/runs/101/attempts/2/jobs?per_page=100', [{jobs}]],
+      ['api ' + repo + 'git/ref/heads/dev', {object:{sha:tip}}],
+    ]);
+    child.spawnSync = (cmd, args) => {
+      if (cmd !== 'gh' || !reads.has(args.join(' '))) throw Error('unexpected request');
+      return {status:0, stdout:JSON.stringify(reads.get(args.join(' '))), stderr:''};
+    };
+    syncBuiltinESMExports();
+  `;
+  const confirm = (jobs = proof.jobs, tip = sha, result = 'success') => {
+    const r = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(offline), 'tools/ci/final.mjs', 'confirm'], {
+      input: JSON.stringify({ ...proof, jobs, tip }), windowsHide: true, encoding: 'utf8',
+      env: { GITHUB_REPOSITORY: repository.full_name, GITHUB_REF: 'refs/heads/dev', GITHUB_WORKFLOW_SHA: sha,
+        GITHUB_WORKFLOW_REF: repository.full_name + '/' + run.path + '@refs/heads/dev', GITHUB_RUN_ID: '101',
+        GITHUB_RUN_ATTEMPT: '2', WINDOWS_RESULT: result, FINAL_SHA: sha },
+    });
+    return { exit: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
+  };
+  const passed = { exit: 0, out: 'FINAL/verified/' + sha, err: '' };
+  const refused = { exit: 1, out: '', err: 'FINAL/refused' };
+  expect(confirm()).toEqual(passed);
+  expect(confirm(proof.jobs.filter(job => !job.name.includes('Windows J-04 ')))).toEqual(refused);
+  expect(confirm(proof.jobs.map(job => job.name.includes('Windows J-07 ') ? { ...job, run_attempt: 1 } : job))).toEqual(refused);
+  expect(confirm(proof.jobs, 'b'.repeat(40))).toEqual(refused);
+  expect(confirm(proof.jobs, sha, 'failure')).toEqual(refused);
+  expect(confirm()).toEqual(passed);
+});
 
 it('emits only admitted IDs to the Windows matrix and leaves no output on an invalid request', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ai7-matrix-'));
