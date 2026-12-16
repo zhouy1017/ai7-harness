@@ -26,6 +26,7 @@ export interface ScanPiece {
   readonly resume: ReviewLedgerResume | null;
   readonly unitOrdinal: number | null;
   readonly reused: boolean;
+  readonly reusedFrom?: { readonly revisionId: string; readonly unitOrdinal: number };
 }
 
 /** Something a check still owes although every paragraph was read: its cross-chapter step or its external evidence. */
@@ -68,7 +69,8 @@ function intervalsOf(blocks: ReadonlyArray<ManifestBlockInput>, cellAt: (positio
       : own.some((block) => findings.has(block.position)) ? 'done-with-findings' : 'done-no-findings';
     intervals.push({ startPosition: own[0]!.position, endPosition: own.at(-1)!.position, fromBlockId: own[0]!.blockId, toBlockId: own.at(-1)!.blockId,
       blocks: own.length, graphemes: own.reduce((total, block) => total + block.graphemes, 0), state, reason: piece.reason, code: piece.code, resume: piece.resume,
-      source: from === null ? null : { reviewRunId: from.reviewRunId, resultSetRevisionId: from.resultSetRevisionId, unitOrdinal: piece.unitOrdinal, reused: piece.reused } });
+      source: from === null ? null : { reviewRunId: from.reviewRunId, resultSetRevisionId: from.resultSetRevisionId, unitOrdinal: piece.unitOrdinal, reused: piece.reused,
+        ...(piece.reusedFrom === undefined ? {} : { reusedFrom: piece.reusedFrom }) } });
     start = end + 1;
   }
   return intervals;
