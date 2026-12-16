@@ -3149,12 +3149,31 @@ it('blocks button intake for excluded Books and disabled learning (#1768)', asyn
     const target = await askCard(session, card);
     const change = (input: { kind: 'switch'; enabled: boolean } | { kind: 'book'; bookId: string; excluded: boolean }) =>
       store.changeEditorialLearning({ ...input, expectedEntries: store.backgroundLearning.inspect().controlEntries });
+    const dialogue = store.findingDialogue;
+    const blocked = (reason: string) => {
+      // Restoring a Book can re-admit its material as a new version. Compare across the button press only.
+      const before = learnedCard(card)!;
+      expect(before.explicitIntent).toBeNull();
+      expect(dialogue.inspect(card)).toMatchObject({ rememberedTarget: null, rememberUnavailable: reason });
+      expect(dialogue.remember({ ...card, target }).state).toBe('ineligible');
+      expect(learnedCard(card)).toMatchObject({ version: before.version, explicitIntent: null });
+    };
+
     change({ kind: 'book', bookId: book.bookId, excluded: true });
-    expect(store.findingDialogue.remember({ ...card, target }).state).toBe('ineligible');
+    blocked('本书已排除学习。');
     change({ kind: 'book', bookId: book.bookId, excluded: false });
+    expect(dialogue.inspect(card).rememberUnavailable).toBeNull();
     change({ kind: 'switch', enabled: false });
-    expect(store.findingDialogue.remember({ ...card, target }).state).toBe('ineligible');
-    expect(learnedCard(card)?.explicitIntent).toBeNull();
+    blocked('学习已关闭。');
+
+    change({ kind: 'switch', enabled: true });
+    expect(dialogue.inspect(card)).toMatchObject({ rememberedTarget: null, rememberUnavailable: null });
+    const restored = learnedCard(card)!;
+    expect(restored.explicitIntent).toBeNull();
+    expect(dialogue.remember({ ...card, target }).state).toBe('recorded');
+    expect(learnedCard(card)).toMatchObject({ version: restored.version + 1, explicitIntent: { kind: 'button', target } });
+    expect(dialogue.remember({ ...card, target }).state).toBe('already-recorded');
+    expect(learnedCard(card)?.version).toBe(restored.version + 1);
   });
 });
 
