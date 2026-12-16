@@ -79,6 +79,38 @@ it('keeps line breaks in Git paths and refuses truncated or unmerged records', (
   }
 });
 
+it('recognises a reviewed change only from complete, committed Git object pairs', async () => {
+  const { changeDigest } = await import(new URL('../../tools/l1-diff.mjs', import.meta.url).href);
+  const cwd = mkdtempSync(join(tmpdir(), 'ai7-reviewed-change-'));
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org', ...args],
+    { cwd, windowsHide: true, stdio: 'ignore' });
+  const put = (name: string, value: string) => writeFileSync(join(cwd, name), value);
+  const read = () => readChanges({ cwd, base: 'target', pending: true }).changes;
+  const files = ['schema.ts', 'bridge.ts'];
+  try {
+    git('init', '-q');
+    put('schema.ts', 'first table'); git('add', '.'); git('commit', '-qm', 'base'); git('branch', 'target');
+    put('schema.ts', 'first table plus second'); put('bridge.ts', 'new operation');
+    git('add', '.');
+    expect(changeDigest(read(), files)).toBeNull();
+    git('commit', '-qm', 'additive');
+    const changes = read(), digest = changeDigest(changes, files);
+    expect(digest).toMatch(/^[a-f0-9]{64}$/);
+    expect(changeDigest(changes.slice().reverse(), files)).toBe(digest);
+    expect(changeDigest(structuredClone(changes), files)).toBeNull();
+    expect(changeDigest(changes.slice(1), files)).toBeNull();
+    expect(changeDigest(changes.concat(changes), files)).toBeNull();
+    put('other.ts', 'another contract');
+    expect(changeDigest(read(), files)).toBe(digest);
+    put('schema.ts', 'changed first table');
+    expect(changeDigest(read(), files)).toBeNull();
+    git('add', '.'); git('commit', '-qm', 'old table changed');
+    expect(changeDigest(read(), files)).not.toBe(digest);
+    git('rm', '-q', 'bridge.ts'); git('commit', '-qm', 'no bridge');
+    expect(changeDigest(read(), files)).toBeNull();
+  } finally { rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }); }
+});
+
 it('recomputes committed, indexed, unstaged and new changes, including both sides of a rename', () => {
   const cwd = mkdtempSync(join(tmpdir(), 'ai7-l1-'));
   const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org', ...args],
@@ -133,7 +165,7 @@ it('selects both returned-manuscript counterexamples when the tests and product 
     for (const name of ['review-ledger', 'review-ledger-sources', 'read-through', 'delivery-drafts', 'delivery-review-ledger',
       'reimport-chapters', 'manuscript-structural-reimport', 'whole-review', 'store-inventory', 'upgrade-rehearsal',
       'database-merge', 'unrelated']) put(service(name));
-    for (const name of ['fixed', 'outward-docx', 'request-frames', 'unrelated']) put(unit(name));
+    for (const name of ['fixed', 'outward-docx', 'request-frames', 'book-ownership-gate', 'ordinary-words', 'unrelated']) put(unit(name));
     const fixed = [unit('fixed')];
     const selectHosted = (paths: string[]) => selectAdjacentTests(added(...paths), cwd, fixed);
     for (const name of ['identity', 'premises', 'threads', 'agreement', 'outline', 'continuation', 'review', 'workspace']) {
@@ -171,6 +203,9 @@ it('selects both returned-manuscript counterexamples when the tests and product 
       .toContain(service('returned-review'));
     expect(selectHosted(['src/renderer/returned-workspace.ts', unit('returned-workspace'), service('returned-workspace')]).units)
       .toContain(unit('returned-workspace'));
+    const panel = 'src/renderer/returned-workspace-checks.ts';
+    expect(selectHosted([panel, unit('returned-workspace'), service('returned-workspace')]).units).toContain(unit('ordinary-words'));
+    expect(selectHosted([src, unit('returned-threads'), service('returned-threads')]).units).not.toContain(unit('ordinary-words'));
     put('tests/support/consumer.ts', "import '../../src/service/returned/threads.js';");
     put(service('consumer'), "import '../support/consumer.js';");
     put(unit('reader'), "readFileSync('src/service/returned/threads.ts');");
@@ -180,13 +215,86 @@ it('selects both returned-manuscript counterexamples when the tests and product 
       expect(plan.services).toEqual(expect.arrayContaining([service('consumer'), service('returned-threads'), service('delivery-drafts')]));
       expect(plan.services).not.toContain(service('unrelated'));
     }
-    expect(selectHosted(['src/service/returned/threads-schema.ts']).services).toEqual(expect.arrayContaining(
+    const unverified = selectHosted(['src/service/returned/threads-schema.ts', unit('returned-threads'), service('returned-threads')]);
+    expect(unverified.unbounded).toBe(true);
+    expect(unverified.services).toEqual(expect.arrayContaining(
       ['store-inventory', 'database-merge', 'upgrade-rehearsal'].map(service)));
     for (const other of ['src/service/returned/unknown.ts', 'src/shared/protocol/returned-identity-extra.ts',
       'src/service/returned/threads/unknown.ts', 'src/shared/protocol.ts']) {
       expect(selectHosted([src, other]).unbounded).toBe(true);
     }
     expect(selectAdjacentTests([{ status: 'R', paths: [src, 'src/service/returned/threads-old.ts'] }], cwd, fixed).unbounded).toBe(true);
+    for (const path of ['src/service/returned/agreement-store.ts', 'src/service/returned/threads-schema.ts',
+      'src/service/returned/review-links.ts', 'src/service/data-version.ts', 'src/service/database-merge.ts',
+      'src/service/upgrade-store.ts', 'src/service/recovery-objects.ts', 'src/shared/protocol/review-ledger.ts']) {
+      const uncertain = selectAdjacentTests([...modified(path), ...added(src, unit('returned-threads'), service('returned-threads'),
+        unit('returned-agreement'), service('returned-agreement'), unit('returned-review'), service('returned-review'))], cwd, fixed);
+      expect(uncertain.unbounded, path).toBe(true);
+      expect(uncertain.excluded.services).toBe(0);
+    }
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
+it('checks book ownership on handler edits and the returned file picker when installed', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'ai7-book-impact-'));
+  try {
+    for (const dir of ['tests/unit', 'tests/service']) mkdirSync(join(cwd, dir), { recursive: true });
+    for (const name of ['book-ownership-gate', 'returned-review', 'unrelated']) writeFileSync(join(cwd, unit(name)), '');
+    writeFileSync(join(cwd, unit('direct')), "import '../../src/main/file-pickers.js'; import '../../src/main/whole-review-handlers.js'; import '../../src/renderer/navigation-generation.js';");
+    for (const path of ['src/main/whole-review-handlers.ts', 'src/renderer/navigation-generation.ts']) {
+      expect(selectTests('edit', modified(path), cwd).units).toEqual(['book-ownership-gate', 'direct'].map(unit));
+    }
+    expect(selectTests('edit', modified('src/main/file-pickers.ts'), cwd).units).toEqual(['direct', 'returned-review'].map(unit));
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
+it('includes reimport proof consumers on edit and keeps an unidentified record change broad', async () => {
+  const { selectAdjacentTests } = await import(new URL('../../tools/l1-selection.mjs', import.meta.url).href);
+  const change = modified('src/service/import-review-records.ts');
+  const cwd = mkdtempSync(join(tmpdir(), 'ai7-import-impact-'));
+  try {
+    for (const dir of ['tests/unit', 'tests/service']) mkdirSync(join(cwd, dir), { recursive: true });
+    writeFileSync(join(cwd, unit('format')), "import '../../src/service/import-review-records.js';");
+    for (const name of ['reimport-chapters', 'database-replacement']) writeFileSync(join(cwd, service(name)), '');
+    const edit = selectTests('edit', change, cwd);
+    expect(edit.units).toContain(unit('format'));
+    expect(edit.services).toEqual([service('reimport-chapters')]);
+    const pr = selectAdjacentTests(change, cwd, [unit('format')]);
+    expect(pr.unbounded).toBe(true);
+    expect(pr.excluded.services).toBe(0);
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
+it('keeps workbench state with the editor even though the file is named store', async () => {
+  const { selectAdjacentTests } = await import(new URL('../../tools/l1-selection.mjs', import.meta.url).href);
+  const change = modified('src/renderer/workbench/store.ts');
+  const cwd = mkdtempSync(join(tmpdir(), 'ai7-workbench-impact-'));
+  try {
+    for (const dir of ['tests/unit', 'tests/service']) mkdirSync(join(cwd, dir), { recursive: true });
+    for (const name of ['review-workbench', 'review-workbench-facts', 'manuscript-workbench-binding', 'fixed']) writeFileSync(join(cwd, unit(name)), '');
+    for (const name of ['review-workbench-commands', 'manuscript-workbench-binding', 'database-replacement']) writeFileSync(join(cwd, service(name)), '');
+    writeFileSync(join(cwd, service('direct')), "import '../../src/renderer/workbench/store.js';");
+    for (const plan of [selectTests('pr', change, cwd), selectAdjacentTests(change, cwd, [unit('fixed')])]) {
+      expect(plan.unbounded).toBe(false);
+      expect(plan.units).toContain(unit('review-workbench-facts'));
+      expect(plan.services).toEqual(['direct', 'manuscript-workbench-binding', 'review-workbench-commands'].map(service));
+    }
+    // An incidental source inspection cannot authorise an unknown shared change.
+    writeFileSync(join(cwd, unit('reader')), "readdirSync('src/service/');");
+    writeFileSync(join(cwd, unit('returned-premises')), '');
+    for (const name of ['returned-premises', 'review-ledger-sources', 'read-through', 'database-merge', 'store-inventory', 'upgrade-rehearsal']) {
+      writeFileSync(join(cwd, service(name)), '');
+    }
+    for (const path of ['src/renderer/other/store.ts', 'src/service/store.ts', 'src/service/baseline-schema.ts',
+      'src/service/analysis/baseline-analysis-store.ts', 'src/service/review/review-ledger.ts',
+      'src/service/returned/unassigned.ts', 'src/service/returned/premises-schema-extra.ts',
+      'src/service/upgrade-backup.ts', 'src/service/in-app-upgrade.ts']) {
+      expect(selectAdjacentTests([...change, ...modified(path)], cwd, [unit('fixed')]).unbounded).toBe(true);
+    }
+    writeFileSync(join(cwd, unit('returned-workspace')), '');
+    expect(() => selectTests('pr', change, cwd)).toThrow('missing-test');
+    writeFileSync(join(cwd, service('returned-workspace')), '');
+    expect(selectTests('pr', change, cwd).services).toContain(service('returned-workspace'));
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
 

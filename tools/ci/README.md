@@ -1,4 +1,4 @@
-# Wave 1 verification
+# Verification
 
 [Selection and authority](../../docs/agents/ci-test-boundaries.md#four-layer-triggers) apply to these entry points. Use a clean, bootstrapped checkout, synthetic data or the admitted public samples, and no provider. Retain only the closed summaries, exact identities, durations and omissions. Never use a log, cached report or simulated result to admit a change.
 
@@ -27,6 +27,16 @@ Use `plan commit` or `plan pr` to review the entire branch against its current t
 If a local selection needs a whole-suite fallback, the runner stops **before any worker** with `scope-review-required`. Preview the reasons, identify the owner and run the exact affected files, or add the missing mapping. Record unverified scope. Never run the entire local ladder for a script, diagnostic, test or single-Journey repair. Hosted selection still examines the full diff independently.
 
 Use the two strict product verdicts independently during repair and all seven checks on the assembled product. The four detection files also run independently. Reproduce a failing quotation with a controlled mismatch, check an actual match against the pinned source through DOCX, and check binding exceptions through real Task decisions. Never preserve a faulty quotation, first-hit guess or unauthorized send as a passing product expectation. The direct reporter channel ignores worker stdout. An observer change requires independent review. Ordinary tests evolve with the feature.
+
+## Shared changes in returned manuscripts
+
+The workbench store holds renderer state. Its tests exercise the workbench and the manuscript binding. File selection and handler edits also check the returned picker and current book ownership where applicable.
+
+For the shared changes in #1911, #1912, #1915 and #1916, the trusted selector verifies each change against both Git objects, both modes, status and path. The four entries in `reviewedEdges` cover the continuation and coverage records, additive schema 123 and its IPC wiring, the name on a reimport receipt and the frozen procedure used for repeat checks. The paths in each entry must all match. Every other change in the same pull request still receives its own classification.
+
+Reviewers can inspect the exact diff and recompute `changeDigest(readChanges({ base, head }).changes, paths)` in `tools/l1-diff.mjs` using the committed base and head. Review the behavior, all consumers of the changed symbols and the refusal cases before recording a new digest in a separate control change. Never use this route for a change to existing tables, Data Version, migration or recovery logic, or an uncertain scope. Unmatched shared storage changes retain broad selection. The hosted control requires the fixed counterexamples, affected unit and service tests, and for schema wiring the authorization, protocol, upgrade, persistence, merge and recovery checks. Missing required tests stop the plan.
+
+The Windows PR job has an outer limit of 120 minutes for the combined work. Each test and desktop step keeps its own deadline. The PR still runs one desktop smoke. The integrated tip still needs all 15 Windows journeys.
 
 ## Guest boundary
 
