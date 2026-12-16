@@ -5,10 +5,10 @@ import { strFromU8, unzipSync } from 'fflate';
 import { ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { DeliveryDrafts, type DeliveryEnvironment } from '../../src/service/delivery-drafts.js';
 import { ManuscriptExportStore } from '../../src/service/manuscript-export.js';
-import { installReturnedAgreementSchema, ReturnedAgreements } from '../../src/service/returned/agreement.js';
+import { ReturnedAgreements } from '../../src/service/returned/agreement.js';
 import { OutlineLocks, ReturnedOutlines, type ConfirmedReturn, type ReturnedOutlinePorts } from '../../src/service/returned/outline.js';
 import { ReturnedIdentity } from '../../src/service/returned/identity.js';
-import { installReturnedThreadsSchema, ReturnedThreads } from '../../src/service/returned/threads.js';
+import { ReturnedThreads } from '../../src/service/returned/threads.js';
 import { parseReviewCategoryUnitMessageHeader } from '../../src/service/review/review-category-contract.js';
 import { parseReadThroughCheckMessage, READ_THROUGH_CHECK_RESULT_SCHEMA, READ_THROUGH_WINDOW_RESULT_SCHEMA } from '../../src/service/review/read-through-contract.js';
 import { ReviewLedgers } from '../../src/service/review/review-ledger.js';
@@ -68,10 +68,6 @@ export class OutlineWorld {
 
   static async open(roots: ServiceTestRoots): Promise<OutlineWorld> {
     const world = new OutlineWorld(await ReturnedRounds.open(roots));
-    world.db.exec('BEGIN');
-    installReturnedThreadsSchema(world.db);
-    installReturnedAgreementSchema(world.db);
-    world.db.exec('COMMIT');
     world.book = await world.rounds.importBook('合成长篇', FIRST);
     return world;
   }

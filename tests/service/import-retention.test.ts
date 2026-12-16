@@ -1,6 +1,6 @@
 import { createBaselineRelations } from '../support/baseline-relations.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { unzipSync, zipSync } from 'fflate';
@@ -12,7 +12,7 @@ import { IMPORT_RETENTION_TRIGGER_SQL, validateWordImportRetentionSchema, WORD_I
 import { canonicalRecord } from '../../src/service/analysis/canonical.js';
 import { dataVersionMarkerPath } from '../../src/service/data-version.js';
 import { EditorialLearningLedger } from '../../src/service/learning/ledger.js';
-import { wordTrackedEditCandidate, learningMaterialDigest, wordLocalImportAdmissions } from '../../src/service/learning-eligibility.js';
+import { LearningEligibilityLedger, wordTrackedEditCandidate, learningMaterialDigest, wordLocalImportAdmissions } from '../../src/service/learning-eligibility.js';
 import { readWordManuscriptExportSource, planWordManuscriptExport } from '../../src/service/manuscript-export.js';
 import { renderDocxExport } from '../../src/service/docx-export.js';
 import { createWordImportedMarks, validateWordImportedMarkSources } from '../../src/service/imported-marks.js';
@@ -899,4 +899,223 @@ describe('a Book an earlier parser read, over the real store', () => {
       ]);
     });
   }, 180_000);
+});
+
+// Paging a Word manifest (Issue #1912): every page still proves every retained edit, shown or not, against the rows, admissions and
+// original file as they stand at that read; only the repeated statements for facts one synchronous read cannot see change are gone.
+describe('each learning page re-proves the whole Word manifest', () => {
+  const EDITS = 72;
+
+  async function importedManifest(store: EditorialStore): Promise<string> {
+    const path = join(roots.inputRoot, 'word-pages.docx');
+    await composeRevisedDocx(path, { source: ADMITTED_BASELINE_DOCX, title: '多页 Word 修改清单', paragraphs: Array.from({ length: EDITS }, (_, index) =>
+      ({ runs: [{ text: { block: 8, from: 0, to: 10 } }, { text: { block: 9, from: 0, to: 5 },
+        revision: { kind: 'ins' as const, author: `作者${index}`, date: '2026-10-25T00:00:00Z' } }] })) });
+    const staged = await store.stageSelectedManuscript(randomUUID(), path);
+    const review = store.prepareNewBookReview(staged.draftId, staged.draftVersion,
+      { kind: 'new-book', choiceId: 'new-book', confirmedTitle: '多页 Word 修改清单' }, false, 'retain',
+      { mode: 'accepted-baseline', learnFromEdits: true, acceptedBaselineConfirmed: true });
+    if (review.reviewDigest === null) throw new Error('expected a complete Word review');
+    const commitId = randomUUID();
+    const commit = await store.commitNewBookImport({ draftId: staged.draftId, expectedDraftVersion: review.draftVersion, reviewDigest: review.reviewDigest, commitId });
+    await store.acknowledgeImportCompletion(commitId);
+    return commit.bookId;
+  }
+
+  /** The first page of both lists, and one material that neither of them shows. */
+  function firstPages(store: EditorialStore, bookId: string) {
+    const learning = () => store.inspectEditorialLearning({ signalOffset: 0, itemOffset: 0 });
+    const materials = () => store.inspectLearningMaterials(bookId);
+    const standings = () => {
+      const found = new Map<string, string>();
+      for (let offset: number | null = 0; offset !== null;) {
+        const page = store.inspectEditorialLearning({ signalOffset: offset, itemOffset: 0 });
+        for (const signal of page.signals) found.set(signal.source.materialKey, signal.currentEligibility);
+        offset = page.nextSignalOffset;
+      }
+      return found;
+    };
+    const shown = new Set([...learning().signals.map((signal) => signal.source.materialKey),
+      ...materials().books.flatMap((book) => book.materials.map((material) => material.materialKey))]);
+    const hidden = [...standings().keys()].find((key) => !shown.has(key))!;
+    expect(hidden).toMatch(/^word-sample:wts_/u);
+    return { learning, materials, standings, hidden };
+  }
+
+  /** Damage one stored value behind the open store, as no product path can, and return its exact repair. */
+  function damage(table: string, column: string, where: string, value: string): () => void {
+    const write = (next: SQLOutputValue): SQLOutputValue => withDatabase(false, (db) => {
+      const trigger = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = ?").get(`${table}_no_update`)!;
+      const rows = db.prepare(`SELECT ${column} value FROM ${table} WHERE ${where}`).all();
+      expect(rows).toHaveLength(1);
+      db.exec(`DROP TRIGGER ${table}_no_update`);
+      db.prepare(`UPDATE ${table} SET ${column} = ? WHERE ${where}`).run(next);
+      db.exec(String(trigger.sql));
+      return rows[0]!.value!;
+    });
+    const original = write(value);
+    return () => { write(original); };
+  }
+
+  it('refuses both first pages over any damaged record beyond them, and reads them again once it is repaired', async () => {
+    await withStore(async (store) => {
+      const bookId = await importedManifest(store);
+      const { learning, materials, hidden } = firstPages(store, bookId);
+      const sampleId = hidden.slice('word-sample:'.length);
+      store.decideLearningMaterial({ bookId, materialKey: hidden, materialDigest: store.inspectLearningMaterial(bookId, hidden).digest,
+        expectedDecisions: 0, choice: 'book', note: null });
+      const before = { learning: learning(), materials: materials() };
+      for (const [table, column, where, value] of [
+        ['learning_signals', 'canonical_json', `source_key LIKE '${hidden}:%'`, '{}'],
+        ['word_tracked_edit_samples', 'canonical_json', `sample_id = '${sampleId}'`, '{}'],
+        ['word_tracked_edit_sample_imports', 'choice_digest', `sample_id = '${sampleId}'`, 'f'.repeat(64)],
+        ['word_revision_imports', 'sha256', `book_id = '${bookId}'`, 'f'.repeat(64)],
+        ['word_revision_sources', 'graph_digest', `book_id = '${bookId}'`, 'f'.repeat(64)],
+        ['learning_eligibility_decisions', 'canonical_json', `material_key = '${hidden}'`, '{}'],
+        ['learning_eligibility_decisions', 'material_digest', `material_key = '${hidden}'`, 'f'.repeat(64)],
+      ] as const) {
+        const repair = damage(table, column, where, value);
+        // Twice: a refused read leaves nothing a second one could rest on.
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          expect(learning, `${table}.${column}`).toThrow();
+          expect(materials, `${table}.${column}`).toThrow();
+        }
+        repair();
+        expect({ learning: learning(), materials: materials() }, `${table}.${column}`).toEqual(before);
+      }
+    });
+  }, 120_000);
+
+  it('follows an admission withdrawn and restored between pages, for one material and for the Book', async () => {
+    await withStore(async (store) => {
+      const bookId = await importedManifest(store);
+      const { learning, standings, hidden } = firstPages(store, bookId);
+      const decide = (expectedDecisions: number, choice: 'excluded' | 'house') => store.decideLearningMaterial({ bookId, materialKey: hidden,
+        materialDigest: store.inspectLearningMaterial(bookId, hidden).digest, expectedDecisions, choice, note: null });
+      const tally = () => {
+        const all = standings();
+        expect(all.size).toBe(EDITS);
+        return { hidden: all.get(hidden), house: [...all.values()].filter((standing) => standing === 'house').length };
+      };
+      expect(tally()).toEqual({ hidden: 'house', house: EDITS });
+      expect(decide(0, 'excluded').wordCurrentEligibility).toBe('excluded');
+      expect(tally()).toEqual({ hidden: 'excluded', house: EDITS - 1 });
+      expect(decide(1, 'house').wordCurrentEligibility).toBe('house');
+      expect(tally()).toEqual({ hidden: 'house', house: EDITS });
+      store.changeEditorialLearning({ kind: 'book', bookId, excluded: true, expectedEntries: learning().controlEntries });
+      expect(tally()).toEqual({ hidden: 'excluded', house: 0 });
+      store.changeEditorialLearning({ kind: 'book', bookId, excluded: false, expectedEntries: learning().controlEntries });
+      expect(tally()).toEqual({ hidden: 'house', house: EDITS });
+    });
+  }, 120_000);
+
+  it('reads the actual original file again for the next page', async () => {
+    await withStore(async (store) => {
+      const bookId = await importedManifest(store);
+      const { learning, materials } = firstPages(store, bookId);
+      const before = { learning: learning(), materials: materials() };
+      const key = withDatabase(true, (db) => String(db.prepare(`SELECT co.relative_key FROM content_objects co
+        JOIN word_revision_sources ws ON ws.object_digest = co.object_digest WHERE ws.book_id = ?`).get(bookId)!.relative_key));
+      const path = join(roots.dataRoot, 'objects', ...key.split('/'));
+      const original = readFileSync(path);
+      const altered = Buffer.from(original);
+      altered[altered.length >> 1]! ^= 0xff; // Same length: only the bytes themselves can tell.
+      chmodSync(path, 0o600);
+      writeFileSync(path, altered);
+      expect(learning).toThrow('原文件');
+      expect(materials).toThrow('原文件');
+      writeFileSync(path, original);
+      expect({ learning: learning(), materials: materials() }).toEqual(before);
+    });
+  }, 120_000);
+
+  describe('over one open transaction', () => {
+    let db: DatabaseSync;
+    let fixture: ReturnType<typeof wordChoiceFixture> & Awaited<ReturnType<typeof retainedWordParentFixture>>;
+    let statements: string[];
+    beforeEach(async () => {
+      const parent = await retainedWordParentFixture(3);
+      db = new DatabaseSync(databasePath());
+      db.exec('BEGIN IMMEDIATE');
+      fixture = { ...parent, ...wordChoiceFixture(db, parent.bookId, parent.compiled) };
+      retainWordRevisionImport(db, fixture.bookId, fixture.choice, fixture.recordedAt);
+      retainWordManuscriptSourceSegments(db, fixture.bookId, fixture.choice, fixture.compiled.readings.rejected);
+      expect(fixture.ledger.retainWordImportSamples(fixture.bookId, fixture.commitId, fixture.compiled).sources).toHaveLength(3);
+      const prepare = db.prepare.bind(db);
+      statements = [];
+      db.prepare = (sql: string) => { statements.push(sql); return prepare(sql); };
+    }, 120_000);
+    afterEach(() => { try { db.exec('ROLLBACK'); } finally { db.close(); } });
+    const count = (part: string, operation: () => unknown): number => {
+      statements.length = 0;
+      operation();
+      return statements.filter((sql) => sql.includes(part)).length;
+    };
+    const candidateOf = (index: number) => wordTrackedEditCandidate(fixture.samples[index]!,
+      wordTrackedSampleRecord(fixture.samples[index]!).digest, fixture.recordedAt);
+    const decide = (candidate: ReturnType<typeof candidateOf>, choice: 'excluded' | 'house', expectedDecisions: number) =>
+      new LearningEligibilityLedger(db).decide({ bookId: fixture.bookId, candidate, expectedDecisions, choice, note: null,
+        attribution: { peopleVersion: 0, authors: [], editors: [] } });
+
+    it('walks a decision chain only for a material that has one, and finds a new one at the next read', () => {
+      const { ledger, bookId } = fixture;
+      const chain = 'SELECT * FROM learning_eligibility_decisions';
+      // Beyond the last signal the page shows nothing, so every chain read is the whole-manifest proof's own.
+      const beyond = () => ledger.inspect({ signalOffset: 3, itemOffset: 0 });
+      const candidates = () => [...ledger.wordCandidates(bookId)];
+      expect([count(chain, beyond), count(chain, candidates)]).toEqual([0, 0]);
+      decide(candidateOf(1), 'excluded', 0);
+      expect([count(chain, beyond), count(chain, candidates)]).toEqual([1, 1]);
+      expect(ledger.inspect({ signalOffset: 0, itemOffset: 0 }).signals.map((signal) => signal.currentEligibility).sort()).toEqual(['excluded', 'house', 'house']);
+      db.exec('SAVEPOINT decision_damage; DROP TRIGGER learning_eligibility_decisions_no_update');
+      db.prepare('UPDATE learning_eligibility_decisions SET canonical_json = ?').run('{}');
+      expect(beyond).toThrow(); expect(candidates).toThrow();
+      db.exec('ROLLBACK TO decision_damage; RELEASE decision_damage');
+      expect(beyond).not.toThrow(); expect(candidates()).toHaveLength(3);
+    });
+
+    it('reads each parent once per manifest check, and again for the next check whether the last one passed or failed', () => {
+      const { ledger, bookId, commitId, compiled } = fixture;
+      const check = () => ledger.validateWordImportSamples(bookId, commitId, compiled);
+      for (const parent of ['SELECT book_id, source_version_id, sha256, created_at FROM word_revision_imports',
+        'SELECT book_id, object_digest, parent_parser_identity, parent_source_pin_json,\n      parent_source_pin_digest']) {
+        expect(count(parent, check)).toBe(1);
+        expect(count(parent, check)).toBe(1);
+        db.exec('SAVEPOINT manifest_damage; DROP TRIGGER word_tracked_edit_sample_imports_no_update');
+        db.prepare('UPDATE word_tracked_edit_sample_imports SET choice_digest = ? WHERE sample_id = ?').run('f'.repeat(64), fixture.samples[2]!.sampleId);
+        expect(count(parent, () => expect(check).toThrow())).toBe(1);
+        db.exec('ROLLBACK TO manifest_damage; RELEASE manifest_damage');
+        expect(count(parent, check)).toBe(1);
+        // Outside a manifest check every sample reads its parents live: the read below proves all three from their rows.
+        expect(count(parent, () => ledger.inspect({ signalOffset: 3, itemOffset: 0 }))).toBe(3);
+      }
+      db.exec('SAVEPOINT parent_damage; DROP TRIGGER word_revision_imports_no_update');
+      db.prepare('UPDATE word_revision_imports SET sha256 = ?').run('f'.repeat(64));
+      expect(check).toThrow();
+      db.exec('ROLLBACK TO parent_damage; RELEASE parent_damage');
+      expect(check).not.toThrow();
+    });
+
+    it('reads rows and decisions written between two candidates as they stand, never as the walk began', () => {
+      const { ledger, bookId } = fixture;
+      const order = [...ledger.wordCandidates(bookId)].map((candidate) => candidate.materialKey);
+      const second = fixture.samples.findIndex((sample) => `word-sample:${sample.sampleId}` === order[1]);
+      const resumed = (write: () => void) => {
+        db.exec('SAVEPOINT between_candidates');
+        try {
+          const candidates = ledger.wordCandidates(bookId);
+          expect(candidates.next().value!.materialKey).toBe(order[0]);
+          write();
+          return [...candidates].map((candidate) => candidate.materialKey);
+        } finally { db.exec('ROLLBACK TO between_candidates; RELEASE between_candidates'); }
+      };
+      db.exec('DROP TRIGGER learning_signals_no_update');
+      expect(resumed(() => {})).toEqual(order.slice(1));
+      expect(() => resumed(() => db.prepare("UPDATE learning_signals SET canonical_json = '{}' WHERE source_key LIKE ?").run(`${order[1]!}:%`))).toThrow();
+      // A decision about other bytes of the same material: the next candidate meets it and refuses.
+      const candidate = candidateOf(second);
+      expect(() => resumed(() => decide({ ...candidate, content: { ...(candidate.content as object), altered: true } }, 'house', 0))).toThrow();
+      expect([...ledger.wordCandidates(bookId)].map((entry) => entry.materialKey)).toEqual(order);
+    });
+  });
 });

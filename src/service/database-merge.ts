@@ -273,6 +273,14 @@ export const MERGE_TABLE_POLICY: Readonly<Record<string, MergeTablePolicy>> = {
   author_outline_exports: 'owned',
   author_outline_receipts: 'owned',
   author_outline_deliveries: 'owned',
+  // What came back on a delivery (#1905, #1908, #1912): the replies, what was agreed and which import answered it.
+  returned_thread_files: 'owned',
+  returned_thread_reads: 'owned',
+  returned_thread_claims: 'owned',
+  returned_agreement_revisions: 'owned',
+  returned_agreement_acknowledgements: 'owned',
+  returned_review_confirmations: 'owned',
+  returned_review_withdrawals: 'owned',
   // Its enablement of the 编辑工作区方案 and the 权限侧车 revisions it pinned, which its prepared Tasks name (Issue #434 review).
   native_artifact_book_enablements: 'owned',
   editorial_workspace_profile_book_pins: 'owned',

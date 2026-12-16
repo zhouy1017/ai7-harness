@@ -107,7 +107,7 @@ const CHANGE_SUGGESTION_APPLY_MEMBERS = ['applyChangeSuggestion', 'applyChangeSu
 // Synchronized delta with Issue #864: its fourth, `暂停` / `续行` of an Enrollment in force, which holds or releases what it would start.
 const ENROLLMENT_MEMBERS = ['inspectBackgroundAnalysisEnrollment', 'enrollBackgroundAnalysis', 'revokeBackgroundAnalysisEnrollment', 'holdBackgroundAnalysisEnrollment'];
 const EXPORT_MEMBERS = [
-  'chooseAuthorOutlineExport', 'reviewManuscriptExport', 'chooseManuscriptExportDestination', 'approveManuscriptExport', 'revealManuscriptExport',
+  'chooseAuthorOutlineExport', 'chooseReplyOutlineExport', 'reviewManuscriptExport', 'chooseManuscriptExportDestination', 'approveManuscriptExport', 'revealManuscriptExport',
   'approveBookDeliveryPackageArchiveExport', 'cancelBookDeliveryPackageArchiveExport',
   'reviewBookDeliveryPackageExport', 'chooseBookDeliveryPackageExportFolder', 'approveBookDeliveryPackageExport', 'cancelBookDeliveryPackageExport',
   // Synchronized delta with Issue #434 (S86a): 导出数据库's three, house-wide, and since its review 取消导出, which only stops one.

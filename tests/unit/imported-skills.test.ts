@@ -1,4 +1,5 @@
 import { createBaselineRelations } from '../support/baseline-relations.js';
+import { resolveCodeRoot } from '../support/temp-data-root.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile, cp, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,7 +14,8 @@ import { canonicalRecord } from '../../src/service/analysis/canonical.js';
 import { MAX_FRAME_BYTES } from '../../src/shared/protocol.js';
 import { fixedArchiveTime } from '../../src/shared/archive-time.js';
 
-const fixture = (name: string) => resolve('tests/fixtures/skills', name);
+const codeRoot = await resolveCodeRoot();
+const fixture = (name: string) => resolve(codeRoot, 'tests/fixtures/skills', name);
 const bookId = randomUUID();
 let db: DatabaseSync;
 let skills: ImportedSkills;
