@@ -302,6 +302,9 @@ function select(stage, changes, cwd, fixed) {
       const editor = status === 'M' && workbench.test(path);
       const edge = edges.get(path);
       const bounded = returned || editor || edge;
+      // words-report walks these targets through a tool outside the test import graph.
+      if (inventory.has(unit('ordinary-words')) && (path === 'src/shared/report-wording.ts' ||
+        /^src\/renderer\/.*\.(?:m?[jt]s|html)$/u.test(path))) add('ordinary-words', [unit('ordinary-words')]);
       if (path === 'src/service/import-review-records.ts') add('reimport-proof', [service('reimport-chapters')]);
       if (path === 'src/renderer/navigation-generation.ts' || /^src\/main\/(?:application|preload|[\w-]+-handlers)\.ts$/u.test(path)) {
         add('book-ownership', [unit('book-ownership-gate')]);

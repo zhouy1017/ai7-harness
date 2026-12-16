@@ -165,7 +165,7 @@ it('selects both returned-manuscript counterexamples when the tests and product 
     for (const name of ['review-ledger', 'review-ledger-sources', 'read-through', 'delivery-drafts', 'delivery-review-ledger',
       'reimport-chapters', 'manuscript-structural-reimport', 'whole-review', 'store-inventory', 'upgrade-rehearsal',
       'database-merge', 'unrelated']) put(service(name));
-    for (const name of ['fixed', 'outward-docx', 'request-frames', 'book-ownership-gate', 'unrelated']) put(unit(name));
+    for (const name of ['fixed', 'outward-docx', 'request-frames', 'book-ownership-gate', 'ordinary-words', 'unrelated']) put(unit(name));
     const fixed = [unit('fixed')];
     const selectHosted = (paths: string[]) => selectAdjacentTests(added(...paths), cwd, fixed);
     for (const name of ['identity', 'premises', 'threads', 'agreement', 'outline', 'continuation', 'review', 'workspace']) {
@@ -203,6 +203,9 @@ it('selects both returned-manuscript counterexamples when the tests and product 
       .toContain(service('returned-review'));
     expect(selectHosted(['src/renderer/returned-workspace.ts', unit('returned-workspace'), service('returned-workspace')]).units)
       .toContain(unit('returned-workspace'));
+    const panel = 'src/renderer/returned-workspace-checks.ts';
+    expect(selectHosted([panel, unit('returned-workspace'), service('returned-workspace')]).units).toContain(unit('ordinary-words'));
+    expect(selectHosted([src, unit('returned-threads'), service('returned-threads')]).units).not.toContain(unit('ordinary-words'));
     put('tests/support/consumer.ts', "import '../../src/service/returned/threads.js';");
     put(service('consumer'), "import '../support/consumer.js';");
     put(unit('reader'), "readFileSync('src/service/returned/threads.ts');");
