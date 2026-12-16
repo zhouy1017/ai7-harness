@@ -170,7 +170,7 @@ export function rechecks() {
     const { returned, delivered, decisions, affected, coverage } = result;
     const affectedAt = (places: readonly number[]) => places.length ? '第 ' + places.join('、') + ' 段' : '没有列出的段落';
     checks.append(note('上稿涉及' + affectedAt(affected.before)), note('新稿涉及' + affectedAt(affected.after)));
-    if (!decisions.length) checks.append(note('上轮没有待复核的决定。'));
+    if (!decisions.length) checks.append(note('上轮没有留下决定。'));
     for (const decision of decisions) {
       const card = decisionCard(pane, decision.identity, decision.premises);
       card.append(node('p', decision.reason + decision.next));
