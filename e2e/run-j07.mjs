@@ -424,9 +424,9 @@ async function attachRenderer(browser) {
   };
 }
 
-// A wheel event can land after the field first becomes reachable. Keep
-// checking the sheet until the pointer's own two-frame check also succeeds.
-// No recovery is allowed once pointerClick starts the press.
+// Each wheel event must move the sheet before another can be sent. Under load
+// the compositor can still be painting the old position when the pointer arrives.
+// Track the actual field through hover, before pointerClick commits to a press.
 async function pressWritingSearch(renderer, selector, name) {
   const align = async (page, stable, check) => {
     const deadline = Date.now() + 10_000;
@@ -439,20 +439,33 @@ async function pressWritingSearch(renderer, selector, name) {
       const box = pane.getBoundingClientRect(), field = node.getBoundingClientRect();
       const left = box.left + pane.clientLeft, top = box.top + pane.clientTop;
       const right = left + pane.clientWidth, bottom = top + pane.clientHeight;
-      if (ready && field.top >= top && field.bottom <= bottom && field.left >= left && field.right <= right) return true;
+      if (ready && field.top >= top && field.bottom <= bottom && field.left >= left && field.right <= right) {
+        return { scroll: before, x: field.left + field.width / 2, y: field.top + field.height / 2 };
+      }
       // Wheel over sheet padding, not over a textarea that can consume the wheel itself.
       const y = (Math.max(0, top) + Math.min(innerHeight, bottom)) / 2;
       const deltaY = Math.round(field.top + field.height / 2 - y);
       if (!deltaY) return null;
       for (const x of [left + 6, right - 6]) {
-        if (document.elementFromPoint(x, y) === pane) return { x, y, deltaY };
+        if (document.elementFromPoint(x, y) === pane) return { scroll: before, x, y, deltaY };
       }
       return null;
     })()`;
+    let pendingScroll = null, hover = null;
     while (Date.now() < deadline) {
       const point = await page.evaluate(measure);
-      if (point === true) return;
-      if (point) await page.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...point, deltaX: 0 });
+      if (!point || point.scroll === pendingScroll) { hover = null; continue; }
+      pendingScroll = null;
+      const { x, y, deltaY } = point;
+      if (deltaY !== undefined) {
+        hover = null;
+        pendingScroll = point.scroll;
+        await page.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY });
+      } else {
+        if (hover?.x === x && hover.y === y && hover.scroll === point.scroll) return;
+        await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none', buttons: 0 });
+        hover = point;
+      }
     }
     throw journeyCheckFailure('J-07', check);
   };
