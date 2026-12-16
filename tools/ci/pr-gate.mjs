@@ -375,8 +375,20 @@ function manifestDrift(outline, manifest) {
   });
 }
 
+// Check both sides of the reusable workflow call. A correct job list alone cannot
+// detect a grant restored after the manual publisher was retired.
+function finalPermissionsMatch(text, expected) {
+  const jobs = entryAt(meaningfulLines(text), 0, 'jobs');
+  if (!jobs?.once || jobs.inline !== '') return false;
+  return Object.entries(expected).every(([id, scopes]) => {
+    const job = entryAt(jobs.nested, jobs.depth, id);
+    return job?.once && job.inline === '' &&
+      scopesOf(entryAt(job.nested, job.depth, 'permissions')) === scopes;
+  });
+}
+
 /** Why the workflow files at one commit could not produce a result, as closed names. Each text may be `null`. */
-export function workflowFaults({ wake, gate, full }) {
+export function workflowFaults({ wake, gate, full, queue }) {
   const faults = [];
   const wakeOutline = wake === null ? null : workflowOutline(wake);
   if (wakeOutline === null) faults.push('wake-absent');
@@ -401,6 +413,15 @@ export function workflowFaults({ wake, gate, full }) {
     [...FULL_GATE_MANIFEST.slice(0, 2), { name: 'Confirm final dev ${{ inputs.ref }}', steps: FINAL_CONFIRM_STEPS },
       ...FULL_GATE_MANIFEST.slice(2)].filter((job) => !(PR_GATE_ACTIVE && job.publisher)).map(({ name, steps }) => ({ name, steps })))) {
     faults.push('full-gate-manifest');
+  }
+  if (PR_GATE_ACTIVE) {
+    if (full != null && !finalPermissionsMatch(full, {
+      resolve: 'contents: read,pull-requests: read', full: 'contents: read', confirm: 'actions: read,contents: read',
+    })) faults.push('full-gate-permissions');
+    if (queue == null) faults.push('queue-absent');
+    else if (!finalPermissionsMatch(queue, { dev: 'actions: read,contents: read,pull-requests: read' })) {
+      faults.push('final-call-permissions');
+    }
   }
   return faults;
 }

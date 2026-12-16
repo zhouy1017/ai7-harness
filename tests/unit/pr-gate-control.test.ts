@@ -24,7 +24,7 @@ const gate = await import(new URL('../../tools/ci/pr-gate.mjs', import.meta.url)
   publishPullRequest: (io: Io, input: Record<string, unknown>) => boolean;
   requiredStatusWriter: (input: Record<string, unknown>) => string;
   publishSettled: (evaluate: () => boolean, publish: (passed: boolean) => void) => boolean;
-  workflowFaults: (texts: { wake: string | null; gate: string | null; full: string | null }) => string[];
+  workflowFaults: (texts: { wake: string | null; gate: string | null; full: string | null; queue: string | null }) => string[];
   diagnoseOccurrence: (input: Record<string, unknown>) => string;
   diagnoseAbsence: (input: Record<string, unknown>) => string;
 };
@@ -543,7 +543,7 @@ describe('why a pull request has no result', () => {
 
 describe('the workflow files the control reads', () => {
   const text = (name: string) => readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8').replace(/\r\n/gu, '\n');
-  const files = { wake: text('e2e-wake.yml'), gate: text('e2e.yml'), full: text('e2e-nightly.yml') };
+  const files = { wake: text('e2e-wake.yml'), gate: text('e2e.yml'), full: text('e2e-nightly.yml'), queue: text('e2e-nightly-queue.yml') };
   const replaced = (source: string, from: string, to: string) => {
     expect(source).toContain(from);
     return source.replace(from, to);
@@ -559,6 +559,21 @@ describe('the workflow files the control reads', () => {
     expect(controller.E2E_WINDOW_BASELINES[window!]).toMatchObject({ name: 'hosted' });
     // A manual dispatch has no `final` input, so it keeps the whole list as its name.
     expect(files.full).toContain(`name: ${controller.ADMITTED_JOURNEYS.join(' + ')} (`);
+  });
+
+  it('detects a second status grant even with the original full workflow manifest', () => {
+    const faults = (change: Partial<Record<keyof typeof files, string | null>>) => gate.workflowFaults({ ...files, ...change });
+    for (const id of ['resolve', 'full', 'confirm']) {
+      const start = files.full.indexOf('\n  ' + id + ':\n');
+      expect(start).toBeGreaterThan(0);
+      const full = files.full.slice(0, start) + files.full.slice(start).replace('    permissions:\n', '    permissions:\n      statuses: write\n');
+      expect(faults({ full })).toEqual(['full-gate-permissions']);
+    }
+    const call = '    uses: ./.github/workflows/e2e-nightly.yml\n';
+    expect(faults({ queue: replaced(files.queue, call, '      statuses: write\n' + call) })).toEqual(['final-call-permissions']);
+    expect(faults({ queue: replaced(files.queue, call, '    permissions: write-all\n' + call) })).toEqual(['final-call-permissions']);
+    expect(faults({ queue: null })).toEqual(['queue-absent']);
+    expect(faults({})).toEqual([]);
   });
 
   it('refuses each fault that leaves a pull request without a trusted result', () => {
@@ -602,7 +617,7 @@ describe('the workflow files the control reads', () => {
 
   it('reads the same configuration through other line endings, spacing, comments and list forms', () => {
     const restyled = (source: string) => source.replace(/\n/gu, '  \r\n').replace(/^ {2}(?:pull_request|workflow_run): +\r\n/mu, (line) => `  # a note\r\n\r\n${line}`);
-    expect(gate.workflowFaults({ wake: restyled(files.wake), gate: restyled(files.gate), full: restyled(files.full) })).toEqual([]);
+    expect(gate.workflowFaults({ wake: restyled(files.wake), gate: restyled(files.gate), full: restyled(files.full), queue: restyled(files.queue) })).toEqual([]);
     expect(gate.workflowFaults({ ...files,
       wake: replaced(files.wake, '    branches-ignore:\n      - main\n', "    branches-ignore: ['main'] # promotion is separate\n"),
       gate: replaced(files.gate, '    types:\n      - completed\n', '    types: [completed]\n') })).toEqual([]);
