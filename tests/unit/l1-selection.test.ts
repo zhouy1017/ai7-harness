@@ -33,6 +33,24 @@ it('keeps a single Journey or native helper repair within its own contracts', as
   expect(selectTests('pr', [...repair, ...modified('e2e/run-j99.mjs')]).excluded).toEqual(expect.objectContaining({ units: 0, services: 0 }));
 });
 
+it('keeps existing Journey readers and runs new tests that only exist in the candidate', async () => {
+  const { selectAdjacentTests } = await import(new URL('../../tools/l1-selection.mjs', import.meta.url).href);
+  const fixed = [unit('binding-exceptions'), service('delivery-counterexamples')];
+  const journey = modified('e2e/run-j07.mjs');
+  const prior = selectAdjacentTests(journey, process.cwd(), fixed);
+  expect(prior.units).toContain(unit('journey-pointer-click'));
+  const u = unit('new-journey-consumer'), s = service('new-journey-consumer');
+  const additions = [u, s].map(path => ({ status: 'A', paths: [path] }));
+  for (const changes of [[...journey, ...additions], [...additions, ...journey]]) {
+    const plan = selectAdjacentTests(changes, process.cwd(), fixed);
+    expect(plan.unbounded).toBe(false);
+    expect(plan.units).toEqual([...prior.units, u].sort());
+    expect(plan.services).toEqual([...prior.services, s].sort());
+    expect(plan.shards.flat().sort()).toEqual(plan.services);
+  }
+  expect(() => selectAdjacentTests([...journey, ...modified(u)], process.cwd(), fixed)).toThrow('missing-test');
+});
+
 it('bounds the readiness sampler without losing real process checks or the desktop consumers', async () => {
   const { selectAdjacentTests } = await import(new URL('../../tools/l1-selection.mjs', import.meta.url).href);
   const sampler = modified('e2e/readiness-trace.mjs');
