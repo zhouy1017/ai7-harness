@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { strFromU8, unzipSync } from 'fflate';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReturnedReviewCall } from '../../src/service/returned/review.js';
 import { ReturnedLinks } from '../../src/service/returned/review-links.js';
 import { EditorialStore } from '../../src/service/store.js';
@@ -53,12 +53,26 @@ describe('which return answers which delivery', () => {
   /** The port #1909 and #1911 read, over a connection of its own. */
   const port = (key: ReturnedLinkKey) => new ReturnedLinks(rounds.db, { allowed: () => true }).confirmedReturn(key);
   const view = () => ask('inspectReturnedReview', { bookId: book.bookId });
+  /** Only `Date` is held, at the moment `at` names. The timers an import waits on stay real, and the clock is given back whatever happens. */
+  async function held<T>(work: (at: (ms: number) => void) => Promise<T>): Promise<T> {
+    const from = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'], now: from });
+    try { return await work((ms) => { vi.setSystemTime(from + ms); }); } finally { vi.useRealTimers(); }
+  }
 
   it('lists what there is, confirms only what the editor names, says it once and never passes to the other delivery', async () => {
     // Two files of one review went to the author. The records fit either, so nothing but the editor can tell them apart.
-    const sent = await rounds.deliver(book, first, 'opening'), other = await rounds.deliver(book, first, 'opening');
-    const key = keyOf(sent, await rounds.reimport(book, BACK)), wrong = { ...key, exportId: other };
-    const before = await view();
+    // Each is recorded a millisecond after the last: newest first is then the order they were sent in, whatever their ids.
+    const { sent, other, back } = await held(async (at) => {
+      const sent = await rounds.deliver(book, first, 'opening');
+      at(1);
+      const other = await rounds.deliver(book, first, 'opening');
+      at(2);
+      return { sent, other, back: await rounds.reimport(book, BACK) };
+    });
+    const key = keyOf(sent, back), wrong = { ...key, exportId: other };
+    const before = await view(), [otherAt, sentAt] = before.deliveries.map(({ deliveredAt }) => Date.parse(deliveredAt));
+    expect([otherAt! - sentAt!, Date.parse(before.returns[0]!.importedAt) - otherAt!]).toEqual([1, 1]);
     expect([before.deliveries.map(({ exportId }) => exportId), before.returns.map(({ reimportRecordId, lineageConfirmed }) => [reimportRecordId, lineageConfirmed]), before.confirmations])
       .toEqual([[other, sent], [[key.reimportRecordId, true]], []]);
     expect([await ask('previewReturnedLink', key), await ask('previewReturnedLink', wrong)]).toMatchObject([{ problems: [], doubts: [], standing: null }, { problems: [], doubts: [], standing: null }]);
@@ -76,6 +90,41 @@ describe('which return answers which delivery', () => {
     await expect(confirm(wrong)).rejects.toEqual(code('RETURN_LINK_STANDING'));
     expect((await ask('previewReturnedLink', wrong)).standing).toMatchObject({ exportId: sent });
     expect([port(wrong), port({ ...key, reimportRecordId: randomUUID() }), port({ ...key, bookId: randomUUID() })]).toEqual([null, null, null]);
+  });
+
+  it('lists deliveries of one moment by their ids and later ones first, whichever of the two was sent first', async () => {
+    const pair = async () => [await rounds.deliver(book, first, 'opening', false), await rounds.deliver(book, first, 'opening', false)].sort() as [string, string];
+    const send = (exportId: string) => rounds.store.wholeReview('recordAuthorDelivery', { key: { bookId: book.bookId, revisionId: first.revisionId, runId: first.reviewRunId, view: 'outline', audience: 'author' }, exportId }, true);
+    const tied = await pair(), tiedBack = await pair(), apart = await pair(), apartBack = await pair();
+    await held(async (at) => {
+      for (const exportId of tied) await send(exportId);
+      at(1);
+      for (const exportId of [...tiedBack].reverse()) await send(exportId);
+      for (const [index, exportId] of [...apart, ...[...apartBack].reverse()].entries()) { at(2 + index); await send(exportId); }
+    });
+    const { deliveries } = await view(), from = Date.parse(deliveries.at(-1)!.deliveredAt);
+    expect(deliveries.map(({ exportId, deliveredAt }) => [exportId, Date.parse(deliveredAt) - from])).toEqual([
+      [apartBack[0], 5], [apartBack[1], 4], [apart[1], 3], [apart[0], 2], [tiedBack[0], 1], [tiedBack[1], 1], [tied[0], 0], [tied[1], 0]]);
+  });
+
+  it('refuses a delivery recorded at the moment of the return, writes nothing, and takes it for a later return', async () => {
+    const { sent, other, back, later } = await held(async (at) => {
+      const sent = await rounds.deliver(book, first, 'opening');
+      at(1);
+      const other = await rounds.deliver(book, first, 'opening'), back = await rounds.reimport(book, BACK);
+      at(2);
+      return { sent, other, back, later: await rounds.reimport(book, [...BACK, '又及。']) };
+    });
+    const key = keyOf(sent, back), tied = { ...key, exportId: other }, next = keyOf(other, later), before = await view();
+    expect(before.returns.find(({ reimportRecordId }) => reimportRecordId === key.reimportRecordId)!.importedAt).toBe(before.deliveries.find(({ exportId }) => exportId === other)!.deliveredAt);
+    const records = () => [rowsOf(rounds.db), otherRecords(rounds.db)], untouched = records();
+    expect(await ask('previewReturnedLink', tied)).toMatchObject({ problems: [{ code: 'return-before-delivery' }], standing: null });
+    await expect(confirm(tied)).rejects.toEqual(code('RETURN_LINK_REFUSED'));
+    expect([port(tied), records(), await view()]).toEqual([null, untouched, before]);
+    // The refusal holds nothing back: the earlier delivery is answered by this return, and the refused one by the next.
+    expect((await confirm(key)).confirmations).toMatchObject([{ ...key, state: 'standing' }]);
+    expect((await confirm(next)).confirmations).toMatchObject([{ ...next, state: 'standing' }, { ...key, state: 'standing' }]);
+    expect([port(key), port(tied), port(next)]).toMatchObject([key, null, next]);
   });
 
   it('takes a wrong relation back with its reason, keeps both in the history and touches no other record', async () => {
