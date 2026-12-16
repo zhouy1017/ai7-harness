@@ -2,7 +2,7 @@ import { E2E_WINDOW_BASELINES } from '../../e2e/controller.mjs';
 import { selectShort } from '../../e2e/select-short.mjs';
 import { acceptsShort } from '../../e2e/short-controller.mjs';
 import { readChanges } from '../l1-diff.mjs';
-import { journeyForRepair } from '../l1-selection.mjs';
+import { journeyForRepair, returnedModule } from '../l1-selection.mjs';
 import { documentationPath } from './change-scope.mjs';
 
 // These four integration records affect L1 and the hosted Gate, but have
@@ -31,6 +31,7 @@ export function guestPlan({ cwd = process.cwd(), base, head }) {
   const internal = snapshot.changes.every(({ status, paths }) =>
     ['A', 'M'].includes(status) && paths.length === 1 && (recordOnly(paths[0]) ||
       /^tests\/(?:support|unit|service)\/.*\.ts$/u.test(paths[0]) ||
+      ['identity', 'premises', 'threads', 'agreement', 'outline', 'continuation', 'delivery-drafts'].includes(returnedModule(paths[0])) ||
       /^src\/service\/(?:learning\/[^/]+|review\/(?:review-category-reducers|review-report|review-runs|review-run-driver)|report-export|docx-run-mapping|store-schema|manuscript\/bounded-schema-sql)\.ts$/u.test(paths[0])));
   if ((internal || tooling) && l2.mode === 'blocked') return { base, head, fingerprint, mode: 'zero',
     boundaries: ['internal-logic-and-tests'], batches: [], diagnostics: [], candidate };
