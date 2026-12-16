@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { journeyClose, type JourneyCloseStep } from '../../src/main/service-client.js';
 
 // Issue #518: the readiness trace a Journey prints when it waits past its budget, read from Playwright's `browser` debug
@@ -419,27 +419,72 @@ describe('the readiness trace (Issue #518)', () => {
     expect(trace.cpuShares(idle, [...idle, { pid: 99, ppid: 10, cpuSeconds: 0.6, path: 'powershell.exe' }], 10, 5_000, 4).product).toBeCloseTo(0.12);
   });
 
-  it('names the listing process, which is in its own listing as a child of this one (review P2-1)', async () => {
-    const listing = await trace.listHostProcessesWithListing();
-    expect(listing).not.toBeNull();
-    expect(typeof listing!.listingPid).toBe('number');
-    const own = listing!.rows.find((row) => row.pid === listing!.listingPid);
-    expect(own).toBeDefined();
-    expect(own!.ppid).toBe(process.pid);
-  }, 30_000);
+  describe('real process samples', () => {
+    // The PR runs with a closed environment. Keep system module discovery and
+    // PowerShell's first-use cache independent of the runner's profile.
+    let home: string | undefined;
+    let listing: Awaited<ReturnType<typeof trace.listHostProcessesWithListing>>;
+    beforeAll(async () => {
+      if (process.platform === 'win32') {
+        const system = process.env.SystemRoot ?? process.env.WINDIR;
+        if (!system) throw new Error('missing-system-root');
+        const bin = join(system, 'System32');
+        const shell = join(bin, 'WindowsPowerShell', 'v1.0');
+        home = mkdtempSync(join(tmpdir(), 'ai7-sampler-'));
+        vi.stubEnv('PATH', [bin, system, shell].join(';'));
+        vi.stubEnv('PSModulePath', join(shell, 'Modules'));
+        vi.stubEnv('PSModuleAnalysisCachePath', join(home, 'ModuleAnalysisCache'));
+        vi.stubEnv('APPDATA', home);
+        vi.stubEnv('LOCALAPPDATA', home);
+      }
+      listing = await trace.listHostProcessesWithListing();
+    }, 30_000);
 
-  it('measures a real busy process below this one (#621)', async () => {
-    const child = spawn(process.execPath, ['-e', 'const end = Date.now() + 20_000; while (Date.now() < end);'], { stdio: 'ignore' });
-    try {
-      await new Promise((settle) => child.once('spawn', settle));
-      const shares = await trace.measureCpuShares(process.pid, 1_500);
-      expect(shares).not.toBeNull();
-      expect(shares!.product).toBeGreaterThan(0.3);
-      expect(shares!.host).toBeGreaterThan(0);
-    } finally {
-      child.kill();
-    }
-  }, 30_000);
+    afterAll(() => {
+      if (home) {
+        vi.unstubAllEnvs();
+        rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+      }
+    });
+
+    it('can start the system sampler and obtain its listing', () => {
+      expect(listing).not.toBeNull();
+      expect(typeof listing!.listingPid).toBe('number');
+    });
+
+    it('names the listing process, which is in its own listing as a child of this one (review P2-1)', () => {
+      const own = listing!.rows.find((row) => row.pid === listing!.listingPid);
+      expect(own).toBeDefined();
+      expect(own!.ppid).toBe(process.pid);
+    });
+
+    it('measures a real busy process below this one (#621)', async () => {
+      const child = spawn(process.execPath, ['-e', 'const end = Date.now() + 20_000; while (Date.now() < end);'], { stdio: 'ignore' });
+      try {
+        await new Promise((settle) => child.once('spawn', settle));
+        const shares = await trace.measureCpuShares(process.pid, 1_500);
+        expect(shares).not.toBeNull();
+        expect(shares!.product).toBeGreaterThan(0.3);
+        expect(shares!.host).toBeGreaterThan(0);
+      } finally {
+        child.kill();
+      }
+    }, 30_000);
+
+    it('samples a real process on this host', async () => {
+      const child = spawn(process.execPath, ['-e', 'setTimeout(() => undefined, 60_000)'], { stdio: 'ignore' });
+      try {
+        await new Promise((settle) => child.once('spawn', settle));
+        const sample = await trace.sampleProductProcesses(child.pid!, process.execPath);
+        expect(sample).not.toBeNull();
+        expect(sample).toMatchObject({ alive: true, helpers: 0 });
+        expect(typeof sample!.cpuSeconds).toBe('number');
+        expect(sample!.prior).toBeGreaterThanOrEqual(1);
+      } finally {
+        child.kill();
+      }
+    }, 30_000);
+  });
 
   it('has J-02 name how busy the product and the host were when an import step ran out of its bound (#621)', async () => {
     const source = readFileSync(join(ROOT, 'e2e', 'run-j02.mjs'), 'utf8').replace(/\r\n/gu, '\n');
@@ -461,20 +506,6 @@ describe('the readiness trace (Issue #518)', () => {
     // The longest label it can print still fits a check label.
     expect('imported-progressing-at-revalidating-10-tenths-product-busy-host-busy').toMatch(/^[a-z0-9][a-z0-9-]{0,95}$/u);
   });
-
-  it('samples a real process on this host', async () => {
-    const child = spawn(process.execPath, ['-e', 'setTimeout(() => undefined, 60_000)'], { stdio: 'ignore' });
-    try {
-      await new Promise((settle) => child.once('spawn', settle));
-      const sample = await trace.sampleProductProcesses(child.pid!, process.execPath);
-      expect(sample).not.toBeNull();
-      expect(sample).toMatchObject({ alive: true, helpers: 0 });
-      expect(typeof sample!.cpuSeconds).toBe('number');
-      expect(sample!.prior).toBeGreaterThanOrEqual(1);
-    } finally {
-      child.kill();
-    }
-  }, 30_000);
 
   it('has main say the steps before its application runs, and J-01 name a launch it never acquired (#675)', () => {
     const main = readFileSync(join(ROOT, 'src', 'main', 'index.ts'), 'utf8');
