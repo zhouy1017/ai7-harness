@@ -3,6 +3,7 @@ import { expect, it } from 'vitest';
 import { deriveCoverageManifest } from '../../src/service/analysis/coverage-manifest.js';
 import { sha256Hex } from '../../src/service/analysis/canonical.js';
 import { deriveScopePlan, type ScopePlanInput } from '../../src/service/analysis/reuse-plan.js';
+import { affectedParagraphs } from '../../src/service/returned/continuation-evidence.js';
 
 function book() {
   const manuscript = { bookId: randomUUID(), manuscriptId: randomUUID(), branchId: randomUUID() };
@@ -22,4 +23,13 @@ it('reuses a closed factual unit only on the delivered chain and never skips a r
   expect(deriveScopePlan(input).counts.recomputed).toBe(6);
   expect(deriveScopePlan({ ...returned, schemaDigest: 'v3' }).counts.recomputed).toBe(6);
   expect(deriveScopePlan({ ...returned, continuation: { ...returned.continuation, source: randomUUID() } }).counts.recomputed).toBe(6);
+  const shifted = deriveScopePlan({ ...returned, manifest: revision('新甲乙丙丁戊庚'), continuation: { ...returned.continuation, affected: [1, 2, 6, 7] } });
+  expect(shifted.units.filter(u => u.disposition === 'reused').map(u => [u.unitOrdinal, u.reusedFrom?.unitOrdinal])).toEqual([[3, 2], [5, 4]]);
+});
+
+it('includes both edges of a deletion, an insertion and a rewritten paragraph even when positions shift', () => {
+  const blocks = (ids: string) => [...ids].map((id, index) => ({ blockId: id.toLowerCase(), digest: id, position: index + 1 }));
+  const { before, after } = affectedParagraphs(blocks('abcdefghijkl'), blocks('abdefXghijKl'));
+  expect([...before]).toEqual([2, 3, 4, 6, 7, 10, 11, 12]);
+  expect([...after]).toEqual([2, 3, 5, 6, 7, 10, 11, 12]);
 });

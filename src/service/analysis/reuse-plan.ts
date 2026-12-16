@@ -242,7 +242,7 @@ export interface ScopePlanInput {
 }
 
 export interface ContinuationScope {
-  readonly source: string;
+  readonly source: string | null;
   /** New paragraph positions which must be read again even if the unit's words are unchanged. */
   readonly affected: readonly number[];
 }
