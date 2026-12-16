@@ -106,7 +106,7 @@ export class ReturnedOutlines {
     requireStore(after && after.revision === status.ledgerRevision, 'DELIVERY_LEDGER_STALE', '底账已变，请重新打开。');
     const items = deliveryCandidates(key, after);
     const problems: ReturnedOutlineReason[] = [...status.current ? [] : [reason('manuscript-stale')],
-      ...status.gaps.map((gap) => ({ code: 'delivery-gap', detail: `审阅尚有缺口：${gap}`, recovery: '请先补齐，再重新打开对照。' })),
+      ...status.gaps.map((gap) => ({ code: 'delivery-gap', detail: `审阅还没完成：${gap}`, recovery: '请先补齐，再重新打开对照。' })),
       ...draft.ledgerRevision === status.ledgerRevision ? [] : [reason('draft-stale')]];
     return { ref: { key, version: draft.version, ledgerRevision: draft.ledgerRevision }, status, saved, after, items, problems, now: saved?.content ?? createDraft(items) };
   }
