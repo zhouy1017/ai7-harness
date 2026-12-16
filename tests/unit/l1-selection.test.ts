@@ -123,6 +123,73 @@ it('changes the actual commit selection after a second edit, and widens if the m
   expect(unmapped.reasons).toContain('unmapped-or-runtime-input');
 });
 
+it('selects both returned-manuscript counterexamples when the tests and product arrive together', async () => {
+  const { selectAdjacentTests } = await import(new URL('../../tools/l1-selection.mjs', import.meta.url).href);
+  const cwd = mkdtempSync(join(tmpdir(), 'ai7-returned-l1-'));
+  const put = (path: string, value = '') => writeFileSync(join(cwd, path), value);
+  const added = (...paths: string[]) => paths.map(path => ({ status: 'A', paths: [path] }));
+  try {
+    for (const dir of ['tests/unit', 'tests/service', 'tests/support']) mkdirSync(join(cwd, dir), { recursive: true });
+    for (const name of ['review-ledger', 'review-ledger-sources', 'read-through', 'delivery-drafts', 'delivery-review-ledger',
+      'reimport-chapters', 'manuscript-structural-reimport', 'whole-review', 'store-inventory', 'upgrade-rehearsal',
+      'database-merge', 'unrelated']) put(service(name));
+    for (const name of ['fixed', 'outward-docx', 'request-frames', 'unrelated']) put(unit(name));
+    const fixed = [unit('fixed')];
+    const selectHosted = (paths: string[]) => selectAdjacentTests(added(...paths), cwd, fixed);
+    for (const name of ['identity', 'premises', 'threads', 'agreement', 'outline', 'continuation', 'review', 'workspace']) {
+      const stem = 'returned-' + name, u = unit(stem), s = service(stem);
+      const product = ['src/service/returned/' + name + '.ts', 'src/service/returned/' + name + '-facts.ts',
+        'src/shared/protocol/' + stem + '.ts', 'tests/support/' + stem + '.ts'];
+      for (const path of product) {
+        const plan = selectHosted([path, u, s]);
+        expect(plan.unbounded).toBe(false);
+        expect(plan.units).toEqual(expect.arrayContaining([u, ...fixed]));
+        expect(plan.services).toContain(s);
+        expect(plan.services).not.toContain(service('unrelated'));
+        expect(plan.units).not.toContain(unit('unrelated'));
+        expect(plan.shards.flat()).toContain(s);
+      }
+      const first = selectHosted([s, u, ...product]);
+      const last = selectHosted([...product, u, s]);
+      expect({ ...first, reasons: first.reasons.slice().sort() }).toEqual({ ...last, reasons: last.reasons.slice().sort() });
+      expect(() => selectHosted([...product, u])).toThrow('missing-test');
+      expect(() => selectHosted([...product, s])).toThrow('missing-test');
+      expect(() => selectAdjacentTests([...added(...product, s), ...modified(u)], cwd, fixed)).toThrow('missing-test');
+    }
+    const src = 'src/service/returned/threads.ts';
+    const drafts = 'src/service/delivery-drafts.ts';
+    put(unit('delivery-drafts'));
+    // Do not walk from a narrow export change through the shared Store into unrelated suites.
+    mkdirSync(join(cwd, 'src/service'), { recursive: true });
+    put('src/service/store.ts', "import './delivery-drafts.js';");
+    put(service('unrelated'), "import '../../src/service/store.js';");
+    expect(selectTests('pr', modified(drafts), cwd).services).toEqual(
+      ['delivery-drafts', 'delivery-review-ledger', 'whole-review'].map(service));
+    put(unit('returned-threads')); put(service('returned-threads'));
+    expect(selectTests('pr', modified(drafts), cwd).services).toContain(service('returned-threads'));
+    expect(selectHosted(['src/main/returned-review-handlers.ts', unit('returned-review'), service('returned-review')]).services)
+      .toContain(service('returned-review'));
+    expect(selectHosted(['src/renderer/returned-workspace.ts', unit('returned-workspace'), service('returned-workspace')]).units)
+      .toContain(unit('returned-workspace'));
+    put('tests/support/consumer.ts', "import '../../src/service/returned/threads.js';");
+    put(service('consumer'), "import '../support/consumer.js';");
+    put(unit('reader'), "readFileSync('src/service/returned/threads.ts');");
+    expect(selectTests('edit', modified(src), cwd).units).toEqual([unit('returned-threads')]);
+    for (const plan of [selectTests('pr', modified(src), cwd), selectAdjacentTests(modified(src), cwd, fixed)]) {
+      expect(plan.units).toEqual(expect.arrayContaining([unit('reader'), unit('returned-threads'), unit('outward-docx')]));
+      expect(plan.services).toEqual(expect.arrayContaining([service('consumer'), service('returned-threads'), service('delivery-drafts')]));
+      expect(plan.services).not.toContain(service('unrelated'));
+    }
+    expect(selectHosted(['src/service/returned/threads-schema.ts']).services).toEqual(expect.arrayContaining(
+      ['store-inventory', 'database-merge', 'upgrade-rehearsal'].map(service)));
+    for (const other of ['src/service/returned/unknown.ts', 'src/shared/protocol/returned-identity-extra.ts',
+      'src/service/returned/threads/unknown.ts', 'src/shared/protocol.ts']) {
+      expect(selectHosted([src, other]).unbounded).toBe(true);
+    }
+    expect(selectAdjacentTests([{ status: 'R', paths: [src, 'src/service/returned/threads-old.ts'] }], cwd, fixed).unbounded).toBe(true);
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
 it('targets the nearest logic on edit, then adds adjacent contracts and direct service consumers', () => {
   const cwd = mkdtempSync(join(tmpdir(), 'ai7-l1-graph-'));
   const put = (path: string, value = '') => writeFileSync(join(cwd, path), value);
