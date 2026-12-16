@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { manuscriptWorkbench } from '../../src/renderer/manuscript-workbench.js';
 import { installMiniDom, type MiniElement } from '../support/mini-dom.js';
@@ -106,7 +107,7 @@ it('preserves a confirmed agreement and the original delivery when the editor wi
   } finally { desk.destroy(); }
 }, 60000);
 
-async function startCheck(api: RendererApi, seat: Seat) {
+async function startCheck(api: RendererApi, seat: Seat, shown = '复用部分') {
   const page = await openDesk(api, seat);
   const { desk, press, root, find } = page;
   try {
@@ -115,7 +116,7 @@ async function startCheck(api: RendererApi, seat: Seat) {
     expect(find('carry')).toBeNull();
     expect(find('outline')).toBeNull();
     await press('plan');
-    expect(root.textContent).toContain('复用部分');
+    expect(root.textContent).toContain(shown);
     expect(page.started).toBe('');
     await press('launch');
     expect(page.started).not.toBe('');
@@ -180,4 +181,75 @@ it('takes a delivered reply file through reimport, a sourced agreement, a real r
   expect(saved.points.some(point => point.paragraphs.some(p => p.handEdit === '旧账的去向'))).toBe(true);
   expect(saved.exports).toHaveLength(0);
   await carryAfterReopening(seat, reviewRunId);
+}, 60000);
+
+it('plans the newly saved manuscript on its own after an earlier recheck, and leaves that recheck to its own revision', async () => {
+  const { seat } = await book.firstRound();
+  const { bookId } = seat;
+  const api = book.api(bookId);
+  await sendOutline(api, seat);
+  await book.reimport(bookId);
+  await answerAndCheck(api, seat);
+  const earlier = await startCheck(api, seat);
+  await book.session.driver.drive(earlier);
+  const link = async () => (await api.inspectReturnedReview({ bookId })).confirmations[0]!;
+  const ledger = async (reviewRunId: string) => (await api.inspectReviewLedger({ bookId, reviewRunId, revision: null }))!.ledger;
+  const before = await link(), open = await ledger(earlier);
+  expect(before.reviews).toMatchObject([{ reviewRunId: earlier, revisionId: before.latestRevisionId }]);
+  await book.session.store.wholeReview('decideReviewLedger', { bookId, ledgerId: open.key.ledgerId, expectedRevision: open.revision,
+    clientCommandId: randomUUID(), subject: { kind: 'judgment', id: open.judgments[0]!.judgmentId }, choice: 'reject', note: '只对上一稿说的话' }, false);
+  const kept = await ledger(earlier);
+
+  // Typing alone is not a revision: the earlier round still stands for the saved text, and nothing is compared against the draft.
+  book.edit(seat, '门被重新锁好。', '后来，');
+  const page = await openDesk(api, seat);
+  try {
+    await page.press('对照上稿');
+    await page.press('inspect');
+    expect(page.root.textContent).toContain('当前稿与确认的返稿稿次不同');
+    expect(page.find('plan')).toBeNull();
+  } finally { page.desk.destroy(); }
+
+  await book.save(seat);
+  const saved = await link();
+  expect(saved).toMatchObject({ state: 'standing', reviews: [{ reviewRunId: earlier, revisionId: before.latestRevisionId }] });
+  expect(saved.latestRevisionId).not.toBe(before.latestRevisionId);
+  const key = { bookId, exportId: saved.exportId, reimportRecordId: saved.reimportRecordId, revisionId: saved.latestRevisionId };
+  await expect(api.inspectContinuation({ ...key, reviewRunId: earlier })).rejects.toMatchObject({ code: 'RETURNED_MISMATCH' });
+
+  // The unreviewed manuscript gets a plan. No decision, outline or delivery of the earlier round is offered for it.
+  const planned = await openDesk(api, seat);
+  try {
+    for (const step of ['对照上稿', 'inspect']) await planned.press(step);
+    for (const name of ['carry', 'outline', 'drafts']) expect(planned.find(name), name).toBeNull();
+    expect(planned.root.textContent).not.toContain('只对上一稿说的话');
+  } finally { planned.desk.destroy(); }
+  const later = await startCheck(api, seat, '重查部分');
+  expect(later).not.toBe(earlier);
+  await book.session.driver.drive(later);
+  await book.reopen();
+
+  const reopened = book.api(bookId);
+  expect((await reopened.inspectReturnedReview({ bookId })).confirmations[0]!.reviews).toMatchObject([
+    { reviewRunId: later, revisionId: key.revisionId }, { reviewRunId: earlier, revisionId: before.latestRevisionId }]);
+  const { desk, press, find } = await openDesk(reopened, seat);
+  try {
+    for (const step of ['对照上稿', 'inspect']) await press(step);
+    expect(find('plan')).toBeNull();
+    for (const step of ['outline', 'refresh']) await press(step);
+  } finally { desk.destroy(); }
+  const draft = (revisionId: string, runId: string) => reopened.readDeliveryDraft({ bookId, revisionId, runId, audience: 'author', view: 'outline' });
+  expect((await draft(key.revisionId, later)).points.some(point => point.paragraphs.some(p => p.handEdit === '旧账的去向'))).toBe(true);
+  await expect(draft(before.latestRevisionId, earlier)).rejects.toThrow('稿件之后有改动');
+
+  // The new ledger starts undecided, and the earlier one can still be read against its own text with what was said there.
+  const now = (await reopened.inspectReviewLedger({ bookId, reviewRunId: later, revision: null }))!.ledger;
+  expect(now.judgments.length).toBeGreaterThan(0);
+  expect(now.judgments.every(judgment => judgment.decision === null)).toBe(true);
+  const past = (await reopened.inspectReviewLedger({ bookId, reviewRunId: earlier, revision: null }))!.ledger;
+  // The edit itself may mark items there for another look; it adds and changes no decision.
+  expect(past.judgments.map(({ judgmentId, decision }) => [judgmentId, decision])).toEqual(kept.judgments.map(({ judgmentId, decision }) => [judgmentId, decision]));
+  expect(past.judgments[0]!.decision).toMatchObject({ choice: 'reject', note: '只对上一稿说的话' });
+  expect(await reopened.compareReturned({ ...key, revisionId: before.latestRevisionId, reviewRunId: earlier }))
+    .toMatchObject({ status: 'compared', returned: { revisionId: before.latestRevisionId, ledger: { reviewRunId: earlier } } });
 }, 60000);

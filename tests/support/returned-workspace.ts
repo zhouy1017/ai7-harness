@@ -96,6 +96,18 @@ export async function returnedBook() {
     await writeSyntheticDocx(path, { paragraphs: [...paragraphs, { text: '门被重新锁好。' }] });
     return reimportVersion(current.store, bookId, path, false);
   }
+  /** The editor's own typing in the returned manuscript, which stays in the working draft until `save`. */
+  function edit({ manuscriptId, branchId }: { manuscriptId: string; branchId: string }, words: string, insertText: string) {
+    const { store } = current;
+    const view = store.getManuscriptWindow(manuscriptId, branchId, null);
+    const block = view.blocks.find(b => b.text.includes(words))!;
+    store.flushJournalEdit({ clientEditId: randomUUID(), manuscriptId, branchId, baseRevisionId: view.revisionId, blockId: block.blockId,
+      windowStartBlockId: view.blocks[0]!.blockId, baseBlockDigest: block.digest, expectedJournalSequence: view.journalSequence,
+      fromGrapheme: 0, toGrapheme: 0, insertText });
+  }
+  async function save({ manuscriptId, branchId }: { manuscriptId: string; branchId: string }) {
+    await current.store.saveMilestone(manuscriptId, branchId, '补检后再改', 'stage-archive', null, '');
+  }
   function api(bookId: string) {
     const { store, capture } = current;
     const available = capture.policy.externalExport.currentExportEffectAvailable;
@@ -139,7 +151,7 @@ export async function returnedBook() {
     } satisfies Partial<RendererApi>;
     return calls as RendererApi;
   }
-  return { firstRound, reimport, answerFile, api, close, get session() { return current; },
+  return { firstRound, reimport, edit, save, answerFile, api, close, get session() { return current; },
     async reopen() { await current.close(); current = await open(); } };
 }
 

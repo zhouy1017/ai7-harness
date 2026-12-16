@@ -72,6 +72,9 @@ function planCard(pane: ReturnPane, preview: ContinuationPreview, start: () => v
   return card;
 }
 
+/** `reviews` runs newest first through every revision of this return. Only a review of the latest one is this round; the rest are history. */
+const roundOf = ({ link, key }: ReturnPane) => link.reviews.find(review => review.revisionId === key.revisionId);
+
 /** Eligibility and coverage belong to the continuation. Local similarity or a reply never enables a write. */
 export function rechecks() {
   let inspection: ContinuationInspection | undefined;
@@ -81,8 +84,8 @@ export function rechecks() {
   let planning = false;
 
   async function inspect(pane: ReturnPane) {
-    const { key, link, api } = pane;
-    const round = link.reviews[0];
+    const { key, api } = pane;
+    const round = roundOf(pane);
     inspection = undefined;
     comparison = undefined;
     preview = undefined;
@@ -106,7 +109,6 @@ export function rechecks() {
       return;
     }
     if (current.delivered.exportId !== key.exportId || current.returned.reimportRecordId !== key.reimportRecordId ||
-        (round && round.revisionId !== key.revisionId) ||
         current.returned.revisionId !== key.revisionId || current.returned.ledger?.reviewRunId !== round?.reviewRunId ||
         current.returned.ledger?.ledgerId !== round?.ledgerId) throw new Error('这轮审阅已有变化，原记录保留。请重新读取。');
     inspection = current;
@@ -150,10 +152,10 @@ export function rechecks() {
   }
 
   function view(pane: ReturnPane) {
-    const { store, key, run, link } = pane;
+    const { store, key, run } = pane;
     const { full, plan: offer } = store.get();
     const checks = section('旧决定与补检', button('inspect', '对照文字与依据', () => run(() => inspect(pane))));
-    const round = link.reviews[0];
+    const round = roundOf(pane);
     if (comparison) {
       const { text, basis } = comparison;
       checks.append(problem('来源关系未核实，只能对照和整理提纲。不能沿用决定或启动补检。'));
@@ -162,7 +164,7 @@ export function rechecks() {
         const { subject } = item.old;
         checks.append(decisionCard(pane, item, basis.items.find(p => p.subject.kind === subject.kind && p.subject.id === subject.id)));
       }
-      return round && round.revisionId === key.revisionId && text.returned.ledger?.ledgerId === round.ledgerId ?
+      return round && text.returned.ledger?.ledgerId === round.ledgerId ?
         [checks, outline.view(pane, round)] : [checks];
     }
     const result = inspection;
@@ -187,7 +189,7 @@ export function rechecks() {
     }
     for (const gap of coverage?.gaps ?? []) checks.append(problem([gap.checkLabel, gap.chapterTitles.join('、'), gap.reason, gap.resumeLabel].join(' · ')));
     checks.append(node('p', serviceWords(result.next)));
-    if (round && round.revisionId === key.revisionId && coverage?.complete && coverage.deliverable && !coverage.gaps.length) {
+    if (round && coverage?.complete && coverage.deliverable && !coverage.gaps.length) {
       return [checks, outline.view(pane, round)];
     }
     if (full && (full.state === 'running' || full.state === 'waiting')) {

@@ -251,6 +251,32 @@ it('uses only the latest confirmed revision, never launches without a receipt, t
   expect(made.host.started).toHaveBeenCalledExactlyOnceWith('new');
 });
 
+it('takes only a review of the latest revision as this round and stops when the service answers from one the records do not list', async () => {
+  const earlier = { reviewRunId: 'second', ledgerId: 'new', revisionId: 'previous', revisionLabel: '其他稿' };
+  const later = { reviewRunId: 'third', ledgerId: 'newest', revisionId: key.revisionId, revisionLabel: '新稿' };
+  const answer = (reviewRunId: string, ledgerId: string): ContinuationInspection =>
+    ({ ...initial, returned: { ...initial.returned, ledger: { reviewRunId, ledgerId, revision: 1 } } });
+  let reviews = [earlier];
+  const inspectContinuation = vi.fn(async () => initial).mockImplementationOnce(async () => answer('second', 'new'));
+  await open({ inspectReturnedReview: async () => ({ ...records, confirmations: [{ ...saved, reviews }] }), inspectContinuation });
+  await press('[data-lead-action]');
+  await press('[data-returned="inspect"]');
+  expect(made.text()).toContain('这轮审阅已有变化');
+  expect(made.has('[data-returned="plan"]')).toBe(false);
+  await press('[data-returned="retry"]');
+  await press('[data-returned="inspect"]');
+  expect(inspectContinuation.mock.calls).toEqual([[key], [key]]);
+  expect(made.has('[data-returned="plan"]')).toBe(true);
+  expect(made.has('[data-returned="outline"]')).toBe(false);
+
+  reviews = [later, { ...later, reviewRunId: 'same-text-before', ledgerId: 'replaced' }, earlier];
+  inspectContinuation.mockImplementation(async () => answer('third', 'newest'));
+  await press('[data-returned="read"]');
+  await press('[data-returned="inspect"]');
+  expect(inspectContinuation).toHaveBeenLastCalledWith({ ...key, reviewRunId: 'third' });
+  expect(made.has('[data-returned="plan"]')).toBe(true);
+});
+
 it('retires a refused launch receipt before allowing a new attempt', async () => {
   const launchContinuation = vi.fn().mockRejectedValueOnce({ code: 'REVIEW_PREVIEW_CHANGED', message: '接收方有变化，请重新看计划。' })
     .mockResolvedValueOnce(workspaceOf({ run: runOf({ reviewRunId: 'retry' }) }));
