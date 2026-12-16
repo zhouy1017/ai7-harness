@@ -1,7 +1,9 @@
 import { readFileSync, readdirSync } from 'node:fs';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { DIAGNOSTICS_CHANNELS, buildDiagnosticsBundle, sanitizeCrashRecord, type DiagnosticsInputs } from '../../src/main/diagnostics.js';
 import { DATA_VERSION } from '../../src/service/data-version.js';
+import { SERVICE_PROTOCOL_VERSION } from '../../src/shared/protocol.js';
 
 const facts: DiagnosticsInputs['facts'] = {
   buildIdentity: { schema: 1, softwareVersion: '0.1.0', dataVersion: 2, buildNumber: 1234, sourceCommit: 'a'.repeat(40), dirty: true },
@@ -48,6 +50,39 @@ describe('pure diagnostics bundle', () => {
     expect(JSON.parse(files['summary.json']!).preferences).toEqual({ version: 1, values: {
       nested: { enabled: true }, name: '<redacted>', scale: 1.2, items: [{ active: false }],
     } });
+  });
+  it('requires exactly the current service protocol in the J-12 diagnostics summary', () => {
+    const source = readFileSync(new URL('../../e2e/run-j12.mjs', import.meta.url), 'utf8');
+    const journey = ts.createSourceFile('run-j12.mjs', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+    const comparisons: ts.Node[] = [];
+    function visit(node: ts.Node): void {
+      if (ts.isPropertyAccessExpression(node) && node.getText() === 'diagnosticsSummary.protocol') comparisons.push(node.parent);
+      ts.forEachChild(node, visit);
+    }
+    visit(journey);
+    expect(comparisons).toHaveLength(1);
+    const comparison = comparisons[0]!;
+    const requiredProtocol = Number(/^diagnosticsSummary\.protocol\s*===\s*(\d+)$/u.exec(comparison.getText())?.[1]);
+    expect(requiredProtocol).toBe(SERVICE_PROTOCOL_VERSION);
+
+    // Only an unbroken chain of && makes the comparison mandatory for this check.
+    let condition = comparison;
+    while (ts.isBinaryExpression(condition.parent) && condition.parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+      condition = condition.parent;
+    }
+    const call = condition.parent;
+    if (!ts.isCallExpression(call) || call.arguments[0] !== condition) throw new Error('Missing J-12 diagnostics summary check');
+    expect(call.expression.getText()).toBe('requireJourney');
+    const label = call.arguments[1];
+    expect(label && ts.isStringLiteral(label) && label.text).toBe('diagnostics-summary');
+
+    const acceptsProtocol = (protocol: number) => {
+      const files = buildDiagnosticsBundle({ facts: { ...facts, protocol }, crashes: [], preferences: {} });
+      return JSON.parse(files['summary.json']!).protocol === requiredProtocol;
+    };
+    expect(acceptsProtocol(SERVICE_PROTOCOL_VERSION)).toBe(true);
+    expect(acceptsProtocol(209)).toBe(false);
+    expect(acceptsProtocol(SERVICE_PROTOCOL_VERSION + 1)).toBe(false);
   });
   it('keeps the main-process version facts and preload channels synchronized with their owners', () => {
     const source = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
