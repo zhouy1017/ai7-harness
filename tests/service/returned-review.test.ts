@@ -308,7 +308,26 @@ describe('from the sent outline to the next round', () => {
       await confirm(key);
       await expect(launch(start)).rejects.toEqual(code('REVIEW_PREVIEW_CHANGED'));
       expect([runs(), sent.length]).toEqual([before, 0]);
+      // The import record then names the returned file itself as its source: a real version of this Book, and not the one the editor chose.
+      const held = (await preview()).plan.startReceipt, relation = await ask('inspectReturnedReview', { bookId }), [own] = relation.confirmations;
+      const saved = world.db.prepare('SELECT lineage_source_version_id chosen, source_version_id returned FROM manuscript_reimport_records WHERE reimport_record_id = ?').get(key.reimportRecordId)!;
+      const source = (id: unknown) => damage(world.roots.dataRoot, 'manuscript_reimport_records', (db) => {
+        expect(db.prepare('UPDATE manuscript_reimport_records SET lineage_source_version_id = ? WHERE reimport_record_id = ?').run(String(id), key.reimportRecordId).changes).toBe(1);
+      });
+      const counts = () => [...['review_runs', 'analysis_task_intents', 'review_run_authorizations', 'returned_review_confirmations'].map((table) => world.db.prepare(`SELECT count(*) n FROM ${table}`).get()!.n), sent.length];
+      const answer = (asked: Promise<unknown>) => asked.then(() => 'accepted', (error: { code?: string }) => error.code);
+      const counted = counts();
+      expect([own!.state, saved.returned === saved.chosen]).toEqual(['standing', false]);
+      try {
+        source(saved.returned);
+        const [doubted] = (await ask('inspectReturnedReview', { bookId })).confirmations;
+        expect([doubted, await answer(askReturned(store, 'inspectContinuation', key, policy)), await answer(preview()), await answer(launch({ ...recheck, previewed: held, ...command() })), counts()])
+          .toMatchObject([{ confirmationId: own!.confirmationId, state: 'doubtful', problem: { code: 'record-damaged' } }, 'RETURNED_UNCONFIRMED', 'RETURNED_UNCONFIRMED', 'RETURNED_UNCONFIRMED', counted]);
+      } finally { source(saved.chosen); }
+      // With the record as it was, the same confirmation stands and the plan is the one already read. It starts below and is carried through.
+      expect([await ask('inspectReturnedReview', { bookId }), counts()]).toEqual([relation, counted]);
       const again = { ...recheck, previewed: (await preview()).plan.startReceipt, ...command() };
+      expect(again.previewed).toEqual(held);
       const launched = await launch(again), { reviewRunId } = launched.projection.run!;
       expect([launched.repeated, (await launch(again)).repeated, (await launch(again)).projection.run!.reviewRunId]).toEqual([false, true, reviewRunId]);
       await drive(reviewRunId);
