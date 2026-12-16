@@ -36,13 +36,18 @@ export function startPlanOf(offer: ComprehensiveReviewOfferProjection, workspace
   };
 }
 
-function launchInput(request: StartRequest): Omit<Parameters<WorkbenchApi['launchReviewRun']>[0], 'clientCommandId'> {
+export function reviewChoices(request: StartRequest) {
   const { plan } = request;
   const planEdits: Omit<PlanEditsProjection, 'evidenceAssuranceLevel'> | undefined = request.maxTotalTokens === null ? undefined
     : { removedSteps: [], disallowedAdaptations: [], runBudgetCeiling: { kind: 'tokens', maxTotalTokens: request.maxTotalTokens } };
-  return { categoryIds: plan.categoryIds, scope: plan.scope, procedureDefinition: plan.procedure, localCheck: plan.localCheck,
+  return { localCheck: plan.localCheck,
     ...(plan.confirmedWithoutChapters === undefined ? {} : { confirmedWithoutChapters: plan.confirmedWithoutChapters }), ...(request.brief === null ? {} : { brief: request.brief }), ...(planEdits === undefined ? {} : { planEdits }), ...(request.waitForNetwork ? { startWhen: 'when-online' as const } : {}),
     executionConfig: request.executionConfig, rememberedChoice: request.rememberedChoice };
+}
+
+function launchInput(request: StartRequest): Omit<Parameters<WorkbenchApi['launchReviewRun']>[0], 'clientCommandId'> {
+  const { plan } = request;
+  return { categoryIds: plan.categoryIds, scope: plan.scope, procedureDefinition: plan.procedure, ...reviewChoices(request) };
 }
 
 const viewed = ({ version, fields, offeredPeople }: BookBriefProjection): BriefView => ({ version, fields, offeredPeople });

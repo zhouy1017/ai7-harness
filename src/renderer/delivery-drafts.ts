@@ -3,6 +3,7 @@ import {
   type DeliveryKey, type DeliveryPoint, type DeliveryStatus, type DeliveryView, type MountDeliveryDraftsOptions,
 } from '../shared/protocol/delivery-drafts.js';
 import { createButton, filterChoices, listPosition, styleInput } from './components/controls.js';
+import type { ReplyOutlinePreview, ReturnedThreadsApi } from '../shared/protocol/returned-threads.js';
 
 const views = { outline: '初审提纲', chapter: '逐章精编', proof: '终校核红' };
 const audiences = { author: '作者', editorial: '编辑部' };
@@ -48,7 +49,12 @@ type Choice = Extract<DeliveryChange, { kind: 'refresh' }>['choices'][number];
 type Edit = Extract<DeliveryChange, { kind: 'edit' }>;
 
 /** An isolated native DOM surface. Await flush() before leaving the book, then destroy(). */
-export function mountDeliveryDrafts({ root, scope, api, resume, errorMessage }: MountDeliveryDraftsOptions) {
+type DeliveryOptions = MountDeliveryDraftsOptions & {
+  api: Partial<Pick<ReturnedThreadsApi, 'previewReplyOutline' | 'chooseReplyOutlineExport'>>;
+};
+
+export function mountDeliveryDrafts({ root, scope, api, resume, errorMessage }: DeliveryOptions) {
+  let delivered: (() => void) | undefined;
   const status = element('p', '', 'field-note');
   status.setAttribute('role', 'status');
   const body = element('section', '', 'review-workspace-card');
@@ -58,7 +64,7 @@ export function mountDeliveryDrafts({ root, scope, api, resume, errorMessage }: 
   let view = resume?.view;
   let audience = resume?.audience;
   let draft: DeliveryDraft | undefined;
-  let preview: AuthorOutlinePreview | undefined;
+  let preview: AuthorOutlinePreview | ReplyOutlinePreview | undefined;
   let overview: DeliveryStatus;
   let busy = false;
   let composing = false;
@@ -76,6 +82,7 @@ export function mountDeliveryDrafts({ root, scope, api, resume, errorMessage }: 
   async function saveEdits() {
     for (const [input, change] of edits) {
       draft = await api.changeDeliveryDraft({ ref: ref(), change });
+      if (edits.get(input) !== change) throw new Error('保存时又有改动，文字仍在，请再保存一次。');
       edits.delete(input);
     }
   }
@@ -262,15 +269,27 @@ export function mountDeliveryDrafts({ root, scope, api, resume, errorMessage }: 
     if (!locked) body.append(button('预览作者提纲', () => void run(async () => {
       preview = await api.previewAuthorOutline(ref());
     })));
+    if (!locked && api.previewReplyOutline && api.chooseReplyOutlineExport) {
+      body.append(button('预览可回复提纲', () => void run(async () => {
+        preview = await api.previewReplyOutline!(ref());
+      })));
+    }
     if (preview && !locked) {
+      const shown = preview;
+      const reply = 'comments' in shown ? shown : null;
       const panel = element('section', '', 'review-batch-strip');
       panel.dataset.outlinePreview = '';
       panel.append(element('h3', '导出预览 · ' + preview.revisionLabel),
         element('p', '待核：' + (preview.pending.join('、') || '无') + '　依据已变：' + (preview.changed.join('、') || '无')),
         element('p', '以下为文件正文', 'field-note'));
-      for (const paragraph of preview.paragraphs) panel.append(element('p', paragraph));
-      panel.append(button('另存为 DOCX…', () => void run(async () => {
-        const result = await api.chooseAuthorOutlineExport({ ref: preview!.ref, digest: preview!.digest });
+      shown.paragraphs.forEach((paragraph, index) => {
+        panel.append(element('p', paragraph));
+        if (reply?.comments.some(comment => comment.to === index + 1)) panel.append(element('p', '批注 · ' + reply.prompt, 'field-note'));
+      });
+      panel.append(button(reply ? '另存可回复提纲…' : '另存为 DOCX…', () => void run(async () => {
+        if (preview !== shown) return '内容已改，请重新预览。';
+        const input = { ref: shown.ref, digest: shown.digest };
+        const result = reply ? await api.chooseReplyOutlineExport!(input) : await api.chooseAuthorOutlineExport(input);
         if (result.outcome === 'cancelled') return '已取消另存。';
         await open(view, audience);
         return result.outcome === 'failed' ? '写入失败，请检查位置后重试。'
@@ -284,6 +303,7 @@ export function mountDeliveryDrafts({ root, scope, api, resume, errorMessage }: 
       if (receipt.deliveredAt) row.append(' · 已送达作者');
       else if (state === '已导出') row.append(button('记录已送达作者', () => void run(async () => {
         await api.recordAuthorDelivery({ key: d.key, exportId: receipt.exportId });
+        delivered?.();
         await open(view, audience);
         return '已记录这份提纲送达作者。';
       })));
@@ -344,6 +364,7 @@ export function mountDeliveryDrafts({ root, scope, api, resume, errorMessage }: 
   }
   return {
     ready: refresh(), refresh, flush,
+    onDelivered(listener: () => void) { delivered = listener; },
     place(): Pick<DeliveryKey, 'view' | 'audience'> | undefined {
       if (destroyed || !draft) return undefined;
       return { view: draft.key.view, audience: draft.key.audience };

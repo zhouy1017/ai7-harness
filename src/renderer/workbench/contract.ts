@@ -1,4 +1,6 @@
 import type { ReviewRunScopeRequest, ReviewWorkspaceProjection } from '../../shared/protocol.js';
+import type { ReturnedReviewRendererApi } from '../../shared/protocol/returned-review.js';
+import type { DeliveryDraftApi } from '../../shared/protocol/delivery-drafts.js';
 import type { BookBriefFields, BookBriefLaunchChoice, BookBriefProjection } from '../../shared/protocol/book-brief.js';
 import type { LocalCheckOptions, ProcedureDefinitionPin } from '../../shared/protocol/procedures.js';
 import type { ReviewLedgerDecisionChoice, ReviewLedgerProjection, ReviewLedgerSubject, ReviewLedgerWriteResult } from '../../shared/protocol/review-ledger.js';
@@ -91,6 +93,8 @@ export interface WorkbenchPart {
   place?(): WorkbenchPartPlace | undefined;
   /** The ledger this part reads has a newer revision. */
   changed?(): void;
+  /** A confirmed return changed the author draft while it was folded. */
+  refresh?(): void;
   destroy(): void;
 }
 export type MountWorkbenchPart = (root: HTMLElement, scope: WorkbenchPartScope, resume: WorkbenchPartPlace | null) => WorkbenchPart;
@@ -111,5 +115,6 @@ export interface WorkbenchHost {
   errorCode(error: unknown): string | null;
   /** 整理交付 (#1881) and 正文旁轻改 (#1885). Absent: no control is offered for them. */
   readonly mountDelivery?: MountWorkbenchPart;
+  readonly returned?: (ReturnedReviewRendererApi & Pick<DeliveryDraftApi, 'changeDeliveryDraft'>) | undefined;
   readonly mountLightEdit?: MountWorkbenchPart;
 }
