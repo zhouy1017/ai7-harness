@@ -225,6 +225,8 @@ export interface ScopePlanPredecessor extends ReusePlanPredecessor {
 }
 
 export interface ScopePlanInput {
+  /** Only the returned review's frozen whole-manuscript task, never an IPC scope or a range. */
+  readonly continuation?: ContinuationScope;
   readonly procedureCompatible?: boolean;
   readonly kind: AnalysisKindId;
   readonly contractVersion: string;
@@ -239,8 +241,17 @@ export interface ScopePlanInput {
   readonly predecessor: ScopePlanPredecessor | null;
 }
 
+export interface ContinuationScope {
+  readonly source: string | null;
+  /** New paragraph positions which must be read again even if the unit's words are unchanged. */
+  readonly affected: readonly number[];
+}
+
 export function deriveScopePlan(input: ScopePlanInput): ReviewScopePlanProjection {
   const { mode, recompute, manifest, predecessor } = input;
+  const continuation = mode === 'review-again' && recompute === 'everything' ? input.continuation : undefined;
+  const affected = new Set(continuation?.affected);
+  const returned = continuation !== undefined && continuation.source === predecessor?.revisionId;
   const rangeBound = recompute === 'selected-range';
   requireAnalysis(!rangeBound || input.selectedRange !== null, 'ANALYSIS_SELECTED_RANGE_INVALID', '所选范围审阅需要一个明确的内容块范围。');
   requireAnalysis(rangeBound || input.selectedRange === null, 'ANALYSIS_SELECTED_RANGE_INVALID', '只有所选范围审阅可以携带内容块范围。');
@@ -284,9 +295,19 @@ export function deriveScopePlan(input: ScopePlanInput): ReviewScopePlanProjectio
   const units: ReviewScopePlanUnitProjection[] = manifest.units.map((unit, index) => {
     const contentKey = newKeys[index]!;
     const candidates = contractCompatible ? (closedByKey.get(contentKey) ?? []) : [];
-    const candidate = candidates.find((ordinal) => !consumed.has(ordinal)) ?? null;
+    const candidate = candidates.find((ordinal) => {
+      if (consumed.has(ordinal)) return false;
+      if (!returned) return true;
+      // A repeated passage elsewhere is not the delivered unit. Keep its own and context identities too.
+      const prior = predecessor!.manifest.units[ordinal - 1]!;
+      return unit.headingBlockId === prior.headingBlockId && unit.headingText === prior.headingText && unit.headingLevel === prior.headingLevel &&
+        unit.blockIds.every((id, at) => prior.blockIds[at] === id) && unit.overlapBlockIds.every((id, at) => prior.overlapBlockIds[at] === id);
+    }) ?? null;
     const base = { unitOrdinal: unit.ordinal, startPosition: unit.startPosition, endPosition: unit.endPosition, contentKey };
-    const inScope = recompute === 'everything' || (rangeBound && closure.has(unit.ordinal));
+    const inScope = returned ? candidate === null || unit.blockIds.some((_, at) => affected.has(unit.startPosition + at)) ||
+      unit.overlapBlockIds.some((_, at) => affected.has(unit.startPosition - unit.overlapBlockIds.length + at))
+      : recompute === 'everything' || (rangeBound && closure.has(unit.ordinal));
+    if (returned && inScope) closure.add(unit.ordinal);
     if (inScope) {
       if (candidate !== null) consumed.set(candidate, { disposition: 'bypassed', successorUnitOrdinal: unit.ordinal });
       const reason: ReviewScopePlanUnitProjection['reason'] = recompute === 'everything'
@@ -332,6 +353,7 @@ export function deriveScopePlan(input: ScopePlanInput): ReviewScopePlanProjectio
   };
   return {
     schema: SCOPE_PLAN_SCHEMA,
+    ...(continuation === undefined ? {} : { continuation }),
     kind: input.kind,
     mode,
     contractVersion: input.contractVersion,
