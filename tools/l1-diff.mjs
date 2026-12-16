@@ -23,19 +23,45 @@ function fields(output) {
   return parts;
 }
 
-// --raw includes index object IDs, so even staged edits hidden by a worktree revert change the identity.
+// Only a committed tree comparison can establish the exact before/after
+// contents reviewed by the control. A list of paths or a staged edit cannot.
+const committed = new WeakMap();
+
+export function changeDigest(changes, paths) {
+  const required = new Set(paths);
+  const pairs = new Map();
+  for (const change of changes) {
+    if (!change.paths.some(path => required.has(path))) continue;
+    const path = change.paths[0], pair = committed.get(change);
+    if (!pair || pair.path !== path || change.paths.length !== 1 || pair.status !== change.status || pairs.has(path)) return null;
+    pairs.set(path, pair.header);
+  }
+  if (!pairs.size || pairs.size !== required.size) return null;
+  return createHash('sha256').update(JSON.stringify([...required].sort().map(path => [path, pairs.get(path)]))).digest('hex');
+}
+
 export function parseChanges(output) {
+  return parseRecords(output, false);
+}
+
+// --raw includes index object IDs, so even staged edits hidden by a worktree revert change the identity.
+function parseRecords(output, fromTrees) {
   const parts = fields(output);
   const changes = [];
   for (let i = 0; i < parts.length;) {
-    const header = /^:\d{6} \d{6} [a-f0-9]{40} [a-f0-9]{40} ([AMDT]|R\d{3})$/.exec(parts[i++]);
+    const raw = parts[i++];
+    const header = /^:\d{6} \d{6} [a-f0-9]{40} [a-f0-9]{40} ([AMDT]|R\d{3})$/.exec(raw);
     if (!header) throw new Error('incomplete-diff');
     const status = header[1][0];
     const count = status === 'R' ? 2 : 1;
     const paths = parts.slice(i, i + count);
     i += count;
     if (paths.length !== count) throw new Error('incomplete-diff');
-    changes.push({ status, paths });
+    const change = { status, paths };
+    if (fromTrees && (status === 'A' || status === 'M') && /^:(?:000000|100644) 100644 /.test(raw)) {
+      committed.set(change, { path: paths[0], status, header: raw });
+    }
+    changes.push(change);
   }
   return changes;
 }
@@ -53,7 +79,7 @@ export function readChanges({ cwd = process.cwd(), base, head = 'HEAD', pending 
     const raw = git(cwd, 'diff', '--raw', '-z', '--no-abbrev', '--no-ext-diff', '--no-textconv',
       '--ignore-submodules=none', '--find-renames', ...range, '--');
     if (raw) digest.update(range[0] ?? 'worktree').update(raw).update('\0');
-    return parseChanges(raw);
+    return parseRecords(raw, range.length === 2 && range[0] === mergeBase && range[1] === tip);
   }
   const changes = diff(mergeBase, tip);
   if (pending) {

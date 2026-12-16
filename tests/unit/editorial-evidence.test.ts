@@ -3,8 +3,8 @@ import { ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
 import { resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
@@ -18,6 +18,7 @@ import { fixtureEntryKey, loadModelFixture, parseModelFixture, type ModelFixture
 import { providerEvidenceGeneration } from '../../src/service/provider/provider-result-cache.js';
 import { CLARIFICATION_INSTRUCTION, clarificationPromptContractDigest } from '../../src/service/provider/clarification-contract.js';
 import { STYLE_AND_FORMAT, TYPOS_AND_USAGE } from '../support/review-categories.js';
+import { resolveCodeRoot } from '../support/temp-data-root.js';
 import { generateSyntheticManuscript, SYNTHETIC_MANUSCRIPT_IDS } from '../editorial-cases/synthetic-manuscripts.mjs';
 import { validateCase } from '../editorial-cases/runner/case-file.js';
 import { classifyFinding, locateOnce, simulatedEditor, structuralMet, type TextAnchor } from '../editorial-cases/runner/scoring.js';
@@ -35,7 +36,7 @@ afterEach(async () => { requestGovernor.close(); await requestGovernor.whenIdle(
 // path on its fixture with the global fetch refused; its metrics must equal the reviewed baseline, so a product change that moves
 // what a case's findings, marks, Apply or delivery yield shows up here. Nothing here prints manuscript or model text.
 
-const ROOT = resolve(fileURLToPath(new URL('../../', import.meta.url)));
+const ROOT = await resolveCodeRoot();
 const CASES = join(ROOT, 'tests', 'editorial-cases', 'cases');
 const SYNTHETIC_FIXTURE = 'synthetic-editorial-review-cross-chapter-authored';
 const SYNTHETIC_FIXTURE_BASE = 'synthetic-editorial-review-authored';
@@ -218,8 +219,8 @@ describe('the case set', () => {
 
 describe('the harness', () => {
   it('checks the reviewed baseline by default and pins replay contract drift', async () => {
-    // @ts-expect-error Plain ESM tool has no declarations.
-    const tool = await import('../../tools/editorial-evidence.mjs');
+    // Loaded beneath ROOT like the spawned tool, so both derive the same canonical checkout path.
+    const tool = await import(pathToFileURL(join(ROOT, 'tools', 'editorial-evidence.mjs')).href);
     expect(tool.parseArguments(['--replay', 'fixtures']).baseline).toBe(join(ROOT, 'tests', 'editorial-cases', 'replay-baseline.json'));
     expect(tool.parseArguments(['--replay', 'fixtures', '--update-baseline', 'candidate.json']).baseline).toBeNull();
     const metrics = { outcome: {}, findings: null, concerns: {}, checks: {}, effort: null, delivery: null, result: null,
