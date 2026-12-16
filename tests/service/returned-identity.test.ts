@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { copyFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ReturnedIdentity } from '../../src/service/returned/identity.js';
+import { deliveredScope, returnedScope, ReturnedRefusal } from '../../src/service/returned/identity-scope.js';
 import type { ReturnedIdentityComparison, ReturnedIdentityInput, ReturnedIdentityItem, ReturnedIdentityResult } from '../../src/shared/protocol/returned-identity.js';
 import type { ReviewLedgerSubject } from '../../src/shared/protocol/review-ledger.js';
 import { ADMITTED_BASELINE_DOCX, composeRevisedDocx } from '../support/composed-fixture.js';
@@ -124,6 +126,109 @@ describe('one number for two things', () => {
 });
 
 describe('which records belong together', () => {
+  it('checks the selected reimport against the completed comparison before listing or comparing it', async () => {
+    const exportId = await rounds.deliver(book, first, 'opening');
+    // The returned review service tests borrow reimport for an already open store.
+    const unchanged = await ReturnedRounds.prototype.reimport.call({ store: rounds.store, db: rounds.db, roots }, book, join(roots.inputRoot, '合成稿.docx'));
+    const back = await rounds.receive(book, [...FIRST, '全文完。']);
+    const other = await rounds.importBook('另一本', ['另一本的正文。']), foreign = await rounds.review(other);
+    const { db } = rounds, identity = new ReturnedIdentity(db);
+    const list = () => identity.sources(book.bookId).returns;
+    const delivered = deliveredScope(db, book.bookId, exportId);
+    const input = { exportId, reimportRecordId: back.reimportRecordId, revisionId: back.resultingRevisionId! };
+    const before = list();
+    expect(before.map((row) => row.reimportRecordId)).toEqual([back.reimportRecordId, unchanged.reimportRecordId]);
+    expect(compared(compare({ exportId, ...unchanged })).trace.state).toBe('import-consistent');
+    expect(compared(compare(input)).trace.state).toBe('import-consistent');
+    const record = (column: string, value: string) => () =>
+      db.prepare(`UPDATE manuscript_reimport_records SET ${column} = ? WHERE reimport_record_id = ?`).run(value, back.reimportRecordId);
+    const comparison = (column: string, value: string) => () =>
+      db.prepare(`UPDATE manuscript_reimport_comparisons SET ${column} = ? WHERE draft_id = (SELECT draft_id FROM import_commits WHERE commit_id = ?)`).run(value, back.commitId);
+    for (const [damage, revisionId] of [
+      [record('resulting_revision_id', foreign.revisionId), foreign.revisionId],
+      [record('resulting_revision_id', back.previousRevisionId), back.previousRevisionId],
+      [record('imported_at', '2099-12-31T00:00:00.000Z')],
+      [record('lineage_source_version_id', back.sourceVersionId)],
+      [record('previous_revision_id', foreign.revisionId)],
+      [record('branch_id', other.branchId)],
+      [record('manuscript_id', other.manuscriptId)],
+      [record('source_version_id', unchanged.sourceVersionId)],
+      [record('record_digest', back.comparisonDigest)],
+      [comparison('checkpoint_revision_id', input.revisionId)],
+      [comparison('lineage_revision_id', input.revisionId)],
+      [comparison('lineage_source_version_id', back.sourceVersionId)],
+      [comparison('resolution_digest', back.comparisonDigest)],
+      [() => db.prepare("UPDATE source_provenance SET sanitized_identity = '返稿 C.docx' WHERE provenance_id = ?").run(back.provenanceId)],
+      [() => db.prepare("UPDATE import_commits SET result_json = json_set(result_json, '$.resultingRevisionId', ?) WHERE commit_id = ?").run(back.previousRevisionId, back.commitId)],
+      [() => db.prepare("UPDATE import_commits SET result_json = '{' WHERE commit_id = ?").run(back.commitId)],
+    ] as const) {
+      db.exec('BEGIN');
+      try {
+        expect(damage().changes).toBe(1);
+        expect(list()).toEqual([before[1]]);
+        expect(() => returnedScope(db, delivered, input.revisionId, back.reimportRecordId)).toThrow(ReturnedRefusal);
+        expect(code(compare(input))).toBe('record-damaged');
+        if (revisionId) expect(compare({ ...input, revisionId }).status).toBe('refused');
+      } finally { db.exec('ROLLBACK'); }
+      expect(list()).toEqual(before);
+      expect(compared(compare(input)).trace.state).toBe('import-consistent');
+    }
+  });
+
+  it('lists each renamed return by its own receipt after reopening, even when all three files share one source version', async () => {
+    const original = rounds.store.getBookOverview(book.bookId).records.find((record) => record.kind === 'source')!;
+    const receive = async (name: string) => {
+      const path = join(roots.inputRoot, name);
+      await copyFile(join(roots.inputRoot, original.displayName), path);
+      return rounds.receive(book, path);
+    };
+    const second = await receive('返稿 B.docx'), third = await receive('返稿 C.docx');
+    expect([second.source.displayName, third.source.displayName]).toEqual(['返稿 B.docx', '返稿 C.docx']);
+    expect(new Set([original.provenanceId, second.provenanceId, third.provenanceId]).size).toBe(3);
+    for (const result of [second, third]) {
+      expect(result).toMatchObject({ sourceVersionId: original.sourceVersionId, resultKind: 'no-change', sourceVersionDisposition: 'reused-same-book' });
+    }
+
+    await rounds.close();
+    rounds = await ReturnedRounds.open(roots);
+    expect(rounds.store.getBookOverview(book.bookId).records.find((record) => record.kind === 'source'))
+      .toMatchObject({ sourceVersionId: original.sourceVersionId, displayName: '合成稿.docx' });
+    const { returns } = new ReturnedIdentity(rounds.db).sources(book.bookId);
+    expect(returns.map(({ reimportRecordId, fileName }) => [reimportRecordId, fileName]))
+      .toEqual([third, second].map((result) => [result.reimportRecordId, result.source.displayName]));
+  });
+
+  it('keeps same-name returns separate and omits only the one whose provenance is missing or belongs elsewhere', async () => {
+    const original = rounds.store.getBookOverview(book.bookId).records.find((record) => record.kind === 'source')!;
+    const same = await rounds.receive(book, join(roots.inputRoot, original.displayName), 'unconfirmed');
+    const changed = await rounds.receive(book, [...FIRST, '新增的结尾。']);
+    const other = await rounds.importBook('另一本', ['另一本的正文。']);
+    const { db } = rounds, identity = new ReturnedIdentity(db);
+    const list = () => identity.sources(book.bookId).returns;
+    const both = list();
+    expect(both).toMatchObject([
+      { reimportRecordId: changed.reimportRecordId, fileName: '合成稿.docx', revisionId: changed.resultingRevisionId, lineageConfirmed: true },
+      { reimportRecordId: same.reimportRecordId, fileName: '合成稿.docx', revisionId: same.previousRevisionId, lineageConfirmed: false },
+    ]);
+
+    for (const damage of [
+      () => db.prepare('DELETE FROM source_provenance WHERE provenance_id = ?').run(same.provenanceId),
+      () => db.prepare("UPDATE source_provenance SET sanitized_identity = 'folder/合成稿.docx' WHERE provenance_id = ?").run(same.provenanceId),
+      () => db.prepare("UPDATE source_provenance SET sanitized_identity = '返稿 C.docx' WHERE provenance_id = ?").run(same.provenanceId),
+      () => db.prepare('UPDATE source_provenance SET source_version_id = ? WHERE provenance_id = ?').run(changed.sourceVersionId, same.provenanceId),
+      () => db.prepare('UPDATE source_versions SET book_id = ? WHERE source_version_id = ?').run(other.bookId, same.sourceVersionId),
+      // The first import has the same Book, source version and name, but it never recorded this return.
+      () => db.prepare('UPDATE manuscript_reimport_records SET provenance_id = ? WHERE reimport_record_id = ?').run(original.provenanceId, same.reimportRecordId),
+    ]) {
+      db.exec('BEGIN; PRAGMA defer_foreign_keys = ON');
+      try {
+        damage();
+        expect(list()).toEqual([both[0]]);
+      } finally { db.exec('ROLLBACK'); }
+      expect(list()).toEqual(both);
+    }
+  });
+
   it('refuses what was not delivered, another Book, the wrong order and another review', async () => {
     keep(2);
     const exported = await rounds.deliver(book, first, 'opening', false), exportId = await rounds.deliver(book, first, 'opening');
