@@ -12,6 +12,43 @@ const unit = (name: string) => 'tests/unit/' + name + '.test.ts';
 const service = (name: string) => 'tests/service/' + name + '.test.ts';
 const modified = (...paths: string[]) => paths.map(path => ({ status: 'M', paths: [path] }));
 
+it('keeps a single Journey or native helper repair within its own contracts', async () => {
+  const { selectAdjacentTests } = await import(new URL('../../tools/l1-selection.mjs', import.meta.url).href);
+  const { ADMITTED_JOURNEYS } = await import(new URL('../../e2e/controller.mjs', import.meta.url).href);
+  const allScripts = ADMITTED_JOURNEYS.map((id: string) => 'e2e/run-j' + id.slice(2) + '.mjs');
+  const plan = selectTests('pr', modified(...allScripts));
+  expect(plan.units).toContain(unit('journey-locations'));
+  expect(plan.units).toContain(unit('journey-check-markers'));
+  expect(plan.units).not.toContain(unit('package-preflight'));
+  expect(plan.services).toEqual([]);
+  const repair = modified('e2e/upgrade-dialog.ps1', 'e2e/run-j12.mjs', 'docs/agents/ci-test-boundaries.md');
+  const local = selectTests('pr', repair);
+  expect(local.units).toContain(unit('credential-cleanup'));
+  expect(local.units).toContain(unit('check-docs'));
+  expect(local.services).toEqual([]);
+  expect(local.units).not.toContain(unit('j13-skill-library'));
+  const hosted = selectAdjacentTests(repair, process.cwd(), [unit('binding-exceptions')]);
+  expect(hosted.units).toEqual([...local.units, unit('binding-exceptions')].sort());
+  expect(hosted.services).toEqual([]);
+  expect(selectTests('pr', [...repair, ...modified('e2e/run-j99.mjs')]).excluded).toEqual(expect.objectContaining({ units: 0, services: 0 }));
+});
+
+it('separates the release ledger, full runner diagnostics and short scenarios', () => {
+  const records = selectTests('pr', modified('PROGRESS.md', 'docs/development/versioning.md',
+    'docs/development/development-plan.md', 'docs/development/e2e-journeys.md'));
+  expect(records).toMatchObject({ unbounded: false, services: [] });
+  expect(records.units).toContain(unit('check-version'));
+  expect(records.units).not.toContain(unit('journey-locations'));
+  const full = selectTests('pr', modified('e2e/run-all.mjs', 'tools/ci/desktop.mjs'));
+  expect(full.unbounded).toBe(false);
+  expect(full.units).toContain(unit('journey-check-markers'));
+  const short = selectTests('pr', modified('e2e/short-input.mjs'));
+  expect(short.unbounded).toBe(false);
+  expect(short.units).toContain(unit('short-scenes'));
+  expect(short.units).not.toContain(unit('check-version'));
+  expect(selectTests('pr', modified('docs/development/unknown.md')).unbounded).toBe(true);
+});
+
 it('keeps line breaks in Git paths and refuses truncated or unmerged records', () => {
   const header = ':100644 100644 ' + 'a'.repeat(40) + ' ' + 'b'.repeat(40) + ' ';
   expect(parseChanges(header + 'R100\0旧\n名\0新\t名\0')).toEqual([{ status: 'R', paths: ['旧\n名', '新\t名'] }]);

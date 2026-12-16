@@ -109,6 +109,7 @@ export function productVerdict(domain, cwd = process.cwd(), control, execute = r
 // node tools/l1.mjs unit|service <test file> [...]
 // node tools/l1.mjs verdict quotation|preferences|all
 // node tools/l1.mjs edit [path]          (one pending edit or all pending edits)
+// node tools/l1.mjs repair <prior-sha>   (repair delta only, including pending edits)
 // node tools/l1.mjs commit|pr <target>   (e.g. origin/dev, including pending edits)
 // No saved plan or result is an input. The normal pnpm test and test:service remain independent.
 function main(argv) {
@@ -120,17 +121,29 @@ function main(argv) {
     return result.outcome === 'passed' ? 0 : 1;
   }
   const focused = stage === 'unit' || stage === 'service';
-  if (!focused && (extra.length || !(stage === 'edit' || (['commit', 'pr'].includes(stage) && input)))) {
-    throw new Error('usage-edit-or-commit-pr-with-target');
+  const repair = stage === 'repair';
+  if (!focused && (extra.length || !(stage === 'edit' || (['commit', 'pr'].includes(stage) && input) ||
+      (repair && /^[0-9a-f]{40}$/.test(input))))) {
+    throw new Error('usage-edit-repair-or-commit-pr-with-target');
   }
   const start = performance.now();
   const snapshot = () => stage === 'edit' ? readChanges({ base: 'HEAD', pending: true }) :
     /^[0-9a-f]{40}$/.test(input) ? readChanges({ base: input, pending: true }) : localChanges(input);
   const initial = focused ? {} : snapshot();
+  if (repair && initial.mergeBase !== initial.base) throw new Error('repair-needs-ancestor');
   const focus = stage === 'edit' && input ? relative(process.cwd(), input).replaceAll('\\', '/') : null;
-  const plan = focused ? focusedPlan(stage, [input, ...extra]) : selectTests(stage, focus === null ? initial.changes : initial.changes.filter(change => change.paths.includes(focus)));
+  const plan = focused ? focusedPlan(stage, [input, ...extra]) : selectTests(repair ? 'pr' : stage,
+    focus === null ? initial.changes : initial.changes.filter(change => change.paths.includes(focus)));
+  // A repair includes adjacent services without repeating the whole-branch check.
+  // It is never a saved result or a replacement for the hosted PR selection.
+  if (repair) plan.stage = 'repair';
+  const scope = { stage, preview, base: initial.base, head: initial.head, fingerprint: initial.fingerprint, reasons: plan.reasons };
+  if (plan.unbounded && !preview) {
+    console.log(JSON.stringify({ ...scope, outcome: 'scope-review-required', units: plan.units.length, services: plan.services.length }));
+    return 1;
+  }
   const runs = [];
-  console.log(JSON.stringify({ stage, preview, base: initial.base, head: initial.head, reasons: plan.reasons,
+  console.log(JSON.stringify({ ...scope, unbounded: plan.unbounded,
     expected: steps(plan), excluded: plan.excluded, targetMs: stage === 'edit' ? 10_000 : undefined }));
   if (preview) return 0;
   for (const step of steps(plan)) {
@@ -149,7 +162,7 @@ if (import.meta.main) {
   try {
     process.exitCode = main(process.argv.slice(2));
   } catch (error) {
-    const known = ['usage-edit-or-commit-pr-with-target', 'git-input', 'ambiguous-revision', 'not-repository-root',
+    const known = ['usage-edit-repair-or-commit-pr-with-target', 'repair-needs-ancestor', 'git-input', 'ambiguous-revision', 'not-repository-root',
       'invalid-verdict', 'incomplete-diff', 'unsupported-input', 'empty-diff', 'target-branch-required', 'stale-target', 'missing-test', 'empty-selection'];
     console.error(JSON.stringify({ outcome: known.includes(error.message) ? error.message : 'l1-error' }));
     process.exitCode = 1;

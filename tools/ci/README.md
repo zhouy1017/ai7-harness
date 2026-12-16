@@ -8,6 +8,8 @@
 node tools/l1.mjs unit tests/unit/review-category-reducers.test.ts
 node tools/l1.mjs service tests/service/review-runs.test.ts
 node tools/l1.mjs edit src/service/review/review-category-reducers.ts
+node tools/l1.mjs plan repair <last-examined-sha>
+node tools/l1.mjs repair <last-examined-sha>
 node tools/l1.mjs plan pr <target-sha>
 node tools/l1.mjs commit <target-sha>
 node tools/l1.mjs pr <target-sha>
@@ -16,7 +18,13 @@ node tools/l1.mjs verdict preferences
 node tools/l1.mjs verdict all
 ```
 
-The first two commands take one or more exact test paths, even at a clean commit. They give focused feedback only. Edit selects a nearby group for a pending path. Preview with `plan` before edit, commit or pr. The latter two recompute the complete change plus pending edits and check types. PR also runs affected service shards. Recheck the current target when supplying a SHA. A named remote-tracking target requires a matching remote tip. Unknown scope expands. Missing required tests, stale inputs, missing workers and unexpected skips fail.
+The first two commands take one or more exact test paths, even at a clean commit. Edit selects a nearby group for a pending path.
+
+After a repair use `plan repair`, then `repair`, with the **full 40-character commit** that was just examined. The command includes committed, staged, unstaged and new changes since that ancestor and checks the fingerprint again at completion. It runs the affected unit and service groups. It accepts neither a branch name nor a result file. The output identifies the delta only.
+
+Use `plan commit` or `plan pr` to review the entire branch against its current target. The executable forms include types. PR also includes affected service shards. A remote-tracking branch must match the remote. Missing required tests, stale inputs, missing workers and unexpected skips fail.
+
+If a local selection needs a whole-suite fallback, the runner stops **before any worker** with `scope-review-required`. Preview the reasons, identify the owner and run the exact affected files, or add the missing mapping. Record unverified scope. Never run the entire local ladder for a script, diagnostic, test or single-Journey repair. Hosted selection still examines the full diff independently.
 
 Use the two strict product verdicts independently during repair and all seven checks on the assembled product. The four detection files also run independently. Reproduce a failing quotation with a controlled mismatch, check an actual match against the pinned source through DOCX, and check binding exceptions through real Task decisions. Never preserve a faulty quotation, first-hit guess or unauthorized send as a passing product expectation. The direct reporter channel ignores worker stdout. An observer change requires independent review. Ordinary tests evolve with the feature.
 
@@ -24,7 +32,9 @@ Use the two strict product verdicts independently during repair and all seven ch
 
 `node tools/ci/guest.mjs <base-sha> <head-sha>` computes a plan only. Resolve an unknown scope before claiming zero. For internal logic with unchanged process contracts record zero starts and the relevant L1 evidence. For desktop changes the authorized host runner builds the pinned head once in the background guest. There it sets `AI7_E2E_WINDOW` per batch and runs `node e2e/run-short.mjs <layer>` per selected path. Measure 1440×900 and repeat layout changes at 1920×1080 and 1024×720. Keep interruptions and recovery separate.
 
-The host passes the actual process status, signal, error, ordered lines, head and fingerprint to `verifyGuest` in invocation order. Use the trusted short controller directly. Its plan includes the real #1662 hit and focus checks. Send positive paths first, then the listed diagnostics at 1440×900. An occlusion or interrupted reopen must fail at the expected action with the expected reason. A recovery needs a new launch and a persisted result. Never replay a candidate receipt. A missing observation stays pending.
+For a Journey repair give the guest planner the last examined SHA and the new committed SHA. A `journeys` plan lists only the affected `e2e:J-xx` host layers in one window. Use the [host runner](../../docs/agents/ci-test-boundaries.md#where-the-ladder-runs), then record the individual layer exits at that SHA. Unknown or mixed desktop scope needs separate selection. A Journey repair result cannot supply the short-path or full-set evidence.
+
+For short paths the host passes the actual process status, signal, error, ordered lines, head and fingerprint to `verifyGuest` in invocation order. Use the trusted short controller directly. Its plan includes the real #1662 hit and focus checks. Send positive paths first, then the listed diagnostics at 1440×900. An occlusion or interrupted reopen must fail at the expected action with the expected reason. A recovery needs a new launch and a persisted result. Never replay a candidate receipt. A missing observation stays pending.
 
 ## Control inputs
 

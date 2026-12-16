@@ -33,12 +33,13 @@ it('refuses an altered observer, catches a product lying on stdout and accepts t
     mkdirSync(control);
     git(control, 'init', '-q');
     const tools = ['tools/ci/fast-contracts.mjs', 'tools/ci/reviewed.mjs', 'tools/l1.mjs', 'tools/l1-reporter.mjs',
-      'tools/l1-selection.mjs', 'tools/l1-diff.mjs', 'tools/release-version.mjs', 'tools/build-identity.mjs',
+      'tools/l1-selection.mjs', 'tools/l1-diff.mjs', 'tools/ci/change-scope.mjs', 'tools/release-version.mjs', 'tools/build-identity.mjs',
       'src/shared/build-identity.ts', 'tests/support/duration-sequencer.ts', 'tests/support/service-file-weights.json',
       'tests/support/local-only-manuscripts.ts', 'vitest.config.ts', 'tests/service/product-verdict.vitest.config.ts'];
     const base = commit(control, { ...models(1), ...Object.fromEntries(tools.map(path => [path, readFileSync(path, 'utf8')])),
       '.gitattributes': '* text=auto eol=lf\n', '.gitignore': 'node_modules/\n', 'package.json': '{"type":"module","version":"1.0.0"}',
       'tools/ci/release-authority.mjs': 'export const PR_GATE_ACTIVE = false;',
+      'e2e/controller.mjs': 'export const ADMITTED_JOURNEYS = [];',
       'tests/support/development-renderer.ts': '', 'tests/support/quotation-trail.ts': '',
       'tests/support/binding-exceptions.ts': '', 'tests/support/counterexample-review.ts': '',
       [observer]: cases(7), 'tests/unit/binding-exceptions.test.ts': cases(23), 'tests/unit/outward-docx.test.ts': cases(71),
