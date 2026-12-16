@@ -1,10 +1,11 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
+import { channel } from 'node:diagnostics_channel';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { journeyClose, type JourneyCloseStep } from '../../src/main/service-client.js';
 
 // Issue #518: the readiness trace a Journey prints when it waits past its budget, read from Playwright's `browser` debug
@@ -420,32 +421,50 @@ describe('the readiness trace (Issue #518)', () => {
   });
 
   describe('real process samples', () => {
-    // The PR runs with a closed environment. Keep system module discovery and
-    // PowerShell's first-use cache independent of the runner's profile.
-    let home: string | undefined;
+    // Observe the real command. Never relay command output, paths or process identifiers.
+    const probe = { system: false, invoked: false, started: false, killed: false, ok: false };
     let listing: Awaited<ReturnType<typeof trace.listHostProcessesWithListing>>;
     beforeAll(async () => {
-      if (process.platform === 'win32') {
-        const system = process.env.SystemRoot ?? process.env.WINDIR;
-        if (!system) throw new Error('missing-system-root');
-        const bin = join(system, 'System32');
-        const shell = join(bin, 'WindowsPowerShell', 'v1.0');
-        home = mkdtempSync(join(tmpdir(), 'ai7-sampler-'));
-        vi.stubEnv('PATH', [bin, system, shell].join(';'));
-        vi.stubEnv('PSModulePath', join(shell, 'Modules'));
-        vi.stubEnv('PSModuleAnalysisCachePath', join(home, 'ModuleAnalysisCache'));
-        vi.stubEnv('APPDATA', home);
-        vi.stubEnv('LOCALAPPDATA', home);
-      }
-      listing = await trace.listHostProcessesWithListing();
+      probe.system = process.platform !== 'win32' || !!(process.env.SystemRoot ?? process.env.WINDIR);
+      const report = (value: unknown) => {
+        const child = (value as { process: ChildProcess }).process;
+        probe.invoked = true;
+        child.once('spawn', () => { probe.started = true; });
+        child.once('close', code => {
+          probe.killed = child.killed;
+          probe.ok = code === 0;
+        });
+      };
+      const launches = channel('child_process');
+      launches.subscribe(report);
+      try { listing = await trace.listHostProcessesWithListing(); }
+      finally { launches.unsubscribe(report); }
     }, 30_000);
 
-    afterAll(() => {
-      if (home) {
-        vi.unstubAllEnvs();
-        rmSync(home, { recursive: true, force: true, maxRetries: 5 });
-      }
-    });
+    it('resolves the system location in the closed environment', () => { expect(probe.system).toBe(true); });
+    it('invokes the sampler', () => { expect(probe.invoked).toBe(true); });
+    it('starts the actual system process', () => { expect(probe.started).toBe(true); });
+    it('finishes without being killed for time or size', () => { expect(probe.killed).toBe(false); });
+    it('completes the listing command successfully', () => { expect(probe.ok).toBe(true); });
+
+    if (process.platform === 'win32') {
+      // A system query for just this process distinguishes shell startup from
+      // discovery of the CIM cmdlet and enumeration of every available field.
+      it('can start the system shell with closed input', () => {
+        const exe = join(process.env.SystemRoot ?? process.env.WINDIR!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+        const run = spawnSync(exe, ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'],
+          { windowsHide: true, timeout: 10_000, stdio: 'ignore' });
+        expect(run.status).toBe(0);
+      });
+      it('can query the parent with only the required Windows fields', () => {
+        const exe = join(process.env.SystemRoot ?? process.env.WINDIR!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+        const run = spawnSync(exe, ['-NoProfile', '-NonInteractive', '-Command',
+          "$q=[System.Management.ManagementObjectSearcher]::new('SELECT ProcessId, ParentProcessId FROM Win32_Process WHERE ProcessId=' + $PID); " +
+          'if (($q.Get() | Select-Object -First 1).ParentProcessId -ne ' + process.pid + ') {exit 1}'],
+          { windowsHide: true, timeout: 10_000, stdio: 'ignore' });
+        expect(run.status).toBe(0);
+      });
+    }
 
     it('can start the system sampler and obtain its listing', () => {
       expect(listing).not.toBeNull();
