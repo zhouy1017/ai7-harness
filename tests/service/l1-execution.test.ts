@@ -1,7 +1,57 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+
+it('executes only the repair delta and stops before any automatic full fallback', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'ai7-repair-'));
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org', ...args],
+    { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const write = (file: string, body: string) => writeFileSync(join(cwd, file), body);
+  const commit = () => { git('add', '-A'); git('commit', '-qm', 'synthetic'); return git('rev-parse', 'HEAD'); };
+  const invoke = (...args: string[]) => spawnSync(process.execPath, [join(process.cwd(), 'tools/l1.mjs'), ...args],
+    { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    git('init', '-q');
+    for (const dir of ['tests/unit', 'tests/service', 'tools']) mkdirSync(join(cwd, dir), { recursive: true });
+    mkdirSync(join(cwd, 'tests/support'));
+    for (const file of ['tools/l1-reporter.mjs', 'tests/support/local-only-manuscripts.ts']) copyFileSync(file, join(cwd, file));
+    write('.gitignore', 'node_modules/\n');
+    write('package.json', '{"type":"module"}');
+    write('vitest.config.ts', 'export default {};');
+    write('tools/check.mjs', "import {writeFileSync} from 'node:fs';writeFileSync('unexpected-check','');");
+    symlinkSync(join(process.cwd(), 'node_modules'), join(cwd, 'node_modules'), 'junction');
+    const test = 'tests/unit/repair.test.ts';
+    write(test, "throw Error('old');");
+    write('tests/service/unrelated.test.ts', "throw Error('unrelated');");
+    const target = commit();
+    write('unmapped.bin', 'older change');
+    const previous = commit();
+    write(test, "import {it} from 'vitest'; it('fixed', () => {});");
+    const head = commit();
+    const actual = invoke('repair', previous);
+    expect(actual.status).toBe(0);
+    const [plan, run, result] = actual.stdout.trim().split('\n').map(line => JSON.parse(line));
+    expect(plan).toMatchObject({ stage: 'repair', base: previous, head, expected: [{ id: 'unit', files: [test] }] });
+    expect(run).toMatchObject({ complete: true, files: [{ file: test, passed: 1 }] });
+    expect(result.outcome).toBe('passed');
+    for (const stage of ['commit', 'pr', 'repair']) {
+      const blocked = invoke(stage, target);
+      expect(blocked.status).toBe(1);
+      expect(JSON.parse(blocked.stdout)).toMatchObject({ outcome: 'scope-review-required', reasons: ['changed-test', 'unmapped-or-runtime-input'] });
+      expect(existsSync(join(cwd, 'unexpected-check'))).toBe(false);
+    }
+    write('tests/service/unrelated.test.ts', "throw Error('pending');");
+    expect(JSON.parse(invoke('plan', 'repair', previous).stdout).expected).toHaveLength(2);
+    git('checkout', '-q', '--detach', target);
+    write('other.txt', 'unrelated');
+    const other = commit();
+    git('checkout', '-q', '--detach', head);
+    expect(invoke('repair', other).status).toBe(1);
+    expect(invoke('repair', 'HEAD').status).toBe(1);
+  } finally { rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }); }
+}, 30_000);
 
 const { focusedPlan, steps, runStep, verifyResults } = await import(new URL('../../tools/l1.mjs', import.meta.url).href);
 

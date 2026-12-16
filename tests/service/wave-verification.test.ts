@@ -33,6 +33,16 @@ it('reads committed input through the trusted documentation, guest and final sou
     const plan = guestPlan({ cwd, base, head: internal });
     expect(verifyGuest(plan, [])).toBe(true);
     expect(plan.candidate.mode).toBe('full');
+    const checkOnly = commit({ 'tools/ci/pr-gate.mjs': 'permission check', 'tests/unit/pr-gate-control.test.ts': 'test' });
+    expect(guestPlan({ cwd, base: internal, head: checkOnly })).toMatchObject({ mode: 'zero', batches: [], candidate: { mode: 'full' } });
+    const repair = commit({ 'e2e/run-j12.mjs': 'diagnosis', 'e2e/upgrade-dialog.ps1': 'focus', 'tests/unit/upgrade.test.ts': 'check' });
+    const targeted = guestPlan({ cwd, base: checkOnly, head: repair });
+    expect(targeted).toMatchObject({ mode: 'journeys', batches: [{ window: '1440x900', layers: ['e2e:J-12'] }],
+      diagnostics: [], candidate: { mode: 'full' } });
+    expect(verifyGuest(targeted, [])).toBe(false);
+    const unknown = commit({ 'e2e/unreviewed.mjs': 'unknown' });
+    expect(guestPlan({ cwd, base: checkOnly, head: unknown }).mode).toBe('blocked');
+    git('checkout', '-q', '--detach', internal);
     const head = commit({ [screen]: 'b', 'AGENTS.md': '[bad](missing.md)' });
     expect(await checkProse(cwd)).toBe(false);
     const layout = guestPlan({ cwd, base: internal, head });

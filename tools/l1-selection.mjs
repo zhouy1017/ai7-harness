@@ -1,12 +1,24 @@
 import { globSync, readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import ts from 'typescript';
+import { ADMITTED_JOURNEYS } from '../e2e/controller.mjs';
+import { documentationPath } from './ci/change-scope.mjs';
 import { loadServiceWeights, planServiceShards } from '../tests/support/duration-sequencer.ts';
 
 const unit = name => 'tests/unit/' + name + '.test.ts';
 const service = name => 'tests/service/' + name + '.test.ts';
 const logic = ['review-category-reducers', 'review-report', 'report-export', 'report-export-v2'].map(unit);
 const serviceControls = ['review-runs', 'deterministic-review', 'task-authorization', 'model-role-cascade', 'upgrade-rehearsal'].map(service);
+
+// Single-owner helpers use the same tests and guest as their Journey. A new
+// runner has to be admitted before it can use this narrow route.
+const journeyScripts = new Map(ADMITTED_JOURNEYS.map(id => ['e2e/run-j' + id.slice(2) + '.mjs', id]));
+export function journeyForRepair(path) {
+  if (path === 'e2e/upgrade-dialog.ps1' || path === 'e2e/upgrade-dialog.mjs') return 'J-12';
+  if (path === 'e2e/j11-long-preferences.mjs') return 'J-11';
+  if (path === 'e2e/j13-skill-install.mjs' || path === 'e2e/j13-skill-use.mjs') return 'J-13';
+  return journeyScripts.get(path);
+}
 
 // Additional contracts not expressed by imports, including consumers of persisted/serialized values.
 const contracts = new Map([
@@ -103,7 +115,9 @@ function select(stage, changes, cwd, fixed) {
   const inventory = new Set([...units, ...services]);
   const selected = new Set();
   const reasons = new Set();
+  let unbounded = false;
   let graph;
+  let journeyReaders;
   function add(reason, tests) {
     reasons.add(reason);
     for (const test of tests) {
@@ -112,6 +126,7 @@ function select(stage, changes, cwd, fixed) {
     }
   }
   function widen(reason) {
+    unbounded = true;
     add(reason, units);
     if (stage === 'pr') add(reason, services);
   }
@@ -136,7 +151,22 @@ function select(stage, changes, cwd, fixed) {
         if (stage !== 'edit') add('verified-consumers', [unit('candidate-plan'), unit('change-scope'), service('wave-verification')]);
       } else if (/^src\/renderer\/(?:finding-feedback|manuscript-source|styles|fonts)\.css$/.test(path)) {
         add('desktop-layout', [unit('short-scenes'), unit('short-selection')]);
-      } else if (/^docs\/agents\/(?:git-conventions|issue-tracker|document-lifecycle)\.md$/.test(path)) {
+      } else if (journeyForRepair(path)) {
+        const script = 'run-j' + journeyForRepair(path).slice(2) + '.mjs';
+        // Source-inspecting tests name the script literally. Read these once per diff.
+        journeyReaders ??= units.map(file => [file, readFileSync(join(cwd, file), 'utf8')])
+          .filter(([, text]) => text.includes('run-j'));
+        add('journey-contracts', [unit('journey-check-markers'), unit('journey-locations'), unit('wave-verification'),
+          ...journeyReaders.filter(([, text]) => text.includes(script)).map(([file]) => file)]);
+      } else if (/^e2e\/(?:run-all|run-gate|diagnose|debug|repeat|run)\.mjs$/.test(path)) {
+        add('journey-runner', [unit('journey-check-markers'), unit('journey-locations'), unit('journey-renderer-diagnostics'),
+          unit('wave-verification'), unit('nightly-queue')]);
+      } else if (/^e2e\/(?:(?:short-(?:controller|input|navigation|process|scenes|source)|run-short(?:-ci)?|select-short)\.mjs|short-picker\.ps1)$/.test(path)) {
+        add('short-path', [unit('short-scenes'), unit('short-selection'), unit('short-source'), unit('wave-verification')]);
+      } else if (/^(?:PROGRESS\.md|docs\/development\/(?:development-plan|versioning|e2e-journeys)\.md)$/.test(path)) {
+        // These records remain product inputs in the hosted classifier.
+        add('integration-records', [unit('check-docs'), unit('check-version'), unit('change-scope'), unit('nightly-queue')]);
+      } else if (documentationPath(path)) {
         add('documentation-contract', [unit('check-docs')]);
       } else if (path === 'THIRD_PARTY_NOTICES.md') widen('bundled-notices');
       else if (/^tools\/l1(?:-diff|-selection|-reporter)?\.mjs$/.test(path) ||
@@ -158,11 +188,15 @@ function select(stage, changes, cwd, fixed) {
         } else if (fixed) {
           if (!affected.length && !affectedTests(graph.readers.get(path) ?? [], graph.consumers, false).length) widen('unmapped-source');
           else add('adjacent-contracts', affected);
-        } else if (!relatedUnits.length) add('unmapped-unit', units);
-        else add(stage === 'edit' ? 'nearest-unit' : 'consumers-and-contracts', relatedUnits);
+        } else if (!relatedUnits.length) {
+          unbounded = true;
+          add('unmapped-unit', units);
+        } else add(stage === 'edit' ? 'nearest-unit' : 'consumers-and-contracts', relatedUnits);
         if (!fixed && stage === 'pr') {
-          if (!relatedServices.length) add('unmapped-service', services);
-          else add('service-consumers', relatedServices);
+          if (!relatedServices.length) {
+            unbounded = true;
+            add('unmapped-service', services);
+          } else add('service-consumers', relatedServices);
         }
         // Source readers are additive: a broad directory scan must never suppress an unmapped fallback.
         for (const [source, readers] of graph.readers) {
@@ -182,6 +216,7 @@ function select(stage, changes, cwd, fixed) {
     ? planServiceShards(chosenServices, loadServiceWeights(), Math.min(3, chosenServices.length)) : [];
   return {
     stage: fixed ? 'contracts' : stage, units: chosenUnits, services: chosenServices, shards, reasons: [...reasons],
+    unbounded,
     excluded: { units: units.length - chosenUnits.length, services: services.length - chosenServices.length,
       reason: stage === 'pr' ? 'outside-affected-contracts' : 'outside-stage-or-deferred-to-pr' },
   };
