@@ -61,7 +61,7 @@ export class ReturnedRounds {
 
   /** The author's file comes back: changed paragraphs keep the identity the import gives them, as `rewrite` does. */
   async reimport(book: LedgerBook, returned: ReadonlyArray<Passage> | string, lineage: Lineage = 'first-source') {
-    const result = await this.receive(book, returned, lineage);
+    const result = await ReturnedRounds.prototype.receive.call(this, book, returned, lineage);
     return { reimportRecordId: result.reimportRecordId, revisionId: result.resultingRevisionId ?? result.previousRevisionId, sourceVersionId: result.sourceVersionId };
   }
 

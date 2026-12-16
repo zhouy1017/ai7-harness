@@ -1,9 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { ReturnedIdentityComparison, ReturnedIdentityRefusal, ReturnedIdentitySources, ReturnedRefusalCode, ReturnedTraceGap } from '../../shared/protocol/returned-identity.js';
 import { loadDraft } from '../delivery-draft-store.js';
-import { safeDisplayName } from '../import-review-records.js';
+import { commitRequestFingerprint, createReimportReviewDigest, MANUSCRIPT_REIMPORT_RECORD_SCHEMA, safeDisplayName, storedSourceProjection } from '../import-review-records.js';
 import { blockDigest } from '../manuscript/command-history.js';
-import { asNumber, asString, StoreError } from '../store-records.js';
+import { asNumber, asString, canonicalJson, sha256, type SqlRow, StoreError } from '../store-records.js';
 import type { RevisionBlock } from './identity-text.js';
 
 /**
@@ -90,25 +90,124 @@ const GAPS: Readonly<Record<ReturnedTraceGap, string>> = {
 
 export interface ReturnedScope { readonly revision: SavedRevision; readonly importedAt: string | null; readonly trace: ReturnedIdentityComparison['trace'] }
 
+/** Bind the saved comparison to the review the editor committed, even if the same source was selected again later. */
+function checkedReimport(row: SqlRow) {
+  const manuscript = { bookId: asString(row.book_id), manuscriptId: asString(row.manuscript_id), branchId: asString(row.branch_id) };
+  const draftId = asString(row.draft_id), version = asNumber(row.draft_version), commitId = asString(row.commit_id);
+  const previousRevisionId = asString(row.previous_revision_id), sourceVersionId = asString(row.source_version_id);
+  const lineage = row.lineage_status === 'verified'
+    ? { status: 'verified', sourceVersionId: asString(row.lineage_source_version_id), revisionId: asString(row.lineage_revision_id), comparisonKind: 'three-way' } as const
+    : { status: 'unconfirmed', sourceVersionId: null, revisionId: null, comparisonKind: 'two-way' } as const;
+  const reuseSourceVersionId = row.reviewed_reuse_source_version_id === null ? null : sourceVersionId;
+  const sourceVersionDisposition = reuseSourceVersionId === null ? 'created' : 'reused-same-book';
+  const comparisonDigest = asString(row.comparison_digest), resolutionDigest = asString(row.resolution_digest);
+  const reviewDigest = createReimportReviewDigest({
+    draftId, version, objectDigest: asString(row.object_digest), sourceDigest: asString(row.source_digest),
+    contentDigest: asString(row.content_digest), structureDigest: asString(row.structure_digest), parserIdentity: asString(row.parser_identity),
+  }, {
+    ...manuscript, stableIdentity: asString(row.stable_identity), bookStateDigest: asString(row.reviewed_book_state_digest),
+    checkpoint: { ...manuscript, revisionId: previousRevisionId, revisionLabel: asString(row.checkpoint_revision_label),
+      revisionDigest: asString(row.checkpoint_revision_digest), journalSequence: asNumber(row.checkpoint_journal_sequence),
+      createdForDirtyJournal: row.checkpoint_created_for_dirty_journal === 1 },
+    lineage, sourceVersionDisposition, reuseSourceVersionId,
+  }, comparisonDigest, resolutionDigest, row.degradation_accepted === 1 ? 'accepted-complete-set' : 'not-required-clean-import');
+  if (reviewDigest !== row.review_digest ||
+    commitRequestFingerprint('manuscript-reimport', { draftId, expectedDraftVersion: version, reviewDigest, commitId }) !== row.request_fingerprint) return null;
+
+  const facts = { ...manuscript, commitId, reimportRecordId: asString(row.reimport_record_id), importedAt: asString(row.imported_at),
+    sourceVersionId, provenanceId: asString(row.provenance_id), previousRevisionId, resultingRevisionId: row.resulting_revision_id,
+    resultKind: row.result_kind, lineageStatus: lineage.status, comparisonKind: lineage.comparisonKind, comparisonDigest, resolutionDigest };
+  const digest = sha256(canonicalJson({ schema: MANUSCRIPT_REIMPORT_RECORD_SCHEMA, ...facts, resultLabel: row.result_label,
+    lineageSourceVersionId: lineage.sourceVersionId, fidelityReviewId: row.fidelity_review_id, degradationDecisionId: row.degradation_decision_id }));
+  if (digest !== row.record_digest) return null;
+  // Identical files share a source version. Only this submission's provenance supplies its display name.
+  const source = storedSourceProjection(row);
+  if (row.result_json !== canonicalJson({ ...facts, completionLabel: row.result_label, sourceVersionDisposition, source,
+    lineageLabel: lineage.status === 'verified' ? '来源关系已确认' : '来源关系未确认' })) return null;
+  return { manuscriptId: manuscript.manuscriptId, branchId: manuscript.branchId, previousRevisionId, lineageRevisionId: lineage.revisionId,
+    entry: { reimportRecordId: facts.reimportRecordId, fileName: safeDisplayName(source.displayName), importedAt: facts.importedAt,
+      revisionId: asString(row.revision_id), revisionLabel: asString(row.revision_label), lineageConfirmed: lineage.status === 'verified' } };
+}
+
+/** Both the picker and a caller holding an ID need the same evidence. Only a changed import creates a new revision. */
+function reimports(db: DatabaseSync, bookId: string, recordId?: string) {
+  const rows = db.prepare(`SELECT r.*, b.stable_identity, i.draft_id, i.request_fingerprint, i.review_digest, i.result_json,
+      d.draft_version, d.reviewed_book_state_digest, d.reviewed_reuse_source_version_id, c.degradation_accepted,
+      c.checkpoint_revision_label, c.checkpoint_revision_digest, c.checkpoint_journal_sequence, c.checkpoint_created_for_dirty_journal,
+      c.lineage_revision_id, v.revision_id, v.revision_label, p.sanitized_identity display_name, o.byte_length,
+      s.object_digest, s.source_digest, s.content_digest, s.structure_digest, s.parser_identity, s.format, s.working_object_digest, s.converter_identity
+    FROM manuscript_reimport_records r
+    JOIN books b ON b.book_id = r.book_id
+    JOIN manuscripts m ON m.manuscript_id = r.manuscript_id AND m.book_id = r.book_id AND m.role = 'primary'
+    JOIN manuscript_branches mb ON mb.branch_id = r.branch_id AND mb.manuscript_id = m.manuscript_id
+    JOIN import_commits i ON i.commit_id = r.commit_id AND i.operation_kind = 'manuscript-reimport' AND i.committed_at = r.imported_at
+    JOIN import_drafts d ON d.draft_id = i.draft_id AND d.state = 'committed' AND d.committed_commit_id = i.commit_id
+      AND d.committed_at = i.committed_at AND d.draft_version = i.expected_draft_version AND d.review_digest = i.review_digest
+      AND d.reviewed_relationship = 'reimport' AND d.reviewed_target_kind = 'existing-book' AND d.reviewed_existing_book_id = r.book_id
+      AND d.reviewed_manuscript_id = r.manuscript_id AND d.reviewed_branch_id = r.branch_id AND d.reviewed_checkpoint_revision_id = r.previous_revision_id
+      AND d.reviewed_lineage_status = r.lineage_status AND d.reviewed_lineage_source_version_id IS r.lineage_source_version_id
+      AND (d.reviewed_reuse_source_version_id IS NULL OR d.reviewed_reuse_source_version_id = r.source_version_id)
+    JOIN manuscript_reimport_comparisons c ON c.comparison_id = r.comparison_id AND c.draft_id = d.draft_id
+      AND c.manuscript_id = r.manuscript_id AND c.branch_id = r.branch_id AND c.checkpoint_revision_id = r.previous_revision_id
+      AND c.lineage_status = r.lineage_status AND c.lineage_source_version_id IS r.lineage_source_version_id
+      AND c.comparison_kind = r.comparison_kind AND c.comparison_digest = r.comparison_digest AND c.resolution_digest = r.resolution_digest
+      AND c.unresolved_mappings = 0 AND (c.changed_mappings > 0 OR c.staged_block_count <> c.checkpoint_block_count) = (r.result_kind = 'changed')
+    JOIN source_versions s ON s.source_version_id = r.source_version_id AND s.book_id = r.book_id AND s.object_digest = d.object_digest
+      AND s.source_digest = c.staged_source_digest AND s.content_digest = c.staged_content_digest
+      AND s.structure_digest = c.staged_structure_digest AND s.parser_identity = c.staged_parser_identity
+    JOIN content_objects o ON o.object_digest = s.object_digest
+    JOIN source_provenance p ON p.provenance_id = r.provenance_id AND p.source_version_id = s.source_version_id
+      AND p.parser_identity = s.parser_identity AND p.recorded_at = d.staged_at AND p.sanitized_identity = d.display_name
+    JOIN manuscript_revisions prev ON prev.revision_id = r.previous_revision_id AND prev.manuscript_id = m.manuscript_id AND prev.branch_id = mb.branch_id
+      AND prev.revision_digest = c.checkpoint_revision_digest AND prev.revision_label = c.checkpoint_revision_label
+    JOIN manuscript_revisions v ON v.revision_id = coalesce(r.resulting_revision_id, r.previous_revision_id)
+      AND v.manuscript_id = m.manuscript_id AND v.branch_id = mb.branch_id
+      AND (r.result_kind = 'no-change' OR (v.parent_revision_id = prev.revision_id AND v.ordinal = prev.ordinal + 1
+        AND v.created_at = r.imported_at AND v.source_version_id = s.source_version_id))
+    LEFT JOIN manuscript_revisions base ON base.revision_id = c.lineage_revision_id AND base.revision_digest = c.lineage_revision_digest
+      AND base.manuscript_id = m.manuscript_id AND base.branch_id = mb.branch_id
+    WHERE r.book_id = ? ${recordId === undefined ? '' : 'AND r.reimport_record_id = ?'}
+      -- A prior import proves the selected source/revision pair. A no-change import kept its checkpoint.
+      AND ((r.lineage_status = 'unconfirmed' AND c.lineage_revision_digest IS NULL)
+        OR EXISTS (SELECT 1 FROM manuscript_import_records original
+          WHERE original.book_id = r.book_id AND original.manuscript_id = r.manuscript_id
+            AND original.source_version_id = c.lineage_source_version_id AND original.resulting_revision_id = base.revision_id)
+        OR EXISTS (SELECT 1 FROM manuscript_reimport_records prior
+          WHERE prior.book_id = r.book_id AND prior.manuscript_id = r.manuscript_id AND prior.branch_id = r.branch_id
+            AND prior.reimport_record_id <> r.reimport_record_id AND prior.source_version_id = c.lineage_source_version_id
+            AND coalesce(prior.resulting_revision_id, prior.previous_revision_id) = base.revision_id))
+    ORDER BY r.imported_at DESC, r.reimport_record_id`).all(...(recordId === undefined ? [bookId] : [bookId, recordId]));
+  return rows.flatMap((row) => {
+    try { return checkedReimport(row) ?? []; }
+    catch (error) {
+      if (error instanceof StoreError) return [];
+      throw error;
+    }
+  });
+}
+
 /** The returned revision, and how far the import's own records go towards this delivery. */
 export function returnedScope(db: DatabaseSync, delivered: DeliveredScope, revisionId: string, reimportRecordId: string | null): ReturnedScope {
   const revision = savedRevision(db, delivered.manuscriptId, delivered.branchId, revisionId, 'returned-text-missing');
   requireScope(revision.ordinal >= delivered.revision.ordinal, 'return-before-delivery');
   if (reimportRecordId === null) return { revision, importedAt: null, trace: traceOf(['no-import-record']) };
-  const row = db.prepare(`SELECT r.manuscript_id, r.branch_id, r.imported_at, r.previous_revision_id, r.lineage_status, coalesce(r.resulting_revision_id, r.previous_revision_id) revision_id, c.lineage_revision_id
-    FROM manuscript_reimport_records r JOIN manuscript_reimport_comparisons c USING(comparison_id) WHERE r.reimport_record_id = ? AND r.book_id = ?`).get(reimportRecordId, delivered.bookId);
-  requireScope(row !== undefined, 'return-not-found');
-  requireScope(row.manuscript_id === delivered.manuscriptId && row.branch_id === delivered.branchId, 'return-other-manuscript');
-  const importedAt = asString(row.imported_at);
+  requireScope(typeof reimportRecordId === 'string', 'return-not-found');
+  const [record] = reimports(db, delivered.bookId, reimportRecordId);
+  if (!record) {
+    const present = db.prepare('SELECT 1 FROM manuscript_reimport_records WHERE book_id = ? AND reimport_record_id = ?').get(delivered.bookId, reimportRecordId);
+    refuse(present ? 'record-damaged' : 'return-not-found');
+  }
+  requireScope(record.manuscriptId === delivered.manuscriptId && record.branchId === delivered.branchId, 'return-other-manuscript');
+  const { importedAt } = record.entry;
   requireScope(importedAt > delivered.deliveredAt, 'return-before-delivery');
-  requireScope(madeFrom(db, revisionId, asString(row.revision_id)), 'target-not-from-return');
+  requireScope(madeFrom(db, revisionId, record.entry.revisionId), 'target-not-from-return');
   const later = db.prepare(`SELECT 1 FROM author_outline_deliveries a JOIN author_outline_exports e USING(export_id) JOIN delivery_draft_versions d USING(draft_id)
     WHERE d.book_id = ? AND a.delivered_at >= ? AND a.delivered_at <= ? AND (d.revision_id <> ? OR d.run_id <> ?) LIMIT 1`)
     .get(delivered.bookId, delivered.deliveredAt, importedAt, delivered.revision.revisionId, delivered.reviewRunId);
   const gaps: ReturnedTraceGap[] = [];
-  if (row.lineage_status !== 'verified' || row.lineage_revision_id === null) gaps.push('lineage-unconfirmed');
-  else if (!madeFrom(db, delivered.revision.revisionId, asString(row.lineage_revision_id))) gaps.push('lineage-elsewhere');
-  if (!madeFrom(db, asString(row.previous_revision_id), delivered.revision.revisionId)) gaps.push('delivered-not-ancestor');
+  if (record.lineageRevisionId === null) gaps.push('lineage-unconfirmed');
+  else if (!madeFrom(db, delivered.revision.revisionId, record.lineageRevisionId)) gaps.push('lineage-elsewhere');
+  if (!madeFrom(db, record.previousRevisionId, delivered.revision.revisionId)) gaps.push('delivered-not-ancestor');
   if (later !== undefined) gaps.push('later-delivery');
   return { revision, importedAt, trace: traceOf(gaps) };
 }
@@ -124,27 +223,6 @@ export function returnedSources(db: DatabaseSync, bookId: string): ReturnedIdent
       JOIN manuscript_revisions v ON v.revision_id = d.revision_id JOIN manuscripts m ON m.manuscript_id = v.manuscript_id AND m.book_id = d.book_id AND m.role = 'primary'
       WHERE d.book_id = ? AND r.outcome IN ('created', 'replaced') ORDER BY a.delivered_at DESC, e.export_id`).all(bookId).map((row) => ({ exportId: asString(row.export_id), fileName: asString(row.file_name),
       deliveredAt: asString(row.delivered_at), revisionId: asString(row.revision_id), revisionLabel: asString(row.revision_label), reviewRunId: asString(row.run_id) })),
-    // Identical files share a source version. The receipt identifies which provenance recorded this return's name.
-    returns: db.prepare(`SELECT r.reimport_record_id, r.imported_at, r.lineage_status, p.sanitized_identity, v.revision_id, v.revision_label
-      FROM manuscript_reimport_records r
-      JOIN import_commits c ON c.commit_id = r.commit_id AND c.operation_kind = 'manuscript-reimport'
-        AND json_valid(c.result_json) AND json_extract(c.result_json, '$.reimportRecordId') = r.reimport_record_id
-        AND json_extract(c.result_json, '$.provenanceId') = r.provenance_id
-        AND json_extract(c.result_json, '$.sourceVersionId') = r.source_version_id
-      JOIN source_versions s ON s.source_version_id = r.source_version_id AND s.book_id = r.book_id
-      JOIN source_provenance p ON p.provenance_id = r.provenance_id AND p.source_version_id = r.source_version_id
-        AND json_extract(c.result_json, '$.source.displayName') = p.sanitized_identity
-      JOIN manuscripts m ON m.manuscript_id = r.manuscript_id AND m.book_id = r.book_id AND m.role = 'primary'
-      JOIN manuscript_revisions v ON v.revision_id = coalesce(r.resulting_revision_id, r.previous_revision_id)
-      WHERE r.book_id = ? ORDER BY r.imported_at DESC, r.reimport_record_id`).all(bookId).flatMap((row) => {
-        let fileName: string;
-        try { fileName = safeDisplayName(asString(row.sanitized_identity)); }
-        catch (error) {
-          if (error instanceof StoreError && error.code === 'SOURCE_IDENTITY_INVALID') return [];
-          throw error;
-        }
-        return [{ reimportRecordId: asString(row.reimport_record_id), fileName, importedAt: asString(row.imported_at),
-          revisionId: asString(row.revision_id), revisionLabel: asString(row.revision_label), lineageConfirmed: row.lineage_status === 'verified' }];
-      }),
+    returns: reimports(db, bookId).map(({ entry }) => entry),
   };
 }
