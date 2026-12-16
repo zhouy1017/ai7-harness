@@ -15,7 +15,7 @@ import { transact } from '../manuscript/bounded-kernel.js';
 import { pinnedEditorialContent } from '../review/read-through-content.js';
 import { ReviewLedgers } from '../review/review-ledger.js';
 import { ReviewLedgerError } from '../review/review-ledger-facts.js';
-import { requireStore, StoreError } from '../store-records.js';
+import { requireStore, sha256, StoreError } from '../store-records.js';
 import { ReturnedIdentity } from './identity.js';
 import { judgmentId, ledgerOf, OutlineLocks, type OutlineLocksPorts } from './outline-locks.js';
 import { planOutline, type OutlinePlanInput } from './outline-plan.js';
@@ -128,7 +128,9 @@ export class ReturnedOutlines {
 
     const relations = relate({ claims, runId: lastKey.runId, last: last.content, now, items, before, after, compared: compared.status === 'compared' ? compared : null,
       premises, compatible: sameMethod(this.db, before, after), lockLast: locks.last, lockNow: locks.now });
+    const quotations = new Map(items.map(({ id, verifiedExcerpt }) => [id, verifiedExcerpt && sha256(verifiedExcerpt)]));
     const plan: OutlinePlanInput = { runId: lastKey.runId, last: last.content, sent: sent.content, now, saved: saved !== null, settled: relations.settled,
+      quoted: (id, digest) => quotations.get(id) === digest,
       lockedLast: (id) => relations.locksOnLast(id).length > 0, locked: (member) => locks.now(member).length > 0, sendable: this.sendable(ref.key, before, after) };
     const { next, rows } = planOutline(plan);
     const members = new Map(next.members.map((member) => [member.id, member])), locations = new Map(items.map((item) => [item.id, item.location]));

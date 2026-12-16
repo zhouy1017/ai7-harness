@@ -22,6 +22,8 @@ export interface OutlinePlanInput {
   saved: boolean;
   /** Settled counterparts by last round's id. Each item of this round is used once. */
   settled: ReadonlyMap<string, { to: string; claimed: boolean }>;
+  /** Whether this round's item still stands on exactly the quoted passage. */
+  quoted(id: string, excerptDigest: string): boolean;
   /** Whether last round's outline protects the item. */
   lockedLast(id: string): boolean;
   /** Whether the point is protected as it stands in this round's draft. */
@@ -74,6 +76,8 @@ export function planOutline(input: OutlinePlanInput, choices: ConfirmReturnedOut
   const next = structuredClone(now);
   const before = new Map(now.members.map((member) => [member.id, member]));
   const kept = touched(input), ids = new Map<string, string>(), moved = new Set<string>(), left: DraftMember[] = [];
+  // Once the outline was taken over, what this round's draft lacks was left out by the editor and is not brought back by itself.
+  const again = last.members.some(({ id }) => heldBy(now.members, runId, id));
   const grouped = (id: string): Group | undefined => next.groups.find(({ memberIds }) => memberIds.includes(id));
 
   for (const old of last.members) {
@@ -84,8 +88,7 @@ export function planOutline(input: OutlinePlanInput, choices: ConfirmReturnedOut
     if (to) {
       to.paragraphs.forEach((paragraph, index) => take(paragraph, from.paragraphs[index]!));
       to.selected ||= from.selected;
-      // The ordinary draft shows a quotation only while its digest still is the checked passage's.
-      to.excerptDigest ??= from.excerptDigest;
+      if (from.excerptDigest !== null && input.quoted(to.id, from.excerptDigest)) to.excerptDigest ??= from.excerptDigest;
       to.origins = origins;
       ids.set(old.id, to.id);
       moved.add(old.id);
@@ -93,7 +96,7 @@ export function planOutline(input: OutlinePlanInput, choices: ConfirmReturnedOut
         next.members.splice(next.members.indexOf(held), 1);
         for (const group of next.groups) group.memberIds = group.memberIds.map((id) => id === held.id ? to.id : id);
       }
-    } else if (kept.has(old.id)) {
+    } else if (kept.has(old.id) && (!again || input.lockedLast(old.id))) {
       const aside: DraftMember = { ...structuredClone(old), id: asideId(runId, old.id), selected: false, origins };
       next.members.push(aside);
       ids.set(old.id, aside.id);
@@ -114,8 +117,8 @@ export function planOutline(input: OutlinePlanInput, choices: ConfirmReturnedOut
   const regrouped: Group[] = [];
   for (const old of last.groups) {
     const standing = next.groups.find(({ id }) => id === old.id), fresh = old.memberIds.every((id) => moved.has(id));
-    // Taken over before: the editor has kept it or split it since.
-    if (!standing && !fresh && old.memberIds.some((id) => heldBy(now.members, runId, id))) continue;
+    // Taken over before, and split or left out by the editor since.
+    if (!standing && !fresh) continue;
     if (!standing && old.memberIds.some((id) => grouped(ids.get(id)!))) { regrouped.push(old); continue; }
     if (standing && !old.memberIds.some((id) => moved.has(id))) continue;
     const group: Group = standing ?? { ...structuredClone(old), memberIds: old.memberIds.map((id) => ids.get(id)!) };
@@ -130,8 +133,8 @@ export function planOutline(input: OutlinePlanInput, choices: ConfirmReturnedOut
     if (group.memberIds.some(isAside)) group.selected = false;
   }
 
-  const withheld = new Set<string>();
-  for (const point of [...next.members.filter(({ origins }) => origins?.[0]?.runId === runId && moved.has(origins[0].id)), ...next.groups.filter(({ memberIds }) => memberIds.some((id) => moved.has(members.get(id)!.origins?.[0]?.id ?? '')))]) {
+  const withheld = new Set<string>(), brought = new Set([...moved].map((id) => ids.get(id)!));
+  for (const point of [...next.members.filter(({ id }) => brought.has(id)), ...next.groups.filter(({ memberIds }) => memberIds.some((id) => brought.has(id)))]) {
     if (!point.selected || input.sendable?.(point) !== false) continue;
     point.selected = false;
     withheld.add(point.id);
