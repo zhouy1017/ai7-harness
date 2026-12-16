@@ -9,6 +9,7 @@ import { allowedProductionBindingOf } from '../launch-policy.js';
 import { unsentKindReason } from '../launch-role-dispatch.js';
 import { editorialMemoryDefinition, withEditorialMemoryDefinition, type EditorialMemorySnapshot } from '../learning/editorial-memory.js';
 import { noteProviderPlan } from '../review/start-receipt.js';
+import { continuationCheck, frozenContinuation, type FrozenContinuation } from '../returned/continuation-plan.js';
 import { bookBriefDefinition, carriesBookBrief, composeBookBrief, withBookBrief, type BookBriefEnvelope } from '../book-brief-contract.js';
 import { briefForNewPlan } from '../book-brief.js';
 import { analysisRunSummary, completedWithGapsLabel } from '../../shared/analysis-run-summary.js';
@@ -319,6 +320,13 @@ export { AnalysisError, isRecord };
 export { type UnitCheckpoint, type UnconfirmedUnitRecord, type UnconfirmedStage, type UnconfirmedOutcomeRecord, type ResendPlan, type RunStop, type BaselineAnalysisRouteFacts, type BackgroundRunBudgetCeiling, type AnalysisPlanRecord, type AnalysisModeRequest, type AnalysisPreparationResult, type BaselineAnalysisPreparationResult, type BaselineAnalysisPrepareInput, type RunProgress, type RunProgressStage, type ProgressReader, type ExecutionUpdateFacts, type PlanAdaptationInput, type ExecutionPlanFacts, type ProductionPlanBinding, type ExecutionBindingRecord, type UnitResultRecord, type PredecessorUnitResult, type RevisionPersistInput, type AnalysisAuthorizationOrigin, type LaunchBinding, type DeveloperLiveLaunchBinding, type OrdinaryProductionLaunchBinding, type CarriedStages, type StageContinuation, type AnalysisRequestIdentity, type RequestAdmissionReading } from './baseline-analysis-types.js';
 export { SAMPLE1_SOURCE_DIGEST, RUN_QUEUED_LABEL, RUN_WAITING_IDLE_LABEL, RUN_IDLE_YIELD_LABEL, REUSE_PLAN_DRIFT_REASON, REUSE_PLAN_DRIFT_AUTHORIZE_REASON, UNREAD_WALK_CACHE_ENTRIES, CHAIN_REVISION_CACHE_ENTRIES, UNREAD_WALK_CACHE_WEIGHT, CHAIN_REVISION_CACHE_WEIGHT, RUN_CANCELLED_AFTER_START_LABEL, RUN_CANCELLING_DETAIL, RUN_PAUSING_DETAIL, RECONCILED_RESUMABLE_DETAIL, RECONCILED_PAUSED_DETAIL, RECONCILED_YIELDED_DETAIL, RECONCILED_INTERRUPTED_DETAIL, RECONCILED_QUEUED_DETAIL, BUDGET_REACHED_RUN_LABEL, ACCOUNT_LIMIT_RUN_LABEL, OUTCOME_UNKNOWN_RUN_LABEL, OUTCOME_UNKNOWN_NO_RESUME, unconfirmedOutcomeKey, frozenAssurancePromptContractDigest, assuranceContractMoved, BACKGROUND_AUTHORIZED_DETAIL, runIsActive, activeRunReason, MODEL_SERVICE_SETUP_REQUIRED, resolveDeveloperLiveCeiling, namedNonEffects, blockedReasons, providerConsequence, CARRIED_STAGES, FACTUAL_VERIFIED_FIXTURE_IDENTITY, FACTUAL_POLICY_MINIMUM_REASON, levelBelowPolicyMinimum } from './run-state.js';
 export { validateRequestAdmissionRecords } from './request-admissions.js';
+
+/** The aggregate indexes the new units. The old ordinal lives on the per-unit source, even after a chapter insertion. */
+function revisionLineage(units: readonly Pick<UnitResultRecord, 'unitOrdinal' | 'lineage'>[], mode: unknown) {
+  return units.map(({ unitOrdinal, lineage }) => mode === 'review-again' && lineage.kind === 'reused'
+    ? { ...lineage, unitOrdinal, reusedFrom: { revisionId: lineage.revisionId, unitOrdinal: lineage.unitOrdinal } }
+    : { unitOrdinal, ...lineage });
+}
 
 export class BaselineAnalysisStore {
   readonly #requestAdmissionOperationsHost: requestAdmissionOperations.RequestAdmissionOperationsHost = this.#requestAdmissionOperationsHostOf();
@@ -2086,6 +2094,7 @@ export class BaselineAnalysisStore {
     manifest: CoverageManifestProjection,
     predecessor: ReusePlanPredecessor | ScopePlanPredecessor | null,
     definition = this.#selectedDefinition(this.#planDefinition(NO_PLAN_EDITS, mode), manifest.manuscript.bookId),
+    continuation?: FrozenContinuation,
   ): AnalysisPlanRecord {
     const prior = predecessor === null ? null : this.#revisionBody(this.#revisionRowById(predecessor.revisionId));
     const priorDefinition = prior === null ? null : this.definitionForDigest(String((prior.bindingPin as Record<string, unknown>).promptContractDigest));
@@ -2104,6 +2113,7 @@ export class BaselineAnalysisStore {
         selectedRange,
         manifest,
         predecessor: predecessor as ScopePlanPredecessor | null,
+        ...(continuation === undefined ? {} : { continuation }),
       });
     }
     requireAnalysis(predecessor !== null, 'ANALYSIS_RECORD_INVALID', '更新任务缺少前一修订版。');
@@ -2672,7 +2682,7 @@ export class BaselineAnalysisStore {
       provenance: body.provenance as BaselineAnalysisResultSetRevisionProjection['provenance'],
       usage: body.usage as BaselineAnalysisResultSetRevisionProjection['usage'],
       update: this.#revisionUpdate(body, units.length),
-      lineage: units.map((unit) => ({ unitOrdinal: unit.unitOrdinal, ...unit.lineage })),
+      lineage: revisionLineage(units, isRecord(body.update) ? body.update.mode : undefined),
       coverage: { ...coverage, unitsReused: typeof coverage.unitsReused === 'number' ? coverage.unitsReused : 0 },
       reducerClosure: body.reducerClosure as BaselineAnalysisResultSetRevisionProjection['reducerClosure'],
       freshness: this.#freshness(manuscriptPin, ordinal < latestOrdinal),
@@ -2869,7 +2879,9 @@ export class BaselineAnalysisStore {
         !update.predecessorCurrent) return true;
     try {
       const predecessor = this.#planPredecessor(this.#revisionRowById(update.predecessor.revisionId));
-      return reusePlanRecord(this.#derivePlan(update.mode, update.reusePlan.selectedRange, manifest, predecessor)).digest === update.reusePlanDigest;
+      const returned = frozenContinuation(update.reusePlan);
+      const definition = returned === undefined ? undefined : this.definitionForDigest(returned.prompt);
+      return reusePlanRecord(this.#derivePlan(update.mode, update.reusePlan.selectedRange, manifest, predecessor, definition, returned)).digest === update.reusePlanDigest;
     } catch (error) {
       if (error instanceof AnalysisError) return false;
       throw error;
@@ -3659,27 +3671,6 @@ export class BaselineAnalysisStore {
       requireAnalysis(liveKindRule(this.#launch.policy, definition.kind, ['editor-task-instruction'])?.editorTaskInstruction !== undefined,
         'PROCEDURE_INSTRUCTION_NOT_ADMITTED', '这项任务暂不支持带编辑指令的工序。');
     }
-    let reusePlan: AnalysisPlanRecord | null = null;
-    if (this.#carriesPlan(intent.mode)) {
-      const latestRow = this.#revisionRows(checkpoint.bookId).at(-1);
-      if (this.#isInitial(intent.mode)) {
-        // A range-bound first Task starts the Result Set: a revision that appeared since it was
-        // prepared makes it an update of that revision, which is a different Task.
-        requireAnalysis(intent.predecessorRevisionId === null && latestRow === undefined,
-          'ANALYSIS_PREDECESSOR_DRIFT', '本图书已存在结果集修订版；请基于最新修订版重新准备更新。');
-      } else {
-        requireAnalysis(intent.predecessorRevisionId !== null, 'ANALYSIS_RECORD_INVALID', '更新任务缺少前一修订版。');
-        requireAnalysis(latestRow !== undefined && asString(latestRow.revision_id) === intent.predecessorRevisionId,
-          'ANALYSIS_PREDECESSOR_DRIFT', '该任务的前一修订版已不再是结果集的最新修订版；请基于最新修订版重新准备更新。');
-      }
-      reusePlan = this.#derivePlan(
-        intent.mode,
-        this.#definition.mode(intent.mode).rangeBound ? requireSelectedRange(input.selectedRange, manifest.totalBlocks) : null,
-        manifest,
-        latestRow === undefined ? null : this.#planPredecessor(latestRow),
-        definition,
-      );
-    }
     const manuscriptPin = {
       bookId: checkpoint.bookId,
       manuscriptId: checkpoint.manuscriptId,
@@ -3714,22 +3705,6 @@ export class BaselineAnalysisStore {
           statement: `所选文字已扩展为所在的 ${intent.intentDraftParagraphs} 个完整段落；任务按包含这些段落的阅读范围处理。`,
         },
       }),
-    };
-    // An update Run admits only the recomputed units' messages; a reused unit never forms a model-bound
-    // payload, and neither does a unit a scope plan leaves unreviewed — which the scope says in so many
-    // words, and only a scope plan says, so a baseline scope keeps the two lists it has always had.
-    const planUnits: ReadonlyArray<{ unitOrdinal: number; disposition: 'reused' | 'recomputed' | 'unreviewed' }> = reusePlan?.units ?? [];
-    const ordinalsOf = (disposition: 'reused' | 'recomputed' | 'unreviewed'): number[] =>
-      planUnits.filter((unit) => unit.disposition === disposition).map((unit) => unit.unitOrdinal);
-    const unreviewedCount = reusePlan !== null && 'unreviewed' in reusePlan.counts ? reusePlan.counts.unreviewed : null;
-    const sourceScope = reusePlan === null ? sourceScopeBase : {
-      ...sourceScopeBase,
-      unitScope: {
-        mode: reusePlan.mode,
-        recomputedUnitOrdinals: ordinalsOf('recomputed'),
-        reusedUnitOrdinals: ordinalsOf('reused'),
-        ...(unreviewedCount === null ? {} : { unreviewedUnitOrdinals: ordinalsOf('unreviewed') }),
-      },
     };
     // The plan freezes whichever binding the launch bound: the denied production binding on the
     // deterministic route, or the selected developer-live binding. Both are frozen before authorization, never chosen
@@ -3799,6 +3774,45 @@ export class BaselineAnalysisStore {
             },
       outboundDataCategory: production !== null ? 'unpublished-excerpts' : 'public-or-synthetic',
       runBudgetCeiling: this.#planCeiling(manifest.units.length, planEditCeiling(edits), intent.backgroundRunBudgetCeiling),
+    };
+    const returned = continuationCheck(this.#db, definition, manifest, providerPlan, intent.predecessorRevisionId);
+    let reusePlan: AnalysisPlanRecord | null = null;
+    if (this.#carriesPlan(intent.mode)) {
+      const latestRow = this.#revisionRows(checkpoint.bookId).at(-1);
+      if (this.#isInitial(intent.mode)) {
+        // A range-bound first Task starts the Result Set: a revision that appeared since it was
+        // prepared makes it an update of that revision, which is a different Task.
+        requireAnalysis(intent.predecessorRevisionId === null && latestRow === undefined,
+          'ANALYSIS_PREDECESSOR_DRIFT', '本图书已存在结果集修订版；请基于最新修订版重新准备更新。');
+      } else {
+        requireAnalysis(intent.predecessorRevisionId !== null, 'ANALYSIS_RECORD_INVALID', '更新任务缺少前一修订版。');
+        requireAnalysis(latestRow !== undefined && asString(latestRow.revision_id) === intent.predecessorRevisionId,
+          'ANALYSIS_PREDECESSOR_DRIFT', '该任务的前一修订版已不再是结果集的最新修订版；请基于最新修订版重新准备更新。');
+      }
+      reusePlan = this.#derivePlan(
+        intent.mode,
+        this.#definition.mode(intent.mode).rangeBound ? requireSelectedRange(input.selectedRange, manifest.totalBlocks) : null,
+        manifest,
+        latestRow === undefined ? null : this.#planPredecessor(latestRow),
+        definition, returned?.scope,
+      );
+    }
+    returned?.record(reusePlan);
+    // An update Run admits only the recomputed units' messages; a reused unit never forms a model-bound
+    // payload, and neither does a unit a scope plan leaves unreviewed — which the scope says in so many
+    // words, and only a scope plan says, so a baseline scope keeps the two lists it has always had.
+    const planUnits: ReadonlyArray<{ unitOrdinal: number; disposition: 'reused' | 'recomputed' | 'unreviewed' }> = reusePlan?.units ?? [];
+    const ordinalsOf = (disposition: 'reused' | 'recomputed' | 'unreviewed'): number[] =>
+      planUnits.filter((unit) => unit.disposition === disposition).map((unit) => unit.unitOrdinal);
+    const unreviewedCount = reusePlan !== null && 'unreviewed' in reusePlan.counts ? reusePlan.counts.unreviewed : null;
+    const sourceScope = reusePlan === null ? sourceScopeBase : {
+      ...sourceScopeBase,
+      unitScope: {
+        mode: reusePlan.mode,
+        recomputedUnitOrdinals: ordinalsOf('recomputed'),
+        reusedUnitOrdinals: ordinalsOf('reused'),
+        ...(unreviewedCount === null ? {} : { unreviewedUnitOrdinals: ordinalsOf('unreviewed') }),
+      },
     };
     noteProviderPlan(this.#db, definition.kind, providerPlan);
     const dispatchAllowed = live !== null || this.#route !== null;
@@ -4837,7 +4851,7 @@ export class BaselineAnalysisStore {
         predecessor = this.#planPredecessor(predecessorRow);
       }
       const stored = plan['reuse-plan'] as AnalysisPlanRecord;
-      const rederived = this.#derivePlan(intent.mode, stored.selectedRange, manifest, predecessor, this.definitionForDigest(asString(envelope.promptContractDigest)));
+      const rederived = this.#derivePlan(intent.mode, stored.selectedRange, manifest, predecessor, this.definitionForDigest(asString(envelope.promptContractDigest)), frozenContinuation(stored));
       const record = reusePlanRecord(rederived);
       requireAnalysis(record.digest === digests['reuse-plan'] && canonicalJson(stored) === record.json && envelope.reusePlanDigest === record.digest,
         'ANALYSIS_REUSE_PLAN_DRIFT', REUSE_PLAN_DRIFT_REASON);
@@ -5183,7 +5197,7 @@ export class BaselineAnalysisStore {
           selectedRange: facts.update.selectedRange,
           counts: facts.update.reusePlan.counts,
         },
-        lineage: input.units.map((unit) => ({ unitOrdinal: unit.unitOrdinal, ...unit.lineage })),
+        lineage: revisionLineage(input.units, facts.update.mode),
       });
       this.#db.prepare(
         `INSERT INTO analysis_result_set_revisions(
