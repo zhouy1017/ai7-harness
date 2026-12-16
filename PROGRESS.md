@@ -1,20 +1,20 @@
 # Current checkpoint
 
-The development candidate **0.7.11** Alpha is Wave 1 of the [BC redesign](docs/prd/bc-redesign.md). [#1767](https://github.com/zhouy1017/ai7-harness/issues/1767) tracks the product work. The [version ledger](docs/development/versioning.md) records the Owner’s decision to increment 0.7.10 for this wave. Integration and verification are in progress.
+The project integrated **0.7.11** Alpha through [PR #1889](https://github.com/zhouy1017/ai7-harness/pull/1889) at `dev@37eb5b80eeb62e79626d1cfd1ee5633cbe1f6bfc`. This is Wave 1 of the [BC redesign](docs/prd/bc-redesign.md). Wave 2 is paused while the verification changes are checked. [#1767](https://github.com/zhouy1017/ai7-harness/issues/1767) records the latest integration and trial build. The [version ledger](docs/development/versioning.md) tracks development versions. No version tag or GitHub release has been created.
 
-The integrated baseline and fixed local trial build are 0.7.10 Alpha at `dev@7f25ea114041a0e03181f513b81c11d6a7aa56d6` through [PR #1874](https://github.com/zhouy1017/ai7-harness/pull/1874) on 2026-12-15. The build uses service protocol **207**, database revision **120** and Data Version **2**. Its only product change over [0.7.9](#what-079-still-lacks) is the J-16 fix below. Neither version has been released.
+The hosted [check 49726854393](https://github.com/zhouy1017/ai7-harness/actions/runs/49726854393) passed the product checks, build and smoke, then failed at the J-12 upgrade dialog. The Owner authorized this exact merge. The product tree is unchanged from the tested head. Strict protection was restored and verified. The failed check remains recorded. [ADR 0114](docs/adr/0114-land-circular-gate-changes-before-verifying-them.md) separately covers changes that require a replacement verifier to run first.
 
-**Wave 1 is open.** The [governance and design merge](https://github.com/zhouy1017/ai7-harness/pull/1874) ended the [temporary waiver](docs/agents/orca-dispatch.md#from-gate-0-to-wave-1). The required check was restored on `dev` and the integration branch. Work on quotation accuracy, book exceptions and the five-field brief began on that baseline. The new verification framework follows the same [product plan](docs/development/development-plan.md#current-order). Historical failures remain recorded on [#1831](https://github.com/zhouy1017/ai7-harness/issues/1831).
+The automatic PR workflow became the only writer of the required status in [#1890](https://github.com/zhouy1017/ai7-harness/pull/1890). The [automatic run 49735493994](https://github.com/zhouy1017/ai7-harness/actions/runs/49735493994) passed for [#1891](https://github.com/zhouy1017/ai7-harness/pull/1891) and was verified before normal integration. [#1892](https://github.com/zhouy1017/ai7-harness/pull/1892) limited local rechecks to the repair diff. [#1893](https://github.com/zhouy1017/ai7-harness/pull/1893) isolated the Windows Journeys. The [verification record](docs/development/e2e-journeys.md#wave-1-evidence) distinguishes PR, diagnostic and final results.
 
-### Wave 1 candidate
+### Wave 1 implementation
 
-The local 0.7.11 source uses service protocol **209**, database revision **122** and Data Version **2**. The trial build above stays on its integrated version until a verified merge. See the [development plan](docs/development/development-plan.md#wave-1-wave-a) for the assigned Issues and [test results](docs/development/e2e-journeys.md#wave-1-candidate-evidence) for the exact tested revisions.
+Service protocol **209**, database revision **122** and Data Version **2** apply to 0.7.11. See the [development plan](docs/development/development-plan.md#wave-1-wave-a) for the slices and [trial build instructions](docs/development/e2e-journeys.md#integrated-source-and-trial-build) for how to identify the local build.
 
 - Reports and cards obtain the original words from the reviewed manuscript revision. A repeated passage with no verified occurrence remains a choice. A Book exception survives preference selection and is checked again before writing.
 - The main manuscript opens after import. Its workbench brings together the five-field brief, five scanning checks and a separate read-through by chapter. Decisions and gaps persist in the review ledger. The three delivery drafts share it, and the author outline has its own preview and DOCX export.
 - The start of a comprehensive review must match the previewed recipients and the manuscript the editor confirmed. After a plan preview, the six analysis, writing and evaluation tasks also check the recipient at launch. A lost model choice blocks sending until it is restored or replaced. When libraries merge, newly imported Books retain their own content settings, decisions, hand edits and delivery history. The receiving House keeps its own withdrawals and export policy.
 - The first five content groups are available through Book and House controls. A batch of mechanical corrections needs permission to write and a second check of its original protections. External packs and unverified dictionaries remain unavailable by default.
-- The short paths have their own evidence. The single required status still belongs to the manual full path. See [verification](docs/agents/ci-test-boundaries.md#wave-1-verification) for the handover and recovery rules. Testing with real providers and accepting release packages remain separate work.
+- Local rechecks use the [repair selector](tools/ci/README.md#author-feedback). A product PR has one hosted smoke test. The final check requires every admitted Journey in the same attempt. Testing with real providers and accepting release packages remain separate work.
 
 ### 0.7.10 handover
 
@@ -50,7 +50,7 @@ What is established about 0.7.9, kept apart because none of these stands for ano
 
 ## What 0.7.9 still lacks
 
-- **Two known defects, first in Wave 1 ([#1862](https://github.com/zhouy1017/ai7-harness/issues/1862), [#1863](https://github.com/zhouy1017/ai7-harness/issues/1863)).** The P0: where a finding's quotation cannot be located in the manuscript, the review report can still print the model's wording as the original text, under a sentence that promises it matches the manuscript. In the same batch, an ordering regression: a Book's own exception that is not tied to the dimension under review can be pushed out of the 20 remembered preferences by 20 or more house rules of that dimension; 0.7.3 ranked the Book's rule first. Neither is fixed in 0.7.10.
+- **Two review defects fixed in 0.7.11.** Earlier reports could label unverified model wording as original text ([#1862](https://github.com/zhouy1017/ai7-harness/issues/1862)). Twenty House rules could also displace a Book exception for the same dimension ([#1863](https://github.com/zhouy1017/ai7-harness/issues/1863)). [Wave 1](#wave-1-implementation) corrects both.
 - **No recording and no live run.** The unified recording and the reduced live test of [ADR 0108](docs/adr/0108-authorize-four-test-credentials-for-080-recording-and-human-testing.md) were not done. [#1829](https://github.com/zhouy1017/ai7-harness/issues/1829) covers only their offline preparation. How well real models perform on the new review follow-up, learning, web checking and Skills is unknown.
 - **Not exercised for real:** installing a Skill from an actual public repository, the system save dialog from end to end, and Google search suggestions from the real answer through display, switching and the press. Display, retention and link handling still need checking against Google's search terms before real use.
 - **To check on the desktop:** the scope name of a manuscript without headings, draft and final documents told apart in a delivery package, the cascading model defaults, and refusal before sending.
@@ -277,7 +277,7 @@ The rows below are delivered on `dev` through Wave 24b (0.6.1); the #1400 (0.6.2
 
 ## Runtime and evidence
 
-The integrated versions **0.7.9 Alpha** and **0.7.10 Alpha** use service protocol **207** (`SERVICE_PROTOCOL_VERSION`), database revision **120** (`BASELINE_SCHEMA_REVISION`) and Data Version **2** (root `package.json`). The Wave 1 brief slice [#1872](https://github.com/zhouy1017/ai7-harness/issues/1872) raises them to protocol **208** and revision **121** when it is integrated; Data Version stays 2. Revision 117 is the folded baseline that began Data Version 2; a library from 0.7.2 or 0.7.3 reaches it only through the in-app upgrade. Figures 206 and 117 in older records describe earlier candidates of the same round.
+**0.7.11 Alpha** uses service protocol **209** (`SERVICE_PROTOCOL_VERSION`) and database revision **122** (`BASELINE_SCHEMA_REVISION`). Versions 0.7.9 and 0.7.10 used protocol 207 and revision 120. Revision 121 adds the Book brief. Revision 122 adds the shared ledger, delivery drafts and built-in content choices. Both are additive within Data Version **2**. A library from 0.7.2 or 0.7.3 reaches the folded baseline at revision 117 through the in-app upgrade.
 
 **0.7.3 Alpha** used protocol **205**, schema **116** and Data Version **1**: #1506 / PR #1595 was the round's one protocol change and no R4 slice added a migration. **0.7.2 Alpha** used protocol **204**, schema **116** and Data Version **1**. #1433 / PR #1503 supplied the single in-place 115 -> 116 migration; the R3 delivery changed no further schema or Data Version. Runtime model/effort choice remains configuration-driven under ADRs 0102–0104. Earlier runtime baselines below are historical evidence, not current dispatch instructions.
 
@@ -311,9 +311,9 @@ The five [Public SampleBooks](SampleBooks/README.md) are exact `sample1` plus th
 
 ## Remaining risks
 
-The missing evidence for 0.7.9 and the eight open items are [above](#what-079-still-lacks). Beyond them:
+The [0.7.9 record](#what-079-still-lacks) retains the evidence gaps and follow-up items at that checkpoint.
 
-- **No automatic PR verdict yet.** The old event still fails to start on `dev`. Its replacement ([#1861](https://github.com/zhouy1017/ai7-harness/pull/1861)) takes effect only on `dev` and then writes a trial status. The required status still comes from the trusted manual Full Gate. [CI and test boundaries](docs/agents/ci-test-boundaries.md#pr-startup-and-trusted-full-verification) explains both paths.
+- **Verification scope.** The [automatic PR result](https://github.com/zhouy1017/ai7-harness/actions/runs/49735493994) proves the short PR path. Each final source needs its own complete [Windows result](docs/agents/ci-test-boundaries.md#four-layer-triggers) before packaging. The [full verification record](https://github.com/zhouy1017/ai7-harness/issues/1767) tracks attempts and recovery.
 - **Service-test time.** The target of 625 s is not met. PR #1754 records the unsharded layer at 841 to 1002 s after #1744; a later full run took 805 s. None of these is the paired measurement on one idle guest that [#1621](https://github.com/zhouy1017/ai7-harness/issues/1621) asks for.
 - **Recordings.** Retrieval changed in 0.7.9 ([#1623](https://github.com/zhouy1017/ai7-harness/issues/1623)), so the 10 tool-using `sample1` units are unanswered in replay until a new recording is authorized and reviewed. The seven underlying Flash tasks have no real model answer yet.
 - **Windows and display.** The three window baselines stand for a 1080p screen and the hosted runner. Guests animate and the hosted runner does not, so a guest pass has not always predicted the hosted one.
@@ -323,6 +323,6 @@ The missing evidence for 0.7.9 and the eight open items are [above](#what-079-st
 ## Resume
 
 1. Read this checkpoint, the [development plan](docs/development/development-plan.md), [#1767](https://github.com/zhouy1017/ai7-harness/issues/1767), your assigned Issue and [Orca dispatch](docs/agents/orca-dispatch.md). Check the current `dev` tip and the base assigned to your slice.
-2. Take Wave 1 work in [plan order](docs/development/development-plan.md#wave-1-wave-a). The governance prerequisite was met in [PR #1874](https://github.com/zhouy1017/ai7-harness/pull/1874). The front-stage waiver expired at that merge.
-3. Check your own new behavior and report what was not run or failed. Never count it as passed. Do not diagnose old tests, the old Gate or old desktop timing.
-4. Branch protection changes, the one-time joining of `dev` and `main`, version tags, releases, promotion of `main`, recordings and live-model runs each need their own Owner authorization.
+2. Follow the [development plan](docs/development/development-plan.md#current-order) and the assigned Issue. Wave 1 integrated through [PR #1889](https://github.com/zhouy1017/ai7-harness/pull/1889). The Owner paused Wave 2 to resolve verification first.
+3. Use the [smallest affected scope](docs/agents/ci-test-boundaries.md#four-layer-triggers) and report failures, skips and omissions. Retain the original failure when recording a repair.
+4. Follow the standing [circular verification rule](docs/agents/ci-test-boundaries.md#circular-verification-changes) for its exact scope. Other protection changes, joining `dev` and `main`, tags, releases, promotion of `main`, recordings and live-model runs require separate Owner authorization.

@@ -34,9 +34,9 @@ Wave 23 integrated **0.5.0 Beta** under [#1279](https://github.com/zhouy1017/ai7
 | 0.7.4 | integrated | Owner [#1539](https://github.com/zhouy1017/ai7-harness/issues/1539) interface and pages round (Batches 0–5: #1551, #1553, M1, #1604, T1, #1547–#1550, #1552, #1554, I-1a/b, I-2, I-3, S-imp, I-4a/b, I-5a/b, I-6, I-7, I-8, I-9, I-10, I-11, I-12, N.1, #1616), integrated into codex/integration-0.8.0 | codex/integration-0.7.4@66b81f68b8ba95a55a129f5dbf8f44dddf2c113b | none |
 | 0.7.9 | integrated | Alpha trial baseline combining the [0.7.4 interface round](https://github.com/zhouy1017/ai7-harness/issues/1539), [R5](https://github.com/zhouy1017/ai7-harness/issues/1540) upgrade, undo, history, 字表与词表 and Underlying Flash Service, review feedback, native search and skills. Service protocol 207, database revision 120, Data Version 2 | `dev@80e21ec698d0a9e3d762d4ab7b668fda6d3dd2da` ([PR #1754](https://github.com/zhouy1017/ai7-harness/pull/1754)) | none |
 | 0.7.10 | integrated | Alpha, fix-only. Gate 0 front stage ([#1831](https://github.com/zhouy1017/ai7-harness/issues/1831)): verification, dispatch and release rules, test and tool deliveries, and the one approved product fix [#1845](https://github.com/zhouy1017/ai7-harness/issues/1845) ([#1846](https://github.com/zhouy1017/ai7-harness/pull/1846)). Service protocol 207, database revision 120, Data Version 2 | `dev@7f25ea114041a0e03181f513b81c11d6a7aa56d6` ([PR #1874](https://github.com/zhouy1017/ai7-harness/pull/1874)) | none |
-| 0.7.11 | candidate | Alpha. Wave 1 of the redesign ([#1767](https://github.com/zhouy1017/ai7-harness/issues/1767)), including the two review corrections, the book brief, comprehensive review, a shared ledger and three delivery views. Data Version 2 | pending integration into `dev` | none |
+| 0.7.11 | integrated | Alpha. Wave 1 of the redesign ([#1767](https://github.com/zhouy1017/ai7-harness/issues/1767)), including the two review corrections, the book brief, comprehensive review, a shared ledger and three delivery views. Service protocol 209, database revision 122, Data Version 2 | `dev@37eb5b80eeb62e79626d1cfd1ee5633cbe1f6bfc` ([PR #1889](https://github.com/zhouy1017/ai7-harness/pull/1889)) | none |
 
-### 0.7.11 Alpha candidate
+### 0.7.11 Alpha
 
 The Owner chose to increment 0.7.10 for this wave on 2026-12-15. The [Wave 1 exception to ADR 0098](../adr/0098-adopt-one-x-y-z-version-across-releases-and-internal-management.md#decision) applies to the development version only. Version 0.7.10 was integrated through [PR #1874](https://github.com/zhouy1017/ai7-harness/pull/1874) and used to refresh the local trial build. It has no release tag. [PROGRESS](../../PROGRESS.md#current-checkpoint) records the scope of each build.
 
@@ -70,7 +70,7 @@ Wave 24b → 0.6.1 Beta (the Owner's explicit #1373 target) is delivered on `dev
 
 ## Canonical inputs
 
-Root [`package.json`](../../package.json) owns software version `0.7.11` and `ai7.dataVersion` **2**. [The Data Version implementation](../../src/service/data-version.ts) keeps the compatibility freeze and classifies revision 117 as the breaking fold and 118–121 as additive. The [database revision](../../src/service/baseline-schema.ts) is **121** and [service protocol](../../src/shared/protocol.ts) is **208**. An ordinary rebuild does not create a software upgrade. Build identity is independent of store-version records, backup manifests and migration decisions.
+Root [`package.json`](../../package.json) owns software version `0.7.11` and `ai7.dataVersion` **2**. [The Data Version implementation](../../src/service/data-version.ts) keeps the compatibility freeze and classifies revision 117 as the breaking fold and 118–122 as additive. The [database revision](../../src/service/baseline-schema.ts) is **122** and [service protocol](../../src/shared/protocol.ts) is **209**. An ordinary rebuild does not create a software upgrade. Build identity is independent of store-version records, backup manifests and migration decisions.
 
 `pnpm run version:identity` prints this closed shape:
 

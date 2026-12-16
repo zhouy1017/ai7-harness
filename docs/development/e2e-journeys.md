@@ -1,10 +1,10 @@
 # E2E journeys: what each admitted runner proves
 
-## Wave 1 candidate evidence
+## Wave 1 evidence
 
-The 0.7.11 Alpha candidate uses the [four-layer selection rules](../agents/ci-test-boundaries.md#four-layer-triggers). Short paths measure their own user actions. The 15 admitted Journeys remain the full integration set.
+Version 0.7.11 Alpha uses the [four-layer selection rules](../agents/ci-test-boundaries.md#four-layer-triggers). Short paths measure their own user actions. The 15 admitted Journeys remain the full integration set.
 
-On 2026-12-15, independent control `d6a6338b578baf7f963d5b46f61f4164c49f52d8` verified six background guest invocations for local candidate `341afcb60d414d59f7e17cb4b0d766a339ad13b1` against `dev@7f25ea114041a0e03181f513b81c11d6a7aa56d6`. It checked the full difference, window sizes, ordered steps and original process results. Each invocation used host runner `c9d8058be` for doctor, bootstrap and one build. Removing a result, duplicating one or changing its commit failed verification. [#1767](https://github.com/zhouy1017/ai7-harness/issues/1767) records earlier failures and subsequent attempts separately.
+For [PR #1889](https://github.com/zhouy1017/ai7-harness/pull/1889), the runner checked `28f3b9f9904a8643d029b81a5a0fee093fe91eeb` against `7f25ea114041a0e03181f513b81c11d6a7aa56d6`. Independent control `d2b60535e4e5f54905d22f2745bbef1278692a74` checked the action order, viewports, script hashes and process exits on six background guest runs and a separate smoke run. The host runner was `c9d8058be`. A missing, duplicated or mismatched result failed verification. [#1767](https://github.com/zhouy1017/ai7-harness/issues/1767) records earlier failures.
 
 | Path | Requested window and measured viewport | Observed result |
 | --- | --- | --- |
@@ -19,9 +19,23 @@ The native picker stopped before script entry at `d29` on `b0356c573`. On the ba
 
 Reopening after an interruption requires an editor decision. On `99309c639` the recovery probe stopped after 9 of 12 actions. A separate hit test found the developer disclosure covering 恢复为新版本. The recovery screen now places that disclosure after the actions. On `288e737d2fa205bdf32fd02326223ac7f3ca6228` the probe completed 12 of 12 at all three sizes. It required no preselection, explicitly chose the acknowledged journal, checked the same Book and sequence in the recovered editor, and found the saved edit exactly once.
 
-The short review opens and closes the commission. Only the local text check is authorized. Service tests cover the six-member review, recorded decisions and author export. The short paths make no claim about a live provider, full desktop delivery, the final hosted result or release packages.
+The short review opens and closes the commission. It authorizes only the local text check. Service tests cover the six-member review, decisions and author export. The guest runs used public samples or synthetic data. They establish no live model result.
 
 The current J-04 form has **ten** choices. 按章通读 starts unchecked. 本地文字检查 remains a separate switch. The comprehensive procedure combines five scans with the separate reading track. J-15 checks all 19 installed procedure cards, including 按章通读与跨章核对 and 全面审阅 after 全文审校 v1. For quotations, [#1862](https://github.com/zhouy1017/ai7-harness/issues/1862) supersedes the older first-match behavior described below. Only text verified at the reviewed revision and position can be presented as verbatim or used for batch replacement.
+
+### Integrated source and trial build
+
+Fourteen of the 15 Journeys passed in the first three guest groups at the PR head. J-12 reported a renderer protocol error around theme restoration and passed on its own. A repeat of its group passed J-12 but failed J-13 at the assistant’s Skill choice. Both failures remain recorded. A fresh run of all three groups passed all 15 on the same commit. J-02 used its declared overlay at 1008×681.
+
+The local service run passed 3000 tests with 13 registered skips across 222 files. The unit run passed 7851 with 8 skips and ten failures in `package-preflight.test.ts`. Nine synthetic cases lacked a prior review and export. The final observation could also share the last close time. [#1893](https://github.com/zhouy1017/ai7-harness/pull/1893) exercised the approved synthetic export and required a later observation. All 35 package tests passed. These checks use test doubles. Actual installation and portable acceptance remain pending.
+
+[check 49726854393](https://github.com/zhouy1017/ai7-harness/actions/runs/49726854393) used control `6265fe3ff07f5e90cdb1ccda972fe869187b1eeb`. All seven product checks passed. Its 161 reports recorded 3,641 passes and one skip. The production build and smoke passed. J-12 stopped at the native default-focus check on line 1084. The Owner authorized merging the exact tree `c8240008942803a3f07f4f8ac0466c3aa964db9a` into `dev@37eb5b80eeb62e79626d1cfd1ee5633cbe1f6bfc` with that failure recorded. The required status and strict protection were restored.
+
+[PR #1893](https://github.com/zhouy1017/ai7-harness/pull/1893) split the Windows matrix. In the guest, J-12 passed at 1024×720 on `49a730695` and J-13 at 1440×900 on `bfd4684bd`. The upgrade helper waits for the foreground dialog, its disclosure and stable keyboard focus. It checks the default again before Enter without forcing the button into focus or changing execution policy. The new control verifies stage and source locations without relaying raw child output. The repair selection on `dev@4e4b3ee6c` returned all 40 reports and 799 passes with no skips. The [single J-12 run](https://github.com/zhouy1017/ai7-harness/actions/runs/49743440903) then passed in 257 seconds of desktop execution at that same SHA.
+
+The automatic PR path passed for [#1891](https://github.com/zhouy1017/ai7-harness/pull/1891) in [automatic run 49735493994](https://github.com/zhouy1017/ai7-harness/actions/runs/49735493994). For the final integrated source, verify the complete matrix and confirmation recorded in [#1767](https://github.com/zhouy1017/ai7-harness/issues/1767). A focused run grants no final coverage.
+
+The fixed trial executable is `%USERPROFILE%\Playground\AI7-human-test\AI7\app\AI7.exe`. Use `BUILD-INFO.txt` to identify the source and self-check. The 36 offline navigation and workbench checks used a synthetic editor in headless Edge. System input methods, screen readers and live model behavior require separate verification.
 
 ## Evidence at the integrated 0.7.9 baseline
 

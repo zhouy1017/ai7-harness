@@ -248,9 +248,15 @@ export function manualFullGatePassed({ run, jobs, pr, head, base, currentRun, cu
       run.path !== FULL_GATE_PATH || run.event !== 'workflow_dispatch' ||
       run.display_title !== fullGateRunTitle(pr, head, base)) return false;
   const phase = occurrencePhase(run, currentRun, currentAttempt);
-  const manualJobs = jobs?.filter(job => !(job.name === 'Confirm final dev ' + head && job.status === 'completed' &&
-    job.conclusion === 'skipped' && job.run_id === run.id && job.run_attempt === run.run_attempt && job.head_sha === controlSha));
-  if (phase === null) return false;
+  if (phase === null || !Array.isArray(jobs)) return false;
+  // Only a manual diagnosis can omit this unused job. GitHub may skip it
+  // before expanding the name. Never discard a duplicate or another attempt.
+  const unused = jobs.filter(job => (job.name === 'Confirm final dev ' + head ||
+    (!publisher && job.name === 'Confirm final dev ${{ inputs.ref }}')) && job.status === 'completed' &&
+    job.conclusion === 'skipped' && job.run_id === run.id && job.run_attempt === run.run_attempt && job.head_sha === controlSha);
+  if (unused.length > 1 || (unused.length && (unused[0].steps?.length || !IDENTITY.test(String(unused[0].id)) ||
+      jobs.filter(job => String(job.id) === String(unused[0].id)).length !== 1))) return false;
+  const manualJobs = jobs.filter(job => job !== unused[0]);
   if (!publisher && occurrenceComplete({ run, jobs: manualJobs, manifest: journeyManifest('', head, true) })) return true;
   return occurrenceComplete({ run, jobs: manualJobs,
     manifest: LEGACY_FULL_GATE_MANIFEST.filter(job => publisher || !job.publisher), publishing: phase === 'publishing' });
