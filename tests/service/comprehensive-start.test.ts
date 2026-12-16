@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
+import { parseReviewCategoryUnitMessageHeader } from '../../src/service/review/review-category-contract.js';
 import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
 import { decodeRequest } from '../../src/service/request-frames.js';
 import { EditorialStore } from '../../src/service/store.js';
@@ -13,9 +14,11 @@ import { WRITING_REQUEST } from '../support/writing-task.js';
 import { capturedOrdinaryExecution } from '../support/captured-ordinary-transport.js';
 import { comprehensiveOffer, previewed } from '../support/comprehensive-review.js';
 import { seedModelEfforts } from '../support/model-effort-catalogue.js';
-import { CHAPTERS, importReadThroughBook, readThroughAnswer } from '../support/read-through-book.js';
+import { answered, CHAPTERS, importReadThroughBook, readThroughAnswer } from '../support/read-through-book.js';
+import { reimportVersion } from '../support/reimport-version.js';
 import { LedgerSession } from '../support/review-ledger.js';
 import { sample1Seed } from '../support/sample1-seed.js';
+import { writeSyntheticDocx } from '../support/synthetic-docx.js';
 import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
 
 // 全面审阅 starts only as its editor last read it (#1872): the recipients of the plan on screen, and the manuscript a 确认没有章名 was
@@ -27,9 +30,9 @@ const PRO = ['opencode-go', 'kimi-k3'] as const;
 
 let roots: ServiceTestRoots, governor: ModelRequestGovernor, store: EditorialStore, close: () => Promise<void>;
 let capture: ReturnType<typeof capturedOrdinaryExecution>, driver: ReviewRunDriver;
-async function open(): Promise<void> {
+async function open(answer = readThroughAnswer): Promise<void> {
   const opened = store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
-  const held = capture = capturedOrdinaryExecution(store, roots.codeRoot, roots.dataRoot, governor, readThroughAnswer);
+  const held = capture = capturedOrdinaryExecution(store, roots.codeRoot, roots.dataRoot, governor, answer);
   const driving = driver = new ReviewRunDriver(store.reviewRunDriveSteps, capture.owner);
   close = async () => { const stopped = driving.dispose(); await held.owner.dispose(); await stopped; opened.markCleanShutdown(); opened.close(); close = async () => undefined; };
 }
@@ -62,6 +65,77 @@ const written = () => file((db) => ['review_runs', 'task_launch_snapshots', 'ana
 const code = (work: () => unknown): string => { try { work(); } catch (error) { return String((error as { code?: string }).code); } return 'started'; };
 const plan = async (bookId: string, more: object = {}) => previewed(store, capture.policy, bookId, await comprehensiveOffer(store, bookId, LOCAL), more);
 const start = (input: Awaited<ReturnType<typeof plan>>) => store.launchReviewRun(input, capture.policy);
+
+/** The scans find nothing. Omit the deliberately unanchored fourth candidate so each round can close its ledger. */
+const wholeAnswer: typeof readThroughAnswer = (request, message, tools) => {
+  if (message.includes('ai7.editorial-review.cross-chapter-input/1')) return answered({ schema: 'ai7.editorial-review.cross-chapter-result/1', findings: [] });
+  if (request.stage !== 'units') return readThroughAnswer(request, message, tools);
+  const header = parseReviewCategoryUnitMessageHeader(message), unitOrdinal = request.unitOrdinal;
+  if (header?.categoryId === 'read-through') return unitOrdinal === 4
+    ? answered({ schema: 'ai7.read-through.window-result/1', unitOrdinal, ledger: [], candidates: [] }) : readThroughAnswer(request, message, tools);
+  return header === null ? answered({ schema: 'ai7.factual-review.unit-result/2', unitOrdinal, assertions: [], corrections: [] })
+    : answered({ schema: 'ai7.editorial-review.unit-result/2', unitOrdinal, findings: [] });
+};
+
+const ledgerOf = async (bookId: string, reviewRunId: string) =>
+  (await store.wholeReview('inspectReviewLedger', { bookId, reviewRunId, revision: null }, false))!.ledger;
+
+async function reviewWhole(bookId: string) {
+  const before = capture.requests.length, { reviewRunId } = start(await plan(bookId)).projection.run!;
+  await driver.drive(reviewRunId);
+  const run = store.inspectReviewWorkspace(bookId, reviewRunId).run!;
+  expect(run.categories.filter(c => c.state !== 'settled').map(c => [c.categoryId, c.state, c.detail])).toEqual([]);
+  expect(run.state).toBe('settled');
+  const ledger = await ledgerOf(bookId, reviewRunId);
+  expect(ledger).toMatchObject({ complete: true, key: { primaryReviewRunId: reviewRunId, manuscriptRevisionId: run.manuscript.revisionId } });
+  // 普通全面审阅 reads all five chapters again, even where a returned review could have carried a result.
+  expect(capture.requests.slice(before).filter(r => r.stage === 'units')).toHaveLength(5 * CHAPTERS.length);
+  for (const check of ledger.checks.filter(c => c.required && c.track === 'scan')) {
+    expect(check.coverage.coveredBlocks).toBe(check.coverage.blocks);
+    expect(check.intervals.every(i => i.source?.reviewRunId === reviewRunId && !i.source.reused)).toBe(true);
+  }
+  return run;
+}
+
+it.each(['unchanged after reopening', 'edited', 'reimported'])('settles a second independent 全面审阅 on the same book, %s', async (change) => {
+  await close(); await open(wholeAnswer);
+  const { bookId, manuscriptId, branchId } = await importReadThroughBook(store, roots.inputRoot);
+  const first = await reviewWhole(bookId);
+  const blocks = () => store.getManuscriptWindow(manuscriptId, branchId, null).blocks;
+  const original = blocks(), prior = store.inspectFactualReview(bookId).resultSetRevision!;
+  if (change === 'edited') {
+    const block = original[1]!;
+    store.flushJournalEdit({ clientEditId: randomUUID(), manuscriptId, branchId, baseRevisionId: first.manuscript.revisionId, blockId: block.blockId, windowStartBlockId: original[0]!.blockId, baseBlockDigest: block.digest,
+      expectedJournalSequence: first.manuscript.journalSequence, fromGrapheme: 0, toGrapheme: 0, insertText: '又' });
+  } else if (change === 'reimported') {
+    const path = join(roots.inputRoot, '返稿.docx');
+    await writeSyntheticDocx(path, { paragraphs: [...CHAPTERS.flatMap(({ title, paragraphs }) =>
+      [{ text: title, style: 'Heading1' }, ...paragraphs.map(text => ({ text }))]), { text: '门被重新锁好。' }] });
+    await reimportVersion(store, bookId, path, false);
+  } else {
+    await close(); await open(wholeAnswer);
+    const seen = await plan(bookId), before = written();
+    expect(code(() => start({ ...seen, procedureDefinition: { ...seen.procedureDefinition!, digest: '0'.repeat(64) } }))).toBe('PROCEDURE_VERSION_MOVED');
+    expect(code(() => start({ ...seen, categoryIds: [...seen.categoryIds].reverse() }))).toBe('PROCEDURE_MEMBERS_INVALID');
+    expect(code(() => start({ ...seen, previewed: '0'.repeat(64) }))).toBe('REVIEW_PREVIEW_CHANGED');
+    expect([written(), capture.requests]).toEqual([before, []]);
+  }
+  const second = await reviewWhole(bookId), unchanged = change === 'unchanged after reopening';
+  expect(second.reviewRunId).not.toBe(first.reviewRunId);
+  expect(second.manuscript.workingDigest === first.manuscript.workingDigest).toBe(unchanged);
+  expect(store.inspectFactualReview(bookId).resultSetRevision!.update).toMatchObject({
+    mode: 'review-again', predecessor: { revisionId: prior.revisionId },
+    counts: { reused: 0, recomputed: 5, bypassed: unchanged ? 5 : 4, invalidated: unchanged ? 0 : 1 },
+  });
+  expect((await ledgerOf(bookId, first.reviewRunId)).key.manuscriptRevisionId).toBe(first.manuscript.revisionId);
+  if (change === 'edited') {
+    const undo = store.undoManuscript(manuscriptId, branchId, second.manuscript.workingDigest);
+    expect(blocks().map(b => b.text)).toEqual(original.map(b => b.text));
+    const restored = await reviewWhole(bookId);
+    expect(restored.manuscript.workingDigest).toBe(undo.workingDigest);
+    expect(restored.reviewRunId).not.toBe(first.reviewRunId);
+  }
+});
 
 describe('the recipients of the plan the editor read', () => {
   it.each([
