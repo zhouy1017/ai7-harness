@@ -957,7 +957,7 @@ function workflowTexts(commit) {
     const shown = run('git', ['show', `${commit}:${path}`]);
     return shown.status === 0 ? shown.stdout : null;
   };
-  return { wake: read(PR_WAKE_PATH), gate: read(PR_GATE_PATH), full: read(FULL_GATE_PATH) };
+  return { wake: read(PR_WAKE_PATH), gate: read(PR_GATE_PATH), full: read(FULL_GATE_PATH), queue: read(QUEUE_PATH) };
 }
 
 /** The control programs a commit lacks. Every product candidate fails under such a control. */
