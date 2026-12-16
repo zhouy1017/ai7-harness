@@ -261,7 +261,8 @@ export function selectAdjacentTests(changes, cwd, fixed) {
 
 function select(stage, changes, cwd, fixed) {
   if (!changes.length) throw new Error('empty-diff');
-  const units = files(cwd, 'tests/unit/**/*.test.ts');
+  const localUnits = files(cwd, 'tests/unit/**/*.test.ts');
+  const units = [...localUnits];
   const services = files(cwd, 'tests/service/**/*.test.ts');
   const inventory = new Set([...units, ...services]);
   const edges = reviewedImpacts(changes);
@@ -340,8 +341,8 @@ function select(stage, changes, cwd, fixed) {
         if (journeyForRepair(path) === 'J-13') add('skill-install', [unit('skill-github-journey')]);
         if (journeyForRepair(path) === 'J-12') add('upgrade-focus', [unit('upgrade-focus')]);
         const script = 'run-j' + journeyForRepair(path).slice(2) + '.mjs';
-        // Source-inspecting tests name the script literally. Read these once per diff.
-        journeyReaders ??= units.map(file => [file, readFileSync(join(cwd, file), 'utf8')])
+        // Candidate additions already run as changed tests. Only the checkout's own sources can be read here.
+        journeyReaders ??= localUnits.map(file => [file, readFileSync(join(cwd, file), 'utf8')])
           .filter(([, text]) => text.includes('run-j'));
         add('journey-contracts', [unit('journey-check-markers'), unit('journey-locations'), unit('wave-verification'),
           ...journeyReaders.filter(([, text]) => text.includes(script)).map(([file]) => file)]);
