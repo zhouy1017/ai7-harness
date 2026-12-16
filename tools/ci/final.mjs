@@ -3,6 +3,9 @@ import { execFileSync } from 'node:child_process';
 import { parseBuildIdentity } from '../build-identity.mjs';
 import { finalDevJobs, resolveNightlySource } from '../release.mjs';
 import { QUEUE_PATH, jobsComplete } from './release-authority.mjs';
+// The queue imports mayMergeAfter. Link its synchronous readers before running
+// the CLI so a top-level await cannot make the two modules wait for each other.
+import { api, settledOccurrence } from './queue.mjs';
 
 const repository = 'zhouy1017/ai7-harness';
 const validSha = value => /^[a-f0-9]{40}$/u.test(value ?? '') && !/^0+$/u.test(value);
@@ -46,7 +49,7 @@ export function mayMergeAfter(previous, current) {
     runId: previous.run.id, attempt: previous.run.run_attempt });
 }
 
-async function main([command, ...rest], env) {
+function main([command, ...rest], env) {
   const control = env.GITHUB_WORKFLOW_SHA;
   const id = Number(env.GITHUB_RUN_ID), attempt = Number(env.GITHUB_RUN_ATTEMPT);
   if (rest.length || env.GITHUB_REPOSITORY !== repository || env.GITHUB_REF !== 'refs/heads/dev' ||
@@ -60,13 +63,12 @@ async function main([command, ...rest], env) {
   }
   if (command !== 'confirm' || env.WINDOWS_RESULT !== 'success') throw new Error('missing-windows');
   const sha = env.FINAL_SHA;
-  const { settledOccurrence, api } = await import('./queue.mjs');
   if (!finalPassed(settledOccurrence(repository, id), { control, sha, runId: id, attempt, confirming: true }) ||
       api(repository, 'git/ref/heads/dev').object?.sha !== sha) throw new Error('incomplete-final');
   console.log('FINAL/verified/' + sha);
 }
 
 if (import.meta.main) {
-  try { await main(process.argv.slice(2), process.env); }
+  try { main(process.argv.slice(2), process.env); }
   catch { console.error('FINAL/refused'); process.exitCode = 1; }
 }
