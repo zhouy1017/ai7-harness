@@ -22,7 +22,7 @@ const run = { id: 123, run_attempt: 2, repository: { id: 7, full_name: repo }, h
   path: '.github/workflows/e2e-nightly-queue.yml', event: 'workflow_dispatch', head_sha: 'b'.repeat(40),
   head_branch: 'dev', status: 'completed', conclusion: 'failure', run_started_at: time(0), updated_at: time(30) };
 const workflowRun = { id: '123', attempt: '2', workflowSha: run.head_sha };
-// Independent projection of the final jobs and steps in 49243214861/1, with synthetic IDs and times.
+// Independent projection of the final Windows matrix, with synthetic IDs and times.
 const checkout = 'Run actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803';
 const setup = 'Run actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38';
 const bootstrap = ['Activate repository-pinned pnpm', 'Check supported host and closed inputs'];
@@ -32,17 +32,32 @@ const passedJob = (name: string, start: number, end: number, steps: string[] = [
   status: 'completed', conclusion: 'success', started_at: time(start), completed_at: time(end),
   steps: steps.map((name, index) => ({ name, number: index + 2, status: 'completed',
     started_at: time(start, index), completed_at: time(start, index + 1),
-    conclusion: name.startsWith('Save verified') ? 'skipped' : 'success' })) });
+    conclusion: prOnly.has(name) ? 'skipped' : 'success' })) });
+const prOnly = new Set(['Bind the current same-repository head and base', 'Restore the control dependencies',
+  'Run the fixed counterexamples and affected fast contracts', 'Check types, scripts and versions', 'Run the one short desktop smoke']);
+const windows = admitted.split(' + ').map((id, index) => ({
+  ...passedJob(`Full Gate over the final dev / Windows ${id} ${candidate.sha}`, 2, 19, [
+    'Check out exact source', 'Check out the reviewed control', 'Select exact Node', 'Require the selected immutable checkout',
+    'Activate repository-pinned pnpm', 'Restore the control dependencies', 'Run the fixed counterexamples and affected fast contracts',
+    'Check supported host and closed inputs', 'Restore optional verified Electron download cache', 'Restore exact declared inputs',
+    'Check types, scripts and versions', 'Build the production-shaped subject', 'Run the one short desktop smoke', 'Run the selected Journey',
+  ]), id: 600 + index,
+}));
+// The API may return jobs in any order. Persist IDs in plan order, independent of completion order.
 const jobs = [
   passedJob('Resolve final dev once', 0, 1, [checkout, setup, 'Pin the final integrated source']),
-  passedJob(`Full Gate over the final dev / ${admitted} (Windows Server 2025 x64 CI)`, 2, 20, [
-    'Check out exact source', 'Select exact Node', 'Require the selected immutable checkout', ...bootstrap,
-    'Restore optional verified Electron download cache', 'Restore exact declared inputs',
-    'Save verified Electron download for this occurrence', 'Build the production-shaped subject', 'Run every admitted Journey',
-  ]),
+  windows[0]!,
   passedJob('Package final dev (win-x64)', 21, 30, [checkout, setup, ...bootstrap, 'Restore exact declared dependencies',
     'Package without launching and stage only named outputs', 'Upload explicit inspection files']),
+  passedJob(`Full Gate over the final dev / Plan Windows Journeys ${candidate.sha}`, 1, 2, [
+    'Check out dispatched control source', 'Select exact Node', 'Bind the current same-repository head and base', 'Plan the Windows matrix',
+  ]),
+  ...windows.slice(1),
+  passedJob(`Full Gate over the final dev / Confirm final dev ${candidate.sha}`, 20, 21, [
+    'Check out trusted control source', 'Select exact Node', 'Verify this attempt and the final tip',
+  ]),
 ];
+const finalIds = [500, 501, ...windows.map(job => job.id), 520, 521];
 // ADR 0097: the queue builds one Windows artifact; no macOS artifact exists to select or verify.
 const artifacts = ['win32'].map((platform, index) => ({ id: index + 10, name: artifactName(candidate, run, platform),
   expired: false, expires_at: '2099-01-01T00:00:00Z', digest: `sha256:${'d'.repeat(64)}`,
@@ -106,12 +121,12 @@ describe('nightly source and artifact admission', () => {
   });
 
   it('rejects a shortened final Journey list even with the right prefix and platform', () => {
-    const shortened = { ...jobs[1], name: jobs[1]!.name.replace(admitted, 'J-01 + J-02') };
-    expect(() => verifyGate(candidate, run, [jobs[0], shortened, jobs[2]])).toThrow(/gate/);
+    const shortened = { ...jobs[1], name: jobs[1]!.name.replace('Windows J-01', 'Windows J-02') };
+    expect(() => verifyGate(candidate, run, [jobs[0], shortened, jobs[2], ...jobs.slice(3)])).toThrow(/gate/);
   });
 
   it.each([[500, 500], ['500', 500], [500, '500']])('rejects duplicate resolver and Gate job IDs %j and %j', (resolver, gate) => {
-    const repeated = [{ ...jobs[0], id: resolver }, { ...jobs[1], id: gate }, jobs[2]];
+    const repeated = [{ ...jobs[0], id: resolver }, { ...jobs[1], id: gate }, jobs[2], ...jobs.slice(3)];
     expect(() => verifyGate(candidate, run, repeated)).toThrow(/AI7_RELEASE_FAILED\/gate$/);
   });
 
@@ -119,7 +134,7 @@ describe('nightly source and artifact admission', () => {
     const retry = { ...run, run_attempt: 3, run_started_at: time(29) };
     const carried = jobs.map((job) => ({ ...job, id: job.id + 100, run_attempt: 3 }));
     expect(() => verifyGate(candidate, retry, carried)).toThrow(/gate-attempt/);
-    expect(verifyGate(candidate, run, jobs)).toEqual([500, 502, 521]);
+    expect(verifyGate(candidate, run, jobs)).toEqual(finalIds);
   });
 
   it('requires the workflow head and bounds every final job by the current attempt', () => {
@@ -129,22 +144,22 @@ describe('nightly source and artifact admission', () => {
     }
     for (const patch of [{ head_sha: candidate.sha }, { head_sha: undefined }, { completed_at: undefined },
       { started_at: undefined }, { completed_at: time(1) }]) {
-      expect(() => verifyGate(candidate, run, [jobs[0], { ...jobs[1], ...patch }, jobs[2]])).toThrow(/gate-attempt/);
+      expect(() => verifyGate(candidate, run, [jobs[0], { ...jobs[1], ...patch }, jobs[2], ...jobs.slice(3)])).toThrow(/gate-attempt/);
     }
-    expect(() => verifyGate(candidate, run, [jobs[0], jobs[1], { ...jobs[2], completed_at: time(30, 1) }])).toThrow(/gate-attempt/);
+    expect(() => verifyGate(candidate, run, [jobs[0], jobs[1], { ...jobs[2], completed_at: time(30, 1) }, ...jobs.slice(3)])).toThrow(/gate-attempt/);
   });
 
   it('requires ordered completed steps inside their job and ignores an optional skipped cache step', () => {
     const gate = jobs[1]!;
     const build = 'Build the production-shaped subject';
     for (const patch of [{ started_at: '2026-10-20T01:02:08Z', completed_at: '2026-10-20T01:02:09Z' },
-      { started_at: undefined }, { completed_at: undefined }, { started_at: time(2, 10) },
+      { started_at: undefined }, { completed_at: undefined }, { started_at: time(2, 13) },
       { started_at: time(2, 1) }, { completed_at: time(20, 1) }]) {
       const steps = gate.steps.map((step) => step.name === build ? { ...step, ...patch } : step);
-      expect(() => verifyGate(candidate, run, [jobs[0], { ...gate, steps }, jobs[2]])).toThrow(/gate-step/);
+      expect(() => verifyGate(candidate, run, [jobs[0], { ...gate, steps }, jobs[2], ...jobs.slice(3)])).toThrow(/gate-step/);
     }
     const steps = gate.steps.map((step) => step.conclusion === 'skipped' ? { ...step, started_at: null, completed_at: null } : step);
-    expect(() => verifyGate(candidate, run, [jobs[0], { ...gate, steps }, jobs[2]])).not.toThrow();
+    expect(() => verifyGate(candidate, run, [jobs[0], { ...gate, steps }, jobs[2], ...jobs.slice(3)])).not.toThrow();
   });
 
   it('allows a live publisher to inspect completed prerequisites only for its exact occurrence', () => {
@@ -167,7 +182,7 @@ describe('nightly source and artifact admission', () => {
     expect(() => verifyGate(candidate, active, jobs)).toThrow(/nightly-run/);
   });
 
-  it.each(['Pin the final integrated source', 'Run every admitted Journey', 'Build the production-shaped subject',
+  it.each(['Pin the final integrated source', 'Run the selected Journey', 'Build the production-shaped subject',
     'Package without launching and stage only named outputs', 'Upload explicit inspection files'])('requires successful %s exactly once', (name) => {
     const change = (replacement: (step: typeof jobs[number]['steps'][number]) => typeof jobs[number]['steps']) =>
       jobs.map((job) => ({ ...job, steps: job.steps.flatMap((step) => step.name === name ? replacement(step) : [step]) }));
@@ -180,14 +195,14 @@ describe('nightly source and artifact admission', () => {
   it('requires the exact final-dev Windows Gate and package jobs, even when the enclosing queue failed a candidate', () => {
     expect(() => verifyGate(candidate, run, jobs)).not.toThrow();
     const extraCandidate = passedJob('Candidate #9 / J-01 + admitted set (macOS 15 arm64)', 1, 2);
-    expect(() => verifyGate(candidate, run, [...jobs, { ...extraCandidate, conclusion: 'failure' }])).not.toThrow();
+    expect(() => verifyGate(candidate, run, [...jobs, { ...extraCandidate, id: 800, conclusion: 'failure' }])).not.toThrow();
     for (const patch of [{ path: '.github/workflows/e2e-nightly.yml' }, { event: 'pull_request' },
       { head_repository: { id: 8, full_name: 'fork/repo' } }, { head_branch: 'nightly/candidate-9' },
       { status: 'in_progress' }, { conclusion: 'cancelled' }, { run_attempt: 3 }, { id: 999 }]) {
       expect(() => verifyGate(candidate, { ...run, ...patch }, jobs)).toThrow();
     }
     expect(() => verifyGate(candidate, run, jobs.slice(0, -1))).toThrow(/gate/);
-    expect(() => verifyGate(candidate, run, [jobs[0], { ...jobs[1], run_attempt: 1 }, jobs[2]])).toThrow(/gate/);
+    expect(() => verifyGate(candidate, run, [jobs[0], { ...jobs[1], run_attempt: 1 }, jobs[2], ...jobs.slice(3)])).toThrow(/gate/);
     expect(() => verifyGate(candidate, run, [...jobs, jobs[1]])).toThrow(/gate/);
     // ADR 0097: the Windows Gate job (index 1) and the Windows package job (index 2) are each required.
     for (const at of [1, 2]) {
@@ -254,7 +269,7 @@ async function rehearsal(root: string, version = '0.4.1', issuerId: number | str
   const batch = {
     repository: run.repository, sha: subject.sha, version, tag: subject.tag, identity: build,
     runId: '123', attempt: '2', workflowSha: run.head_sha, policySha: 'c'.repeat(40),
-    jobIds: [500, 502, 521], journeys: admitted.split(' + '),
+    jobIds: finalIds, journeys: admitted.split(' + '),
     artifacts: [{ id: 10, name: artifact.name, digest: artifact.digest }], assets,
   };
   const batchDigest = digest(JSON.stringify(batch));
@@ -382,9 +397,9 @@ describe('isolated publication destination', () => {
     remote.run.id++;
     await expect(deliver()).rejects.toThrow(/run/);
     remote.run.id--;
-    remote.jobs[1]!.id++;
+    remote.jobs[1]!.id += 100;
     await expect(deliver()).rejects.toThrow(/batch/);
-    remote.jobs[1]!.id--;
+    remote.jobs[1]!.id -= 100;
     const [original] = remote.artifacts;
     for (const patch of [{ id: 11 }, { digest: `sha256:${'a'.repeat(64)}` }, { expired: true }]) {
       remote.artifacts = [{ ...original!, ...patch }];

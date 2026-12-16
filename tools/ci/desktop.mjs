@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   ADMITTED_JOURNEYS, classifyJourneyResult, collectJ02ViewportDisclosures, collectJourneyCheck, collectJourneyDisclosures,
@@ -10,6 +10,19 @@ import { acceptsShort, shortFailure } from '../../e2e/short-controller.mjs';
 
 const control = resolve(import.meta.dirname, '../..');
 const sha = /^[a-f0-9]{40}$/u;
+
+// The resolver emits a matrix from the trusted admission list. Only an
+// explicit read-only diagnostic at the control commit may select one ID.
+export function journeySelection({ event, branch, ref, control, requested, pr, base, final, review }) {
+  if (!sha.test(ref ?? '') || !sha.test(control ?? '') || typeof requested !== 'string' ||
+      ADMITTED_JOURNEYS.length === 0 || new Set(ADMITTED_JOURNEYS).size !== ADMITTED_JOURNEYS.length) {
+    throw new Error('invalid-journey-source');
+  }
+  if (!requested) return ADMITTED_JOURNEYS;
+  if (event !== 'workflow_dispatch' || branch !== 'refs/heads/dev' || control !== ref || pr || base || final || review ||
+      !ADMITTED_JOURNEYS.includes(requested)) throw new Error('invalid-journey-diagnostic');
+  return [requested];
+}
 
 export function acceptsFull({ status, signal, error, lines }) {
   if (status !== 0 || signal || error || !Array.isArray(lines)) return false;
@@ -179,7 +192,21 @@ export function desktop(args, cwd = process.cwd()) {
   return passed;
 }
 
-if (import.meta.main) {
+// Only the resolver checks out control at the workspace root. Its output
+// is a list of admitted IDs, never a JSON expression supplied by a caller.
+if (import.meta.main && process.argv.length === 3 && process.argv[2] === 'plan') {
+  const env = process.env;
+  try {
+    const selection = journeySelection({ event: env.GITHUB_EVENT_NAME, branch: env.GITHUB_REF, control: env.GITHUB_WORKFLOW_SHA,
+      ref: env.SELECTED_REF, requested: env.SINGLE_JOURNEY ?? '', pr: env.PR_NUMBER, base: env.BASE_SHA,
+      final: env.FINAL === 'true', review: env.REVIEW_CONTROL });
+    appendFileSync(env.GITHUB_OUTPUT, 'journeys=' + JSON.stringify(selection) + '\n');
+    console.log('DESKTOP/plan/' + selection.join(','));
+  } catch {
+    console.error('DESKTOP/invalid-plan');
+    process.exitCode = 1;
+  }
+} else if (import.meta.main) {
   const passed = desktop(process.argv.slice(2));
   console.log(passed ? 'DESKTOP/complete' : 'DESKTOP/incomplete');
   process.exitCode = passed ? 0 : 1;

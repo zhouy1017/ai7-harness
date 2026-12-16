@@ -292,7 +292,7 @@ describe('manual integration and the queue verify the finished exact-PR Gate und
       import assert from 'node:assert/strict';
       import childProcess from 'node:child_process';
       import { syncBuiltinESMExports } from 'node:module';
-      const { prGateManifest, prGateIdentity, candidateManifest, FINAL_CONFIRM_STEPS, FINAL_WINDOWS, QUEUE_PATH } = await import(${JSON.stringify(manifest)});
+      const { prGateManifest, prGateIdentity, candidateManifest, QUEUE_PATH } = await import(${JSON.stringify(manifest)});
       const repo = 'zhouy1017/ai7-harness', repository = { full_name: repo }, target = 'codex/integration-x';
       const sample = ${JSON.stringify(sample)};
       const head = 'a'.repeat(40), base = 'b'.repeat(40), prepared = 'c'.repeat(40), control = 'd'.repeat(40), tree = 'f'.repeat(40);
@@ -354,12 +354,12 @@ describe('manual integration and the queue verify the finished exact-PR Gate und
 
       // The automatic merge also needs its own combination and the preceding final dev check.
       const { planCandidate } = await import(new URL('./candidate-plan.mjs', ${JSON.stringify(manifest)}));
-      const { FINAL_DEV_JOBS } = await import(new URL('../release.mjs', ${JSON.stringify(manifest)}));
+      const { finalDevJobs } = await import(new URL('../release.mjs', ${JSON.stringify(manifest)}));
       const plan = planCandidate({ cwd: process.cwd(), base, commit: prepared });
       const batch = { workflow_id: 9, run_attempt: 1, path: QUEUE_PATH, event: 'schedule', head_branch: 'dev',
         repository, head_repository: repository, head_sha: control };
       const previous = occurrence({ ...batch, id: 300, run_number: 20, status: 'completed', conclusion: 'success' },
-        [FINAL_DEV_JOBS[0], { ...FINAL_DEV_JOBS[1], ...FINAL_WINDOWS }, { name: 'Full Gate over the final dev / Confirm final dev ' + control, steps: FINAL_CONFIRM_STEPS }]);
+        finalDevJobs(control).slice(0, -1));
       const current = occurrence({ ...batch, id: 301, run_number: 21, status: 'in_progress', conclusion: null },
         candidateManifest({ ...plan, pr: 12, head, target, controlSha: control }));
       for (const { run, jobs } of [previous, current]) {
@@ -812,7 +812,11 @@ describe('the orchestrator grants every scope the workflows it calls ask for', (
   it('keeps candidate tests read-only and privileged code on trusted dev', async () => {
     const { readFile } = await import('node:fs/promises');
     const candidate = (await readFile(new URL('e2e-candidate.yml', WORKFLOWS), 'utf8')).replace(/\r\n/gu, '\n');
-    const windows = candidate.split('\n  windows:')[1]!.split('\n  merge:')[0]!;
+    const windows = candidate.split('\n  windows:')[1]!.split('\n  journeys:')[0]!;
+    const journeys = candidate.split('\n  journeys:')[1]!.split('\n  merge:')[0]!;
+    expect(permissionBlocks(journeys)).toEqual([new Map([['actions', 'read'], ['contents', 'read'], ['pull-requests', 'read']])]);
+    expect(journeys).toContain('uses: ./.github/workflows/e2e-nightly.yml');
+    expect(journeys).toContain('ref: ${{ needs.prepare.outputs.commit }}');
     for (const platform of [windows]) {
       expect(platform).toContain('permissions:\n      contents: read');
       expect(platform).toContain('persist-credentials: false');
@@ -893,9 +897,12 @@ describe('the orchestrator grants every scope the workflows it calls ask for', (
     expect(full.match(/persist-credentials: false/gu)).toHaveLength(2);
     expect(full).toContain('node ../control/tools/ci/fast-contracts.mjs reviewed');
     expect(full).toContain('node ../control/tools/ci/desktop.mjs pr-smoke 1024x720');
-    expect(full).toContain('node ../control/tools/ci/desktop.mjs full "$CONTROL_SHA" "$SELECTED_REF"');
+    expect(full).toContain('node ../control/tools/ci/desktop.mjs journey "$JOURNEY" "$CONTROL_SHA" "$SELECTED_REF"');
     expect(confirm).not.toContain(': write');
-    expect(full).toContain("inputs.pr == '' || needs.resolve.result == 'success'");
+    expect(full).toContain('needs: resolve');
+    expect(full).toContain('journey: ${{ fromJSON(needs.resolve.outputs.journeys) }}');
+    expect(full).toContain('fail-fast: false');
+    expect(full).not.toMatch(/always\(\)|continue-on-error/u);
   });
 
   it('runs only a routed candidate, never a fork, and gives its Journey job no other scope', async () => {
@@ -928,11 +935,12 @@ describe('the orchestrator grants every scope the workflows it calls ask for', (
     }
     const candidate = (await readFile(new URL('e2e-candidate.yml', WORKFLOWS), 'utf8')).replace(/\r\n/gu, '\n');
     expect(candidate.split('\n  macos:')).toHaveLength(1);
-    expect(candidate).toContain("if: ${{ inputs.merge && needs.windows.result == 'success' }}");
+    expect(candidate).toContain("if: ${{ inputs.merge && needs.windows.result == 'success' && (needs.prepare.outputs.mode != 'full' || needs.journeys.result == 'success') }}");
+    expect(candidate).toContain('needs: [prepare, windows, journeys]');
     expect(candidate).toContain('needs: [prepare, windows]');
     const nightly = (await readFile(new URL('e2e-nightly.yml', WORKFLOWS), 'utf8')).replace(/\r\n/gu, '\n');
-    expect(nightly.match(/- label: /g)).toHaveLength(1);
-    expect(nightly).toContain('- label: Windows Server 2025 x64 CI');
+    expect(nightly.match(/runs-on: windows-2025/g)).toHaveLength(1);
+    expect(nightly).toContain('architecture: x64');
   });
 
   it('requires an immutable commit for both direct dispatch and queue-called final dev', async () => {

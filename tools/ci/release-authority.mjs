@@ -1,3 +1,4 @@
+import { ADMITTED_JOURNEYS } from '../../e2e/controller.mjs';
 import { createHash } from 'node:crypto';
 import { completedJobInAttempt, requiredStepsInJob, utc } from './attempt-time.mjs';
 
@@ -30,16 +31,16 @@ export const REQUIRED_STATUS = 'E2E Functional Gate';
 export const TRIAL_STATUS = 'E2E PR Gate trial (not required)';
 /** Name what the PR Gate and a queue candidate run. Raise one with its checks, steps or routing rule. */
 export const PR_GATE_POLICY = 'wave1-pr-v3';
-export const CANDIDATE_POLICY = 'wave1-candidate-v3';
+export const CANDIDATE_POLICY = 'wave1-candidate-v4';
 
 export const BUILD_STEP = 'Build the production-shaped subject';
-const FULL_JOURNEY_STEP = 'Run every admitted Journey';
+const JOURNEY_STEP = 'Run the selected Journey';
 const CONTRACT_STEP = 'Run the fixed counterexamples and affected fast contracts';
 const STATIC_STEP = 'Check types, scripts and versions';
 const SMOKE_STEP = 'Run the one short desktop smoke';
 const SCENE_STEPS = { 'short-review': 'Run the short review path', 'short-edit': 'Run the short editing path' };
 /** The steps whose failure is a finding about the candidate, not about its preparation. */
-export const TEST_STEPS = [CONTRACT_STEP, STATIC_STEP, SMOKE_STEP, ...Object.values(SCENE_STEPS), FULL_JOURNEY_STEP];
+export const TEST_STEPS = [CONTRACT_STEP, STATIC_STEP, SMOKE_STEP, ...Object.values(SCENE_STEPS), JOURNEY_STEP];
 const CHECKOUT_STEPS = ['Check out exact source', 'Check out the reviewed control', 'Select exact Node', 'Require the selected immutable checkout'];
 const BESIDE_CONTROL = ['Check out exact source', 'Check out the reviewed control', 'Select exact Node'];
 export const DOCUMENTATION_STEPS = ['Check documentation links', 'Check the complete difference for conflict and whitespace errors'];
@@ -58,21 +59,37 @@ export const SCENE_TOOL = 'tools/ci/desktop.mjs';
 /** The window a hosted desktop really gives (`E2E_WINDOW_BASELINES`). The other two are the guests' to cover. */
 export const HOSTED_WINDOW = '1024x720';
 
-/** What an exact-PR full occurrence must have completed, job by job and step by step. */
-export const FULL_GATE_MANIFEST = [
+// Historical manual publisher, for verification of pre-cutover evidence only.
+const LEGACY_FULL_GATE_MANIFEST = [
   { name: FULL_GATE_RESOLVE_JOB,
     steps: ['Check out dispatched control source', 'Select exact Node', 'Bind the current same-repository head and base'] },
   ...GATE_PLATFORMS.map((label) => ({ name: `${FULL_JOURNEYS} (${label})`,
     steps: [...CHECKOUT_STEPS, 'Activate repository-pinned pnpm', 'Restore the control dependencies', CONTRACT_STEP,
       'Check supported host and closed inputs', 'Restore optional verified Electron download cache', 'Restore exact declared inputs',
-      STATIC_STEP, BUILD_STEP, SMOKE_STEP, FULL_JOURNEY_STEP] })),
+      STATIC_STEP, BUILD_STEP, SMOKE_STEP, 'Run every admitted Journey'] })),
   { name: GATE_PUBLISH_JOB, publisher: true,
     steps: ['Check out dispatched control source', 'Select exact Node', 'Publish the actual same-run full Journey result for the current candidate'] },
 ];
 
-// Final dev repeats the full set once. Only the manual PR occurrence also proves its PR work.
-export const FINAL_WINDOWS = { order: FULL_GATE_MANIFEST[1].steps, steps: FULL_GATE_MANIFEST[1].steps.filter(
-  step => !['Restore the control dependencies', CONTRACT_STEP, STATIC_STEP, SMOKE_STEP].includes(step)) };
+const BIND_PR = 'Bind the current same-repository head and base';
+const planSteps = ['Check out dispatched control source', 'Select exact Node', BIND_PR, 'Plan the Windows matrix'];
+const windowsSteps = [...CHECKOUT_STEPS, 'Activate repository-pinned pnpm', 'Restore the control dependencies', CONTRACT_STEP,
+  'Check supported host and closed inputs', 'Restore optional verified Electron download cache', 'Restore exact declared inputs',
+  STATIC_STEP, BUILD_STEP, SMOKE_STEP, JOURNEY_STEP];
+const prOnly = new Set(['Restore the control dependencies', CONTRACT_STEP, STATIC_STEP, SMOKE_STEP]);
+
+// Only the first Windows job on a manual exact-PR run repeats its PR checks.
+// Every Windows job builds and observes one real Journey in its own desktop.
+export function journeyManifest(prefix, ref, exactPr = false, journeys = ADMITTED_JOURNEYS) {
+  return [
+    { name: prefix + 'Plan Windows Journeys ' + ref, order: planSteps, matrixPrefix: prefix + 'Windows ',
+      steps: planSteps.filter(step => exactPr || step !== BIND_PR) },
+    ...journeys.map(id => ({
+      name: prefix + 'Windows ' + id + ' ' + ref, parallel: true, order: windowsSteps,
+      steps: windowsSteps.filter(step => !prOnly.has(step) || (exactPr && id === ADMITTED_JOURNEYS[0])),
+    })),
+  ];
+}
 
 /**
  * What the PR Gate's one job must do for each scope of `change-scope.mjs`, and what it must have left
@@ -98,7 +115,7 @@ export function prGateManifest({ identity, scope }) {
 }
 
 const CANDIDATE_PROSE_STEPS = [...BESIDE_CONTROL, 'Require the prepared commit, tree and parent', ...DOCUMENTATION_STEPS];
-const CANDIDATE_STEPS = [...CANDIDATE_PROSE_STEPS, ...CONTROLLED_STEPS, ...Object.values(SCENE_STEPS), FULL_JOURNEY_STEP];
+const CANDIDATE_STEPS = [...CANDIDATE_PROSE_STEPS, ...CONTROLLED_STEPS, ...Object.values(SCENE_STEPS)];
 const CANDIDATE_JOB = `Test (${GATE_PLATFORMS[0]})`;
 const digestOf = (record) => createHash('sha256').update(record, 'utf8').digest('hex');
 
@@ -106,7 +123,7 @@ const digestOf = (record) => createHash('sha256').update(record, 'utf8').digest(
 function candidateSteps({ mode, scenes }) {
   const prose = CANDIDATE_PROSE_STEPS;
   if (mode === 'documentation') return prose;
-  if (mode === 'full') return [...prose, ...CONTROLLED_STEPS, FULL_JOURNEY_STEP];
+  if (mode === 'full') return [...prose, ...CONTROLLED_STEPS];
   const known = Object.keys(SCENE_STEPS).filter((scene) => scenes.includes(scene));
   if (mode !== 'short' || known.length === 0 || known.join() !== scenes.join()) throw new Error('unknown-candidate-plan');
   return [...prose, ...CONTROLLED_STEPS, ...known.map((scene) => SCENE_STEPS[scene])];
@@ -116,13 +133,13 @@ function candidateSteps({ mode, scenes }) {
 export function candidateRecord({ pr, head, target, base, commit, tree, fingerprint, mode, scenes, controlSha }) {
   candidateSteps({ mode, scenes });
   return JSON.stringify({ policy: CANDIDATE_POLICY, pr, head, target, base, commit, tree, fingerprint, mode,
-    checks: mode === 'full' ? FULL_JOURNEYS : scenes.map((scene) => `${scene}@${HOSTED_WINDOW}`), control: controlSha });
+    checks: mode === 'full' ? ADMITTED_JOURNEYS : scenes.map((scene) => `${scene}@${HOSTED_WINDOW}`), control: controlSha });
 }
 
 export const candidateIdentity = (bound) => digestOf(candidateRecord(bound));
 
 /**
- * One candidate's two jobs inside the queue's run. GitHub joins the call's name and the called job's own,
+ * One candidate's jobs inside the queue's run. GitHub joins the call's name and the called job's own,
  * and has cut the latter at 100 characters; this one has 98. Both are matched whole, never by a part.
  */
 export function candidateManifest(bound) {
@@ -131,6 +148,7 @@ export function candidateManifest(bound) {
     { name: `${call} / Build the tree that would land on the current target`,
       steps: ['Check out trusted control source', 'Select exact Node', 'Squash the candidate onto its current target tip'] },
     { name: `${call} / ${CANDIDATE_JOB} ${candidateIdentity(bound)}`, steps: candidateSteps(bound), order: CANDIDATE_STEPS },
+    ...(bound.mode === 'full' ? journeyManifest(`${call} / Journeys / `, bound.commit) : []),
   ];
 }
 
@@ -165,8 +183,9 @@ const IDENTITY = /^[1-9][0-9]*$/u;
 /**
  * Whether one attempt of one run completed exactly the manifest: every job once under its own
  * identity, from this run, attempt and control commit, inside the attempt's own time and after the
- * job before it, its own steps in order, ended and successful, and the steps its scope leaves out
- * skipped. A re-run can give a carried job a new identity and attempt number, so only the times tell
+ * preceding stage. Sibling Windows jobs may overlap. The next stage must follow all of them.
+ * Required steps must succeed in order and out-of-scope steps must be skipped.
+ * A re-run can give a carried job a new identity and attempt number, so only the times tell
  * it apart. While `publishing`, the asking publisher is itself in progress; a later consumer requires
  * it to have completed as well.
  */
@@ -179,17 +198,25 @@ export function jobsComplete({ run, jobs, manifest, publishing }) {
   if (!Number.isSafeInteger(run?.run_attempt) || run.run_attempt <= 0 || !Array.isArray(jobs) ||
       !IDENTITY.test(String(run.id)) || jobs.some((job) => !IDENTITY.test(String(job.id))) ||
       new Set(jobs.map((job) => String(job.id))).size !== jobs.length) return false;
+  // Other candidates share the run. An extra Windows result in this call,
+  // even at another SHA, cannot be substituted or ignored.
+  for (const { matrixPrefix } of manifest) {
+    if (!matrixPrefix) continue;
+    const names = new Set(manifest.filter(item => item.name.startsWith(matrixPrefix)).map(item => item.name));
+    if (jobs.some(job => job.name?.startsWith(matrixPrefix) && !names.has(job.name))) return false;
+  }
   const exactRun = { ...run, id: Number(run.id) };
   const current = publishing ? { runId: exactRun.id, attempt: run.run_attempt, controlSha: run.head_sha } : undefined;
-  let previousEnd = utc(run.run_started_at);
+  let previousEnd = utc(run.run_started_at), groupStart;
   return manifest.every((expected) => {
     const named = jobs.filter((job) => job.name === expected.name);
     if (named.length !== 1) return false;
     const [job] = named;
+    groupStart = expected.parallel ? (groupStart ?? previousEnd) : undefined;
     if (String(job.run_id) !== String(run.id) || job.run_attempt !== run.run_attempt || job.head_sha !== run.head_sha ||
-        !(previousEnd <= utc(job.started_at))) return false;
+        !((groupStart ?? previousEnd) <= utc(job.started_at))) return false;
     if (publishing && expected.publisher) return job.status === 'in_progress' && job.conclusion == null;
-    previousEnd = utc(job.completed_at);
+    previousEnd = Math.max(previousEnd, utc(job.completed_at));
     if (!completedJobInAttempt(exactRun, { ...job, run_id: Number(job.run_id) }, current) || !requiredStepsInJob(job, expected.steps)) return false;
     const order = expected.order ?? expected.steps;
     const skipped = order.filter((name) => !expected.steps.includes(name));
@@ -223,7 +250,10 @@ export function manualFullGatePassed({ run, jobs, pr, head, base, currentRun, cu
   const phase = occurrencePhase(run, currentRun, currentAttempt);
   const manualJobs = jobs?.filter(job => !(job.name === 'Confirm final dev ' + head && job.status === 'completed' &&
     job.conclusion === 'skipped' && job.run_id === run.id && job.run_attempt === run.run_attempt && job.head_sha === controlSha));
-  return phase !== null && occurrenceComplete({ run, jobs: manualJobs, manifest: FULL_GATE_MANIFEST.filter((job) => publisher || !job.publisher), publishing: phase === 'publishing' });
+  if (phase === null) return false;
+  if (!publisher && occurrenceComplete({ run, jobs: manualJobs, manifest: journeyManifest('', head, true) })) return true;
+  return occurrenceComplete({ run, jobs: manualJobs,
+    manifest: LEGACY_FULL_GATE_MANIFEST.filter(job => publisher || !job.publisher), publishing: phase === 'publishing' });
 }
 
 /**

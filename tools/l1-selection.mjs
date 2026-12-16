@@ -144,6 +144,9 @@ function select(stage, changes, cwd, fixed) {
         add('changed-test', [path]);
       } else if (path.startsWith('tests/support/') && contracts.has(path)) {
         add('observation-consumers', contracts.get(path));
+      } else if (['tools/release.mjs', 'tools/package-preflight.mjs', 'tests/support/gate-occurrence.ts'].includes(path)) {
+        add('release-evidence', [unit('wave-verification'), unit('release-workflow'), unit('package-preflight')]);
+        if (stage !== 'edit') add('gate-consumers', [unit('orca-release'), unit('nightly-queue'), unit('pr-gate-control'), unit('candidate-plan')]);
       } else if (path === 'tools/ci/fast-contracts.mjs') {
         add('fast-contracts', [unit('fast-contracts')]);
       } else if (/^(?:tools\/ci\/(?:README\.md|(?:change-scope|pr-gate|queue|release-authority|candidate-plan|check-prose|desktop|final|guest|pr-evidence|reviewed)\.mjs)|\.github\/workflows\/e2e(?:-candidate|-nightly(?:-queue)?|-wake)?\.yml)$/.test(path)) {

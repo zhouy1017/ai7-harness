@@ -37,6 +37,8 @@ This is the only selection table. For each risk name the latest point that must 
 
 ### Local evidence
 
+**Full coverage uses independent Windows jobs.** The trusted resolver selects the admitted IDs. Each hosted job builds the exact subject and runs one Journey in an isolated desktop. A failure leaves its siblings running. Require all admitted IDs once in the same attempt, bound to the same control and subject. The next stage must start after the last job finishes. Never combine earlier attempts or single-Journey diagnostics into a passing final result. Use [targeted diagnosis](../../tools/ci/README.md#diagnosing-one-journey) for a repair. The automatic PR workflow keeps its single smoke.
+
 **Local repairs use the repair diff.** After a failed check, run [the repair selector](../../tools/ci/README.md#author-feedback) from the last examined commit. Include pending files. Run the affected tests and the smallest scenario that exercises the change. Keep the original failure and identify the exact scope of recovery. A change to diagnostics, one test or a single Journey must never trigger a blanket local run of all units, all service shards, all windows or all Journeys. Add a second flow or size only for an additional affected behavior. A shared control change needs its own negative cases.
 
 When a fallback would select a full suite, `scope-review-required` stops local execution. Inspect the reason and bound the affected work or keep it unverified. Full local execution requires a separate reason tied to the actual change. The automatic PR, combination and final checks always compute their own scope from the whole input. Do not reuse a local repair result to clear them.

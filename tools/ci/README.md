@@ -36,6 +36,24 @@ For a Journey repair give the guest planner the last examined SHA and the new co
 
 For short paths the host passes the actual process status, signal, error, ordered lines, head and fingerprint to `verifyGuest` in invocation order. Use the trusted short controller directly. Its plan includes the real #1662 hit and focus checks. Send positive paths first, then the listed diagnostics at 1440×900. An occlusion or interrupted reopen must fail at the expected action with the expected reason. A recovery needs a new launch and a persisted result. Never replay a candidate receipt. A missing observation stays pending.
 
+## Diagnosing one Journey
+
+For a failure in the Windows matrix, record the exact SHA, run, attempt, Journey ID and the safe stage or line markers. Inspect that source revision. A plain test run takes an exact commit and checks every admitted ID. To isolate one ID on current `dev` after a repair, use the existing read-only workflow.
+
+```sh
+gh workflow run e2e-nightly.yml --ref dev -f ref=<dev-commit-sha> -f journey=J-12
+```
+
+The dispatch commit and `ref` must match. Omit the PR, base and retired control inputs. A single ID cannot select a candidate or supply a final result. Use the [guest boundary](#guest-boundary) for an unmerged repair.
+
+One Windows job builds and runs one selected Journey. Matrix jobs continue independently after a failure. Each must report exactly one start and one awaited completion, exit cleanly and retain the pinned sources. A full candidate or final check requires every admitted ID in this run and attempt. The confirmation checks actual jobs and steps, including the last finisher. No status or admission is inferred from the text below.
+
+- `DESKTOP/failed-at` gives the registered stage. `site` identifies up to three reviewed files and line numbers. `check-line` names the unique matching line in that Journey.
+- `native` identifies the focus or disclosure condition in the upgrade dialog. `pointer` distinguishes a moving, hidden, missing or covered target. The control rechecks readiness before pressing. It never repeats a disputed click.
+- `timeout`, `output-limit`, `source-mismatch` and missing completion each fail the job. For short paths use the bounded `DESKTOP/short` code. Keep raw child output, selectors, stack text, page contents, file paths and credentials out of reports.
+
+Recheck the failed behavior and its affected contracts only. A new complete attempt is required at the final checkpoint. Diagnostic runs never write the required PR status.
+
 ## Control inputs
 
 For upgrade tests, the control checkout needs the history through `2f2d909c916f842afd5ba13f9a72ef9db8e1263a` (the v39 source). Two of the earlier service revisions are no longer on a current branch or tag. The three product verification workflows restore the pinned commit from this repository during checkout preparation, before running tests. For a fresh local control, run the same command before bootstrap.

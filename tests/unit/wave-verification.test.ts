@@ -4,10 +4,9 @@ import { inAttemptOrder } from '../support/gate-occurrence.js';
 const load = (path: string) => import(new URL('../../' + path, import.meta.url).href);
 const { ADMITTED_JOURNEYS } = await load('e2e/controller.mjs');
 const { shortFailure } = await load('e2e/short-controller.mjs');
-const { acceptsJourney, journeyDiagnostics, acceptsFull, fullFailureStage } = await load('tools/ci/desktop.mjs');
+const { acceptsJourney, journeySelection, journeyDiagnostics, acceptsFull, fullFailureStage } = await load('tools/ci/desktop.mjs');
 const { finalPassed, mayMergeAfter } = await load('tools/ci/final.mjs');
-const { FINAL_DEV_JOBS } = await load('tools/release.mjs');
-const { FINAL_WINDOWS, FINAL_CONFIRM_STEPS } = await load('tools/ci/release-authority.mjs');
+const { finalDevJobs } = await load('tools/release.mjs');
 
 it('requires the ordered start and result of each admitted journey and clean termination', () => {
   const lines = ADMITTED_JOURNEYS.flatMap((id: string) => ['LOCAL_COMPLETION/' + id + '/start',
@@ -90,30 +89,58 @@ it('resolves dynamic checks to reviewed frames without exposing a stack or accep
   expect(journeySites('J-03', { stack })).toBeNull();
 });
 
+it('allows one diagnostic only at its exact dev control, never for a candidate or final run', () => {
+  const inputs = { event: 'workflow_dispatch', branch: 'refs/heads/dev', ref: 'a'.repeat(40), control: 'a'.repeat(40), requested: 'J-12' };
+  expect(journeySelection(inputs)).toEqual(['J-12']);
+  for (const change of [{ requested: 'J-14' }, { requested: 'J-01,J-02' }, { requested: 'J-12\\n' },
+    { branch: 'refs/heads/topic' }, { branch: null }, { event: 'schedule' }, { pr: '1' }, { base: inputs.control }, { final: true }, { review: '1' }, { ref: 'b'.repeat(40) }]) {
+    expect(() => journeySelection({ ...inputs, ...change })).toThrow();
+  }
+  expect(journeySelection({ ...inputs, requested: '', final: true })).toEqual(ADMITTED_JOURNEYS);
+});
+
 it('freezes on absent or failed final evidence and recovers only on the verified integrated tip', () => {
   const control = 'a'.repeat(40), sha = 'b'.repeat(40), repository = { full_name: 'zhouy1017/ai7-harness' };
   const run = { id: 100, run_number: 20, workflow_id: 9, run_attempt: 1, path: '.github/workflows/e2e-nightly-queue.yml',
     event: 'schedule', head_branch: 'dev', head_sha: control, repository, head_repository: repository, status: 'completed', conclusion: 'success' };
   const current = { ...run, id: 101, run_number: 21, head_sha: sha, status: 'in_progress', conclusion: null };
-  const job = (id: number, name: string, steps: string[]) => ({ id, name, run_id: 100, run_attempt: 1, head_sha: control,
-    status: 'completed', conclusion: 'success', steps: steps.map(step => ({ name: step, status: 'completed', conclusion: 'success' })) });
-  const proof = inAttemptOrder(run, [job(1, FINAL_DEV_JOBS[0].name, FINAL_DEV_JOBS[0].steps),
-    job(2, FINAL_DEV_JOBS[1].name, FINAL_WINDOWS.order),
-    job(3, 'Full Gate over the final dev / Confirm final dev ' + sha, FINAL_CONFIRM_STEPS)]);
-  const [pin, windows, confirm] = proof.jobs;
-  for (const step of windows!.steps) if (!FINAL_WINDOWS.steps.includes(step.name)) step.conclusion = 'skipped';
+  type Entry = { name: string; steps: string[]; order?: string[]; parallel?: boolean };
+  const manifest: Entry[] = finalDevJobs(sha).slice(0, -1);
+  expect(manifest.filter(item => item.parallel).map(item => item.name))
+    .toEqual(ADMITTED_JOURNEYS.map((id: string) => 'Full Gate over the final dev / Windows ' + id + ' ' + sha));
+  const proof = inAttemptOrder(run, manifest.map(({name, order, steps, parallel}, index) => ({
+    id: index + 1, name, parallel: Boolean(parallel), run_id: 100, run_attempt: 1, head_sha: control, status: 'completed', conclusion: 'success',
+    steps: (order ?? steps).map(step => ({ name: step, status: 'completed', conclusion: steps.includes(step) ? 'success' : 'skipped' })),
+  })));
+  const confirm = proof.jobs.at(-1)!;
   const active = { ...proof, run: { ...proof.run, status: 'in_progress', conclusion: null },
-    jobs: [pin, windows, { ...confirm, status: 'in_progress', conclusion: null, completed_at: null }] };
+    jobs: [...proof.jobs.slice(0,-1), { ...confirm, status: 'in_progress', conclusion: null, completed_at: null }] };
   const expected = { control, sha, runId: 100, attempt: 1, confirming: true };
   expect(finalPassed(active, expected)).toBe(true);
   expect(finalPassed(active, { ...expected, attempt: 2 })).toBe(false);
   expect(finalPassed(active, { ...expected, sha: control })).toBe(false);
   expect(mayMergeAfter(undefined, current)).toBe(false);
-  for (const jobs of [[pin, confirm], [pin, { ...windows, conclusion: 'failure' }, confirm],
-    [pin, { ...windows, steps: windows!.steps.slice(0, -2) }, confirm], [pin, windows, { ...confirm, run_attempt: 2 }]]) {
-    expect(mayMergeAfter({ ...proof, jobs }, current)).toBe(false);
+  const matrix = proof.jobs.filter(job => job.parallel);
+  expect(matrix).toHaveLength(15);
+  expect(new Set(matrix.map(job => job.started_at)).size).toBe(1);
+  for (const job of matrix) {
+    const replace = (change: object) => proof.jobs.map(item => item === job ? { ...item, ...change } : item);
+    for (const jobs of [proof.jobs.filter(item => item !== job), replace({ conclusion: 'failure' }),
+      replace({ steps: job.steps.slice(0, -1) }), replace({ name: job.name.replace(sha, control) }),
+      replace({ run_attempt: 2 }), replace({ completed_at: confirm.completed_at }),
+      replace({ started_at: proof.jobs[0]!.started_at }), replace({ id: confirm.id })]) {
+      expect(mayMergeAfter({ ...proof, jobs }, current)).toBe(false);
+    }
   }
+  expect(mayMergeAfter({ ...proof, jobs: [...proof.jobs.slice(0, -1), { ...confirm, run_attempt: 2 }] }, current)).toBe(false);
+  const prior = matrix[0]!;
+  for (const name of [prior.name, prior.name.replace(sha, control), prior.name.replace('J-01', 'J-14')]) {
+    expect(mayMergeAfter({ ...proof, jobs: [...proof.jobs, { ...prior, name, id: 900 }] }, current)).toBe(false);
+  }
+  const candidate = { ...prior, name: 'Candidate #9 / Journeys / Windows J-01 ' + control, id: 901 };
+  expect(mayMergeAfter({ ...proof, jobs: [...proof.jobs, candidate] }, current)).toBe(true);
   expect(mayMergeAfter(proof, { ...current, head_sha: control })).toBe(false);
+  expect(mayMergeAfter({ ...proof, jobs: [...proof.jobs].reverse() }, current)).toBe(true);
   expect(mayMergeAfter(proof, current)).toBe(true);
 });
 

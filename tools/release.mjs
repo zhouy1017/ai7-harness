@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ADMITTED_JOURNEYS } from '../e2e/controller.mjs';
+import { FINAL_CONFIRM_STEPS, jobsComplete, journeyManifest } from './ci/release-authority.mjs';
 import { completedJobInAttempt, requiredStepsInJob, utc } from './ci/attempt-time.mjs';
 import { plannedOutputs } from './package.mjs';
 import { isReleaseVersion } from './release-version.mjs';
@@ -190,30 +191,37 @@ export function verifyQueueRun(run) {
 const checkout = ['Run actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803',
   'Run actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38'];
 const bootstrap = ['Activate repository-pinned pnpm', 'Check supported host and closed inputs'];
-export const FINAL_DEV_JOBS = [
-  { name: 'Resolve final dev once', steps: [...checkout, 'Pin the final integrated source'] },
-  { name: `Full Gate over the final dev / ${ADMITTED_JOURNEYS.join(' + ')} (Windows Server 2025 x64 CI)`,
-    steps: ['Check out exact source', 'Select exact Node', 'Require the selected immutable checkout', ...bootstrap,
-      'Restore exact declared inputs', 'Build the production-shaped subject', 'Run every admitted Journey'] },
-  { name: 'Package final dev (win-x64)', steps: [...checkout, ...bootstrap, 'Restore exact declared dependencies',
-    'Package without launching and stage only named outputs', 'Upload explicit inspection files'] },
-];
+// Bind the entire matrix to the exact source. In the evidence ledger
+// the last two IDs are the trusted confirmation and the packaging job.
+export function finalDevJobs(sha) {
+  const prefix = 'Full Gate over the final dev / ';
+  return [
+    { name: 'Resolve final dev once', steps: [...checkout, 'Pin the final integrated source'] },
+    ...journeyManifest(prefix, sha),
+    { name: prefix + 'Confirm final dev ' + sha, steps: FINAL_CONFIRM_STEPS, publisher: true },
+    { name: 'Package final dev (win-x64)', steps: [...checkout, ...bootstrap, 'Restore exact declared dependencies',
+      'Package without launching and stage only named outputs', 'Upload explicit inspection files'] },
+  ];
+}
 
 export function verifyGate(candidate, run, jobs) {
   verifyQueueRun(run);
   requireRelease(String(run.id) === candidate.gateRun && Array.isArray(jobs), 'gate');
-  let previousEnd = 0;
+  const manifest = finalDevJobs(candidate.sha);
+  let previousEnd = 0, groupStart;
   const ids = [];
-  for (const expected of FINAL_DEV_JOBS) {
+  for (const expected of manifest) {
     const matching = jobs.filter((job) => job.name === expected.name);
     const [job] = matching;
     requireRelease(matching.length === 1 && positiveId(job.id) && !ids.some((id) => sameId(id, job.id)), 'gate');
     requireRelease(completedJobInAttempt(run, job), 'gate-attempt');
-    requireRelease(utc(job.started_at) >= previousEnd, 'gate-order');
+    groupStart = expected.parallel ? (groupStart ?? previousEnd) : undefined;
+    requireRelease(utc(job.started_at) >= (groupStart ?? previousEnd), 'gate-order');
     requireRelease(requiredStepsInJob(job, expected.steps), 'gate-step');
-    previousEnd = utc(job.completed_at);
+    previousEnd = Math.max(previousEnd, utc(job.completed_at));
     ids.push(job.id);
   }
+  requireRelease(jobsComplete({ run, jobs, manifest: manifest.slice(0, -1) }), 'gate-step');
   return ids;
 }
 
@@ -372,7 +380,7 @@ const identifier = (value) => typeof value === 'string' && value.trim().length >
 // ADR 0112. readPrior(eventId) must authenticate a unique immutable issuance, live grants
 // and the first creation independently of candidate and tagger. currentCreation(tag) must
 // distinguish re-creation even with the same object. Neither reader is wired to the CLI.
-// #1849 supplies batch.jobIds in FINAL_DEV_JOBS order and the actual passing Journey IDs.
+// #1849 supplies batch.jobIds in finalDevJobs order and the actual passing Journey IDs.
 // #1850 binds both results to releaseRecordDigest(batch) and identifies each original by
 // (artifactId, name, size, sha256). The outer archive has its own separate digest.
 export async function selectTags(event, eventName, control) {

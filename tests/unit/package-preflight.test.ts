@@ -11,7 +11,7 @@ import { fixedArchiveTime } from '../../src/shared/archive-time.js';
 // @ts-expect-error Plain build tooling intentionally has no TypeScript declarations.
 import { preparePackageChecks, runGuestStage } from '../../tools/package-preflight.mjs';
 // @ts-expect-error Plain build tooling intentionally has no TypeScript declarations.
-import { FINAL_DEV_JOBS as jobsManifest } from '../../tools/release.mjs';
+import { finalDevJobs as jobsManifest } from '../../tools/release.mjs';
 // @ts-expect-error Same trusted inventory as the release verifier.
 import { ADMITTED_JOURNEYS } from '../../e2e/controller.mjs';
 
@@ -23,24 +23,24 @@ const expiresAt = '2099-01-01T00:00:00Z';
 const inputs = { 'package.json': sha256('manifest'), 'pnpm-lock.yaml': sha256('lock'), 'config/dependency-artifacts.json': sha256('dependencies') };
 const setup = 'AI7-0.8.0-win-x64-setup.exe';
 const portable = 'AI7-0.8.0-win-x64-portable.zip';
-const finalJobs: { name: string; steps: string[] }[] = jobsManifest;
-const gate = finalJobs[1]!.name;
-function job(id: number, name: string, ...steps: string[]) {
-  const time = (second: number) => `2026-12-15T01:0${id}:${String(second).padStart(2, '0')}Z`;
+const finalJobs: { name: string; steps: string[]; order?: string[] }[] = jobsManifest(identity.sourceCommit);
+function job(id: number, { name, steps, order = steps }: typeof finalJobs[number]) {
+  const minute = id <= 2 ? id - 1 : id < finalJobs.length - 1 ? 2 : id === finalJobs.length - 1 ? 3 : 4;
+  const time = (second: number) => `2026-12-15T01:0${minute}:${String(second).padStart(2, '0')}Z`;
   return { id, name, run_id: 123, run_attempt: 2, head_sha: workflowSha, status: 'completed', conclusion: 'success',
     started_at: time(0), completed_at: time(59),
-    steps: steps.map((name, index) => ({ name, number: index + 1, status: 'completed', conclusion: 'success',
-      started_at: time(index * 2), completed_at: time(index * 2 + 1) })) };
+    steps: order.map((name, index) => ({ name, number: index + 1, status: 'completed',
+      conclusion: steps.includes(name) ? 'success' : 'skipped', started_at: time(index * 2), completed_at: time(index * 2 + 1) })) };
 }
 
 function source(archive: Uint8Array = Buffer.from('synthetic'), files: Record<string, Uint8Array> = { [setup]: Buffer.from('setup'), [portable]: Buffer.from('portable') }) {
   const originals = Object.entries(files).map(([name, bytes]) => ({ artifactId: 10, name, size: bytes.length, sha256: sha256(bytes) }));
   const pin = { scope: 'rehearsal', repositoryId: 7, identity, inputs, workflowSha, runId: 123, attempt: 2,
-    gateJobId: 2, packageJobId: 3, artifact: { id: 10, size: archive.length, sha256: sha256(archive), expiresAt }, originals };
+    gateJobId: finalJobs.length - 1, packageJobId: finalJobs.length, artifact: { id: 10, size: archive.length, sha256: sha256(archive), expiresAt }, originals };
   const run = { id: 123, run_attempt: 2, repository, head_repository: repository, path: '.github/workflows/e2e-nightly-queue.yml',
     event: 'schedule', head_sha: workflowSha, head_branch: 'dev', status: 'completed', conclusion: 'success',
-    run_started_at: '2026-12-15T01:00:00Z', updated_at: '2026-12-15T01:04:00Z' };
-  const jobs = finalJobs.map(({ name, steps }, index) => job(index + 1, name, ...steps));
+    run_started_at: '2026-12-15T01:00:00Z', updated_at: '2026-12-15T01:05:00Z' };
+  const jobs = finalJobs.map((row, index) => job(index + 1, row));
   const artifact = { id: 10, name: `inspection-${identity.sourceCommit}-123-2-win-x64`, size_in_bytes: archive.length,
     expired: false, expires_at: expiresAt, digest: `sha256:${sha256(archive)}`,
     workflow_run: { id: 123, repository_id: 7, head_repository_id: 7, head_branch: 'dev', head_sha: workflowSha } };
@@ -138,6 +138,11 @@ function run(root: string, args: string[], input: unknown, status = 0) {
   const report = JSON.parse(result.stdout);
   expect(report).toMatchObject({ scope: 'rehearsal', completed: [], status: status === 0 ? 'checked' : 'blocked' });
   return report;
+}
+
+async function afterObservation() {
+  const tick = Date.now();
+  while (Date.now() === tick) await new Promise((resolve) => setTimeout(resolve, 1));
 }
 
 function hostRequest(fixture: ReturnType<typeof pair>, ago: number) {
@@ -315,6 +320,11 @@ async function actionFixture(id: TestCell) {
       } else updateVersion(data);
       return window;
     }
+    if (action === 'review-export') {
+      await toyExport(base, data, 'Alpha Beta');
+      return { ...window, initialPid: window.pid, selected: false, chooserExit: null, sampleSha256: sample.sha256,
+        steps: ['imported', 'whole-book', 'local-only', 'prepared', 'confirmed', 'settled', 'located', 'exported'] };
+    }
     if (action === 'move') {
       await mkdir(join(base, 'moved'));
       await rename(join(base, 'AI7'), join(base, 'moved/AI7'));
@@ -353,13 +363,19 @@ async function actionFixture(id: TestCell) {
   // The next independent observation must be strictly later than the close,
   // even if both calls would otherwise land on the same clock tick.
   const next = async (stage: string, history: object, change = {}, oldPair?: { batchSha256: string; artifactId: number }) => {
-    const tick = Date.now();
-    while (Date.now() === tick) await new Promise((resolve) => setTimeout(resolve, 1));
+    await afterObservation();
     const fresh = observe(stage + '-' + id, 0);
     const old = oldPair && { pair: oldPair, fresh: { ...fresh, batchSha256: oldPair.batchSha256, artifactId: oldPair.artifactId } };
     return runGuestStage(stage, id, { ...input, ...history, fresh, ...(old && { old }), ...change }, { root, native, sample });
   };
-  return { base, root, id, native, probe, input, prepare, launch, window, next, faults, data, profile };
+  const finishReview = async (history: object) => {
+    await mkdir(join(base, 'input'));
+    await writeFile(join(base, 'input/sample1.docx'), sampleBytes);
+    const approval = { expected, sampleSha256: sample.sha256, batchDigest: sha256('synthetic batch') };
+    const reviewed = await next('review-export', { ...history, approval });
+    return { ...history, approval, reviewed };
+  };
+  return { base, root, id, native, probe, input, prepare, launch, window, next, finishReview, faults, data, profile };
 }
 
 describe('L4 original pair preflight', () => {
@@ -374,7 +390,7 @@ describe('L4 original pair preflight', () => {
     const batchDigest = sha256(JSON.stringify(batch));
     const cells = [];
     for (const id of ['portable-empty', 'installer-empty', 'portable-0.7.9', 'installer-0.7.9'] as const) {
-      const { base, data, input, native, next, window, probe } = await actionFixture(id);
+      const { base, data, input, native, next, probe } = await actionFixture(id);
       const seed = id.endsWith('0.7.9') ? await toySeed(base, data, id) : undefined;
       const methods = native.getMockImplementation()!;
       const oldIdentity = { ...identity, softwareVersion: '0.7.9', sourceCommit: 'd'.repeat(40), buildNumber: 494 };
@@ -388,11 +404,6 @@ describe('L4 original pair preflight', () => {
         sampleSha256: sample.sha256, sourceBatchSha256: oldBatch, comparison, files: seed.files, backupSha256: seed.backupSha256 } }) };
       const done = { owned: true, remaining: 0, closed: true, exit: 0, dataMatches: true, fallback: false, comparison };
       native.mockImplementation(async (action: string) => {
-        if (action === 'review-export') {
-          await toyExport(base, data, 'Alpha Beta');
-          return { ...window, initialPid: window.pid, selected: false, chooserExit: null, sampleSha256: sample.sha256,
-            steps: ['imported', 'whole-book', 'local-only', 'prepared', 'confirmed', 'settled', 'located', 'exported'] };
-        }
         if (action === 'interrupt') {
           updateVersion(seed!.interrupted);
           return { ...done, interrupted: true, phase: 'update-in-progress', backupSha256: seed!.backupSha256 };
@@ -452,6 +463,8 @@ describe('L4 original pair preflight', () => {
       cells.push({ id, rootId: receipt.rootId, leaseId: receipt.leaseId, approvalSha256: sha256(JSON.stringify(approval)), receipt });
     }
     await writeFile(join(root, 'archive.zip'), archive);
+    // host-results requires an independent observation strictly after every close.
+    await afterObservation();
     const request = { ...hostRequest(fixture, 0), cells, batch, policySha };
     expect(run(root, ['host-results'], { ...request, cells: cells.slice(1) }, 1).reason).toBe('cells');
     expect(run(root, ['host-results'], { ...request, batch: { ...batch, attempt: '3' } }, 1).reason).toBe('batch');
@@ -545,7 +558,7 @@ describe('L4 original pair preflight', () => {
     expect(JSON.stringify(result)).not.toMatch(/runnerPid|windowPid|sessionId|testbed|[\\/]/);
   });
   it.each(['installer-empty', 'portable-empty'] as const)('reopens only the same closed %s and verifies its final disposition', async (id) => {
-    const { base, data, profile, input, native, prepare, launch, next, probe, root } = await actionFixture(id);
+    const { base, data, profile, input, native, prepare, launch, next, finishReview, probe, root } = await actionFixture(id);
     const prepared = await prepare();
     const started = await launch(prepared);
     const history = { prepared, started };
@@ -569,7 +582,9 @@ describe('L4 original pair preflight', () => {
     expect(native.mock.calls.some(([action]) => action === 'reopen')).toBe(false);
     const reopened = await next('reopen', history);
     expect(reopened).toMatchObject({ stage: 'reopen', closed: true, interactive: true, completed: [] });
-    const reports = { ...history, reopened };
+    // The terminal stage must see this cell's own approved review and verified export.
+    await expect(next(final, { ...history, reopened })).rejects.toThrow(/input/);
+    const reports = await finishReview({ ...history, reopened });
     await expect(next(final, { ...reports, reopened: started })).rejects.toThrow(/binding/);
     await expect(next(final, { ...reports, reopened: { ...reopened, stateSha256: sha256('borrowed') } })).rejects.toThrow(/state/);
     await expect(next(final, reports, { path: 'forbidden' })).rejects.toThrow(/input/);
@@ -627,22 +642,24 @@ describe('L4 original pair preflight', () => {
   });
 
   it.each(['retainProgram', 'retainRegistration', 'damageData', 'extraCache', 'oldCache', 'replaceCache'] as const)('refuses a zero-exit uninstaller with %s', async (fault) => {
-    const { prepare, launch, next, faults } = await actionFixture('installer-empty');
+    const { prepare, launch, next, finishReview, faults } = await actionFixture('installer-empty');
     const prepared = await prepare();
     const started = await launch(prepared);
     const reopened = await next('reopen', { prepared, started });
+    const reports = await finishReview({ prepared, started, reopened });
     faults[fault] = true;
     const reason = fault === 'damageData' ? /retention/ : fault.endsWith('Cache') ? /installer-cache/ : /uninstall/;
-    await expect(next('uninstall', { prepared, started, reopened })).rejects.toThrow(reason);
+    await expect(next('uninstall', reports)).rejects.toThrow(reason);
   });
 
   it('detects a silently recreated store on opening the moved portable even at the same version', async () => {
-    const { prepare, launch, next, faults } = await actionFixture('portable-empty');
+    const { prepare, launch, next, finishReview, faults } = await actionFixture('portable-empty');
     const prepared = await prepare();
     const started = await launch(prepared);
     const reopened = await next('reopen', { prepared, started });
+    const reports = await finishReview({ prepared, started, reopened });
     faults.replaceStore = true;
-    await expect(next('move', { prepared, started, reopened })).rejects.toThrow(/continuity/);
+    await expect(next('move', reports)).rejects.toThrow(/continuity/);
   });
 
   it('checks fresh host observations on both sides of download without relaying jobs or paths', async () => {
@@ -736,12 +753,15 @@ describe('L4 original pair preflight', () => {
   });
   it('selects only the pinned attempt and the exact successful Windows jobs before download', () => {
     const { pin, observed } = source();
-    const [resolve, full, pack] = observed.jobs;
+    const full = observed.jobs[2]!;
+    const pack = observed.jobs.at(-1)!;
+    const changedJob = (item: typeof full, patch: Partial<typeof full>) =>
+      observed.jobs.map(row => row === item ? { ...row, ...patch } : row);
     for (const changed of [
-      { ...observed, jobs: [resolve, { ...full, run_attempt: 1 }, pack] },
-      { ...observed, jobs: [resolve, { ...full, name: gate.replace('J-12 + ', '') }, pack] },
-      { ...observed, jobs: [resolve, full, { ...pack, id: 4 }] },
-      { ...observed, jobs: [resolve, full, { ...pack, steps: pack!.steps.slice(0, -1) }] },
+      { ...observed, jobs: changedJob(full, { run_attempt: 1 }) },
+      { ...observed, jobs: changedJob(full, { name: full.name.replace('Windows J-01', 'Windows J-12') }) },
+      { ...observed, jobs: changedJob(pack, { id: 499 }) },
+      { ...observed, jobs: changedJob(pack, { steps: pack.steps.slice(0, -1) }) },
       { ...observed, artifacts: [] }, { ...observed, artifacts: [...observed.artifacts, ...observed.artifacts] },
     ]) expect(() => preparePackageChecks(pin, changed)).toThrow(/PACKAGE_PREFLIGHT\/source/);
     for (const change of [{ scope: 'release' }, { attempt: 1 }, { runId: 124 }, { workflowSha: identity.sourceCommit },
