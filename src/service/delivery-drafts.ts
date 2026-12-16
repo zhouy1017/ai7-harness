@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type {
   ChooseAuthorOutlineInput, DeliveryChange, DeliveryDraft, DeliveryKey, DeliveryRef, DeliveryScope, DeliveryStatus, OutlineReceipt,
@@ -6,12 +5,13 @@ import type {
 import { authorDocx, authorPreview } from './author-outline.js';
 import { compareDraft, createDraft, editDraft, projectPoints } from './delivery-draft-edit.js';
 import { appendDraft, loadDraft, outlineReceipts } from './delivery-draft-store.js';
+import { exportOutline } from './delivery-outline-export.js';
 import { deliveryCandidates, deliveryStatus, type DeliveryLedgerReader } from './delivery-source.js';
 import { contentUnavailable, DeliveryTemplates } from './delivery-template.js';
 import { EditorialContentError } from './editorial-content/service.js';
-import { resolveExportDestination, writeAtomically, type ManuscriptExportStore } from './manuscript-export.js';
+import type { ManuscriptExportStore } from './manuscript-export.js';
 import { transact } from './manuscript/bounded-kernel.js';
-import { requireStore, sha256 } from './store-records.js';
+import { requireStore } from './store-records.js';
 
 export { installDeliveryDraftSchema } from './delivery-draft-store.js';
 export { deliveryLedgerReader } from './delivery-source.js';
@@ -137,34 +137,10 @@ export class DeliveryDrafts {
   }
 
   /** Only main's resolved native choice may call this service operation. Its path is not part of the renderer API. */
-  async exportAuthorOutline(input: ChooseAuthorOutlineInput, destination: string): Promise<OutlineReceipt> {
-    const { ref, digest } = input;
-    const { key } = ref;
-    const verify = () => {
-      const preview = this.previewAuthorOutline(ref);
-      requireStore(preview.digest === digest, 'DELIVERY_PREVIEW_STALE', '预览已变，请重新预览后另存。');
-      return preview;
-    };
-    const bytes = authorDocx(verify().paragraphs);
-    const payload = sha256(bytes);
-    const target = await resolveExportDestination(destination, '.docx', this.env.dataRoot);
-    const exportId = randomUUID();
-    transact(this.db, () => {
-      verify();
-      requireStore(!outlineReceipts(this.db, key).some(r => r.outcome === 'ambiguous'),
-        'DELIVERY_EXPORT_UNCERTAIN', '上次结果待确认，请先核对导出记录。');
-      const saved = loadDraft(this.db, key);
-      requireStore(saved, 'DELIVERY_EMPTY', '请先保存提纲。');
-      this.db.prepare(`INSERT INTO author_outline_exports
-        (export_id,draft_id,approval_id,actor,format,review_digest,destination,file_name,disposition,
-         replaces_sha256,payload_sha256,payload_bytes,approved_at)
-        VALUES (?,?,?,'本机编辑','docx',?,?,?,?,?,?,?,?)`).run(exportId, saved.id, randomUUID(), digest, target.path,
-        target.fileName, target.disposition, target.replaces?.sha256 ?? null, payload, bytes.length, new Date().toISOString());
+  exportAuthorOutline(input: ChooseAuthorOutlineInput, destination: string): Promise<OutlineReceipt> {
+    return exportOutline(this.db, this.env.dataRoot, input, destination, {
+      preview: () => this.previewAuthorOutline(input.ref), write: ({ paragraphs }) => authorDocx(paragraphs),
     });
-    const result = await writeAtomically(target.path, bytes, payload, target.disposition, exportId, target.replaces);
-    this.db.prepare(`INSERT INTO author_outline_receipts(export_id,outcome,failure_code,recorded_at)
-      VALUES (?,?,?,?)`).run(exportId, result.outcome, 'code' in result ? result.code : null, new Date().toISOString());
-    return outlineReceipts(this.db, key).find(r => r.exportId === exportId)!;
   }
 
   recordAuthorDelivery({ key, exportId }: { key: DeliveryKey; exportId: string }): OutlineReceipt {
