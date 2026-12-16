@@ -33,6 +33,28 @@ it('keeps a single Journey or native helper repair within its own contracts', as
   expect(selectTests('pr', [...repair, ...modified('e2e/run-j99.mjs')]).excluded).toEqual(expect.objectContaining({ units: 0, services: 0 }));
 });
 
+it('bounds the readiness sampler without losing real process checks or the desktop consumers', async () => {
+  const { selectAdjacentTests } = await import(new URL('../../tools/l1-selection.mjs', import.meta.url).href);
+  const sampler = modified('e2e/readiness-trace.mjs');
+  const edit = selectTests('edit', sampler);
+  expect(edit).toMatchObject({ unbounded: false, services: [], units: [unit('readiness-trace')] });
+  const repair = selectTests('pr', sampler);
+  expect(repair.unbounded).toBe(false);
+  expect(repair.units).toEqual(expect.arrayContaining(['readiness-trace', 'j02-hosted-diagnostics', 'short-scenes',
+    'journey-renderer-diagnostics', 'journey-locations', 'wave-verification'].map(unit)));
+  expect(repair.units).not.toContain(unit('package-preflight'));
+  expect(repair.services).toEqual([service('wave-verification')]);
+  const fixed = [unit('binding-exceptions'), service('delivery-counterexamples')];
+  const union = selectAdjacentTests([...sampler, ...modified('e2e/run-j07.mjs')], process.cwd(), fixed);
+  expect(union.unbounded).toBe(false);
+  expect([...union.units, ...union.services]).toEqual(expect.arrayContaining([
+    ...fixed, ...repair.units, ...repair.services, unit('journey-pointer-click'),
+  ]));
+  const unknown = [...sampler, ...modified('e2e/readiness-extra.mjs')];
+  expect(selectAdjacentTests(unknown, process.cwd(), fixed).unbounded).toBe(true);
+  expect(selectTests('pr', [{ status: 'D', paths: sampler[0]!.paths }]).unbounded).toBe(true);
+});
+
 it('separates the release ledger, full runner diagnostics and short scenarios', () => {
   const records = selectTests('pr', modified('PROGRESS.md', 'docs/development/versioning.md',
     'docs/development/development-plan.md', 'docs/development/e2e-journeys.md'));
