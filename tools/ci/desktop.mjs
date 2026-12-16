@@ -1,6 +1,10 @@
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { ADMITTED_JOURNEYS, collectJ02ViewportDisclosures, isAdmittedDisclosure, isAdmittedLocation } from '../../e2e/controller.mjs';
+import {
+  ADMITTED_JOURNEYS, collectJ02ViewportDisclosures, collectJourneyCheck, isAdmittedDisclosure,
+  isAdmittedLocation, journeyModuleUrl,
+} from '../../e2e/controller.mjs';
 import { acceptsShort } from '../../e2e/short-controller.mjs';
 
 const control = resolve(import.meta.dirname, '../..');
@@ -35,6 +39,21 @@ export function fullFailureStage(lines, stderr) {
   return journey + '/' + stage;
 }
 
+// Report a line in the reviewed script only for a unique literal. Never forward the label itself.
+function reportFullFailure(lines, stderr) {
+  const where = fullFailureStage(lines, stderr);
+  if (!where) return;
+  console.error('DESKTOP/failed-at/' + where);
+  const [journey, location] = where.split('/');
+  const label = collectJourneyCheck({ stderr }, 'LOCAL_COMPLETION/' + journey + '/fail', { location, errorClass: 'journey-failure' });
+  if (!label) return;
+  let source;
+  try { source = readFileSync(journeyModuleUrl(journey), 'utf8'); } catch { return; }
+  const sites = source.split(/\r?\n/u).flatMap((line, index) =>
+    line.includes("'" + label + "'") || line.includes('"' + label + '"') ? [index + 1] : []);
+  if (sites.length === 1) console.error('DESKTOP/check-line/' + journey + '/' + sites[0]);
+}
+
 // Compare the actual scripts with the reviewed Git objects before using the full orchestrator.
 // The short runner verifies both checkouts, the built identity, runtime and measured viewport itself.
 export function desktop(args, cwd = process.cwd()) {
@@ -57,15 +76,12 @@ export function desktop(args, cwd = process.cwd()) {
       !ids.every(id => sha.test(id))) return false;
   const command = full ? [join(cwd, 'e2e/run-all.mjs')] : [join(control, 'e2e/run-short-ci.mjs'), ...args];
   const result = spawnSync(process.execPath, command, {
-    cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: full ? 3600000 : 630000,
+    cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', full ? 'pipe' : 'ignore'], timeout: full ? 3600000 : 630000,
   });
   const lines = (result.stdout ?? '').trimEnd().split(/\r?\n/u);
   const outcome = { status: result.status, signal: result.signal, error: result.error, lines };
   const passed = full ? clean() && acceptsFull(outcome) : acceptsShort(layer, size, outcome);
-  if (full && !passed && import.meta.main) {
-    const stage = fullFailureStage(lines, result.stderr);
-    if (stage) console.error('DESKTOP/failed-at/' + stage);
-  }
+  if (full && !passed && import.meta.main) reportFullFailure(lines, result.stderr);
   return passed;
 }
 
