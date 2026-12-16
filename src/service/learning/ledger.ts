@@ -283,6 +283,8 @@ export class LearningReads {
 /** Local capture only: no provider, scheduler, retrieval or composition dependency. The caller owns the transaction. */
 export class EditorialLearningLedger {
   #reads: LearningReads | null;
+  /** The source and import rows every sample of one manifest names: set and dropped by one `validateWordImportSamples` walk (Issue #1912). */
+  #wordParents: Map<string, Row | undefined> | null = null;
   constructor(readonly db: DatabaseSync, reads?: LearningReads,
     readonly requireWordSource?: (source: WordTrackedEditLearningSource) => WordLearningProofs | void,
     readonly readManualSource?: (source: ManualCommandSource, cursor: ManualCommandSourceCursor | null, budget: number) => ManualCommandSourcePage,
@@ -293,6 +295,25 @@ export class EditorialLearningLedger {
     if (this.#reads !== null) return operation();
     this.#reads = new LearningReads();
     try { return operation(); } finally { this.#reads = null; }
+  }
+
+  /**
+   * One immutable parent row of a retained sample. Its digest lies behind the whole graph or choice text, so SQLite walks megabytes
+   * to reach it: `validateWordImportSamples`, which is synchronous and writes nothing, reads each parent once per walk. Every other
+   * caller, and the next walk, reads it live.
+   */
+  #wordParent(sql: string, id: string): Row | undefined {
+    const key = `${sql}\u0000${id}`;
+    if (this.#wordParents?.has(key)) return this.#wordParents.get(key);
+    const row = this.db.prepare(sql).get(id) as Row | undefined;
+    this.#wordParents?.set(key, row);
+    return row;
+  }
+
+  /** Reads each parent once for `walk`, and forgets it however the walk ends. */
+  #withWordParents(walk: () => void): void {
+    this.#wordParents = new Map();
+    try { walk(); } finally { this.#wordParents = null; }
   }
 
   #controlRows(): Array<{ row: Row; record: LearningControl }> {
@@ -675,7 +696,7 @@ export class EditorialLearningLedger {
 
   /** Reopen/merge replay the complete historical admission vector, independently of today's exclusions. */
   validateWordImportSamples(bookId: string, commitId: string, compiled: Extract<WordTrackedCompilation, { kind: 'ready' }>): void {
-    this.#read(() => {
+    this.#read(() => this.#withWordParents(() => {
       const { choice, digest: choiceDigest, createdAt } = readWordImportChoiceRecord(this.db, bookId, commitId);
       requireLearning(compiled.sourceDigest === choice.originalDigest && compiled.graphDigest === choice.graphDigest &&
         compiled.templateManifestDigest === choice.templateManifestDigest);
@@ -704,7 +725,7 @@ export class EditorialLearningLedger {
         requireLearning(signal.kind === 'word-tracked-edit' && signal.source.bookId === bookId && signal.source.sampleId === sample.sampleId &&
           signal.source.sampleDigest === sampleDigest && signal.source.sourceVersionId === choice.sourceVersionId);
       }
-    });
+    }));
   }
 
   /** One atomic batch shares source/import validation, without copying or rehashing the graph per sample. */
@@ -781,6 +802,7 @@ export class EditorialLearningLedger {
   *wordCandidates(bookId: string): IterableIterator<LearningMaterialCandidate> {
     const ownsRead = this.#reads === null;
     if (ownsRead) this.#reads = new LearningReads();
+    let controls: Controls | null = null;
     try {
       for (const row of this.db.prepare(`SELECT s.sample_id, s.sha256, l.signal_id FROM word_tracked_edit_samples s
         LEFT JOIN learning_signals l ON l.source_key = 'word-sample:' || s.sample_id || ':' || s.sha256
@@ -789,8 +811,10 @@ export class EditorialLearningLedger {
         const signal = this.#signal(row.signal_id);
         requireLearning(signal.kind === 'word-tracked-edit' && signal.source.bookId === bookId &&
           signal.source.sampleId === row.sample_id && signal.source.sampleDigest === row.sha256);
-        this.#currentEligibility(signal, this.controls());
-        yield this.#wordEvidence(signal.source).candidate;
+        // The caller may write between two candidates: each row and its decisions are read live, while the controls stay this read's own.
+        const { candidate } = this.#wordEvidence(signal.source);
+        this.#wordStanding(signal, controls ??= this.controls());
+        yield candidate;
       }
     } finally { if (ownsRead) this.#reads = null; }
   }
@@ -836,9 +860,9 @@ export class EditorialLearningLedger {
     const pin = wordParentSourcePinRecord(parent);
     requireLearning(parent.sourceDigest === source.sourceDigest);
     let graph = this.#reads?.wordSources.get(source.sourceVersionId);
-    const sourceRow = this.db.prepare(`SELECT book_id, object_digest, parent_parser_identity, parent_source_pin_json,
+    const sourceRow = this.#wordParent(`SELECT book_id, object_digest, parent_parser_identity, parent_source_pin_json,
       parent_source_pin_digest, compiler_identity, extractor_identity, graph_digest
-      FROM word_revision_sources WHERE source_version_id = ?`).get(source.sourceVersionId);
+      FROM word_revision_sources WHERE source_version_id = ?`, source.sourceVersionId);
     requireLearning(sourceRow && sourceRow.book_id === source.bookId && sourceRow.object_digest === source.sourceDigest &&
       sourceRow.parent_parser_identity === parent.parserIdentity && sourceRow.parent_source_pin_json === pin.json &&
       sourceRow.compiler_identity === WORD_DOCX_PARSER_IDENTITY && sourceRow.extractor_identity === WORD_EXTRACTOR_IDENTITY &&
@@ -870,7 +894,7 @@ export class EditorialLearningLedger {
       template.before.length + template.after.length > 0 && Array.isArray(template.eventMembership) &&
       template.eventMembership.length > 0 && template.eventMembership.every((id) => graph.events.has(id)));
     let imported = this.#reads?.wordImports.get(source.importCommitId);
-    const importRow = this.db.prepare('SELECT book_id, source_version_id, sha256, created_at FROM word_revision_imports WHERE commit_id = ?').get(source.importCommitId);
+    const importRow = this.#wordParent('SELECT book_id, source_version_id, sha256, created_at FROM word_revision_imports WHERE commit_id = ?', source.importCommitId);
     requireLearning(importRow && importRow.book_id === source.bookId && importRow.source_version_id === source.sourceVersionId);
     if (imported === undefined) {
       const { choice, digest } = readWordImportChoiceRecord(this.db, source.bookId, source.importCommitId);
@@ -942,6 +966,12 @@ export class EditorialLearningLedger {
   #signal(id: string): LearningSignal {
     const row = this.db.prepare('SELECT * FROM learning_signals WHERE signal_id = ?').get(id) as Row | undefined;
     requireLearning(row);
+    return this.#signalOf(row);
+  }
+
+  /** The signal one whole stored row holds, its bytes held to their digest whether or not this read has proved them before. */
+  #signalOf(row: Row): LearningSignal {
+    const id = String(row.signal_id);
     const known = this.#reads?.signals.get(id);
     if (known !== undefined && known.sha256 === row.sha256 && typeof row.canonical_json === 'string' && sha256Hex(row.canonical_json) === row.sha256) return known.signal;
     const signal = this.#provedSignal(row);
@@ -1002,19 +1032,7 @@ export class EditorialLearningLedger {
     if (signal.kind === 'manual-edit-journal') return this.#manualStanding(signal);
     if (signal.kind === 'word-tracked-edit') {
       this.#wordEvidence(signal.source);
-      const last = this.#eligibilityHistory(signal.source.bookId, signal.source.materialKey).at(-1);
-      requireLearning(last === undefined || last.materialDigest === signal.source.materialDigest);
-      const choice = this.#standing(signal.source.bookId, signal.source.materialKey).choice;
-      if (choice === 'house' || choice === 'book') {
-        const identity = `${signal.source.bookId}:${signal.source.sourceVersionId}:${signal.source.sourceDigest}:${signal.source.graphDigest}`;
-        if (!this.#reads?.availableWordSources.has(identity)) {
-          if (this.requireWordSource === undefined) throw new LearningEligibilityError('WORD_SOURCE_UNAVAILABLE', 'Word 原始来源尚未通过实际对象可用性验证。');
-          const facts = this.requireWordSource(signal.source);
-          if (facts !== undefined) this.#reads?.useWordProofs(facts);
-          this.#reads?.availableWordSources.add(identity);
-        }
-      }
-      return choice;
+      return this.#wordStanding(signal, controls);
     }
     if (signal.kind === 'proactive-reason' && signal.ask?.state !== 'answered') return 'deferred';
     if (signal.source.reviewRunId === null) {
@@ -1025,6 +1043,27 @@ export class EditorialLearningLedger {
       if (candidate === undefined || learningMaterialDigest(candidate) !== signal.source.materialDigest) return 'superseded';
     }
     return this.#standing(signal.source.bookId, signal.source.materialKey).choice;
+  }
+
+  /** Where a Word signal whose evidence this read has already proved stands now: the controls, its decisions and the actual original. */
+  #wordStanding(signal: WordTrackedEditLearningSignal, controls: Controls): LearningEligibilityChoice {
+    if (!controls.enabled || controls.excludedBooks.has(signal.source.bookId)) return 'excluded';
+    // Most Word materials carry no decision, so each asks the ledger first, live and unremembered; one that does proves its whole chain.
+    const decided = this.db.prepare('SELECT 1 FROM learning_eligibility_decisions WHERE book_id = ? AND material_key = ? LIMIT 1')
+      .get(signal.source.bookId, signal.source.materialKey) !== undefined;
+    const last = decided ? this.#eligibilityHistory(signal.source.bookId, signal.source.materialKey).at(-1) : undefined;
+    requireLearning(decided === (last !== undefined) && (last === undefined || last.materialDigest === signal.source.materialDigest));
+    const choice = last?.choice ?? 'house';
+    if (choice === 'house' || choice === 'book') {
+      const identity = `${signal.source.bookId}:${signal.source.sourceVersionId}:${signal.source.sourceDigest}:${signal.source.graphDigest}`;
+      if (!this.#reads?.availableWordSources.has(identity)) {
+        if (this.requireWordSource === undefined) throw new LearningEligibilityError('WORD_SOURCE_UNAVAILABLE', 'Word 原始来源尚未通过实际对象可用性验证。');
+        const facts = this.requireWordSource(signal.source);
+        if (facts !== undefined) this.#reads?.useWordProofs(facts);
+        this.#reads?.availableWordSources.add(identity);
+      }
+    }
+    return choice;
   }
 
   /** Resolve a real decision, including an unreasoned rejection; never accept lineage supplied by the renderer. */
@@ -1864,11 +1903,12 @@ export class EditorialLearningLedger {
   #inspect(input: InspectEditorialLearningInput, scope?: TrustedOperationalScope): EditorialLearningProjection {
     const controls = this.controls();
     // A bounded page must not hide a corrupt retained Word signal just beyond it. C0's existing families keep their reader.
-    for (const row of this.db.prepare(`SELECT signal_id FROM learning_signals
-      WHERE source_key LIKE 'word-sample:%' OR json_extract(canonical_json, '$.kind') = 'word-tracked-edit'`).iterate()) {
-      const signal = this.#signal(String(row.signal_id));
+    // Whole rows, so each is fetched once; `#signalOf` proves a signal with its evidence in this read, which the standing then rests on.
+    for (const row of this.db.prepare(`SELECT * FROM learning_signals
+      WHERE source_key LIKE 'word-sample:%' OR json_extract(canonical_json, '$.kind') = 'word-tracked-edit'`).iterate() as Iterable<Row>) {
+      const signal = this.#signalOf(row);
       requireLearning(signal.kind === 'word-tracked-edit');
-      this.#currentEligibility(signal, controls);
+      this.#wordStanding(signal, controls);
     }
     // An ask's own bookkeeping (offered, suppressed, dismissed) only paces later asks; the editor's list shows what they told AI7.
     const rows = this.db.prepare(`SELECT signal_id FROM learning_signals WHERE coalesce(json_extract(canonical_json, '$.ask.state'), 'answered') = 'answered'
