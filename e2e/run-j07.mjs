@@ -1,7 +1,7 @@
 import { IMPORT_LANDING, importHistory } from './short-navigation.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { pointerClick } from './dispatch-chooser.mjs';
-import { pressReachable as wheelPress } from './task-card-reach.mjs';
+import { pressReviewControl } from './launch-review-sheet.mjs';
 import { setDeveloperMode } from './ordinary-pages.mjs';
 import { launchTaskFromBar } from './launch-task-bar.mjs';
 import { createHash, randomBytes } from 'node:crypto';
@@ -3088,9 +3088,11 @@ async function main() {
     const similar = '[data-screen="editor"] .writing-task .similar-materials';
     await assertRenderer(renderer, `(() => { const field=document.querySelector(${JSON.stringify(similar)}); const mode=field?.querySelector('.similar-materials-mode');
       return field?.querySelector('.similar-materials-note')?.textContent==='已连接较轻模型时，检索词和候选片段会发给它做扩展和重排；没有连接或连不上时，只在本机按字面检索。' && mode instanceof HTMLElement && mode.hidden && getComputedStyle(mode).display==='none'; })()`, 'writing-retrieval-note');
-    await wheelPress(renderer, waitFor, requireJourney, `${similar} textarea`, 'writing-retrieval-field');
+    // A field can lie inside the sheet body's rectangle while another layer still covers it.
+    // Wheel toward the clear centre, verify hover and the hit after the single press.
+    await pressReviewControl(renderer, waitFor, `${similar} textarea`, 'writing-retrieval-field', '.sheet-body', { wheel: true, rest: true });
     await renderer.send('Input.insertText', { text: '宣传' });
-    await wheelPress(renderer, waitFor, requireJourney, `${similar} [data-similar-action="search"]`, 'writing-retrieval-search');
+    await pressReviewControl(renderer, waitFor, `${similar} [data-similar-action="search"]`, 'writing-retrieval-search', '.sheet-body', { wheel: true, rest: true });
     await waitFor(renderer, `(() => { const line=document.querySelector(${JSON.stringify(`${similar} .similar-materials-mode`)}); if (!(line instanceof HTMLElement) || line.hidden) return false; const r=line.getBoundingClientRect();
       return line.dataset.retrievalAssist==='local' && line.textContent==='本次：没有发送，只在本机按字面检索。' && r.width>0 && r.height>0 && getComputedStyle(line).display!=='none'; })()`, 'writing-retrieval-mode');
     requireJourney(JSON.stringify(writingSheet.types) === JSON.stringify(WRITING_TYPES.map(([typeId, label]) => [typeId, label, typeId === WRITING_REQUEST.typeId, false])) &&
