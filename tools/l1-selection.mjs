@@ -79,12 +79,20 @@ function returnedTests(name, path, stage, inventory) {
   return tests;
 }
 
+const learningLedger = 'src/service/learning/ledger.ts';
+// Both sizes call the store through a shared helper. The compatibility test loads
+// its history through a build script, outside the TypeScript import graph.
+const wordHistory = ['word-manifest-import', 'word-manifest-import-2001', 'import-retention', 'learning-eligibility',
+  'learning-audit', 'house-review-preference-materials', 'memory-facade-compatibility'].map(service);
+
 // A file-level import of EditorialStore or the shared protocol is too broad
 // to identify callers of an added operation. Bind each exceptional edge to
 // the *whole* reviewed delta, including both Git blobs, path and mode. The
 // trusted checkout owns this list; no PR argument can authorise a match.
 // Any other change in the diff is classified independently below.
 const reviewedEdges = [
+  // #1923 changed Word reads within one synchronous validation. Other ledger changes keep storage coverage.
+  { name: 'word', digest: 'ec2022c25ad76c9abe31a3aff5ca8c613bb769b8c17f17c5060362ba4167f2f5', paths: [learningLedger] },
   { name: 'repeat', digest: 'acabf5dd493a47e0224f4e77ded3bf526c3ce2c6a65e05bd2c0c6d47fa8d3db6', paths: [
     'src/service/analysis/baseline-analysis-store.ts',
   ] },
@@ -120,6 +128,7 @@ export function reviewedImpacts(changes) {
 // A test that imports only an unrelated constant from the same module does
 // not use the changed operations. Source readers are still additive.
 const symbols = {
+  word: /\b(?:EditorialLearningLedger|inspectEditorialLearning|inspectLearningMaterials|wordCandidates|wordCurrentEligibility|validateWordImportSamples|wordSampleImports|captureWordSamples|retainWordImportSamples|wordImportControls|wordImportControlPins)\b/u,
   repeat: /\b(?:BaselineAnalysisStore|reusePlan(?:Digest)?|review-again|procedureBinding|comprehensiveReviewLaunch|launchComprehensive|frozenPlanDerives|definitionForDigest|startReceipt|prepareReviewAgain)\b/u,
   continuation: /\b(?:BaselineAnalysisStore|ReviewLedger(?:Decision|Interval)|carriedFrom|reusedFrom|reusePlan(?:Digest)?|review-again|unreadChanges|inspectRevision|coverageManifestFor|rangePlan|prepareReviewAgain|previewContinuation|launchContinuation|carryContinuation|(?:reused|recomputed|unreviewed)UnitOrdinals|lineage[^\r\n]*(?:reused|recomputed|unitOrdinal))\b/u,
   assembly: /\b(?:LATEST_SCHEMA_VERSION|BASELINE_SCHEMA_REVISION|SCHEMA_REVISION_CLASSES|IPC_CHANNELS|SERVICE_PROTOCOL_VERSION|decodeRequest|returnedReview|[a-z]*Returned\w*|[a-z]+Agreement\w*|[a-z]+ReplyOutline\w*|[a-z]+Continuation|listSentOutlines)\b/u,
@@ -127,6 +136,11 @@ const symbols = {
   reimport: /\b(?:loadStored(?:Reimport|Commit)Result|manuscript-reimport|manuscript_reimport_records|\w*ManuscriptReimport\w*)\b/u,
 };
 const impactChecks = {
+  word: {
+    units: ['learning-event-intake', 'learning-foundation', 'learning-provenance', 'learning-skill-drafts', 'learning-synthesis'],
+    services: ['baseline-open', 'database-merge', 'database-replacement', 'upgrade-rehearsal', 'store-inventory', 'recovery', 'wal-checkpoint'],
+    modules: [],
+  },
   repeat: {
     units: ['baseline-analysis-reuse-plan', 'baseline-analysis-contract', 'request-frames'],
     services: ['comprehensive-start', 'review-runs', 'read-through', 'review-workbench-commands', 'task-authorization',
@@ -162,6 +176,7 @@ function edgeChecks(impact, stage) {
 }
 
 function requiresReview(path, returned, stage) {
+  if (path === learningLedger) return stage !== 'edit';
   if (/^src\/service\/(?:upgrade-store|upgrade-backup|in-app-upgrade|recovery-objects)\.ts$/u.test(path)) return true;
   if (path.startsWith('src/service/returned/')) {
     return !returned || /(?:-(?:store|schema)(?:-|\.)|\/review-links\.ts$)/u.test(path);
@@ -307,6 +322,8 @@ function select(stage, changes, cwd, fixed) {
       if (inventory.has(unit('ordinary-words')) && (path === 'src/shared/report-wording.ts' ||
         /^src\/renderer\/.*\.(?:m?[jt]s|html)$/u.test(path))) add('ordinary-words', [unit('ordinary-words')]);
       if (path === 'src/service/import-review-records.ts') add('reimport-proof', [service('reimport-chapters')]);
+      // Require the named evidence even on a wide plan. Inventory alone cannot detect a missing file.
+      if (stage === 'pr' && (path === learningLedger || path === 'tests/support/word-manifest.ts')) add('word-history', wordHistory);
       if (path === 'src/renderer/navigation-generation.ts' || /^src\/main\/(?:application|preload|[\w-]+-handlers)\.ts$/u.test(path)) {
         add('book-ownership', [unit('book-ownership-gate')]);
       }

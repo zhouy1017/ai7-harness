@@ -266,6 +266,42 @@ it('checks book ownership on handler edits and the returned file picker when ins
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
 
+it('requires both Word manifest sizes and admission history even when the ledger already has consumers', async () => {
+  const { selectAdjacentTests } = await import(new URL('../../tools/l1-selection.mjs', import.meta.url).href);
+  const cwd = mkdtempSync(join(tmpdir(), 'ai7-word-impact-'));
+  const ledger = 'src/service/learning/ledger.ts', helper = 'tests/support/word-manifest.ts';
+  const sizes = ['word-manifest-import', 'word-manifest-import-2001'].map(service);
+  const evidence = [...sizes, ...['import-retention', 'learning-eligibility', 'learning-audit',
+    'house-review-preference-materials', 'memory-facade-compatibility'].map(service)];
+  const put = (path: string, code = '') => writeFileSync(join(cwd, path), code);
+  try {
+    for (const dir of ['tests/unit', 'tests/service', 'tests/support']) mkdirSync(join(cwd, dir), { recursive: true });
+    put(unit('direct'), "import '../../src/service/learning/ledger.js';");
+    put(service('direct'), "import '../../src/service/learning/ledger.js';");
+    put(unit('fixed'));
+    put(service('database-replacement'));
+    put(helper, 'store.inspectEditorialLearning(input); store.inspectLearningMaterials(input);');
+    for (const path of evidence) put(path, sizes.includes(path) ? "import '../support/word-manifest.js';" : '');
+    const edit = selectTests('edit', modified(ledger), cwd);
+    expect(edit.units).toEqual([unit('direct')]);
+    expect(edit.services).toEqual([]);
+    const hosted = (path: string) => selectAdjacentTests(modified(path), cwd, [unit('fixed')]);
+    // Neither a bare path nor an unreviewed helper proves which persistence rules changed.
+    for (const plan of [selectTests('pr', modified(ledger), cwd), hosted(ledger), hosted(helper)]) {
+      expect(plan.unbounded).toBe(true);
+      expect(plan.excluded).toMatchObject({ units: 0, services: 0 });
+      expect(plan.shards.flat().sort()).toEqual([...evidence, service('direct'), service('database-replacement')].sort());
+    }
+    for (const path of evidence) {
+      const missing = join(cwd, path + '.absent');
+      renameSync(join(cwd, path), missing);
+      expect(() => hosted(ledger)).toThrow('missing-test');
+      expect(() => hosted(helper)).toThrow('missing-test');
+      renameSync(missing, join(cwd, path));
+    }
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
 it('includes reimport proof consumers on edit and keeps an unidentified record change broad', async () => {
   const { selectAdjacentTests } = await import(new URL('../../tools/l1-selection.mjs', import.meta.url).href);
   const change = modified('src/service/import-review-records.ts');
