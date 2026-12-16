@@ -445,16 +445,19 @@ const PR_JOB_NAME = new RegExp(`^${PR_GATE_JOB.replace(/[()]/gu, '\\$&')} [a-f0-
 export function diagnoseOccurrence({ run, jobs, statuses, repo, current, active = PR_GATE_ACTIVE }) {
   if (run.status !== 'completed') return run.status === 'in_progress' ? 'in-progress' : 'queued';
   if (run.conclusion === 'startup_failure') return 'startup-failure';
-  const tested = journeyJob(jobs);
+  const full = run.path === FULL_GATE_PATH ? FULL_TITLE.exec(run.display_title ?? '') : null;
+  const windows = full ? jobs.filter(job => /^Windows J-\d{2} [a-f0-9]{40}$/u.test(job.name)) : [];
+  // A successful first sibling says nothing about later failures.
+  const tested = windows.find(job => job.conclusion !== 'success') ?? windows[0] ?? journeyJob(jobs);
   const publisher = publisherJob(jobs);
-  const entry = jobs.find((job) => [PR_ROUTE_JOB, FULL_GATE_RESOLVE_JOB].includes(job.name));
+  const entry = jobs.find((job) => [PR_ROUTE_JOB, FULL_GATE_RESOLVE_JOB].includes(job.name) ||
+    (full && job.name === 'Plan Windows Journeys ' + full[1]));
   if (run.conclusion === 'cancelled' || tested?.conclusion === 'cancelled') return 'cancelled';
   if (entry !== undefined && entry.conclusion !== 'success') return 'control-failure';
   if (tested !== undefined && tested.conclusion !== 'success') {
     const failed = tested.steps?.find((step) => !['success', 'skipped'].includes(step.conclusion))?.name;
     return DOCUMENTATION_STEPS.includes(failed) ? 'documentation-failure' : failed === BUILD_STEP ? 'build-failure' : TEST_STEPS.includes(failed) ? 'test-failure' : 'preparation-failure';
   }
-  const full = FULL_TITLE.exec(run.display_title ?? '');
   const bound = full === null ? current : { pr: Number(full[2]), head: full[1], base: full[3] };
   // A name without a whole identity proves nothing about any candidate, this one included.
   if (full === null && tested !== undefined && !PR_JOB_NAME.test(tested.name)) return 'evidence-incomplete';

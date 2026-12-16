@@ -1,6 +1,6 @@
 # AI7 development plan — Wave 1 of the redesign
 
-This is the delivery-order owner under [ADR 0089](../adr/0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md). The integrated baseline is 0.7.10 Alpha at `dev@7f25ea114041a0e03181f513b81c11d6a7aa56d6` ([PR #1874](https://github.com/zhouy1017/ai7-harness/pull/1874)). The Owner chose **0.7.11 Alpha** for Wave 1 on 2026-12-15. [PROGRESS](../../PROGRESS.md) records implementation and evidence. The [version ledger](versioning.md) records the scope of the version decision. Later waves remain unnumbered.
+This is the delivery-order owner under [ADR 0089](../adr/0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md). The integrated Wave 1 source is `dev@37eb5b80eeb62e79626d1cfd1ee5633cbe1f6bfc` ([PR #1889](https://github.com/zhouy1017/ai7-harness/pull/1889)). The Owner chose **0.7.11 Alpha** for Wave 1 on 2026-12-15. [PROGRESS](../../PROGRESS.md) records implementation and evidence. The [version ledger](versioning.md) records the scope of the version decision. Later waves remain unnumbered.
 
 The Owner approved the redesign with its ten decisions on 2026-12-14 and set the present order on 2026-12-15. [Orca dispatch](../agents/orca-dispatch.md#from-gate-0-to-wave-1) owns when work may be dispatched. The design index is [BC redesign](../prd/bc-redesign.md), written in [#1868](https://github.com/zhouy1017/ai7-harness/issues/1868).
 
@@ -9,15 +9,15 @@ The Owner approved the redesign with its ten decisions on 2026-12-14 and set the
 | Order | Work | Opens when |
 | --- | --- | --- |
 | 1 · Governance into `dev` | The status, dispatch and release records ([#1858](https://github.com/zhouy1017/ai7-harness/issues/1858)), the design and its ADRs ([#1868](https://github.com/zhouy1017/ai7-harness/issues/1868)), the test and intake rules ([#1869](https://github.com/zhouy1017/ai7-harness/issues/1869)), the domain and interface rules ([#1870](https://github.com/zhouy1017/ai7-harness/issues/1870)), and the model, rule-priority and bundled-content boundaries ([#1871](https://github.com/zhouy1017/ai7-harness/issues/1871)), with the tools already on `codex/integration-bc-g0` | Completed on 2026-12-15 in [PR #1874](https://github.com/zhouy1017/ai7-harness/pull/1874) |
-| 2 · Wave 1 (Wave A) | [Product slices and the new verification together](#wave-1-wave-a) | In progress for 0.7.11 Alpha |
-| 3 · Wave B | [The returned manuscript](#after-wave-1) | Wave 1's findings, decisions and deliverables have versions |
+| 2 · Wave 1 (Wave A) | [Product slices and the new verification together](#wave-1-wave-a) | Integrated in 0.7.11 Alpha through [PR #1889](https://github.com/zhouy1017/ai7-harness/pull/1889) |
+| 3 · Wave B | [The returned manuscript](#after-wave-1) | Paused by the Owner on 2026-12-16 for verification work. See [#1767](https://github.com/zhouy1017/ai7-harness/issues/1767) for the current status |
 | 4 · Wave C | [Across Books](#after-wave-1) | Wave B |
 
 **Gate 0 front stage: closed ([#1831](https://github.com/zhouy1017/ai7-harness/issues/1831)).** Its rules and most of its tools reached `dev` in [PR #1874](https://github.com/zhouy1017/ai7-harness/pull/1874). Its last step, proving the switch through the real control path, was stopped and not met. [PROGRESS](../../PROGRESS.md#current-checkpoint) shows which tools exist, were tried or are in use. The old tests, the old Gate and old desktop timing get no further diagnosis, and [#1867](https://github.com/zhouy1017/ai7-harness/issues/1867) and [#1852](https://github.com/zhouy1017/ai7-harness/issues/1852) are deferred.
 
 ## Wave 1 (Wave A)
 
-Claude and Codex alternate on the slices. Independent slices may run side by side, and integration stays serial.
+Claude and Codex alternated on the slices. Independent work proceeded in parallel. [PR #1889](https://github.com/zhouy1017/ai7-harness/pull/1889) records the integration order, source commits and validation.
 
 | Order | Slice | Done when |
 | --- | --- | --- |
@@ -42,11 +42,11 @@ The product definitions belong to their own owners (ADRs, the PRD, domain contex
 | Wave B · the returned manuscript | Carry decisions to the next draft, notice a changed premise far from the passage, take in Word replies and settled compromises, and refresh an outline without losing hand edits | A two-round comparison with real editors shows less total work, and earlier agreements and hand edits survive |
 | Wave C · across Books | Stable identity of authors and editors, rule precedence, learning from rework, comparison across deliverables, and long-manuscript performance | Same-name and cross-Book counterexamples are refused, withdrawal works, and long histories stay correct |
 
-**Separate authorizations.** Changing branch protection, the one-time joining of `dev` and `main`, tags, releases, promotion of `main`, recordings and live-model runs are not part of any row. Each needs the Owner's own authorization when its time comes. [Acceptance of both real packages](releasing.md#isolated-package-acceptance) stands at 0 of 4 cells and waits until a release is actually prepared. It cannot be skipped then.
+**Separate authorizations.** Only [circular verification changes](../agents/ci-test-boundaries.md#circular-verification-changes) have standing authorization for the narrow change to `dev` protection. Other protection changes, the joining of `dev` and `main`, tags, releases, promotion of `main`, recordings and live-model runs require separate Owner authorization. [Acceptance of both real packages](releasing.md#isolated-package-acceptance) stands at 0 of 4 cells and waits until a release is actually prepared. It cannot be skipped then.
 
-## The eight open items
+## The eight carry-over items
 
-These keep their Issue numbers, scope and closing conditions. The table says only where each one belongs in the present order.
+The table records where the eight items entered the plan. Their individual Issues record which parts have landed and what remains.
 
 | Item | Place in the order |
 | --- | --- |

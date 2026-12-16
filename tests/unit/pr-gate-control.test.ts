@@ -31,6 +31,7 @@ const gate = await import(new URL('../../tools/ci/pr-gate.mjs', import.meta.url)
 const authority = await import(new URL('../../tools/ci/release-authority.mjs', import.meta.url).href) as {
   PR_GATE_ACTIVE: boolean; REQUIRED_STATUS: string; TRIAL_STATUS: string;
   hostedGatePassed: (input: Record<string, unknown>) => boolean;
+  journeyManifest: (prefix: string, ref: string, exactPr: boolean) => { name: string; steps: string[]; order: string[]; parallel?: boolean }[];
 };
 const controller = await import(new URL('../../e2e/controller.mjs', import.meta.url).href) as { ADMITTED_JOURNEYS: readonly string[]; E2E_WINDOW_BASELINES: Record<string, { name: string }> };
 
@@ -467,6 +468,34 @@ describe('a manual full run beside the automatic path', () => {
       expect(requiredPrPassed({ ...io, ...drift }, bound, false)).toBe(false);
       expect(requiredPrPassed(io, bound, false)).toBe(true);
     }
+  });
+
+  it('reads all manual matrix jobs and the unexpanded skipped confirmation without admitting the PR', () => {
+    const { run, jobs: [template] } = manual(false);
+    const planned = authority.journeyManifest('', HEAD, true);
+    const proof = inAttemptOrder(run, planned.map(({ name, steps, order, parallel }, index) => ({
+      ...template!, id: 800 + index, name, parallel: Boolean(parallel),
+      steps: order.map(step => ({ ...done(step), conclusion: steps.includes(step) ? 'success' : 'skipped' })),
+    })));
+    // GitHub leaves a job-level name unexpanded when the if condition skips it.
+    const skip = { ...proof.jobs[0]!, id: 999, name: 'Confirm final dev ${{ inputs.ref }}', steps: [], conclusion: 'skipped' };
+    const jobs = [...proof.jobs, skip];
+    const current = { pr: 12, head: HEAD, target: TARGET, base: BASE, mergeBase: BASE, scope: 'product', identity: identityOf() };
+    const state = (list: unknown[], conclusion = 'success') =>
+      gate.diagnoseOccurrence({ run: { ...proof.run, conclusion }, jobs: list, statuses: [], repo: REPO, current, active: true });
+    expect(state(jobs)).toBe('manual-diagnosis-passed');
+    for (const active of [true, false]) expect(authority.hostedGatePassed({ ...input, run: proof.run, jobs, active })).toBe(false);
+    for (const change of [{ name: 'Confirm final dev ' + MOVED }, { run_attempt: 2 }, { id: 800 }, { conclusion: 'success' }]) {
+      expect(state([...proof.jobs, { ...skip, ...change }])).toBe('evidence-incomplete');
+    }
+    expect(state([...jobs, { ...skip, id: 1001 }])).toBe('evidence-incomplete');
+    const last = proof.jobs.at(-1)!;
+    expect(state(jobs.filter(job => job !== last))).toBe('evidence-incomplete');
+    const failure = (name: string) => jobs.map(job => job !== last ? job : { ...job, conclusion: 'failure',
+      steps: job.steps.map(step => step.name === name ? { ...step, conclusion: 'failure' } : step) });
+    expect(state(failure('Run the selected Journey'), 'failure')).toBe('test-failure');
+    expect(state(failure('Build the production-shaped subject'), 'failure')).toBe('build-failure');
+    expect(state(jobs)).toBe('manual-diagnosis-passed');
   });
 
   it('stays readable as a diagnosis afterwards, under a name that is not a pass', () => {

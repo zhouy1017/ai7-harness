@@ -5,6 +5,11 @@ import { readChanges } from '../l1-diff.mjs';
 import { journeyForRepair } from '../l1-selection.mjs';
 import { documentationPath } from './change-scope.mjs';
 
+// These four integration records affect L1 and the hosted Gate, but have
+// no desktop behavior of their own. Leave hosted prose classification intact.
+const recordOnly = path => documentationPath(path) ||
+  /^(?:PROGRESS\.md|docs\/development\/(?:development-plan|versioning|e2e-journeys)\.md)$/u.test(path);
+
 // Pure planning and verification. The host runner owns the guest, build, authenticated
 // invocation and live process results. No file of candidate-supplied results is accepted.
 export function guestPlan({ cwd = process.cwd(), base, head }) {
@@ -15,7 +20,7 @@ export function guestPlan({ cwd = process.cwd(), base, head }) {
   // its own host layer. Never infer a zero-guest plan for a mixed or unknown path.
   const journeys = [...new Set(snapshot.paths.map(journeyForRepair).filter(Boolean))];
   const tooling = snapshot.changes.every(({ status, paths }) =>
-    ['A', 'M'].includes(status) && paths.length === 1 && (documentationPath(paths[0]) || journeyForRepair(paths[0]) ||
+    ['A', 'M'].includes(status) && paths.length === 1 && (recordOnly(paths[0]) || journeyForRepair(paths[0]) ||
       /^tests\/(?:support|unit|service)\/.*\.ts$/u.test(paths[0]) ||
       /^tools\/(?:l1(?:-diff|-selection|-reporter)?\.mjs|ci\/(?:README\.md|(?:pr-gate|pr-evidence|queue|guest|change-scope|release-authority|desktop|fast-contracts|final|candidate-plan)\.mjs))$/u.test(paths[0])));
   if (journeys.length) {
@@ -24,7 +29,7 @@ export function guestPlan({ cwd = process.cwd(), base, head }) {
       batches: [{ window: '1440x900', layers: journeys.map(id => 'e2e:' + id) }], diagnostics: [], candidate };
   }
   const internal = snapshot.changes.every(({ status, paths }) =>
-    ['A', 'M'].includes(status) && paths.length === 1 && (documentationPath(paths[0]) ||
+    ['A', 'M'].includes(status) && paths.length === 1 && (recordOnly(paths[0]) ||
       /^tests\/(?:support|unit|service)\/.*\.ts$/u.test(paths[0]) ||
       /^src\/service\/(?:learning\/[^/]+|review\/(?:review-category-reducers|review-report|review-runs|review-run-driver)|report-export|docx-run-mapping|store-schema|manuscript\/bounded-schema-sql)\.ts$/u.test(paths[0])));
   if ((internal || tooling) && l2.mode === 'blocked') return { base, head, fingerprint, mode: 'zero',
