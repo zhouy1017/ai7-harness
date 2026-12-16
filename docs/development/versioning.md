@@ -38,6 +38,8 @@ Wave 23 integrated **0.5.0 Beta** under [#1279](https://github.com/zhouy1017/ai7
 
 ### 0.7.11 Alpha
 
+The complete Windows matrix and package record passed together in [run 49782596793](https://github.com/zhouy1017/ai7-harness/actions/runs/49782596793) on `dev@7dbecb911589ca763389a269fd887a9f7266eb4a`. The fixed local trial build was refreshed from this commit. The Owner has not authorized a release.
+
 The Owner chose to increment 0.7.10 for this wave on 2026-12-15. The [Wave 1 exception to ADR 0098](../adr/0098-adopt-one-x-y-z-version-across-releases-and-internal-management.md#decision) applies to the development version only. Version 0.7.10 was integrated through [PR #1874](https://github.com/zhouy1017/ai7-harness/pull/1874) and used to refresh the local trial build. It has no release tag. [PROGRESS](../../PROGRESS.md#current-checkpoint) records the scope of each build.
 
 ### 0.7.9 Alpha baseline
