@@ -157,6 +157,12 @@ function select(stage, changes, cwd, fixed) {
       } else if (path === 'e2e/dispatch-chooser.mjs' || path === 'e2e/controller.mjs') {
         add('desktop-controls', [unit('journey-pointer-click'), unit('journey-check-markers'),
           unit('journey-locations'), unit('journey-renderer-diagnostics'), unit('wave-verification'), unit('short-scenes')]);
+      } else if (status === 'M' && path === 'e2e/readiness-trace.mjs') {
+        // Shared by the J-01/J-02 diagnostics, the controller and the short close path.
+        add('readiness-sampler', [unit('readiness-trace')]);
+        if (stage !== 'edit') add('readiness-consumers', ['j02-hosted-diagnostics', 'short-scenes',
+          'journey-renderer-diagnostics', 'journey-check-markers', 'journey-locations', 'wave-verification'].map(unit));
+        if (stage === 'pr') add('readiness-host', [service('wave-verification')]);
       } else if (journeyForRepair(path)) {
         if (journeyForRepair(path) === 'J-13') add('skill-install', [unit('skill-github-journey')]);
         if (journeyForRepair(path) === 'J-12') add('upgrade-focus', [unit('upgrade-focus')]);
