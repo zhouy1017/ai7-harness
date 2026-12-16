@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { LockedAgreement } from '../../shared/protocol/returned-agreement.js';
 import type { ReturnedIdentityComparison } from '../../shared/protocol/returned-identity.js';
-import type { ReturnedOutlineCandidate, ReturnedOutlineClaim, ReturnedOutlineLock, ReturnedOutlineReason } from '../../shared/protocol/returned-outline.js';
+import type { ReturnedOutlineCandidate, ReturnedOutlineClaim, ReturnedOutlineReason } from '../../shared/protocol/returned-outline.js';
 import type { ReturnedPremiseItem } from '../../shared/protocol/returned-premises.js';
 import type { ReviewLedgerProjection } from '../../shared/protocol/review-ledger.js';
 import { canonicalJson } from '../analysis/canonical.js';
@@ -47,7 +48,7 @@ export interface RelationInput {
 
 export interface Relations {
   settled: ReadonlyMap<string, { to: string; claimed: boolean }>;
-  locksOnLast(id: string): ReturnedOutlineLock[];
+  locksOnLast(id: string): LockedAgreement[];
   /** Why the checks did not settle an item, or what changed under one the editor claimed. */
   reasons(id: string): ReturnedOutlineReason[];
   candidates(id: string): ReturnedOutlineCandidate[];
@@ -65,8 +66,8 @@ export function relate({ claims, runId, last, now, items, before, after, compare
   const members = new Map(last.members.map((member) => [member.id, member])), named = new Set(items.map(({ id }) => id));
   const answerOf = (id: string) => answers.get(old.get(id) ?? ''), basisOf = (id: string) => premises?.get(old.get(id) ?? '');
 
-  const locksOnLast = (id: string): ReturnedOutlineLock[] => { const member = members.get(id); return member ? lockLast(member) : []; };
-  const beyond = (locks: readonly ReturnedOutlineLock[], id: string): boolean =>
+  const locksOnLast = (id: string): LockedAgreement[] => { const member = members.get(id); return member ? lockLast(member) : []; };
+  const beyond = (locks: readonly LockedAgreement[], id: string): boolean =>
     locks.some((lock) => !locksOnLast(id).some((own) => own.exportId === lock.exportId && own.threadId === lock.threadId));
   const originsOf = (id: string) => [{ runId, id, claimed: false }, ...members.get(id)?.origins ?? []];
 

@@ -158,7 +158,7 @@ export function planOutline(input: OutlinePlanInput, choices: ConfirmReturnedOut
     const fields = point.paragraphs.map((paragraph, index): ReturnedOutlineField => {
       const old = lastPoint?.paragraphs[index], proposal = missing ? null : paragraph.generated, result = own(paragraph);
       const uses: ReturnedOutlineUse[] = [
-        ...!locked && proposal !== null && proposal !== result ? ['proposal' as const] : [], ...old && own(old) !== result ? ['last' as const] : []];
+        ...!locked && proposal && proposal !== result ? ['proposal' as const] : [], ...old && own(old) !== result ? ['last' as const] : []];
       const hand = old !== undefined && old.handEdit !== null, differs = old !== undefined && proposal !== null && proposal !== old.generated;
       const key = JSON.stringify([point.id, paragraph.field]), use = wanted.get(key);
       if (use !== undefined) {

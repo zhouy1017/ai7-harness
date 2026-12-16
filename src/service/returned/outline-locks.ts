@@ -1,25 +1,26 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { DeliveryScope } from '../../shared/protocol/delivery-drafts.js';
+import type { LockedAgreement } from '../../shared/protocol/returned-agreement.js';
 import type { ReturnedIdentityItem } from '../../shared/protocol/returned-identity.js';
-import type { ReturnedOutlineLock } from '../../shared/protocol/returned-outline.js';
 import type { SentMember, SentOutline } from '../../shared/protocol/returned-threads.js';
 import type { ReviewLedgerProjection } from '../../shared/protocol/review-ledger.js';
 import type { DraftMember } from '../delivery-draft-edit.js';
 import { loadDraft } from '../delivery-draft-store.js';
 import type { ReviewLedgers } from '../review/review-ledger.js';
 import { requireStore, StoreError } from '../store-records.js';
+import type { ReturnedAgreements } from './agreement.js';
 import type { ReturnedIdentity } from './identity.js';
 import { sentOutlines } from './threads-store.js';
 
-/** The records the locks are read from. `agreements` is `ReturnedAgreements` of Issue #1908. */
+/** The records the locks are read from. */
 export interface OutlineLocksPorts {
   ledgers: Pick<ReviewLedgers, 'find' | 'read'>;
   identity: Pick<ReturnedIdentity, 'compare'>;
-  agreements: { listLockedAgreements(scope: DeliveryScope): readonly ReturnedOutlineLock[] };
+  agreements: Pick<ReturnedAgreements, 'listLockedAgreements'>;
 }
 
 export type LockedPoint = Pick<DraftMember, 'id' | 'origins'>;
-export type LockOf = (point: LockedPoint) => ReturnedOutlineLock[];
+export type LockOf = (point: LockedPoint) => LockedAgreement[];
 export const judgmentId = (key: string): string => `judgment:${key}`;
 
 export function ledgerOf(ledgers: OutlineLocksPorts['ledgers'], { bookId, revisionId, runId }: DeliveryScope): ReviewLedgerProjection {
@@ -50,7 +51,7 @@ export class OutlineLocks {
   }
 
   /** Every lock on this Book's deliveries, and which of them protect a point of the draft of `scope`. */
-  read({ bookId, revisionId, runId }: DeliveryScope): { locks: readonly ReturnedOutlineLock[]; lockOf: LockOf } {
+  read({ bookId, revisionId, runId }: DeliveryScope): { locks: readonly LockedAgreement[]; lockOf: LockOf } {
     const sent = sentOutlines(this.db, bookId).filter(({ deliveredAt }) => deliveredAt !== null);
     const scopes = new Map(sent.map(({ key }) => [JSON.stringify([key.revisionId, key.runId]), key]));
     const locks = [...scopes.values()].flatMap((key) => this.ports.agreements.listLockedAgreements({ bookId, revisionId: key.revisionId, runId: key.runId }));
@@ -63,7 +64,7 @@ export class OutlineLocks {
     return { locks, lockOf: (point) => checks.flatMap((check) => check(point)) };
   }
 
-  #protect(outline: SentOutline, held: readonly ReturnedOutlineLock[], scope: DeliveryScope): LockOf {
+  #protect(outline: SentOutline, held: readonly LockedAgreement[], scope: DeliveryScope): LockOf {
     const { key } = outline, before = ledgerOf(this.ports.ledgers, key);
     const known = new Set(loadDraft(this.db, key, outline.version)?.content.members.map(({ id }) => id));
     const found = key.runId === scope.runId ? null : this.#found(outline, held, before, scope);
@@ -80,7 +81,7 @@ export class OutlineLocks {
   }
 
   /** This review's items on a locked passage. While the passage is not settled, every place it may stand at counts. */
-  #found({ exportId, key }: SentOutline, held: readonly ReturnedOutlineLock[], before: ReviewLedgerProjection, scope: DeliveryScope): ((lock: ReturnedOutlineLock) => Set<string>) | null {
+  #found({ exportId, key }: SentOutline, held: readonly LockedAgreement[], before: ReviewLedgerProjection, scope: DeliveryScope): ((lock: LockedAgreement) => Set<string>) | null {
     const after = ledgerOf(this.ports.ledgers, scope);
     if (key.revisionId === scope.revisionId) return (lock) => new Set(standingAt(after, lock.members.map(({ anchor }) => anchor)));
     const old = new Map(before.judgments.map((judgment) => [judgmentId(judgment.judgmentKey), judgment.judgmentId]));

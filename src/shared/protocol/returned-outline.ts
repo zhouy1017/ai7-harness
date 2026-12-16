@@ -1,5 +1,5 @@
 import type { DeliveryDraft, DeliveryField, DeliveryRef, DeliveryScope, DeliveryStatus } from './delivery-drafts.js';
-import type { SentMember } from './returned-threads.js';
+import type { LockedAgreement } from './returned-agreement.js';
 
 /**
  * 逐段对照作者提纲 (Issue #1909; ADR 0113 §5, editor-surfaces §13.6): the delivered outline of the last round beside what this round's
@@ -51,24 +51,12 @@ export interface ReturnedOutlineField {
   change: ReturnedOutlineChange;
   /** The words that stand when the editor chooses nothing here. A suggestion is never among them unless it was already there. */
   result: string;
-  /** What may be chosen instead. A locked point never offers `proposal`. */
+  /** What may be chosen instead. A locked point never offers `proposal`, and neither does a review that suggests no words here. */
   choices: readonly ReturnedOutlineUse[];
 }
 
 /** `proposal` adopts this round's suggestion; `last` goes back to last round's words. */
 export type ReturnedOutlineUse = 'proposal' | 'last';
-
-/** 双方共识 or 尊重作者保留, as the Author Agreement Record holds it. */
-export interface ReturnedOutlineLock {
-  scope: DeliveryScope;
-  exportId: string;
-  threadId: string;
-  revision: number;
-  state: 'consensus' | 'retained';
-  appliesTo: string;
-  exceptions: string;
-  members: readonly SentMember[];
-}
 
 export interface ReturnedOutlineCandidate {
   id: string;
@@ -103,8 +91,8 @@ export interface ReturnedOutlinePoint {
   lastLocation: string | null;
   location: string | null;
   selected: boolean;
-  /** Protected until the editor reopens the exchange itself. */
-  lock: ReturnedOutlineLock | null;
+  /** 双方共识 or 尊重作者保留 that protects the point until the editor reopens that exchange. */
+  lock: LockedAgreement | null;
   fields: readonly ReturnedOutlineField[];
 }
 
