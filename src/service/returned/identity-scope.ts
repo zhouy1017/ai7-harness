@@ -133,6 +133,7 @@ export function returnedSources(db: DatabaseSync, bookId: string): ReturnedIdent
         AND json_extract(c.result_json, '$.sourceVersionId') = r.source_version_id
       JOIN source_versions s ON s.source_version_id = r.source_version_id AND s.book_id = r.book_id
       JOIN source_provenance p ON p.provenance_id = r.provenance_id AND p.source_version_id = r.source_version_id
+        AND json_extract(c.result_json, '$.source.displayName') = p.sanitized_identity
       JOIN manuscripts m ON m.manuscript_id = r.manuscript_id AND m.book_id = r.book_id AND m.role = 'primary'
       JOIN manuscript_revisions v ON v.revision_id = coalesce(r.resulting_revision_id, r.previous_revision_id)
       WHERE r.book_id = ? ORDER BY r.imported_at DESC, r.reimport_record_id`).all(bookId).flatMap((row) => {

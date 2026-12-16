@@ -164,6 +164,7 @@ describe('which records belong together', () => {
     for (const damage of [
       () => db.prepare('DELETE FROM source_provenance WHERE provenance_id = ?').run(same.provenanceId),
       () => db.prepare("UPDATE source_provenance SET sanitized_identity = 'folder/合成稿.docx' WHERE provenance_id = ?").run(same.provenanceId),
+      () => db.prepare("UPDATE source_provenance SET sanitized_identity = '返稿 C.docx' WHERE provenance_id = ?").run(same.provenanceId),
       () => db.prepare('UPDATE source_provenance SET source_version_id = ? WHERE provenance_id = ?').run(changed.sourceVersionId, same.provenanceId),
       () => db.prepare('UPDATE source_versions SET book_id = ? WHERE source_version_id = ?').run(other.bookId, same.sourceVersionId),
       // The first import has the same Book, source version and name, but it never recorded this return.
