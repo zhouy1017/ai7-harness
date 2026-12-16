@@ -1,12 +1,11 @@
 import { appendFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { parseBuildIdentity } from '../build-identity.mjs';
-import { FINAL_DEV_JOBS, resolveNightlySource } from '../release.mjs';
-import { FINAL_CONFIRM_STEPS, FINAL_WINDOWS, QUEUE_PATH, jobsComplete } from './release-authority.mjs';
+import { finalDevJobs, resolveNightlySource } from '../release.mjs';
+import { QUEUE_PATH, jobsComplete } from './release-authority.mjs';
 
 const repository = 'zhouy1017/ai7-harness';
 const validSha = value => /^[a-f0-9]{40}$/u.test(value ?? '') && !/^0+$/u.test(value);
-const prefix = 'Full Gate over the final dev / Confirm final dev ';
 const git = (...args) => execFileSync('git', ['--no-replace-objects', ...args],
   { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim();
 
@@ -32,9 +31,7 @@ export function finalPassed({ run, jobs }, { control, sha, runId, attempt, confi
       run.head_sha !== control || run.id !== runId || run.run_attempt !== attempt ||
       (confirming ? run.status !== 'in_progress' || run.conclusion !== null :
         run.status !== 'completed' || !['success', 'failure'].includes(run.conclusion))) return false;
-  const [resolve, full] = FINAL_DEV_JOBS;
-  const manifest = [resolve, { ...full, ...FINAL_WINDOWS },
-    { name: prefix + sha, steps: FINAL_CONFIRM_STEPS, publisher: true }];
+  const manifest = finalDevJobs(sha).slice(0, -1);
   return jobsComplete({ run, jobs, manifest, publishing: confirming });
 }
 

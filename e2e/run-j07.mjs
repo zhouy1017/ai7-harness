@@ -3763,4 +3763,4 @@ async function main() {
   }
 }
 
-main().catch((error) => reportJourneyFailure('J-07', j07PackageExportFailureLocation(location, error), error));
+await main().catch((error) => reportJourneyFailure('J-07', j07PackageExportFailureLocation(location, error), error));

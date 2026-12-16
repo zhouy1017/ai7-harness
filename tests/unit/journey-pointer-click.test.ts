@@ -60,6 +60,38 @@ it('reads the press point from the resting page: no scripted scroll after the tw
   expect(events).toEqual(['mousePressed@765.5', 'mouseReleased@765.5']);
 });
 
+it('waits out a disabled control and a render replacing it at identical bounds, then presses once', async () => {
+  const target = scene();
+  const matches = vi.fn(() => true);
+  Object.assign(target.node, { matches });
+  const hit = vi.spyOn(target.document, 'elementFromPoint');
+  const replace = { ...target.node, contains: (other: unknown) => other === replace };
+  const find = vi.spyOn(target.document, 'querySelector');
+  let polls = 0;
+  await pointerClick(target.renderer, async (renderer, expression, name) => {
+    expect(await renderer.evaluate(expression)).toBe(false);
+    expect(await renderer.evaluate(expression)).toBe(false);
+    expect(await renderer.evaluate(expression)).toBe(false);
+    expect(matches).toHaveBeenCalled();
+    matches.mockReturnValue(false);
+    const shifting: Array<typeof target.node> = [target.node, replace];
+    find.mockImplementation(() => shifting[Math.min(polls, 1)]!);
+    hit.mockImplementation(() => shifting[Math.min(polls++, 1)]!);
+    expect(await renderer.evaluate(expression)).toBe(false);
+    find.mockRestore();
+    hit.mockRestore();
+    await target.waitFor(renderer, expression, name);
+  }, 'button', 'find');
+  expect(target.events.map(event => event.type)).toEqual(['mousePressed', 'mouseReleased']);
+});
+
+it('does not press a geometrically stable button while disabled', async () => {
+  const target = scene();
+  Object.assign(target.node, { matches: () => true });
+  await expect(pointerClick(target.renderer, target.waitFor, 'button', 'find')).rejects.toThrow('find-pointer-target');
+  expect(target.events).toEqual([]);
+});
+
 it('never presses a covered target', async () => {
   const target = scene({ covered: true });
   await expect(pointerClick(target.renderer, target.waitFor, 'button', 'attention-item')).rejects.toThrow('attention-item-pointer-target');

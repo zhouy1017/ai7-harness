@@ -557,8 +557,8 @@ describe('the workflow files the control reads', () => {
     expect(files.gate).toContain(`desktop.mjs ${layer} ${window} "$CONTROL_SHA"`);
     // The hosted desktop measures 1008x681; any other planned window would be refused there.
     expect(controller.E2E_WINDOW_BASELINES[window!]).toMatchObject({ name: 'hosted' });
-    // A manual dispatch has no `final` input, so it keeps the whole list as its name.
-    expect(files.full).toContain(`name: ${controller.ADMITTED_JOURNEYS.join(' + ')} (`);
+    expect(files.full).toContain('name: Windows ${{ matrix.journey }} ${{ inputs.ref }}');
+    expect(files.full).toContain('journey: ${{ fromJSON(needs.resolve.outputs.journeys) }}');
   });
 
   it('detects a second status grant even with the original full workflow manifest', () => {
@@ -581,13 +581,17 @@ describe('the workflow files the control reads', () => {
     expect(faults({ gate: replaced(files.gate, '  workflow_run:\n', '  pull_request_target:\n') })).toEqual(['gate-event-blocked-by-github']);
     expect(faults({ gate: replaced(files.gate, '      - E2E PR Wake\n', '      - Another workflow\n') })).toEqual(['gate-event']);
     expect(faults({ gate: replaced(files.gate, '      - name: Build the production-shaped subject\n', '      - name: Build\n') })).toEqual(['gate-manifest']);
-    expect(faults({ full: replaced(files.full, '    name: Resolve exact Full Gate pull request\n', '    name: Resolve\n') })).toEqual(['full-gate-manifest']);
+    expect(faults({ full: replaced(files.full, '    name: Plan Windows Journeys ${{ inputs.ref }}\n', '    name: Resolve\n') })).toEqual(['full-gate-manifest']);
     // The publisher belongs to the file exactly while the manual path writes the required status.
     expect(files.full.includes('    name: Publish E2E Functional Gate result\n')).toBe(!authority.PR_GATE_ACTIVE);
     expect(files.full.includes('statuses: write')).toBe(!authority.PR_GATE_ACTIVE);
     // A trusted job that executes tested source saves no cache again, and the name keeps its dispatch form.
     expect(faults({ full: replaced(files.full, '      - name: Build the production-shaped subject\n', '      - name: Save verified Electron download for this occurrence\n        run: true\n\n      - name: Build the production-shaped subject\n') })).toEqual(['full-gate-manifest']);
-    expect(faults({ full: replaced(files.full, 'J-01 + J-02', 'J-01') })).toEqual(['full-gate-manifest']);
+    for (const [before, after] of [['matrix.journey', 'matrix.other'], ['fail-fast: false', 'fail-fast: true'],
+      ['fromJSON(needs.resolve.outputs.journeys)', 'fromJSON(needs.resolve.outputs.other)'],
+      ['desktop.mjs journey', 'desktop.mjs full'], ['desktop.mjs plan', 'desktop.mjs other']] as const) {
+      expect(faults({ full: replaced(files.full, before, after) })).toEqual(['full-gate-manifest']);
+    }
     expect(faults({ wake: replaced(files.wake, 'name: E2E PR Wake\n', 'name: Wake\n') })).toEqual(['wake-name']);
     expect(faults({ wake: replaced(files.wake, '  pull_request:\n', '  push:\n') })).toEqual(['wake-event']);
     expect(faults({ wake: replaced(files.wake, 'permissions: {}\n', 'permissions: write-all\n') })).toEqual(['wake-permissions']);

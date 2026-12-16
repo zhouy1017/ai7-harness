@@ -72,13 +72,14 @@ export async function pointerClick(renderer, waitFor, selector, name, { rest = f
     const query = JSON.stringify(selector);
     const reposition = scroll ? "node.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});" : '';
     if (scroll) await renderer.evaluate(`document.querySelector(${query})?.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'})`);
-    const measure = (move) => `(() => {const node=document.querySelector(${query});if(!node)return null;${move}const r=node.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+    const actionable = `node && node.isConnected !== false && !node.matches?.(':disabled') && !node.closest?.('[inert],[aria-disabled="true"]')`;
+    const measure = (move) => `(() => {const node=document.querySelector(${query});if(!(${actionable}))return null;${move}const r=node.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
       return r.width>0&&r.height>0&&r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight&&node.contains(document.elementFromPoint(x,y))?{x,y,width:r.width,height:r.height}:null;})()`;
     const pointExpression = measure(reposition);
     // A closed drawer changes the body's padding over several frames (#1490). A hit-test during
     // that transition can be true while its coordinates already belong to the next moving frame.
-    const stableExpression = `new Promise(resolve=>requestAnimationFrame(()=>{const before=${pointExpression};
-      requestAnimationFrame(()=>{const after=${pointExpression};resolve(before!==null&&after!==null&&
+    const stableExpression = `new Promise(resolve=>requestAnimationFrame(()=>{const target=document.querySelector(${query}),before=${pointExpression};
+      requestAnimationFrame(()=>{const after=${pointExpression};resolve(target===document.querySelector(${query})&&before!==null&&after!==null&&
         before.x===after.x&&before.y===after.y&&before.width===after.width&&before.height===after.height);});}))`;
     await waitFor(renderer, stableExpression, `${name}-pointer-target`);
     // The press point is read from the page as it rests, never by scrolling it once more. A control in a sticky bar that is stuck
@@ -95,7 +96,8 @@ export async function pointerClick(renderer, waitFor, selector, name, { rest = f
     if (rest) {
       // As an editor's pointer does, it comes to rest on the control first, following it while the page still moves it; the page
       // keeps a control under a resting pointer in place. Once it has stayed under the pointer for two frames, it is pressed once.
-      const resting = (at) => `new Promise(resolve=>requestAnimationFrame(()=>{const under=()=>document.querySelector(${query})?.contains(document.elementFromPoint(${at.x},${at.y}))===true;
+      const resting = (at) => `new Promise(resolve=>requestAnimationFrame(()=>{const node=document.querySelector(${query});
+        const under=()=>${actionable} && node===document.querySelector(${query}) && node.contains(document.elementFromPoint(${at.x},${at.y}));
         const before=under();requestAnimationFrame(()=>resolve(before&&under()));}))`;
       let rested = false;
       for (let moves = 0; moves < 20 && !rested; moves += 1) {

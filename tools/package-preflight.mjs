@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { unzipSync } from 'fflate';
 import { ADMITTED_JOURNEYS } from '../e2e/controller.mjs';
-import { FINAL_DEV_JOBS, assetNames, releaseCandidate, releaseRecordDigest, selectArtifacts, verifyArchiveEntries,
+import { finalDevJobs, assetNames, releaseCandidate, releaseRecordDigest, selectArtifacts, verifyArchiveEntries,
   verifyGate, verifyIdentity, verifyPublicationRecord } from './release.mjs';
 import { utc } from './ci/attempt-time.mjs';
 import { SAMPLE1_PUBLIC_SAMPLEBOOK } from '../src/shared/public-samplebooks.ts';
@@ -157,7 +157,7 @@ function checkSource(pin, { run, jobs, artifacts }) {
     inputNames.every((name) => digest(pin.inputs[name])), 'source');
 
   // The shared control verifies ordered jobs, steps and times for this attempt.
-  requireCheck(ids.length === FINAL_DEV_JOBS.length && ids.at(-2) === gateJobId && ids.at(-1) === packageJobId &&
+  requireCheck(ids.length === finalDevJobs(candidate.sha).length && ids.at(-2) === gateJobId && ids.at(-1) === packageJobId &&
     ids.every(positive), 'source');
   checkOriginalNames(candidate.version, originals, artifact);
   return ids;

@@ -1083,6 +1083,13 @@ async function main() {
           case 21: throw journeyCheckFailure('J-12', 'upgrade-native-disclosure');
           case 22: throw journeyCheckFailure('J-12', 'upgrade-native-default-focus');
           case 23: throw journeyCheckFailure('J-12', 'upgrade-native-action');
+          case 24: throw journeyCheckFailure('J-12', 'upgrade-native-focus-owner');
+          case 25: throw journeyCheckFailure('J-12', 'upgrade-native-focus-disabled');
+          case 26: throw journeyCheckFailure('J-12', 'upgrade-native-focus-hidden');
+          case 27: throw journeyCheckFailure('J-12', 'upgrade-native-focus-name');
+          case 28: throw journeyCheckFailure('J-12', 'upgrade-native-foreground');
+          case 29: throw journeyCheckFailure('J-12', 'upgrade-native-focus-changed');
+          case 30: throw journeyCheckFailure('J-12', 'upgrade-native-multiple-windows');
           default: throw journeyCheckFailure('J-12', 'upgrade-native-helper');
         }
       });
@@ -3446,7 +3453,7 @@ async function main() {
   }
 }
 
-main().catch((error) => {
+await main().catch((error) => {
   reportJourneyFailure('J-12', location, error);
   if (runnerLifecycleIncomplete) process.stderr.write('', () => process.exit(1));
 });

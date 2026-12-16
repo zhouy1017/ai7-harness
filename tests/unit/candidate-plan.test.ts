@@ -12,6 +12,7 @@ const load = async (file: string) => import(new URL(`../../tools/ci/${file}`, im
 const { planCandidate } = (await load('candidate-plan.mjs')) as { planCandidate: (input: { cwd: string; base: string; commit: string }) => Plan };
 const authority = (await load('release-authority.mjs')) as {
   candidateRecord: (bound: object) => string;
+  journeyManifest: (prefix: string, ref: string) => { name: string; order: string[]; steps: string[]; parallel?: boolean }[];
   hostedGatePassed: (input: Record<string, unknown>) => boolean;
 };
 const { ADMITTED_JOURNEYS } = (await import(new URL('../../e2e/controller.mjs', import.meta.url).href)) as { ADMITTED_JOURNEYS: readonly string[] };
@@ -84,24 +85,28 @@ const HEAD = 'a'.repeat(40);
 const PLAN: Plan = { base: 'b'.repeat(40), commit: 'c'.repeat(40), tree: 'e'.repeat(40), fingerprint: 'f'.repeat(64), mode: 'short', scenes: ['short-edit'], reasons: [] };
 // Written out here, not imported: the identity must be recomputable from the logged record alone.
 const recordOf = (plan: Plan, { pr = 806, head = HEAD, target = 'dev', control = CONTROL } = {}) =>
-  `{"policy":"wave1-candidate-v3","pr":${pr},"head":"${head}","target":"${target}","base":"${plan.base}","commit":"${plan.commit}","tree":"${plan.tree}",` +
-  `"fingerprint":"${plan.fingerprint}","mode":"${plan.mode}","checks":${plan.mode === 'full' ? `"${ADMITTED_JOURNEYS.join(' + ')}"` : JSON.stringify(plan.scenes.map((scene) => `${scene}@1024x720`))},"control":"${control}"}`;
+  `{"policy":"wave1-candidate-v4","pr":${pr},"head":"${head}","target":"${target}","base":"${plan.base}","commit":"${plan.commit}","tree":"${plan.tree}",` +
+  `"fingerprint":"${plan.fingerprint}","mode":"${plan.mode}","checks":${plan.mode === 'full' ? JSON.stringify(ADMITTED_JOURNEYS) : JSON.stringify(plan.scenes.map((scene) => `${scene}@1024x720`))},"control":"${control}"}`;
 const nameOf = (plan: Plan, change = {}) => `Candidate 806 / Test (Windows Server 2025 x64 CI) ${createHash('sha256').update(recordOf(plan, change), 'utf8').digest('hex')}`;
 const PROSE = ['Check out exact source', 'Check out the reviewed control', 'Select exact Node', 'Require the prepared commit, tree and parent', 'Check documentation links', 'Check the complete difference for conflict and whitespace errors'];
 const PRODUCT = ['Activate repository-pinned pnpm', 'Restore the control dependencies', 'Run the fixed counterexamples and affected fast contracts',
   'Check supported host and closed inputs', 'Restore exact declared inputs', 'Check types, scripts and versions', 'Build the production-shaped subject'];
-const TESTS = { 'short-review': 'Run the short review path', 'short-edit': 'Run the short editing path', full: 'Run every admitted Journey' };
+const TESTS = { 'short-review': 'Run the short review path', 'short-edit': 'Run the short editing path' };
 
 /** One candidate's jobs inside the running queue occurrence, with every step its plan leaves out skipped. */
 function occurrence(plan: Plan, name = nameOf(plan)) {
-  const ran = new Set([...PROSE, ...(plan.mode === 'documentation' ? [] : PRODUCT), ...(plan.mode === 'full' ? [TESTS.full] : plan.scenes.map((scene) => TESTS[scene as keyof typeof TESTS]))]);
+  const ran = new Set([...PROSE, ...(plan.mode === 'documentation' ? [] : PRODUCT), ...plan.scenes.map((scene) => TESTS[scene as keyof typeof TESTS])]);
   const own = (id: number, jobName: string, steps: string[]) => ({ id, name: jobName, run_id: 100, run_attempt: 1, head_sha: CONTROL, status: 'completed', conclusion: 'success' as string | null,
     steps: ['Set up job', ...steps, 'Complete job'].map((step) => ({ name: step, status: 'completed', conclusion: ran.has(step) || !Object.values<string>(TESTS).concat(PRODUCT).includes(step) ? 'success' : 'skipped' })) });
   const timed = inAttemptOrder({ id: 100, run_attempt: 1, repository: { full_name: REPO }, head_repository: { full_name: REPO }, head_branch: 'dev', head_sha: CONTROL,
     path: '.github/workflows/e2e-nightly-queue.yml', event: 'schedule', status: 'in_progress', conclusion: null as string | null }, [
     own(1, 'List open slice and integration pull requests', []),
     own(2, 'Candidate 806 / Build the tree that would land on the current target', ['Check out trusted control source', 'Select exact Node', 'Squash the candidate onto its current target tip']),
-    own(3, name, [...PROSE, ...PRODUCT, TESTS['short-review'], TESTS['short-edit'], TESTS.full]),
+    own(3, name, [...PROSE, ...PRODUCT, TESTS['short-review'], TESTS['short-edit']]),
+    ...plan.mode === 'full' ? authority.journeyManifest('Candidate 806 / Journeys / ', plan.commit).map((entry, index) => ({
+      ...own(index + 10, entry.name, []), parallel: !!entry.parallel,
+      steps: entry.order.map(name => ({ name, status: 'completed', conclusion: entry.steps.includes(name) ? 'success' : 'skipped' })),
+    })) : [],
     own(4, 'Candidate 805 / Delete the temporary ref', []),
   ]);
   return { ...timed, repo: REPO, pr: 806, candidate: plan.commit, head: HEAD, target: 'dev', base: plan.base, controlSha: CONTROL, currentRun: '100', currentAttempt: '1',
@@ -122,6 +127,20 @@ describe('what the queue accepts for a candidate it prepared', () => {
       expect(passed(occurrence(plan))).toBe(true);
       expect(passed({ ...occurrence(plan), active: true })).toBe(true);
     }
+  });
+
+  it('requires a different fresh Windows job for each Journey of the prepared tree', () => {
+    const proof = occurrence(plans[2]!);
+    const windows = proof.jobs.filter(job => job.name.includes(' / Journeys / Windows '));
+    expect(windows.map(job => job.name)).toEqual(ADMITTED_JOURNEYS.map(id => 'Candidate 806 / Journeys / Windows ' + id + ' ' + PLAN.commit));
+    for (const job of windows) {
+      expect(passed({ ...proof, jobs: proof.jobs.filter(entry => entry !== job) })).toBe(false);
+      for (const change of [{ name: job.name.replace(PLAN.commit, HEAD) }, { run_attempt: 2 }, { id: 3 },
+        { conclusion: 'failure' }, { steps: job.steps.filter(step => step.name !== 'Run the selected Journey') }]) {
+        expect(passed({ ...proof, jobs: proof.jobs.map(entry => entry === job ? { ...entry, ...change } : entry) })).toBe(false);
+      }
+    }
+    expect(passed(proof)).toBe(true);
   });
 
   it('never lets one plan stand for another', () => {
@@ -178,14 +197,14 @@ describe('what the queue accepts for a candidate it prepared', () => {
 describe('the candidate workflow does what its plan and evidence say', () => {
   const text = (name: string) => readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8').replace(/\r\n/gu, '\n');
   const candidate = text('e2e-candidate.yml');
-  const job = candidate.split('\n  windows:\n')[1]!.split('\n  merge:\n')[0]!;
+  const job = candidate.split('\n  windows:\n')[1]!.split('\n  journeys:\n')[0]!;
   const steps = job.split('\n      - name: ').slice(1).map((step) => ({ name: step.split('\n')[0]!, body: step }));
 
   it('names the test job by the identity and lists exactly the required steps in order', () => {
     expect(job).toContain('    name: Test (Windows Server 2025 x64 CI) ${{ needs.prepare.outputs.identity }}\n');
     // Unquoted, ` #` starts a YAML comment; GitHub then named each call by its matrix entry.
     expect(text('e2e-nightly-queue.yml')).toContain('\n    name: Candidate ${{ matrix.number }}\n');
-    expect(steps.map((step) => step.name)).toEqual([...PROSE, ...PRODUCT, TESTS['short-review'], TESTS['short-edit'], TESTS.full]);
+    expect(steps.map((step) => step.name)).toEqual([...PROSE, ...PRODUCT, TESTS['short-review'], TESTS['short-edit']]);
   });
 
   it('leaves out only what the trusted plan leaves out', () => {
@@ -196,7 +215,9 @@ describe('the candidate workflow does what its plan and evidence say', () => {
       expect(condition(TESTS[scene])).toBe(`\${{ needs.prepare.outputs.mode == 'short' && contains(needs.prepare.outputs.scenes, '${scene}') }}`);
       expect(job).toContain(`node ../control/tools/ci/desktop.mjs ${scene} 1024x720 "$CONTROL_SHA" "$CONTROL_TREE" "$COMMIT" "$TREE"`);
     }
-    expect(condition(TESTS.full)).toBe("${{ needs.prepare.outputs.mode == 'full' }}");
+    expect(candidate).toContain("if: ${{ needs.prepare.outputs.mode == 'full' }}");
+    expect(candidate).toContain('needs: [prepare, windows, journeys]');
+    expect(candidate).toContain("needs.prepare.outputs.mode != 'full' || needs.journeys.result == 'success'");
     expect(job).toContain('node ../control/tools/ci/fast-contracts.mjs candidate "$CONTROL_SHA" "$BASE_SHA" "$COMMIT" "$TREE"');
   });
 
@@ -208,7 +229,8 @@ describe('the candidate workflow does what its plan and evidence say', () => {
     expect(job).toContain('    permissions:\n      contents: read\n    env:');
     expect(candidate).not.toMatch(/actions\/cache|secrets/u);
     expect(job).not.toMatch(/GH_TOKEN|github\.token|continue-on-error/u);
-    expect(job).toContain('node ../control/tools/ci/desktop.mjs full "$CONTROL_SHA" "$COMMIT"');
+    expect(candidate).toContain('uses: ./.github/workflows/e2e-nightly.yml');
+    expect(candidate).toContain('ref: ${{ needs.prepare.outputs.commit }}\n      final: false');
     // Until the contracts have run, nothing of the candidate is executed.
     const before = job.split("- name: Run the fixed counterexamples")[0]!;
     expect(before).toContain('run: node ../control/tools/ci/check-prose.mjs');

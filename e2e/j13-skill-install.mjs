@@ -7,7 +7,7 @@ const action = name => `[data-skill-install-action="${name}"]`;
 /** Continue the skill stage after the local import checks, on the same library but a fresh process. */
 export async function exerciseGitHubInstall({ restart, openSkillLibrary, waitFor, requireJourney, press, member, targetBook }) {
   let window = await restart('j13-skill-install');
-  const click = (selector, name) => pointerClick(window, waitFor, selector, 'github-' + name);
+  const click = (selector, name) => pointerClick(window, waitFor, selector, 'github-' + name, { rest: true });
   const wait = (expression, name) => waitFor(window, expression, 'github-' + name);
   const check = async (expression, name) => requireJourney(await window.evaluate(expression), 'github-' + name);
   const untouched = name => check(`window.ai7.skillLibrary({action:'list'}).then(page=>page.counts.all===1 && page.skills[0]?.origin.kind==='local')`, name);
@@ -25,6 +25,8 @@ export async function exerciseGitHubInstall({ restart, openSkillLibrary, waitFor
     await click('[data-skill-install-field="text"]:enabled', entry + '-address');
     await window.send('Input.insertText', { text: request });
     await check(`document.querySelector('[data-skill-install-field="text"]').value===${JSON.stringify(request)}`, entry + '-request');
+    await wait(`document.querySelector('[data-skill-install-field="text"]:enabled')?.value===${JSON.stringify(request)} &&
+      !!document.querySelector('[data-skill-install-action="find"]:enabled')`, entry + '-ready');
     await click(action('find'), entry + '-find');
     await wait(`document.querySelectorAll('[data-skill-install-choice]').length===2 && document.querySelector('[data-skill-install-question]')`, entry + '-ambiguous');
     await check(`!document.querySelector('[data-skill-install-choice]:checked') && !!document.querySelector('[data-skill-install-choice="notes"]')`, entry + '-unselected');

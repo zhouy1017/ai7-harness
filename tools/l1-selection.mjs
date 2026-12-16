@@ -14,7 +14,7 @@ const serviceControls = ['review-runs', 'deterministic-review', 'task-authorizat
 // runner has to be admitted before it can use this narrow route.
 const journeyScripts = new Map(ADMITTED_JOURNEYS.map(id => ['e2e/run-j' + id.slice(2) + '.mjs', id]));
 export function journeyForRepair(path) {
-  if (path === 'e2e/upgrade-dialog.ps1' || path === 'e2e/upgrade-dialog.mjs') return 'J-12';
+  if (['e2e/upgrade-dialog.ps1', 'e2e/upgrade-focus.ps1', 'e2e/upgrade-dialog.mjs'].includes(path)) return 'J-12';
   if (path === 'e2e/j11-long-preferences.mjs') return 'J-11';
   if (path === 'e2e/j13-skill-install.mjs' || path === 'e2e/j13-skill-use.mjs') return 'J-13';
   return journeyScripts.get(path);
@@ -144,6 +144,9 @@ function select(stage, changes, cwd, fixed) {
         add('changed-test', [path]);
       } else if (path.startsWith('tests/support/') && contracts.has(path)) {
         add('observation-consumers', contracts.get(path));
+      } else if (['tools/release.mjs', 'tools/package-preflight.mjs', 'tests/support/gate-occurrence.ts'].includes(path)) {
+        add('release-evidence', [unit('wave-verification'), unit('release-workflow'), unit('package-preflight')]);
+        if (stage !== 'edit') add('gate-consumers', [unit('orca-release'), unit('nightly-queue'), unit('pr-gate-control'), unit('candidate-plan')]);
       } else if (path === 'tools/ci/fast-contracts.mjs') {
         add('fast-contracts', [unit('fast-contracts')]);
       } else if (/^(?:tools\/ci\/(?:README\.md|(?:change-scope|pr-gate|queue|release-authority|candidate-plan|check-prose|desktop|final|guest|pr-evidence|reviewed)\.mjs)|\.github\/workflows\/e2e(?:-candidate|-nightly(?:-queue)?|-wake)?\.yml)$/.test(path)) {
@@ -151,7 +154,12 @@ function select(stage, changes, cwd, fixed) {
         if (stage !== 'edit') add('verified-consumers', [unit('candidate-plan'), unit('change-scope'), service('wave-verification')]);
       } else if (/^src\/renderer\/(?:finding-feedback|manuscript-source|styles|fonts)\.css$/.test(path)) {
         add('desktop-layout', [unit('short-scenes'), unit('short-selection')]);
+      } else if (path === 'e2e/dispatch-chooser.mjs' || path === 'e2e/controller.mjs') {
+        add('desktop-controls', [unit('journey-pointer-click'), unit('journey-check-markers'),
+          unit('journey-locations'), unit('journey-renderer-diagnostics'), unit('wave-verification'), unit('short-scenes')]);
       } else if (journeyForRepair(path)) {
+        if (journeyForRepair(path) === 'J-13') add('skill-install', [unit('skill-github-journey')]);
+        if (journeyForRepair(path) === 'J-12') add('upgrade-focus', [unit('upgrade-focus')]);
         const script = 'run-j' + journeyForRepair(path).slice(2) + '.mjs';
         // Source-inspecting tests name the script literally. Read these once per diff.
         journeyReaders ??= units.map(file => [file, readFileSync(join(cwd, file), 'utf8')])

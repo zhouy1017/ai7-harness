@@ -92,6 +92,19 @@ export function acceptsShort(layer, size, result) {
     && lines.at(-1) === `SHORT_DONE/${layer}/${size}/${E2E_WINDOW_BASELINES[size].viewport}/pass/complete`;
 }
 
+// A failure is never completion evidence. Only the known reason and position
+// can leave the child, even if the other trace lines are malformed.
+export function shortFailure(layer, size, lines) {
+  if (!admitted(layer, size)) return null;
+  const results = lines.filter(line => typeof line === 'string' && line.startsWith('SHORT_DONE/'));
+  const prefix = 'SHORT_DONE/' + layer + '/' + size + '/';
+  if (results.length !== 1 || !results[0].startsWith(prefix)) return null;
+  const failure = /^(?:unknown|[0-9]{1,5}x[0-9]{1,5})\/fail\/([a-z-]+?)(?:-d(\d\d))?$/u.exec(results[0].slice(prefix.length));
+  if (!failure || (failure[1] !== 'unexpected' && !reasons.has(failure[1]))) return null;
+  if (failure[2] && !Object.values(points).includes(Number(failure[2])) && Number(failure[2]) < 95) return null;
+  return failure[1] + (failure[2] ? '-d' + failure[2] : '');
+}
+
 export async function runShort(layer, size, perform, write = console.log) {
   if (!admitted(layer, size)) {
     write('SHORT_DONE/invalid/unknown/unknown/fail/arguments');

@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -8,8 +8,33 @@ const load = (path: string) => import(new URL('../../' + path, import.meta.url).
 const { checkProse } = await load('tools/ci/check-prose.mjs');
 const { guestPlan, verifyGuest } = await load('tools/ci/guest.mjs');
 const { runShort } = await load('e2e/short-controller.mjs');
-const { E2E_WINDOW_BASELINES } = await load('e2e/controller.mjs');
+const { ADMITTED_JOURNEYS, E2E_WINDOW_BASELINES } = await load('e2e/controller.mjs');
 const { finalSource } = await load('tools/ci/final.mjs');
+
+it('emits only admitted IDs to the Windows matrix and leaves no output on an invalid request', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ai7-matrix-'));
+  const file = join(dir, 'out');
+  const plan = (patch: Record<string, string>) => {
+    writeFileSync(file, '');
+    const result = spawnSync(process.execPath, ['tools/ci/desktop.mjs', 'plan'], {
+      env: { GITHUB_OUTPUT: file, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/dev',
+        GITHUB_WORKFLOW_SHA: 'a'.repeat(40), SELECTED_REF: 'a'.repeat(40), ...patch },
+      windowsHide: true, encoding: 'utf8',
+    });
+    return { status: result.status, written: readFileSync(file, 'utf8'), error: result.stderr.trim() };
+  };
+  try {
+    const planned = (ids: string[]) => ({ status: 0, written: 'journeys=' + JSON.stringify(ids) + '\n', error: '' });
+    expect(plan({ FINAL: 'true', SELECTED_REF: 'b'.repeat(40) })).toEqual(planned(ADMITTED_JOURNEYS));
+    expect(plan({ SINGLE_JOURNEY: 'J-12' })).toEqual(planned(['J-12']));
+    for (const change of [{ FINAL: 'true' }, { PR_NUMBER: '17' }, { SINGLE_JOURNEY: 'J-12\nother=unknown' }]) {
+      expect(plan({ SINGLE_JOURNEY: 'J-12', ...change })).toEqual({ status: 1, written: '', error: 'DESKTOP/invalid-plan' });
+    }
+    expect(plan({})).toEqual(planned(ADMITTED_JOURNEYS));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 it('reads committed input through the trusted documentation, guest and final source consumers', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'ai7-wave-'));
@@ -80,18 +105,18 @@ it('keeps the failed full-run stage across the real child pipe without printing 
   try {
     git('init', '-q');
     const cli = 'tools/ci/desktop.mjs';
-    for (const source of [cli, ...['controller', 'dispatch-chooser', 'readiness-trace', 'short-navigation', 'short-input', 'short-controller']
+    for (const source of [cli, 'e2e/run.mjs', ...['controller', 'dispatch-chooser', 'readiness-trace', 'short-navigation', 'short-input', 'short-controller']
       .map(name => 'e2e/' + name + '.mjs')]) {
       mkdirSync(dirname(join(cwd, source)), { recursive: true });
       copyFileSync(new URL('../../' + source, import.meta.url), join(cwd, source));
     }
     writeFileSync(join(cwd, 'e2e/run-j01.mjs'), "// Synthetic check\nconst code = 'fixed-check';\n");
-    const run = (program: string) => {
-      writeFileSync(join(cwd, 'e2e/run-all.mjs'), program);
+    const run = (program: string, single = false) => {
+      writeFileSync(join(cwd, single ? 'e2e/run-j01.mjs' : 'e2e/run-all.mjs'), program);
       git('add', '-A');
       git('commit', '-qm', 'synthetic');
       const sha = git('rev-parse', 'HEAD');
-      const result = spawnSync(process.execPath, [cli, 'full', sha, sha], { cwd, encoding: 'utf8', windowsHide: true });
+      const result = spawnSync(process.execPath, [cli, ...(single ? ['journey', 'J-01'] : ['full']), sha, sha], { cwd, encoding: 'utf8', windowsHide: true });
       return { exit: result.status, out: result.stdout.trim(), err: result.stderr.trim().split(/\r?\n/u) };
     };
     const failure = `console.log('LOCAL_COMPLETION/J-01/start');
@@ -111,6 +136,18 @@ it('keeps the failed full-run stage across the real child pipe without printing 
       }
       console.log('LOCAL_COMPLETION/all/pass');`;
     expect(run(pass)).toEqual({ exit: 0, out: 'DESKTOP/complete', err: [''] });
+    // Use the real launcher, a synthetic Journey and both pipes. A zero exit
+    // before the awaited end marker must never qualify.
+    const interrupted = run('process.exit(0);', true);
+    expect(interrupted.exit).toBe(1);
+    const error = run(`console.log('private'); console.error('private');
+      console.error('J-01/review'); console.error('J-01/review/site/runner-2'); process.exitCode = 1;`, true);
+    expect(error.exit).toBe(1);
+    expect(error.err).toEqual(['DESKTOP/failed-at/J-01/review', 'DESKTOP/site/J-01/runner-2']);
+    expect(error.out).not.toContain('private');
+    const recovered = run("await Promise.resolve(); console.log('private');", true);
+    expect(recovered.exit).toBe(0);
+    expect(recovered.out).toMatch(/^DESKTOP\/start\/J-01\r?\nDESKTOP\/pass\/J-01\/\d+s\r?\nDESKTOP\/complete$/u);
   } finally { rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }); }
 }, 30_000);
 

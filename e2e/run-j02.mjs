@@ -2331,4 +2331,4 @@ async function main() {
   }
 }
 
-main().catch((error) => reportJourneyFailure('J-02', diagnosticLocation, error));
+await main().catch((error) => reportJourneyFailure('J-02', diagnosticLocation, error));

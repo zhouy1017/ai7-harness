@@ -10,6 +10,11 @@ on:
         description: Full 40-character commit SHA to run the admitted Journey set against
         required: true
         type: string
+      journey:
+        description: Optional single Journey ID for a read-only diagnostic of the current dev commit
+        required: false
+        default: ''
+        type: string
       control:
         description: Retired sibling control input. Leave empty on dev
         required: false
@@ -28,7 +33,7 @@ on:
   workflow_call:
     inputs:
       final:
-        description: Verify the queue's final source and same-attempt Windows job
+        description: Verify the queue's final source and same-attempt Windows jobs
         required: true
         type: boolean
       ref:
@@ -47,19 +52,20 @@ on:
 # The test job can read contents. The resolver and final confirmation read metadata.
 
 concurrency:
-  group: e2e-nightly-${{ inputs.ref || github.ref }}
+  group: e2e-nightly-${{ inputs.ref || github.ref }}-${{ inputs.journey || 'all' }}
   cancel-in-progress: false
 
 jobs:
   resolve:
-    name: Resolve exact Full Gate pull request
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.pr != '' }}
+    name: Plan Windows Journeys ${{ inputs.ref }}
+    outputs:
+      journeys: ${{ steps.plan.outputs.journeys }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       pull-requests: read
     steps:
-      # Only the current dev control can resolve the exact PR. This job never runs candidate code.
+      # This job reads the reviewed list. It never runs candidate code.
       - name: Check out dispatched control source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -72,6 +78,7 @@ jobs:
           node-version: 24.18.1
           check-latest: false
       - name: Bind the current same-repository head and base
+        if: ${{ inputs.pr != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           REVIEW_CONTROL: ${{ inputs.control }}
@@ -83,27 +90,33 @@ jobs:
           --pr "$PR_NUMBER" --repo "$GITHUB_REPOSITORY"
           --head "$HEAD_SHA" --expected-dev-tip "$BASE_SHA"
 
+      - name: Plan the Windows matrix
+        id: plan
+        env:
+          SELECTED_REF: ${{ inputs.ref }}
+          SINGLE_JOURNEY: ${{ inputs.journey }}
+          PR_NUMBER: ${{ inputs.pr }}
+          BASE_SHA: ${{ inputs.base }}
+          REVIEW_CONTROL: ${{ inputs.control }}
+          FINAL: ${{ inputs.final }}
+        run: node tools/ci/desktop.mjs plan
+
   full:
     needs: resolve
     defaults:
       run:
         working-directory: subject
-    if: ${{ always() && !cancelled() && (inputs.pr == '' || needs.resolve.result == 'success') }}
-    name: J-01 + J-02 + J-08 + J-12 + J-15 + J-03 + J-04 + J-05 + J-06 + J-07 + J-09 + J-10 + J-11 + J-16 + J-13 (${{ matrix.label }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    name: Windows ${{ matrix.journey }} ${{ inputs.ref }}
+    runs-on: windows-2025
+    timeout-minutes: 35
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - label: Windows Server 2025 x64 CI
-            runner: windows-2025
-            architecture: x64
-            windows_server_marker: '1'
+        journey: ${{ fromJSON(needs.resolve.outputs.journeys) }}
     env:
-      AI7_CI_WINDOWS_SERVER_2025: ${{ matrix.windows_server_marker }}
+      AI7_CI_WINDOWS_SERVER_2025: '1'
       NPM_CONFIG_PREFIX: ''
     steps:
       - name: Check out exact source
@@ -126,7 +139,7 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24.18.1
-          architecture: ${{ matrix.architecture }}
+          architecture: x64
           package-manager-cache: false
           check-latest: false
 
@@ -147,13 +160,13 @@ jobs:
           pnpm --version
 
       - name: Restore the control dependencies
-        if: ${{ inputs.pr != '' }}
+        if: ${{ inputs.pr != '' && matrix.journey == 'J-01' }}
         working-directory: control
         shell: bash
         run: git fetch --quiet --no-tags --no-write-fetch-head --no-recurse-submodules --no-auto-maintenance origin 2f2d909c916f842afd5ba13f9a72ef9db8e1263a && pnpm run bootstrap
 
       - name: Run the fixed counterexamples and affected fast contracts
-        if: ${{ inputs.pr != '' }}
+        if: ${{ inputs.pr != '' && matrix.journey == 'J-01' }}
         shell: bash
         env:
           CONTROL_SHA: ${{ github.workflow_sha }}
@@ -179,14 +192,14 @@ jobs:
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: subject/.cache/bootstrap/electron
-          key: ai7-electron-v1-${{ runner.os }}-${{ matrix.architecture }}-${{ hashFiles('subject/config/dependency-artifacts.json') }}
+          key: ai7-electron-v1-${{ runner.os }}-x64-${{ hashFiles('subject/config/dependency-artifacts.json') }}
 
       - name: Restore exact declared inputs
         shell: bash
         run: env -u GITHUB_ENV -u GITHUB_PATH pnpm run bootstrap
 
       - name: Check types, scripts and versions
-        if: ${{ inputs.pr != '' }}
+        if: ${{ inputs.pr != '' && matrix.journey == 'J-01' }}
         shell: bash
         run: env -u GITHUB_ENV -u GITHUB_PATH pnpm run check > /dev/null 2>&1
 
@@ -195,7 +208,7 @@ jobs:
         run: env -u GITHUB_ENV -u GITHUB_PATH pnpm run build
 
       - name: Run the one short desktop smoke
-        if: ${{ inputs.pr != '' }}
+        if: ${{ inputs.pr != '' && matrix.journey == 'J-01' }}
         shell: bash
         env:
           CONTROL_SHA: ${{ github.workflow_sha }}
@@ -205,12 +218,13 @@ jobs:
           "$CONTROL_SHA" "$(git -C ../control rev-parse 'HEAD^{tree}')"
           "$HEAD_SHA" "$(git rev-parse 'HEAD^{tree}')"
 
-      - name: Run every admitted Journey
+      - name: Run the selected Journey
         shell: bash
         env:
           CONTROL_SHA: ${{ github.workflow_sha }}
           SELECTED_REF: ${{ inputs.ref }}
-        run: node ../control/tools/ci/desktop.mjs full "$CONTROL_SHA" "$SELECTED_REF"
+          JOURNEY: ${{ matrix.journey }}
+        run: env -u GITHUB_ENV -u GITHUB_PATH node ../control/tools/ci/desktop.mjs journey "$JOURNEY" "$CONTROL_SHA" "$SELECTED_REF"
 
   confirm:
     name: Confirm final dev ${{ inputs.ref }}

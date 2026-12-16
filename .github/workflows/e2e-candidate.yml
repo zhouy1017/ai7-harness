@@ -3,7 +3,7 @@ name: E2E Nightly Candidate
 # ADR 0081 and ADR 0111: one candidate of the nightly merge queue. Trusted control builds the tree that
 # would land, decides from its complete difference what it must pass, and merges it if that passed, the
 # target has not moved and final dev is not frozen. Called once per open pull request by
-# `e2e-nightly-queue.yml`, serially, with one Windows Server 2025 test job (ADR 0097).
+# `e2e-nightly-queue.yml`, serially. High-risk trees fan out on Windows Server 2025 (ADR 0097).
 #
 # `tools/ci/candidate-plan.mjs` owns the plan and `candidateManifest` in `tools/ci/release-authority.mjs`
 # the steps each plan must have completed or left out. A change to either is a change here.
@@ -208,19 +208,22 @@ jobs:
           TREE: ${{ needs.prepare.outputs.tree }}
         run: node ../control/tools/ci/desktop.mjs short-edit 1024x720 "$CONTROL_SHA" "$CONTROL_TREE" "$COMMIT" "$TREE"
 
-      # A high-risk, unmapped or unclear candidate runs the whole admitted set.
-      - name: Run every admitted Journey
-        if: ${{ needs.prepare.outputs.mode == 'full' }}
-        shell: bash
-        working-directory: subject
-        env:
-          CONTROL_SHA: ${{ github.workflow_sha }}
-          COMMIT: ${{ needs.prepare.outputs.commit }}
-        run: node ../control/tools/ci/desktop.mjs full "$CONTROL_SHA" "$COMMIT"
+  journeys:
+    name: Journeys
+    needs: [prepare, windows]
+    if: ${{ needs.prepare.outputs.mode == 'full' }}
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/e2e-nightly.yml
+    with:
+      ref: ${{ needs.prepare.outputs.commit }}
+      final: false
 
   merge:
     name: Merge if the Windows job passed
-    needs: [prepare, windows]
+    needs: [prepare, windows, journeys]
     # Runs whenever the candidate was prepared, whatever the Windows job did: a failed job is
     # reported from here, and only the merge step itself requires it to have passed.
     if: ${{ always() && needs.prepare.result == 'success' }}
@@ -252,7 +255,7 @@ jobs:
           package-manager-cache: false
 
       - name: Report what Windows found
-        if: ${{ needs.windows.result != 'success' }}
+        if: ${{ needs.windows.result != 'success' || (needs.prepare.outputs.mode == 'full' && needs.journeys.result != 'success') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
@@ -262,7 +265,7 @@ jobs:
 
       # The command derives the plan again, reads this run's own jobs and judges the freeze before it merges.
       - name: Squash-merge the candidate
-        if: ${{ inputs.merge && needs.windows.result == 'success' }}
+        if: ${{ inputs.merge && needs.windows.result == 'success' && (needs.prepare.outputs.mode != 'full' || needs.journeys.result == 'success') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
@@ -275,7 +278,7 @@ jobs:
           --control-sha "${{ github.workflow_sha }}"
 
       - name: Leave an Owner-reserved candidate open
-        if: ${{ !inputs.merge && needs.windows.result == 'success' }}
+        if: ${{ !inputs.merge && needs.windows.result == 'success' && (needs.prepare.outputs.mode != 'full' || needs.journeys.result == 'success') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
@@ -285,7 +288,7 @@ jobs:
 
   cleanup:
     name: Delete the temporary ref
-    needs: [prepare, windows, merge]
+    needs: [prepare, windows, journeys, merge]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10

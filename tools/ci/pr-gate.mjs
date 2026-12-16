@@ -1,5 +1,5 @@
 import {
-  BUILD_STEP, CONTRACT_TOOL, FINAL_CONFIRM_STEPS, DOCUMENTATION_STEPS, FULL_GATE_MANIFEST, FULL_GATE_PATH, HOSTED_WINDOW, PR_GATE_ACTIVE, PR_GATE_JOB, PR_GATE_PATH,
+  BUILD_STEP, CONTRACT_TOOL, FINAL_CONFIRM_STEPS, DOCUMENTATION_STEPS, journeyManifest, FULL_GATE_PATH, HOSTED_WINDOW, PR_GATE_ACTIVE, PR_GATE_JOB, PR_GATE_PATH,
   PR_PUBLISH_JOB, PR_ROUTE_JOB, SCENE_TOOL, TEST_STEPS,
   GATE_PUBLISH_JOB, FULL_GATE_RESOLVE_JOB, REQUIRED_STATUS, TRIAL_STATUS, automaticPrGatePassed, manualFullGatePassed,
   prGateIdentity, prGateManifest, prGateRecord, prGateRunTitle, queueTarget,
@@ -409,10 +409,21 @@ export function workflowFaults({ wake, gate, full, queue }) {
     if (manifestDrift(outline, prGateManifest({ identity: '${{ needs.route.outputs.identity }}', scope: 'product' }))) faults.push('gate-manifest');
   }
   if (full === null) faults.push('full-gate-absent');
-  else if (manifestDrift(workflowOutline(full.replace('${{ matrix.label }}', 'Windows Server 2025 x64 CI')),
-    [...FULL_GATE_MANIFEST.slice(0, 2), { name: 'Confirm final dev ${{ inputs.ref }}', steps: FINAL_CONFIRM_STEPS },
-      ...FULL_GATE_MANIFEST.slice(2)].filter((job) => !(PR_GATE_ACTIVE && job.publisher)).map(({ name, steps }) => ({ name, steps })))) {
-    faults.push('full-gate-manifest');
+  else {
+    const ref = '${{ inputs.ref }}';
+    const fullJobs = journeyManifest('', ref, true, ['${{ matrix.journey }}']).map(job => ({ name: job.name, steps: job.order }));
+    fullJobs.push({ name: 'Confirm final dev ' + ref, steps: FINAL_CONFIRM_STEPS });
+    const expected = [
+      '      journeys: ${{ steps.plan.outputs.journeys }}',
+      '        run: node tools/ci/desktop.mjs plan',
+      '      fail-fast: false',
+      '        journey: ${{ fromJSON(needs.resolve.outputs.journeys) }}',
+      '          JOURNEY: ${{ matrix.journey }}',
+      '        run: env -u GITHUB_ENV -u GITHUB_PATH node ../control/tools/ci/desktop.mjs journey "$JOURNEY" "$CONTROL_SHA" "$SELECTED_REF"',
+    ];
+    const lines = meaningfulLines(full);
+    if (manifestDrift(workflowOutline(full), fullJobs) || expected.some(value => lines.filter(line => line === value).length !== 1) ||
+        lines.some(line => /^ +(?:continue-on-error|exclude|include):/u.test(line))) faults.push('full-gate-manifest');
   }
   if (PR_GATE_ACTIVE) {
     if (full != null && !finalPermissionsMatch(full, {

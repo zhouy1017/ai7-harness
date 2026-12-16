@@ -7,6 +7,7 @@ param(
   [switch]$PressDefault
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'upgrade-focus.ps1')
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type @'
@@ -35,6 +36,30 @@ public static class UpgradeDialogMouse {
     },IntPtr.Zero);
     return clicked;
   }
+  [StructLayout(LayoutKind.Sequential)] struct GUIThreadInfo {
+    public uint size, flags;
+    public IntPtr active, focus, capture, menuOwner, moveSize, caret;
+    public int left, top, right, bottom;
+  }
+  [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GUIThreadInfo info);
+  [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr child);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint process);
+  public static IntPtr FocusedChild(IntPtr dialog, uint product) {
+    var info = new GUIThreadInfo { size = (uint)Marshal.SizeOf(typeof(GUIThreadInfo)) };
+    uint process;
+    if (dialog == IntPtr.Zero || dialog != GetForegroundWindow() || !GetGUIThreadInfo(0, ref info) ||
+        info.active != dialog || !IsChild(dialog, info.focus) ||
+        GetWindowThreadProcessId(info.focus, out process) == 0 || process != product) return IntPtr.Zero;
+    return info.focus;
+  }
+  // No focus transfer to a particular button. Enter must exercise the product's own default.
+  public static bool PressFocused(IntPtr dialog, uint product, IntPtr button) {
+    if (button == IntPtr.Zero || !IsWindowEnabled(button) || !IsWindowVisible(button) ||
+        FocusedChild(dialog, product) != button) return false;
+    keybd_event(13,0,0,UIntPtr.Zero);
+    keybd_event(13,0,2,UIntPtr.Zero);
+    return true;
+  }
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
@@ -51,10 +76,17 @@ $buttonName = [System.Windows.Automation.PropertyCondition]::new($nameProperty, 
 $deadline = [DateTime]::UtcNow.AddSeconds(50)
 $sawDialog = $false
 $sawDisclosure = $false
+$focusIssue = 22
+$stable = @{}
+$rootArgument = '(?:^|\s)--data-root\s+"?' + [regex]::Escape($DataRoot) + '"?(?:\s|$)'
 while ([DateTime]::UtcNow -lt $deadline) {
-  foreach ($window in $desktop.FindAll($children, $windowName)) {
-    $owner = Get-CimInstance Win32_Process -Filter ("ProcessId = " + $window.Current.ProcessId)
-    if (!$owner -or $owner.ExecutablePath -ne $Executable -or !$owner.CommandLine.Contains($DataRoot)) { continue }
+  $observed = $false
+  $matching = @(foreach ($candidate in $desktop.FindAll($children, $windowName)) {
+    $owner = Get-CimInstance Win32_Process -Filter ("ProcessId = " + $candidate.Current.ProcessId)
+    if ($owner -and $owner.ExecutablePath -eq $Executable -and $owner.CommandLine -match $rootArgument) { $candidate }
+  })
+  if ($matching.Count -gt 1) { exit 30 }
+  foreach ($window in $matching) {
     $sawDialog = $true
     if ($Disclosure) {
       $text = $window.FindAll($descendants, [System.Windows.Automation.Condition]::TrueCondition)
@@ -71,19 +103,32 @@ while ([DateTime]::UtcNow -lt $deadline) {
     }
     $sawDisclosure = $true
     $hwnd = [IntPtr]$window.Current.NativeWindowHandle
-    [void][UpgradeDialogMouse]::SetForegroundWindow($hwnd)
     if ($PressDefault) {
-      if ([UpgradeDialogMouse]::GetForegroundWindow() -ne $hwnd) { continue }
-      $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
-      if (!$focused -or $focused.Current.ProcessId -ne $window.Current.ProcessId -or !$focused.Current.IsEnabled -or
-          $focused.Current.IsOffscreen -or ([string]$focused.Current.Name).Replace('&','').Trim() -ne $Button -or
-          [UpgradeDialogMouse]::GetForegroundWindow() -ne $hwnd) {
+      $observed = $true
+      if ($hwnd -eq [IntPtr]::Zero -or [UpgradeDialogMouse]::GetForegroundWindow() -ne $hwnd) {
+        $stable.Clear()
+        $focusIssue = 28
+        if ($hwnd -ne [IntPtr]::Zero) { [void][UpgradeDialogMouse]::SetForegroundWindow($hwnd) }
         continue
       }
-      [UpgradeDialogMouse]::keybd_event(13,0,0,[UIntPtr]::Zero)
-      [UpgradeDialogMouse]::keybd_event(13,0,2,[UIntPtr]::Zero)
-      exit 0
+      $product = $window.Current.ProcessId
+      $native = [UpgradeDialogMouse]::FocusedChild($hwnd, $product)
+      try {
+        $focused = $null
+        if ($native -ne [IntPtr]::Zero) {
+          $focused = [System.Windows.Automation.AutomationElement]::FromHandle($native).Current
+        }
+        $focusIssue = Get-UpgradeFocusIssue $stable $hwnd $product $Button $native.ToInt32() $focused
+      } catch [System.Windows.Automation.ElementNotAvailableException] {
+        $stable.Clear()
+        $focusIssue = 29
+      }
+      if ($focusIssue -ne 0) { continue }
+      if ([UpgradeDialogMouse]::PressFocused($hwnd, $product, $native)) { exit 0 }
+      $focusIssue = 29
+      continue
     }
+    [void][UpgradeDialogMouse]::SetForegroundWindow($hwnd)
     if ([UpgradeDialogMouse]::ClickNamedButton($hwnd,$Button)) { exit 0 }
     foreach ($control in $window.FindAll($descendants, $buttonName)) {
       if (!$control.Current.IsEnabled -or $control.Current.IsOffscreen) { continue }
@@ -108,10 +153,11 @@ while ([DateTime]::UtcNow -lt $deadline) {
       }
     }
   }
+  if (!$observed) { $stable.Clear() }
   Start-Sleep -Milliseconds 150
 }
 # No window text, paths or process details cross the boundary.
 if (!$sawDialog) { exit 20 }
 if (!$sawDisclosure) { exit 21 }
-if ($PressDefault) { exit 22 }
+if ($PressDefault) { exit $focusIssue }
 exit 23

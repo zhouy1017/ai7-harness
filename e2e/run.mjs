@@ -17,7 +17,9 @@ if (args.length !== 2 || args[0] !== '--journey' || !isAdmittedJourney(args[1]))
   const windowLine = e2eWindowLine(args[1], process.env.AI7_E2E_WINDOW);
   if (windowLine !== null) console.log(windowLine);
   try {
+    console.log('JOURNEY_RUN/' + args[1] + '/start');
     await import(journeyModuleUrl(args[1]));
+    if (!process.exitCode) console.log('JOURNEY_RUN/' + args[1] + '/complete');
   } catch {
     reportJourneyFailure(args[1], 'controller');
   }
