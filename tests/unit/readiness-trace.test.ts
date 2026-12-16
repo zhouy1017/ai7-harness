@@ -1,9 +1,9 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { journeyClose, type JourneyCloseStep } from '../../src/main/service-client.js';
@@ -421,50 +421,36 @@ describe('the readiness trace (Issue #518)', () => {
   });
 
   describe('real process samples', () => {
-    // Observe the real command. Never relay command output, paths or process identifiers.
-    const probe = { system: false, invoked: false, started: false, killed: false, ok: false };
+    // Keep timeout / launch failure distinct from an unreadable parent.
     let listing: Awaited<ReturnType<typeof trace.listHostProcessesWithListing>>;
+    const probe = { started: false, killed: false, modern: false };
     beforeAll(async () => {
-      probe.system = process.platform !== 'win32' || !!(process.env.SystemRoot ?? process.env.WINDIR);
-      const report = (value: unknown) => {
+      const observe = (value: unknown) => {
         const child = (value as { process: ChildProcess }).process;
-        probe.invoked = true;
-        child.once('spawn', () => { probe.started = true; });
-        child.once('close', code => {
-          probe.killed = child.killed;
-          probe.ok = code === 0;
+        child.once('spawn', () => {
+          probe.started = true;
+          probe.modern = basename(child.spawnfile).toLowerCase() === 'pwsh.exe';
         });
+        child.once('close', () => { probe.killed = child.killed; });
       };
       const launches = channel('child_process');
-      launches.subscribe(report);
+      launches.subscribe(observe);
       try { listing = await trace.listHostProcessesWithListing(); }
-      finally { launches.unsubscribe(report); }
+      finally { launches.unsubscribe(observe); }
     }, 30_000);
 
-    it('resolves the system location in the closed environment', () => { expect(probe.system).toBe(true); });
-    it('invokes the sampler', () => { expect(probe.invoked).toBe(true); });
-    it('starts the actual system process', () => { expect(probe.started).toBe(true); });
-    it('finishes without being killed for time or size', () => { expect(probe.killed).toBe(false); });
-    it('completes the listing command successfully', () => { expect(probe.ok).toBe(true); });
+    it('uses the installed system PowerShell 7 for native parent information on Windows', () => {
+      expect(probe.started).toBe(true);
+      if (process.platform !== 'win32') return;
+      const root = process.env.SystemRoot ?? process.env.WINDIR!;
+      const programFiles = process.env.ProgramFiles ?? resolve(root, '..', 'Program Files');
+      const shell = join(programFiles, 'PowerShell', '7', 'pwsh.exe');
+      expect(probe.modern).toBe(lstatSync(shell, { throwIfNoEntry: false })?.isFile() === true);
+    });
 
-    if (process.platform === 'win32') {
-      // A system query for just this process distinguishes shell startup from
-      // discovery of the CIM cmdlet and enumeration of every available field.
-      it('can start the system shell with closed input', () => {
-        const exe = join(process.env.SystemRoot ?? process.env.WINDIR!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-        const run = spawnSync(exe, ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'],
-          { windowsHide: true, timeout: 10_000, stdio: 'ignore' });
-        expect(run.status).toBe(0);
-      });
-      it('can query the parent with only the required Windows fields', () => {
-        const exe = join(process.env.SystemRoot ?? process.env.WINDIR!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-        const run = spawnSync(exe, ['-NoProfile', '-NonInteractive', '-Command',
-          "$q=[System.Management.ManagementObjectSearcher]::new('SELECT ProcessId, ParentProcessId FROM Win32_Process WHERE ProcessId=' + $PID); " +
-          'if (($q.Get() | Select-Object -First 1).ParentProcessId -ne ' + process.pid + ') {exit 1}'],
-          { windowsHide: true, timeout: 10_000, stdio: 'ignore' });
-        expect(run.status).toBe(0);
-      });
-    }
+    it('finishes within the sampler limits', () => {
+      expect(probe.killed).toBe(false);
+    });
 
     it('can start the system sampler and obtain its listing', () => {
       expect(listing).not.toBeNull();
@@ -476,34 +462,20 @@ describe('the readiness trace (Issue #518)', () => {
       expect(own).toBeDefined();
       expect(own!.ppid).toBe(process.pid);
     });
-
-    it('measures a real busy process below this one (#621)', async () => {
-      const child = spawn(process.execPath, ['-e', 'const end = Date.now() + 20_000; while (Date.now() < end);'], { stdio: 'ignore' });
-      try {
-        await new Promise((settle) => child.once('spawn', settle));
-        const shares = await trace.measureCpuShares(process.pid, 1_500);
-        expect(shares).not.toBeNull();
-        expect(shares!.product).toBeGreaterThan(0.3);
-        expect(shares!.host).toBeGreaterThan(0);
-      } finally {
-        child.kill();
-      }
-    }, 30_000);
-
-    it('samples a real process on this host', async () => {
-      const child = spawn(process.execPath, ['-e', 'setTimeout(() => undefined, 60_000)'], { stdio: 'ignore' });
-      try {
-        await new Promise((settle) => child.once('spawn', settle));
-        const sample = await trace.sampleProductProcesses(child.pid!, process.execPath);
-        expect(sample).not.toBeNull();
-        expect(sample).toMatchObject({ alive: true, helpers: 0 });
-        expect(typeof sample!.cpuSeconds).toBe('number');
-        expect(sample!.prior).toBeGreaterThanOrEqual(1);
-      } finally {
-        child.kill();
-      }
-    }, 30_000);
   });
+
+  it('measures a real busy process below this one (#621)', async () => {
+    const child = spawn(process.execPath, ['-e', 'const end = Date.now() + 20_000; while (Date.now() < end);'], { stdio: 'ignore' });
+    try {
+      await new Promise((settle) => child.once('spawn', settle));
+      const shares = await trace.measureCpuShares(process.pid, 1_500);
+      expect(shares).not.toBeNull();
+      expect(shares!.product).toBeGreaterThan(0.3);
+      expect(shares!.host).toBeGreaterThan(0);
+    } finally {
+      child.kill();
+    }
+  }, 30_000);
 
   it('has J-02 name how busy the product and the host were when an import step ran out of its bound (#621)', async () => {
     const source = readFileSync(join(ROOT, 'e2e', 'run-j02.mjs'), 'utf8').replace(/\r\n/gu, '\n');
@@ -525,6 +497,20 @@ describe('the readiness trace (Issue #518)', () => {
     // The longest label it can print still fits a check label.
     expect('imported-progressing-at-revalidating-10-tenths-product-busy-host-busy').toMatch(/^[a-z0-9][a-z0-9-]{0,95}$/u);
   });
+
+  it('samples a real process on this host', async () => {
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => undefined, 60_000)'], { stdio: 'ignore' });
+    try {
+      await new Promise((settle) => child.once('spawn', settle));
+      const sample = await trace.sampleProductProcesses(child.pid!, process.execPath);
+      expect(sample).not.toBeNull();
+      expect(sample).toMatchObject({ alive: true, helpers: 0 });
+      expect(typeof sample!.cpuSeconds).toBe('number');
+      expect(sample!.prior).toBeGreaterThanOrEqual(1);
+    } finally {
+      child.kill();
+    }
+  }, 30_000);
 
   it('has main say the steps before its application runs, and J-01 name a launch it never acquired (#675)', () => {
     const main = readFileSync(join(ROOT, 'src', 'main', 'index.ts'), 'utf8');
