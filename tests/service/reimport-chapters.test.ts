@@ -71,12 +71,12 @@ function mark(store: EditorialStore, book: Book, position: number, from: number,
   return store.createEditorialMark(input).markId;
 }
 
-async function prepareReimport(store: EditorialStore, book: Book, path: string, lineageSourceVersionId: string | null = null): Promise<ReviewBeforeManuscriptReimportProjection> {
+async function prepareReimport(store: EditorialStore, book: Book, path: string, lineageSourceVersionId: string | null = null, reuseSourceVersionId: string | null = null): Promise<ReviewBeforeManuscriptReimportProjection> {
   const staged = await store.stageSelectedManuscript(randomUUID(), path);
   const started = store.createManuscriptReimportPreparationWork(staged.draftId, staged.draftVersion, {
     kind: 'existing-book', bookId: book.bookId, relationship: 'reimport',
     lineage: lineageSourceVersionId === null ? { kind: 'unconfirmed' } : { kind: 'verified-source-version', sourceVersionId: lineageSourceVersionId },
-    reuseSourceVersionId: null,
+    reuseSourceVersionId,
   });
   let prepared = store.advanceManuscriptReimportPreparationWork(started.workId);
   while (!prepared.done) prepared = store.advanceManuscriptReimportPreparationWork(started.workId);
@@ -852,4 +852,189 @@ it('names earlier lineage files with their first import times in every import-pa
       .toEqual({ sourceVersionId: initial.sourceVersionId, displayName: 'earlier-original.docx', importedAt: initial.importedAt });
     store.markCleanShutdown();
   } finally { store.close(); }
+});
+
+// #1915: the file an author sends back unchanged but saved under another name is the same original. Its Source Version
+// keeps the name it first came in under, the reimport keeps the name it came back under, and the receipt stays provable.
+describe('the same DOCX returned under another name (#1915)', () => {
+  const ledgerDatabase = () => new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'));
+  const count = (db: DatabaseSync, table: string): number => Number(db.prepare(`SELECT count(*) total FROM ${table}`).get()!.total);
+  const names = (db: DatabaseSync, provenanceId: string) => ({ ...db.prepare(`SELECT sv.display_name original, sp.sanitized_identity returned
+    FROM source_provenance sp JOIN source_versions sv ON sv.source_version_id = sp.source_version_id WHERE sp.provenance_id = ?`).get(provenanceId) });
+  const firstSource = (store: EditorialStore, book: Book): string => {
+    const record = store.getBookOverview(book.bookId).records.find((entry) => entry.kind === 'import-record');
+    if (record?.kind !== 'import-record') throw new Error('Expected import record');
+    return record.sourceVersionId;
+  };
+  const renamed = async (path: string, name: string): Promise<string> => {
+    const copy = join(roots.inputRoot, `${name}.docx`);
+    await cp(path, copy);
+    return copy;
+  };
+  const reimport = async (store: EditorialStore, book: Book, path: string, reuse: string | null) => {
+    let review = await prepareReimport(store, book, path, null, reuse);
+    for (const row of store.getReimportMappingPage(review.draftId, review.draftVersion, null).items) review = resolve(store, review, row.groupId, 'rewrite');
+    return { review, result: await commit(store, review) };
+  };
+
+  it.each([
+    { name: 'the same name', file: 'kept', revised: false, resultKind: 'no-change', disposition: 'reused-same-book' },
+    { name: 'another name', file: 'renamed', revised: false, resultKind: 'no-change', disposition: 'reused-same-book' },
+    { name: 'another name with changed words', file: 'revised', revised: true, resultKind: 'changed', disposition: 'created' },
+  ])('proves the completion of a file returned under $name', async ({ file, revised, resultKind, disposition }) => {
+    const first = await compose('kept', [21, 22, 23].map((b) => paragraph(span(b))));
+    const returned = revised ? await compose(file, [21, 24, 23].map((b) => paragraph(span(b)))) : file === 'kept' ? first : await renamed(first, file);
+    const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+    const db = ledgerDatabase();
+    try {
+      const book = await importBook(store, first);
+      const original = firstSource(store, book);
+      const revisions = count(db, 'manuscript_revisions');
+      const { result } = await reimport(store, book, returned, revised ? null : original);
+      expect(result).toMatchObject({ resultKind, sourceVersionDisposition: disposition, source: { displayName: `${file}.docx` } });
+      expect(count(db, 'manuscript_revisions')).toBe(revisions + (revised ? 1 : 0));
+      expect(result.sourceVersionId === original).toBe(!revised);
+      expect(names(db, result.provenanceId)).toEqual({ original: revised ? 'revised.docx' : 'kept.docx', returned: `${file}.docx` });
+      await expect(store.acknowledgeImportCompletion(result.commitId)).resolves.toEqual({ state: 'acknowledged' });
+      store.markCleanShutdown();
+    } finally { db.close(); store.close(); }
+  }, 180_000);
+
+  it('makes a revision when an earlier file comes back renamed over later words, and every receipt still proves', async () => {
+    const first = await compose('round-one', [21, 22, 23].map((b) => paragraph(span(b))));
+    const second = await compose('round-two', [21, 24, 23].map((b) => paragraph(span(b))));
+    const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+    try {
+      const book = await importBook(store, first);
+      const original = firstSource(store, book);
+      const before = store.getManuscriptWindow(book.manuscriptId, book.branchId, null).blocks.map((block) => block.text);
+      const middle = await reimport(store, book, second, null);
+      const last = await reimport(store, book, await renamed(first, 'round-three'), original);
+      expect(last.result).toMatchObject({ resultKind: 'changed', sourceVersionDisposition: 'reused-same-book', sourceVersionId: original });
+      expect(last.result.resultingRevisionId).not.toBeNull();
+      expect(store.getManuscriptWindow(book.manuscriptId, book.branchId, null).blocks.map((block) => block.text)).toEqual(before);
+      for (const { result } of [last, middle, last]) {
+        await expect(store.acknowledgeImportCompletion(result.commitId)).resolves.toEqual({ state: 'acknowledged' });
+      }
+      store.markCleanShutdown();
+    } finally { store.close(); }
+  }, 180_000);
+
+  it('recovers the same submission after a lost reply and a restart without recording it twice', async () => {
+    const first = await compose('lost-reply', [21, 22, 23].map((b) => paragraph(span(b))));
+    let store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+    try {
+      const book = await importBook(store, first);
+      const { review, result } = await reimport(store, book, await renamed(first, 'lost-reply-returned'), firstSource(store, book));
+      store.markCleanShutdown(); store.close();
+      store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+      const startup = await store.getImportStartup();
+      expect(startup).toMatchObject({ state: 'committed-recovered', result: { commitId: result.commitId, resultKind: 'no-change', source: result.source } });
+      const before = tableState();
+      const input = { draftId: review.draftId, expectedDraftVersion: review.draftVersion, reviewDigest: review.reviewDigest, commitId: result.commitId };
+      const replay = await store.createManuscriptReimportCommitWork(input);
+      let replayed = replay.result;
+      while (replayed === null) replayed = (await store.advanceManuscriptReimportCommitWork(replay.workId!)).result;
+      expect(replayed).toMatchObject({ reimportRecordId: result.reimportRecordId, provenanceId: result.provenanceId, source: result.source });
+      expect(tableState()).toEqual(before);
+      await expect(store.createManuscriptReimportCommitWork({ ...input, commitId: randomUUID() })).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+      await store.acknowledgeImportCompletion(result.commitId);
+      store.markCleanShutdown(); store.close();
+      store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+      expect((await store.getImportStartup()).state).not.toBe('outcome-uncertain');
+      await expect(store.acknowledgeImportCompletion(result.commitId)).resolves.toEqual({ state: 'acknowledged' });
+      store.markCleanShutdown();
+    } finally { store.close(); }
+  }, 180_000);
+
+  it('refuses a damaged name, another Book’s original or damaged bytes, and proves again once each is put back', async () => {
+    const first = await compose('proof', [21, 22, 23].map((b) => paragraph(span(b))));
+    const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+    const db = ledgerDatabase();
+    try {
+      const book = await importBook(store, first);
+      const original = firstSource(store, book);
+      const other = firstSource(store, await importBook(store, await compose('other-book', [30, 31].map((b) => paragraph(span(b))))));
+      const { result: { commitId, provenanceId, source } } = await reimport(store, book, await renamed(first, 'proof-returned'), original);
+      const provenance = (column: string, value: string) => () => { db.prepare(`UPDATE source_provenance SET ${column} = ? WHERE provenance_id = ?`).run(value, provenanceId); };
+      const versionName = (value: string) => () => { db.prepare('UPDATE source_versions SET display_name = ? WHERE source_version_id = ?').run(value, original); };
+      const kept = join(roots.dataRoot, 'objects', 'sha256', source.sourceSha256.slice(0, 2), `${source.sourceSha256}.docx`);
+      const bytes = await readFile(kept);
+      const damaged = Buffer.from(bytes);
+      damaged[damaged.length - 1] = damaged.at(-1)! ^ 1;
+      const cases: ReadonlyArray<readonly [() => unknown, () => unknown]> = [
+        // The return's own name, even when the damage names the first file; the first file's name, even when it names the return.
+        [provenance('sanitized_identity', 'proof.docx'), provenance('sanitized_identity', 'proof-returned.docx')],
+        [versionName('proof-returned.docx'), versionName('proof.docx')],
+        [provenance('source_version_id', other), provenance('source_version_id', original)],
+        [() => writeFile(kept, damaged), () => writeFile(kept, bytes)],
+      ];
+      for (const [damage, restore] of cases) {
+        await damage();
+        await expect(store.acknowledgeImportCompletion(commitId)).rejects.toMatchObject({ code: 'COMMIT_NOT_PROVEN' });
+        await restore();
+        await expect(store.acknowledgeImportCompletion(commitId)).resolves.toEqual({ state: 'acknowledged' });
+      }
+      store.markCleanShutdown();
+    } finally { db.close(); store.close(); }
+  }, 180_000);
+
+  type Creator = 'the first manuscript import' | 'a source import' | 'an earlier reimport' | 'a source import the first manuscript read under another name';
+  /** A Book holding `original` as the Source Version the named import created. */
+  const bookCreating = async (store: EditorialStore, creator: Creator, original: string): Promise<Book> => {
+    if (creator === 'the first manuscript import') return importBook(store, original);
+    const importSource = async (target: { kind: 'existing-book'; bookId: string; relationship: 'source-only'; reuseSourceVersionId: null } | { kind: 'new-book'; choiceId: 'new-book'; confirmedTitle: string; relationship: 'source-only' }) => {
+      const staged = await store.stageSelectedManuscript(randomUUID(), original);
+      const review = store.prepareSourceImportReview(staged.draftId, staged.draftVersion, target);
+      return store.commitSourceImport({ draftId: staged.draftId, expectedDraftVersion: review.draftVersion, reviewDigest: review.reviewDigest, commitId: randomUUID() });
+    };
+    if (creator === 'a source import the first manuscript read under another name') {
+      const { bookId } = await importSource({ kind: 'new-book', choiceId: 'new-book', confirmedTitle: '先存来源', relationship: 'source-only' });
+      const staged = await store.stageSelectedManuscript(randomUUID(), await renamed(original, 'name-manuscript'));
+      const review = store.prepareNewBookReview(staged.draftId, staged.draftVersion, { kind: 'existing-book', bookId, relationship: 'first-manuscript' }, true, 'retain',
+        { mode: 'suggestions', learnFromEdits: false, acceptedBaselineConfirmed: false });
+      const { manuscriptId, branchId } = await store.commitNewBookImport({ draftId: staged.draftId, expectedDraftVersion: review.draftVersion, reviewDigest: review.reviewDigest!, commitId: randomUUID() });
+      return { bookId, manuscriptId, branchId };
+    }
+    const book = await importBook(store, await compose('other-words', [21, 24, 23].map((b) => paragraph(span(b)))));
+    if (creator === 'a source import') await importSource({ kind: 'existing-book', bookId: book.bookId, relationship: 'source-only', reuseSourceVersionId: null });
+    else await reimport(store, book, original, null);
+    return book;
+  };
+
+  it.each<Creator>(['the first manuscript import', 'a source import', 'an earlier reimport', 'a source import the first manuscript read under another name',
+  ])('holds the original to the name %s created it under, through a second and a third name', async (creator) => {
+    const original = join(roots.inputRoot, 'name-a.docx');
+    // Only a file with tracked changes is read as a first manuscript over the source version its Book already has.
+    const tracked = creator === 'a source import the first manuscript read under another name';
+    await composeRevisedDocx(original, { source: SOURCE, title: '原件名称', paragraphs: [...[21, 22].map((b) => paragraph(span(b))),
+      { runs: [{ text: span(23, 0, 10) }, { text: span(23, 10), ...(tracked ? { revision: { kind: 'ins' as const, author: '作者', date: '2026-12-16T00:00:00Z' } } : {}) }] }] });
+    const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+    const db = ledgerDatabase();
+    try {
+      const book = await bookCreating(store, creator, original);
+      const created = db.prepare(`SELECT sp.source_version_id, sp.provenance_id FROM source_provenance sp JOIN source_versions sv ON sv.source_version_id = sp.source_version_id
+        WHERE sv.display_name = 'name-a.docx' AND sp.sanitized_identity = 'name-a.docx'`).all();
+      expect(created).toHaveLength(1);
+      const sourceVersionId = String(created[0]!.source_version_id), creation = String(created[0]!.provenance_id);
+      const second = (await reimport(store, book, await renamed(original, 'name-b'), sourceVersionId)).result;
+      const third = (await reimport(store, book, await renamed(original, 'name-c'), sourceVersionId)).result;
+      const proves = async () => {
+        for (const { commitId } of [second, third]) await expect(store.acknowledgeImportCompletion(commitId)).resolves.toEqual({ state: 'acknowledged' });
+      };
+      await proves();
+      expect([second, third].map((result) => names(db, result.provenanceId))).toEqual(['name-b.docx', 'name-c.docx'].map((returned) => ({ original: 'name-a.docx', returned })));
+      const rename = (name: string) => db.prepare('UPDATE source_versions SET display_name = ? WHERE source_version_id = ?').run(name, sourceVersionId);
+      const renameCreation = (name: string) => db.prepare('UPDATE source_provenance SET sanitized_identity = ? WHERE provenance_id = ?').run(name, creation);
+      // Both later names are genuine names of this original; neither is the one it was created under.
+      for (const damage of [() => rename('name-b.docx'), () => rename('name-c.docx'), () => renameCreation('name-b.docx')]) {
+        damage();
+        for (const { commitId } of [second, third]) await expect(store.acknowledgeImportCompletion(commitId)).rejects.toMatchObject({ code: 'COMMIT_NOT_PROVEN' });
+        rename('name-a.docx');
+        renameCreation('name-a.docx');
+        await proves();
+      }
+      store.markCleanShutdown();
+    } finally { db.close(); store.close(); }
+  }, 180_000);
 });

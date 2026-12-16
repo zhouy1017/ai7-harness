@@ -1238,18 +1238,47 @@ export function loadStoredCommitResult(host: ImportReviewRecordsHost, commitId: 
       : loadStoredManuscriptImportResult(host, commitId);
   }
 
+/**
+ * The file name the import that created a Source Version recorded for it. One original may come back under other names
+ * (#1915): each return keeps its own name in its own provenance and reuses the version, so only the creating record — named
+ * by its recorded disposition, never by time or by a matching name — says what the original was called. A first manuscript
+ * import created its version unless it read one a source import had already created.
+ */
+function sourceVersionCreationName(host: ImportReviewRecordsHost, sourceVersionId: string): string {
+    return asString(one(host.authority.prepare(
+      `WITH source_created AS (
+         SELECT provenance_id FROM source_import_records WHERE source_version_id = :id AND source_version_disposition = 'created'
+       ), created AS (
+         SELECT provenance_id FROM source_created
+         UNION ALL
+         SELECT rr.provenance_id FROM manuscript_reimport_records rr
+         JOIN import_commits ic ON ic.commit_id = rr.commit_id
+         JOIN import_drafts d ON d.draft_id = ic.draft_id
+         WHERE rr.source_version_id = :id AND d.reviewed_reuse_source_version_id IS NULL
+         UNION ALL
+         SELECT provenance_id FROM manuscript_import_records
+         WHERE source_version_id = :id AND NOT EXISTS (SELECT 1 FROM source_created)
+       )
+       SELECT sp.sanitized_identity FROM created
+       JOIN source_provenance sp ON sp.provenance_id = created.provenance_id AND sp.source_version_id = :id`,
+    ).all({ id: sourceVersionId }) as SqlRow[], 'STORE_CORRUPT', '创建来源版本的导入记录不唯一或缺失。').sanitized_identity);
+  }
+
 export function loadStoredReimportResult(host: ImportReviewRecordsHost, commitId: string): ManuscriptReimportCommitProjection {
     const row = one(host.authority.prepare(
-      `SELECT ic.commit_id, ic.committed_at, rr.*, sv.display_name, sv.source_digest, sv.format,
+      `SELECT ic.commit_id, ic.committed_at, rr.*, sp.sanitized_identity display_name, sv.source_digest, sv.format,
               sv.working_object_digest, sv.converter_identity,
-              co.byte_length, d.reviewed_reuse_source_version_id
+              co.byte_length, d.reviewed_reuse_source_version_id, sv.display_name original_name
        FROM import_commits ic
        JOIN manuscript_reimport_records rr ON rr.commit_id = ic.commit_id
        JOIN source_versions sv ON sv.source_version_id = rr.source_version_id AND sv.book_id = rr.book_id
+       JOIN source_provenance sp ON sp.provenance_id = rr.provenance_id AND sp.source_version_id = rr.source_version_id
        JOIN content_objects co ON co.object_digest = sv.object_digest
        JOIN import_drafts d ON d.draft_id = ic.draft_id
        WHERE ic.commit_id = ? AND ic.operation_kind = 'manuscript-reimport'`,
     ).all(commitId) as SqlRow[], 'STORE_CORRUPT', '稿件重新导入提交记录图不完整。');
+    requireStore(asString(row.original_name) === sourceVersionCreationName(host, asString(row.source_version_id)),
+      'STORE_CORRUPT', '来源版本的名称与创建它的导入记录不一致。');
     const resultKind = asString(row.result_kind) as 'changed' | 'no-change';
     const completionLabel = asString(row.result_label) as '稿件已重新导入' | '未发现稿件变化';
     const lineageStatus = asString(row.lineage_status) as 'verified' | 'unconfirmed';
