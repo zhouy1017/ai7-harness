@@ -277,7 +277,7 @@ it.each([120, 121] as const)('opens a library of revision %i, keeps its reviews,
   const added = file((db) => asEarlierRevision(db, revision));
   expect(added).toEqual(expect.arrayContaining(['review_ledgers']));
   await open();
-  expect(file((db) => db.prepare('PRAGMA user_version').get()!.user_version)).toBe(122);
+  expect(file((db) => db.prepare('PRAGMA user_version').get()!.user_version)).toBe(123);
   for (const table of added) expect(count(table), table).toBe(0);
   expect(texts(book)).toEqual(before);
   // Read first, without a record; opened only when it is asked for.

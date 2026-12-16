@@ -237,7 +237,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3
 // Issue #938: 诊断's local folder export adds exportDiagnosticsBundle; it carries no manuscript and neither publishes nor sends.
 // Issue #936: exportUsageCsv saves numbers and ids only; the native Save dialog grants no Run or manuscript export authority.
 const EXPORT_MEMBERS = Object.freeze([
-  'approveBookDeliveryPackageArchiveExport', 'approveBookDeliveryPackageExport', 'approveDatabaseExport', 'approveManuscriptExport', 'cancelBookDeliveryPackageArchiveExport', 'cancelBookDeliveryPackageExport', 'cancelDatabaseExport', 'chooseAuthorOutlineExport', 'chooseBookDeliveryPackageExportFolder', 'chooseDatabaseExportDestination', 'chooseManuscriptExportDestination', 'exportDiagnosticsBundle', 'exportUsageCsv', 'inspectDatabaseExports', 'revealManuscriptExport', 'reviewBookDeliveryPackageExport', 'reviewManuscriptExport',
+  'approveBookDeliveryPackageArchiveExport', 'approveBookDeliveryPackageExport', 'approveDatabaseExport', 'approveManuscriptExport', 'cancelBookDeliveryPackageArchiveExport', 'cancelBookDeliveryPackageExport', 'cancelDatabaseExport', 'chooseAuthorOutlineExport', 'chooseBookDeliveryPackageExportFolder', 'chooseDatabaseExportDestination', 'chooseManuscriptExportDestination', 'chooseReplyOutlineExport', 'exportDiagnosticsBundle', 'exportUsageCsv', 'inspectDatabaseExports', 'revealManuscriptExport', 'reviewBookDeliveryPackageExport', 'reviewManuscriptExport',
 ]);
 // Issue #415 (S66a): a 新闻稿's draft, composed at run time from exact sample1's paragraphs after the manuscript's own,
 // imported as source material and made the Book's 新闻稿; the house's five types in its order; and the document's edit.

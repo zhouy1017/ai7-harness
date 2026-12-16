@@ -1,12 +1,13 @@
-import type { ChooseAuthorOutlineInput, DeliveryRef, DeliveryScope, OutlineReceipt } from './delivery-drafts.js';
+import type { ChooseAuthorOutlineInput, DeliveryDraft, DeliveryRef, DeliveryScope, OutlineReceipt } from './delivery-drafts.js';
 import type { AcknowledgeAgreementInput, AgreementRef, AgreementView, LockedAgreement, RecordAgreementInput } from './returned-agreement.js';
 import type { ReturnedIdentityInput, ReturnedIdentityResult, ReturnedIdentitySources, ReturnedTraceGap } from './returned-identity.js';
+import type { ConfirmReturnedOutlineInput, ReturnedOutline, ReturnedOutlineRequest } from './returned-outline.js';
 import type { ReturnedPremises, ReturnedPremisesRequest } from './returned-premises.js';
 import type { ConfirmReplyInput, ReceiveReturnedInput, ReplyOutlinePreview, ReturnedFile, ReturnedReply, ReturnedThreadsApi, SentOutline } from './returned-threads.js';
 
 /**
  * 返稿续审 over IPC (Issue #1912, protocol 210; editor-surfaces §13.6). The calls keep the names and types of the modules that own
- * them (#1903, #1904, #1905, #1908; #1909 and #1911 join by extending {@link ReturnedReviewOperationMap}). This file adds one fact
+ * them (#1903, #1904, #1905, #1908, #1909; #1911 joins by extending {@link ReturnedReviewOperationMap}). This file adds one fact
  * of its own: the editor's confirmation that one reimport is the answer to one recorded delivery.
  *
  * Reopening a Book, a window reads `inspectReturnedReview` first. Its lists come from the saved delivery and reimport records, so
@@ -116,6 +117,9 @@ export interface ReturnedReviewOperationMap {
   listLockedAgreements: { input: DeliveryScope; output: LockedAgreement[] };
   recordAgreement: { input: RecordAgreementInput; output: AgreementView };
   acknowledgeAgreement: { input: AcknowledgeAgreementInput; output: AgreementView };
+
+  openReturnedOutline: { input: ReturnedOutlineRequest; output: ReturnedOutline };
+  confirmReturnedOutline: { input: ConfirmReturnedOutlineInput; output: DeliveryDraft };
 }
 export type ReturnedReviewOperation = keyof ReturnedReviewOperationMap;
 
@@ -128,4 +132,5 @@ export type ReturnedReviewRendererApi = { [Name in Exclude<ReturnedReviewOperati
 export const RETURNED_REVIEW_PARTED_OPERATIONS = [
   'inspectReturnedReview', 'confirmReturnedLink', 'withdrawReturnedLink', 'compareReturned', 'readReturnedPremises', 'previewReplyOutline',
   'listSentOutlines', 'listReturnedReplies', 'receiveReturnedOutline', 'readAgreement', 'listLockedAgreements', 'recordAgreement', 'acknowledgeAgreement',
+  'openReturnedOutline', 'confirmReturnedOutline',
 ] as const satisfies readonly ReturnedReviewOperation[];

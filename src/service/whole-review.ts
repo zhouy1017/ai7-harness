@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { DeliveryScope } from '../shared/protocol/delivery-drafts.js';
+import type { ReturnedReviewOperation, ReturnedReviewOperationMap } from '../shared/protocol/returned-review.js';
 import type { LightEditScope } from '../shared/protocol/light-edit.js';
 import type { LightEditTarget, WholeReviewOperation, WholeReviewOperationMap } from '../shared/protocol/whole-review.js';
 import { AnalysisError } from './analysis/canonical.js';
-import { DeliveryDrafts, deliveryLedgerReader } from './delivery-drafts.js';
+import { DeliveryDrafts, deliveryLedgerReader, type DeliveryEnvironment } from './delivery-drafts.js';
 import { EditorialContentError, EditorialContentService } from './editorial-content/service.js';
 import { lightEditProtections } from './editorial-content/light-edit-protections.js';
 import { openLightEditService } from './light-edit-adapter.js';
@@ -13,6 +14,7 @@ import { ExportLedgerError, type ManuscriptExportStore } from './manuscript-expo
 import { manuscriptWriteAuthority } from './manuscript-write-authority.js';
 import { BoundedStoreError } from './manuscript/bounded-kernel.js';
 import type { ReplacementRevisionStores } from './replacement-revisions.js';
+import { ReturnedReview } from './returned/review.js';
 import { comprehensiveReviewLaunch } from './review/comprehensive-review.js';
 import { ReviewLedgerError, ReviewLedgers } from './review/review-ledger.js';
 import { StoreError, requireStore } from './store-records.js';
@@ -36,6 +38,7 @@ export class WholeReview {
   readonly #ledgers: ReviewLedgers;
   readonly #content: EditorialContentService;
   readonly #drafts: DeliveryDrafts;
+  readonly #returned: ReturnedReview;
   /** The one proofreading view open. Another preview replaces it, and a confirmation ends it whatever it answers. */
   #lightEdit: { readonly key: string; readonly view: LightEditService } | null = null;
   #exportAvailable = false;
@@ -45,16 +48,28 @@ export class WholeReview {
     this.#db = host.stores.db;
     this.#ledgers = new ReviewLedgers(this.#db);
     this.#content = new EditorialContentService(this.#db);
-    this.#drafts = new DeliveryDrafts(this.#db, { dataRoot: host.dataRoot, manuscriptExport: host.manuscriptExport,
+    const env: DeliveryEnvironment = { dataRoot: host.dataRoot, manuscriptExport: host.manuscriptExport,
       readLedger: deliveryLedgerReader(this.#ledgers),
-      allowed: (scope, action) => this.#allowed(scope) && (action !== 'export' || this.#exportAvailable) });
+      allowed: (scope, action) => this.#allowed(scope) && (action !== 'export' || this.#exportAvailable),
+      protectedMembers: (scope, members) => this.#returned.protectedMembers(scope, members) };
+    this.#drafts = new DeliveryDrafts(this.#db, env);
+    this.#returned = new ReturnedReview({ db: this.#db, ledgers: this.#ledgers, env });
   }
 
   /** `exportAvailable` is the selected External Export policy's answer for this start, never a renderer's. */
-  async run<Name extends WholeReviewOperation>(operation: Name, input: WholeReviewOperationMap[Name]['input'], exportAvailable: boolean): Promise<WholeReviewOperationMap[Name]['output']> {
+  run<Name extends WholeReviewOperation>(operation: Name, input: WholeReviewOperationMap[Name]['input'], exportAvailable: boolean): Promise<WholeReviewOperationMap[Name]['output']> {
+    return this.#owned(exportAvailable, () => (this.#operations[operation] as (value: typeof input) => WholeReviewOperationMap[Name]['output'] | Promise<WholeReviewOperationMap[Name]['output']>)(input));
+  }
+
+  /** 返稿续审 (#1912) under the same permissions, ledger and export answer as the delivery it follows. */
+  runReturned<Name extends ReturnedReviewOperation>(operation: Name, input: ReturnedReviewOperationMap[Name]['input'], exportAvailable: boolean): Promise<ReturnedReviewOperationMap[Name]['output']> {
+    return this.#owned(exportAvailable, () => this.#returned.run(operation, input));
+  }
+
+  async #owned<Output>(exportAvailable: boolean, operation: () => Output | Promise<Output>): Promise<Output> {
     this.#exportAvailable = exportAvailable;
     try {
-      return await (this.#operations[operation] as (value: typeof input) => WholeReviewOperationMap[Name]['output'] | Promise<WholeReviewOperationMap[Name]['output']>)(input);
+      return await operation();
     } catch (error) {
       if (error instanceof ReviewLedgerError || error instanceof EditorialContentError || error instanceof BoundedStoreError ||
         error instanceof AnalysisError || error instanceof ExportLedgerError) throw new StoreError(error.code, error.message);

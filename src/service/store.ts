@@ -721,6 +721,7 @@ import { BookPeople, BookPeopleError } from './book-people.js';
 import { BookBriefs, reviewRunBriefUse } from './book-brief.js';
 import { WholeReview } from './whole-review.js';
 import type { WholeReviewOperation, WholeReviewOperationMap } from '../shared/protocol/whole-review.js';
+import type { ReturnedReviewOperation, ReturnedReviewOperationMap } from '../shared/protocol/returned-review.js';
 import { ReviewGuidelineError, ReviewGuidelineLedger } from './review-guidelines.js';
 import { RESEARCH_EVIDENCE_INCOMPLETE, RESEARCH_EVIDENCE_READ_ONLY, ResearchEvidenceError, ResearchEvidenceLedger } from './research-evidence.js';
 import { FactualVerificationLedger, type ManuscriptReader } from './factual-verification.js';
@@ -6992,6 +6993,10 @@ export class EditorialStore {
   /** 全面审阅 → 底账 → 整理交付 → 轻改 (Wave 1): each request goes to the module that owns it, over this store's one authority. */
   async wholeReview<Name extends WholeReviewOperation>(operation: Name, input: WholeReviewOperationMap[Name]['input'], exportAvailable: boolean): Promise<WholeReviewOperationMap[Name]['output']> {
     return this.#exportCall(() => this.#wholeReviewOwner().run(operation, input, exportAvailable));
+  }
+  /** 返稿续审 (#1912): the returned manuscript's own calls, over the same owner. */
+  async returnedReview<Name extends ReturnedReviewOperation>(operation: Name, input: ReturnedReviewOperationMap[Name]['input'], exportAvailable: boolean): Promise<ReturnedReviewOperationMap[Name]['output']> {
+    return this.#exportCall(() => this.#wholeReviewOwner().runReturned(operation, input, exportAvailable));
   }
   #wholeReviewOwner(): WholeReview {
     return this.#wholeReview ??= new WholeReview({ stores: { db: this.#authority, manuscript: this.#boundedAuthority, marks: this.#editorialMarks, apply: this.#manuscriptApply },

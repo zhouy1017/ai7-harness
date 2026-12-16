@@ -6,6 +6,7 @@ import { registerProductionAndPackageHandlers, registerDeliverablesHandlers } fr
 import { registerMilestoneHandlers } from './milestone-handlers.js';
 import { registerReviewHandlers } from './review-handlers.js';
 import { registerWholeReviewHandlers } from './whole-review-handlers.js';
+import { registerReturnedReviewHandlers } from './returned-review-handlers.js';
 import { registerReviewGuidelineVersionHandlers, registerKnowledgeBaseHandlers } from './knowledge-base-handlers.js';
 import { registerLearningDecisionHandlers, registerLibraryLearningHandlers } from './library-learning-handlers.js';
 import { registerDataVersionHandler, registerDataStorageHandlers } from './data-storage-handlers.js';
@@ -894,7 +895,7 @@ export function registerRendererHandlers(
     requireDesktop(typeof input === 'boolean', 'AI7_RENDERER_BOUNDARY_INVALID');
     owned.closeRisk = input;
   };
-  const { chooseManuscript, chooseGuidelineFile, chooseLibraryMaterialFile, chooseExportDestination, chooseDeveloperProposalFile, chooseDatabaseExportFile, chooseUsageCsvFile, chooseDatabaseImportFile, chooseExportFolder, choosePackageArchiveFile } = createFilePickers({ consumeInjectedSavePath, consumeInjectedFolderPath });
+  const { chooseManuscript, chooseGuidelineFile, chooseReturnedOutlineFile, chooseLibraryMaterialFile, chooseExportDestination, chooseDeveloperProposalFile, chooseDatabaseExportFile, chooseUsageCsvFile, chooseDatabaseImportFile, chooseExportFolder, choosePackageArchiveFile } = createFilePickers({ consumeInjectedSavePath, consumeInjectedFolderPath });
 
 
   ipcMain.on(MAIN_EVENTS.closeRiskChanged, closeRiskListener);
@@ -2825,6 +2826,7 @@ export function registerRendererHandlers(
   registerReviewGuidelineVersionHandlers({ chooseGuidelineFile, requireSender, serializeEffect, requireAuthority, service });
   registerReviewHandlers({ rememberDispatchChoice, requireSender, serializeEffect, requireAuthority, requireCurrentBookRoute, service, requireCurrentRouteReadEpoch, rememberEditorResource, requireCurrentRouteGeneration, requireManuscriptCapability });
   registerWholeReviewHandlers({ requireSender, serializeEffect, requireAuthority, requireCurrentBookRoute, requireCurrentRouteReadEpoch, requireCurrentRouteGeneration, requireManuscriptCapability, chooseExportDestination, service });
+  registerReturnedReviewHandlers({ requireSender, serializeEffect, requireAuthority, requireCurrentBookRoute, requireCurrentRouteReadEpoch, requireCurrentRouteGeneration, chooseExportDestination, chooseReturnedOutlineFile, service });
   registerDeliverablesHandlers({ requireSender, requireAuthority, requireCurrentBookRoute, service, requireCurrentRouteReadEpoch, serializeEffect, requireCurrentRouteGeneration });
 
   // ① 任务面 (Issue #423, S77a): a read of the route's Book's Tasks, bound to its read epoch like every route read.
@@ -3835,7 +3837,7 @@ export async function runApplication(): Promise<void> {
     await requireSameCanonicalDataDirectory(shellRoot, app.getPath('userData'));
     // The Data Version (数据版本) and the store's schema revision (数据库修订) apart (Issue #967): the unit suite holds each to its owner.
     const crashFacts = () => ({
-      appVersion: softwareVersion, buildIdentity, dataVersion: buildIdentity.dataVersion, schemaRevision: 122, protocol: SERVICE_PROTOCOL_VERSION,
+      appVersion: softwareVersion, buildIdentity, dataVersion: buildIdentity.dataVersion, schemaRevision: 123, protocol: SERVICE_PROTOCOL_VERSION,
       platform: process.platform, arch: process.arch, electron: process.versions.electron ?? 'unknown',
       uptimeSeconds: process.uptime(),
     });
