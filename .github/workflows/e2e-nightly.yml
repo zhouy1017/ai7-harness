@@ -1,8 +1,8 @@
 name: E2E Nightly Full Gate
 run-name: E2E Nightly Full Gate · ${{ inputs.ref || github.sha }}${{ inputs.pr && format(' · PR {0} · {1}', inputs.pr, inputs.base) || '' }}
 
-# The trusted manual publisher is retained only during the trial. The queue
-# uses the same Windows verification without a PR number or status write.
+# Manual diagnostics and final verification have read access only.
+# The default-branch PR workflow is the sole required status publisher.
 on:
   workflow_dispatch:
     inputs:
@@ -11,12 +11,12 @@ on:
         required: true
         type: string
       control:
-        description: Exact approved sibling control SHA for the initial reviewed batch only
+        description: Retired sibling control input. Leave empty on dev
         required: false
         default: ''
         type: string
       pr:
-        description: Optional same-repository PR targeting a branch other than main; publish its existing required Gate status
+        description: Optional exact same-repository PR for read-only diagnosis
         required: false
         default: ''
         type: string
@@ -44,8 +44,7 @@ on:
         default: ''
         type: string
 
-# Each job states its own token scopes. The candidate test job holds contents: read only;
-# a reusable caller must grant the optional trusted publisher's declared scopes too.
+# The test job can read contents. The resolver and final confirmation read metadata.
 
 concurrency:
   group: e2e-nightly-${{ inputs.ref || github.ref }}
@@ -60,8 +59,7 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      # The authorized integration role explicitly dispatches a reviewed workflow revision. Control never
-      # executes the candidate checkout, even while dev still contains an older publisher.
+      # Only the current dev control can resolve the exact PR. This job never runs candidate code.
       - name: Check out dispatched control source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -242,38 +240,3 @@ jobs:
           WINDOWS_RESULT: ${{ needs.full.result }}
           FINAL_SHA: ${{ inputs.ref }}
         run: node tools/ci/final.mjs confirm
-
-  result:
-    name: Publish E2E Functional Gate result
-    needs: [resolve, full]
-    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.pr != '' && needs.resolve.result == 'success' }}
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      pull-requests: read
-      actions: read
-      statuses: write
-    steps:
-      - name: Check out dispatched control source
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ github.workflow_sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Select exact Node
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24.18.1
-          check-latest: false
-      - name: Publish the actual same-run full Journey result for the current candidate
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REVIEW_CONTROL: ${{ inputs.control }}
-          PR_NUMBER: ${{ inputs.pr }}
-          HEAD_SHA: ${{ inputs.ref }}
-          BASE_SHA: ${{ inputs.base }}
-          FULL_GATE_CONTROL_SHA: ${{ github.workflow_sha }}
-        run: >-
-          node tools/nightly-queue.mjs full-gate-status
-          --pr "$PR_NUMBER" --repo "$GITHUB_REPOSITORY"
-          --head "$HEAD_SHA" --expected-dev-tip "$BASE_SHA"
