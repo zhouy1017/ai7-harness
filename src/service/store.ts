@@ -721,6 +721,9 @@ import { BookPeople, BookPeopleError } from './book-people.js';
 import { BookBriefs, reviewRunBriefUse } from './book-brief.js';
 import { WholeReview } from './whole-review.js';
 import type { WholeReviewOperation, WholeReviewOperationMap } from '../shared/protocol/whole-review.js';
+import type { LaunchContinuationInput } from '../shared/protocol/returned-continuation.js';
+import type { ReturnedReviewOperationMap } from '../shared/protocol/returned-review.js';
+import type { ReturnedReviewCall } from './returned/review.js';
 import { ReviewGuidelineError, ReviewGuidelineLedger } from './review-guidelines.js';
 import { RESEARCH_EVIDENCE_INCOMPLETE, RESEARCH_EVIDENCE_READ_ONLY, ResearchEvidenceError, ResearchEvidenceLedger } from './research-evidence.js';
 import { FactualVerificationLedger, type ManuscriptReader } from './factual-verification.js';
@@ -6993,9 +6996,17 @@ export class EditorialStore {
   async wholeReview<Name extends WholeReviewOperation>(operation: Name, input: WholeReviewOperationMap[Name]['input'], exportAvailable: boolean): Promise<WholeReviewOperationMap[Name]['output']> {
     return this.#exportCall(() => this.#wholeReviewOwner().run(operation, input, exportAvailable));
   }
+  /** 返稿续审 (#1912): the returned manuscript's own calls, over the same owner. */
+  async returnedReview<Name extends ReturnedReviewCall>(operation: Name, input: ReturnedReviewOperationMap[Name]['input'], policy: LaunchPolicyProjection): Promise<ReturnedReviewOperationMap[Name]['output']> {
+    return this.#exportCall(() => this.#wholeReviewOwner().runReturned(operation, input, policy));
+  }
+  /** The start of a 返稿 check, under the same owner and receipt as {@link launchReviewRun}; the caller drives the Run. */
+  async launchContinuation(input: LaunchContinuationInput, policy: LaunchPolicyProjection, startWhen: 'now' | 'when-online' = 'now'): Promise<{ projection: ReviewWorkspaceProjection; repeated: boolean }> {
+    return this.#exportCall(() => this.#wholeReviewOwner().launchReturned(input, policy, startWhen));
+  }
   #wholeReviewOwner(): WholeReview {
     return this.#wholeReview ??= new WholeReview({ stores: { db: this.#authority, manuscript: this.#boundedAuthority, marks: this.#editorialMarks, apply: this.#manuscriptApply },
-      dataRoot: this.#dataRoot, manuscriptExport: this.#manuscriptExport, lifetimeId: this.#lifetimeId });
+      dataRoot: this.#dataRoot, manuscriptExport: this.#manuscriptExport, lifetimeId: this.#lifetimeId, launches: this });
   }
 
   updateBookBrief(input: ServiceOperationMap['updateBookBrief']['input']): ServiceOperationMap['updateBookBrief']['output'] {

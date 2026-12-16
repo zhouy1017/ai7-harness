@@ -156,6 +156,10 @@ const BOOK_OWNERSHIP_CALLS = new Set<keyof RendererApi>([
   'offerComprehensiveReview', 'inspectReviewLedger', 'syncReviewLedger', 'attachReviewLedgerRun', 'decideReviewLedger',
   'inspectDelivery', 'readDeliveryDraft', 'changeDeliveryDraft', 'previewAuthorOutline', 'chooseAuthorOutlineExport', 'recordAuthorDelivery',
   'previewLightEdit', 'prepareLightEdit', 'confirmLightEdit',
+  'inspectReturnedReview', 'previewReturnedLink', 'confirmReturnedLink', 'withdrawReturnedLink', 'compareReturned', 'readReturnedPremises',
+  'previewReplyOutline', 'chooseReplyOutlineExport', 'listSentOutlines', 'chooseReturnedOutline', 'listReturnedReplies', 'confirmReturnedReply',
+  'readAgreement', 'listLockedAgreements', 'recordAgreement', 'acknowledgeAgreement', 'openReturnedOutline', 'confirmReturnedOutline',
+  'inspectContinuation', 'previewContinuation', 'launchContinuation', 'carryContinuation',
 ]);
 
 /** One boundary for the capability-revoking leave and subsequent Book-scoped calls.

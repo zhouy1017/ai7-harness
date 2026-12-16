@@ -8,6 +8,7 @@ import { parseReviewCategoryUnitMessageHeader } from '../../src/service/review/r
 import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
 import { decodeRequest } from '../../src/service/request-frames.js';
 import { EditorialStore } from '../../src/service/store.js';
+import { ownBlockIdsOf } from '../../src/service/provider/local-deterministic-adapter.js';
 import { BASELINE_ANALYSIS_TASK_GOAL } from '../../src/shared/protocol.js';
 import type { LocalCheckOptions } from '../../src/shared/protocol/procedures.js';
 import { WRITING_REQUEST } from '../support/writing-task.js';
@@ -166,9 +167,102 @@ describe('the recipients of the plan the editor read', () => {
     // Ready again under another key is another recipient; the editor reads the plan once more.
     store.setModelServiceCredentialState(credentialReference, 'ready');
     expect([code(() => start(seen)), written()]).toEqual(['REVIEW_PREVIEW_CHANGED', before]);
-    const { reviewRunId } = start(await plan(bookId, { executionConfig: explicit })).projection.run!;
+    expect(capture.requests).toEqual([]);
+    const again = await plan(bookId, { executionConfig: explicit }), { reviewRunId } = start(again).projection.run!;
     await driver.drive(reviewRunId);
     expect([...new Set(capture.wireRequests.map((request) => request.model))]).toEqual([PRO[1]]);
+    expectWholePlanSent(again, reviewRunId);
+  });
+
+  // The steps of the chain above, each on its own line, and what its last check has to tell apart.
+  const choice = (reasoningEffort: string) => ({ executionConfig: { modelConnectionId: store.getModelServiceRouteConnection(PRO[0])!.connectionId, modelId: PRO[1], reasoningEffort } });
+  type Sent = { category: string | undefined; stage: string; ordinal: number | null; attempt: number; wire: (typeof capture.wireRequests)[number] };
+  const userMessage = ({ wire }: Sent) => wire.messages.findLast((message) => message.role === 'user')!;
+  /** Every request that reached the transport, under the category and the unit it was admitted for. */
+  function sentFor(bookId: string, reviewRunId: string): Sent[] {
+    const { categories } = store.inspectReviewWorkspace(bookId, reviewRunId).run!;
+    const tasks = file((db) => new Map(db.prepare('SELECT run_record_id, task_intent_id FROM analysis_run_records').all().map((row) => [row.run_record_id, row.task_intent_id])));
+    return capture.requests.map((request, at) => ({ stage: request.stage, ordinal: request.unitOrdinal, attempt: request.attemptIndex, wire: capture.wireRequests[at]!,
+      category: categories.find((category) => category.taskIntentId !== null && category.taskIntentId === tasks.get(capture.runRecordIds.get(request.requestId)!))?.categoryId }));
+  }
+  /** The units read from the messages themselves. Another attempt at a unit already sent adds none; anything else sent twice does. */
+  function unitsSent(sent: readonly Sent[]): string[] {
+    const units = sent.filter(({ stage, wire }) => stage === 'units' && !wire.messages.some((message) => message.role === 'tool')).map((entry) => {
+      const text = userMessage(entry).content, header = /^(?:审阅单元|事实核查单元) (\d+)\/\d+(?: · 类别 (\S+))? · 单元摘要 ([0-9a-f]{64})$/u.exec(text.split('\n')[0]!);
+      const named = header === null ? 'no unit' : `${header[2] ?? 'factual-review'} ${header[1]}`, admitted = `${entry.category} ${entry.ordinal}`;
+      return { attempt: entry.attempt, unit: `${admitted === named ? named : `${admitted} carrying ${named}`} ${header?.[3]} [${ownBlockIdsOf(text).join()}] ${entry.wire.model} ${entry.wire.reasoning_effort ?? 'off'}` };
+    });
+    return units.filter(({ attempt, unit }) => attempt === 1 || !units.some((earlier) => earlier.attempt === attempt - 1 && earlier.unit === unit)).map(({ unit }) => unit).sort();
+  }
+  /** Each model-backed check of the plan the editor read, over each unit frozen for it, which together are the whole manuscript. */
+  function unitsPlanned({ bookId, categoryIds, executionConfig }: Awaited<ReturnType<typeof plan>>, reviewRunId: string): string[] {
+    const { categories, manuscript } = store.inspectReviewWorkspace(bookId, reviewRunId).run!;
+    const whole = store.getManuscriptWindow(manuscript.manuscriptId, manuscript.branchId, null).blocks.map((block) => block.blockId);
+    return categoryIds.filter((categoryId) => categoryId !== 'local-text-check').flatMap((categoryId) => {
+      const { units } = file((db) => JSON.parse(String(db.prepare("SELECT canonical_json FROM analysis_plan_records WHERE task_intent_id = ? AND component = 'coverage-manifest' ORDER BY plan_version DESC LIMIT 1")
+        .get(categories.find((category) => category.categoryId === categoryId)!.taskIntentId!)!.canonical_json))) as { units: { ordinal: number; digest: string; blockIds: string[] }[] };
+      expect(units.flatMap((unit) => unit.blockIds), categoryId).toEqual(whole);
+      return units.map((unit) => `${categoryId} ${unit.ordinal} ${unit.digest} [${unit.blockIds.join()}] ${executionConfig!.modelId} ${executionConfig!.reasoningEffort}`);
+    }).sort();
+  }
+  function expectWholePlanSent(read: Awaited<ReturnType<typeof plan>>, reviewRunId: string): void {
+    capture.assertMatched();
+    expect(unitsSent(sentFor(read.bookId, reviewRunId))).toEqual(unitsPlanned(read, reviewRunId));
+  }
+
+  it('starts the receipt read under an explicit choice once only the role default has changed, and sends every unit of it to that choice', async () => {
+    const { bookId } = await importReadThroughBook(store, roots.inputRoot), seen = await plan(bookId, choice('high'));
+    store.selectMainRoleModel('openai-platform', 'gpt-5.6-luna');
+    expect((await plan(bookId, choice('high'))).previewed).toBe(seen.previewed);
+    const { reviewRunId } = start(seen).projection.run!;
+    await driver.drive(reviewRunId);
+    expectWholePlanSent(seen, reviewRunId);
+  });
+
+  it('refuses an explicit choice whose connection lapsed by its own name, and records and sends nothing', async () => {
+    const { bookId } = await importReadThroughBook(store, roots.inputRoot), seen = await plan(bookId, choice('off')), before = written();
+    store.setModelServiceCredentialState(store.getModelServiceRouteConnection(PRO[0])!.credentialReference, 'needs-attention');
+    expect([code(() => start(seen)), code(() => start({ ...seen, clientCommandId: randomUUID() }))]).toEqual(['MODEL_CONNECTION_NEEDS_ATTENTION', 'MODEL_CONNECTION_NEEDS_ATTENTION']);
+    expect([written(), capture.requests]).toEqual([before, []]);
+  });
+
+  it('still refuses the receipt read before a lapsed connection was restored, and starts and sends the whole plan read again', async () => {
+    const { bookId } = await importReadThroughBook(store, roots.inputRoot), seen = await plan(bookId, choice('off')), before = written();
+    const { credentialReference } = store.getModelServiceRouteConnection(PRO[0])!;
+    for (const state of ['needs-attention', 'ready'] as const) store.setModelServiceCredentialState(credentialReference, state);
+    const again = await plan(bookId, choice('off'));
+    expect([code(() => start(seen)), code(() => start({ ...seen, clientCommandId: randomUUID() }))]).toEqual(['REVIEW_PREVIEW_CHANGED', 'REVIEW_PREVIEW_CHANGED']);
+    expect([written(), capture.requests]).toEqual([before, []]);
+    const { reviewRunId } = start(again).projection.run!;
+    await driver.drive(reviewRunId);
+    expectWholePlanSent(again, reviewRunId);
+  });
+
+  it('tells a whole plan from one with a unit left out, sent twice, or sent as another, where every request still names the right model', async () => {
+    const { bookId } = await importReadThroughBook(store, roots.inputRoot), seen = await plan(bookId, choice('off')), { reviewRunId } = start(seen).projection.run!;
+    await driver.drive(reviewRunId);
+    const sent = sentFor(bookId, reviewRunId), planned = unitsPlanned(seen, reviewRunId);
+    const of = (category: string) => sent.filter((entry) => entry.category === category && entry.stage === 'units'), [first, second] = of('typos-and-usage') as [Sent, Sent], other = of('plot-consistency')[0]!;
+    const instead = (put: Sent | null) => sent.flatMap((entry) => entry !== second ? [entry] : put === null ? [] : [put]);
+    const saying = (content: string): Sent => ({ ...second, wire: { ...second.wire, messages: second.wire.messages.map((message) => message === userMessage(second) ? { ...message, content } : message) } });
+    const [own, theirs] = [userMessage(second).content, userMessage(first).content];
+    const wrong: Record<string, Sent[]> = {
+      'one unit left out': instead(null),
+      'a whole check left out': sent.filter((entry) => entry.category !== 'factual-review'),
+      'one unit twice in place of another': instead(first),
+      'every unit and one of them again': [...sent, first],
+      'another unit under this one’s turn': instead(saying(theirs)),
+      'another unit’s words under this one’s heading': instead(saying([own.split('\n')[0], ...theirs.split('\n').slice(1)].join('\n'))),
+      'another check’s unit under this one’s turn': instead(saying(userMessage(other).content)),
+      'a later attempt that is another unit': [...sent, { ...saying(theirs), attempt: 2 }],
+    };
+    for (const [name, requests] of Object.entries(wrong)) {
+      expect([...new Set(requests.map(({ wire }) => wire.model))], name).toEqual([PRO[1]]);
+      expect(unitsSent(requests), name).not.toEqual(planned);
+    }
+    expect(unitsSent(instead({ ...second, wire: { ...second.wire, model: 'gpt-5.6-luna' } }))).not.toEqual(planned);
+    // The same unit tried once more is still the plan, however many requests that makes.
+    for (const requests of [sent, [...sent, { ...second, attempt: 2 }]]) expect(unitsSent(requests)).toEqual(planned);
   });
 
   it('falls back to no other model for a remembered choice the editor read as something else', async () => {

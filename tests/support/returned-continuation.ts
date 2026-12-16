@@ -6,10 +6,9 @@ import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
 import { EditorialStore } from '../../src/service/store.js';
 import type { ContinuationPorts } from '../../src/service/returned/continuation-ports.js';
 import { deliveryLedgerReader, type DeliveryEnvironment } from '../../src/service/delivery-drafts.js';
-import { installReturnedAgreementSchema, ReturnedAgreements } from '../../src/service/returned/agreement.js';
-import { installReturnedThreadsSchema, ReturnedThreads } from '../../src/service/returned/threads.js';
+import { ReturnedAgreements } from '../../src/service/returned/agreement.js';
+import { ReturnedThreads } from '../../src/service/returned/threads.js';
 import { ReviewLedgers } from '../../src/service/review/review-ledger.js';
-import { schemaHas } from '../../src/service/statement-cache.js';
 import type { DeliveryKey } from '../../src/shared/protocol/delivery-drafts.js';
 import type { ContinuationKey } from '../../src/shared/protocol/returned-continuation.js';
 import { capturedOrdinaryExecution } from './captured-ordinary-transport.js';
@@ -39,8 +38,6 @@ export async function continuationSession() {
   });
   const driver = new ReviewRunDriver(store.reviewRunDriveSteps, capture.owner), policy = capture.policy;
   const db = store.nativeWebSwitchHost(policy).authority;
-  if (!schemaHas(db, 'returned_thread_files')) installReturnedThreadsSchema(db);
-  if (!schemaHas(db, 'returned_agreement_revisions')) installReturnedAgreementSchema(db);
   const env: DeliveryEnvironment = { dataRoot: roots.dataRoot, readLedger: deliveryLedgerReader(new ReviewLedgers(db)),
     allowed: () => controls.allowed, manuscriptExport: { requireAvailable(available) { if (!available) throw new Error('export disabled'); } } };
   const agreements = new ReturnedAgreements(db, env), threads = new ReturnedThreads(db, env);

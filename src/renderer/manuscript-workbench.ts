@@ -8,6 +8,7 @@ import type { ManuscriptWorkbenchOptions } from './manuscript-screen.js';
 /** The editor owns focus and input. Only the service can authorize or apply a batch. */
 export function manuscriptWorkbench(api: RendererApi) {
   return {
+    returned: api,
     mountDelivery: (root, scope, resume) =>
       mountDeliveryDrafts({ root, scope, api, errorMessage, ...(resume ? { resume } : {}) }),
     mountLightEdit(scope, editor) {

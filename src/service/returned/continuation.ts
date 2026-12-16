@@ -83,7 +83,7 @@ export class ReturnedContinuation {
     const decisions = decisionsOf(this.db, { run, old, nextRun, next, comparison, premises, locks, currentPremises, confirmationId: confirmation.confirmationId });
     const coverage = next && { complete: next.complete, deliverable: next.delivery.deliverable && next.freshness.state === 'current', gaps: next.gaps };
     const inspection: ContinuationInspection = { delivered, returned, decisions, affected: changes.affected, coverage,
-      next: coverage?.deliverable ? '请核对决定，再整理交付。' : coverage ? '先补齐新稿底账中的缺口。' : '请查看返稿补检计划。' };
+      next: coverage?.deliverable ? '请核对决定，再整理交付。' : coverage ? '请先完成新稿尚未做完的检查。' : '请查看返稿补检计划。' };
     return { confirmation, inspection, comparison, premises, locks, run, old, changes, content, contentMatches, brief, next, nextRun };
   }
 

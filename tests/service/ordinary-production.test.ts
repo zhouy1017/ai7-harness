@@ -829,12 +829,13 @@ it.each(['null', 'object', 'non-uuid', 'foreign-question', 'wrong-answer-pin', '
     expect(legacy.evidence()).toEqual(before);
   });
 
-it.each(['runRecordId', 'sequence', 'recordedAt'].flatMap((field) => [false, true].map((receiptExists) => ({ field, receiptExists }))))
-  ('refuses rehashed legacy claim row $field drift, receiptExists=$receiptExists (#1131 rev19)', async ({ field, receiptExists }) => {
-    const legacy = await legacyClaimLaunch();
-    const rule = liveKindRule(legacy.production.policy, 'baseline-manuscript-analysis')!.ruleId;
-    if (receiptExists) legacy.ledger.beginRequestAdmissions(legacy.runId, 1, rule);
-    const db = new DatabaseSync(join(legacy.snapshot, 'store', 'ai7.sqlite'));
+/** One saved legacy claim row with one field changed under a digest that fits it. Each field and receipt is a case of its own below, so a failure names its line. */
+async function refusesLegacyClaimDrift(field: 'runRecordId' | 'sequence' | 'recordedAt', receiptExists: boolean): Promise<void> {
+  const legacy = await legacyClaimLaunch();
+  const rule = liveKindRule(legacy.production.policy, 'baseline-manuscript-analysis')!.ruleId;
+  if (receiptExists) legacy.ledger.beginRequestAdmissions(legacy.runId, 1, rule);
+  const db = new DatabaseSync(join(legacy.snapshot, 'store', 'ai7.sqlite'));
+  try {
     const row = db.prepare("SELECT rowid, canonical_json FROM analysis_run_states WHERE run_record_id = ? AND json_type(canonical_json, '$.modelClarificationAnswerClaim') IS NOT NULL ORDER BY sequence LIMIT 1").get(legacy.runId)!;
     const record = JSON.parse(String(row.canonical_json)) as Record<string, unknown>;
     record[field] = field === 'runRecordId' ? randomUUID() : field === 'sequence' ? Number(record.sequence) + 100 : '1900-01-01T00:00:00.000Z';
@@ -844,14 +845,22 @@ it.each(['runRecordId', 'sequence', 'recordedAt'].flatMap((field) => [false, tru
       for (const trigger of triggers) db.exec(`DROP TRIGGER "${String(trigger.name).replaceAll('"', '""')}"`);
       db.prepare('UPDATE analysis_run_states SET canonical_json = ?, sha256 = ? WHERE rowid = ?').run(changed.json, changed.digest, row.rowid!);
       for (const trigger of triggers) db.exec(String(trigger.sql)); db.exec('COMMIT');
-    } catch (error) { db.exec('ROLLBACK'); throw error; } finally { db.close(); }
-    const before = legacy.evidence();
-    if (receiptExists) expect(() => legacy.ledger.requestAdmissionOf(legacy.runId)).toThrow();
-    else expect(() => legacy.ledger.beginRequestAdmissions(legacy.runId, 1, rule)).toThrow();
-    expect(legacy.evidence()).toEqual(before);
-    await expect(EditorialStore.open(legacy.snapshot, roots.codeRoot).then((incoming) => { opened.push(incoming); return incoming; })).rejects.toMatchObject({ code: 'ANALYSIS_RECORD_INVALID' });
-    expect(legacy.evidence()).toEqual(before);
-  });
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  } finally { db.close(); }
+  const before = legacy.evidence();
+  if (receiptExists) expect(() => legacy.ledger.requestAdmissionOf(legacy.runId)).toThrow();
+  else expect(() => legacy.ledger.beginRequestAdmissions(legacy.runId, 1, rule)).toThrow();
+  expect(legacy.evidence()).toEqual(before);
+  await expect(EditorialStore.open(legacy.snapshot, roots.codeRoot).then((incoming) => { opened.push(incoming); return incoming; })).rejects.toMatchObject({ code: 'ANALYSIS_RECORD_INVALID' });
+  expect(legacy.evidence()).toEqual(before);
+}
+
+it("refuses rehashed legacy claim row 'runRecordId' drift, receiptExists=false (#1131 rev19)", () => refusesLegacyClaimDrift('runRecordId', false));
+it("refuses rehashed legacy claim row 'runRecordId' drift, receiptExists=true (#1131 rev19)", () => refusesLegacyClaimDrift('runRecordId', true));
+it("refuses rehashed legacy claim row 'sequence' drift, receiptExists=false (#1131 rev19)", () => refusesLegacyClaimDrift('sequence', false));
+it("refuses rehashed legacy claim row 'sequence' drift, receiptExists=true (#1131 rev19)", () => refusesLegacyClaimDrift('sequence', true));
+it("refuses rehashed legacy claim row 'recordedAt' drift, receiptExists=false (#1131 rev19)", () => refusesLegacyClaimDrift('recordedAt', false));
+it("refuses rehashed legacy claim row 'recordedAt' drift, receiptExists=true (#1131 rev19)", () => refusesLegacyClaimDrift('recordedAt', true));
 
 it.each(['carriedUsage', 'stageContinuation'] as const)('refuses a rehashed inherited %s copy on a later governed row (#1131 review)', async (field) => {
   const { store, production } = await openProductionStore(undefined, true); await configure(store, production, 'opencode-go');
@@ -1934,7 +1943,7 @@ describe('persisted OpenAI Fast text binding (Issue #1044)', () => {
         const prepared = await restarted.prepareDatabaseExport(destination, true);
         expect((await restarted.approveDatabaseExport(prepared.preparationId, true)).outcome).toBe('created');
         const preview = await restarted.inspectDatabaseImport(destination);
-        expect(preview).toMatchObject({ compatibility: 'compatible', schemaRevision: 122, dataVersion: 2 });
+        expect(preview).toMatchObject({ compatibility: 'compatible', schemaRevision: 123, dataVersion: 2 });
         await restarted.prepareDatabaseReplacement(preview.previewId);
         restarted.close();
         const replaced = await EditorialStore.open(roots.dataRoot, roots.codeRoot); opened.push(replaced);

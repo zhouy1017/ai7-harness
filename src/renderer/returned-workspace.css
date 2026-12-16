@@ -1,0 +1,16 @@
+.returned-workspace { overflow-wrap: anywhere; }
+.returned-workspace :is(.btn, .workbench-field, select, textarea) { min-width: 0; max-width: 100%; white-space: normal; }
+.returned-workspace .workbench-field textarea, .returned-workspace blockquote { white-space: pre-wrap; }
+.returned-workspace blockquote {
+  margin: 6px 0;
+  padding: 6px 10px;
+  border-inline-start: 3px solid var(--selection-boundary);
+  background: var(--surface-subdued);
+}
+.returned-workspace .returned-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.returned-workspace :is(article, details) { padding: 10px; border: 1px solid var(--boundary); border-radius: 8px; }
+.returned-workspace :is(article, details) > * + * { margin-top: 8px; }
+.returned-workspace summary { cursor: pointer; font-weight: 600; }
+.returned-workspace [role="status"]:empty { display: none; }
+.returned-workspace :is(summary, button, [tabindex]):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.returned-workspace [aria-busy="true"] { cursor: progress; }
