@@ -314,6 +314,16 @@ async function click(renderer, label, name) {
   if (label === '保存') { await renderer.evaluate(`document.querySelector('[data-testid="manuscript-editor"]').dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ctrlKey: true, bubbles: true, cancelable: true }))`); return; }
   await assertRenderer(renderer, `(() => { const button = Array.from(document.querySelectorAll('button')).find((item) => (item.textContent === ${JSON.stringify(label)} || item.getAttribute('aria-label') === ${JSON.stringify(label)})); if (!(button instanceof HTMLButtonElement) || button.disabled) return false; button.click(); return true; })()`, name);
 }
+// A sidebar press can return while the manuscript is still leaving. Only the
+// ready home owns the category card. The destination has a distinct selected tab.
+async function openKnowledgeCard(renderer, category, label, name) {
+  const home = '[data-screen="knowledge-base"] .knowledge-base[data-knowledge-tab="home"] [data-knowledge-home-ready="true"]';
+  const card = `${home} button[data-knowledge-category="${category}"][aria-label="${label}"]:enabled`;
+  await waitFor(renderer, `document.querySelectorAll(${JSON.stringify(card)}).length === 1`, `${name}-home`);
+  await pointerClick(renderer, waitFor, card, name);
+  const tab = `.knowledge-base[data-knowledge-tab="${category}"] #knowledge-tab-${category}[aria-selected="true"]`;
+  await waitFor(renderer, `document.querySelector(${JSON.stringify(tab)})`, `${name}-selected`);
+}
 async function clickSelector(renderer, selector, name) {
   await assertRenderer(renderer, `(() => { const button = document.querySelector(${JSON.stringify(selector)}); if (!(button instanceof HTMLButtonElement) || button.disabled) return false; button.click(); return true; })()`, name);
 }
@@ -1775,7 +1785,7 @@ async function main() {
     await waitFor(renderer, `document.querySelector('[data-screen="landing"]')`, 'evaluation-profile-landing');
     await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'evaluation-profile-knowledge');
     await waitFor(renderer, `document.querySelector('[data-screen="knowledge-base"] .knowledge-base')`, 'evaluation-profile-knowledge-open');
-    await click(renderer, '评估方案', 'evaluation-profile-tab');
+    await openKnowledgeCard(renderer, 'evaluation', '评估方案', 'evaluation-profile-tab');
     await waitFor(renderer, `document.querySelector('.knowledge-base')?.dataset.knowledgeTab === 'evaluation' && document.querySelector('.evaluation-profile') !== null`, 'evaluation-profile-painted');
     const profile = await renderer.evaluate(`(() => { const card = document.querySelector('.evaluation-profile'); return { title: card.querySelector('h3')?.textContent, pill: card.querySelector('.evaluation-profile-pill')?.textContent, use: card.querySelector('.evaluation-profile-use')?.textContent, items: Array.from(card.querySelectorAll('.evaluation-profile-items li'), (item) => item.textContent), bands: card.querySelectorAll('.evaluation-profile-bands li').length, risks: card.querySelector('.evaluation-profile-risks')?.textContent, conclusions: card.querySelector('.evaluation-profile-conclusions')?.textContent }; })()`);
     requireJourney(JSON.stringify(profile) === JSON.stringify({
@@ -3636,7 +3646,7 @@ async function main() {
     const profileSnapshots = await renderer.evaluate(`window.ai7.inspectEvaluation({recordId:null}).then((page)=>JSON.stringify([page.record.profile,page.initial.latest.profile]))`);
     await toLanding('profile-editing');
     await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'profile-editing-knowledge');
-    await click(renderer, '评估方案', 'profile-editing-tab');
+    await openKnowledgeCard(renderer, 'evaluation', '评估方案', 'profile-editing-tab');
     await waitFor(renderer, `document.querySelector('[data-profile-action="new-version"]')`, 'profile-editing-ready');
     await clickSelector(renderer, '[data-profile-action="new-version"]', 'profile-editing-new');
     await fill(renderer, '[data-profile-edit] [data-profile-field="label"]', '作品品质', 'profile-editing-name');
@@ -3666,7 +3676,7 @@ async function main() {
     };
     await toLanding('editorial-memory');
     await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'editorial-memory-knowledge');
-    await click(renderer, '社级编辑记忆', 'editorial-memory-tab');
+    await openKnowledgeCard(renderer, 'memory', '社级编辑记忆', 'editorial-memory-tab');
     await waitFor(renderer, `document.querySelector('[data-editorial-memory] [data-learning-enabled]')`, 'editorial-memory-ready');
     // #1768 S4: 自动学习 stands above the switch. This scope has no offer to grant, so the section says the model is unavailable,
     // offers no grant, and the bridge names no Book: a read that tries to is refused before the service is asked.
@@ -3720,7 +3730,7 @@ async function main() {
     await click(renderer, '通知', 'learning-frequency-restart-notifications');
     await waitFor(renderer, `document.querySelector('[data-screen="notifications"] [data-learning-ask-frequency]')?.disabled === false && document.querySelector('[data-learning-ask-frequency]')?.value === 'off'`, 'learning-frequency-persisted');
     await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), 'editorial-memory-restart-knowledge');
-    await click(renderer, '社级编辑记忆', 'editorial-memory-restart-tab');
+    await openKnowledgeCard(renderer, 'memory', '社级编辑记忆', 'editorial-memory-restart-tab');
     await waitFor(renderer, `document.querySelector('[data-memory-item]')?.textContent.includes('已停用') && document.querySelector('[data-learning-enabled]')?.checked === false`, 'editorial-memory-restart-state');
     const restartedMemory = await renderer.evaluate(`window.ai7.inspectEditorialLearning({signalOffset:0,itemOffset:0}).then(page => ({enabled:page.enabled,excluded:page.excludedBooks.some(book=>book.bookId===${JSON.stringify(createdMemory.bookId)}),history:page.items[0].history.map(version=>version.activation),itemId:page.items[0].current.itemId,usable:page.items[0].usable}))`);
     requireJourney(!restartedMemory.enabled && restartedMemory.excluded && !restartedMemory.usable && restartedMemory.itemId === createdMemory.itemId && JSON.stringify(restartedMemory.history) === JSON.stringify(['active','inactive']), 'editorial-memory-persisted');
@@ -3750,7 +3760,7 @@ async function main() {
     requireJourney(preferenceSourceAdmitted === true, 'ordinary-preference-source-admitted');
     const openMemory = async (name) => {
       await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), `${name}-knowledge`);
-      await click(renderer, '社级编辑记忆', `${name}-tab`);
+      await openKnowledgeCard(renderer, 'memory', '社级编辑记忆', `${name}-tab`);
       await waitFor(renderer, `document.querySelector('[data-memory-candidate-form]') && document.querySelector('[data-learning-enabled]')?.disabled === false`, `${name}-ready`);
     };
     // #1377 / J-11: use the real mode switch and saved candidates; no provider calls or synthetic UI state.
