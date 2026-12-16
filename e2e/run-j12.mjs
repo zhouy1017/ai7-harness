@@ -1074,7 +1074,18 @@ async function main() {
     if (process.platform === 'win32') {
       at('upgrade-release-library');
       const { createUpgradeSample1 } = await import('../tests/support/upgrade-sample1.ts');
-      const { pressUpgradeDialog } = await import('./upgrade-dialog.mjs');
+      const { pressUpgradeDialog: invokeDialog } = await import('./upgrade-dialog.mjs');
+      const pressUpgradeDialog = (...args) => invokeDialog(...args).catch(error => {
+        // Only fixed checks leave the native helper. Discard the command, paths and error text.
+        if (error.killed) throw journeyCheckFailure('J-12', 'upgrade-native-timeout');
+        switch (error.code) {
+          case 20: throw journeyCheckFailure('J-12', 'upgrade-native-window');
+          case 21: throw journeyCheckFailure('J-12', 'upgrade-native-disclosure');
+          case 22: throw journeyCheckFailure('J-12', 'upgrade-native-default-focus');
+          case 23: throw journeyCheckFailure('J-12', 'upgrade-native-action');
+          default: throw journeyCheckFailure('J-12', 'upgrade-native-helper');
+        }
+      });
       const { cp } = await import('node:fs/promises');
       const baseline = resolve(runRoot,'release-072');
       const legacy = await createUpgradeSample1(baseline,checkout);
@@ -1120,10 +1131,12 @@ async function main() {
       await exitProduct(() => pressUpgradeDialog(executable,root,'升级书库','关闭'));
       requireJourney(await marker(root) === 1 && !existsSync(join(root,'shell','storage-upgrade.json')),'upgrade-declined');
       for (const fallback of [false,true]) {
-        at('upgrade-consent');
+        at(fallback ? 'upgrade-fallback-launch' : 'upgrade-launch');
         const manager = await launch(undefined,undefined,root);
+        at(fallback ? 'upgrade-fallback-consent' : 'upgrade-consent');
         const disclosure = fallback ? '升级前的修改不能逐步撤销，可以通过「版本」恢复整份稿件。' : '待升级：2 本书';
         await pressUpgradeDialog(executable,root,'升级书库','升级',disclosure,true);
+        at(fallback ? 'upgrade-fallback-progress' : 'upgrade-progress');
         const progress = await findRenderer(manager, 'document.title === "正在整理书库"', 'upgrade-progress-opened');
         await waitFor(progress, `(() => {
           const list = [...document.querySelectorAll('ol li')];
@@ -1135,7 +1148,9 @@ async function main() {
                 && box.right <= innerWidth && box.bottom <= innerHeight;
             });
         })()`, 'upgrade-progress-stages-visible');
+        at(fallback ? 'upgrade-fallback-notice' : 'upgrade-notice');
         await pressUpgradeDialog(executable,root,'书库升级','关闭');
+        at(fallback ? 'upgrade-fallback-home' : 'upgrade-home');
         const page = await findRenderer(manager,`document.querySelector('[data-screen="landing"]')`,'upgrade-library-ready');
         if (!fallback) {
           at('upgrade-card');

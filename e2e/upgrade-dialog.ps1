@@ -49,27 +49,35 @@ $nameProperty = [System.Windows.Automation.AutomationElement]::NameProperty
 $windowName = [System.Windows.Automation.PropertyCondition]::new($nameProperty, $Title)
 $buttonName = [System.Windows.Automation.PropertyCondition]::new($nameProperty, $Button)
 $deadline = [DateTime]::UtcNow.AddSeconds(50)
-$matchedDialogs = 0
-$matchedControls = 0
+$sawDialog = $false
+$sawDisclosure = $false
 while ([DateTime]::UtcNow -lt $deadline) {
   foreach ($window in $desktop.FindAll($children, $windowName)) {
     $owner = Get-CimInstance Win32_Process -Filter ("ProcessId = " + $window.Current.ProcessId)
     if (!$owner -or $owner.ExecutablePath -ne $Executable -or !$owner.CommandLine.Contains($DataRoot)) { continue }
-    $matchedDialogs++
+    $sawDialog = $true
     if ($Disclosure) {
       $text = $window.FindAll($descendants, [System.Windows.Automation.Condition]::TrueCondition)
+      # The title can appear before the accessible text. Require all sentences in the same
+      # visible dialog on this poll, within the original deadline and before sending any input.
+      $ready = $true
       foreach ($sentence in ($Disclosure -split '\|')) {
-        if (!($text | Where-Object { !$_.Current.IsOffscreen -and $_.Current.Name.Contains($sentence) })) {
-          throw 'The owned upgrade dialog did not show the expected disclosure.'
+        if (!($text | Where-Object { !$_.Current.IsOffscreen -and ([string]$_.Current.Name).Contains($sentence) })) {
+          $ready = $false
+          break
         }
       }
+      if (!$ready) { continue }
     }
+    $sawDisclosure = $true
     $hwnd = [IntPtr]$window.Current.NativeWindowHandle
     [void][UpgradeDialogMouse]::SetForegroundWindow($hwnd)
     if ($PressDefault) {
       if ([UpgradeDialogMouse]::GetForegroundWindow() -ne $hwnd) { continue }
       $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
-      if (!$focused -or $focused.Current.Name.Replace('&','').Trim() -ne $Button -or $focused.Current.IsOffscreen) {
+      if (!$focused -or $focused.Current.ProcessId -ne $window.Current.ProcessId -or !$focused.Current.IsEnabled -or
+          $focused.Current.IsOffscreen -or ([string]$focused.Current.Name).Replace('&','').Trim() -ne $Button -or
+          [UpgradeDialogMouse]::GetForegroundWindow() -ne $hwnd) {
         continue
       }
       [UpgradeDialogMouse]::keybd_event(13,0,0,[UIntPtr]::Zero)
@@ -78,7 +86,6 @@ while ([DateTime]::UtcNow -lt $deadline) {
     }
     if ([UpgradeDialogMouse]::ClickNamedButton($hwnd,$Button)) { exit 0 }
     foreach ($control in $window.FindAll($descendants, $buttonName)) {
-      $matchedControls++
       if (!$control.Current.IsEnabled -or $control.Current.IsOffscreen) { continue }
       # Task Dialog may expose the visible caption as a Text child of a push button.
       $rect = $control.Current.BoundingRectangle
@@ -103,4 +110,8 @@ while ([DateTime]::UtcNow -lt $deadline) {
   }
   Start-Sleep -Milliseconds 150
 }
-throw "Expected dialog action was unavailable (owned windows=$matchedDialogs, matching controls=$matchedControls)."
+# No window text, paths or process details cross the boundary.
+if (!$sawDialog) { exit 20 }
+if (!$sawDisclosure) { exit 21 }
+if ($PressDefault) { exit 22 }
+exit 23
