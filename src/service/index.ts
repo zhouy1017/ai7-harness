@@ -1263,8 +1263,10 @@ async function dispatch(
       return { id: request.id, ok: true, op: request.op, result: store.inspectHouseWordList(request.input) };
     case 'saveHouseWordList':
       return { id: request.id, ok: true, op: request.op, result: store.saveHouseWordList(request.input) };
-    case 'launchReviewRun': {
-      const launched = store.launchReviewRun(request.input, launchPolicy, connectivity.planConnectivity.reading() === 'offline' ? 'when-online' : 'now');
+    case 'launchReviewRun':
+    case 'launchContinuation': {
+      const startWhen = connectivity.planConnectivity.reading() === 'offline' ? 'when-online' : 'now';
+      const launched = request.op === 'launchReviewRun' ? store.launchReviewRun(request.input, launchPolicy, startWhen) : await store.launchContinuation(request.input, launchPolicy, startWhen);
       if (request.input.startWhen === 'idle' && launched.projection.run?.state === 'waiting') {
         background.nudge();
         const reviewRunId = launched.projection.run.reviewRunId;
@@ -1410,8 +1412,11 @@ async function dispatch(
     case 'acknowledgeAgreement':
     case 'openReturnedOutline':
     case 'confirmReturnedOutline':
+    case 'inspectContinuation':
+    case 'previewContinuation':
+    case 'carryContinuation':
       return { id: request.id, ok: true, op: request.op,
-        result: await store.returnedReview(request.op, request.input, launchPolicy.externalExport.currentExportEffectAvailable) } as Extract<ServiceResponse, { ok: true }>;
+        result: await store.returnedReview(request.op, request.input, launchPolicy) } as Extract<ServiceResponse, { ok: true }>;
     case 'prepareNewBookReview':
       return {
         id: request.id,

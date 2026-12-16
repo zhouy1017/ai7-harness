@@ -612,6 +612,14 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<Awaited<ReturnType<RendererApi['openReturnedOutline']>>>(IPC_CHANNELS.openReturnedOutline, input),
   confirmReturnedOutline: (input: Parameters<RendererApi['confirmReturnedOutline']>[0]) =>
     invoke<Awaited<ReturnType<RendererApi['confirmReturnedOutline']>>>(IPC_CHANNELS.confirmReturnedOutline, input),
+  inspectContinuation: (input: Parameters<RendererApi['inspectContinuation']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['inspectContinuation']>>>(IPC_CHANNELS.inspectContinuation, input),
+  previewContinuation: (input: Parameters<RendererApi['previewContinuation']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['previewContinuation']>>>(IPC_CHANNELS.previewContinuation, input),
+  launchContinuation: (input: Parameters<RendererApi['launchContinuation']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['launchContinuation']>>>(IPC_CHANNELS.launchContinuation, input),
+  carryContinuation: (input: Parameters<RendererApi['carryContinuation']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['carryContinuation']>>>(IPC_CHANNELS.carryContinuation, input),
   chooseReplyOutlineExport: (input: Parameters<RendererApi['chooseReplyOutlineExport']>[0]) =>
     invoke<Awaited<ReturnType<RendererApi['chooseReplyOutlineExport']>>>(IPC_CHANNELS.chooseReplyOutlineExport, input),
   chooseReturnedOutline: (input: Parameters<RendererApi['chooseReturnedOutline']>[0]) =>

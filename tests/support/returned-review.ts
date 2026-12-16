@@ -6,22 +6,30 @@ import { mergeBooks } from '../../src/service/database-merge.js';
 import { decodeRequest } from '../../src/service/request-frames.js';
 import { parseReviewCategoryUnitMessageHeader } from '../../src/service/review/review-category-contract.js';
 import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
+import { resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
+import type { ReturnedReviewCall } from '../../src/service/returned/review.js';
 import type { EditorialStore } from '../../src/service/store.js';
-import type { ReturnedReviewOperation, ReturnedReviewOperationMap } from '../../src/shared/protocol/returned-review.js';
+import type { LaunchPolicyProjection } from '../../src/shared/protocol.js';
+import type { LaunchContinuationInput } from '../../src/shared/protocol/returned-continuation.js';
+import type { ReturnedReviewOperationMap } from '../../src/shared/protocol/returned-review.js';
 import { capturedOrdinaryExecution, type CapturedOrdinaryAnswer } from './captured-ordinary-transport.js';
-import { launchComprehensive } from './comprehensive-review.js';
 import { answered, readThroughAnswer } from './read-through-book.js';
 import { ReturnedRounds, type Passage } from './returned-identity.js';
-import { LOCAL_CHECK, type LedgerBook } from './review-ledger.js';
+import type { LedgerBook } from './review-ledger.js';
 import type { ServiceTestRoots } from './temp-data-root.js';
+
+const selected = resolveSourceCheckoutLaunchPolicySync(process.cwd());
+/** The checkout's own policy, with the External Export answer this call needs. */
+export const exporting = (currentExportEffectAvailable: boolean, policy: LaunchPolicyProjection = selected): LaunchPolicyProjection =>
+  ({ ...policy, externalExport: { ...policy.externalExport, currentExportEffectAvailable } });
 
 /**
  * 返稿续审 as main asks for it (Issue #1912): the request crosses the real frame decoder, goes through `EditorialStore`, and the answer
  * crosses as JSON. Nothing is stood in for between the two.
  */
-export async function askReturned<Name extends ReturnedReviewOperation>(store: EditorialStore, operation: Name, input: ReturnedReviewOperationMap[Name]['input'], exportAvailable = true): Promise<ReturnedReviewOperationMap[Name]['output']> {
+export async function askReturned<Name extends ReturnedReviewCall>(store: EditorialStore, operation: Name, input: ReturnedReviewOperationMap[Name]['input'], policy = exporting(true)): Promise<ReturnedReviewOperationMap[Name]['output']> {
   const request = decodeRequest(Buffer.from(JSON.stringify({ id: randomUUID(), op: operation, input })));
-  return JSON.parse(JSON.stringify(await store.returnedReview(operation, request.input as typeof input, exportAvailable))) as ReturnedReviewOperationMap[Name]['output'];
+  return JSON.parse(JSON.stringify(await store.returnedReview(operation, request.input as typeof input, policy))) as ReturnedReviewOperationMap[Name]['output'];
 }
 
 export const storeFile = (dataRoot: string): string => join(dataRoot, 'store', 'ai7.sqlite');
@@ -41,13 +49,15 @@ const complete: CapturedOrdinaryAnswer = (request, message, results = []) => {
     : answered({ schema: 'ai7.editorial-review.unit-result/2', unitOrdinal, findings: [] });
 };
 
-/** 全面审阅 of the manuscript as it stands, through the ordinary launch and driver, answered offline. */
-export async function reviewAgain(store: EditorialStore, roots: ServiceTestRoots, bookId: string): Promise<string> {
-  const governor = new ModelRequestGovernor(), capture = capturedOrdinaryExecution(store, roots.codeRoot, roots.dataRoot, governor, complete), driver = new ReviewRunDriver(store.reviewRunDriveSteps, capture.owner);
+/** One start of the service for 返稿补检: the ordinary policy and driver, answered offline, with every unit that was really sent. */
+export async function rechecking<T>(store: EditorialStore, roots: ServiceTestRoots, work: (check: { readonly policy: LaunchPolicyProjection; readonly sent: readonly unknown[];
+  launch(input: LaunchContinuationInput): ReturnType<EditorialStore['launchContinuation']>; drive(reviewRunId: string): Promise<void> }) => Promise<T>): Promise<T> {
+  const governor = new ModelRequestGovernor(), sent: unknown[] = [];
+  const capture = capturedOrdinaryExecution(store, roots.codeRoot, roots.dataRoot, governor, (...asked) => { sent.push(asked[0]); return complete(...asked); }), driver = new ReviewRunDriver(store.reviewRunDriveSteps, capture.owner);
+  const policy = exporting(true, capture.policy);
   try {
-    const { reviewRunId } = await launchComprehensive(store, capture.policy, bookId, LOCAL_CHECK);
-    await driver.drive(reviewRunId);
-    return reviewRunId;
+    return await work({ policy, sent, drive: (reviewRunId) => driver.drive(reviewRunId),
+      launch: (input) => store.launchContinuation(decodeRequest(Buffer.from(JSON.stringify({ id: randomUUID(), op: 'launchContinuation', input }))).input as LaunchContinuationInput, policy) });
   } finally {
     const stopped = driver.dispose();
     await capture.owner.dispose();

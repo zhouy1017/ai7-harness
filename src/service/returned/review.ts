@@ -1,10 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { LaunchPolicyProjection } from '../../shared/protocol.js';
+import type { LaunchContinuationInput } from '../../shared/protocol/returned-continuation.js';
 import type { ReturnedReviewOperation, ReturnedReviewOperationMap, ReturnedReviewView } from '../../shared/protocol/returned-review.js';
 import type { DeliveryScope } from '../../shared/protocol/delivery-drafts.js';
 import type { DeliveryEnvironment } from '../delivery-drafts.js';
 import type { ReviewLedgers } from '../review/review-ledger.js';
 import { requireStore } from '../store-records.js';
 import { ReturnedAgreements } from './agreement.js';
+import { ReturnedContinuation, type ContinuationPorts } from './continuation.js';
 import { ReturnedIdentity } from './identity.js';
 import { OutlineLocks, ReturnedOutlines } from './outline.js';
 import type { LockedPoint } from './outline-locks.js';
@@ -17,9 +20,13 @@ export interface ReturnedReviewHost {
   readonly db: DatabaseSync;
   readonly ledgers: ReviewLedgers;
   readonly env: DeliveryEnvironment;
+  /** The store's own plan and start of a review. Nothing here starts one by itself. */
+  readonly launches: ContinuationPorts['store'];
 }
 
-type Operations = { readonly [Name in ReturnedReviewOperation]: (input: ReturnedReviewOperationMap[Name]['input']) =>
+/** Every call but the start, which the request loop drives as it does any other review's. */
+export type ReturnedReviewCall = Exclude<ReturnedReviewOperation, 'launchContinuation'>;
+type Operations = { readonly [Name in ReturnedReviewCall]: (input: ReturnedReviewOperationMap[Name]['input'], policy: LaunchPolicyProjection) =>
   ReturnedReviewOperationMap[Name]['output'] | Promise<ReturnedReviewOperationMap[Name]['output']> };
 
 /**
@@ -45,13 +52,25 @@ export class ReturnedReview {
     this.#outlines = new ReturnedOutlines(db, env, { ledgers, identity: this.#identity, agreements: this.#agreements, confirmedReturn: (link) => this.#links.confirmedReturn(link) });
   }
 
+  /** Runs inside the launch owner's own transaction; the caller hands the Run to its drive loop. */
+  launch(input: LaunchContinuationInput, policy: LaunchPolicyProjection, startWhen: 'now' | 'when-online'): ReturnType<ReturnedContinuation['launchContinuation']> {
+    return this.#continuation(policy).launchContinuation(input, startWhen);
+  }
+
+  #continuation(policy: LaunchPolicyProjection): ReturnedContinuation {
+    const { db, env, ledgers, launches } = this.#host;
+    return new ReturnedContinuation(db, { policy, ledgers, store: launches, allowed: (scope, action) => env.allowed(scope, action),
+      confirmedReturn: (key) => this.#links.confirmedReturn(key), listLockedAgreements: (scope) => this.#agreements.listLockedAgreements(scope) });
+  }
+
   /** For `DeliveryEnvironment.protectedMembers`: what the author and the editor settled holds in every author outline of the Book. */
   protectedMembers(scope: DeliveryScope, members: readonly LockedPoint[]): ReadonlySet<string> {
     return this.#locks.protectedMembers(scope, members);
   }
 
-  run<Name extends ReturnedReviewOperation>(operation: Name, input: ReturnedReviewOperationMap[Name]['input']): ReturnType<Operations[Name]> {
-    return (this.#operations[operation] as (value: typeof input) => ReturnType<Operations[Name]>)(input);
+  /** `policy` is the one selected for this start of the service, never a window's. */
+  run<Name extends ReturnedReviewCall>(operation: Name, input: ReturnedReviewOperationMap[Name]['input'], policy: LaunchPolicyProjection): ReturnType<Operations[Name]> {
+    return (this.#operations[operation] as (value: typeof input, selected: typeof policy) => ReturnType<Operations[Name]>)(input, policy);
   }
 
   readonly #operations: Operations = {
@@ -77,6 +96,10 @@ export class ReturnedReview {
 
     openReturnedOutline: (request) => this.#outlines.open(request),
     confirmReturnedOutline: (input) => this.#outlines.confirm(input),
+
+    inspectContinuation: (input, policy) => this.#continuation(policy).inspectContinuation(input),
+    previewContinuation: (input, policy) => this.#continuation(policy).previewContinuation(input),
+    carryContinuation: (input, policy) => this.#continuation(policy).carryContinuation(input),
   };
 
   /** Every list comes from the saved records, so a window that opens again shows what stands and not what it remembers. */

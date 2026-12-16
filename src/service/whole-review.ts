@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { DeliveryScope } from '../shared/protocol/delivery-drafts.js';
-import type { ReturnedReviewOperation, ReturnedReviewOperationMap } from '../shared/protocol/returned-review.js';
+import type { LaunchPolicyProjection } from '../shared/protocol.js';
+import type { LaunchContinuationInput } from '../shared/protocol/returned-continuation.js';
+import type { ReturnedReviewOperationMap } from '../shared/protocol/returned-review.js';
 import type { LightEditScope } from '../shared/protocol/light-edit.js';
 import type { LightEditTarget, WholeReviewOperation, WholeReviewOperationMap } from '../shared/protocol/whole-review.js';
 import { AnalysisError } from './analysis/canonical.js';
@@ -14,7 +16,7 @@ import { ExportLedgerError, type ManuscriptExportStore } from './manuscript-expo
 import { manuscriptWriteAuthority } from './manuscript-write-authority.js';
 import { BoundedStoreError } from './manuscript/bounded-kernel.js';
 import type { ReplacementRevisionStores } from './replacement-revisions.js';
-import { ReturnedReview } from './returned/review.js';
+import { ReturnedReview, type ReturnedReviewCall, type ReturnedReviewHost } from './returned/review.js';
 import { comprehensiveReviewLaunch } from './review/comprehensive-review.js';
 import { ReviewLedgerError, ReviewLedgers } from './review/review-ledger.js';
 import { StoreError, requireStore } from './store-records.js';
@@ -25,6 +27,7 @@ export interface WholeReviewHost {
   readonly dataRoot: string;
   readonly manuscriptExport: Pick<ManuscriptExportStore, 'requireAvailable'>;
   readonly lifetimeId: string;
+  readonly launches: ReturnedReviewHost['launches'];
 }
 
 /**
@@ -53,7 +56,7 @@ export class WholeReview {
       allowed: (scope, action) => this.#allowed(scope) && (action !== 'export' || this.#exportAvailable),
       protectedMembers: (scope, members) => this.#returned.protectedMembers(scope, members) };
     this.#drafts = new DeliveryDrafts(this.#db, env);
-    this.#returned = new ReturnedReview({ db: this.#db, ledgers: this.#ledgers, env });
+    this.#returned = new ReturnedReview({ db: this.#db, ledgers: this.#ledgers, env, launches: host.launches });
   }
 
   /** `exportAvailable` is the selected External Export policy's answer for this start, never a renderer's. */
@@ -62,8 +65,11 @@ export class WholeReview {
   }
 
   /** 返稿续审 (#1912) under the same permissions, ledger and export answer as the delivery it follows. */
-  runReturned<Name extends ReturnedReviewOperation>(operation: Name, input: ReturnedReviewOperationMap[Name]['input'], exportAvailable: boolean): Promise<ReturnedReviewOperationMap[Name]['output']> {
-    return this.#owned(exportAvailable, () => this.#returned.run(operation, input));
+  runReturned<Name extends ReturnedReviewCall>(operation: Name, input: ReturnedReviewOperationMap[Name]['input'], policy: LaunchPolicyProjection): Promise<ReturnedReviewOperationMap[Name]['output']> {
+    return this.#owned(policy.externalExport.currentExportEffectAvailable, () => this.#returned.run(operation, input, policy));
+  }
+  launchReturned(input: LaunchContinuationInput, policy: LaunchPolicyProjection, startWhen: 'now' | 'when-online'): Promise<ReturnType<ReturnedReview['launch']>> {
+    return this.#owned(policy.externalExport.currentExportEffectAvailable, () => this.#returned.launch(input, policy, startWhen));
   }
 
   async #owned<Output>(exportAvailable: boolean, operation: () => Output | Promise<Output>): Promise<Output> {
