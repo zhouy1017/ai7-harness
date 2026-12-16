@@ -1,5 +1,23 @@
 # E2E journeys: what each admitted runner proves
 
+## Wave 2 evidence
+
+The [return review record](https://github.com/zhouy1017/ai7-harness/issues/1902) identifies the source and result for each product PR. The Windows smoke check exercises the existing import and offline review path. The following checks exercise the return workflow directly.
+
+| Boundary | What was checked | What remains open |
+| --- | --- | --- |
+| Decisions and evidence | Temporary databases cover repeated wording, shifted paragraphs, a deleted later premise, preserved decisions, a stale plan and recovery. Reused units retain the old and new ordinal. | Editorial quality and cost with live models. |
+| Return records | Two copies of one DOCX arrived under different names. After reopening, each choice previewed the corresponding import. Changing the recorded source version after confirmation blocked inspection, preview and start with no new records or requests. Restoring the original record made the same confirmation usable again. When two deliveries shared a timestamp, the service listed both by export identifier. A return recorded at the same time as a delivery could not be linked to that delivery. | Files from independent author installations. |
+| Author copy | Tests unpack the outgoing DOCX and verify its parts. A separate Word 16.0 check added two replies to a synthetic outline. Both survived another save with stable identities. Changing one referenced passage flagged just that reply. | WPS and author-specific Word settings. |
+| Agreements and storage | Real service calls through a test channel cover confirmation, withdrawal, reply attribution, lock enforcement, explicit reopening, an upgrade from revision 122, backup recovery and a selected Book merge. | Native file choosers for the new reply operations. |
+| Workbench | At `0c592c953` headless Edge mounted the production components and styles against temporary databases. The harness recorded delivery of an outline, confirmed a return, recorded an agreement, ran a recheck, refreshed the draft, undid the refresh and checked the saved edits after reopening. Five states fit three palettes at 1024×720, 1440×900 and 1920×1080. Pointer, Tab and Enter worked. The harness simulated composition and supplied temporary paths. | System input methods, screen readers and measured time for two real rounds. |
+
+Each product PR used the automatic Gate. Four changes to the selector itself encountered a pinned control mismatch. [ADR 0114](../adr/0114-land-circular-gate-changes-before-verifying-them.md) applied to those changes alone. Strict protection was restored and verified after each merge. The new baselines passed 189 checks for [#1907](https://github.com/zhouy1017/ai7-harness/pull/1907), 263 for [#1919](https://github.com/zhouy1017/ai7-harness/pull/1919) and 34 for [#1922](https://github.com/zhouy1017/ai7-harness/pull/1922). After [#1924](https://github.com/zhouy1017/ai7-harness/pull/1924) the new control verified the same change in isolated copies. All eight reports arrived and all 153 checks passed. The Windows PR job has a 120-minute limit. Individual test and desktop step limits are unchanged.
+
+The selector keeps newly added tests when a Journey script changes. It reads source only from its own trusted checkout. For the verified Word read changes, both manifest sizes and the decision history are required. Replaying the complete [#1923](https://github.com/zhouy1017/ai7-harness/pull/1923) change selected 233 files including all 216 previously selected files. The comparison measures test coverage in the plan.
+
+A selection audit applied `dev@0240c218e` to 50 real paths in the workbench tree `0c592c953` across edit, commit, PR and hosted planning. All 200 plans included the corresponding checks. Changes to agreement storage, reply storage and return links without a verified scope still required broad coverage. The hosted plans retained the four fixed counterexamples.
+
 ## Wave 1 evidence
 
 Version 0.7.11 Alpha uses the [four-layer selection rules](../agents/ci-test-boundaries.md#four-layer-triggers). Short paths measure their own user actions. The 15 admitted Journeys remain the full integration set.

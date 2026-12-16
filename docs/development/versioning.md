@@ -35,6 +35,11 @@ Wave 23 integrated **0.5.0 Beta** under [#1279](https://github.com/zhouy1017/ai7
 | 0.7.9 | integrated | Alpha trial baseline combining the [0.7.4 interface round](https://github.com/zhouy1017/ai7-harness/issues/1539), [R5](https://github.com/zhouy1017/ai7-harness/issues/1540) upgrade, undo, history, 字表与词表 and Underlying Flash Service, review feedback, native search and skills. Service protocol 207, database revision 120, Data Version 2 | `dev@80e21ec698d0a9e3d762d4ab7b668fda6d3dd2da` ([PR #1754](https://github.com/zhouy1017/ai7-harness/pull/1754)) | none |
 | 0.7.10 | integrated | Alpha, fix-only. Gate 0 front stage ([#1831](https://github.com/zhouy1017/ai7-harness/issues/1831)): verification, dispatch and release rules, test and tool deliveries, and the one approved product fix [#1845](https://github.com/zhouy1017/ai7-harness/issues/1845) ([#1846](https://github.com/zhouy1017/ai7-harness/pull/1846)). Service protocol 207, database revision 120, Data Version 2 | `dev@7f25ea114041a0e03181f513b81c11d6a7aa56d6` ([PR #1874](https://github.com/zhouy1017/ai7-harness/pull/1874)) | none |
 | 0.7.11 | integrated | Alpha. Wave 1 of the redesign ([#1767](https://github.com/zhouy1017/ai7-harness/issues/1767)), including the two review corrections, the book brief, comprehensive review, a shared ledger and three delivery views. Service protocol 209, database revision 122, Data Version 2 | `dev@37eb5b80eeb62e79626d1cfd1ee5633cbe1f6bfc` ([PR #1889](https://github.com/zhouy1017/ai7-harness/pull/1889)) | none |
+| 0.8.0 | candidate | Alpha. Wave 2 ([#1902](https://github.com/zhouy1017/ai7-harness/issues/1902)) brings a returned manuscript, its Word replies and the previous editorial decisions into the same workspace. Protocol 210, database revision 123, Data Version 2 | Integration pending | none |
+
+### 0.8.0 Alpha
+
+Wave 2 resumes the feature-wave increment under [ADR 0098](../adr/0098-adopt-one-x-y-z-version-across-releases-and-internal-management.md#decision). Database revision 123 adds records for reply files and claims, editorial agreements and reminders, and the editor’s confirmation or withdrawal of a return. Data Version stays at 2. Service protocol 210 adds the return operations, including the two desktop file choices. [#1902](https://github.com/zhouy1017/ai7-harness/issues/1902) records integration and trial evidence. No tag or release is authorized.
 
 ### 0.7.11 Alpha
 
@@ -72,14 +77,14 @@ Wave 24b → 0.6.1 Beta (the Owner's explicit #1373 target) is delivered on `dev
 
 ## Canonical inputs
 
-Root [`package.json`](../../package.json) owns software version `0.7.11` and `ai7.dataVersion` **2**. [The Data Version implementation](../../src/service/data-version.ts) keeps the compatibility freeze and classifies revision 117 as the breaking fold and 118–122 as additive. The [database revision](../../src/service/baseline-schema.ts) is **122** and [service protocol](../../src/shared/protocol.ts) is **209**. An ordinary rebuild does not create a software upgrade. Build identity is independent of store-version records, backup manifests and migration decisions.
+Root [`package.json`](../../package.json) owns software version `0.8.0` and `ai7.dataVersion` **2**. [The Data Version implementation](../../src/service/data-version.ts) keeps the compatibility freeze and classifies revision 117 as the breaking fold and 118–123 as additive. The [database revision](../../src/service/baseline-schema.ts) is **123** and [service protocol](../../src/shared/protocol.ts) is **210**. An ordinary rebuild does not create a software upgrade. Build identity is independent of store-version records, backup manifests and migration decisions.
 
 `pnpm run version:identity` prints this closed shape:
 
 ```json
 {
   "schema": 1,
-  "softwareVersion": "0.7.11",
+  "softwareVersion": "0.8.0",
   "dataVersion": 2,
   "buildNumber": 1234,
   "sourceCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

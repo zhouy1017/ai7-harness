@@ -1,6 +1,6 @@
-# AI7 development plan — Wave 1 of the redesign
+# AI7 development plan — Wave 2 of the redesign
 
-This is the delivery-order owner under [ADR 0089](../adr/0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md). The integrated Wave 1 source is `dev@37eb5b80eeb62e79626d1cfd1ee5633cbe1f6bfc` ([PR #1889](https://github.com/zhouy1017/ai7-harness/pull/1889)). The Owner chose **0.7.11 Alpha** for Wave 1 on 2026-12-15. [PROGRESS](../../PROGRESS.md) records implementation and evidence. The [version ledger](versioning.md) records the scope of the version decision. Later waves remain unnumbered.
+This is the delivery-order owner under [ADR 0089](../adr/0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md). The integrated Wave 1 source is `dev@37eb5b80eeb62e79626d1cfd1ee5633cbe1f6bfc` ([PR #1889](https://github.com/zhouy1017/ai7-harness/pull/1889)). The Owner chose **0.7.11 Alpha** for Wave 1 on 2026-12-15. [PROGRESS](../../PROGRESS.md) records implementation and evidence. The [version ledger](versioning.md) records the scope of the version decision. The development candidate for Wave 2 is **0.8.0 Alpha**. Wave C has no version or start authorization.
 
 The Owner approved the redesign with its ten decisions on 2026-12-14 and set the present order on 2026-12-15. [Orca dispatch](../agents/orca-dispatch.md#from-gate-0-to-wave-1) owns when work may be dispatched. The design index is [BC redesign](../prd/bc-redesign.md), written in [#1868](https://github.com/zhouy1017/ai7-harness/issues/1868).
 
@@ -10,10 +10,10 @@ The Owner approved the redesign with its ten decisions on 2026-12-14 and set the
 | --- | --- | --- |
 | 1 · Governance into `dev` | The status, dispatch and release records ([#1858](https://github.com/zhouy1017/ai7-harness/issues/1858)), the design and its ADRs ([#1868](https://github.com/zhouy1017/ai7-harness/issues/1868)), the test and intake rules ([#1869](https://github.com/zhouy1017/ai7-harness/issues/1869)), the domain and interface rules ([#1870](https://github.com/zhouy1017/ai7-harness/issues/1870)), and the model, rule-priority and bundled-content boundaries ([#1871](https://github.com/zhouy1017/ai7-harness/issues/1871)), with the tools already on `codex/integration-bc-g0` | Completed on 2026-12-15 in [PR #1874](https://github.com/zhouy1017/ai7-harness/pull/1874) |
 | 2 · Wave 1 (Wave A) | [Product slices and the new verification together](#wave-1-wave-a) | Integrated in 0.7.11 Alpha through [PR #1889](https://github.com/zhouy1017/ai7-harness/pull/1889) |
-| 3 · Wave B | [The returned manuscript](#after-wave-1) | In progress under [#1902](https://github.com/zhouy1017/ai7-harness/issues/1902) after all 15 Journeys passed at `dev@7dbecb911589ca763389a269fd887a9f7266eb4a` |
-| 4 · Wave C | [Across Books](#after-wave-1) | Wave B |
+| 3 · Wave B | [The returned manuscript](#wave-2-wave-b) | Candidate for 0.8.0 Alpha in [#1902](https://github.com/zhouy1017/ai7-harness/issues/1902) |
+| 4 · Wave C | [Across Books](#after-wave-1) | After the editor comparison and a separate decision to proceed |
 
-**Gate 0 front stage: closed ([#1831](https://github.com/zhouy1017/ai7-harness/issues/1831)).** Its rules and most of its tools reached `dev` in [PR #1874](https://github.com/zhouy1017/ai7-harness/pull/1874). Its last step, proving the switch through the real control path, was stopped and not met. [PROGRESS](../../PROGRESS.md#current-checkpoint) shows which tools exist, were tried or are in use. The old tests, the old Gate and old desktop timing get no further diagnosis, and [#1867](https://github.com/zhouy1017/ai7-harness/issues/1867) and [#1852](https://github.com/zhouy1017/ai7-harness/issues/1852) are deferred.
+**Gate 0 front stage: closed ([#1831](https://github.com/zhouy1017/ai7-harness/issues/1831)).** Its rules and most of its tools reached `dev` in [PR #1874](https://github.com/zhouy1017/ai7-harness/pull/1874). Its last step, proving the switch through the real control path, was stopped and not met. [PROGRESS](../../PROGRESS.md#current-checkpoint) shows which tools exist, were tried or are in use. The old tests, the old Gate and old desktop timing get no further diagnosis. [#1867](https://github.com/zhouy1017/ai7-harness/issues/1867) remains deferred. The Owner authorized the separate [#1852](https://github.com/zhouy1017/ai7-harness/issues/1852) header correction in [PR #1900](https://github.com/zhouy1017/ai7-harness/pull/1900).
 
 ## Wave 1 (Wave A)
 
@@ -36,6 +36,14 @@ Claude and Codex alternated on the slices. Independent work proceeded in paralle
 The product definitions belong to their own owners (ADRs, the PRD, domain contexts and editor surfaces). This plan adds no product rule. The workbench directions, a small reversible trial of a component layer and eight navigation items with every old destination still reachable, follow the rules of [#1870](https://github.com/zhouy1017/ai7-harness/issues/1870).
 
 ## After Wave 1
+
+### Wave 2 (Wave B)
+
+The [0.8.0 Alpha work](https://github.com/zhouy1017/ai7-harness/issues/1902) began after [all 15 Windows Journeys](https://github.com/zhouy1017/ai7-harness/actions/runs/49782596793) passed at `dev@7dbecb911589ca763389a269fd887a9f7266eb4a`.
+
+The first four slices identify the earlier decision, recover its supporting passages, associate Word replies with the delivered outline and preserve a negotiated outcome (#1903–#1905 and #1908). The next four refresh individual outline points, schedule the necessary checks, verify the return in the desktop service and present the comparison alongside the manuscript (#1909, #1911, #1912 and #1914). The import record keeps the correct file name across repeated returns (#1915 and #1903). The next comprehensive review verifies its own saved procedure (#1916).
+
+For the editor trial, compare two complete rounds on the same work. Include the time spent matching the return, checking replies, reviewing changes and preparing the next author copy. Check that settled points and local edits survive. Record any repeated work and the reason for it. The [automated checks](e2e-journeys.md#wave-2-evidence) establish behavior with synthetic inputs. Human time savings remain open.
 
 | Order | Outcome | Moves on when |
 | --- | --- | --- |
