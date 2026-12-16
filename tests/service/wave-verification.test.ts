@@ -60,6 +60,14 @@ it('reads committed input through the trusted documentation, guest and final sou
     expect(plan.candidate.mode).toBe('full');
     const checkOnly = commit({ 'tools/ci/pr-gate.mjs': 'permission check', 'tests/unit/pr-gate-control.test.ts': 'test' });
     expect(guestPlan({ cwd, base: internal, head: checkOnly })).toMatchObject({ mode: 'zero', batches: [], candidate: { mode: 'full' } });
+    const records = commit({ 'PROGRESS.md': 'observed', 'docs/development/development-plan.md': 'order',
+      'docs/development/versioning.md': 'version', 'docs/development/e2e-journeys.md': 'coverage' });
+    const mixed = guestPlan({ cwd, base: internal, head: records });
+    expect(mixed).toMatchObject({ mode: 'zero', batches: [], candidate: { mode: 'full' } });
+    expect(verifyGuest(mixed, [])).toBe(true);
+    const undefinedImpact = commit({ 'docs/development/unmapped.md': 'no mapping' });
+    expect(guestPlan({ cwd, base: internal, head: undefinedImpact }).mode).toBe('blocked');
+    git('checkout', '-q', '--detach', records);
     const repair = commit({ 'e2e/run-j12.mjs': 'diagnosis', 'e2e/upgrade-dialog.ps1': 'focus', 'tests/unit/upgrade.test.ts': 'check' });
     const targeted = guestPlan({ cwd, base: checkOnly, head: repair });
     expect(targeted).toMatchObject({ mode: 'journeys', batches: [{ window: '1440x900', layers: ['e2e:J-12'] }],
