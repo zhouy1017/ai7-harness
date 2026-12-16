@@ -1,6 +1,6 @@
 # Current checkpoint
 
-The development candidate **0.8.0** Alpha brings returned manuscripts into the review workbench. [Wave 2](https://github.com/zhouy1017/ai7-harness/issues/1902) uses service protocol **210**, database revision **123** and Data Version **2**. The [version ledger](docs/development/versioning.md) records the development version. There is no release or version tag.
+The project integrated **0.8.0** Alpha at `dev@b387c1405ebd7733a51ade0183be8e5aee4387ff` through [PR #1929](https://github.com/zhouy1017/ai7-harness/pull/1929). Editors can compare a returned manuscript with their previous delivery in the review workbench. [Wave 2](https://github.com/zhouy1017/ai7-harness/issues/1902) uses service protocol **210**, database revision **123** and Data Version **2**. The [version ledger](docs/development/versioning.md) records the development version. There is no release or version tag.
 
 ## Return review
 

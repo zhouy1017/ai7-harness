@@ -2,6 +2,8 @@
 
 ## Wave 2 evidence
 
+[PR #1929](https://github.com/zhouy1017/ai7-harness/pull/1929) integrated 0.8.0 Alpha at `dev@b387c1405ebd7733a51ade0183be8e5aee4387ff`. Check the final run and the trial copy against the exact source recorded in [#1902](https://github.com/zhouy1017/ai7-harness/issues/1902). Each has its own build identity.
+
 The [return review record](https://github.com/zhouy1017/ai7-harness/issues/1902) identifies the source and result for each product PR. The Windows smoke check exercises the existing import and offline review path. The following checks exercise the return workflow directly.
 
 | Boundary | What was checked | What remains open |
