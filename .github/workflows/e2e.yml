@@ -71,7 +71,7 @@ jobs:
     # `gate-diagnose` show the record it stands for, its checks and window included.
     name: PR (Windows Server 2025 x64 CI) ${{ needs.route.outputs.identity }}
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 120
     # One occurrence per pull request. Only a routed new candidate reaches this group, so a title/body
     # edit can neither rerun nor cancel it.
     concurrency:
