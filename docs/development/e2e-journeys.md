@@ -35,6 +35,21 @@ The local service run passed 3000 tests with 13 registered skips across 222 file
 
 The automatic PR path passed for [#1891](https://github.com/zhouy1017/ai7-harness/pull/1891) in [automatic run 49735493994](https://github.com/zhouy1017/ai7-harness/actions/runs/49735493994). For the final integrated source, verify the complete matrix and confirmation recorded in [#1767](https://github.com/zhouy1017/ai7-harness/issues/1767). A focused run grants no final coverage.
 
+### Same-attempt verification of 0.7.11
+
+| Windows run | Source | Result | What changed next |
+| --- | --- | --- | --- |
+| [49747136116](https://github.com/zhouy1017/ai7-harness/actions/runs/49747136116) | `cc6eccfe2` | 14 of 15. J-07 stopped on a covered search field. | [#1895](https://github.com/zhouy1017/ai7-harness/pull/1895) used a real wheel and checked the hit immediately before pressing. |
+| [49751951756](https://github.com/zhouy1017/ai7-harness/actions/runs/49751951756) | `28bef2eff` | 13 of 15. J-01 lost a paging request on reopening the editor. A late scroll obstructed J-07. | [#1896](https://github.com/zhouy1017/ai7-harness/pull/1896) retained the verified import screen and checked both frames of the writing panel. |
+| [49757432466](https://github.com/zhouy1017/ai7-harness/actions/runs/49757432466) | `28bef2eff` | 14 of 15. J-10 failed during a fixture change. Cleanup obscured the reason. | [#1898](https://github.com/zhouy1017/ai7-harness/pull/1898) identified the one attached window and waited for both acknowledgement and disconnect within the same 25 seconds. |
+| [49765341039](https://github.com/zhouy1017/ai7-harness/actions/runs/49765341039) | `0324a4029` | 13 of 15. J-04 lost the pressed point. J-07 found a covered field after hover. | [#1899](https://github.com/zhouy1017/ai7-harness/pull/1899) waited for each wheel to move the sheet. [#1900](https://github.com/zhouy1017/ai7-harness/pull/1900) stabilized the review heading when results arrive. |
+| [49777621093](https://github.com/zhouy1017/ai7-harness/actions/runs/49777621093) | `11ba251b7` | 15 of 15. Confirmation stopped with exit 13. Packaging did not run. | [#1901](https://github.com/zhouy1017/ai7-harness/pull/1901) loaded the queue readers synchronously and checked the actual CLI in a child process. |
+| [run 49782596793](https://github.com/zhouy1017/ai7-harness/actions/runs/49782596793) | `dev@7dbecb911589ca763389a269fd887a9f7266eb4a` | 15 of 15 in attempt 1. J-01 disclosed the missing local-only legacy sample. | Confirmation followed all 15 jobs. The package record belongs to this run. |
+
+The Windows sampler failed separately during the PR checks. [#1897](https://github.com/zhouy1017/ai7-harness/pull/1897) mapped just its affected tests. The previous verifier rejected the selector change in [49759247983](https://github.com/zhouy1017/ai7-harness/actions/runs/49759247983). Under [ADR 0114](../adr/0114-land-circular-gate-changes-before-verifying-them.md), the Commander restored the strict application-bound check immediately after that change and verified 28 tests on the new baseline. The combined change in #1896 passed [471 tests and the short smoke](https://github.com/zhouy1017/ai7-harness/actions/runs/49761607918) with the native Windows process view. The Journey and review heading repairs went through the required automatic PR Gate. Each local repair ran only its affected checks.
+
+The self-check, executable and installer were verified at `dev@7dbecb911589ca763389a269fd887a9f7266eb4a` for the trial build. Real editor acceptance, live responses and the four package acceptance cases remain open.
+
 The fixed trial executable is `%USERPROFILE%\Playground\AI7-human-test\AI7\app\AI7.exe`. Use `BUILD-INFO.txt` to identify the source and self-check. The 36 offline navigation and workbench checks used a synthetic editor in headless Edge. System input methods, screen readers and live model behavior require separate verification.
 
 ## Evidence at the integrated 0.7.9 baseline

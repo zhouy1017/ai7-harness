@@ -122,6 +122,17 @@ it('reads committed input through the trusted documentation, guest and final sou
     const mixed = guestPlan({ cwd, base: internal, head: records });
     expect(mixed).toMatchObject({ mode: 'zero', batches: [], candidate: { mode: 'full' } });
     expect(verifyGuest(mixed, [])).toBe(true);
+    const returned = commit({ 'src/service/returned/identity.ts': 'logic',
+      'src/shared/protocol/returned-identity.ts': 'facts', 'src/service/delivery-drafts.ts': 'receipt', 'tests/service/returned-identity.test.ts': 'counterexample' });
+    const backendOnly = guestPlan({ cwd, base: records, head: returned });
+    expect(backendOnly).toMatchObject({ mode: 'zero', batches: [], candidate: { mode: 'full' } });
+    expect(verifyGuest(backendOnly, [])).toBe(true);
+    const unexpected = commit({ 'src/service/returned/unassigned.ts': 'new' });
+    expect(guestPlan({ cwd, base: records, head: unexpected }).mode).toBe('blocked');
+    git('checkout', '-q', '--detach', returned);
+    const withView = commit({ [screen]: 'layout' });
+    expect(guestPlan({ cwd, base: records, head: withView })).toMatchObject({ mode: 'batch', flows: ['review'] });
+    git('checkout', '-q', '--detach', records);
     const undefinedImpact = commit({ 'docs/development/unmapped.md': 'no mapping' });
     expect(guestPlan({ cwd, base: internal, head: undefinedImpact }).mode).toBe('blocked');
     git('checkout', '-q', '--detach', records);
