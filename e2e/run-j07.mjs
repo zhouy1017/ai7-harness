@@ -1,7 +1,6 @@
 import { IMPORT_LANDING, importHistory } from './short-navigation.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { pointerClick } from './dispatch-chooser.mjs';
-import { pressReviewControl } from './launch-review-sheet.mjs';
 import { setDeveloperMode } from './ordinary-pages.mjs';
 import { launchTaskFromBar } from './launch-task-bar.mjs';
 import { createHash, randomBytes } from 'node:crypto';
@@ -423,6 +422,41 @@ async function attachRenderer(browser) {
       return response.result.value;
     },
   };
+}
+
+// A wheel event can land after the field first becomes reachable. Keep
+// checking the sheet until the pointer's own two-frame check also succeeds.
+// No recovery is allowed once pointerClick starts the press.
+async function pressWritingSearch(renderer, selector, name) {
+  const align = async (page, stable, check) => {
+    const deadline = Date.now() + 10_000;
+    const measure = `(async () => {
+      const node = document.querySelector(${JSON.stringify(selector)});
+      const pane = node?.closest('.sheet-body');
+      const before = pane?.scrollTop;
+      const ready = await (${stable});
+      if (!pane || node !== document.querySelector(${JSON.stringify(selector)}) || before !== pane.scrollTop) return null;
+      const box = pane.getBoundingClientRect(), field = node.getBoundingClientRect();
+      const left = box.left + pane.clientLeft, top = box.top + pane.clientTop;
+      const right = left + pane.clientWidth, bottom = top + pane.clientHeight;
+      if (ready && field.top >= top && field.bottom <= bottom && field.left >= left && field.right <= right) return true;
+      // Wheel over sheet padding, not over a textarea that can consume the wheel itself.
+      const y = (Math.max(0, top) + Math.min(innerHeight, bottom)) / 2;
+      const deltaY = Math.round(field.top + field.height / 2 - y);
+      if (!deltaY) return null;
+      for (const x of [left + 6, right - 6]) {
+        if (document.elementFromPoint(x, y) === pane) return { x, y, deltaY };
+      }
+      return null;
+    })()`;
+    while (Date.now() < deadline) {
+      const point = await page.evaluate(measure);
+      if (point === true) return;
+      if (point) await page.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...point, deltaX: 0 });
+    }
+    throw journeyCheckFailure('J-07', check);
+  };
+  await pointerClick(renderer, align, selector, name, { scroll: false, rest: true });
 }
 
 async function waitFor(renderer, expression, name, timeout = 60_000) {
@@ -3088,11 +3122,9 @@ async function main() {
     const similar = '[data-screen="editor"] .writing-task .similar-materials';
     await assertRenderer(renderer, `(() => { const field=document.querySelector(${JSON.stringify(similar)}); const mode=field?.querySelector('.similar-materials-mode');
       return field?.querySelector('.similar-materials-note')?.textContent==='已连接较轻模型时，检索词和候选片段会发给它做扩展和重排；没有连接或连不上时，只在本机按字面检索。' && mode instanceof HTMLElement && mode.hidden && getComputedStyle(mode).display==='none'; })()`, 'writing-retrieval-note');
-    // A field can lie inside the sheet body's rectangle while another layer still covers it.
-    // Wheel toward the clear centre, verify hover and the hit after the single press.
-    await pressReviewControl(renderer, waitFor, `${similar} textarea`, 'writing-retrieval-field', '.sheet-body', { wheel: true, rest: true });
+    await pressWritingSearch(renderer, `${similar} textarea`, 'writing-retrieval-field');
     await renderer.send('Input.insertText', { text: '宣传' });
-    await pressReviewControl(renderer, waitFor, `${similar} [data-similar-action="search"]`, 'writing-retrieval-search', '.sheet-body', { wheel: true, rest: true });
+    await pressWritingSearch(renderer, `${similar} [data-similar-action="search"]`, 'writing-retrieval-search');
     await waitFor(renderer, `(() => { const line=document.querySelector(${JSON.stringify(`${similar} .similar-materials-mode`)}); if (!(line instanceof HTMLElement) || line.hidden) return false; const r=line.getBoundingClientRect();
       return line.dataset.retrievalAssist==='local' && line.textContent==='本次：没有发送，只在本机按字面检索。' && r.width>0 && r.height>0 && getComputedStyle(line).display!=='none'; })()`, 'writing-retrieval-mode');
     requireJourney(JSON.stringify(writingSheet.types) === JSON.stringify(WRITING_TYPES.map(([typeId, label]) => [typeId, label, typeId === WRITING_REQUEST.typeId, false])) &&

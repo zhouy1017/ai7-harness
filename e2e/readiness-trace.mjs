@@ -346,12 +346,17 @@ export async function listHostProcessesWithListing(platform = process.platform) 
   if (platform === 'win32') {
     const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
     if (systemRoot === undefined) return null;
-    listing = await listingOutput(resolve(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      'Get-CimInstance Win32_Process | ForEach-Object { "{0}`t{1}`t{2}`t{3}" -f $_.ProcessId, $_.ParentProcessId, ([uint64]$_.UserModeTime + [uint64]$_.KernelModeTime), $_.ExecutablePath }',
-    ]);
+    // PowerShell 7 exposes the parent natively. A Windows host can start
+    // PowerShell but stall even on a single Win32_Process management query.
+    // Keep the 100 ns time unit and the same four fields on both hosts.
+    const programFiles = process.env.ProgramFiles ?? resolve(systemRoot, '..', 'Program Files');
+    const modern = join(programFiles, 'PowerShell', '7', 'pwsh.exe');
+    const available = await lstat(modern).then(entry => entry.isFile(), () => false);
+    const shell = available ? modern : resolve(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const query = available
+      ? 'foreach ($p in (Get-Process -ErrorAction Stop)) { "{0}`t{1}`t{2}`t{3}" -f $p.Id, [int]$p.Parent.Id, $p.TotalProcessorTime.Ticks, $p.Path }'
+      : 'Get-CimInstance Win32_Process | ForEach-Object { "{0}`t{1}`t{2}`t{3}" -f $_.ProcessId, $_.ParentProcessId, ([uint64]$_.UserModeTime + [uint64]$_.KernelModeTime), $_.ExecutablePath }';
+    listing = await listingOutput(shell, ['-NoProfile', '-NonInteractive', '-Command', query]);
     if (listing === null) return null;
     return { rows: parseWindowsProcessListing(listing.text), listingPid: listing.pid };
   }
