@@ -1,5 +1,5 @@
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -62,6 +62,47 @@ it('reads committed input through the trusted documentation, guest and final sou
     expect(verifyGuest(layout, observations)).toBe(true);
   } finally { rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }); }
 });
+
+it('keeps the failed full-run stage across the real child pipe without printing the child output', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'ai7-desktop-'));
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org', ...args],
+    { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  try {
+    git('init', '-q');
+    const cli = 'tools/ci/desktop.mjs';
+    for (const source of [cli, ...['controller', 'dispatch-chooser', 'readiness-trace', 'short-navigation', 'short-input', 'short-controller']
+      .map(name => 'e2e/' + name + '.mjs')]) {
+      mkdirSync(dirname(join(cwd, source)), { recursive: true });
+      copyFileSync(new URL('../../' + source, import.meta.url), join(cwd, source));
+    }
+    writeFileSync(join(cwd, 'e2e/run-j01.mjs'), "// Synthetic check\nconst code = 'fixed-check';\n");
+    const run = (program: string) => {
+      writeFileSync(join(cwd, 'e2e/run-all.mjs'), program);
+      git('add', '-A');
+      git('commit', '-qm', 'synthetic');
+      const sha = git('rev-parse', 'HEAD');
+      const result = spawnSync(process.execPath, [cli, 'full', sha, sha], { cwd, encoding: 'utf8', windowsHide: true });
+      return { exit: result.status, out: result.stdout.trim(), err: result.stderr.trim().split(/\r?\n/u) };
+    };
+    const failure = `console.log('LOCAL_COMPLETION/J-01/start');
+      console.error('untrusted output');
+      console.error('LOCAL_COMPLETION/J-01/fail/66s');
+      console.error('LOCAL_COMPLETION/J-01/fail/review/journey-failure');
+      console.error('LOCAL_COMPLETION/J-01/fail/review/check/fixed-check');
+      process.exitCode = 1;`;
+    const refused = { exit: 1, out: 'DESKTOP/incomplete' };
+    expect(run(failure)).toEqual({ ...refused, err: ['DESKTOP/failed-at/J-01/review', 'DESKTOP/check-line/J-01/2'] });
+    expect(run(failure.replace('fixed-check', 'unknown'))).toEqual({ ...refused, err: ['DESKTOP/failed-at/J-01/review'] });
+    expect(run(failure.replaceAll('review', 'untrusted'))).toEqual({ ...refused, err: [''] });
+    const pass = `import { ADMITTED_JOURNEYS } from './controller.mjs';
+      for (const id of ADMITTED_JOURNEYS) {
+        console.log('LOCAL_COMPLETION/' + id + '/start');
+        console.log('LOCAL_COMPLETION/' + id + '/pass/1s');
+      }
+      console.log('LOCAL_COMPLETION/all/pass');`;
+    expect(run(pass)).toEqual({ exit: 0, out: 'DESKTOP/complete', err: [''] });
+  } finally { rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }); }
+}, 30_000);
 
 const { prepareReview, verifyReview } = await load('tools/ci/reviewed.mjs');
 
