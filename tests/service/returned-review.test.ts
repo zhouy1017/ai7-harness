@@ -6,6 +6,7 @@ import { strFromU8, unzipSync } from 'fflate';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { ReturnedLinks } from '../../src/service/returned/review-links.js';
 import { EditorialStore } from '../../src/service/store.js';
+import type { DeliveryChange, DeliveryDraft, DeliveryKey } from '../../src/shared/protocol/delivery-drafts.js';
 import type { ConfirmReturnInput, ReturnedLinkKey, ReturnedReviewOperation, ReturnedReviewOperationMap } from '../../src/shared/protocol/returned-review.js';
 import { asEarlierRevision } from '../support/earlier-revision.js';
 import { CHAPTERS } from '../support/read-through-book.js';
@@ -188,6 +189,7 @@ describe('which return answers which delivery', () => {
 // One whole exchange through EditorialStore alone, on an invented Book whose review is complete.
 describe('from the sent outline to the next round', () => {
   const RETURNED = [...CHAPTERS.flatMap(({ title, paragraphs }) => [{ heading: title }, ...paragraphs]), '作者补记一段。'], TERMS = { appliesTo: '第一章', exceptions: '' };
+  const CALL = { kind: 'communication', channel: 'phone', date: '2026-12-16', reference: '来电纪要', words: '就这样。' } as const;
   let seeds: ServiceTestRoots, seed: Awaited<ReturnType<typeof reviewSeed>>, world: Awaited<ReturnType<typeof reviewedBook>>, store: EditorialStore, running = false;
   beforeAll(async () => { seeds = await createServiceTestRoots('ai7-returned-seed-'); seed = await reviewSeed(seeds); });
   afterAll(async () => { await seeds?.dispose(); });
@@ -207,15 +209,19 @@ describe('from the sent outline to the next round', () => {
     return { bookId, ref, path, exportId, receive: () => ask('receiveReturnedOutline', { bookId, exportId, path: returned }),
       deliver: () => store.wholeReview('recordAuthorDelivery', { key, exportId }, true) };
   }
-  /** The editor says who wrote the reply, then that both agree, and the manuscript comes back. */
-  async function settled({ bookId, exportId, receive }: Awaited<ReturnType<typeof sent>>) {
+  /** The editor says who wrote the reply, then that both agree. */
+  async function agreed({ bookId, exportId, receive }: Awaited<ReturnType<typeof sent>>) {
     const [reply] = (await receive()).replies, { replyId } = reply!, { scope } = world;
     const claimed = await ask('confirmReturnedReply', { bookId, replyId, source: { kind: 'author' }, revision: 0 });
     const agreement = { scope, exportId, threadId: reply!.threadId! };
     expect([claimed.state, await ask('listLockedAgreements', scope), await ask('readAgreement', agreement)]).toMatchObject(['claimed', [], { state: null, locked: false, history: [] }]);
     await ask('recordAgreement', { ref: agreement, action: 'propose', expectedRevision: 0, ...command(), ...TERMS });
     await ask('recordAgreement', { ref: agreement, action: 'agree', expectedRevision: 1, ...command(), ...TERMS, source: { kind: 'reply', replyId, revision: claimed.revision } });
-    const key = await back(bookId, exportId);
+    return agreement;
+  }
+  /** Then the manuscript comes back. */
+  async function settled(round: Awaited<ReturnType<typeof sent>>) {
+    const { bookId, exportId } = round, { scope } = world, agreement = await agreed(round), key = await back(bookId, exportId);
     const reads = async () => ({ view: await ask('inspectReturnedReview', { bookId }), sent: await ask('listSentOutlines', { bookId }), replies: await ask('listReturnedReplies', { bookId }),
       agreement: await ask('readAgreement', agreement), locks: await ask('listLockedAgreements', scope),
       compared: await ask('compareReturned', { ...key, subjects: [{ kind: 'judgment', id: seed.ledger.judgments[0]!.judgmentId }] }),
@@ -225,6 +231,15 @@ describe('from the sent outline to the next round', () => {
   async function back(bookId: string, exportId: string): Promise<ReturnedLinkKey> {
     const { reimportRecordId, revisionId } = await reimportInto(store, world.db, world.roots, seed.book, RETURNED);
     return { bookId, exportId, reimportRecordId, revisionId };
+  }
+
+  const settledId = () => `judgment:${seed.ledger.judgments.find(({ standing }) => standing === 'standing')!.judgmentKey}`;
+  const draftOf = (of: DeliveryKey) => store.wholeReview('readDeliveryDraft', of, true);
+  const asked = (id: string, text: string): DeliveryChange => ({ kind: 'edit', id, field: 'question', text });
+  const wordsOf = (draft: DeliveryDraft, id: string) => draft.points.find((point) => point.id === id)!.paragraphs.find(({ field }) => field === 'question')!.handEdit;
+  async function change(of: DeliveryKey, next: DeliveryChange): Promise<DeliveryDraft> {
+    const { key, version, ledgerRevision } = await draftOf(of);
+    return store.wholeReview('changeDeliveryDraft', { ref: { key, version, ledgerRevision }, change: next }, true);
   }
 
   it('carries the reply, the claim, the agreement, the confirmed return and the comparison through a restart', async () => {
@@ -249,6 +264,28 @@ describe('from the sent outline to the next round', () => {
     const internal = [key.exportId, scope.bookId, scope.runId, scope.revisionId, seed.ledger.key.ledgerId, world.roots.inputRoot,
       ...seed.ledger.judgments.flatMap(({ judgmentId, judgmentKey, claim, risk }) => [judgmentId, judgmentKey, claim, ...risk ? [risk] : []])];
     expect(internal.filter((words) => parts.includes(words))).toEqual([]);
+  });
+
+  it('keeps what was settled out of every change of the outline until the exchange is reopened', async () => {
+    const round = await sent();
+    await round.deliver();
+    const agreement = await agreed(round), id = settledId(), { key } = round.ref, locked = code('DELIVERY_AGREEMENT_LOCKED');
+    const replyWords = async () => { const { version, ledgerRevision } = await draftOf(key); return (await ask('previewReplyOutline', { key, version, ledgerRevision })).paragraphs; };
+    const reads = async () => [await draftOf(key), await replyWords()], before = await reads(), reworded = asked(id, '换个说法再提');
+    for (const attempt of [reworded, { kind: 'excerpt', memberId: id, include: true }] as DeliveryChange[]) await expect(change(key, attempt)).rejects.toEqual(locked);
+    expect(await reads()).toEqual(before);
+    await reopen();
+    await expect(change(key, reworded)).rejects.toEqual(locked);
+    // Another point of the same outline is nobody's agreement.
+    const other = before[0] as DeliveryDraft, free = other.points.find((point) => point.id !== id)!.id;
+    expect(wordsOf(await change(key, asked(free, '另一处可以改')), free)).toBe('另一处可以改');
+
+    // Reopened by the editor, the words are free, also in the file the author answers. Settled again, they are held again.
+    const { revision } = await ask('recordAgreement', { ref: agreement, action: 'reopen', expectedRevision: 2, ...command(), reason: '作者希望再谈一次。' });
+    expect(wordsOf(await change(key, reworded), id)).toBe('换个说法再提');
+    expect((await replyWords()).join('\n')).toContain('换个说法再提');
+    await ask('recordAgreement', { ref: agreement, action: 'agree', expectedRevision: revision, ...command(), ...TERMS, source: CALL });
+    await expect(change(key, asked(id, '又换一个说法'))).rejects.toEqual(locked);
   });
 
   it('opens a revision 122 library, keeps its delivery and lets that delivery be answered', async () => {

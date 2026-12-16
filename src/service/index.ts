@@ -1408,6 +1408,8 @@ async function dispatch(
     case 'listLockedAgreements':
     case 'recordAgreement':
     case 'acknowledgeAgreement':
+    case 'openReturnedOutline':
+    case 'confirmReturnedOutline':
       return { id: request.id, ok: true, op: request.op,
         result: await store.returnedReview(request.op, request.input, launchPolicy.externalExport.currentExportEffectAvailable) } as Extract<ServiceResponse, { ok: true }>;
     case 'prepareNewBookReview':

@@ -24,6 +24,7 @@ const BOOK = id(1), OTHER = id(2), HEX = 'a'.repeat(64), MARK = 'b'.repeat(32), 
 const scope = { bookId: BOOK, revisionId: id(3), runId: id(4) }, link = { bookId: BOOK, exportId: id(5), reimportRecordId: id(6), revisionId: id(3) };
 const ref = { key: { ...scope, view: 'outline' as const, audience: 'author' as const }, version: 2, ledgerRevision: 3 };
 const exchange = { scope, exportId: id(5), threadId: MARK }, entry = { ref: exchange, expectedRevision: 1, clientCommandId: id(7) }, terms = { appliesTo: '第一章', exceptions: '' };
+const outline = { exportId: id(5), reimportRecordId: id(6), scope, claims: [{ lastId: 'judgment:1', toId: 'judgment:2' }] };
 const agree = { ...entry, ...terms, action: 'agree' as const, source: { kind: 'reply' as const, replyId: HEX, revision: 1 } };
 
 /** One right request of each, as main hands it on. */
@@ -34,6 +35,7 @@ const VALID: { readonly [Name in ReturnedReviewOperation]: ReturnedReviewOperati
   previewReplyOutline: ref, exportReplyOutline: { ref, digest: HEX, destination: PATH }, listSentOutlines: { bookId: BOOK }, receiveReturnedOutline: { bookId: BOOK, path: PATH },
   listReturnedReplies: { bookId: BOOK, exportId: id(5) }, confirmReturnedReply: { bookId: BOOK, replyId: HEX, revision: 0, source: { kind: 'other', label: '同事' }, distinct: true },
   readAgreement: exchange, listLockedAgreements: scope, recordAgreement: agree, acknowledgeAgreement: { ref: exchange, expectedRevision: 1, changeId: HEX },
+  openReturnedOutline: outline, confirmReturnedOutline: { request: outline, digest: HEX, choices: [{ id: 'judgment:1', field: 'question', use: 'last' }], leave: ['judgment:2'] },
 };
 const OPERATIONS = Object.keys(VALID) as ReturnedReviewOperation[];
 const PRIVATE = ['exportReplyOutline', 'receiveReturnedOutline'] as const;
@@ -58,6 +60,7 @@ describe('the closed request shapes', () => {
       ['previewReplyOutline', { ...ref, key: { ...ref.key, audience: 'editorial' } }], ['exportReplyOutline', { ref, digest: HEX, destination: '作者回复.docx' }], ['receiveReturnedOutline', { bookId: BOOK, path: '..\\作者回复.docx' }],
       ['confirmReturnedReply', { ...VALID.confirmReturnedReply, source: { kind: 'author', label: '林晚' } }], ['readAgreement', { ...exchange, threadId: HEX }],
       ['recordAgreement', { ...agree, state: 'consensus' }], ['recordAgreement', { ...agree, source: { kind: 'editor', reason: '同意' } }], ['recordAgreement', { ...agree, action: 'propose' }], ['recordAgreement', { ...entry, action: 'reopen' }],
+      ['openReturnedOutline', { ...outline, confirmationId: id(8) }], ['confirmReturnedOutline', { ...VALID.confirmReturnedOutline, choices: [{ id: 'judgment:1', field: 'question', use: 'hand' }] }],
     ];
     for (const [op, input] of wrong) expect(() => decode(op, input), JSON.stringify(input)).toThrow(ProtocolError);
     for (const input of [{ ...entry, ...terms, action: 'propose' }, { ...entry, action: 'reopen', reason: '再谈' }]) expect(decode('recordAgreement', input).input).toEqual(input);

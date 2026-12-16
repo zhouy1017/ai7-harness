@@ -50,7 +50,8 @@ export class WholeReview {
     this.#content = new EditorialContentService(this.#db);
     const env: DeliveryEnvironment = { dataRoot: host.dataRoot, manuscriptExport: host.manuscriptExport,
       readLedger: deliveryLedgerReader(this.#ledgers),
-      allowed: (scope, action) => this.#allowed(scope) && (action !== 'export' || this.#exportAvailable) };
+      allowed: (scope, action) => this.#allowed(scope) && (action !== 'export' || this.#exportAvailable),
+      protectedMembers: (scope, members) => this.#returned.protectedMembers(scope, members) };
     this.#drafts = new DeliveryDrafts(this.#db, env);
     this.#returned = new ReturnedReview({ db: this.#db, ledgers: this.#ledgers, env });
   }

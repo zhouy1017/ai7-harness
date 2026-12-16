@@ -608,6 +608,10 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<Awaited<ReturnType<RendererApi['recordAgreement']>>>(IPC_CHANNELS.recordAgreement, input),
   acknowledgeAgreement: (input: Parameters<RendererApi['acknowledgeAgreement']>[0]) =>
     invoke<Awaited<ReturnType<RendererApi['acknowledgeAgreement']>>>(IPC_CHANNELS.acknowledgeAgreement, input),
+  openReturnedOutline: (input: Parameters<RendererApi['openReturnedOutline']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['openReturnedOutline']>>>(IPC_CHANNELS.openReturnedOutline, input),
+  confirmReturnedOutline: (input: Parameters<RendererApi['confirmReturnedOutline']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['confirmReturnedOutline']>>>(IPC_CHANNELS.confirmReturnedOutline, input),
   chooseReplyOutlineExport: (input: Parameters<RendererApi['chooseReplyOutlineExport']>[0]) =>
     invoke<Awaited<ReturnType<RendererApi['chooseReplyOutlineExport']>>>(IPC_CHANNELS.chooseReplyOutlineExport, input),
   chooseReturnedOutline: (input: Parameters<RendererApi['chooseReturnedOutline']>[0]) =>

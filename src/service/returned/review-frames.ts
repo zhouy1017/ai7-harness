@@ -39,6 +39,8 @@ const source = kinds('kind', {
 });
 const answered = shape({ ...entry, ...terms, source, action: oneOf('object', 'agree', 'retain', 'escalate') });
 
+const outline = { exportId: uuid, reimportRecordId: uuid, scope: shape(scope), claims: list(shape({ lastId: text(200), toId: text(200) }), MAX_ITEMS) };
+
 const FRAMES: { readonly [Name in ReturnedReviewOperation]: Rule } = {
   inspectReturnedReview: shape({ bookId: uuid }),
   previewReturnedLink: shape(link),
@@ -62,6 +64,10 @@ const FRAMES: { readonly [Name in ReturnedReviewOperation]: Rule } = {
   recordAgreement: kinds('action', { propose: shape({ ...entry, ...terms, action: oneOf('propose') }), object: answered, agree: answered, retain: answered, escalate: answered,
     reopen: shape({ ...entry, action: oneOf('reopen'), reason: text(MAX_WORDING) }) }),
   acknowledgeAgreement: shape({ ref: exchange, expectedRevision: count(0), changeId: digest }),
+
+  openReturnedOutline: shape(outline),
+  confirmReturnedOutline: shape({ request: shape(outline), digest, leave: list(text(200), MAX_ITEMS),
+    choices: list(shape({ id: text(200), field: oneOf('topic', 'question', 'request'), use: oneOf('proposal', 'last') }), MAX_ITEMS) }),
 };
 
 export function isReturnedReviewOperation(operation: string): operation is ReturnedReviewOperation {
