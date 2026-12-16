@@ -321,6 +321,13 @@ export { type UnitCheckpoint, type UnconfirmedUnitRecord, type UnconfirmedStage,
 export { SAMPLE1_SOURCE_DIGEST, RUN_QUEUED_LABEL, RUN_WAITING_IDLE_LABEL, RUN_IDLE_YIELD_LABEL, REUSE_PLAN_DRIFT_REASON, REUSE_PLAN_DRIFT_AUTHORIZE_REASON, UNREAD_WALK_CACHE_ENTRIES, CHAIN_REVISION_CACHE_ENTRIES, UNREAD_WALK_CACHE_WEIGHT, CHAIN_REVISION_CACHE_WEIGHT, RUN_CANCELLED_AFTER_START_LABEL, RUN_CANCELLING_DETAIL, RUN_PAUSING_DETAIL, RECONCILED_RESUMABLE_DETAIL, RECONCILED_PAUSED_DETAIL, RECONCILED_YIELDED_DETAIL, RECONCILED_INTERRUPTED_DETAIL, RECONCILED_QUEUED_DETAIL, BUDGET_REACHED_RUN_LABEL, ACCOUNT_LIMIT_RUN_LABEL, OUTCOME_UNKNOWN_RUN_LABEL, OUTCOME_UNKNOWN_NO_RESUME, unconfirmedOutcomeKey, frozenAssurancePromptContractDigest, assuranceContractMoved, BACKGROUND_AUTHORIZED_DETAIL, runIsActive, activeRunReason, MODEL_SERVICE_SETUP_REQUIRED, resolveDeveloperLiveCeiling, namedNonEffects, blockedReasons, providerConsequence, CARRIED_STAGES, FACTUAL_VERIFIED_FIXTURE_IDENTITY, FACTUAL_POLICY_MINIMUM_REASON, levelBelowPolicyMinimum } from './run-state.js';
 export { validateRequestAdmissionRecords } from './request-admissions.js';
 
+/** The aggregate indexes the new units. The old ordinal lives on the per-unit source, even after a chapter insertion. */
+function revisionLineage(units: readonly Pick<UnitResultRecord, 'unitOrdinal' | 'lineage'>[], mode: unknown) {
+  return units.map(({ unitOrdinal, lineage }) => mode === 'review-again' && lineage.kind === 'reused'
+    ? { ...lineage, unitOrdinal, reusedFrom: { revisionId: lineage.revisionId, unitOrdinal: lineage.unitOrdinal } }
+    : { unitOrdinal, ...lineage });
+}
+
 export class BaselineAnalysisStore {
   readonly #requestAdmissionOperationsHost: requestAdmissionOperations.RequestAdmissionOperationsHost = this.#requestAdmissionOperationsHostOf();
 
@@ -2675,7 +2682,7 @@ export class BaselineAnalysisStore {
       provenance: body.provenance as BaselineAnalysisResultSetRevisionProjection['provenance'],
       usage: body.usage as BaselineAnalysisResultSetRevisionProjection['usage'],
       update: this.#revisionUpdate(body, units.length),
-      lineage: units.map((unit) => ({ unitOrdinal: unit.unitOrdinal, ...unit.lineage })),
+      lineage: revisionLineage(units, isRecord(body.update) ? body.update.mode : undefined),
       coverage: { ...coverage, unitsReused: typeof coverage.unitsReused === 'number' ? coverage.unitsReused : 0 },
       reducerClosure: body.reducerClosure as BaselineAnalysisResultSetRevisionProjection['reducerClosure'],
       freshness: this.#freshness(manuscriptPin, ordinal < latestOrdinal),
@@ -5190,7 +5197,7 @@ export class BaselineAnalysisStore {
           selectedRange: facts.update.selectedRange,
           counts: facts.update.reusePlan.counts,
         },
-        lineage: input.units.map((unit) => ({ unitOrdinal: unit.unitOrdinal, ...unit.lineage })),
+        lineage: revisionLineage(input.units, facts.update.mode),
       });
       this.#db.prepare(
         `INSERT INTO analysis_result_set_revisions(

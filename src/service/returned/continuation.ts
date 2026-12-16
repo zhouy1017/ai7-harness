@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { CarryContinuationInput, ContinuationInspection, ContinuationKey, ContinuationPreview, InspectContinuationInput,
   LaunchContinuationInput, PreviewContinuationInput } from '../../shared/protocol/returned-continuation.js';
 import type { ReviewLedgerWriteResult } from '../../shared/protocol/review-ledger.js';
-import { canonicalJson, sha256Hex } from '../analysis/canonical.js';
+import { canonicalJson, isRecord, sha256Hex } from '../analysis/canonical.js';
 import { transact } from '../analysis/run-state.js';
 import { BookBriefs } from '../book-brief.js';
 import { EditorialContentService } from '../editorial-content/service.js';
@@ -72,13 +72,19 @@ export class ReturnedContinuation {
     const contentMatches = pinnedEditorialContent(this.db, bookId, scope.runId, scope.revisionId)?.digest === content.digest;
     const brief = snapshotBrief(this.db, run);
     const nextRun = target && readLedgerRun(this.db, bookId, target.runId);
-    const compatible = nextRun !== null && contentMatches && pinnedEditorialContent(this.db, bookId, nextRun.reviewRunId, revisionId)?.digest === content.digest &&
-      brief !== undefined && canonicalJson(brief) === canonicalJson(snapshotBrief(this.db, nextRun) ?? null);
-    const decisions = decisionsOf(this.db, { run, old, nextRun, next, comparison, premises, locks, compatible });
+    requireStore(!next || this.ledgers.find(bookId, revisionId)?.ledgerId === next.key.ledgerId,
+      'RETURNED_LEDGER_CHANGED', '新稿已有更新的审阅底账，请重新对照。');
+    const compatible = nextRun !== null && nextRun.scopeKind === 'whole' && nextRun.authorized && contentMatches &&
+      pinnedEditorialContent(this.db, bookId, nextRun.reviewRunId, revisionId)?.digest === content.digest &&
+      isRecord(brief) && new BookBriefs(this.db).current(bookId).version === brief.version &&
+      canonicalJson(brief) === canonicalJson(snapshotBrief(this.db, nextRun) ?? null);
+    const currentPremises = compatible && next ? readReturnedPremises(this.db, { bookId, ledgerId: next.key.ledgerId,
+      revision: next.revision, targetRevisionId: revisionId }) : null;
+    const decisions = decisionsOf(this.db, { run, old, nextRun, next, comparison, premises, locks, currentPremises, confirmationId: confirmation.confirmationId });
     const coverage = next && { complete: next.complete, deliverable: next.delivery.deliverable && next.freshness.state === 'current', gaps: next.gaps };
     const inspection: ContinuationInspection = { delivered, returned, decisions, affected: changes.affected, coverage,
       next: coverage?.deliverable ? '请核对决定，再整理交付。' : coverage ? '先补齐新稿底账中的缺口。' : '请查看返稿补检计划。' };
-    return { key, confirmation, inspection, comparison, premises, locks, run, old, changes, content, contentMatches, brief, next };
+    return { confirmation, inspection, comparison, premises, locks, run, old, changes, content, contentMatches, brief, next, nextRun };
   }
 
   inspectContinuation(input: InspectContinuationInput): ContinuationInspection {
@@ -98,11 +104,17 @@ export class ReturnedContinuation {
       ...(skills && { skills }), ...(startWhen && { startWhen }) };
     const launch = { ...offer.launch, ...options };
     const { run, old, changes, confirmation, comparison, premises, locks, content } = facts;
-    const version = !facts.contentMatches || run.composite?.digest !== launch.procedureDefinition.digest ? '内置内容或工序版本不同。'
+    // Imported skills freeze only at authorization. The old check cannot assume the same selection.
+    const mayUseSkills = skills?.requestedSkillIds.length || this.db.prepare(`SELECT 1 FROM imported_skill_execution_events e
+      WHERE action = 'grant' AND mode = 'automatic' AND sequence = (SELECT max(sequence) FROM imported_skill_execution_events
+      WHERE skill_id = e.skill_id) LIMIT 1`).get();
+    const version = mayUseSkills ? '无法预先核对本次启用的技能。'
+      : !facts.contentMatches || run.composite?.digest !== launch.procedureDefinition.digest ? '内置内容或工序版本不同。'
       : canonicalJson(facts.brief ?? null) !== canonicalJson(pin) ? '本书编辑简报有变化。' : null;
-    const prior = earlierChecks(this.db, run, old, changes, version);
-    const proof = sha256Hex(canonicalJson({ confirmation, comparison, premises, locks, launch, pin, content: content.digest, prior: [...prior] }));
-    const planning: ContinuationPlan = { bookId, revisionId: input.revisionId, proof, prior, checks: new Map() };
+    const chain = sha256Hex(canonicalJson({ confirmation, premises, locks, launch, pin, content: content.digest, version }));
+    const prior = earlierChecks(this.db, run, old, changes, version, chain, facts.nextRun, facts.next);
+    const proof = sha256Hex(canonicalJson({ chain, comparison, prior: [...prior] }));
+    const planning: ContinuationPlan = { bookId, revisionId: input.revisionId, proof, chain, prior, checks: new Map() };
     return { launch, planning };
   }
 
@@ -133,7 +145,7 @@ export class ReturnedContinuation {
       const decision = inspection.decisions.find(d => d.identity.old.subject.kind === input.subject.kind && d.identity.old.subject.id === input.subject.id);
       const original = decision?.identity.old;
       const subject = decision?.identity.matched?.subject;
-      requireStore(next && subject && original?.choice && original.decidedInRevision !== null &&
+      requireStore(next && next.key.primaryReviewRunId === input.reviewRunId && subject && original?.choice && original.decidedInRevision !== null &&
         (decision?.state === 'eligible' || decision?.state === 'carried'), 'RETURNED_CARRY_REFUSED', decision?.reason ?? '请在新稿中复核这一项。');
       requireStore(input.expectedOldRevision === inspection.delivered.ledger.revision &&
         (decision.state === 'carried' || input.expectedRevision === next.revision), 'RETURNED_LEDGER_CHANGED', '审阅底账有了新决定，请重新对照。');

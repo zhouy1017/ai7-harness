@@ -300,10 +300,12 @@ export function deriveScopePlan(input: ScopePlanInput): ReviewScopePlanProjectio
       if (!returned) return true;
       // A repeated passage elsewhere is not the delivered unit. Keep its own and context identities too.
       const prior = predecessor!.manifest.units[ordinal - 1]!;
-      return unit.blockIds.every((id, at) => prior.blockIds[at] === id) && unit.overlapBlockIds.every((id, at) => prior.overlapBlockIds[at] === id);
+      return unit.headingBlockId === prior.headingBlockId && unit.headingText === prior.headingText && unit.headingLevel === prior.headingLevel &&
+        unit.blockIds.every((id, at) => prior.blockIds[at] === id) && unit.overlapBlockIds.every((id, at) => prior.overlapBlockIds[at] === id);
     }) ?? null;
     const base = { unitOrdinal: unit.ordinal, startPosition: unit.startPosition, endPosition: unit.endPosition, contentKey };
-    const inScope = returned ? candidate === null || unit.blockIds.some((_, at) => affected.has(unit.startPosition + at))
+    const inScope = returned ? candidate === null || unit.blockIds.some((_, at) => affected.has(unit.startPosition + at)) ||
+      unit.overlapBlockIds.some((_, at) => affected.has(unit.startPosition - unit.overlapBlockIds.length + at))
       : recompute === 'everything' || (rangeBound && closure.has(unit.ordinal));
     if (returned && inScope) closure.add(unit.ordinal);
     if (inScope) {

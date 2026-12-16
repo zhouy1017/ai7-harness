@@ -22,6 +22,7 @@ export interface ContinuationPlan {
   readonly bookId: string;
   readonly revisionId: string;
   readonly proof: string;
+  readonly chain: string;
   readonly prior: ReadonlyMap<string, PriorCheck>;
   readonly checks: Map<string, ContinuationCheck>;
 }
@@ -40,6 +41,7 @@ export function providerIdentity({ runBudgetCeiling: _ceiling, ...provider }: Re
 
 export interface FrozenContinuation extends ContinuationScope {
   readonly proof: string;
+  readonly chain: string;
   readonly prompt: string;
 }
 
@@ -63,14 +65,15 @@ export function continuationCheck(db: DatabaseSync, definition: AnalysisKindDefi
     (old.source === null || old.source !== predecessor ? '上轮整稿结果已不是本项的上一版。'
       : old.prompt !== definition.promptContractDigest || old.schema !== definition.schemaDigest ? '检查或规则版本不同。'
       : old.provider !== providerIdentity(provider) ? '模型、连接或权限不同。' : null);
-  const scope: FrozenContinuation = { proof, prompt: definition.promptContractDigest,
+  const scope: FrozenContinuation = { proof, chain: planningNow.chain, prompt: definition.promptContractDigest,
     source: reason === null ? predecessor : null, affected: old?.affected ?? [] };
   return { scope, record(plan: AnalysisPlanRecord | null) {
     if (definition.structuredOnly) return;
     const recomputed = plan ? plan.units.filter(u => u.disposition === 'recomputed').map(u => u.unitOrdinal) : manifest.units.map(u => u.ordinal);
     const reused = plan?.units.flatMap(u => u.reusedFrom === null ? [] : [{ unitOrdinal: u.unitOrdinal, revisionId: u.reusedFrom.revisionId, sourceUnitOrdinal: u.reusedFrom.unitOrdinal }]) ?? [];
     const check = { checkId, label: old?.label ?? checkId, recomputed, reused,
-      reason: reason !== null ? reason + '需整项重查。' : reused.length ? '复用上轮已完成的相容单元，补查改动、邻段及受影响的判断。' : '没有可复用的完整单元，需整项重查。' };
+      reason: reason !== null ? reason + '需整项重查。' : recomputed.length === 0 ? '沿用本次返稿已完成的全部单元。'
+        : reused.length ? '复用上轮已完成的相容单元，补查改动、邻段及受影响的判断。' : '没有可复用的完整单元，需整项重查。' };
     checks.set(checkId, check);
     noteProviderPlan(db, 'returned/' + definition.kind, { proof, check, prompt: scope.prompt, schema: definition.schemaDigest, manifest: manifest.digest });
   } };
