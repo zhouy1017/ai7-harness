@@ -4862,7 +4862,7 @@ async function main() {
   }
 }
 
-main().catch((error) => {
+await main().catch((error) => {
   reportJourneyFailure('J-01', diagnosticLocation, error);
   if (readinessLine !== null) console.error(readinessLine);
   if (browserLifecycleIncomplete) process.stderr.write('', () => process.exit(1));

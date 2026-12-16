@@ -151,7 +151,11 @@ function select(stage, changes, cwd, fixed) {
         if (stage !== 'edit') add('verified-consumers', [unit('candidate-plan'), unit('change-scope'), service('wave-verification')]);
       } else if (/^src\/renderer\/(?:finding-feedback|manuscript-source|styles|fonts)\.css$/.test(path)) {
         add('desktop-layout', [unit('short-scenes'), unit('short-selection')]);
+      } else if (path === 'e2e/dispatch-chooser.mjs' || path === 'e2e/controller.mjs') {
+        add('desktop-controls', [unit('journey-pointer-click'), unit('journey-check-markers'),
+          unit('journey-locations'), unit('journey-renderer-diagnostics'), unit('wave-verification'), unit('short-scenes')]);
       } else if (journeyForRepair(path)) {
+        if (journeyForRepair(path) === 'J-13') add('skill-install', [unit('skill-github-journey')]);
         if (journeyForRepair(path) === 'J-12') add('upgrade-focus', [unit('upgrade-focus')]);
         const script = 'run-j' + journeyForRepair(path).slice(2) + '.mjs';
         // Source-inspecting tests name the script literally. Read these once per diff.

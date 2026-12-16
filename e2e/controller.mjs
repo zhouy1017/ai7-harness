@@ -2119,12 +2119,38 @@ export function formatJourneyCheckLine(journey, location, error) {
   return label === null ? null : `${journey}/${location}${CHECK_SEGMENT}${label}`;
 }
 
+// For a dynamic assertion, the label alone cannot identify the call site.
+// Keep only line numbers in this Journey and its reviewed input helpers.
+export function journeySources(journey) {
+  return {
+    runner: journeyModuleUrl(journey),
+    pointer: new URL('./dispatch-chooser.mjs', import.meta.url),
+    navigation: new URL('./short-navigation.mjs', import.meta.url),
+    ...(journey === 'J-13' ? { install: new URL('./j13-skill-install.mjs', import.meta.url) } : {}),
+  };
+}
+
+export function journeySites(journey, error) {
+  if (!isAdmittedJourney(journey) || typeof error?.stack !== 'string') return null;
+  const sources = Object.entries(journeySources(journey));
+  const sites = [];
+  for (const frame of error.stack.split('\n').slice(1, 12)) {
+    const match = /^\s*at (?:.*[ (])?(file:\/\/[^()\r\n]+):(\d{1,5}):\d+\)?$/u.exec(frame);
+    const owner = match && sources.find(([, url]) => url.href === match[1]);
+    if (owner) sites.push(owner[0] + '-' + match[2]);
+    if (sites.length === 3) break;
+  }
+  return sites.length ? sites.join(',') : null;
+}
+
 export function reportJourneyFailure(journey, location, error) {
   const admitted = isAdmittedLocation(journey, location) ? location : 'controller';
   disconnectControllerChannel();
   console.error(`${journey}/${admitted}`);
   const checkLine = formatJourneyCheckLine(journey, admitted, error);
   if (checkLine !== null) console.error(checkLine);
+  const sites = journeySites(journey, error);
+  if (sites) console.error(`${journey}/${admitted}/site/${sites}`);
   const pointer = pointerFailureDetail(error?.pointerFailure);
   if (pointer !== null) console.error(`${journey}/${admitted}/pointer/${JSON.stringify(pointer)}`);
   process.exitCode = 1;

@@ -2060,7 +2060,7 @@ async function main() {
   }
 }
 
-main().catch((error) => {
+await main().catch((error) => {
   reportJourneyFailure('J-09', location, error);
   if (runnerLifecycleIncomplete) process.stderr.write('', () => process.exit(1));
 });

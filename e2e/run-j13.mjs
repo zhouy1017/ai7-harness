@@ -2375,4 +2375,4 @@ async function main() {
   }
 }
 
-main().catch((error) => reportJourneyFailure('J-13', location, error));
+await main().catch((error) => reportJourneyFailure('J-13', location, error));

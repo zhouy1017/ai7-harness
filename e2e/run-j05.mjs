@@ -1875,4 +1875,4 @@ async function main() {
   }
 }
 
-main().catch((error) => reportJourneyFailure('J-05', location, error));
+await main().catch((error) => reportJourneyFailure('J-05', location, error));

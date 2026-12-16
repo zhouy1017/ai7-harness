@@ -1230,4 +1230,4 @@ async function main() {
   }
 }
 
-main().catch((error) => reportJourneyFailure('J-06', location, error));
+await main().catch((error) => reportJourneyFailure('J-06', location, error));

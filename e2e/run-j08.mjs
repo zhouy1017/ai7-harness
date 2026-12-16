@@ -667,4 +667,4 @@ async function exists(path) {
   try { await lstat(path); return true; } catch (error) { if (error?.code === 'ENOENT') return false; throw error; }
 }
 
-main().catch((error) => reportJourneyFailure('J-08', location, error));
+await main().catch((error) => reportJourneyFailure('J-08', location, error));

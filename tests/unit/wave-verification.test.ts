@@ -3,7 +3,8 @@ import { inAttemptOrder } from '../support/gate-occurrence.js';
 
 const load = (path: string) => import(new URL('../../' + path, import.meta.url).href);
 const { ADMITTED_JOURNEYS } = await load('e2e/controller.mjs');
-const { acceptsFull, fullFailureStage } = await load('tools/ci/desktop.mjs');
+const { shortFailure } = await load('e2e/short-controller.mjs');
+const { acceptsJourney, journeyDiagnostics, acceptsFull, fullFailureStage } = await load('tools/ci/desktop.mjs');
 const { finalPassed, mayMergeAfter } = await load('tools/ci/final.mjs');
 const { FINAL_DEV_JOBS } = await load('tools/release.mjs');
 const { FINAL_WINDOWS, FINAL_CONFIRM_STEPS } = await load('tools/ci/release-authority.mjs');
@@ -30,6 +31,63 @@ it('names only an admitted stage of the unfinished journey without relaying chil
     expect(fullFailureStage(start, stderr)).toBeNull();
   }
   expect(fullFailureStage([...start, 'LOCAL_COMPLETION/J-01/pass/22s'], stage)).toBeNull();
+});
+
+it('requires exactly one child start, the matching awaited completion and a clean exit per Windows job', () => {
+  const id = 'J-12', start = 'JOURNEY_RUN/J-12/start', end = 'JOURNEY_RUN/J-12/complete';
+  const passed = { status: 0, signal: null, stdout: [start, 'other', end].join('\r\n'), stderr: '' };
+  expect(acceptsJourney(id, passed)).toBe(true);
+  expect(acceptsJourney('J-14', passed)).toBe(false);
+  expect(acceptsJourney('J-13', passed)).toBe(false);
+  for (const change of [{ stdout: '' }, { stdout: start }, { stdout: end }, { stdout: end + '\n' + start },
+    { stdout: passed.stdout + '\n' + end }, { stdout: start + '\nJOURNEY_RUN/J-01/start\n' + end },
+    { status: 1 }, { status: null }, { signal: 'SIGTERM' }, { error: new Error('private') },
+    { stderr: 'J-12/upgrade-consent' }, { stderr: 'J-12/controller' }]) {
+    expect(acceptsJourney(id, { ...passed, ...change })).toBe(false);
+  }
+});
+
+it('publishes only bounded causes and verified locations, even for malformed or unrelated output', () => {
+  const stage = 'J-12/upgrade-consent';
+  const check = stage + '/check/upgrade-native-foreground';
+  const noise = 'sensitive-text';
+  const detail = { viewport: [1024, 720], target: { tag: 'button', id: noise },
+    frames: [{ contains: false, rect: [10, 10, 30, 20], point: [25, 20], hit: { tag: 'div', id: noise } }] };
+  const diagnostics = (...lines: string[]) => journeyDiagnostics('J-12', {
+    status: 1, signal: null, stdout: noise, stderr: lines.join('\n'),
+  });
+  const diagnosis = diagnostics(noise, stage, check);
+  expect(diagnosis).toContain('DESKTOP/failed-at/J-12/upgrade-consent');
+  expect(diagnosis).toContain('DESKTOP/native/J-12/foreground');
+  expect(diagnosis.join('\n')).toMatch(/DESKTOP\/check-line\/J-12\/[1-9][0-9]{2,4}/u);
+  expect(diagnosis.join('\n')).not.toContain(noise);
+  const pointer = diagnostics(stage, stage + '/pointer/' + JSON.stringify(detail), stage + '/check/' + noise);
+  expect(pointer).toContain('DESKTOP/pointer/J-12/covered');
+  expect(pointer.join('\n')).not.toContain(noise);
+  for (const lines of [[stage, stage, check], [check], [stage, check, check], [stage, stage + '/check/upgrade-native-' + noise]]) {
+    expect(diagnostics(...lines).join('\n')).not.toMatch(/native|sensitive|check-line/u);
+  }
+  expect(shortFailure('pr-smoke','1024x720',['SHORT_DONE/pr-smoke/1024x720/unknown/fail/unexpected-d45'])).toBe('unexpected-d45');
+  for (const reason of ['unexpected-d00','unexpected-d145','upgrade-native-foreground','outside-d59/'+noise,noise]) {
+    expect(shortFailure('pr-smoke','1024x720',['SHORT_DONE/pr-smoke/1024x720/unknown/fail/'+reason])).toBeNull();
+  }
+});
+
+it('resolves dynamic checks to reviewed frames without exposing a stack or accepting invented sites', async () => {
+  const { journeySites } = await load('e2e/controller.mjs');
+  const source = new URL('../../e2e/j13-skill-install.mjs', import.meta.url).href;
+  const runner = new URL('../../e2e/run-j13.mjs', import.meta.url).href;
+  const stage = 'J-13/controller';
+  const stack = ['Error: private', '    at private (file:///somewhere.mjs:2:3)', '    at waitFor (' + runner + ':221:4)',
+    '    at choose (' + source + ':31:3)', '    at async main (' + runner + ':2320:3)'].join('\n');
+  const sites = journeySites('J-13', { stack });
+  expect(sites).toBe('runner-221,install-31,runner-2320');
+  const report = (site: string) => journeyDiagnostics('J-13', { status: 1, stdout: '', stderr: stage + '\n' + stage + '/site/' + site });
+  expect(report(sites)).toContain('DESKTOP/site/J-13/' + sites);
+  for (const value of ['install-99999', 'private-1', 'runner-0', 'runner-101\n' + stage + '/site/runner-20']) {
+    expect(report(value).join('\n')).not.toContain('/site/');
+  }
+  expect(journeySites('J-03', { stack })).toBeNull();
 });
 
 it('freezes on absent or failed final evidence and recovers only on the verified integrated tip', () => {
