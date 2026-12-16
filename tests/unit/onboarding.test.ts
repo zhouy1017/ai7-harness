@@ -2,6 +2,7 @@ import { SHELL_LABELS } from '../../src/renderer/shell-labels.js';
 import { navigation } from '../../src/renderer/navigation-generation.js';
 import { appendFirstRunSteps, firstReviewBook, firstRunModelConnected } from '../../src/renderer/onboarding-steps.js';
 import { installMiniDom } from '../support/mini-dom.js';
+import { resolveCodeRoot } from '../support/temp-data-root.js';
 import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 import { transpileModule } from 'typescript';
@@ -9,13 +10,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { createPreferenceStore } from '../../src/main/preferences.js';
 import { readSampleGuidance, showOnboardingCard, showSampleGuidance } from '../../src/shared/preferences.js';
 import { resolveDevelopmentSampleBook } from '../../src/shared/data-root.js';
 import { FIRST_RUN_CARD_LABELS, SAMPLE_GUIDANCE_LABELS } from '../../src/renderer/onboarding-labels.js';
 import { decodeRequest } from '../../src/service/request-frames.js';
+
+const codeRoot = await resolveCodeRoot();
 
 describe('first-run guidance', () => {
   it('keeps sample navigation available before analysis prerequisites are configured', async () => {
@@ -67,7 +69,6 @@ describe('first-run guidance', () => {
 });
 
 describe('development-only sample import', () => {
-  const codeRoot = fileURLToPath(new URL('../../', import.meta.url));
   it('admits exactly the reviewed sample1 bytes in the source checkout', async () => {
     expect(await resolveDevelopmentSampleBook(codeRoot, 'source-checkout')).toBe(join(codeRoot, 'SampleBooks', 'sample1.docx'));
   });

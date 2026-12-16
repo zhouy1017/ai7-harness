@@ -71,7 +71,7 @@ describe('the 字表与词表 library over the real store', () => {
         { key: 'tgh-2013', enabled: 1, digest: DIGESTS['tgh-2013'], entries: 8105 },
         { key: 'tgh-2013-annex-1', enabled: 1, digest: DIGESTS['tgh-2013-annex-1'], entries: 3558 },
       ],
-      versions: [{ data_version: 2, schema_revision: 122 }],
+      versions: [{ data_version: 2, schema_revision: 123 }],
     });
 
     seedReads.names.length = 0;

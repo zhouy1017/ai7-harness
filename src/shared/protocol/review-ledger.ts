@@ -72,7 +72,8 @@ export interface ReviewLedgerInterval {
   readonly code: string | null;
   readonly resume: ReviewLedgerResume | null;
   /** The Run whose result covers the interval; `null` when none does. */
-  readonly source: null | { readonly reviewRunId: string; readonly resultSetRevisionId: string | null; readonly unitOrdinal: number | null; readonly reused: boolean };
+  readonly source: null | { readonly reviewRunId: string; readonly resultSetRevisionId: string | null; readonly unitOrdinal: number | null; readonly reused: boolean;
+    readonly reusedFrom?: { readonly revisionId: string; readonly unitOrdinal: number } };
 }
 
 /** One Run's part in a check: which Task, result and versions answered for it. */
@@ -249,6 +250,8 @@ export const REVIEW_LEDGER_DECISION_LABELS = {
 } as const satisfies Record<ReviewLedgerDecisionChoice, string>;
 
 export interface ReviewLedgerDecision {
+  readonly carriedFrom?: { readonly ledgerId: string; readonly revision: number; readonly subject: ReviewLedgerSubject;
+    readonly exportId: string; readonly reimportRecordId: string; readonly confirmationId: string };
   readonly choice: ReviewLedgerDecisionChoice;
   readonly note: string | null;
   readonly revision: number;

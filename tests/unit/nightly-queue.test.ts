@@ -859,6 +859,7 @@ describe('the orchestrator grants every scope the workflows it calls ask for', (
     expect(route).not.toContain('gate-authorize');
     expect(journey).toContain('ref: ${{ needs.route.outputs.head }}');
     expect(journey).not.toContain('statuses: write');
+    expect([route, journey, result].map(job => job.match(/^    timeout-minutes: (\d+)$/mu)?.[1])).toEqual(['10', '120', '10']);
     expect(result).toContain('ref: ${{ github.workflow_sha }}');
     expect(result).toContain('statuses: write');
     expect(result).toContain('pr-status');
