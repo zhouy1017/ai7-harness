@@ -514,7 +514,7 @@ describe('a press on the review card while a read arrives (#1592: 查看计划 l
     expect(state.opened).toEqual([RUN]);
   });
 
-  it('stands in the Run header, above the findings a poll brings, in both layouts (#1706)', async () => {
+  it('stands in the Run header, above progress and findings before and after the first result (#1706, #1852)', async () => {
     const state = running();
     const view = mount(state); await flush();
     const above = (): boolean => {
@@ -524,10 +524,12 @@ describe('a press on the review card while a read arrives (#1592: 查看计划 l
     };
     const leading = (): boolean => view.root.querySelector('.review-run-leading') !== null;
     expect([leading(), above()]).toEqual([true, true]);
-    // Before the first finding the history stands above the Run and its results below the progress: the header is still first.
+    // Before the first finding, the same header still leads. History and coverage remain accessible.
     state.full = { ...state.full, run: { ...state.full.run!, findingCounts: { ...state.full.run!.findingCounts, must: 0, should: 0, note: 0 } } };
     view.surface.refresh(); await flush();
-    expect([leading(), above()]).toEqual([false, true]);
+    expect([leading(), above()]).toEqual([true, true]);
+    expect(view.root.querySelector('details.review-history-fold .review-runs')).not.toBeNull();
+    expect(view.root.querySelector('details.review-history-fold .review-coverage-section')).not.toBeNull();
   });
 
   it('holds through the unforced poll of a running Run as well', async () => {
@@ -794,6 +796,46 @@ describe('the control under a resting pointer stays where it stands when the car
   const inFinding = (root: MiniElement, id: string): MiniElement => root.querySelector(`article[data-finding-id="${id}"] button`)!;
   const rest = (node: MiniElement): void => { node.dispatchEvent(Object.assign({ type: 'pointermove', bubbles: true }, { clientX: 300, clientY: 400 })); };
   const poll = async (): Promise<void> => { await new Promise((resolve) => setTimeout(resolve, 300)); await flush(); };
+
+  it.each(['running', 'settled'] as const)('keeps the same plan position when first findings arrive between hover and press (%s, #1852)', async stateAfter => {
+    const state: Stub = { full: reading([]), budget: 4 * 1024 * 1024, opened: [] };
+    const view = mount(state); await flush();
+    // What can displace the hit point at scrollTop=0? Earlier rows, a change
+    // of header styling or a changing status label ahead of the control.
+    const seat = () => {
+      const [plan, ...extra] = view.root.querySelectorAll('[data-review-action="view-plan"]');
+      expect(extra).toHaveLength(0);
+      const heading = plan!.parentElement!, run = heading.parentElement!;
+      // Center alignment means a multi-line metadata sibling can lift the
+      // button even when no row or previous sibling changes.
+      const meta = heading.querySelector('.review-run-meta')!;
+      return { rows: card(view.root).children.indexOf(run), layout: run.className,
+        header: run.children.indexOf(heading), preceding: heading.children.slice(0, heading.children.indexOf(plan!)).map(item => item.textContent),
+        meta: meta.textContent, extraLines: meta.querySelectorAll('.review-run-authorized, .technical-identity').length };
+    };
+    const plan = () => view.root.querySelector('[data-review-action="view-plan"]')!;
+    const hover = plan(), before = seat();
+    const atOriginalPosition = () => JSON.stringify(seat()) === JSON.stringify(before) ? plan() : null;
+    Object.defineProperty(miniDocument, 'elementFromPoint', { configurable: true, value: atOriginalPosition });
+    onTestFinished(() => { Reflect.deleteProperty(miniDocument, 'elementFromPoint'); });
+    rest(hover);
+    const next = reading(['first'], 7);
+    state.full = { ...next, run: { ...next.run!, state: stateAfter, stateLabel: stateAfter === 'settled' ? '已完成' : '正在审阅' } };
+    view.surface.refresh(); await flush();
+    expect(view.root.querySelector('article[data-finding-id="first"]')).not.toBeNull();
+    expect(seat()).toEqual(before);
+    expect(before.rows).toBe(0);
+    expect(before.header).toBe(0);
+    expect(before.extraLines).toBe(0);
+    expect(view.root.querySelector('details.review-history-fold .review-run-authorized')).not.toBeNull();
+    const hit = atOriginalPosition()!;
+    expect(hit).toBe(plan());
+    for (const type of ['pointerdown', 'pointerup']) hit.dispatchEvent(Object.assign({ type, bubbles: true }, { button: 0 }));
+    hit.click(); nextFrame(); await flush();
+    expect(state.opened).toEqual([RUN]);
+    expect(view.root.querySelector('details.review-history-fold .review-runs')).not.toBeNull();
+    expect(view.root.querySelector('details.review-history-fold .review-coverage-section')).not.toBeNull();
+  });
 
   /**
    * A page that lays out like an engine, in one column: finding cards from 100 px, 200 px apart; 取消任务 300 px further down for

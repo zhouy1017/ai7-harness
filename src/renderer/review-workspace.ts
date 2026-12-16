@@ -1228,15 +1228,14 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     node.setAttribute('aria-busy', run?.state === 'running' ? 'true' : 'false');
     const hasReviews = next.runs.length > 0 || next.coverage.some((row) => row.lastRunOrdinal !== null);
     const hasFindings = next.runs.some((summary) => summary.findingCounts.must + summary.findingCounts.should + summary.findingCounts.note > 0);
-    const resultsShown = run !== null && runHasResults(run);
     const newReviewReasonId = uid('new-review-reason');
     if (!hasReviews) {
       const heading = el('div', 'review-workspace-heading');
       heading.append(el('h2', undefined, REVIEW_CARD_HEADING), pillElement('尚未审阅', { tone: 'neutral', shape: 'circle' }));
       node.classList.add('surface-empty');
       node.append(heading, el('p', 'lede', REVIEW_LEDE), renderNewReview(next, newReviewReasonId));
-    } else if (!resultsShown) {
-      // Before findings lead, 审阅 keeps its in-page title and the 新建审阅 actions sit beside it (Issue #1524 6.1).
+    } else if (run === null || run.state === 'prepared') {
+      // A prepared review still has its own plan and the full history above it.
       const heading = el('div', 'review-workspace-heading');
       heading.append(el('h2', undefined, REVIEW_CARD_HEADING));
       if (run !== null) heading.append(pillElement(serviceWords(run.stateLabel), REVIEW_RUN_STATE_PILLS[run.state]));
@@ -1251,11 +1250,6 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       }
       history.push(renderRuns(next));
       node.append(...history);
-    } else {
-      // Findings lead (Issue #1413 cluster 6; Issue #1524 6.1): no in-page title and no separate summary bar — renderRun
-      // draws the one-row header that names the Run and carries the history fold, the 新建审阅 actions and the one export.
-      const changed = next.coverage.filter((row) => row.state === 'needs-review').length;
-      if (changed > 0) node.append(el('p', 'attention-note review-coverage-warning', `稿件有改动，${changed} 类审阅需要复审。`));
     }
     if (run !== null) node.append(renderRun(next, run, hasFindings));
     swapCard(node);
@@ -1442,8 +1436,9 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const heading = el('div', 'review-run-heading');
     const title = el('h4', undefined, reviewRunHeading(run.label));
     title.tabIndex = -1;
-    heading.append(pillElement(serviceWords(run.stateLabel), REVIEW_RUN_STATE_PILLS[run.state]), title);
-    const meta = el('span', 'review-run-meta', `${reviewRunMetaLine(run.scope.label, run.manuscript.revisionLabel)} · ${reviewCreatedLine(reviewMinuteLabel(run.createdAt))}`);
+    const status = pillElement(serviceWords(run.stateLabel), REVIEW_RUN_STATE_PILLS[run.state]);
+    const leading = runHasResults(run);
+    const meta = el('span', run.state === 'prepared' ? 'review-run-meta' : 'review-run-detail', `${reviewRunMetaLine(run.scope.label, run.manuscript.revisionLabel)} · ${reviewCreatedLine(reviewMinuteLabel(run.createdAt))}`);
     meta.append(el('span', 'technical-identity', run.createdAt));
     if (run.authorization !== null) {
       const authorized = el('span', 'review-run-authorized', reviewAuthorizedLine(reviewMinuteLabel(run.authorization.authorizedAt)));
@@ -1451,20 +1446,16 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       meta.append(authorized);
     }
     if (run.state !== 'prepared') {
-      // In the Run's own header (Issue #1706): the summary, the findings and the progress are all drawn below it, so nothing a
-      // poll brings moves it. Right after the Run's name, before its scope and date: there it also stands clear of a Task Drawer
-      // that lies over the page's right half in a small window. It keeps the prepared card's plan-reading route after Start
-      // became one step; the same drawer hides technical detail in ordinary mode.
+      // Keep the plan beside the fixed Run title, ahead of the changing state label.
+      // Even at scrollTop=0 the first result must not move it out from under a resting pointer (#1852).
       const viewPlan = actionButton('view-plan', 'quiet', () => options.openPlan(run.reviewRunId), '查看计划');
       viewPlan.dataset['taskPlanOpen'] = 'review-run';
-      heading.append(viewPlan);
-    }
-    heading.append(meta);
-    if (runHasResults(run)) {
+      // Multi-line revision and authorization details in this centered row moved
+      // the button vertically when the first findings replaced them with one line.
+      const summary = el('span', 'review-run-meta', `${run.scope.label.replaceAll('内容块', '段落')} · 创建于 ${reviewMinuteLabel(run.createdAt)}`);
+      summary.title = summary.textContent;
+      heading.append(title, viewPlan, status, summary);
       section.classList.add('review-run-leading');
-      meta.textContent = `${run.scope.label.replaceAll('内容块', '段落')} · 创建于 ${reviewMinuteLabel(run.createdAt)}`;
-      // Where the one-row header is too narrow these words are cut short; hovering says them whole.
-      meta.title = meta.textContent;
       // One row (Issue #1524 6.1): the Run's state, name, scope and date share it with the history fold, the 新建审阅
       // actions and the one export entry. The synthesis header below keeps its own one-line behaviour (#1433 / #1510).
       const reasonId = uid('new-review-reason');
@@ -1478,15 +1469,23 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       const fold = el('details', 'review-history-fold');
       fold.open = historyOpen;
       fold.addEventListener('toggle', () => { historyOpen = fold.open; });
-      fold.append(el('summary', undefined, '历史 ▾'), el('p', 'review-history-categories', `已审 ${run.categories.length} 类`), runBriefOf(run.reviewRunId), ...history);
+      fold.append(el('summary', undefined, '历史 ▾'), el('p', 'review-history-categories', `已审 ${run.categories.length} 类`), meta);
+      if (leading) fold.append(runBriefOf(run.reviewRunId));
+      fold.append(...history);
       heading.append(fold);
       heading.append(renderNewReview(next, reasonId));
+    } else {
+      heading.append(status, title, meta);
     }
     heading.append(renderHeaderExport(run, hasFindings));
     appendProposalOffer(heading, run);
     followOffer(run);
     section.append(heading);
-    if (!runHasResults(run)) section.append(runBriefOf(run.reviewRunId));
+    if (run.state !== 'prepared') {
+      const changed = next.coverage.filter((row) => row.state === 'needs-review').length;
+      if (changed > 0) section.append(el('p', 'attention-note review-coverage-warning', `稿件有改动，${changed} 类审阅需要复审。`));
+    }
+    if (!leading) section.append(runBriefOf(run.reviewRunId));
     if (run.synthesis !== undefined) {
       const summary = reviewSynthesisNode(run.synthesis, run.synthesis.modelLabel ?? run.modelLabel, (evidence) => {
         if (destroyed || evidence.blockId === null) return;
@@ -1534,7 +1533,6 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     }
     const nativeWeb = renderNativeWeb(run);
     if (nativeWeb !== null) section.append(nativeWeb);
-    const leading = runHasResults(run);
     if (leading) section.append(renderResults(next, run));
     if (run.localCheck !== undefined) {
       const local = el('section', 'review-local-check');
