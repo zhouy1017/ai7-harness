@@ -25,7 +25,7 @@ export const PR_GATE_JOB = `PR (${GATE_PLATFORMS[0]})`;
  * under its own context; afterwards only the automatic one does. Never both, so neither can stand in
  * for the other. Reverting the commit that sets it restores the manual path.
  */
-export const PR_GATE_ACTIVE = false;
+export const PR_GATE_ACTIVE = true;
 export const REQUIRED_STATUS = 'E2E Functional Gate';
 export const TRIAL_STATUS = 'E2E PR Gate trial (not required)';
 /** Name what the PR Gate and a queue candidate run. Raise one with its checks, steps or routing rule. */

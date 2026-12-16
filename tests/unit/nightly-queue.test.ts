@@ -144,7 +144,7 @@ describe('the merge helper cannot silently bypass its release inputs', () => {
   });
 });
 
-describe('trusted PR Gate trial status publication without role comments', () => {
+describe('trusted automatic PR Gate status publication without role comments', () => {
   // The two trusted commands of e2e.yml, end to end over fake `gh` and `git` processes. The decisions'
   // own cases are in pr-gate-control.test.ts.
   it.each([
@@ -239,9 +239,9 @@ describe('trusted PR Gate trial status publication without role comments', () =>
       assert.deepEqual(statuses, []);
       if (sample.passed) assert.equal(command('pr-status'), 0);
       else assert.throws(() => command('pr-status'), refusedControl ? /pr-gate-(needs|control)/ : /pr-gate-tests-failed-or-candidate-refused/);
-      // Before the cutover the required context is never written here, and unproven control writes nothing.
+      // Only the verified default-branch control may publish the required status.
       assert.deepEqual(statuses, refusedControl ? [] :
-        [sample.passed ? 'state=success' : 'state=failure', 'context=E2E PR Gate trial (not required)']);
+        [sample.passed ? 'state=success' : 'state=failure', 'context=E2E Functional Gate']);
     `;
     const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script],
       { cwd: tmpdir(), encoding: 'utf8', windowsHide: true });
@@ -253,64 +253,27 @@ describe('trusted PR Gate trial status publication without role comments', () =>
   });
 });
 
-describe('reviewed manual full Gate status publication', () => {
-  it.each(['success', 'head-moved', 'base-moved', 'move-after-publish', 'fork', 'main-base', 'main-head',
-    'failure', 'cancelled', 'skipped', 'wrong-job', 'wrong-run', 'wrong-control', 'wrong-attempt', 'no-build',
-    'invalid-dispatch', 'invalid-control', 'mixed-attempt', 'no-smoke', 'control-moved'])('handles %s from actual same-run evidence', (scenario) => {
-    const entry = new URL('../../tools/nightly-queue.mjs', import.meta.url).href;
-    const script = `
-      import assert from 'node:assert/strict';import childProcess from 'node:child_process';import{syncBuiltinESMExports}from'node:module';
-      const scenario=${JSON.stringify(scenario)},head='a'.repeat(40),base='b'.repeat(40),control='d'.repeat(40),statuses=[];let views=0;
-      Object.assign(process.env,{GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_RUN_ID:'200',GITHUB_RUN_ATTEMPT:'1',GITHUB_REPOSITORY:'owner/repo',
-        GITHUB_REF:'refs/heads/dev',GITHUB_WORKFLOW_REF:scenario==='invalid-dispatch'?'other':'owner/repo/.github/workflows/e2e-nightly.yml@refs/heads/dev',
-        GITHUB_WORKFLOW_SHA:control,FULL_GATE_CONTROL_SHA:scenario==='invalid-control'?control.slice(0,12):control,REVIEW_CONTROL:''});
-      const fullName='J-01 + J-02 + J-08 + J-12 + J-15 + J-03 + J-04 + J-05 + J-06 + J-07 + J-09 + J-10 + J-11 + J-16 + J-13 (Windows Server 2025 x64 CI)';
-      const steps=(...names)=>['Set up job',...names,'Complete job'].map(name=>({name,status:'completed',conclusion:'success'}));
-      const controlSteps=['Check out dispatched control source','Select exact Node'];
-      const { inAttemptOrder } = await import(${JSON.stringify(new URL('../support/gate-occurrence.ts', import.meta.url).href)});
-      const fullSteps=['Check out exact source','Check out the reviewed control','Select exact Node','Require the selected immutable checkout',
-        'Activate repository-pinned pnpm','Restore the control dependencies','Run the fixed counterexamples and affected fast contracts',
-        'Check supported host and closed inputs','Restore optional verified Electron download cache','Restore exact declared inputs','Check types, scripts and versions',
-        ...(scenario==='no-build'?[]:['Build the production-shaped subject']),...(scenario==='no-smoke'?[]:['Run the one short desktop smoke']),'Run every admitted Journey'];
-      childProcess.spawnSync=(command,args)=>{let stdout='';
-        if(command==='gh'&&args[0]==='pr'){views++;stdout=JSON.stringify({number:1290,state:'OPEN',isDraft:false,
-          baseRefName:scenario==='main-base'?'main':'beta/owner-selected',headRefName:scenario==='main-head'?'main':'wave/1290',
-          headRefOid:scenario==='head-moved'||scenario==='move-after-publish'&&views>1?'c'.repeat(40):head,
-          baseRefOid:scenario==='base-moved'?'c'.repeat(40):base,headRepository:{nameWithOwner:scenario==='fork'?'other/repo':'owner/repo'}});
-        }else if(command==='gh'&&args.includes('POST')){
-          assert.ok(args.includes('repos/owner/repo/statuses/'+head)&&args.includes('context=E2E Functional Gate'));
-          statuses.push(args.find(a=>a.startsWith('state=')));
-        }else if(command==='gh'&&args.includes('repos/owner/repo/git/ref/heads/dev')){
-          stdout=JSON.stringify({object:{sha:scenario==='control-moved'?'e'.repeat(40):control}});
-        }else if(command==='gh'&&args.includes('--paginate')){stdout=JSON.stringify([{jobs:inAttemptOrder({},[
-          {name:'Resolve exact Full Gate pull request',status:'completed',conclusion:'success',steps:steps(...controlSteps,'Bind the current same-repository head and base')},
-          {name:scenario==='wrong-job'?'Unrelated job':fullName,status:'completed',conclusion:['failure','cancelled','skipped'].includes(scenario)?scenario:'success',steps:steps(...fullSteps)},
-          {name:'Confirm final dev '+head,status:'completed',conclusion:'skipped'},
-          {name:'Publish E2E Functional Gate result',status:'in_progress',conclusion:null}].map((job,index)=>({...job,id:2001+index,run_id:200,
-            run_attempt:scenario==='mixed-attempt'&&index===1?2:1,head_sha:control}))).jobs}]);
-        }else if(command==='gh'&&args[0]==='api'){stdout=JSON.stringify({...inAttemptOrder({},[]).run,id:scenario==='wrong-run'?201:200,run_attempt:scenario==='wrong-attempt'?2:1,
-          repository:{full_name:'owner/repo'},head_repository:{full_name:'owner/repo'},head_branch:'dev',head_sha:scenario==='wrong-control'?'e'.repeat(40):control,
-          path:'.github/workflows/e2e-nightly.yml',event:'workflow_dispatch',status:'in_progress',conclusion:null,
-          display_title:'E2E Nightly Full Gate · '+head+' · PR 1290 · '+base});
-        }else if(command==='git'&&args[0]==='fetch'){
-        }else if(command==='git'&&args[0]==='rev-parse'){stdout=args[1]==='HEAD'?control:args[1].endsWith('beta/owner-selected')?base:head;
-        }else if(command==='git'&&args[0]==='merge-base'){
-        }else throw Error('Unexpected command');return{status:0,stdout,stderr:''};};
-      syncBuiltinESMExports();const queue=await import(${JSON.stringify(entry)});
-      const publish=()=>queue.main(['full-gate-status','--pr','1290','--repo','owner/repo','--head',head,'--expected-dev-tip',base]);
-      const passed=['success','main-head'].includes(scenario),unauthorized=['invalid-dispatch','invalid-control'].includes(scenario);
-      if(passed)assert.equal(publish(),0);
-      else if(unauthorized)assert.throws(publish,/full-gate-needs-dispatched-workflow-control/);
-      else if(scenario==='wrong-control')assert.throws(publish,/full-gate-control-mismatch/);
-      else assert.throws(publish,/full-gate-tests-failed-or-candidate-moved/);
-      // An invalid dispatch cannot write. Once authorized, an occurrence mismatch invalidates any prior success.
-      assert.deepEqual(statuses,passed?['state=success']:unauthorized?[]:
-        scenario==='move-after-publish'?['state=success','state=failure']:['state=failure']);
-    `;
-    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], { cwd: tmpdir(), encoding: 'utf8', windowsHide: true });
-    expect(result.stderr).toBe('');
-    expect(result.status).toBe(0);
-  });
+it('retires even a valid manual publication before reading GitHub or writing a status', () => {
+  const entry = new URL('../../tools/nightly-queue.mjs', import.meta.url).href;
+  const script = `
+    import assert from 'node:assert/strict';
+    import childProcess from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    const control = 'd'.repeat(40);
+    Object.assign(process.env, { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_RUN_ID: '200', GITHUB_RUN_ATTEMPT: '1',
+      GITHUB_REPOSITORY: 'owner/repo', GITHUB_REF: 'refs/heads/dev', GITHUB_WORKFLOW_SHA: control, FULL_GATE_CONTROL_SHA: control,
+      GITHUB_WORKFLOW_REF: 'owner/repo/.github/workflows/e2e-nightly.yml@refs/heads/dev' });
+    let calls = 0;
+    childProcess.spawnSync = () => { calls++; throw Error('unexpected subprocess'); };
+    syncBuiltinESMExports();
+    const queue = await import(${JSON.stringify(entry)});
+    assert.throws(() => queue.main(['full-gate-status', '--pr', '1290', '--repo', 'owner/repo', '--head', 'a'.repeat(40),
+      '--expected-dev-tip', 'b'.repeat(40)]), { message: 'manual-full-gate-retired-at-cutover' });
+    assert.equal(calls, 0);
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], { cwd: tmpdir(), encoding: 'utf8', windowsHide: true });
+  expect(result.stderr).toBe('');
+  expect(result.status).toBe(0);
 });
 
 describe('manual integration and the queue verify the finished exact-PR Gate under a named control commit', () => {
@@ -319,7 +282,7 @@ describe('manual integration and the queue verify the finished exact-PR Gate und
     { name: 'no control', verified: false, error: 'wrong-control' },
     { name: 'another control', control: 'e'.repeat(40), verified: false, error: 'wrong-control' },
     { name: 'a run without its publisher', control: 'd'.repeat(40), jobs: 2, verified: false, error: 'missing-current-pr-gate' },
-    { name: 'the automatic trial', control: 'd'.repeat(40), path: '.github/workflows/e2e.yml', verified: false, error: 'missing-current-pr-gate' },
+    { name: 'the former manual publisher', control: 'd'.repeat(40), path: '.github/workflows/e2e-nightly.yml', verified: false, error: 'missing-current-pr-gate' },
     { name: 'another publisher app', control: 'd'.repeat(40), app: 999, verified: false, error: 'missing-current-pr-gate' },
     { name: 'a newer attempt', control: 'd'.repeat(40), rerun: true, verified: false, error: 'missing-current-pr-gate' },
   ])('for $name', (sample) => {
@@ -329,7 +292,7 @@ describe('manual integration and the queue verify the finished exact-PR Gate und
       import assert from 'node:assert/strict';
       import childProcess from 'node:child_process';
       import { syncBuiltinESMExports } from 'node:module';
-      const { FULL_GATE_MANIFEST, candidateManifest, FINAL_CONFIRM_STEPS, FINAL_WINDOWS, QUEUE_PATH } = await import(${JSON.stringify(manifest)});
+      const { prGateManifest, prGateIdentity, candidateManifest, FINAL_CONFIRM_STEPS, FINAL_WINDOWS, QUEUE_PATH } = await import(${JSON.stringify(manifest)});
       const repo = 'zhouy1017/ai7-harness', repository = { full_name: repo }, target = 'codex/integration-x';
       const sample = ${JSON.stringify(sample)};
       const head = 'a'.repeat(40), base = 'b'.repeat(40), prepared = 'c'.repeat(40), control = 'd'.repeat(40), tree = 'f'.repeat(40);
@@ -338,7 +301,8 @@ describe('manual integration and the queue verify the finished exact-PR Gate und
       const occurrence = (run, manifest) => inAttemptOrder(run, manifest.map(({ name, steps, order }, index) => ({
         id: run.id * 10 + index + 1, name, run_id: run.id, run_attempt: run.run_attempt, head_sha: run.head_sha, status: 'completed', conclusion: 'success',
         steps: (order ?? steps).map(name => ({ name, status: 'completed', conclusion: steps.includes(name) ? 'success' : 'skipped' })) })));
-      const { run: timedRun, jobs } = occurrence({ id: 200, run_attempt: 1, head_sha: control }, FULL_GATE_MANIFEST);
+      const identity = prGateIdentity({ pr: 12, head, target, base, mergeBase: base, scope: 'product' });
+      const { run: timedRun, jobs } = occurrence({ id: 200, run_attempt: 1, head_sha: control }, prGateManifest({ identity, scope: 'product' }));
       jobs[2].check_run_url = 'https://api.github.com/repos/' + repo + '/check-runs/456';
       const batches = new Map();
       let checked = false;
@@ -366,8 +330,8 @@ describe('manual integration and the queue verify the finished exact-PR Gate und
           stdout = JSON.stringify({ app: { id: sample.app ?? 15368 }, id: 456, name: jobs[2].name, status: 'completed', conclusion: 'success', head_sha: control });
         } else if (call.includes('actions/runs/200/attempts/1/jobs')) stdout = JSON.stringify([{ jobs: jobs.slice(0, sample.jobs ?? 3) }]);
         else if (call.endsWith('actions/runs/200')) stdout = JSON.stringify({ ...timedRun, id: 200, run_attempt: sample.rerun && checked ? 2 : 1, status: 'completed', conclusion: 'success',
-          path: sample.path ?? '.github/workflows/e2e-nightly.yml', event: 'workflow_dispatch', head_branch: 'dev', head_sha: control,
-          repository, head_repository: repository, display_title: 'E2E Nightly Full Gate · ' + head + ' · PR 12 · ' + base });
+          path: sample.path ?? '.github/workflows/e2e.yml', event: 'workflow_run', head_branch: 'dev', head_sha: control,
+          repository, head_repository: repository, display_title: 'E2E Functional Gate · ' + head });
         else if (call === 'git rev-parse HEAD') stdout = control;
         else if (call.startsWith('git rev-parse')) stdout = call.endsWith('origin/codex/integration-x') || call.includes('files-base') ? base
           : call.includes('/tested-') ? prepared : head;
@@ -911,8 +875,11 @@ describe('the orchestrator grants every scope the workflows it calls ask for', (
     const resolve = nightly.split('\n  resolve:')[1]!.split('\n  full:')[0]!;
     const full = nightly.split('\n  full:')[1]!.split('\n  confirm:')[0]!;
     const confirm = nightly.split('\n  confirm:')[1]!.split('\n  result:')[0]!;
-    const result = nightly.split('\n  result:')[1]!;
-    for (const control of [resolve, confirm, result]) {
+    const queue = await readFile(new URL('e2e-nightly-queue.yml', WORKFLOWS), 'utf8');
+    expect(queue).not.toContain('statuses: write');
+    expect(nightly).not.toContain('statuses: write');
+    expect(nightly).not.toContain('full-gate-status');
+    for (const control of [resolve, confirm]) {
       expect(control).toContain('ref: ${{ github.workflow_sha }}');
       expect(control).toContain('persist-credentials: false');
       expect(control).not.toContain('ref: ${{ inputs.ref }}');
@@ -929,10 +896,6 @@ describe('the orchestrator grants every scope the workflows it calls ask for', (
     expect(full).toContain('node ../control/tools/ci/desktop.mjs full "$CONTROL_SHA" "$SELECTED_REF"');
     expect(confirm).not.toContain(': write');
     expect(full).toContain("inputs.pr == '' || needs.resolve.result == 'success'");
-    expect(result).toContain('statuses: write');
-    expect(result).toContain('actions: read');
-    expect(result).toContain('FULL_GATE_CONTROL_SHA: ${{ github.workflow_sha }}');
-    expect(result).toContain('full-gate-status');
   });
 
   it('runs only a routed candidate, never a fork, and gives its Journey job no other scope', async () => {

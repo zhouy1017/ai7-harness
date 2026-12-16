@@ -26,7 +26,7 @@ Use the two strict product verdicts independently during repair and all seven ch
 
 The host passes the actual process status, signal, error, ordered lines, head and fingerprint to `verifyGuest` in invocation order. Use the trusted short controller directly. Its plan includes the real #1662 hit and focus checks. Send positive paths first, then the listed diagnostics at 1440×900. An occlusion or interrupted reopen must fail at the expected action with the expected reason. A recovery needs a new launch and a persisted result. Never replay a candidate receipt. A missing observation stays pending.
 
-## First deployment and later observer changes
+## Control inputs
 
 For upgrade tests, the control checkout needs the history through `2f2d909c916f842afd5ba13f9a72ef9db8e1263a` (the v39 source). Two of the earlier service revisions are no longer on a current branch or tag. The three product verification workflows restore the pinned commit from this repository during checkout preparation, before running tests. For a fresh local control, run the same command before bootstrap.
 
@@ -38,25 +38,19 @@ Each isolated upgrade shard receives the selected historical Git trees, the file
 
 On failure, use the reported stage and Git operation when available. For a failed test group, the first ten missing or non-passing files are identified by their one-based positions in that group's ordered list, after separating the fixed cases. When available, `failedSites` pairs a position with a test definition line verified against the committed file. At most ten such pairs are reported. A missing or unlocated result still fails. Reproduce locally on the same control and subject. The report contains no test output.
 
-Only an authorized integrator may dispatch or publish. Keep strict protection. Denote the current full dev SHA by B, the up-to-date same-repository product PR head by T and its number by N. This route tests the actual assembled new product, including both repairs, the new desktop scenes and locked dependencies. It needs no legacy UI trial.
-
-1. From B independently prepare the reviewed control branch `verification/wave1-<B>`. Keep it separate from T. Audit the verification tools, workflows, e2e scripts, four fixed files and their helpers, both product-verdict files, configuration, dependency manifest, lock and notices against the intended change. Independently review `pnpm-workspace.yaml` (the three exact versions) and `tools/build.mjs` (workbench CSS). Check the regenerated synthesis request keys in `tests/fixtures/model/sample1-review-cross-chapter-authored.json` and `tests/fixtures/model/sample1-review-cross-chapter-controls.json`. Only these two model files may change. Both must be present and all four inputs must match T exactly at preparation and verification. Ordinary candidates remain bound to the existing reviewed inputs. Commit only reviewed control inputs. Never merge T or include product source. The common ancestor must remain B. Review every changed fixed case and keep the trusted case counts synchronized with the reviewed inventory. Do not import an unreviewed test's claims.
-2. In that clean control with full Git history including T, run the commands below. Supply all additional affected consumers. The plan automatically includes changed unit and service tests. Missing required coverage blocks approval. Review the generated pin and commit only `tools/ci/reviewed-batch.json` on this control branch to obtain C. The pin is forbidden in T. C never merges. Verify C locally before dispatch.
-
-```sh
-node tools/ci/reviewed.mjs prepare <B> <T> <N> tests/unit/review-category-reducers.test.ts tests/service/review-runs.test.ts
-node tools/ci/reviewed.mjs verify <B> <T> <N> <C>
-node tools/nightly-queue.mjs gate-preflight --ref <C>
-```
-
-3. Confirm the published branch still names the authorized C. Dispatch the existing `e2e-nightly.yml` on that branch with `control=C`, `ref=T`, `pr=N` and `base=B`. The sole pre-cutover writer is this workflow's exact-PR publisher. Its read-only Windows job runs C's locked observers against T, affected tests, checks, build, one smoke and the full admitted set. Protected inputs must agree with C. A missing step, mismatched tree, cancellation, changed ref or stale attempt invalidates the result. For an ordinary trial-period PR use the current reviewed dev workflow and omit the control input. A manual diagnostic without a PR cannot write the status.
-4. Immediately before authorized serial integration, from the same clean C, run `node tools/nightly-queue.mjs gate-verify --pr <N> --head <T> --expected-dev-tip <B> --control-sha <C>`. This reads live metadata and checks the latest required status, publisher job, GitHub Actions app 15368, run, attempt and current refs. Require the approved tree on B and redo preparation if inputs moved. This check writes no status and never merges. The independent bootstrap is limited to initial deployment or an approved return to trial. Do not let a candidate choose its judge.
+The former sibling control procedure in `reviewed.mjs` is historical. It refuses an active base. For a locked observer or dependency change that requires the replacement verifier to be present first, follow [circular verification changes](../../docs/agents/ci-test-boundaries.md#circular-verification-changes). Verify the changed inputs independently. The old verdict remains attached to its original revision.
 
 ## Single writer and integration
 
-With `PR_GATE_ACTIVE = false` the permissionless wake and default-dev `workflow_run` path only report a trial. Observe the actual trial, drift and refusal cases, candidate and final verification on reviewed control. Use `node tools/nightly-queue.mjs gate-diagnose --pr <N>` for trigger, startup, build, test, cancellation and publication failures. Diagnose before retrying.
+Only the trusted `e2e.yml` on current `dev` publishes **E2E Functional Gate**. The wake has no permissions. Neither the manual full workflow nor the queue's final call has status-write permission. Keep the switch and both grants consistent when changing this configuration. Use the current default-branch control C, the PR number N, exact current target B and up-to-date head T.
 
-Switch in one approved dev revision. Set `PR_GATE_ACTIVE` in `release-authority.mjs` to true, remove the manual `result` job from `e2e-nightly.yml` and remove the unused status-write grant from the queue's `dev` call. Recheck preflight at that revision. Only `e2e.yml` on current dev may then publish **E2E Functional Gate**. Require fresh evidence for the current policy. Never enable both or add a second required status. For rollback or a future change needing new locked inputs, use the current automatic path to verify the reviewed inverse switch first. After it lands, invalidate old evidence and repeat the independent control procedure on the new base. A candidate editing the observer or lock cannot grant itself an exception.
+```sh
+node tools/nightly-queue.mjs gate-preflight --ref <C>
+node tools/nightly-queue.mjs gate-diagnose --pr <N>
+node tools/nightly-queue.mjs gate-verify --pr <N> --head <T> --expected-dev-tip <B> --control-sha <C>
+```
+
+Verify at clean C immediately before normal serial integration. A trial, a manual run, an old attempt or a stale control cannot satisfy that check. Diagnose before retrying. If the publisher fails, hold normal merges and repair the control. Restore an earlier control only as a complete single-writer change and verify on the new baseline.
 
 Proven prose needs complete diff and documentation checks. Other PRs run checks, contracts, build and one Windows smoke. The queue separately prepares a single-parent candidate on the current target. Recompute its tree and risk at merge. Ordinary cases run one or two short paths, high risk or uncertainty the entire admitted set. Reserved paths stay with their authorized integrator. A PR result cannot clear an untested combination.
 

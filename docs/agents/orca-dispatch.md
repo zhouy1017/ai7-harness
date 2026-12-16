@@ -81,10 +81,12 @@ Each step has its own condition. Passing one does not grant the next:
 
 Ready lets the nightly queue test and merge a PR, so mark it only when that is intended. A check that never started, was cancelled, failed to start or ran on an older head/base has no result and is not a pass.
 
+The Owner's [standing rule for circular verification changes](ci-test-boundaries.md#circular-verification-changes) takes precedence over the ordinary merge and protection rows above. It is independent of the expired Gate 0 transition. The Commander records the old outcome, integrates directly into `dev`, restores protection and verifies the new baseline.
+
 The Review Gate is strictly test-driven:
 
 - **Pass path:** When every check selected under [CI and test boundaries](ci-test-boundaries.md) passes at the candidate, the slice is ready to merge. No separate Reviewer agent, cross-provider audit, or multi-round handoff ceremony is required.
-- **Failure path:** Repair or follow-up review is triggered **only when E2E tests or CI tests fail** (or when a merge conflict needs repair). The coding agent (or a newly dispatched repair agent) reproduces the failing check/Journey, applies the minimal fix on the slice branch, and re-verifies until E2E and CI pass.
+- **Failure path:** Repair or follow-up review is triggered **only when E2E tests or CI tests fail** (or when a merge conflict needs repair). The coding agent (or a newly dispatched repair agent) reproduces the failing check/Journey, applies the minimal fix on the slice branch, and re-verifies the affected contracts and scenarios. A local repair must not restart the entire ladder.
 - **Documentation-only changes:** Use `pnpm run docs:check` and `git diff --check`; they do not trigger model inference or an unrelated product build. Markdown that the product ships or reads at run time is product content, not documentation.
 
 ## 5. Integrate into wave and dev

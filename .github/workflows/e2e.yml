@@ -4,8 +4,7 @@ run-name: E2E Functional Gate · ${{ github.event.workflow_run.head_sha }}
 on:
   # GitHub runs this file only as it stands on the default branch. The wake run says that something
   # may have changed and for which head; routing reads everything else again. Candidate code runs only
-  # in the read-only test job; it cannot publish a status. Before the reviewed Wave 1 cutover the
-  # result goes to a separate trial status (`PR_GATE_ACTIVE` in tools/ci/release-authority.mjs).
+  # in the read-only test job. The trusted result job alone publishes E2E Functional Gate.
   workflow_run:
     workflows:
       - E2E PR Wake

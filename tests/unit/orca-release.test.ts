@@ -111,9 +111,14 @@ describe('explicitly dispatched full Gate over an exact development PR', () => {
   const input = { run, jobs, pr: 1290, head: HEAD, base: BASE, currentRun: '200', currentAttempt: '1', controlSha: control };
   const completed = { ...run, status: 'completed', conclusion: 'success' };
   const completedJobs = inAttemptOrder(untimedRun, untimedJobs.map((entry) => ({ ...entry, status: 'completed', conclusion: 'success' }))).jobs;
-  const terminal = { run: completed, jobs: completedJobs, pr: 1290, candidate: HEAD, head: HEAD, base: BASE, controlSha: control };
+  const historical = { run: completed, jobs: completedJobs, pr: 1290, candidate: HEAD, head: HEAD, base: BASE, controlSha: control };
+  const terminal = { ...historical, active: false };
 
-  it('accepts the exact PR full Gate and rejects a bare ref or another tested commit', () => {
+  it('does not use pre-cutover success to clear the current required check', () => {
+    expect(release.hostedGatePassed(historical)).toBe(false);
+  });
+
+  it('previously accepted only the exact PR full Gate under manual control', () => {
     const [resolve, windows, publish] = completedJobs;
     expect(release.hostedGatePassed(terminal)).toBe(true);
     expect(release.hostedGatePassed({ ...terminal, run: { ...completed, display_title: `E2E Nightly Full Gate · ${HEAD}` } })).toBe(false);
