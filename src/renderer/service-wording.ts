@@ -77,7 +77,7 @@ const EXACT: ReadonlyArray<ExactRule> = [
   exact('store.ts', '只有事实核查任务有证据保证级别。', '只有事实核查任务可以选择核查力度。'),
   exact('analysis/baseline-analysis-store.ts', '这份计划准备之后，执行它的路由或所用工序已经变了；请重新准备这项任务再修改。', '这份计划准备之后，执行它的模型路线或工序已经变了；请另做一份任务计划再修改。'),
   exact('analysis/baseline-analysis-store.ts', '改计划重做所接续的运行记录缺失。', '重新开始所接续的运行记录缺失。'),
-  exact('analysis/baseline-analysis-store.ts', '所选阅读范围已改变，请重新选择。', '所选部分已改变，请重新选择。'),
+  exact('analysis/update-controls.ts', '所选阅读范围已改变，请重新选择。', '所选部分已改变，请重新选择。'),
   exact('analysis/baseline-analysis-store.ts', '任务已启动，等待运行名额。', '任务已启动，正在排队。'),
   exact('analysis/baseline-analysis-store.ts', '本图书已存在结果集修订版；请基于最新修订版重新准备更新。', '这本书已有分析结果；请基于最新结果另做一份更新计划。'),
   exact('analysis/baseline-analysis-store.ts', '该任务的前一修订版已不再是结果集的最新修订版；无法授权。请基于最新修订版重新准备更新。', '这项任务依据的分析结果已不是最新的一份；不能开始。请基于最新结果另做一份更新计划。'),

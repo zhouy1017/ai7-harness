@@ -18,6 +18,7 @@ import * as requestAdmissionOperations from './request-admission-operations.js';
 import * as clarificationOperations from './clarification-operations.js';
 import * as runCheckpointOperations from './run-checkpoint-operations.js';
 import * as curationRuns from './curation-runs.js';
+import * as updateControls from './update-controls.js';
 import * as unconfirmedOutcomes from './unconfirmed-outcomes.js';
 import * as revisionHistory from './revision-history.js';
 import { RevisionChainReads } from './revision-history.js';
@@ -82,13 +83,10 @@ import {
   type BaselineAnalysisPlanRevisionProjection,
   type BaselineAnalysisPlanVersionProjection,
   type BaselineAnalysisProjection,
-  type BaselineAnalysisRangeOptionProjection,
   type BaselineAnalysisResultSetRevisionProjection,
   type BaselineAnalysisRunState,
   type BaselineAnalysisSelectedRange,
-  type BaselineAnalysisUpdateControlsProjection,
   type BaselineAnalysisUpdateMode,
-  type BaselineAnalysisUpdateProjection,
   type BaselineAnalysisUpdateRequest,
   type CoverageManifestProjection,
   type LaunchPolicyProjection,
@@ -97,8 +95,6 @@ import {
   type PlanBoundarySplitProjection,
   type PlanRevisionDiffEntryProjection,
   type CredentialSlotId,
-  type ReviewCategoryUpdateControlsProjection,
-  type ReviewCategoryUpdateProjection,
   type ReviewScopePlanCounts,
   type RunBudgetCeilingState,
   type SafeRetryRepetition,
@@ -256,7 +252,6 @@ import {
   SELECTED_RANGE_MOVED,
   SIDECAR_DIGEST,
   STANDARD_DIRECT,
-  SUCCESSOR_BEHAVIOR,
   UNREAD_WALK_CACHE_ENTRIES,
   UNREAD_WALK_CACHE_WEIGHT,
   activeRunReason,
@@ -297,7 +292,8 @@ type LedgerHost =
   & planRecords.PlanRecordsHost
   & runResultRecords.RunResultRecordsHost
   & revisionHistory.RevisionHistoryHost
-  & unconfirmedOutcomes.UnconfirmedOutcomesHost;
+  & unconfirmedOutcomes.UnconfirmedOutcomesHost
+  & updateControls.UpdateControlsHost;
 
 export class BaselineAnalysisStore {
   readonly #requestAdmissionOperationsHost: requestAdmissionOperations.RequestAdmissionOperationsHost = this.#requestAdmissionOperationsHostOf();
@@ -377,8 +373,13 @@ export class BaselineAnalysisStore {
       get launch() { return store.#launch; },
       carriesPlan: this.#carriesPlan.bind(this),
       get definitionForRun() { return store.definitionForRun.bind(store); },
+      derivePlan: this.#derivePlan.bind(this),
       get executionBindingOf() { return store.executionBindingOf.bind(store); },
+      get inspect() { return store.inspect.bind(store); },
+      isInitial: this.#isInitial.bind(this),
+      liveReading: this.#liveReading.bind(this),
       outcomeProjection: this.#outcomeProjection.bind(this),
+      get readWorkingBlocks() { return store.readWorkingBlocks.bind(store); },
       recordedMode: this.#recordedMode.bind(this),
       get resendUnitsByContent() { return store.resendUnitsByContent.bind(store); },
       get resendUnitsByContentOf() { return store.resendUnitsByContentOf.bind(store); },
@@ -875,13 +876,13 @@ export class BaselineAnalysisStore {
     const checkpoint = this.#db.prepare('SELECT * FROM analysis_task_input_checkpoints WHERE task_intent_id = ?').get(intent.taskIntentId) as SqlRow | undefined;
     if (checkpoint === undefined) {
       this.#binding(bookId);
-      const update = this.#carriesPlan(intent.mode) ? this.#updateProjection(intent, null, null, revision) : null;
+      const update = this.#carriesPlan(intent.mode) ? updateControls.updateProjection(this.#ledgerHost, intent, null, null, revision) : null;
       return this.#asProjection({
         ...this.#shape(bookId),
         taskIntent,
         resultSetRevision: revision,
         update,
-        updateControls: this.#updateControlsFor(bookId, revision, null),
+        updateControls: updateControls.updateControlsFor(this.#ledgerHost, bookId, revision, null),
         history,
         inspectedRevision,
         actions: { canPrepare: revision === null, canAuthorize: false, canReconfirmPlan: false },
@@ -923,7 +924,7 @@ export class BaselineAnalysisStore {
     const providerPlan = plan['provider-resolution-plan'] as BaselineAnalysisProjection['providerResolutionPlan'];
     const planned = this.#carriesPlan(intent.mode);
     const reusePlan = planned ? plan['reuse-plan'] as AnalysisPlanRecord : null;
-    const update = planned ? this.#updateProjection(intent, reusePlan, digests['reuse-plan'] ?? null, revision) : null;
+    const update = planned ? updateControls.updateProjection(this.#ledgerHost, intent, reusePlan, digests['reuse-plan'] ?? null, revision) : null;
     // A frozen scope plan the chain no longer derives (#711 review P3-4) — one prepared before a release changed how it
     // derives — is never authorized: the Task reads as changed, and preparing again makes a new one.
     const planDerives = authorization !== undefined || this.#frozenPlanDerives(update, manifest, asString(envelope.promptContractDigest));
@@ -1046,7 +1047,7 @@ export class BaselineAnalysisStore {
       resultSetRevision: revision,
       taskOutcome: outcome === undefined ? null : this.#outcomeProjection(outcome),
       update,
-      updateControls: this.#updateControlsFor(bookId, revision, runIsActive(run?.state ?? null) ? run! : null),
+      updateControls: updateControls.updateControlsFor(this.#ledgerHost, bookId, revision, runIsActive(run?.state ?? null) ? run! : null),
       history,
       inspectedRevision,
       actions: {
@@ -2326,181 +2327,14 @@ export class BaselineAnalysisStore {
     return this.#chainReads.revisionsRead;
   }
 
-  #updateProjection(
-    intent: IntentFacts,
-    reusePlan: AnalysisPlanRecord | null,
-    reusePlanDigest: string | null,
-    latest: BaselineAnalysisResultSetRevisionProjection | null,
-  ): BaselineAnalysisUpdateProjection | ReviewCategoryUpdateProjection {
-    requireAnalysis(this.#carriesPlan(intent.mode) && this.#isInitial(intent.mode) === (intent.predecessorRevisionId === null),
-      'ANALYSIS_RECORD_INVALID', '更新任务缺少前一修订版。');
-    if (intent.predecessorRevisionId === null) {
-      // A range-bound first Task (Issue #417): it starts the Result Set, so what authorization must
-      // re-verify is not that a predecessor is still the latest revision but that there is still none.
-      return {
-        mode: intent.mode,
-        modeLabel: this.#recordedMode(intent.mode).label,
-        meaning: this.#recordedMode(intent.mode).meaning,
-        predecessor: null,
-        predecessorCurrent: latest === null,
-        selectedRange: reusePlan === null ? intent.selectedRange : reusePlan.selectedRange,
-        reusePlan,
-        reusePlanDigest,
-      } as ReviewCategoryUpdateProjection;
-    }
-    const predecessorRow = revisionHistory.revisionRowById(this.#ledgerHost, intent.predecessorRevisionId);
-    const body = revisionHistory.revisionBody(this.#ledgerHost, predecessorRow);
-    const pin = body.manuscriptPin as BaselineAnalysisResultSetRevisionProjection['manuscriptPin'];
-    return {
-      mode: intent.mode as BaselineAnalysisUpdateMode,
-      modeLabel: this.#recordedMode(intent.mode).label,
-      meaning: this.#recordedMode(intent.mode).meaning,
-      predecessor: {
-        revisionId: intent.predecessorRevisionId,
-        ordinal: asNumber(predecessorRow.ordinal),
-        digest: asString(predecessorRow.sha256),
-        manuscriptPin: { revisionLabel: pin.revisionLabel, revisionId: pin.revisionId, revisionDigest: pin.revisionDigest },
-      },
-      predecessorCurrent: latest !== null && latest.revisionId === intent.predecessorRevisionId && latest.digest === asString(predecessorRow.sha256),
-      // The current plan version's range; the intent row keeps the range first requested.
-      selectedRange: reusePlan === null ? intent.selectedRange : reusePlan.selectedRange,
-      reusePlan,
-      reusePlanDigest,
-      // The plan is the kind's own record version, and the mode one of the kind's own update modes.
-    } as BaselineAnalysisUpdateProjection | ReviewCategoryUpdateProjection;
-  }
-
-  /**
-   * The Analysis Update Controls of a kind that declares update modes. A kind with none — the factual
-   * review, whose update surfaces are S18b's and S19's — offers no control rather than an empty one,
-   * so nothing claims an editor could start an update this slice cannot plan.
-   */
-  #updateControlsFor(
-    bookId: string,
-    revision: BaselineAnalysisResultSetRevisionProjection | null,
-    activeRun: BaselineAnalysisProjection['run'] | null,
-  ): BaselineAnalysisUpdateControlsProjection | ReviewCategoryUpdateControlsProjection | null {
-    if (revision === null || this.#definition.updateModes.length === 0) return null;
-    return this.#updateControls(bookId, revision, activeRun);
-  }
-
   /** Read one immutable Task's complete manifest, including historical Tasks. */
   coverageManifestFor(bookId: string, taskIntentId: string): CoverageManifestProjection {
-    const row = this.#db.prepare('SELECT * FROM analysis_task_intents WHERE task_intent_id = ? AND book_id = ? AND kind = ?')
-      .get(taskIntentId, bookId, this.#definition.kind) as SqlRow | undefined;
-    requireAnalysis(row !== undefined, 'ANALYSIS_TASK_NOT_FOUND', '没有找到这项分析任务。');
-    const version = planRecords.planVersionFacts(this.#ledgerHost, taskIntentId).at(-1);
-    requireAnalysis(version !== undefined, 'ANALYSIS_PLAN_MISSING', '分析计划尚未准备。');
-    return planRecords.planRecords(this.#ledgerHost, taskIntentId, 'any', version.ordinal)['coverage-manifest'] as CoverageManifestProjection;
+    return updateControls.coverageManifestFor(this.#ledgerHost, bookId, taskIntentId);
   }
 
   /** Derive only the range the editor actually selected; no plan is written. */
   rangePlan(bookId: string, unitOrdinal: number): { selectedRange: BaselineAnalysisSelectedRange; expected: AnalysisReusePlanCounts } {
-    const latest = this.inspect(bookId).resultSetRevision as BaselineAnalysisResultSetRevisionProjection | null;
-    requireAnalysis(latest !== null, 'ANALYSIS_REVISION_NOT_FOUND', '还没有可更新的分析结果。');
-    const head = this.#workingHead(latest.manuscriptPin.manuscriptId, bookId);
-    const preview = deriveCoverageManifest({ bookId, manuscriptId: latest.manuscriptPin.manuscriptId,
-      branchId: head.branchId, revisionId: head.currentRevisionId, revisionLabel: head.currentRevisionLabel,
-      revisionDigest: head.currentWorkingDigest, blocks: this.readWorkingBlocks(head.branchId),
-      ...(this.#definition.windowGraphemes === undefined ? {} : { windowGraphemes: this.#definition.windowGraphemes }) });
-    const unit = preview.units.find((entry) => entry.ordinal === unitOrdinal);
-    requireAnalysis(unit !== undefined, 'ANALYSIS_RANGE_INVALID', '所选阅读范围已改变，请重新选择。');
-    const selectedRange = { startPosition: unit.startPosition, endPosition: unit.endPosition };
-    const predecessor = revisionHistory.planPredecessor(this.#ledgerHost, revisionHistory.revisionRowById(this.#ledgerHost, latest.revisionId));
-    return { selectedRange, expected: this.#derivePlan('reanalyze-range', selectedRange, preview, predecessor).counts };
-  }
-
-  /**
-   * The Analysis Update Controls: the preview manifest is derived over the current working blocks of
-   * the primary branch (exactly what the next Task Input checkpoint would pin), and every expected
-   * count is a real reuse-plan derivation against the latest revision, never an estimate. The
-   * baseline kind's range options carry none: `rangePlan` derives the one the editor picks (#988).
-   *
-   * The controls are keyed by the kind's own update modes and offered by what each mode means to
-   * read: a mode that reads only what changed is on offer once something has, a range-bound mode
-   * carries one option per structural unit, and a mode that reads everything always stands. For the
-   * baseline kind that is exactly the three actions it has always had, in the order it declares them.
-   */
-  #updateControls(
-    bookId: string,
-    latest: BaselineAnalysisResultSetRevisionProjection,
-    activeRun: BaselineAnalysisProjection['run'] | null,
-  ): BaselineAnalysisUpdateControlsProjection | ReviewCategoryUpdateControlsProjection {
-    const blockedByActiveRun = activeRun !== null;
-    const blockedReason = blockedByActiveRun ? activeRunReason(activeRun.state, this.#definition.kind, activeRun.stopReason) : null;
-    const head = this.#workingHead(latest.manuscriptPin.manuscriptId, bookId);
-    const blocks = this.readWorkingBlocks(head.branchId);
-    const preview = deriveCoverageManifest({
-      bookId,
-      manuscriptId: latest.manuscriptPin.manuscriptId,
-      branchId: head.branchId,
-      revisionId: head.currentRevisionId,
-      revisionLabel: head.currentRevisionLabel,
-      revisionDigest: head.currentWorkingDigest,
-      blocks, ...(this.#definition.windowGraphemes === undefined ? {} : { windowGraphemes: this.#definition.windowGraphemes }),
-    });
-    const predecessor = revisionHistory.planPredecessor(this.#ledgerHost, revisionHistory.revisionRowById(this.#ledgerHost, latest.revisionId));
-    const expected = (mode: AnalysisTaskMode, selectedRange: BaselineAnalysisSelectedRange | null): AnalysisReusePlanCounts =>
-      this.#derivePlan(mode, selectedRange, preview, predecessor).counts;
-    const freshness = latest.freshness.state === 'stale' ? 'stale' : 'current';
-    const action = (mode: AnalysisTaskMode, available: boolean, unavailableReason: string | null, counts: AnalysisReusePlanCounts | null) => ({
-      mode,
-      label: this.#definition.mode(mode).label,
-      goal: this.#definition.mode(mode).goal,
-      meaning: this.#definition.mode(mode).meaning,
-      available: available && !blockedByActiveRun,
-      unavailableReason: blockedReason ?? unavailableReason,
-      expected: counts,
-    });
-    const options = (mode: AnalysisTaskMode): BaselineAnalysisRangeOptionProjection[] => preview.units.map((unit) => ({
-      unitOrdinal: unit.ordinal,
-      sectionOrdinal: unit.sectionOrdinal,
-      headingText: unit.headingText,
-      subUnitIndex: unit.subUnitIndex,
-      subUnitCount: unit.subUnitCount,
-      startPosition: unit.startPosition,
-      endPosition: unit.endPosition,
-      graphemes: unit.graphemes,
-      label: `结构段 ${unit.sectionOrdinal}${unit.headingText === null ? '' : `「${unit.headingText}」`} · 单元 ${unit.ordinal}/${preview.units.length}（${unit.subUnitIndex}/${unit.subUnitCount}）· 段落 ${unit.startPosition}–${unit.endPosition} · ${unit.graphemes} 字素`,
-      expected: this.#definition.kind === BASELINE_ANALYSIS_KIND ? null : expected(mode, { startPosition: unit.startPosition, endPosition: unit.endPosition }),
-    }));
-    const actions = Object.fromEntries(this.#definition.updateModes.map((mode) => {
-      const definition = this.#definition.mode(mode);
-      if (definition.recompute === 'changed') {
-        // Something changed since the latest revision, or since the category last read a unit a range Run then left
-        // unread (Issue #709): the latest revision being current says nothing about an edit made before it outside its range.
-        const changed = freshness === 'stale' || ('changedUnreadUnitOrdinals' in predecessor && (predecessor.changedUnreadUnitOrdinals?.length ?? 0) > 0) ||
-          (this.#definition.retriesUnfinished === true && 'unreviewedUnitOrdinals' in predecessor &&
-            predecessor.unitStates.some((unit) => unit.state === 'gap' && !predecessor.unreviewedUnitOrdinals.includes(unit.unitOrdinal)));
-        return [mode, action(mode, changed, changed ? null : changedModeUnavailableReason(definition.label), changed ? expected(mode, null) : null)];
-      }
-      if (definition.recompute === 'selected-range') return [mode, { ...action(mode, true, null, null), options: options(mode) }];
-      return [mode, action(mode, true, null, expected(mode, null))];
-    }));
-    return {
-      target: {
-        revisionId: latest.revisionId,
-        ordinal: latest.ordinal,
-        digest: latest.digest,
-        manuscriptPin: { revisionLabel: latest.manuscriptPin.revisionLabel, revisionId: latest.manuscriptPin.revisionId, revisionDigest: latest.manuscriptPin.revisionDigest },
-        freshness,
-      },
-      working: {
-        branchId: head.branchId,
-        revisionLabel: head.currentRevisionLabel,
-        journalSequence: head.currentJournalSequence,
-        workingDigest: head.currentWorkingDigest,
-        totalBlocks: preview.totalBlocks,
-        unitCount: preview.units.length,
-        sectionCount: preview.sectionCount,
-      },
-      blockedByActiveRun,
-      blockedReason,
-      actions,
-      providerConsequence: providerConsequence(this.#liveReading(), preview.units.length, this.#definition.mode(this.#definition.initialMode).label),
-      successorBehavior: SUCCESSOR_BEHAVIOR,
-      // Keyed by the kind's own update modes, which is the one thing the two controls shapes differ in.
-    } as BaselineAnalysisUpdateControlsProjection | ReviewCategoryUpdateControlsProjection;
+    return updateControls.rangePlan(this.#ledgerHost, bookId, unitOrdinal);
   }
 
   // ---- preparation -----------------------------------------------------------------------------
@@ -3292,7 +3126,7 @@ export class BaselineAnalysisStore {
           providerStatus: envelopeBase.providerStatus as NonNullable<BaselineAnalysisProjection['planEnvelope']>['providerStatus'],
           boundary: envelopeBase.boundary, ...(composition.version === 1 ? {} : { compositionVersion: composition.version }) },
         planVersion: { ...version, materialInputs: materialPlanInputsOfComponents(components, intent.record) }, planVersions: [version],
-        update: this.#carriesPlan(intent.mode) ? this.#updateProjection(intent, reusePlan, records['reuse-plan']?.digest ?? null,
+        update: this.#carriesPlan(intent.mode) ? updateControls.updateProjection(this.#ledgerHost, intent, reusePlan, records['reuse-plan']?.digest ?? null,
           this.inspect(checkpoint.bookId).resultSetRevision as BaselineAnalysisResultSetRevisionProjection | null) : null,
         actions: { canPrepare: false, canAuthorize: dispatchAllowed, canReconfirmPlan: false } }), components);
     }
