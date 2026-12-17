@@ -93,6 +93,10 @@ const wordHistory = ['word-manifest-import', 'word-manifest-import-2001', 'impor
 const reviewedEdges = [
   // #1923 changed Word reads within one synchronous validation. Other ledger changes keep storage coverage.
   { name: 'word', digest: 'ec2022c25ad76c9abe31a3aff5ca8c613bb769b8c17f17c5060362ba4167f2f5', paths: [learningLedger] },
+  // #1936 adds why a source counts for nothing, the latest review that carried a rule, and the words 忽略 fills in by itself.
+  { name: 'rework', digest: 'eb8151ae1961ca4a314acb760616026f28914b88cdc1b488d95644bee8d037df', paths: [
+    'src/shared/protocol/learning.ts', 'src/shared/protocol/review-runs.ts',
+  ] },
   { name: 'repeat', digest: 'acabf5dd493a47e0224f4e77ded3bf526c3ce2c6a65e05bd2c0c6d47fa8d3db6', paths: [
     'src/service/analysis/baseline-analysis-store.ts',
   ] },
@@ -129,6 +133,7 @@ export function reviewedImpacts(changes) {
 // not use the changed operations. Source readers are still additive.
 const symbols = {
   word: /\b(?:EditorialLearningLedger|inspectEditorialLearning|inspectLearningMaterials|wordCandidates|wordCurrentEligibility|validateWordImportSamples|wordSampleImports|captureWordSamples|retainWordImportSamples|wordImportControls|wordImportControlPins)\b/u,
+  rework: /\b(?:LearningMemoryProvenance|LearningMemorySourceUnavailable|lastReview|inspectBackgroundLearningMemory(?:History)?|REVIEW_IGNORE_DEFAULT_REASON|recordReviewFindingDisposition)\b/u,
   repeat: /\b(?:BaselineAnalysisStore|reusePlan(?:Digest)?|review-again|procedureBinding|comprehensiveReviewLaunch|launchComprehensive|frozenPlanDerives|definitionForDigest|startReceipt|prepareReviewAgain)\b/u,
   continuation: /\b(?:BaselineAnalysisStore|ReviewLedger(?:Decision|Interval)|carriedFrom|reusedFrom|reusePlan(?:Digest)?|review-again|unreadChanges|inspectRevision|coverageManifestFor|rangePlan|prepareReviewAgain|previewContinuation|launchContinuation|carryContinuation|(?:reused|recomputed|unreviewed)UnitOrdinals|lineage[^\r\n]*(?:reused|recomputed|unitOrdinal))\b/u,
   assembly: /\b(?:LATEST_SCHEMA_VERSION|BASELINE_SCHEMA_REVISION|SCHEMA_REVISION_CLASSES|IPC_CHANNELS|SERVICE_PROTOCOL_VERSION|decodeRequest|returnedReview|[a-z]*Returned\w*|[a-z]+Agreement\w*|[a-z]+ReplyOutline\w*|[a-z]+Continuation|listSentOutlines)\b/u,
@@ -139,6 +144,13 @@ const impactChecks = {
   word: {
     units: ['learning-event-intake', 'learning-foundation', 'learning-provenance', 'learning-skill-drafts', 'learning-synthesis'],
     services: ['baseline-open', 'database-merge', 'database-replacement', 'upgrade-rehearsal', 'store-inventory', 'recovery', 'wal-checkpoint'],
+    modules: [],
+  },
+  rework: {
+    units: ['learning-event-intake', 'learning-provenance', 'learning-synthesis', 'learning-management', 'background-learning-handlers',
+      'finding-feedback', 'review-factual-lens'],
+    services: ['background-learning', 'memory-request-payloads', 'direct-edit-learning', 'learning-audit', 'learning-curation', 'learning-eligibility',
+      'editorial-memory-governance', 'skill-library-learned', 'review-revision-undo', 'review-runs'],
     modules: [],
   },
   repeat: {
@@ -193,6 +205,9 @@ const contracts = new Map([
   ['src/service/report-export.ts', [...logic, service('review-runs')]],
   ['src/service/review/review-report.ts', [...logic, service('review-runs')]],
   ['src/service/review/review-category-reducers.ts', [...logic, service('review-runs')]],
+  // Only their own module imports these two, so no test reaches them directly.
+  ['src/service/learning/provenance.ts', [unit('learning-provenance'), service('background-learning'), service('memory-request-payloads')]],
+  ['src/service/review/finding-apply.ts', [unit('finding-feedback'), service('review-revision-undo'), service('manuscript-apply')]],
   ['src/service/learning/retrieval.ts', [unit('learning-retrieval'), unit('house-review-preference'), service('learning-eligibility')]],
   ['src/service/task-authorization.ts', [unit('task-authorization-readings'), service('task-authorization')]],
 ]);
