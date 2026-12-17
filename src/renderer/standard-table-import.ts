@@ -24,8 +24,8 @@ export function mountStandardTableImport(root: HTMLElement, initial: StandardTab
         const diff = preview.diff; const changes = tableNode('details'); changes.dataset['standardTableDiff'] = ''; changes.open = true;
         changes.append(tableNode('summary', `新增 ${diff.counts.added} · 删除 ${diff.counts.removed} · 修改 ${diff.counts.changed}`));
         for (const row of diff.added) changes.append(tableNode('p', `新增：${rowSummary(row)}`));
-        for (const row of diff.removed) changes.append(tableNode('p', `删除：${rowSummary(row)}`));
-        for (const row of diff.changed) changes.append(tableNode('p', `修改：${rowSummary(row.before)} → ${rowSummary(row.after)}`));
+        for (const row of diff.removed) changes.append(tableNode('p', `删除：${rowSummary(row, preview.currentRecommended)}`));
+        for (const row of diff.changed) changes.append(tableNode('p', `修改：${rowSummary(row.before, preview.currentRecommended)} → ${rowSummary(row.after)}`));
         root.append(changes);
       }
     }

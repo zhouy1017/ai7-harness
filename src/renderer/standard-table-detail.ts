@@ -38,7 +38,7 @@ export function mountStandardTableDetail(root: HTMLElement, initial: StandardTab
     root.append(controls, tableNode('p', inspection.selected.sourceDescription, 'field-note'));
     if (!current) root.append(tableNode('p', '此为早期版本，仅供查看。当前版本的未保存修改仍保留。', 'field-note'));
     const entries = tableNode('div', undefined, 'standard-table-entries'); entries.dataset['standardTableEntries'] = '';
-    const paintRows = (): void => renderTableRows(entries, inspection.entries, current ? draft : null);
+    const paintRows = (): void => renderTableRows(entries, inspection.entries, current ? draft : null, inspection.selected.recommended === true);
     paintRows(); root.append(entries, tablePager(inspection.offset, inspection.total, offset => run(() => read(inspection.selected.versionId, offset))));
     if (current) root.append(tableActions(
       tableButton('添加词条', 'add-row', () => {

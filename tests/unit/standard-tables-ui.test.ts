@@ -72,6 +72,15 @@ it('opens and searches entries, then displays the original in the same card', as
   expect(root.querySelector('[data-standard-table-id="table"] [data-standard-table-source]')?.textContent).toContain('词表.tsv原文件的合成文字');
 });
 
+it('says the recommended table’s strength on every row of the version that was issued, and of no other version', async () => {
+  const { root, api } = await setup();
+  api.inspectStandardTable.mockResolvedValueOnce({ ...inspection, selected: { ...inspection.selected, recommended: true } }); await click(root, 'inspect');
+  expect(root.textContent).toContain('国家推荐规范（建议改）'); expect(root.textContent).not.toContain('国家规范（应改）');
+  api.inspectStandardTable.mockResolvedValueOnce({ ...inspection, selected: inspection.versions[1]! });
+  field(root, 'version', 'v1', 'change'); await vi.waitFor(() => expect(root.textContent).toContain('国家规范（应改）'));
+  expect(root.textContent).not.toContain('国家推荐规范');
+});
+
 it('confirms held rows and preserves their absolute positions across search pages when saving', async () => {
   const { root, api } = await setup(); await click(root, 'inspect'); await click(root, 'confirm-row');
   field(root, 'condition', '本社标题');

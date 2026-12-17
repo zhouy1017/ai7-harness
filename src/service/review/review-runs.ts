@@ -25,7 +25,7 @@ import { compositeReviewRun, type CompositeReviewRun } from '../procedures/compo
 import { procedureContent } from '../procedures/execution.js';
 import { compositeMembers, readProcedurePlanView, resolveProcedureForKind } from '../procedures/composite.js';
 import type { ProcedureDefinitionPin } from '../../shared/protocol/procedures.js';
-import { enabledStandardTables, loadLibraryCheck, missingStandardTableIds, selectedStandardTables, STRENGTH, type LibraryPin } from './deterministic/library-check.js';
+import { enabledStandardTables, findingStrengths, loadLibraryCheck, missingStandardTableIds, selectedStandardTables, type LibraryPin } from './deterministic/library-check.js';
 import { preinstalledTableId, preinstalledVersionId, preinstalledDigest } from '../standard-tables.js';
 import { LocalCheckError, freezeLocalPlan, freezeLocalPlanV5, isLocalTablePlan, numeralBasis, validLocalOptions, validateAnyLocalPlan, type AnyLocalCheckPlan, type LocalCheckBlock } from './deterministic/plan.js';
 import { exactLocalCandidateIds, checkLocalPlan, anyLocalCandidateNote, mechanicalReplacement, validateLocalResultV3, versionedLocalCounts, type AnyLocalCheckResult } from './deterministic/checker.js';
@@ -147,6 +147,7 @@ import {
 import { reviewBaselineSource, reviewLeadBody, reviewLeadsOf } from './review-leads.js';
 import { resolveSeriesConsistency, seriesConsistencyEntry, seriesKnowledgePinsCurrent, freezeSeriesScope, seriesKnowledgeAllowed, frozenSeriesScopes, seriesScopeMaterials, seriesScopeChanged, SERIES_POLICY_CLOSED, type SeriesKnowledgeReadings } from './series-consistency.js';
 import { reviewRulingCheck, type ReviewRuling } from '../learning/review-constraints.js';
+import { STANDARD_STRENGTH_LABELS, type ShownStandardStrength } from '../../shared/protocol/standard-tables.js';
 import { RULE_ARBITRATION } from '../rules/arbitrate.js';
 import type { RuleNote } from '../../shared/protocol/rule-note.js';
 import { ReviewQuotations, judgeQuotation, type JudgedQuotation, type QuotationSource } from './review-quotation.js';
@@ -887,7 +888,7 @@ interface SuggestionVersionView {
 }
 
 interface FindingView {
-  readonly standardStrengths?: (keyof typeof STRENGTH)[];
+  readonly standardStrengths?: ShownStandardStrength[];
   readonly findingId: string;
   readonly categoryId: string;
   readonly ordinal: number;
@@ -1366,7 +1367,7 @@ export class ReviewRunStore {
           output: replacement === null ? 'annotation' : 'change-suggestion', severity: 'note', blockId: candidate.blockId, fromGrapheme: candidate.from, toGrapheme: candidate.to,
           pinnedText: candidate.quote, quote: candidate.quote, quotation: { level: 'verbatim' }, note, replacement, clauseId: null,
           ...('entries' in candidate && candidate.entries ? { standardTableIds: [...new Set(candidate.entries.map(entry => entry.tableId))],
-            standardStrengths: [...new Set(candidate.entries.map(entry => entry.strength))] } : {}),
+            standardStrengths: findingStrengths(snapshot.localPlan!.schema === 'ai7.review.local-plan/5' ? snapshot.localPlan!.standardTables : [], { ...candidate, entries: candidate.entries }) } : {}),
           stateLine: `${candidate.ruleId}/v${candidate.version} · ${replacement === null ? '请编辑复核' : '机械修正'}`, body: note,
           basis: [{ label: note, blockId: null, fromGrapheme: null, toGrapheme: null, quote: null }] };
       });
@@ -5558,7 +5559,7 @@ export class ReviewRunStore {
         toGrapheme,
         quoted: () => this.#quotations.judge(row),
         note: text(row.note) + (missing ? ' · 依据的字表已删除' : ''),
-        ...(evidence ? { standardStrengths: evidence.standardStrengths as (keyof typeof STRENGTH)[] } : {}),
+        ...(evidence ? { standardStrengths: evidence.standardStrengths as ShownStandardStrength[] } : {}),
         referencedRuleVersions,
         constraint,
         learningDecisionId: nullableText(row.learning_decision_id),
@@ -5786,8 +5787,8 @@ export class ReviewRunStore {
           const valid = result === undefined || result === null ? new Set<string>() : exactLocalCandidateIds(snapshot.localPlan!, result.candidates);
           const batch = standingBatchSuggestions(view.findings.filter(f => f.categoryId === LOCAL_CHECK_CATEGORY && f.output === 'change-suggestion' && f.status === 'pending' && f.constraint() === null), true)
             .slice(0, MAX_BATCH_APPLY_SUGGESTIONS);
-          const strengths = (Object.keys(STRENGTH) as (keyof typeof STRENGTH)[]).map(strength => ({
-            label: STRENGTH[strength], count: batch.filter(f => f.standardStrengths?.includes(strength)).length,
+          const strengths = (Object.keys(STANDARD_STRENGTH_LABELS) as ShownStandardStrength[]).map(strength => ({
+            label: STANDARD_STRENGTH_LABELS[strength], count: batch.filter(f => f.standardStrengths?.includes(strength)).length,
           })).filter(row => row.count);
           return { strengths, planDigest: snapshot.localPlan!.digest, options: snapshot.localPlan!.options, state: last?.state ?? 'prepared', paragraphs: snapshot.localPlan!.blocks.length,
             counts: versionedLocalCounts(snapshot.localPlan!, result), excluded: [...(result?.excluded ?? []), ...(result?.candidates.filter((candidate) => !valid.has(candidate.id)).slice(0, 256).map((candidate) => ({ candidateId: candidate.id, reason: 'exact-grapheme-anchor-invalid' })) ?? [])] };

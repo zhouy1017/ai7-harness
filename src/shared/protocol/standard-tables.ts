@@ -1,5 +1,13 @@
 export type StandardTableKind = 'standard-characters' | 'character-forms' | 'word-forms' | 'common-words';
 export type StandardStrength = 'national' | 'dictionary' | 'house';
+/** What the editor reads: an entry's strength, or `recommended` for the national table that was issued as a recommendation (ADR 0106). */
+export type ShownStandardStrength = StandardStrength | 'recommended';
+/** Strongest first. */
+export const STANDARD_STRENGTH_LABELS: Readonly<Record<ShownStandardStrength, string>> = {
+  national: '国家规范（应改）', recommended: '国家推荐规范（建议改）', dictionary: '辞书推荐（建议改）', house: '本社要求（按本社体例改）',
+};
+/** `recommended` says this of a whole version. The stored strength of its entries stays `national`. */
+export const shownStrength = (strength: StandardStrength, recommended: boolean): ShownStandardStrength => strength === 'national' && recommended ? 'recommended' : strength;
 export type StandardEntryStatus = 'applied' | 'to-confirm' | 'unrecognized';
 export type PreinstalledTableKey = 'tgh-2013' | 'tgh-2013-annex-1' | 'gf-1001-2001' | 'cycb-2';
 
@@ -36,8 +44,10 @@ export interface StandardTableConversionReport {
 export interface StandardTableVersion {
   versionId: string; ordinal: number; versionLabel: string; sourceDescription: string; digest: string;
   sourceFileName: string | null; sourceObjectDigest: string | null; recordedAt: string; entryCount: number;
+  /** GF 1001-2001 as it was issued. An edited version, and any other table, has none. */
+  recommended?: true;
 }
-export interface StandardTableItem extends Omit<StandardTableVersion, 'versionId' | 'ordinal' | 'digest' | 'sourceObjectDigest' | 'entryCount'> {
+export interface StandardTableItem extends Omit<StandardTableVersion, 'versionId' | 'ordinal' | 'digest' | 'sourceObjectDigest' | 'entryCount' | 'recommended'> {
   tableId: string; name: string; kind: StandardTableKind; origin: 'preinstalled' | 'imported'; preinstalledKey: PreinstalledTableKey | null;
   enabled: boolean; currentVersionId: string; counts: StandardTableCounts; recentChecksCount: number;
 }
@@ -57,6 +67,8 @@ export interface StandardTablePreview {
   versionLabel: string; sourceDescription: string; proposedStrength: StandardStrength; sourceFileName: string;
   entries: (StandardTableRow & { position: number })[]; total: number; offset: number;
   conversionReport: StandardTableConversionReport; diff: StandardTableDiff | null;
+  /** The version being replaced is the `recommended` one. */
+  currentRecommended?: true;
 }
 
 export interface StandardTableOperations {

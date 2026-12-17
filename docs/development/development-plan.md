@@ -137,7 +137,7 @@ The 字表与词表 library ([#1152](https://github.com/zhouy1017/ai7-harness/is
 | --- | --- |
 | R5-L1 | (internal) The library's relations in the revision-117 baseline; the four pre-installed tables in every new and every upgraded store: the three national ones with content equal to today's, and the default 常用词表 (words and ranks); inventory and merge class |
 | R5-L2 | Import any table file: the AI7 format and regular tables convert directly; anything else with text is formatted by the Underlying Flash Service (`standards-table-formatting`, [ADR 0107](../adr/0107-rename-fast-interaction-to-underlying-flash-role-and-unify-low-level-model-services.md), R5-F1) after a usage estimate and confirmation, every entry traced to the file and doubtful rows held for confirmation; a new version shows what changed; delete removes the source and its data together |
-| R5-L3 | 规范用语核查 checks against the enabled tables, says each suggestion's strength (国家规范 / 辞书推荐 / 本社要求) and basis, shows disagreeing tables instead of choosing, notes a possibly uncommon spelling 「可能是不常用的写法，请核对」 from the 常用词表, and keeps past results readable with 「依据的字表已删除」 |
+| R5-L3 | 规范用语核查 checks against the enabled tables, says each suggestion's strength (国家规范 / 国家推荐规范 for GF 1001-2001 / 辞书推荐 / 本社要求) and basis, shows disagreeing tables instead of choosing, notes a possibly uncommon spelling 「可能是不常用的写法，请核对」 from the 常用词表, and keeps past results readable with 「依据的字表已删除」 |
 | R5-L4 | 知识库 › 字表与词表: one item per imported table with its conversion and application status, open to view, confirm and edit rows, 导入新版本, 删除, 恢复预装字表 |
 | R5-L5 | (internal) The tables leave the program code; the pre-installed seed is their only copy |
 

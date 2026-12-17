@@ -86,6 +86,6 @@ it('asks the editor where 《通用规范汉字表》 meets a decision at this p
   // GF 1001-2001 was issued as a recommendation. Its change was offered once, and gives way to the decision as any other proposal does.
   expect(first.found('案语')).toMatchObject({ replacement: '按语', note: expect.stringContaining('GF 1001-2001') });
   expect(second.found('案语')).toMatchObject({ status: 'ignored', replacement: null, note: expect.stringContaining('GF 1001-2001'), constraintReason: '这项修改与编辑在本处的决定冲突。请先核对本处决定。',
-    ruleNote: { outcome: 'hold', entries: [{ standing: 'governing', source: '本处决定 · 编辑在本处的决定' }, { standing: 'overridden', source: '推荐规范 · GF 1001-2001《第一批异形词整理表》（2001）', text: '写作「按语」' }] } });
+    ruleNote: { outcome: 'hold', entries: [{ standing: 'governing', source: '本处决定 · 编辑在本处的决定' }, { standing: 'overridden', source: '国家推荐规范（建议改） · GF 1001-2001《第一批异形词整理表》（2001）', text: '写作「按语」' }] } });
   expect(session.workingText(book, targets[0]!)).toContain('案语');
 });

@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { graphemesOf } from '../../shared/mark-anchor.js';
 import type { ContentRange, SpeechAttribution } from '../../shared/protocol/editorial-content.js';
+import { STANDARD_STRENGTH_LABELS } from '../../shared/protocol/standard-tables.js';
 import { RULE_NOTE_SENTENCES, type RuleNote, type RuleNoteEntry } from '../../shared/protocol/rule-note.js';
 import { BookBriefs, pinnedBookBrief } from '../book-brief.js';
 import { embeddedCatalogue } from '../editorial-content/catalogue.js';
@@ -10,7 +11,7 @@ import { SpeechMap } from '../editorial-content/speaker-protection.js';
 import { preferenceLayer, type PreferenceLineCandidate } from '../learning/retrieval.js';
 import { agreedPlaces } from '../returned/agreement-places.js';
 import type { LibraryPin } from '../review/deterministic/library-check.js';
-import { preinstalledDigest, preinstalledTableId, type PreinstalledTableKey } from '../standard-tables.js';
+import { isRecommendedTable, preinstalledDigest, preinstalledTableId, type PreinstalledTableKey } from '../standard-tables.js';
 import { EVERYWHERE, RULE_LAYER, type Arbitration, type ArbitrationPlace, type ArbitrationRule } from './arbitrate.js';
 
 /**
@@ -62,19 +63,17 @@ export function briefRules(db: DatabaseSync, bookId: string, reviewRunId: string
 
 /** The one shipped table that is a mandatory requirement, and only as its issuer published it. */
 const MANDATORY: PreinstalledTableKey = 'tgh-2013';
-/** Issued as a recommendation for trial use: national and discretionary, so anything the editor wrote or agreed stands over it. */
-const RECOMMENDED: PreinstalledTableKey = 'gf-1001-2001';
 /**
  * The tables one mechanical finding rests on. Any other table marked national, an edited or imported one or 附表1 that calls itself a
  * reference, has no issuer to name for a requirement. It keeps the effect it has and is neither raised nor lowered.
  */
 export function tableRules(pins: readonly LibraryPin[], tableIds: readonly string[], strengths: readonly string[], result: string | null): PlaceRule[] {
   return pins.filter((pin) => tableIds.includes(pin.tableId)).map((pin) => {
-    const national = strengths.includes('national'), shipped = (key: PreinstalledTableKey) => preinstalledTableId(key) === pin.tableId && preinstalledDigest(key) === pin.digest;
-    const mandatory = national && !shipped(RECOMMENDED);
+    // Recommended by its issuer: national and discretionary, so anything the editor wrote or agreed stands over it.
+    const recommended = isRecommendedTable(pin), mandatory = strengths.includes('national') && !recommended;
     return ruleOf({ ruleId: `table:${pin.tableId}`, kind: mandatory ? 'mandatory' : 'preference', layer: mandatory ? RULE_LAYER.mandatory : RULE_LAYER.house,
-      source: pin.tableId, version: pin.versionId, authority: mandatory ? { force: 'mandatory', issuer: shipped(MANDATORY) ? pin.source : null } : { force: 'editor', issuer: national ? pin.source : '本社' },
-      ...(national && !mandatory ? { from: '推荐规范' } : {}),
+      source: pin.tableId, version: pin.versionId, authority: mandatory ? { force: 'mandatory', issuer: preinstalledTableId(MANDATORY) === pin.tableId && preinstalledDigest(MANDATORY) === pin.digest ? pin.source : null } : { force: 'editor', issuer: recommended ? pin.source : '本社' },
+      ...(recommended ? { from: STANDARD_STRENGTH_LABELS.recommended } : {}),
       title: `${pin.name}（${pin.label}）`, text: result === null ? '这里的写法不合这份规范。' : `写作「${result}」`, action: { kind: 'require', result: result ?? pin.tableId } });
   });
 }
