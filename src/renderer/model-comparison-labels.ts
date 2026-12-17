@@ -31,7 +31,13 @@ export const COMPARISON_STOP_FAILED = '没能停止试读。请重新打开查�
 export const COMPARISON_READY = '试读读完了，可以在这条意见的「⋯」里查看。';
 export const COMPARISON_UNKNOWN = '结果不明：内容可能已经发出，但没有收到完整回答。不会自动重发。';
 export const COMPARISON_UNREADABLE = '这次的回答读不出结果。原来的结果没有变化。';
-export const COMPARISON_FAILED = '这次没有读完。原来的结果没有变化。';
+export const comparisonFailed = (reason: string | null): string => `这次没有读完：${reason ?? '模型服务没有说明原因。'}原来的结果没有变化。`;
+export const comparisonModelOption = (model: string, channel: string): string => `${model} · ${channel}`;
+/** On the card itself while the panel is put away. */
+export const COMPARISON_CARD_RUNNING = '正在换模型试读。';
+export const COMPARISON_CARD_READY = '换模型试读已经读完。';
+export const COMPARISON_CARD_OPEN = '查看试读';
+export const COMPARISON_CARD_CONCEALED = '正在隐藏模型名比较，先不显示原来的改法。';
 export const COMPARISON_START_FAILED = '试读没有开始，没有发送任何内容。';
 export const COMPARISON_AGAIN = '再试读一次…';
 export const COMPARISON_STALE = '原文在这之后改过。结果可以看，不能用到现在的文字上。';

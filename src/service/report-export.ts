@@ -17,6 +17,7 @@ import {
   reviewReportConfigurationLine,
   reviewReportExcludedLine,
   reviewReportFindingHeading,
+  REVIEW_ADOPTED_LABEL,
   reviewReportFindingLines,
   reviewReportMustItemLine,
   reviewReportOmittedLine,
@@ -234,6 +235,8 @@ interface PublishedFinding {
   check: string | null;
   context: string | null;
   suggestedText: string;
+  /** Where words other than the suggestion's came from. */
+  adopted: string | null;
   rationale: string;
   citations: ReadonlyArray<PublishedCitation>;
 }
@@ -256,6 +259,7 @@ function publishedFinding(entry: ReviewReportFindingEntry, position: number): Pu
     context: entry.quotation?.context ?? null,
     // An empty replacement deletes the quoted words; no replacement at all is an open suggestion its reason explains.
     suggestedText: entry.suggestedText === null ? OPEN_SUGGESTION : entry.suggestedText === '' ? '（删去原文）' : entry.suggestedText,
+    adopted: entry.adopted ?? null,
     rationale: entry.rationale ?? entry.reason,
     // The row's sources name each one; `citations` (Issue #1430) carries the same facts for a reader of the record.
     citations: entry.sources.length > 0
@@ -337,6 +341,7 @@ function publishedFindingXml(finding: PublishedFinding): string {
     ...(finding.check === null ? [] : [{ cells: [label(QUOTATION_CHECK_LABEL), content(finding.check)] }]),
     ...(finding.context === null ? [] : [{ cells: [label(QUOTATION_CONTEXT_LABEL), content(finding.context)] }]),
     { cells: [label('建议修改后的文本'), content(finding.suggestedText)] },
+    ...(finding.adopted === null ? [] : [{ cells: [label(REVIEW_ADOPTED_LABEL), content(finding.adopted)] }]),
     { cells: [label('修改建议的原因与理由'), content(finding.rationale)] },
     ...(finding.citations.length === 0 ? [] : [{ cells: [label('引用来源'), { paragraphs: finding.citations.map(publishedCitation).join('') }] }]),
   ];

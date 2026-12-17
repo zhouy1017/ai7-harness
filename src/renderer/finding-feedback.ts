@@ -11,7 +11,7 @@ import {
   FEEDBACK_OBSERVATION, FEEDBACK_ORIGINAL, FEEDBACK_ORIGINAL_IN_USE, FEEDBACK_ORIGINAL_UNDONE, FEEDBACK_QUESTION, FEEDBACK_REMEMBER, FEEDBACK_REMEMBER_FAILED,
   FEEDBACK_REMEMBER_INELIGIBLE, FEEDBACK_REMEMBERED, FEEDBACK_REPLACEMENT, FEEDBACK_REPLACEMENT_DELETE, FEEDBACK_REPLACEMENT_NONE,
   FEEDBACK_REREAD, FEEDBACK_RESEND, FEEDBACK_SEND, FEEDBACK_SEND_FAILED, FEEDBACK_SETTLED, FEEDBACK_STALE, FEEDBACK_UNCONFIRMED,
-  FEEDBACK_UNKNOWN, FEEDBACK_VERSIONS_HEADING, FEEDBACK_VERSIONS_NAME, FEEDBACK_WAITING, feedbackAboutLine, feedbackAdoptedLine,
+  FEEDBACK_UNKNOWN, FEEDBACK_VERSIONS_HEADING, FEEDBACK_VERSIONS_NAME, FEEDBACK_WAITING, feedbackAboutLine, feedbackAdoptedLine, feedbackAdoptedWordingLine,
   feedbackAppliedLine, feedbackApplyLabel, feedbackRevisedLine, feedbackRevisedNotice, feedbackRevisionName, feedbackRevisionUndone, originalApplyBlock,
 } from './finding-feedback-labels.js';
 
@@ -38,7 +38,7 @@ export interface FindingFeedbackOptions {
    * Applies as the workspace's one action at a time. `perform` answers whether the adoption stands in the record, or throws what
    * the workspace itself reports (a manuscript not open in this window); the workspace settles the card and re-reads on `false`.
    */
-  adopt(finding: FeedbackFinding, perform: () => Promise<boolean>): Promise<void>;
+  adopt(finding: FeedbackFinding, perform: () => Promise<boolean>, replacement: string | null): Promise<void>;
   /** Whether the refusal is the workspace's to report, with its own way forward on the card. */
   workspaceReports(error: unknown): boolean;
 }
@@ -70,7 +70,7 @@ interface Entry {
   read: number;
   turns: ReviewFindingDialogueTurn[];
   revisions: ReviewFindingRevision[];
-  facts: Pick<ReviewFindingDialogueProjection, 'adoption' | 'stale' | 'pending' | 'rememberUnavailable' | 'rememberedTarget'> | null;
+  facts: Pick<ReviewFindingDialogueProjection, 'adoption' | 'adoptedWording' | 'stale' | 'pending' | 'rememberUnavailable' | 'rememberedTarget'> | null;
   notice: { readonly text: string; readonly tone: 'plain' | 'error' } | null;
   remembering: boolean;
   applying: boolean;
@@ -176,7 +176,7 @@ export function createFindingFeedback(options: FindingFeedbackOptions): FindingF
     for (const revision of page.revisions) revisions.set(revision.revisionId, revision);
     entry.turns = Array.from(turns.values()).sort((left, right) => left.ordinal - right.ordinal);
     entry.revisions = Array.from(revisions.values()).sort((left, right) => left.ordinal - right.ordinal);
-    entry.facts = { adoption: page.adoption, stale: page.stale, pending: page.pending, rememberUnavailable: page.rememberUnavailable,
+    entry.facts = { adoption: page.adoption, ...(page.adoptedWording === undefined ? {} : { adoptedWording: page.adoptedWording }), stale: page.stale, pending: page.pending, rememberUnavailable: page.rememberUnavailable,
       rememberedTarget: page.rememberedTarget };
   }
 
@@ -330,7 +330,7 @@ export function createFindingFeedback(options: FindingFeedbackOptions): FindingF
         }
         return stands;
       }
-    }).catch(() => undefined).finally(() => {
+    }, entry.revisions.find((revision) => revision.revisionId === revisionId)?.replacement ?? null).catch(() => undefined).finally(() => {
       entry.applying = false;
       if (!destroyed) render(entry);
     });
@@ -357,7 +357,7 @@ export function createFindingFeedback(options: FindingFeedbackOptions): FindingF
       chip.dataset['feedbackVersion'] = revisionId ?? 'original';
       chip.setAttribute('aria-pressed', current ? 'true' : 'false');
       // Once one version is adopted the others stay readable beside it; only the adopted one is named so, and none can be applied.
-      const mark = adoption !== null ? (adoption.revisionId === revisionId ? FEEDBACK_ADOPTED_MARK : null) : current ? FEEDBACK_CURRENT : null;
+      const mark = adoption !== null ? (adoption.revisionId === revisionId && (revisionId !== null || entry.facts?.adoptedWording === undefined) ? FEEDBACK_ADOPTED_MARK : null) : current ? FEEDBACK_CURRENT : null;
       if (mark !== null) chip.append(el('span', 'finding-feedback-current', ` · ${mark}`));
       chips.append(chip);
     }
@@ -383,7 +383,8 @@ export function createFindingFeedback(options: FindingFeedbackOptions): FindingF
     if (revision === null) {
       compare.dataset['feedbackCompare'] = 'original';
       compare.append(side(FEEDBACK_ORIGINAL, 'original', original.note, original.replacement === null ? null : replacementWords(original.replacement)));
-      section.append(compare, el('p', 'finding-feedback-quiet', FEEDBACK_ORIGINAL_IN_USE));
+      section.append(compare);
+      if (entry.facts?.adoptedWording === undefined) section.append(el('p', 'finding-feedback-quiet', FEEDBACK_ORIGINAL_IN_USE));
     } else {
       compare.dataset['feedbackCompare'] = 'revision';
       const note = comparedWords(original.note, revision.observation);
@@ -515,7 +516,7 @@ export function createFindingFeedback(options: FindingFeedbackOptions): FindingF
     } else {
       if (facts.stale) nodes.push(note(FEEDBACK_STALE, 'stale', true));
       if (facts.adoption !== null) {
-        nodes.push(note(feedbackAdoptedLine(versionName(entry, facts.adoption.revisionId)), 'adopted'));
+        nodes.push(note(facts.adoptedWording === undefined ? feedbackAdoptedLine(versionName(entry, facts.adoption.revisionId)) : feedbackAdoptedWordingLine(facts.adoptedWording), 'adopted'));
         // Pending again with its adoption standing: that Apply was undone. Which version it was decides what the card can still do.
         if (entry.finding.status === 'pending' && !entry.applying) nodes.push(note(facts.adoption.revisionId !== null
           ? feedbackRevisionUndone(versionName(entry, facts.adoption.revisionId))

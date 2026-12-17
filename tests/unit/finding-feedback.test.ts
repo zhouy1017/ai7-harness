@@ -24,7 +24,7 @@ type Reply = { kind: 'explanation'; answer: string } | { kind: 'revision'; answe
 
 /** The four operations as the service answers them, over one finding's record kept here. */
 function service() {
-  const record = { turns: [] as ReviewFindingDialogueTurn[], revisions: [] as ReviewFindingRevision[], adoption: null as ReviewFindingAdoption | null,
+  const record = { turns: [] as ReviewFindingDialogueTurn[], revisions: [] as ReviewFindingRevision[], adoption: null as ReviewFindingAdoption | null, adoptedWording: undefined as ReviewFindingDialogueProjection['adoptedWording'],
     stale: false, settled: false, rememberUnavailable: null as string | null, rememberedTarget: null as ReviewFindingFeedbackTarget | null };
   const calls = { inspect: [] as FindingDialogueOperations['inspectReviewFindingDialogue']['input'][],
     followUp: [] as FindingDialogueOperations['followUpReviewFinding']['input'][],
@@ -37,7 +37,7 @@ function service() {
   const page = (after = 0): ReviewFindingDialogueProjection => {
     const turns = record.turns.slice(after, after + 25);
     const shown = new Set(turns.map((turn) => turn.turnId));
-    return { finding: { ...ID }, turns, revisions: record.revisions.filter((revision) => shown.has(revision.turnId)), adoption: record.adoption, stale: record.stale,
+    return { finding: { ...ID }, turns, revisions: record.revisions.filter((revision) => shown.has(revision.turnId)), adoption: record.adoption, ...(record.adoptedWording === undefined ? {} : { adoptedWording: record.adoptedWording }), stale: record.stale,
       pending: !record.settled && record.adoption === null, rememberUnavailable: record.rememberUnavailable, rememberedTarget: record.rememberedTarget,
       nextTurnOrdinal: after + turns.length < record.turns.length ? after + turns.length : null };
   };
@@ -304,6 +304,16 @@ it('compares a 修正 with 原建议, returns to any version, and applies exactl
   expect(card.all('apply')).toEqual([]);
   expect(card.article.querySelector('.finding-feedback-composer')!.hidden).toBe(true);
   expect(backend.calls.adopt).toHaveLength(1);
+});
+
+it('does not call 原建议 adopted when other words were written, undone or not (#1958 B1)', async () => {
+  const backend = service();
+  backend.record.adoption = { ...ID, revisionId: null, effectId: 'effect-1', recordedAt: '2026-12-17T00:00:01.000Z' };
+  backend.record.adoptedWording = { text: '另一句', from: 'trial', model: '模型乙' };
+  const card = mount(backend, { ...SUGGESTION, status: 'handled', markStatus: 'applied' });
+  await card.open();
+  expect(card.one('adopted').textContent).toBe('编辑采用了「另一句」，来自换模型试读。不能再应用其他版本，记录保留。');
+  expect(card.article.textContent).not.toContain('已采纳原建议');
 });
 
 it('keeps the words of a refused send, reads the record once, and never sends again by itself', async () => {

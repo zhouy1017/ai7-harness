@@ -62,6 +62,7 @@ import {
 } from '../shared/protocol.js';
 import { requireStore, type SqlRow, asString, UUID_PATTERN as StoreUUID_PATTERN, canonicalJson as storeCanonicalJson } from './store-records.js';
 import { reviewCategoryEntry } from './review/category-configuration.js';
+import { trialOfDecision } from './review/decided-wording.js';
 import { SeriesError, type SeriesLedger } from './series.js';
 import type { ReviewRunStore } from './review/review-runs.js';
 import { DecisionFeedbackLedger } from './decision-feedback.js';
@@ -1962,6 +1963,7 @@ export function* learningCandidates(host: LearningSupervisionStoreHost, bookId: 
     const standing = reasons.standing(decisionId, first);
     const disposition = asString(row.disposition);
     if (standing.reasonState !== 'given' && disposition !== 'accepted-with-edit') continue;
+    if (trialOfDecision(host.authority, decisionId) !== null) continue;
     // 保留当前稿件 resolved a conflict with a rejection whose reason AI7 wrote (Issue #57): the editor judged no suggestion
     // by it, so it is material only once they give a reason of their own.
     if (standing.reasonRevisedAt === null && decisionResolvesConflict(host.authority, decisionId)) continue;

@@ -42,6 +42,13 @@ describe('shared editorial card hierarchy in ordinary mode (#1379)', () => {
     expect(more.open).toBe(false);
   });
 
+  it('names 换模型试读 beside the words it gave, once they were accepted (#1958 B1)', () => {
+    const decided = (extra: Record<string, unknown>) => render({ ...card, status: 'applied', suggestion: { ...card.suggestion!, decision: { decisionId: 'd', disposition: 'accepted-with-edit', editedText: '试读', reason: null,
+      reasonSource: null, reasonState: 'none', feedbackEntries: 0, reasonRevisedAt: null, recordedAt: card.createdAt, ...extra } } } as EditorialMarkCardProjection).panel;
+    expect([decided({ fromTrial: '模型乙' }).querySelector('ins')?.textContent, decided({ fromTrial: '模型乙' }).querySelector('[data-mark-block="wording-source"]')?.textContent]).toEqual(['试读', '来自换模型试读（模型乙）']);
+    expect(decided({}).querySelector('[data-mark-block="wording-source"]')).toBeNull();
+  });
+
   it('keeps replies beside the body, before the pinned quote and author', () => {
     const { panel } = render({ ...card, kind: 'annotation', body: '批注正文', suggestion: null,
       replies: [{ replyId: 'reply', body: '回复正文', createdAt: card.createdAt }] });

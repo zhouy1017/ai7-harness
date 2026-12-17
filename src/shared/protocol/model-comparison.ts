@@ -107,6 +107,8 @@ export interface ModelComparisonProjection extends ModelComparisonFacts {
   readonly comparisonId: string;
   readonly startedAt: string;
   readonly outcome: ModelComparisonOutcome;
+  /** Why it failed, in the editor's words; `null` for every other outcome. */
+  readonly failure: string | null;
   readonly first: ModelComparisonReading;
   readonly second: ModelComparisonReading;
   readonly pairs: readonly ModelComparisonPair[];

@@ -1166,6 +1166,16 @@ describe('原建议 locked by an adopted 修正 that was undone (#1770)', () => 
     expect(page.decide).toHaveBeenCalledTimes(1);
   });
 
+  // #1958 B1: the card says what was written, and whose words they are, before what AI7 had proposed.
+  it('shows the words the editor decided on, where they came from, and the suggestion only as history', async () => {
+    const page = await open([suggestion('tried', 1, { status: 'handled', statusLabel: '已处理', markStatus: 'applied', written: { text: '公开合成试读', from: 'trial', model: '模型乙' } }),
+      suggestion('own', 2, { status: 'handled', statusLabel: '已处理', markStatus: 'applied', replacement: null, written: { text: '', from: 'editor' } })]);
+    expect(page.article('tried').querySelector('.review-finding-replacement')!.textContent).toBe('已改为「公开合成试读」');
+    expect(page.article('tried').textContent).toContain('来自换模型试读（模型乙） · AI7 原来建议改为「公开合成替换」');
+    expect(page.article('own').textContent).toContain('已从稿件删去这段文字由编辑改定');
+    expect(page.article('tried').textContent).not.toContain('建议改为「公开合成试读」');
+  });
+
   it('writes a mixed batch without the locked suggestion and counts it apart from the ones left for the editor', async () => {
     const page = await open([free(), locked(), manual()]);
     page.view.root.querySelector('[data-review-action="batch-prepare"]')!.click(); await flush();
