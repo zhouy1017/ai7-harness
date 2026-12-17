@@ -212,8 +212,52 @@ it('pins memory snapshots, separate digest formulas and preference records (#149
   expect(digest(actual.preferenceDigests)).toBe('bf34a519d843d23b90981daf99227e52ec2d23eb8806eacd6838f47879c15922');
   expect(actual.frozen).toEqual(expected.frozen);
 });
+// What each surface reads of the memory ledgers for the first time, in order; `*` is a read inside a transaction. How often a
+// ledger is read again belongs to its caller: #1928 stopped deriving an unused current memory while it checks a frozen plan.
+const READ_ORDER: ReadonlyArray<readonly [surface: string, order: string]> = [
+  ['source-review', 'controls preferences preferences* directives* controls* signals* items* insert-directives* insert-preferences* directives signals items'],
+  ['source-review-prepare', 'preferences* controls* directives* items* pins* insert-pins* pins'],
+  ['source-review', 'pins preferences controls directives items pins* preferences* controls* directives* items* signals* insert-signals* signals versions* insert-items* insert-versions* versions insert-preferences*'],
+  ['analysis-prepare', 'controls* preferences* items* versions* signals* directives*'],
+  ['review-prepare', 'controls* preferences* items* versions* signals* directives* pins* insert-pins* controls preferences items versions signals directives pins'],
+  ['review', 'pins preferences items versions signals controls directives pins* preferences* items* versions* signals* controls* directives*'],
+  ['factual-first-prepare', 'controls* preferences* items* versions* signals* directives* pins* insert-pins* controls preferences items versions signals directives pins'],
+  ['factual-first', 'pins preferences items versions signals controls directives pins* preferences* items* versions* signals* controls* directives*'],
+  ['fast-role', 'controls preferences items versions signals directives'],
+  ['scoped-edit', 'controls preferences items versions signals directives'],
+  ['conflict-regenerate', 'controls* signals* insert-signals* controls preferences items versions signals directives'],
+  ['dialogue', 'preferences* items* versions* signals* directives* controls* insert-directives* insert-preferences* preferences items versions signals directives controls'],
+  ['agent-workspace', 'controls preferences items versions signals directives'],
+  ['global-agent', 'preferences items versions signals directives controls preferences* items* versions* signals* directives* controls* insert-directives* insert-preferences* insert-controls* insert-versions*'],
+  ['manual-write', 'controls* signals* insert-signals*'],
+  ['word-write', 'controls controls* signals* insert-signals* signals'],
+  ['existing-word-write', 'controls controls* signals* insert-signals* signals'],
+  ['curation-accept', 'controls directives signals items versions versions* signals* controls* insert-versions* preferences* items* directives* insert-preferences* insert-directives* preferences'],
+  ['redaction', 'preferences* items* versions* signals* controls* directives* insert-directives* insert-preferences* preferences items versions signals controls directives'],
+  ['legacy-preference-plan', 'preferences* directives* controls* signals* items* versions* insert-directives* insert-preferences* preferences directives controls signals items versions pins pins* insert-pins*'],
+  ['legacy-exception-recovery', 'preferences directives controls signals items versions preferences* directives* controls* signals* items* versions* insert-directives* insert-preferences*'],
+  ['legacy-preference-plan', 'preferences controls directives items preferences* pins* insert-pins* pins'],
+  ['governance-bound', 'controls directives signals items versions controls* insert-controls* directives* items* versions* signals* preferences* insert-preferences* preferences insert-directives*'],
+  ['transaction-placement', 'preferences* items* versions* signals* controls* directives*'],
+  ['packet-readback', 'signals controls items versions preferences directives pins'],
+];
+const LEDGERS: Readonly<Record<string, string>> = { editorial_learning_controls: 'controls', house_review_preference_versions: 'preferences',
+  global_editorial_memory_items: 'items', global_editorial_memory_item_versions: 'versions', learning_signals: 'signals',
+  learning_supervision_directives: 'directives', review_run_preference_pins: 'pins' };
+type Point = { surface: string; operation: string; table: string; inTransaction: boolean };
+function readOrder(points: readonly string[]): Array<[string, string]> {
+  const surfaces: Array<[string, string[]]> = [];
+  for (const point of points) {
+    const { surface, operation, table, inTransaction } = JSON.parse(point) as Point;
+    if (surfaces.at(-1)?.[0] !== surface) surfaces.push([surface, []]);
+    const word = (operation === 'SELECT' ? '' : operation.toLowerCase() + '-') + LEDGERS[table]! + (inTransaction ? '*' : '');
+    const order = surfaces.at(-1)![1];
+    if (!order.includes(word)) order.push(word);
+  }
+  return surfaces.map(([surface, order]) => [surface, order.join(' ')]);
+}
+
 it('pins distinct memory read order and transaction placement (#1498)', () => {
-  // Consecutive repeats are cache details; transitions and actual execution flags are memory timing.
   expect(actual.timing.points).toContainEqual(expect.objectContaining({ surface: 'transaction-placement', inTransaction: true }));
   // The open reads each memory ledger once since the baseline fold (#1634): the base's chain read two of them twice during
   // the creating open, so the open's reads are exactly the base's last six, in order. Curation now checks both recipients before reserving its two turns.
@@ -237,7 +281,18 @@ it('pins distinct memory read order and transaction placement (#1498)', () => {
       ({ surface: 'legacy-exception-recovery', operation: 'INSERT', table, inTransaction: true })));
   expect(writes(head.after).filter(point => !recovery(point))).toEqual(writes(base.after));
   // #1863 rechecks decisions before use and reads the legacy publication again on recovery.
-  expect(digest(head.after)).toBe('ccf2bab6c1b50b377952a2da0c6d5e96b93ad87cefe82df1fc50a183261e4f20');
+  expect(readOrder(head.after)).toEqual(READ_ORDER);
+  // Reading a ledger again changes nothing here. Two ledgers read the other way round, or a read that leaves its transaction, does.
+  const altered = (surface: string, change: (point: Point) => Point) => readOrder(head.after.map((point) => {
+    const read = JSON.parse(point) as Point;
+    return read.surface === surface ? JSON.stringify(change(read)) : point;
+  }));
+  expect(readOrder(head.after.flatMap((point) => [point, point]))).toEqual(READ_ORDER);
+  const other: Record<string, string> = { editorial_learning_controls: 'house_review_preference_versions', house_review_preference_versions: 'editorial_learning_controls' };
+  for (const surface of ['analysis-prepare', 'review-prepare', 'fast-role', 'dialogue']) {
+    expect(altered(surface, (read) => ({ ...read, table: other[read.table] ?? read.table })), surface).not.toEqual(READ_ORDER);
+  }
+  expect(altered('transaction-placement', (read) => ({ ...read, inTransaction: false }))).not.toEqual(READ_ORDER);
   // Excluding a material reads the controls once as before, now after its signal: the read belongs to the events it suspends.
   expect(digest(head.curation)).toBe('5194b69b5f2aa3c3c4d27baf862438f994ef488a7b31d0cf1db62c4c3397bb32');
 });
