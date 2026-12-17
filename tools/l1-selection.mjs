@@ -79,6 +79,14 @@ function returnedTests(name, path, stage, inventory) {
   return tests;
 }
 
+// The confirmed person behind a signature (#1934) is read by the brief, 人员 and a library merge. Its records are storage.
+const personModule = /^src\/(?:service\/people\/(?:book-person|person-(?:frames|identities|records))|renderer\/person-identity|main\/person-identity-handlers|shared\/protocol\/person-identity)\.ts$/u;
+const personRecords = 'src/service/people/person-records.ts';
+function personTests(path, stage) {
+  return [unit('person-identity'), ...(stage === 'edit' ? [] : ['person-identity', 'book-brief', 'book-people'].map(service)),
+    ...(stage === 'pr' && path === personRecords ? ['database-merge', 'store-inventory', 'upgrade-rehearsal'].map(service) : [])];
+}
+
 const learningLedger = 'src/service/learning/ledger.ts';
 // Both sizes call the store through a shared helper. The compatibility test loads
 // its history through a build script, outside the TypeScript import graph.
@@ -110,6 +118,14 @@ const reviewedEdges = [
     'src/main/service-client.ts', 'src/renderer/navigation-generation.ts', 'e2e/credential-cleanup.mjs',
     'tools/human-test-preset.mjs', 'e2e/run-j01.mjs', 'e2e/run-j04.mjs', 'e2e/run-j07.mjs',
   ] },
+  // #1934: additive schema 124 and protocol 211, their wiring, and the cards and brief that show a confirmed person.
+  { name: 'person', digest: 'c9e669f6f585769ef2c13a5b2b9ede9d3064159a0ce33e773011c9f80fa0450e', paths: [
+    'src/shared/protocol.ts', 'src/shared/protocol/book-brief.ts', 'src/shared/protocol/person-identity.ts', 'src/service/baseline-schema.ts',
+    'src/service/data-version.ts', 'src/service/task-authorization.ts', 'src/service/database-merge.ts', 'src/service/store-inventory.ts',
+    'src/service/store.ts', 'src/service/request-frames.ts', 'src/service/index.ts', 'src/service/book-brief.ts', 'src/service/book-people.ts',
+    personRecords, 'src/main/application.ts', 'src/main/preload.ts', 'src/renderer/book-overview-screen.ts', 'src/renderer/book-people.ts',
+    'e2e/credential-cleanup.mjs', 'tools/human-test-preset.mjs',
+  ] },
   { name: 'reimport', digest: 'd22f7ebf025eacecd7fd724e9ca24608f7197993a449518d2dda5ca7002b7a1f', paths: [
     'src/service/import-review-records.ts',
   ] },
@@ -132,6 +148,7 @@ const symbols = {
   repeat: /\b(?:BaselineAnalysisStore|reusePlan(?:Digest)?|review-again|procedureBinding|comprehensiveReviewLaunch|launchComprehensive|frozenPlanDerives|definitionForDigest|startReceipt|prepareReviewAgain)\b/u,
   continuation: /\b(?:BaselineAnalysisStore|ReviewLedger(?:Decision|Interval)|carriedFrom|reusedFrom|reusePlan(?:Digest)?|review-again|unreadChanges|inspectRevision|coverageManifestFor|rangePlan|prepareReviewAgain|previewContinuation|launchContinuation|carryContinuation|(?:reused|recomputed|unreviewed)UnitOrdinals|lineage[^\r\n]*(?:reused|recomputed|unitOrdinal))\b/u,
   assembly: /\b(?:LATEST_SCHEMA_VERSION|BASELINE_SCHEMA_REVISION|SCHEMA_REVISION_CLASSES|IPC_CHANNELS|SERVICE_PROTOCOL_VERSION|decodeRequest|returnedReview|[a-z]*Returned\w*|[a-z]+Agreement\w*|[a-z]+ReplyOutline\w*|[a-z]+Continuation|listSentOutlines)\b/u,
+  person: /\b(?:LATEST_SCHEMA_VERSION|BASELINE_SCHEMA_REVISION|SCHEMA_REVISION_CLASSES|IPC_CHANNELS|SERVICE_PROTOCOL_VERSION|decodeRequest|personIdentity|readBookPerson|updateBookPeople|[a-z]+BookBrief|mountBookPeople|mountPersonIdentity)\b/u,
   // Acknowledging an initial import does not read a returned version.
   reimport: /\b(?:loadStored(?:Reimport|Commit)Result|manuscript-reimport|manuscript_reimport_records|\w*ManuscriptReimport\w*)\b/u,
 };
@@ -161,6 +178,13 @@ const impactChecks = {
       'database-merge', 'database-replacement', 'scheduled-backups', 'recovery', 'wal-checkpoint', 'whole-review', 'delivery-review-ledger'],
     modules: ['review', 'threads', 'agreement', 'outline', 'continuation', 'identity', 'premises'],
   },
+  person: {
+    units: ['person-identity', 'book-brief', 'book-people-labels', 'request-frames', 'task-authorization-readings', 'diagnostics', 'editor-protection',
+      'data-version', 'data-version-labels', 'credential-cleanup', 'journey-check-markers', 'journey-locations', 'book-ownership-gate', 'navigation-generation'],
+    services: ['person-identity', 'book-brief', 'book-people', 'task-authorization', 'baseline-open', 'data-version', 'store-inventory', 'upgrade-rehearsal',
+      'database-exports', 'database-merge', 'database-replacement', 'scheduled-backups', 'recovery', 'wal-checkpoint', 'learning-eligibility', 'feedback-history'],
+    modules: [],
+  },
   reimport: {
     units: ['import-review-reimport', 'reimport-tamper-control', 'reimport-groups'],
     services: ['reimport-chapters', 'manuscript-structural-reimport', 'import-retention', 'import-landing', 'recovery'],
@@ -176,7 +200,7 @@ function edgeChecks(impact, stage) {
 }
 
 function requiresReview(path, returned, stage) {
-  if (path === learningLedger) return stage !== 'edit';
+  if (path === learningLedger || path === personRecords) return stage !== 'edit';
   if (/^src\/service\/(?:upgrade-store|upgrade-backup|in-app-upgrade|recovery-objects)\.ts$/u.test(path)) return true;
   if (path.startsWith('src/service/returned/')) {
     return !returned || /(?:-(?:store|schema)(?:-|\.)|\/review-links\.ts$)/u.test(path);
@@ -317,7 +341,8 @@ function select(stage, changes, cwd, fixed) {
       const returned = (status === 'M' || status === 'A') && returnedModule(path);
       const editor = status === 'M' && workbench.test(path);
       const edge = edges.get(path);
-      const bounded = returned || editor || edge;
+      const person = (status === 'M' || status === 'A') && personModule.test(path);
+      const bounded = returned || editor || edge || person;
       // words-report walks these targets through a tool outside the test import graph.
       if (inventory.has(unit('ordinary-words')) && (path === 'src/shared/report-wording.ts' ||
         /^src\/renderer\/.*\.(?:m?[jt]s|html)$/u.test(path))) add('ordinary-words', [unit('ordinary-words')]);
@@ -391,6 +416,7 @@ function select(stage, changes, cwd, fixed) {
           if (edge) add('reviewed-' + edge, edgeChecks(edge, stage));
           if (editor) add('review-workbench', workbenchTests(path, stage, inventory));
           if (returned) add('returned-' + returned, returnedTests(returned, path, stage, inventory));
+          if (person) add('person-identity', personTests(path, stage));
           if (stage === 'edit') continue;
         }
         // Follow direct imports, support code and source readers for each named

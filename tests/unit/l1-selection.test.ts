@@ -302,6 +302,27 @@ it('requires both Word manifest sizes and admission history even when the ledger
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
 
+it('holds the confirmed person to its own checks, and keeps its records and any shared schema change broad', async () => {
+  const { selectAdjacentTests } = await import(new URL('../../tools/l1-selection.mjs', import.meta.url).href);
+  const cwd = mkdtempSync(join(tmpdir(), 'ai7-person-impact-'));
+  try {
+    for (const dir of ['tests/unit', 'tests/service']) mkdirSync(join(cwd, dir), { recursive: true });
+    for (const name of ['person-identity', 'fixed', 'book-ownership-gate', 'ordinary-words', 'unrelated']) writeFileSync(join(cwd, unit(name)), '');
+    for (const name of ['person-identity', 'book-brief', 'book-people', 'database-merge', 'store-inventory', 'upgrade-rehearsal', 'unrelated']) writeFileSync(join(cwd, service(name)), '');
+    const hosted = (path: string) => selectAdjacentTests(modified(path), cwd, [unit('fixed')]);
+    for (const path of ['src/service/people/book-person.ts', 'src/service/people/person-identities.ts', 'src/renderer/person-identity.ts',
+      'src/main/person-identity-handlers.ts', 'src/shared/protocol/person-identity.ts']) {
+      expect(selectTests('edit', modified(path), cwd).units).toContain(unit('person-identity'));
+      const plan = hosted(path);
+      expect(plan.unbounded).toBe(false);
+      expect(plan.services).toEqual(['book-brief', 'book-people', 'person-identity'].map(service));
+    }
+    for (const path of ['src/service/people/person-records.ts', 'src/service/people/unknown-store.ts', 'src/service/baseline-schema.ts']) expect(hosted(path).unbounded).toBe(true);
+    rmSync(join(cwd, service('person-identity')));
+    expect(() => hosted('src/service/people/book-person.ts')).toThrow('missing-test');
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
 it('includes reimport proof consumers on edit and keeps an unidentified record change broad', async () => {
   const { selectAdjacentTests } = await import(new URL('../../tools/l1-selection.mjs', import.meta.url).href);
   const change = modified('src/service/import-review-records.ts');
