@@ -352,6 +352,32 @@ it('keeps workbench state with the editor even though the file is named store', 
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
 
+it('binds the deliverable comparison to its results, and stays wide while its own tests are absent', async () => {
+  const { selectAdjacentTests } = await import(new URL('../../tools/l1-selection.mjs', import.meta.url).href);
+  const cwd = mkdtempSync(join(tmpdir(), 'ai7-comparison-impact-'));
+  try {
+    for (const dir of ['tests/unit', 'tests/service']) mkdirSync(join(cwd, dir), { recursive: true });
+    for (const path of [unit('fixed'), service('cross-deliverable-consistency'), service('unrelated')]) writeFileSync(join(cwd, path), '');
+    const own = [unit('deliverable-comparison'), service('deliverable-comparison')], fixed = [unit('fixed')];
+    const added = (...paths: string[]) => paths.map(path => ({ status: 'A', paths: [path] }));
+    const sources = ['src/service/review/deliverable-comparison.ts', 'tests/support/deliverable-review.ts'];
+    for (const changes of [added(...sources, ...own), added(...own, ...sources), ...sources.map(path => added(path, ...own))]) {
+      const plan = selectAdjacentTests(changes, cwd, fixed);
+      expect(plan.unbounded).toBe(false);
+      expect([...plan.units, ...plan.services]).toEqual([own[0], fixed[0], service('cross-deliverable-consistency'), own[1]]);
+    }
+    // Neither test, or one of the two: no error, and nothing narrower than everything there is.
+    for (const changes of [added(...sources), added(...sources, own[0]!), added(...sources, own[1]!)]) {
+      const plan = selectAdjacentTests(changes, cwd, fixed);
+      expect(plan).toMatchObject({ unbounded: true, excluded: { units: 0, services: 0 } });
+      expect(plan.reasons).toContain('comparison-tests-absent');
+    }
+    expect(selectTests('edit', added(sources[1]!), cwd).unbounded).toBe(true);
+    for (const path of own) writeFileSync(join(cwd, path), '');
+    expect(selectAdjacentTests(modified(...sources), cwd, fixed)).toMatchObject({ unbounded: false, services: [service('cross-deliverable-consistency'), own[1]] });
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
 it('targets the nearest logic on edit, then adds adjacent contracts and direct service consumers', () => {
   const cwd = mkdtempSync(join(tmpdir(), 'ai7-l1-graph-'));
   const put = (path: string, value = '') => writeFileSync(join(cwd, path), value);

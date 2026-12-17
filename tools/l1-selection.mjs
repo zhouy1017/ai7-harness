@@ -184,6 +184,10 @@ function requiresReview(path, returned, stage) {
   return stage !== 'edit' && /^src\/service\/(?:import-review-records|analysis\/(?:baseline-analysis-store|reuse-plan)|review\/review-ledger(?:-coverage|-facts)?)\.ts$/u.test(path);
 }
 
+// The comparison reaches its results through the category's frozen contract and the Run's stored unit records.
+const comparisonTests = [unit('deliverable-comparison'), service('deliverable-comparison')];
+const deliverableComparison = [...comparisonTests, service('cross-deliverable-consistency')];
+
 // Additional contracts not expressed by imports, including consumers of persisted/serialized values.
 const contracts = new Map([
   ['tests/support/quotation-trail.ts', [unit('quotation-trail'), service('delivery-counterexamples')]],
@@ -193,6 +197,8 @@ const contracts = new Map([
   ['src/service/report-export.ts', [...logic, service('review-runs')]],
   ['src/service/review/review-report.ts', [...logic, service('review-runs')]],
   ['src/service/review/review-category-reducers.ts', [...logic, service('review-runs')]],
+  ['src/service/review/deliverable-comparison.ts', deliverableComparison],
+  ['tests/support/deliverable-review.ts', deliverableComparison],
   ['src/service/learning/retrieval.ts', [unit('learning-retrieval'), unit('house-review-preference'), service('learning-eligibility')]],
   ['src/service/task-authorization.ts', [unit('task-authorization-readings'), service('task-authorization')]],
 ]);
@@ -300,6 +306,13 @@ function select(stage, changes, cwd, fixed) {
     add(reason, units);
     if (stage === 'pr') add(reason, services);
   }
+  // The mapping lands before the comparison's own tests do. Until they arrive a change to it keeps the wide plan.
+  function contractsOf(path) {
+    const tests = contracts.get(path) ?? [];
+    const present = tests.filter(test => inventory.has(test) || !comparisonTests.includes(test));
+    if (present.length < tests.length) widen('comparison-tests-absent');
+    return present;
+  }
   if (fixed) add('fixed-counterexamples', fixed);
   // The trusted graph predates the candidate. Index additions before selecting
   // any consumers, even if the new source sorts ahead of its tests.
@@ -333,7 +346,7 @@ function select(stage, changes, cwd, fixed) {
       if (/^tests\/(unit|service)\/.*\.test\.ts$/.test(path)) {
         add('changed-test', [path]);
       } else if (path.startsWith('tests/support/') && contracts.has(path)) {
-        add('observation-consumers', contracts.get(path));
+        add('observation-consumers', contractsOf(path));
       } else if (['tools/release.mjs', 'tools/package-preflight.mjs', 'tests/support/gate-occurrence.ts'].includes(path)) {
         add('release-evidence', [unit('wave-verification'), unit('release-workflow'), unit('package-preflight')]);
         if (stage !== 'edit') add('gate-consumers', [unit('orca-release'), unit('nightly-queue'), unit('pr-gate-control'), unit('candidate-plan')]);
@@ -406,7 +419,7 @@ function select(stage, changes, cwd, fixed) {
           inspected.add(edge);
           affected.push(...affectedTests(graph.uses.get(edge), graph.consumers, false));
         }
-        if (stage !== 'edit') affected.push(...(contracts.get(path) ?? []));
+        if (stage !== 'edit') affected.push(...contractsOf(path));
         const relatedUnits = affected.filter(test => test.startsWith('tests/unit/'));
         const relatedServices = affected.filter(test => test.startsWith('tests/service/'));
         if (bounded) {
