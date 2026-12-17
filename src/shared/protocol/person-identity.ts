@@ -52,7 +52,7 @@ export interface PersonCandidate extends BookSignature {
   /** `same` and `different` are the editor's own earlier word. */
   readonly relation: 'open' | 'same' | 'different';
 }
-export const MAX_PERSON_CANDIDATES = 20;
+export const MAX_PERSON_CANDIDATES = 200;
 
 export interface BookSignatureProjection {
   readonly role: BookPersonRole;
@@ -63,8 +63,10 @@ export interface BookSignatureProjection {
   /** Other Books of the same person now. */
   readonly otherBooks: number;
   readonly chapters: ReadonlyArray<ResponsibleChapter>;
-  /** The same name in other Books, at most {@link MAX_PERSON_CANDIDATES}. */
+  /** The same name in other Books, the undecided ones first, at most {@link MAX_PERSON_CANDIDATES}. */
   readonly candidates: ReadonlyArray<PersonCandidate>;
+  /** How many other Books carry the name, and how many of them the editor has not decided about. */
+  readonly sameName: { readonly total: number; readonly open: number };
 }
 
 /** A signature the Book no longer carries, with the last manuscript version that was worked on under it. */
@@ -139,7 +141,7 @@ export interface PersonIdentityOperationMap {
   inspectBookPersons: { input: { bookId: string }; output: BookPersonsProjection };
   inspectPersonProfile: { input: BookSignature & { readonly role: BookPersonRole }; output: PersonProfileProjection };
   /** Signatures found by their name or their Book's title, for a person who signs under another name. */
-  findPersonSignatures: { input: BookSignature & { readonly role: BookPersonRole; readonly text: string }; output: { bookId: string; found: ReadonlyArray<PersonCandidate> } };
+  findPersonSignatures: { input: BookSignature & { readonly role: BookPersonRole; readonly text: string }; output: { bookId: string; found: ReadonlyArray<PersonCandidate>; total: number } };
   changeBookPerson: { input: ChangeBookPersonInput; output: { completionLabel: string; persons: BookPersonsProjection } };
 }
 export type PersonIdentityOperation = keyof PersonIdentityOperationMap;

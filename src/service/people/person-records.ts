@@ -76,8 +76,13 @@ type LinkFacts = Omit<PersonLink, 'digest'>;
 export type PersonEvent = { readonly eventId: string; readonly recordedAt: string } & (
   | { readonly kind: 'merge'; readonly keptId: string; readonly joinedId: string; readonly kept: ReadonlyArray<string>; readonly joined: ReadonlyArray<string> }
   | { readonly kind: 'merge-undone'; readonly mergeId: string }
-  | { readonly kind: 'distinct'; readonly personIds: ReadonlyArray<string> }
+  /** Two signatures the editor told apart (`apart`), or the withdrawal of that word. It confirms neither of them. */
+  | { readonly kind: 'distinct'; readonly signatures: readonly [PairedSignature, PairedSignature]; readonly apart: boolean; readonly personIds?: undefined }
+  /** The earlier form, which had made a record for each side. */
+  | { readonly kind: 'distinct'; readonly personIds: ReadonlyArray<string>; readonly signatures?: undefined }
   | { readonly kind: 'split'; readonly personIds: ReadonlyArray<string> });
+export interface PairedSignature { readonly bookId: string; readonly name: string; readonly peopleVersion: number }
+const pairKey = (pair: readonly PairedSignature[]): string => JSON.stringify(pair.map(({ bookId, name }) => [bookId, name]).sort());
 type Act<Event> = Event extends PersonEvent ? Omit<Event, 'eventId' | 'recordedAt'> : never;
 export type PersonEventAct = Act<PersonEvent>;
 
@@ -92,7 +97,9 @@ export class PersonGraph {
   readonly events: ReadonlyArray<PersonEvent>;
   readonly #parent = new Map<string, { id: string; at: string; mergeId: string }>();
   readonly #split = new Map<string, string>();
-  readonly #distinct: Array<ReadonlyArray<string>> = [];
+  /** Records told apart, and signatures told apart by the editor's last word on that pair. */
+  readonly distinctRecords: Array<ReadonlyArray<string>> = [];
+  readonly #apart = new Map<string, readonly [PairedSignature, PairedSignature]>();
 
   constructor(db: DatabaseSync, readonly role: BookPersonRole, schema: 'main' | 'src' = 'main') {
     this.events = (db.prepare(`SELECT * FROM ${schema}.person_identity_events WHERE role = ? ORDER BY sequence`).all(role) as SqlRow[]).map((row) => {
@@ -106,7 +113,9 @@ export class PersonGraph {
       if (event.kind === 'merge') this.#parent.set(event.joinedId, { id: event.keptId, at: event.recordedAt, mergeId: event.eventId });
       else if (event.kind === 'merge-undone') { for (const [id, { mergeId }] of this.#parent) if (mergeId === event.mergeId) this.#parent.delete(id); }
       else if (event.kind === 'split') for (const id of event.personIds) this.#split.set(id, event.recordedAt);
-      else this.#distinct.push(event.personIds);
+      else if (event.personIds !== undefined) this.distinctRecords.push(event.personIds);
+      else if (event.apart) this.#apart.set(pairKey(event.signatures), event.signatures);
+      else this.#apart.delete(pairKey(event.signatures));
     }
   }
 
@@ -131,9 +140,8 @@ export class PersonGraph {
   members(root: string): ReadonlySet<string> {
     return new Set([root, ...[...this.#parent.keys()].filter((id) => this.root(id) === root)]);
   }
-  toldApart(left: string, right: string): boolean {
-    return this.#distinct.some((pair) => { const roots = pair.map((id) => this.root(id)); return roots.includes(left) && roots.includes(right) && left !== right; });
-  }
+  get distinctSignatures(): Iterable<readonly [PairedSignature, PairedSignature]> { return this.#apart.values(); }
+  saidApart(pair: readonly [PairedSignature, PairedSignature]): boolean { return this.#apart.has(pairKey(pair)); }
 }
 
 /** One call's reading of the person records, each verified against its digest and the one before it. */
@@ -259,7 +267,7 @@ export function endLeftSignatures(db: DatabaseSync, bookId: string): void {
 
 /**
  * 合并图书: the person records a Book's links name come with it. The editor's merges and distinctions come only between records that are
- * all new here; nobody already in this library is joined to an arriving person by a file, or by a name (ADR 0116 §5). Called before the
+ * all new here, or between Books that arrive together; nobody already in this library is joined to an arriving person by a file, or by a name (ADR 0116 §5). Called before the
  * rows are taken, it adds the records those merges pass through; what it answers appends the events once the rows are in.
  */
 export function carryPersonEvents(db: DatabaseSync): () => number {
@@ -271,6 +279,7 @@ export function carryPersonEvents(db: DatabaseSync): () => number {
     const take = db.prepare(`INSERT OR IGNORE INTO temp.merge_rows (tbl, r) SELECT '${table}', rowid FROM src.${table} WHERE ${id} = ?`);
     const arriving = new Set(db.prepare(`SELECT p.${id} id FROM src.${table} p JOIN temp.merge_rows m ON m.tbl = '${table}' AND m.r = p.rowid`).all()
       .map((row) => String(row.id)).filter((personId) => here.get(personId) === undefined));
+    const book = db.prepare('SELECT 1 FROM temp.merge_books WHERE book_id = ?');
     const merges = new Set<string>();
     for (const start of [...arriving]) {
       for (let edge = graph.parent(start); edge !== undefined && here.get(edge.id) === undefined; edge = graph.parent(edge.id)) {
@@ -278,7 +287,7 @@ export function carryPersonEvents(db: DatabaseSync): () => number {
       }
     }
     for (const event of graph.events) {
-      if (merges.has(event.eventId) || (event.kind === 'distinct' && event.personIds.every((personId) => arriving.has(personId)))) events.push(event.eventId);
+      if (merges.has(event.eventId) || (event.kind === 'distinct' && (event.personIds?.every((personId) => arriving.has(personId)) ?? event.signatures!.every(({ bookId }) => book.get(bookId) !== undefined)))) events.push(event.eventId);
     }
   }
   return () => {
