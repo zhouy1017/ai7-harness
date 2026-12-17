@@ -150,23 +150,47 @@ export async function readFindingResearch(api: Pick<RendererApi, 'inspectResearc
  * 审阅报告 records. `research` is the retained reading already in hand per finding; `only` reads one finding. A failed read
  * grants no source.
  */
+type VerificationApi = Pick<RendererApi, 'inspectFactualVerification'>;
+type LatestResults = Map<string, { resultId: string; taskIntentId: string }>;
+
+// Every card of one run asks for the same pages. Reads of one Book's run that overlap share the one in flight, and each is dropped the moment it
+// settles, so a later read — a retry after a failure included — reads again and nothing is kept (Issue #1967: the cards' own reads filled the
+// service's pending queue).
+const sharedReads = new WeakMap<VerificationApi, Map<string, Promise<LatestResults>>>();
+
+function readLatestResults(api: VerificationApi, bookId: string, reviewRunId: string): Promise<LatestResults> {
+  const reads = sharedReads.get(api) ?? new Map<string, Promise<LatestResults>>();
+  sharedReads.set(api, reads);
+  const key = JSON.stringify([bookId, reviewRunId]);
+  const running = reads.get(key);
+  if (running !== undefined) return running;
+  const read = (async (): Promise<LatestResults> => {
+    const latest: LatestResults = new Map();
+    let after: number | null = null;
+    do {
+      const page = await api.inspectFactualVerification({ bookId, reviewRunId, after, chapterBlockId: null, outcome: null, severity: null, sourceCondition: null, actionNeed: null });
+      for (const result of page.results) latest.set(result.reviewFindingId, result);
+      after = page.nextCursor;
+    } while (after !== null);
+    return latest;
+  })().finally(() => { reads.delete(key); });
+  reads.set(key, read);
+  return read;
+}
+
 export async function readFindingSources(
   api: Pick<RendererApi, 'inspectFactualVerification' | 'inspectEvidenceWorkspace' | 'inspectResearchEvidence'>,
   bookId: string, reviewRunId: string, research?: ReadonlyMap<string, ResearchEvidenceBookProjection>, only?: string,
 ): Promise<Map<string, FindingSourceEntry[]>> {
-  const latest = new Map<string, { resultId: string; taskIntentId: string }>();
+  let latest: LatestResults;
   const sources = new Map<string, FindingSourceEntry[]>();
   try {
-    let after: number | null = null;
-    do {
-      const page = await api.inspectFactualVerification({ bookId, reviewRunId, after, chapterBlockId: null, outcome: null, severity: null, sourceCondition: null, actionNeed: null });
-      for (const result of page.results) if (only === undefined || result.reviewFindingId === only) latest.set(result.reviewFindingId, result);
-      after = page.nextCursor;
-    } while (after !== null);
+    latest = await readLatestResults(api, bookId, reviewRunId);
   } catch {
     return sources;
   }
   for (const [findingId, { resultId, taskIntentId }] of latest) {
+    if (only !== undefined && findingId !== only) continue;
     try {
       const cards: EvidenceSourceCardProjection[] = [];
       let sourcesAfter: number | null = null;
