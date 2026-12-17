@@ -248,3 +248,17 @@ it('takes the places that answer one another for a judgement across chapters, an
     expect(result.manualSteps).toEqual(['这次有 1 条只说了问题，没有给出改法。']);
   } finally { session.close(); }
 });
+
+it('writes only through the card’s own step, and leaves the trial readable once the finding is settled', async () => {
+  const session = await open();
+  try {
+    session.answers(() => reading());
+    const { usable: [taken] } = await session.start(RECORDED), { store } = session, { manuscript, findings } = session.run(), finding = findings[0]!;
+    const text = (): string => store.getManuscriptWindowAt(manuscript.manuscriptId, manuscript.branchId, { kind: 'block', blockId: finding.blockId }).blocks.find((block) => block.blockId === finding.blockId)!.text;
+    expect(text()).toBe(PASSAGE);
+    store.applyChangeSuggestion({ manuscriptId: manuscript.manuscriptId, branchId: manuscript.branchId, windowStartBlockId: finding.blockId, markId: finding.markId!, clientEffectId: randomUUID(),
+      interaction: 'accept-edited-and-apply', editedText: taken!.text, reason: null });
+    expect(text()).toBe(PASSAGE.replace(QUOTE, '熟门熟路地穿过老街'));
+    expect(store.modelComparison.inspect(session.card).comparison).toMatchObject({ outcome: 'completed', stale: true, usable: [], second: { items: [{ replacement: '穿过老街' }] } });
+  } finally { session.close(); }
+});
