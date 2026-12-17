@@ -2200,7 +2200,8 @@ html[data-editing-protection="active"] .editor-save-menu > summary, html[data-ed
 .window-actions .btn { position: absolute; z-index: 3; left: 50%; min-height: 26px; padding: .05rem .7rem; transform: translateX(-50%); pointer-events: auto; border-color: transparent; border-radius: 999px; background: color-mix(in srgb, var(--surface) 88%, transparent); color: var(--text-subdued); font-size: .78rem; text-decoration: none; box-shadow: 0 1px 4px var(--shadow); }
 .window-actions .btn:first-child { top: .35rem; }
 .window-actions .btn:last-child { bottom: .35rem; }
-.editor-window { scrollbar-width: none; }
+/* right-column.ts keeps the line being read in place over every new layout; a second anchor would work against it (#1967). */
+.editor-window { scrollbar-width: none; overflow-anchor: none; }
 .editor-window::-webkit-scrollbar { display: none; }
 .local-thumb { position: absolute; z-index: 2; top: 0; right: 3px; width: 4px; border-radius: 2px; background: var(--boundary-strong); opacity: 0; pointer-events: none; transition: opacity var(--motion-base) var(--motion-exit); }
 .manuscript-surface[data-scrolling="true"] > .local-thumb { opacity: 1; }
