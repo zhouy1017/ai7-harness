@@ -22,6 +22,8 @@ import {
 } from '../../src/service/database-merge.js';
 import { EDITORIAL_WORKSPACE_PROFILE_DIGEST } from '../../src/service/editorial-workspace-profile.js';
 import { resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
+import { readBookPerson } from '../../src/service/people/book-person.js';
+import type { BookPersonChange } from '../../src/shared/protocol/person-identity.js';
 import { preMergeBackupFileName, replacementStagingFor, writeMergeReceipt, type ReplacementIntent } from '../../src/service/database-replacement.js';
 import { NO_EDIT_QUALITY } from '../../src/service/edit-quality-signals.js';
 import { HouseReviewPreferenceLedger, type HousePreferenceSource } from '../../src/service/house-review-preference.js';
@@ -231,6 +233,8 @@ function tamper(dataRoot: string, table: string, change: (db: DatabaseSync) => v
     db.close();
   }
 }
+
+function withStoreRows<T>(root: string, run: (db: DatabaseSync) => T): T { const db = new DatabaseSync(storeOf(root)); try { return run(db); } finally { db.close(); } }
 
 function titles(store: EditorialStore): string[] {
   return store.listBooks(null).items.map((item) => item.title).sort();
@@ -879,6 +883,72 @@ describe('a Book’s own choices about the built-in content across a merge (#188
       await choose(opened, { bookId: selected, groupId: 'K04', action: 'disable', reason: '升级后第一次选择' });
       expect(await state(opened, selected, 'K04')).toBe('disabled');
     } finally { close(opened); }
+  }, 120_000);
+});
+
+describe('confirmed authors and editors across a merge (#1934; ADR 0116 §5)', () => {
+  const EVENTS = 'person_identity_events';
+  const people = (store: EditorialStore, title: string, name: string): string => {
+    const bookId = emptyBook(store, title);
+    store.updateBookPeople({ bookId, expectedVersion: 0, authors: [name], editors: [], related: [] });
+    return bookId;
+  };
+  const act = (store: EditorialStore, bookId: string, name: string, change: BookPersonChange) =>
+    store.personIdentity('changeBookPerson', { bookId, role: 'author', name, basis: store.personIdentity('inspectBookPersons', { bookId }).basis, change });
+  const personOf = (root: string, bookId: string) => { const db = new DatabaseSync(storeOf(root)); try { const found = readBookPerson(db, { bookId, role: 'author' }); return found.state === 'confirmed' ? found.personId : found.state; } finally { db.close(); } };
+
+  /** Source: 甲 and 乙 confirmed apart then merged, 丙 told apart from them. Destination: its own confirmed person of the same name. */
+  async function twoLibraries() {
+    const ids = await withStore(roots.dataRoot, (store) => {
+      const [a, b, c] = ['来源甲', '来源乙', '来源丙'].map((title) => people(store, title, '周一')) as [string, string, string];
+      for (const bookId of [a, b]) act(store, bookId, '周一', { kind: 'confirm', same: null });
+      act(store, a, '周一', { kind: 'merge', same: { bookId: b, name: '周一' } });
+      act(store, c, '周一', { kind: 'distinguish', other: { bookId: a, name: '周一' } });
+      return { a, b, c };
+    });
+    const local = await withStore(otherRoot, (store) => { const bookId = people(store, '本机书', '周一'); act(store, bookId, '周一', { kind: 'confirm', same: null }); return bookId; });
+    return { ...ids, local };
+  }
+
+  it('brings each Book’s person with the merges between them, and joins nobody here by an equal name', async () => {
+    const { a, b, c, local } = await twoLibraries(), packagePath = await withStore(roots.dataRoot, (store) => exportedFrom(store, 'people.ai7db'));
+    const here = personOf(otherRoot, local);
+    await withStore(otherRoot, async (store) => { await store.prepareDatabaseMerge((await store.inspectDatabaseImport(packagePath)).previewId, T); });
+    await withStore(otherRoot, (store) => {
+      expect([personOf(otherRoot, a), personOf(otherRoot, b), personOf(otherRoot, c), personOf(otherRoot, local)]).toEqual([personOf(roots.dataRoot, a), personOf(roots.dataRoot, a), personOf(roots.dataRoot, c), here]);
+      expect(new Set([personOf(otherRoot, a), personOf(otherRoot, c), here]).size).toBe(3);
+      const { candidates } = store.personIdentity('inspectBookPersons', { bookId: a }).signatures[0]!;
+      expect(Object.fromEntries(candidates.map((entry) => [entry.bookTitle, entry.relation]))).toEqual({ 来源乙: 'same', 来源丙: 'different', 本机书: 'open' });
+      // The merge that came along is the editor's to undo here too.
+      const { merges } = store.personIdentity('inspectPersonProfile', { bookId: a, role: 'author', name: '周一' });
+      act(store, a, '周一', { kind: 'undo-merge', mergeId: merges[0]!.mergeId });
+      expect(personOf(otherRoot, b)).not.toBe(personOf(otherRoot, a));
+    });
+  }, 120_000);
+
+  it('leaves the house’s word about a Book that was not chosen behind, and still merges libraries from before these records', async () => {
+    const { b, c, local } = await twoLibraries(), here = personOf(otherRoot, local);
+    const merge = (bookId: string) => withAttached(otherRoot, roots.dataRoot, (db) => mergeBooks(db, [bookId], { source: roots.dataRoot, target: otherRoot }));
+    merge(c);
+    expect([personOf(otherRoot, c), personOf(otherRoot, local), learningRows(otherRoot, EVENTS)]).toEqual([personOf(roots.dataRoot, c), here, []]);
+    // 乙 alone still stands for the person it was merged into, so a later Book of that person finds it.
+    merge(b);
+    expect([personOf(otherRoot, b), learningRows(otherRoot, EVENTS).map((row) => row.kind)]).toEqual([personOf(roots.dataRoot, b), ['merge']]);
+    for (const root of [roots.dataRoot, otherRoot]) { const db = new DatabaseSync(storeOf(root)); try { expect(asEarlierRevision(db, 123)).toContain('book_person_links'); } finally { db.close(); } }
+    const old = await withStoreRows(roots.dataRoot, (db) => String(db.prepare("SELECT book_id FROM books WHERE title = '来源甲'").get()!.book_id));
+    merge(old);
+    expect(await withStore(otherRoot, (store) => store.personIdentity('inspectBookPersons', { bookId: old }).signatures.map((entry) => [entry.name, entry.state]))).toEqual([['周一', 'unlinked']]);
+  }, 120_000);
+
+  it('keeps every confirmed person through an export and a whole replacement', async () => {
+    const { a, b, c, local } = await twoLibraries(), before = [a, b, c].map((bookId) => personOf(roots.dataRoot, bookId));
+    const packagePath = await withStore(roots.dataRoot, (store) => exportedFrom(store, 'whole.ai7db'));
+    await withStore(otherRoot, async (store) => { await store.prepareDatabaseReplacement((await store.inspectDatabaseImport(packagePath)).previewId, T); });
+    await withStore(otherRoot, (store) => {
+      expect([a, b, c].map((bookId) => personOf(otherRoot, bookId))).toEqual(before);
+      expect(store.personIdentity('inspectPersonProfile', { bookId: b, role: 'author', name: '周一' }).books.map((book) => book.bookTitle)).toEqual(['来源甲', '来源乙']);
+      expect(() => store.personIdentity('inspectBookPersons', { bookId: local })).toThrow('图书不存在');
+    });
   }, 120_000);
 });
 

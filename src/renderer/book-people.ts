@@ -35,6 +35,8 @@ export interface MountBookPeopleOptions {
   api: Pick<RendererApi, 'updateBookPeople'>;
   setStatus(message: string, tone?: 'busy' | 'success' | 'error'): void;
   errorMessage(error: unknown, fallback: string): string;
+  /** A new version of the Book's people stands. */
+  saved?(): void;
 }
 
 interface Draft {
@@ -270,6 +272,7 @@ export function mountBookPeople(options: MountBookPeopleOptions): { destroy(): v
       draft = null;
       draw('[data-people-action="edit"]');
       options.setStatus(result.completionLabel, 'success');
+      if (result.outcome === 'recorded') options.saved?.();
     } catch (error) {
       working = false;
       if (destroyed) return;

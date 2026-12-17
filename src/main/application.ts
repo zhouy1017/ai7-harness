@@ -6,6 +6,7 @@ import { registerProductionAndPackageHandlers, registerDeliverablesHandlers } fr
 import { registerMilestoneHandlers } from './milestone-handlers.js';
 import { registerReviewHandlers } from './review-handlers.js';
 import { registerWholeReviewHandlers } from './whole-review-handlers.js';
+import { registerPersonIdentityHandlers } from './person-identity-handlers.js';
 import { registerReturnedReviewHandlers } from './returned-review-handlers.js';
 import { registerReviewGuidelineVersionHandlers, registerKnowledgeBaseHandlers } from './knowledge-base-handlers.js';
 import { registerLearningDecisionHandlers, registerLibraryLearningHandlers } from './library-learning-handlers.js';
@@ -2826,6 +2827,7 @@ export function registerRendererHandlers(
   registerReviewGuidelineVersionHandlers({ chooseGuidelineFile, requireSender, serializeEffect, requireAuthority, service });
   registerReviewHandlers({ rememberDispatchChoice, requireSender, serializeEffect, requireAuthority, requireCurrentBookRoute, service, requireCurrentRouteReadEpoch, rememberEditorResource, requireCurrentRouteGeneration, requireManuscriptCapability });
   registerWholeReviewHandlers({ requireSender, serializeEffect, requireAuthority, requireCurrentBookRoute, requireCurrentRouteReadEpoch, requireCurrentRouteGeneration, requireManuscriptCapability, chooseExportDestination, service });
+  registerPersonIdentityHandlers({ requireSender, serializeEffect, requireAuthority, service });
   registerReturnedReviewHandlers({ rememberDispatchChoice, requireSender, serializeEffect, requireAuthority, requireCurrentBookRoute, requireCurrentRouteReadEpoch, requireCurrentRouteGeneration, chooseExportDestination, chooseReturnedOutlineFile, service });
   registerDeliverablesHandlers({ requireSender, requireAuthority, requireCurrentBookRoute, service, requireCurrentRouteReadEpoch, serializeEffect, requireCurrentRouteGeneration });
 
@@ -3837,7 +3839,7 @@ export async function runApplication(): Promise<void> {
     await requireSameCanonicalDataDirectory(shellRoot, app.getPath('userData'));
     // The Data Version (数据版本) and the store's schema revision (数据库修订) apart (Issue #967): the unit suite holds each to its owner.
     const crashFacts = () => ({
-      appVersion: softwareVersion, buildIdentity, dataVersion: buildIdentity.dataVersion, schemaRevision: 123, protocol: SERVICE_PROTOCOL_VERSION,
+      appVersion: softwareVersion, buildIdentity, dataVersion: buildIdentity.dataVersion, schemaRevision: 124, protocol: SERVICE_PROTOCOL_VERSION,
       platform: process.platform, arch: process.arch, electron: process.versions.electron ?? 'unknown',
       uptimeSeconds: process.uptime(),
     });

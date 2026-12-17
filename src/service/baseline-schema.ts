@@ -73,6 +73,7 @@ import {
 import { PRODUCTION_DOCUMENT_ORIGIN_SCHEMA_SQL, PRODUCTION_DOCUMENT_ORIGIN_TRIGGER_SQL } from './production-document-origins.js';
 import { DERIVATIVE_WORKSPACE_SCHEMA_SQL, seedProductionDocumentCategories } from './production-document-types.js';
 import { PRODUCTION_DOCUMENT_WORKFLOW_SCHEMA_SQL, PRODUCTION_DOCUMENT_WORKFLOW_TRIGGER_SQL } from './production-document-workflow.js';
+import { PERSON_IDENTITY_SCHEMA_SQL, PERSON_IDENTITY_TRIGGER_SQL } from './people/person-records.js';
 import { PROPOSAL_CONFLICT_SCHEMA_SQL, PROPOSAL_CONFLICT_TRIGGER_SQL } from './proposal-conflicts.js';
 import { PUBLICATION_VERSION_SCHEMA_SQL, PUBLICATION_VERSION_TRIGGER_SQL } from './publication-versions.js';
 import { READERS_REPORT_SCHEMA_SQL, READERS_REPORT_TRIGGER_SQL } from './readers-reports.js';
@@ -107,8 +108,8 @@ import { WRITING_TASK_SCHEMA_SQL, WRITING_TASK_TRIGGER_SQL } from './writing-tas
  * `BASELINE_SCHEMA_REVISION`, and writes the small step that brings a 117 store to it; `requireBaselineSchema` then checks the
  * whole list, so the step and the list can never disagree. The converter uses the unchanged revision-117 shape.
  */
-export const BASELINE_SCHEMA_REVISION = 123;
-export type BaselineSchemaRevision = 117 | 118 | 119 | 120 | 121 | 122 | typeof BASELINE_SCHEMA_REVISION;
+export const BASELINE_SCHEMA_REVISION = 124;
+export type BaselineSchemaRevision = 117 | 118 | 119 | 120 | 121 | 122 | 123 | typeof BASELINE_SCHEMA_REVISION;
 
 type Definitions = Readonly<Record<string, string>>;
 
@@ -182,6 +183,7 @@ const additions = [
     EDITORIAL_CONTENT_SCHEMA_SQL, EDITORIAL_CONTENT_TRIGGER_SQL] },
   { revision: 123, definitions: [RETURNED_THREADS_SCHEMA_SQL, RETURNED_THREADS_TRIGGER_SQL, RETURNED_AGREEMENT_SCHEMA_SQL, RETURNED_AGREEMENT_TRIGGER_SQL,
     RETURNED_REVIEW_SCHEMA_SQL, RETURNED_REVIEW_TRIGGER_SQL] },
+  { revision: 124, definitions: [PERSON_IDENTITY_SCHEMA_SQL, PERSON_IDENTITY_TRIGGER_SQL] },
 ] as const;
 
 export function isBaselineRevision(revision: number | null): revision is BaselineSchemaRevision {

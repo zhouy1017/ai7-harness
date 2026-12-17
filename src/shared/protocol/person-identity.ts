@@ -37,3 +37,107 @@ export function personRuleReaches(answer: BookPersonAnswer, rule: { readonly per
   return answer.state === 'confirmed' && answer.records.some((record) => record.personId === rule.personId &&
     (record.rulesFrom === null || rule.attachedAt >= record.rulesFrom));
 }
+
+/** How one signature of the Book stands now. `unsettled`: its person was split and this Book was left open. */
+export type SignatureState = 'unlinked' | 'confirmed' | 'unsettled' | 'withdrawn';
+
+/** One signature of a Book, named as that Book's people record names it. */
+export interface BookSignature { readonly bookId: string; readonly name: string }
+export interface ResponsibleChapter { readonly blockId: string; readonly title: string }
+
+/** A signature of another Book the editor may say is, or is not, the same person. An equal name only puts it on this list. */
+export interface PersonCandidate extends BookSignature {
+  readonly bookTitle: string;
+  readonly confirmed: boolean;
+  /** `same` and `different` are the editor's own earlier word. */
+  readonly relation: 'open' | 'same' | 'different';
+}
+export const MAX_PERSON_CANDIDATES = 20;
+
+export interface BookSignatureProjection {
+  readonly role: BookPersonRole;
+  readonly name: string;
+  /** Its place in the Book's list, from 1. */
+  readonly position: number;
+  readonly state: SignatureState;
+  /** Other Books of the same person now. */
+  readonly otherBooks: number;
+  readonly chapters: ReadonlyArray<ResponsibleChapter>;
+  /** The same name in other Books, at most {@link MAX_PERSON_CANDIDATES}. */
+  readonly candidates: ReadonlyArray<PersonCandidate>;
+}
+
+/** A signature the Book no longer carries, with the last manuscript version that was worked on under it. */
+export interface FormerSignature { readonly role: BookPersonRole; readonly name: string; readonly confirmed: boolean; readonly until: ManuscriptVersionMark | null }
+export interface ManuscriptVersionMark { readonly revisionId: string; readonly createdAt: string }
+
+export interface BookPersonsProjection {
+  readonly bookId: string;
+  readonly peopleVersion: number;
+  /** What the editor's next act is held to: it moves whenever an identity anywhere does. */
+  readonly basis: number;
+  readonly signatures: ReadonlyArray<BookSignatureProjection>;
+  readonly former: ReadonlyArray<FormerSignature>;
+  /** The manuscript's chapters, offered when a Book has several people in one role. */
+  readonly chapters: ReadonlyArray<ResponsibleChapter>;
+}
+
+export interface PersonBook extends BookSignature {
+  readonly bookTitle: string;
+  readonly chapters: ReadonlyArray<ResponsibleChapter>;
+  /** The first and last manuscript version of the Book under this signature; `until` is `null` while it still stands. */
+  readonly from: ManuscriptVersionMark | null;
+  readonly until: ManuscriptVersionMark | null;
+  readonly current: boolean;
+}
+export interface PersonMerge {
+  readonly mergeId: string;
+  readonly mergedAt: string;
+  readonly undoneAt: string | null;
+  /** The signatures each side went by when they were merged. */
+  readonly kept: ReadonlyArray<string>;
+  readonly joined: ReadonlyArray<string>;
+}
+export interface PersonAct { readonly at: string; readonly text: string }
+
+/** 个人档案: one confirmed person, as the Books that carry their signature show them. */
+export interface PersonProfileProjection {
+  readonly bookId: string;
+  readonly role: BookPersonRole;
+  readonly basis: number;
+  readonly signatures: ReadonlyArray<string>;
+  readonly books: ReadonlyArray<PersonBook>;
+  readonly merges: ReadonlyArray<PersonMerge>;
+  /** Newest first. */
+  readonly acts: ReadonlyArray<PersonAct>;
+}
+
+export type SplitChoice = 'stay' | 'apart' | 'undecided';
+export type BookPersonChange =
+  /** This signature is a person of their own, or the same person as another Book's signature. */
+  | { readonly kind: 'confirm'; readonly same: BookSignature | null }
+  /** Both are confirmed already: the two records become one until the merge is undone. */
+  | { readonly kind: 'merge'; readonly same: BookSignature }
+  | { readonly kind: 'distinguish'; readonly other: BookSignature }
+  | { readonly kind: 'withdraw' }
+  | { readonly kind: 'chapters'; readonly blockIds: ReadonlyArray<string> }
+  /** Every signature of the person is assigned again. */
+  | { readonly kind: 'split'; readonly assignments: ReadonlyArray<BookSignature & { readonly to: SplitChoice }> }
+  | { readonly kind: 'undo-merge'; readonly mergeId: string };
+
+export interface ChangeBookPersonInput extends BookSignature {
+  readonly role: BookPersonRole;
+  readonly basis: number;
+  readonly change: BookPersonChange;
+}
+
+export interface PersonIdentityOperationMap {
+  inspectBookPersons: { input: { bookId: string }; output: BookPersonsProjection };
+  inspectPersonProfile: { input: BookSignature & { readonly role: BookPersonRole }; output: PersonProfileProjection };
+  /** Signatures found by their name or their Book's title, for a person who signs under another name. */
+  findPersonSignatures: { input: BookSignature & { readonly role: BookPersonRole; readonly text: string }; output: { bookId: string; found: ReadonlyArray<PersonCandidate> } };
+  changeBookPerson: { input: ChangeBookPersonInput; output: { completionLabel: string; persons: BookPersonsProjection } };
+}
+export type PersonIdentityOperation = keyof PersonIdentityOperationMap;
+export const PERSON_IDENTITY_OPERATIONS = ['inspectBookPersons', 'inspectPersonProfile', 'findPersonSignatures', 'changeBookPerson'] as const satisfies ReadonlyArray<PersonIdentityOperation>;
+export type PersonIdentityRendererApi = { [Name in PersonIdentityOperation]: (input: PersonIdentityOperationMap[Name]['input']) => Promise<PersonIdentityOperationMap[Name]['output']> };

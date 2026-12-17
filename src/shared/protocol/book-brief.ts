@@ -16,8 +16,16 @@ export const MAX_BOOK_BRIEF_PERIOD_CHARACTERS = 80;
 export const MAX_BOOK_BRIEF_STYLE_CHARACTERS = 200;
 export const BOOK_BRIEF_UNDECIDED = '未定';
 
-/** One of this Book's own 作者 or 责编, named as its people record names them. Never an identity shared with another Book. */
+/** One of this Book's own 作者 or 责编, named as its people record names them. The name alone is never an identity shared with another Book. */
 export interface BookBriefPerson { readonly field: 'authors' | 'editors'; readonly name: string }
+/** `sharedWith`: how many other Books the editor confirmed the same person in (Issue #1934); left out while nobody is confirmed. */
+export interface BookBriefOfferedPerson extends BookBriefPerson { readonly sharedWith?: number }
+
+/** `作者 周一`, and once the person is confirmed what stands behind the name. */
+export function bookBriefPersonText(person: BookBriefOfferedPerson): string {
+  const name = `${person.field === 'authors' ? '作者' : '责编'} ${person.name}`;
+  return person.sharedWith === undefined ? name : `${name}（${person.sharedWith === 0 ? '已确认' : `已确认，另有 ${person.sharedWith} 本书`}）`;
+}
 
 export interface BookBriefFields {
   readonly genre: string | null;
@@ -47,7 +55,7 @@ export interface BookBriefProjection {
   readonly recordedAt: string | null;
   readonly fields: BookBriefFields;
   /** The Book's 作者 and 责编 now, which the form offers. */
-  readonly offeredPeople: ReadonlyArray<BookBriefPerson>;
+  readonly offeredPeople: ReadonlyArray<BookBriefOfferedPerson>;
 }
 
 /** What a launch says about the brief: the version its editor saw, and what holds for this one task alone. */
@@ -159,7 +167,7 @@ export function bookBriefFieldText(fields: BookBriefFields, field: keyof BookBri
     }
     case 'stage': return fields.stage === null ? BOOK_BRIEF_UNDECIDED : BOOK_BRIEF_STAGES[fields.stage];
     case 'people': return fields.people.length === 0 ? '未关联'
-      : fields.people.map((person) => `${person.field === 'authors' ? '作者' : '责编'} ${person.name}`).join('、');
+      : fields.people.map((person) => bookBriefPersonText({ field: person.field, name: person.name })).join('、');
     default: return fields[field] ?? BOOK_BRIEF_UNDECIDED;
   }
 }

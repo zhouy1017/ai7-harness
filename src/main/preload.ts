@@ -544,6 +544,14 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<ServiceOperationMap['listBooks']['output']>(IPC_CHANNELS.listBooks, input),
   updateBookPeople: (input: Parameters<RendererApi['updateBookPeople']>[0]) =>
     invoke<Awaited<ReturnType<RendererApi['updateBookPeople']>>>(IPC_CHANNELS.updateBookPeople, input),
+  inspectBookPersons: (input: Parameters<RendererApi['inspectBookPersons']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['inspectBookPersons']>>>(IPC_CHANNELS.inspectBookPersons, input),
+  inspectPersonProfile: (input: Parameters<RendererApi['inspectPersonProfile']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['inspectPersonProfile']>>>(IPC_CHANNELS.inspectPersonProfile, input),
+  findPersonSignatures: (input: Parameters<RendererApi['findPersonSignatures']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['findPersonSignatures']>>>(IPC_CHANNELS.findPersonSignatures, input),
+  changeBookPerson: (input: Parameters<RendererApi['changeBookPerson']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['changeBookPerson']>>>(IPC_CHANNELS.changeBookPerson, input),
   inspectBookBrief: (input: Parameters<RendererApi['inspectBookBrief']>[0]) =>
     invoke<Awaited<ReturnType<RendererApi['inspectBookBrief']>>>(IPC_CHANNELS.inspectBookBrief, input),
   updateBookBrief: (input: Parameters<RendererApi['updateBookBrief']>[0]) =>

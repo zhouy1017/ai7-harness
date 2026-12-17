@@ -131,6 +131,8 @@ interface VerifiedPeopleVersion {
   digest: string;
 }
 
+export interface BookPeopleVersion { readonly version: number; readonly authors: ReadonlyArray<string>; readonly editors: ReadonlyArray<string>; readonly recordedAt: string }
+
 const roleLabel = (list: BookPeopleRoleList | null, roleId: string): string | undefined => list?.roles.find((role) => role.roleId === roleId)?.label;
 
 function peopleRecord(
@@ -211,6 +213,11 @@ export class BookPeople {
     let found: VerifiedPeopleVersion | null = null;
     for (const entry of this.#verified(bookId)) if (entry.version === version) found = entry;
     return found === null ? null : { version: found.version, authors: found.people.authors, editors: found.people.editors };
+  }
+
+  /** Every version of the Book's 作者 and 责编, oldest first: what a link to a person is read against (Issue #1934). */
+  versions(bookId: string): BookPeopleVersion[] {
+    return [...this.#verified(bookId)].map(({ version, people, recordedAt }) => ({ version, authors: people.authors, editors: people.editors, recordedAt }));
   }
 
   /** The card's lines in 书库. */
