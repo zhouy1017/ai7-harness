@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import { applyScopedChanges, type PreparedScopedEdit } from '../../src/service/fast-role/scoped-edit.js';
-import { readReviewExceptions } from '../../src/service/learning/review-constraints.js';
+import { readReviewExceptions, reviewRulingCheck } from '../../src/service/learning/review-constraints.js';
 import { ReturnedAgreements } from '../../src/service/returned/agreement.js';
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import type { AgreementRef, LockedAgreement } from '../../src/shared/protocol/returned-agreement.js';
@@ -122,4 +122,12 @@ it('lets the editor type over settled words, keeps them settled where they still
   // Once the settled words themselves are gone, the paragraph stays closed to AI7 until somebody looks.
   world.edit(blockId, '编辑自己重写了这一整段，原话已经不在这里。');
   expect(refusalCode(apply(blockId, suggest(blockId, 0, 4)))).toBe(SETTLED);
+});
+
+it('holds a finding of the review already made, with the way to reopen beside it, and lets it go once reopened', () => {
+  const { blockId, fromGrapheme, toGrapheme } = anchor();
+  const ruling = () => reviewRulingCheck(world.db, ref.scope.runId, 'typos-and-usage')({ blockId, fromGrapheme, toGrapheme, replacement: '合成改写' });
+  expect(ruling()).toMatchObject({ reason: ASK, note: { agreement: ref, entries: [{ standing: 'governing', source: '本处决定 · 尊重作者保留' }] } });
+  reopen();
+  expect(ruling()?.reason).not.toBe(ASK);
 });

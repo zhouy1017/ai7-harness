@@ -69,12 +69,12 @@ it('leaves a rule with the Books it had after a merge until the editor attaches 
   vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
   const later = () => vi.setSystemTime(Date.now() + 60_000);
   own(first); own(second);
-  later(); write('合成作者写法', second);
+  later(); write('合成作者写法', first);
   later(); change(first, { kind: 'merge', same: { bookId: second.bookId, name: '林野' } });
-  expect([carried(first), carried(second)]).toEqual([[], ['合成作者写法']]);
+  expect([carried(first), carried(second)]).toEqual([['合成作者写法'], []]);
   later(); correct('合成作者写法', '合成作者新写法', null);
-  expect([carried(first), carried(second)]).toEqual([[], ['合成作者新写法']]);
-  later(); correct('合成作者新写法', '合成作者新写法', first);
+  expect([carried(first), carried(second)]).toEqual([['合成作者新写法'], []]);
+  later(); correct('合成作者新写法', '合成作者新写法', second);
   expect([carried(first), carried(second)]).toEqual([['合成作者新写法'], ['合成作者新写法']]);
   expect(item('合成作者新写法').reach!.books.toSorted()).toEqual(['合成乙书', '合成甲书']);
   // Dividing them puts the owner in doubt: the rule waits for the editor.

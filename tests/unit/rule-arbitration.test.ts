@@ -166,6 +166,10 @@ describe('what cannot act', () => {
     const claimed = rule('claimed', 1, standard, {}, { authority: { force: 'mandatory', issuer: null } });
     expect(settled([claimed, rule('kept', 2, keep)])).toMatchObject({ outcome: 'hold', unowned: [{ rule: { ruleId: 'claimed' } }] });
   });
+  it('lists what was left out, shown or set aside in one order, whatever order it came in', () => {
+    const answer = settled([rule('b', 3, keep, { bookId: 'book-b' }), rule('a', 3, keep, { bookId: 'book-c' }), rule('d', 3, null), rule('c', 4, null), rule('f', 6, standard), rule('e', 6, standard), rule('g', 3, keep)]);
+    expect([ids(answer.excluded), ids(answer.advice), ids(answer.overridden)]).toEqual([['a', 'b'], ['d', 'c'], ['e', 'f']]);
+  });
   it('proceeds where nothing applies', () => {
     expect(arbitrate([], place)).toEqual({ outcome: 'proceed', governing: [], overridden: [], excluded: [], open: [], advice: [], unowned: [] });
   });
