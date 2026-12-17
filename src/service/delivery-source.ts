@@ -111,7 +111,7 @@ export function deliveryCandidates(key: DeliveryKey, ledger: ReviewLedgerProject
       items.push({
         ...facts, id: 'member:' + member.memberId, memberIds: [member.memberId], judgement: false,
         importance: 0, mechanical: member.mechanical, exception,
-        words: author ? {} : { topic: member.replacement ?? '', question: member.note },
+        words: author ? {} : { topic: member.handling?.written?.text ?? member.replacement ?? '', question: member.note },
       });
     }
   }

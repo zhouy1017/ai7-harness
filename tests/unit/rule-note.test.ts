@@ -5,7 +5,7 @@ import { ruleNoteParts } from '../../src/renderer/rule-note.js';
 import type { RecordLearningSupervisionInput } from '../../src/shared/protocol.js';
 import type { AgreedPlace, AgreementView } from '../../src/shared/protocol/returned-agreement.js';
 import type { RuleNote } from '../../src/shared/protocol/rule-note.js';
-import { installMiniDom, type MiniElement } from '../support/mini-dom.js';
+import { installMiniDom, miniDocument, type MiniElement } from '../support/mini-dom.js';
 
 let restore: () => void;
 beforeEach(() => { restore = installMiniDom(); });
@@ -21,7 +21,7 @@ function exchange(actions: AgreementView['actions'] = ['reopen']) {
 const press = async (root: MiniElement, label: string) => { root.querySelectorAll('button').find((button) => button.textContent === label)!.click(); await settle(); };
 
 it('keeps the rules closed until asked for, and reopens an exchange only with a reason', async () => {
-  const api = exchange(), reopened = vi.fn(), [sources, ask] = ruleNoteParts(note, { api, errorMessage, reopened }) as unknown as MiniElement[];
+  const api = exchange(), reopened = vi.fn(), [sources, ask] = ruleNoteParts(note, { api, errorMessage, keep: async () => {}, reopened }) as unknown as MiniElement[];
   expect(sources!.querySelector('summary')!.textContent).toBe('查看来源');
   expect(sources!.querySelectorAll('li').map((item) => item.textContent)).toEqual(['以此为准　本处决定 · 尊重作者保留「原话」', '这次没有采用　本社 · 编辑写的规则通用写法（先后在后）']);
   expect(ask!.querySelectorAll('button').map((button) => button.textContent)).toEqual(['重新打开', '保持原定']);
@@ -35,26 +35,88 @@ it('keeps the rules closed until asked for, and reopens an exchange only with a 
   expect(reopened).toHaveBeenCalledOnce();
 });
 
-it('keeps what was settled with one press and writes nothing', async () => {
-  const api = exchange(), [, ask] = ruleNoteParts(note, { api, errorMessage, reopened: vi.fn() }) as unknown as MiniElement[];
+it('keeps what was settled by closing what waited there, and says so only once it is closed', async () => {
+  const api = exchange(), keep = vi.fn(async () => {}), [, ask] = ruleNoteParts(note, { api, errorMessage, keep, reopened: vi.fn() }) as unknown as MiniElement[];
+  keep.mockRejectedValueOnce(new Error('合成失败'));
+  miniDocument.body.append(ask!);
+  ask!.querySelector('[data-rule-action="keep"]')!.focus();
+  await press(ask!, '保持原定');
+  expect(ask!.textContent).toContain('合成失败');
+  expect(ask!.querySelectorAll('button')).toHaveLength(2);
   await press(ask!, '保持原定');
   expect(ask!.textContent).toBe('已保持原定，这里不改。');
-  expect(api.readAgreement).not.toHaveBeenCalled();
-  expect((ruleNoteParts({ ...note, agreement: null }, { api, errorMessage, reopened: vi.fn() }))).toHaveLength(1);
+  // The button it was on is gone, so the answer itself holds the focus.
+  expect(miniDocument.activeElement).toBe(ask!.querySelector('p'));
+  expect([keep.mock.calls.length, api.readAgreement.mock.calls.length]).toEqual([2, 0]);
+  expect(ruleNoteParts({ ...note, agreement: null }, { api, errorMessage, keep, reopened: vi.fn() })).toHaveLength(1);
+  expect(ruleNoteParts({ ...note, agreement: null, entries: [] }, { api, errorMessage, keep, reopened: vi.fn() })).toHaveLength(0);
 });
 
-it('tells the editor once that typed words stand in a settled place, and offers the exchange after a refusal', async () => {
-  const place: AgreedPlace = { ref, state: 'retained', revision: 2, quote: '原话', appliesTo: '这一处', exceptions: '', changed: false, ranges: [{ blockId: 'p1', fromGrapheme: 0, toGrapheme: 2 }] };
-  const setStatus = vi.fn(), api = { ...exchange(), listAgreedPlaces: vi.fn(async () => [place, { ...place, quote: '另一句' }]) };
-  const places = mountAgreedPlaces({ api, bookId: 'book', branchId: 'branch', setStatus, errorMessage }), shown = places.element as unknown as MiniElement;
+const place = (quote: string, blockId: string, threadId = 'thread'): AgreedPlace => ({ ref: { ...ref, threadId }, state: 'retained', revision: 2, quote, basis: '2026-12-12 电话谈定，依据：合成纪要', appliesTo: '这一处', exceptions: '', changed: false,
+  ranges: [{ blockId, fromGrapheme: 0, toGrapheme: 2 }] });
+function bar(...places: AgreedPlace[]) {
+  const setStatus = vi.fn(), focusEditor = vi.fn(), api = { ...exchange(), listAgreedPlaces: vi.fn(async () => places) };
+  const surface = mountAgreedPlaces({ api, bookId: 'book', branchId: 'branch', setStatus, errorMessage, focusEditor }), shown = surface.element as unknown as MiniElement;
+  miniDocument.body.append(shown);
+  return { surface, shown, setStatus, focusEditor, api };
+}
+const labels = (root: MiniElement) => root.querySelectorAll('button').map((button) => button.textContent);
+const target = (id: string, blockId: string) => ({ id, range: { blockId, fromGrapheme: 1, toGrapheme: 3 } });
+
+it('shows the editor typing in a settled paragraph that it is settled, until they say so or leave it', async () => {
+  const { surface, shown, setStatus, focusEditor } = bar(place('原话', 'p1'));
   await settle();
-  places.typed('p2'); places.typed('p1'); places.typed('p1');
-  expect(setStatus.mock.calls).toEqual([['这一处已和作者谈定。你可以继续改，协商记录不会变。']]);
-  expect(places.element.hidden).toBe(true);
-  await places.ask();
-  expect(places.element.hidden).toBe(false);
-  expect(shown.textContent).toContain('尊重作者保留　「原话」、「另一句」');
-  expect(shown.querySelectorAll('button').filter((button) => button.textContent === '重新打开')).toHaveLength(1);
+  surface.typed('p2');
+  expect(shown.hidden).toBe(true);
+  surface.typed('p1'); surface.typed('p1');
+  expect(shown.hidden).toBe(false);
+  expect(shown.querySelector('p')!.textContent).toBe('「原话」已和作者谈定。你可以继续改，协商记录不会变。');
+  expect(setStatus).toHaveBeenCalledOnce();
+  surface.moved('p1');
+  expect(shown.hidden).toBe(false);
+  surface.moved('p2');
+  expect(shown.hidden).toBe(true);
+  surface.typed('p1');
+  await press(shown, '知道了');
+  expect([shown.hidden, focusEditor.mock.calls.length]).toEqual([true, 1]);
+  surface.typed('p1');
+  expect(shown.hidden).toBe(true);
+});
+
+it('says nothing was written, asks only about the place that was met, and closes it when the editor keeps it', async () => {
+  const { surface, shown, setStatus } = bar(place('原话', 'p1'), place('另一句', 'p2', 'other'));
+  const keep = vi.fn(async () => {}), back = vi.fn();
+  await surface.ask({ targets: [target('m1', 'p1')], keep, back });
+  expect(shown.querySelectorAll('.agreed-place').map((row) => row.querySelector('p')!.textContent)).toEqual(['没有写入：「原话」和作者已经谈定。']);
+  expect(labels(shown)).toEqual(['重新打开', '保持原定', '收起']);
+  expect(miniDocument.activeElement!.textContent).toBe('重新打开');
+  await press(shown, '保持原定');
+  expect(keep).toHaveBeenCalledWith(['m1']);
+  expect(back).toHaveBeenCalledWith('kept');
+  expect(shown.hidden).toBe(true);
+  expect(setStatus).toHaveBeenLastCalledWith('已保持原定，这里不改。', 'success');
+});
+
+it('offers to write the rest, and asks about each exchange that was met', async () => {
+  const { surface, shown, api } = bar(place('原话', 'p1'), place('另一句', 'p2', 'other'));
+  const keep = vi.fn(async () => {}), skip = vi.fn(), back = vi.fn(), refusal = { targets: [target('a', 'p1'), target('b', 'p2'), target('c', 'p3'), target('d', 'p3')], keep, skip, back };
+  await surface.ask(refusal);
+  expect(shown.querySelectorAll('.agreed-place')).toHaveLength(2);
+  expect(labels(shown).slice(-2)).toEqual(['跳过谈定的 2 处，换其余 2 处', '收起']);
+  await press(shown, '重新打开');
+  shown.querySelector('textarea')!.value = '作者想再谈一次。';
+  await press(shown, '确认重新打开');
+  expect(api.recordAgreement).toHaveBeenCalledOnce();
+  expect(back).not.toHaveBeenCalled();
+  expect(labels(shown)).toEqual(['重新打开', '保持原定', '跳过谈定的 1 处，换其余 3 处', '收起']);
+  await press(shown, '跳过谈定的 1 处，换其余 3 处');
+  expect(skip).toHaveBeenCalledWith(['b']);
+  expect(shown.hidden).toBe(true);
+  // Every match is settled: there is no rest to write.
+  await surface.ask({ ...refusal, targets: [target('a', 'p1')] });
+  expect(labels(shown)).toEqual(['重新打开', '保持原定', '收起']);
+  await press(shown, '收起');
+  expect(back).toHaveBeenLastCalledWith('closed');
 });
 
 const books = [{ bookId: 'b1', title: '甲' }], categories = [{ categoryId: 'typos-and-usage', label: '用语' }];

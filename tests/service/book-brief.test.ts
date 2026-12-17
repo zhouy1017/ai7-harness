@@ -13,7 +13,8 @@ import { configureDatabase } from '../../src/service/store-schema.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx } from '../support/composed-fixture.js';
 import { asEarlierRevision } from '../support/earlier-revision.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2 } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // 本书编辑简报 (Issue #1872) over the real store, launch, policy, gate and driver. What a request carried is read from the body handed
 // to a local transport, never from a label. The Books are admitted sample1 text; every name and every answer is authored here.
@@ -27,7 +28,7 @@ let roots: ServiceTestRoots, store: EditorialStore, governor: ModelRequestGovern
 let owners: BaselineAnalysisExecutionOwner[], systems: string[];
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-book-brief-');
+  roots = await createSeededServiceTestRoots('ai7-book-brief-');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   governor = new ModelRequestGovernor(); owners = []; systems = [];
 });

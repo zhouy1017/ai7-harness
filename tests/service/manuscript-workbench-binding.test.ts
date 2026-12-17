@@ -12,7 +12,7 @@ import { installMiniDom } from '../support/mini-dom.js';
 import { launchComprehensive } from '../support/comprehensive-review.js';
 import { LedgerSession, LOCAL_CHECK } from '../support/review-ledger.js';
 import { sample1Seed } from '../support/sample1-seed.js';
-import { createServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 const seeded = sample1Seed({ title: '审阅与交付' });
 
@@ -26,7 +26,7 @@ function deliveryApi(store: EditorialStore) {
 }
 
 it('uses the book brief and review offer, then keeps a local check read-only without opening a ledger', async () => {
-  const roots = await createServiceTestRoots();
+  const roots = await createSeededServiceTestRoots();
   const restore = installMiniDom();
   let session: LedgerSession | undefined;
   try {
@@ -92,7 +92,7 @@ it('uses the book brief and review offer, then keeps a local check read-only wit
 });
 
 it('shows gaps only for a persisted unfinished whole review and refuses another revision', async () => {
-  const roots = await createServiceTestRoots();
+  const roots = await createSeededServiceTestRoots();
   const restore = installMiniDom();
   const governor = new ModelRequestGovernor();
   let store: EditorialStore | undefined;

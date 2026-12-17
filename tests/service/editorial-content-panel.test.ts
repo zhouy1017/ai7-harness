@@ -8,14 +8,15 @@ import { EditorialStore } from '../../src/service/store.js';
 import { validWholeReviewInput } from '../../src/service/whole-review-frames.js';
 import { installMiniDom } from '../support/mini-dom.js';
 import { importSample1Book } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 let roots: ServiceTestRoots, store: EditorialStore, db: DatabaseSync, restore: () => void;
 let first: string;
 beforeEach(async () => {
   restore = installMiniDom();
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Unexpected request'); }));
-  roots = await createServiceTestRoots('ai7-content-settings-');
+  roots = await createSeededServiceTestRoots('ai7-content-settings-');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   first = (await importSample1Book(store, roots.codeRoot, '甲书')).bookId;
   db = new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'), { readOnly: true });

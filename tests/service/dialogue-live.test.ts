@@ -26,7 +26,8 @@ import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx } from '../support/compos
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import { DEVELOPMENT_OPENCODE_GO_CREDENTIAL_REFERENCE } from '../../src/shared/protected-secret-identity.js';
 import type { DevelopmentValidationIntent, DialogueProjection, DialogueSelectionInput, LaunchPolicyProjection } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, requireExactSample1, sample1Path } from '../support/sample1-baseline.js';
 import { withLocalRetrievalFor } from '../support/policy-rules.js';
 
@@ -137,7 +138,7 @@ let livePolicy: LaunchPolicyProjection;
 let opened: EditorialStore[];
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-dialogue-live-');
+  roots = await createSeededServiceTestRoots('ai7-service-dialogue-live-');
   await requireExactSample1(roots.codeRoot);
   cacheRoot = await mkdtemp(join(tmpdir(), 'ai7-dialogue-cache-'));
   opened = [];

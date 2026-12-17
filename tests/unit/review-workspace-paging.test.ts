@@ -155,14 +155,16 @@ it('shows what a comparison did not read under its own check, and never as finis
   const basis = { categoryId: 'cross-deliverable-consistency', executor: 'review-category-contract', searchEngine: false, guidelineDocuments: [], procedure: { title: '跨交付物一致性检查', version: '1' } };
   (full.run! as { categories: unknown }).categories = [{ categoryId: basis.categoryId, label: '跨交付物一致性', position: 1, output: 'annotation', riskPointsOnly: false, batchApply: false, basis, state: 'settled',
     stateLabel: '没有比完 · 发现可处理', detail: '交付物没有比完：已比对 1/2 节。', taskIntentId: null, planEnvelopeDigest: null, modeLabel: null, plan: null, progress: null, findingsCount: 0, excludedCount: 0,
-    deliverableCoverage: { ended: true, complete: false, openParts: 1, beyondRetry: false, leftOut: [{ title: '宣传稿', reason: '本书不做' }], next: '可以再审一次。',
+    deliverableCoverage: { ended: true, complete: false, openParts: 1, beyondRetry: false, leftOut: [{ title: '宣传稿', reason: '本书不做', owed: false }], next: '可以再审一次。',
       documents: [{ title: '首发稿', typeLabel: '新闻稿', versionLabel: '版本 2', sections: 2, comparedSections: 1, picked: true, missing: [{ from: 33, to: 65, reason: '这一部分所在的比对没有完成' }], unreadable: [{ from: 4, to: 4, reason: '这一段的记录已损坏，无法读取' }] }] } }];
   const view = mount({ full, budget: 120 * 1024 }); await flush();
   const row = view.root.querySelector('[data-review-category="cross-deliverable-consistency"]')!;
   expect(row.textContent).toContain('没有比完 · 发现可处理');
   expect(row.querySelector('.review-pill-good')).toBeNull();
-  expect(row.querySelectorAll('.review-deliverable-coverage li').map((line) => line.textContent)).toEqual(['新闻稿《首发稿》版本 2：共 2 节，已比对 1 节', '没有比对：新闻稿《首发稿》版本 2 第 33–65 段（这一部分所在的比对没有完成）',
-    '无法读取：新闻稿《首发稿》版本 2 第 4 段（这一段的记录已损坏，无法读取）', '《首发稿》篇幅较长，按共有的人名、时间、数字和说法挑段对照，换了说法的矛盾可能漏掉。', '稿件还有 1 处没有完成比对', '没有参与：《宣传稿》（本书不做）', '可以再审一次。']);
+  const extent = view.root.querySelector('.review-deliverable-coverage')!;
+  // What the editor can do comes before the list it is about.
+  expect(extent.children[0]!.textContent).toBe('可以再审一次。');
+  expect(extent.querySelectorAll('li').map((line) => line.textContent)).toEqual(['新闻稿《首发稿》版本 2：共 2 节，已比对 1 节；没有比对第 33–65 段（这一部分所在的比对没有完成）；无法读取第 4 段（这一段的记录已损坏，无法读取）', '《首发稿》篇幅较长，按共有的人名、时间、数字和说法挑段对照，换了说法的矛盾可能漏掉。', '稿件还有 1 处没有完成比对', '没有参与：《宣传稿》（本书不做）']);
 });
 
 describe('a paged review workspace on the 审阅 page (#1592)', () => {
@@ -1164,6 +1166,26 @@ describe('原建议 locked by an adopted 修正 that was undone (#1770)', () => 
     // 拒绝 stays the locked finding's own decision.
     page.article('locked').dispatchEvent({ type: 'keydown', key: 'r' }); await flush();
     expect(page.decide).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the focus on the list when holding the pressed control takes it off, as a browser does', async () => {
+    const page = await open([suggestion('first', 1), suggestion('next', 2)]);
+    page.applyOne.mockImplementation(async () => { miniDocument.activeElement = miniDocument.body; return { card: { status: 'applied', suggestion: null } }; });
+    const apply = page.action('first', 'accept-apply')!;
+    apply.focus();
+    apply.click(); await flush();
+    expect(page.article('first').dataset['status']).toBe('handled');
+    expect(miniDocument.activeElement === page.article('next')).toBe(true);
+  });
+
+  // #1958 B1: the card says what was written, and whose words they are, before what AI7 had proposed.
+  it('shows the words the editor decided on, where they came from, and the suggestion only as history', async () => {
+    const page = await open([suggestion('tried', 1, { status: 'handled', statusLabel: '已处理', markStatus: 'applied', written: { text: '公开合成试读', from: 'trial', model: '模型乙' } }),
+      suggestion('own', 2, { status: 'handled', statusLabel: '已处理', markStatus: 'applied', replacement: null, written: { text: '', from: 'editor' } })]);
+    expect(page.article('tried').querySelector('.review-finding-replacement')!.textContent).toBe('已改为「公开合成试读」');
+    expect(page.article('tried').textContent).toContain('来自换模型试读（模型乙） · AI7 原来建议改为「公开合成替换」');
+    expect(page.article('own').textContent).toContain('已从稿件删去这段文字由编辑改定');
+    expect(page.article('tried').textContent).not.toContain('建议改为「公开合成试读」');
   });
 
   it('writes a mixed batch without the locked suggestion and counts it apart from the ones left for the editor', async () => {

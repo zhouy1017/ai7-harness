@@ -1567,7 +1567,7 @@ async function main() {
       const names=Array.from(row?.querySelectorAll('.preference-actions > button')??[], node=>node.textContent+(node.disabled?':disabled':''));
       const fresh=section?.querySelector('[data-preference-editor="new"] textarea');
       return Boolean(row)&&row.querySelectorAll('p')[1]?.textContent===${JSON.stringify(`${createdPreference.label} · 本社 · 已启用`)}&&
-        names.join(',')==='停用,编辑偏好'&&fresh?.value===''&&section.querySelector('[role="status"]')?.textContent==='学习记录已更新。'&&
+        names.join(',')==='停用,编辑偏好'&&fresh?.value===''&&section.querySelector('[role="status"]')?.textContent==='已新增并启用，用于本社所有的书。'&&
         !/ordinary-production|developer-live|查看技术详情|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-/u.test(section.textContent);
     })()`, 'ordinary-preference-active-row');
     await assertRenderer(primary, `(() => { const edit=Array.from(${preferenceRow(createdRule.itemId)}.querySelectorAll('.preference-actions > button')).find(node=>node.textContent==='编辑偏好'); if(!edit||edit.disabled)return false; edit.click(); return true; })()`, 'ordinary-preference-edit-open');
@@ -2388,7 +2388,9 @@ async function main() {
     // A refused 事实核查 (here: a Book outside the admitted public SampleBooks under the provider-free launch) stays on the sheet,
     // disabled and saying the service's own reason; the range round trip is then made with the category this Book can choose.
     const rangeCategory = factualChoosable ? 'factual-review' : 'local-text-check';
-    const factualReasonLine = factualVerdict.factualReason === null ? null : `${String(factualVerdict.factualReason).split(/[；。]/u)[0]}。`;
+    // The sheet tells the service's reason in the editor's words (#1958): this launch has no saved connection, and no internal term is shown.
+    const factualReasonWords = { '主编辑角色缺少固定的凭据引用元数据。': '主编辑模型缺少已保存的密钥信息。' }[factualVerdict.factualReason] ?? factualVerdict.factualReason;
+    const factualReasonLine = factualVerdict.factualReason === null ? null : `${String(factualReasonWords).split(/[；。]/u)[0]}。`;
     const tasksBeforeFactualSheet = await primary.evaluate(`window.ai7.inspectBookTasks().then(tasks=>JSON.stringify(tasks))`);
     requireJourney(typeof tasksBeforeFactualSheet === 'string', 'factual-first-scope-tasks-before');
     await assertRenderer(primary, `(() => { const open=document.querySelector('[data-review-action="new-review"]'); if(!open||open.disabled)return false; open.click(); return true; })()`, 'factual-first-scope-new');

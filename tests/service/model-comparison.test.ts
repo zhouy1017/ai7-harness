@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mergeBooks } from '../../src/service/database-merge.js';
 import { ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
 import { modelComparisonSender } from '../../src/service/review/model-comparison-execution.js';
+import { readHandling } from '../../src/service/review/review-ledger-facts.js';
 import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
 import { EditorialStore } from '../../src/service/store.js';
 import type { ReviewRunScopeRequest } from '../../src/shared/protocol.js';
@@ -337,6 +338,90 @@ it('writes only through the card’s own step, and leaves the trial readable onc
     expect(text()).toBe(PASSAGE.replace(QUOTE, '熟门熟路地穿过老街'));
     expect(store.modelComparison.inspect(session.card).comparison).toMatchObject({ outcome: 'completed', stale: true, usable: [], second: { items: [{ replacement: '穿过老街' }] } });
   } finally { session.close(); }
+});
+
+describe('once the editor has taken the words of a trial (#1958 B1)', () => {
+  const TRIED = '熟门熟路地穿过老街', SUGGESTED = '熟练地穿过省城的老街';
+  async function taken(session: Session, words = TRIED) {
+    session.answers(() => reading());
+    expect((await session.start(RECORDED)).usable[0]!.text).toBe(TRIED);
+    const { store, bookId } = session, { manuscript, findings } = session.run(), finding = findings[0]!;
+    const { card } = store.applyChangeSuggestion({ manuscriptId: manuscript.manuscriptId, branchId: manuscript.branchId, windowStartBlockId: finding.blockId, markId: finding.markId!, clientEffectId: randomUUID(),
+      interaction: 'accept-edited-and-apply', editedText: words, reason: null }) as { card: { suggestion: { decision: { decisionId: string; fromTrial?: string } } } };
+    return { store, bookId, finding: session.run().findings[0]!, decision: card.suggestion.decision };
+  }
+  /** Every learning observation that names this finding or this decision, however it was taken in. */
+  const learned = (session: Session, decisionId: string) => {
+    const db = new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'), { readOnly: true });
+    try {
+      return { signals: db.prepare('SELECT count(*) n FROM learning_signals WHERE instr(canonical_json, ?) > 0').get(decisionId)!.n, events: db.prepare("SELECT count(*) n FROM learning_material_event_versions WHERE instr(canonical_json, ?) > 0").get(decisionId)!.n,
+        listed: JSON.stringify(session.store.inspectLearningAudit({})).includes(decisionId) };
+    } finally { db.close(); }
+  };
+
+  it('says the words that stand in the manuscript and where they came from, on the card, the mark and the exported report', async () => {
+    const session = await open();
+    try {
+      const { store, bookId, finding, decision } = await taken(session);
+      expect(finding).toMatchObject({ status: 'handled', replacement: SUGGESTED, written: { text: TRIED, from: 'trial' } });
+      expect(finding.written!.model).toMatch(/DeepSeek/u);
+      expect(decision.fromTrial).toBe(finding.written!.model);
+      const { run } = store.generateReviewReport(bookId, session.card.reviewRunId), entry = run!.report!.record.findings!.entries.find((row) => row.findingIds.includes(finding.findingId))!;
+      expect(entry.suggestedText).toBe(TRIED);
+      const db = new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'), { readOnly: true });
+      try { expect(readHandling(db, [session.card.reviewRunId]).get(`${session.card.reviewRunId}/${finding.findingId}`)!.written).toEqual(finding.written); } finally { db.close(); }
+      // The feedback region reads the same words, and no longer calls the suggestion adopted.
+      expect(store.findingDialogue.inspect(session.card).adoptedWording).toEqual(finding.written);
+      expect(entry.adopted).toBe(`已写进稿件，来自换模型试读（${finding.written!.model}）。AI7 原来建议改为「${SUGGESTED}」。`);
+    } finally { session.close(); }
+  });
+
+  it('teaches nothing: neither the first suggestion nor the trial counts as what the editor wanted', async () => {
+    const session = await open();
+    try {
+      const { decision } = await taken(session);
+      expect(learned(session, decision.decisionId)).toEqual({ signals: 0, events: 0, listed: false });
+    } finally { session.close(); }
+  });
+
+  it('is pending again once undone, remembers what had been written, and still teaches nothing', async () => {
+    const session = await open();
+    try {
+      const { store, decision, finding } = await taken(session), { manuscript } = session.run();
+      store.reverseAppliedChangeSuggestion({ manuscriptId: manuscript.manuscriptId, branchId: manuscript.branchId, windowStartBlockId: finding.blockId, markId: finding.markId!, clientEffectId: randomUUID() });
+      const now = session.run().findings[0]!;
+      expect([now.status, now.written]).toEqual(['pending', undefined]);
+      expect(store.findingDialogue.inspect(session.card).adoptedWording).toMatchObject({ text: TRIED, from: 'trial' });
+      expect(learned(session, decision.decisionId)).toEqual({ signals: 0, events: 0, listed: false });
+    } finally { session.close(); }
+  });
+
+  it('names a 修正 adopted in 反馈 as that, even where a trial had put it in the same words', async () => {
+    const session = await open();
+    try {
+      session.answers(() => reading());
+      await session.start(RECORDED);
+      const { store, card } = session, text = JSON.stringify({ answer: '合成回复', revision: { observation: '合成说明', replacement: TRIED } });
+      const { revisions: [revision] } = await store.findingDialogue.follow({ ...card, question: '合成追问', basedOnRevisionId: null, clientCommandId: randomUUID() },
+        async (connection, _message, beforeSend) => {
+          beforeSend();
+          return { kind: 'answered', text, binding: { kindId: 'review-finding-dialogue', promptContractDigest: 'a'.repeat(64), route: connection.route, model: connection.model,
+            operationalScope: 'ordinary-production', policyRuleId: 'ordinary-production-review-finding-dialogue', fixtureSha256: null } };
+        });
+      store.findingDialogue.adopt({ ...card, revisionId: revision!.revisionId, clientCommandId: randomUUID() });
+      expect(session.run().findings[0]!.written).toEqual({ text: TRIED, from: 'revision' });
+    } finally { session.close(); }
+  });
+
+  it('keeps words the editor changed as the editor’s own, which learning may read', async () => {
+    const session = await open();
+    try {
+      const { finding, decision } = await taken(session, '熟门熟路地穿过那条老街');
+      expect(finding.written).toEqual({ text: '熟门熟路地穿过那条老街', from: 'editor' });
+      expect(decision.fromTrial).toBeUndefined();
+      expect(learned(session, decision.decisionId)).toEqual({ signals: 1, events: 2, listed: true });
+    } finally { session.close(); }
+  });
 });
 
 it('travels with its Book into another library, for that Book alone', async () => {

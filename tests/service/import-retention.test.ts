@@ -29,7 +29,8 @@ import {
 } from '../support/composed-fixture.js';
 import { WORD_IMPORT_RETENTION_RELATIONS_DROP_ORDER, SAMPLE1_V1_REPORT, stageHistoricalTrackedDocxFixture } from '../support/import-retention.js';
 import { SAMPLE1_BLOCKS, importSample1Book, requireExactSample1, sample1Path } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for import retention (Issue #410, plan slice S61; ADR 0086) over the real
 // `EditorialStore` on a temporary Agent Data Root. Every manuscript is exact `sample1` or composed from it —
@@ -41,7 +42,7 @@ type Row = Record<string, SQLOutputValue>;
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots();
+  roots = await createSeededServiceTestRoots();
 });
 
 afterEach(async () => {

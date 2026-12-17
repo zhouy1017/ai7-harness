@@ -1,3 +1,6 @@
+import type { ReviewFindingWritten } from '../shared/protocol.js';
+import { reviewWordingSource } from '../shared/report-wording.js';
+
 /**
  * The words of the review card's feedback region (#1770 C2; editor-surfaces §4). Editor language only: no model, route,
  * version or record identity is said here, in ordinary or developer mode.
@@ -15,6 +18,9 @@ export const FEEDBACK_EMPTY_SETTLED = '这条发现没有反馈记录。';
 
 export const FEEDBACK_STALE = '原文已变：不能再发送反馈，也不能应用这些版本。请重新审阅这一段。';
 export const FEEDBACK_SETTLED = '这条发现已处理，下面的反馈记录只供查看。';
+/** The adoption wrote words that are neither 原建议 nor a 修正. */
+export const feedbackAdoptedWordingLine = (written: ReviewFindingWritten): string =>
+  `${written.text === '' ? '编辑决定删去这段文字' : `编辑采用了「${written.text}」`}，${reviewWordingSource({ from: written.from })}。不能再应用其他版本，记录保留。`;
 export const feedbackAdoptedLine = (version: string): string => `已采纳${version}。不能再应用其他版本，记录保留。`;
 /** The adoption stands in the record after its Apply was undone: the card is pending again, and this region stays closed to more. */
 /**

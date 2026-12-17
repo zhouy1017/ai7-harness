@@ -10,6 +10,8 @@ import {
   type LearningPassStatus,
   type LearningQueueProjection,
 } from '../shared/protocol/learning.js';
+import { CONFIGURED_PROVIDER_LABELS, CONFIGURED_RUNTIME_MODEL_LABELS } from '../shared/provider-configuration.generated.js';
+import { modelLabelWords, technicalWords } from './technical-layer.js';
 
 /**
  * 质量与学习 › 自动学习's words (Issue #1768 S4, ADR 0109): the grant and its one renewal, the queue, and the rules background
@@ -206,6 +208,14 @@ export function memoryLastReviewLine(review: NonNullable<LearningMemoryProvenanc
   return `最近一次审阅（《${review.title}》，${time(review.startedAt)}）${review.carried ? '带入了这条审阅偏好。' : '没有带入这条审阅偏好。'}`;
 }
 
+/** The grant keeps the exact recipients it was given for; the editor reads the service and the model by their names. */
+export function learningDisclosureWords(disclosure: string): string {
+  return technicalWords(disclosure, disclosure.replace(/([a-z][a-z0-9-]*) · ([\w.:/-]+)/gu, (sentence, route: string, model: string) => {
+    const channel = (CONFIGURED_PROVIDER_LABELS as Readonly<Record<string, string>>)[route], label = (CONFIGURED_RUNTIME_MODEL_LABELS as Readonly<Record<string, string>>)[`${route}/${model}`];
+    return channel === undefined ? sentence : `${channel}的 ${label ?? modelLabelWords({ modelId: model, modelLabel: model })}`;
+  }));
+}
+
 const SOURCE_ORIGINS: Readonly<Record<LearningMemorySource['origin'], string>> = {
   feedback: '审阅卡片上的反馈', decision: '对修改建议的处理', manual: '直接修改稿件', word: 'Word 文件修订', supervision: '学习指令',
 };
@@ -229,7 +239,8 @@ const SOURCE_UNAVAILABLE: Readonly<Record<LearningMemorySourceUnavailable, strin
 /** One recorded source in facts only: its side, where it came from, and either why it counts or why it does not. */
 export function memorySourceLine(source: LearningMemorySource, time: (iso: string) => string): string {
   const head = `${source.weight === 'opposing' ? '反对' : '支持'} · ${SOURCE_ORIGINS[source.origin]}`;
-  if (source.standing === 'unavailable') return `${head} · 现在不算数：${SOURCE_UNAVAILABLE[source.reason]}`;
+  if (source.standing === 'unavailable') return [head, ...(source.book === undefined ? [] : [`《${source.book.title}》`]), ...(source.recordedAt === undefined ? [] : [time(source.recordedAt)]),
+    `现在不算数：${SOURCE_UNAVAILABLE[source.reason]}`].join(' · ');
   return [head, ...(source.book === null ? [] : [`《${source.book.title}》`]), ...(source.decision === null ? [] : [SOURCE_DECISIONS[source.decision]]),
     ...(source.explicit === null ? [] : [SOURCE_EXPLICIT[source.explicit]]), `第 ${count(source.independentGroup)} 项`,
     source.eligibility === 'house' ? '可用于本社' : '只用于这本书', time(source.recordedAt)].join(' · ');

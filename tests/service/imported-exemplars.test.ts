@@ -8,7 +8,8 @@ import { EditorialStore } from '../../src/service/store.js';
 import { readWritingExemplarWords } from '../../src/service/writing-tasks.js';
 import { readImportedExemplar, ImportedExemplars, IMPORTED_EXEMPLAR_OBJECT_DIRECTORY, IMPORTED_EXEMPLAR_TRIGGER_SQL } from '../../src/service/imported-exemplars.js';
 import { buildManuscriptPackage } from '../../src/service/text-manuscript.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
 import { pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection, importSample1Book } from '../support/sample1-baseline.js';
 import { mergeBooks, planMerge } from '../../src/service/database-merge.js';
@@ -17,7 +18,7 @@ import type { ImportedExemplarInput } from '../../src/shared/protocol.js';
 // All imported exemplars are synthetic and live outside the checkout. The consumer harness uses admitted sample1; no Provider is called.
 let roots: ServiceTestRoots;
 let store: EditorialStore;
-beforeEach(async () => { roots = await createServiceTestRoots('ai7-earlier-exemplars-'); store = await EditorialStore.open(roots.dataRoot, roots.codeRoot); });
+beforeEach(async () => { roots = await createSeededServiceTestRoots('ai7-earlier-exemplars-'); store = await EditorialStore.open(roots.dataRoot, roots.codeRoot); });
 afterEach(async () => { store.markCleanShutdown(); store.close(); await roots.dispose(); });
 const people = { bookTitle: '以前出版的测试图书', authors: ['测试作者甲', '测试作者乙'], editors: ['测试责编'] };
 const sentence = '这是一份测试用的新闻稿，介绍一本虚构图书及它的读者。';
@@ -155,7 +156,7 @@ describe('earlier published Books in 范例', () => {
     const destination = join(roots.inputRoot, 'whole.ai7db');
     const exportPrepared = await store.prepareDatabaseExport(destination, true);
     expect((await store.approveDatabaseExport(exportPrepared.preparationId, true)).outcome).toBe('created');
-    const targetRoots = await createServiceTestRoots('ai7-imported-exemplar-merge-');
+    const targetRoots = await createSeededServiceTestRoots('ai7-imported-exemplar-merge-');
     let target = await EditorialStore.open(targetRoots.dataRoot, roots.codeRoot);
     try {
       target.markCleanShutdown(); target.close();
@@ -390,7 +391,7 @@ describe('earlier published Books in 范例', () => {
     const destination = join(roots.inputRoot, 'full.ai7db');
     const prepared = await store.prepareDatabaseExport(destination, true);
     expect((await store.approveDatabaseExport(prepared.preparationId, true)).outcome).toBe('created');
-    const targetRoots = await createServiceTestRoots('ai7-earlier-exemplar-replace-');
+    const targetRoots = await createSeededServiceTestRoots('ai7-earlier-exemplar-replace-');
     let target = await EditorialStore.open(targetRoots.dataRoot, roots.codeRoot);
     try {
       const preview = await target.inspectDatabaseImport(destination);

@@ -28,6 +28,28 @@ export const REPLACE_LAST_LINE = '已替换当前处；没有更多匹配。';
 export const searchHitsTitle = (count: number): string => `查找命中 ${count.toLocaleString('zh-CN')} 处`;
 export const replaceAllLabel = (count: number | null): string => count === null ? '全部替换' : `全部替换（${count.toLocaleString('zh-CN')} 处）`;
 
+/** How much of the paragraph one result shows: enough to tell the places apart, short enough for several to be seen at once. */
+const EXCERPT_BEFORE = 8;
+const EXCERPT_AFTER = 40;
+
+/**
+ * The words around one match (Issue #1958): the service's context may be the whole paragraph, which filled the panel with one
+ * result. `fromGrapheme` is the match's place in its paragraph; where the service cut the beginning off, the match is the one
+ * nearest the middle of what it kept.
+ */
+export function searchResultExcerpt(context: string, query: string, fromGrapheme: number): string {
+  const text = graphemesOf(context);
+  const size = graphemesOf(query).length;
+  const starts = text.flatMap((_, at) => size > 0 && text.slice(at, at + size).join('') === query ? [at] : []);
+  const middle = (text.length - size) / 2;
+  const at = !context.startsWith('…') && starts.includes(fromGrapheme) ? fromGrapheme
+    : starts.reduce<number | undefined>((best, start) => best === undefined || Math.abs(start - middle) < Math.abs(best - middle) ? start : best, undefined);
+  if (at === undefined) return context;
+  const from = Math.max(0, at - EXCERPT_BEFORE);
+  const to = Math.min(text.length, at + size + EXCERPT_AFTER);
+  return `${from > 0 ? '…' : ''}${text.slice(from, to).join('')}${to < text.length ? '…' : ''}`;
+}
+
 /** A result's context with each occurrence of the query marked, for `<mark class="search-match-highlight">`. */
 export function searchContextParts(context: string, query: string): Array<{ readonly text: string; readonly match: boolean }> {
   if (query.length === 0) return [{ text: context, match: false }];

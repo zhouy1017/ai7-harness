@@ -20,11 +20,11 @@ import type { ApplicationAuthorityClaims, OwnedRendererWindow } from '../../src/
 import { EditorialStore } from '../../src/service/store.js';
 import { IPC_CHANNELS, type PickerStageResult, type RendererCallResult, type ServiceOperationMap } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, admittedSourcePath } from '../support/composed-fixture.js';
-import { createServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 describe('same-page document import main boundary', () => {
   it.each([true, false])('cleans a refused file with preserveBookRoute=%s and retains ordinary exit semantics', async (preserveBookRoute) => {
-    const roots = await createServiceTestRoots();
+    const roots = await createSeededServiceTestRoots();
     const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     let dispose: (() => void) | undefined;
     try {
@@ -136,7 +136,7 @@ function returnBridge(store: EditorialStore, owned: OwnedRendererWindow, other: 
 }
 
 it.each([[false, false], [true, false], [false, true]])('returns source details without reserving Book X (other=%s, current=%s) (#1638)', async (otherHoldsX, currentHoldsX) => {
-  const roots = await createServiceTestRoots();
+  const roots = await createSeededServiceTestRoots();
   const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   let bridge: ReturnType<typeof returnBridge> | undefined;
   try {

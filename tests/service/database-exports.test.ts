@@ -11,7 +11,8 @@ import { copyStore, databasePackageSources, openPackageStore, verifyCopiedPayloa
 import { EditorialStore, StoreError } from '../../src/service/store.js';
 import { DATABASE_EXPORT_SCHEMA_VERSION, LATEST_SCHEMA_VERSION } from '../../src/service/task-authorization.js';
 import { ADMITTED_BASELINE_DOCX, composeRevisedDocx } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { canonicalRecord } from '../../src/service/analysis/canonical.js';
 import { DATABASE_EXPORT_TRIGGER_SQL } from '../../src/service/database-exports.js';
 
@@ -34,7 +35,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-database-export-');
+  roots = await createSeededServiceTestRoots('ai7-service-database-export-');
 });
 
 afterEach(async () => {

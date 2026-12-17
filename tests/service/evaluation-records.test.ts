@@ -7,7 +7,8 @@ import { EditorialStore, StoreError } from '../../src/service/store.js';
 import { LATEST_SCHEMA_VERSION } from '../../src/service/task-authorization.js';
 import type { EvaluationContent, EvaluationWorkspaceProjection } from '../../src/shared/protocol.js';
 import { importSample1Book, requireExactSample1 } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for ②C 评估 (Issue #429, plan slice S81a; editor-surfaces §5, V2-UX-EVAL-001 to EVAL-005,
 // EVAL-007, EVAL-012) over the real store on a temporary Agent Data Root, exact `sample1` imported through the supported path.
@@ -18,7 +19,7 @@ import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-d
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-evaluation-');
+  roots = await createSeededServiceTestRoots('ai7-service-evaluation-');
 });
 
 afterEach(async () => {

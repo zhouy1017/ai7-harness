@@ -63,7 +63,8 @@ import {
   type DeveloperLiveCeiling,
   type LaunchPolicyProjection,
 } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx } from '../support/composed-fixture.js';
 import {
   SAMPLE1_UNITS,
@@ -117,7 +118,7 @@ let launchPolicy: LaunchPolicyProjection;
 let opened: EditorialStore[] = [];
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-developer-live-');
+  roots = await createSeededServiceTestRoots('ai7-service-developer-live-');
   cacheRoot = await mkdtemp(join(tmpdir(), 'ai7-provider-cache-'));
   opened = [];
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot, 'developer-live');

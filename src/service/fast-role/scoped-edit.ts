@@ -14,6 +14,8 @@ import {
   type ScopedAiEditProjection,
   type StartScopedAiEditInput,
 } from '../../shared/protocol/scoped-edit.js';
+import { AGREEMENT_SETTLED } from '../../shared/protocol/rule-note.js';
+import { StoreError } from '../store-records.js';
 import { FastRoleError } from './fast-role-error.js';
 import type { FastRoleBindingFacts, FastRoleExecutionOwner } from './fast-role-execution.js';
 import { EDITORIAL_POLISH_KIND } from './polish-contract.js';
@@ -277,7 +279,7 @@ export function applyScopedChanges(store: ScopedEditStore, prepared: PreparedSco
     if (error instanceof TargetMoved) return settle('stale', '所选文字在 AI 修改期间被改动了；为免覆盖新的内容，这次没有应用任何修改。请重新选择后再试。');
     throw error;
   }
-  const applied: string[] = [];
+  const applied: string[] = [], held: string[] = [];
   // The applied changes are one editor step (Issue #1654): one Ctrl+Z takes them back; each card keeps its own 撤销本次修改.
   // Each Apply is still its own savepoint, so a change refused here leaves the ones before it applied.
   const asOneStep = <T>(work: () => T): T => store.withEditorStep === undefined ? work()
@@ -285,20 +287,28 @@ export function applyScopedChanges(store: ScopedEditStore, prepared: PreparedSco
   const failure = asOneStep(() => {
     try {
       for (const markId of markIds) {
-        store.applyChangeSuggestion({ manuscriptId: prepared.manuscriptId, branchId: prepared.branchId, windowStartBlockId: prepared.windowStartBlockId,
-          markId, clientEffectId: randomUUID(), interaction: 'accept-and-apply', editedText: null, reason: null });
-        applied.push(markId);
+        try {
+          store.applyChangeSuggestion({ manuscriptId: prepared.manuscriptId, branchId: prepared.branchId, windowStartBlockId: prepared.windowStartBlockId,
+            markId, clientEffectId: randomUUID(), interaction: 'accept-and-apply', editedText: null, reason: null });
+          applied.push(markId);
+        } catch (error) {
+          // One place settled with the author waits for the editor; it says nothing about the other changes.
+          if (!(error instanceof StoreError) || error.code !== AGREEMENT_SETTLED) throw error;
+          held.push(markId);
+        }
       }
       return null;
     } catch (error) {
       return error instanceof Error ? error.message : '';
     }
   });
-  if (failure !== null) {
-    const left = markIds.length - applied.length;
-    return settle('failed', `已应用 ${applied.length} 处修改；另有 ${left} 处没有应用（${failure}），它们作为修改建议留在稿件里，由你决定。`, {
-      markIds: applied, changedBlockIds: [...new Set(changed.filter((_, index) => index < applied.length).map(({ target }) => target.blockId))],
-      keptBlockCount: prepared.totalBlocks - applied.length,
+  if (failure !== null || held.length > 0) {
+    const left = markIds.length - applied.length, written = new Set(applied);
+    const changedIds = [...new Set(changed.filter((_, index) => written.has(markIds[index]!)).map(({ target }) => target.blockId))];
+    return settle('failed', failure !== null ? `已应用 ${applied.length} 处修改；另有 ${left} 处没有应用（${failure}），它们作为修改建议留在稿件里，由你决定。`
+      : applied.length === 0 ? `没有写入：有 ${left} 处和作者已经谈定。AI 的改法留在批注栏，等你决定。`
+        : `已应用 ${applied.length} 处修改。另有 ${left} 处和作者已经谈定，没有写入，改法留在批注栏，等你决定。`, {
+      markIds: applied, ...(failure !== null ? {} : { heldMarkIds: held }), changedBlockIds: changedIds, keptBlockCount: prepared.totalBlocks - changedIds.length,
     });
   }
   const changedBlockIds = [...new Set(changed.map(({ target }) => target.blockId))];

@@ -11,7 +11,8 @@ import { decodeRequest, encodeServiceResponse } from '../../src/service/request-
 import { appendTaskPlanPage } from '../../src/renderer/analysis-paging.js';
 import { MAX_FRAME_BYTES, type ReviewFindingProjection, type ReviewWorkspaceProjection, type ServiceResponse } from '../../src/shared/protocol.js';
 import type { LocalCheckOptions } from '../../src/shared/protocol/procedures.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book } from '../support/sample1-baseline.js';
 
 // #1592: exact admitted sample1 with a tester's edit — 1,024 ellipsis variants — checked provider-free by 本地文字检查.
@@ -21,7 +22,7 @@ const NO_FILTERS = { categoryId: null, severity: null, status: null, chapterBloc
 const ID = '00000000-0000-4000-8000-000000000000';
 let roots: ServiceTestRoots;
 let store: EditorialStore;
-beforeEach(async () => { roots = await createServiceTestRoots('ai7-review-paging-'); });
+beforeEach(async () => { roots = await createSeededServiceTestRoots('ai7-review-paging-'); });
 afterEach(async () => { store?.close(); await roots.dispose(); });
 const noModel = (): ReviewRunExecutionOwner => ({ get busy(): boolean { throw new Error('local stage consulted model governor'); },
   admitAndDispatch() { throw new Error('local stage dispatched a model'); }, whenPlaceFree() { throw new Error('local stage requested model permit'); },

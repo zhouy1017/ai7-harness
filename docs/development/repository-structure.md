@@ -30,6 +30,8 @@ Generated `node_modules/`, `.pnpm-store/`, `.cache/`, `.runtime/`, `dist/`, `rel
 
 [model-service-settings.ts](../../src/renderer/model-service-settings.ts) holds 模型服务; the shell supplies its existing helpers and routes through one factory.
 
+[recovery-screens.ts](../../src/renderer/recovery-screens.ts) holds the screens after an interruption (choosing a restore source, reading it first, reading a historical revision, continuing or abandoning a cut-off import) and [record-presentation.ts](../../src/renderer/record-presentation.ts) a Book record's detail card; the shell lends each its helpers through one factory.
+
 [store-records.ts](../../src/service/store-records.ts) holds the authority store's record primitives (its errors, assertion, canonical JSON, SHA-256, patterns and typed row reads). [model-service-connections.ts](../../src/service/model-service-connections.ts) owns `model_service_connections` (connection identity and remembered channel defaults), `model_role_choices` (explicit choices; absent roles follow), and the revision-116 choice mapping used by the upgrade. [store.ts](../../src/service/store.ts) keeps transactions, authoritative state, error boundaries and public delegates; its operation groups live with their feature owners as functions over a typed store host: 书系 in [series.ts](../../src/service/series.ts), 可复用工序 in [captured-procedures.ts](../../src/service/captured-procedures.ts), 按我的评分重写评语 in [evaluation-rewrites.ts](../../src/service/evaluation-rewrites.ts), 学习监督 and 学习素材/学习整理 in [house-review-preference.ts](../../src/service/house-review-preference.ts), 自定义分析维度 in [custom-analysis-dimensions.ts](../../src/service/custom-analysis-dimensions.ts), 后台分析登记 in [background-analysis-enrollments.ts](../../src/service/background-analysis-enrollments.ts) and 审稿意见 in [readers-reports.ts](../../src/service/readers-reports.ts).
 
 Wave 23's remaining store groups use the same host pattern. Private callbacks stay bound to the store; public callbacks are looked up when called so overrides and test spies retain their behavior.
@@ -45,7 +47,7 @@ Wave 23's remaining store groups use the same host pattern. Private callbacks st
 | [factual-verification-operations.ts](../../src/service/factual-verification-operations.ts) | Research evidence, factual rechecks, verification views and correction proposals |
 | [initial-evaluation-operations.ts](../../src/service/initial-evaluation-operations.ts) | Evaluation profiles, initial-evaluation preparation, scope and ledger selection |
 
-[baseline-analysis-store.ts](../../src/service/analysis/baseline-analysis-store.ts) retains analysis composition, preparation, execution binding and revision persistence. Its existing exported names remain compatible.
+[baseline-analysis-store.ts](../../src/service/analysis/baseline-analysis-store.ts) retains analysis composition, preparation, authorization, Run control, caches and the transactions that span them. Its existing exported names remain compatible.
 
 | Module | Responsibility |
 | --- | --- |
@@ -56,6 +58,15 @@ Wave 23's remaining store groups use the same host pattern. Private callbacks st
 | [run-checkpoint-operations.ts](../../src/service/analysis/run-checkpoint-operations.ts) | Unit checkpoints and carried usage, using the existing checkpoint contract |
 | [clarification-operations.ts](../../src/service/analysis/clarification-operations.ts) | Clarification request/answer persistence, expiry and claims, using the existing clarification contract |
 | [curation-runs.ts](../../src/service/analysis/curation-runs.ts) | Learning-curation budget, authorization, binding and settlement |
+| [plan-records.ts](../../src/service/analysis/plan-records.ts) | Frozen plan versions, components, digests and Plan Revisions as stored |
+| [run-result-records.ts](../../src/service/analysis/run-result-records.ts) | Attempt, Execution Binding, turn, adaptation, Result Set Revision and Task Outcome writes |
+| [revision-history.ts](../../src/service/analysis/revision-history.ts) | Result Set Revision readings, history, predecessor facts and the unread-changes walk |
+| [unconfirmed-outcomes.ts](../../src/service/analysis/unconfirmed-outcomes.ts) | Requests whose result cannot be known and the units a new Task would send again |
+| [update-controls.ts](../../src/service/analysis/update-controls.ts) | Update actions, range plans and the update facts of a Task |
+| [material-plan-inputs.ts](../../src/service/analysis/material-plan-inputs.ts) | The material inputs and ceiling a plan prepared now would freeze |
+| [plan-freezing.ts](../../src/service/analysis/plan-freezing.ts) | Writing one plan version with its components and envelope |
+| [plan-revisions.ts](../../src/service/analysis/plan-revisions.ts) | Plan Revisions, reconfirmation and editor plan edits |
+| [execution-plan.ts](../../src/service/analysis/execution-plan.ts) | Opening and checking an authorized frozen plan for dispatch |
 
 [protocol.ts](../../src/shared/protocol.ts) remains the compatible entry point for wire contracts and versions. Feature definitions and their validators live below it; cross-feature references use type imports.
 
@@ -90,6 +101,8 @@ Wave 23's remaining store groups use the same host pattern. Private callbacks st
 | [data-storage-handlers.ts](../../src/main/data-storage-handlers.ts) | Database export/import/replacement/merge, backups, usage and quit |
 | [review-handlers.ts](../../src/main/review-handlers.ts) | Review workspace, execution, findings and reports |
 | [deliverables-handlers.ts](../../src/main/deliverables-handlers.ts) | Deliverables, maintenance, production documents and delivery packages |
+| [agent-dialogue-handlers.ts](../../src/main/agent-dialogue-handlers.ts) | Selection dialogue, Task Intent Drafts, Agent workspace, fast interactions, AI edit locks and scoped AI edits |
+| [editor-search-handlers.ts](../../src/main/editor-search-handlers.ts) | Search, replacement preview and commit, and the background jobs that carry them |
 
 [bounded-schema-sql.ts](../../src/service/manuscript/bounded-schema-sql.ts) holds the manuscript core's final-shape SQL (#1634). [baseline-schema.ts](../../src/service/baseline-schema.ts) is the one creation path and exact check of the whole store: it lists every owner module's final-shape definitions once, builds a new store at revision 117 from them, and checks a store at that revision object by object. [append-only.ts](../../src/service/append-only.ts) writes every ledger's two refusal triggers. There is no migration chain.
 

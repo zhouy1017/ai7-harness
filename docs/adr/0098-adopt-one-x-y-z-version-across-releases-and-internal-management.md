@@ -20,6 +20,8 @@ The software version is the SemVer-shaped `x.y.z` in root `package.json` (`versi
 ### 2 · What raises which component
 
 > **Wave 1 only.** In the 2026-12-15 version decision for [#1767](https://github.com/zhouy1017/ai7-harness/issues/1767), the Owner directed 「就在0.7.10基础上增加版本号」. This integration uses **0.7.11 Alpha** for the redesign. The usual feature-wave increment resumes after this integration. The decision concerns numbering only.
+>
+> **Until the Owner says otherwise, from Wave 3.** On 2026-12-17 the Owner directed the project to stay on `0.8.x` ([#1932](https://github.com/zhouy1017/ai7-harness/issues/1932)). A feature wave raises `z` in that series, so Wave 3 is **0.8.1 Alpha**. This too concerns numbering only.
 
 - **x (major)** — a new product generation the Owner declares, or an incompatible Data Version change that needs migration with backup. Pre-1.0 the product is `0.y.z`.
 - **y (minor)** — one integrated wave. Every wave's final integration PR into `dev` raises `y` by one; features enter the software only through a minor increment.

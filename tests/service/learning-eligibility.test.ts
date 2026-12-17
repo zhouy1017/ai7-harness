@@ -27,7 +27,8 @@ import type {
   ManuscriptWindowProjection,
 } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx, type ComposedManuscriptRequest } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // One explicit model-request capability per test application.
 // Registered first: the stack-ordered final hook runs after existing consumer teardown.
@@ -44,7 +45,7 @@ const EXCERPT: ComposedManuscriptRequest = { source: ADMITTED_BASELINE_DOCX, sta
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-learning-eligibility-');
+  roots = await createSeededServiceTestRoots('ai7-service-learning-eligibility-');
 });
 
 afterEach(async () => {

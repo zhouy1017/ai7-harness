@@ -75,6 +75,8 @@ export interface ScopedAiEditHost {
   current(): ManuscriptWindowProjection;
   /** Reload the window and its marks: after an applied scoped edit (its result), or a lock change (`null`). */
   refresh(result: ScopedAiEditProjection | null): Promise<void>;
+  /** Changes left as suggestions at places settled with the author: the surface asks the editor about them (Issue #1935). */
+  held?(markIds: ReadonlyArray<string>): Promise<void>;
   setStatus(text: string, tone?: Tone): void;
   errorMessage(error: unknown, fallback: string): string;
 }
@@ -323,9 +325,14 @@ export function openScopedAiEditComposer(host: ScopedAiEditHost, options: Scoped
       options.onSettled?.(null);
       return;
     }
-    if (settled.markIds.length > 0) await host.refresh(settled);
-    host.setStatus(`${launchNotice === undefined ? '' : `${launchNotice} `}${settled.label}`, settled.state === 'applied' || settled.state === 'unchanged' ? 'success' : 'error');
+    const { heldMarkIds = [] } = settled;
+    // What was not written stands in the text as a suggestion, so a failed edit is read again as an applied one is.
+    if (settled.markIds.length > 0 || settled.state === 'failed') await host.refresh(settled);
+    const asked = heldMarkIds.length > 0 && host.held !== undefined;
+    host.setStatus(`${launchNotice === undefined ? '' : `${launchNotice} `}${settled.label}`,
+      settled.state === 'applied' || settled.state === 'unchanged' || asked && settled.markIds.length > 0 ? 'success' : asked ? undefined : 'error');
     options.onSettled?.(settled);
+    if (asked) await host.held!(heldMarkIds);
   };
   options.mount.append(form);
   instruction.focus();

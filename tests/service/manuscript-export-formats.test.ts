@@ -16,7 +16,8 @@ import {
   type ManuscriptWindowProjection,
 } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx, sourceSpanText, type ComposedManuscriptRequest } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for ④ 导出 · PDF and the Markdown 备用格式 (Issue #500, plan slice S64b; V2-UX-EXP-001,
 // EXP-005 to EXP-009, EXP-013) over the real `EditorialStore` on a temporary Agent Data Root. The manuscript is composed
@@ -33,7 +34,7 @@ let roots: ServiceTestRoots;
 let outbox: string;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots();
+  roots = await createSeededServiceTestRoots();
   outbox = join(roots.inputRoot, 'exports');
   await mkdir(outbox);
 });

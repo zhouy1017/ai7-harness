@@ -20,7 +20,8 @@ import { TYPOS_AND_USAGE } from '../support/review-categories.js';
 import { sample1SynthesisAnswer } from '../support/review-synthesis-answer.js';
 import { recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 import { sample1Seed } from '../support/sample1-seed.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // #1770 C1c: after an applied 修正 is undone its card is pending again, but the one adopted version stands. Every surface that
 // offers the ordinary Apply says so before the write guard has to. The manuscript is admitted `sample1` (ADR 0043); every answer
@@ -41,7 +42,7 @@ let session: { capture: ReturnType<typeof capturedOrdinaryExecution>; driver: Re
 
 beforeEach(async () => {
   governor = new ModelRequestGovernor();
-  roots = await createServiceTestRoots('ai7-service-revision-undo-');
+  roots = await createSeededServiceTestRoots('ai7-service-revision-undo-');
   const seed = await seeded();
   seed.place(roots.dataRoot);
   book = seed.book;

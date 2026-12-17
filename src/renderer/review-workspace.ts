@@ -18,7 +18,7 @@ import { modelEffortWords } from './model-effort-labels.js';
 import { createSheet, sheetContent } from './components/sheet.js';
 import { readActionDefaults, rememberActionDefaults, readEvidenceAssuranceLevel, rememberEvidenceAssuranceLevel } from './action-defaults.js';
 import {
-  createReviewChoices, effectiveCategories, localCheckCategory, localOnly, reviewSheetRequest, sheetChapters, sheetPreparationReason,
+  createReviewChoices, effectiveCategories, localCheckCategory, localOnly, openingScope, reviewSheetRequest, sheetChapters, sheetPreparationReason,
   type SheetSelection, type SheetState,
 } from './review-sheet-choices.js';
 import { hideToast, showToast } from './components/toast.js';
@@ -28,7 +28,7 @@ import { recordedReviewBasisWords, reviewBasisWords } from './review-basis.js';
 import { reviewExcludedHeading, reviewConsequenceEstimate, reviewReadFailedLine, reviewPartMoreName,
   REVIEW_STATISTICS_TOTALS_WHOLE, REVIEW_PART_MORE, REVIEW_PART_REREAD, REVIEW_PAGE_FAILED, REVIEW_REREAD } from './review-labels.js';
 import { learningReasonAskCard } from './analysis-feedback.js';
-import { COMPARISON_APPLY_HINT, COMPARISON_APPLY_LABEL, COMPARISON_REDO_OPENED } from './model-comparison-labels.js';
+import { COMPARISON_CARD_CONCEALED, COMPARISON_APPLY_HINT, COMPARISON_APPLY_LABEL, COMPARISON_REDO_OPENED } from './model-comparison-labels.js';
 import { createModelComparison } from './model-comparison.js';
 import { createFindingFeedback, feedbackBatchLockedLine, feedbackBatchNothingLocked, originalApplyBlock } from './finding-feedback.js';
 import { appendTaskPlanPage, retainTaskPlanPages } from './analysis-paging.js';
@@ -71,7 +71,9 @@ import {
 } from '../shared/protocol.js';
 import { reportExportLabel } from '../shared/report-wording.js';
 import { applyOnce } from './manuscript-apply.js';
-import { ruleNoteParts } from './rule-note.js';
+import { RULE_NOTE_WORDS, ruleNoteParts } from './rule-note.js';
+import { AGREED_PLACES_WORDS } from './agreed-places.js';
+import { AGREEMENT_SETTLED, RULE_NOTE_SENTENCES } from '../shared/protocol/rule-note.js';
 import { mountHouseWordList } from './house-word-list.js';
 import { houseSavedAt } from './house-word-list-labels.js';
 import { parseBookTerms, validBookTerms } from '../shared/protocol/deterministic.js';
@@ -109,12 +111,13 @@ import {
   REVIEW_BATCH_ALL_OR_NONE,
   REVIEW_BATCH_NOTHING,
   REVIEW_BATCH_REFUSED,
+  REVIEW_BATCH_SETTLED,
   REVIEW_BLOCK_GONE,
   REVIEW_CANNOT_APPLY,
   REVIEW_CANNOT_CONVERT,
   REVIEW_CAPABILITY_REASON,
   REVIEW_CARD_HEADING,
-  deliverableCoverageLines,
+  deliverableCoverageView,
   reviewCategoryPill,
   REVIEW_CHAPTER_FROM,
   REVIEW_CHAPTER_PLACEHOLDER,
@@ -142,7 +145,8 @@ import {
   REVIEW_LEDE,
   REVIEW_NOT_DO,
   REVIEW_NO_FILTERED_FINDINGS,
-  REVIEW_NO_FINDINGS,
+  reviewNoFindingsLine,
+  earlierFindings,
   REVIEW_BATCH_DONE,
   REVIEW_SETTLED_DETAILS,
   REVIEW_UNDO,
@@ -194,6 +198,9 @@ import {
   reviewPlanCategoriesLine,
   reviewQuote,
   reviewReplacementLine,
+  reviewWrittenLine,
+  reviewWrittenSourceLine,
+  reviewWithheldLine,
   reviewReportAppendixLine,
   reviewReportConfigurationLine,
   reviewReportExcludedLine,
@@ -201,6 +208,7 @@ import {
   reviewReportFindingLines,
   reviewReportGeneratedLine,
   reviewReportMustItemLine,
+  reviewReportStateWords,
   reviewReportOmittedLine,
   reviewReportTotalsLine,
   reviewReportVersionLine,
@@ -617,13 +625,14 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
   const findingFeedback = createFindingFeedback({
     api, setStatus: options.setStatus, errorMessage: options.errorMessage, working: () => working,
     workspaceReports: (error) => isCapabilityRefusal(error),
-    adopt: (finding, perform) => {
+    adopt: (finding, perform, replacement) => {
       const shown = projection?.run?.findings.find((entry) => entry.findingId === finding.findingId);
       if (shown === undefined) return Promise.resolve();
       ui.capabilityFindingId = null;
       return act(REVIEW_STATUS_LINES.applying, REVIEW_STATUS_LINES.applyUnknown, async () => {
         if (!await perform()) return false;
-        settleFinding(shown, { status: 'handled', statusLabel: REVIEW_FINDING_STATUS_LABELS.handled, statusDetail: REVIEW_SETTLED_DETAILS.applied, markStatus: 'applied' });
+        settleFinding(shown, { status: 'handled', statusLabel: REVIEW_FINDING_STATUS_LABELS.handled, statusDetail: REVIEW_SETTLED_DETAILS.applied, markStatus: 'applied',
+          ...(replacement === null || replacement === shown.replacement ? {} : { written: { text: replacement, from: 'revision' } }) });
         return true;
       }, capabilityRefusal(shown), shown);
     },
@@ -641,6 +650,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       paintFinding(run, findingId);
       applyPendingFocus();
     },
+    changed: (findingId) => { if (!destroyed && projection?.run) paintFinding(projection.run, findingId); },
     returnToCard: ({ findingId }) => { card?.querySelector<HTMLElement>(`article[data-finding-id="${findingId}"]`)?.focus(); },
     redo: ({ findingId, categoryId, chapterBlockId }) => {
       const opener = card?.querySelector<HTMLElement>(`article[data-finding-id="${findingId}"]`);
@@ -1229,7 +1239,9 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       card.querySelector<HTMLElement>('.review-batch-strip button:not(:disabled)')?.focus();
       return;
     }
-    card.querySelector<HTMLElement>(`article[data-finding-id="${target.findingId}"] [data-review-field="${target.field}"]`)?.focus();
+    const article = card.querySelector<HTMLElement>(`article[data-finding-id="${target.findingId}"]`);
+    if (target.field === 'card') article?.focus({ preventScroll: true });
+    else article?.querySelector<HTMLElement>(target.field === 'agreement' ? '[data-rule-action]' : `[data-review-field="${target.field}"]`)?.focus();
   }
 
   function paintCard(next: ReviewWorkspaceProjection): void {
@@ -1659,8 +1671,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     // A category that cannot go ahead says so here too: it is what the one approval would be refused for.
     for (const category of run.categories) {
       if (category.detail !== null) section.append(el('p', 'attention-note', `${category.label}：${serviceWords(category.detail)}`));
-      section.append(...deliverableCoverageList(category));
     }
+    section.append(...deliverableCoverage(run));
     const actions = el('div', 'button-row review-plan-actions');
     const open = actionButton('view-plan', 'primary', () => options.openPlan(run.reviewRunId), TASK_PLAN_OPEN_START);
     open.dataset['taskPlanOpen'] = 'review-run';
@@ -1809,13 +1821,30 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     }
   }
 
-  /** 跨交付物一致性 names each deliverable, how much of it was compared, and every place that was not (Issue #1938). */
-  function deliverableCoverageList(category: ReviewRunCategoryProjection): HTMLElement[] {
-    if (category.deliverableCoverage === undefined) return [];
-    const list = el('ul', 'review-deliverable-coverage');
-    list.dataset['deliverablesComplete'] = String(category.deliverableCoverage.complete);
-    list.append(...deliverableCoverageLines(category.deliverableCoverage).map((line) => el('li', line.open ? 'review-deliverable-open' : undefined, line.text)));
-    return [list];
+  /** The folds of a Run's comparison the editor opened, kept while the page is painted again. */
+  const openedCoverage = new Set<string>();
+  /**
+   * 跨交付物一致性 names what the editor can do, then what is missing, then each deliverable (Issue #1938, #1958). It stands under
+   * the progress list, which is redrawn as a Run moves and holds nothing to open.
+   */
+  function deliverableCoverage(run: ReviewRunProjection): HTMLElement[] {
+    return run.categories.flatMap((category) => {
+      if (category.deliverableCoverage === undefined) return [];
+      const view = deliverableCoverageView(category.deliverableCoverage), box = el('div', 'review-deliverable-coverage');
+      box.dataset['deliverablesComplete'] = String(category.deliverableCoverage.complete);
+      if (view.lead !== null) box.append(el('p', 'attention-note', view.lead));
+      const list = el('ul');
+      list.append(...view.lines.map((line) => el('li', line.open ? 'review-deliverable-open' : undefined, line.text)));
+      box.append(list, ...view.folds.map((fold, index) => {
+        const details = el('details'), lines = el('ul'), key = `${run.reviewRunId}:${index}`;
+        lines.append(...fold.lines.map((line) => el('li', undefined, line)));
+        details.append(el('summary', undefined, fold.summary), lines);
+        details.open = openedCoverage.has(key);
+        details.addEventListener('toggle', () => { if (details.open) openedCoverage.add(key); else openedCoverage.delete(key); });
+        return details;
+      }));
+      return [box];
+    });
   }
 
   function progressList(run: ReviewRunProjection): HTMLElement {
@@ -1831,7 +1860,6 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         el('span', 'review-progress-label', category.label),
         pillElement(serviceWords(category.stateLabel), reviewCategoryPill(category)),
         el('span', 'review-progress-detail', reviewCategoryProgressLine(category, now)),
-        ...deliverableCoverageList(category),
       );
       list.append(item);
     }
@@ -1840,7 +1868,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
 
   function renderProgress(run: ReviewRunProjection): HTMLElement {
     const section = el('section', 'review-progress-section');
-    section.append(el('h5', undefined, REVIEW_PROGRESS_HEADING), progressList(run));
+    section.append(el('h5', undefined, REVIEW_PROGRESS_HEADING), progressList(run), ...deliverableCoverage(run));
     return section;
   }
 
@@ -1948,11 +1976,16 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     }
     const filtered = Object.values(query.filters).some((value) => value !== null);
     if (filtered || run.findings.length === 0) {
-      const empty = run.findings.length === 0 ? (filtered ? REVIEW_NO_FILTERED_FINDINGS : REVIEW_NO_FINDINGS) : null;
+      const empty = run.findings.length === 0 ? (filtered ? REVIEW_NO_FILTERED_FINDINGS : reviewNoFindingsLine(run)) : null;
       const filter = filtered ? reviewFilteredLine(run.findingsTotal) : null;
       const status = [filter, empty].filter((line): line is string => line !== null).map((line) => line.replace(/。$/u, '')).join('；');
       // Unfiltered, an empty Run says only that it has no findings: 「已显示 0 / 0 条」 would say nothing more.
       filters.append(el('span', `${filtered ? 'review-filtered' : ''}${empty === null ? '' : ' review-no-findings'}`.trim(), `${filtered ? `${reviewShownLine(run.findings.length, run.findingsTotal)} ` : ''}${status}。`));
+    }
+    for (const entry of earlierFindings(run)) {
+      const earlier = el('p', 'attention-note review-earlier-findings', entry.line);
+      earlier.append(' ', actionButton('open-earlier', 'quiet', () => openRun(entry.reviewRunId), entry.open));
+      section.append(earlier);
     }
     for (const category of run.categories) {
       const findings = run.findings.filter((finding) => finding.categoryId === category.categoryId);
@@ -2045,7 +2078,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       const detail = serviceWords(finding.statusDetail);
       return [el('p', 'review-finding-note', houseAnnotationWords(finding.note)), ...[findingReferencedRules(finding)].filter((node): node is HTMLDetailsElement => node !== null),
         ...(finding.clauseRefs.length === 0 ? [el('p', 'review-finding-basis', reviewBasisWords(category.basis))] : finding.clauseRefs.map((clause) => el('p', 'review-finding-basis', reviewClauseLine(clause)))),
-        ...(finding.stateLine !== null && finding.stateLine !== '未外部复核' ? [el('p', 'review-finding-state', finding.stateLine)] : []),
+        ...(finding.stateLine !== null && finding.stateLine !== '未外部复核' ? [el('p', 'review-finding-state', houseAnnotationWords(finding.stateLine))] : []),
         ...(finding.anchorState === 'anchor-changed' ? [el('p', 'review-finding-state', REVIEW_ANCHOR_CHANGED)] : []),
         ...(finding.status !== 'pending' && detail !== serviceWords(finding.statusLabel) ? [el('p', 'review-finding-status-detail', detail)] : []),
         ...(finding.ignoreReason === null ? [] : [el('p', 'review-finding-ignore-reason', reviewIgnoreReasonLine(finding.ignoreReason))]),
@@ -2087,8 +2120,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       if (category.categoryId === 'local-text-check') batch.textContent = '批量采纳机械修正';
       batch.setAttribute('aria-expanded', ui.batch?.categoryId === category.categoryId ? 'true' : 'false');
       holdForWork(batch);
-      if (category.categoryId === 'local-text-check' && run.localCheck?.strengths?.length) {
-        heading.append(el('span', 'field-note', run.localCheck.strengths.map(row => row.label + ' ' + row.count + ' 条').join(' · ')));
+      if (category.categoryId === 'local-text-check' && (run.localCheck?.listedStrengths ?? run.localCheck?.strengths)?.length) {
+        heading.append(el('span', 'field-note', (run.localCheck!.listedStrengths ?? run.localCheck!.strengths)!.map(row => row.label + ' ' + row.count + ' 条').join(' · ')));
       }
       heading.append(batch);
     }
@@ -2151,11 +2184,27 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     article.classList.add('is-split');
     const main = el('div', 'review-finding-main');
     main.append(heading, ...findingQuotation(finding));
-    if (finding.replacement !== null) main.append(el('p', 'review-finding-replacement', reviewReplacementLine(finding.replacement)));
-    main.append(el('p', 'review-finding-note', houseAnnotationWords(finding.quotation === undefined ? finding.note : withoutAnchorMarkers(finding.note))));
+    const concealed = modelComparison.conceals(finding.findingId);
+    if (concealed) main.append(el('p', 'review-finding-state', COMPARISON_CARD_CONCEALED));
+    else if (finding.written !== undefined) {
+      // The words that stand come first; what AI7 had proposed is the history beside them (#1958 B1).
+      main.append(el('p', 'review-finding-replacement', reviewWrittenLine(finding.written, finding.markStatus === 'applied')),
+        el('p', 'review-finding-state', reviewWrittenSourceLine(finding.written, finding.replacement)));
+    } else if (finding.replacement !== null) main.append(el('p', 'review-finding-replacement', reviewReplacementLine(finding.replacement)));
+    if (!concealed) main.append(el('p', 'review-finding-note', houseAnnotationWords(finding.quotation === undefined ? finding.note : withoutAnchorMarkers(finding.note))));
     // The words and the rules are two questions: each says its own reason, and neither stands for the other.
-    if (finding.constraintReason !== undefined) main.append(el('p', 'review-finding-state', finding.ruleNote === undefined ? reviewConstraintLine(serviceWords(finding.constraintReason)) : finding.constraintReason));
-    if (finding.ruleNote !== undefined) main.append(...ruleNoteParts(finding.ruleNote, { api, errorMessage: options.errorMessage, reopened: () => refresh(true) }));
+    // A settled place asks while the finding is open. Once it is closed the card only says why it was left.
+    const answered = finding.status !== 'pending' && finding.ruleNote?.agreement != null;
+    if (finding.constraintReason !== undefined) main.append(el('p', 'review-finding-state', answered ? RULE_NOTE_SENTENCES.settled
+      : finding.ruleNote === undefined ? reviewConstraintLine(serviceWords(finding.constraintReason)) : finding.constraintReason));
+    if (!concealed && finding.withheldReplacement !== undefined) main.append(el('p', 'review-finding-replacement', reviewWithheldLine(finding.withheldReplacement)));
+    if (finding.ruleNote !== undefined) main.append(...ruleNoteParts(answered ? { ...finding.ruleNote, agreement: null } : finding.ruleNote, { api, errorMessage: options.errorMessage,
+      keep: () => keepSettled(run, finding),
+      reopened: () => {
+        options.setStatus(RULE_NOTE_WORDS.reopened, 'success');
+        pendingFocus = { findingId: finding.findingId, field: 'card' };
+        refresh(true);
+      } }));
     const referencedRules = findingReferencedRules(finding);
     if (referencedRules !== null) main.append(referencedRules);
     if (finding.clauseRefs.length === 0) main.append(el('p', 'review-finding-basis', reviewBasisWords(category.basis)));
@@ -2164,7 +2213,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const stateLine = hasVerification && finding.stateLine === '未外部复核' ? null : finding.stateLine;
     const lines = [stateLine, finding.anchorState === 'anchor-changed' ? REVIEW_ANCHOR_CHANGED : null]
       .filter((line, index, all): line is string => line !== null && all.indexOf(line) === index);
-    for (const line of lines) main.append(el('p', 'review-finding-state', line));
+    for (const line of lines) main.append(el('p', 'review-finding-state', houseAnnotationWords(line)));
     const retained = research.get(finding.findingId);
     const attached = category.categoryId === 'factual-review' ? evidence.get(finding.findingId) ?? [] : [];
     const sources = attached.length > 0 || category.categoryId !== 'factual-review' || retained === undefined ? null : findingResearchLines(retained, finding, localInstantLabel);
@@ -2179,6 +2228,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     if (finding.status !== 'pending' && settledDetail !== serviceWords(finding.statusLabel)) main.append(el('p', 'review-finding-status-detail', settledDetail));
     if (finding.ignoreReason !== null) main.append(el('p', 'review-finding-ignore-reason', reviewIgnoreReasonLine(finding.ignoreReason)));
     if (finding.historicalMarker !== null) main.append(el('p', 'review-historical-marker-label review-finding-marker', serviceWords(finding.historicalMarker)));
+    const trial = modelComparison.notice(run.reviewRunId, finding);
+    if (trial !== null) main.append(trial);
     const actions = renderFindingActions(run, finding);
     const controls = Array.from(actions.children).filter((child): child is HTMLElement => child instanceof HTMLElement);
     const primary = finding.output === 'annotation' ? controls.find((control) => control.dataset['reviewAction'] === 'ignore-now') : controls[1];
@@ -2244,7 +2295,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       } else if (standing) {
         add(actionButton('mark-handled', 'secondary', () => void markHandled(run, finding)));
         add(finding.anchorState === 'exact'
-          ? actionButton('convert-to-suggestion', 'secondary', () => void openConvert(run, finding))
+          ? actionButton('convert-to-suggestion', 'secondary', () => void openConvert(run, finding, finding.withheldReplacement === undefined ? undefined : { text: finding.withheldReplacement }))
           : unavailableAction('convert-to-suggestion', REVIEW_CANNOT_CONVERT));
       }
       // 忽略并说明 is 批注's (editor-surfaces §4); a finding with nothing left on the manuscript to decide
@@ -2576,7 +2627,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       const block = el('div', 'review-report-summary');
       block.dataset['reviewCategory'] = entry.categoryId;
       block.append(
-        el('p', 'review-report-summary-title', `${entry.label} · ${entry.stateLine}`),
+        el('p', 'review-report-summary-title', `${entry.label} · ${reviewReportStateWords(entry.stateLine)}`),
         el('p', undefined, `${reviewCountsLine(entry.counts)} · ${recordedReviewBasisWords(entry, categories)} · ${reviewReportExcludedLine(entry.excludedCount)}`),
       );
       summaries.append(block);
@@ -2660,6 +2711,9 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     if (destroyed || working) return;
     working = true;
     const startCard = card;
+    // Holding the pressed control takes the focus off it. The card it stood on gets it back, to hand it on as any decided card does.
+    const articleOf = (): HTMLElement | null => localFinding === undefined ? null : card?.querySelector<HTMLElement>(`article[data-finding-id="${localFinding.findingId}"]`) ?? null;
+    const heldFocus = articleOf()?.contains(document.activeElement) === true;
     holdForWork(...card?.querySelectorAll<HTMLButtonElement>('button[data-review-action], [data-review-filter] button, [data-fact-filter] button') ?? []);
     options.setStatus(busy, 'busy');
     let settled = false;
@@ -2673,6 +2727,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       else {
         // A full repaint while the action was in flight drew every control held; draw the card again from what is now known.
         if (card !== startCard && projection !== null) renderCard(projection);
+        if (heldFocus && (document.activeElement === null || document.activeElement === document.body)) articleOf()?.focus({ preventScroll: true });
         if (projection?.run) paintFinding(projection.run, localFinding.findingId);
       }
       for (const control of host.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('[data-work-held]')) {
@@ -2742,6 +2797,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const current = run.findings.find((entry) => entry.findingId === finding.findingId);
     if (!current) return;
     const before = current.status;
+    delete current.written;
     Object.assign(current, patch);
     if (before !== current.status) {
       run.findingCounts[before] -= 1;
@@ -2842,7 +2898,11 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       );
       const settled = applied.acknowledged || applied.outcome?.state === 'committed';
       if (settled) ui.trial = null;
-      if (settled) settleFinding(finding, { status: 'handled', statusLabel: REVIEW_FINDING_STATUS_LABELS.handled, statusDetail: REVIEW_SETTLED_DETAILS.applied, markStatus: 'applied' });
+      const model = applied.acknowledged ? applied.result.card?.suggestion?.decision?.fromTrial : undefined;
+      if (settled) settleFinding(finding, { status: 'handled', statusLabel: REVIEW_FINDING_STATUS_LABELS.handled, statusDetail: REVIEW_SETTLED_DETAILS.applied, markStatus: 'applied',
+        ...(editedText === null ? {} : { written: { text: editedText, ...(model === undefined ? { from: 'editor' as const } : { from: 'trial' as const, model }) } }) });
+      // Without the answer's own card the record alone says where the words came from.
+      if (settled && !applied.acknowledged && editedText !== null) refresh(true);
       if (applied.acknowledged) {
         options.setStatus(REVIEW_STATUS_LINES.applied, 'success');
         undoToast(REVIEW_STATUS_LINES.applied, () => void act(REVIEW_STATUS_LINES.undoingApply, REVIEW_STATUS_LINES.undoApplyFailed, async () => {
@@ -2858,6 +2918,10 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         throw applied.failure;
       } else if (applied.outcome?.state === 'committed') {
         options.setStatus(REVIEW_STATUS_LINES.appliedRecovered, 'success');
+      } else if (applied.outcome?.state === 'not-committed' && options.errorCode(applied.failure) === AGREEMENT_SETTLED) {
+        // Settled since this card was read: the card read again carries the question, and the editor lands on it.
+        options.setStatus(AGREED_PLACES_WORDS.notWritten, 'error');
+        pendingFocus = { findingId: finding.findingId, field: 'agreement' };
       } else if (applied.outcome?.state === 'not-committed') {
         options.setStatus(options.errorMessage(applied.failure, REVIEW_STATUS_LINES.notApplied), 'error');
       } else {
@@ -2865,6 +2929,28 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       }
       return settled;
     }, capabilityRefusal(finding), finding);
+  }
+
+  /** `保持原定` (Issue #1935): the finding is closed with no reason given, so nothing asks about it again and nothing is learnt from it. */
+  async function keepSettled(run: ReviewRunProjection, finding: ReviewFindingProjection): Promise<void> {
+    if (working) throw new Error(REVIEW_STATUS_LINES.keepBusy);
+    let kept = false;
+    await act(REVIEW_STATUS_LINES.keeping, RULE_NOTE_WORDS.keepFailed, async () => {
+      if (finding.output === 'change-suggestion' && finding.markId !== null) {
+        const answer = await api.recordChangeSuggestionDecision({ ...binding(run, finding), markId: finding.markId, clientDecisionId: crypto.randomUUID(), disposition: 'rejected', editedText: null, reason: null });
+        if (answer.card === null) return false;
+        settleFinding(finding, { status: 'handled', statusLabel: REVIEW_FINDING_STATUS_LABELS.handled, statusDetail: REVIEW_SETTLED_DETAILS.rejected, markStatus: answer.card.status });
+      } else {
+        const updated = await api.recordReviewFindingDisposition({ reviewRunId: run.reviewRunId, findingId: finding.findingId, disposition: 'ignored', reason: REVIEW_IGNORE_DEFAULT_REASON });
+        const settled = updated.run?.findings.find((entry) => entry.findingId === finding.findingId);
+        if (settled === undefined) return false;
+        settleFinding(finding, settled);
+      }
+      kept = true;
+      options.setStatus(RULE_NOTE_WORDS.kept, 'success');
+      return true;
+    }, capabilityRefusal(finding), finding);
+    if (!kept) throw new Error(RULE_NOTE_WORDS.keepFailed);
   }
 
   async function markHandled(run: ReviewRunProjection, finding: ReviewFindingProjection): Promise<void> {
@@ -2882,7 +2968,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     }, capabilityRefusal(finding), finding);
   }
 
-  async function openConvert(run: ReviewRunProjection, finding: ReviewFindingProjection, words?: { readonly text: string; readonly note: string }): Promise<void> {
+  async function openConvert(run: ReviewRunProjection, finding: ReviewFindingProjection, words?: { readonly text: string; readonly note?: string }): Promise<void> {
     const markId = finding.markId;
     if (markId === null) return;
     ui.capabilityFindingId = null;
@@ -3099,7 +3185,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       } else {
         strip.problem = applied.outcome === null
           ? REVIEW_STATUS_LINES.applyUnknown
-          : `${options.errorMessage(applied.failure, REVIEW_STATUS_LINES.notApplied)}${REVIEW_BATCH_REFUSED}`;
+          : !applied.acknowledged && options.errorCode(applied.failure) === AGREEMENT_SETTLED ? REVIEW_BATCH_SETTLED
+            : `${options.errorMessage(applied.failure, REVIEW_STATUS_LINES.notApplied)}${REVIEW_BATCH_REFUSED}`;
       }
       options.setStatus(strip.problem, 'error');
       pendingFocus = { findingId: null, field: 'batch' };
@@ -3193,7 +3280,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       categories: new Set(prefill?.categories ?? defaults.reviewCategories.filter((id) => projection!.categories.some((entry) => entry.categoryId === id && entry.available))),
       materialIds: new Set(),
       selection: prefill?.selection ?? null,
-      scope: prefill?.scope ?? (projection.scopeOptions[defaults.reviewScope].available && defaults.reviewScope !== 'selection' ? defaults.reviewScope : 'whole'),
+      scope: prefill?.scope ?? openingScope(defaults.reviewScope, projection.scopeOptions),
       from: prefill?.from ?? defaults.reviewFrom ?? projection.scopeOptions.chapters.chapters[0]?.blockId ?? null,
       to: prefill?.to ?? defaults.reviewTo ?? projection.scopeOptions.chapters.chapters.at(-1)?.blockId ?? null,
       problem: null,
@@ -3585,6 +3672,9 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const problem = el('p', 'review-problem review-sheet-problem');
     problem.id = uid('sheet-problem');
     problem.setAttribute('role', 'alert');
+    problem.tabIndex = -1;
+    // An alert takes no name from its words; with one, it is read out when the focus rests on it.
+    problem.setAttribute('aria-labelledby', problem.id);
     const progress = el('p', 'review-preparation-progress');
     progress.setAttribute('aria-live', 'polite');
     const start = actionButton('start', 'primary', () => void startOrEstimateRun(state, 'start'));
@@ -3620,11 +3710,12 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     syncLaunchModelSettings(primaryActions);
     const estimatePanel = primaryActions.querySelector<HTMLDetailsElement>('.task-launch-estimate')!;
     estimatePanel.addEventListener('toggle', () => { if (estimatePanel.open) void startOrEstimateRun(state); });
-    actions.append(procedureField, primaryActions, el('small', 'review-management-note', technicalWords('规范文件与工序在知识库里管理；这里只选用', '规范文件在知识库里管理；这里只选用')));
+    // Directly under the bar and outside the part that scrolls, so a refusal is in view at any window height (Issue #1958).
+    actions.append(procedureField, primaryActions, problem, el('small', 'review-management-note', technicalWords('规范文件与工序在知识库里管理；这里只选用', '规范文件在知识库里管理；这里只选用')));
     const bar = el('div', 'review-sheet-bar'); bar.append(title, close);
     state.brief ??= createBookBrief({ bookId: options.bookId, mode: 'launch', api, setStatus: options.setStatus, errorMessage: options.errorMessage,
       changed: () => { estimateGeneration += 1; delete state.clientCommandId; delete state.estimate; state.problem = null; if (sheetState === state) sheetUpdate(); } });
-    form.append(choices.element, localOptions, scopes, state.brief.element, networkNotice, networkSettings, problem, progress, actions);
+    form.append(choices.element, localOptions, scopes, state.brief.element, networkNotice, networkSettings, progress, actions);
     form.addEventListener('submit', (event) => event.preventDefault());
     // Input precedes a checkbox's change handler: invalidate the estimate without repainting its not-yet-stored tick.
     for (const event of ['input', 'change']) form.addEventListener(event, (changed) => {
@@ -3683,7 +3774,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       progress.textContent = state.launchPending ? '正在启动审阅…' : state.choicePending ? '正在更新可用的审阅范围…' : '';
       prepare.disabled = preparing || loading || networkBlocked || blocked !== null || effective.length === 0 || state.scope === null;
       for (const control of [prepare, start]) {
-        if (blocked !== null) control.setAttribute('aria-describedby', problem.id);
+        if (!problem.hidden) control.setAttribute('aria-describedby', problem.id);
         else control.removeAttribute('aria-describedby');
       }
       if (local && (invalidTerms || (state.localOptions.punctuation === 'off' && state.localOptions.numerals === 'off' && (state.localOptions.tables?.tableIds?.length === 0 || !state.localOptions.tables?.characters && !state.localOptions.tables?.variantWords) && state.localOptions.tables?.bookTerms.length === 0 && state.localOptions.tables?.houseWordList === null) || (state.localOptions.numerals !== 'off' && !state.localOptions.numeralsConfirmed))) prepare.disabled = true;
@@ -3735,33 +3826,40 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
 
   async function startOrEstimateRun(state: SheetState, mode: 'preview' | 'start' = 'preview'): Promise<void> {
     if (destroyed || state.launchPending || state.choicePending || projection === null) return;
+    const pressedFrom = document.activeElement;
+    // Every refusal is drawn on the one line under the bar (Issue #1958). A refused 开始审阅 rests the focus there, since the button
+    // went off while the start was on its way; an editor who has moved on since, or who asked only for the plan, stays put.
+    const refused = (): void => {
+      sheetUpdate();
+      const at = document.activeElement;
+      if (mode === 'start' && (at === null || at === document.body || at === pressedFrom)) sheet.querySelector<HTMLElement>('.review-sheet-problem')?.focus();
+    };
     // The version on show is the version pinned, and never while a choice is still loading (S31 review P2-1; REUSE-054).
     const resolved = state.procedure?.resolved ?? null;
     const shown = resolved === null ? null : sheet.querySelector<HTMLSelectElement>('[data-review-field="procedure-version"]')?.value ?? null;
     const choice = procedurePreparationPin(resolved, shown, state.requests.loading);
     if (choice.refusal !== null) {
       state.problem = choice.refusal;
-      sheetUpdate();
+      refused();
       return;
     }
     const blocked = sheetPreparationReason(projection, state);
     if (blocked !== null) {
       state.problem = blocked;
-      sheetUpdate();
+      refused();
       return;
     }
     const request = reviewSheetRequest(projection, state, choice.pin);
     state.problem = 'problem' in request ? request.problem : null;
     if ('problem' in request) {
-      // The problem line is an alert, so it is heard where the editor stands; focus stays on 先看计划.
-      sheetUpdate();
+      refused();
       return;
     }
     // An edit of the brief left open is neither the Book's nor this review's: the editor says which before anything is sent.
     const unsaved = state.brief?.blocker() ?? null;
     if (unsaved !== null) {
       state.problem = unsaved;
-      sheetUpdate();
+      refused();
       return;
     }
     const { categoryIds, scope } = request;
@@ -3769,7 +3867,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const unread = categoryIds.every((categoryId) => categoryId === 'local-text-check') ? null : state.chooser?.problem() ?? null;
     if (unread !== null) {
       state.problem = unread;
-      sheetUpdate();
+      refused();
       return;
     }
     const skills = state.skills?.read();
@@ -3843,7 +3941,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       // What the sheet showed is no longer who would receive it: only another 先看计划 says so now.
       if (options.errorCode(error) === 'REVIEW_PREVIEW_CHANGED') { delete state.estimate; }
       announceReasonOnce(state, options.errorMessage(error, REVIEW_STATUS_LINES.launchFailed), options.setStatus);
-      sheetUpdate();
+      refused();
     }
   }
 

@@ -14,7 +14,8 @@ import type { BackgroundLearningMemoryVersion } from '../../src/shared/protocol/
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import { ADMITTED_BASELINE_DOCX, composeRevisedDocx } from '../support/composed-fixture.js';
 import { importSample1Book } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // 自动学习 S1 (#1768, ADR 0109 §1–§3) over the real store: every existing producer reaches the intake in its own transaction, and
 // only the renewed grant lets a batch be taken. The models are synthetic bindings, and nothing here can send.
@@ -24,7 +25,7 @@ let book: Awaited<ReturnType<typeof importSample1Book>>;
 const budget = { maxPasses: 2, totalTokens: 40_000, perPassTokens: 20_000 };
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-background-learning-');
+  roots = await createSeededServiceTestRoots('ai7-background-learning-');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   book = await importSample1Book(store, roots.codeRoot, '自动学习样书');
   const connection = store.saveModelServiceConnection('Synthetic learning transport', null, 'needs-attention', 'opencode-go');
@@ -244,8 +245,11 @@ it('shows a House rule its sources across two Books, opens each one’s own entr
   expect(provenance[0]).toMatchObject({ observations: 3, counted: 2, independent: { supporting: 2, opposing: 0, books: 2 } });
   const counted = provenance[0]!.sources.filter((source) => source.standing === 'counted');
   expect(new Set(counted.map(({ book: owner }) => owner?.title))).toEqual(new Set(['自动学习样书', '自动学习第二本']));
-  expect(provenance[0]!.sources.filter(({ standing }) => standing === 'unavailable')).toEqual([{ origin: 'decision', weight: 'supporting', standing: 'unavailable', reason: 'book-only' }]);
+  expect(provenance[0]!.sources.filter(({ standing }) => standing === 'unavailable')).toEqual([{ origin: 'decision', weight: 'supporting', standing: 'unavailable', reason: 'book-only',
+    // The house view says which Book and when, so the editor can find it (#1958).
+    recordedAt: expect.any(String), book: { bookId: book.bookId, title: '自动学习第二本' } }]);
   // For one Book, the other Book stays unnamed and its material unreachable.
+  expect(JSON.stringify(inspectMemory(host, { bookId: first.bookId }).provenance)).not.toContain('自动学习第二本');
   expect(inspectMemory(host, { bookId: first.bookId }).provenance[0]!.sources.filter((source) => source.standing === 'counted' && source.book === null && source.entrance === null)).toHaveLength(1);
   expect(JSON.stringify(provenance)).not.toMatch(/合成建议|改正标点|统一格式|[a-f0-9]{64}/u);
 
@@ -268,5 +272,5 @@ it('shows a House rule its sources across two Books, opens each one’s own entr
   const manual = memoryHistory(host, { itemId: direct.itemId }).provenance[0]!.sources[0]!;
   expect(manual).toMatchObject({ origin: 'manual', standing: 'counted', decision: null, entrance: { kind: 'signal' } });
   store.changeEditorialLearning({ kind: 'material', signalId: (manual as { entrance: { signalId: string } }).entrance.signalId });
-  expect(memoryHistory(host, { itemId: direct.itemId }).provenance[0]!.sources).toEqual([{ origin: 'manual', weight: 'supporting', standing: 'unavailable', reason: 'excluded' }]);
+  expect(memoryHistory(host, { itemId: direct.itemId }).provenance[0]!.sources).toEqual([{ origin: 'manual', weight: 'supporting', standing: 'unavailable', reason: 'excluded', recordedAt: expect.any(String), book: { bookId: first.bookId, title: '自动学习样书' } }]);
 });

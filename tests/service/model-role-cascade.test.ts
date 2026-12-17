@@ -8,7 +8,8 @@ import { testModelServiceConnection } from '../../src/service/fast-role/fast-rol
 import { resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
 import { EditorialStore } from '../../src/service/store.js';
 import { MODEL_ROUTE_NOT_SERVED_REASON, modelRoleIdOf } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { seedModelEfforts } from '../support/model-effort-catalogue.js';
 
 // Issue #1620: the four roles of ADR 0107 §1 resolve on the real store from the two stored column groups — Pro required, Flash
@@ -18,7 +19,7 @@ let roots: ServiceTestRoots;
 let store: EditorialStore;
 let requestGovernor: ModelRequestGovernor;
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-model-roles-');
+  roots = await createSeededServiceTestRoots('ai7-model-roles-');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   requestGovernor = new ModelRequestGovernor();
 });

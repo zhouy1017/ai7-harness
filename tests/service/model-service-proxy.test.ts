@@ -1,7 +1,7 @@
 import { ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
-import { createServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { loadModelFixture } from '../../src/service/provider/model-fixture.js';
 import { resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
 import { BaselineAnalysisExecutionOwner } from '../../src/service/analysis/execution.js';
@@ -17,7 +17,7 @@ afterEach(async () => { requestGovernor.close(); await requestGovernor.whenIdle(
 
 describe('model-service proxy environment setting', () => {
   it('keeps a proxy-failed unit unsettled, displays the reason, and resumes the same Run', async () => {
-    const roots = await createServiceTestRoots();
+    const roots = await createSeededServiceTestRoots();
     let store: EditorialStore | undefined;
     let execution: BaselineAnalysisExecutionOwner | undefined;
     try {
@@ -58,7 +58,7 @@ describe('model-service proxy environment setting', () => {
     } finally { await execution?.dispose(); store?.close(); await roots.dispose(); }
   });
   it('persists through the existing store owner without altering the connection or SQLite schema', async () => {
-    const roots = await createServiceTestRoots();
+    const roots = await createSeededServiceTestRoots();
     let store: EditorialStore | undefined;
     try {
       store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);

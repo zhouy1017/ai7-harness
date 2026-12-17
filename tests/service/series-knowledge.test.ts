@@ -13,7 +13,8 @@ import {
   type SeriesKnowledgeSpanInput,
 } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx, type ComposedManuscriptRequest } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for 书系知识 (Issue #63, plan slice S28b; V2-UX-SER-013 to SER-019; ADR 0036) over the real
 // store: candidates from the editor's own words and from the exact span of a member Book's manuscript, conflicts found by
@@ -33,7 +34,7 @@ let store: EditorialStore;
 let storeOpen = false;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-series-knowledge-');
+  roots = await createSeededServiceTestRoots('ai7-service-series-knowledge-');
   await openStore();
 });
 

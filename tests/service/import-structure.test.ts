@@ -5,7 +5,8 @@ import { parseDocx, type ParsedDocxBlock } from '../../src/service/docx.js';
 import { EditorialStore } from '../../src/service/store.js';
 import { DEFAULT_MANUSCRIPT_EXPORT_OPTIONS, MAX_BLOCK_GRAPHEMES, type ImportStructureChoice } from '../../src/shared/protocol.js';
 import { composeManuscriptDocx, type ComposedManuscriptRequest } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for candidate structure and long paragraphs on import (Issue #1205, W22-S4c; ADR 0096 §2) over
 // the real store. Every manuscript is composed from the admitted Public SampleBook 儒林外史 (ADR 0043/0091): its first thirty
@@ -18,7 +19,7 @@ const JOINED = { block: 3, blocks: 12 } as const;
 let roots: ServiceTestRoots;
 let store: EditorialStore;
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-import-structure-');
+  roots = await createSeededServiceTestRoots('ai7-import-structure-');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
 });
 afterEach(async () => {

@@ -8,7 +8,8 @@ import { HISTORY_BATCH } from '../../src/service/manuscript/bounded-kernel.js';
 import { EditorialStore } from '../../src/service/store.js';
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import { writeSyntheticDocx } from '../support/synthetic-docx.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 let roots: ServiceTestRoots;
 let store: EditorialStore;
@@ -20,7 +21,7 @@ const redo = () => store.redoManuscript(manuscriptId, branchId, window().working
 const card = (id: string) => store.getEditorialMarkCard(manuscriptId, branchId, id);
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots();
+  roots = await createSeededServiceTestRoots();
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
 });
 
@@ -123,11 +124,12 @@ it('keeps moved and stationary annotations and both generations of cards across 
   check(true);
   expect(undo()).toMatchObject({ blocked: false, canRedo: true, canUndo: false });
   check(false);
-  for (const id of [...earlier.markIds, ...latest.markIds]) expect(card(id)).toMatchObject({ status: 'open', anchorState: 'exact', pinnedText: '旧' });
+  // Both undone replacements take their own cards back with them. The records of each stay.
+  for (const id of [...earlier.markIds, ...latest.markIds]) expect(() => card(id)).toThrow(expect.objectContaining({ code: 'MARK_NOT_FOUND' }));
   expect(redo()).toMatchObject({ blocked: false, canRedo: false });
   check(true);
   for (const id of latest.markIds) expect(card(id)).toMatchObject({ status: 'applied', anchorState: 'exact', pinnedText: '新文' });
-  for (const id of earlier.markIds) expect(card(id).status).toBe('open');
+  for (const id of earlier.markIds) expect(() => card(id)).toThrow(expect.objectContaining({ code: 'MARK_NOT_FOUND' }));
 });
 
 it('changes anchor state without moving the range and keeps the saved revision intact when undoing', async () => {
@@ -200,6 +202,65 @@ it('keeps one fallback point per undone step and one structure check per connect
   expect(count(redo)).toEqual({ points: 1, checks: 0 });
 });
 
+const suggestions = () => window().marks.filter(mark => mark.kind === 'change-suggestion').map(mark => mark.markId).sort();
+
+it('takes back the cards a replacement made when its step is undone, and leaves the editor\'s own suggestion for the same words', async () => {
+  await importBook();
+  const start = window();
+  const own = store.createEditorialMark({ manuscriptId, branchId, clientMarkId: randomUUID(), blockId: start.blocks[0]!.blockId,
+    windowStartBlockId: start.blocks[0]!.blockId, baseBlockDigest: start.blocks[0]!.digest, baseRevisionId: start.revisionId,
+    expectedJournalSequence: start.journalSequence, fromGrapheme: 1, toGrapheme: 2, selectedText: '旧', kind: 'change-suggestion',
+    body: '', proposedText: '新文', rationale: null, highlightColor: null }).markId;
+  const batches = [];
+  for (let round = 0; round < 3; round++) {
+    const batch = replace();
+    batches.push(batch);
+    expect(suggestions()).toEqual([own, ...batch.markIds].sort());
+    undo();
+    expect(suggestions()).toEqual([own]);
+    expect(card(own)).toMatchObject({ status: 'open', anchorState: 'exact', fromGrapheme: 1, toGrapheme: 2, pinnedText: '旧' });
+  }
+  const last = batches.at(-1)!;
+  expect(redo()).toMatchObject({ blocked: false });
+  expect(suggestions()).toEqual([own, ...last.markIds].sort());
+  for (const id of last.markIds) expect(card(id)).toMatchObject({ status: 'applied', anchorState: 'exact', pinnedText: '新文' });
+  undo();
+  // What happened stays on record for every round: the Apply, its reversal and both decisions.
+  const db = new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'), { readOnly: true });
+  try {
+    for (const id of batches.flatMap(batch => batch.markIds)) {
+      const kinds = db.prepare(`SELECT i.kind FROM proposal_change_items p JOIN manuscript_effect_targets t USING (item_id)
+        JOIN manuscript_effect_intents i USING (effect_id) WHERE p.mark_id = ? ORDER BY i.base_journal_sequence`).all(id).map(row => row.kind);
+      expect(kinds.slice(0, 2)).toEqual(['apply', 'reverse-apply']);
+    }
+  } finally { db.close(); }
+});
+
+it('leaves a card the editor took back by hand where it is, and stands the others up again after older steps were undone and redone', async () => {
+  await importBook();
+  const typed = window();
+  store.flushJournalEdit({ manuscriptId, branchId, clientEditId: randomUUID(), baseRevisionId: typed.revisionId,
+    windowStartBlockId: typed.blocks[0]!.blockId, blockId: typed.blocks[0]!.blockId, baseBlockDigest: typed.blocks[0]!.digest,
+    expectedJournalSequence: typed.journalSequence, fromGrapheme: 0, toGrapheme: 0, insertText: '前言' });
+  const batch = replace();
+  const texts = window().blocks.map(block => block.text);
+  undo();
+  undo();
+  expect(suggestions()).toEqual([]);
+  redo();
+  expect(suggestions()).toEqual([]);
+  expect(redo()).toMatchObject({ blocked: false });
+  expect(window().blocks.map(block => block.text)).toEqual(texts);
+  expect(suggestions()).toEqual([...batch.markIds].sort());
+  const mine = batch.markIds[0]!;
+  store.reverseAppliedChangeSuggestion({ manuscriptId, branchId, windowStartBlockId: window().blocks[0]!.blockId, markId: mine, clientEffectId: randomUUID() });
+  expect(card(mine).status).toBe('open');
+  undo();
+  expect(card(mine).status).toBe('applied');
+  undo();
+  expect(suggestions()).toEqual([]);
+});
+
 it.each([1, 2, 3])('matches every earlier text and annotation through a random run of edits, undo, redo and restarts (%i)', async (seed) => {
   let state = seed * 7919;
   const random = (limit: number) => { state = (state * 48271) % 2147483647; return state % limit; };
@@ -207,7 +268,12 @@ it.each([1, 2, 3])('matches every earlier text and annotation through a random r
   const letters = (length: number) => Array.from({ length }, () => String.fromCodePoint(fresh++)).join('');
   await importBook(Array.from({ length: 5 }, () => letters(4) + '旧' + letters(4) + '旧' + letters(4)));
   const ids: string[] = [];
-  const read = () => ({ texts: window().blocks.map(block => block.text), marks: new Map(ids.map(id => [id, card(id)])) });
+  const generated = new Set<string>();
+  const live = (id: string) => {
+    try { return [[id, card(id)] as const]; }
+    catch (error) { expect(generated.has(id)).toBe(true); expect(error).toMatchObject({ code: 'MARK_NOT_FOUND' }); return []; }
+  };
+  const read = () => ({ texts: window().blocks.map(block => block.text), marks: new Map(ids.flatMap(live)) });
   // The states a step leads between. A mark placed later belongs to the state it was placed in.
   const states = [read()];
   const lost = new Set<string>();
@@ -215,6 +281,7 @@ it.each([1, 2, 3])('matches every earlier text and annotation through a random r
   const matches = (expected: ReturnType<typeof read>) => {
     const now = read();
     expect(now.texts).toEqual(expected.texts);
+    expect([...now.marks.keys()].filter(id => !expected.marks.has(id) && generated.has(id))).toEqual([]);
     for (const [id, was] of expected.marks) {
       const is = now.marks.get(id)!;
       expect(is).toMatchObject({ kind: was.kind, source: was.source, blockId: was.blockId });
@@ -247,6 +314,7 @@ it.each([1, 2, 3])('matches every earlier text and annotation through a random r
     } else if (choice === 5 && view.blocks.some(item => item.text.includes('旧'))) {
       const { markIds } = store.commitReplacementRevisions({ previewId: preview(letters(1 + random(2)) + (random(2) ? '旧' : '')), windowStartBlockId: view.blocks[0]!.blockId });
       ids.push(...markIds);
+      for (const id of markIds) generated.add(id);
       stepped();
     } else if (choice < 8) {
       if (at === 0) continue;

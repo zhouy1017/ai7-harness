@@ -14,7 +14,8 @@ import { loadModelFixture, type ResolvedModelFixture } from '../../src/service/p
 import { EditorialStore, StoreError } from '../../src/service/store.js';
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import type { DialogueProjection, DialogueSelectionInput } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, requireExactSample1 } from '../support/sample1-baseline.js';
 import { DIALOGUE_PROMPT_CONTRACT_DIGEST, DIALOGUE_RETRIEVAL_PROMPT_CONTRACT_DIGEST } from '../../src/service/dialogue/contract.js';
 import { dialogueReasoningLine } from '../../src/renderer/dialogue-labels.js';
@@ -46,7 +47,7 @@ let roots: ServiceTestRoots;
 let fixture: ResolvedModelFixture;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-dialogue-');
+  roots = await createSeededServiceTestRoots('ai7-service-dialogue-');
   await requireExactSample1(roots.codeRoot);
   fixture = await loadModelFixture(FIXTURES_ROOT, 'sample1-dialogue');
 });

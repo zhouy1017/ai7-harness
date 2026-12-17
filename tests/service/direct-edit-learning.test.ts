@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
 import type { JournalEditInput } from '../../src/shared/protocol.js';
 import { importSample1Book } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { ADMITTED_BASELINE_DOCX, composeRevisedDocx } from '../support/composed-fixture.js';
 
 let roots: ServiceTestRoots;
@@ -13,7 +14,7 @@ let book: { bookId: string; manuscriptId: string; branchId: string };
 const RAW = 'e\u0301q\u0301"\\😀𠀀';
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-direct-edit-');
+  roots = await createSeededServiceTestRoots('ai7-direct-edit-');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   book = await importSample1Book(store, roots.codeRoot, '直接编辑样书');
 });

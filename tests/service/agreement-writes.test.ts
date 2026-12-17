@@ -94,22 +94,27 @@ it('tells a mechanical batch to leave the settled place alone and to ask', () =>
   expect(read().digest).not.toBe(held.digest);
 });
 
-it('replaces no occurrence while one of them is settled', () => {
+it('replaces no occurrence while one of them is settled, and the rest of the same search once that one is left out', () => {
   const query = anchor().quote, before = words(), { store } = world, { manuscriptId, branchId } = seed.book;
   // The same words typed at another place, so that one occurrence is free.
   const free = elsewhere(); world.edit(free, `合成${query}`);
+  const { searchId } = store.createSearch(manuscriptId, branchId, query);
+  while (!store.advanceSearch(searchId).done) { /* bounded search */ }
   const replace = (excluded: readonly string[]) => {
-    const { searchId } = store.createSearch(manuscriptId, branchId, query);
-    while (!store.advanceSearch(searchId).done) { /* bounded search */ }
     const { previewId } = store.prepareReplacement(searchId, '合成替换', excluded);
     while (!store.advanceReplacementWork(previewId).done) { /* prepare */ }
     store.freezeReplacement(previewId, excluded);
     while (!store.advanceReplacementWork(previewId).done) { /* validate */ }
-    return () => store.commitReplacementRevisions({ previewId, windowStartBlockId: blockId });
+    return { previewId, commit: () => store.commitReplacementRevisions({ previewId, windowStartBlockId: blockId }) };
   };
-  const { blockId } = anchor();
-  expect(refusalCode(replace([]))).toBe(SETTLED);
+  const { blockId } = anchor(), refused = replace([]);
+  expect(refusalCode(refused.commit)).toBe(SETTLED);
   expect([words(), words(free)]).toEqual([before, `合成${query}`]);
+  // The same search still stands: the editor leaves the settled place out and replaces the rest.
+  store.dismissReplacementPreview(refused.previewId);
+  const settled = store.getSearchResults(searchId, null).results.filter((match) => match.blockId === blockId).map(({ matchId }) => matchId);
+  expect(refusalCode(replace(settled).commit)).toBe('accepted');
+  expect([words(), words(free)]).toEqual([before, '合成合成替换']);
 });
 
 it('leaves an AI edit of the settled words as a suggestion and says why', () => {
@@ -119,9 +124,22 @@ it('leaves an AI edit of the settled words as a suggestion and says why', () => 
     locksDigest: world.store.scopedEditWorkingBlocks(manuscriptId, branchId, { kind: 'blocks', blockIds: [blockId] }).locksDigest,
     targets: [{ id: 'T1', blockId, blockDigest: at.digest, fromGrapheme, toGrapheme, original: quote }] } as unknown as PreparedScopedEdit;
   const result = applyScopedChanges(world.store, prepared, [{ id: 'T1', text: '合成改写' }], { route: 'fixture', model: 'fixture' } as never, 0, 0);
-  expect(result).toMatchObject({ state: 'failed', markIds: [] });
-  expect(result.label).toContain(ASK);
+  expect(result).toMatchObject({ state: 'failed', markIds: [], heldMarkIds: [expect.any(String)] });
+  expect(result.label).toBe('没有写入：有 1 处和作者已经谈定。AI 的改法留在批注栏，等你决定。');
   expect(words()).toBe(before);
+  expect(world.store.getEditorialMarkCard(manuscriptId, branchId, result.heldMarkIds![0]!).status).toBe('open');
+});
+
+it('writes the rest of an AI edit where one of its places is settled', () => {
+  const { blockId, fromGrapheme, toGrapheme, quote } = anchor(), free = elsewhere(), before = words(), { manuscriptId, branchId } = seed.book;
+  const target = (id: string, at: string, from: number, to: number, original: string) => ({ id, blockId: at, blockDigest: block(at).at.digest, fromGrapheme: from, toGrapheme: to, original });
+  const prepared = { manuscriptId, branchId, windowStartBlockId: blockId, requestId: randomUUID(), totalBlocks: 3, message: { instruction: '改得简洁些。' },
+    locksDigest: world.store.scopedEditWorkingBlocks(manuscriptId, branchId, { kind: 'blocks', blockIds: [blockId, free] }).locksDigest,
+    targets: [target('T1', blockId, fromGrapheme, toGrapheme, quote), target('T2', free, 0, 2, graphemesOf(words(free)).slice(0, 2).join(''))] } as unknown as PreparedScopedEdit;
+  const result = applyScopedChanges(world.store, prepared, [{ id: 'T1', text: '合成改写' }, { id: 'T2', text: '合成' }], { route: 'fixture', model: 'fixture' } as never, 0, 0);
+  expect(result).toMatchObject({ state: 'failed', changedBlockIds: [free], markIds: [expect.any(String)], heldMarkIds: [expect.any(String)], keptBlockCount: 2 });
+  expect(result.label).toBe('已应用 1 处修改。另有 1 处和作者已经谈定，没有写入，改法留在批注栏，等你决定。');
+  expect([words(), words(free).startsWith('合成')]).toEqual([before, true]);
 });
 
 it('lets the editor type over settled words, keeps them settled where they still stand and follows them', () => {
@@ -138,7 +156,8 @@ it('lets the editor type over settled words, keeps them settled where they still
 it('holds a finding of the review already made, with the way to reopen beside it, and lets it go once reopened', () => {
   const { blockId, fromGrapheme, toGrapheme } = anchor();
   const ruling = () => reviewRulingCheck(world.db, ref.scope.runId, 'typos-and-usage')({ blockId, fromGrapheme, toGrapheme, replacement: '合成改写' });
-  expect(ruling()).toMatchObject({ reason: ASK, note: { agreement: ref, entries: [{ standing: 'governing', source: '本处决定 · 尊重作者保留' }] } });
+  expect(ruling()).toMatchObject({ reason: ASK, note: { agreement: ref, entries: [{ standing: 'governing', source: '本处决定 · 尊重作者保留',
+    text: expect.stringContaining('2026-12-12 电话谈定，依据：作者来电纪要第三条') }] } });
   reopen();
   expect(ruling()?.reason).not.toBe(ASK);
 });

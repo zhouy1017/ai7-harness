@@ -547,7 +547,9 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .review-progress > li { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .6rem; }
 .review-progress-label { font-weight: 800; }
 .review-progress-detail { flex-basis: 100%; color: var(--text-subdued); font-size: .9rem; }
-.review-deliverable-coverage { flex-basis: 100%; margin: 0; padding-left: 1.1rem; color: var(--text-subdued); font-size: .9rem; overflow-wrap: anywhere; }
+.review-deliverable-coverage { margin: .45rem 0 0; color: var(--text-subdued); font-size: .9rem; overflow-wrap: anywhere; }
+.review-deliverable-coverage ul { margin: .3rem 0; padding-left: 1.4rem; }
+.review-deliverable-coverage summary { cursor: pointer; }
 .review-deliverable-open { color: var(--text); }
 .review-filters { display: flex; flex-wrap: wrap; gap: .6rem 1rem; margin-top: .6rem; }
 .review-filter { display: grid; gap: .2rem; min-width: 0; font-size: .86rem; font-weight: 700; }
@@ -568,10 +570,25 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .review-finding-basis { color: var(--text-subdued); font-size: .9rem; }
 .review-finding-state { color: var(--status-attention); font-weight: 700; }
 .rule-sources { margin: .3rem 0 0; font-size: .9rem; }
-.rule-sources ul, .agreed-places ul { margin: .3rem 0 0; padding-left: 1.1rem; }
-.rule-ask { display: grid; gap: .3rem; margin: .3rem 0 0; }
-.rule-ask-reason { display: grid; gap: .25rem; }
-.agreed-places { max-height: 40%; overflow: auto; }
+.rule-sources ul { margin: .3rem 0 0; padding-left: 1.1rem; }
+.rule-ask { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .6rem; margin: .3rem 0 0; }
+.rule-ask .button-row, .agreed-places .button-row { gap: .4rem; margin: 0; }
+.rule-ask .rule-ask-status { margin: 0; }
+.rule-ask-status:empty { display: none; }
+.rule-ask-reason { display: flex; flex: 1 1 16rem; align-items: center; gap: .5rem; min-width: 0; white-space: nowrap; }
+.rule-ask-reason textarea { flex: 1 1 auto; min-width: 8rem; min-height: 30px; box-sizing: border-box; padding: .25rem .5rem; border: 1px solid var(--boundary-strong); border-radius: 6px; font: inherit; resize: vertical; }
+/* One line below the text: in the manuscript's flow, so it covers no words and moves no line the editor is reading. */
+.agreed-places { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .6rem; box-sizing: border-box; max-height: 8.5rem; overflow: auto; padding: .35rem .75rem; border-top: 1px solid var(--status-attention); background: var(--status-attention-surface); color: var(--status-attention); font-size: .86rem; line-height: 1.45; }
+.agreed-places[hidden] { display: none; }
+.agreed-places p { margin: 0; overflow-wrap: anywhere; }
+.agreed-place { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: .3rem .6rem; min-width: 0; }
+.agreed-place .rule-ask { flex: 0 1 auto; margin: 0; }
+.agreed-place .rule-ask:has(textarea) { flex: 1 1 100%; }
+/* A right column laid over the text covers no part of the line: it ends where that column begins. */
+:root[data-right-column="overlay"] .editor-workspace:has(> :is(.manuscript-comments-pane, .manuscript-navigator):not([hidden])) .agreed-places { margin-right: clamp(300px, 26vw, 340px); }
+:root[data-right-column="overlay"] .editor-workspace:has(> .manuscript-workbench:not([hidden])) .agreed-places { margin-right: clamp(300px, 34vw, 360px); }
+/* While the reason is written, its own 取消 is the way back. */
+.agreed-places:has(textarea) > .button-row { display: none; }
 .review-finding-actions { margin-top: .6rem; }
 .review-finding-actions .primary, .review-finding-actions .secondary, .review-finding-actions .quiet, .review-group-heading > button { min-height: 28px; padding: .15rem .65rem; font-size: .86rem; }
 .review-inline-form { margin-top: .6rem; padding: .7rem; border: 1px dashed var(--boundary); border-radius: 9px; background: var(--surface-subdued); }
@@ -637,6 +654,7 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .review-sheet .review-sheet-actions { display: grid; grid-template-columns: minmax(min(16rem, 40%), 1fr) auto; align-items: center; gap: .5rem 1rem; }
 .review-sheet .review-sheet-procedure { padding: 0; margin: 0; border: 0; background: none; }
 .review-sheet .review-sheet-procedure label { font-size: .85rem; }
+.review-sheet-actions > .review-sheet-problem { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; }
 .review-management-note { grid-column: 1 / -1; color: var(--text-subdued); }
 .task-reference-chips { display: flex; flex-wrap: wrap; gap: .4rem; }
 .task-reference-chips > button { border-radius: 999px; }
@@ -1984,11 +2002,30 @@ html[data-editing-protection="active"] .editor-save-menu > summary, html[data-ed
 .navigation-footer { margin-top: .6rem; color: var(--text-subdued); font-size: .75rem; }
 .editor-shell .btn[hidden], .navigator-section[hidden], .local-thumb[hidden], .edge-badge[hidden] { display: none; }
 .replacement-exclusions { max-height: 8rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-.search-results { display: grid; grid-auto-rows: min-content; align-content: start; gap: .45rem; flex: 1; min-height: 0; overflow-y: auto; }
-.search-result { padding: .45rem; border: 1px solid var(--boundary); border-radius: 8px; background: var(--surface); }
-.search-result p { margin: 0; }
-.search-result button { width: 100%; min-height: 36px; padding: .3rem; text-align: left; overflow-wrap: anywhere; }
-.match-inclusion { display: block; padding: .25rem; }
+/* Issue #1958: the results and all that belongs to them are one scroller. Each result is its tick, its place and a line or two
+   of the words around the match, so several stand in view in every window. */
+.search-outcome { display: flex; flex: 1; flex-direction: column; gap: .4rem; min-height: 9.5rem; overflow-y: auto; overscroll-behavior: contain; }
+.search-outcome > * { flex: none; margin: 0; }
+.search-results { display: grid; grid-auto-rows: min-content; align-content: start; gap: .3rem; }
+.search-result { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; padding: .2rem .3rem; border: 1px solid var(--boundary); border-radius: 8px; background: var(--surface); }
+.search-result button { display: block; grid-column: 2; text-decoration: none; min-height: 0; padding: .15rem .2rem; text-align: left; line-height: 1.4; overflow-wrap: anywhere; }
+.search-result button:hover .search-result-context { text-decoration: underline; }
+.search-result-heading { display: block; overflow: hidden; color: var(--text-subdued); font-size: .75rem; text-overflow: ellipsis; white-space: nowrap; }
+.search-result-context { display: -webkit-box; overflow: hidden; font-weight: 400; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+.match-inclusion { display: grid; place-items: center; min-width: 28px; min-height: 28px; }
+.match-inclusion[hidden] { display: none; }
+.search-section:not([hidden]) ~ :is(.navigation-legend, .navigation-footer) { display: none; }
+@media (max-height: 900px) {
+  .manuscript-navigator:has(> .search-section:not([hidden])) { padding-block: .5rem; }
+  .search-section:not([hidden]) { gap: .35rem; padding-block: .35rem 0; border-bottom: 0; }
+  .manuscript-navigator > .navigation-modes { margin-top: 0; }
+  .search-section .navigator-heading { display: none; }
+  .manuscript-navigator .search-section :is(.search-find-row, .search-replace-row) input[id] { padding-block: .35rem; }
+  .search-section .button-row { margin-top: 0; }
+  .search-outcome { gap: .2rem; }
+  .search-result { padding-block: .05rem; }
+  .search-result-context { -webkit-line-clamp: 1; line-clamp: 1; }
+}
 .replacement-review { padding: .7rem; border: 2px solid var(--boundary); border-radius: 9px; background: var(--surface); }
 .replacement-review p { margin: .35rem 0; overflow-wrap: anywhere; }
 .replacement-review ul { max-height: 140px; overflow: auto; padding-left: 1.2rem; }
@@ -2211,7 +2248,7 @@ body[data-task-drawer="open"] .status-bar { right: max(calc(min(var(--task-drawe
   .rail-marker[data-rail-lane="2"] { left: calc(50% + 12px); }
   .rail-marker[data-rail-lane="3"] { left: calc(50% + 19px); }
   .edge-entries button { font-size: .74rem; }
-  .outline-list, .search-results { min-height: 150px; }
+  .outline-list { min-height: 150px; }
   .editor-window { padding: 1.25rem; }
   .window-actions { grid-template-columns: auto 1fr auto; }
   .native-artifact-facts, .task-authorization-facts, .analysis-facts, .review-facts, .review-consequences,
@@ -2821,8 +2858,7 @@ input, select, textarea { color: var(--text); background-color: var(--surface); 
 :root[data-density="compact"] .screen { margin-top: 1.1rem; }
 :root[data-density="compact"] .page-content { padding: clamp(1rem, 2vw, 1.6rem); }
 :root[data-density="compact"] .navigator-section { gap: .35rem; padding: .55rem 0; }
-:root[data-density="compact"] .search-results { gap: .3rem; }
-:root[data-density="compact"] .search-result, :root[data-density="compact"] .settings-row { padding: .35rem .5rem; }
+:root[data-density="compact"] .settings-row { padding: .35rem .5rem; }
 :root[data-density="compact"] .editor-toolbar { padding: .6rem 1rem; }
 :root[data-density="compact"] .editor-meta { gap: .3rem .7rem; margin-top: .2rem; }
 :root[data-density="compact"] .task-drawer-body { gap: .55rem; padding: .6rem .8rem .9rem; }
@@ -3224,9 +3260,18 @@ body[data-task-drawer="open"] .technical-layer-control { right: calc(min(var(--t
 .person-signatures, .person-candidates, .person-books { display: grid; gap: .5rem; margin: .4rem 0; padding: 0; list-style: none; }
 .person-signature-line, .person-candidates li, .person-books li, .person-merge { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .6rem; min-width: 0; overflow-wrap: anywhere; }
 .person-identity .field-note { margin: 0; }
+/* Its own full row on the overview, so a Book, its state and its buttons fit one line (#1958). */
+.book-overview-secondary > .person-identity { flex-basis: 100%; }
+.person-panel > .person-candidates, .person-panel > .person-books { grid-template-columns: repeat(auto-fill, minmax(min(100%, 26rem), 1fr)); gap: .5rem 1.5rem; align-items: start; }
+.person-candidates li { align-items: center; min-height: 2.2rem; border-radius: 6px; }
+.person-candidates li:focus, .person-panel-head:focus, .person-identity [data-person-alert]:focus { outline: 2px solid var(--focus); outline-offset: 2px; }
+.person-candidates .person-merging { display: grid; justify-items: start; }
+.person-panel-head { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
+.person-identity .button-row { justify-content: flex-start; margin: 0; }
+.person-identity[aria-busy="true"] .btn { cursor: wait; opacity: .6; }
 .person-panel { display: grid; gap: .5rem; margin-top: .4rem; padding: .6rem .7rem; border: 1px solid var(--boundary); border-radius: 8px; min-width: 0; }
 .person-find { display: grid; gap: .25rem; min-width: 0; }
-.person-find input { width: 100%; box-sizing: border-box; }
+.person-find input { width: 100%; max-width: 36rem; box-sizing: border-box; padding: .45rem .6rem; border: 1px solid var(--boundary-strong); border-radius: 8px; font: inherit; }
 .person-chapters { display: grid; gap: .25rem; margin: 0; padding: .4rem .6rem; border: 1px solid var(--boundary); border-radius: 8px; max-height: 16rem; overflow-y: auto; }
 .person-books select { margin-inline-start: .5rem; }
 .person-history > summary { cursor: pointer; width: fit-content; }

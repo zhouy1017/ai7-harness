@@ -5,7 +5,7 @@ import { modelServiceRuntimeBinding } from '../shared/protocol/model-service.js'
 import { graphemesOf } from '../shared/mark-anchor.js';
 import type { RuntimeExecutionConfig } from '../shared/runtime-execution-config.js';
 import { createSheet, sheetContent } from './components/sheet.js';
-import { comparedWords } from './finding-feedback.js';
+import { computeInlineRevisionDiff } from '../shared/inline-revision-diff.js';
 import { effortChoices, MODEL_DEFAULT_EFFORT, paintEffortChoices } from './model-effort.js';
 import { effortValueLabel, MODEL_DEFAULT_EFFORT_LABEL } from './model-effort-labels.js';
 import * as words from './model-comparison-labels.js';
@@ -29,6 +29,8 @@ export interface ModelComparisonOptions {
   use(finding: ComparedFinding, text: string, note: string): void;
   /** Puts focus on the card, whose own buttons still carry the first result. */
   returnToCard(finding: ComparedFinding): void;
+  /** Draws the card again: a trial on its way or read there (`notice`), or its suggestion put aside while the names are hidden (`conceals`). */
+  changed(findingId: string): void;
   /** Opens 新建审阅 for the finding's chapter and category, which estimates and asks again. */
   redo(finding: ComparedFinding): void;
 }
@@ -36,10 +38,17 @@ export interface ModelComparisonOptions {
 export interface ModelComparison {
   /** The entry for the card's 「⋯」. */
   entry(reviewRunId: string, finding: ComparedFinding): HTMLButtonElement;
+  /** What the card itself says of a trial the editor put aside: on its way, or read and not looked at yet. */
+  notice(reviewRunId: string, finding: ComparedFinding): HTMLElement | null;
+  /** Whether the card would tell which hidden reading is the first. */
+  conceals(findingId: string): boolean;
   destroy(): void;
 }
 
 type Side = 'first' | 'second';
+/** Trials by finding for the life of the window's document, so a card drawn again after leaving the page still shows one on its way. */
+interface Trials { readonly states: Map<string, 'running' | 'ready'>; readonly watchers: Set<(findingId: string) => void> }
+const trialsByDocument = new WeakMap<Document, Trials>();
 interface Choice { readonly config: RuntimeExecutionConfig; readonly supported: ModelServiceSupportedEfforts | undefined; readonly route: string }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -73,6 +82,20 @@ function passages(list: readonly ModelComparisonPassage[], omitted: number, titl
   for (const passage of list) section.append(el('p', 'model-comparison-quiet', words.comparisonPassageName(passage.position, passage.role === 'related')), el('blockquote', undefined, passage.text));
   if (omitted > 0) section.append(note(words.comparisonOmitted(omitted), 'omitted', true));
   return section;
+}
+
+/** One passage with a change marked in place: what goes struck through, what comes underlined (#1958). */
+function changedWords(before: string, after: string): Node[] {
+  const nodes: Node[] = [], words = graphemesOf(before);
+  let at = 0;
+  for (const diff of computeInlineRevisionDiff(before, after)) {
+    if (diff.fromGrapheme > at) nodes.push(document.createTextNode(words.slice(at, diff.fromGrapheme).join('')));
+    if (diff.beforeText !== '') nodes.push(el('del', 'finding-feedback-removed', diff.beforeText));
+    if (diff.afterText !== '') nodes.push(el('ins', 'finding-feedback-added', diff.afterText));
+    at = diff.toGrapheme;
+  }
+  if (at < words.length) nodes.push(document.createTextNode(words.slice(at).join('')));
+  return nodes;
 }
 
 const conditionWords = (condition: ModelComparisonCondition, side: Side): string =>
@@ -110,17 +133,49 @@ export function createModelComparison(options: ModelComparisonOptions): ModelCom
   const sheet = createSheet('model-comparison');
   sheet.setAttribute('aria-label', words.COMPARISON_HEADING);
   options.root.append(sheet);
-  let destroyed = false, hideNames = false;
+  let destroyed = false, hideNames = false, concealed: string | null = null;
+  const shared: Trials = trialsByDocument.get(document) ?? { states: new Map(), watchers: new Set() }, trials = shared.states;
+  trialsByDocument.set(document, shared);
+  const redraw = (findingId: string): void => options.changed(findingId);
+  shared.watchers.add(redraw);
+  const trialKey = (reviewRunId: string, findingId: string): string => `${reviewRunId}/${findingId}`;
+  const conceal = (findingId: string | null): void => {
+    const before = concealed;
+    concealed = findingId;
+    for (const id of new Set([before, findingId])) if (id !== null && before !== findingId) options.changed(id);
+  };
+  const setTrial = (reviewRunId: string, findingId: string, state: 'running' | 'ready' | null): void => {
+    const key = trialKey(reviewRunId, findingId);
+    if ((trials.get(key) ?? null) === state) return;
+    if (state === null) trials.delete(key); else trials.set(key, state);
+    // Whichever page shows the card now is told, the one the trial was started from or the one drawn since.
+    for (const watcher of shared.watchers) watcher(findingId);
+  };
   /** Advances with every opening, choice and close: an answer that belongs to an earlier one paints nothing. */
   let generation = 0;
   const here = (ticket: number): boolean => !destroyed && generation === ticket && sheet.open;
-  const close = (): void => { generation += 1; sheet.close(); };
-  sheet.addEventListener('cancel', () => { generation += 1; });
+  let shownFor: ComparedFinding | null = null;
+  /** `next` takes the focus itself where something on the card or another sheet follows. */
+  const close = (next = false): void => {
+    generation += 1;
+    // Where the card was drawn again meanwhile, the control the panel was opened from is gone: its card takes the focus.
+    const held = sheet.contains(document.activeElement);
+    conceal(null);
+    sheet.close();
+    // The page still names the hidden control as focused until it is drawn again, so a focus left inside the closed panel is a lost one.
+    const now = document.activeElement;
+    if (!next && held && shownFor !== null && (now === null || now === document.body || sheet.contains(now))) options.returnToCard(shownFor);
+  };
+  sheet.addEventListener('cancel', (event) => { event.preventDefault(); close(); });
 
   const paint = (body: readonly HTMLElement[], controls: readonly HTMLElement[]): void => {
     const foot = el('div', 'button-row');
     foot.append(...controls);
+    // The control just pressed goes with what it belonged to. The panel itself takes the focus then: never the page, and never a
+    // button a repeated key would press. Focus the editor has meanwhile put elsewhere stays there.
+    const held = sheet.contains(document.activeElement);
     sheetContent(sheet, el('h3', undefined, words.COMPARISON_HEADING), body, foot);
+    if (held && !sheet.contains(document.activeElement)) sheet.focus({ preventScroll: true });
   };
 
   // ---- before a start --------------------------------------------------------------------------------
@@ -139,7 +194,8 @@ export function createModelComparison(options: ModelComparisonOptions): ModelCom
       for (const model of models) {
         const runtime = modelServiceRuntimeBinding(route, model.modelId, 'main');
         if (runtime === undefined || channelLabel === first.providerLabel && model.modelLabel === first.modelLabel) continue;
-        const option = el('option', undefined, model.modelLabel);
+        // Two connections may carry a model of one name: the one who receives the words is told before the choice, not after it.
+        const option = el('option', undefined, words.comparisonModelOption(model.modelLabel, channelLabel));
         option.value = String(choices.length);
         choices.push({ config: { modelConnectionId: connection.connectionId, modelId: model.modelId }, supported: model.supportedEfforts, route: runtime.route });
         group.append(option);
@@ -151,7 +207,7 @@ export function createModelComparison(options: ModelComparisonOptions): ModelCom
 
   async function prepare(reviewRunId: string, finding: ComparedFinding): Promise<void> {
     const ticket = ++generation, identity = { reviewRunId, findingId: finding.findingId };
-    const cancel = button('quiet', words.COMPARISON_CANCEL, 'cancel', close);
+    const cancel = button('quiet', words.COMPARISON_CANCEL, 'cancel', () => close());
     paint([note(words.COMPARISON_LOADING, 'loading')], [cancel]);
     let settings: ModelServiceSettingsProjection, preview: ModelComparisonPreviewProjection;
     try { [settings, preview] = await Promise.all([options.settings(), api.previewModelComparison(identity)]); } catch (error) {
@@ -200,7 +256,7 @@ export function createModelComparison(options: ModelComparisonOptions): ModelCom
     if (choices.length === 0) chooser.append(note(words.COMPARISON_NO_MODEL, 'no-model', true)); else chooser.append(field(words.COMPARISON_MODEL, select), effortField, effortNote, hide);
     paint([note(words.COMPARISON_SCOPE, 'scope'), passages(preview.passages, preview.omittedPassages, words.COMPARISON_PASSAGES), chooser, facts], [start, cancel]);
     show(preview, null);
-    if (choices.length > 0) select.focus({ preventScroll: true });
+    if (choices.length > 0 && (sheet.contains(document.activeElement) || document.activeElement === document.body)) select.focus({ preventScroll: true });
   }
 
   // ---- the one request -------------------------------------------------------------------------------
@@ -213,13 +269,13 @@ export function createModelComparison(options: ModelComparisonOptions): ModelCom
     const status = note(words.COMPARISON_RUNNING, 'running');
     status.setAttribute('role', 'status');
     const halt = button('secondary', words.COMPARISON_STOP, 'stop', () => void stop(halt, reviewRunId, finding, since));
-    paint([note(words.COMPARISON_SCOPE, 'scope'), status, el('p', 'model-comparison-quiet', words.COMPARISON_STOP_NOTE), ...after], [halt, button('quiet', words.COMPARISON_CLOSE, 'close', close)]);
+    paint([note(words.COMPARISON_SCOPE, 'scope'), status, el('p', 'model-comparison-quiet', words.COMPARISON_STOP_NOTE), ...after], [halt, button('quiet', words.COMPARISON_CLOSE, 'close', () => close())]);
   }
 
   async function stop(halt: HTMLButtonElement, reviewRunId: string, finding: ComparedFinding, since: number): Promise<void> {
-    if (halt.disabled) return;
+    if (halt.getAttribute('aria-disabled') === 'true') return;
     const ticket = generation;
-    halt.disabled = true;
+    halt.setAttribute('aria-disabled', 'true');
     halt.textContent = words.COMPARISON_STOPPING;
     stopping.add(finding.findingId);
     try {
@@ -228,11 +284,11 @@ export function createModelComparison(options: ModelComparisonOptions): ModelCom
       // It may have finished before the press was heard: then its own answer has been shown or announced.
       if (!here(ticket)) { if (comparison?.outcome !== 'completed') options.setStatus(words.COMPARISON_STOPPED); else if (!sheet.open) options.setStatus(words.COMPARISON_READY); }
       else if (comparison !== null && Date.parse(comparison.startedAt) >= since) result(reviewRunId, finding, comparison);
-      else paint([note(words.COMPARISON_STOPPED_UNSENT, 'stopped')], [button('secondary', words.COMPARISON_AGAIN, 'again', () => void prepare(reviewRunId, finding)), button('quiet', words.COMPARISON_CLOSE, 'close', close)]);
+      else paint([note(words.COMPARISON_STOPPED_UNSENT, 'stopped')], [button('secondary', words.COMPARISON_AGAIN, 'again', () => void prepare(reviewRunId, finding)), button('quiet', words.COMPARISON_CLOSE, 'close', () => close())]);
     } catch (error) {
       stopping.delete(finding.findingId);
       if (destroyed) return;
-      halt.disabled = false;
+      halt.removeAttribute('aria-disabled');
       halt.textContent = words.COMPARISON_STOP;
       options.setStatus(options.errorMessage(error, words.COMPARISON_STOP_FAILED), 'error');
     }
@@ -242,11 +298,16 @@ export function createModelComparison(options: ModelComparisonOptions): ModelCom
     const ticket = ++generation, identity = { reviewRunId, findingId: finding.findingId }, startedAt = Date.now();
     stopping.delete(finding.findingId);
     running(reviewRunId, finding, startedAt);
+    setTrial(reviewRunId, finding.findingId, 'running');
+    let seen = false;
     try {
       const comparison = await api.startModelComparison({ ...identity, clientCommandId: crypto.randomUUID(), executionConfig, receipt });
+      seen = here(ticket) || stopping.has(finding.findingId) && sheet.open;
+      setTrial(reviewRunId, finding.findingId, seen ? null : 'ready');
       if (destroyed) return;
       if (here(ticket)) result(reviewRunId, finding, comparison); else if (!stopping.has(finding.findingId)) options.setStatus(words.COMPARISON_READY);
     } catch (error) {
+      setTrial(reviewRunId, finding.findingId, null);
       if (destroyed || stopping.has(finding.findingId)) return;
       const said = options.errorMessage(error, words.COMPARISON_START_FAILED);
       if (!here(ticket)) { options.setStatus(said, 'error'); return; }
@@ -254,7 +315,7 @@ export function createModelComparison(options: ModelComparisonOptions): ModelCom
       const latest = await api.inspectModelComparison(identity).catch(() => null);
       if (!here(ticket)) return;
       if (latest?.comparison != null && Date.parse(latest.comparison.startedAt) >= startedAt) result(reviewRunId, finding, latest.comparison);
-      else paint([note(said, 'start-failed', true)], [button('secondary', words.COMPARISON_AGAIN, 'again', () => void prepare(reviewRunId, finding)), button('quiet', words.COMPARISON_CLOSE, 'close', close)]);
+      else paint([note(said, 'start-failed', true)], [button('secondary', words.COMPARISON_AGAIN, 'again', () => void prepare(reviewRunId, finding)), button('quiet', words.COMPARISON_CLOSE, 'close', () => close())]);
     }
   }
 
@@ -262,24 +323,25 @@ export function createModelComparison(options: ModelComparisonOptions): ModelCom
 
   function result(reviewRunId: string, finding: ComparedFinding, comparison: ModelComparisonProjection): void {
     generation += 1;
-    const again = button('secondary', words.COMPARISON_AGAIN, 'again', () => void prepare(reviewRunId, finding)), end = button('quiet', words.COMPARISON_END, 'end', close);
+    const again = button('secondary', words.COMPARISON_AGAIN, 'again', () => void prepare(reviewRunId, finding)), end = button('quiet', words.COMPARISON_END, 'end', () => close());
     const readPassages = passages(comparison.passages, comparison.omittedPassages, words.COMPARISON_PASSAGES_READ);
     if (comparison.outcome === 'running') { running(reviewRunId, finding, Date.parse(comparison.startedAt), [readPassages]); return; }
     if (comparison.outcome !== 'completed') {
-      const said = { 'outcome-unknown': words.COMPARISON_UNKNOWN, unreadable: words.COMPARISON_UNREADABLE, failed: words.COMPARISON_FAILED }[comparison.outcome];
+      const said = { 'outcome-unknown': words.COMPARISON_UNKNOWN, unreadable: words.COMPARISON_UNREADABLE, failed: words.comparisonFailed(comparison.failure) }[comparison.outcome];
       paint([note(said, comparison.outcome, true), readPassages], [again, end]);
       return;
     }
-    const hidden = hideNames;
+    const hidden = hideNames, sameName = comparison.first.recipient.modelLabel === comparison.second.recipient.modelLabel;
+    conceal(hidden ? finding.findingId : null);
     // Hidden names say nothing by their place either: which reading stands left follows the record's own random identity.
     const sides: readonly Side[] = hidden && Number.parseInt(comparison.comparisonId.slice(0, 1), 16) % 2 === 1 ? ['second', 'first'] : ['first', 'second'];
     const nameOf = (side: Side): string => hidden ? words.COMPARISON_HIDDEN_NAMES[sides.indexOf(side) === 0 ? 0 : 1]
-      : `${side === 'first' ? words.COMPARISON_FIRST : words.COMPARISON_SECOND} · ${comparison[side].recipient.modelLabel}`;
+      : `${side === 'first' ? words.COMPARISON_FIRST : words.COMPARISON_SECOND} · ${sameName ? words.comparisonModelOption(comparison[side].recipient.modelLabel, comparison[side].recipient.providerLabel) : comparison[side].recipient.modelLabel}`;
     const itemOf = (side: Side, id: string): ModelComparisonItem | undefined => comparison[side].items.find((item) => item.itemId === id);
 
     const useControl = (side: Side, item: ModelComparisonItem): HTMLElement | null => {
       if (comparison.stale || finding.status !== 'pending') return null;
-      if (side === 'first') return item.itemId !== finding.findingId ? null : button('secondary', words.COMPARISON_USE, 'use-first', () => { close(); options.returnToCard(finding); });
+      if (side === 'first') return item.itemId !== finding.findingId ? null : button('secondary', words.COMPARISON_USE, 'use-first', () => { close(true); options.returnToCard(finding); });
       if (comparison.usable.some((entry) => entry.itemId === item.itemId)) return button('secondary', words.COMPARISON_USE, 'use', () => void use(reviewRunId, finding, comparison.comparisonId, item.itemId));
       return item.replacement === null ? null : el('p', 'model-comparison-quiet', words.COMPARISON_NOT_USABLE);
     };
@@ -297,7 +359,7 @@ export function createModelComparison(options: ModelComparisonOptions): ModelCom
       if (item.replacement === null) text.append(words.COMPARISON_NO_REPLACEMENT);
       else if (over(item, quoted) === '') text.append(words.COMPARISON_DELETE);
       // What this reading changes in the manuscript's own words, marked as the feedback comparison marks it.
-      else for (const [part, differs] of comparedWords(quoted.quote, over(item, quoted)).after) text.append(differs ? el('ins', 'finding-feedback-added', part) : document.createTextNode(part));
+      else text.append(...changedWords(quoted.quote, over(item, quoted)));
       column.append(el('p', 'model-comparison-quiet', item.severityLabel), text, el('p', 'model-comparison-reason', item.note));
       if (item.touchesKept !== null) column.append(note(words.comparisonTouches(item.touchesKept), 'touches-kept', true));
       const control = useControl(side, item);
@@ -327,7 +389,7 @@ export function createModelComparison(options: ModelComparisonOptions): ModelCom
       ...(hidden ? [] : [conditions(comparison)]), ...(rows.length === 0 ? [note(words.COMPARISON_NOTHING_FOUND, 'nothing')] : rows),
       ...(all.some((item) => item.replacement !== null) && all.every((item) => item.touchesKept === null) ? [note(words.COMPARISON_KEPT_ALONE, 'kept')] : []), ...(hidden ? [] : [manual]), readPassages],
     [...(hidden ? [button('secondary', words.COMPARISON_SHOW_NAMES, 'show-names', () => { hideNames = false; result(reviewRunId, finding, comparison); })] : []),
-      ...(finding.chapterBlockId === null ? [] : [button('secondary', words.COMPARISON_REDO, 'redo', () => { close(); options.redo(finding); })]), again, end]);
+      ...(finding.chapterBlockId === null ? [] : [button('secondary', words.COMPARISON_REDO, 'redo', () => { close(true); options.redo(finding); })]), again, end]);
   }
 
   /** The record is read once more before its words reach the card, so nothing of an earlier text is handed on. */
@@ -335,7 +397,7 @@ export function createModelComparison(options: ModelComparisonOptions): ModelCom
     const ticket = generation, latest = await api.inspectModelComparison({ reviewRunId, findingId: finding.findingId }).catch(() => null);
     if (!here(ticket)) return;
     const comparison = latest?.comparison ?? null, entry = comparison?.comparisonId === comparisonId ? comparison.usable.find((candidate) => candidate.itemId === itemId) : undefined;
-    if (entry !== undefined) { close(); options.use(finding, entry.text, entry.note); return; }
+    if (entry !== undefined) { close(true); options.use(finding, entry.text, entry.note); return; }
     options.setStatus(words.COMPARISON_USE_MOVED, 'error');
     if (comparison !== null) result(reviewRunId, finding, comparison);
   }
@@ -343,15 +405,26 @@ export function createModelComparison(options: ModelComparisonOptions): ModelCom
   async function open(reviewRunId: string, finding: ComparedFinding): Promise<void> {
     if (destroyed) return;
     const ticket = ++generation;
-    paint([note(words.COMPARISON_LOADING, 'loading')], [button('quiet', words.COMPARISON_CANCEL, 'cancel', close)]);
+    shownFor = finding;
+    conceal(null);
+    paint([note(words.COMPARISON_LOADING, 'loading')], [button('quiet', words.COMPARISON_CANCEL, 'cancel', () => close())]);
     sheet.show();
     const latest = await api.inspectModelComparison({ reviewRunId, findingId: finding.findingId }).catch(() => null);
     if (!here(ticket)) return;
+    if (trials.get(trialKey(reviewRunId, finding.findingId)) === 'ready') setTrial(reviewRunId, finding.findingId, null);
     if (latest?.comparison != null) result(reviewRunId, finding, latest.comparison); else await prepare(reviewRunId, finding);
   }
 
   return {
     entry: (reviewRunId, finding) => button('quiet', words.COMPARISON_ENTRY, 'entry', () => void open(reviewRunId, finding)),
-    destroy() { destroyed = true; generation += 1; if (sheet.open) sheet.close(); sheet.remove(); },
+    notice: (reviewRunId, finding) => {
+      const state = trials.get(trialKey(reviewRunId, finding.findingId));
+      if (state === undefined) return null;
+      const line = el('p', 'review-finding-state review-finding-trial', state === 'running' ? words.COMPARISON_CARD_RUNNING : words.COMPARISON_CARD_READY);
+      line.append(' ', button('quiet', words.COMPARISON_CARD_OPEN, 'card-open', () => void open(reviewRunId, finding)));
+      return line;
+    },
+    conceals: (findingId) => concealed === findingId,
+    destroy() { destroyed = true; shared.watchers.delete(redraw); generation += 1; if (sheet.open) sheet.close(); sheet.remove(); },
   };
 }

@@ -47,6 +47,8 @@ export interface ReviewFindingDialogueProjection {
   readonly turns: readonly ReviewFindingDialogueTurn[];
   readonly revisions: readonly ReviewFindingRevision[];
   readonly adoption: ReviewFindingAdoption | null;
+  /** The words that adoption wrote where they were neither 原建议 nor a 修正 (#1958 B1), an undone one included. */
+  readonly adoptedWording?: import('./review-runs.js').ReviewFindingWritten;
   readonly stale: boolean;
   readonly pending: boolean;
   readonly rememberUnavailable: string | null;

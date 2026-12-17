@@ -36,6 +36,11 @@ Wave 23 integrated **0.5.0 Beta** under [#1279](https://github.com/zhouy1017/ai7
 | 0.7.10 | integrated | Alpha, fix-only. Gate 0 front stage ([#1831](https://github.com/zhouy1017/ai7-harness/issues/1831)): verification, dispatch and release rules, test and tool deliveries, and the one approved product fix [#1845](https://github.com/zhouy1017/ai7-harness/issues/1845) ([#1846](https://github.com/zhouy1017/ai7-harness/pull/1846)). Service protocol 207, database revision 120, Data Version 2 | `dev@7f25ea114041a0e03181f513b81c11d6a7aa56d6` ([PR #1874](https://github.com/zhouy1017/ai7-harness/pull/1874)) | none |
 | 0.7.11 | integrated | Alpha. Wave 1 of the redesign ([#1767](https://github.com/zhouy1017/ai7-harness/issues/1767)), including the two review corrections, the book brief, comprehensive review, a shared ledger and three delivery views. Service protocol 209, database revision 122, Data Version 2 | `dev@37eb5b80eeb62e79626d1cfd1ee5633cbe1f6bfc` ([PR #1889](https://github.com/zhouy1017/ai7-harness/pull/1889)) | none |
 | 0.8.0 | integrated | Alpha. Wave 2 ([#1902](https://github.com/zhouy1017/ai7-harness/issues/1902)) brings a returned manuscript, its Word replies and the previous editorial decisions into the same workspace. Protocol 210, database revision 123, Data Version 2 | `dev@b387c1405ebd7733a51ade0183be8e5aee4387ff` ([PR #1929](https://github.com/zhouy1017/ai7-harness/pull/1929)) | none |
+| 0.8.1 | integrated | Alpha. Wave 3 ([#1932](https://github.com/zhouy1017/ai7-harness/issues/1932)): confirmed author and editor identity, six-layer rule arbitration, learning from rework, reading again with another model, comparison over whole deliverables and faster long manuscripts. Protocol 213, database revision 125, Data Version 2 | the dev squash commit recorded in [PR #1971](https://github.com/zhouy1017/ai7-harness/pull/1971); this row is raised by that integration candidate under orca-dispatch §5 | none |
+
+### 0.8.1 Alpha
+
+The Owner directed on 2026-12-17 that development stay on 0.8.x, an exception to the feature-wave increment recorded in [ADR 0098](../adr/0098-adopt-one-x-y-z-version-across-releases-and-internal-management.md#decision). Database revision 124 adds the author and editor records, their links to Books and the events over them. Revision 125 adds the two append-only records of a model comparison. Both are additive, and Data Version stays at 2. Service protocol 211 adds the identity operations and the coverage and learning fields, 212 the comparison operations and 213 rules for a confirmed person and the note that explains a ruling. [#1932](https://github.com/zhouy1017/ai7-harness/issues/1932) records integration and trial evidence. No tag or release is authorized.
 
 ### 0.8.0 Alpha
 
@@ -77,14 +82,14 @@ Wave 24b → 0.6.1 Beta (the Owner's explicit #1373 target) is delivered on `dev
 
 ## Canonical inputs
 
-Root [`package.json`](../../package.json) owns software version `0.8.0` and `ai7.dataVersion` **2**. [The Data Version implementation](../../src/service/data-version.ts) keeps the compatibility freeze and classifies revision 117 as the breaking fold and 118–123 as additive. The [database revision](../../src/service/baseline-schema.ts) is **123** and [service protocol](../../src/shared/protocol.ts) is **210**. An ordinary rebuild does not create a software upgrade. Build identity is independent of store-version records, backup manifests and migration decisions.
+Root [`package.json`](../../package.json) owns software version `0.8.1` and `ai7.dataVersion` **2**. [The Data Version implementation](../../src/service/data-version.ts) keeps the compatibility freeze and classifies revision 117 as the breaking fold and 118–125 as additive. The [database revision](../../src/service/baseline-schema.ts) is **125** and [service protocol](../../src/shared/protocol.ts) is **213**. An ordinary rebuild does not create a software upgrade. Build identity is independent of store-version records, backup manifests and migration decisions.
 
 `pnpm run version:identity` prints this closed shape:
 
 ```json
 {
   "schema": 1,
-  "softwareVersion": "0.8.0",
+  "softwareVersion": "0.8.1",
   "dataVersion": 2,
   "buildNumber": 1234,
   "sourceCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

@@ -60,6 +60,7 @@ import {
 } from './proposal-conflicts.js';
 import { DecisionFeedbackLedger } from './decision-feedback.js';
 import { aiLocksOfWindow } from './ai-edit-locks.js';
+import { trialOfDecision } from './review/decided-wording.js';
 import { markWording } from './review/mark-wording.js';
 import { requireBounded } from './manuscript/bounded-kernel.js';
 import { schemaHas } from './statement-cache.js';
@@ -1549,10 +1550,12 @@ export class EditorialMarkStore {
        WHERE d.item_id = ? ORDER BY d.ordinal DESC LIMIT 1`,
     ).get(text(item.item_id)) as SqlRow | undefined;
     // The reason as it now stands: a later change, the first reason, the editor's 不说明, or none (Issue #61, S26a).
+    const fromTrial = row === undefined ? null : trialOfDecision(this.#db, text(row.decision_id));
     const decision: ProposalItemDecisionProjection | null = row === undefined || row.disposition === 'withdrawn' ? null : {
       decisionId: text(row.decision_id),
       disposition: text(row.disposition) as ProposalItemDisposition,
       editedText: nullableText(row.edited_text),
+      ...(fromTrial === null ? {} : { fromTrial }),
       ...this.#decisionFeedback.standing(text(row.decision_id), firstReasonOf(row)),
       recordedAt: text(row.recorded_at),
     };

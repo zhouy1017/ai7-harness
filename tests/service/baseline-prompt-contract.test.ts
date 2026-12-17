@@ -33,7 +33,8 @@ import {
   type CoverageManifestProjection,
   type LaunchPolicyProjection,
 } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import {
   importSample1Book,
   pinEditorialWorkspaceProfileRevision2,
@@ -64,7 +65,7 @@ let currentFixture: ResolvedModelFixture;
 let currentRoute: BaselineAnalysisRouteFacts;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-prompt-contract-');
+  roots = await createSeededServiceTestRoots('ai7-service-prompt-contract-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   expect(launchPolicy.integrityState).toBe('verified');
   holdPath = join(roots.dataRoot, '..', 'j10-unit-hold.txt');

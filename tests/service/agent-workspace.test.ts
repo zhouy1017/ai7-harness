@@ -20,7 +20,8 @@ import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import type { AgentWorkspaceProjection, DialogueSelectionInput } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx } from '../support/composed-fixture.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, requireExactSample1 } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { typeInto } from '../support/fast-role.js';
 import { readSelectionSpan } from '../../src/shared/selection-span.js';
 
@@ -49,7 +50,7 @@ let fixture: ResolvedModelFixture;
 let opened: EditorialStore[];
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-agent-workspace-');
+  roots = await createSeededServiceTestRoots('ai7-service-agent-workspace-');
   await requireExactSample1(roots.codeRoot);
   fixture = await loadModelFixture(FIXTURES_ROOT, 'sample1-agent-workspace');
   opened = [];

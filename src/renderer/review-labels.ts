@@ -19,7 +19,9 @@ import {
   type ReviewScopeKind,
   type ReviewWorkspaceProjection,
 } from '../shared/protocol.js';
-import { reviewCountsLine } from '../shared/report-wording.js';
+import { reviewCountsLine, reviewWordingSource } from '../shared/report-wording.js';
+import type { ReviewFindingWritten } from '../shared/protocol/review-runs.js';
+import { withoutLocalRuleCounts } from '../shared/review-basis.js';
 import { attemptStateLabel, elapsedLabel, runStepIsStale } from './plan-preview-labels.js';
 
 // The 审阅报告's words have one owner, shared with the service's report writer (Issue #500, S64b part 2).
@@ -89,6 +91,7 @@ export const REVIEW_ACTION_LABELS = {
   'open-search-settings': '设置联网检索',
   'rereview-changed': '只审改动过的章',
   'open-run': '查看这次审阅',
+  'open-earlier': '查看那次审阅',
   // 开始审阅 (ADR 0096 §3): the sheet's one explicit action; 先看计划 opens the plan first.
   start: '开始审阅',
   prepare: '先看计划',
@@ -367,24 +370,49 @@ function placesByReason(places: ReadonlyArray<DeliverablePlace>): string[] {
   return [...named].map(([reason, words]) => `${words.join('、')}（${serviceWords(reason)}）`);
 }
 
-/** Each deliverable with how much of it was compared, the places that were not, and the documents that took no part. */
-export function deliverableCoverageLines(coverage: DeliverableCoverage): Array<{ text: string; open: boolean }> {
-  const picked = coverage.documents.filter((document) => document.picked).map((document) => `《${document.title}》`).join('');
-  return [
-    ...coverage.documents.flatMap((document) => {
-      const name = `${document.typeLabel}《${document.title}》${document.versionLabel}`;
-      const read = document.sections === null ? (document.missing.length === 0 ? '全文已比对' : '只比对了开头一部分')
-        : !coverage.ended ? `全文共 ${document.sections} 节，都会参加比对` : `共 ${document.sections} 节，已比对 ${document.comparedSections} 节`;
-      return [{ text: `${name}：${read}`, open: coverage.ended && document.missing.length > 0 },
-        ...placesByReason(document.missing).map((places) => ({ text: `没有比对：${name} ${places}`, open: true })),
-        ...placesByReason(document.unreadable).map((places) => ({ text: `无法读取：${name} ${places}`, open: true }))];
-    }),
-    // 「已比对 N/N 节」 alone would read as every paragraph held against the whole book.
-    ...(picked === '' ? [] : [{ text: `${picked}篇幅较长，按共有的人名、时间、数字和说法挑段对照，换了说法的矛盾可能漏掉。`, open: false }]),
-    ...(coverage.openParts === 0 ? [] : [{ text: `稿件还有 ${coverage.openParts} 处没有完成比对`, open: true }]),
-    ...coverage.leftOut.map((entry) => ({ text: `没有参与：《${entry.title}》（${serviceWords(entry.reason)}）`, open: false })),
-    ...(coverage.next === null ? [] : [{ text: coverage.next, open: false }]),
-  ];
+/** One line of the comparison's extent; `open` is one that asks something of the editor. */
+export interface DeliverableCoverageLine { readonly text: string; readonly open: boolean }
+export interface DeliverableCoverageView {
+  /** What the editor can do about what is missing: the first thing to read. */
+  readonly lead: string | null;
+  readonly lines: ReadonlyArray<DeliverableCoverageLine>;
+  /** Everything a long list holds beyond what is read at once, each under its own count. */
+  readonly folds: ReadonlyArray<{ readonly summary: string; readonly lines: ReadonlyArray<string> }>;
+}
+/** The documents, and the names in one line, shown before the rest folds. */
+const COVERAGE_SHOWN = 5;
+
+/** How much of each deliverable was compared: what is missing first, whole ones under their count once the list grows long. */
+export function deliverableCoverageView(coverage: DeliverableCoverage): DeliverableCoverageView {
+  const titles = (entries: ReadonlyArray<{ readonly title: string }>): string => entries.map((entry) => `《${entry.title}》`).join('');
+  const rows = coverage.documents.map((document) => {
+    const read = document.sections === null ? (document.missing.length === 0 ? '全文已比对' : '只比对了开头一部分')
+      : !coverage.ended ? `全文共 ${document.sections} 节，都会参加比对` : `共 ${document.sections} 节，已比对 ${document.comparedSections} 节`;
+    return { open: coverage.ended && document.missing.length + document.unreadable.length > 0, sections: document.sections ?? 0,
+      text: [`${document.typeLabel}《${document.title}》${document.versionLabel}：${read}`, ...placesByReason(document.missing).map((places) => `没有比对${places}`),
+        ...placesByReason(document.unreadable).map((places) => `无法读取${places}`)].join('；') };
+  });
+  const missing = rows.filter((row) => row.open), whole = rows.filter((row) => !row.open), line = ({ text, open }: DeliverableCoverageLine): DeliverableCoverageLine => ({ text, open });
+  const folded = rows.length > COVERAGE_SHOWN;
+  const picked = coverage.documents.filter((document) => document.picked);
+  const leftOut = new Map<string, Array<{ readonly title: string }>>();
+  for (const entry of coverage.leftOut) leftOut.set(entry.reason, [...leftOut.get(entry.reason) ?? [], entry]);
+  const apart = [...leftOut].map(([reason, entries]) => ({ entries, words: serviceWords(reason) }));
+  return {
+    lead: coverage.next,
+    lines: [
+      ...missing.slice(0, folded ? COVERAGE_SHOWN : undefined).map(line), ...(folded ? [] : whole).map(line),
+      // 「已比对 N/N 节」 alone would read as every paragraph held against the whole book.
+      ...(picked.length === 0 ? [] : [{ open: false, text: `${picked.length > 3 ? `有 ${picked.length} 份` : titles(picked)}篇幅较长，按共有的人名、时间、数字和说法挑段对照，换了说法的矛盾可能漏掉。` }]),
+      ...(coverage.openParts === 0 ? [] : [{ text: `稿件还有 ${coverage.openParts} 处没有完成比对`, open: true }]),
+      ...apart.map(({ entries, words }) => ({ open: false, text: `没有参与：${titles(entries.slice(0, COVERAGE_SHOWN))}${entries.length > COVERAGE_SHOWN ? `等 ${entries.length} 份` : ''}（${words}）` })),
+    ],
+    folds: [
+      ...(folded && missing.length > COVERAGE_SHOWN ? [{ summary: `另有 ${missing.length - COVERAGE_SHOWN} 份没有比完`, lines: missing.slice(COVERAGE_SHOWN).map((row) => row.text) }] : []),
+      ...(folded && whole.length > 0 ? [{ summary: coverage.ended ? `全文都已比对的 ${whole.length} 份，共 ${whole.reduce((sum, row) => sum + row.sections, 0)} 节` : `参加比对的 ${whole.length} 份`, lines: whole.map((row) => row.text) }] : []),
+      ...apart.filter(({ entries }) => entries.length > COVERAGE_SHOWN).map(({ entries, words }) => ({ summary: `没有参与的 ${entries.length} 份（${words}）`, lines: entries.map((entry) => `《${entry.title}》`) })),
+    ],
+  };
 }
 
 // ---- running ----------------------------------------------------------------------------------------
@@ -465,6 +493,12 @@ export const REVIEW_FILTER_LABELS = { category: '类别', severity: '严重度',
 export const REVIEW_FILTER_ALL = '全部';
 export const REVIEW_FILTER_NOTE = '筛选只改变这里显示哪些发现，不改变发现本身。';
 export const REVIEW_NO_FINDINGS = '这次审阅还没有发现。';
+/** Nothing stands on the manuscript, and a stopped check did find something: never said to have found nothing. */
+export function reviewNoFindingsLine(run: { readonly categories: ReadonlyArray<Pick<ReviewRunCategoryProjection, 'unplacedFindings' | 'earlierFindings'>> }): string {
+  const found = run.categories.reduce((sum, category) => sum + (category.unplacedFindings ?? 0), 0);
+  if (found === 0 && run.categories.some((category) => category.earlierFindings !== undefined)) return '这次没有新的发现。';
+  return found === 0 ? REVIEW_NO_FINDINGS : `已找到 ${found} 条发现，还没有放到稿件上。`;
+}
 export const REVIEW_NO_FILTERED_FINDINGS = '没有符合筛选的发现。';
 /** V2-UX-REV-003: categories 5 and 6 mark only this, never a compliance, plagiarism or policy verdict. */
 export const REVIEW_RISK_POINT = '需人工复核的风险点';
@@ -503,13 +537,39 @@ export function reviewQuote(quote: string): string {
   return `「${quote}」`;
 }
 
+/** What AI7 wanted at a place settled with the author: read before deciding whether to reopen it (Issue #1935). */
+export function reviewWithheldLine(replacement: string): string {
+  return replacement === '' ? '没有写入：AI7 原来想删去这几个字。' : `没有写入：AI7 原来想改为「${replacement}」。`;
+}
+
 /** What a 修改建议 proposes in place of its quotation; an empty replacement proposes deleting it. */
 export function reviewReplacementLine(replacement: string): string {
   return replacement.length === 0 ? '建议删去这段文字' : `改为「${replacement}」`;
 }
 
+/** What the editor's decision put there instead, said first on the card; the suggestion it replaced follows as history. */
+export function reviewWrittenLine(written: ReviewFindingWritten, applied: boolean): string {
+  if (written.text === '') return applied ? '已从稿件删去这段文字' : '已决定删去这段文字';
+  return `${applied ? '已改为' : '已决定改为'}「${written.text}」`;
+}
+export function reviewWrittenSourceLine(written: ReviewFindingWritten, suggested: string | null): string {
+  return `${reviewWordingSource(written)}${suggested === null ? '' : suggested === '' ? ' · AI7 原来建议删去这段文字' : ` · AI7 原来建议改为「${suggested}」`}`;
+}
+
+/** A cited deliverable is recorded with its exact document and version; the editor reads its title, its version and the paragraph. */
+export function withoutDocumentIdentities(title: string): string {
+  return title.replace(/^交付物（只读） · /u, '交付物 · ').replace(/ · 文档 [0-9a-f-]{36} · 修订 [0-9a-f-]{36}( · 第 \d+ 段)（只读）(?: · deliverable\/[\w./-]+)?$/u, '$1');
+}
+
+/** One earlier review whose findings still wait, across the checks that kept them; its own button opens it. */
+export function earlierFindings(run: { readonly categories: ReadonlyArray<Pick<ReviewRunCategoryProjection, 'earlierFindings'>> }): Array<{ reviewRunId: string; line: string; open: string }> {
+  const runs = new Map<string, { ordinal: number; pending: number }>();
+  for (const entry of run.categories.flatMap((category) => category.earlierFindings ?? [])) runs.set(entry.reviewRunId, { ordinal: entry.ordinal, pending: entry.pending + (runs.get(entry.reviewRunId)?.pending ?? 0) });
+  return [...runs].sort(([, left], [, right]) => right.ordinal - left.ordinal).map(([reviewRunId, { ordinal, pending }]) => ({ reviewRunId, line: `第 ${ordinal} 次审阅找到的 ${pending} 条仍待处理。`, open: `查看第 ${ordinal} 次审阅` }));
+}
+
 export function reviewClauseLine(clause: { documentTitle: string; clauseId: string; text: string }): string {
-  if (clause.clauseId.startsWith('deliverable/')) return `${technicalWords('比对来源（只读）', '比对来源')}：${clause.documentTitle}：${clause.text}`;
+  if (clause.clauseId.startsWith('deliverable/')) return `${technicalWords('比对来源（只读）', '比对来源')}：${technicalWords(clause.documentTitle, withoutDocumentIdentities(clause.documentTitle))}：${clause.text}`;
   return `依据：${technicalWords(`条款 ${clause.clauseId} · `)}${clause.documentTitle}：${clause.text}`;
 }
 
@@ -546,6 +606,7 @@ export function reviewIgnoreReasonCount(reason: string): string {
 
 export const REVIEW_BATCH_ALL_OR_NONE = '确认后一次写入：全部写入，或一条也不写。';
 export const REVIEW_BATCH_NOTHING = '没有可以一起应用的修改建议：本类待处理、原文未变的修改建议已经都处理过了。';
+export const REVIEW_BATCH_SETTLED = '没有写入：其中有和作者谈定的地方。请另做一份预览：它们会跳过，只应用其余的。';
 export const REVIEW_BATCH_REFUSED = '稿件没有改动。请另做一份预览：原文已变的修改建议不会再列入。';
 
 /**
@@ -616,6 +677,8 @@ export const REVIEW_STATUS_LINES = {
   appliedRecovered: '已接受这条修改建议。写入结果已从记录确认。',
   notApplied: '这次应用没有写入稿件。',
   applyUnknown: '无法确认这次应用的结果；请刷新审阅后查看。',
+  keeping: '正在记下保持原定…',
+  keepBusy: '上一项处理还没有完成，请稍后再试。',
   markingHandled: '正在标记为已处理…',
   markedHandled: '已标记为已处理。',
   markFailed: '这条批注未能标记为已处理。',
@@ -676,7 +739,7 @@ export const REVIEW_ENTER_KEY_NAME = '回到原文（审阅卡片有焦点时）
  */
 export const REVIEW_SCOPE_STOP_NOTE = '这次审阅所依据的书系材料已排除在书系检索之外，它在下一次读取前停下了。已经写到稿件上的发现和已形成的结果都保持原样，已经发给模型服务的内容无法收回。只能修改计划并重新授权，或取消任务；不能继续审阅、重试或改用别的材料。';
 /** A Run stopped because a material behind its pinned 本社审阅偏好 version was 停止今后使用 (Issue #912; LAUD-008). */
-export const REVIEW_INFLUENCE_STOP_NOTE = '这次审阅参考的审阅偏好中有学习材料已停止今后使用，它在下一次读取前停下了。已经写到稿件上的发现和已形成的结果都保持原样，已经发给模型服务的内容无法收回。只能重新执行（不含该影响），或取消任务；不能继续审阅或重试。';
+export const REVIEW_INFLUENCE_STOP_NOTE = '这次审阅参考的审阅偏好，或它依据的学习内容，已停止使用，所以在下一次读取前停下了。已经写到稿件上的发现和已形成的结果都保持原样，已经发给模型服务的内容无法收回。只能重新执行（不含该影响），或取消任务；不能继续审阅或重试。';
 /** 为什么会影响这个结果 (Issue #912; LAUD-004): the version each category read, and the materials behind it. */
 export const REVIEW_INFLUENCE_HEADING = '为什么会影响这个结果';
 export const REVIEW_INFLUENCE_NOTE = '审阅偏好只供参考，不是规则或事实证据；这里列出本次读取的版本和来源反馈，可打开来源链查看后续影响。';
@@ -737,3 +800,10 @@ export const REVIEW_VIEW_TASK_RESOLVING = '正在查找这条标记来自哪次�
 export const REVIEW_VIEW_TASK_ABSENT = '找不到产生这条标记的审阅记录。';
 
 export function reviewExcludedHeading(count: number): string { return `未列为发现的 ${count} 条`; }
+
+/** A recorded report's category line: the state, then its reason, each in the editor's words; developer mode reads it as recorded. */
+export function reviewReportStateWords(stateLine: string): string {
+  const words = withoutLocalRuleCounts(stateLine);
+  const colon = words.indexOf('：');
+  return technicalWords(stateLine, colon < 0 ? serviceWords(words) : `${serviceWords(words.slice(0, colon))}：${serviceWords(words.slice(colon + 1))}`);
+}

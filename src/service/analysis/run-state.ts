@@ -32,6 +32,7 @@ import type {
   RunStop,
   SqlRow,
   UnconfirmedStage,
+  UnitResultRecord,
 } from './baseline-analysis-types.js';
 
 /** The exact `sample1` source digest, the ADR 0044 baseline among the Public SampleBooks every non-production analysis Task requires. */
@@ -498,4 +499,11 @@ export function validateTaskRedo(existing: import('../../shared/protocol.js').An
         update.selectedRange?.endPosition === expected.selectedRange?.endPosition)),
     'ANALYSIS_REDO_INVALID', '改计划重做沿用这次运行已读完的部分，接着读其余的；什么都没读完时，照原样从头再做。');
   }
+}
+
+/** The aggregate indexes the new units. The old ordinal lives on the per-unit source, even after a chapter insertion. */
+export function revisionLineage(units: readonly Pick<UnitResultRecord, 'unitOrdinal' | 'lineage'>[], mode: unknown) {
+  return units.map(({ unitOrdinal, lineage }) => mode === 'review-again' && lineage.kind === 'reused'
+    ? { ...lineage, unitOrdinal, reusedFrom: { revisionId: lineage.revisionId, unitOrdinal: lineage.unitOrdinal } }
+    : { unitOrdinal, ...lineage });
 }

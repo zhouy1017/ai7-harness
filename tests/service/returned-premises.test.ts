@@ -14,11 +14,12 @@ import { capturedOrdinaryExecution, type CapturedOrdinaryAnswer } from '../suppo
 import { setLibraryDecision } from '../support/library-materials.js';
 import { answered, CHAPTERS, importReadThroughBook, readThroughAnswer, RETURN_LINE, SPARE_KEY_LINE, WINDOW_CANDIDATES } from '../support/read-through-book.js';
 import { ledgerDatabase } from '../support/review-ledger.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 let roots: ServiceTestRoots;
 let close: () => Promise<void>;
-beforeEach(async () => { roots = await createServiceTestRoots('ai7-returned-premises-'); });
+beforeEach(async () => { roots = await createSeededServiceTestRoots('ai7-returned-premises-'); });
 afterEach(async () => { await close(); await roots.dispose(); });
 
 async function review(answer: CapturedOrdinaryAnswer = readThroughAnswer, material = false, category = 'read-through') {

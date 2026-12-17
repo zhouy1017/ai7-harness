@@ -13,7 +13,8 @@ import { SEARCH_BACKENDS } from '../../src/service/provider/search-backends.js';
 import { armPerTicketHostAdmission } from '../../src/shared/network-denial.js';
 import { DEVELOPMENT_OPENCODE_GO_CREDENTIAL_REFERENCE } from '../../src/shared/protected-secret-identity.js';
 import { FACTUAL_REVIEW_TASK_GOAL } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 
 // One explicit model-request capability per test application.
@@ -45,7 +46,7 @@ afterEach(async () => {
 
 describe('the retention hooks are inert without a research unit', () => {
   it('records nothing for a deterministic 事实核查 Run, which has no platform tools', async () => {
-    roots = await createServiceTestRoots('ai7-research-inert-ci-');
+    roots = await createSeededServiceTestRoots('ai7-research-inert-ci-');
     const policy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
     const fixture = await loadModelFixture(FIXTURES_ROOT, 'sample1-factual-authored');
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot, {
@@ -74,7 +75,7 @@ describe('the retention hooks are inert without a research unit', () => {
   });
 
   it('records nothing for a web-bearing review category that is not 事实核查, though its units search', async () => {
-    roots = await createServiceTestRoots('ai7-research-inert-live-');
+    roots = await createSeededServiceTestRoots('ai7-research-inert-live-');
     const policy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot, 'developer-live');
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     const runBudgetCeiling = { kind: 'tokens' as const, maxTotalTokens: 500_000 };

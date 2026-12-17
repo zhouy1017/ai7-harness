@@ -64,6 +64,15 @@ export function modelComparisonJourney(io, context) {
       requireJourney(shown.inside && !shown.modal && shown.pageFits, 'comparison-result-inside-window', { width: shown.width, height: shown.height });
       requireJourney(shown.right >= 0 && shown.right <= 24, 'comparison-result-on-the-right', { right: shown.right });
       requireJourney(shown.wraps && shown.columns === (shown.width > 720 ? 2 : 1), 'comparison-result-beside-each-other', { columns: shown.columns });
+      requireJourney(await page().evaluate(`document.querySelectorAll('${PANEL} .model-comparison-replacement del').length > 0 && document.querySelectorAll('${PANEL} .model-comparison-replacement ins').length > 0`), 'comparison-result-marks-both-ways');
+      // The pressed control goes with the results it stood under; the focus stays in the panel (#1958).
+      await press(part('again'), 'comparison-again');
+      await waitFor(page(), `document.querySelector('${part('start')}')!==null && document.querySelector('${part('loading')}')===null`, 'comparison-again-open');
+      requireJourney(await page().evaluate(`document.querySelector('${PANEL}').contains(document.activeElement)`), 'comparison-focus-stays-in-panel');
+      await press(part('cancel'), 'comparison-again-cancel');
+      await waitFor(page(), `document.querySelector('${PANEL}').open===false`, 'comparison-again-closed');
+      requireJourney(await page().evaluate(`document.activeElement!==document.body && document.querySelector(${JSON.stringify(card())}).contains(document.activeElement)`), 'comparison-focus-returns-to-card');
+      await open('comparison-result-back');
       await press(part('use'), 'comparison-use');
       await waitFor(page(), `document.querySelector('${PANEL}').open===false && document.activeElement===document.querySelector(${JSON.stringify(`${card()} [data-review-field="trial-text"]`)})`, 'comparison-use-opens-card-step');
       requireJourney(await page().evaluate(`document.activeElement.value`) === TRIAL && await blockText() === text, 'comparison-use-writes-nothing');

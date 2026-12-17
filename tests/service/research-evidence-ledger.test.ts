@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
 import { RESEARCH_EVIDENCE_TRIGGER_SQL } from '../../src/service/research-evidence-schema.js';
 import type { RetainedEvidence, RetainedUnit } from '../../src/service/analysis/factual-review-evidence.js';
-import { createServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book } from '../support/sample1-baseline.js';
 import { ResearchEvidenceLedger } from '../../src/service/research-evidence.js';
 import { MAX_FRAME_BYTES } from '../../src/shared/protocol.js';
@@ -32,7 +32,7 @@ function unit(entries: RetainedEvidence[]): RetainedUnit {
 
 describe('the research evidence ledger, schema 75', () => {
   it('bounds actual response bytes, pages all records and scopes identical finding identities to their Run', async () => {
-    const roots = await createServiceTestRoots('ai7-research-evidence-frame-');
+    const roots = await createSeededServiceTestRoots('ai7-research-evidence-frame-');
     let store: EditorialStore | undefined;
     try {
       store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
@@ -60,7 +60,7 @@ describe('the research evidence ledger, schema 75', () => {
   });
 
   it('pins every column by CHECK, refuses a unit twice, and keeps every row immutable', async () => {
-    const roots = await createServiceTestRoots('ai7-research-evidence-pins-');
+    const roots = await createSeededServiceTestRoots('ai7-research-evidence-pins-');
     let store: EditorialStore | undefined;
     try {
       store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
@@ -105,7 +105,7 @@ describe('the research evidence ledger, schema 75', () => {
   });
 
   it('marks a source 可能已过期 past the configured age, or once a later capture of its address carries another hash', async () => {
-    const roots = await createServiceTestRoots('ai7-research-evidence-staleness-');
+    const roots = await createSeededServiceTestRoots('ai7-research-evidence-staleness-');
     let store: EditorialStore | undefined;
     try {
       store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);

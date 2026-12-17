@@ -32,7 +32,7 @@ import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
 import { seriesConsistencyEntry, seriesConsistencyFromSources } from '../../src/service/review/series-consistency.js';
 import { fixtureEntryKey, type ModelFixtureEntry, type ResolvedModelFixture } from '../../src/service/provider/model-fixture.js';
 import type { LaunchPolicyProjection, ReviewCategoryProjection } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots, type ServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection, requireExactSample1 } from '../support/sample1-baseline.js';
 import { J13_EDITOR_WORDS, J13_PLACE, J13_SERIES_TITLE, makeJ13Series } from '../support/series-consistency.js';
 
@@ -146,14 +146,14 @@ let roots: ServiceTestRoots;
 let launchPolicy: LaunchPolicyProjection;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-s29-generate-');
+  roots = await createSeededServiceTestRoots('ai7-s29-generate-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
 });
 afterEach(async () => { await roots.dispose(); });
 
 /** J-13's member Book reviewed for 书系一致性 through a Review Run, from 先看计划 to its findings on the manuscript. */
 async function pass(): Promise<boolean> {
-  const scenarioRoots = await createServiceTestRoots('ai7-s29-generate-scenario-');
+  const scenarioRoots = await createSeededServiceTestRoots('ai7-s29-generate-scenario-');
   const store = await EditorialStore.open(scenarioRoots.dataRoot, scenarioRoots.codeRoot, {
     induceUnprovableReconciliation: false,
     persistLegacyReviewedDraft: false,

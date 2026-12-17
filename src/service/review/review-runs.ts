@@ -43,7 +43,8 @@ import { clarificationPlanBaseDigest } from '../provider/clarification-contract.
 import { TASK_MATERIAL_LIVE_UNAVAILABLE, taskMaterialSettled, taskMaterialSources, type TaskMaterialBoundary, type TaskMaterialReading, type MaterialGuardRefusal } from '../task-material-references.js';
 import { liveMaterialRule, liveKindAdmission } from '../analysis/live-kind-admission.js';
 import { reviewDeliverables, REVIEW_DELIVERABLE_CHANGED } from '../production-documents.js';
-import { deliverableCoverageLine, readDeliverableCoverage } from './deliverable-comparison.js';
+import { RecentCache } from '../recent-cache.js';
+import { deepFreeze, deliverableCoverageLine, readDeliverableCoverage } from './deliverable-comparison.js';
 import { liveReviewRule, liveReviewUnavailableReason } from './live-review-admission.js';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import {
@@ -152,7 +153,11 @@ import { resolveSeriesConsistency, seriesConsistencyEntry, seriesKnowledgePinsCu
 import { reviewRulingCheck, type ReviewRuling } from '../learning/review-constraints.js';
 import { STANDARD_STRENGTH_LABELS, type ShownStandardStrength } from '../../shared/protocol/standard-tables.js';
 import { RULE_ARBITRATION } from '../rules/arbitrate.js';
+import type { AgreedPlace } from '../../shared/protocol/returned-agreement.js';
 import type { RuleNote } from '../../shared/protocol/rule-note.js';
+import { decidedWording } from './decided-wording.js';
+import { agreedPlaces } from '../returned/agreement-places.js';
+import { settledNote } from '../rules/place-rules.js';
 import { ReviewQuotations, judgeQuotation, type JudgedQuotation, type QuotationSource } from './review-quotation.js';
 import { MAX_REPORT_FINDING_BYTES, REVIEW_REPORT_SCHEMAS, boundedQuotation, buildReviewReport, reportChapterOf, reportContentDigest, reportQuote, reportSynthesisOf, reviewFindingCounts } from './review-report.js';
 export { reviewRunConclusions, reviewRunEvidence } from './report-evidence.js';
@@ -871,6 +876,8 @@ interface MaterializedFinding {
   /** Set by the write alone: the proposal was held, so only the annotation and this reason are recorded (Issue #1863). */
   readonly constraintReason?: string;
   readonly ruleNote?: RuleNote;
+  /** The words a place settled with the author kept out, for the editor to read (Issue #1935). */
+  readonly withheldReplacement?: string;
 }
 
 const rulingFields = (ruling: ReviewRuling | null): { constraintReason?: string; ruleNote?: RuleNote } =>
@@ -892,6 +899,8 @@ interface SuggestionVersionView {
 }
 
 interface FindingView {
+  /** The words the editor decided on, where they are not the suggestion's own. */
+  readonly written?: import('../../shared/protocol/review-runs.js').ReviewFindingWritten;
   readonly standardStrengths?: ShownStandardStrength[];
   readonly findingId: string;
   readonly categoryId: string;
@@ -920,6 +929,7 @@ interface FindingView {
   readonly originalApplyBlockedByRevision?: true;
   /** The recorded hold, or for a proposal that could still be applied the one that stands now; asked once per projection, never kept. */
   readonly constraint: () => ReviewRuling | null;
+  readonly withheldReplacement?: string;
   readonly blockPosition: number | null;
   readonly ignoreReason: string | null;
   readonly status: ReviewFindingStatus;
@@ -939,6 +949,9 @@ interface CategoryView {
   readonly idleQueued?: true;
   /** What 跨交付物一致性 compared, and what it did not (Issue #1938). */
   readonly deliverables?: ReviewDeliverableCoverageProjection;
+  /** What a stopped check found and nothing put on the manuscript (Issue #1958). */
+  readonly unplaced?: number;
+  readonly earlier?: ReviewRunCategoryProjection['earlierFindings'];
 }
 
 interface RunView {
@@ -1186,6 +1199,8 @@ export class ReviewRunStore {
   readonly #driving = new Map<string, string>();
   readonly #placeWaits = new Map<string, string>();
   readonly #launchLedgers = new Map<string, Map<string, BaselineAnalysisStore>>();
+  /** Run snapshots read back, by the digest of their stored text: immutable records alone, never what stands today. */
+  readonly #snapshotRecords = new RecentCache<RunSnapshot>(32);
   #scopeUnits: { key: string; counts: NonNullable<ReviewWorkspaceProjection['scopeUnitCounts']> } | null = null;
   #chapterManifest: { key: string; manifest: ReturnType<typeof deriveCoverageManifest> } | null = null;
   /**
@@ -1974,7 +1989,9 @@ export class ReviewRunStore {
     for (const category of tasks) {
       const moved = this.#deliverablesMoved(bookId, category.entry);
       requireReview(moved === null, 'REVIEW_PLAN_CHANGED', moved ?? '');
-      const ledger = this.#categoryLedger(category, snapshot), projection = ledger.inspect(bookId);
+      const ledger = this.#categoryLedger(category, snapshot);
+      ledger.requireConnection();
+      const projection = ledger.inspect(bookId);
       requireReview(projection.taskIntent?.taskIntentId === category.task!.taskIntentId && projection.state === 'prepared' &&
         projection.actions.canAuthorize && projection.planEnvelope?.digest === category.task!.planEnvelopeDigest,
       'REVIEW_PLAN_CHANGED', `「${category.entry.label}」的计划已经变化；请重新准备这次审阅。`);
@@ -2377,11 +2394,12 @@ export class ReviewRunStore {
     };
   }
 
-  #captureOf(view: Pick<RunView, 'authorization' | 'state' | 'canContinue' | 'categories'>): ReturnType<typeof procedureCaptureSource> {
+  #captureOf(view: Pick<RunView, 'authorization' | 'state' | 'canContinue' | 'categories' | 'scopeStop'>): ReturnType<typeof procedureCaptureSource> {
     return procedureCaptureSource({
       authorized: view.authorization !== null,
       state: view.state,
       canContinue: view.canContinue,
+      scopeStop: view.scopeStop,
       categories: view.categories.filter((category) => category.category.entry.synthesisKey === undefined).map((category) => ({ entry: category.category.entry, state: category.state, stateLabel: category.stateLabel })),
     }, this.#configuration());
   }
@@ -2519,7 +2537,10 @@ export class ReviewRunStore {
   }
 
   #snapshotOf(row: SqlRow): RunSnapshot {
-    const record = recordOf(text(row.canonical_json), text(row.sha256)) as unknown as RunSnapshot;
+    // The stored text is hashed on every read; only parsing what that digest already names is spared (Issue #1958).
+    const json = text(row.canonical_json), digest = text(row.sha256);
+    requireReview(sha256Hex(json) === digest, 'REVIEW_RECORD_INVALID', '审阅记录与其摘要不一致。');
+    const record = this.#snapshotRecords.obtain(digest, () => deepFreeze(recordOf(json, digest)) as unknown as RunSnapshot);
     requireReview(record.schema === RUN_SCHEMA && record.reviewRunId === text(row.review_run_id) && record.bookId === text(row.book_id) &&
       record.ordinal === integer(row.ordinal) && Array.isArray(record.categories), 'REVIEW_RECORD_INVALID', '审阅记录无效。');
     // Absence is legacy, never inferred or backfilled. Unknown/malformed versions fail closed, including local snapshots.
@@ -3850,7 +3871,8 @@ export class ReviewRunStore {
         const ruling = constraint({ blockId: finding.blockId, fromGrapheme: finding.fromGrapheme, toGrapheme: finding.toGrapheme,
           replacement: finding.replacement, referencedRuleVersions: finding.referencedRuleVersions ?? [],
           standardTableIds: finding.standardTableIds ?? [], standardStrengths: finding.standardStrengths ?? [] });
-        return ruling === null ? finding : { ...finding, output: 'annotation', replacement: null, constraintReason: ruling.reason, ...(ruling.note === null ? {} : { ruleNote: ruling.note }) };
+        return ruling === null ? finding : { ...finding, output: 'annotation', replacement: null, constraintReason: ruling.reason, ...(ruling.note === null ? {} : { ruleNote: ruling.note }),
+          ...(ruling.note?.agreement == null || finding.replacement === null ? {} : { withheldReplacement: finding.replacement }) };
       });
       // A proposal names again only a mark made as a proposal, so one held earlier comes back whole. A held one names again
       // only a mark that can no longer be applied: what the editor ignored stays ignored and is not made twice.
@@ -3914,6 +3936,7 @@ export class ReviewRunStore {
             ...((finding.referencedRuleVersions?.length ?? 0) === 0 ? {} : { referencedRuleVersions: finding.referencedRuleVersions }),
             ...(finding.constraintReason === undefined ? {} : { constraintReason: finding.constraintReason }),
             ...(finding.ruleNote === undefined ? {} : { ruleNote: finding.ruleNote }),
+            ...(finding.withheldReplacement === undefined ? {} : { withheldReplacement: finding.withheldReplacement }),
             markId,
             carried: carried[index] !== null,
             anchor,
@@ -4072,7 +4095,7 @@ export class ReviewRunStore {
     const bookWide = options.bookWide ?? false;
     const readConclusions = options.conclusions ?? (() => new Map<string, string>());
     const snapshot = this.#runOfBook(bookId, reviewRunId);
-    const view = this.#runView(snapshot);
+    const view = this.#withEarlierFindings(this.#runView(snapshot));
     requireReview(view.authorization !== null, 'REVIEW_REPORT_UNAVAILABLE', '这次审阅尚未授权，还没有可以报告的结果。');
     requireReview(bookWide || !view.driving, 'REVIEW_REPORT_UNAVAILABLE', '审阅进行中；结束后再生成报告。');
     const views = bookWide ? (this.#db.prepare('SELECT * FROM review_runs WHERE book_id = ? ORDER BY ordinal DESC').all(bookId) as SqlRow[])
@@ -4150,6 +4173,7 @@ export class ReviewRunStore {
           locationLabel: finding.blockPosition === null ? '内容块已不在当前稿件中' : `内容块 ${finding.blockPosition}`,
           place: { blockId: finding.blockId, position: finding.blockPosition, fromGrapheme: finding.fromGrapheme, toGrapheme: finding.toGrapheme },
           replacement: finding.replacement,
+          ...(finding.written === undefined ? {} : { written: finding.written, applied: finding.markStatus === 'applied' }),
           chapter: reportChapterOf(chapters, finding.blockPosition),
           sources: sources.get(finding.findingId) ?? [],
         })),
@@ -4288,7 +4312,7 @@ export class ReviewRunStore {
     const views = new Map(listed.map((snapshot) => [snapshot.reviewRunId, this.#runView(snapshot, chains)] as const));
     if (opened !== null && !views.has(opened.reviewRunId)) views.set(opened.reviewRunId, this.#runView(opened, chains));
     const driving = this.#bookIsDriving(bookId);
-    const run = opened === null ? null : this.#runProjection(views.get(opened.reviewRunId)!, readings, chapters, page);
+    const run = opened === null ? null : this.#runProjection(this.#withEarlierFindings(views.get(opened.reviewRunId)!), readings, chapters, page);
     const workspace: ReviewWorkspaceProjection = {
       bookId,
       standardTables: enabledStandardTables(this.#db).map(({ tableId, kind, name, label }) => ({ tableId, kind, name, label })),
@@ -4469,6 +4493,11 @@ export class ReviewRunStore {
     const pins = (reading: typeof current): string => canonicalJson(reading.participants.map(({ documentId, revisionId, revisionDigest, sourceDigest, paragraphs }) =>
       ({ documentId, revisionId, revisionDigest, sourceDigest, ...(whole ? { paragraphs } : {}) })));
     return pins(current) === pins(entry.deliverables) ? null : REVIEW_DELIVERABLE_CHANGED;
+  }
+
+  #unplacedFindings(runRecordId: string): number {
+    const row = this.#db.prepare("SELECT json_array_length(canonical_json, '$.findings') found FROM analysis_result_set_revisions WHERE run_record_id = ? ORDER BY ordinal DESC LIMIT 1").get(runRecordId);
+    return row?.found == null ? 0 : integer(row.found);
   }
 
   #deliverableReference(entry: ReviewCategoryConfigurationEntry, ref: string | null): ReviewFindingProjection['clauseRefs'][number] | null {
@@ -5219,6 +5248,34 @@ export class ReviewRunStore {
     };
   }
 
+  /**
+   * The opened Run, saying of each check that took up part of its text again what earlier reviews found in the rest and nobody
+   * has decided (Issue #1958): without it, 「0 条发现」 reads as a clean manuscript.
+   */
+  #withEarlierFindings(view: RunView): RunView {
+    const runs = new Map<string, Map<string, FindingView>>();
+    const earlier = this.#db.prepare(`SELECT r.* FROM review_findings f JOIN review_runs r ON r.review_run_id = f.review_run_id
+      WHERE r.book_id = ? AND f.category_id = ? AND f.kind_ref = ? AND r.ordinal < ? ORDER BY r.ordinal DESC LIMIT 1`);
+    return { ...view, categories: view.categories.map((category): CategoryView => {
+      const revisionId = category.materialized?.resultSetRevisionId;
+      if (category.state !== 'settled' || revisionId == null) return category;
+      const { categoryId } = category.category, own = new Set(view.findings.filter((finding) => finding.categoryId === categoryId).map((finding) => finding.kindRef));
+      const pending = new Map<string, { reviewRunId: string; ordinal: number; pending: number }>();
+      for (const { id } of this.#db.prepare("SELECT json_extract(f.value, '$.findingId') id FROM analysis_result_set_revisions r, json_each(r.canonical_json, '$.findings') f WHERE r.revision_id = ?").all(revisionId)) {
+        if (typeof id !== 'string' || own.has(id)) continue;
+        const row = earlier.get(view.snapshot.bookId, categoryId, id, view.snapshot.ordinal) as SqlRow | undefined;
+        if (row === undefined) continue;
+        const reviewRunId = text(row.review_run_id);
+        if (!runs.has(reviewRunId)) runs.set(reviewRunId, new Map(this.#findingViews(this.#snapshotOf(row), null).map((finding) => [`${finding.categoryId}\n${finding.kindRef}`, finding])));
+        if (runs.get(reviewRunId)!.get(`${categoryId}\n${id}`)?.status !== 'pending') continue;
+        pending.set(reviewRunId, { reviewRunId, ordinal: integer(row.ordinal), pending: (pending.get(reviewRunId)?.pending ?? 0) + 1 });
+      }
+      if (pending.size === 0) return category;
+      const listed = [...pending.values()].sort((left, right) => right.ordinal - left.ordinal);
+      return { ...category, earlier: listed, detail: `${category.detail ?? ''}${listed.map((entry) => `第 ${entry.ordinal} 次审阅找到的 ${entry.pending} 条仍待处理`).join('；')}。` };
+    }) };
+  }
+
   /** A Run's categories and its own state, from the records alone: everything `#runView` reads but the findings. */
   #runStateView(snapshot: RunSnapshot): Omit<RunView, 'findings' | 'historicallyAffected'> {
     snapshot = this.#run(snapshot.reviewRunId);
@@ -5290,6 +5347,9 @@ export class ReviewRunStore {
       const deliverables = category.entry.deliverables === undefined ? undefined
         : readDeliverableCoverage(this.#db, category.entry.deliverables, events.findLast((event) => event.runRecordId !== null)?.runRecordId ?? null, ended);
       const open = deliverables !== undefined && state === 'settled' && !deliverables.complete;
+      // What a stopped check had found stands in its own result alone; the next review of the same basis puts it on the manuscript.
+      const unplaced = (state === 'interrupted' || state === 'failed') && last?.runRecordId != null && !events.some((event) => this.#retained(event)) ? this.#unplacedFindings(last.runRecordId) : 0;
+      const found = unplaced === 0 ? '' : `已找到 ${unplaced} 条发现，还没有放到稿件上${deliverables === undefined ? '' : '；补审没有完成的部分时会一并放上去'}。`;
       if (open) completionDetail = `${last?.detail ?? ''}${deliverableCoverageLine(deliverables)}`;
       return {
         category,
@@ -5299,7 +5359,8 @@ export class ReviewRunStore {
         // A category the exclusion stopped, or the editor then cancelled, reads the stop's own words (SER-024).
         stateLabel: reviewRunCategoryStopLabel(last?.record.code) ?? idle ?? (open ? REVIEW_DELIVERABLES_OPEN_LABEL : reviewRunCategoryStateLabel(state, waitingForPlace)),
         ...(idle === RUN_WAITING_IDLE_LABEL ? { idleQueued: true as const } : {}),
-        detail: completionDetail ?? (waitingForPlace ? REVIEW_CATEGORY_PLACE_WAIT_DETAIL : derived ?? (last === null || last.state === 'dispatched' ? null : last.detail)),
+        detail: completionDetail ?? (waitingForPlace ? REVIEW_CATEGORY_PLACE_WAIT_DETAIL : derived ?? (last === null || last.state === 'dispatched' ? null : `${last.detail}${found}`)),
+        ...(unplaced === 0 ? {} : { unplaced }),
         pending,
         materialized,
         retained: events.find((event) => this.#retained(event)) ?? null,
@@ -5381,7 +5442,8 @@ export class ReviewRunStore {
         .get(view.snapshot.reviewRunId) as SqlRow;
       const blockIds = view.snapshot.scope.kind === 'selection' ? view.snapshot.scope.blockIds ?? [] : [];
       const selection = blockIds.length === 0 ? null : { manuscriptId: view.snapshot.manuscript.manuscriptId, fromBlockId: blockIds[0]!, toBlockId: blockIds[blockIds.length - 1]! };
-      const control = this.controlTasks(view.snapshot.bookId, view.snapshot.reviewRunId).flatMap((task) =>
+      // Every category of a settled Run is written: none of its Tasks is left to pause, continue or answer.
+      const control = (view.state === 'settled' ? [] : this.controlTasks(view.snapshot.bookId, view.snapshot.reviewRunId)).flatMap((task) =>
         task.ledger.attentionReadings(progress, since, limit, { bookId: view.snapshot.bookId, cancelled: false }).tasks
           .filter((reading) => reading.taskIntentId === task.taskIntentId && reading.run !== null &&
             (['pausing', 'paused', 'resumable', 'awaiting-clarification', 'cancelling'].includes(reading.run.state) || reading.run.progress !== null)))[0];
@@ -5491,6 +5553,7 @@ export class ReviewRunStore {
             quote: suggested.words, replacement: finding.replacement! },
         } : {}),
         ...rulingFields(ruling),
+        ...(finding.withheldReplacement === undefined ? {} : { withheldReplacement: finding.withheldReplacement }),
         target: { kind: 'review', reviewRunId, findingId: finding.findingId, blockId: finding.blockId },
       });
     }
@@ -5536,6 +5599,7 @@ export class ReviewRunStore {
       : Object.values(legacyTables).map(key => ({ tableId: preinstalledTableId(key), versionId: preinstalledVersionId(key), digest: preinstalledDigest(key) }));
     // One reading of each category's rules for this projection alone; the next one asks again.
     const checks = new Map<string, ReturnType<typeof reviewRulingCheck>>();
+    let agreed: AgreedPlace[] | undefined;
     const proposal = this.#db.prepare(`SELECT coalesce((SELECT CASE d.disposition WHEN 'accepted-with-edit' THEN d.edited_text END FROM proposal_item_decisions d
       WHERE d.item_id = i.item_id ORDER BY d.ordinal DESC LIMIT 1), i.proposed_text) words FROM proposal_change_items i WHERE i.mark_id = ?`);
     const missingTables = pins.length ? missingStandardTableIds(this.#db, pins) : new Set<string>();
@@ -5552,6 +5616,7 @@ export class ReviewRunStore {
         decision: decision === null || decision === 'withdrawn' ? null : decision as 'accepted' | 'accepted-with-edit' | 'rejected',
         convertedTo: mark.convertedTo,
       });
+      const written = markId === null || decision !== 'accepted' && decision !== 'accepted-with-edit' ? null : decidedWording(this.#db, markId, nullableText(row.replacement));
       const legacy = Object.entries(legacyTables).find(([rule]) => nullableText(row.state_line)?.startsWith(rule))?.[1];
       const evidence = text(row.canonical_json).includes('"standardTableIds"') ? recordOf(text(row.canonical_json),text(row.sha256)) : null;
       const tableIds = evidence?.standardTableIds as string[] | undefined ?? (legacy ? [preinstalledTableId(legacy)] : []);
@@ -5562,8 +5627,11 @@ export class ReviewRunStore {
       const referencedRuleVersions = recorded.includes('"referencedRuleVersions"')
         ? (recordOf(recorded, text(row.sha256)).referencedRuleVersions ?? []) as ReadonlyArray<ReferencedRuleVersion> : [];
       const recordedHold = recorded.includes('"constraintReason"') ? recordOf(recorded, text(row.sha256)) : null;
+      const recordedNote = (recordedHold?.ruleNote as RuleNote | undefined) ?? null;
+      const noteNow = recordedNote === null || recordedNote.agreement === null ? recordedNote
+        : settledNote(recordedNote, agreed ??= agreedPlaces(this.#db, snapshot.bookId, branchId), { blockId, fromGrapheme, toGrapheme }, status === 'pending');
       let constrained: ReviewRuling | null | undefined = typeof recordedHold?.constraintReason === 'string'
-        ? { reason: recordedHold.constraintReason, note: (recordedHold.ruleNote as RuleNote | undefined) ?? null } : undefined;
+        ? { reason: noteNow === recordedNote ? recordedHold.constraintReason : noteNow!.reason, note: noteNow } : undefined;
       // What Apply will ask: the mark's own place now, and the words its newest version would write.
       const constraint = (): ReviewRuling | null => {
         if (constrained !== undefined) return constrained;
@@ -5591,8 +5659,10 @@ export class ReviewRunStore {
         ...(evidence ? { standardStrengths: evidence.standardStrengths as ShownStandardStrength[] } : {}),
         referencedRuleVersions,
         constraint,
+        ...(typeof recordedHold?.withheldReplacement === 'string' ? { withheldReplacement: recordedHold.withheldReplacement } : {}),
         learningDecisionId: nullableText(row.learning_decision_id),
         replacement: nullableText(row.replacement),
+        ...(written === null ? {} : { written }),
         clauseRef: nullableText(row.clause_ref),
         stateLine: nullableText(row.state_line),
         markId,
@@ -5724,6 +5794,8 @@ export class ReviewRunStore {
         ...(category.task === null ? {} : nativeWebRunOfTask(this.#db, category.task.taskIntentId)),
         progress: live,
         ...(categoryView.deliverables === undefined ? {} : { deliverableCoverage: categoryView.deliverables }),
+        ...(categoryView.unplaced === undefined ? {} : { unplacedFindings: categoryView.unplaced }),
+        ...(categoryView.earlier === undefined ? {} : { earlierFindings: categoryView.earlier }),
         findingsCount: findingsOf(category.categoryId),
         excludedCount: typeof excluded === 'number' ? excluded : 0,
       };
@@ -5763,6 +5835,7 @@ export class ReviewRunStore {
         ...(finding.categoryId === 'factual-review' ? { sourceFindingId: finding.kindRef } : {}),
         note: finding.note,
         replacement: finding.replacement,
+        ...(finding.written === undefined ? {} : { written: finding.written }),
         clauseRefs: clauseRefs(finding.categoryId, finding.clauseRef),
         referencedRuleVersions: finding.referencedRuleVersions,
         learningDecisionId: finding.learningDecisionId,
@@ -5772,6 +5845,7 @@ export class ReviewRunStore {
         anchorState: finding.anchorState,
         ...(finding.originalApplyBlockedByRevision ? { originalApplyBlockedByRevision: true } : {}),
         ...rulingFields(finding.constraint()),
+        ...(finding.withheldReplacement === undefined ? {} : { withheldReplacement: finding.withheldReplacement }),
         ignoreReason: finding.ignoreReason,
         historicalMarker: view.historicallyAffected.get(finding.categoryId) ?? null,
       };
@@ -5820,7 +5894,11 @@ export class ReviewRunStore {
           const strengths = (Object.keys(STANDARD_STRENGTH_LABELS) as ShownStandardStrength[]).map(strength => ({
             label: STANDARD_STRENGTH_LABELS[strength], count: batch.filter(f => f.standardStrengths?.includes(strength)).length,
           })).filter(row => row.count);
-          return { strengths, planDigest: snapshot.localPlan!.digest, options: snapshot.localPlan!.options, state: last?.state ?? 'prepared', paragraphs: snapshot.localPlan!.blocks.length,
+          // The heading counts what is listed under it; the batch above counts what one step would change.
+          const listed = view.findings.filter((finding) => finding.categoryId === LOCAL_CHECK_CATEGORY);
+          const listedStrengths = (Object.keys(STANDARD_STRENGTH_LABELS) as ShownStandardStrength[]).map((strength) => ({
+            label: STANDARD_STRENGTH_LABELS[strength], count: listed.filter((finding) => finding.standardStrengths?.includes(strength)).length })).filter((row) => row.count);
+          return { strengths, listedStrengths, planDigest: snapshot.localPlan!.digest, options: snapshot.localPlan!.options, state: last?.state ?? 'prepared', paragraphs: snapshot.localPlan!.blocks.length,
             counts: versionedLocalCounts(snapshot.localPlan!, result), excluded: [...(result?.excluded ?? []), ...(result?.candidates.filter((candidate) => !valid.has(candidate.id)).slice(0, 256).map((candidate) => ({ candidateId: candidate.id, reason: 'exact-grapheme-anchor-invalid' })) ?? [])] };
         })() }),
         reviewRunId: snapshot.reviewRunId,

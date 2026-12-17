@@ -15,7 +15,8 @@ import { BaselineAnalysisExecutionOwner, holdsGovernorSlot } from '../../src/ser
 import { BASELINE_ANALYSIS_KIND, BASELINE_ANALYSIS_TASK_GOAL, type BaselineAnalysisProjection, type LaunchPolicyProjection } from '../../src/shared/protocol.js';
 import { fixtureEntryKey, loadModelFixture, type ModelFixtureEntry, type ResolvedModelFixture } from '../../src/service/provider/model-fixture.js';
 import { buildClarificationAnswerMessage, clarificationMessageRequestDigest } from '../../src/service/provider/clarification-contract.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 
 // One explicit model-request capability per test application.
@@ -33,7 +34,7 @@ let owner: BaselineAnalysisExecutionOwner | undefined;
 let capture: ReturnType<typeof capturedOrdinaryExecution> | undefined;
 let answerBoundary: (() => void) | undefined;
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-model-clarification-');
+  roots = await createSeededServiceTestRoots('ai7-model-clarification-');
   policy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   happy = await loadModelFixture(resolve(fileURLToPath(new URL('../fixtures/model/', import.meta.url))), 'sample1-baseline-happy');
 });

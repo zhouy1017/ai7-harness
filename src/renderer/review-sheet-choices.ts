@@ -15,7 +15,7 @@ import type {
 } from '../shared/protocol.js';
 import { procedureCategoryOpen, type ProcedureChoiceRequests, type ProcedureRecommendationSelection } from './procedure-choice.js';
 import { reviewBasisWords } from './review-basis.js';
-import { serviceGoalWords } from './service-wording.js';
+import { serviceGoalWords, serviceWords } from './service-wording.js';
 import {
   estimateReviewCalls, REVIEW_CATEGORY_LEGEND, REVIEW_CHAPTERS_REVERSED, REVIEW_LEVEL_LEGEND, REVIEW_LOCAL_ONLY_LINE, REVIEW_LOCAL_SWITCH_NAME,
   REVIEW_LOCAL_SWITCH_SENTENCE, REVIEW_NEEDS_MANUSCRIPT, REVIEW_PICK_CATEGORY, REVIEW_PICK_CHAPTERS, REVIEW_PICK_SCOPE,
@@ -80,6 +80,14 @@ export interface SheetState {
   definition: { readonly composite: boolean; readonly pin: ProcedureDefinitionPin; readonly title: string; readonly categoryIds: readonly string[] } | null;
 }
 
+/**
+ * The scope a new sheet opens with. 只审改动过的章 answers one Book at one moment and 当前选区 one selection: remembered, the first
+ * greys every check of a Book never reviewed, in every later session (Issue #1958).
+ */
+export function openingScope(remembered: ReviewScopeKind, options: ReviewWorkspaceProjection['scopeOptions']): ReviewScopeKind {
+  return remembered === 'chapters' && options.chapters.available ? 'chapters' : 'whole';
+}
+
 export function localOnly(state: SheetState): boolean {
   return state.definition === null && state.categories.has('local-text-check');
 }
@@ -119,7 +127,7 @@ export function sheetPreparationReason(workspace: ReviewWorkspaceProjection, sta
     const entry = workspace.categories.find((category) => category.categoryId === id);
     if (entry === undefined) return '固定成员已不在审阅配置中，请重新打开此工序。';
     const why = categoryUnavailableReason(entry, state) ?? (entry.networkUnavailable === true ? '此类别需要联网检索。' : null);
-    if (why !== null) return `${entry.label}：${why}`;
+    if (why !== null) return `${entry.label}：${serviceWords(why)}`;
   }
   return state.categories.has('local-text-check') && state.houseWordListWanted && state.houseWordListLoading
     ? '正在更新本社词表，请稍候再开始审阅。' : null;
@@ -343,7 +351,7 @@ export function createReviewChoices(input: {
         box.disabled = state.definition !== null || (why !== null && !networkUnavailable) || preparing || !procedureCategoryOpen(filled !== null, step);
         if (step !== null && step.available && step.chosenApart) label.dataset['procedureChosenApart'] = 'true';
         else delete label.dataset['procedureChosenApart'];
-        const short = networkUnavailable ? '此类别需要联网检索。' : (why ?? '').split(/[；。]/u)[0] + (why === null ? '' : '。');
+        const short = networkUnavailable ? '此类别需要联网检索。' : serviceWords(why ?? '').split(/[；。]/u)[0] + (why === null ? '' : '。');
         reason.textContent = short;
         reason.title = short;
         reason.hidden = why === null;

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { getAutoApplyEditorRevisions, setAutoApplyEditorRevisions } from '../../src/renderer/editor-input-mode.js';
 import { computeInlineRevisionDiff, QUICK_REVISE_TOO_MANY_LINES, QUICK_REVISE_UNCHANGED, spanRevisionSegments } from '../../src/renderer/editor-revisions.js';
 import { APPLIED_BADGE_TEXT, blockMarkDecorations } from '../../src/renderer/mark-decorations.js';
-import { searchContextParts } from '../../src/renderer/manuscript-search-labels.js';
+import { searchContextParts, searchResultExcerpt } from '../../src/renderer/manuscript-search-labels.js';
 import type { EditorialMarkAnchorProjection } from '../../src/shared/protocol.js';
 import { installMiniDom } from '../support/mini-dom.js';
 
@@ -154,5 +154,18 @@ describe('the find panel’s contexts', () => {
   it('marks every occurrence of the query and keeps the words around it', () => {
     expect(searchContextParts('甲天乙天', '天')).toEqual([{ text: '甲', match: false }, { text: '天', match: true }, { text: '乙', match: false }, { text: '天', match: true }]);
     expect(searchContextParts('无', '天')).toEqual([{ text: '无', match: false }]);
+  });
+
+  it('shows a long paragraph as the words around that one match, so several results stand in the list together (#1958)', () => {
+    const run = (text: string, times: number) => text.repeat(times);
+    const paragraph = run('海风吹过', 30) + '甲乙丙' + run('灯塔慢慢', 30) + '甲乙丙' + run('缆绳收起', 30);
+    const first = searchResultExcerpt(paragraph, '甲乙丙', 120);
+    const second = searchResultExcerpt(paragraph, '甲乙丙', 243);
+    expect(first).toMatch(/^…(?:海风吹过){2}甲乙丙灯塔慢慢/u);
+    expect(second).toMatch(/^…(?:灯塔慢慢){2}甲乙丙缆绳收起/u);
+    for (const text of [first, second]) { expect([...text].length).toBeLessThan(60); expect(text.endsWith('…')).toBe(true); }
+    // Cut by the service at both ends, the match is the one in the middle.
+    expect(searchResultExcerpt(`…${paragraph.slice(0, 246)}`, '甲乙丙', 5_000)).toMatch(/^…海风吹过海风吹过甲乙丙/u);
+    expect(searchResultExcerpt('甲乙丙在此', '甲乙丙', 0)).toBe('甲乙丙在此');
   });
 });

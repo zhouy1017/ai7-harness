@@ -9,7 +9,8 @@ import type { BaselineAnalysisStore } from '../../src/service/analysis/baseline-
 import { ORDINARY_PRODUCTION_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicy, resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
 import { loadModelFixture } from '../../src/service/provider/model-fixture.js';
 import { liveKindAdmission } from '../../src/service/analysis/live-kind-admission.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2 } from '../support/sample1-baseline.js';
 import { finalizeAsJ11 } from '../support/readers-report.js';
 import { beginRewriteAsJ11 } from '../support/evaluation-rewrite.js';
@@ -23,7 +24,7 @@ const governor = new ModelRequestGovernor();
 afterEach(async () => { await owner?.dispose(); governor.close(); await governor.whenIdle(); store?.close(); await roots?.dispose(); });
 
 it('uses one frozen memory envelope through writing, evaluation, report, rewrite, factual and custom-analysis operations', async () => {
-  roots = await createServiceTestRoots('ai7-memory-tasks-');
+  roots = await createSeededServiceTestRoots('ai7-memory-tasks-');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   const binding = ORDINARY_PRODUCTION_ALLOWED_BINDINGS.find((entry) => entry.route === 'opencode-go')!;
   const connection = store.saveModelServiceConnection('合成记忆测试连接', null, 'ready', binding.route);

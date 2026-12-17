@@ -3,6 +3,7 @@ import { graphemesOf } from '../../shared/mark-anchor.js';
 import type { ContentRange, SpeechAttribution } from '../../shared/protocol/editorial-content.js';
 import { STANDARD_STRENGTH_LABELS } from '../../shared/protocol/standard-tables.js';
 import { RULE_NOTE_SENTENCES, type RuleNote, type RuleNoteEntry } from '../../shared/protocol/rule-note.js';
+import type { AgreedPlace } from '../../shared/protocol/returned-agreement.js';
 import { BookBriefs, pinnedBookBrief } from '../book-brief.js';
 import { embeddedCatalogue } from '../editorial-content/catalogue.js';
 import { protectsDialogueOnly } from '../editorial-content/light-edit-protections.js';
@@ -12,7 +13,7 @@ import { preferenceLayer, type PreferenceLineCandidate } from '../learning/retri
 import { agreedPlaces } from '../returned/agreement-places.js';
 import type { LibraryPin } from '../review/deterministic/library-check.js';
 import { isRecommendedTable, preinstalledDigest, preinstalledTableId, type PreinstalledTableKey } from '../standard-tables.js';
-import { EVERYWHERE, RULE_LAYER, type Arbitration, type ArbitrationPlace, type ArbitrationRule } from './arbitrate.js';
+import { EVERYWHERE, RULE_LAYER, overlaps, type Arbitration, type ArbitrationPlace, type ArbitrationRule } from './arbitrate.js';
 
 /**
  * The records behind one place's rules, read as `ArbitrationRule`s (Issue #1935; ADR 0115 §2). Only a record with a place, or an exact
@@ -33,10 +34,20 @@ const ruleOf = (facts: Facts): PlaceRule => ({ authority: { force: 'editor', iss
 const AGREED = { consensus: '双方共识', retained: '尊重作者保留' } as const;
 /** What was settled with the author, wherever its words stand now. */
 export function agreementRules(db: DatabaseSync, bookId: string, branchId: string): PlaceRule[] {
-  return agreedPlaces(db, bookId, branchId).flatMap(({ ref, state, revision, quote, ranges, appliesTo, exceptions, changed }) => ranges.map((range, index) => ruleOf({
+  return agreedPlaces(db, bookId, branchId).flatMap(({ ref, state, revision, quote, ranges, basis, appliesTo, exceptions, changed }) => ranges.map((range, index) => ruleOf({
     ruleId: `agreement:${ref.exportId}/${ref.threadId}/${range.blockId}/${range.fromGrapheme}/${index}`, kind: 'agreement', layer: RULE_LAYER['this-place'],
     source: `${ref.exportId}/${ref.threadId}`, version: String(revision), scope: { ...EVERYWHERE, bookId, range }, action: { kind: 'forbid' }, agreement: ref,
-    title: AGREED[state], text: `「${quote}」。适用范围：${appliesTo}${exceptions.trim() === '' ? '' : `；例外：${exceptions}`}${changed ? '。原话已改，先按整段保留' : ''}` })));
+    title: AGREED[state], text: `「${quote}」。${basis}。适用范围：${appliesTo}${exceptions.trim() === '' ? '' : `；例外：${exceptions}`}${changed ? '。原话已改，先按整段保留' : ''}` })));
+}
+
+/**
+ * A note recorded while its place was settled, as it reads now. The record stays as it was written; only the exchange says whether
+ * the place is still settled, and a finding that is closed asks nothing more.
+ */
+export function settledNote(note: RuleNote, places: readonly AgreedPlace[], at: ContentRange, pending: boolean): RuleNote {
+  const still = places.find(({ ranges }) => ranges.some((range) => overlaps(range, at)));
+  if (still !== undefined) return pending ? { ...note, agreement: still.ref } : { ...note, reason: RULE_NOTE_SENTENCES.settled, agreement: null };
+  return { ...note, reason: pending ? RULE_NOTE_SENTENCES.reopened : RULE_NOTE_SENTENCES.reopenedLater, agreement: null, entries: [] };
 }
 
 /** The editor's own decision. Its owner has already found that it covers the place, an insertion point included. */

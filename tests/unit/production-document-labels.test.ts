@@ -124,7 +124,7 @@ describe('the words of 交付 · 生产文档', () => {
     });
     // The renderer has no DOM test layer, so where it applies them is read from its source: once, in the catch where the
     // restore stands, after the choices close and before the reopen is offered.
-    const source = readFileSync(join(ROOT, 'src', 'renderer', 'index.ts'), 'utf8').replace(/\r\n/gu, '\n');
+    const source = readFileSync(join(ROOT, 'src', 'renderer', 'recovery-screens.ts'), 'utf8').replace(/\r\n/gu, '\n');
     // The call is a statement of the catch itself: on its own line at the catch's indentation, after the choices close and
     // before the reopen is offered — so neither a guard around it nor a handler it moved into passes (#609). A comment that
     // names the function is not a call. It passes the four parts by their own names, in whatever order: a part given in

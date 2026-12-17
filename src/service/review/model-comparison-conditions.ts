@@ -104,6 +104,15 @@ export function comparePairs(first: readonly Placed[], second: readonly Placed[]
   return { pairs, onlyFirst: first.filter((a) => !taken.has(`1/${a.itemId}`)).map((a) => a.itemId), onlySecond: second.filter((b) => !taken.has(`2/${b.itemId}`)).map((b) => b.itemId) };
 }
 
+const FAILURES: Readonly<Record<string, string>> = {
+  INVALID_CREDENTIAL: '模型服务拒绝了密钥，请在「设置 › 模型服务」重新填写。', QUOTA_EXCEEDED: '这个模型服务账户的限额或余额不足。', RATE_LIMIT: '模型服务暂时限制了请求次数，请过一会儿再试。',
+  MODEL_REASONING_EFFORT_REJECTED: '这个模型没有接受所选的思考强度，请换一个强度。', CONTEXT_WINDOW_EXCEEDED: '这几段和审阅要求超出了这个模型一次能读的长度。', PROVIDER_ERROR: '模型服务出错了。',
+  PROVIDER_REFUSAL: '模型没有接受这次的内容。', MAX_TOKENS: '回答没有写完就到了长度上限。', TRANSPORT_FAILED: '连不上模型服务，请检查网络。', MODEL_SERVICE_UNREACHABLE: '连不上模型服务，请检查网络或代理。',
+  AI7_PROXY_UNREACHABLE: '连不上网络代理，请检查代理设置。', INVALID_RESPONSE: '模型服务的答复无法识别。', AI7_EGRESS_REFUSED: '后续内容超出了这次允许的范围或用量，没有继续发送。', MODEL_COMPARISON_ANSWER_EMPTY: '模型没有给出回答。',
+};
+/** Why a trial that was answered with a refusal or a failure ended, in the editor's words; a code nobody worded says so. */
+export const comparisonFailureReason = (code: string | null): string => FAILURES[code ?? ''] ?? '模型服务没有说明原因。';
+
 /**
  * The text that puts `item`'s change in place of the card's own quotation, or `null` when the two do not cover one another and no
  * text for the card's words follows from the item.

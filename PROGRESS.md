@@ -1,6 +1,21 @@
 # Current checkpoint
 
-The project integrated **0.8.0** Alpha at `dev@b387c1405ebd7733a51ade0183be8e5aee4387ff` through [PR #1929](https://github.com/zhouy1017/ai7-harness/pull/1929). Editors can compare a returned manuscript with their previous delivery in the review workbench. [Wave 2](https://github.com/zhouy1017/ai7-harness/issues/1902) uses service protocol **210**, database revision **123** and Data Version **2**. The [version ledger](docs/development/versioning.md) records the development version. There is no release or version tag.
+The project integrated **0.8.1** Alpha through [PR #1971](https://github.com/zhouy1017/ai7-harness/pull/1971). Wave 3 ([#1932](https://github.com/zhouy1017/ai7-harness/issues/1932)) carries what an editor has settled about people, rules and corrections from one Book to the next. It uses service protocol **213**, database revision **125** and Data Version **2**. The [version ledger](docs/development/versioning.md) records the development version. There is no release or version tag.
+
+## Across Books
+
+1. In 工作概览 an editor confirms that two signatures are the same person, says that they are not, or leaves them. An equal name links nobody. A withdrawn confirmation stops at once, and joining two records changes no Book's permissions.
+2. When rules disagree at one place, the program settles it in [six fixed layers](docs/adr/0115-arbitrate-rules-in-six-layers-and-learn-from-rework.md) and says why. An editor can write a rule for a confirmed author or responsible editor. What was settled with the author is held before any of AI7's writes, with 重新打开 and 保持原定 at hand.
+3. Learning knows which version the editor adopted and what they changed by hand. One finding counts once. A rejection without a reason, an author's returned changes and the words of a model comparison teach nothing.
+4. A doubtful finding can be read again with another model on the same passages. Both readings stand side by side. The first result and the default model stay as they were.
+5. The comparison across deliverables reads whole finished texts, names what it did not read, and now starts in ordinary use. Before this wave it ended without sending when the document had its own source file.
+6. Repeated replacement and undo on long manuscripts take about half the time or less, and undoing 全部替换 takes its own cards back.
+
+The `main` line joined `dev` [on 2026-12-17](docs/agents/development-lines.md#one-time-history-join). An [independent walk](docs/development/e2e-journeys.md#wave-3-evidence) through every new entrance found five blocking faults and 26 to repair; the repairs are part of this version. Quality with live models has not been tried. [#1963](https://github.com/zhouy1017/ai7-harness/issues/1963) waits for the Owner: whether 快速开始 may send without showing the plan.
+
+## Wave 2 checkpoint
+
+The project integrated **0.8.0** Alpha at `dev@b387c1405ebd7733a51ade0183be8e5aee4387ff` through [PR #1929](https://github.com/zhouy1017/ai7-harness/pull/1929). Editors can compare a returned manuscript with their previous delivery in the review workbench. [Wave 2](https://github.com/zhouy1017/ai7-harness/issues/1902) uses service protocol **210**, database revision **123** and Data Version **2**.
 
 ## Return review
 

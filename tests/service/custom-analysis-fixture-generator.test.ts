@@ -22,7 +22,7 @@ import { customAnalysisKindDefinition } from '../../src/service/analysis/custom-
 import { locateQuotation } from '../../src/service/analysis/factual-review-contract.js';
 import { fixtureEntryKey, type ModelFixtureEntry, type ResolvedModelFixture } from '../../src/service/provider/model-fixture.js';
 import type { LaunchPolicyProjection } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots, type ServiceTestRoots } from '../support/seeded-roots.js';
 import { CUSTOM_DIMENSION_TEMPLATE, CUSTOM_DIMENSION_TITLE } from '../support/custom-analysis.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection, requireExactSample1 } from '../support/sample1-baseline.js';
 
@@ -84,14 +84,14 @@ let roots: ServiceTestRoots;
 let launchPolicy: LaunchPolicyProjection;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-922-generate-');
+  roots = await createSeededServiceTestRoots('ai7-922-generate-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
 });
 afterEach(async () => { await roots.dispose(); });
 
 /** J-04's scenario: a fresh, unedited sample1 Book; the dimension defined and enabled; its first Run. */
 async function pass(): Promise<boolean> {
-  const scenarioRoots = await createServiceTestRoots('ai7-922-generate-scenario-');
+  const scenarioRoots = await createSeededServiceTestRoots('ai7-922-generate-scenario-');
   const store = await EditorialStore.open(scenarioRoots.dataRoot, scenarioRoots.codeRoot, {
     induceUnprovableReconciliation: false,
     persistLegacyReviewedDraft: false,

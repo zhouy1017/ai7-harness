@@ -18,7 +18,8 @@ import { parseAssuranceSamplingListedRefs } from '../../src/service/analysis/ass
 import { TASK_MATERIAL_LIVE_UNAVAILABLE } from '../../src/service/task-material-references.js';
 import { DEVELOPMENT_OPENCODE_GO_CREDENTIAL_REFERENCE } from '../../src/shared/protected-secret-identity.js';
 import { WRITING_MATERIAL_LIVE_UNAVAILABLE, type LaunchPolicyProjection } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 import { withRuleFor } from '../support/policy-rules.js';
 
@@ -66,7 +67,7 @@ function bind(): void {
 }
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-live-material-');
+  roots = await createSeededServiceTestRoots('ai7-live-material-');
   policy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot, 'developer-live');
   for (const kind of kinds) {
     const id = kindId(kind);
