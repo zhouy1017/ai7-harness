@@ -133,6 +133,7 @@ export async function returnedBook() {
       confirmReturnedReply: input => askReturned(store, 'confirmReturnedReply', input, capture.policy),
       readAgreement: input => askReturned(store, 'readAgreement', input, capture.policy),
       listLockedAgreements: input => askReturned(store, 'listLockedAgreements', input, capture.policy),
+      listAgreedPlaces: input => askReturned(store, 'listAgreedPlaces', input, capture.policy),
       recordAgreement: input => askReturned(store, 'recordAgreement', input, capture.policy),
       acknowledgeAgreement: input => askReturned(store, 'acknowledgeAgreement', input, capture.policy),
       openReturnedOutline: input => askReturned(store, 'openReturnedOutline', input, capture.policy),

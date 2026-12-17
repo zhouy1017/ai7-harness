@@ -612,6 +612,8 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<Awaited<ReturnType<RendererApi['readAgreement']>>>(IPC_CHANNELS.readAgreement, input),
   listLockedAgreements: (input: Parameters<RendererApi['listLockedAgreements']>[0]) =>
     invoke<Awaited<ReturnType<RendererApi['listLockedAgreements']>>>(IPC_CHANNELS.listLockedAgreements, input),
+  listAgreedPlaces: (input: Parameters<RendererApi['listAgreedPlaces']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['listAgreedPlaces']>>>(IPC_CHANNELS.listAgreedPlaces, input),
   recordAgreement: (input: Parameters<RendererApi['recordAgreement']>[0]) =>
     invoke<Awaited<ReturnType<RendererApi['recordAgreement']>>>(IPC_CHANNELS.recordAgreement, input),
   acknowledgeAgreement: (input: Parameters<RendererApi['acknowledgeAgreement']>[0]) =>

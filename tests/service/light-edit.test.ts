@@ -404,7 +404,7 @@ it('runs the Chinese preview against the actual service and restores an editor s
     rememberSelection() { const saved = selection; return () => { selection = saved; }; },
     preview: () => service.preview(), prepare: async input => service.prepare(input), confirm: async id => service.confirm(id),
     getManuscriptApplyOutcome: async i => store.getManuscriptApplyOutcome(i.manuscriptId, i.branchId, i.clientEffectId),
-    inspectApplyReceipt: async input => store.inspectApplyReceipt(input),
+    inspectApplyReceipt: async input => store.inspectApplyReceipt(input), readAgreement: vi.fn(), recordAgreement: vi.fn(),
     undoManuscript: async i => store.undoManuscript(i.manuscriptId, i.branchId, i.expectedWorkingDigest, i.expectedStepId),
   });
   const panel = view.panel as unknown as MiniElement;

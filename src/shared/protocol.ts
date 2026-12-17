@@ -747,6 +747,7 @@ export const IPC_CHANNELS = {
   confirmReturnedReply: 'ai7:confirm-returned-reply',
   readAgreement: 'ai7:read-agreement',
   listLockedAgreements: 'ai7:list-locked-agreements',
+  listAgreedPlaces: 'ai7:list-agreed-places',
   recordAgreement: 'ai7:record-agreement',
   acknowledgeAgreement: 'ai7:acknowledge-agreement',
   openReturnedOutline: 'ai7:open-returned-outline',

@@ -7,6 +7,7 @@ import { FINDINGS_CENTER_WORDS } from './findings-center-labels.js';
 import { serviceWords } from './service-wording.js';
 import { houseAnnotationWords } from './editorial-mark-labels.js';
 import { reviewConstraintLine } from '../shared/quotation-wording.js';
+import { ruleSources } from './rule-note.js';
 
 // One status vocabulary on the three finding lists (Issue #1531): the review page's, the 批注栏's and 待办汇总's.
 const STATUS_TONES: Readonly<Record<string, StateTone>> = {
@@ -139,7 +140,7 @@ export function mountFindingsCenter(root: HTMLElement, read: (input: InspectBook
             const loc = document.createElement('p'); loc.className = 'finding-location';
             loc.textContent = item.suggestion?.quote ?? (item.target.kind === 'gap' ? `正文第 ${item.target.unitOrdinal} 部分` : item.target.kind === 'risk' ? '评估中的风险项' : '稿件中的审阅标记');
             words.append(body, why, loc);
-            if (item.constraintReason !== undefined) { const held = document.createElement('p'); held.className = 'finding-why'; held.textContent = reviewConstraintLine(serviceWords(item.constraintReason)); words.append(held); }
+            if (item.constraintReason !== undefined) { const held = document.createElement('p'); held.className = 'finding-why'; held.textContent = item.ruleNote === undefined ? reviewConstraintLine(serviceWords(item.constraintReason)) : item.constraintReason; words.append(held); if (item.ruleNote !== undefined) words.append(ruleSources(item.ruleNote)); }
             const rowActions = document.createElement('div'); rowActions.className = 'finding-actions';
             const link = createButton(); link.type = 'button'; link.textContent = item.place ? '查看审阅' : FINDINGS_CENTER_WORDS.open; link.addEventListener('click', () => open(item));
             rowActions.append(link);

@@ -164,9 +164,10 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
       if (form === undefined) { status.textContent += ' 这条审阅偏好现在不能编辑，刚才写的内容没有保存。'; return; }
       const now = target === undefined ? undefined : page.items.find((item) => item.current.itemId === target.itemId)?.current.versionId ?? global?.items.find((item) => item.itemId === target.itemId)?.revisionId;
       restorePreferenceDraft(form, { text: input.text, moved: target !== undefined && now !== target.revisionId,
-        choices: target !== undefined ? null : { categoryId: input.categoryId, bookId: input.scope.kind === 'book' ? input.scope.bookId : null } });
+        choices: target !== undefined ? null : { categoryId: input.categoryId, bookId: input.scope.kind === 'book' ? input.scope.bookId : null },
+        ...(input.scope.kind === 'person' ? { person: input.scope } : {}) });
     });
-    section.append(editorialPreferenceEditor({ categories: global.categories, books: global.books, defaultBookId: defaultBookId(), save: savePreference }));
+    section.append(editorialPreferenceEditor({ categories: global.categories, books: global.books, ...(global.people === undefined ? {} : { people: global.people }), defaultBookId: defaultBookId(), save: savePreference }));
     if (!technicalLayerVisible && global !== null) {
       section.classList.add('review-preferences-ordinary');
       section.append(el('p', REVIEW_PREFERENCES_NOTE));
@@ -402,7 +403,7 @@ export function renderHouseReviewPreference(root: HTMLElement, projection: House
     for (const line of version.lines) {
       const item = el('li', line.text);
       const bookTitle = line.bookId === null ? null : line.sources.find((source) => source.bookId === line.bookId)?.bookTitle ?? null;
-      item.append(el('p', `${technicalWords('学习准入', '可用于学习')}：${learningChoiceLabel(line.bookId === null ? 'house' : 'book')}${bookTitle === null ? '' : `《${bookTitle}》`}`));
+      item.append(el('p', `${technicalWords('学习准入', '可用于学习')}：${line.person !== undefined ? line.person.role === 'author' ? '作者的规则' : '责编的规则' : learningChoiceLabel(line.bookId === null ? 'house' : 'book')}${bookTitle === null ? '' : `《${bookTitle}》`}`));
       const books = new Map<string, Set<string>>();
       const authors = new Map<string, Set<string>>();
       const editors = new Map<string, Set<string>>();

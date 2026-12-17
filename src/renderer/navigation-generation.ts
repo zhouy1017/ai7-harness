@@ -158,7 +158,7 @@ const BOOK_OWNERSHIP_CALLS = new Set<keyof RendererApi>([
   'previewLightEdit', 'prepareLightEdit', 'confirmLightEdit',
   'inspectReturnedReview', 'previewReturnedLink', 'confirmReturnedLink', 'withdrawReturnedLink', 'compareReturned', 'readReturnedPremises',
   'previewReplyOutline', 'chooseReplyOutlineExport', 'listSentOutlines', 'chooseReturnedOutline', 'listReturnedReplies', 'confirmReturnedReply',
-  'readAgreement', 'listLockedAgreements', 'recordAgreement', 'acknowledgeAgreement', 'openReturnedOutline', 'confirmReturnedOutline',
+  'readAgreement', 'listLockedAgreements', 'listAgreedPlaces', 'recordAgreement', 'acknowledgeAgreement', 'openReturnedOutline', 'confirmReturnedOutline',
   'inspectContinuation', 'previewContinuation', 'launchContinuation', 'carryContinuation',
 ]);
 

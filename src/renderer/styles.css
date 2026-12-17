@@ -565,6 +565,11 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .review-finding-replacement { font-weight: 700; }
 .review-finding-basis { color: var(--text-subdued); font-size: .9rem; }
 .review-finding-state { color: var(--status-attention); font-weight: 700; }
+.rule-sources { margin: .3rem 0 0; font-size: .9rem; }
+.rule-sources ul, .agreed-places ul { margin: .3rem 0 0; padding-left: 1.1rem; }
+.rule-ask { display: grid; gap: .3rem; margin: .3rem 0 0; }
+.rule-ask-reason { display: grid; gap: .25rem; }
+.agreed-places { max-height: 40%; overflow: auto; }
 .review-finding-actions { margin-top: .6rem; }
 .review-finding-actions .primary, .review-finding-actions .secondary, .review-finding-actions .quiet, .review-group-heading > button { min-height: 28px; padding: .15rem .65rem; font-size: .86rem; }
 .review-inline-form { margin-top: .6rem; padding: .7rem; border: 1px dashed var(--boundary); border-radius: 9px; background: var(--surface-subdued); }

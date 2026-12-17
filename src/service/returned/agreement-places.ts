@@ -1,23 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { graphemesOf } from '../../shared/mark-anchor.js';
 import type { ContentRange } from '../../shared/protocol/editorial-content.js';
-import type { AgreementRef, AgreementTerms } from '../../shared/protocol/returned-agreement.js';
+import type { AgreedPlace } from '../../shared/protocol/returned-agreement.js';
 import { workingBlocksReached } from '../manuscript/structural-edits.js';
 import { schemaHas } from '../statement-cache.js';
 import { requireStore } from '../store-records.js';
 import { currentEntries } from './agreement-store.js';
 import { sentOutlines } from './threads-store.js';
-
-/** One passage 双方共识 or 尊重作者保留 settled, where its words stand in the manuscript now. */
-export interface AgreedPlace extends AgreementTerms {
-  readonly ref: AgreementRef;
-  readonly state: 'consensus' | 'retained';
-  readonly revision: number;
-  readonly quote: string;
-  readonly ranges: readonly ContentRange[];
-  /** The words themselves are no longer there, so the paragraphs they stood in are held whole. */
-  readonly changed: boolean;
-}
 
 function standing(db: DatabaseSync, branchId: string, revisionId: string, { blockId, fromGrapheme, toGrapheme, quote }: ContentRange & { readonly quote: string }): Pick<AgreedPlace, 'ranges' | 'changed'> {
   const reached = workingBlocksReached(db, branchId, blockId);
