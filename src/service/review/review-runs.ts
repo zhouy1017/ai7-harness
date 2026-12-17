@@ -152,7 +152,10 @@ import { resolveSeriesConsistency, seriesConsistencyEntry, seriesKnowledgePinsCu
 import { reviewRulingCheck, type ReviewRuling } from '../learning/review-constraints.js';
 import { STANDARD_STRENGTH_LABELS, type ShownStandardStrength } from '../../shared/protocol/standard-tables.js';
 import { RULE_ARBITRATION } from '../rules/arbitrate.js';
+import type { AgreedPlace } from '../../shared/protocol/returned-agreement.js';
 import type { RuleNote } from '../../shared/protocol/rule-note.js';
+import { agreedPlaces } from '../returned/agreement-places.js';
+import { settledNote } from '../rules/place-rules.js';
 import { ReviewQuotations, judgeQuotation, type JudgedQuotation, type QuotationSource } from './review-quotation.js';
 import { MAX_REPORT_FINDING_BYTES, REVIEW_REPORT_SCHEMAS, boundedQuotation, buildReviewReport, reportChapterOf, reportContentDigest, reportQuote, reportSynthesisOf, reviewFindingCounts } from './review-report.js';
 export { reviewRunConclusions, reviewRunEvidence } from './report-evidence.js';
@@ -871,6 +874,8 @@ interface MaterializedFinding {
   /** Set by the write alone: the proposal was held, so only the annotation and this reason are recorded (Issue #1863). */
   readonly constraintReason?: string;
   readonly ruleNote?: RuleNote;
+  /** The words a place settled with the author kept out, for the editor to read (Issue #1935). */
+  readonly withheldReplacement?: string;
 }
 
 const rulingFields = (ruling: ReviewRuling | null): { constraintReason?: string; ruleNote?: RuleNote } =>
@@ -920,6 +925,7 @@ interface FindingView {
   readonly originalApplyBlockedByRevision?: true;
   /** The recorded hold, or for a proposal that could still be applied the one that stands now; asked once per projection, never kept. */
   readonly constraint: () => ReviewRuling | null;
+  readonly withheldReplacement?: string;
   readonly blockPosition: number | null;
   readonly ignoreReason: string | null;
   readonly status: ReviewFindingStatus;
@@ -3850,7 +3856,8 @@ export class ReviewRunStore {
         const ruling = constraint({ blockId: finding.blockId, fromGrapheme: finding.fromGrapheme, toGrapheme: finding.toGrapheme,
           replacement: finding.replacement, referencedRuleVersions: finding.referencedRuleVersions ?? [],
           standardTableIds: finding.standardTableIds ?? [], standardStrengths: finding.standardStrengths ?? [] });
-        return ruling === null ? finding : { ...finding, output: 'annotation', replacement: null, constraintReason: ruling.reason, ...(ruling.note === null ? {} : { ruleNote: ruling.note }) };
+        return ruling === null ? finding : { ...finding, output: 'annotation', replacement: null, constraintReason: ruling.reason, ...(ruling.note === null ? {} : { ruleNote: ruling.note }),
+          ...(ruling.note?.agreement == null || finding.replacement === null ? {} : { withheldReplacement: finding.replacement }) };
       });
       // A proposal names again only a mark made as a proposal, so one held earlier comes back whole. A held one names again
       // only a mark that can no longer be applied: what the editor ignored stays ignored and is not made twice.
@@ -3914,6 +3921,7 @@ export class ReviewRunStore {
             ...((finding.referencedRuleVersions?.length ?? 0) === 0 ? {} : { referencedRuleVersions: finding.referencedRuleVersions }),
             ...(finding.constraintReason === undefined ? {} : { constraintReason: finding.constraintReason }),
             ...(finding.ruleNote === undefined ? {} : { ruleNote: finding.ruleNote }),
+            ...(finding.withheldReplacement === undefined ? {} : { withheldReplacement: finding.withheldReplacement }),
             markId,
             carried: carried[index] !== null,
             anchor,
@@ -5536,6 +5544,7 @@ export class ReviewRunStore {
       : Object.values(legacyTables).map(key => ({ tableId: preinstalledTableId(key), versionId: preinstalledVersionId(key), digest: preinstalledDigest(key) }));
     // One reading of each category's rules for this projection alone; the next one asks again.
     const checks = new Map<string, ReturnType<typeof reviewRulingCheck>>();
+    let agreed: AgreedPlace[] | undefined;
     const proposal = this.#db.prepare(`SELECT coalesce((SELECT CASE d.disposition WHEN 'accepted-with-edit' THEN d.edited_text END FROM proposal_item_decisions d
       WHERE d.item_id = i.item_id ORDER BY d.ordinal DESC LIMIT 1), i.proposed_text) words FROM proposal_change_items i WHERE i.mark_id = ?`);
     const missingTables = pins.length ? missingStandardTableIds(this.#db, pins) : new Set<string>();
@@ -5562,8 +5571,11 @@ export class ReviewRunStore {
       const referencedRuleVersions = recorded.includes('"referencedRuleVersions"')
         ? (recordOf(recorded, text(row.sha256)).referencedRuleVersions ?? []) as ReadonlyArray<ReferencedRuleVersion> : [];
       const recordedHold = recorded.includes('"constraintReason"') ? recordOf(recorded, text(row.sha256)) : null;
+      const recordedNote = (recordedHold?.ruleNote as RuleNote | undefined) ?? null;
+      const noteNow = recordedNote === null || recordedNote.agreement === null ? recordedNote
+        : settledNote(recordedNote, agreed ??= agreedPlaces(this.#db, snapshot.bookId, branchId), { blockId, fromGrapheme, toGrapheme }, status === 'pending');
       let constrained: ReviewRuling | null | undefined = typeof recordedHold?.constraintReason === 'string'
-        ? { reason: recordedHold.constraintReason, note: (recordedHold.ruleNote as RuleNote | undefined) ?? null } : undefined;
+        ? { reason: noteNow === recordedNote ? recordedHold.constraintReason : noteNow!.reason, note: noteNow } : undefined;
       // What Apply will ask: the mark's own place now, and the words its newest version would write.
       const constraint = (): ReviewRuling | null => {
         if (constrained !== undefined) return constrained;
@@ -5591,6 +5603,7 @@ export class ReviewRunStore {
         ...(evidence ? { standardStrengths: evidence.standardStrengths as ShownStandardStrength[] } : {}),
         referencedRuleVersions,
         constraint,
+        ...(typeof recordedHold?.withheldReplacement === 'string' ? { withheldReplacement: recordedHold.withheldReplacement } : {}),
         learningDecisionId: nullableText(row.learning_decision_id),
         replacement: nullableText(row.replacement),
         clauseRef: nullableText(row.clause_ref),
@@ -5772,6 +5785,7 @@ export class ReviewRunStore {
         anchorState: finding.anchorState,
         ...(finding.originalApplyBlockedByRevision ? { originalApplyBlockedByRevision: true } : {}),
         ...rulingFields(finding.constraint()),
+        ...(finding.withheldReplacement === undefined ? {} : { withheldReplacement: finding.withheldReplacement }),
         ignoreReason: finding.ignoreReason,
         historicalMarker: view.historicallyAffected.get(finding.categoryId) ?? null,
       };

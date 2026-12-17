@@ -5,6 +5,9 @@ import type { RendererApi, ProposalWorkspaceInput, ProposalWorkspaceProjection, 
 import { graphemesOf } from '../shared/mark-anchor.js';
 import { mountWindowedList } from './windowed-list.js';
 import { applyOnce } from './manuscript-apply.js';
+import { mountAgreedPlaces, type AgreedPlaces } from './agreed-places.js';
+import { rendererErrorCode, rendererErrorMessage } from './error-words.js';
+import { AGREEMENT_SETTLED } from '../shared/protocol/rule-note.js';
 import { mountPositionRail } from './position-rail.js';
 import { DECISION_REASON_CHIPS } from './editorial-mark-labels.js';
 import { proposalIdentityRows } from './technical-layer-labels.js';
@@ -63,9 +66,15 @@ export function proposalApplyReady(workspace: Pick<ProposalWorkspaceProjection, 
   return { ready, locked: standing.length - ready.length };
 }
 
+/** One 处理 covers a whole group, so leaving out one member leaves out the group. */
+function withGroups(items: readonly ProposalNavigatorItem[], markIds: readonly string[]): Set<string> {
+  const groups = new Set(items.filter((item) => markIds.includes(item.markId) && item.atomicGroupId !== null).map((item) => item.atomicGroupId));
+  return new Set(items.filter((item) => markIds.includes(item.markId) || item.atomicGroupId !== null && groups.has(item.atomicGroupId)).map((item) => item.markId));
+}
+
 /** Dedicated work workspace; only active comparison/card text is fetched. Navigation never decides. */
 export function mountProposalWorkspace(options: {
-  root: HTMLElement; api: RendererApi; input: ProposalWorkspaceInput; bookTitle: string;
+  root: HTMLElement; api: RendererApi; input: ProposalWorkspaceInput; bookId: string; bookTitle: string;
   setStatus(message: string, tone?: 'busy' | 'success' | 'error'): void;
   returnToManuscript(blockId: string | null, markId: string | null): Promise<void>;
   openConflict(markId: string): void;
@@ -87,6 +96,7 @@ export function mountProposalWorkspace(options: {
   const returnButton = button('返回稿件', 'return', () => void act(async () => { await persist(); await options.returnToManuscript(position.blockId, position.activeMarkId); }));
   header.append(el('h2', '修改建议工作区'), el('p', options.bookTitle), returnButton);
   nav.append(navigator, railTrack); layout.append(nav, comparison); root.append(header, toolbar, layout, controls, message);
+  let agreed: AgreedPlaces | undefined;
   const rail = mountPositionRail({ track: railTrack, api, binding: () => binding,
     jumpToBlock: (blockId) => { const index = filtered().findIndex((item) => item.blockId === blockId); if (index >= 0) list.activate(index); }, onError: () => {} });
   const list = mountWindowedList({ root: navigator, rowHeight: 64, viewportHeight: 448, label: '修改导航', key: (item: ProposalNavigatorItem) => item.markId,
@@ -201,7 +211,7 @@ export function mountProposalWorkspace(options: {
     node.append(el('h4', labels[receipt.state]), el('p', serviceWords(receipt.reason), 'proposal-receipt-reason'), button('在稿件中查看', 'receipt-manuscript', () => void options.returnToManuscript(position.blockId, position.activeMarkId)),
       button('返回修改建议', 'receipt-proposal', () => { controls.replaceChildren(); renderControls(); }));
     node.append(el('p', `${options.bookTitle} · 你 · ${receipt.approvedAt === null ? '尚无批准记录' : localInstantLabel(receipt.approvedAt)} · ${receipt.application?.changeCount ?? 0} 处写入`, 'proposal-receipt-record'), technical(proposalIdentityRows({ 分支: receipt.branchId })));
-    if (receipt.safeRetry && receipt.state === 'not-applied') node.append(button('重新应用', 'safe-reprepare', () => void act(applyAccepted)));
+    if (receipt.safeRetry && receipt.state === 'not-applied') node.append(button('重新应用', 'safe-reprepare', () => void act(() => applyAccepted())));
     // EREC-005: no retry while 结果待确认; the editor's re-check reads the authoritative records and dispatches nothing.
     if (receipt.state === 'unresolved') node.append(button('重新核对应用结果', 'receipt-recheck', () => void act(async () => {
       const next = await api.inspectApplyReceipt({ ...binding, clientEffectId: receipt.clientEffectId, recovery: 'recheck' });
@@ -228,7 +238,7 @@ export function mountProposalWorkspace(options: {
     more.append(button('采纳全部无冲突项', 'accept-conflict-free', () => void act(() => saveBatch('filter', 'accepted', []))));
     const summary = el('details'); summary.append(el('summary', `决定范围 · ${workspace.items.filter((item) => item.draft !== null).length} 项草稿 · ${workspace.items.filter((item) => item.draft === null || item.draft === 'deferred' || item.conflict).length} 项未解决`));
     const rows = el('ul'); for (const item of workspace.items) rows.append(el('li', `第 ${item.position} 段 · ${item.draft === null ? '未决定' : dispositions[item.draft]}${item.conflict ? ' · 冲突' : ''}`)); summary.append(rows);
-    controls.append(button('应用已采纳修改', 'apply-accepted', () => void act(applyAccepted)), more, summary);
+    controls.append(button('应用已采纳修改', 'apply-accepted', () => void act(() => applyAccepted())), more, summary);
   }
   /**
    * A batch button saves its drafts at once (Issue #1410 item 8): the scope is frozen and confirmed in the same step, what was
@@ -260,14 +270,14 @@ export function mountProposalWorkspace(options: {
    * 应用已采纳修改 (Issue #1410 item 8): the drafts are recorded as the decision, the accepted changes that can be applied are
    * gathered, and they are applied in one step; with nothing accepted the manuscript stays as it was and the line says so.
    */
-  async function applyAccepted(): Promise<void> {
+  async function applyAccepted(leaveOut: readonly string[] = []): Promise<void> {
     if (!workspace) return;
     if (workspace.items.some((item) => item.draft !== null)) {
       workspace = await api.recordProposalDecision({ ...input, expectedScopeDigest: workspace.scopeDigest, clientDecisionId: crypto.randomUUID() });
       await refresh();
     }
     workspace = await readProposalWorkspace(api, input); preparedDecision = workspace.decision?.decisionId ?? null;
-    const { ready, locked } = proposalApplyReady(workspace), lockedLine = feedbackProposalLockedLine(locked);
+    const { ready: decided, locked } = proposalApplyReady(workspace), left = withGroups(workspace.items, leaveOut), ready = decided.filter((id) => !left.has(id)), lockedLine = feedbackProposalLockedLine(locked);
     renderControls();
     if (preparedDecision === null || ready.length === 0) { message.textContent = `决定已记录；没有可应用的已采纳修改，稿件未发生变化。${lockedLine}`; return; }
     // One Effect carries at most the existing batch bound; the line says so instead of sending what would be refused.
@@ -282,7 +292,27 @@ export function mountProposalWorkspace(options: {
         const receipt = await api.inspectApplyReceipt({ ...binding, clientEffectId, recovery: state }); if (!destroyed) controls.replaceChildren(receiptCard(receipt));
       });
     if (result.acknowledged) { const receipt = await api.inspectApplyReceipt({ ...binding, clientEffectId: result.result.application.effectId, recovery: 'settled' }); await refresh(); controls.prepend(receiptCard(receipt)); message.textContent = `已接受并写入 ${ready.length} 项修改。${lockedLine}`; }
-    else if (result.outcome !== null) { const receipt = await api.inspectApplyReceipt({ ...binding, clientEffectId: effectIdentity, recovery: 'settled' }); await refresh(); controls.prepend(receiptCard(receipt)); message.textContent = result.outcome.state === 'committed' ? `已接受并写入，结果从记录确认。${lockedLine}` : '没有写入，请再试一次。'; }
+    else if (result.outcome !== null) { const receipt = await api.inspectApplyReceipt({ ...binding, clientEffectId: effectIdentity, recovery: 'settled' }); await refresh(); controls.prepend(receiptCard(receipt)); message.textContent = result.outcome.state === 'committed' ? `已接受并写入，结果从记录确认。${lockedLine}` : '没有写入，请再试一次。';
+      if (result.outcome.state === 'not-committed' && rendererErrorCode(result.failure) === AGREEMENT_SETTLED) await askAgreed(ready); }
+  }
+  /** A batch that meets words settled with the author is asked about here as it is beside the manuscript (Issue #1935). */
+  async function askAgreed(markIds: readonly string[]): Promise<void> {
+    const items = workspace!.items.filter((item) => markIds.includes(item.markId));
+    if (agreed === undefined) {
+      agreed = mountAgreedPlaces({ api, bookId: options.bookId, branchId: input.branchId, setStatus: options.setStatus, errorMessage: rendererErrorMessage, focusEditor: () => returnButton.focus() });
+      root.insertBefore(agreed.element, message);
+    }
+    message.textContent = '没有写入：其中有和作者谈定的地方。';
+    await agreed.ask({
+      targets: items.map(({ markId, blockId, fromGrapheme, toGrapheme }) => ({ id: markId, range: { blockId, fromGrapheme, toGrapheme } })),
+      keep: async (ids) => {
+        for (const item of items.filter(({ markId }) => ids.includes(markId))) await api.recordChangeSuggestionDecision({ ...binding, windowStartBlockId: item.blockId, markId: item.markId,
+          clientDecisionId: crypto.randomUUID(), disposition: 'rejected', editedText: null, reason: null });
+        await refresh();
+      },
+      skip: (ids) => void act(() => applyAccepted(ids)),
+      back: () => controls.querySelector<HTMLElement>('[data-proposal-action="apply-accepted"]')?.focus(),
+    });
   }
   return { start() { void act(async () => { workspace = await readProposalWorkspace(api, input); position = workspace.returnPosition ?? position; renderToolbar(); refreshList(); renderControls(); rail.refresh();
       const first = filtered().find((item) => item.markId === position.activeMarkId) ?? filtered()[0]; if (first) list.activate(filtered().indexOf(first), false); }); },

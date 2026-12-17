@@ -503,6 +503,11 @@ export function reviewQuote(quote: string): string {
   return `「${quote}」`;
 }
 
+/** What AI7 wanted at a place settled with the author: read before deciding whether to reopen it (Issue #1935). */
+export function reviewWithheldLine(replacement: string): string {
+  return replacement === '' ? 'AI7 原来想删去这几个字。' : `AI7 原来想改为「${replacement}」。`;
+}
+
 /** What a 修改建议 proposes in place of its quotation; an empty replacement proposes deleting it. */
 export function reviewReplacementLine(replacement: string): string {
   return replacement.length === 0 ? '建议删去这段文字' : `改为「${replacement}」`;
@@ -546,6 +551,7 @@ export function reviewIgnoreReasonCount(reason: string): string {
 
 export const REVIEW_BATCH_ALL_OR_NONE = '确认后一次写入：全部写入，或一条也不写。';
 export const REVIEW_BATCH_NOTHING = '没有可以一起应用的修改建议：本类待处理、原文未变的修改建议已经都处理过了。';
+export const REVIEW_BATCH_SETTLED = '没有写入：其中有和作者谈定的地方。重新准备后会跳过它们，只应用其余的。';
 export const REVIEW_BATCH_REFUSED = '稿件没有改动。请另做一份预览：原文已变的修改建议不会再列入。';
 
 /**
@@ -616,6 +622,8 @@ export const REVIEW_STATUS_LINES = {
   appliedRecovered: '已接受这条修改建议。写入结果已从记录确认。',
   notApplied: '这次应用没有写入稿件。',
   applyUnknown: '无法确认这次应用的结果；请刷新审阅后查看。',
+  keeping: '正在记下保持原定…',
+  keepBusy: '上一项处理还没有完成，请稍后再试。',
   markingHandled: '正在标记为已处理…',
   markedHandled: '已标记为已处理。',
   markFailed: '这条批注未能标记为已处理。',

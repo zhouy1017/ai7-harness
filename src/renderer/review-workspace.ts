@@ -71,7 +71,9 @@ import {
 } from '../shared/protocol.js';
 import { reportExportLabel } from '../shared/report-wording.js';
 import { applyOnce } from './manuscript-apply.js';
-import { ruleNoteParts } from './rule-note.js';
+import { RULE_NOTE_WORDS, ruleNoteParts } from './rule-note.js';
+import { AGREED_PLACES_WORDS } from './agreed-places.js';
+import { AGREEMENT_SETTLED, RULE_NOTE_SENTENCES } from '../shared/protocol/rule-note.js';
 import { mountHouseWordList } from './house-word-list.js';
 import { houseSavedAt } from './house-word-list-labels.js';
 import { parseBookTerms, validBookTerms } from '../shared/protocol/deterministic.js';
@@ -109,6 +111,7 @@ import {
   REVIEW_BATCH_ALL_OR_NONE,
   REVIEW_BATCH_NOTHING,
   REVIEW_BATCH_REFUSED,
+  REVIEW_BATCH_SETTLED,
   REVIEW_BLOCK_GONE,
   REVIEW_CANNOT_APPLY,
   REVIEW_CANNOT_CONVERT,
@@ -194,6 +197,7 @@ import {
   reviewPlanCategoriesLine,
   reviewQuote,
   reviewReplacementLine,
+  reviewWithheldLine,
   reviewReportAppendixLine,
   reviewReportConfigurationLine,
   reviewReportExcludedLine,
@@ -1229,7 +1233,9 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       card.querySelector<HTMLElement>('.review-batch-strip button:not(:disabled)')?.focus();
       return;
     }
-    card.querySelector<HTMLElement>(`article[data-finding-id="${target.findingId}"] [data-review-field="${target.field}"]`)?.focus();
+    const article = card.querySelector<HTMLElement>(`article[data-finding-id="${target.findingId}"]`);
+    if (target.field === 'card') article?.focus({ preventScroll: true });
+    else article?.querySelector<HTMLElement>(target.field === 'agreement' ? '[data-rule-action]' : `[data-review-field="${target.field}"]`)?.focus();
   }
 
   function paintCard(next: ReviewWorkspaceProjection): void {
@@ -2154,8 +2160,18 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     if (finding.replacement !== null) main.append(el('p', 'review-finding-replacement', reviewReplacementLine(finding.replacement)));
     main.append(el('p', 'review-finding-note', houseAnnotationWords(finding.quotation === undefined ? finding.note : withoutAnchorMarkers(finding.note))));
     // The words and the rules are two questions: each says its own reason, and neither stands for the other.
-    if (finding.constraintReason !== undefined) main.append(el('p', 'review-finding-state', finding.ruleNote === undefined ? reviewConstraintLine(serviceWords(finding.constraintReason)) : finding.constraintReason));
-    if (finding.ruleNote !== undefined) main.append(...ruleNoteParts(finding.ruleNote, { api, errorMessage: options.errorMessage, reopened: () => refresh(true) }));
+    // A settled place asks while the finding is open. Once it is closed the card only says why it was left.
+    const answered = finding.status !== 'pending' && finding.ruleNote?.agreement != null;
+    if (finding.constraintReason !== undefined) main.append(el('p', 'review-finding-state', answered ? RULE_NOTE_SENTENCES.settled
+      : finding.ruleNote === undefined ? reviewConstraintLine(serviceWords(finding.constraintReason)) : finding.constraintReason));
+    if (finding.withheldReplacement !== undefined) main.append(el('p', 'review-finding-replacement', reviewWithheldLine(finding.withheldReplacement)));
+    if (finding.ruleNote !== undefined) main.append(...ruleNoteParts(answered ? { ...finding.ruleNote, agreement: null } : finding.ruleNote, { api, errorMessage: options.errorMessage,
+      keep: () => keepSettled(run, finding),
+      reopened: () => {
+        options.setStatus(RULE_NOTE_WORDS.reopened, 'success');
+        pendingFocus = { findingId: finding.findingId, field: 'card' };
+        refresh(true);
+      } }));
     const referencedRules = findingReferencedRules(finding);
     if (referencedRules !== null) main.append(referencedRules);
     if (finding.clauseRefs.length === 0) main.append(el('p', 'review-finding-basis', reviewBasisWords(category.basis)));
@@ -2244,7 +2260,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       } else if (standing) {
         add(actionButton('mark-handled', 'secondary', () => void markHandled(run, finding)));
         add(finding.anchorState === 'exact'
-          ? actionButton('convert-to-suggestion', 'secondary', () => void openConvert(run, finding))
+          ? actionButton('convert-to-suggestion', 'secondary', () => void openConvert(run, finding, finding.withheldReplacement === undefined ? undefined : { text: finding.withheldReplacement }))
           : unavailableAction('convert-to-suggestion', REVIEW_CANNOT_CONVERT));
       }
       // 忽略并说明 is 批注's (editor-surfaces §4); a finding with nothing left on the manuscript to decide
@@ -2858,6 +2874,10 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         throw applied.failure;
       } else if (applied.outcome?.state === 'committed') {
         options.setStatus(REVIEW_STATUS_LINES.appliedRecovered, 'success');
+      } else if (applied.outcome?.state === 'not-committed' && options.errorCode(applied.failure) === AGREEMENT_SETTLED) {
+        // Settled since this card was read: the card read again carries the question, and the editor lands on it.
+        options.setStatus(AGREED_PLACES_WORDS.notWritten, 'error');
+        pendingFocus = { findingId: finding.findingId, field: 'agreement' };
       } else if (applied.outcome?.state === 'not-committed') {
         options.setStatus(options.errorMessage(applied.failure, REVIEW_STATUS_LINES.notApplied), 'error');
       } else {
@@ -2865,6 +2885,28 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       }
       return settled;
     }, capabilityRefusal(finding), finding);
+  }
+
+  /** `保持原定` (Issue #1935): the finding is closed with no reason given, so nothing asks about it again and nothing is learnt from it. */
+  async function keepSettled(run: ReviewRunProjection, finding: ReviewFindingProjection): Promise<void> {
+    if (working) throw new Error(REVIEW_STATUS_LINES.keepBusy);
+    let kept = false;
+    await act(REVIEW_STATUS_LINES.keeping, RULE_NOTE_WORDS.keepFailed, async () => {
+      if (finding.output === 'change-suggestion' && finding.markId !== null) {
+        const answer = await api.recordChangeSuggestionDecision({ ...binding(run, finding), markId: finding.markId, clientDecisionId: crypto.randomUUID(), disposition: 'rejected', editedText: null, reason: null });
+        if (answer.card === null) return false;
+        settleFinding(finding, { status: 'handled', statusLabel: REVIEW_FINDING_STATUS_LABELS.handled, statusDetail: REVIEW_SETTLED_DETAILS.rejected, markStatus: answer.card.status });
+      } else {
+        const updated = await api.recordReviewFindingDisposition({ reviewRunId: run.reviewRunId, findingId: finding.findingId, disposition: 'ignored', reason: REVIEW_IGNORE_DEFAULT_REASON });
+        const settled = updated.run?.findings.find((entry) => entry.findingId === finding.findingId);
+        if (settled === undefined) return false;
+        settleFinding(finding, settled);
+      }
+      kept = true;
+      options.setStatus(RULE_NOTE_WORDS.kept, 'success');
+      return true;
+    }, capabilityRefusal(finding), finding);
+    if (!kept) throw new Error(RULE_NOTE_WORDS.keepFailed);
   }
 
   async function markHandled(run: ReviewRunProjection, finding: ReviewFindingProjection): Promise<void> {
@@ -2882,7 +2924,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     }, capabilityRefusal(finding), finding);
   }
 
-  async function openConvert(run: ReviewRunProjection, finding: ReviewFindingProjection, words?: { readonly text: string; readonly note: string }): Promise<void> {
+  async function openConvert(run: ReviewRunProjection, finding: ReviewFindingProjection, words?: { readonly text: string; readonly note?: string }): Promise<void> {
     const markId = finding.markId;
     if (markId === null) return;
     ui.capabilityFindingId = null;
@@ -3099,7 +3141,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       } else {
         strip.problem = applied.outcome === null
           ? REVIEW_STATUS_LINES.applyUnknown
-          : `${options.errorMessage(applied.failure, REVIEW_STATUS_LINES.notApplied)}${REVIEW_BATCH_REFUSED}`;
+          : !applied.acknowledged && options.errorCode(applied.failure) === AGREEMENT_SETTLED ? REVIEW_BATCH_SETTLED
+            : `${options.errorMessage(applied.failure, REVIEW_STATUS_LINES.notApplied)}${REVIEW_BATCH_REFUSED}`;
       }
       options.setStatus(strip.problem, 'error');
       pendingFocus = { findingId: null, field: 'batch' };

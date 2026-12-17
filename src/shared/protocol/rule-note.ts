@@ -23,6 +23,9 @@ export const RULE_NOTE_SENTENCES = {
   undecided: '两条要求互相矛盾，这里先不动。',
   escalate: '这处与强制规定不一致。原文已保留，请你裁定。',
   agreed: '这处和作者已经谈定。要重新打开吗？',
+  settled: '这处和作者已经谈定。',
+  reopened: '这处协商已重新打开。原来的改法没有写入，可以转为修改建议再处理。',
+  reopenedLater: '这处协商后来重新打开了。',
   unclear: '不能确定这条要求是否适用，批量修改先跳过这里。',
   fact: '这处与查到的事实不一致，请先核查，原文没有改动。',
 } as const;

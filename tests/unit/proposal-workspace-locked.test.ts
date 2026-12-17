@@ -83,7 +83,7 @@ describe('修改建议工作区 with a held item (#1770)', () => {
     const api = new Proxy(calls, { get: (target, key) => Reflect.get(target, key) ?? unexpected }) as never;
     const root = miniDocument.createElement('div');
     miniDocument.body.replaceChildren(root);
-    const surface = mountProposalWorkspace({ root: root as never, api, input: { bookId: 'book', manuscriptId: 'manuscript', branchId: 'branch' } as never, bookTitle: '公开合成图书',
+    const surface = mountProposalWorkspace({ root: root as never, api, input: { bookId: 'book', manuscriptId: 'manuscript', branchId: 'branch' } as never, bookId: 'book', bookTitle: '公开合成图书',
       setStatus: vi.fn(), returnToManuscript: vi.fn(async () => undefined), openConflict: vi.fn() });
     surface.start(); await flush();
     const control = (name: string): MiniElement | null => root.querySelector(`[data-proposal-action="${name}"]`);

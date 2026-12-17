@@ -31,6 +31,8 @@ export interface AgreedPlace extends AgreementTerms {
   readonly state: 'consensus' | 'retained';
   readonly revision: number;
   readonly quote: string;
+  /** When and on what it was settled, as the exchange records it. */
+  readonly basis: string;
   readonly ranges: readonly ContentRange[];
   /** The words themselves are no longer there, so the paragraphs they stood in are held whole. */
   readonly changed: boolean;
@@ -44,6 +46,8 @@ export type AuthorCommunication = {
   reference: string;
   words: string;
 };
+
+export const AUTHOR_CHANNEL_LABELS: Readonly<Record<AuthorCommunication['channel'], string>> = { email: '邮件', phone: '电话', meeting: '面谈', message: '消息' };
 
 export type AgreementSource = { kind: 'reply'; replyId: string; revision: number } | AuthorCommunication;
 
