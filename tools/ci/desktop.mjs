@@ -3,9 +3,10 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   ADMITTED_JOURNEYS, classifyJourneyResult, collectJ02ViewportDisclosures, collectJourneyCheck, collectJourneyDisclosures,
-  collectJourneyPointerFailure, isAdmittedDisclosure, journeyElapsedSegment, journeySources,
+  collectJourneyPointerFailure, collectJourneyStateFailure, isAdmittedDisclosure, journeyElapsedSegment, journeySources,
   isAdmittedLocation, journeyModuleUrl,
 } from '../../e2e/controller.mjs';
+import { formatFailureState } from '../../e2e/dispatch-chooser.mjs';
 import { acceptsShort, shortFailure } from '../../e2e/short-controller.mjs';
 
 const control = resolve(import.meta.dirname, '../..');
@@ -108,6 +109,8 @@ export function journeyDiagnostics(id, result) {
   if (id === 'J-12' && native) lines.push('DESKTOP/native/J-12/' + native[1]);
   const detail = collectJourneyPointerFailure(child, id, failure);
   if (detail) lines.push('DESKTOP/pointer/' + id + '/' + pointerState(JSON.parse(detail)));
+  const state = collectJourneyStateFailure(child, id, failure);
+  if (state) lines.push('DESKTOP/state/' + id + '/' + formatFailureState(JSON.parse(state)));
   return lines;
 }
 

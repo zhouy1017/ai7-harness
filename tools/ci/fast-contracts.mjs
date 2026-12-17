@@ -13,7 +13,10 @@ import { isReleaseVersion } from '../release-version.mjs';
 // node ../control/tools/ci/fast-contracts.mjs reviewed  CONTROL BASE HEAD PR
 // The caller pins the control checkout and its dependencies, supplies current refs and
 // revalidates them at publication. This job has no authority to publish its own result.
-const controlRoot = realpathSync(resolve(import.meta.dirname, '../..'));
+// Canonical paths come from the operating system's own resolver: the JavaScript one keeps a Windows 8.3 short name
+// (`RUNNER~1`) as it is, so a test asserting the canonical path would then disagree with its own temporary directory.
+const canonical = realpathSync.native;
+const controlRoot = canonical(resolve(import.meta.dirname, '../..'));
 const policy = 'wave1-contracts-v2';
 // Counts are the reviewed counterexamples, never the separate product verdicts.
 const fixed = new Map([
@@ -147,7 +150,7 @@ export function checkContracts(control, subject, plan, base = control) {
 }
 
 function readBlob(source, oid) {
-  if (!lstatSync(source).isFile() || realpathSync(source) !== source) throw new Error('wrong-checkout');
+  if (!lstatSync(source).isFile() || canonical(source) !== source) throw new Error('wrong-checkout');
   const data = readFileSync(source);
   if (createHash('sha1').update('blob ' + data.length + '\0').update(data).digest('hex') !== oid) {
     throw new Error('wrong-checkout');
@@ -215,7 +218,7 @@ function copyUpgradeInputs(cwd, root, step) {
 // A fresh tracked copy per step prevents one shard planting inputs for another.
 // The runner, config, reporter and restored dependencies come from the control checkout.
 function runInCopy(cwd, files, step, runStep) {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), 'ai7-contracts-'));
+  const root = mkdtempSync(join(canonical(tmpdir()), 'ai7-contracts-'));
   try {
     for (const [path, oid] of files) {
       const dest = join(root, path);
@@ -232,13 +235,14 @@ function runInCopy(cwd, files, step, runStep) {
   }
 }
 
-export async function planContracts(changes) {
+// `read` gives the text of a candidate file, so an added source file can be matched with the changed files that use it.
+export async function planContracts(changes, read = null) {
   const { selectAdjacentTests } = await import('../l1-selection.mjs');
   const affected = changes.flatMap(change => {
     const files = change.status === 'M' && change.paths.length === 1 && consumers.get(change.paths[0]);
     return files ? files.map(file => ({ status: 'M', paths: [file] })) : [change];
   });
-  return selectAdjacentTests(affected, controlRoot, [...fixed.keys()]);
+  return selectAdjacentTests(affected, controlRoot, [...fixed.keys()], read);
 }
 
 async function reviewedContracts(tests) {
@@ -298,7 +302,7 @@ export async function runFastContracts(args, cwd = process.cwd()) {
   const result = { policy, productVerdict: 'not-run' };
   let stage;
   try {
-    cwd = realpathSync(cwd);
+    cwd = canonical(cwd);
     const { identity, changes } = contractChanges(args, cwd);
     Object.assign(result, identity);
     checkControl(identity.control, cwd);
@@ -317,7 +321,8 @@ export async function runFastContracts(args, cwd = process.cwd()) {
       }
     }
     checkContracts(trusted, subject, { units: [], services: [] }, review ? trusted : comparison(cwd, identity.base));
-    const plan = review ? await reviewedContracts(review.tests) : await planContracts(changes);
+    const plan = review ? await reviewedContracts(review.tests)
+      : await planContracts(changes, path => files.has(path) ? readBlob(join(cwd, path), files.get(path)).toString('utf8') : null);
     const expected = steps(plan);
     Object.assign(result, { units: plan.units.length, services: plan.services.length, reasons: plan.reasons,
       planDigest: createHash('sha256').update(JSON.stringify([identity, expected])).digest('hex') });
