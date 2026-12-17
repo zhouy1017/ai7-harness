@@ -16,6 +16,7 @@ import * as requestAdmissionOperations from './request-admission-operations.js';
 import * as clarificationOperations from './clarification-operations.js';
 import * as runCheckpointOperations from './run-checkpoint-operations.js';
 import * as curationRuns from './curation-runs.js';
+import * as planRevisions from './plan-revisions.js';
 import * as planFreezing from './plan-freezing.js';
 import * as materialPlanInputs from './material-plan-inputs.js';
 import * as updateControls from './update-controls.js';
@@ -69,7 +70,6 @@ import {
   type MaterialPlanInputsProjection,
   type ModelCredentialOperationState,
   type PlanBoundarySplitProjection,
-  type PlanRevisionDiffEntryProjection,
   type CredentialSlotId,
   type ReviewScopePlanCounts,
   type SafeRetryRepetition,
@@ -89,23 +89,12 @@ import {
   materialPlanInputsOfComponents,
   planAdaptationLabel,
   planRevisionLabel,
-  reusePlanCountsDiffEntry,
-  sameMaterialPlanInputs,
   type PlanAdaptationRecord,
 } from './plan-boundary.js';
 import { randomUUID } from 'node:crypto';
 import { withModelClarification } from '../provider/clarification-contract.js';
 import type { DatabaseSync } from 'node:sqlite';
-import {
-  NO_PLAN_EDITS,
-  PLAN_CEILING_LAUNCH_REASON,
-  canonicalPlanEdits,
-  planEditCeiling,
-  planEditAssuranceLevel,
-  planEditDiff,
-  planEditsOf,
-  type PlanEdits,
-} from './plan-edits.js';
+import { NO_PLAN_EDITS, canonicalPlanEdits, planEditCeiling, planEditAssuranceLevel, planEditsOf, type PlanEdits } from './plan-edits.js';
 import type { ModelClarificationQuestion, ClarificationFacts } from './clarifications.js';
 import {
   AnalysisError,
@@ -166,7 +155,6 @@ import type {
   ManuscriptCheckpointBinding,
   PendingIntent,
   PlanAdaptationInput,
-  PlanVersionFacts,
   PredecessorUnitResult,
   PreparationWork,
   ProductionPlanBinding,
@@ -230,7 +218,6 @@ import {
   frozenAssurancePromptContractDigest,
   isBackgroundRunBudgetCeiling,
   isDraftGoal,
-  launchSetsCeilingOf,
   levelBelowPolicyMinimum,
   namedNonEffects,
   providerConsequence,
@@ -260,7 +247,8 @@ type LedgerHost =
   & unconfirmedOutcomes.UnconfirmedOutcomesHost
   & updateControls.UpdateControlsHost
   & materialPlanInputs.MaterialPlanInputsHost
-  & planFreezing.PlanFreezingHost;
+  & planFreezing.PlanFreezingHost
+  & planRevisions.PlanRevisionsHost;
 
 export class BaselineAnalysisStore {
   readonly #requestAdmissionOperationsHost: requestAdmissionOperations.RequestAdmissionOperationsHost = this.#requestAdmissionOperationsHostOf();
@@ -349,7 +337,9 @@ export class BaselineAnalysisStore {
       derivePlan: this.#derivePlan.bind(this),
       get executionBindingOf() { return store.executionBindingOf.bind(store); },
       get inspect() { return store.inspect.bind(store); },
+      intentFacts: this.#intentFacts.bind(this),
       isInitial: this.#isInitial.bind(this),
+      latestIntentRow: this.#latestIntentRow.bind(this),
       liveReading: this.#liveReading.bind(this),
       outcomeProjection: this.#outcomeProjection.bind(this),
       planDefinition: this.#planDefinition.bind(this),
@@ -1181,7 +1171,7 @@ export class BaselineAnalysisStore {
         continue;
       }
       if (row.has_authorization !== null) continue;
-      tasks.push({ ...base, run: null, planRevision: this.#pendingPlanRevision(row) });
+      tasks.push({ ...base, run: null, planRevision: planRevisions.pendingPlanRevision(this.#ledgerHost, row) });
     }
     const outcomes = (this.#db.prepare(
       `SELECT o.outcome_id, o.task_intent_id, o.run_record_id, o.classification, o.recorded_at, o.result_set_revision_id,
@@ -1211,34 +1201,6 @@ export class BaselineAnalysisStore {
       };
     });
     return { tasks, outcomes };
-  }
-
-  /**
-   * A prepared Task's pending Plan Revision, as `inspect` finds it: the latest stored one still pending on
-   * the current version, else a live difference between the version's frozen material inputs and durable
-   * state now. `null` when the plan stands, and when the only way on is a new Task — a difference in the
-   * predecessor revision, which no reconfirmation settles (`canReconfirmPlan` is false for it).
-   */
-  #pendingPlanRevision(intentRow: SqlRow): AnalysisTaskAttentionReading['planRevision'] {
-    const intent = this.#intentFacts(intentRow);
-    const versions = planRecords.planVersionFacts(this.#ledgerHost, intent.taskIntentId);
-    const current = versions.at(-1);
-    requireAnalysis(current !== undefined, 'ANALYSIS_RECORD_INVALID', '任务计划缺少计划版本。');
-    const stored = planRecords.planRevisionProjections(this.#ledgerHost, intent.taskIntentId, versions)
-      .filter((entry) => entry.state === 'pending' && entry.priorPlanVersionId === current.planVersionId).at(-1);
-    let revision: { planRevisionId: string | null; at: string; changedFields: ReadonlyArray<string> } | null = stored === undefined
-      ? null
-      : { planRevisionId: stored.planRevisionId, at: stored.detectedAt ?? current.createdAt, changedFields: stored.changedFields };
-    if (revision === null) {
-      const plan = planRecords.planRecords(this.#ledgerHost, intent.taskIntentId, intent.mode, current.ordinal);
-      const manifest = plan['coverage-manifest'] as CoverageManifestProjection;
-      const frozen = materialPlanInputsOfComponents(plan, intent.record);
-      const diff = diffMaterialPlanInputs(frozen, materialPlanInputs.currentMaterialInputs(this.#ledgerHost, intent.bookId, intent.mode, frozen.selectedRange, manifest.units.length,
-        planEditCeiling(planRecords.planVersionEdits(this.#ledgerHost, intent.taskIntentId, current.ordinal)), undefined, intent.backgroundRunBudgetCeiling));
-      revision = diff.length === 0 ? null : { planRevisionId: null, at: current.createdAt, changedFields: diff.map((entry) => entry.field) };
-    }
-    if (revision === null || revision.changedFields.includes('predecessorRevision')) return null;
-    return { ...revision, priorOrdinal: current.ordinal };
   }
 
   /**
@@ -1324,7 +1286,7 @@ export class BaselineAnalysisStore {
     };
   }
 
-  // ---- plan versions and revisions ---------------------------------------------------------------
+  // ---- the Book's working point and latest Task --------------------------------------------------
 
   /**
    * Where the Book's primary manuscript stands now (Issue #95, S39): its branch, revision, journal and working digest — what a
@@ -1455,171 +1417,6 @@ export class BaselineAnalysisStore {
     }).units.length;
   }
 
-  /** The reuse-plan counts a version would derive for the given range against the latest revision; `null` for a mode that carries no plan. */
-  #reusePlanCountsFor(bookId: string, mode: AnalysisTaskMode, manifest: CoverageManifestProjection, selectedRange: BaselineAnalysisSelectedRange | null): AnalysisReusePlanCounts | null {
-    if (!this.#carriesPlan(mode)) return null;
-    const latestRow = this.#isInitial(mode) ? undefined : revisionHistory.revisionRows(this.#ledgerHost, bookId).at(-1);
-    if (latestRow === undefined && !this.#isInitial(mode)) return null;
-    return this.#derivePlan(
-      mode,
-      this.#definition.mode(mode).rangeBound ? selectedRange : null,
-      manifest,
-      latestRow === undefined ? null : revisionHistory.planPredecessor(this.#ledgerHost, latestRow),
-    ).counts;
-  }
-
-  /**
-   * One immutable Plan Revision row. `supersedes` names the pending revisions on the same prior
-   * version this one settles and `revert` marks the way back to the frozen inputs; both are omitted
-   * when they do not apply, so an ordinary drift row keeps exactly the canonical bytes it has always
-   * had and no existing row is touched to record either fact (Issue #281).
-   */
-  #insertPlanRevision(input: {
-    taskIntentId: string;
-    prior: PlanVersionFacts;
-    priorInputs: MaterialPlanInputsProjection;
-    proposed: MaterialPlanInputsProjection;
-    diff: ReadonlyArray<PlanRevisionDiffEntryProjection>;
-    trigger: 'prepare' | 'inspect' | 'reconfirm' | 'plan-edit';
-    instant: string;
-    supersedes?: ReadonlyArray<string>;
-    revert?: true;
-    /** Who made an edit (Issue #419, PLAN-011): the editor, recorded with the time. */
-    actor?: 'editor';
-  }): string {
-    const planRevisionId = randomUUID();
-    const supersedes = input.supersedes === undefined || input.supersedes.length === 0 ? undefined : [...input.supersedes];
-    const record = canonicalRecord({
-      planRevisionId,
-      taskIntentId: input.taskIntentId,
-      priorPlanVersionId: input.prior.planVersionId,
-      priorOrdinal: input.prior.ordinal,
-      trigger: input.trigger,
-      detectedAt: input.instant,
-      prior: input.priorInputs,
-      proposed: input.proposed,
-      diff: input.diff,
-      supersedes,
-      revert: input.revert,
-      actor: input.actor,
-    });
-    this.#db.prepare(
-      `INSERT INTO analysis_plan_revisions(plan_revision_id, task_intent_id, prior_plan_version_id, prior_ordinal, trigger_kind, detected_at, canonical_json, sha256)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(planRevisionId, input.taskIntentId, input.prior.planVersionId, input.prior.ordinal, input.trigger, input.instant, record.json, record.digest);
-    return planRevisionId;
-  }
-
-  /**
-   * A prepared, unauthorized Task prepared again (Issue #48). The same material inputs return the
-   * frozen plan. Different inputs — a different `重新分析所选范围` range, or durable-state drift of the
-   * Provider Binding, artifact pin, ceiling, category, or outcome — record one pending Plan Revision
-   * with its field-level diff and the derived reuse-plan counts; the prepared version is thereby
-   * superseded and cannot be authorized. `重新确认计划` (`reconfirm`) resolves the pending revision — or
-   * records the live drift as one — and writes the next plan version on the same Task Intent.
-   *
-   * There is also a way back (Issue #281). Proposing the inputs the frozen version already holds — by
-   * preparing again at them, or by reconfirming while they stand — records the revert as its own
-   * append-only revision, settles the pending one, and restores the start action on the version that
-   * was never replaced. No plan version is written for a revert: its envelope would repeat the frozen
-   * one, and a plan version's envelope digest is unique. A second differing proposal settles the first
-   * the same way, so at most one revision is ever pending on a version.
-   */
-  #revisePreparedPlan(
-    bookId: string,
-    intent: IntentFacts,
-    existing: AnalysisProjection,
-    requestedRange: BaselineAnalysisSelectedRange | null,
-    reconfirm: boolean,
-  ): AnalysisProjection {
-    const current = planRecords.planVersionFacts(this.#ledgerHost, intent.taskIntentId).at(-1);
-    requireAnalysis(current !== undefined && existing.planVersion !== null && existing.coverageManifest !== null, 'ANALYSIS_RECORD_INVALID', '任务计划缺少计划版本。');
-    const stored = existing.planVersion.materialInputs;
-    const pending = existing.planRevision;
-    const instant = new Date().toISOString();
-    const manifest = existing.coverageManifest;
-    const proposed = materialPlanInputs.currentMaterialInputs(this.#ledgerHost, bookId, intent.mode, requestedRange, manifest.units.length,
-      planEditCeiling(planRecords.planVersionEdits(this.#ledgerHost, intent.taskIntentId, current.ordinal)), undefined, intent.backgroundRunBudgetCeiling);
-    const storedCounts = existing.update?.reusePlan?.counts ?? null;
-    const countsFor = (inputs: MaterialPlanInputsProjection): AnalysisReusePlanCounts | null =>
-      this.#reusePlanCountsFor(bookId, intent.mode, manifest, inputs.selectedRange);
-    const withDerived = (
-      entries: PlanRevisionDiffEntryProjection[],
-      priorCounts: AnalysisReusePlanCounts | null,
-      proposedCounts: AnalysisReusePlanCounts | null,
-    ): PlanRevisionDiffEntryProjection[] => {
-      const derived = priorCounts === null || proposedCounts === null ? null : reusePlanCountsDiffEntry(priorCounts, proposedCounts);
-      return derived === null ? entries : [...entries, derived];
-    };
-    const diffFor = (): PlanRevisionDiffEntryProjection[] =>
-      withDerived(diffMaterialPlanInputs(stored, proposed), storedCounts, countsFor(proposed));
-    // The pending revisions this proposal settles: every one still waiting on the frozen version.
-    const pendingIds = existing.planRevisions
-      .filter((entry) => entry.state === 'pending' && entry.planRevisionId !== null && entry.priorPlanVersionId === current.planVersionId)
-      .map((entry) => entry.planRevisionId!);
-    // The way back: the proposal restates the frozen version's own inputs while a revision is pending.
-    // The record reads from the abandoned proposal back to what stands, which is what the editor sees.
-    const insertRevert = (trigger: 'prepare' | 'reconfirm'): void => {
-      const abandoned = pending!.proposed;
-      const diff = withDerived(diffMaterialPlanInputs(abandoned, proposed), countsFor(abandoned), storedCounts);
-      transact(this.#db, () => this.#insertPlanRevision({
-        taskIntentId: intent.taskIntentId, prior: current, priorInputs: abandoned, proposed, diff, trigger, instant, supersedes: pendingIds, revert: true,
-      }));
-    };
-    if (!reconfirm) {
-      if (sameMaterialPlanInputs(stored, proposed)) {
-        if (pending === null || pendingIds.length === 0) return existing;
-        insertRevert('prepare');
-        return this.inspect(bookId);
-      }
-      if (pending !== null && pending.planRevisionId !== null && sameMaterialPlanInputs(pending.proposed, proposed)) return existing;
-      const diff = diffFor();
-      requireAnalysis(!diff.some((entry) => entry.field === 'predecessorRevision'), 'ANALYSIS_PREDECESSOR_DRIFT',
-        '该任务的前一修订版已不再是结果集的最新修订版；请基于最新修订版重新准备更新。');
-      transact(this.#db, () => this.#insertPlanRevision({
-        taskIntentId: intent.taskIntentId, prior: current, priorInputs: stored, proposed, diff, trigger: 'prepare', instant, supersedes: pendingIds,
-      }));
-      return this.inspect(bookId);
-    }
-    requireAnalysis(pending !== null, 'ANALYSIS_PLAN_REVISION_ABSENT', '当前计划没有待重新确认的计划修订。');
-    requireAnalysis(existing.actions.canReconfirmPlan, 'ANALYSIS_PREDECESSOR_DRIFT', '该任务的前一修订版已不再是结果集的最新修订版；请基于最新修订版重新准备更新。');
-    if (pendingIds.length > 0 && sameMaterialPlanInputs(stored, proposed)) {
-      insertRevert('reconfirm');
-      return this.inspect(bookId);
-    }
-    requireAnalysis(sameMaterialPlanInputs(pending.proposed, proposed), 'ANALYSIS_PLAN_REVISION_STALE', '计划修订已过期；请重新查看计划修订后再确认。');
-    const checkpointRow = this.#db.prepare('SELECT * FROM analysis_task_input_checkpoints WHERE task_intent_id = ?').get(intent.taskIntentId) as SqlRow | undefined;
-    requireAnalysis(checkpointRow !== undefined, 'ANALYSIS_RECORD_INVALID', '任务输入固定点缺失。');
-    const checkpoint: ManuscriptCheckpointBinding = {
-      bookId,
-      manuscriptId: asString(checkpointRow.manuscript_id),
-      branchId: asString(checkpointRow.branch_id),
-      revisionId: asString(checkpointRow.revision_id),
-      revisionLabel: asString(checkpointRow.revision_label),
-      revisionDigest: asString(checkpointRow.revision_digest),
-      journalSequence: asNumber(checkpointRow.journal_sequence),
-      createdForDirtyJournal: asNumber(checkpointRow.created_for_dirty_journal) === 1,
-    };
-    transact(this.#db, () => {
-      // A live drift has no stored row yet: recording it here names `inspect`, the read that detected
-      // it, rather than the reconfirmation that is settling it (Issue #281).
-      const planRevisionId = pending.planRevisionId ??
-        this.#insertPlanRevision({ taskIntentId: intent.taskIntentId, prior: current, priorInputs: stored, proposed, diff: diffFor(), trigger: 'inspect', instant });
-      planFreezing.writePlanVersion(this.#ledgerHost, {
-        intent,
-        checkpoint,
-        checkpointDigest: asString(checkpointRow.sha256),
-        ordinal: current.ordinal + 1,
-        selectedRange: proposed.selectedRange,
-        planRevisionId,
-        instant,
-        // What the editor left out stays out: the new version answers the key-content change, not the edit.
-        edits: planRecords.planVersionEdits(this.#ledgerHost, intent.taskIntentId, current.ordinal),
-      });
-    });
-    return this.inspect(bookId);
-  }
-
   /**
    * 更新计划 (Issue #419, plan slice S73; V2-UX-PLAN-009, PLAN-011): the plan the editor sees, as they left it, becomes
    * the next plan version of the same Task Intent. `edits` is the full set of what the plan leaves out — only what its
@@ -1646,84 +1443,7 @@ export class BaselineAnalysisStore {
       evidenceAssuranceLevel?: unknown;
     },
   ): AnalysisProjection {
-    const existing = this.inspect(bookId);
-    const intentRow = this.#latestIntentRow(bookId);
-    requireAnalysis(intentRow !== undefined && existing.taskIntent !== null && existing.taskIntent.taskIntentId === input.taskIntentId,
-      'ANALYSIS_PLAN_EDIT_STALE', '这项任务已不是这本书当前的任务；请重新打开它的计划。');
-    const intent = this.#intentFacts(intentRow);
-    requireAnalysis(existing.authorization === null && existing.state === 'prepared',
-      'ANALYSIS_PLAN_EDIT_STARTED', '任务已经开始，计划不能再改。');
-    requireAnalysis(existing.planRevision === null, 'ANALYSIS_PLAN_REVISION_PENDING', '计划的关键内容已变化：先重新确认计划，你的改动会保留。');
-    requireAnalysis(existing.planEnvelope !== null && existing.planEnvelope.digest === input.planEnvelopeDigest && existing.planVersion !== null,
-      'ANALYSIS_PLAN_EDIT_STALE', '计划已经变了；请重新查看计划后再修改。');
-    // The Evidence Assurance Level is a factual-review Task's term alone (Issue #901); left out, the version keeps its own.
-    requireAnalysis(input.evidenceAssuranceLevel === undefined || this.#definition.kind === FACTUAL_REVIEW_KIND,
-      'ANALYSIS_PLAN_EDIT_INVALID', '只有事实核查任务有证据保证级别。');
-    const next = canonicalPlanEdits({ ...input, evidenceAssuranceLevel: input.evidenceAssuranceLevel ?? existing.planVersion?.edits.evidenceAssuranceLevel }, this.#definition.structuredOnly === true ? Number.MAX_SAFE_INTEGER : undefined);
-    requireAnalysis(next !== null, 'ANALYSIS_PLAN_EDIT_INVALID', '这项修改不在这份计划可以改的范围内。');
-    if (isRecord(intent.record.factualDecision)) requireAnalysis(planEditAssuranceLevel(next) === intent.record.factualDecision.level || planEditAssuranceLevel(next) === 'strict',
-      'ANALYSIS_PLAN_EDIT_INVALID', '补充核查不能降低编辑决定要求的核查级别。');
-    requireAnalysis(!levelBelowPolicyMinimum(planEditAssuranceLevel(next)), 'ANALYSIS_PLAN_EDIT_INVALID', FACTUAL_POLICY_MINIMUM_REASON);
-    requireAnalysis(this.#definition.assurance !== null || next.removedSteps.length === 0,
-      'ANALYSIS_PLAN_EDIT_INVALID', '这项任务没有核对与抽检步骤，不能修改该步骤。');
-    requireAnalysis(this.#definition.kind === BASELINE_ANALYSIS_KIND || (next.askFirstAdaptations ?? []).length === 0,
-      'ANALYSIS_PLAN_EDIT_INVALID', '这项任务暂不能把安全重试改成先问你。');
-    requireAnalysis(!launchSetsCeilingOf(this.#launch.live) || next.runBudgetCeiling === undefined, 'ANALYSIS_PLAN_EDIT_INVALID', PLAN_CEILING_LAUNCH_REASON);
-    const current = planRecords.planVersionFacts(this.#ledgerHost, intent.taskIntentId).at(-1);
-    requireAnalysis(current !== undefined && current.ordinal === existing.planVersion.ordinal, 'ANALYSIS_RECORD_INVALID', '任务计划缺少计划版本。');
-    const prior = planRecords.planVersionEdits(this.#ledgerHost, intent.taskIntentId, current.ordinal);
-    const diff = planEditDiff(prior, next);
-    requireAnalysis(diff.length > 0, 'ANALYSIS_PLAN_EDIT_UNCHANGED', '计划没有改动。');
-    const checkpointRow = this.#db.prepare('SELECT * FROM analysis_task_input_checkpoints WHERE task_intent_id = ?').get(intent.taskIntentId) as SqlRow | undefined;
-    requireAnalysis(checkpointRow !== undefined, 'ANALYSIS_RECORD_INVALID', '任务输入固定点缺失。');
-    const checkpoint: ManuscriptCheckpointBinding = {
-      bookId,
-      manuscriptId: asString(checkpointRow.manuscript_id),
-      branchId: asString(checkpointRow.branch_id),
-      revisionId: asString(checkpointRow.revision_id),
-      revisionLabel: asString(checkpointRow.revision_label),
-      revisionDigest: asString(checkpointRow.revision_digest),
-      journalSequence: asNumber(checkpointRow.journal_sequence),
-      createdForDirtyJournal: asNumber(checkpointRow.created_for_dirty_journal) === 1,
-    };
-    const stored = existing.planVersion.materialInputs;
-    // The connection's credential readiness is not key content: it may change after the plan froze, and the version an
-    // edit writes keeps the one the edited version froze, so only the execution plan and the envelope differ.
-    const priorProvider = planRecords.planRecords(this.#ledgerHost, intent.taskIntentId, intent.mode, current.ordinal)['provider-resolution-plan'] as
-      { remoteBinding: { credentialReadiness: ModelCredentialOperationState } };
-    // The ceiling is a material input: the version this edit yields proposes the editor's (Issue #51, S16a).
-    const proposed: MaterialPlanInputsProjection = { ...stored, runBudgetCeiling: !launchSetsCeilingOf(this.#launch.live) ? planEditCeiling(next) : stored.runBudgetCeiling };
-    const ceilingMoved = canonicalJson(stored.runBudgetCeiling) !== canonicalJson(proposed.runBudgetCeiling);
-    const instant = new Date().toISOString();
-    transact(this.#db, () => {
-      const planRevisionId = this.#insertPlanRevision({
-        taskIntentId: intent.taskIntentId, prior: current, priorInputs: stored, proposed, diff, trigger: 'plan-edit', instant, actor: 'editor',
-      });
-      planFreezing.writePlanVersion(this.#ledgerHost, {
-        intent,
-        checkpoint,
-        checkpointDigest: asString(checkpointRow.sha256),
-        ordinal: current.ordinal + 1,
-        selectedRange: stored.selectedRange,
-        planRevisionId,
-        instant,
-        edits: next,
-        credentialReadiness: priorProvider.remoteBinding.credentialReadiness,
-      });
-      const before = planRecords.planDigests(this.#ledgerHost, intent.taskIntentId, current.ordinal);
-      const after = planRecords.planDigests(this.#ledgerHost, intent.taskIntentId, current.ordinal + 1);
-      // A ceiling the editor moved moves the Provider Resolution Plan too — in that one field, and nothing else. A factual
-      // Task's Evidence Assurance Level (Issue #901) moves its research declaration: the web tools backend the plan freezes and
-      // the provider plan's naming of it, and nothing else.
-      const levelMoved = planEditAssuranceLevel(prior) !== planEditAssuranceLevel(next);
-      const providerMoved = (ceilingMoved || levelMoved) && !planRecords.providerPlansDifferOnlyIn(this.#ledgerHost, intent.taskIntentId, current.ordinal, ceilingMoved, levelMoved);
-      const moved = Object.keys({ ...before, ...after }).filter((component) =>
-        component !== 'execution-plan' && component !== 'plan-envelope' && before[component] !== after[component] &&
-        (component !== 'web-tools-backend' || !levelMoved) &&
-        (component !== 'provider-resolution-plan' || !(ceilingMoved || levelMoved) || providerMoved));
-      requireAnalysis(moved.length === 0, 'ANALYSIS_PLAN_EDIT_STALE', '这份计划准备之后，执行它的路由或所用工序已经变了；请重新准备这项任务再修改。');
-    });
-    return this.inspect(bookId);
+    return planRevisions.editPlan(this.#ledgerHost, bookId, input);
   }
 
   /**
@@ -2447,7 +2167,7 @@ export class BaselineAnalysisStore {
       existing.run === null && latestIntent.mode === mode &&
       latestIntent.predecessorRevisionId === (latest?.revisionId ?? null) && (input.reconfirm || checkpointCurrent) && contractCurrent && planDerives;
     if (sameTask && existing.checkpoint !== null) {
-      return { done: true, workId: null, completed: 1, total: 1, projection: this.#revisePreparedPlan(input.bookId, latestIntent, existing, selectedRange, input.reconfirm) };
+      return { done: true, workId: null, completed: 1, total: 1, projection: planRevisions.revisePreparedPlan(this.#ledgerHost, input.bookId, latestIntent, existing, selectedRange, input.reconfirm) };
     }
     requireAnalysis(!input.reconfirm, 'ANALYSIS_PLAN_REVISION_ABSENT', '当前没有已冻结且待重新确认的计划。');
     const reusable = sameTask && sameRange(latestIntent.selectedRange, selectedRange);
