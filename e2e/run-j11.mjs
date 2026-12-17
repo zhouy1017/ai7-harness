@@ -4059,12 +4059,12 @@ async function main() {
     // withdrawing the Book's link leaves it on the list, in use nowhere.
     const openPreferences = async (name) => {
       await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), `${name}-knowledge`);
-      await clickSelector(renderer, '[data-knowledge-category="memory"]', `${name}-preferences`);
+      await pointerClick(renderer, waitFor, '[data-knowledge-category="memory"]', `${name}-preferences`);
       await waitFor(renderer, `document.querySelector('[data-editorial-memory] [data-preference-editor="new"] textarea') && document.querySelector('[data-learning-enabled]')?.disabled === false`, `${name}-ready`);
     };
     const openFirstBook = async (name) => {
       await sidebarNavigate(renderer, SIDEBAR.destination('library'), `${name}-library`);
-      await clickSelector(renderer, `button[data-book-id="${firstId}"]`, `${name}-book`);
+      await pointerClick(renderer, waitFor, `button[data-book-id="${firstId}"]`, `${name}-book`);
       await waitFor(renderer, `document.querySelector('[data-screen="book-overview"] .book-overview')?.dataset.bookId === ${JSON.stringify(firstId)} && document.querySelector(${JSON.stringify(person)})`, `${name}-overview`);
     };
     await openFirstBook('person-rule');
