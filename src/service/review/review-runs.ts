@@ -43,7 +43,8 @@ import { clarificationPlanBaseDigest } from '../provider/clarification-contract.
 import { TASK_MATERIAL_LIVE_UNAVAILABLE, taskMaterialSettled, taskMaterialSources, type TaskMaterialBoundary, type TaskMaterialReading, type MaterialGuardRefusal } from '../task-material-references.js';
 import { liveMaterialRule, liveKindAdmission } from '../analysis/live-kind-admission.js';
 import { reviewDeliverables, REVIEW_DELIVERABLE_CHANGED } from '../production-documents.js';
-import { deliverableCoverageLine, readDeliverableCoverage } from './deliverable-comparison.js';
+import { RecentCache } from '../recent-cache.js';
+import { deepFreeze, deliverableCoverageLine, readDeliverableCoverage } from './deliverable-comparison.js';
 import { liveReviewRule, liveReviewUnavailableReason } from './live-review-admission.js';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import {
@@ -939,6 +940,8 @@ interface CategoryView {
   readonly idleQueued?: true;
   /** What 跨交付物一致性 compared, and what it did not (Issue #1938). */
   readonly deliverables?: ReviewDeliverableCoverageProjection;
+  /** What a stopped check found and nothing put on the manuscript (Issue #1958). */
+  readonly unplaced?: number;
 }
 
 interface RunView {
@@ -1186,6 +1189,8 @@ export class ReviewRunStore {
   readonly #driving = new Map<string, string>();
   readonly #placeWaits = new Map<string, string>();
   readonly #launchLedgers = new Map<string, Map<string, BaselineAnalysisStore>>();
+  /** Run snapshots read back, by the digest of their stored text: immutable records alone, never what stands today. */
+  readonly #snapshotRecords = new RecentCache<RunSnapshot>(32);
   #scopeUnits: { key: string; counts: NonNullable<ReviewWorkspaceProjection['scopeUnitCounts']> } | null = null;
   #chapterManifest: { key: string; manifest: ReturnType<typeof deriveCoverageManifest> } | null = null;
   /**
@@ -1974,7 +1979,9 @@ export class ReviewRunStore {
     for (const category of tasks) {
       const moved = this.#deliverablesMoved(bookId, category.entry);
       requireReview(moved === null, 'REVIEW_PLAN_CHANGED', moved ?? '');
-      const ledger = this.#categoryLedger(category, snapshot), projection = ledger.inspect(bookId);
+      const ledger = this.#categoryLedger(category, snapshot);
+      ledger.requireConnection();
+      const projection = ledger.inspect(bookId);
       requireReview(projection.taskIntent?.taskIntentId === category.task!.taskIntentId && projection.state === 'prepared' &&
         projection.actions.canAuthorize && projection.planEnvelope?.digest === category.task!.planEnvelopeDigest,
       'REVIEW_PLAN_CHANGED', `「${category.entry.label}」的计划已经变化；请重新准备这次审阅。`);
@@ -2377,11 +2384,12 @@ export class ReviewRunStore {
     };
   }
 
-  #captureOf(view: Pick<RunView, 'authorization' | 'state' | 'canContinue' | 'categories'>): ReturnType<typeof procedureCaptureSource> {
+  #captureOf(view: Pick<RunView, 'authorization' | 'state' | 'canContinue' | 'categories' | 'scopeStop'>): ReturnType<typeof procedureCaptureSource> {
     return procedureCaptureSource({
       authorized: view.authorization !== null,
       state: view.state,
       canContinue: view.canContinue,
+      scopeStop: view.scopeStop,
       categories: view.categories.filter((category) => category.category.entry.synthesisKey === undefined).map((category) => ({ entry: category.category.entry, state: category.state, stateLabel: category.stateLabel })),
     }, this.#configuration());
   }
@@ -2519,7 +2527,10 @@ export class ReviewRunStore {
   }
 
   #snapshotOf(row: SqlRow): RunSnapshot {
-    const record = recordOf(text(row.canonical_json), text(row.sha256)) as unknown as RunSnapshot;
+    // The stored text is hashed on every read; only parsing what that digest already names is spared (Issue #1958).
+    const json = text(row.canonical_json), digest = text(row.sha256);
+    requireReview(sha256Hex(json) === digest, 'REVIEW_RECORD_INVALID', '审阅记录与其摘要不一致。');
+    const record = this.#snapshotRecords.obtain(digest, () => deepFreeze(recordOf(json, digest)) as unknown as RunSnapshot);
     requireReview(record.schema === RUN_SCHEMA && record.reviewRunId === text(row.review_run_id) && record.bookId === text(row.book_id) &&
       record.ordinal === integer(row.ordinal) && Array.isArray(record.categories), 'REVIEW_RECORD_INVALID', '审阅记录无效。');
     // Absence is legacy, never inferred or backfilled. Unknown/malformed versions fail closed, including local snapshots.
@@ -4471,6 +4482,11 @@ export class ReviewRunStore {
     return pins(current) === pins(entry.deliverables) ? null : REVIEW_DELIVERABLE_CHANGED;
   }
 
+  #unplacedFindings(runRecordId: string): number {
+    const row = this.#db.prepare("SELECT json_array_length(canonical_json, '$.findings') found FROM analysis_result_set_revisions WHERE run_record_id = ? ORDER BY ordinal DESC LIMIT 1").get(runRecordId);
+    return row?.found == null ? 0 : integer(row.found);
+  }
+
   #deliverableReference(entry: ReviewCategoryConfigurationEntry, ref: string | null): ReviewFindingProjection['clauseRefs'][number] | null {
     for (const document of entry.deliverables?.participants ?? []) {
       const paragraph = document.paragraphs.find((candidate) => candidate.ref === ref);
@@ -5290,6 +5306,9 @@ export class ReviewRunStore {
       const deliverables = category.entry.deliverables === undefined ? undefined
         : readDeliverableCoverage(this.#db, category.entry.deliverables, events.findLast((event) => event.runRecordId !== null)?.runRecordId ?? null, ended);
       const open = deliverables !== undefined && state === 'settled' && !deliverables.complete;
+      // What a stopped check had found stands in its own result alone; the next review of the same basis puts it on the manuscript.
+      const unplaced = (state === 'interrupted' || state === 'failed') && last?.runRecordId != null && !events.some((event) => this.#retained(event)) ? this.#unplacedFindings(last.runRecordId) : 0;
+      const found = unplaced === 0 ? '' : `已找到 ${unplaced} 条发现，还没有放到稿件上${deliverables === undefined ? '' : '；补审没有完成的部分时会一并放上去'}。`;
       if (open) completionDetail = `${last?.detail ?? ''}${deliverableCoverageLine(deliverables)}`;
       return {
         category,
@@ -5299,7 +5318,8 @@ export class ReviewRunStore {
         // A category the exclusion stopped, or the editor then cancelled, reads the stop's own words (SER-024).
         stateLabel: reviewRunCategoryStopLabel(last?.record.code) ?? idle ?? (open ? REVIEW_DELIVERABLES_OPEN_LABEL : reviewRunCategoryStateLabel(state, waitingForPlace)),
         ...(idle === RUN_WAITING_IDLE_LABEL ? { idleQueued: true as const } : {}),
-        detail: completionDetail ?? (waitingForPlace ? REVIEW_CATEGORY_PLACE_WAIT_DETAIL : derived ?? (last === null || last.state === 'dispatched' ? null : last.detail)),
+        detail: completionDetail ?? (waitingForPlace ? REVIEW_CATEGORY_PLACE_WAIT_DETAIL : derived ?? (last === null || last.state === 'dispatched' ? null : `${last.detail}${found}`)),
+        ...(unplaced === 0 ? {} : { unplaced }),
         pending,
         materialized,
         retained: events.find((event) => this.#retained(event)) ?? null,
@@ -5381,7 +5401,8 @@ export class ReviewRunStore {
         .get(view.snapshot.reviewRunId) as SqlRow;
       const blockIds = view.snapshot.scope.kind === 'selection' ? view.snapshot.scope.blockIds ?? [] : [];
       const selection = blockIds.length === 0 ? null : { manuscriptId: view.snapshot.manuscript.manuscriptId, fromBlockId: blockIds[0]!, toBlockId: blockIds[blockIds.length - 1]! };
-      const control = this.controlTasks(view.snapshot.bookId, view.snapshot.reviewRunId).flatMap((task) =>
+      // Every category of a settled Run is written: none of its Tasks is left to pause, continue or answer.
+      const control = (view.state === 'settled' ? [] : this.controlTasks(view.snapshot.bookId, view.snapshot.reviewRunId)).flatMap((task) =>
         task.ledger.attentionReadings(progress, since, limit, { bookId: view.snapshot.bookId, cancelled: false }).tasks
           .filter((reading) => reading.taskIntentId === task.taskIntentId && reading.run !== null &&
             (['pausing', 'paused', 'resumable', 'awaiting-clarification', 'cancelling'].includes(reading.run.state) || reading.run.progress !== null)))[0];
@@ -5724,6 +5745,7 @@ export class ReviewRunStore {
         ...(category.task === null ? {} : nativeWebRunOfTask(this.#db, category.task.taskIntentId)),
         progress: live,
         ...(categoryView.deliverables === undefined ? {} : { deliverableCoverage: categoryView.deliverables }),
+        ...(categoryView.unplaced === undefined ? {} : { unplacedFindings: categoryView.unplaced }),
         findingsCount: findingsOf(category.categoryId),
         excludedCount: typeof excluded === 'number' ? excluded : 0,
       };

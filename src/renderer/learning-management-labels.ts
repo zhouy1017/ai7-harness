@@ -229,7 +229,8 @@ const SOURCE_UNAVAILABLE: Readonly<Record<LearningMemorySourceUnavailable, strin
 /** One recorded source in facts only: its side, where it came from, and either why it counts or why it does not. */
 export function memorySourceLine(source: LearningMemorySource, time: (iso: string) => string): string {
   const head = `${source.weight === 'opposing' ? '反对' : '支持'} · ${SOURCE_ORIGINS[source.origin]}`;
-  if (source.standing === 'unavailable') return `${head} · 现在不算数：${SOURCE_UNAVAILABLE[source.reason]}`;
+  if (source.standing === 'unavailable') return [head, ...(source.book === undefined ? [] : [`《${source.book.title}》`]), ...(source.recordedAt === undefined ? [] : [time(source.recordedAt)]),
+    `现在不算数：${SOURCE_UNAVAILABLE[source.reason]}`].join(' · ');
   return [head, ...(source.book === null ? [] : [`《${source.book.title}》`]), ...(source.decision === null ? [] : [SOURCE_DECISIONS[source.decision]]),
     ...(source.explicit === null ? [] : [SOURCE_EXPLICIT[source.explicit]]), `第 ${count(source.independentGroup)} 项`,
     source.eligibility === 'house' ? '可用于本社' : '只用于这本书', time(source.recordedAt)].join(' · ');

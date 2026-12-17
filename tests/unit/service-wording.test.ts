@@ -115,6 +115,8 @@ const PRODUCED: Readonly<Record<string, () => ReadonlyArray<string>>> = {
     const refusal = taskMaterialRefusal({ title: '资金缺口与凭据', characters: 3000 } as Parameters<typeof taskMaterialRefusal>[0], 'MATERIAL_INDEX_MOVED', surface);
     return [refusal.refusal!.message, taskMaterialReferenceLine(refusal)];
   }),
+  // What the owner records beside a stop or a cancellation: the three axes' own labels, which are the technical layer's (#1958).
+  'analysis/execution.ts#axes': () => ['已按你的要求取消：', ''].map((prefix) => `${prefix}${coverageAxis({ unitsTotal: 3, unitsClosed: 1, unitsReused: 0, gapCount: 2 }).label}；归约/综合闭合：已闭合 · 保留 2 处缺口；语义/证据保证：合格 · 1 条发现已定位引文 · 均待编辑处置。`),
   'analysis/execution.ts#composed': () => ['模型服务暂时出错（TEMPORARY_FAILURE）；本社审阅偏好已停止使用，没有再试一次'],
   // Stage-4/5 rework R6: the finished Run's count, the update mode's reason, and the plan preview's composed lines.
   '../shared/analysis-run-summary.ts#rework-r6': () => [completedWithGapsLabel(1, 8)],

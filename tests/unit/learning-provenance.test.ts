@@ -104,7 +104,7 @@ describe('what a version rests on', () => {
     expect(history(memory.itemId).versions).toEqual([memory]);
   });
 
-  it('says only why a source stopped counting, as it stands today, and writes nothing to say it', () => {
+  it('says why a source stopped counting and where to find it, as it stands today, and writes nothing to say it', () => {
     const refs = ['kept', 'changed', 'taken-back', 'excluded'].map((id, minute) => decided(id, { minute }));
     const memory = remember(refs, { origin: 'editor', basis: { kind: 'editor-action', actionId: 'action' } });
     decided('changed', { decision: 'later', kind: 'rejected' });
@@ -115,7 +115,7 @@ describe('what a version rests on', () => {
     expect(history(memory.itemId).provenance[0]).toMatchObject({ observations: 4, counted: 2, independent: { supporting: 2 } });
     exclude(books[0], true);
     expect(reasons()).toEqual(['excluded', 'excluded', 'excluded', 'excluded']);
-    expect(history(memory.itemId).provenance[0]!.sources[0]).toEqual({ origin: 'decision', weight: 'supporting', standing: 'unavailable', reason: 'excluded' });
+    expect(history(memory.itemId).provenance[0]!.sources[0]).toEqual({ origin: 'decision', weight: 'supporting', standing: 'unavailable', reason: 'excluded', recordedAt: expect.any(String), book: { bookId: books[0], title: expect.any(String) } });
     expect(list().items).toEqual([memory]);
     const ledger = new EditorialLearningLedger(db);
     ledger.change({ kind: 'switch', enabled: false, expectedEntries: ledger.controls().entries });

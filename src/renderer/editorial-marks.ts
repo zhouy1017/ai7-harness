@@ -89,7 +89,7 @@ import {
   REVERSE_REVISION_DONE, REVERSE_REVISION_LABEL, spanRevisionSegments, type RevisionSegment,
 } from './editor-revisions.js';
 import { spanGraphemes } from '../shared/selection-span.js';
-import { REVIEW_VIEW_TASK_ABSENT, REVIEW_VIEW_TASK_RESOLVING } from './review-labels.js';
+import { REVIEW_VIEW_TASK_ABSENT, REVIEW_VIEW_TASK_RESOLVING, withoutDocumentIdentities } from './review-labels.js';
 import { sheetChosenApartLine } from './captured-procedure-labels.js';
 import {
   SELECTION_TASK_CHOSEN_APART_LEGEND,
@@ -2322,7 +2322,7 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     const list = el('ul', 'editorial-mark-basis');
     for (const basis of card.basis) {
       const item = el('li');
-      item.append(el('strong', undefined, basis.label));
+      item.append(el('strong', undefined, technicalWords(basis.label, withoutDocumentIdentities(basis.label))));
       if (basis.quote !== null) item.append(el('span', 'editorial-mark-basis-quote', `「${basis.quote}」`));
       list.append(item);
     }

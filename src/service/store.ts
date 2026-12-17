@@ -1465,8 +1465,6 @@ export class EditorialStore {
   readonly #initialEvaluationWork = new Map<string, { ledger: BaselineAnalysisStore; profile: EvaluationProfileProjection }>();
   /** One ledger per review-category kind and frozen category contract, made when first asked for (Issue #417); bounded (#649). */
   readonly #reviewCategoryLedgers = new RecentCache<BaselineAnalysisStore>(REVIEW_CATEGORY_CACHE_CAPACITY, (ledger) => ledger.preparing);
-  /** The kind definition of each configured category a Review Run snapshotted, by its contract input; bounded (#649). */
-  readonly #reviewCategoryDefinitions = new RecentCache<AnalysisKindDefinition>(REVIEW_CATEGORY_CACHE_CAPACITY);
   /** One ledger per 自定义分析维度 version (Issue #922, slice 7f), kept as the review categories' are. */
   readonly #customAnalysisLedgers = new RecentCache<BaselineAnalysisStore>(REVIEW_CATEGORY_CACHE_CAPACITY, (ledger) => ledger.preparing);
   readonly #customAnalysisDefinitions = new RecentCache<AnalysisKindDefinition>(REVIEW_CATEGORY_CACHE_CAPACITY);
@@ -2283,7 +2281,6 @@ export class EditorialStore {
       get codeRoot() { return store.#codeRoot; },
       get reviewRuns() { return store.#reviewRuns; },
       get reviewCategoryLedgers() { return store.#reviewCategoryLedgers; },
-      get reviewCategoryDefinitions() { return store.#reviewCategoryDefinitions; },
       get factualVerification() { return store.#factualVerification; },
       get capturedProcedureHost() { return store.#capturedProcedureHost; },
       get rules() { return store.#rules; },

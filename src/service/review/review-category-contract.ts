@@ -14,7 +14,8 @@ export type { ReviewCrossChapterResult } from '../../shared/protocol.js';
 import type { ManifestBlockInput } from '../analysis/coverage-manifest.js';
 import { graphemeCount } from '../analysis/factual-review-contract.js';
 import type { ReviewDeliverableParticipant } from '../production-documents.js';
-import { comparedParagraphs, deliverablesPaged, placeRanges, sectionsAreExact } from './deliverable-comparison.js';
+import { comparedParagraphs, deepFreeze, deliverablesDigest, deliverablesPaged, placeRanges, sectionsAreExact } from './deliverable-comparison.js';
+import { RecentCache } from '../recent-cache.js';
 import type { ReadThroughInput } from './read-through-contract.js';
 
 /**
@@ -260,8 +261,24 @@ function frozenCategory(input: ReviewCategoryContractInput): ReviewCategoryContr
   if (input.deliverables !== undefined) {
     requireAnalysis(input.categoryId === 'cross-deliverable-consistency' && input.output === 'annotation' && Array.isArray(input.deliverables) &&
       input.deliverables.length > 0 && input.deliverables.length <= 16, 'REVIEW_CATEGORY_INVALID', '跨交付物审阅缺少参与的定稿版本。');
-    const paged = deliverablesPaged(input.deliverables);
-    for (const document of input.deliverables) {
+  } else requireAnalysis(input.categoryId !== 'cross-deliverable-consistency', 'REVIEW_CATEGORY_INVALID', '跨交付物审阅缺少参与的定稿版本。');
+  return {
+    categoryId: input.categoryId,
+    label: input.label,
+    output: input.output,
+    riskPointsOnly: input.riskPointsOnly,
+    clauses,
+    procedure: { procedureId: procedure.procedureId, title: procedure.title, version: procedure.version },
+    ...(input.deliverables === undefined ? {} : { deliverables: checkedDeliverables(input.deliverables) }),
+  };
+}
+
+/** The same words are checked and projected once (Issue #1958): they are frozen, and their digest names them. */
+const CHECKED_DELIVERABLES = new RecentCache<ReviewDeliverableParticipant[]>(16);
+function checkedDeliverables(documents: readonly ReviewDeliverableParticipant[]): ReviewDeliverableParticipant[] {
+  return CHECKED_DELIVERABLES.obtain(deliverablesDigest(documents), () => {
+    const paged = deliverablesPaged(documents);
+    for (const document of documents) {
       requireAnalysis(typeof document.documentId === 'string' && typeof document.revisionId === 'string' && DIGEST_PATTERN.test(document.revisionDigest) &&
         DIGEST_PATTERN.test(document.sourceDigest) && boundedLine(document.title, MAX_TITLE_GRAPHEMES) &&
         boundedLine(document.typeLabel, MAX_TITLE_GRAPHEMES) && boundedLine(document.versionLabel, 40) &&
@@ -272,16 +289,8 @@ function frozenCategory(input: ReviewCategoryContractInput): ReviewCategoryContr
           document.paragraphs.reduce((total: number, paragraph: ReviewDeliverableParticipant['paragraphs'][number]) => total + graphemeCount(paragraph.text), 0) <= 10_000),
       'REVIEW_CATEGORY_INVALID', '交付物定稿片段无效或超出边界。');
     }
-  } else requireAnalysis(input.categoryId !== 'cross-deliverable-consistency', 'REVIEW_CATEGORY_INVALID', '跨交付物审阅缺少参与的定稿版本。');
-  return {
-    categoryId: input.categoryId,
-    label: input.label,
-    output: input.output,
-    riskPointsOnly: input.riskPointsOnly,
-    clauses,
-    procedure: { procedureId: procedure.procedureId, title: procedure.title, version: procedure.version },
-    ...(input.deliverables === undefined ? {} : { deliverables: frozenDeliverables(input.deliverables) }),
-  };
+    return deepFreeze(frozenDeliverables(documents));
+  });
 }
 
 /**

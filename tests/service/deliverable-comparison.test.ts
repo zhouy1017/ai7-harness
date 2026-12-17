@@ -7,6 +7,7 @@ import { canonicalRecord } from '../../src/service/analysis/canonical.js';
 import { ReviewLedgers } from '../../src/service/review/review-ledger.js';
 import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
 import { EditorialStore } from '../../src/service/store.js';
+import { ordinaryServiceWords } from '../../src/renderer/service-wording.js';
 import type { LaunchPolicyProjection, ReviewRunProjection } from '../../src/shared/protocol.js';
 import { capturedOrdinaryExecution, type CapturedOrdinaryAnswer } from '../support/captured-ordinary-transport.js';
 import { CATEGORY, CHAPTERS, PRINT_CONFLICT, comparing, filler, finalizedDocument, sentPassages } from '../support/deliverable-review.js';
@@ -146,6 +147,9 @@ describe('a comparison that did not finish', () => {
       const coverage = run.categories[0]!.deliverableCoverage!;
       expect(coverage).toMatchObject({ ended: true, complete: false, documents: [{ sections: 3, comparedSections: 1, missing: [{ reason: '这次停下之前还没有比对到这里' }] }] });
       expect(coverage.next).toContain('只补没有完成的部分');
+      // What it had found is said, in the editor's words, and not that nothing was.
+      expect(run).toMatchObject({ findings: [], categories: [{ unplacedFindings: 1 }] });
+      expect(ordinaryServiceWords(run.categories[0]!.detail!)).toBe('这次的用量上限已用完，所以停在这里；已完成的部分都保留着。共 3 个部分，已读完 1 个。已找到 1 条发现，还没有放到稿件上；补审没有完成的部分时会一并放上去。');
       // What the stopped review had read is kept: the next one reads the other two parts and puts all of it on the manuscript.
       const rest = await session.review({ kind: 'changed', fromChapterBlockId: null, toChapterBlockId: null });
       expect(session.sent().slice(1).map((message) => message.split(' · ')[0]).sort()).toEqual(['审阅单元 2/3', '审阅单元 3/3']);
@@ -165,12 +169,12 @@ describe('what could not be read', () => {
       expect(run.findings).toHaveLength(1);
       expect(sentPassages(session.sent()[0]!).every((passage) => passage.ref.startsWith('deliverable/promotion-article/'))).toBe(true);
       expect(run.categories[0]).toMatchObject({ stateLabel: '没有比完 · 发现可处理', deliverableCoverage: { complete: false, beyondRetry: true,
-        documents: [{ title: '宣传稿', missing: [] }], leftOut: [{ title: '新闻稿', reason: '生产文档记录与其摘要不一致。' }] } });
+        documents: [{ title: '宣传稿', missing: [] }], leftOut: [{ title: '坏了的新闻稿', reason: '这份文档的记录已损坏，读不出来' }] } });
       // The whole-review ledger never counts it as done either, although every paragraph of the manuscript was read.
       const db = new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'));
       try {
         const ledgers = new ReviewLedgers(db), { ledgerId } = ledgers.open(session.bookId, run.reviewRunId);
-        expect(ledgers.read(session.bookId, ledgerId).checks.find((check) => check.checkId === CATEGORY)).toMatchObject({ state: 'unfinished', reason: '交付物没有比完：已比对 1/1 节。' });
+        expect(ledgers.read(session.bookId, ledgerId).checks.find((check) => check.checkId === CATEGORY)).toMatchObject({ state: 'unfinished', reason: '交付物没有比完：参加比对的 1 节都已比对，另有 1 份没能参与。' });
       } finally { db.close(); }
     } finally { await session.close(); }
   });

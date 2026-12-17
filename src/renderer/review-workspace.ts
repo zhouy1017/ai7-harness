@@ -114,7 +114,7 @@ import {
   REVIEW_CANNOT_CONVERT,
   REVIEW_CAPABILITY_REASON,
   REVIEW_CARD_HEADING,
-  deliverableCoverageLines,
+  deliverableCoverageView,
   reviewCategoryPill,
   REVIEW_CHAPTER_FROM,
   REVIEW_CHAPTER_PLACEHOLDER,
@@ -142,7 +142,7 @@ import {
   REVIEW_LEDE,
   REVIEW_NOT_DO,
   REVIEW_NO_FILTERED_FINDINGS,
-  REVIEW_NO_FINDINGS,
+  reviewNoFindingsLine,
   REVIEW_BATCH_DONE,
   REVIEW_SETTLED_DETAILS,
   REVIEW_UNDO,
@@ -1659,8 +1659,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     // A category that cannot go ahead says so here too: it is what the one approval would be refused for.
     for (const category of run.categories) {
       if (category.detail !== null) section.append(el('p', 'attention-note', `${category.label}：${serviceWords(category.detail)}`));
-      section.append(...deliverableCoverageList(category));
     }
+    section.append(...deliverableCoverage(run));
     const actions = el('div', 'button-row review-plan-actions');
     const open = actionButton('view-plan', 'primary', () => options.openPlan(run.reviewRunId), TASK_PLAN_OPEN_START);
     open.dataset['taskPlanOpen'] = 'review-run';
@@ -1809,13 +1809,30 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     }
   }
 
-  /** 跨交付物一致性 names each deliverable, how much of it was compared, and every place that was not (Issue #1938). */
-  function deliverableCoverageList(category: ReviewRunCategoryProjection): HTMLElement[] {
-    if (category.deliverableCoverage === undefined) return [];
-    const list = el('ul', 'review-deliverable-coverage');
-    list.dataset['deliverablesComplete'] = String(category.deliverableCoverage.complete);
-    list.append(...deliverableCoverageLines(category.deliverableCoverage).map((line) => el('li', line.open ? 'review-deliverable-open' : undefined, line.text)));
-    return [list];
+  /** The folds of a Run's comparison the editor opened, kept while the page is painted again. */
+  const openedCoverage = new Set<string>();
+  /**
+   * 跨交付物一致性 names what the editor can do, then what is missing, then each deliverable (Issue #1938, #1958). It stands under
+   * the progress list, which is redrawn as a Run moves and holds nothing to open.
+   */
+  function deliverableCoverage(run: ReviewRunProjection): HTMLElement[] {
+    return run.categories.flatMap((category) => {
+      if (category.deliverableCoverage === undefined) return [];
+      const view = deliverableCoverageView(category.deliverableCoverage), box = el('div', 'review-deliverable-coverage');
+      box.dataset['deliverablesComplete'] = String(category.deliverableCoverage.complete);
+      if (view.lead !== null) box.append(el('p', 'attention-note', view.lead));
+      const list = el('ul');
+      list.append(...view.lines.map((line) => el('li', line.open ? 'review-deliverable-open' : undefined, line.text)));
+      box.append(list, ...view.folds.map((fold, index) => {
+        const details = el('details'), lines = el('ul'), key = `${run.reviewRunId}:${index}`;
+        lines.append(...fold.lines.map((line) => el('li', undefined, line)));
+        details.append(el('summary', undefined, fold.summary), lines);
+        details.open = openedCoverage.has(key);
+        details.addEventListener('toggle', () => { if (details.open) openedCoverage.add(key); else openedCoverage.delete(key); });
+        return details;
+      }));
+      return [box];
+    });
   }
 
   function progressList(run: ReviewRunProjection): HTMLElement {
@@ -1831,7 +1848,6 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         el('span', 'review-progress-label', category.label),
         pillElement(serviceWords(category.stateLabel), reviewCategoryPill(category)),
         el('span', 'review-progress-detail', reviewCategoryProgressLine(category, now)),
-        ...deliverableCoverageList(category),
       );
       list.append(item);
     }
@@ -1840,7 +1856,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
 
   function renderProgress(run: ReviewRunProjection): HTMLElement {
     const section = el('section', 'review-progress-section');
-    section.append(el('h5', undefined, REVIEW_PROGRESS_HEADING), progressList(run));
+    section.append(el('h5', undefined, REVIEW_PROGRESS_HEADING), progressList(run), ...deliverableCoverage(run));
     return section;
   }
 
@@ -1948,7 +1964,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     }
     const filtered = Object.values(query.filters).some((value) => value !== null);
     if (filtered || run.findings.length === 0) {
-      const empty = run.findings.length === 0 ? (filtered ? REVIEW_NO_FILTERED_FINDINGS : REVIEW_NO_FINDINGS) : null;
+      const empty = run.findings.length === 0 ? (filtered ? REVIEW_NO_FILTERED_FINDINGS : reviewNoFindingsLine(run)) : null;
       const filter = filtered ? reviewFilteredLine(run.findingsTotal) : null;
       const status = [filter, empty].filter((line): line is string => line !== null).map((line) => line.replace(/。$/u, '')).join('；');
       // Unfiltered, an empty Run says only that it has no findings: 「已显示 0 / 0 条」 would say nothing more.

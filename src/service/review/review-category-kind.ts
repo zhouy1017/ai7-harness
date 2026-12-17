@@ -44,7 +44,8 @@ import {
   parseReviewCrossChapterResult,
   type ReviewCrossChapterResult,
 } from './review-category-contract.js';
-import { sameDeliverablePlace } from './deliverable-comparison.js';
+import { deliverablesDigest, sameDeliverablePlace } from './deliverable-comparison.js';
+import { RecentCache } from '../recent-cache.js';
 import { applyReviewCrossChapter, reduceReviewCategory, reviewCrossChapterInput, type ReviewUnitOutcome } from './review-category-reducers.js';
 import type { LocalToolsRule } from '../provider/local-tools.js';
 import { ruleNamedToolSchemas } from '../provider/platform-tools.js';
@@ -133,7 +134,19 @@ export function historicalReviewCategoryDefinitions(input: ReviewCategoryContrac
   return [compileReviewCategory(input, 2, []), compileReviewCategory(input, 2, HISTORICAL_REVIEW_TOOL_NAMES), compileReviewCategory(input, 2, [], false), compileReviewCategory(input, 2, HISTORICAL_REVIEW_TOOL_NAMES, false)];
 }
 
+/**
+ * A compiled category is a pure function of these inputs and reads nothing else, so it is kept by their content (Issue #1958):
+ * whether a plan still stands is asked of the store every time and is never part of it. Each caller gets its own object, since
+ * the owners attach their own readers to it.
+ */
+const COMPILED = new RecentCache<AnalysisKindDefinition>(64);
 function compileReviewCategory(input: ReviewCategoryContractInput, version: 1 | 2, names: readonly string[], occurrencePrompt = version !== 1): AnalysisKindDefinition {
+  const { deliverables, ...rest } = input;
+  return { ...COMPILED.obtain(JSON.stringify([version, names, occurrencePrompt, Object.keys(input), rest, deliverables === undefined ? null : deliverablesDigest(deliverables)]),
+    () => compiledReviewCategory(input, version, names, occurrencePrompt)) };
+}
+
+function compiledReviewCategory(input: ReviewCategoryContractInput, version: 1 | 2, names: readonly string[], occurrencePrompt: boolean): AnalysisKindDefinition {
   if (input.readThrough !== undefined) {
     // Its tools are the stage's own declared ones, so a rule's tool list never changes these prompt bytes.
     const { readThrough, ...category } = input;
