@@ -3,6 +3,10 @@ import { checkedPacket, pendingSynthesis, publishSynthesis, startSynthesis } fro
 import { learningCurationRule } from './analysis/live-kind-admission.js';
 import { learningTidying } from './fast-role/flash-task-contract.js';
 import { isSyntheticLearningRecording } from './fast-role/recording-inputs.js';
+import { personRuleReaches, type BookPersonAnswer, type BookPersonRole } from '../shared/protocol/person-identity.js';
+import type { RulePerson } from '../shared/protocol/global-agent.js';
+import { readBookPerson } from './people/book-person.js';
+import { RulePeople } from './rules/person-rules.js';
 import { appendOnly } from './append-only.js';
 import { one } from './store-operation-support.js';
 import { decisionResolvesConflict } from './proposal-conflicts.js';
@@ -31,6 +35,7 @@ import { LearningEligibilityError, LearningEligibilityLedger, type LearningAttri
 import { NO_EDIT_QUALITY, editQualityOfDecisions, type DecisionEditQuality, inspectEditQualitySignals as readEditQualitySignals } from './edit-quality-signals.js';
 import { selectedPolicyIdentityOf } from './launch-policy.js';
 import {
+  type PersonRuleScopeInput,
   type RecordLearningSupervisionInput,
   type GlobalAgentProjection,
   type HouseReviewPreferenceProjection,
@@ -57,6 +62,7 @@ import {
 } from '../shared/protocol.js';
 import { requireStore, type SqlRow, asString, UUID_PATTERN as StoreUUID_PATTERN, canonicalJson as storeCanonicalJson } from './store-records.js';
 import { reviewCategoryEntry } from './review/category-configuration.js';
+import { trialOfDecision } from './review/decided-wording.js';
 import { SeriesError, type SeriesLedger } from './series.js';
 import type { ReviewRunStore } from './review/review-runs.js';
 import { DecisionFeedbackLedger } from './decision-feedback.js';
@@ -359,7 +365,8 @@ export class HouseReviewPreferenceLedger {
     const feedback = new Set<string>();
     for (const line of record.lines) {
       valid(isRecord(line.owner) && (line.owner.kind === 'legacy-preference' || line.owner.kind === 'editorial-memory') &&
-        exact(line, ['text', 'categoryId', 'bookId', 'sources', 'lineId', 'owner']) &&
+        exact(line, ['text', 'categoryId', 'bookId', 'sources', 'lineId', 'owner', ...(line.person === undefined ? [] : ['person'])]) &&
+        (line.person === undefined || line.bookId === null && line.owner.kind === 'legacy-preference') &&
         exact(line.owner, line.owner.kind === 'editorial-memory' ? ['kind', 'itemId', 'versionId'] : ['kind', 'itemId']) &&
         line.lineId === `${line.owner.kind === 'editorial-memory' ? 'memory' : 'legacy'}:${line.owner.itemId}`);
       if (line.owner.kind === 'legacy-preference') {
@@ -431,7 +438,7 @@ export class HouseReviewPreferenceLedger {
     const governance = this.#publication(scope, baseLines, materialSetDigest, names);
     const lines = governance.lines;
     const previous = this.history(scope).at(-1) ?? null;
-    const readAs = (entries: HouseReviewPreferenceVersion['lines']) => canonicalJson(entries.map(({ text, categoryId, bookId }) => ({ text, categoryId, bookId })));
+    const readAs = (entries: HouseReviewPreferenceVersion['lines']) => canonicalJson(entries.map(({ text, categoryId, bookId, person }) => ({ text, categoryId, bookId, ...(person === undefined ? {} : { person }) })));
     if (previous === null ? lines.length === 0 : previous.materialSetDigest === governance.materialSetDigest && readAs(previous.lines) === readAs(lines) &&
       (previous.schema === 'ai7.house-review-preference/1' || canonicalJson(previous.lines) === canonicalJson(lines)) &&
       previous.governance?.headDirectiveId === governance.governance?.headDirectiveId) return previous;
@@ -485,7 +492,8 @@ export class HouseReviewPreferenceLedger {
     };
     const stripped = scope === 'ordinary-production' ? [] : preferenceNames(baseLines, names);
     const entries = governed.map((item) => ({ derived: item.revisionId === 'base', itemId: item.itemId, revisionId: item.revisionId,
-      line: { text: withoutNames(item.text, stripped), categoryId: item.categoryId, bookId: item.bookId, sources: sourcesOf(item.itemId) } }))
+      line: { text: withoutNames(item.text, stripped), categoryId: item.categoryId, bookId: item.bookId, sources: sourcesOf(item.itemId),
+        ...(item.person === undefined ? {} : { person: item.person }) } }))
       .filter((entry) => entry.line.text.length > 0);
     return { entries, headDirectiveId: head.directiveId, directiveAt: new Map(directives.map((directive) => [directive.directiveId, directive.recordedAt])) };
   }
@@ -523,9 +531,9 @@ export class HouseReviewPreferenceLedger {
       const index = line.owner === undefined ? undefined : replayed.get(line.owner.itemId);
       if (index === undefined) return null;
       const now = legacy.lines[index]!;
-      const recorded = { text: line.text, categoryId: line.categoryId, bookId: line.bookId,
+      const recorded = { text: line.text, categoryId: line.categoryId, bookId: line.bookId, ...(line.person === undefined ? {} : { person: line.person }),
         sources: line.sources.map((source) => { const { kind: _kind, feedbackKey: _key, ...rest } = source as HouseReviewPreferenceSource & { feedbackKey?: string }; return rest; }) };
-      return canonicalJson({ text: now.text, categoryId: now.categoryId, bookId: now.bookId, sources: now.sources }) === canonicalJson(recorded) ? legacy.at[index] ?? null : null;
+      return canonicalJson({ text: now.text, categoryId: now.categoryId, bookId: now.bookId, ...(now.person === undefined ? {} : { person: now.person }), sources: now.sources }) === canonicalJson(recorded) ? legacy.at[index] ?? null : null;
     });
     return { lines: version.lines, at, directives };
   }
@@ -598,7 +606,7 @@ export class HouseReviewPreferenceLedger {
       // An unrelated edit can renumber the publication. Compare the actual author revisions, never just their words.
       const carried = (index: number, line: PreferenceLineCandidate) => {
         const prior = pinnedLines[index]!;
-        return prior.bookId === line.bookId && prior.categoryId === line.categoryId && prior.text === line.text &&
+        return prior.bookId === line.bookId && prior.person?.role === line.person && prior.categoryId === line.categoryId && prior.text === line.text &&
           rules?.[index]?.directiveId === line.directiveId;
       };
       if (now.some(line => bindingBookRule(line) && !pinnedLines.some((_, index) => carried(index, line)))) return true;
@@ -613,13 +621,13 @@ export class HouseReviewPreferenceLedger {
     if (preference.selection === undefined) {
       const { lines } = this.#govern(version.operationalScope, version.governance?.baseLines ?? version.lines,
         version.governance?.baseMaterialSetDigest ?? version.materialSetDigest, names());
-      const now = lines.filter((line) => line.categoryId === categoryId && (line.bookId === null || line.bookId === String(task.book_id)));
+      const now = lines.filter((line) => line.person === undefined && line.categoryId === categoryId && (line.bookId === null || line.bookId === String(task.book_id)));
       return canonicalJson(now.map((line) => line.text)) !== canonicalJson(preference.lines);
     }
     const { lines, at } = this.#dated(version.operationalScope, version.governance?.baseLines ?? version.lines, names());
-    const now = preferenceCandidates(version, lines, at, controls?.excludedBooks), context = { bookId: String(task.book_id), categoryId };
+    const context = { bookId: String(task.book_id), categoryId }, now = preferenceCandidates(version, lines, at, controls?.excludedBooks, personReach(this.db, context));
     // A pin of the joint selection stands while each line it carries does: a rule added elsewhere stops no prepared Run.
-    if (preference.editorialMemory !== undefined) return !preference.lines.every((text, index) => now.some((line) => line.text === text && line.bookId === pinnedLines[index]!.bookId &&
+    if (preference.editorialMemory !== undefined) return !preference.lines.every((text, index) => now.some((line) => line.text === text && line.bookId === pinnedLines[index]!.bookId && line.person === pinnedLines[index]!.person?.role &&
       line.categoryId === preference.editorialMemory!.categories[index] && preferenceEligible(line, { ...context, taskKind: consumingKind })));
     return canonicalJson(selectPreferenceLines(now, context, { lines: 5, graphemes: 200 }).map((line) => line.text)) !== canonicalJson(preference.lines);
   }
@@ -665,7 +673,7 @@ export class HouseReviewPreferenceLedger {
       : current.governance === undefined ? this.#dated(scope, current.lines, [])
       : this.#dated(scope, current.governance.baseLines, names);
     const at = canonicalJson(dated.lines) === canonicalJson(current.lines) ? dated.at : current.lines.map(() => null);
-    return preferenceCandidates(current, current.lines, at, controls?.excludedBooks).map((candidate) => {
+    return preferenceCandidates(current, current.lines, at, controls?.excludedBooks, personReach(this.db, context)).map((candidate) => {
       if (!this.#lineCurrent(current.lines[candidate.lineIndex]!)) return { ...candidate, active: false };
       const owner = current.lines[candidate.lineIndex]!.owner;
       if (owner?.kind !== 'editorial-memory') {
@@ -825,14 +833,14 @@ function linesOfUse(version: HouseReviewPreferenceVersion, preference: HouseRevi
   valid(kind.startsWith(EDITORIAL_REVIEW_KIND_PREFIX));
   const categoryId = kind.slice(EDITORIAL_REVIEW_KIND_PREFIX.length);
   const lines = preference.selection === undefined
-    ? version.lines.filter((line) => line.categoryId === categoryId && (line.bookId === null || line.bookId === bookId))
+    ? version.lines.filter((line) => line.person === undefined && line.categoryId === categoryId && (line.bookId === null || line.bookId === bookId))
     : preference.selection.lineIndexes.map((index) => version.lines[index]!);
   valid(preference.selection === undefined || new Set(preference.selection.lineIndexes).size === preference.selection.lineIndexes.length &&
     preference.selection.lineIndexes.every((index) => Number.isSafeInteger(index) && index >= 0));
   valid(lines.every((line) => line !== undefined && (preference.editorialMemory !== undefined || line.categoryId === categoryId) && (line.bookId === null || line.bookId === bookId)));
   const selection = reviewSelection(preference);
   if (selection?.rules) valid(selection.rules.length === lines.length && lines.every((line, index) =>
-    line.bookId === selection.rules![index]?.bookId && line.categoryId === selection.categories[index]));
+    line.bookId === selection.rules![index]?.bookId && line.person?.role === selection.rules![index]?.person && line.categoryId === selection.categories[index]));
   valid(canonicalJson(lines.map((line) => line.text)) === canonicalJson(preference.lines));
   return lines;
 }
@@ -868,11 +876,22 @@ function applicableBookRule(line: PreferenceLineCandidate, context: EditorialMem
   return bindingBookRule(line) && line.active && line.bookId === context.bookId && preferenceRelevant(line, context);
 }
 
+/** Whether a person's rule reaches the Book, and the place asked about, now. No name is compared, and no Book means no person. */
+function personReach(db: DatabaseSync, { bookId, blockId }: EditorialMemoryContext): (person: RulePerson) => boolean {
+  const answers = new Map<BookPersonRole, BookPersonAnswer>();
+  return (person) => {
+    if (bookId === null) return false;
+    let answer = answers.get(person.role);
+    if (answer === undefined) answers.set(person.role, answer = readBookPerson(db, { bookId, role: person.role, blockId: blockId ?? null }));
+    return personRuleReaches(answer, person);
+  };
+}
+
 /** One version's lines as candidates (Issue #1109): a line an excluded Book supports is inactive. */
 function preferenceCandidates(version: HouseReviewPreferenceVersion, lines: HouseReviewPreferenceVersion['lines'], at: ReadonlyArray<string | null>,
-  excludedBooks: ReadonlySet<string> | undefined): PreferenceLineCandidate[] {
-  return lines.map((line, lineIndex) => ({ text: line.text, categoryId: line.categoryId, bookId: line.bookId, lineIndex,
-    versionId: version.versionId, ordinal: version.ordinal, active: !line.sources.some((source) => excludedBooks?.has(source.bookId) === true),
+  excludedBooks: ReadonlySet<string> | undefined, reaches: (person: RulePerson) => boolean): PreferenceLineCandidate[] {
+  return lines.map((line, lineIndex) => ({ text: line.text, categoryId: line.categoryId, bookId: line.bookId, lineIndex, ...(line.person === undefined ? {} : { person: line.person.role }),
+    versionId: version.versionId, ordinal: version.ordinal, active: (line.person === undefined || reaches(line.person)) && !line.sources.some((source) => excludedBooks?.has(source.bookId) === true),
     // Curation confidence is #1111's to produce; until a line records one it is unknown and ties at zero, never invented.
     confidence: 0, recordedAt: at[lineIndex] ?? version.recordedAt }));
 }
@@ -1039,9 +1058,24 @@ export function recordLearningSupervision(host: LearningSupervisionStoreHost, in
     requireStore(reviewCategoryEntry(input.categoryId) !== null, 'REVIEW_CATEGORY_INVALID', '请选择有效的审阅类别。');
     if (input.scope.kind === 'book') requireStore(host.authority.prepare('SELECT 1 FROM books WHERE book_id = ?').get(input.scope.bookId) !== undefined,
       'BOOK_INVALID', '监督范围的图书不存在。');
-    host.memoryFacade().recordSupervision(current.operationalScope, input, current.items);
+    const { scope } = input;
+    host.memoryFacade().recordSupervision(current.operationalScope, { ...input, scope: scope.kind === 'person' ? ruleScopeOf(host, input, scope, current) : scope }, current.items);
   }));
   return host.inspectGlobalAgent();
+}
+
+/** Whose rule this becomes: picking a person, the same one again included, attaches it now; changing only its words does not. */
+function ruleScopeOf(host: LearningSupervisionStoreHost, input: RecordLearningSupervisionInput, { role, signature }: PersonRuleScopeInput, current: GlobalAgentProjection): { kind: 'person' } & RulePerson {
+  // The same request again answers as it did, with the time it was first recorded at.
+  const prior = input.actionId === undefined ? undefined : current.directives.find((directive) => directive.actionId === input.actionId)?.scope;
+  if (signature === null) {
+    const person = current.items.find((item) => item.itemId === input.targets[0]?.itemId)?.person;
+    requireStore(person !== undefined && person.role === role, 'RULE_PERSON_INVALID', '这条规则不属于某位作者或责编，请重新选择适用范围。');
+    return { kind: 'person', ...person };
+  }
+  const personId = new RulePeople(host.authority).confirmed(role, signature);
+  requireStore(personId !== null, 'RULE_PERSON_UNCONFIRMED', `还没有确认这位${role === 'author' ? '作者' : '责编'}是谁，规则没有保存。请先在「工作概览」里确认。`);
+  return { kind: 'person', role, personId, attachedAt: prior?.kind === 'person' && prior.personId === personId ? prior.attachedAt : new Date().toISOString() };
 }
 
 export function inspectHouseReviewPreference(host: LearningSupervisionStoreHost): HouseReviewPreferenceProjection {
@@ -1929,6 +1963,7 @@ export function* learningCandidates(host: LearningSupervisionStoreHost, bookId: 
     const standing = reasons.standing(decisionId, first);
     const disposition = asString(row.disposition);
     if (standing.reasonState !== 'given' && disposition !== 'accepted-with-edit') continue;
+    if (trialOfDecision(host.authority, decisionId) !== null) continue;
     // 保留当前稿件 resolved a conflict with a rejection whose reason AI7 wrote (Issue #57): the editor judged no suggestion
     // by it, so it is material only once they give a reason of their own.
     if (standing.reasonRevisedAt === null && decisionResolvesConflict(host.authority, decisionId)) continue;

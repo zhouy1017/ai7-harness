@@ -8,7 +8,7 @@ import { composeSearchCandidateProbe } from '../../src/service/provider/search-s
 import { EditorialStore } from '../../src/service/store.js';
 import type { LaunchPolicyProjection } from '../../src/shared/protocol.js';
 import { installNodeNetworkDenial } from '../../src/shared/network-denial.js';
-import { createServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Issue #1055 into W22-S10a #1181: the candidate connection test composed as the service composes it — the real selected
 // launch policy, store connections and Credential Broker — with only the transport and the protected secret store injected.
@@ -32,7 +32,7 @@ function harness(answer: Answer) {
 }
 
 async function withStore(run: (store: EditorialStore, codeRoot: string, dataRoot: string) => Promise<void>): Promise<void> {
-  const roots = await createServiceTestRoots();
+  const roots = await createSeededServiceTestRoots();
   const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   try { await run(store, roots.codeRoot, roots.dataRoot); } finally { store.close(); await roots.dispose(); }
 }

@@ -6,7 +6,8 @@ import { PRODUCTION_DOCUMENT_DELIVERY_TRIGGER_SQL } from '../../src/service/prod
 import { EditorialStore, StoreError } from '../../src/service/store.js';
 import { MAX_EXEMPLAR_BOOKS_PAGE, MAX_EXEMPLAR_EARLIER_VERSIONS } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeRevisedDocx, type SourceSpan } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for 知识库 › 范例 (Issue #427, plan slice S79b; V2-UX-KB-004, KB-006) over the real store on a
 // temporary Agent Data Root. The manuscripts and the drafts documents start from are composed from exact `sample1`'s
@@ -19,7 +20,7 @@ import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-d
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-exemplars-');
+  roots = await createSeededServiceTestRoots('ai7-service-exemplars-');
 });
 
 afterEach(async () => {

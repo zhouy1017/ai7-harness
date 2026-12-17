@@ -6,7 +6,8 @@ import { EditorialStore, StoreError } from '../../src/service/store.js';
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import type { JournalStructuralEdit, ManuscriptWindowProjection } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for the structural Edit Journal commands of Issue #1175 (ADR 0096 §1): Enter's split and
 // Backspace's merge as one journal entry each, with lineage, mark following (ED-044), 撤销/重做 as one step, and the Apply
@@ -17,7 +18,7 @@ let store: EditorialStore;
 let book: { manuscriptId: string; branchId: string };
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots();
+  roots = await createSeededServiceTestRoots();
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   const path = join(roots.inputRoot, 'structure.docx');
   await composeManuscriptDocx(path, { source: ADMITTED_BASELINE_DOCX, startBlock: 1, blocks: 30, title: '结构组稿' });

@@ -16,7 +16,8 @@ import { judged, ReturnedRounds, type Round } from '../support/returned-identity
 import { askReturned, damage, exporting, mergeInto, otherRecords, rechecking, reimportInto } from '../support/returned-review.js';
 import { answered } from '../support/returned-threads.js';
 import { LOCAL_CHECK, type LedgerBook } from '../support/review-ledger.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 const TABLES = ['returned_thread_files', 'returned_thread_reads', 'returned_thread_claims', 'returned_agreement_revisions', 'returned_agreement_acknowledgements', 'returned_review_confirmations', 'returned_review_withdrawals'];
 const rowsOf = (db: DatabaseSync) => TABLES.map((table) => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
@@ -25,7 +26,7 @@ const command = () => ({ clientCommandId: randomUUID() });
 
 /** A new, empty library that takes one Book of a closed one. */
 async function merged<T>(source: ServiceTestRoots, bookId: string, expected: unknown, read: (store: EditorialStore) => Promise<T>): Promise<T> {
-  const house = await createServiceTestRoots('ai7-returned-house-');
+  const house = await createSeededServiceTestRoots('ai7-returned-house-');
   try {
     (await EditorialStore.open(house.dataRoot, house.codeRoot)).close();
     expect(mergeInto(house.dataRoot, source.dataRoot, bookId, (db) => [rowsOf(db), db.prepare('PRAGMA foreign_key_check').all()])).toEqual([expected, []]);
@@ -39,7 +40,7 @@ describe('which return answers which delivery', () => {
   const FIRST = ['清晨没有人。', '他停在窗前…', '雨下了一夜。', '灯还亮着。', '海面很静。'], BACK = [...FIRST, '全文完。'];
   let roots: ServiceTestRoots, rounds: ReturnedRounds, book: LedgerBook, first: Round;
   beforeEach(async () => {
-    roots = await createServiceTestRoots('ai7-returned-review-');
+    roots = await createSeededServiceTestRoots('ai7-returned-review-');
     rounds = await ReturnedRounds.open(roots);
     book = await rounds.importBook('合成稿', FIRST);
     first = await opening();
@@ -241,7 +242,7 @@ describe('from the sent outline to the next round', () => {
   const RETURNED = [...CHAPTERS.flatMap(({ title, paragraphs }) => [{ heading: title }, ...paragraphs]), '作者补记一段。'], TERMS = { appliesTo: '第一章', exceptions: '' };
   const CALL = { kind: 'communication', channel: 'phone', date: '2026-12-16', reference: '来电纪要', words: '就这样。' } as const;
   let seeds: ServiceTestRoots, seed: Awaited<ReturnType<typeof reviewSeed>>, world: Awaited<ReturnType<typeof reviewedBook>>, store: EditorialStore, running = false;
-  beforeAll(async () => { seeds = await createServiceTestRoots('ai7-returned-seed-'); seed = await reviewSeed(seeds); });
+  beforeAll(async () => { seeds = await createSeededServiceTestRoots('ai7-returned-seed-'); seed = await reviewSeed(seeds); });
   afterAll(async () => { await seeds?.dispose(); });
   beforeEach(async () => { world = await reviewedBook(seed); store = world.store; running = true; });
   afterEach(async () => { shut(); if (world.db.isOpen) world.db.close(); await world.roots.dispose(); });
@@ -420,7 +421,7 @@ describe('from the sent outline to the next round', () => {
     const kept = () => Object.fromEntries(Object.entries(otherRecords(world.db)).filter(([table]) => /^(?:delivery_|author_outline_|review_ledger|manuscript_re|books)/u.test(table))), before = kept();
     expect(asEarlierRevision(world.db, 122)).toEqual(expect.arrayContaining(TABLES));
     await reopen();
-    expect([world.db.prepare('PRAGMA user_version').get()!.user_version, world.db.prepare('PRAGMA foreign_key_check').all(), rowsOf(world.db), kept()]).toEqual([124, [], TABLES.map(() => []), before]);
+    expect([world.db.prepare('PRAGMA user_version').get()!.user_version, world.db.prepare('PRAGMA foreign_key_check').all(), rowsOf(world.db), kept()]).toEqual([125, [], TABLES.map(() => []), before]);
     // The marks of the replies were the later structure's, so the file is an ordinary outline now. Its delivery is still one.
     expect((await ask('listSentOutlines', { bookId }))[0]).toMatchObject({ exportId, threads: null });
     expect((await ask('confirmReturnedLink', { ...key, ...command(), doubts: [] })).confirmations).toMatchObject([{ ...key, state: 'standing' }]);

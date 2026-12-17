@@ -5,7 +5,7 @@ import type { PreferenceLineCandidate } from './retrieval.js';
 export type ReviewSelection = NonNullable<HouseReviewPreferenceUse['editorialMemory']> & {
   /** Absent on earlier pins with versioned lines. Replay those as originally authorized. */
   ordinary?: true;
-  rules?: ReadonlyArray<Pick<PreferenceLineCandidate, 'bookId' | 'origin' | 'directiveId'>>;
+  rules?: ReadonlyArray<Pick<PreferenceLineCandidate, 'bookId' | 'person' | 'origin' | 'directiveId'>>;
   omitted?: number;
 };
 
@@ -15,7 +15,7 @@ export function reviewSelection(preference: HouseReviewPreferenceUse): ReviewSel
 
 export function freezeSelection(selected: readonly PreferenceLineCandidate[], omitted: number): ReviewSelection {
   return { version: 1, categories: selected.map(line => line.categoryId),
-    rules: selected.map(({ bookId, origin, directiveId }) => ({ bookId,
+    rules: selected.map(({ bookId, person, origin, directiveId }) => ({ bookId, ...(person === undefined ? {} : { person }),
       ...(origin === undefined ? {} : { origin }), ...(directiveId === undefined ? {} : { directiveId }) })),
     ...(omitted > 0 ? { omitted } : {}) };
 }

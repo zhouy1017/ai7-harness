@@ -2,9 +2,10 @@ import type { RendererApi } from '../shared/protocol.js';
 import type { LightEditChange, LightEditCommands, LightEditConfirmation, LightEditPreview, LightEditRange, LightEditRow,
   LightEditScope } from '../shared/protocol/light-edit.js';
 import { applyOnce } from './manuscript-apply.js';
+import { RULE_NOTE_WORDS, ruleNoteParts } from './rule-note.js';
 import { technicalWords } from './technical-layer.js';
 
-export interface LightEditHost extends LightEditCommands, Pick<RendererApi, 'getManuscriptApplyOutcome' | 'undoManuscript' | 'inspectApplyReceipt'> {
+export interface LightEditHost extends LightEditCommands, Pick<RendererApi, 'getManuscriptApplyOutcome' | 'undoManuscript' | 'inspectApplyReceipt' | 'readAgreement' | 'recordAgreement'> {
   readonly scope: LightEditScope;
   /** The editor owns composition, pending input, continuity and refreshing the visible window. */
   ready(): boolean;
@@ -32,6 +33,8 @@ export function renderLightEdit(host: LightEditHost) {
   const actions = element('div', '');
   panel.append(heading, status, list, actions);
   let generation = 0;
+  // A row that is never in the batch has nothing to close. What the editor said about its exchange holds while this panel is open.
+  const keptExchanges = new Set<string>();
 
   function button(label: string, work: () => void) {
     const button = element('button', label);
@@ -62,6 +65,11 @@ export function renderLightEdit(host: LightEditHost) {
     if (row.proposed !== null) entry.append(element('p', row.proposed === '' ? '拟删除' : `拟改为「${row.proposed}」`));
     entry.append(element('p', `依据　${row.basis}`));
     if (row.exclusion !== null) entry.append(element('p', `不纳入本批　${row.exclusion}`));
+    if (row.ruleNote !== undefined) {
+      const { agreement } = row.ruleNote, exchange = agreement === null ? null : `${agreement.exportId}/${agreement.threadId}`, kept = exchange !== null && keptExchanges.has(exchange);
+      entry.append(...ruleNoteParts(kept ? { ...row.ruleNote, agreement: null } : row.ruleNote, { api: host, errorMessage: host.errorMessage,
+        keep: async () => { keptExchanges.add(exchange!); }, reopened: () => void preview() }), ...(kept ? [element('p', RULE_NOTE_WORDS.kept)] : []));
+    }
     return entry;
   }
 

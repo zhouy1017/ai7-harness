@@ -73,6 +73,23 @@ export function sectionsAreExact(document: ReviewDeliverableParticipant): boolea
     section.startPosition === (sections[index - 1]?.endPosition ?? 0) + 1 && section.digest === sectionDigest(paragraphs.slice(section.from, section.to)));
 }
 
+// ---- frozen words by their digest --------------------------------------------------------------------
+
+/** Everything under a record read back, so that what is remembered about it stays true of it. */
+export function deepFreeze<T>(value: T): T {
+  if (typeof value === 'object' && value !== null && !Object.isFrozen(value)) { Object.freeze(value); for (const entry of Object.values(value)) deepFreeze(entry); }
+  return value;
+}
+const digests = new WeakMap<readonly ReviewDeliverableParticipant[], string>();
+/** The digest of the participants' words. One list is hashed once, when nothing can change it any more. */
+export function deliverablesDigest(documents: readonly ReviewDeliverableParticipant[]): string {
+  const known = digests.get(documents);
+  if (known !== undefined) return known;
+  const digest = sha256Hex(JSON.stringify(documents));
+  if (Object.isFrozen(documents) && documents.every((document) => Object.isFrozen(document) && Object.isFrozen(document.paragraphs))) digests.set(documents, digest);
+  return digest;
+}
+
 // ---- which paragraphs one request carries ------------------------------------------------------------
 
 /** How many sections one request takes in turn, so that every section has one when the requests are few. */
@@ -239,10 +256,10 @@ export function deliverableCoverage(reading: ReviewDeliverableReading, units: re
     ...(open.length > 0 || closed.length === 0 ? [closed.length === 0 ? '可以再审一次，从头比对。' : `可以再审一次，范围选「${REVIEW_SCOPE_LABELS.changed}」，只补没有完成的部分。`] : []),
     ...(outOfScope ? [`范围选「${REVIEW_SCOPE_LABELS.whole}」再审一次，可以比对其余部分。`] : []),
     ...(cutBefore ? ['重新审阅时会比对全文。'] : []),
-    ...(beyond || owed.some((entry) => entry.reason === OVER_LIMIT) ? ['把这次不需要比对的交付物标为「本书不做」后再审一次。'] : []),
+    ...(beyond || owed.some((entry) => entry.reason === OVER_LIMIT) ? ['要让其余的也参加，先把这次不需要比对的交付物标为「本书不做」。'] : []),
     ...(unreadable || owed.some((entry) => entry.reason !== OVER_LIMIT) ? ['无法读取的部分需要人工核对。'] : []),
   ].join('');
-  return { ended: units !== null, complete, openParts: open.length, beyondRetry, documents, leftOut: reading.leftOut.map(({ title, reason }) => ({ title, reason })), next };
+  return { ended: units !== null, complete, openParts: open.length, beyondRetry, documents, leftOut: reading.leftOut.map(({ title, reason, owed }) => ({ title, reason, owed: owed === true })), next };
 }
 /** Why a document past the sixteenth takes no part. */
 export const OVER_LIMIT = `一次最多比对 ${MAX_REVIEW_DELIVERABLES} 份交付物，这一份没有参与`;
@@ -251,7 +268,9 @@ export const OVER_LIMIT = `一次最多比对 ${MAX_REVIEW_DELIVERABLES} 份交�
 export function deliverableCoverageLine(coverage: ReviewDeliverableCoverageProjection): string {
   const counted = coverage.documents.filter((document) => document.sections !== null);
   const total = counted.reduce((sum, document) => sum + document.sections!, 0), compared = counted.reduce((sum, document) => sum + document.comparedSections!, 0);
-  return `交付物没有比完${total === 0 ? '' : `：已比对 ${compared}/${total} 节`}${coverage.openParts === 0 ? '' : `，稿件还有 ${coverage.openParts} 处没有完成比对`}。`;
+  // With everything that took part compared, what is missing is a document or a paragraph that could not.
+  const rest = total > 0 && compared === total, apart = coverage.leftOut.filter((entry) => entry.owed).length, unread = coverage.documents.reduce((sum, document) => sum + document.unreadable.length, 0);
+  return `交付物没有比完${total === 0 ? '' : rest ? `：参加比对的 ${total} 节都已比对` : `：已比对 ${compared}/${total} 节`}${apart === 0 ? '' : `，另有 ${apart} 份没能参与`}${unread === 0 ? '' : `，有 ${unread} 段读不出来`}${coverage.openParts === 0 ? '' : `，稿件还有 ${coverage.openParts} 处没有完成比对`}。`;
 }
 
 /** The coverage of one category of one Review Run, from its Run's own result. */

@@ -21,7 +21,8 @@ import { ProviderResultCache, isModelCallLine } from '../../src/service/provider
 import { DEVELOPMENT_OPENCODE_GO_CREDENTIAL_REFERENCE } from '../../src/shared/protected-secret-identity.js';
 import { LEARNING_INFLUENCE_RESULT_MARKER, LEARNING_INFLUENCE_WITHDRAWN_LABEL, type LaunchPolicyProjection, type ReviewCategoryResultSetRevisionProjection, type ReviewRunProjection } from '../../src/shared/protocol.js';
 import { DatabaseSync } from 'node:sqlite';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { ruleFor, withoutHouseReviewPreference, withSeriesKnowledgeFor, withRuleFor } from '../support/policy-rules.js';
 import { makeJ13Series, J13_SERIES_TITLE } from '../support/series-consistency.js';
 import { liveKindAdmission } from '../../src/service/analysis/live-kind-admission.js';
@@ -55,7 +56,7 @@ let recorded: Map<string, ResolvedModelFixture>;
 let requests: Array<{ system: string; last: string }>;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-live-review-');
+  roots = await createSeededServiceTestRoots('ai7-live-review-');
   policy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot, 'developer-live');
   control = {
     induceUnprovableReconciliation: false, persistLegacyReviewedDraft: false, induceReimportProofTamper: false,

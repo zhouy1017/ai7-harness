@@ -14,7 +14,8 @@ import { EditorialStore } from '../../src/service/store.js';
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import { readSelectionSpan } from '../../src/shared/selection-span.js';
 import type { DialogueSelectionInput, EditorialPolishProjection, FastInteractionRequestProjection, ManuscriptWindowProjection } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, requireExactSample1 } from '../support/sample1-baseline.js';
 import { inMemoryFixture, typeInto, unitResult, type Sample1Book } from '../support/fast-role.js';
 
@@ -30,7 +31,7 @@ let book: Sample1Book;
 
 beforeEach(async () => {
   requestGovernor = new ModelRequestGovernor();
-  roots = await createServiceTestRoots('ai7-service-fast-role-span-');
+  roots = await createSeededServiceTestRoots('ai7-service-fast-role-span-');
   await requireExactSample1(roots.codeRoot);
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   book = await importSample1Book(store, roots.codeRoot, '跨段润色');

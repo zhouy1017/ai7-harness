@@ -16,7 +16,8 @@ import { STYLE_AND_FORMAT } from '../support/review-categories.js';
 import type { LaunchPolicyProjection, ProcedureDefinitionPin } from '../../src/shared/protocol.js';
 import type { LocalCheckOptions, ProcedureLibraryCommand } from '../../src/shared/protocol/procedures.js';
 import { decodeRequest } from '../../src/service/request-frames.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 
 let roots: ServiceTestRoots;
@@ -31,7 +32,7 @@ const LOCAL: LocalCheckOptions = { punctuation: 'chinese-prose', numerals: 'off'
 const pinOf = ({ procedureId, version, digest }: ProcedureDefinitionPin): ProcedureDefinitionPin => ({ procedureId, version, digest });
 
 async function open(prefix: string): Promise<EditorialStore> {
-  roots = await createServiceTestRoots(prefix);
+  roots = await createSeededServiceTestRoots(prefix);
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   return store;
 }

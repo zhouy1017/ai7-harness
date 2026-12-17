@@ -28,6 +28,7 @@ import {
   REVIEW_STATUS_PILLS,
   REVIEW_WORK_GROUP_LABEL,
   reviewAuthorizedLine,
+  reviewReportStateWords,
   reviewBatchAppliedLine,
   reviewBatchCappedLine,
   reviewBatchReadyLine,
@@ -112,6 +113,7 @@ describe('the words of the 审阅 destination', () => {
       'open-search-settings': '设置联网检索',
       'rereview-changed': '只审改动过的章',
       'open-run': '查看这次审阅',
+      'open-earlier': '查看那次审阅',
       start: '开始审阅',
       prepare: '先看计划',
       'quick-start': '快速开始',
@@ -125,6 +127,8 @@ describe('the words of the 审阅 destination', () => {
       'convert-to-suggestion': '转为修改建议',
       'convert-confirm': '转为修改建议',
       'convert-cancel': '取消',
+      'trial-apply': '接受并应用',
+      'trial-cancel': '取消',
       'ignore-now': '忽略',
       ignore: '忽略并备注…',
       'ignore-confirm': '确认忽略',
@@ -356,4 +360,17 @@ it('formats header timestamps to the minute, in the one day-and-time form (Issue
   const at = new Date(new Date().getFullYear(), 10, 17, 13, 42, 59);
   expect(reviewMinuteLabel(at.toISOString())).toBe('11 月 17 日 13:42');
   expect(reviewMinuteLabel(new Date(2020, 0, 2, 3, 4).toISOString())).toBe('2020 年 1 月 2 日 03:04');
+});
+
+it('reads a report\'s category line without rule numbers or bookkeeping counts, and whole in developer mode (Issue #1958)', () => {
+  const counted = (rule: string, found: number) => `${rule}：检查12，排除1，跳过0，未识别0，无发现11，发现${found}，错误0，未启用0，不适用0`;
+  const limit = '按所选离线规则与词表检查；未检查、未识别或无发现均不表示整部标准合规。';
+  const recorded = `已完成 ${limit} ${counted('P01/v1', 0)}；${counted('V01/v2', 5)}`;
+  setTechnicalLayerVisible(false);
+  try {
+    expect(reviewReportStateWords(recorded)).toBe(`已完成 ${limit}`);
+    expect(reviewReportStateWords('未能开始：主编辑角色缺少固定的凭据引用元数据。')).toBe('未能开始：主编辑模型缺少已保存的密钥信息。');
+    expect(reviewReportStateWords('未能开始：先完成基线分析，才有前后不一致的线索。')).toBe('未能开始：先完成基线分析，才有前后不一致的线索。');
+  } finally { setTechnicalLayerVisible(true); }
+  expect(reviewReportStateWords(recorded)).toBe(recorded);
 });

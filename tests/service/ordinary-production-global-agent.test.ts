@@ -11,7 +11,8 @@ import { DialogueExecutionOwner, productionDialogueRoute } from '../../src/servi
 import { admittedGlobalAgentRoute, prepareGlobalAgentDisclosure, startGlobalAgentTurn } from '../../src/service/dialogue/global-agent-session.js';
 import { buildDialogueMessage } from '../../src/service/dialogue/contract.js';
 import { GLOBAL_AGENT_POLICY_BLOCKED, MODEL_SERVICE_SETUP_REQUIRED_REASON, type GlobalMemoryPin, type LaunchPolicyProjection, type PrepareGlobalAgentTurnInput, type TrustedOperationalScope } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book } from '../support/sample1-baseline.js';
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import { decodeRequest } from '../../src/service/request-frames.js';
@@ -89,7 +90,7 @@ async function open(): Promise<void> {
     live: { scope: 'ordinary-production', ...binding, credentialReference, runBudgetCeiling: 'unset' } });
 }
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-global-production-');
+  roots = await createSeededServiceTestRoots('ai7-global-production-');
   credentialReference = randomUUID(); calls.length = 0;
   policy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot, 'ordinary-production', { ...binding, credentialReference }, { ...binding, credentialReference });
   expect(policy.integrityState).toBe('verified');

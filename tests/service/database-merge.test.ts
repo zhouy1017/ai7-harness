@@ -34,7 +34,8 @@ import { fixedArchiveTime } from '../../src/shared/archive-time.js';
 import { J03_TASK_GOAL } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeRevisedDocx } from '../support/composed-fixture.js';
 import { asEarlierRevision } from '../support/earlier-revision.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 import { WRITING_REQUEST } from '../support/writing-task.js';
 import { loadModelFixture } from '../../src/service/provider/model-fixture.js';
@@ -52,7 +53,7 @@ let roots: ServiceTestRoots;
 let otherRoot: string;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-database-merge-');
+  roots = await createSeededServiceTestRoots('ai7-service-database-merge-');
   otherRoot = join(dirname(roots.dataRoot), 'other-data');
 });
 

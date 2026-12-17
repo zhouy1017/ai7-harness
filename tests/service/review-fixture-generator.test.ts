@@ -44,7 +44,8 @@ import { reviewBaselineSource } from '../../src/service/review/review-leads.js';
 import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
 import { fixtureEntryKey, loadModelFixture, parseModelFixture, type ModelFixtureEntry, type ResolvedModelFixture } from '../../src/service/provider/model-fixture.js';
 import { BASELINE_ANALYSIS_TASK_GOAL, BASELINE_ANALYSIS_MODE_GOALS, type CoverageManifestProjection, type LaunchPolicyProjection, type ReviewCategoryProjection, type ReviewCategoryTaskRequest } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { LITERARY_EXPRESSION, PLOT_CONSISTENCY, STYLE_AND_FORMAT, TYPOS_AND_USAGE } from '../support/review-categories.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection, requireExactSample1 } from '../support/sample1-baseline.js';
 
@@ -359,7 +360,7 @@ function resetGeneratorState(): void {
 
 beforeEach(async () => {
   resetGeneratorState();
-  roots = await createServiceTestRoots('ai7-s69-generate-');
+  roots = await createSeededServiceTestRoots('ai7-s69-generate-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
 });
 afterEach(async () => { await roots.dispose(); });
@@ -370,7 +371,7 @@ afterEach(async () => { await roots.dispose(); });
 let seededBook: Promise<{ seedRoots: ServiceTestRoots; imported: { bookId: string; manuscriptId: string; branchId: string; revisionId: string } }> | null = null;
 function seedBook() {
   seededBook ??= (async () => {
-    const seedRoots = await createServiceTestRoots('ai7-s69-generate-seed-');
+    const seedRoots = await createSeededServiceTestRoots('ai7-s69-generate-seed-');
     const store = await EditorialStore.open(seedRoots.dataRoot, seedRoots.codeRoot);
     try {
       const imported = await importSample1Book(store, seedRoots.codeRoot, 'S69 夹具生成');
@@ -386,7 +387,7 @@ afterAll(async () => { if (seededBook !== null) await (await seededBook.catch(()
 
 async function withBook<T>(body: (context: { store: EditorialStore; owner: BaselineAnalysisExecutionOwner; dataRoot: string; bookId: string; manuscriptId: string; branchId: string; revisionId: string; routedEntries: ReadonlyMap<string, ModelFixtureEntry> }) => Promise<T>, baselineFixture?: ResolvedModelFixture, inheritGeneratedEntries = true, ownProfile = false): Promise<T> {
   const seed = await seedBook();
-  const scenarioRoots = await createServiceTestRoots('ai7-s69-generate-scenario-');
+  const scenarioRoots = await createSeededServiceTestRoots('ai7-s69-generate-scenario-');
   cpSync(seed.seedRoots.dataRoot, scenarioRoots.dataRoot, { recursive: true });
   const stockAnswers = [...entries.values()].filter(({ order }) => order === 'synthesis-leaf').map(({ entry }) => ({ ...entry, attempt: 1 }));
   const routedFixture = baselineFixture === undefined ? fixture : ownProfile
@@ -831,7 +832,7 @@ it.runIf(process.env['AI7_REGENERATE_REVIEW_FIXTURE'] === '1')('refreshes the ov
   };
   let closed = false;
   for (let pass = 0; pass < 3 && !closed; pass += 1) {
-    const scenario = await createServiceTestRoots('ai7-overlap-regenerate-');
+    const scenario = await createSeededServiceTestRoots('ai7-overlap-regenerate-');
     const store = await EditorialStore.open(scenario.dataRoot, scenario.codeRoot, { induceUnprovableReconciliation: false, persistLegacyReviewedDraft: false, induceReimportProofTamper: false, induceAbandonObjectRemovalFailure: false, interruptAfterAbandonObjectRemoval: false, baselineAnalysisRoute: {
       fixtureIdentity: localFixture.identity, fixtureSha256: localFixture.sha256, fixtureLineage: localFixture.lineage, reviewContractVersion: 1 } });
     const owner = new BaselineAnalysisExecutionOwner({ requestGovernor, ledger: store.baselineAnalysisLedger, launchPolicy, fixture: localFixture, secretResolver: { resolve: async () => null } });

@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { DiagnosticsApi } from './diagnostics.js';
 import {
   FINDING_DIALOGUE_CHANNELS,
+  MODEL_COMPARISON_CHANNELS,
   IPC_CHANNELS,
   isNonActivatingBookOpen,
   MAIN_EVENTS,
@@ -540,6 +541,15 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<ServiceOperationMap['adoptReviewFindingRevision']['output']>(FINDING_DIALOGUE_CHANNELS.adoptReviewFindingRevision, input),
   rememberReviewFindingFeedback: (input: ServiceOperationMap['rememberReviewFindingFeedback']['input']) =>
     invoke<ServiceOperationMap['rememberReviewFindingFeedback']['output']>(FINDING_DIALOGUE_CHANNELS.rememberReviewFindingFeedback, input),
+  // 换模型试读 (#1937): preview, the editor's one start, and the record; the Book is the window's route.
+  previewModelComparison: (input: ServiceOperationMap['previewModelComparison']['input']) =>
+    invoke<ServiceOperationMap['previewModelComparison']['output']>(MODEL_COMPARISON_CHANNELS.previewModelComparison, input),
+  startModelComparison: (input: ServiceOperationMap['startModelComparison']['input']) =>
+    invoke<ServiceOperationMap['startModelComparison']['output']>(MODEL_COMPARISON_CHANNELS.startModelComparison, input),
+  stopModelComparison: (input: ServiceOperationMap['stopModelComparison']['input']) =>
+    invoke<ServiceOperationMap['stopModelComparison']['output']>(MODEL_COMPARISON_CHANNELS.stopModelComparison, input),
+  inspectModelComparison: (input: ServiceOperationMap['inspectModelComparison']['input']) =>
+    invoke<ServiceOperationMap['inspectModelComparison']['output']>(MODEL_COMPARISON_CHANNELS.inspectModelComparison, input),
   listBooks: (input: ServiceOperationMap['listBooks']['input']) =>
     invoke<ServiceOperationMap['listBooks']['output']>(IPC_CHANNELS.listBooks, input),
   updateBookPeople: (input: Parameters<RendererApi['updateBookPeople']>[0]) =>
@@ -612,6 +622,8 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<Awaited<ReturnType<RendererApi['readAgreement']>>>(IPC_CHANNELS.readAgreement, input),
   listLockedAgreements: (input: Parameters<RendererApi['listLockedAgreements']>[0]) =>
     invoke<Awaited<ReturnType<RendererApi['listLockedAgreements']>>>(IPC_CHANNELS.listLockedAgreements, input),
+  listAgreedPlaces: (input: Parameters<RendererApi['listAgreedPlaces']>[0]) =>
+    invoke<Awaited<ReturnType<RendererApi['listAgreedPlaces']>>>(IPC_CHANNELS.listAgreedPlaces, input),
   recordAgreement: (input: Parameters<RendererApi['recordAgreement']>[0]) =>
     invoke<Awaited<ReturnType<RendererApi['recordAgreement']>>>(IPC_CHANNELS.recordAgreement, input),
   acknowledgeAgreement: (input: Parameters<RendererApi['acknowledgeAgreement']>[0]) =>

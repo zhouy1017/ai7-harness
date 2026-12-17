@@ -21,7 +21,7 @@ import { BaselineAnalysisStore } from '../../src/service/analysis/baseline-analy
 import { canonicalRecord } from '../../src/service/analysis/canonical.js';
 import { parseReviewCategoryUnitMessageHeader } from '../../src/service/review/review-category-contract.js';
 import { writeDatabasePackage } from '../../src/service/database-exports.js';
-import { createServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2 } from '../support/sample1-baseline.js';
 
 // Primitive cases retain deferred caller-owned cleanup. The reader cases below use real
@@ -55,7 +55,7 @@ afterEach(async () => {
 
 /** Real production authorization, owner, harness, admission and transport; only the response is synthetic. */
 async function admittedCrash(first: 'held' | 'unit' | 'clarification' = 'held', category = 'typos-and-usage') {
-  const roots = await createServiceTestRoots('ai7-request-reader-');
+  const roots = await createSeededServiceTestRoots('ai7-request-reader-');
   const opened: EditorialStore[] = [];
   const capacity = governor({ globalCapacity: 1 });
   let owner: BaselineAnalysisExecutionOwner | undefined;

@@ -13,7 +13,7 @@ import { decodeRequest, encodeServiceResponse, ProtocolError } from '../../src/s
 import { appendTaskPlanPage } from '../../src/renderer/analysis-paging.js';
 import { longSettledAnalysis } from '../support/long-baseline-analysis.js';
 import type { ClarificationFacts } from '../../src/service/analysis/clarifications.js';
-import { createServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { writeSyntheticDocx } from '../support/synthetic-docx.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 
@@ -102,7 +102,7 @@ async function generatedBook(store: EditorialStore, inputRoot: string, paragraph
 }
 
 for (const shape of ['headings', 'dense'] as const) it(`sweeps drawer replies for ${shape}`, async () => {
-  const roots = await createServiceTestRoots('ai7-task-wire-');
+  const roots = await createSeededServiceTestRoots('ai7-task-wire-');
   const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot, {
     induceUnprovableReconciliation: false, persistLegacyReviewedDraft: false, induceReimportProofTamper: false,
     induceAbandonObjectRemovalFailure: false, interruptAfterAbandonObjectRemoval: false, baselineAnalysisRoute: null,
@@ -343,7 +343,7 @@ for (const shape of ['headings', 'dense'] as const) it(`sweeps drawer replies fo
 }, shape === 'headings' ? 300_000 : 120_000);
 
 it('pages the 500 retained drafts a Book lists, each saved for real, and refuses a page once the list moved', async () => {
-  const roots = await createServiceTestRoots('ai7-task-drafts-wire-');
+  const roots = await createSeededServiceTestRoots('ai7-task-drafts-wire-');
   const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot, {
     induceUnprovableReconciliation: false, persistLegacyReviewedDraft: false, induceReimportProofTamper: false,
     induceAbandonObjectRemovalFailure: false, interruptAfterAbandonObjectRemoval: false, baselineAnalysisRoute: null,
@@ -411,7 +411,7 @@ it('admits a page read only of a declared kind, naming its Task unless it reads 
 });
 
 it('keeps sample1 plan and chapter projections byte-identical without additional reads', async () => {
-  const roots = await createServiceTestRoots('ai7-short-task-wire-');
+  const roots = await createSeededServiceTestRoots('ai7-short-task-wire-');
   const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot, {
     induceUnprovableReconciliation: false, persistLegacyReviewedDraft: false, induceReimportProofTamper: false,
     induceAbandonObjectRemovalFailure: false, interruptAfterAbandonObjectRemoval: false, baselineAnalysisRoute: null,

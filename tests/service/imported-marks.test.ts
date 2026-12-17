@@ -17,7 +17,8 @@ import {
   type ComposedRevisedRequest,
   type SourceSpan,
 } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for imported marks (Issue #411, plan slice S62) over the real `EditorialStore`
 // on a temporary Agent Data Root. Every input is composed from exact `sample1`'s words with neutral author
@@ -33,7 +34,7 @@ const segmenter = new Intl.Segmenter('zh-CN', { granularity: 'grapheme' });
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots();
+  roots = await createSeededServiceTestRoots();
 });
 
 afterEach(async () => {

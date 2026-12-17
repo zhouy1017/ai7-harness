@@ -1,11 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  MAX_PERSON_CANDIDATES, type BookPersonRole, type BookPersonsProjection, type BookSignature, type FormerSignature, type PersonAct, type PersonBook, type PersonCandidate,
+  MAX_PERSON_CANDIDATES, type BookPersonRole, type BookPersonsProjection, type BookSignature, type BookSignatureProjection, type FormerSignature, type PersonAct, type PersonBook, type PersonCandidate,
   type PersonIdentityOperation, type PersonIdentityOperationMap, type PersonProfileProjection, type ResponsibleChapter,
 } from '../../shared/protocol/person-identity.js';
 import { requireStore } from '../store-records.js';
 import { readBookPerson } from './book-person.js';
-import { PersonRecords, type LinkAct, type PersonLink } from './person-records.js';
+import { PersonRecords, type LinkAct, type PairedSignature, type PersonLink } from './person-records.js';
 
 /**
  * 跨书身份 as the editor works with it (Issue #1934; ADR 0116 §§2–3): who signs this Book, who in other Books is or is not the same
@@ -33,7 +33,7 @@ export class PersonIdentities {
         const link = this.#records.standing(bookId, role, name), root = this.#person(link);
         return { role, name, position: index + 1, state: link?.state === 'ended' || link === null ? 'unlinked' as const : link.state,
           otherBooks: root === null ? 0 : this.#otherBooks(bookId, role, root),
-          chapters: link?.state === 'confirmed' ? link.chapters : [], candidates: this.#candidates(bookId, role, name, null) };
+          chapters: link?.state === 'confirmed' ? link.chapters : [], ...this.#sameName(bookId, role, name) };
       })),
       answers: { author: readBookPerson(this.db, { bookId, role: 'author' }).state, editor: readBookPerson(this.db, { bookId, role: 'editor' }).state },
       former: ROLES.flatMap((role) => this.#former(bookId, role)) };
@@ -57,6 +57,11 @@ export class PersonIdentities {
         }
       }
     }
+    for (const event of graph.events) {
+      if (event.kind !== 'distinct' || event.signatures === undefined) continue;
+      const mine = event.signatures.find((entry) => members.has(this.#subject(role, entry))), other = event.signatures.find((entry) => entry !== mine);
+      if (mine !== undefined) acts.push({ at: event.recordedAt, text: `${event.apart ? '记为' : '不再记为'}与《${this.#title(other!.bookId)}》的「${other!.name}」不是同一个人` });
+    }
     const merges = graph.events.flatMap((event) => {
       if (event.kind !== 'merge' || !(members.has(event.keptId) || members.has(event.joinedId))) return [];
       const undone = graph.events.find((later) => later.kind === 'merge-undone' && later.mergeId === event.eventId);
@@ -70,7 +75,8 @@ export class PersonIdentities {
 
   findPersonSignatures({ bookId, role, name, text }: Input<'findPersonSignatures'>): Output<'findPersonSignatures'> {
     this.#title(bookId);
-    return { bookId, found: this.#candidates(bookId, role, name, text.normalize('NFC').trim()) };
+    const found = this.#candidates(bookId, role, name, text.normalize('NFC').trim());
+    return { bookId, found: found.slice(0, MAX_PERSON_CANDIDATES), total: found.length };
   }
 
   /** How many other Books the confirmed person behind a signature signs; `null` while nobody is confirmed. */
@@ -104,7 +110,10 @@ export class PersonIdentities {
         const personId = person ?? theirs ?? records.newPerson(role);
         if (person === null) confirm(own, personId);
         if (theirs === null) confirm(change.same, personId);
-        return done(`已确认是同一个人`);
+        // Once told apart, now the same: the earlier word is withdrawn, so it does not come back when this link is.
+        const pair = [this.#paired(role, own), this.#paired(role, change.same)] as const;
+        if (graph.saidApart(pair)) records.append(role, { kind: 'distinct', signatures: pair, apart: false });
+        return done('已确认是同一个人');
       }
       case 'merge': {
         const theirs = other(change.same);
@@ -115,12 +124,10 @@ export class PersonIdentities {
       case 'distinguish': {
         const theirs = other(change.other);
         requireStore(person === null || person !== theirs, 'BOOK_PERSON_SAME', '这两处现在是同一人。请先撤销合并，或拆分档案。');
-        const mine = person ?? records.newPerson(role), apart = theirs ?? records.newPerson(role);
-        requireStore(!graph.toldApart(mine, apart), 'BOOK_PERSON_ALREADY', '这两处已经区分过了。');
-        if (person === null) confirm(own, mine, 'distinguished');
-        if (theirs === null) confirm(change.other, apart, 'distinguished');
-        records.append(role, { kind: 'distinct', personIds: [mine, apart] });
-        return done('已记为同名的两个人');
+        requireStore(!this.#apartFrom(role, own).has(this.#subject(role, change.other)), 'BOOK_PERSON_ALREADY', '这两处已经记为不是同一个人了。');
+        // It says who somebody is not. Neither signature is confirmed by it, and no record is made for either.
+        records.append(role, { kind: 'distinct', signatures: [this.#paired(role, own), this.#paired(role, change.other)], apart: true });
+        return done('已记为不是同一个人');
       }
       case 'withdraw': {
         requireStore(link?.state === 'confirmed' || link?.state === 'unsettled', 'BOOK_PERSON_UNCONFIRMED', '还没有确认这位署名是谁。');
@@ -207,21 +214,41 @@ export class PersonIdentities {
       .map((row) => ({ blockId: String(row.block_id), title: String(row.text) }));
   }
 
-  /** The same name in other Books, or with `text` the signatures whose name or Book title holds it. */
+  #paired(role: BookPersonRole, { bookId, name }: BookSignature): PairedSignature { return { bookId, name, peopleVersion: this.#records.run(bookId, role, name)!.last.version }; }
+  /** Whom a signature stands for when two are compared: its confirmed person, else itself alone. */
+  #subject(role: BookPersonRole, { bookId, name }: BookSignature): string { return this.#person(this.#records.standing(bookId, role, name)) ?? `${bookId}\n${name}`; }
+  /** Everyone the editor told apart from whom this signature stands for. */
+  #apartFrom(role: BookPersonRole, signature: BookSignature): ReadonlySet<string> {
+    const graph = this.#records.graph(role), own = this.#subject(role, signature), apart = new Set<string>();
+    const pairs = [...graph.distinctRecords.map((pair) => pair.map((id) => graph.root(id))), ...[...graph.distinctSignatures].flatMap((pair) =>
+      // A name that has left its Book since is another signature when it returns.
+      pair.every(({ bookId, name, peopleVersion }) => (this.#records.run(bookId, role, name)?.first.version ?? Number.POSITIVE_INFINITY) <= peopleVersion)
+        ? [pair.map((entry) => this.#subject(role, entry))] : [])];
+    for (const [left, right] of pairs) if (left !== right && (left === own || right === own)) apart.add(left === own ? right! : left!);
+    return apart;
+  }
+
+  #sameName(bookId: string, role: BookPersonRole, name: string): Pick<BookSignatureProjection, 'candidates' | 'sameName'> {
+    const all = this.#candidates(bookId, role, name, null);
+    return { candidates: all.slice(0, MAX_PERSON_CANDIDATES), sameName: { total: all.length, open: all.filter((entry) => entry.relation === 'open').length } };
+  }
+
+  /** The same name in other Books, undecided ones first, or with `text` the signatures whose name or Book title holds it. */
   #candidates(bookId: string, role: BookPersonRole, name: string, text: string | null): PersonCandidate[] {
     const column = `p.${COLUMN[role]}`, listed = `char(10) || ${column} || char(10)`;
     const rows = this.db.prepare(`SELECT b.book_id, b.title, instr(lower(b.title), lower(?2)) titled FROM books b JOIN book_people_versions p ON p.book_id = b.book_id
       AND p.version = (SELECT max(q.version) FROM book_people_versions q WHERE q.book_id = b.book_id)
       WHERE b.book_id <> ?1 AND ${text === null ? `instr(${listed}, char(10) || ?2 || char(10)) > 0` : `${column} <> '' AND (instr(lower(${column}), lower(?2)) > 0 OR titled > 0)`}
-      ORDER BY b.created_at DESC, b.book_id LIMIT ${MAX_PERSON_CANDIDATES}`).all(bookId, text ?? name);
-    const own = this.#person(this.#records.standing(bookId, role, name));
-    return rows.flatMap((row) => {
-      const other = String(row.book_id), found = this.#records.signatures(other, role).filter((entry) => text === null ? entry === name : Number(row.titled) > 0 || entry.toLowerCase().includes(text.toLowerCase()));
-      return found.map((entry): PersonCandidate => {
+      ORDER BY b.created_at DESC, b.book_id`).all(bookId, text ?? name);
+    const own = this.#subject(role, { bookId, name }), apart = this.#apartFrom(role, { bookId, name });
+    const found = rows.flatMap((row) => {
+      const other = String(row.book_id), names = this.#records.signatures(other, role).filter((entry) => text === null ? entry === name : Number(row.titled) > 0 || entry.toLowerCase().includes(text.toLowerCase()));
+      return names.map((entry): PersonCandidate => {
         const theirs = this.#person(this.#records.standing(other, role, entry));
         return { bookId: other, bookTitle: String(row.title), name: entry, confirmed: theirs !== null,
-          relation: own === null || theirs === null ? 'open' : own === theirs ? 'same' : this.#records.graph(role).toldApart(own, theirs) ? 'different' : 'open' };
+          relation: own === theirs ? 'same' : apart.has(this.#subject(role, { bookId: other, name: entry })) ? 'different' : 'open' };
       });
-    }).slice(0, MAX_PERSON_CANDIDATES);
+    });
+    return (['open', 'different', 'same'] as const).flatMap((relation) => found.filter((entry) => entry.relation === relation));
   }
 }

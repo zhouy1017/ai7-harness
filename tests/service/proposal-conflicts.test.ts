@@ -12,7 +12,8 @@ import {
   composeManuscriptDocx,
   type ComposedManuscriptRequest,
 } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for 稿件冲突 of a single 修改建议 (Issue #57, plan slice S22; ADR 0085). It
 // drives the real `EditorialStore` on a temporary Agent Data Root. The manuscript is composed from the one
@@ -28,7 +29,7 @@ const LEDGER = Object.keys(PROPOSAL_CONFLICT_SCHEMA_SQL);
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots();
+  roots = await createSeededServiceTestRoots();
 });
 
 afterEach(async () => {

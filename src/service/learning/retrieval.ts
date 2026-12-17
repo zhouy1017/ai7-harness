@@ -1,4 +1,6 @@
 import { graphemesOf } from '../../shared/mark-anchor.js';
+import type { BookPersonRole } from '../../shared/protocol/person-identity.js';
+import { RULE_LAYER, type RuleLayer } from '../rules/arbitrate.js';
 import { StoreError } from '../store-records.js';
 import { BACKGROUND_LEARNING } from './configuration.js';
 
@@ -9,6 +11,8 @@ export interface PreferenceLineCandidate {
   lineIndex: number;
   text: string;
   bookId: string | null;
+  /** Whose rule it is, when the editor wrote it for a confirmed person. One that does not reach the Book is not `active`. */
+  person?: BookPersonRole;
   categoryId: string;
   active: boolean;
   /** Unknown confidence is zero, rather than an invented probability. */
@@ -28,12 +32,20 @@ export function bindingBookRule(line: PreferenceLineCandidate): boolean {
   return line.bookId !== null && line.origin === undefined;
 }
 
+/** Where a preference line stands among the six layers (ADR 0115 §1). Whatever was learned rather than written is in the last. */
+export function preferenceLayer(line: Pick<PreferenceLineCandidate, 'bookId' | 'person' | 'origin'>): RuleLayer {
+  if (line.origin !== undefined) return RULE_LAYER.house;
+  return line.person === 'author' ? RULE_LAYER.author : line.person === 'editor' ? RULE_LAYER['editor-or-series'] : line.bookId === null ? RULE_LAYER.house : RULE_LAYER.book;
+}
+
 export function refuseBookOverflow(): never {
   throw new StoreError('BOOK_EXCEPTION_OVERFLOW', '本次范围内的本书例外无法完整带入，已停止。请缩小审阅范围或调整本书例外后重新准备。');
 }
 
 export interface EditorialMemoryContext {
   bookId: string | null;
+  /** The one place asked about, where a co-signed Book may have a known author. */
+  blockId?: string;
   categoryId?: string;
   taskKind?: string;
 }
@@ -74,11 +86,12 @@ export type PreferenceChoice = (candidates: readonly PreferenceLineCandidate[], 
 
 /** The same rule for the same scope, whatever version or position now records it. */
 export function samePreferenceLine(a: PreferenceLineCandidate, b: PreferenceLineCandidate): boolean {
-  return a.text === b.text && a.categoryId === b.categoryId && a.bookId === b.bookId && a.origin === b.origin;
+  return a.text === b.text && a.categoryId === b.categoryId && a.bookId === b.bookId && a.origin === b.origin && a.person === b.person;
 }
 
 /**
- * Reserve all applicable editor-authored Book rules before ranking optional references.
+ * The six layers first (ADR 0115): all applicable editor-authored Book rules are reserved, then rules written for the author and the
+ * responsible editor, then the optional House ones. Confidence and time only order which optional memories fit.
  * `graphemes` is the bound of the historical developer-live selection alone; the current one has none.
  */
 export function selectPreferenceLines(
@@ -88,7 +101,7 @@ export function selectPreferenceLines(
 ): PreferenceLineCandidate[] {
   const first = (a: boolean, b: boolean): number => Number(b) - Number(a);
   const ranked = candidates.filter((line) => preferenceEligible(line, unit))
-    .sort((a, b) => first(bindingBookRule(a), bindingBookRule(b)) ||
+    .sort((a, b) => preferenceLayer(a) - preferenceLayer(b) ||
       // Ordinary feedback summaries still compete for discretionary places in the publication.
       first(a.origin !== 'automatic', b.origin !== 'automatic') ||
       first(ownDimension(a, unit), ownDimension(b, unit)) ||
@@ -113,7 +126,7 @@ export function selectPreferenceLines(
     }
     selected.push({ versionId: line.versionId, ordinal: line.ordinal, lineIndex: line.lineIndex, text: line.text,
       bookId: line.bookId, categoryId: line.categoryId, active: line.active, confidence: line.confidence, recordedAt: line.recordedAt,
-      ...(line.origin === undefined ? {} : { origin: line.origin }),
+      ...(line.origin === undefined ? {} : { origin: line.origin }), ...(line.person === undefined ? {} : { person: line.person }),
       // Only a review pin needs the directive's revision to detect a later withdrawal.
       ...(unit.taskKind?.startsWith(REVIEW_KIND) && line.directiveId !== undefined ? { directiveId: line.directiveId } : {}) });
     characters += length;

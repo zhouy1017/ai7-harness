@@ -9,7 +9,8 @@ import { DEVELOPMENT_OPENCODE_GO_CREDENTIAL_REFERENCE } from '../../src/shared/p
 import type { LaunchPolicyProjection } from '../../src/shared/protocol.js';
 import { withoutRuleFor } from '../support/policy-rules.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection, requireExactSample1 } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // #810 via #429's shared seam: the facts a 默认执行规则 binds are read under developer-live for writing's quick start alone,
 // with its ceiling over the units the next checkpoint would freeze; every other kind and launch reads exactly as before.
@@ -52,7 +53,7 @@ function refusedCode(read: () => unknown): string {
 }
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-live-rule-facts-');
+  roots = await createSeededServiceTestRoots('ai7-live-rule-facts-');
   await requireExactSample1(roots.codeRoot);
   selected = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot, 'developer-live');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot, {

@@ -693,12 +693,17 @@ export class BaselineAnalysisStore {
   /** Resolve an immutable baseline revision by the authorized id/digest, never by latest at tool time. */
   pinnedToolSourcesForRun(runRecordId: string): PinnedLocalToolSources | null {
     const facts = this.loadExecutionPlan(runRecordId);
-    const sources = facts.compositionOptions?.sources;
+    return this.pinnedToolSources(facts.bookId, facts.compositionOptions);
+  }
+
+  /** The same for a frozen composition read from its plan, whose Run may have finished since. */
+  pinnedToolSources(bookId: string, options: CompositionOptions | undefined): PinnedLocalToolSources | null {
+    const sources = options?.sources;
     if (sources === undefined) return null;
     const pin = sources.baseline;
     if (pin === null) return sources;
     const row = this.#db.prepare(`SELECT r.* FROM analysis_result_set_revisions r JOIN analysis_result_sets s ON s.result_set_id = r.result_set_id
-      WHERE r.revision_id = ? AND s.book_id = ? AND s.kind = 'baseline-manuscript-analysis'`).get(pin.revisionId, facts.bookId);
+      WHERE r.revision_id = ? AND s.book_id = ? AND s.kind = 'baseline-manuscript-analysis'`).get(pin.revisionId, bookId);
     requireAnalysis(row !== undefined && row.sha256 === pin.digest && sha256Hex(asString(row.canonical_json)) === pin.digest,
       'ANALYSIS_RECORD_INVALID', '固定基线来源不可用。');
     const body = parseCanonicalJson(asString(row.canonical_json)) as { synthesis?: { entities?: unknown[]; events?: unknown[]; settingClaims?: unknown[] } };
@@ -949,7 +954,8 @@ export class BaselineAnalysisStore {
     let planRevision: BaselineAnalysisPlanRevisionProjection | null = null;
     if (authorization === undefined) {
       planRevision = revisions.filter((entry) => entry.state === 'pending' && entry.priorPlanVersionId === currentVersion.planVersionId).at(-1) ?? null;
-      if (planRevision === null) {
+      // No readable connection is no difference in the plan (Issue #1958): it is listed as it stands, and only its start needs one.
+      if (planRevision === null && this.#bindsConnection()) {
         const live = this.#currentMaterialInputs(bookId, intent.mode, materialInputs.selectedRange, manifest.units.length,
           planEditCeiling(this.#planEditsOf(intent.taskIntentId, currentVersion.ordinal)), undefined, intent.backgroundRunBudgetCeiling);
         const diff = diffMaterialPlanInputs(materialInputs, live);
@@ -1317,7 +1323,7 @@ export class BaselineAnalysisStore {
     let revision: { planRevisionId: string | null; at: string; changedFields: ReadonlyArray<string> } | null = stored === undefined
       ? null
       : { planRevisionId: stored.planRevisionId, at: stored.detectedAt ?? current.createdAt, changedFields: stored.changedFields };
-    if (revision === null) {
+    if (revision === null && this.#bindsConnection()) {
       const plan = this.#planRecords(intent.taskIntentId, intent.mode, current.ordinal);
       const manifest = plan['coverage-manifest'] as CoverageManifestProjection;
       const frozen = materialPlanInputsOfComponents(plan, intent.record);
@@ -1494,6 +1500,17 @@ export class BaselineAnalysisStore {
         label: planRevisionLabel(priorOrdinal, nextOrdinal, changedFields, state),
       };
     });
+  }
+
+  /** Asked where a plan is started (Issue #1958): it is listed without a readable connection and never begins without one. */
+  requireConnection(): void {
+    requireAnalysis(this.#liveReading() !== MODEL_SERVICE_SETUP_REQUIRED, 'ANALYSIS_MODEL_SERVICE_SETUP_REQUIRED', MODEL_SERVICE_SETUP_REQUIRED_REASON);
+    requireAnalysis(this.#bindsConnection(), 'ANALYSIS_PROVIDER_BINDING_UNAVAILABLE', '主编辑角色缺少固定的凭据引用元数据。');
+  }
+
+  /** Whether this launch names a connection at all: without one nothing can be compared with a plan's, and nothing can start. */
+  #bindsConnection(): boolean {
+    return this.#launch.live !== null || this.#db.prepare("SELECT 1 FROM model_service_connections WHERE connection_id = 'main-editorial-deepseek-v4-pro'").get() !== undefined;
   }
 
   /**
@@ -3993,7 +4010,7 @@ export class BaselineAnalysisStore {
     if (this.#definition.structuredOnly !== true && this.#route?.fixtureIdentity === STOCK_TYPOS_LEAF_FIXTURE) requireAnalysis(start === 'now' && origin.kind === 'standard-direct',
       'ANALYSIS_CHILD_PROFILE_REFUSED', '单元子代理只适用于直接授权的前台审阅。');
     // The baseline rule of the selected Provider Processing admits one kind and one origin, each refused under its own code, as preparation refuses them.
-    requireAnalysis(this.#liveReading() !== MODEL_SERVICE_SETUP_REQUIRED, 'ANALYSIS_MODEL_SERVICE_SETUP_REQUIRED', MODEL_SERVICE_SETUP_REQUIRED_REASON);
+    this.requireConnection();
     if (this.#launch.live !== null) {
       const scope = this.#launch.operationalScope;
       const admitted = this.#definition.kind === BASELINE_ANALYSIS_KIND ? null : plannedRunAdmission(this.#launch.policy, this.#definition, this.#launch.live);

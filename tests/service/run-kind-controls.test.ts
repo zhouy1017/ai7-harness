@@ -14,7 +14,7 @@ import type { AnalysisProjection, GlobalAttentionProjection, StartWhenOnlineTask
 import { beginRewriteAsJ11 } from '../support/evaluation-rewrite.js';
 import { finalizeAsJ11, runInitialEvaluationToEnd } from '../support/readers-report.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
-import { createServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { WRITING_BOOK_TITLE, WRITING_REQUEST } from '../support/writing-task.js';
 
 // One explicit model-request capability per test application.
@@ -41,7 +41,7 @@ async function until(read: () => boolean): Promise<void> {
 }
 
 for (const [kind, identity] of CASES) it(`${kind}: pause checkpoints, resume the attempt, cancel keeps units, and redo edits a fresh plan`, async () => {
-  const roots = await createServiceTestRoots('ai7-kind-controls-');
+  const roots = await createSeededServiceTestRoots('ai7-kind-controls-');
   const policy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   const authored = await loadModelFixture(FIXTURES, identity);
   const entries = new Map(authored.entries);

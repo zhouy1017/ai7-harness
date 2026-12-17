@@ -21,7 +21,8 @@ import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2 } from '../support/sample1-baseline.js';
 import { AUTHORED_POLISH_ANSWER, AUTHORED_REGENERATION_ANSWER, conflictOf, conflictUnitIndex, constructSample1Conflict, polishSelectionOf } from '../support/fast-role.js';
 import { SCOPED_EDIT_AUTHORED_ANSWER, SCOPED_EDIT_JOURNEY_INSTRUCTION, scopedEditJourneyInput } from '../support/scoped-edit.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // 编辑记忆 S3 (#1768, ADR 0109 §3) over the real store, v40 policy, owners and gates: each assertion reads the body handed to the
 // synthetic transport. The rules are synthetic, the Book is the admitted sample1, and nothing reaches a provider.
@@ -101,7 +102,7 @@ const prefer = (text: string, scope: { kind: 'house' } | { kind: 'book'; bookId:
   store.recordLearningSupervision({ operation: 'create', targets: [], scope, categoryId: 'typos-and-usage', text, effect: 'guide' });
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-memory-payloads-');
+  roots = await createSeededServiceTestRoots('ai7-memory-payloads-');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   governor = new ModelRequestGovernor(); owners = []; bodies = []; beforeSend = () => {};
   book = await importSample1Book(store, roots.codeRoot, '合成记忆请求');

@@ -9,7 +9,8 @@ import { EditorialStore } from '../../src/service/store.js';
 import { parseDocx, type ParsedDocxBlock } from '../../src/service/docx.js';
 import { DEFAULT_MANUSCRIPT_EXPORT_OPTIONS } from '../../src/shared/protocol.js';
 import { composeSourceObjectDocx } from '../support/source-objects.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { fixedArchiveTime } from '../../src/shared/archive-time.js';
 
 let roots: ServiceTestRoots;
@@ -17,7 +18,7 @@ let store: EditorialStore;
 let book: { bookId: string; manuscriptId: string; branchId: string };
 let original: Uint8Array;
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-source-objects-');
+  roots = await createSeededServiceTestRoots('ai7-source-objects-');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   const path = join(roots.inputRoot, 'objects.docx');
   original = await composeSourceObjectDocx(path);

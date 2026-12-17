@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { registerFindingDialogueHandlers } from '../../src/main/finding-dialogue-handlers.js';
 import { ServiceCallError } from '../../src/main/service-client.js';
-import { FINDING_DIALOGUE_CHANNELS, type RendererCallResult, type ReviewFindingDialogueProjection } from '../../src/shared/protocol.js';
+import { FINDING_DIALOGUE_CHANNELS, MODEL_COMPARISON_CHANNELS, type RendererCallResult, type ReviewFindingDialogueProjection } from '../../src/shared/protocol.js';
 
 type Event = { readonly sender: number };
 interface Owned { routeGeneration: number; routeRequestSequence: number; bookId: string | null }
-type Operation = keyof typeof FINDING_DIALOGUE_CHANNELS;
+const CHANNELS = { ...FINDING_DIALOGUE_CHANNELS, ...MODEL_COMPARISON_CHANNELS };
+type Operation = keyof typeof CHANNELS;
 
 const CARD = { reviewRunId: 'run-a', findingId: 'finding-1' };
 const MANUSCRIPT = { manuscriptId: 'manuscript-a', branchId: 'branch-a' };
@@ -47,7 +48,7 @@ function subject(answers: Partial<Record<Operation, (input: unknown) => Promise<
         : operation === 'rememberReviewFindingFeedback' ? { state: 'recorded', target: { kind: 'turn', turnId: 'turn-1' } } : dialogue()))(input);
     }) as never,
   });
-  const invoke = (operation: Operation, input: unknown, event: Event = { sender: 1 }) => handlers.get(FINDING_DIALOGUE_CHANNELS[operation])!(event, input);
+  const invoke = (operation: Operation, input: unknown, event: Event = { sender: 1 }) => handlers.get(CHANNELS[operation])!(event, input);
   return { invoke, owned, state, asked, serializeEffect };
 }
 
@@ -71,17 +72,31 @@ describe('the review card feedback bridge', () => {
     await expect(reply).resolves.toEqual({ ok: true, result: dialogue() });
   });
 
-  it.each(['route', 'book', 'authority', 'other-finding'] as const)('does not show a late answer after a changed %s', async (change) => {
+  // A trial reading (#1937) waits as a follow-up does: after the window left the Book its result is for nobody's screen.
+  it.each((['followUpReviewFinding', 'startModelComparison'] as const).flatMap((operation) => (['route', 'book', 'authority', 'other-finding'] as const).map((change) => [operation, change] as const)))('does not show a late %s answer after a changed %s', async (operation, change) => {
     const answer = Promise.withResolvers<ReviewFindingDialogueProjection>();
     const started = Promise.withResolvers<void>();
-    const bridge = subject({ followUpReviewFinding: () => { started.resolve(); return answer.promise; } });
-    const reply = bridge.invoke('followUpReviewFinding', FOLLOW);
+    const bridge = subject({ [operation]: () => { started.resolve(); return answer.promise; } });
+    const reply = bridge.invoke(operation, FOLLOW);
     await started.promise;
     if (change === 'route') bridge.owned.routeGeneration = 2;
     if (change === 'book') bridge.owned.bookId = 'book-b';
     if (change === 'authority') bridge.state.authority = false;
     answer.resolve(dialogue(change === 'other-finding' ? { ...CARD, findingId: 'finding-2' } : CARD));
     await expect(reply).resolves.toMatchObject(refusal(change === 'authority' ? 'SERVICE_INTERRUPTED' : change === 'other-finding' ? 'AI7_SERVICE_ROUTE_INVALID' : 'AI7_SERVICE_ROUTE_STALE'));
+  });
+
+  it('passes a stop of the trial while its answer is still awaited, for the window’s own Book alone', async () => {
+    const answer = Promise.withResolvers<never>(), started = Promise.withResolvers<void>(), stopped = { finding: CARD, comparison: null };
+    const bridge = subject({ startModelComparison: () => { started.resolve(); return answer.promise; }, stopModelComparison: async () => stopped });
+    const reply = bridge.invoke('startModelComparison', FOLLOW);
+    await started.promise;
+    await expect(bridge.invoke('stopModelComparison', CARD)).resolves.toMatchObject({ ok: true, result: stopped });
+    answer.reject(new ServiceCallError('MODEL_COMPARISON_STOPPED', '试读已停止。'));
+    await expect(reply).resolves.toMatchObject(refusal('MODEL_COMPARISON_STOPPED'));
+    bridge.owned.bookId = 'book-b';
+    await expect(bridge.invoke('stopModelComparison', CARD)).resolves.toMatchObject(refusal('AI7_SERVICE_ROUTE_INVALID'));
+    expect(bridge.asked).toEqual(['startModelComparison', 'stopModelComparison']);
   });
 
   it('reports a rejected send without resending or holding later effects', async () => {
@@ -107,7 +122,7 @@ describe('the review card feedback bridge', () => {
     expect(bridge.asked).toEqual([]);
   });
 
-  it.each(Object.keys(FINDING_DIALOGUE_CHANNELS) as Operation[])('refuses %s for a Run of another Book before the service is asked', async (operation) => {
+  it.each(Object.keys(CHANNELS) as Operation[])('refuses %s for a Run of another Book before the service is asked', async (operation) => {
     const bridge = subject();
     const input = { ...FOLLOW, reviewRunId: 'run-of-another-book', revisionId: null, target: { kind: 'turn', turnId: 'turn-1' } };
     await expect(bridge.invoke(operation, input)).resolves.toMatchObject(refusal('AI7_SERVICE_ROUTE_INVALID'));

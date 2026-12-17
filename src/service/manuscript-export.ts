@@ -1,3 +1,4 @@
+import { markWording } from './review/mark-wording.js';
 import { appendOnly } from './append-only.js';
 import type { AnalysisError } from './analysis/baseline-analysis-store.js';
 import { StoreError } from './store-records.js';
@@ -1922,7 +1923,7 @@ export class ManuscriptExportStore {
         standing,
         authorLabel: kind === 'editor-note' ? EDITOR_NOTE_AUTHOR_LABEL : source === 'editor' ? EDITOR_AUTHOR_LABEL : text(row.source_label),
         createdAt: text(row.created_at),
-        body: kind === 'change-suggestion' ? '' : text(row.body),
+        body: kind === 'change-suggestion' ? '' : markWording(this.#db, text(row.mark_id))(text(row.body)),
         replies: kind === 'annotation'
           ? (replies.all(text(row.mark_id)) as SqlRow[]).map((reply) => ({ body: text(reply.body), createdAt: text(reply.created_at) }))
           : [],

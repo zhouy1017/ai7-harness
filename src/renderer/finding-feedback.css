@@ -57,3 +57,38 @@
   .finding-feedback-chip[aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -3px; }
   .finding-feedback:focus-visible, .finding-feedback-history:focus-visible { outline-color: Highlight; }
 }
+
+/* 换模型试读 (#1937; editor-surfaces §13.9, §14.2): the side panel a card's 「⋯」 opens. It stands on the right beside the card and
+   holds two readings; on a narrow window it lies over the page and the columns stack. */
+.sheet.model-comparison { inset: 3.4rem .75rem auto auto; transform: none; width: min(48rem, calc(100vw - 1.5rem)); }
+.model-comparison .sheet-body { display: grid; align-content: start; gap: .8rem; }
+.model-comparison .sheet-foot { flex-wrap: wrap; justify-content: flex-end; }
+.model-comparison p, .model-comparison h4, .model-comparison ul { margin: 0; }
+.model-comparison h4 { font-size: .9rem; font-weight: 700; }
+.model-comparison [hidden] { display: none; }
+.model-comparison section { display: grid; gap: .35rem; min-width: 0; }
+.model-comparison blockquote { margin: 0; padding: .3rem .7rem; border-left: 3px solid var(--boundary-strong); overflow-wrap: anywhere; white-space: pre-wrap; }
+.model-comparison-passages blockquote { max-height: 11rem; overflow-y: auto; }
+.model-comparison-note { overflow-wrap: anywhere; }
+.model-comparison-note.is-attention { color: var(--status-attention); font-weight: 700; }
+.model-comparison-quiet, .model-comparison-state { color: var(--text-subdued); font-size: .86rem; }
+.model-comparison-choice { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; }
+.model-comparison-choice > p, .model-comparison-hide { grid-column: 1 / -1; }
+.model-comparison-field { display: grid; gap: .2rem; min-width: 0; font-size: .9rem; font-weight: 700; }
+.model-comparison-field select { width: 100%; min-width: 0; min-height: 34px; font-weight: 400; }
+.model-comparison-hide { display: flex; align-items: center; gap: .45rem; }
+.model-comparison-chosen { display: grid; gap: .5rem; min-width: 0; }
+.model-comparison-conditions { padding: .55rem .7rem; border: 1px solid var(--boundary); border-radius: 8px; background: var(--surface-subdued); }
+.model-comparison-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .3rem .8rem; margin: .2rem 0 0; font-size: .9rem; }
+.model-comparison-facts dt { color: var(--text-subdued); }
+.model-comparison-facts dd { display: flex; flex-wrap: wrap; gap: .1rem .8rem; margin: 0; overflow-wrap: anywhere; }
+.model-comparison-facts dd[data-state="different"] .model-comparison-state, .model-comparison-facts dd[data-state="to-check"] .model-comparison-state { color: var(--status-attention); font-weight: 700; }
+.model-comparison-row { padding-top: .7rem; border-top: 1px solid var(--boundary); }
+.model-comparison-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem; }
+.model-comparison-side { display: grid; align-content: start; justify-items: start; gap: .3rem; min-width: 0; padding: .5rem .6rem; border: 1px solid var(--boundary); border-radius: 8px; }
+.model-comparison-side-name { font-weight: 700; }
+.model-comparison-side p { max-width: 100%; overflow-wrap: anywhere; }
+.review-finding-trial button { margin-left: .3rem; }
+.model-comparison-manual ul { padding-left: 1.2rem; }
+@media (max-width: 720px) { .model-comparison-columns, .model-comparison-choice { grid-template-columns: minmax(0, 1fr); } }
+@media (forced-colors: active) { .model-comparison-side, .model-comparison-conditions { border-color: CanvasText; } }

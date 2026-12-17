@@ -622,7 +622,8 @@ export interface ReviewDeliverableCoverageProjection {
     missing: ReadonlyArray<ReviewDeliverablePlace>;
     unreadable: ReadonlyArray<ReviewDeliverablePlace>;
   }>;
-  leftOut: ReadonlyArray<{ title: string; reason: string }>;
+  /** `owed`: it should have been compared and could not be. */
+  leftOut: ReadonlyArray<{ title: string; reason: string; owed: boolean }>;
   /** How the editor gets to the rest; `null` when there is none. */
   next: string | null;
 }
@@ -630,6 +631,13 @@ export interface ReviewDeliverableCoverageProjection {
 export interface ReviewRunCategoryProjection {
   /** Present exactly on 跨交付物一致性. */
   deliverableCoverage?: ReviewDeliverableCoverageProjection;
+  /** A check that stopped found these, and none of them stands on the manuscript; absent when there are none. */
+  unplacedFindings?: number;
+  /**
+   * A check that read only part again keeps the rest from earlier reviews: how many of their findings still wait, newest review
+   * first (Issue #1958). Absent when none does. They are those reviews' findings and never counted as this one's.
+   */
+  earlierFindings?: ReadonlyArray<{ reviewRunId: string; ordinal: number; pending: number }>;
   categoryId: string;
   label: string;
   position: number;
@@ -655,6 +663,16 @@ export interface ReviewRunCategoryProjection {
 }
 
 /** One finding of a Review Run: one record with the Editorial Mark it became (MARK-010, FIND-002). */
+/** What the editor's decision put in place of the quotation where that is not the suggestion's own wording (#1958 B1). */
+export interface ReviewFindingWritten {
+  /** Empty when the decision deletes the quoted words. */
+  readonly text: string;
+  /** 换模型试读, a correction adopted in 反馈, or the editor's own hand. */
+  readonly from: 'trial' | 'revision' | 'editor';
+  /** The model of the trial the words came from. */
+  readonly model?: string;
+}
+
 export interface ReviewFindingProjection {
   findingId: string;
   categoryId: string;
@@ -688,6 +706,8 @@ export interface ReviewFindingProjection {
   learningDecisionId?: string | null;
   /** What a 修改建议 proposes in place of the quotation (empty proposes deleting it); `null` for a 批注. */
   replacement: string | null;
+  /** Present once the editor decided on other words than `replacement`: the words that stand, never the suggestion's. */
+  written?: ReviewFindingWritten;
   clauseRefs: ReadonlyArray<{ documentTitle: string; clauseId: string; text: string }>;
   /** The finding's own state line, such as 事实核查's `未外部复核`; `null` when it has none. */
   stateLine: string | null;
@@ -701,6 +721,10 @@ export interface ReviewFindingProjection {
    * `quotation` answers for those, and either one alone leaves no Apply.
    */
   constraintReason?: string;
+  /** The rules behind that reason, when one is (Issue #1935). */
+  ruleNote?: import('./rule-note.js').RuleNote;
+  /** What AI7 wanted to write at a place settled with the author. It is shown for the editor to judge and is never an Apply. */
+  withheldReplacement?: string;
   ignoreReason: string | null;
   /**
    * `此结果使用的材料后来被排除` when the finding's category read Series material later excluded (Issue #64, S29b; SER-026):
@@ -768,6 +792,8 @@ export interface HouseReviewPreferenceVersion {
   sourceCount: number;
   lines: ReadonlyArray<{
     text: string; categoryId: string; bookId: string | null;
+    /** A rule written for one confirmed person (Issue #1935); never a House line, though its `bookId` is `null`. */
+    person?: import('./global-agent.js').RulePerson;
     lineId?: string;
     owner?: { kind: 'legacy-preference'; itemId: string } | { kind: 'editorial-memory'; itemId: string; versionId: string };
     sources: ReadonlyArray<HouseReviewPreferenceSource>;
@@ -877,6 +903,8 @@ export interface ReviewRunProjection {
   referenceInput?: Omit<PrepareReviewRunInput, 'bookId'>;
   localCheck?: {
     strengths?: readonly { label: string; count: number }[];
+    /** Every finding listed under the check, by the same words; `strengths` counts only what one batch would change. */
+    listedStrengths?: readonly { label: string; count: number }[];
     planDigest: string;
     options: import('./procedures.js').LocalCheckOptions;
     state: string;

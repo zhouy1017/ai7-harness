@@ -8,7 +8,8 @@ import { parseDocx, type ParsedDocxBlock } from '../../src/service/docx.js';
 import { EditorialStore } from '../../src/service/store.js';
 import { DEFAULT_MANUSCRIPT_EXPORT_OPTIONS, type ManuscriptWindowProjection } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, admittedSourcePath, composeManuscriptDocx, type ComposedRetentionContent } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { reimportVersion } from '../support/reimport-version.js';
 
 // Service-integration suite (L2) for the note block (Issue #1204, W22-S4b; ADR 0096 §1) over the real store. Every manuscript
@@ -21,7 +22,7 @@ const target = { kind: 'current' } as const;
 let roots: ServiceTestRoots;
 let store: EditorialStore;
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-note-blocks-');
+  roots = await createSeededServiceTestRoots('ai7-note-blocks-');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
 });
 afterEach(async () => {

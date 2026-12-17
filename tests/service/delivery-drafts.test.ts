@@ -20,7 +20,8 @@ import {
   REVIEW_LEDGER_READ_THROUGH, REVIEW_LEDGER_REQUIRED_SCANS, REVIEW_LEDGER_SCHEMA, type ReviewLedgerAnchor,
   type ReviewLedgerJudgmentProjection, type ReviewLedgerMemberProjection, type ReviewLedgerProjection,
 } from '../../src/shared/protocol/review-ledger.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { installMiniDom, miniDocument } from '../support/mini-dom.js';
 
 let roots: ServiceTestRoots;
@@ -43,7 +44,7 @@ const open = () => new DeliveryDrafts(db, {
 });
 
 beforeAll(async () => {
-  roots = await createServiceTestRoots();
+  roots = await createSeededServiceTestRoots();
   const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   try {
     const path = join(roots.inputRoot, '合成稿.docx');

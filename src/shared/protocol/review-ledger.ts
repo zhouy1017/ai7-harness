@@ -277,7 +277,9 @@ export interface ReviewLedgerStanding {
 
 export type ReviewLedgerMemberProjection = ReviewLedgerMember & ReviewLedgerStanding & {
   /** What the existing card already records for the finding, read now and owned there: muting it removes no member. */
-  readonly handling: null | { readonly status: ReviewFindingStatus; readonly detail: string };
+  readonly handling: null | { readonly status: ReviewFindingStatus; readonly detail: string;
+    /** The words the editor decided on where they are not `replacement` (#1958 B1). */
+    readonly written?: import('./review-runs.js').ReviewFindingWritten };
 };
 export type ReviewLedgerJudgmentProjection = ReviewLedgerJudgment & ReviewLedgerStanding;
 

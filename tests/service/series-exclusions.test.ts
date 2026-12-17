@@ -14,7 +14,8 @@ import {
   type SeriesKnowledgeSpanInput,
 } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx, type ComposedManuscriptRequest } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { joinSeries, takeInNewItem, takeInRevision } from '../support/series-consistency.js';
 
 // Service-integration suite (L2) for 书系检索排除 (Issue #64, plan slice S29b; V2-UX-SER-020 to SER-029; ADR 0037) over the real
@@ -30,7 +31,7 @@ const OUTSIDER: ComposedManuscriptRequest = { source: ADMITTED_BASELINE_DOCX, st
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-series-exclusions-');
+  roots = await createSeededServiceTestRoots('ai7-service-series-exclusions-');
 });
 
 afterEach(async () => {

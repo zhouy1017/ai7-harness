@@ -100,6 +100,8 @@ export interface ScopedAiEditProjection {
   readonly label: string;
   readonly changedBlockIds: ReadonlyArray<string>;
   readonly markIds: ReadonlyArray<string>;
+  /** Changes left as suggestions because their places were settled with the author (Issue #1935). Absent when there are none. */
+  readonly heldMarkIds?: ReadonlyArray<string>;
   /** Blocks of the manuscript left exactly as they were: every block but the changed ones. */
   readonly keptBlockCount: number;
   /** What the model wrote outside the targets it was given, dropped without being read. */

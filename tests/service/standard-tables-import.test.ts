@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { EditorialStore } from '../../src/service/store.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { standardsTable, runStructuredFlashTask } from '../../src/service/fast-role/flash-task-contract.js';
 import type { StandardTableRow } from '../../src/shared/protocol/standard-tables.js';
 import { syntheticPdf } from '../fixtures/material-formats/synthetic-pdf.js';
@@ -10,7 +11,7 @@ import { decodeRequest } from '../../src/service/request-frames.js';
 import { randomUUID } from 'node:crypto';
 
 let roots: ServiceTestRoots, store: EditorialStore;
-beforeEach(async () => { roots = await createServiceTestRoots('ai7-standard-import-'); store = await EditorialStore.open(roots.dataRoot, roots.codeRoot); });
+beforeEach(async () => { roots = await createSeededServiceTestRoots('ai7-standard-import-'); store = await EditorialStore.open(roots.dataRoot, roots.codeRoot); });
 afterEach(async () => { store?.close(); await roots.dispose(); vi.restoreAllMocks(); });
 const row = (recommended: string, discouraged: string[] = []): StandardTableRow => ({ recommended, discouraged, rank: null, condition: null, source: null,
   strength: 'house', status: 'applied', reviewNote: null, sourceText: null });

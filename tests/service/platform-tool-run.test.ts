@@ -15,7 +15,8 @@ import { SEARCH_BACKENDS } from '../../src/service/provider/search-backends.js';
 import { allowanceAdmitsConnection, armPerTicketHostAdmission, ticketHostHolds } from '../../src/shared/network-denial.js';
 import { DEVELOPMENT_OPENCODE_GO_CREDENTIAL_REFERENCE } from '../../src/shared/protected-secret-identity.js';
 import type { BaselineAnalysisProjection, LaunchPolicyProjection } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 
 // One explicit model-request capability per test application.
@@ -45,7 +46,7 @@ let searchSends: Array<{ query: string | null; open: string[] }>;
 
 /** The real owners under developer-live v16 with a Run Budget Ceiling of maxTotalTokens. */
 async function setup(maxTotalTokens: number): Promise<void> {
-  roots = await createServiceTestRoots('ai7-platform-tool-run-');
+  roots = await createSeededServiceTestRoots('ai7-platform-tool-run-');
   policy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot, 'developer-live');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   const launch = {

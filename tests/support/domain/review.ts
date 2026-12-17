@@ -78,7 +78,6 @@ export function reviewHost(db: DatabaseSync): ReviewOperationsHost {
     get factualReview() { return factual; },
     get reviewRuns() { return runs; },
     reviewCategoryLedgers: new RecentCache(32, ledger => ledger.preparing),
-    reviewCategoryDefinitions: new RecentCache(32),
     control: { induceUnprovableReconciliation: false, persistLegacyReviewedDraft: false, induceReimportProofTamper: false,
       induceAbandonObjectRemovalFailure: false, interruptAfterAbandonObjectRemoval: false, baselineAnalysisRoute: null },
     get codeRoot() { return outside('launch-policy files'); },

@@ -14,7 +14,8 @@ import type {
   ReviewBeforeManuscriptReimportProjection,
 } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeRevisedDocx, sourceSpanText, type SourceSpan } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 vi.mock('node:crypto', async (original) => {
   const actual = await original<typeof import('node:crypto')>();
@@ -30,7 +31,7 @@ const SOURCE = ADMITTED_BASELINE_DOCX;
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots();
+  roots = await createSeededServiceTestRoots();
 });
 
 afterEach(async () => {
@@ -524,7 +525,7 @@ describe('editing an import review again (#1638)', () => {
       store.markCleanShutdown(); store.close();
       store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
       const digests = store.getManuscriptWindow(book.manuscriptId, book.branchId, null).blocks.map((b) => b.digest);
-      const directRoots = await createServiceTestRoots();
+      const directRoots = await createSeededServiceTestRoots();
       const directStore = await EditorialStore.open(directRoots.dataRoot, directRoots.codeRoot);
       try {
       const direct = await importBook(directStore, first);
@@ -736,7 +737,7 @@ it('records inline acceptance exactly like separate accept-then-submit in every 
     for (const row of store.getReimportMappingPage(review.draftId, review.draftVersion, null).items) review = resolve(store, review, row.groupId, 'rewrite');
     store.markCleanShutdown();
   } finally { store.close(); }
-  const other = await createServiceTestRoots();
+  const other = await createSeededServiceTestRoots();
   try {
     await cp(roots.dataRoot, other.dataRoot, { recursive: true });
     const commitId = randomUUID();

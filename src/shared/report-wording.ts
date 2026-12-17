@@ -1,4 +1,5 @@
 import { SOURCE_TRANSLATION_LABEL } from './protocol.js';
+import type { ReviewFindingWritten } from './protocol/review-runs.js';
 import type { EvidenceSourceCardProjection, ResearchEvidenceProjection, ReviewEvidenceSource, ReviewFindingCountsProjection, ReviewQuotationProjection } from './protocol.js';
 import { QUOTATION_CHECK_LABEL, QUOTATION_CONTEXT_LABEL, QUOTATION_WITHHELD, quotationLine } from './quotation-wording.js';
 
@@ -132,15 +133,26 @@ export function reviewReportFindingHeading(index: number, entry: { categoryLabel
   return `第 ${index} 条 · ${entry.categoryLabels.join('、')} · ${entry.severityLabel} · ${entry.statusLabel}`;
 }
 
+export const REVIEW_ADOPTED_LABEL = '采用情况';
+/** Where the words the editor decided on came from, as the card and the report both say it (#1958 B1). */
+export function reviewWordingSource(written: Pick<ReviewFindingWritten, 'from' | 'model'>): string {
+  return written.from === 'trial' ? `来自换模型试读${written.model === undefined ? '' : `（${written.model}）`}` : written.from === 'revision' ? '来自反馈里的修正' : '由编辑改定';
+}
+/** The report's own line where the words are not the suggestion's: what was done, whose words they are and what AI7 had proposed. */
+export function reviewAdoptedLine(written: ReviewFindingWritten, applied: boolean, suggested: string | null): string {
+  return `${applied ? '已写进稿件' : '编辑已接受，尚未写进稿件'}，${reviewWordingSource(written)}。${suggested === null ? '' : suggested === '' ? 'AI7 原来建议删去这段文字。' : `AI7 原来建议改为「${suggested}」。`}`;
+}
+
 /** The lines under a 发现详单 row's heading: place, quotation, suggested text when there is one, and reason. */
-export function reviewReportFindingLines(entry: { chapterLabel: string; locationLabel: string; quote: string; quotation?: ReviewQuotationProjection; suggestedText: string | null; reason: string }): string[] {
+export function reviewReportFindingLines(entry: { chapterLabel: string; locationLabel: string; quote: string; quotation?: ReviewQuotationProjection; suggestedText: string | null; adopted?: string; reason: string }): string[] {
   const check = entry.quotation === undefined ? null : quotationLine(entry.quotation);
   return [
     entry.chapterLabel.length === 0 ? entry.locationLabel : `${entry.chapterLabel} · ${entry.locationLabel}`,
     entry.quote === '' ? `引文：${QUOTATION_WITHHELD}` : `引文：「${entry.quote}」`,
     ...(check === null ? [] : [`${QUOTATION_CHECK_LABEL}：${check}`]),
     ...(entry.quotation?.context === undefined ? [] : [`${QUOTATION_CONTEXT_LABEL}：${entry.quotation.context}`]),
-    ...(entry.suggestedText === null ? [] : [`建议改为：${entry.suggestedText.length === 0 ? '（删去）' : `「${entry.suggestedText}」`}`]),
+    ...(entry.suggestedText === null ? [] : [`${entry.adopted === undefined ? '建议改为' : '改为'}：${entry.suggestedText.length === 0 ? '（删去）' : `「${entry.suggestedText}」`}`]),
+    ...(entry.adopted === undefined ? [] : [`${REVIEW_ADOPTED_LABEL}：${entry.adopted}`]),
     `理由：${entry.reason}`,
   ];
 }

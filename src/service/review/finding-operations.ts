@@ -8,6 +8,7 @@ import { transact } from '../manuscript/bounded-kernel.js';
 import { requireStore, StoreError, UUID_PATTERN } from '../store-records.js';
 import { appendFindingTurn, findingHistory, marksHeldByRevision, readReviewFindingAdoption, readReviewFindingRevision } from './finding-dialogue.js';
 import { findingContext, unavailable, type FindingContext } from './finding-context.js';
+import { appliedWording } from './decided-wording.js';
 import { findingMaterial } from './finding-material.js';
 import { parseFindingAnswer, validField } from './finding-contract.js';
 import type { FastRoleAnswer } from '../fast-role/fast-role-execution.js';
@@ -57,7 +58,8 @@ export class FindingOperations {
     const page = new Set(turns.map(turn => turn.turnId));
     const { rememberedTarget, rememberUnavailable } = findingMaterial(this.db, card);
     const adoption = readReviewFindingAdoption(this.db, card.finding);
-    return { finding: card.finding, turns, revisions: history.revisions.filter(r => page.has(r.turnId)), adoption,
+    const adoptedWording = adoption === null || adoption.revisionId !== null ? null : appliedWording(this.db, adoption.effectId, card.finding, card.source.replacement);
+    return { finding: card.finding, turns, revisions: history.revisions.filter(r => page.has(r.turnId)), adoption, ...(adoptedWording === null ? {} : { adoptedWording }),
       rememberedTarget, rememberUnavailable, stale: card.stale, pending: card.pending && !this.adopted(card),
       nextTurnOrdinal: after + turns.length < history.turns.length ? after + turns.length : null };
   }

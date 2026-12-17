@@ -1,5 +1,5 @@
 import type { ChooseAuthorOutlineInput, DeliveryDraft, DeliveryRef, DeliveryScope, OutlineReceipt } from './delivery-drafts.js';
-import type { AcknowledgeAgreementInput, AgreementRef, AgreementView, LockedAgreement, RecordAgreementInput } from './returned-agreement.js';
+import type { AcknowledgeAgreementInput, AgreedPlace, AgreementRef, AgreementView, LockedAgreement, RecordAgreementInput } from './returned-agreement.js';
 import type { ContinuationOperationMap } from './returned-continuation.js';
 import type { ReturnedIdentityInput, ReturnedIdentityResult, ReturnedIdentitySources, ReturnedTraceGap } from './returned-identity.js';
 import type { ConfirmReturnedOutlineInput, ReturnedOutline, ReturnedOutlineRequest } from './returned-outline.js';
@@ -116,6 +116,7 @@ export interface ReturnedReviewOperationMap extends ContinuationOperationMap {
 
   readAgreement: { input: AgreementRef; output: AgreementView };
   listLockedAgreements: { input: DeliveryScope; output: LockedAgreement[] };
+  listAgreedPlaces: { input: { bookId: string; branchId: string }; output: AgreedPlace[] };
   recordAgreement: { input: RecordAgreementInput; output: AgreementView };
   acknowledgeAgreement: { input: AcknowledgeAgreementInput; output: AgreementView };
 
@@ -132,6 +133,6 @@ export type ReturnedReviewRendererApi = { [Name in Exclude<ReturnedReviewOperati
 /** Answers that name every paragraph, reply or member of a Book may outgrow one frame, and cross as parts. */
 export const RETURNED_REVIEW_PARTED_OPERATIONS = [
   'inspectReturnedReview', 'confirmReturnedLink', 'withdrawReturnedLink', 'compareReturned', 'readReturnedPremises', 'previewReplyOutline',
-  'listSentOutlines', 'listReturnedReplies', 'receiveReturnedOutline', 'readAgreement', 'listLockedAgreements', 'recordAgreement', 'acknowledgeAgreement',
+  'listSentOutlines', 'listReturnedReplies', 'receiveReturnedOutline', 'readAgreement', 'listLockedAgreements', 'listAgreedPlaces', 'recordAgreement', 'acknowledgeAgreement',
   'openReturnedOutline', 'confirmReturnedOutline', 'inspectContinuation', 'previewContinuation',
 ] as const satisfies readonly ReturnedReviewOperation[];

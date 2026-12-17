@@ -12,7 +12,8 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, requireExactSample1 } from '../support/sample1-baseline.js';
 import {
   AUTHORED_POLISH_ANSWER,
@@ -29,7 +30,7 @@ const FIXTURES = resolve(fileURLToPath(new URL('../fixtures/model/', import.meta
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-fast-role-fixtures-');
+  roots = await createSeededServiceTestRoots('ai7-fast-role-fixtures-');
   await requireExactSample1(roots.codeRoot);
 });
 

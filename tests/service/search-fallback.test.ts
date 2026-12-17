@@ -16,7 +16,8 @@ import { searchBackendConfigurationDigest } from '../../src/service/provider/sea
 import { EditorialStore, StoreError } from '../../src/service/store.js';
 import { armPerTicketHostAdmission } from '../../src/shared/network-denial.js';
 import type { LaunchPolicyProjection } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2 } from '../support/sample1-baseline.js';
 
 // Issue #1226 (W22b-A3; F-02 #1021; ADR 0094 §2): the 联网取证 stage's bounded resend and frozen 备用来源, through the real store, Review
@@ -78,7 +79,7 @@ function searchReply(backend: 'primary' | 'fallback', reply: Reply | undefined):
 /** The real owners under ordinary-production v32 with TinyFish as the default and, unless `fallback` is null, Brave as the 备用来源. */
 async function setup(primary: Reply[], fallback: Reply[] = ['ok'], options: { chooseFallback?: boolean; translate?: SourceTranslator; noClaims?: boolean; bocha?: boolean } = {}): Promise<void> {
   replies = { primary: [...primary], fallback: [...fallback] }; sent = [];
-  roots = await createServiceTestRoots('ai7-search-fallback-');
+  roots = await createSeededServiceTestRoots('ai7-search-fallback-');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   const connection = store.saveModelServiceConnection('合成普通连接', null, 'ready', 'opencode-go');
   store.selectModelServiceRoute('opencode-go');

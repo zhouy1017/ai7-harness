@@ -497,7 +497,7 @@ export const SEARCH_BACKEND_FALLBACK_SQL = `CREATE TABLE search_backend_fallback
 ) STRICT`;
 /** Revision 105 (#1282): independent Fast model and cached account model metadata. */
 export const MODEL_SERVICE_DISCOVERY_SCHEMA_VERSION = 105;
-export const LATEST_SCHEMA_VERSION = 124; // #1934: confirmed authors and editors across Books.
+export const LATEST_SCHEMA_VERSION = 125; // #1937: what one 换模型试读 froze and what it came to, apart from every review record.
 export const FACTUAL_RANGE_SCHEMA_VERSION = 110;
 /** Revision 111 (Issue #1412): the append-only `ai_edit_lock_events` ledger, created before the stamp; no other relation changes. */
 export const AI_EDIT_LOCK_SCHEMA_VERSION = 111;

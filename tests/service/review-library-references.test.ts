@@ -18,7 +18,8 @@ import { loadModelFixture, type ResolvedModelFixture } from '../../src/service/p
 import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
 import { TASK_MATERIAL_LIVE_UNAVAILABLE, REVIEW_MATERIAL_CATEGORY_REQUIRED, type TaskMaterialSource } from '../../src/service/task-material-references.js';
 import type { LaunchPolicyProjection, ReviewRunProjection } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 
 // One explicit model-request capability per test application.
@@ -81,7 +82,7 @@ async function selectLocalReadRoute(): Promise<void> {
   await open();
 }
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-review-library-');
+  roots = await createSeededServiceTestRoots('ai7-review-library-');
   localReadFixture = null;
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   await open();

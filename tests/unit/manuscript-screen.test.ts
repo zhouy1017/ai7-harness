@@ -284,6 +284,43 @@ async function searchArrivalWithPendingWrite(jump = true) {
   return { app, pane, load, record, initial, releaseWrite: () => releaseWrite() };
 }
 
+it('gives the keyboard back to the text after 全部替换, so Ctrl+Z works at once, unless the editor went elsewhere (#1958)', async () => {
+  const initial = windowOf('book-one');
+  const preview = { previewId: 'preview', excludedMatchIds: [], searchId: 'search', representativeContexts: [] };
+  const job = (result: unknown) => ({ jobId: 'job', state: 'completed', kind: 'replacement', result });
+  const methods = {
+    recordManuscriptEntryPosition: async () => undefined, getManuscriptWindowAt: async () => initial, getManuscriptWindow: async () => initial,
+    getOutline: async () => ({ entries: [], previousCursor: null, nextCursor: null }),
+    startSearch: async () => ({ jobId: 'search-job', state: 'completed', kind: 'search', result: { searchId: 'search' } }),
+    getSearchResults: async () => ({ ...initial, searchId: 'search', query: '合成', scopeLabel: '全稿', totalMatches: 1, previousCursor: null, nextCursor: null,
+      results: [{ matchId: 'match-id', blockId: 'blk_3', fromGrapheme: 0, toGrapheme: 2, headingLabel: '第一章', context: '合成段落。' }] }),
+    prepareReplacement: async () => preview, freezeReplacement: async () => preview, dismissReplacementPreview: async () => undefined,
+    startReplacementCommit: vi.fn().mockResolvedValueOnce(job({ ...preview, replacement: '换' })).mockResolvedValueOnce(job(null))
+      .mockResolvedValueOnce(job({ ...preview, replacement: '换' })).mockResolvedValueOnce(job(null)),
+    commitReplacementRevisions: async () => ({ previewId: 'preview', branchId: initial.branchId, revisionId: initial.revisionId, journalSequence: initial.journalSequence,
+      workingDigest: initial.workingDigest, replaced: 1, markIds: [], completionLabel: '已替换 1 处' }),
+  };
+  const app = shell(new Proxy(api, { get: (target, key) => key in methods ? methods[key as keyof typeof methods] : Reflect.get(target, key) }));
+  app.open(initial);
+  const replaceAll = async () => {
+    app.screen.querySelector<HTMLInputElement>('[id="manuscript-search"]')!.value = '合成';
+    app.screen.querySelector<HTMLInputElement>('[id="manuscript-replacement"]')!.value = '换';
+    app.screen.querySelector<HTMLButtonElement>('[data-replace-action="all"]')!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(app.persistenceStatus.textContent).toBe('已替换 1 处');
+  };
+  const focus = children.editorSurfaces.at(-1)!.focus;
+  focus.mockClear();
+  await replaceAll();
+  expect(focus).toHaveBeenCalledOnce();
+  const elsewhere = document.createElement('button');
+  document.body.append(elsewhere);
+  elsewhere.focus();
+  await replaceAll();
+  expect(focus).toHaveBeenCalledOnce();
+  app.showing?.destroy();
+});
+
 describe('the Manuscript screen lifecycle', () => {
   it.each(['click', 'keydown'])('honors an immediate note return through %s while arrival frames settle', async (type) => {
     vi.stubGlobal('requestAnimationFrame', (callback: () => void) => setTimeout(callback, 16));

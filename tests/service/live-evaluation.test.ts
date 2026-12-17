@@ -29,7 +29,8 @@ import { ruleFor, withRuleFor, withoutRuleFor, withSeriesKnowledgeFor } from '..
 import { makeJ13Series, J13_SERIES_TITLE, J13_EDITOR_WORDS } from '../support/series-consistency.js';
 import { AUTHORED_SECTIONS, finalizeAsJ11 } from '../support/readers-report.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection, requireExactSample1, SAMPLE1_UNITS } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // One explicit model-request capability per test application.
 // Registered first: the stack-ordered final hook runs after existing consumer teardown.
@@ -197,7 +198,7 @@ async function rewrite(policy: LaunchPolicyProjection, recordId: string): Promis
 }
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-live-evaluation-');
+  roots = await createSeededServiceTestRoots('ai7-live-evaluation-');
   await requireExactSample1(roots.codeRoot);
   selected = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot, 'developer-live');
   authored = {

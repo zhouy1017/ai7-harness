@@ -1,8 +1,9 @@
 import { preferenceDefaults } from '../../src/shared/preferences.js';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
 import { DEFAULT_QUICK_ACTIONS } from '../../src/shared/preferences.js';
 import { mountReviewWorkspace, type MountReviewWorkspaceOptions, type ReviewWorkspaceSurface } from '../../src/renderer/review-workspace.js';
-import { effectiveCategories, reviewSheetRequest, sheetPreparationReason, type SheetState } from '../../src/renderer/review-sheet-choices.js';
+import { effectiveCategories, openingScope, reviewSheetRequest, sheetPreparationReason, type SheetState } from '../../src/renderer/review-sheet-choices.js';
 import { REVIEW_LOCAL_ONLY_LINE, REVIEW_PICK_CATEGORY } from '../../src/renderer/review-labels.js';
 import type { EvidenceAssuranceLevel } from '../../src/shared/protocol/factual-verification.js';
 import type { RendererApi, ReviewWorkspaceCategoryProjection, ReviewWorkspaceProjection } from '../../src/shared/protocol.js';
@@ -19,6 +20,12 @@ const LOCAL = { punctuation: 'chinese-prose', numerals: 'off', publication: 'unk
   tables: { characters: true, variantWords: true, bookTerms: [], houseWordList: null } } as const;
 const WHOLE = { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null } as const;
 const PIN = { procedureId: 'ai7-procedure/fixed', version: 2, digest: 'a'.repeat(64) };
+
+it('opens a new review on a scope every Book can take, whatever the last one was', () => {
+  const options = { whole: on, changed: on, selection: off('无'), chapters: { ...on, basis: 'outline' as const, chapters: CHAPTERS } };
+  expect((['whole', 'chapters', 'changed', 'selection'] as const).map((remembered) => openingScope(remembered, options))).toEqual(['whole', 'chapters', 'whole', 'whole']);
+  expect(openingScope('chapters', { ...options, chapters: { ...off('没有章节'), basis: 'outline', chapters: [] } })).toBe('whole');
+});
 
 function category(categoryId: string, extra: Partial<ReviewWorkspaceCategoryProjection> = {}): ReviewWorkspaceCategoryProjection {
   return { categoryId, label: categoryId, description: '提供审阅发现。补充说明。', output: 'annotation', riskPointsOnly: false, batchApply: false, searchEngine: categoryId === 'factual-review',
@@ -211,10 +218,10 @@ function deferred<T>() { let resolve!: (value: T) => void; const promise = new P
 async function openSheet(launch: (input: unknown) => Promise<unknown> = async () => { throw new Error('synthetic refusal keeps the sheet'); },
   preview: RendererApi['previewTaskLaunch'] = async () => ({ steps: [], scope: '', units: 1, reference: [], send: '', usage: '', adaptations: [],
     estimate: { parts: 1, fewestRequests: 1, more: [], ceiling: false, durationMs: null, sentence: '预计读 1 个部分，至少 1 次模型调用；用时暂无可靠估计。' } }),
-  skillLibrary?: RendererApi['skillLibrary']) {
+  skillLibrary?: RendererApi['skillLibrary'], told: Readonly<Record<string, Partial<ReviewWorkspaceCategoryProjection>>> = {}) {
   const root = new MiniElement('main');
   miniDocument.body.append(root);
-  const ws = workspace({}, ['typos-and-usage', 'style-and-format', 'factual-review'].map((id) => category(id)));
+  const ws = workspace({}, ['typos-and-usage', 'style-and-format', 'factual-review'].map((id) => category(id, told[id])));
   const launchReviewRun = vi.fn(launch);
   const unexpected = vi.fn(async () => { throw new Error('unexpected API operation'); });
   const previewTaskLaunch = vi.fn(preview);
@@ -241,6 +248,19 @@ async function openSheet(launch: (input: unknown) => Promise<unknown> = async ()
 }
 
 describe('the mounted new-review form', () => {
+  it('says in the editor\'s words why a category cannot be chosen without a saved key (Issue #1958)', async () => {
+    const reason = '主编辑角色缺少固定的凭据引用元数据。';
+    setTechnicalLayerVisible(false);
+    onTestFinished(() => setTechnicalLayerVisible(true));
+    const view = await openSheet(undefined, undefined, undefined, { 'typos-and-usage': { available: false, unavailableReason: reason } });
+    await view.open();
+    const row = view.root.querySelector('[data-review-category-option="typos-and-usage"]')!;
+    expect(row.textContent).toContain('主编辑模型缺少已保存的密钥信息。');
+    expect(row.textContent).not.toContain('凭据');
+    const without = workspace({}, [category('typos-and-usage', { available: false, unavailableReason: reason })]);
+    expect(sheetPreparationReason(without, sheet([], { definition: definition(['typos-and-usage']) }))).toBe('typos-and-usage：主编辑模型缺少已保存的密钥信息。');
+  });
+
   it('keeps category selections through input and change and launches the displayed set', async () => {
     const view = await openSheet(); await view.open();
     await view.press('[data-review-action="prepare"]');

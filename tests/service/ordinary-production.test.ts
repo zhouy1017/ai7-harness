@@ -68,6 +68,7 @@ import { SAMPLE1_UNITS, importSample1Book, pinEditorialWorkspaceProfileRevision2
 import { sample1Seed } from '../support/sample1-seed.js';
 import { legacySampleService } from '../support/upgrade-sample1.js';
 import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // One explicit model-request capability per test application.
 // Registered first: the stack-ordered final hook runs after existing consumer teardown.
@@ -92,8 +93,9 @@ let roots: ServiceTestRoots;
 let opened: EditorialStore[] = [];
 let owners: BaselineAnalysisExecutionOwner[] = [];
 
-beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-production-');
+// The retained-policy cases run a predecessor's own service against a data root that does not exist yet; every other case starts from an empty store.
+beforeEach(async ({ task }) => {
+  roots = await (task.name.startsWith('keeps the authorized ') ? createServiceTestRoots : createSeededServiceTestRoots)('ai7-service-production-');
   opened = [];
   owners = [];
 });
@@ -1943,7 +1945,7 @@ describe('persisted OpenAI Fast text binding (Issue #1044)', () => {
         const prepared = await restarted.prepareDatabaseExport(destination, true);
         expect((await restarted.approveDatabaseExport(prepared.preparationId, true)).outcome).toBe('created');
         const preview = await restarted.inspectDatabaseImport(destination);
-        expect(preview).toMatchObject({ compatibility: 'compatible', schemaRevision: 124, dataVersion: 2 });
+        expect(preview).toMatchObject({ compatibility: 'compatible', schemaRevision: 125, dataVersion: 2 });
         await restarted.prepareDatabaseReplacement(preview.previewId);
         restarted.close();
         const replaced = await EditorialStore.open(roots.dataRoot, roots.codeRoot); opened.push(replaced);

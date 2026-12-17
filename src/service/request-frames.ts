@@ -3,6 +3,7 @@ import { standardTableInputs } from './standard-tables/schemas.js';
 import { skillLibraryInput, validTaskSkillChoices } from './skill-library/schemas.js';
 import { validProcedureSkills } from './procedures/skill-references.js';
 import { isLearningFoundationOperation } from '../shared/protocol/learning.js';
+import { MODEL_COMPARISON_OPERATIONS } from '../shared/protocol/model-comparison.js';
 import { validBookFindingsFilters } from './book-findings.js';
 import { EVIDENCE_ASSURANCE_LEVELS } from '../shared/protocol/factual-verification.js';
 import { validLocalOptions } from './review/deterministic/plan.js';
@@ -328,6 +329,16 @@ function validPackageDocumentChoices(value: unknown): boolean {
   return true;
 }
 
+/** 换模型试读 (#1937): one finding, the editor's choice for this one reading, and for a start the command and the receipt it read. */
+function validModelComparisonInput(op: string, input: unknown): boolean {
+  if (!isRecord(input) || !validUuid(input.reviewRunId) || !isBoundedString(input.findingId, 28) || !REVIEW_FINDING_ID_PATTERN.test(input.findingId)) return false;
+  const config = input.executionConfig, chosen = config !== undefined && validRuntimeExecutionConfig(config);
+  if (op === 'inspectModelComparison' || op === 'stopModelComparison') return hasExactKeys(input, ['reviewRunId', 'findingId']);
+  if (op === 'previewModelComparison') return hasExactKeys(input, ['reviewRunId', 'findingId', ...('executionConfig' in input ? ['executionConfig'] : [])]) && (config === undefined || chosen);
+  return hasExactKeys(input, ['reviewRunId', 'findingId', 'clientCommandId', 'executionConfig', 'receipt']) && chosen && validUuid(input.clientCommandId) &&
+    typeof input.receipt === 'string' && /^[0-9a-f]{64}$/u.test(input.receipt);
+}
+
 function validUuid(value: unknown): value is string {
   return isBoundedString(value, 36) && UUID_PATTERN.test(value);
 }
@@ -480,6 +491,10 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
   const { op } = value;
   if (typeof op !== 'string') throw new ProtocolError(tentativeId);
   if (isLearningFoundationOperation(op) && isRecord(value.input)) return value as ServiceRequest;
+  if ((MODEL_COMPARISON_OPERATIONS as readonly string[]).includes(op)) {
+    if (!validModelComparisonInput(op, value.input)) throw new ProtocolError(tentativeId);
+    return value as unknown as ServiceRequest;
+  }
   if (isWholeReviewOperation(op)) {
     if (!validWholeReviewInput(op, value.input)) throw new ProtocolError(tentativeId);
     return value as unknown as ServiceRequest;

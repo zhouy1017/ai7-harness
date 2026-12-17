@@ -9,7 +9,7 @@ import { baselineAnalysisKindDefinition } from '../../src/service/analysis/kind-
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { EditorialStore } from '../../src/service/store.js';
-import { createServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2 } from '../support/sample1-baseline.js';
 import { capturedOrdinaryExecution } from '../support/captured-ordinary-transport.js';
 import { BASELINE_ANALYSIS_TASK_GOAL, BASELINE_ANALYSIS_MODE_GOALS } from '../../src/shared/protocol.js';
@@ -60,7 +60,7 @@ function ordinalAnswers() {
 }
 
 it.each(['clarification', 'memory', 'procedure', 'both'] as const)('maps captured overlap/own ordinals and row references with %s wrappers', async (wrappers) => {
-  const roots = await createServiceTestRoots('ai7-ordinals-');
+  const roots = await createSeededServiceTestRoots('ai7-ordinals-');
   const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot, controls);
   const answers = ordinalAnswers();
   const captured = capturedOrdinaryExecution(store, roots.codeRoot, roots.dataRoot, governor, answers.answer);
@@ -108,7 +108,7 @@ it.each(['clarification', 'memory', 'procedure', 'both'] as const)('maps capture
   } finally { await captured.owner.dispose(); store.close(); await roots.dispose(); }
 }, 300_000);
 it('executes a task frozen under /2 after reopening with the new default', async () => {
-  const roots = await createServiceTestRoots('ai7-frozen-ordinals-');
+  const roots = await createSeededServiceTestRoots('ai7-frozen-ordinals-');
   const controls = { baselineAnalysisRoute: null, induceUnprovableReconciliation: false, persistLegacyReviewedDraft: false,
     induceReimportProofTamper: false, induceAbandonObjectRemovalFailure: false, interruptAfterAbandonObjectRemoval: false };
   let store = await EditorialStore.open(roots.dataRoot, roots.codeRoot, controls);

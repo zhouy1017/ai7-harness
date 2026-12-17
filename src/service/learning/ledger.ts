@@ -15,6 +15,7 @@ import type {
 import { LEARNING_REASON_OPTIONS } from '../../shared/protocol/learning.js';
 import { MAX_FRAME_BYTES, type TrustedOperationalScope, type LearningSupervisionDirective, type GlobalMemoryPin, type LearningEligibilityChoice } from '../../shared/protocol.js';
 import { reviewCategoryEntry } from '../review/category-configuration.js';
+import { trialOfDecision } from '../review/decided-wording.js';
 import { graphemesOf } from '../../shared/mark-anchor.js';
 import { canonicalJson, canonicalRecord, isRecord, hasExactKeys, sha256Hex, UUID_PATTERN, DIGEST_PATTERN } from '../analysis/canonical.js';
 import { BookPeople } from '../book-people.js';
@@ -407,6 +408,8 @@ export class EditorialLearningLedger {
       JOIN editorial_marks m ON m.mark_id = i.mark_id LEFT JOIN proposal_decision_reasons r ON r.decision_id = d.decision_id
       WHERE d.decision_id = ?`).get(decisionId) as Row | undefined;
     if (!row || !['accepted', 'accepted-with-edit', 'rejected'].includes(String(row.disposition))) return null;
+    // The words came from a comparison of two models, which is no learning source (ADR 0115 §5): nothing about them is the editor's practice.
+    if (trialOfDecision(this.db, decisionId) !== null) return null;
     const standing = new DecisionFeedbackLedger(this.db).standing(decisionId, typeof row.reason === 'string'
       ? { reason: row.reason, source: String(row.reason_source) as 'reason-field' | 'suggested' | 'free-text' } : null);
     if (!allowUnreasoned && row.disposition === 'rejected' && standing.reason === null) return null;

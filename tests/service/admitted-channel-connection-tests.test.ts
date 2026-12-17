@@ -6,14 +6,15 @@ import { modelRequestNotSent } from '../../src/service/provider/deepseek-adapter
 import { proxyAwareFetch } from '../../src/service/provider/proxy-setting.js';
 import { EditorialStore } from '../../src/service/store.js';
 import type { ModelServiceRouteId } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Issue #1225: the explicit synthetic text connection test on the channels W22b-A2 makes usable. A stub transport answers in each
 // family's own shape; the resolver returns a public placeholder, never a credential value, and no live provider is called.
 let roots: ServiceTestRoots;
 let store: EditorialStore | undefined;
 let requestGovernor: ModelRequestGovernor;
-beforeEach(async () => { roots = await createServiceTestRoots('ai7-channel-tests-'); requestGovernor = new ModelRequestGovernor(); });
+beforeEach(async () => { roots = await createSeededServiceTestRoots('ai7-channel-tests-'); requestGovernor = new ModelRequestGovernor(); });
 afterEach(async () => { store?.close(); store = undefined; requestGovernor.close(); await requestGovernor.whenIdle(); await roots.dispose(); });
 
 async function saved(route: ModelServiceRouteId): Promise<EditorialStore> {

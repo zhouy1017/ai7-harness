@@ -63,6 +63,7 @@ Every editor action writes one **editor step** in its existing transaction: typi
 **What the editor sees (Owner items 7, 8).**
 - Ctrl+Z undoes an accepted suggestion directly, without a confirmation, and says where: 「已撤销：接受修改建议（第 312 段）」.
 - Replace-all and an AI edit undo as one step; each card stays individually undoable.
+  > Clarification, 2026-12-17 ([#1958](https://github.com/zhouy1017/ai7-harness/issues/1958)): 全部替换 writes its cards and applies them in the same step, so undoing that step takes those cards back with it, and redo stands them up again. Their rows, decisions and Effects stay. A card the editor had already reversed by hand, and any suggestion that was there before, stay as they are. An AI edit's suggestions exist before its step and stay pending for the editor, as an accepted suggestion does.
 - Undo history survives a restart. The review page's 「撤销本批应用」 is a step, so it also works after leaving the page or restarting.
 - Creating, editing or removing a 批注 / 备注 / highlight is not a step. Imports and reimports are not undone; a reimport supersedes all steps.
 - Undoing the largest step (a 2,000-place replace-all on a 46,000-paragraph manuscript) holds the write lock for at most 2 s, measured on a test guest; the screen shows a busy status meanwhile.

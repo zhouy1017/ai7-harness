@@ -16,7 +16,8 @@ import { FakeGitHub, sha } from '../support/fake-github.js';
 import { readWire } from '../support/native-web-run.js';
 import { sample1Seed, type Sample1Seed } from '../support/sample1-seed.js';
 import { serveSkillLibrary } from '../support/skill-library-bridge.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 /**
  * Issue #1772 (K4c): an installed Skill from the editor's confirmation to the request a task sends, on the real store under the real
@@ -42,7 +43,7 @@ let capture: ReturnType<typeof capturedOrdinaryExecution>;
 let driver: ReviewRunDriver | undefined;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-skill-tasks-');
+  roots = await createSeededServiceTestRoots('ai7-skill-tasks-');
   const seed = await seeded();
   seed.place(roots.dataRoot);
   book = seed.book;
