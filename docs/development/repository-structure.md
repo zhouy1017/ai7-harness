@@ -47,7 +47,7 @@ Wave 23's remaining store groups use the same host pattern. Private callbacks st
 | [factual-verification-operations.ts](../../src/service/factual-verification-operations.ts) | Research evidence, factual rechecks, verification views and correction proposals |
 | [initial-evaluation-operations.ts](../../src/service/initial-evaluation-operations.ts) | Evaluation profiles, initial-evaluation preparation, scope and ledger selection |
 
-[baseline-analysis-store.ts](../../src/service/analysis/baseline-analysis-store.ts) retains analysis composition, preparation, execution binding and revision persistence. Its existing exported names remain compatible.
+[baseline-analysis-store.ts](../../src/service/analysis/baseline-analysis-store.ts) retains analysis composition, preparation, authorization, Run control, caches and the transactions that span them. Its existing exported names remain compatible.
 
 | Module | Responsibility |
 | --- | --- |
@@ -58,6 +58,15 @@ Wave 23's remaining store groups use the same host pattern. Private callbacks st
 | [run-checkpoint-operations.ts](../../src/service/analysis/run-checkpoint-operations.ts) | Unit checkpoints and carried usage, using the existing checkpoint contract |
 | [clarification-operations.ts](../../src/service/analysis/clarification-operations.ts) | Clarification request/answer persistence, expiry and claims, using the existing clarification contract |
 | [curation-runs.ts](../../src/service/analysis/curation-runs.ts) | Learning-curation budget, authorization, binding and settlement |
+| [plan-records.ts](../../src/service/analysis/plan-records.ts) | Frozen plan versions, components, digests and Plan Revisions as stored |
+| [run-result-records.ts](../../src/service/analysis/run-result-records.ts) | Attempt, Execution Binding, turn, adaptation, Result Set Revision and Task Outcome writes |
+| [revision-history.ts](../../src/service/analysis/revision-history.ts) | Result Set Revision readings, history, predecessor facts and the unread-changes walk |
+| [unconfirmed-outcomes.ts](../../src/service/analysis/unconfirmed-outcomes.ts) | Requests whose result cannot be known and the units a new Task would send again |
+| [update-controls.ts](../../src/service/analysis/update-controls.ts) | Update actions, range plans and the update facts of a Task |
+| [material-plan-inputs.ts](../../src/service/analysis/material-plan-inputs.ts) | The material inputs and ceiling a plan prepared now would freeze |
+| [plan-freezing.ts](../../src/service/analysis/plan-freezing.ts) | Writing one plan version with its components and envelope |
+| [plan-revisions.ts](../../src/service/analysis/plan-revisions.ts) | Plan Revisions, reconfirmation and editor plan edits |
+| [execution-plan.ts](../../src/service/analysis/execution-plan.ts) | Opening and checking an authorized frozen plan for dispatch |
 
 [protocol.ts](../../src/shared/protocol.ts) remains the compatible entry point for wire contracts and versions. Feature definitions and their validators live below it; cross-feature references use type imports.
 
