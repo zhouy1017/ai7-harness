@@ -22,7 +22,7 @@ import type { CompositionOptions } from '../harness/primary-agent-harness.js';
 import { ImportedSkills } from '../imported-skills.js';
 import { resolveSourceCheckoutLaunchPolicySync, type ConfiguredProviderBinding } from '../launch-policy.js';
 import { editorialMemoryDefinition } from '../learning/editorial-memory.js';
-import { keptPlaceCheck } from '../learning/kept-places.js';
+import { proposedChangeCheck } from '../learning/review-constraints.js';
 import { transact } from '../manuscript/bounded-kernel.js';
 import { workingBlock } from '../manuscript/working-positions.js';
 import { withProcedureDefinition } from '../procedures/execution.js';
@@ -269,9 +269,9 @@ export class ModelComparisons {
           severityLabel: REVIEW_FINDING_SEVERITY_LABELS[entry.severity], replacement: entry.replacement };
       });
     const secondItems = result?.items ?? [];
-    const kept = keptPlaceCheck(db, card.bookId, card.branchId), locked = aiLockedBlocks(db, card.branchId, [...ids]).locked;
+    const held = proposedChangeCheck(db, card.bookId, card.branchId), locked = aiLockedBlocks(db, card.branchId, [...ids]).locked;
     const judged = (item: Omit<ModelComparisonItem, 'touchesKept'>): ModelComparisonItem => ({ ...item,
-      touchesKept: item.replacement === null ? null : locked.has(item.blockId) ? '这一段已锁定，不让 AI 改。' : kept(item) });
+      touchesKept: item.replacement === null ? null : locked.has(item.blockId) ? '这一段已锁定，不让 AI 改。' : held(item, item.replacement) });
     const stale = card.stale || record.passages.some((passage) => workingBlock(db, card.branchId, passage.blockId)?.digest !== passage.digest);
     const outcome = result?.outcome ?? (flights.get(db)?.has(`${record.reviewRunId}/${record.findingId}`) === true ? 'running' : 'outcome-unknown');
     const compared = outcome === 'completed' ? comparePairs(firstItems, secondItems) : { pairs: [], onlyFirst: [], onlySecond: [] };
@@ -320,7 +320,8 @@ function trialMessage(definition: AnalysisKindDefinition, blocks: readonly Manif
     blocks: blocks.map((block, index) => ({ ...block, position: index + 1, kind: 'paragraph' as const, level: null })) });
   const byId = new Map(blocks.map((block) => [block.blockId, block] as const)), unit = manifest.units[0]!;
   const read = (text: string): Pick<ModelComparisonResult, 'items' | 'unplaced'> | null => {
-    const parsed = definition.parseUnitResult(text, unit, byId);
+    // This reading is the only request: what it may cite is what its own message carried, not what another part of a review would.
+    const parsed = definition.parseUnitResult(text, unit, byId, manifest.units.length);
     if (!parsed.ok) return null;
     const { components } = definition.reduce({ manifest, outcomes: [{ unitOrdinal: unit.ordinal, state: 'closed', result: parsed.result }], reusedUnitOrdinals: new Set(),
       blocks: byId, crossUnit: { state: 'not-run', reason: '' } });
@@ -339,5 +340,5 @@ function trialMessage(definition: AnalysisKindDefinition, blocks: readonly Manif
     });
     return { items, unplaced: findings.length - items.length + (excluded?.length ?? 0) };
   };
-  return { text: definition.buildUnitMessage(unit, 1, byId), read };
+  return { text: definition.buildUnitMessage(unit, manifest.units.length, byId), read };
 }

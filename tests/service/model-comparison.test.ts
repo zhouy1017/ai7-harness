@@ -12,6 +12,7 @@ import type { ReviewRunScopeRequest } from '../../src/shared/protocol.js';
 import type { RuntimeExecutionConfig } from '../../src/shared/runtime-execution-config.js';
 import { capturedOrdinaryExecution, type CapturedOrdinaryAnswer } from '../support/captured-ordinary-transport.js';
 import { seedModelEfforts } from '../support/model-effort-catalogue.js';
+import { comparing, filler, finalizedDocument, sentPassages } from '../support/deliverable-review.js';
 import { answered, CHAPTERS, importReadThroughBook, readThroughAnswer } from '../support/read-through-book.js';
 import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
 
@@ -36,13 +37,13 @@ const firstAnswer: CapturedOrdinaryAnswer = (_request, message) => !message.star
 type Reply = { status?: number; text?: string; calls?: ReadonlyArray<readonly [string, Record<string, unknown>]>; cut?: true };
 interface Sent { readonly url: string; readonly body: { model: string; reasoning_effort?: string; tools?: unknown[]; messages: Array<{ role: string; content: string }> } }
 
-async function open(category = 'literary-expression', answer = firstAnswer, title = '合成长篇', prepare: (store: EditorialStore, bookId: string) => void = () => undefined) {
+async function open(category = 'literary-expression', answer = firstAnswer, title = '合成长篇', prepare: (store: EditorialStore, bookId: string) => void | Promise<void> = () => undefined) {
   const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   const capture = capturedOrdinaryExecution(store, roots.codeRoot, roots.dataRoot, governor, answer);
   store.selectMainRoleModel(FIRST.route, FIRST.model);
   const driver = new ReviewRunDriver(store.reviewRunDriveSteps, capture.owner);
   const { bookId } = await importReadThroughBook(store, roots.inputRoot, title);
-  prepare(store, bookId);
+  await prepare(store, bookId);
   const policy = resolveSourceCheckoutLaunchPolicySync(roots.codeRoot, 'ordinary-production', store.getConfiguredModelRoleBinding('foreground-pro')!);
   const { reviewRunId } = store.launchReviewRun({ bookId, clientCommandId: randomUUID(), categoryIds: [category], scope: WHOLE }, policy).projection.run!;
   await driver.drive(reviewRunId);
@@ -68,7 +69,7 @@ async function open(category = 'literary-expression', answer = firstAnswer, titl
   const preview = (modelId: string, effort?: string) => store.modelComparison.preview({ ...card, executionConfig: choose(modelId, effort) });
   const start = (modelId: string, options: { receipt?: string; clientCommandId?: string; effort?: string } = {}) => store.modelComparison.start({ ...card, executionConfig: choose(modelId, options.effort),
     clientCommandId: options.clientCommandId ?? randomUUID(), receipt: options.receipt ?? preview(modelId, options.effort).receipt ?? '' }, send);
-  return { store, bookId, card, run, choose, preview, start, send, sent, secret, before, answers: (next: typeof reply) => { reply = next; }, close: () => store.close() };
+  return { store, capture, bookId, card, run, choose, preview, start, send, sent, secret, before, answers: (next: typeof reply) => { reply = next; }, close: () => store.close() };
 }
 type Session = Awaited<ReturnType<typeof open>>;
 
@@ -298,6 +299,29 @@ it('takes the places that answer one another for a judgement across chapters, an
     const result = await session.store.modelComparison.start({ ...card, executionConfig: session.choose(RECORDED), clientCommandId: randomUUID(), receipt: shown.receipt! }, session.send);
     expect(result).toMatchObject({ outcome: 'completed', verdict: 'not-comparable', second: { items: [{ quote: '钥匙只有一把', note: '后文已有备用钥匙，不算矛盾。', replacement: null }] }, usable: [], pairs: [{ sameReason: false }] });
     expect(result.manualSteps).toEqual(['这次有 1 条只说了问题，没有给出改法。']);
+  } finally { session.close(); }
+});
+
+it('accepts a citation of a long deliverable only where this one request carried it', async () => {
+  // Thirty-five sections: more than one request takes, so the trial carries most of the document and not all of it (#1938).
+  const told = '林晚熟门熟路地穿过邻县的老街，问过三个人。';
+  const session = await open('cross-deliverable-consistency', comparing([{ quote: QUOTE, needle: '问过三个人' }]), '合成长篇', async (store, bookId) => {
+    await finalizedDocument(store, roots.inputRoot, bookId, 'news-release', '新闻稿', [told, ...Array.from({ length: 1_110 }, (_, index) => filler(index + 1, 20))]);
+  });
+  try {
+    const known = session.capture.wireRequests.flatMap((request) => sentPassages(request.messages.findLast((message) => message.role === 'user')!.content));
+    let absent = '';
+    session.answers((message) => {
+      const given = sentPassages(message), refs = new Set(given.map((passage) => passage.ref)), at = { blockOrdinal: lineOf(message, QUOTE), severity: 'must' };
+      absent = known.find((passage) => !refs.has(passage.ref))!.ref;
+      return reading([{ ...at, quote: QUOTE, note: '与新闻稿说法不一。', clauseId: given.find((passage) => passage.text.includes('问过三个人'))!.ref },
+        { ...at, quote: OTHER, note: '这次没有带上的段落。', clauseId: absent }]);
+    });
+    const result = await session.start(RECORDED);
+    expect(absent).not.toBe('');
+    expect(result).toMatchObject({ outcome: 'completed', second: { items: [{ quote: QUOTE, note: '与新闻稿说法不一。' }] } });
+    expect(result.second.items).toHaveLength(1);
+    expect(result.manualSteps).toContain('这次有 1 条引的文字在这几段里找不到，没有列出。');
   } finally { session.close(); }
 });
 

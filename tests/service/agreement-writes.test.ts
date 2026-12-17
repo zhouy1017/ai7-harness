@@ -6,6 +6,7 @@ import { ReturnedAgreements } from '../../src/service/returned/agreement.js';
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import type { AgreementRef, LockedAgreement } from '../../src/shared/protocol/returned-agreement.js';
 import { refusalCode } from '../support/binding-exceptions.js';
+import { seedModelComparison } from '../support/model-comparison-fixture.js';
 import { reviewedBook, reviewSeed } from '../support/returned-agreement.js';
 import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
 
@@ -63,6 +64,16 @@ it('refuses one suggestion on the settled words until the editor reopens the exc
   reopen();
   expect(refusalCode(apply(blockId, markId))).toBe('accepted');
   expect(words()).not.toBe(before);
+});
+
+it('marks what a trial reading proposes over settled words, until the editor reopens the exchange', () => {
+  const { blockId } = anchor(), { bookId, runId } = ref.scope;
+  const finding = { reviewRunId: runId, findingId: world.store.inspectReviewWorkspace(bookId, runId).run!.findings.find((entry) => entry.blockId === blockId && entry.categoryId === 'read-through')!.findingId };
+  seedModelComparison({ dataRoot: world.roots.dataRoot, finding, authoredPassage: anchor().quote, replacement: '合成改写', note: '合成理由' });
+  const read = () => world.store.modelComparison.inspect(finding).comparison!;
+  expect(read()).toMatchObject({ second: { items: [{ replacement: '合成改写', touchesKept: ASK }] }, usable: [] });
+  reopen();
+  expect(read().second.items[0]!.touchesKept).toBeNull();
 });
 
 it('writes nothing of a batch that holds one settled place', () => {

@@ -210,6 +210,12 @@ function placeNote(held: HeldPlaces, bookId: string, range: { blockId: string; f
   return noteOf(arbitrate([...held.agreements, ...(kept === null ? [] : [decisionRule('kept', kept)]), instructionRule(result)], rulePlace({ bookId, range })), kept ?? undefined);
 }
 
+/** What protects each place against words somebody proposes there, as the write itself would say it. One read per synchronous projection. */
+export function proposedChangeCheck(db: DatabaseSync, bookId: string, branchId: string): (range: { blockId: string; fromGrapheme: number; toGrapheme: number }, result: string) => string | null {
+  const held = heldPlaces(db, bookId, branchId);
+  return ({ blockId, fromGrapheme, toGrapheme }, result) => placeNote(held, bookId, { blockId, fromGrapheme, toGrapheme }, result)?.reason ?? null;
+}
+
 type PlannedChange = Omit<ReviewConstraintTarget, 'replacement'> & {
   markId: string; insertText: string;
 };
