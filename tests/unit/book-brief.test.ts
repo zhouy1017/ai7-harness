@@ -145,7 +145,7 @@ async function mounted(mode: BookBriefOptions['mode'], calls = service()) {
 describe('the five fields on a Book’s 工作概览', () => {
   it('shows 未定 for what was never filled, saves what was typed against the version read, and shows what came back', async () => {
     const { find, press, type, updateBookBrief, setStatus } = await mounted('book', service(EMPTY_BOOK_BRIEF, 0));
-    expect(['genre', 'period', 'protectedStyle', 'stage', 'people'].map((field) => find(`[data-brief-field="${field}"]`).textContent)).toEqual(['未定', '未定', '未定', '未定', '未关联']);
+    expect(['genre', 'period', 'protectedStyle', 'stage', 'people'].map((field) => find(`[data-brief-field="${field}"]`).textContent)).toEqual(['未定', '未定', '未定', '未定', '未选择']);
     await press('edit');
     type('genre', '历史小说、书信体');
     type('background', '民国初年江南');

@@ -1620,6 +1620,12 @@ async function main() {
     await pointerClick(renderer, waitFor, `${person} [data-person-action="choose"]`, 'person-identity-choose');
     await waitFor(renderer, `document.querySelector(${JSON.stringify(`${person} [data-person-candidate]`)})?.textContent.includes(${JSON.stringify(`《${FIRST.title}》也有这个署名`)})`, 'person-identity-candidate');
     await pointerClick(renderer, waitFor, `${person} [data-person-action="same"]`, 'person-identity-same');
+    // The list stays at the Book just decided, and Enter pressed again there decides nothing more (#1958).
+    const decided = `(() => { const row = document.querySelector(${JSON.stringify(`${person} [data-person-candidate]`)}); return row?.textContent.includes('已确认是同一个人') && document.activeElement === row; })()`;
+    await waitFor(renderer, `${personState('confirmed', '已确认 · 另有 1 本书')} && ${decided}`, 'person-identity-confirmed-in-place');
+    await pressEnter(renderer);
+    await assertRenderer(renderer, decided, 'person-identity-repeated-enter');
+    await pointerClick(renderer, waitFor, `${person} [data-person-action="profile"]`, 'person-identity-own-profile');
     await waitFor(renderer, `${personState('confirmed', '已确认 · 另有 1 本书')} && document.querySelectorAll(${JSON.stringify(`${person} [data-person-book]`)}).length === 2`, 'person-identity-confirmed');
     await assertRenderer(renderer, `(() => { const card = document.querySelector(${JSON.stringify(personCard)}); return card.scrollWidth <= card.clientWidth + 1 && !/[0-9a-f]{8}-[0-9a-f]{4}/u.test(card.textContent); })()`, 'person-identity-fits-and-names-no-identifier');
     // The first Book's own page finds the person as well. (`打开` there opens another Book in its own window, as everywhere.)
