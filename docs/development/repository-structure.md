@@ -62,6 +62,7 @@ Wave 23's remaining store groups use the same host pattern. Private callbacks st
 | [unconfirmed-outcomes.ts](../../src/service/analysis/unconfirmed-outcomes.ts) | Requests whose result cannot be known and the units a new Task would send again |
 | [update-controls.ts](../../src/service/analysis/update-controls.ts) | Update actions, range plans and the update facts of a Task |
 | [material-plan-inputs.ts](../../src/service/analysis/material-plan-inputs.ts) | The material inputs and ceiling a plan prepared now would freeze |
+| [plan-freezing.ts](../../src/service/analysis/plan-freezing.ts) | Writing one plan version with its components and envelope |
 
 [protocol.ts](../../src/shared/protocol.ts) remains the compatible entry point for wire contracts and versions. Feature definitions and their validators live below it; cross-feature references use type imports.
 
