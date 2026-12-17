@@ -128,6 +128,23 @@ it.each([['reactivate', '重新启用所选审阅偏好'], ['retire', '删除所
   expect(root.querySelector('.global-agent-directives')!.textContent).toContain(label);
 });
 
+it('keeps a suggestion\'s confirm button under the pointer while the answer is still being read (#1867)', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); vi.stubGlobal('Node', MiniElement);
+  Object.assign(miniDocument, { addEventListener: (type: string, listener: never) => miniDocument.body.addEventListener(type, listener), removeEventListener: (type: string, listener: never) => miniDocument.body.removeEventListener(type, listener) });
+  const base = dialogue(); const answering = { ...base, attempts: [{ ...base.attempts[0]!, state: 'answering' as const, settledAt: null }] };
+  const turn = { ...answering, supervisionProposals: [{ attemptId: 'internal-attempt-id', callId: 'proposal', input: { operation: 'supervise' as const, targets: [PIN], scope: { kind: 'house' as const }, categoryId: 'typos-and-usage', text: '谨慎归纳。', effect: 'freeze' as const } }] };
+  const { find, api } = harness(turn, true); await vi.advanceTimersByTimeAsync(0);
+  const pressed = find('[data-global-agent-confirm-proposal]');
+  const pointer = (node: MiniElement, type: string): void => { node.dispatchEvent(Object.assign({ type, bubbles: true }, { button: 0 })); };
+  pointer(pressed, 'pointerdown');
+  // The next reading of the running answer arrives while the button is down.
+  await vi.advanceTimersByTimeAsync(300);
+  expect(find('[data-global-agent-confirm-proposal]')).toBe(pressed);
+  pointer(pressed, 'pointerup'); pressed.click(); await vi.advanceTimersByTimeAsync(0);
+  expect(api.recordLearningSupervision).toHaveBeenCalledTimes(1);
+  vi.useRealTimers();
+});
+
 it('localizes tool results and supervision effects and preserves selections on proposal confirmation', async () => {
   const turn = { ...dialogue(), toolCalls: [{ attemptId: 'internal-attempt-id', callId: 'call', tool: 'retrieve', arguments: '{"query":"原始参数"}', outcome: 'returned' as const, result: '[{},{}]' }],
     supervisionProposals: [{ attemptId: 'internal-attempt-id', callId: 'proposal', input: { operation: 'supervise' as const, targets: [PIN], scope: { kind: 'house' as const }, categoryId: 'typos-and-usage', text: '谨慎归纳。', effect: 'freeze' as const } }] };

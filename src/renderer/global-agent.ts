@@ -1,4 +1,5 @@
 import { technicalWords, technicalDisclosure, technicalLayerVisible } from './technical-layer.js';
+import { holdWhilePressed } from './press-hold.js';
 import { mountSkillInstall, readSkillInstallWish, type SkillInstallCard } from './skill-install.js';
 import { mountSkillWorkbench, type SkillConversation } from './skill-conversation.js';
 import { routeSkillRequest } from '../shared/skill-writing-request.js';
@@ -147,6 +148,7 @@ export function mountGlobalAgent(options: {
   const submitted = el('details'); submitted.append(el('summary', '本次提交内容'));
   const submittedContent = el('div'); submitted.append(submittedContent);
   answer.append(answerQuestion, answerStatus, prose, answerActions, tools, proposals, submitted);
+  const holdProposals = holdWhilePressed(proposals);
   let displayedAttempt: string | null = null;
   let displayedFragments = 0;
   let latestDialogue: GlobalAgentDialogueProjection | null = null;
@@ -208,24 +210,27 @@ export function mountGlobalAgent(options: {
             technical(`工具：${call.tool}`, `参数：${call.arguments}`, `结果：${call.result ?? '等待返回'}`, `回答：${call.attemptId}`, `调用：${call.callId}`));
           return card;
         }));
-      proposals.replaceChildren();
-      for (const proposal of dialogue.supervisionProposals ?? []) {
-        const key = `${proposal.attemptId}/${proposal.callId}`;
-        const confirm = el('button', confirmed.has(key) ? technicalWords('已记录', '已采用') : technicalWords('确认并记录为学习监督指令', '采用这条偏好')); confirm.type = 'button'; confirm.disabled = confirmed.has(key);
-        confirm.className = 'btn ' + ('secondary');
-        confirm.dataset['globalAgentConfirmProposal'] = key;
-        confirm.addEventListener('click', () => {
-          confirm.disabled = true;
-          const memory = proposal.input.targets.some((pin) => current?.items.find((item) => item.itemId === pin.itemId)?.kind === 'memory');
-          void options.api.recordLearningSupervision({ ...(memory ? { actionId: crypto.randomUUID() } : {}), ...proposal.input }).then((projection) => {
-            confirmed.add(key);
-            if (root.isConnected) { render(projection); options.setStatus(technicalWords('已按你的确认记录学习监督指令。', '已采用这条偏好。'), 'success'); }
-          }).catch((error: unknown) => { confirm.disabled = false; options.setStatus(options.errorMessage(error, technicalWords('学习监督指令未能记录。', '未能采用这条偏好。')), 'error'); });
-        });
-        const card = el('article'); card.className = 'global-agent-proposal-card';
-        card.append(el('h4', `${technicalWords('学习监督建议', '审阅偏好建议')} · ${EFFECT_LABELS[proposal.input.effect]}`), el('p', proposal.input.text), confirm);
-        proposals.append(card);
-      }
+      // Each reading of a running answer draws these again; a button the editor is pressing is not replaced until it is released (#1867).
+      holdProposals.draw(() => {
+        proposals.replaceChildren();
+        for (const proposal of dialogue.supervisionProposals ?? []) {
+          const key = `${proposal.attemptId}/${proposal.callId}`;
+          const confirm = el('button', confirmed.has(key) ? technicalWords('已记录', '已采用') : technicalWords('确认并记录为学习监督指令', '采用这条偏好')); confirm.type = 'button'; confirm.disabled = confirmed.has(key);
+          confirm.className = 'btn ' + ('secondary');
+          confirm.dataset['globalAgentConfirmProposal'] = key;
+          confirm.addEventListener('click', () => {
+            confirm.disabled = true;
+            const memory = proposal.input.targets.some((pin) => current?.items.find((item) => item.itemId === pin.itemId)?.kind === 'memory');
+            void options.api.recordLearningSupervision({ ...(memory ? { actionId: crypto.randomUUID() } : {}), ...proposal.input }).then((projection) => {
+              confirmed.add(key);
+              if (root.isConnected) { render(projection); options.setStatus(technicalWords('已按你的确认记录学习监督指令。', '已采用这条偏好。'), 'success'); }
+            }).catch((error: unknown) => { confirm.disabled = false; options.setStatus(options.errorMessage(error, technicalWords('学习监督指令未能记录。', '未能采用这条偏好。')), 'error'); });
+          });
+          const card = el('article'); card.className = 'global-agent-proposal-card';
+          card.append(el('h4', `${technicalWords('学习监督建议', '审阅偏好建议')} · ${EFFECT_LABELS[proposal.input.effect]}`), el('p', proposal.input.text), confirm);
+          proposals.append(card);
+        }
+      });
       displayedFragments = last?.fragments.length ?? 0;
       updateSendControls();
       for (const [operation, button] of answerButtons) button.disabled = last === undefined || !dialogue.actions[operation] ||
