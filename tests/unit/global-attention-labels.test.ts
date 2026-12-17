@@ -54,7 +54,8 @@ import { installMiniDom, miniDocument, type MiniElement } from '../support/mini-
 // product already uses at each record; and the ATTN-009 material table. The renderer's view model is pure,
 // so the whole screen is read here without a DOM.
 
-const RENDERER = readFileSync(fileURLToPath(new URL('../../src/renderer/index.ts', import.meta.url)), 'utf8');
+// The shell and the recovery screens it lends the interrupted-import actions to.
+const RENDERER = ['index.ts', 'recovery-screens.ts'].map((name) => readFileSync(fileURLToPath(new URL('../../src/renderer/' + name, import.meta.url)), 'utf8')).join('\n');
 // The Manuscript screen owns its toolbar, so the recovery return's button is read there (Issue #1127).
 const MANUSCRIPT_SCREEN = readFileSync(fileURLToPath(new URL('../../src/renderer/manuscript-screen.ts', import.meta.url)), 'utf8');
 // ②A's baseline-analysis card owns its Task outcome's next step (Issue #1172).
