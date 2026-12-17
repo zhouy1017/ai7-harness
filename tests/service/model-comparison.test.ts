@@ -222,6 +222,19 @@ it('counts a trial whose outcome is unknown as sent, and says its use was not co
   } finally { session.close(); }
 });
 
+it('leaves no request, record or use when it is stopped before anything left', async () => {
+  const session = await open();
+  try {
+    const before = [everythingElse(), usageOf(session).totals], { receipt } = session.preview(RECORDED), stop = new AbortController();
+    // The key is read last before a send: the press arrives there.
+    Object.defineProperty(session.secret, 'value', { get: () => { stop.abort(); return 'synthetic-placeholder'; } });
+    await expect(session.store.modelComparison.start({ ...session.card, executionConfig: session.choose(RECORDED), clientCommandId: randomUUID(), receipt: receipt! }, session.send,
+      { signal: stop.signal, beforeSend: () => stop.signal.throwIfAborted(), settle: async (operation) => operation() })).rejects.toBeDefined();
+    expect([stop.signal.aborted, session.sent.length, trials(), session.store.modelComparison.inspect(session.card).comparison]).toEqual([true, 0, 0, null]);
+    expect([everythingElse(), usageOf(session).totals]).toEqual(before);
+  } finally { session.close(); }
+});
+
 it('lists every further difference and calls the two readings 不可直接比较', async () => {
   const session = await open();
   try {
