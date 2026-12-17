@@ -77,6 +77,8 @@ export interface BookPersonsProjection {
   /** What the editor's next act is held to: it moves whenever an identity anywhere does. */
   readonly basis: number;
   readonly signatures: ReadonlyArray<BookSignatureProjection>;
+  /** What the one reading point answers for the whole Book in each role. */
+  readonly answers: Readonly<Record<BookPersonRole, BookPersonAnswer['state']>>;
   readonly former: ReadonlyArray<FormerSignature>;
   /** The manuscript's chapters, offered when a Book has several people in one role. */
   readonly chapters: ReadonlyArray<ResponsibleChapter>;

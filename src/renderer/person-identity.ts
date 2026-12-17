@@ -13,10 +13,11 @@ const ROLE = { author: '作者', editor: '责编' } as const;
 const WORDS = {
   heading: '跨书的作者与责编', hint: '同名不代表同一人。确认以后，才能按人找到相关的书。',
   loading: '正在读取…', failed: '暂时读不到这些关联。', retry: '重新读取', none: '填写作者或责编后，可以在这里确认是不是同一个人。',
-  who: '确认是谁…', again: '重新确认…', profile: '查看这个人的书', close: '收起', back: '返回',
-  same: '是同一人', different: '同名，不是同一人', reopen: '重新考虑', alone: '只确认本书，暂不关联其他书',
+  who: '确认是谁…', again: '重新确认…', profile: '打开个人档案', close: '收起', back: '返回',
+  same: '是同一个人', different: '不是同一个人', reopen: '重新考虑', alone: '只确认本书，暂不关联其他书',
+  only: '只确认是同一个人。各书的授权、学习许可和已有偏好都不变。', coauthors: '合著不明：有多位作者署名，确认各自负责的章节后，才能按作者沿用。',
   find: '查找', findLabel: '用了别的署名？按姓名或书名查找', noSame: '其他书里没有相同的署名。', noFound: '没有找到符合的署名。',
-  merge: '合并档案', mergeNote: '两边都已确认过，这会把两份档案合并。以后按人查找会看到双方的书。每本书的授权、学习许可、发送范围和已有偏好都不变，以后可以撤销合并。', cancel: '取消',
+  merge: '合并档案', mergeNote: '两边各有档案，这会把两份档案合并。以后按人查找会看到双方的书，可以随时撤销合并。', cancel: '取消',
   link: '关联其他书…', chapters: '负责的章节…', saveChapters: '保存章节', split: '拆分档案…', saveSplit: '确认拆分', withdraw: '撤销本书的关联',
   splitNote: '请逐本重新认定。拆分后，以前按这个人定的规则会先停用。', undo: '撤销这次合并', history: '来源与经过', saving: '正在保存…', saveFailed: '没有保存成功。', open: '打开',
 } as const;
@@ -50,10 +51,10 @@ const day = (mark: ManuscriptVersionMark): string => localDayTimeLabel(mark.crea
 export function signatureStateWords(signature: BookSignatureProjection): string {
   const open = signature.candidates.filter((entry) => entry.relation === 'open').length;
   switch (signature.state) {
-    case 'confirmed': return signature.otherBooks === 0 ? '已确认，目前只有本书' : `已确认，另有 ${signature.otherBooks} 本书`;
-    case 'unsettled': return '档案拆分后还没有认定是谁';
-    case 'withdrawn': return '关联已撤销，只按本书署名使用';
-    default: return open === 0 ? '未关联，只按本书署名使用' : `未关联，另有 ${open} 处相同署名待确认`;
+    case 'confirmed': return signature.otherBooks === 0 ? '已确认' : `已确认 · 另有 ${signature.otherBooks} 本书`;
+    case 'unsettled': return '有歧义 · 档案拆分后还没有认定是谁';
+    case 'withdrawn': return '已撤销 · 只按本书署名使用';
+    default: return open === 0 ? '未关联' : `未关联 · 别的书也有这个署名（${open}）`;
   }
 }
 
@@ -101,6 +102,7 @@ export function mountPersonIdentity(options: PersonIdentityOptions): { refresh()
       }
       nodes.push(list);
     }
+    if (persons?.answers.author === 'coauthors-unclear') nodes.push(note(WORDS.coauthors));
     for (const left of persons?.former ?? []) {
       nodes.push(note(`以前的${ROLE[left.role]}：${left.name}${left.until === null ? '' : `（到 ${day(left.until)} 的稿子为止）`}`));
     }
@@ -121,15 +123,15 @@ export function mountPersonIdentity(options: PersonIdentityOptions): { refresh()
     const state = panel as Extract<Panel, { kind: 'choose' | 'chapters' | 'split' }>;
     if (state.merging !== null) {
       const other = state.merging;
-      return [el('p', undefined, `${signature.name}，与《${other.bookTitle}》的 ${other.name}`), note(WORDS.mergeNote),
+      return [el('p', undefined, `${signature.name}，与《${other.bookTitle}》的 ${other.name}`), note(WORDS.mergeNote), note(WORDS.only),
         row(button('merge', WORDS.merge, 'primary', () => void change(signature, { kind: 'merge', same: named(other) })), button('cancel-merge', WORDS.cancel, 'quiet', () => { state.merging = null; draw('[data-person-action="find"]'); }))];
     }
     const shown = state.found ?? signature.candidates.filter((entry) => entry.relation !== 'same'), list = el('ul', 'person-candidates');
     for (const candidate of shown) {
       const item = el('li'), about = `《${candidate.bookTitle}》${ROLE[signature.role]} ${candidate.name}`;
       item.dataset['personCandidate'] = placeOf(candidate);
-      item.append(el('span', undefined, about));
-      if (candidate.relation === 'same') item.append(note('已确认是同一人'));
+      item.append(el('span', undefined, candidate.name === signature.name ? `《${candidate.bookTitle}》也有这个署名` : about));
+      if (candidate.relation === 'same') item.append(note('已确认是同一个人'));
       else if (candidate.relation === 'different' && !state.reopened.has(placeOf(candidate))) {
         item.append(note('已记为同名的两个人'), button('reopen', WORDS.reopen, 'quiet', () => { state.reopened.add(placeOf(candidate)); draw('[data-person-action="same"]'); }, about));
       } else {
@@ -145,7 +147,7 @@ export function mountPersonIdentity(options: PersonIdentityOptions): { refresh()
     input.addEventListener('input', () => { state.text = input.value; });
     input.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); void find(signature); } });
     label.append(el('span', undefined, WORDS.findLabel), input);
-    return [...(shown.length === 0 ? [note(state.found === null ? WORDS.noSame : WORDS.noFound)] : [list]), label,
+    return [...(shown.length === 0 ? [note(state.found === null ? WORDS.noSame : WORDS.noFound)] : [list]), note(WORDS.only), label,
       row(button('find', WORDS.find, 'secondary', () => void find(signature)), ...(signature.state === 'confirmed' ? [] : [button('alone', WORDS.alone, 'secondary', () => void change(signature, { kind: 'confirm', same: null }))]),
         button('close', WORDS.close, 'quiet', close))];
   }
@@ -156,7 +158,7 @@ export function mountPersonIdentity(options: PersonIdentityOptions): { refresh()
     for (const book of shown.books) {
       const item = el('li'), facts = [`${ROLE[shown.role]}署名“${book.name}”`,
         ...(book.chapters.length === 0 ? [] : [`负责 ${book.chapters.map((chapter) => chapter.title).join('、')}`]),
-        ...(book.current ? [] : [book.until === null ? '已不再署名' : `到 ${day(book.until)} 的稿子为止`])];
+        ...(book.from === null ? [] : [`从 ${day(book.from)} 的稿子起`]), ...(book.current ? [] : [book.until === null ? '已不再署名' : `到 ${day(book.until)} 的稿子为止`])];
       item.dataset['personBook'] = book.bookId;
       item.append(el('strong', undefined, `《${book.bookTitle}》`), el('span', 'field-note', `${book.bookId === bookId ? '本书 · ' : ''}${facts.join(' · ')}`));
       if (book.bookId !== bookId) item.append(button('open-book', WORDS.open, 'quiet', () => options.openBook({ bookId: book.bookId, title: book.bookTitle }), `《${book.bookTitle}》`));

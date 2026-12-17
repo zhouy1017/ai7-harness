@@ -1616,17 +1616,17 @@ async function main() {
     await clickSelector(renderer, `${peopleSection} [data-people-action="edit"]`, 'person-identity-edit');
     await fill(renderer, `${peopleSection} input[data-people-field="authors"]`, '周一', 'person-identity-author');
     await clickSelector(renderer, `${peopleSection} [data-people-action="save"]`, 'person-identity-save');
-    await waitFor(renderer, personState('unlinked', '未关联，另有 1 处相同署名待确认'), 'person-identity-equal-name-links-nothing');
+    await waitFor(renderer, personState('unlinked', '未关联 · 别的书也有这个署名（1）'), 'person-identity-equal-name-links-nothing');
     await pointerClick(renderer, waitFor, `${person} [data-person-action="choose"]`, 'person-identity-choose');
-    await waitFor(renderer, `document.querySelector(${JSON.stringify(`${person} [data-person-candidate]`)})?.textContent.includes(${JSON.stringify(`《${FIRST.title}》作者 周一`)})`, 'person-identity-candidate');
+    await waitFor(renderer, `document.querySelector(${JSON.stringify(`${person} [data-person-candidate]`)})?.textContent.includes(${JSON.stringify(`《${FIRST.title}》也有这个署名`)})`, 'person-identity-candidate');
     await pointerClick(renderer, waitFor, `${person} [data-person-action="same"]`, 'person-identity-same');
-    await waitFor(renderer, `${personState('confirmed', '已确认，另有 1 本书')} && document.querySelectorAll(${JSON.stringify(`${person} [data-person-book]`)}).length === 2`, 'person-identity-confirmed');
+    await waitFor(renderer, `${personState('confirmed', '已确认 · 另有 1 本书')} && document.querySelectorAll(${JSON.stringify(`${person} [data-person-book]`)}).length === 2`, 'person-identity-confirmed');
     await assertRenderer(renderer, `(() => { const card = document.querySelector(${JSON.stringify(personCard)}); return card.scrollWidth <= card.clientWidth + 1 && !/[0-9a-f]{8}-[0-9a-f]{4}/u.test(card.textContent); })()`, 'person-identity-fits-and-names-no-identifier');
     await pointerClick(renderer, waitFor, `${person} [data-person-book="${firstId}"] [data-person-action="open-book"]`, 'person-identity-open-related');
-    await waitFor(renderer, `document.querySelector('[data-screen="book-overview"] .book-overview')?.dataset.bookId === ${JSON.stringify(firstId)} && ${personState('confirmed', '已确认，另有 1 本书')}`, 'person-identity-found-by-person');
+    await waitFor(renderer, `document.querySelector('[data-screen="book-overview"] .book-overview')?.dataset.bookId === ${JSON.stringify(firstId)} && ${personState('confirmed', '已确认 · 另有 1 本书')}`, 'person-identity-found-by-person');
     await pointerClick(renderer, waitFor, `${person} [data-person-action="profile"]`, 'person-identity-profile');
     await pointerClick(renderer, waitFor, `${person} [data-person-action="withdraw"]`, 'person-identity-withdraw');
-    await waitFor(renderer, personState('withdrawn', '关联已撤销，只按本书署名使用'), 'person-identity-withdrawn');
+    await waitFor(renderer, personState('withdrawn', '已撤销 · 只按本书署名使用'), 'person-identity-withdrawn');
 
     // ---- ②C 评估 (Issue #429, plan slice S81a; editor-surfaces §5, V2-UX-EVAL-001 to EVAL-005, EVAL-007, EVAL-012) --------
     at('evaluation-book-imported');

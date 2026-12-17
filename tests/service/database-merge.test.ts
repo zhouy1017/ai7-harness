@@ -934,6 +934,16 @@ describe('confirmed authors and editors across a merge (#1934; ADR 0116 §5)', (
     // 乙 alone still stands for the person it was merged into, so a later Book of that person finds it.
     merge(b);
     expect([personOf(otherRoot, b), learningRows(otherRoot, EVENTS).map((row) => row.kind)]).toEqual([personOf(roots.dataRoot, b), ['merge']]);
+    // 乙 is here already. A merge made there since, with someone only now arriving, joins nobody to them.
+    const later = await withStore(roots.dataRoot, (store) => {
+      const bookId = people(store, '来源丁', '周一');
+      act(store, bookId, '周一', { kind: 'confirm', same: null });
+      act(store, b, '周一', { kind: 'merge', same: { bookId, name: '周一' } });
+      return bookId;
+    });
+    expect(personOf(roots.dataRoot, later)).toBe(personOf(roots.dataRoot, b));
+    merge(later);
+    expect(personOf(otherRoot, later)).not.toBe(personOf(otherRoot, b));
     for (const root of [roots.dataRoot, otherRoot]) { const db = new DatabaseSync(storeOf(root)); try { expect(asEarlierRevision(db, 123)).toContain('book_person_links'); } finally { db.close(); } }
     const old = await withStoreRows(roots.dataRoot, (db) => String(db.prepare("SELECT book_id FROM books WHERE title = '来源甲'").get()!.book_id));
     merge(old);

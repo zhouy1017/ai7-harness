@@ -4,6 +4,7 @@ import {
   type PersonIdentityOperation, type PersonIdentityOperationMap, type PersonProfileProjection, type ResponsibleChapter,
 } from '../../shared/protocol/person-identity.js';
 import { requireStore } from '../store-records.js';
+import { readBookPerson } from './book-person.js';
 import { PersonRecords, type LinkAct, type PersonLink } from './person-records.js';
 
 /**
@@ -34,6 +35,7 @@ export class PersonIdentities {
           otherBooks: root === null ? 0 : this.#otherBooks(bookId, role, root),
           chapters: link?.state === 'confirmed' ? link.chapters : [], candidates: this.#candidates(bookId, role, name, null) };
       })),
+      answers: { author: readBookPerson(this.db, { bookId, role: 'author' }).state, editor: readBookPerson(this.db, { bookId, role: 'editor' }).state },
       former: ROLES.flatMap((role) => this.#former(bookId, role)) };
   }
 
@@ -102,7 +104,7 @@ export class PersonIdentities {
         const personId = person ?? theirs ?? records.newPerson(role);
         if (person === null) confirm(own, personId);
         if (theirs === null) confirm(change.same, personId);
-        return done(`已确认是同一位${word}`);
+        return done(`已确认是同一个人`);
       }
       case 'merge': {
         const theirs = other(change.same);

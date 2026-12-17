@@ -70,7 +70,7 @@ describe('who a signature is', () => {
     const first = book('身份之书甲', ['周一']), second = book('身份之书乙', ['周一']);
     expect([answer(first).state, answer(second).state, briefPeople(first)]).toEqual(['unlinked', 'unlinked', [{ field: 'authors', name: '周一' }]]);
     expect(signature(first, '周一')).toMatchObject({ position: 1, state: 'unlinked', otherBooks: 0, candidates: [{ bookId: second, bookTitle: '身份之书乙', name: '周一', confirmed: false, relation: 'open' }] });
-    expect(same(first, '周一', { bookId: second, name: '周一' }).completionLabel).toBe('已确认是同一位作者');
+    expect(same(first, '周一', { bookId: second, name: '周一' }).completionLabel).toBe('已确认是同一个人');
     expect(idOf(first)).toBe(idOf(second));
     expect(signature(second, '周一')).toMatchObject({ state: 'confirmed', otherBooks: 1, candidates: [{ relation: 'same' }] });
     expect(titlesOf(second, '周一')).toEqual(['身份之书乙', '身份之书甲']);
@@ -116,7 +116,7 @@ describe('several names on one Book', () => {
     own(bookId, '周一');
     expect(answer(bookId).state).toBe('coauthors-unclear');
     own(bookId, '吴二');
-    expect(answer(bookId).state).toBe('coauthors-unclear');
+    expect([answer(bookId).state, persons(bookId).answers.author]).toEqual(['coauthors-unclear', 'coauthors-unclear']);
     const { manuscriptId, branchId } = store.getBookOverview(bookId).manuscriptAnchor!;
     const blocks = store.getManuscriptWindow(manuscriptId, branchId, null).blocks;
     const [one, two] = blocks.filter((entry) => entry.kind === 'heading');
