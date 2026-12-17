@@ -431,8 +431,11 @@ it('sends a rule longer than 1,200 characters whole when it is created and when 
   for (const call of api.recordLearningSupervision.mock.calls as unknown as Array<[Parameters<RendererApi['recordLearningSupervision']>[0]]>) {
     expect(call[0]).toMatchObject({ operation: 'create', targets: [], categoryId: 'typos-and-usage', scope: { kind: 'house' }, text: created });
   }
-  expect(root.querySelector('[role="status"]')!.textContent).toBe('学习记录已更新。');
+  expect(root.querySelector('[role="status"]')!.textContent).toBe('已新增并启用，用于本社所有的书。');
   expect(fresh().querySelector('textarea')!.value).toBe('');
+  // The next rule starts where this one was written, and the editor is ready for its words.
+  expect(fresh().querySelector<HTMLSelectElement>('select[aria-label="适用维度"]')!.value).toBe('typos-and-usage');
+  expect(document.activeElement).toBe(fresh().querySelector('textarea'));
 
   const row = () => root.querySelector('[data-memory-item="active"]')!;
   const editor = () => row().querySelector('[data-preference-editor="active"]')!;
@@ -556,4 +559,26 @@ it('unchecks a chosen source that changed while a candidate was refused, says so
   await submit(form());
   expect(create).toHaveBeenCalledOnce();
   expect(root.querySelector('[role="status"]')!.textContent).toBe('请选择 1–10 条同一审阅类别、符合适用范围的来源。');
+});
+
+it('says where a rule for a person is used once it is saved, keeps that person chosen, and never calls a rule used nowhere enabled', async () => {
+  const root = host(); const { api, renderer } = learning(), person = { role: 'author' as const, signature: { bookId: BOOK_A, name: '林野' } };
+  let books: string[] = [], words: string[] = ['合成旧规则'];
+  Object.assign(api, { inspectGlobalAgent: vi.fn(async () => ({ categories: [{ categoryId: 'typos-and-usage', label: '用语' }], books: [{ bookId: BOOK_A, title: '甲书' }], directives: [],
+    people: [{ ...person, names: ['林野'], books: ['甲书', '乙书'], unclear: [] }],
+    items: words.map((text) => ({ kind: 'preference', itemId: text, revisionId: text, categoryId: 'typos-and-usage', bookId: null, text, state: 'active', lineage: [],
+      person: { role: 'author', personId: 'p', attachedAt: AT }, reach: { names: books.length === 0 ? [] : ['林野'], books, unclear: [] },
+      row: { group: 'enabled', changedAt: AT, origin: 'editor', reenable: null, pin: text, pausedInUse: false } })) })) });
+  await mountEditorialMemory(root, renderer, vi.fn());
+  expect(root.querySelector('[data-review-preference]')!.querySelectorAll('p')[1]!.textContent).toBe('用语 · 作者 · 现在没有用在任何书上，请重新选择它属于谁');
+  const chosen = scopeOf(root).querySelectorAll('option')[2]!.value;
+  scopeOf(root).value = chosen;
+  root.querySelector<HTMLSelectElement>('[data-preference-editor="new"] select[aria-label="适用维度"]')!.value = 'typos-and-usage';
+  root.querySelector<HTMLTextAreaElement>('[data-preference-editor="new"] textarea')!.value = '合成新规则';
+  books = ['甲书', '乙书']; words = ['合成旧规则', '合成新规则'];
+  await submit(root.querySelector('[data-preference-editor="new"]')!);
+  expect(root.querySelector('[role="status"]')!.textContent).toBe('已新增并启用，用于《甲书》、《乙书》。');
+  expect(scopeOf(root).value).toBe(chosen);
+  expect(root.querySelector('[data-preference-editor="new"] [data-preference-reach]')!.textContent).toContain('保存后用于《甲书》、《乙书》');
+  expect(root.querySelector('[data-review-preference]')!.querySelectorAll('p')[1]!.textContent).toBe('用语 · 作者：林野 · 用于《甲书》、《乙书》 · 已启用');
 });

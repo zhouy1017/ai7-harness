@@ -4080,6 +4080,9 @@ async function main() {
     await pointerClick(renderer, waitFor, `${newRule} button[type="submit"]`, 'person-rule-save');
     const authorRow = (words) => `Array.from(document.querySelectorAll('[data-memory-preferences] [data-review-preference]')).some(row=>row.querySelector('p')?.textContent===${JSON.stringify(authorRule)} && row.querySelectorAll('p')[1]?.textContent.includes(${JSON.stringify(words)}))`;
     await waitFor(renderer, authorRow(`作者：周一 · 用于《${SECOND.title}》`), 'person-rule-listed');
+    // The next rule is usually for the same author: the choice stays, and the caret is where its words go.
+    await waitFor(renderer, `document.querySelector('[data-editorial-memory] [role="status"]')?.textContent === ${JSON.stringify(`已新增并启用，用于《${SECOND.title}》。`)} &&
+      document.querySelector('${newRule} select[aria-label="适用范围"]')?.value === ${JSON.stringify(authorChoice)} && document.activeElement === document.querySelector('${newRule} textarea')`, 'person-rule-next');
     await openSecondBook('person-rule-profile');
     await pointerClick(renderer, waitFor, `${person} [data-person-action="profile"]`, 'person-rule-profile');
     await waitFor(renderer, `document.querySelector(${JSON.stringify(`${person} .person-rules`)})?.textContent === ${JSON.stringify(authorRule)}`, 'person-rule-on-profile');
@@ -4087,6 +4090,7 @@ async function main() {
     await waitFor(renderer, `document.querySelector(${JSON.stringify(person)})?.dataset.personState === 'withdrawn'`, 'person-rule-withdrawn');
     await openPreferences('person-rule-paused');
     await waitFor(renderer, authorRow('现在没有用在任何书上'), 'person-rule-paused');
+    await waitFor(renderer, `!${authorRow('已启用')}`, 'person-rule-not-enabled');
 
     at('zero-loopback-requests');
     requireJourney(loopback.healthy() && loopback.observedRequests() === 0, 'zero-loopback-requests');

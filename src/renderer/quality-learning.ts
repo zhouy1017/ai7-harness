@@ -61,6 +61,9 @@ export function rulePersonLabel(item: Pick<import('../shared/protocol.js').Globa
   return books.length === 0 ? `${role}${names.length === 0 ? '' : `：${names.join('、')}`} · 现在没有用在任何书上，请重新选择它属于谁` : `${role}：${names.join('、')} · 用于${titled(books)}${waiting}`;
 }
 
+/** What each editor says about the Books its scope reaches, said again when the scope is put back rather than chosen. */
+const reachLines = new WeakMap<HTMLElement, () => void>();
+
 /**
  * Puts a refused rule back into its editor, whole (#1768). A dimension or Book it was written for that is no longer offered is
  * never replaced by another one, least of all by a wider scope: the editor picks again, and nothing is saved until then. `moved`
@@ -80,6 +83,7 @@ export function restorePreferenceDraft(form: HTMLElement, draft: { text: string;
   }
   if (draft.moved) notes.push('这条审阅偏好在你编辑时有了变化，上面是它现在的内容；你写的内容仍在这里，请核对后再保存。');
   text.value = draft.text;
+  reachLines.get(form)?.();
   for (const sentence of notes) { const note = el('p', 'field-note', sentence); note.setAttribute('role', 'alert'); note.dataset['preferenceDraftNote'] = ''; form.append(note); }
   (form.querySelector<HTMLElement>('select[aria-invalid="true"]') ?? text).focus();
 }
@@ -144,7 +148,7 @@ export function editorialPreferenceEditor(options: {
   }
   const save = el('button', 'button primary', options.existing ? '保存偏好' : '新增并启用偏好'); save.type = 'submit';
   form.append(category, scope, text, save, reach);
-  scope.addEventListener('change', sayReach); sayReach();
+  scope.addEventListener('change', sayReach); reachLines.set(form, sayReach); sayReach();
   for (const select of [category, scope]) select.addEventListener('change', () => { if (select.value !== RESELECT) select.removeAttribute('aria-invalid'); });
   const leave = options.cancel;
   if (leave !== undefined) {
