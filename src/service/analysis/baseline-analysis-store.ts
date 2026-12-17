@@ -18,6 +18,7 @@ import * as requestAdmissionOperations from './request-admission-operations.js';
 import * as clarificationOperations from './clarification-operations.js';
 import * as runCheckpointOperations from './run-checkpoint-operations.js';
 import * as curationRuns from './curation-runs.js';
+import * as unconfirmedOutcomes from './unconfirmed-outcomes.js';
 import * as revisionHistory from './revision-history.js';
 import { RevisionChainReads } from './revision-history.js';
 import * as runResultRecords from './run-result-records.js';
@@ -154,14 +155,7 @@ import {
   sha256Hex,
 } from './canonical.js';
 import { unitRequestDigest } from './contract.js';
-import { saysCarried, saysOutcomeUnknown } from './outcome-unknown.js';
-import {
-  deriveCoverageManifest,
-  manifestCoversEveryBlock,
-  manifestDigestIsExact,
-  unitContentKeys,
-  type ManifestBlockInput,
-} from './coverage-manifest.js';
+import { deriveCoverageManifest, manifestCoversEveryBlock, manifestDigestIsExact, type ManifestBlockInput } from './coverage-manifest.js';
 import type { UnreadWalkCut } from './unread-changes.js';
 import { TASK_INPUT_CHECKPOINT_PURPOSE } from './identity.js';
 import {
@@ -302,7 +296,8 @@ export { validateRequestAdmissionRecords } from './request-admissions.js';
 type LedgerHost =
   & planRecords.PlanRecordsHost
   & runResultRecords.RunResultRecordsHost
-  & revisionHistory.RevisionHistoryHost;
+  & revisionHistory.RevisionHistoryHost
+  & unconfirmedOutcomes.UnconfirmedOutcomesHost;
 
 export class BaselineAnalysisStore {
   readonly #requestAdmissionOperationsHost: requestAdmissionOperations.RequestAdmissionOperationsHost = this.#requestAdmissionOperationsHostOf();
@@ -385,6 +380,8 @@ export class BaselineAnalysisStore {
       get executionBindingOf() { return store.executionBindingOf.bind(store); },
       outcomeProjection: this.#outcomeProjection.bind(this),
       recordedMode: this.#recordedMode.bind(this),
+      get resendUnitsByContent() { return store.resendUnitsByContent.bind(store); },
+      get resendUnitsByContentOf() { return store.resendUnitsByContentOf.bind(store); },
       get unconfirmedOutcomesOf() { return store.unconfirmedOutcomesOf.bind(store); },
       unitResultOfRecord: this.#unitResultOfRecord.bind(this),
       wholeFirstCounts: this.#wholeFirstCounts.bind(this),
@@ -2204,7 +2201,7 @@ export class BaselineAnalysisStore {
    * them would send again — the background dispatcher never starts one over them (CTRL-007, CONT-011).
    */
   latestUnconfirmedRangesOf(bookId: string): number[] {
-    return this.unconfirmedOutcomesOf(bookId).ranges.flatMap((range) => range.unitOrdinal === null ? [] : [range.unitOrdinal]);
+    return unconfirmedOutcomes.latestUnconfirmedRangesOf(this.#ledgerHost, bookId);
   }
 
   /**
@@ -2212,17 +2209,7 @@ export class BaselineAnalysisStore {
    * later Run that ends without reading such a range carries forward as the same gap.
    */
   unknownGapsByContentKey(revisionId: string): Map<string, string> {
-    const row = this.#db.prepare('SELECT * FROM analysis_result_set_revisions WHERE revision_id = ?').get(revisionId) as SqlRow | undefined;
-    if (row === undefined) return new Map();
-    const record = parseCanonicalJson(asString(row.canonical_json));
-    if (!isRecord(record) || !Array.isArray(record.gaps)) return new Map();
-    const reasons = new Map<number, string>(record.gaps.flatMap((gap: unknown) =>
-      isRecord(gap) && gap.code === 'outcome-unknown' && typeof gap.unitOrdinal === 'number' && typeof gap.reason === 'string'
-        ? [[gap.unitOrdinal, gap.reason] as const] : []));
-    if (reasons.size === 0) return new Map();
-    const manifest = revisionHistory.predecessorFacts(this.#ledgerHost, row).manifest;
-    const keys = unitContentKeys(manifest);
-    return new Map(manifest.units.flatMap((unit, index) => reasons.has(unit.ordinal) ? [[keys[index]!, reasons.get(unit.ordinal)!] as const] : []));
+    return unconfirmedOutcomes.unknownGapsByContentKey(this.#ledgerHost, revisionId);
   }
 
   /**
@@ -2232,7 +2219,7 @@ export class BaselineAnalysisStore {
    * its Run has begun, as `resendUnitsByContentOf` is: the history then holds the Task's own revision, which never counts against it.
    */
   resendUnitsOf(projection: BaselineAnalysisProjection): number[] {
-    return this.resendUnitsByContentOf(projection);
+    return unconfirmedOutcomes.resendUnitsOf(this.#ledgerHost, projection);
   }
 
   /**
@@ -2247,146 +2234,7 @@ export class BaselineAnalysisStore {
    * written. `kind` reads another kind's revisions through this ledger, whose readings here are kind-generic.
    */
   unconfirmedOutcomesOf(bookId: string, kind: string = this.#definition.kind, includeEarlierText = false): { ranges: UnconfirmedOutcomeRecord[]; steps: UnconfirmedOutcomeRecord[] } {
-    // Revision gaps and revisionless outcomes both contribute ranges to the same content-key walk.
-    const held = this.#db.prepare(
-      `SELECT 1 FROM analysis_result_set_revisions r JOIN analysis_result_sets s ON s.result_set_id = r.result_set_id
-       WHERE s.book_id = ? AND s.kind = ? AND instr(r.canonical_json, '"outcome-unknown"') > 0 LIMIT 1`,
-    ).get(bookId, kind) !== undefined;
-    const outcomeOf = this.#db.prepare('SELECT classification, recorded_at FROM analysis_task_outcomes WHERE run_record_id = ?');
-    const checkpointOf = this.#db.prepare('SELECT revision_id FROM analysis_task_input_checkpoints WHERE task_intent_id = ?');
-    const outstanding = new Map<string, UnconfirmedOutcomeRecord>();
-    let latestKeys: Set<string> | null = null;
-    let latestKeysAt = '';
-    // Zero-closure failures have no revision, but their sent requests remain unconfirmed (#1307).
-    const failed = this.#db.prepare(
-      `SELECT o.* FROM analysis_task_outcomes o JOIN analysis_task_intents t ON t.task_intent_id = o.task_intent_id
-       WHERE t.book_id = ? AND t.kind = ? AND o.classification = 'failed' AND o.result_set_revision_id IS NULL
-       ORDER BY o.recorded_at, o.rowid`,
-    ).all(bookId, kind) as SqlRow[];
-    for (const row of failed) {
-      const report = this.#outcomeProjection(row).report;
-      const unknown = report?.unitRows.filter((unit) => unit.gapCode === 'outcome-unknown') ?? [];
-      if (unknown.length === 0) continue;
-      const runRecordId = asString(row.run_record_id);
-      // This history walk is kind-generic and must not require today's execution route
-      // or interpret another kind's mode through this ledger's definition.
-      const envelopeDigest = planRecords.envelopeDigestOfRun(this.#ledgerHost, runRecordId);
-      const version = envelopeDigest === undefined ? undefined : planRecords.planVersionByEnvelopeDigest(this.#ledgerHost, envelopeDigest);
-      requireAnalysis(version !== undefined, 'ANALYSIS_RECORD_INVALID', '失败运行的计划版本缺失。');
-      const manifest = planRecords.planRecords(this.#ledgerHost, asString(row.task_intent_id), 'any', version.ordinal)['coverage-manifest'] as CoverageManifestProjection;
-      requireAnalysis(manifestDigestIsExact(manifest), 'ANALYSIS_RECORD_INVALID', '失败运行的覆盖清单记录无效。');
-      const keys = unitContentKeys(manifest);
-      const recordedAt = asString(row.recorded_at);
-      latestKeys = new Set(keys);
-      latestKeysAt = recordedAt;
-      const heldAt = checkpointOf.get(asString(row.task_intent_id)) as SqlRow;
-      for (const unit of unknown) {
-        const contentKey = keys[unit.unitOrdinal - 1]!;
-        outstanding.set(contentKey, {
-          key: unconfirmedOutcomeKey(kind, runRecordId, { contentKey }), kind, runRecordId,
-          taskIntentId: asString(row.task_intent_id), classification: 'failed', recordedAt,
-          unitOrdinal: unit.unitOrdinal, heldAtRevisionId: asString(heldAt.revision_id), contentKey, stage: null,
-        });
-      }
-    }
-    const rows = !held && outstanding.size === 0 ? [] : this.#db.prepare(
-      `SELECT r.* FROM analysis_result_set_revisions r
-       JOIN analysis_result_sets s ON s.result_set_id = r.result_set_id
-       WHERE s.book_id = ? AND s.kind = ? ORDER BY r.ordinal`,
-    ).all(bookId, kind) as SqlRow[];
-    for (const row of rows) {
-      const record = parseCanonicalJson(asString(row.canonical_json));
-      const unknown = isRecord(record) && Array.isArray(record.gaps)
-        ? record.gaps.flatMap((gap: unknown) => isRecord(gap) && gap.code === 'outcome-unknown' && typeof gap.unitOrdinal === 'number'
-          ? [{ unitOrdinal: gap.unitOrdinal, carried: typeof gap.reason === 'string' && saysCarried(gap.reason) }] : [])
-        : [];
-      let facts: ReusePlanPredecessor;
-      try {
-        facts = revisionHistory.predecessorFacts(this.#ledgerHost, row);
-      } catch {
-        // A revision whose plan no longer reads back names no range by content; the walk goes on past it.
-        continue;
-      }
-      const keys = unitContentKeys(facts.manifest);
-      if (asString(row.created_at) >= latestKeysAt) {
-        latestKeys = new Set(keys);
-        latestKeysAt = asString(row.created_at);
-      }
-      const keyOf = new Map(facts.manifest.units.map((unit, index) => [unit.ordinal, keys[index]!] as const));
-      for (const unit of facts.unitStates) {
-        const key = keyOf.get(unit.unitOrdinal);
-        if (key === undefined || (outstanding.get(key)?.recordedAt ?? '') > asString(row.created_at)) continue;
-        if (unit.state === 'closed') outstanding.delete(key);
-        else if (isRecord(record) && Array.isArray(record.gaps) && record.gaps.some((gap: unknown) =>
-          isRecord(gap) && gap.unitOrdinal === unit.unitOrdinal && gap.code === 'contract-invalid')) {
-          const earlier = outstanding.get(key);
-          if (earlier !== undefined) outstanding.set(key, { ...earlier, rereadFailed: true });
-        }
-      }
-      const runRecordId = asString(row.run_record_id);
-      const outcome = outcomeOf.get(runRecordId) as SqlRow | undefined;
-      const heldAt = unknown.length === 0 ? undefined : checkpointOf.get(asString(row.task_intent_id)) as SqlRow | undefined;
-      const heldAtRevisionId = heldAt === undefined ? null : asString(heldAt.revision_id);
-      for (const gap of unknown) {
-        const contentKey = keyOf.get(gap.unitOrdinal);
-        if (contentKey === undefined) continue;
-        const earlier = outstanding.get(contentKey);
-        if (earlier !== undefined && earlier.recordedAt > asString(row.created_at)) continue;
-        // Carried forward: the same request, still unconfirmed, now at this revision's ordinal.
-        if (gap.carried && earlier !== undefined) {
-          outstanding.set(contentKey, { ...earlier, unitOrdinal: gap.unitOrdinal, heldAtRevisionId });
-          continue;
-        }
-        outstanding.set(contentKey, {
-          key: unconfirmedOutcomeKey(kind, runRecordId, { contentKey }),
-          kind,
-          runRecordId,
-          taskIntentId: asString(row.task_intent_id),
-          classification: outcome === undefined ? null : asString(outcome.classification),
-          recordedAt: outcome === undefined ? asString(row.created_at) : asString(outcome.recorded_at),
-          unitOrdinal: gap.unitOrdinal,
-          heldAtRevisionId,
-          contentKey,
-          stage: null,
-        });
-      }
-    }
-    const latest = this.#db.prepare(
-      `SELECT o.* FROM analysis_task_outcomes o JOIN analysis_task_intents t ON t.task_intent_id = o.task_intent_id
-       WHERE t.book_id = ? AND t.kind = ? AND o.classification IN ('completed', 'completed-with-gaps')
-       ORDER BY o.recorded_at DESC, o.rowid DESC LIMIT 1`,
-    ).get(bookId, kind) as SqlRow | undefined;
-    const steps: UnconfirmedOutcomeRecord[] = [];
-    if (latest !== undefined) {
-      const record = parseCanonicalJson(asString(latest.canonical_json));
-      const report = isRecord(record) && isRecord(record.report) ? record.report : null;
-      const failures = report !== null && Array.isArray(report.failures) ? report.failures.filter(isRecord) : [];
-      const said = (stage: string): boolean => failures.some((failure) => failure.stage === stage && typeof failure.reason === 'string' && saysOutcomeUnknown(failure.reason));
-      const reflection = report !== null && isRecord(report.ifRedone) && report.ifRedone.state === 'gap' &&
-        typeof report.ifRedone.reason === 'string' && saysOutcomeUnknown(report.ifRedone.reason);
-      const runRecordId = asString(latest.run_record_id);
-      const stages: UnconfirmedStage[] = [
-        ...(said('cross-unit-reduction') ? ['cross-unit-reduction' as const] : []),
-        ...(said('assurance-sampling') ? ['assurance-sampling' as const] : []),
-        ...(reflection ? ['run-report-reflection' as const] : []),
-      ];
-      for (const stage of stages) {
-        steps.push({
-          key: unconfirmedOutcomeKey(kind, runRecordId, { stage }),
-          kind,
-          runRecordId,
-          taskIntentId: asString(latest.task_intent_id),
-          classification: asString(latest.classification),
-          recordedAt: asString(latest.recorded_at),
-          unitOrdinal: null,
-          heldAtRevisionId: null,
-          contentKey: null,
-          stage,
-        });
-      }
-    }
-    const ranges = [...outstanding.values()].filter((range) => includeEarlierText || latestKeys === null || latestKeys.has(range.contentKey!)).sort((left, right) => (left.unitOrdinal ?? 0) - (right.unitOrdinal ?? 0));
-    return { ranges, steps };
+    return unconfirmedOutcomes.unconfirmedOutcomesOf(this.#ledgerHost, bookId, kind, includeEarlierText);
   }
 
   /**
@@ -2397,14 +2245,7 @@ export class BaselineAnalysisStore {
    * manifest. Empty once its Run has begun — so its own Run never counts against it: the disclosure is its Plan Preview's.
    */
   resendUnitsByContentOf(projection: AnalysisProjection, kind: string = this.#definition.kind): number[] {
-    const intent = projection.taskIntent;
-    const manifest = projection.coverageManifest;
-    // Until its Run begins — authorized, waiting to start once online (Issue #760), or blocked before dispatch — the Task has read
-    // nothing, so nothing of its own counts and its plan keeps saying what starting it will send.
-    const begun = projection.run !== null && !['authorized', 'awaiting-connectivity', 'blocked-before-dispatch'].includes(projection.run.state);
-    if (intent === null || manifest === null || begun) return [];
-    const update = projection.update as { reusePlan?: ResendPlan | null } | null;
-    return this.resendUnitsByContent(projection.bookId, kind, manifest, update?.reusePlan ?? null);
+    return unconfirmedOutcomes.resendUnitsByContentOf(this.#ledgerHost, projection, kind);
   }
 
   /**
@@ -2412,13 +2253,7 @@ export class BaselineAnalysisStore {
    * scope plan from the components it froze.
    */
   resendUnitsByContent(bookId: string, kind: string, manifest: CoverageManifestProjection, plan: ResendPlan | null): number[] {
-    const unconfirmed = new Set(this.unconfirmedOutcomesOf(bookId, kind, true).ranges.map((range) => range.contentKey));
-    if (unconfirmed.size === 0) return [];
-    const keys = unitContentKeys(manifest);
-    const sent = plan !== null
-      ? plan.units.filter((unit) => unit.disposition === 'recomputed').map((unit) => ({ ordinal: unit.unitOrdinal, key: unit.contentKey }))
-      : manifest.units.map((unit, index) => ({ ordinal: unit.ordinal, key: keys[index]! }));
-    return sent.filter((unit) => unconfirmed.has(unit.key)).map((unit) => unit.ordinal).sort((left, right) => left - right);
+    return unconfirmedOutcomes.resendUnitsByContent(this.#ledgerHost, bookId, kind, manifest, plan);
   }
 
   /** Whether a Task Input checkpoint still pins the working text: no edit since, by journal sequence and digest. */

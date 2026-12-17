@@ -59,6 +59,7 @@ Wave 23's remaining store groups use the same host pattern. Private callbacks st
 | [plan-records.ts](../../src/service/analysis/plan-records.ts) | Frozen plan versions, components, digests and Plan Revisions as stored |
 | [run-result-records.ts](../../src/service/analysis/run-result-records.ts) | Attempt, Execution Binding, turn, adaptation, Result Set Revision and Task Outcome writes |
 | [revision-history.ts](../../src/service/analysis/revision-history.ts) | Result Set Revision readings, history, predecessor facts and the unread-changes walk |
+| [unconfirmed-outcomes.ts](../../src/service/analysis/unconfirmed-outcomes.ts) | Requests whose result cannot be known and the units a new Task would send again |
 
 [protocol.ts](../../src/shared/protocol.ts) remains the compatible entry point for wire contracts and versions. Feature definitions and their validators live below it; cross-feature references use type imports.
 
