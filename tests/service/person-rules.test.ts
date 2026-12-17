@@ -40,7 +40,7 @@ it('carries an author rule in the Books of that confirmed author and not in anot
   expect(refusalCode(() => write('合成作者写法', first))).toBe('RULE_PERSON_UNCONFIRMED');
   own(first);
   write('合成作者写法', first);
-  expect(item('合成作者写法')).toMatchObject({ bookId: null, person: { role: 'author' }, reach: { names: ['林野'], books: ['合成甲书'] } });
+  expect(item('合成作者写法')).toMatchObject({ bookId: null, person: { role: 'author' }, reach: { names: ['林野'], books: ['合成甲书'], unclear: [] } });
   expect(carried(first)).toEqual(['合成作者写法']);
   expect(carried(second)).toEqual([]);
   own(second);
@@ -58,7 +58,7 @@ it('stops a rule the moment its link is withdrawn, in what is prepared next and 
   write('合成作者写法', first);
   const run = await session.review(first), target = run.findings[0]!, before = session.workingText(first, target.blockId);
   change(first, { kind: 'withdraw' });
-  expect(item('合成作者写法').reach).toEqual({ names: [], books: [] });
+  expect(item('合成作者写法').reach).toEqual({ names: [], books: [], unclear: [] });
   expect(session.store.inspectReviewWorkspace(first.bookId, run.reviewRunId).run!.findings.map((finding) => finding.constraintReason)).toEqual([CHANGED, CHANGED]);
   expect(refusalCode(() => session.applyFinding(first, target))).toBe('REVIEW_CONSTRAINT_CHANGED');
   expect(session.workingText(first, target.blockId)).toBe(before);
@@ -82,6 +82,15 @@ it('leaves a rule with the Books it had after a merge until the editor attaches 
   expect([carried(first), carried(second)]).toEqual([[], []]);
   later(); correct('合成作者新写法', '合成作者新写法', second);
   expect([carried(first), carried(second)]).toEqual([[], ['合成作者新写法']]);
+});
+
+it('never says a rule is used in a Book several authors signed while who is responsible is open', () => {
+  session.store.updateBookPeople({ bookId: first.bookId, expectedVersion: 1, authors: ['林野', '吴二'], editors: ['周编'], related: [] });
+  own(first);
+  expect(session.store.inspectGlobalAgent().people).toEqual([{ role: 'author', signature: { bookId: first.bookId, name: '林野' }, names: ['林野'], books: [], unclear: ['合成甲书'] }]);
+  write('合成作者写法', first);
+  expect(item('合成作者写法').reach).toEqual({ names: ['林野'], books: [], unclear: ['合成甲书'] });
+  expect(carried(first)).toEqual([]);
 });
 
 it('puts the Book before its author, the author before the responsible editor, and all of them before the House', () => {

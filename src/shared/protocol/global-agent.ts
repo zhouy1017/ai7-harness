@@ -12,7 +12,9 @@ export interface RulePerson { readonly role: BookPersonRole; readonly personId: 
 /** A signature the editor picked: the service reads whose it is. `null` on a correction leaves the rule with the person it has. */
 export interface PersonRuleScopeInput { readonly kind: 'person'; readonly role: BookPersonRole; readonly signature: BookSignature | null }
 /** A person a rule can be written for, and the Books it would reach. */
-export interface RulePersonChoice { readonly role: BookPersonRole; readonly signature: BookSignature; readonly names: ReadonlyArray<string>; readonly books: ReadonlyArray<string> }
+export interface RulePersonChoice { readonly role: BookPersonRole; readonly signature: BookSignature; readonly names: ReadonlyArray<string>; readonly books: ReadonlyArray<string>;
+  /** Books this person signs with somebody else, where who is responsible is not settled: no rule of theirs is used there. */
+  readonly unclear: ReadonlyArray<string> }
 export interface GlobalMemoryPin {
   readonly itemId: string;
   readonly revisionId: string;
@@ -26,7 +28,7 @@ export interface GlobalMemoryItem extends GlobalMemoryPin {
   /** Only a rule the editor wrote for a person; then `bookId` is `null` and it is no House rule. */
   readonly person?: RulePerson;
   /** On `inspectGlobalAgent`'s items only: who that is, and the Books the rule holds in now. No Book means it is paused. */
-  readonly reach?: { readonly names: ReadonlyArray<string>; readonly books: ReadonlyArray<string> };
+  readonly reach?: Pick<RulePersonChoice, 'names' | 'books' | 'unclear'>;
   readonly lineage: ReadonlyArray<GlobalMemoryPin>;
   /** 审阅偏好's row facts (Issue #1655), on `preference` items of `inspectGlobalAgent` only; never sent with a question. */
   readonly row?: import('./learning.js').ReviewPreferenceRow;

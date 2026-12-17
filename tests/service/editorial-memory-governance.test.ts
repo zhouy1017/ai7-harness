@@ -252,6 +252,21 @@ it.each([false, true])('retains stopped ordinary preference source books and ite
   } finally { view.close(); }
 });
 
+it('keeps a rule for a confirmed author beside accepted memories, on the same page as every other rule (#1935)', async () => {
+  const { subject, book, signals, make, create, accept } = await sourceDecisions();
+  accept(make(create([signals[0]!.signalId], '合成既有记忆。')));
+  expect(subject.inspectHouseReviewPreference().current!.schema).toBe('ai7.house-review-preference/2');
+  const people = subject.getBookOverview(book.bookId).people;
+  subject.updateBookPeople({ bookId: book.bookId, expectedVersion: people.version, authors: ['林野'], editors: [...people.editors], related: [] });
+  const { basis } = subject.personIdentity('inspectBookPersons', { bookId: book.bookId });
+  subject.personIdentity('changeBookPerson', { bookId: book.bookId, role: 'author', name: '林野', basis, change: { kind: 'confirm', same: null } });
+  subject.recordLearningSupervision({ actionId: randomUUID(), operation: 'create', targets: [], categoryId: 'typos-and-usage', text: '合成作者写法。', effect: 'guide',
+    scope: { kind: 'person', role: 'author', signature: { bookId: book.bookId, name: '林野' } } });
+  expect(subject.inspectHouseReviewPreference().current!.lines.find((line) => line.text === '合成作者写法。')).toMatchObject({ bookId: null, person: { role: 'author' }, sources: [] });
+  const rule = subject.inspectGlobalAgent().items.find((item) => item.text === '合成作者写法。')!, view = await ordinaryMemory(subject);
+  try { expect(view.root.querySelector(`[data-review-preference="${rule.itemId}"]`)!.textContent).toContain('作者：林野 · 用于《'); } finally { view.close(); }
+});
+
 it('freezes native curation examples from actual decision and feedback meaning', async () => {
   const { subject, book, signals } = await sourceDecisions();
   const bundle = subject.prepareLearningCuration(book.bookId, signals.map((signal) => signal.signalId));

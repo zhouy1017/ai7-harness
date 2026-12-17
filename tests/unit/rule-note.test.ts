@@ -58,18 +58,21 @@ it('tells the editor once that typed words stand in a settled place, and offers 
 });
 
 const books = [{ bookId: 'b1', title: '甲' }], categories = [{ categoryId: 'typos-and-usage', label: '用语' }];
-const lin = { role: 'author', signature: { bookId: 'b1', name: '林野' }, names: ['林野', '野林'], books: ['甲', '乙'] } as const;
-const zhou = { role: 'editor', signature: { bookId: 'b1', name: '周编' }, names: ['周编'], books: ['甲'] } as const;
+const lin = { role: 'author', signature: { bookId: 'b1', name: '林野' }, names: ['林野', '野林'], books: ['甲', '乙'], unclear: [] } as const;
+const zhou = { role: 'editor', signature: { bookId: 'b1', name: '周编' }, names: ['周编'], books: ['甲'], unclear: ['丙'] } as const;
 const send = (node: HTMLElement, type: string) => { (node as unknown as MiniElement).dispatchEvent({ type } as never); };
 const submit = (form: HTMLElement) => send(form, 'submit');
 
 it('writes a rule for a confirmed person and says which Books it reaches before it is saved', () => {
   const save = vi.fn<(input: RecordLearningSupervisionInput) => void>(), form = editorialPreferenceEditor({ categories, books, people: [lin, zhou], save });
   const scope = form.querySelectorAll('select')[1]!, reach = form.querySelector<HTMLElement>('[data-preference-reach]')!;
-  expect(Array.from(scope.querySelectorAll('option')).map((option) => option.textContent)).toEqual(['本社', '本书：《甲》', '作者：林野、野林（《甲》等 2 本）', '责编：周编（《甲》）']);
+  expect(Array.from(scope.querySelectorAll('option')).map((option) => option.textContent)).toEqual(['本社', '本书：《甲》', '作者：林野、野林（《甲》等 2 本）', '责编：周编（《甲》等 2 本）']);
   expect(reach.hidden).toBe(true);
   scope.value = scope.querySelectorAll('option')[2]!.value; send(scope, 'change');
   expect(reach.textContent).toBe('保存后用于《甲》、《乙》。以后确认是同一个人的书也会用到。');
+  scope.value = scope.querySelectorAll('option')[3]!.value; send(scope, 'change');
+  expect(reach.textContent).toBe('保存后用于《甲》。以后确认是同一个人的书也会用到。《丙》由多人署名，负责的人还没有定，暂时不用。');
+  scope.value = scope.querySelectorAll('option')[2]!.value;
   form.querySelector('textarea')!.value = '合成规则'; submit(form);
   expect(save.mock.calls[0]![0]).toMatchObject({ operation: 'create', scope: { kind: 'person', role: 'author', signature: lin.signature }, text: '合成规则' });
 });
@@ -77,7 +80,7 @@ it('writes a rule for a confirmed person and says which Books it reaches before 
 it('changes the words of a person’s rule without attaching it again, unless the editor picks the person', () => {
   const save = vi.fn<(input: RecordLearningSupervisionInput) => void>();
   const existing = { itemId: 'i', revisionId: 'r', kind: 'preference', text: '合成规则', categoryId: 'typos-and-usage', bookId: null, state: 'active', lineage: [],
-    person: { role: 'author', personId: 'p', attachedAt: '2026-12-17T00:00:00.000Z' }, reach: { names: ['林野'], books: ['甲'] } } as const;
+    person: { role: 'author', personId: 'p', attachedAt: '2026-12-17T00:00:00.000Z' }, reach: { names: ['林野'], books: ['甲'], unclear: [] } } as const;
   const form = editorialPreferenceEditor({ categories, books, people: [lin, zhou], existing, save }), scope = form.querySelectorAll('select')[1]!;
   // A person's rule is offered no Book and no House: it never becomes one of theirs.
   expect(Array.from(scope.querySelectorAll('option')).map((option) => option.textContent)).toEqual(['不变（作者：林野）', '作者：林野、野林（《甲》等 2 本）']);
@@ -85,7 +88,8 @@ it('changes the words of a person’s rule without attaching it again, unless th
   scope.value = scope.querySelectorAll('option')[1]!.value; submit(form);
   expect(save.mock.calls.map(([input]) => input.scope)).toEqual([{ kind: 'person', role: 'author', signature: null }, { kind: 'person', role: 'author', signature: lin.signature }]);
   expect(rulePersonLabel(existing)).toBe('作者：林野 · 用于《甲》');
-  expect(rulePersonLabel({ ...existing, reach: { names: [], books: [] } })).toBe('作者 · 现在没有用在任何书上，请重新选择它属于谁');
+  expect(rulePersonLabel({ ...existing, reach: { names: [], books: [], unclear: [] } })).toBe('作者 · 现在没有用在任何书上，请重新选择它属于谁');
+  expect(rulePersonLabel({ ...existing, reach: { names: ['林野'], books: [], unclear: ['丙'] } })).toBe('作者：林野 · 《丙》由多人署名，负责的人还没有定，暂时不用');
 });
 
 it('never puts a refused rule for a person back as a House rule', () => {

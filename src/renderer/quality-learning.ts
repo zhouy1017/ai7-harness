@@ -48,13 +48,17 @@ const PERSON_ROLE = { author: '作者', editor: '责编' } as const;
 const KEEP_PERSON = 'person';
 const personValue = ({ role, signature }: PersonScope): string => signature === null ? KEEP_PERSON : `${KEEP_PERSON}/${role}/${signature.bookId}/${signature.name}`;
 const titled = (books: readonly string[]): string => books.map((title) => `《${title}》`).join('、');
-export function personChoiceLabel({ role, names, books }: PersonChoice): string {
+const unclearLine = (books: readonly string[]): string => `${titled(books)}由多人署名，负责的人还没有定，暂时不用。`;
+export function personChoiceLabel({ role, names, books: used, unclear }: PersonChoice): string {
+  const books = [...used, ...unclear];
   return `${PERSON_ROLE[role]}：${names.join('、')}（${books.length === 1 ? titled(books) : `《${books[0]}》等 ${books.length} 本`}）`;
 }
 /** How a row names whose rule it is, and that it waits when it holds in no Book now. */
 export function rulePersonLabel(item: Pick<import('../shared/protocol.js').GlobalMemoryItem, 'person' | 'reach'>): string {
-  const role = PERSON_ROLE[item.person!.role], names = item.reach?.names ?? [], books = item.reach?.books ?? [];
-  return books.length === 0 ? `${role}${names.length === 0 ? '' : `：${names.join('、')}`} · 现在没有用在任何书上，请重新选择它属于谁` : `${role}：${names.join('、')} · 用于${titled(books)}`;
+  const role = PERSON_ROLE[item.person!.role], names = item.reach?.names ?? [], books = item.reach?.books ?? [], unclear = item.reach?.unclear ?? [];
+  const waiting = unclear.length === 0 ? '' : ` · ${unclearLine(unclear).slice(0, -1)}`;
+  if (books.length === 0 && unclear.length > 0) return `${role}：${names.join('、')}${waiting}`;
+  return books.length === 0 ? `${role}${names.length === 0 ? '' : `：${names.join('、')}`} · 现在没有用在任何书上，请重新选择它属于谁` : `${role}：${names.join('、')} · 用于${titled(books)}${waiting}`;
 }
 
 /**
@@ -118,9 +122,11 @@ export function editorialPreferenceEditor(options: {
   }
   const reach = el('p', 'field-note'); reach.setAttribute('aria-live', 'polite'); reach.dataset['preferenceReach'] = '';
   const sayReach = (): void => {
-    const choice = people.get(scope.value), kept = scope.value === KEEP_PERSON ? options.existing?.reach?.books ?? [] : null;
-    reach.textContent = choice !== undefined ? `保存后用于${titled(choice.books)}。以后确认是同一个人的书也会用到。`
-      : kept === null ? '' : kept.length === 0 ? '这条规则现在没有用在任何书上。请选择它属于谁。' : `只改文字，仍用于${titled(kept)}。`;
+    const choice = people.get(scope.value), kept = scope.value === KEEP_PERSON, shown = choice ?? (kept ? options.existing?.reach : undefined);
+    const used = shown === undefined || shown.books.length === 0 ? '' : choice === undefined ? `只改文字，仍用于${titled(shown.books)}。`
+      : `保存后用于${titled(shown.books)}。以后确认是同一个人的书也会用到。`;
+    const waiting = shown === undefined || shown.unclear.length === 0 ? '' : unclearLine(shown.unclear);
+    reach.textContent = used + waiting || (kept ? '这条规则现在没有用在任何书上。请选择它属于谁。' : '');
     reach.hidden = reach.textContent === '';
   };
   // The rule is the editor's own content: nothing here caps or cuts it (#1768). The service says what it will not carry.

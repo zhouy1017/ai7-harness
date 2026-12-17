@@ -39,16 +39,21 @@ export class RulePeople {
       const roots = new Set(this.db.prepare(`SELECT DISTINCT ${COLUMN[role]} AS id FROM book_person_links WHERE role = ?`).all(role).map((row) => graph.root(String(row.id))));
       return [...roots].flatMap((root): RulePersonChoice[] => {
         const holders = this.#holders(role, root);
-        return holders.length === 0 ? [] : [{ role, signature: holders[0]!, names: [...new Set(holders.map(({ name }) => name))], books: this.#titles(holders.map(({ bookId }) => bookId)) }];
+        return holders.length === 0 ? [] : [{ role, signature: holders[0]!, ...this.#reach(role, holders, null) }];
       });
     });
   }
 
   /** Whose rule it is and the Books it holds in now. None means it is paused: the link was withdrawn, or the person was divided. */
-  reach(person: RulePerson): { names: string[]; books: string[] } {
-    const holders = this.#present ? this.#holders(person.role, person.personId) : [];
-    return { names: [...new Set(holders.map(({ name }) => name))],
-      books: this.#titles(holders.map(({ bookId }) => bookId).filter((bookId) => personRuleReaches(readBookPerson(this.db, { bookId, role: person.role }), person))) };
+  reach(person: RulePerson): NonNullable<GlobalMemoryItem['reach']> {
+    return this.#reach(person.role, this.#present ? this.#holders(person.role, person.personId) : [], person);
+  }
+  /** `person` is the rule as it was attached; without one, a rule written now. */
+  #reach(role: BookPersonRole, holders: readonly BookSignature[], person: RulePerson | null): NonNullable<GlobalMemoryItem['reach']> {
+    const answers = [...new Set(holders.map(({ bookId }) => bookId))].map((bookId) => ({ bookId, answer: readBookPerson(this.db, { bookId, role }) }));
+    const titles = (chosen: typeof answers): string[] => this.#titles(chosen.map(({ bookId }) => bookId));
+    return { names: [...new Set(holders.map(({ name }) => name))], unclear: titles(answers.filter(({ answer }) => answer.state !== 'confirmed')),
+      books: titles(answers.filter(({ answer }) => answer.state === 'confirmed' && (person === null || personRuleReaches(answer, person)))) };
   }
   /** The rules of the person behind one signature, for their profile. */
   rulesOf(role: BookPersonRole, signature: BookSignature, items: Iterable<GlobalMemoryItem>): NonNullable<PersonProfileProjection['rules']> {
