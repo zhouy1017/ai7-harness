@@ -203,3 +203,83 @@ export async function chooseDispatch(renderer, waitFor, selector, name, { model 
   await press(renderer, waitFor, `${selector} > summary`, `${name}-close`);
   return label;
 }
+
+// Issue #1673: when J-01 fails where the renderer session closed or where the import page was to offer the existing-book
+// target, the failure also says what state it found, so one failed run is enough to tell a state error from a timing one.
+// What it says is counts, booleans and fixed words only. A Book's title, a path, page text or anything a user typed never
+// enters a field: every field is rebuilt here from its own type, so an unexpected value discards the whole state instead of
+// reaching a log. The state is printed on a failure only; a passing run prints nothing of it.
+
+const COUNT_LIMIT = 1_000;
+const SCREENS = ['none', 'landing', 'book-overview', 'target', 'relationship', 'title', 'import', 'review', 'editor', 'other'];
+const VALUE_CLASSES = ['none', 'existing-book', 'new-book', 'other'];
+
+const count = (value) => Number.isInteger(value) && value >= 0 && value <= COUNT_LIMIT;
+const flag = (value) => typeof value === 'boolean';
+const word = (words) => (value) => words.includes(value);
+
+// Each state names its fields and the test a value must pass, in the order its line prints them.
+const SHAPES = {
+  session: {
+    browserConnected: flag, windowsRead: flag, windows: count, visibleWindows: count, unreadWindows: count,
+    sessionsOpen: count, sessionsClosed: count, pendingAtClose: count, pendingNow: count,
+  },
+  target: {
+    screen: word(SCREENS), choices: flag, selector: flag, options: count, existingOptions: count,
+    valueClass: word(VALUE_CLASSES), hit: flag,
+  },
+};
+
+/** A state rebuilt from its closed shape, or `null` when it is not one: a field of another type, value or an extra key is dropped. */
+export function failureStateDetail(value) {
+  if (!value || typeof value !== 'object' || !Object.hasOwn(SHAPES, value.kind)) return null;
+  if (value.unavailable === true) return { kind: value.kind, unavailable: true };
+  const detail = { kind: value.kind };
+  for (const [field, accepts] of Object.entries(SHAPES[value.kind])) {
+    if (!accepts(value[field])) return null;
+    detail[field] = value[field];
+  }
+  return detail;
+}
+
+const bit = (value) => (value ? 1 : 0);
+
+/** The one fixed line a rebuilt state prints. */
+export function formatFailureState(detail) {
+  if (detail.unavailable) return `${detail.kind}:unavailable`;
+  if (detail.kind === 'target') {
+    return `target:screen=${detail.screen},choices=${bit(detail.choices)},selector=${bit(detail.selector)},options=${detail.options},` +
+      `existing=${detail.existingOptions},value=${detail.valueClass},hit=${bit(detail.hit)}`;
+  }
+  const windows = detail.windowsRead ? `windows=${detail.windows},visible=${detail.visibleWindows},unread=${detail.unreadWindows}` : 'windows=unread';
+  return `session:connected=${bit(detail.browserConnected)},${windows},open=${detail.sessionsOpen},closed=${detail.sessionsClosed},` +
+    `pendingAtClose=${detail.pendingAtClose},pending=${detail.pendingNow}`;
+}
+
+/** Let a failure carry its state; the controller prints it beside the stage and check lines. */
+export function attachFailureState(error, detail) {
+  if (error && typeof error === 'object') Object.defineProperty(error, 'stateFailure', { value: detail, configurable: true });
+  return error;
+}
+
+/**
+ * The page-side expression for the import target chooser, evaluated only after its wait has failed. It reads counts, the
+ * class of the current option and whether that option is `choiceId`; the Book's title in an option's label is never read.
+ */
+export function targetStateScript(choiceId) {
+  return `(() => {
+    const select = document.querySelector('#import-book');
+    const options = select ? Array.from(select.options) : [];
+    const screen = document.querySelector('#screen')?.dataset.screen ?? '';
+    const current = select?.selectedOptions[0]?.dataset.importTargetChoice;
+    return {
+      screen: screen === '' ? 'none' : /^import/u.test(screen) ? 'import' : ['landing', 'book-overview', 'target', 'relationship', 'title', 'review', 'editor'].includes(screen) ? screen : 'other',
+      choices: document.querySelector('[data-import-relationship-choices]') !== null,
+      selector: select !== null && select !== undefined,
+      options: options.length,
+      existingOptions: options.filter((option) => option.dataset.importTargetChoice === 'existing-book').length,
+      valueClass: !select?.selectedOptions[0] ? 'none' : current === 'existing-book' || current === 'new-book' ? current : 'other',
+      hit: select?.value === ${JSON.stringify(choiceId)},
+    };
+  })()`;
+}

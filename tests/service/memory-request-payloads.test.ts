@@ -115,8 +115,8 @@ afterEach(async () => {
 
 const use = (runId: string) => [...inspectMemoryUse(host().authority, { runId }).versionIds].sort();
 
-/** One category review, prepared and authorized; `drive` runs it to its end. */
-function review(bookId = book.bookId) {
+/** One category review, prepared and, unless told otherwise, authorized; `drive` runs it to its end. */
+function review(bookId = book.bookId, authorized = true) {
   const owner = new BaselineAnalysisExecutionOwner({ requestGovernor: governor, ledger: store.baselineAnalysisLedger, launchPolicy: policy(), fixture: null, secretResolver,
     production: runtime, productionPolicyFor: (binding) => resolveSourceCheckoutLaunchPolicySync(roots.codeRoot, 'ordinary-production', binding),
     influenceGuard: (id) => store.learningInfluenceGuard(id) });
@@ -125,8 +125,9 @@ function review(bookId = book.bookId) {
   while (!work.done) work = store.advanceReviewRunPreparationWork(work.workId!);
   const { reviewRunId, categories } = work.projection!.run!;
   const { taskIntentId, planEnvelopeDigest } = categories.find(({ categoryId }) => categoryId === 'typos-and-usage')!;
-  store.authorizeReviewRun(bookId, reviewRunId, [{ categoryId: 'typos-and-usage', planEnvelopeDigest: planEnvelopeDigest! }]);
-  return { reviewRunId, taskIntentId: taskIntentId!, drive: () => new ReviewRunDriver(store.reviewRunDriveSteps, owner).drive(reviewRunId) };
+  const authorize = () => store.authorizeReviewRun(bookId, reviewRunId, [{ categoryId: 'typos-and-usage', planEnvelopeDigest: planEnvelopeDigest! }]);
+  if (authorized) authorize();
+  return { reviewRunId, authorize, taskIntentId: taskIntentId!, drive: () => new ReviewRunDriver(store.reviewRunDriveSteps, owner).drive(reviewRunId) };
 }
 const units = () => bodies.filter((body) => parseReviewCategoryUnitMessageHeader((JSON.parse(body) as { messages: Array<{ content: string }> }).messages[1]!.content) !== null);
 
@@ -339,6 +340,52 @@ it('runs the standard review on an automatic rule alone, and stops an authorized
   await second.drive();
   expect(bodies).toHaveLength(total);
   expect(use(second.reviewRunId)).toEqual([]);
+}, 60_000);
+
+/** Turns learning off, or leaves this Book out of it, as the editor would. */
+const stopLearning = (kind: 'switch' | 'book') => store.changeEditorialLearning({ ...(kind === 'switch' ? { kind, enabled: false } : { kind, bookId: book.bookId, excluded: true }),
+  expectedEntries: store.backgroundLearning.inspect().controlEntries });
+/** Both stop a Run in words of their own; a Run already stopped refuses to go on. */
+const driven = async (run: ReturnType<typeof review>) => {
+  const refused = await (async () => run.drive())().then(() => null, (error: { code?: string }) => error.code);
+  return { refused, state: store.inspectReviewWorkspace(book.bookId, run.reviewRunId).run!.categories.find(({ categoryId }) => categoryId === 'typos-and-usage')!.state };
+};
+
+// The frozen plan is checked against its own contract (#1928), so what holds now has to be read where it is used.
+it.each(['switch', 'book'] as const)('holds a frozen repeat review to today\'s learning settings when it starts, goes on and writes (%s)', async (kind) => {
+  remember(['统一连接词']);
+  const first = review();
+  await first.drive();
+  const [approved, prepared] = [review(), review(book.bookId, false)];
+  for (const { taskIntentId } of [approved, prepared]) expect(host().authority.prepare("SELECT 1 FROM analysis_plan_records WHERE task_intent_id = ? AND component = 'reuse-plan'").get(taskIntentId)).toBeDefined();
+  stopLearning(kind);
+  const total = bodies.length;
+  const { blockId, markId } = store.inspectReviewWorkspace(book.bookId, first.reviewRunId).run!.findings[0]!;
+  const digest = () => store.getManuscriptWindow(book.manuscriptId, book.branchId, null).workingDigest, untouched = digest();
+  expect(() => store.applyChangeSuggestion({ manuscriptId: book.manuscriptId, branchId: book.branchId, windowStartBlockId: blockId, markId: markId!, clientEffectId: randomUUID(),
+    interaction: 'accept-and-apply', editedText: null, reason: null })).toThrowError(expect.objectContaining({ code: 'REVIEW_CONSTRAINT_CHANGED' }));
+  expect(digest()).toBe(untouched);
+  expect(await driven(approved)).toEqual({ refused: null, state: 'interrupted' });
+  expect(await driven(approved)).toEqual({ refused: 'REVIEW_RUN_STOPPED', state: 'interrupted' });
+  expect(prepared.authorize).toThrowError(expect.objectContaining({ code: 'REVIEW_PLAN_CHANGED' }));
+  expect(bodies).toHaveLength(total);
+  await review().drive();
+  expect(bodies.length).toBeGreaterThan(total);
+  expect(bodies.slice(total).some((body) => body.includes('统一连接词'))).toBe(false);
+}, 60_000);
+
+it.each(['switch', 'book'] as const)('stops a running review between requests once learning no longer covers it, and does not go on (%s)', async (kind) => {
+  remember(['统一连接词']);
+  const run = review();
+  let asked = 0;
+  // Three requests run at a time; the fifth is the first that can see the change after others were answered.
+  beforeSend = () => { asked += 1; if (asked === 5) stopLearning(kind); };
+  expect(await driven(run)).toEqual({ refused: null, state: 'interrupted' });
+  const sent = bodies.length;
+  expect(sent).toBeGreaterThan(0);
+  expect(sent).toBeLessThan(asked);
+  expect(await driven(run)).toEqual({ refused: 'REVIEW_RUN_STOPPED', state: 'interrupted' });
+  expect(bodies).toHaveLength(sent);
 }, 60_000);
 
 async function askOnSelection(): Promise<string> {
