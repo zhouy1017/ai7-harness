@@ -701,6 +701,8 @@ export interface ReviewFindingProjection {
    * `quotation` answers for those, and either one alone leaves no Apply.
    */
   constraintReason?: string;
+  /** The rules behind that reason, when one is (Issue #1935). */
+  ruleNote?: import('./rule-note.js').RuleNote;
   ignoreReason: string | null;
   /**
    * `此结果使用的材料后来被排除` when the finding's category read Series material later excluded (Issue #64, S29b; SER-026):
@@ -768,6 +770,8 @@ export interface HouseReviewPreferenceVersion {
   sourceCount: number;
   lines: ReadonlyArray<{
     text: string; categoryId: string; bookId: string | null;
+    /** A rule written for one confirmed person (Issue #1935); never a House line, though its `bookId` is `null`. */
+    person?: import('./global-agent.js').RulePerson;
     lineId?: string;
     owner?: { kind: 'legacy-preference'; itemId: string } | { kind: 'editorial-memory'; itemId: string; versionId: string };
     sources: ReadonlyArray<HouseReviewPreferenceSource>;

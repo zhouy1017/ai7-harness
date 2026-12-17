@@ -60,6 +60,7 @@ import {
 } from './proposal-conflicts.js';
 import { DecisionFeedbackLedger } from './decision-feedback.js';
 import { aiLocksOfWindow } from './ai-edit-locks.js';
+import { markWording } from './review/mark-wording.js';
 import { requireBounded } from './manuscript/bounded-kernel.js';
 import { schemaHas } from './statement-cache.js';
 import { marksHeldByRevision } from './review/finding-dialogue.js';
@@ -1235,7 +1236,7 @@ export class EditorialMarkStore {
     const converted = row.converted_from_mark_id === null ? undefined : this.#db.prepare(
       'SELECT mark_id, kind, source_kind FROM editorial_marks WHERE mark_id = ?',
     ).get(text(row.converted_from_mark_id)) as SqlRow | undefined;
-    const evidence = readMarkEvidence(text(row.basis_json));
+    const evidence = readMarkEvidence(text(row.basis_json)), wording = markWording(this.#db, markId);
     const editorName = row.source_kind === 'editor' ? this.#db.prepare(
       'SELECT editors_text FROM book_people_versions WHERE book_id = ? ORDER BY version DESC LIMIT 1',
     ).get(text(row.book_id))?.editors_text : null;
@@ -1267,9 +1268,9 @@ export class EditorialMarkStore {
         taskId: nullableText(row.source_task_id),
         ...(row.source_kind === 'editor' ? { editorName: typeof editorName === 'string' ? editorName.trim().replace(/\n/g, '、') || null : null } : modelLabels),
       },
-      body: text(row.body),
+      body: wording(text(row.body)),
       replies,
-      basis: evidence.basis,
+      basis: evidence.basis.map((entry) => ({ ...entry, label: wording(entry.label) })),
       suggestion: kind === 'change-suggestion' ? this.#suggestion(markId) : null,
       convertedFrom: converted === undefined ? null : {
         markId: text(converted.mark_id),
@@ -1562,7 +1563,7 @@ export class EditorialMarkStore {
       changeType: inline ? (inline.before_text === '' ? 'insert' : inline.after_text === '' ? 'delete' : 'replace') : text(item.change_type) as ProposalChangeType,
       currentText: inline ? String(inline.before_text) : text(item.current_text),
       proposedText: inline ? String(inline.after_text) : text(item.proposed_text),
-      rationale: text(item.rationale),
+      rationale: markWording(this.#db, markId)(text(item.rationale)),
       atomicGroupId: nullableText(item.atomic_group_id),
       decision,
       application: applicationOfItem(this.#db, text(item.item_id)),

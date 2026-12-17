@@ -165,8 +165,8 @@ describe('the protection words (ED-055, DUR-003, DUR-004, DUR-005, DUR-009)', ()
 });
 
 describe('the Edit Journal write-failure injection launch rule (T0-1)', () => {
-  it('pins protocol 211 for the confirmed person behind a signature (Wave 3)', () => {
-    expect(SERVICE_PROTOCOL_VERSION).toBe(211);
+  it('pins protocol 213 for the six layers of rules (Wave 3)', () => {
+    expect(SERVICE_PROTOCOL_VERSION).toBe(213);
   });
 
   it('arms only J-02\'s `armed` launch in the development-ci scope and refuses every other present control', () => {

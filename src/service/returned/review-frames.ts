@@ -67,6 +67,7 @@ const FRAMES: { readonly [Name in ReturnedReviewOperation]: Rule } = {
 
   readAgreement: exchange,
   listLockedAgreements: shape(scope),
+  listAgreedPlaces: shape({ bookId: uuid, branchId: uuid }),
   recordAgreement: kinds('action', { propose: shape({ ...entry, ...terms, action: oneOf('propose') }), object: answered, agree: answered, retain: answered, escalate: answered,
     reopen: shape({ ...entry, action: oneOf('reopen'), reason: text(MAX_WORDING) }) }),
   acknowledgeAgreement: shape({ ref: exchange, expectedRevision: count(0), changeId: digest }),

@@ -540,7 +540,7 @@ export function mountGlobalAgent(options: {
     // Ordinary mode lists only what a question can carry; the not-yet-active items and the governance records stay in 质量与学习.
     const candidates = projection.sourceCandidates ?? [];
     const ids = technicalLayerVisible
-      ? new Set([...projection.items.map((item) => item.itemId), ...candidates.map((item) => item.itemId)])
+      ? new Set([...projection.items.filter((item) => item.person === undefined).map((item) => item.itemId), ...candidates.map((item) => item.itemId)])
       : new Set(candidates.map((item) => item.itemId));
     if (ids.size === 0) list.append(el('p', technicalWords('还没有审阅偏好。可以新建一条。', '还没有可加入提问的审阅偏好。')));
     for (const id of ids) {

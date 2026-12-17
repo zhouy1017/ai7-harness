@@ -69,6 +69,7 @@ import {
 } from '../shared/protocol.js';
 import { reportExportLabel } from '../shared/report-wording.js';
 import { applyOnce } from './manuscript-apply.js';
+import { ruleNoteParts } from './rule-note.js';
 import { mountHouseWordList } from './house-word-list.js';
 import { houseSavedAt } from './house-word-list-labels.js';
 import { parseBookTerms, validBookTerms } from '../shared/protocol/deterministic.js';
@@ -243,7 +244,7 @@ export interface ReviewWorkspaceSurface {
 type ReviewApi = Partial<Pick<RendererApi, 'inspectBookSeries' | 'inspectHouseWordList' | 'saveHouseWordList' | 'skillLibrary' | 'inspectBookBrief' | 'updateBookBrief'>> & Pick<
   RendererApi,
   'getModelServiceSettings' | 'previewTaskLaunch' | 'launchReviewRun' | 'inspectReviewWorkspace' | 'prepareReviewRun' | 'continueReviewRun' | 'cancelReviewRun' | 'recordReviewFindingDisposition' | 'recordLearningReasonAsk' |
-  'getTaskPlanPage' | 'searchReferableMaterials' |
+  'getTaskPlanPage' | 'searchReferableMaterials' | 'readAgreement' | 'recordAgreement' |
   // 模型自带的联网搜索与读取网页：一次运行的记录，以及编辑按下的改用 (Issue #1771).
   'inspectNativeWebSwitch' | 'switchFailedNativeWeb' |
   'generateReviewReport' | 'generateReviewSynthesis' | 'applyChangeSuggestion' | 'applyChangeSuggestionBatch' | 'getManuscriptApplyOutcome' | 'inspectApplyReceipt' |
@@ -2125,7 +2126,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     if (finding.replacement !== null) main.append(el('p', 'review-finding-replacement', reviewReplacementLine(finding.replacement)));
     main.append(el('p', 'review-finding-note', houseAnnotationWords(finding.quotation === undefined ? finding.note : withoutAnchorMarkers(finding.note))));
     // The words and the rules are two questions: each says its own reason, and neither stands for the other.
-    if (finding.constraintReason !== undefined) main.append(el('p', 'review-finding-state', reviewConstraintLine(serviceWords(finding.constraintReason))));
+    if (finding.constraintReason !== undefined) main.append(el('p', 'review-finding-state', finding.ruleNote === undefined ? reviewConstraintLine(serviceWords(finding.constraintReason)) : finding.constraintReason));
+    if (finding.ruleNote !== undefined) main.append(...ruleNoteParts(finding.ruleNote, { api, errorMessage: options.errorMessage, reopened: () => refresh(true) }));
     const referencedRules = findingReferencedRules(finding);
     if (referencedRules !== null) main.append(referencedRules);
     if (finding.clauseRefs.length === 0) main.append(el('p', 'review-finding-basis', reviewBasisWords(category.basis)));

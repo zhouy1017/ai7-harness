@@ -72,6 +72,17 @@ export const REVIEW_PREFERENCE_REENABLE_SENTENCES: Readonly<Record<NonNullable<R
   'material-stopped': '依据的学习材料已停止今后使用，不能重新启用。',
 };
 
+/** A rule for a person is written or corrected by the editor, one at a time. No supervision, merge or learning names a person. */
+function validPersonScope(scope: Record<string, unknown>, operation: unknown, stored: boolean): boolean {
+  if (scope.role !== 'author' && scope.role !== 'editor') return false;
+  if (stored) return Object.keys(scope).sort().join(',') === 'attachedAt,kind,personId,role' && typeof scope.personId === 'string' && UUID_PATTERN.test(scope.personId) &&
+    typeof scope.attachedAt === 'string' && Number.isFinite(Date.parse(scope.attachedAt));
+  const signature = scope.signature as Record<string, unknown> | null | undefined;
+  return Object.keys(scope).sort().join(',') === 'kind,role,signature' && (signature === null ? operation === 'correct'
+    : typeof signature === 'object' && Object.keys(signature).sort().join(',') === 'bookId,name' && typeof signature.bookId === 'string' && UUID_PATTERN.test(signature.bookId) &&
+      typeof signature.name === 'string' && signature.name.length > 0);
+}
+
 /**
  * One check for a request, an AI 助手 proposal and a stored record. Only a stored record (`stored`) may hold 重新启用 / 删除 of one
  * line, which their own requests write (Issue #1655); a request or proposal naming them is refused.
@@ -92,7 +103,9 @@ export function validSupervisionInput(value: unknown, stored = false): boolean {
         typeof pin.revisionId !== 'string' || pin.revisionId.length === 0 || pin.revisionId.length > 180) ||
       new Set(input.targets.map((pin) => pin.itemId)).size !== input.targets.length) return false;
   const scope = input.scope;
-  if (scope === null || typeof scope !== 'object' || !(
+  if (scope !== null && typeof scope === 'object' && scope.kind === 'person' && !((input.operation === 'create' || input.operation === 'correct') && input.effect === 'guide' &&
+    validPersonScope(scope as unknown as Record<string, unknown>, input.operation, stored))) return false;
+  if (scope === null || typeof scope !== 'object' || !(scope.kind === 'person' ||
     scope.kind === 'house' && Object.keys(scope).length === 1 || scope.kind === 'book' && Object.keys(scope).sort().join(',') === 'bookId,kind' && UUID_PATTERN.test(scope.bookId) ||
     scope.kind === 'category' && Object.keys(scope).sort().join(',') === 'categoryId,kind' && /^[a-z][a-z0-9-]{0,47}$/u.test(scope.categoryId))) return false;
   if (scope.kind === 'category' && scope.categoryId !== input.categoryId) return false;
@@ -133,8 +146,8 @@ export class SupervisionDirectives {
   }
 
   /** `lifecycle` only for 重新启用 / 删除's own requests (Issue #1655), which alone may write those operations. */
-  record(scope: TrustedOperationalScope, input: StoredLearningSupervisionInput, items: ReadonlyArray<GlobalMemoryItem>, now = new Date(), lifecycle = false): LearningSupervisionDirective {
-    valid(lifecycle ? validSupervisionInput(input, true) && (input.operation === 'reactivate' || input.operation === 'retire') : validSupervisionInput(input));
+  record(scope: TrustedOperationalScope, input: StoredLearningSupervisionInput | RecordLearningSupervisionInput, items: ReadonlyArray<GlobalMemoryItem>, now = new Date(), lifecycle = false): LearningSupervisionDirective {
+    valid(validSupervisionInput(input, true) && lifecycle === (input.operation === 'reactivate' || input.operation === 'retire'));
     valid(Object.keys(input).sort().join(',') === ['operation', 'targets', 'scope', 'text', 'categoryId', 'effect',
       ...(input.actionId === undefined ? [] : ['actionId'])].sort().join(','));
     if (input.actionId !== undefined) {
@@ -154,6 +167,8 @@ export class SupervisionDirectives {
     if (input.operation === 'correct' || input.operation === 'merge' || input.operation === 'supervise' && input.effect === 'correct') {
       for (const pin of input.targets) {
         const target = items.find((item) => item.itemId === pin.itemId)!;
+        // A person's rule stays that person's or goes to another one. It never becomes a House rule, and no House rule becomes one.
+        valid((target.person !== undefined) === (input.operation === 'correct' && input.scope.kind === 'person'));
         valid(target.categoryId === input.categoryId && (target.bookId === null || input.scope.kind === 'book' && input.scope.bookId === target.bookId));
       }
     }
@@ -228,7 +243,8 @@ export function governedPreferences(base: ReadonlyArray<GlobalMemoryItem>, direc
       const bookId = directive.scope.kind === 'book' ? directive.scope.bookId : null;
       const itemId = directive.operation === 'correct' && affected.length === 1 ? affected[0]!.item.itemId : directive.directiveId;
       const item: GlobalMemoryItem = { itemId, revisionId: directive.directiveId, kind: 'preference', text: directive.text,
-        categoryId: directive.categoryId, bookId, state: 'active', lineage: directive.targets };
+        categoryId: directive.categoryId, bookId, state: 'active', lineage: directive.targets,
+        ...(directive.scope.kind === 'person' ? { person: { role: directive.scope.role, personId: directive.scope.personId, attachedAt: directive.scope.attachedAt } } : {}) };
       const entry = entries.get(itemId);
       if (entry === undefined) entries.set(itemId, { item, retired: false, merged: false, before: null, origin: 'editor', last: directive });
       else Object.assign(entry, { item, merged: false, before: null, last: directive });

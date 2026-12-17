@@ -1,13 +1,13 @@
-import type { StandardEntryStatus, StandardStrength, StandardTableCounts, StandardTableKind, StandardTableRow } from '../shared/protocol/standard-tables.js';
+import { STANDARD_STRENGTH_LABELS, shownStrength, type StandardEntryStatus, StandardStrength, StandardTableCounts, StandardTableKind, StandardTableRow } from '../shared/protocol/standard-tables.js';
 import { createButton, styleInput } from './components/controls.js';
 
 export const TABLE_PAGE_SIZE = 200;
 export const TABLE_KINDS: Record<StandardTableKind, string> = {
   'standard-characters': '规范字', 'character-forms': '字形对照', 'word-forms': '词形', 'common-words': '常用词',
 };
-export const TABLE_STRENGTHS: Record<StandardStrength, string> = {
-  national: '国家规范（应改）', dictionary: '辞书推荐（建议改）', house: '本社要求（按本社体例改）',
-};
+const { national, dictionary, house } = STANDARD_STRENGTH_LABELS;
+/** The strengths an entry can be given, as its table reads them. */
+const tableStrengths = (recommended: boolean): Record<StandardStrength, string> => ({ national: recommended ? STANDARD_STRENGTH_LABELS.recommended : national, dictionary, house });
 const STATUSES: Record<StandardEntryStatus, string> = { applied: '已识别', 'to-confirm': '待确认', unrecognized: '未识别' };
 export const countsLabel = (counts: StandardTableCounts): string => `已识别 ${counts.applied} · 待确认 ${counts.toConfirm} · 未识别 ${counts.unrecognized}`;
 export function tableNode<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K] {
@@ -38,13 +38,13 @@ export function tableSelect<T extends string>(parent: HTMLElement, name: string,
   wrapper.append(select); parent.append(wrapper); return select;
 }
 export interface TableMetadata { name: string; kind: StandardTableKind; versionLabel: string; sourceDescription: string }
-export function metadataFields(parent: HTMLElement, metadata: TableMetadata, strength: StandardStrength, changeStrength: (value: StandardStrength) => void, existing = false): void {
+export function metadataFields(parent: HTMLElement, metadata: TableMetadata, strength: StandardStrength, changeStrength: (value: StandardStrength) => void, existing = false, recommended = false): void {
   const fields = tableNode('div', undefined, 'standard-table-fields');
   tableField(fields, 'name', '名称', metadata.name, value => { metadata.name = value; }, 180).required = true;
   tableSelect(fields, 'kind', '种类', metadata.kind, TABLE_KINDS, value => { metadata.kind = value; }).disabled = existing;
   tableField(fields, 'versionLabel', '版本', metadata.versionLabel, value => { metadata.versionLabel = value; }, 180);
   tableField(fields, 'sourceDescription', '来源说明', metadata.sourceDescription, value => { metadata.sourceDescription = value; });
-  tableSelect(fields, 'strength', '整表强度', strength, TABLE_STRENGTHS, changeStrength);
+  tableSelect(fields, 'strength', '整表强度', strength, tableStrengths(recommended), changeStrength);
   parent.append(fields);
 }
 
@@ -74,22 +74,22 @@ export class TableDraft {
   }
 }
 
-export function rowSummary(row: StandardTableRow): string {
+export function rowSummary(row: StandardTableRow, recommended = false): string {
   return [row.recommended || '未识别条目', row.discouraged.length ? `不推荐：${row.discouraged.join('、')}` : '',
-    row.rank === null ? '' : `第 ${row.rank} 位`, TABLE_STRENGTHS[row.strength], STATUSES[row.status],
+    row.rank === null ? '' : `第 ${row.rank} 位`, STANDARD_STRENGTH_LABELS[shownStrength(row.strength, recommended)], STATUSES[row.status],
     row.source ? `出处：${row.source}` : '', row.condition ? `条件：${row.condition}` : '', row.reviewNote ?? ''].filter(Boolean).join(' · ');
 }
 
-export function renderTableRows(root: HTMLElement, entries: (StandardTableRow & { position: number })[], draft: TableDraft | null): void {
+export function renderTableRows(root: HTMLElement, entries: (StandardTableRow & { position: number })[], draft: TableDraft | null, recommended = false): void {
   root.replaceChildren();
   const renderRow = (position: number, original: StandardTableRow): HTMLElement => {
     const row = draft?.row(position, original) ?? original;
     const item = tableNode('article', undefined, 'standard-table-entry'); item.dataset['standardTableRow'] = String(position);
-    const summary = tableNode('p', rowSummary(row)); item.append(summary);
+    const summary = tableNode('p', rowSummary(row, recommended)); item.append(summary);
     if (row.sourceText) item.append(tableNode('p', `原文：${row.sourceText}`, 'field-note'));
     if (!draft) return item;
     const update = (patch: Partial<StandardTableRow>): void => {
-      Object.assign(row, patch); draft.edits.set(position, row); summary.textContent = rowSummary(row);
+      Object.assign(row, patch); draft.edits.set(position, row); summary.textContent = rowSummary(row, recommended);
     };
     const editor = tableNode('details'); editor.open = position < 0;
     editor.append(tableNode('summary', '编辑此行'));
@@ -98,7 +98,7 @@ export function renderTableRows(root: HTMLElement, entries: (StandardTableRow & 
     tableField(fields, 'discouraged', '不推荐写法（用顿号分隔）', row.discouraged.join('、'), value => update({ discouraged: value.split(/[、\n]/u).map(v => v.trim()).filter(Boolean) }));
     tableField(fields, 'condition', '适用条件', row.condition ?? '', value => update({ condition: value || null }));
     tableField(fields, 'source', '出处', row.source ?? '', value => update({ source: value || null }));
-    tableSelect(fields, 'strength', '强度', row.strength, TABLE_STRENGTHS, value => update({ strength: value }));
+    tableSelect(fields, 'strength', '强度', row.strength, tableStrengths(recommended), value => update({ strength: value }));
     const status = tableSelect(fields, 'status', '识别状态', row.status, STATUSES, value => update({ status: value }));
     editor.append(fields); item.append(editor);
     const actions = tableActions(tableButton('删除此行', 'remove-row', () => { draft.remove(position); item.remove(); }));

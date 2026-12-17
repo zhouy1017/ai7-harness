@@ -112,6 +112,8 @@ export interface PersonProfileProjection {
   readonly merges: ReadonlyArray<PersonMerge>;
   /** Newest first. */
   readonly acts: ReadonlyArray<PersonAct>;
+  /** What the editor wrote for this person (Issue #1935). `active`: in use, and it holds in this Book now. */
+  readonly rules?: ReadonlyArray<{ readonly text: string; readonly categoryId: string; readonly active: boolean }>;
 }
 
 export type SplitChoice = 'stay' | 'apart' | 'undecided';

@@ -30,17 +30,22 @@ export function editorialMemoryOf(lines: readonly PreferenceLineCandidate[], ver
     ...(versioned ? { versionedReview: true } : {}) };
 }
 
-type PromptLine = Pick<PreferenceLineCandidate, 'text' | 'bookId' | 'categoryId' | 'origin' | 'ordinal' | 'lineIndex'>;
+type PromptLine = Pick<PreferenceLineCandidate, 'text' | 'bookId' | 'person' | 'categoryId' | 'origin' | 'ordinal' | 'lineIndex'>;
+const placeLabel = (line: PromptLine) => line.person === 'author' ? '本书作者' : line.person === 'editor' ? '本书责编' : line.bookId === null ? '本社' : '本书';
+/** Said only when such a rule is carried, so every request without one keeps its bytes. */
+const personOrder = (lines: readonly PromptLine[]) => lines.some((line) => line.person !== undefined)
+  ? ['「本书作者」的规则在本书编辑规则之后、「本书责编」的规则之前；两者都先于本社规则。'] : [];
 const originLabel = (line: PromptLine) => line.origin === 'automatic' ? '自动归纳' : line.origin === 'derived' ? '反馈摘要' : '编辑规则';
 
 /** Ordinary dialogue, polish and reviews without a binding exception keep their original prompt contracts. */
 function ordinaryBlock(lines: readonly PromptLine[]): string {
-  return (lines.some((line) => line.origin !== undefined) ? [`『本社审阅与编辑偏好』`,
+  return (lines.some((line) => line.origin !== undefined || line.person !== undefined) ? [`『本社审阅与编辑偏好』`,
     '以下条目供编辑判断与行文参考，每条标明来源与范围：',
     '1. 优先顺序：强制规则与权限、当前任务的明确要求始终优先；其次是「编辑规则」；再次是「自动归纳」，其中本书先于本社。条目相互冲突或与通用默认规范冲突时，遵循优先者；「自动归纳」不得覆盖「编辑规则」。',
     '2. 来源：「编辑规则」由编辑明确制定；「自动归纳」由后台学习从编辑的实际工作中归纳，不得说成编辑已确认或批准。',
     '3. 适用边界：不满足「适用条件」或属于「例外」时不适用该条。各条目仅指导编辑判断与行文风格，不构成外部事实证据，也不改变本任务要求的输出格式（如 JSON 结构或字段约束）或权限。',
-    ...lines.map((line) => `- [${originLabel(line)}·${line.bookId === null ? '本社' : '本书'}·${line.categoryId}] ${line.text}`),
+    ...personOrder(lines),
+    ...lines.map((line) => `- [${originLabel(line)}·${placeLabel(line)}·${line.categoryId}] ${line.text}`),
     '『本社审阅与编辑偏好结束』'] : [`『本社审阅与编辑偏好（版本 ${[...new Set(lines.map((line) => `v${line.ordinal}`))].join('、')}）』`,
     '以下条目是编辑确认生效的本社与本书编辑准则：',
     '1. 裁量优先级：在判断某处是否属于问题、决定修改尺度、润色改写或撰写报告/文稿时，若通用默认规范与以下本社偏好存在边界冲突，必须优先遵循以下本社偏好，避免提出与本社偏好相悖的冗余建议或改法。',
@@ -54,7 +59,8 @@ export function editorialPreferenceBlock(lines: readonly PromptLine[], versioned
     '以下条目供编辑判断与行文参考，每条标明来源与范围：',
     '强制规则与权限、当前任务的明确要求始终优先。尊重编辑的本处决定。本书编辑规则优先于本社规则，自动归纳和反馈摘要不得覆盖编辑规则或当作编辑指令。',
     '只在适用条件满足且不属于例外时参考。同级冲突留给编辑判断。偏好不构成事实证据，不改变本任务要求的输出格式（如 JSON 结构或字段约束）或权限。',
-    ...lines.map((line) => `- [${originLabel(line)}·${line.bookId === null ? '本社' : '本书'}·${line.categoryId}] ${line.text}（v${line.ordinal} 第${line.lineIndex + 1}条）`),
+    ...personOrder(lines),
+    ...lines.map((line) => `- [${originLabel(line)}·${placeLabel(line)}·${line.categoryId}] ${line.text}（v${line.ordinal} 第${line.lineIndex + 1}条）`),
     '『本社审阅与编辑偏好结束』'].join('\n');
 }
 

@@ -4,7 +4,8 @@ import type { LightEditRange, LightEditRow, LightEditScope } from '../shared/pro
 import type { ReferencedRuleVersion } from '../shared/protocol/learning.js';
 import { aiLockedBlocks } from './ai-edit-locks.js';
 import type { MechanicalContext } from './editorial-content/service.js';
-import { reviewConstraintReason } from './learning/review-constraints.js';
+import type { RuleNote } from '../shared/protocol/rule-note.js';
+import { reviewRulingCheck, type ReviewRuling } from './learning/review-constraints.js';
 import { asNumber, asString, canonicalJson, graphemes, requireBounded, sha256 } from './manuscript/bounded-kernel.js';
 import { workingBlock } from './manuscript/working-positions.js';
 import type { ReplacementRevisionStores } from './replacement-revisions.js';
@@ -43,7 +44,7 @@ export interface LightEditReaders {
   applyAuthority(db: DatabaseSync, scope: LightEditScope, finding: LightEditFinding): string | null;
   readReviewExceptions(db: DatabaseSync, target: LightEditRange & {
     bookId: string; branchId: string; manuscriptRevisionId: string; replacement: string; categoryId: 'punctuation';
-  }): { reason: string | null; digest: string; rules: readonly ReferencedRuleVersion[] };
+  }): { reason: string | null; digest: string; rules: readonly ReferencedRuleVersion[]; note?: RuleNote | null };
 }
 
 /** Mark both sides of an overlap, including ranges nested inside an earlier, longer finding. */
@@ -160,9 +161,9 @@ export function reviewLightEdits({ db, manuscript }: ReplacementRevisionStores, 
     const exceptions = readers.readReviewExceptions(db, { ...range, bookId: ledger.bookId, branchId, manuscriptRevisionId: revisionId,
       replacement: proposed, categoryId: 'punctuation' });
     requireBounded(exceptions?.digest?.trim() && Array.isArray(exceptions.rules), 'LIGHT_EDIT_CONTEXT', '本书例外无法核实，请重新预览。');
-    const reason = exceptions.reason ?? reviewConstraintReason(db, reviewRunId, finding.categoryId, { ...range, replacement: proposed,
-      referencedRuleVersions: exceptions.rules });
-    if (reason !== null) return row(reason || '本书例外或本处决定待核。');
+    const ruling: ReviewRuling | null = exceptions.reason !== null ? { reason: exceptions.reason, note: exceptions.note ?? null }
+      : reviewRulingCheck(db, reviewRunId, finding.categoryId)({ ...range, replacement: proposed, referencedRuleVersions: exceptions.rules });
+    if (ruling !== null) return { ...row(ruling.reason || '本书例外或本处决定待核。'), ...(ruling.note === null ? {} : { ruleNote: ruling.note }) };
     grants.push({ id, grant });
     preferences.push({ id, digest: exceptions.digest, rules: exceptions.rules });
     eligible.set(id, match.itemId);

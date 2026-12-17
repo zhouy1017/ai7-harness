@@ -126,7 +126,7 @@ describe('provider-free local ReviewRun', () => {
       const advisory = findings().find(f => f.quote === '苹裹');
       expect(advisory).toMatchObject({ output: 'annotation', replacement: null, note: expect.stringContaining('可能是不常用的写法，请核对') });
       expect(advisory?.note).toContain('辞书推荐（建议改）');
-      expect(findings().find(f => f.quote === '按纳')).toMatchObject({ output: 'change-suggestion', replacement: '按捺', note: expect.stringContaining('国家规范（应改）') });
+      expect(findings().find(f => f.quote === '按纳')).toMatchObject({ output: 'change-suggestion', replacement: '按捺', note: expect.stringContaining('国家推荐规范（建议改）') });
       const disabled = prepare(book,policy,options,scope);
       authorize(book,disabled);
       const second = new ReviewRunDriver(store.reviewRunDriveSteps,noModel());

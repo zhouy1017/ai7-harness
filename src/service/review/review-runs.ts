@@ -25,7 +25,7 @@ import { compositeReviewRun, type CompositeReviewRun } from '../procedures/compo
 import { procedureContent } from '../procedures/execution.js';
 import { compositeMembers, readProcedurePlanView, resolveProcedureForKind } from '../procedures/composite.js';
 import type { ProcedureDefinitionPin } from '../../shared/protocol/procedures.js';
-import { enabledStandardTables, loadLibraryCheck, missingStandardTableIds, selectedStandardTables, STRENGTH, type LibraryPin } from './deterministic/library-check.js';
+import { enabledStandardTables, findingStrengths, loadLibraryCheck, missingStandardTableIds, selectedStandardTables, type LibraryPin } from './deterministic/library-check.js';
 import { preinstalledTableId, preinstalledVersionId, preinstalledDigest } from '../standard-tables.js';
 import { LocalCheckError, freezeLocalPlan, freezeLocalPlanV5, isLocalTablePlan, numeralBasis, validLocalOptions, validateAnyLocalPlan, type AnyLocalCheckPlan, type LocalCheckBlock } from './deterministic/plan.js';
 import { exactLocalCandidateIds, checkLocalPlan, anyLocalCandidateNote, mechanicalReplacement, validateLocalResultV3, versionedLocalCounts, type AnyLocalCheckResult } from './deterministic/checker.js';
@@ -149,7 +149,10 @@ import {
 } from './category-configuration.js';
 import { reviewBaselineSource, reviewLeadBody, reviewLeadsOf } from './review-leads.js';
 import { resolveSeriesConsistency, seriesConsistencyEntry, seriesKnowledgePinsCurrent, freezeSeriesScope, seriesKnowledgeAllowed, frozenSeriesScopes, seriesScopeMaterials, seriesScopeChanged, SERIES_POLICY_CLOSED, type SeriesKnowledgeReadings } from './series-consistency.js';
-import { reviewConstraintCheck } from '../learning/review-constraints.js';
+import { reviewRulingCheck, type ReviewRuling } from '../learning/review-constraints.js';
+import { STANDARD_STRENGTH_LABELS, type ShownStandardStrength } from '../../shared/protocol/standard-tables.js';
+import { RULE_ARBITRATION } from '../rules/arbitrate.js';
+import type { RuleNote } from '../../shared/protocol/rule-note.js';
 import { ReviewQuotations, judgeQuotation, type JudgedQuotation, type QuotationSource } from './review-quotation.js';
 import { MAX_REPORT_FINDING_BYTES, REVIEW_REPORT_SCHEMAS, boundedQuotation, buildReviewReport, reportChapterOf, reportContentDigest, reportQuote, reportSynthesisOf, reviewFindingCounts } from './review-report.js';
 export { reviewRunConclusions, reviewRunEvidence } from './report-evidence.js';
@@ -751,6 +754,8 @@ interface SynthesisAttempt {
 
 /** The canonical record of `review_runs`. */
 interface RunSnapshot {
+  /** The order its rules are settled in (ADR 0115 §4). Absent on a Run from before the six layers, which keeps the earlier order. */
+  readonly ruleArbitration?: typeof RULE_ARBITRATION;
   readonly localPlan?: AnyLocalCheckPlan;
   /** The composite version the Run executes (Issue #1173): its members are the Run's categories, 确定性检查 first. */
   readonly composite?: CompositeReviewRun;
@@ -865,7 +870,11 @@ interface MaterializedFinding {
   readonly referencedRuleVersions?: ReadonlyArray<ReferencedRuleVersion>;
   /** Set by the write alone: the proposal was held, so only the annotation and this reason are recorded (Issue #1863). */
   readonly constraintReason?: string;
+  readonly ruleNote?: RuleNote;
 }
+
+const rulingFields = (ruling: ReviewRuling | null): { constraintReason?: string; ruleNote?: RuleNote } =>
+  ruling === null ? {} : { constraintReason: ruling.reason, ...(ruling.note === null ? {} : { ruleNote: ruling.note }) };
 
 /** One finding row read back with the mark it names and everything its status is derived from. */
 /** What a finding reads of one version of its 修改建议 (Issue #57). */
@@ -883,7 +892,7 @@ interface SuggestionVersionView {
 }
 
 interface FindingView {
-  readonly standardStrengths?: (keyof typeof STRENGTH)[];
+  readonly standardStrengths?: ShownStandardStrength[];
   readonly findingId: string;
   readonly categoryId: string;
   readonly ordinal: number;
@@ -910,7 +919,7 @@ interface FindingView {
   readonly anchorState: ReviewFindingProjection['anchorState'];
   readonly originalApplyBlockedByRevision?: true;
   /** The recorded hold, or for a proposal that could still be applied the one that stands now; asked once per projection, never kept. */
-  readonly constraint: () => string | null;
+  readonly constraint: () => ReviewRuling | null;
   readonly blockPosition: number | null;
   readonly ignoreReason: string | null;
   readonly status: ReviewFindingStatus;
@@ -1364,7 +1373,7 @@ export class ReviewRunStore {
           output: replacement === null ? 'annotation' : 'change-suggestion', severity: 'note', blockId: candidate.blockId, fromGrapheme: candidate.from, toGrapheme: candidate.to,
           pinnedText: candidate.quote, quote: candidate.quote, quotation: { level: 'verbatim' }, note, replacement, clauseId: null,
           ...('entries' in candidate && candidate.entries ? { standardTableIds: [...new Set(candidate.entries.map(entry => entry.tableId))],
-            standardStrengths: [...new Set(candidate.entries.map(entry => entry.strength))] } : {}),
+            standardStrengths: findingStrengths(snapshot.localPlan!.schema === 'ai7.review.local-plan/5' ? snapshot.localPlan!.standardTables : [], { ...candidate, entries: candidate.entries }) } : {}),
           stateLine: `${candidate.ruleId}/v${candidate.version} · ${replacement === null ? '请编辑复核' : '机械修正'}`, body: note,
           basis: [{ label: note, blockId: null, fromGrapheme: null, toGrapheme: null, quote: null }] };
       });
@@ -1837,6 +1846,7 @@ export class ReviewRunStore {
         ...(work.composite === undefined ? {} : { composite: work.composite }),
         ...(work.materialReferences === undefined ? {} : { materialReferences: work.materialReferences }),
         ...(work.housePreferences === undefined ? {} : { housePreferences: work.housePreferences }),
+        ruleArbitration: RULE_ARBITRATION,
         schema: RUN_SCHEMA,
         reviewRunId,
         bookId: work.bookId,
@@ -3828,11 +3838,12 @@ export class ReviewRunStore {
       });
       // The Book's rules and the editor's decisions are read once for this one write (Issue #1863), before any mark is made or
       // named again: a held proposal is recorded as its annotation and the reason, and nothing it could be applied from.
-      const constraint = reviewConstraintCheck(this.#db, reviewRunId, category.categoryId);
+      const constraint = reviewRulingCheck(this.#db, reviewRunId, category.categoryId);
       const findings = proposed.map((finding): MaterializedFinding => {
-        const constraintReason = constraint({ blockId: finding.blockId, fromGrapheme: finding.fromGrapheme, toGrapheme: finding.toGrapheme,
-          replacement: finding.replacement, referencedRuleVersions: finding.referencedRuleVersions ?? [] });
-        return constraintReason === null ? finding : { ...finding, output: 'annotation', replacement: null, constraintReason };
+        const ruling = constraint({ blockId: finding.blockId, fromGrapheme: finding.fromGrapheme, toGrapheme: finding.toGrapheme,
+          replacement: finding.replacement, referencedRuleVersions: finding.referencedRuleVersions ?? [],
+          standardTableIds: finding.standardTableIds ?? [], standardStrengths: finding.standardStrengths ?? [] });
+        return ruling === null ? finding : { ...finding, output: 'annotation', replacement: null, constraintReason: ruling.reason, ...(ruling.note === null ? {} : { ruleNote: ruling.note }) };
       });
       // A proposal names again only a mark made as a proposal, so one held earlier comes back whole. A held one names again
       // only a mark that can no longer be applied: what the editor ignored stays ignored and is not made twice.
@@ -3895,6 +3906,7 @@ export class ReviewRunStore {
             ...(finding.standardTableIds ? { standardTableIds: finding.standardTableIds, standardStrengths: finding.standardStrengths } : {}),
             ...((finding.referencedRuleVersions?.length ?? 0) === 0 ? {} : { referencedRuleVersions: finding.referencedRuleVersions }),
             ...(finding.constraintReason === undefined ? {} : { constraintReason: finding.constraintReason }),
+            ...(finding.ruleNote === undefined ? {} : { ruleNote: finding.ruleNote }),
             markId,
             carried: carried[index] !== null,
             anchor,
@@ -5452,9 +5464,9 @@ export class ReviewRunStore {
       const reviewRunId = snapshot.reviewRunId;
       const category = snapshot.categories.find((entry) => entry.categoryId === finding.categoryId);
       const standing = finding.markId !== null && finding.markStatus === 'open';
-      const constraintReason = finding.constraint();
+      const ruling = finding.constraint();
       const suggested = standing && finding.output === 'change-suggestion' && finding.anchorState === 'exact' && finding.replacement !== null && !finding.originalApplyBlockedByRevision &&
-        constraintReason === null ? finding.quoted() : null;
+        ruling === null ? finding.quoted() : null;
       const currentBlock = standing && finding.output === 'change-suggestion' ? markBlock.get(finding.markId!) : undefined;
       const canIgnore = finding.markId === finding.originMarkId && (finding.output === 'annotation' || finding.markId === null);
       items.push({
@@ -5471,7 +5483,7 @@ export class ReviewRunStore {
             batchAllowed: !reviewFindingHasGuessedAnchor(finding.note) && suggested.quotation.level === 'verbatim' && category?.entry.batchApply === true,
             quote: suggested.words, replacement: finding.replacement! },
         } : {}),
-        ...(constraintReason === null ? {} : { constraintReason }),
+        ...rulingFields(ruling),
         target: { kind: 'review', reviewRunId, findingId: finding.findingId, blockId: finding.blockId },
       });
     }
@@ -5516,7 +5528,7 @@ export class ReviewRunStore {
       ? localPlan.standardTables
       : Object.values(legacyTables).map(key => ({ tableId: preinstalledTableId(key), versionId: preinstalledVersionId(key), digest: preinstalledDigest(key) }));
     // One reading of each category's rules for this projection alone; the next one asks again.
-    const checks = new Map<string, ReturnType<typeof reviewConstraintCheck>>();
+    const checks = new Map<string, ReturnType<typeof reviewRulingCheck>>();
     const proposal = this.#db.prepare(`SELECT coalesce((SELECT CASE d.disposition WHEN 'accepted-with-edit' THEN d.edited_text END FROM proposal_item_decisions d
       WHERE d.item_id = i.item_id ORDER BY d.ordinal DESC LIMIT 1), i.proposed_text) words FROM proposal_change_items i WHERE i.mark_id = ?`);
     const missingTables = pins.length ? missingStandardTableIds(this.#db, pins) : new Set<string>();
@@ -5542,17 +5554,19 @@ export class ReviewRunStore {
       const recorded = text(row.canonical_json);
       const referencedRuleVersions = recorded.includes('"referencedRuleVersions"')
         ? (recordOf(recorded, text(row.sha256)).referencedRuleVersions ?? []) as ReadonlyArray<ReferencedRuleVersion> : [];
-      const recordedHold = recorded.includes('"constraintReason"') ? recordOf(recorded, text(row.sha256)).constraintReason : undefined;
-      let constrained: string | null | undefined = typeof recordedHold === 'string' ? recordedHold : undefined;
+      const recordedHold = recorded.includes('"constraintReason"') ? recordOf(recorded, text(row.sha256)) : null;
+      let constrained: ReviewRuling | null | undefined = typeof recordedHold?.constraintReason === 'string'
+        ? { reason: recordedHold.constraintReason, note: (recordedHold.ruleNote as RuleNote | undefined) ?? null } : undefined;
       // What Apply will ask: the mark's own place now, and the words its newest version would write.
-      const constraint = (): string | null => {
+      const constraint = (): ReviewRuling | null => {
         if (constrained !== undefined) return constrained;
         if (status !== 'pending' || markId === null || markStatus !== 'open' || text(row.output) !== 'change-suggestion') return constrained = null;
         const categoryId = text(row.category_id);
         let check = checks.get(categoryId);
-        if (check === undefined) checks.set(categoryId, check = reviewConstraintCheck(this.#db, reviewRunId, categoryId));
+        if (check === undefined) checks.set(categoryId, check = reviewRulingCheck(this.#db, reviewRunId, categoryId));
         return constrained = check({ blockId, fromGrapheme, toGrapheme,
-          replacement: nullableText(proposal.get(markId)?.words) ?? nullableText(row.replacement), referencedRuleVersions });
+          replacement: nullableText(proposal.get(markId)?.words) ?? nullableText(row.replacement), referencedRuleVersions,
+          standardTableIds: tableIds, standardStrengths: (evidence?.standardStrengths ?? []) as string[] });
       };
       return {
         findingId: text(row.finding_id),
@@ -5567,7 +5581,7 @@ export class ReviewRunStore {
         toGrapheme,
         quoted: () => this.#quotations.judge(row),
         note: text(row.note) + (missing ? ' · 依据的字表已删除' : ''),
-        ...(evidence ? { standardStrengths: evidence.standardStrengths as (keyof typeof STRENGTH)[] } : {}),
+        ...(evidence ? { standardStrengths: evidence.standardStrengths as ShownStandardStrength[] } : {}),
         referencedRuleVersions,
         constraint,
         learningDecisionId: nullableText(row.learning_decision_id),
@@ -5750,7 +5764,7 @@ export class ReviewRunStore {
         markStatus: finding.markStatus,
         anchorState: finding.anchorState,
         ...(finding.originalApplyBlockedByRevision ? { originalApplyBlockedByRevision: true } : {}),
-        ...(finding.constraint() === null ? {} : { constraintReason: finding.constraint()! }),
+        ...rulingFields(finding.constraint()),
         ignoreReason: finding.ignoreReason,
         historicalMarker: view.historicallyAffected.get(finding.categoryId) ?? null,
       };
@@ -5796,8 +5810,8 @@ export class ReviewRunStore {
           const valid = result === undefined || result === null ? new Set<string>() : exactLocalCandidateIds(snapshot.localPlan!, result.candidates);
           const batch = standingBatchSuggestions(view.findings.filter(f => f.categoryId === LOCAL_CHECK_CATEGORY && f.output === 'change-suggestion' && f.status === 'pending' && f.constraint() === null), true)
             .slice(0, MAX_BATCH_APPLY_SUGGESTIONS);
-          const strengths = (Object.keys(STRENGTH) as (keyof typeof STRENGTH)[]).map(strength => ({
-            label: STRENGTH[strength], count: batch.filter(f => f.standardStrengths?.includes(strength)).length,
+          const strengths = (Object.keys(STANDARD_STRENGTH_LABELS) as ShownStandardStrength[]).map(strength => ({
+            label: STANDARD_STRENGTH_LABELS[strength], count: batch.filter(f => f.standardStrengths?.includes(strength)).length,
           })).filter(row => row.count);
           return { strengths, planDigest: snapshot.localPlan!.digest, options: snapshot.localPlan!.options, state: last?.state ?? 'prepared', paragraphs: snapshot.localPlan!.blocks.length,
             counts: versionedLocalCounts(snapshot.localPlan!, result), excluded: [...(result?.excluded ?? []), ...(result?.candidates.filter((candidate) => !valid.has(candidate.id)).slice(0, 256).map((candidate) => ({ candidateId: candidate.id, reason: 'exact-grapheme-anchor-invalid' })) ?? [])] };

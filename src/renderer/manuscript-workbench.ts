@@ -21,7 +21,7 @@ export function manuscriptWorkbench(api: RendererApi) {
         prepare: choice => api.prepareLightEdit({ ...target, ...choice }),
         confirm: confirmationId => editor.locked(() => api.confirmLightEdit({ ...target, confirmationId })),
         getManuscriptApplyOutcome: api.getManuscriptApplyOutcome,
-        inspectApplyReceipt: api.inspectApplyReceipt,
+        inspectApplyReceipt: api.inspectApplyReceipt, readAgreement: api.readAgreement, recordAgreement: api.recordAgreement,
         undoManuscript: input => editor.locked(() => api.undoManuscript(input)),
       });
     },

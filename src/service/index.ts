@@ -1413,6 +1413,7 @@ async function dispatch(
     case 'confirmReturnedReply':
     case 'readAgreement':
     case 'listLockedAgreements':
+    case 'listAgreedPlaces':
     case 'recordAgreement':
     case 'acknowledgeAgreement':
     case 'openReturnedOutline':

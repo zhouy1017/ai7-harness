@@ -1,4 +1,5 @@
 import type { DeliveryScope } from './delivery-drafts.js';
+import type { ContentRange } from './editorial-content.js';
 import type { ReturnedPremiseItem } from './returned-premises.js';
 import type { ClaimedReply, SentMember, SentThread } from './returned-threads.js';
 
@@ -22,6 +23,17 @@ export interface LockedAgreement extends AgreementRef, AgreementTerms {
   revision: number;
   state: 'consensus' | 'retained';
   members: readonly SentMember[];
+}
+
+/** One settled passage, where its words stand in the manuscript now (Issue #1935). It protects that place from everything but the editor's own typing. */
+export interface AgreedPlace extends AgreementTerms {
+  readonly ref: AgreementRef;
+  readonly state: 'consensus' | 'retained';
+  readonly revision: number;
+  readonly quote: string;
+  readonly ranges: readonly ContentRange[];
+  /** The words themselves are no longer there, so the paragraphs they stood in are held whole. */
+  readonly changed: boolean;
 }
 
 /** A separate exchange with the author, identified by the editor. Never inferred from a Word label. */
@@ -83,6 +95,7 @@ export interface AcknowledgeAgreementInput {
 export interface ReturnedAgreementApi {
   readAgreement(ref: AgreementRef): Promise<AgreementView>;
   listLockedAgreements(scope: DeliveryScope): Promise<LockedAgreement[]>;
+  listAgreedPlaces(input: { bookId: string; branchId: string }): Promise<AgreedPlace[]>;
   recordAgreement(input: RecordAgreementInput): Promise<AgreementView>;
   acknowledgeAgreement(input: AcknowledgeAgreementInput): Promise<AgreementView>;
 }

@@ -129,14 +129,22 @@ function joinMarks(db: DatabaseSync, branchId: string, intoBlockId: string, from
  * their command groups, so no group status is read; `UNION` ends a cycle such as a split joined back.
  */
 export function blockReachesThroughLineage(db: DatabaseSync, branchId: string, fromBlockId: string, toBlockId: string): boolean {
-  return fromBlockId === toBlockId || db.prepare(`WITH RECURSIVE reached(block_id) AS (
+  return fromBlockId === toBlockId || db.prepare(`${REACHED} SELECT 1 FROM reached WHERE block_id = ? LIMIT 1`).get(fromBlockId, branchId, toBlockId) !== undefined;
+}
+
+/** Every working block those words may stand in now, by the same lineage; none when the block and all it led to are gone. */
+export function workingBlocksReached(db: DatabaseSync, branchId: string, fromBlockId: string): Array<{ blockId: string; text: string }> {
+  return db.prepare(`${REACHED} SELECT w.block_id, w.text FROM reached r JOIN working_blocks w ON w.block_id = r.block_id AND w.branch_id = ?`)
+    .all(fromBlockId, branchId, branchId).map((row) => ({ blockId: String(row.block_id), text: String(row.text) }));
+}
+
+const REACHED = `WITH RECURSIVE reached(block_id) AS (
       SELECT ? UNION
       SELECT l.block_id FROM reached r JOIN manuscript_block_lineage l ON l.related_block_id = r.block_id AND l.relation = 'split-from'
       UNION
       SELECT l.related_block_id FROM reached r JOIN manuscript_block_lineage l ON l.block_id = r.block_id AND l.relation = 'merged-into'
         AND NOT EXISTS(SELECT 1 FROM working_blocks w WHERE w.branch_id = ? AND w.block_id = l.block_id)
-    ) SELECT 1 FROM reached WHERE block_id = ? LIMIT 1`).get(fromBlockId, branchId, toBlockId) !== undefined;
-}
+    )`;
 
 /** A reversal target: where its range stands now, and where the Apply it reverses found it. */
 export interface InverseTarget { readonly fromGrapheme: number; readonly toGrapheme: number; readonly original: { readonly blockId: string; readonly from: number; readonly to: number } }

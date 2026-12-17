@@ -25,7 +25,7 @@ async function mount() {
     preview: vi.fn<LightEditHost['preview']>(async () => ({ previewId: 'preview', revisionLabel: 'r1', rows, batchUnavailable: null,
       gaps: [{ groupId: 'K02' as const, ruleId: 'SPACE-01', code: 'TERMS_MISSING' as const, message: '未确认术语，未检查词间空格。' }] })),
     prepare: vi.fn(async ({ selectedIds }) => ({ confirmationId: 'confirmation', selected: rows.filter(row => selectedIds.includes(row.id)) })),
-    confirm: vi.fn(async () => change), inspectApplyReceipt: vi.fn<LightEditHost['inspectApplyReceipt']>(),
+    confirm: vi.fn(async () => change), readAgreement: vi.fn(), recordAgreement: vi.fn(), inspectApplyReceipt: vi.fn<LightEditHost['inspectApplyReceipt']>(),
     getManuscriptApplyOutcome: vi.fn<LightEditHost['getManuscriptApplyOutcome']>(async () => ({ state: 'not-committed', application: null })),
     undoManuscript: vi.fn<LightEditHost['undoManuscript']>(async () => ({ action: 'undo', branchId: 'main', revisionId: 'r2', revisionLabel: 'r2',
       journalSequence: 2, workingDigest: 'undo', commandGroupId: null, completionLabel: '已撤销本批', canUndo: false,
