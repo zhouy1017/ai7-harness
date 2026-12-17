@@ -2672,6 +2672,9 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     if (destroyed || working) return;
     working = true;
     const startCard = card;
+    // Holding the pressed control takes the focus off it. The card it stood on gets it back, to hand it on as any decided card does.
+    const articleOf = (): HTMLElement | null => localFinding === undefined ? null : card?.querySelector<HTMLElement>(`article[data-finding-id="${localFinding.findingId}"]`) ?? null;
+    const heldFocus = articleOf()?.contains(document.activeElement) === true;
     holdForWork(...card?.querySelectorAll<HTMLButtonElement>('button[data-review-action], [data-review-filter] button, [data-fact-filter] button') ?? []);
     options.setStatus(busy, 'busy');
     let settled = false;
@@ -2685,6 +2688,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       else {
         // A full repaint while the action was in flight drew every control held; draw the card again from what is now known.
         if (card !== startCard && projection !== null) renderCard(projection);
+        if (heldFocus && (document.activeElement === null || document.activeElement === document.body)) articleOf()?.focus({ preventScroll: true });
         if (projection?.run) paintFinding(projection.run, localFinding.findingId);
       }
       for (const control of host.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('[data-work-held]')) {

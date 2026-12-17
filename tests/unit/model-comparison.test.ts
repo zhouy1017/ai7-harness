@@ -206,6 +206,17 @@ describe('the side panel', () => {
     expect(miniDocument.activeElement === elsewhere).toBe(true);
   });
 
+  it('hands the focus to the card when the control it was opened from was drawn again meanwhile', async () => {
+    const view = panel(RESULT), opener = miniDocument.createElement('button') as unknown as MiniElement;
+    miniDocument.body.append(opener);
+    opener.focus();
+    await view.open();
+    opener.remove();
+    view.find('end')!.focus();
+    await view.press('end');
+    expect(view.calls.at(-1)).toBe('card');
+  });
+
   it('says why a trial failed', async () => {
     const view = panel({ ...RESULT, outcome: 'failed', failure: comparisonFailureReason('RATE_LIMIT') });
     await view.open();

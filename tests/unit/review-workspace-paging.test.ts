@@ -1166,6 +1166,16 @@ describe('原建议 locked by an adopted 修正 that was undone (#1770)', () => 
     expect(page.decide).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the focus on the list when holding the pressed control takes it off, as a browser does', async () => {
+    const page = await open([suggestion('first', 1), suggestion('next', 2)]);
+    page.applyOne.mockImplementation(async () => { miniDocument.activeElement = miniDocument.body; return { card: { status: 'applied', suggestion: null } }; });
+    const apply = page.action('first', 'accept-apply')!;
+    apply.focus();
+    apply.click(); await flush();
+    expect(page.article('first').dataset['status']).toBe('handled');
+    expect(miniDocument.activeElement === page.article('next')).toBe(true);
+  });
+
   // #1958 B1: the card says what was written, and whose words they are, before what AI7 had proposed.
   it('shows the words the editor decided on, where they came from, and the suggestion only as history', async () => {
     const page = await open([suggestion('tried', 1, { status: 'handled', statusLabel: '已处理', markStatus: 'applied', written: { text: '公开合成试读', from: 'trial', model: '模型乙' } }),
