@@ -3123,7 +3123,9 @@ export class BaselineAnalysisStore {
       if (definition.recompute === 'changed') {
         // Something changed since the latest revision, or since the category last read a unit a range Run then left
         // unread (Issue #709): the latest revision being current says nothing about an edit made before it outside its range.
-        const changed = freshness === 'stale' || ('changedUnreadUnitOrdinals' in predecessor && (predecessor.changedUnreadUnitOrdinals?.length ?? 0) > 0);
+        const changed = freshness === 'stale' || ('changedUnreadUnitOrdinals' in predecessor && (predecessor.changedUnreadUnitOrdinals?.length ?? 0) > 0) ||
+          (this.#definition.retriesUnfinished === true && 'unreviewedUnitOrdinals' in predecessor &&
+            predecessor.unitStates.some((unit) => unit.state === 'gap' && !predecessor.unreviewedUnitOrdinals.includes(unit.unitOrdinal)));
         return [mode, action(mode, changed, changed ? null : changedModeUnavailableReason(definition.label), changed ? expected(mode, null) : null)];
       }
       if (definition.recompute === 'selected-range') return [mode, { ...action(mode, true, null, null), options: options(mode) }];

@@ -19,8 +19,19 @@ All predecessor policy files are kept unchanged for named historical questions a
 The Owner approved the third design on 2026-12-14 ([#1871](https://github.com/zhouy1017/ai7-harness/issues/1871)). The following contracts govern new work. [PROGRESS](../../PROGRESS.md) tracks implementation separately. Approval supplies no processing grant, evidence of execution, content licence or release approval.
 
 - [Model routing](../development/model-routing.md) resolves a task and its authorized recipients. [Factual verification](factual-verification-policy.md) determines what a retrieved source can establish.
-- [Rule precedence and learning](learning-eligibility-policy.md) resolves 本处决定 and 本书例外 before model input. [Built-in content](../development/builtin-content.md) supplies versioned methods and checks subject to those decisions.
+- [ADR 0115](../adr/0115-arbitrate-rules-in-six-layers-and-learn-from-rework.md) settles conflicts between rules before model input, and [learning eligibility](learning-eligibility-policy.md) limits what is learned and carried. [Built-in content](../development/builtin-content.md) supplies versioned methods and checks subject to those decisions.
 - A decision to accept a suggestion leaves the manuscript unchanged until editor-authorized Apply. Model processing, background learning, external research, author delivery, local export and public release each require their own authority. No Skill, content update or model reply can grant it.
+
+### Rework learning and model comparison
+
+Checked for [#1933](https://github.com/zhouy1017/ai7-harness/issues/1933) against composition v40. **Neither use needs a successor document or a new composition version.** ADR 0102 retired policy selection, so no Provider Processing JSON is written.
+
+| Use | What already admits it | What would need more |
+| --- | --- | --- |
+| [Learning from rework](../adr/0115-arbitrate-rules-in-six-layers-and-learn-from-rework.md#5-learning-from-rework) | Event kind `review-finding`, recipes `ordinary-production-learning-sample-tidying` and `ordinary-production-learning-curation`, and a current `/2` grant, whose disclosure names review feedback, the handling of suggestions and the text before and after a change | Any source or text class outside that disclosure. It needs its own decision, a changed disclosure and a renewed grant. |
+| [Reading the same passages with another model](../development/model-routing.md#compare-another-model-on-the-same-passages) | The existing review kinds of `ordinary-production-review`, started by the editor with a model chosen for that one launch ([ADR 0104](../adr/0104-launch-tasks-with-an-immutable-execution-snapshot.md)) | A task kind of its own. The follow-up recipe of v37 never admits it: it is bound to the model that raised the finding. |
+
+A new task kind would change the [role registry](../../src/shared/protocol/model-roles.ts), `config/runtime-execution-defaults.json`, the version in [launch policy](../../src/service/launch-policy.ts) and every reader that lists accepted versions, including plan, dialogue, flash task and learning readers. A `/2` learning grant pins that version, so a new one also asks every editor to confirm automatic learning again. Prefer the existing kinds.
 
 ### Author delivery
 

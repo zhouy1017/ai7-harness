@@ -246,6 +246,8 @@ export interface ReviewRunAttentionReading {
     readonly stateLabel: string;
     /** The category has no terminal event yet: 继续审阅 would take it up. */
     readonly pending: boolean;
+    /** Its findings are on the manuscript and part of what it compares was never compared (Issue #1938). */
+    readonly incomplete?: true;
     readonly detail: string | null;
     /** The execution owner's reading of the category's Run while it is in flight. */
     readonly progress: RunProgress | null;
@@ -768,7 +770,7 @@ function reviewRunItemWithoutAttribution(reading: ReviewRunAttentionReading, wai
     const at = reading.lastEventAt ?? started;
     return item('exceptions', reading.state === 'failed' ? 'review-failed' : 'review-stopped', {
       itemId, blocked: false, at, book, object,
-      facts: { categories: reading.categories.filter((category) => !category.pending && STOPPED_CATEGORY_STATES.has(category.state)).map(categoryFact) },
+      facts: { categories: reading.categories.filter((category) => !category.pending && (category.incomplete === true || STOPPED_CATEGORY_STATES.has(category.state))).map(categoryFact) },
       nextStep: 'view-review', target, technical: reviewTechnical(reading, at),
     });
   }

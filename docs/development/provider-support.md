@@ -8,7 +8,7 @@ Generated from the provider documents under [`config/providers/`](../../config/p
 
 Provider documents and the runtime model table supply catalogue defaults and labels. Unknown model IDs inherit their configured route protocol. Role defaults select the effort actually sent, independently of historical per-model capability observations. Only vendor-documented route/model controls advertise suggestions; other routes advertise none and disclose that manual entry is subject to upstream acceptance. Gemini 2.5 budgets are numeric and newer model levels are declared independently. Suggested effort identifiers are editable suggestions, never model admission lists: another bounded identifier reaches the provider, which decides whether that model accepts it. Unset or off omits the control and uses the service default; it does not promise that provider thinking is disabled. Developer-live retains its exact approved binding.
 
-- **Declared** — catalogue metadata and historical evidence for a model. Runtime text, stream and function tools inherit the implemented route protocol; optional model-specific settings remain recorded separately.
+- **Declared** — catalogue metadata and historical evidence for a model. Runtime text, stream and function tools inherit the implemented route protocol; optional model-specific settings remain recorded separately. The Tool calling and Web search tool columns of the model tables below are that record only: a Run sends function tools on every model of an implemented route, and uses a model's own search only where [Native web tools](#native-web-tools) names it.
 - **Live-verified** — a capability whose evidence is `live-test-item`, cited by its item ids.
 - **Bindable** — a configured channel supplies its route, endpoint, protocol family and credential slot. The editor chooses the exact model ID and effort, and each Run freezes that binding. An account can still reject a model or effort; adapter support is not live validation or account availability. CI and ordinary regression use no provider credentials.
 
@@ -73,7 +73,7 @@ The search and page-reading tools a provider runs itself, under [ADR 0110](../ad
 | OpenCode session header | not sent — `unverified` |
 | Per-turn output cap | none |
 
-| Model id | Display name | Context | Tool calling | Web search tool |
+| Model id | Display name | Context | Tool calling (record) | Web search tool (record) |
 | --- | --- | --- | --- | --- |
 | `qwen3.8-max` | Qwen3.8 Max | none | `none` | `none` |
 | `qwen3.7-plus` | Qwen3.7 Plus | none | `none` | `none` |
@@ -121,7 +121,7 @@ Open:
 
 The shape requires a per-turn output cap; the route declares the same 32,768 as the OpenCode Go `/messages` route for the same reason — headroom above the largest unit output observed (24,225 tokens), one turn only — and below every listed model's output limit.
 
-| Model id | Display name | Context | Tool calling | Web search tool |
+| Model id | Display name | Context | Tool calling (record) | Web search tool (record) |
 | --- | --- | --- | --- | --- |
 | `claude-opus-5-5` | Claude Opus 5.5 | none | `none` | `provider-tool` |
 | `claude-sonnet-5-5` | Claude Sonnet 5.5 | none | `none` | `provider-tool` |
@@ -178,7 +178,7 @@ Open:
 
 The model ids are written as the reading printed them; the resold `DeepSeek-V4-Pro` is not declared, because a resold model is the other provider's.
 
-| Model id | Display name | Context | Tool calling | Web search tool |
+| Model id | Display name | Context | Tool calling (record) | Web search tool (record) |
 | --- | --- | --- | --- | --- |
 | `ERNIE-5.1` | ERNIE 5.1 | 128,000 | `none` | `provider-tool` |
 | `ERNIE-5.0` | ERNIE 5.0 | 128,000 | `none` | `provider-tool` |
@@ -227,7 +227,7 @@ Open:
 
 The production connection's route, unchanged: the one route that sends the DSH attribution headers and reads a 429 as a retryable rate limit. Chat completions names no output cap, so the route sends no such field.
 
-| Model id | Display name | Context | Tool calling | Web search tool |
+| Model id | Display name | Context | Tool calling (record) | Web search tool (record) |
 | --- | --- | --- | --- | --- |
 | `deepseek-v4-pro` | DeepSeek V4 Pro High | 1,000,000 | `function` | `none` |
 | `deepseek-flash` | DeepSeek V4.1 Flash | 1,000,000 | `none` | `provider-tool` |
@@ -286,7 +286,7 @@ Open:
 
 The endpoint is the models collection: the shape addresses the model in the path and appends `:generateContent`. `generationConfig` is optional, so the route names no cap and sends no such key.
 
-| Model id | Display name | Context | Tool calling | Web search tool |
+| Model id | Display name | Context | Tool calling (record) | Web search tool (record) |
 | --- | --- | --- | --- | --- |
 | `gemini-3.8-flash` | Gemini 3.8 Flash | 1,048,576 | `none` | `provider-tool` |
 | `gemini-3.1-pro-preview` | Gemini 3.1 Pro Preview | 1,048,576 | `none` | `provider-tool` |
@@ -346,7 +346,7 @@ Open:
 | OpenCode session header | not sent — `unverified` |
 | Per-turn output cap | none |
 
-| Model id | Display name | Context | Tool calling | Web search tool |
+| Model id | Display name | Context | Tool calling (record) | Web search tool (record) |
 | --- | --- | --- | --- | --- |
 | `MiniMax-M3` | MiniMax M3 | 1,000,000 | `none` | `none` |
 | `MiniMax-M2.7` | MiniMax M2.7 | none | `none` | `none` |
@@ -393,7 +393,7 @@ Open:
 
 The search tool is declared per model, for exactly the two the reading names: recommended with `kimi-k3`, and `kimi-k2.6` also searches with thinking on. No page read says `kimi-k2.7-code` searches, so its search tool is absent (ADR 0080 §3: nothing is assumed from a neighbouring row).
 
-| Model id | Display name | Context | Tool calling | Web search tool |
+| Model id | Display name | Context | Tool calling (record) | Web search tool (record) |
 | --- | --- | --- | --- | --- |
 | `kimi-k3` | Kimi K3 | 1,000,000 | `none` | `provider-tool` |
 | `kimi-k2.7-code` | Kimi K2.7 Code | 256,000 | `none` | `none` |
@@ -442,7 +442,7 @@ Open:
 
 Buffered text only with max_output_tokens 8192. The explicit synthetic connection test narrows this to 512; neither probe nor saved credential proves tools or native streaming.
 
-| Model id | Display name | Context | Tool calling | Web search tool |
+| Model id | Display name | Context | Tool calling (record) | Web search tool (record) |
 | --- | --- | --- | --- | --- |
 | `gpt-6.2-sol` | GPT-6.2 Sol | none | `none` | `provider-tool` |
 | `gpt-6.1-terra` | GPT-6.1 Terra | none | `none` | `provider-tool` |
@@ -499,7 +499,7 @@ Open:
 
 The developer-live route of Provider Processing v18 (ADR 0065, ADR 0067), selected by active-policy-set v13; also one of the two routes the editor may choose under ordinary-production v19. On this gateway a 429, a 402 or a body naming the usage limit is the development account's limit, so it ends the Run or dialogue attempt. The Session header carries the technical Session id for the gateway's prompt cache. Named by the documentation and deliberately absent, because the Zen table states no id for them: LongCat-2.0, Hy4 preview, Hy3, Omen Alpha, MiMo-V2.5, MiMo-V2.5-Pro.
 
-| Model id | Display name | Context | Tool calling | Web search tool |
+| Model id | Display name | Context | Tool calling (record) | Web search tool (record) |
 | --- | --- | --- | --- | --- |
 | `deepseek-v4-flash` | DeepSeek V4 Flash | none | `none` | `none` |
 | `deepseek-v4.1-flash` | DeepSeek V4.1 Flash | none | `function` | `none` |
@@ -548,7 +548,7 @@ Inert: 9 of 11 (no declared answer channel). Established:
 
 The same plan, account and credential slot over the Anthropic-compatible path. The shape requires a per-turn output cap; 32,768 leaves headroom above the largest unit output observed to date (24,225 tokens) and bounds one turn only, the Run Budget Ceiling being the authority over the Run. MiniMax is here on a disagreement: the Go page places it on `/messages`, the Zen table on `chat/completions`; the Go page decides until a live item settles it. Qwen3.8 Flash is absent: the Go page places it here but the Zen table stated no id for it on 2026-09-08.
 
-| Model id | Display name | Context | Tool calling | Web search tool |
+| Model id | Display name | Context | Tool calling (record) | Web search tool (record) |
 | --- | --- | --- | --- | --- |
 | `qwen3.7-plus` | Qwen3.7 Plus（OpenCode Go） | none | `none` | `none` |
 | `qwen3.6-plus` | Qwen3.6 Plus（OpenCode Go） | none | `none` | `none` |
@@ -577,7 +577,7 @@ Inert: 5 of 5 (no declared answer channel). Established:
 
 The same plan over the OpenAI-compatible Responses path. `max_output_tokens` is optional on this shape and nothing has established a per-turn bound for these models, so the route names none. Muse Spark 1.3 / 1.2 are absent: the Go page prints `muse-spark-1.3-contributor` / `muse-spark-1.2-contributor`, the Zen table `muse-spark-1.3` / `muse-spark-1.2`, so no id is stated by both. The Zen table's further `/responses` rows are Zen rather than the Go plan.
 
-| Model id | Display name | Context | Tool calling | Web search tool |
+| Model id | Display name | Context | Tool calling (record) | Web search tool (record) |
 | --- | --- | --- | --- | --- |
 | `grok-4.6` | Grok 4.6（OpenCode Go） | none | `none` | `none` |
 | `gpt-5.6-luna` | GPT 5.6 Luna（OpenCode Go） | none | `none` | `none` |
@@ -601,7 +601,7 @@ Inert: 2 of 2 (no declared answer channel). Established:
 | OpenCode session header | not sent — `unverified` |
 | Per-turn output cap | none |
 
-| Model id | Display name | Context | Tool calling | Web search tool |
+| Model id | Display name | Context | Tool calling (record) | Web search tool (record) |
 | --- | --- | --- | --- | --- |
 | `gemini-4-argon` | Gemini 4 Argon（OpenCode Go） | none | `function` | `none` |
 
@@ -656,7 +656,7 @@ Open:
 
 The Zen page's `chat/completions` rows. A spend limit on this gateway ends the Run, as on the Go plan.
 
-| Model id | Display name | Context | Tool calling | Web search tool |
+| Model id | Display name | Context | Tool calling (record) | Web search tool (record) |
 | --- | --- | --- | --- | --- |
 | `qwen3.8-max` | Qwen3.8 Max（OpenCode Zen） | none | `none` | `none` |
 | `deepseek-v4.1-flash` | DeepSeek V4.1 Flash（OpenCode Zen） | none | `none` | `none` |
@@ -698,7 +698,7 @@ Inert: 18 of 18 (no declared answer channel). Established:
 
 The Zen page's `/messages` rows. The shape requires a per-turn output cap; the route declares the same 32,768 as the Go `/messages` route, for the same reason.
 
-| Model id | Display name | Context | Tool calling | Web search tool |
+| Model id | Display name | Context | Tool calling (record) | Web search tool (record) |
 | --- | --- | --- | --- | --- |
 | `claude-fable-5-1` | Claude Fable 5.1（OpenCode Zen） | none | `none` | `none` |
 | `claude-fable-5` | Claude Fable 5（OpenCode Zen） | none | `none` | `none` |
@@ -741,7 +741,7 @@ Inert: 19 of 19 (no declared answer channel). Established:
 
 The Zen page's `/responses` rows. `max_output_tokens` is optional on this shape, so the route names none.
 
-| Model id | Display name | Context | Tool calling | Web search tool |
+| Model id | Display name | Context | Tool calling (record) | Web search tool (record) |
 | --- | --- | --- | --- | --- |
 | `gpt-6-astra` | GPT 6 Astra（OpenCode Zen） | none | `none` | `none` |
 | `gpt-6-sol` | GPT 6 Sol（OpenCode Zen） | none | `none` | `none` |
@@ -814,7 +814,7 @@ Open:
 
 Context is the input limit the page states separately from the window.
 
-| Model id | Display name | Context | Tool calling | Web search tool |
+| Model id | Display name | Context | Tool calling (record) | Web search tool (record) |
 | --- | --- | --- | --- | --- |
 | `hy4-preview` | HY4 Preview | 960,000 | `none` | `provider-tool` |
 | `hy3` | HY3 | 192,000 | `none` | `provider-tool` |
@@ -861,7 +861,7 @@ Open:
 
 The adapter sends the Bearer form, which the page lists beside `api-key:`.
 
-| Model id | Display name | Context | Tool calling | Web search tool |
+| Model id | Display name | Context | Tool calling (record) | Web search tool (record) |
 | --- | --- | --- | --- | --- |
 | `mimo-v2.5-pro` | MiMo-V2.5-Pro | 1,000,000 | `function` | `provider-tool` |
 | `mimo-v2.5` | MiMo-V2.5 | 1,000,000 | `function` | `provider-tool` |
@@ -906,7 +906,7 @@ Open:
 | OpenCode session header | not sent — `unverified` |
 | Per-turn output cap | none |
 
-| Model id | Display name | Context | Tool calling | Web search tool |
+| Model id | Display name | Context | Tool calling (record) | Web search tool (record) |
 | --- | --- | --- | --- | --- |
 | `glm-5.3` | GLM-5.3 | 1,000,000 | `none` | `provider-tool` |
 | `glm-5.3-flash` | GLM-5.3-Flash | 1,000,000 | `none` | `provider-tool` |

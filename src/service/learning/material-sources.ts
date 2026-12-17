@@ -3,6 +3,7 @@ import type { LearningSupervisionDirective, TrustedOperationalScope } from '../.
 import type {
   LearningEventIdentity, LearningEventObservation, LearningOriginalReference, ManualCommandSource, WordTrackedEditLearningSource,
 } from '../../shared/protocol/learning.js';
+import { deriveSpanEdit, graphemesOf } from '../../shared/mark-anchor.js';
 import { canonicalJson, sha256Hex } from '../analysis/canonical.js';
 import { DecisionFeedbackLedger } from '../decision-feedback.js';
 import { learningMaterialDigest, manualEditCandidate, type LearningMaterialCandidate } from '../learning-eligibility.js';
@@ -116,13 +117,31 @@ export function recordIgnoredFindingMaterial(db: DatabaseSync, bookId: string, r
     originals: [findingOriginal(finding)], finalDecision: { kind: 'ignored', decision, reason: decision }, explicitIntent: null });
 }
 
+/**
+ * The findings whose own words this command changed: the marks it left on changed text, through the lineage Apply follows. The
+ * command stays its own source and is counted with such a finding (ADR 0115 §5).
+ */
+function findingsEdited(db: DatabaseSync, { branchId, commandGroupId }: ManualCommandSource): LearningOriginalReference[] {
+  const touched = db.prepare(`SELECT c.before_text, c.after_text, m.mark_id, m.from_grapheme, m.to_grapheme FROM manuscript_command_edits c
+    JOIN editorial_marks m ON m.branch_id = ? AND m.block_id = c.block_id AND m.anchor_state = 'drifted' WHERE c.command_group_id = ?`).all(branchId, commandGroupId);
+  const findings = new Map<string, LearningOriginalReference>();
+  for (const mark of touched) {
+    const span = deriveSpanEdit(graphemesOf(String(mark.before_text)), graphemesOf(String(mark.after_text)));
+    if (span === null || Number(mark.from_grapheme) > span.fromGrapheme + span.insertedGraphemes || Number(mark.to_grapheme) < span.fromGrapheme) continue;
+    for (const finding of db.prepare(`${LINEAGE} SELECT f.finding_id, f.sha256 FROM line JOIN review_findings f ON f.mark_id = line.mark_id`).all(String(mark.mark_id))) {
+      findings.set(String(finding.sha256), findingOriginal(finding));
+    }
+  }
+  return [...findings.values()];
+}
+
 /** One manual command: an observation of what the editor did, never a decision or a vote. */
 export function recordManualMaterial(db: DatabaseSync, source: ManualCommandSource, operationalScope: TrustedOperationalScope): void {
   const material = manualEditCandidate(source);
   recordLearningMaterialEvent(db, { identity: { kind: 'manual-edit-journal', commandGroupId: source.commandGroupId }, bookId: source.bookId,
     businessTaskId: source.commandGroupId, editorialDimension: UNCLASSIFIED, operationalScope, recordedAt: source.durableAt,
     materials: [{ materialKey: material.materialKey, materialDigest: learningMaterialDigest(material) }],
-    originals: [{ kind: 'manual-command', id: source.commandGroupId, sha256: source.evidenceDigest }], finalDecision: null, explicitIntent: null });
+    originals: [{ kind: 'manual-command', id: source.commandGroupId, sha256: source.evidenceDigest }, ...findingsEdited(db, source)], finalDecision: null, explicitIntent: null });
 }
 
 /** One Word file with every admitted pair it brought. The file's own digest names it, so a later import of it is the same event. */

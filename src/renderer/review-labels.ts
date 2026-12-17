@@ -348,6 +348,43 @@ export function reviewPlanCategoriesLine(categories: number): string {
   return technicalWords(`${categories} 个类别，授权一次后逐类审阅`, `${categories} 个类别，开始后逐类审阅`);
 }
 
+// ---- what 跨交付物一致性 compared (Issue #1938) -------------------------------------------------------
+
+type DeliverableCoverage = NonNullable<ReviewRunCategoryProjection['deliverableCoverage']>;
+type DeliverablePlace = DeliverableCoverage['documents'][number]['missing'][number];
+
+/** A settled comparison that did not cover everything never wears the finished pill. */
+export function reviewCategoryPill(category: Pick<ReviewRunCategoryProjection, 'state' | 'deliverableCoverage'>): ReviewPill {
+  return category.state === 'settled' && category.deliverableCoverage?.complete === false ? REVIEW_CATEGORY_STATE_PILLS.interrupted : REVIEW_CATEGORY_STATE_PILLS[category.state];
+}
+
+/** The places that share a reason, on one line: a long document can have many. */
+function placesByReason(places: ReadonlyArray<DeliverablePlace>): string[] {
+  const named = new Map<string, string[]>();
+  for (const { from, to, reason } of places) named.set(reason, [...named.get(reason) ?? [], to === null ? `第 ${from} 段起` : from === to ? `第 ${from} 段` : `第 ${from}–${to} 段`]);
+  return [...named].map(([reason, words]) => `${words.join('、')}（${serviceWords(reason)}）`);
+}
+
+/** Each deliverable with how much of it was compared, the places that were not, and the documents that took no part. */
+export function deliverableCoverageLines(coverage: DeliverableCoverage): Array<{ text: string; open: boolean }> {
+  const picked = coverage.documents.filter((document) => document.picked).map((document) => `《${document.title}》`).join('');
+  return [
+    ...coverage.documents.flatMap((document) => {
+      const name = `${document.typeLabel}《${document.title}》${document.versionLabel}`;
+      const read = document.sections === null ? (document.missing.length === 0 ? '全文已比对' : '只比对了开头一部分')
+        : !coverage.ended ? `全文共 ${document.sections} 节，都会参加比对` : `共 ${document.sections} 节，已比对 ${document.comparedSections} 节`;
+      return [{ text: `${name}：${read}`, open: coverage.ended && document.missing.length > 0 },
+        ...placesByReason(document.missing).map((places) => ({ text: `没有比对：${name} ${places}`, open: true })),
+        ...placesByReason(document.unreadable).map((places) => ({ text: `无法读取：${name} ${places}`, open: true }))];
+    }),
+    // 「已比对 N/N 节」 alone would read as every paragraph held against the whole book.
+    ...(picked === '' ? [] : [{ text: `${picked}篇幅较长，按共有的人名、时间、数字和说法挑段对照，换了说法的矛盾可能漏掉。`, open: false }]),
+    ...(coverage.openParts === 0 ? [] : [{ text: `稿件还有 ${coverage.openParts} 处没有完成比对`, open: true }]),
+    ...coverage.leftOut.map((entry) => ({ text: `没有参与：《${entry.title}》（${serviceWords(entry.reason)}）`, open: false })),
+    ...(coverage.next === null ? [] : [{ text: coverage.next, open: false }]),
+  ];
+}
+
 // ---- running ----------------------------------------------------------------------------------------
 
 export const REVIEW_PROGRESS_HEADING = '各类别进度';
@@ -667,8 +704,7 @@ export function reviewBatchReadyLine(count: number): string {
   return `将把 ${count} 条修改建议写入稿件；请核对后确认应用。`;
 }
 
-/** The reason 忽略 records when the editor writes none (Issue #1410 item 6). */
-export const REVIEW_IGNORE_DEFAULT_REASON = '编辑决定忽略';
+export { REVIEW_IGNORE_DEFAULT_REASON } from '../shared/protocol/review-runs.js';
 export const REVIEW_BATCH_UNDO_FAILED = '未能撤销本批应用。';
 /** 撤销本批应用's outcome: all reversed, or how far it came before one could not be. */
 export function reviewBatchUndoneLine(total: number): string {

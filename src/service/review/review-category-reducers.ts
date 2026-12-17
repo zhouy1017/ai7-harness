@@ -111,6 +111,8 @@ export interface ReviewCategoryReductionInput {
   /** The committed blocks of the Task Input revision, by identity: the text every quotation is located in. */
   readonly blocks: ReadonlyMap<string, ManifestBlockInput>;
   readonly exactOccurrences?: boolean;
+  /** Two citations of one place in what is compared: overlapping words that cite it are one finding (#1938). */
+  readonly samePlace?: (left: string | null, right: string | null) => boolean;
 }
 
 /** 「已定位引文」 counts verbatim findings alone; the others are named for what is known of them. */
@@ -292,7 +294,10 @@ export function reduceReviewCategory(input: ReviewCategoryReductionInput): Revie
     // Duplicates merge only within one level, so a merged finding never claims more than any of its members.
     const apart = quotation.level === 'verbatim' ? [] : [quotation.level, entry.withheld];
     const key = canonicalJson([...(input.exactOccurrences && !entry.wholeBlockFallback ? [coordinates, replacement] : [coordinates, normalized, replacement]), ...apart]);
-    const existing = findingsByKey.get(key);
+    const told = input.samePlace === undefined || quotation.level !== 'verbatim' ? -1 : findings.findIndex((earlier) => earlier.quotation?.level === 'verbatim' &&
+      earlier.blockId === entry.blockId && earlier.sourceRange.fromGrapheme < coordinates.toGrapheme && coordinates.fromGrapheme < earlier.sourceRange.toGrapheme &&
+      input.samePlace!(earlier.clauseId, finding.clauseId ?? null));
+    const existing = findingsByKey.get(key) ?? (told < 0 ? undefined : told);
     if (existing !== undefined) {
       merged += 1;
       const survivor = findings[existing]!;

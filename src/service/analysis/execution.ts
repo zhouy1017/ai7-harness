@@ -2967,7 +2967,7 @@ export class BaselineAnalysisExecutionOwner {
             return 'waiting';
           }
           const validated = prepareRetrievalResult(candidate.text, retrieval);
-          const parsed = withProviderResponseSalvage(definition.parseUnitResult(validated.text, unit, blocksById), s.attempt.canonical);
+          const parsed = withProviderResponseSalvage(definition.parseUnitResult(validated.text, unit, blocksById, manifest.units.length), s.attempt.canonical);
           if (parsed.ok) {
             if (parsed.salvaged !== undefined && isRecord(parsed.result)) {
               parsed.result.salvaged = parsed.salvaged;

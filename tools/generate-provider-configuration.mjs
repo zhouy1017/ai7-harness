@@ -1164,7 +1164,7 @@ function renderSupport({ providers, recordedEvidence, searchBackends = [] }) {
     '',
     'Provider documents and the runtime model table supply catalogue defaults and labels. Unknown model IDs inherit their configured route protocol. Role defaults select the effort actually sent, independently of historical per-model capability observations. Only vendor-documented route/model controls advertise suggestions; other routes advertise none and disclose that manual entry is subject to upstream acceptance. Gemini 2.5 budgets are numeric and newer model levels are declared independently. Suggested effort identifiers are editable suggestions, never model admission lists: another bounded identifier reaches the provider, which decides whether that model accepts it. Unset or off omits the control and uses the service default; it does not promise that provider thinking is disabled. Developer-live retains its exact approved binding.',
     '',
-    '- **Declared** — catalogue metadata and historical evidence for a model. Runtime text, stream and function tools inherit the implemented route protocol; optional model-specific settings remain recorded separately.',
+    '- **Declared** — catalogue metadata and historical evidence for a model. Runtime text, stream and function tools inherit the implemented route protocol; optional model-specific settings remain recorded separately. The Tool calling and Web search tool columns of the model tables below are that record only: a Run sends function tools on every model of an implemented route, and uses a model\'s own search only where [Native web tools](#native-web-tools) names it.',
     '- **Live-verified** — a capability whose evidence is `live-test-item`, cited by its item ids.',
     '- **Bindable** — a configured channel supplies its route, endpoint, protocol family and credential slot. The editor chooses the exact model ID and effort, and each Run freezes that binding. An account can still reject a model or effort; adapter support is not live validation or account availability. CI and ordinary regression use no provider credentials.',
     '',
@@ -1201,7 +1201,7 @@ function renderSupport({ providers, recordedEvidence, searchBackends = [] }) {
       }
       lines.push('');
       if (route.note !== null) lines.push(route.note, '');
-      lines.push('| Model id | Display name | Context | Tool calling | Web search tool |');
+      lines.push('| Model id | Display name | Context | Tool calling (record) | Web search tool (record) |');
       lines.push('| --- | --- | --- | --- | --- |');
       for (const model of route.models) {
         const context = model.context.tokens === null ? 'none' : grouped(model.context.tokens);

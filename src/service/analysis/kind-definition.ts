@@ -273,6 +273,8 @@ export interface AnalysisKindDefinition {
   /** A review-run summary consumes stored editorial outputs only, with no manuscript unit turns. */
   readonly structuredOnly?: boolean;
   readonly structuredInputKey?: string;
+  /** A changed-only update also takes up what the last Run left unfinished, though nothing changed since (Issue #1938). */
+  readonly retriesUnfinished?: true;
   readonly editorialMemorySourceKind?: string;
   /** The owning review ledger reconstructs a previous run's frozen material and preference wrappers. */
   readonly historicalDefinitionForDigest?: (digest: string) => AnalysisKindDefinition | null;
@@ -350,7 +352,7 @@ export interface AnalysisKindDefinition {
   /** Recover the unit identity from a message this kind built; `null` for any other message. */
   parseUnitMessageHeader(text: string): { ordinal: number; total: number; unitDigest: string } | null;
   requestDigest(unitOrdinal: number, unitDigest: string): string;
-  parseUnitResult(text: string, unit: CoverageManifestUnitProjection, blocks?: ReadonlyMap<string, Pick<ManifestBlockInput, 'text'>>): UnitResultParseOutcome;
+  parseUnitResult(text: string, unit: CoverageManifestUnitProjection, blocks?: ReadonlyMap<string, Pick<ManifestBlockInput, 'text'>>, totalUnits?: number): UnitResultParseOutcome;
   reduce(input: AnalysisReductionInput): AnalysisReductionResult;
   /** The kind-specific keys one persisted unit result carries, beside the shared identity and lineage. */
   unitRecord(result: unknown): Record<string, unknown>;

@@ -84,6 +84,8 @@ export interface ReviewCategoryLedgerFacts {
    * as none.
    */
   readonly unreadChanges?: boolean;
+  /** The latest revision left places unfinished that this category's 只审改动过的章 takes up again (Issue #1938). */
+  readonly unfinished?: boolean;
   /** Why `review-sync` is not offered, in the ledger's own words, when it is not. */
   readonly syncUnavailableReason: string | null;
   /** For the leads: whether the baseline analysis holds a revision to take them from. */
@@ -127,6 +129,7 @@ export function reviewCategoryScopePlan(
   }
   if (scope.kind === 'whole') return { kind: 'task', mode: facts.hasRevision ? 'review-again' : 'review-first', selectedRange: null };
   if (scope.kind === 'changed') {
+    if (facts.unfinished === true && facts.selectionBase !== true) return { kind: 'task', mode: 'review-sync', selectedRange: null };
     if (!(facts.reviewed ?? facts.hasRevision)) return { kind: 'refused', reason: NEVER_REVIEWED_REASON };
     if (facts.selectionBase === true) return { kind: 'refused', reason: SELECTION_BASE_REASON };
     return facts.stale || facts.unreadChanges === true

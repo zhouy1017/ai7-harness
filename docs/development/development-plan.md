@@ -1,6 +1,6 @@
-# AI7 development plan — Wave 2 of the redesign
+# AI7 development plan — Wave 3 of the redesign
 
-This is the delivery-order owner under [ADR 0089](../adr/0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md). The integrated Wave 1 source is `dev@37eb5b80eeb62e79626d1cfd1ee5633cbe1f6bfc` ([PR #1889](https://github.com/zhouy1017/ai7-harness/pull/1889)). The Owner chose **0.7.11 Alpha** for Wave 1 on 2026-12-15. [PROGRESS](../../PROGRESS.md) records implementation and evidence. The [version ledger](versioning.md) records the scope of the version decision. Wave 2 integrated as **0.8.0 Alpha** through [PR #1929](https://github.com/zhouy1017/ai7-harness/pull/1929). Wave C has no version or start authorization.
+This is the delivery-order owner under [ADR 0089](../adr/0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md). The integrated Wave 1 source is `dev@37eb5b80eeb62e79626d1cfd1ee5633cbe1f6bfc` ([PR #1889](https://github.com/zhouy1017/ai7-harness/pull/1889)). The Owner chose **0.7.11 Alpha** for Wave 1 on 2026-12-15. [PROGRESS](../../PROGRESS.md) records implementation and evidence. The [version ledger](versioning.md) records the scope of the version decision. Wave 2 integrated as **0.8.0 Alpha** through [PR #1929](https://github.com/zhouy1017/ai7-harness/pull/1929). The Owner started Wave 3 on 2026-12-17 ([#1932](https://github.com/zhouy1017/ai7-harness/issues/1932)). It closes as 0.9.0 Alpha.
 
 The Owner approved the redesign with its ten decisions on 2026-12-14 and set the present order on 2026-12-15. [Orca dispatch](../agents/orca-dispatch.md#from-gate-0-to-wave-1) owns when work may be dispatched. The design index is [BC redesign](../prd/bc-redesign.md), written in [#1868](https://github.com/zhouy1017/ai7-harness/issues/1868).
 
@@ -11,7 +11,7 @@ The Owner approved the redesign with its ten decisions on 2026-12-14 and set the
 | 1 · Governance into `dev` | The status, dispatch and release records ([#1858](https://github.com/zhouy1017/ai7-harness/issues/1858)), the design and its ADRs ([#1868](https://github.com/zhouy1017/ai7-harness/issues/1868)), the test and intake rules ([#1869](https://github.com/zhouy1017/ai7-harness/issues/1869)), the domain and interface rules ([#1870](https://github.com/zhouy1017/ai7-harness/issues/1870)), and the model, rule-priority and bundled-content boundaries ([#1871](https://github.com/zhouy1017/ai7-harness/issues/1871)), with the tools already on `codex/integration-bc-g0` | Completed on 2026-12-15 in [PR #1874](https://github.com/zhouy1017/ai7-harness/pull/1874) |
 | 2 · Wave 1 (Wave A) | [Product slices and the new verification together](#wave-1-wave-a) | Integrated in 0.7.11 Alpha through [PR #1889](https://github.com/zhouy1017/ai7-harness/pull/1889) |
 | 3 · Wave B | [The returned manuscript](#wave-2-wave-b) | Integrated at `dev@b387c1405ebd7733a51ade0183be8e5aee4387ff` through [PR #1929](https://github.com/zhouy1017/ai7-harness/pull/1929) |
-| 4 · Wave C | [Across Books](#after-wave-1) | After the editor comparison and a separate decision to proceed |
+| 4 · Wave C | [Across Books](#wave-3-wave-c) | Started on 2026-12-17 by the Owner, ahead of the editor comparison of Wave B. Baseline `dev@2bd5767cb5622cfda3088a55edd5ef1588b3c64d` |
 
 **Gate 0 front stage: closed ([#1831](https://github.com/zhouy1017/ai7-harness/issues/1831)).** Its rules and most of its tools reached `dev` in [PR #1874](https://github.com/zhouy1017/ai7-harness/pull/1874). Its last step, proving the switch through the real control path, was stopped and not met. [PROGRESS](../../PROGRESS.md#current-checkpoint) shows which tools exist, were tried or are in use. The old tests, the old Gate and old desktop timing get no further diagnosis. [#1867](https://github.com/zhouy1017/ai7-harness/issues/1867) remains deferred. The Owner authorized the separate [#1852](https://github.com/zhouy1017/ai7-harness/issues/1852) header correction in [PR #1900](https://github.com/zhouy1017/ai7-harness/pull/1900).
 
@@ -50,7 +50,23 @@ For the editor trial, compare two complete rounds on the same work. Include the 
 | Wave B · the returned manuscript | Carry decisions to the next draft, notice a changed premise far from the passage, take in Word replies and settled compromises, and refresh an outline without losing hand edits | A two-round comparison with real editors shows less total work, and earlier agreements and hand edits survive |
 | Wave C · across Books | Stable identity of authors and editors, rule precedence, learning from rework, comparison across deliverables, and long-manuscript performance | Same-name and cross-Book counterexamples are refused, withdrawal works, and long histories stay correct |
 
-**Separate authorizations.** Only [circular verification changes](../agents/ci-test-boundaries.md#circular-verification-changes) have standing authorization for the narrow change to `dev` protection. Other protection changes, the joining of `dev` and `main`, tags, releases, promotion of `main`, recordings and live-model runs require separate Owner authorization. [Acceptance of both real packages](releasing.md#isolated-package-acceptance) stands at 0 of 4 cells and waits until a release is actually prepared. It cannot be skipped then.
+### Wave 3 (Wave C)
+
+[#1932](https://github.com/zhouy1017/ai7-harness/issues/1932) is the tracker and holds the conventions shared by the slices. The editor comparison of two complete rounds is still owed. It no longer holds this wave and no result may be claimed for it.
+
+| Order | Slice | Done when |
+| --- | --- | --- |
+| 1 | [#1933](https://github.com/zhouy1017/ai7-harness/issues/1933) · The design basis: [ADR 0115](../adr/0115-arbitrate-rules-in-six-layers-and-learn-from-rework.md), [ADR 0116](../adr/0116-confirm-author-and-editor-identity-across-books.md) and the limits of model comparison | Every decision the wave needs has one current owner |
+| Beside 1 | [#1934](https://github.com/zhouy1017/ai7-harness/issues/1934) · Confirmed author and editor identities, with one reading point | Equal names stay apart, a withdrawn link stops at once, and a merge leaves permissions unchanged |
+| After 1 and the identity slice | [#1935](https://github.com/zhouy1017/ai7-harness/issues/1935) · Six-layer arbitration with a stated reason | Every conflict gives the same answer in any input order, and a rule withdrawn before writing stops the write |
+| After 1 | [#1936](https://github.com/zhouy1017/ai7-harness/issues/1936) · Learning from rework | One finding counts once, an undo is counted again, and excluded material appears in no request |
+| After 1, with storage after the identity slice | [#1937](https://github.com/zhouy1017/ai7-harness/issues/1937) · Reading the same passages with another model | Two results stand side by side, and the first result and the defaults are unchanged |
+| Independent | [#1938](https://github.com/zhouy1017/ai7-harness/issues/1938) · Comparison across deliverables reads the whole text | A conflict after the former limits is found, and an unread range is named |
+| Independent | [#1939](https://github.com/zhouy1017/ai7-harness/issues/1939) · Saving, undo and dense comments in very long manuscripts | Cost no longer grows with the history, and no text or comment moves |
+
+Storage revisions and protocol numbers follow the order of merging. Data Version stays at 2.
+
+**Separate authorizations.** Only [circular verification changes](../agents/ci-test-boundaries.md#circular-verification-changes) have standing authorization for the narrow change to `dev` protection. The [join of `dev` and `main`](../agents/development-lines.md#one-time-history-join) was completed on 2026-12-17. Other protection changes, tags, releases, promotion of `main`, recordings and live-model runs require separate Owner authorization. [Acceptance of both real packages](releasing.md#isolated-package-acceptance) stands at 0 of 4 cells and waits until a release is actually prepared. It cannot be skipped then.
 
 ## The eight carry-over items
 
@@ -62,7 +78,7 @@ The table records where the eight items entered the plan. Their individual Issue
 | [#1662](https://github.com/zhouy1017/ai7-harness/issues/1662) visible before pressed | Wave 1: the check in the new scenes, and product repairs where the new paths need them |
 | [#1702](https://github.com/zhouy1017/ai7-harness/issues/1702) save and undo speed | Wave 1: a repeatable baseline first, then the product change |
 | [#1829](https://github.com/zhouy1017/ai7-harness/issues/1829) recording preparation | Wave 1: offline preparation and the product entries it needs. The recording needs its own authorization |
-| [#1033](https://github.com/zhouy1017/ai7-harness/issues/1033) model capability records | Wave 1, before its model routing changes |
+| [#1033](https://github.com/zhouy1017/ai7-harness/issues/1033) model capability records | Wave 1, before its model routing changes. [#1937](https://github.com/zhouy1017/ai7-harness/issues/1937) shows a disputed or missing record as 待核对 |
 | [#1673](https://github.com/zhouy1017/ai7-harness/issues/1673) start and import diagnosis | Deferred with the other old desktop diagnosis |
 | [#1616](https://github.com/zhouy1017/ai7-harness/issues/1616) technical words | Wave 1, on the pages its slices change |
 | [#1075](https://github.com/zhouy1017/ai7-harness/issues/1075) four largest files | By file, beside the slice that owns it; behaviour first, line count second |

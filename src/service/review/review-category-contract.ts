@@ -14,6 +14,7 @@ export type { ReviewCrossChapterResult } from '../../shared/protocol.js';
 import type { ManifestBlockInput } from '../analysis/coverage-manifest.js';
 import { graphemeCount } from '../analysis/factual-review-contract.js';
 import type { ReviewDeliverableParticipant } from '../production-documents.js';
+import { comparedParagraphs, deliverablesPaged, placeRanges, sectionsAreExact } from './deliverable-comparison.js';
 import type { ReadThroughInput } from './read-through-contract.js';
 
 /**
@@ -191,6 +192,8 @@ export interface ReviewCategoryUnitResult extends SalvagedModelResult {
   readonly findings: ReadonlyArray<ReviewUnitFinding>;
   readonly rejected?: ReadonlyArray<RejectedReviewFinding>;
   readonly acceptedIndexes?: ReadonlyArray<number>;
+  /** Per deliverable, which of its paragraphs this unit's request carried; absent where every request carries them all (#1938). */
+  readonly compared?: ReadonlyArray<ReadonlyArray<readonly [number, number]>>;
 }
 
 export interface RejectedReviewFinding {
@@ -257,13 +260,16 @@ function frozenCategory(input: ReviewCategoryContractInput): ReviewCategoryContr
   if (input.deliverables !== undefined) {
     requireAnalysis(input.categoryId === 'cross-deliverable-consistency' && input.output === 'annotation' && Array.isArray(input.deliverables) &&
       input.deliverables.length > 0 && input.deliverables.length <= 16, 'REVIEW_CATEGORY_INVALID', '跨交付物审阅缺少参与的定稿版本。');
+    const paged = deliverablesPaged(input.deliverables);
     for (const document of input.deliverables) {
       requireAnalysis(typeof document.documentId === 'string' && typeof document.revisionId === 'string' && DIGEST_PATTERN.test(document.revisionDigest) &&
         DIGEST_PATTERN.test(document.sourceDigest) && boundedLine(document.title, MAX_TITLE_GRAPHEMES) &&
         boundedLine(document.typeLabel, MAX_TITLE_GRAPHEMES) && boundedLine(document.versionLabel, 40) &&
-        Array.isArray(document.paragraphs) && document.paragraphs.length > 0 && document.paragraphs.length <= 64 &&
-        document.paragraphs.every((paragraph: ReviewDeliverableParticipant['paragraphs'][number]) => REFERENCE_ID_PATTERN.test(paragraph.ref) && boundedText(paragraph.text, 2_000)) &&
-        document.paragraphs.reduce((total: number, paragraph: ReviewDeliverableParticipant['paragraphs'][number]) => total + graphemeCount(paragraph.text), 0) <= 10_000,
+        Array.isArray(document.paragraphs) && document.paragraphs.length > 0 && (paged
+        ? sectionsAreExact(document) && document.paragraphs.every((paragraph: ReviewDeliverableParticipant['paragraphs'][number]) => REFERENCE_ID_PATTERN.test(paragraph.ref))
+        : document.paragraphs.length <= 64 &&
+          document.paragraphs.every((paragraph: ReviewDeliverableParticipant['paragraphs'][number]) => REFERENCE_ID_PATTERN.test(paragraph.ref) && boundedText(paragraph.text, 2_000)) &&
+          document.paragraphs.reduce((total: number, paragraph: ReviewDeliverableParticipant['paragraphs'][number]) => total + graphemeCount(paragraph.text), 0) <= 10_000),
       'REVIEW_CATEGORY_INVALID', '交付物定稿片段无效或超出边界。');
     }
   } else requireAnalysis(input.categoryId !== 'cross-deliverable-consistency', 'REVIEW_CATEGORY_INVALID', '跨交付物审阅缺少参与的定稿版本。');
@@ -274,8 +280,19 @@ function frozenCategory(input: ReviewCategoryContractInput): ReviewCategoryContr
     riskPointsOnly: input.riskPointsOnly,
     clauses,
     procedure: { procedureId: procedure.procedureId, title: procedure.title, version: procedure.version },
-    ...(input.deliverables === undefined ? {} : { deliverables: structuredClone(input.deliverables) }),
+    ...(input.deliverables === undefined ? {} : { deliverables: frozenDeliverables(input.deliverables) }),
   };
+}
+
+/**
+ * Documents every request carries whole keep the frozen bytes they have always had, so an earlier plan and a recorded answer
+ * still name the same contract. Only a document too long for that freezes its sections, and the requests then differ (#1938).
+ */
+function frozenDeliverables(documents: readonly ReviewDeliverableParticipant[]): ReviewDeliverableParticipant[] {
+  const paged = deliverablesPaged(documents);
+  return documents.map(({ unreadable: _unreadable, sections, paragraphs, ...document }) => ({ ...structuredClone(document),
+    ...(paged ? { sections: structuredClone(sections!) } : {}),
+    paragraphs: paragraphs.map(({ ref, position, text, truncated, graphemes }) => ({ ref, position, text, truncated, ...(paged ? { graphemes: graphemes! } : {}) })) }));
 }
 
 const UNIT_MESSAGE_HEADER = '审阅单元 {ordinal}/{total} · 类别 {categoryId} · 单元摘要 {unitDigest}' as const;
@@ -314,6 +331,7 @@ function systemPromptOf(category: ReviewCategoryContractInput): string {
       new Set(category.deliverables.map((document) => document.typeId)).size < category.deliverables.length
         ? '每条发现的 quote 和 blockOrdinal 必须指向稿件；clauseId 必须给出存在于交付物片段中的 deliverable/类型标识/文档序号/段落位置 编号，指向另一处相矛盾的来源。note 说明两处的差异。不准给出 replacement。'
         : '每条发现的 quote 和 blockOrdinal 必须指向稿件；clauseId 必须给出存在于交付物片段中的 deliverable/类型标识/段落位置 编号，指向另一处相矛盾的来源。note 说明两处的差异。不准给出 replacement。',
+      ...(deliverablesPaged(category.deliverables) ? ['较长的交付物分节处理：每次只给出其中一部分段落，由程序从定稿原文取出。段落编号须照抄本条消息中给出的编号。'] : []),
     ]),
   ].join('\n');
 }
@@ -377,7 +395,7 @@ export function reviewSeverity(value: unknown): ReviewFindingSeverity {
 
 export function parseReviewCategoryUnitResult(
   text: string,
-  expected: { unitOrdinal: number; blockCount: number; output: ReviewCategoryOutputKind; clauseIds: ReadonlyArray<string>; deliverableRefs?: readonly string[]; version?: 1 | 2 },
+  expected: { unitOrdinal: number; blockCount: number; output: ReviewCategoryOutputKind; clauseIds: ReadonlyArray<string>; deliverableRefs?: readonly string[]; compared?: ReviewCategoryUnitResult['compared']; version?: 1 | 2 },
 ): ReviewCategoryUnitResultParse {
   const parsed = extractModelJson(text, { partial: true });
   if (parsed === null) return { ok: false, code: 'not-json', detail: '模型回答无法读出任何可用条目。' };
@@ -420,7 +438,7 @@ export function parseReviewCategoryUnitResult(
     acceptedIndexes.push(index);
   });
   // Parsed rejections are a complete review outcome and remain visible in the excluded appendix.
-  const result: ReviewCategoryUnitResult = { schema, unitOrdinal: expected.unitOrdinal, findings: accepted, rejected, acceptedIndexes, ...(salvaged.length ? { salvaged } : {}) };
+  const result: ReviewCategoryUnitResult = { schema, unitOrdinal: expected.unitOrdinal, findings: accepted, rejected, acceptedIndexes, ...(expected.compared === undefined ? {} : { compared: expected.compared }), ...(salvaged.length ? { salvaged } : {}) };
   const canonical = canonicalJson(result);
   return { ok: true, result, accepted, rejected, ...(salvaged.length ? { salvaged } : {}), canonicalJson: canonical, digest: sha256Hex(canonical) };
 }
@@ -460,6 +478,8 @@ export function buildReviewCategoryUnitMessage(
   unit: CoverageManifestUnitProjection,
   totalUnits: number,
   blocksById: ReadonlyMap<string, Pick<ManifestBlockInput, 'blockId' | 'kind' | 'level' | 'text'>>,
+  /** Per deliverable, the paragraphs this request carries; `null` where every request carries them all. */
+  carried: ReadonlyArray<readonly number[]> | null = null,
 ): string {
   const lines = [
     contract.unitMessageHeader
@@ -478,13 +498,30 @@ export function buildReviewCategoryUnitMessage(
   for (const blockId of unit.blockIds) lines.push(blockLine(requireBlock(blocksById, blockId), contract.blockLine, ++ordinal));
   if (contract.category.deliverables !== undefined) {
     lines.push('以下为只读交付物定稿片段（与稿件内容块分开编号）：');
-    for (const document of contract.category.deliverables) {
-      lines.push(canonicalJson({ documentId: document.documentId, type: document.typeLabel, title: document.title, version: document.versionLabel,
-        revisionId: document.revisionId, omittedParagraphs: document.omittedParagraphs }));
-      for (const paragraph of document.paragraphs) lines.push(canonicalJson(paragraph));
+    for (const [index, document] of contract.category.deliverables.entries()) {
+      const identity = { documentId: document.documentId, type: document.typeLabel, title: document.title, version: document.versionLabel, revisionId: document.revisionId };
+      if (carried === null) {
+        lines.push(canonicalJson({ ...identity, omittedParagraphs: document.omittedParagraphs }));
+        for (const paragraph of document.paragraphs) lines.push(canonicalJson(paragraph));
+        continue;
+      }
+      lines.push(canonicalJson({ ...identity, paragraphs: document.paragraphs.length, paragraphsGiven: carried[index]!.length }));
+      for (const place of carried[index]!) { const { ref, position, text } = document.paragraphs[place]!; lines.push(canonicalJson({ ref, position, text })); }
     }
   }
   return lines.join('\n');
+}
+
+/** What each request carries, or `null` for a contract whose every request carries every paragraph. Its index is built once. */
+export function carriedDeliverables(contract: ReviewCategoryPromptContract): null | ((unit: CoverageManifestUnitProjection, totalUnits: number,
+  blocks: ReadonlyMap<string, Pick<ManifestBlockInput, 'text'>>) => { places: ReadonlyArray<readonly number[]>; refs: string[]; compared: NonNullable<ReviewCategoryUnitResult['compared']> }) {
+  const documents = contract.category.deliverables;
+  if (documents === undefined || !deliverablesPaged(documents)) return null;
+  let carry: ReturnType<typeof comparedParagraphs> | undefined;
+  return (unit, totalUnits, blocks) => {
+    const places = (carry ??= comparedParagraphs(documents))({ ordinal: unit.ordinal, texts: unit.blockIds.map((blockId) => requireBlock(blocks, blockId).text) }, totalUnits);
+    return { places, refs: places.flatMap((own, index) => own.map((place) => documents[index]!.paragraphs[place]!.ref)), compared: places.map(placeRanges) };
+  };
 }
 
 export interface ReviewCategoryUnitMessageHeader {

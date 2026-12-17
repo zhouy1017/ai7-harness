@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { TrustedOperationalScope } from '../../shared/protocol.js';
 import type { LearningBatch, LearningEventKind, LearningEventVersionReference, LearningPassStatus, LearningQueueProjection, LearningSignalStanding } from '../../shared/protocol/learning.js';
+import { isAuthorReturn } from './author-returns.js';
 import { BACKGROUND_LEARNING } from './configuration.js';
 import { appendLearningEventState, readLearningMaterialEvent, reevaluateLearningEvents } from './material-events.js';
 
@@ -59,7 +60,8 @@ function runInFlight(db: DatabaseSync): string | null {
 
 /**
  * The next batch that is due, or `null` while a pass is in flight or nothing has waited long enough. `standing` reads what became
- * of a manual edit since: one the editor overwrote is withdrawn here, and one they undid is passed over while it stays so.
+ * of a manual edit since: one the editor overwrote is withdrawn here, and one they undid is passed over while it stays so, as is what
+ * came with an author's confirmed return.
  */
 export function dueLearningBatch(db: DatabaseSync, input: {
   readonly scope: TrustedOperationalScope; readonly now: number;
@@ -69,8 +71,9 @@ export function dueLearningBatch(db: DatabaseSync, input: {
   if (runInFlight(db) !== null) return null;
   const { triggerEvents, maxBatchEvents, maxWaitMs } = BACKGROUND_LEARNING.queue;
   const usable = (event: Queued): boolean => {
-    if (event.kind !== 'manual-edit-journal') return true;
-    const standing = input.standing(event.bookId, readLearningMaterialEvent(db, event.eventKey, event.version)!.version.materials[0]!.materialKey);
+    const found = readLearningMaterialEvent(db, event.eventKey, event.version)!;
+    if (event.kind !== 'manual-edit-journal') return !isAuthorReturn(db, found.event);
+    const standing = input.standing(event.bookId, found.version.materials[0]!.materialKey);
     if (standing === null || standing === 'superseded') appendLearningEventState(db, event, 'withdrawn', null, new Date(input.now).toISOString());
     return standing === 'book' || standing === 'house';
   };

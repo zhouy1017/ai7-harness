@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { DurableHistoryProjection, EditorStepSummary } from '../../shared/protocol/manuscript-window.js';
 import { EditorialMarkError, followBlockTextChangeForMarks } from '../editorial-marks.js';
 import { syncInlineEditorRevision } from '../inline-editor-revisions.js';
-import { BoundedStoreError, HISTORY_BATCH, asNumber, asString, canonicalJson, graphemes, one, requireBounded, sha256, transact, type SqlRow } from './bounded-kernel.js';
+import { BoundedStoreError, HISTORY_BATCH, asNumber, asString, canonicalJson, graphemes, one, requireBounded, sha256, transact, withoutInnerSavepoints, type SqlRow } from './bounded-kernel.js';
 import { blockShapeFromDigest, recoveryCommandEvidenceDigest, recoveryWorkingDigest, validateCommandHistoryGroup } from './command-history.js';
 import { historyStale, isStructuralGroup, replayStructuralGroup } from './structural-edits.js';
 import { rewriteBlock, workingBlock } from './working-positions.js';
@@ -588,7 +588,7 @@ export function replayEditorStep(host: EditorStepHost, action: 'undo' | 'redo', 
     let wrote = false;
     context.replay = { stepId: step.stepId, action, target: null, partBlockId: null, wrote: false };
     try {
-      lastGroup = transact(db, () => replayStep(host, step, action));
+      lastGroup = transact(db, () => withoutInnerSavepoints(db, () => replayStep(host, step, action)));
       wrote = context.replay.wrote;
     } catch (error) {
       cause = refusal(error);

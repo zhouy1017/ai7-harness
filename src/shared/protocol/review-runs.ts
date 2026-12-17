@@ -597,7 +597,39 @@ export interface ReviewRunCategoryPlanProjection {
   budgetCeilingLabel: string;
 }
 
+/** A stretch of one deliverable by paragraph number; `to: null` runs to its end. */
+export interface ReviewDeliverablePlace { from: number; to: number | null; reason: string }
+
+/** What 跨交付物一致性 compared of each finalized deliverable, and what it did not (Issue #1938). */
+export interface ReviewDeliverableCoverageProjection {
+  /** The check has ended; before that nothing is claimed as compared or missing. */
+  ended: boolean;
+  /** Everything that takes part was compared. Anything missing, unreadable or left out against the plan leaves it `false`. */
+  complete: boolean;
+  /** Places of the manuscript whose comparison did not finish. */
+  openParts: number;
+  /** Something is missing that finishing those places would not bring: a damaged, oversized or unread part of a deliverable. */
+  beyondRetry: boolean;
+  documents: ReadonlyArray<{
+    title: string;
+    typeLabel: string;
+    versionLabel: string;
+    /** `null` in a review from before whole texts were compared. */
+    sections: number | null;
+    comparedSections: number | null;
+    /** Too long to stand whole beside every part of the manuscript: its paragraphs were picked by what they share with each. */
+    picked: boolean;
+    missing: ReadonlyArray<ReviewDeliverablePlace>;
+    unreadable: ReadonlyArray<ReviewDeliverablePlace>;
+  }>;
+  leftOut: ReadonlyArray<{ title: string; reason: string }>;
+  /** How the editor gets to the rest; `null` when there is none. */
+  next: string | null;
+}
+
 export interface ReviewRunCategoryProjection {
+  /** Present exactly on 跨交付物一致性. */
+  deliverableCoverage?: ReviewDeliverableCoverageProjection;
   categoryId: string;
   label: string;
   position: number;
@@ -960,6 +992,8 @@ export const MAX_REVIEW_RUN_CATEGORIES = 10;
 
 /** 忽略并说明's reason, in characters once trimmed; a blank one is no reason (V2-UX-REV-004). */
 export const MAX_REVIEW_FINDING_REASON_CHARACTERS = 500;
+/** What 忽略 records when the editor wrote no reason (Issue #1410 item 6). It fills the field and says nothing the editor said. */
+export const REVIEW_IGNORE_DEFAULT_REASON = '编辑决定忽略';
 
 /** A finding of a Review Run: `rvf_` and 24 hex digits, content-derived from the Run, the category and the kind-level finding. */
 export const REVIEW_FINDING_ID_PATTERN = /^rvf_[0-9a-f]{24}$/u;

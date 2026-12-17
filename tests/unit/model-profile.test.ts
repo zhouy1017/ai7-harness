@@ -7,7 +7,9 @@ import {
   PROVIDER_MODEL_PROFILES,
   modelProfileFor,
 } from '../../src/service/provider/model-profile.js';
+import { modelEffortRefusal, supportedEffortsOf } from '../../src/service/provider/model-efforts.js';
 import { GENERATED_MODEL_PROFILES } from '../../src/service/provider/provider-profiles.generated.js';
+import { chooseWebAccess, nativeWebOf } from '../../src/service/provider/web-access.js';
 
 // ADR 0080 §2/§7.8 step 1: the profile set gains `toolCalling` and `webSearchTool`, each with
 // evidence, on every declared profile. This slice is inert — nothing consumes the fields yet — so
@@ -65,5 +67,44 @@ describe('model capability profiles: toolCalling and webSearchTool (ADR 0080 §2
     ]);
     expect(PROVIDER_MODEL_PROFILES['deepseek-open-platform/deepseek-v4-pro']!.capabilities.webSearchTool).toBe('none');
     expect(PROVIDER_MODEL_PROFILES['google-gemini/gemini-2.5-pro']!.capabilities.webSearchTool).toBe('none');
+  });
+});
+
+// Issue #1033 round 5: what the record only describes must never be offered as something a Run can use.
+describe('a capability the record does not adopt is not offered', () => {
+  const allowed = { search: true, read: true };
+  const noService = { connections: [], alwaysUseSelected: false };
+
+  it('keeps a row\'s own search tool out of the plan unless its route declares and names the model', () => {
+    // Thirteen rows declare a vendor search tool on routes that declare no native web: the Native web tools table lists none of them.
+    const described = Object.values(PROVIDER_MODEL_PROFILES).filter((profile) => profile.capabilities.webSearchTool === 'provider-tool' && nativeWebOf(profile.route, profile.model).search === null);
+    expect(described.length).toBeGreaterThan(0);
+    for (const profile of described) {
+      const choice = chooseWebAccess({ permission: allowed, native: nativeWebOf(profile.route, profile.model), settings: noService });
+      expect(choice.search, profile.key).toEqual({ source: 'setup-required', backendId: null });
+      expect(choice.read, profile.key).toEqual({ source: 'this-computer' });
+    }
+    // The other way round: every row the declaration names says so itself.
+    for (const profile of Object.values(PROVIDER_MODEL_PROFILES)) {
+      if (nativeWebOf(profile.route, profile.model).search !== null) expect(profile.capabilities.webSearchTool, profile.key).toBe('provider-tool');
+    }
+  });
+
+  it('offers no effort level a model has not recorded, whatever its route hints say', () => {
+    for (const profile of Object.values(PROVIDER_MODEL_PROFILES)) {
+      const model = modelProfileFor(profile.route, profile.model)!;
+      const entry = { modelId: profile.model, modelLabel: profile.displayName };
+      const offered = supportedEffortsOf(entry, model);
+      if (profile.reasoning === undefined) {
+        expect(offered, profile.key).toBeUndefined();
+        expect(modelEffortRefusal(entry, model, 'high'), profile.key).not.toBeNull();
+      } else {
+        expect(offered?.provenance, profile.key).toMatchObject({ kind: 'documented' });
+        for (const level of offered!.levels) expect(modelEffortRefusal(entry, model, level), `${profile.key} ${level}`).toBeNull();
+      }
+    }
+    const unknown = modelProfileFor('openai-platform', 'account/new-model-2027')!;
+    expect(modelEffortRefusal({ modelId: unknown.model, modelLabel: unknown.model }, unknown, 'high')).not.toBeNull();
+    expect(modelEffortRefusal({ modelId: unknown.model, modelLabel: unknown.model }, unknown, undefined)).toBeNull();
   });
 });

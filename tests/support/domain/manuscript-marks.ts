@@ -186,14 +186,15 @@ export async function manuscriptMarksBook(blocks = 40, startBlock = 1): Promise<
   const markCall = mapped([EditorialMarkError, ProposalConflictError, DecisionFeedbackError], () => false);
   const conflictCall = mapped([ProposalConflictError, EditorialMarkError, AnalysisError], (error) => error instanceof AggregateError);
   const boundedCall = mapped([BoundedStoreError], (error) => error instanceof BoundedStoreFatalError);
+  const stepStores = { db, manuscript: boundedAuthority, marks: editorialMarks, apply: manuscriptApply };
   const marksHost: editorialMarkOperations.EditorialMarkOperationsHost = {
-    authority: db, boundedAuthority, lifetimeId, editorialMarks, manuscriptApply, proposalConflicts,
+    authority: db, boundedAuthority, lifetimeId, editorialMarks, manuscriptApply, stepStores, proposalConflicts,
     markCall, conflictCall, boundedCall, transaction,
     // Labelled stub read: no factual-verification ledger here, so no mark has a Correction Proposal lineage.
     factualLineageOfMark: () => null,
   };
   const manuscriptHost: manuscriptOperations.ManuscriptOperationsHost = {
-    authority: db, bounded, boundedAuthority, lifetimeId, manuscriptApply,
+    authority: db, bounded, boundedAuthority, lifetimeId, stepStores,
     // Labelled stub: recovery objects live on disk; the milestone and recovery cases stay in tests/service.
     get recoveryObjects(): never { throw new Error('recovery objects are files; this case belongs in tests/service'); },
     assertAvailable: () => undefined, boundedCall, withRecoveryObjectLifecycle: (operation) => operation(),

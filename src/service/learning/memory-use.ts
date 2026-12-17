@@ -74,6 +74,19 @@ function versionsOfRun(db: DatabaseSync, runRecordId: string): string[] {
   return [...pin === null ? [] : [pin.versionId], ...versionsOf(row.canonical_json)];
 }
 
+/** The latest review that sent a request, of one Book or of any, with the rules it carried in any of their versions. */
+export function latestReviewUse(db: DatabaseSync, bookId: string | null): { title: string; startedAt: string; itemIds: ReadonlySet<string> } | null {
+  const row = db.prepare(`SELECT v.review_run_id, v.created_at, b.title FROM review_runs v JOIN books b USING (book_id)
+    WHERE (?1 IS NULL OR v.book_id = ?1) AND EXISTS (SELECT 1 FROM json_each(v.canonical_json, '$.categories') c
+      JOIN analysis_run_records r ON r.task_intent_id = json_extract(c.value, '$.task.taskIntentId')
+      JOIN analysis_execution_attempts t ON t.run_record_id = r.run_record_id JOIN analysis_harness_spans s USING (attempt_id)
+      WHERE json_type(s.canonical_json, '$.payloadDigest') = 'text') ORDER BY v.rowid DESC LIMIT 1`).get(bookId);
+  if (row === undefined) return null;
+  const { versionIds } = inspectMemoryUse(db, { runId: String(row.review_run_id) });
+  const items = db.prepare('SELECT DISTINCT item_id FROM background_memory_versions WHERE version_id IN (SELECT value FROM json_each(?))').all(JSON.stringify(versionIds));
+  return { title: String(row.title), startedAt: String(row.created_at), itemIds: new Set(items.map((item) => String(item.item_id))) };
+}
+
 /**
  * The exact memory versions one run carried (ADR 0109 §3): an analysis Run, a whole Review Run, a dialogue attempt or a quick
  * suggestion's task, including a saved regeneration request. An editor-authored line names the house version that published it.

@@ -94,7 +94,7 @@ function categoryState(category: ReviewRunCategoryProjection): ReviewLedgerCover
   switch (category.state) {
     case 'prepared': case 'waiting': return 'planned';
     case 'running': return 'running';
-    case 'settled': return (category.plan?.unreviewed ?? 0) > 0 ? 'unfinished' : category.findingsCount + category.excludedCount > 0 ? 'done-with-findings' : 'done-no-findings';
+    case 'settled': return (category.plan?.unreviewed ?? 0) > 0 || category.deliverableCoverage?.complete === false ? 'unfinished' : category.findingsCount + category.excludedCount > 0 ? 'done-with-findings' : 'done-no-findings';
     default: return 'unfinished';
   }
 }
@@ -103,6 +103,7 @@ function categoryDetail(category: ReviewRunCategoryProjection): string | null {
   if (category.state === 'running' && category.progress !== null) return `已完成 ${category.progress.unitsSettled}/${category.progress.unitsTotal} ${technicalWords('段', '个部分')}`;
   if (category.state === 'settled') {
     if ((category.plan?.unreviewed ?? 0) > 0) return `还有 ${category.plan!.unreviewed} ${technicalWords('段', '个部分')}没有读`;
+    if (category.deliverableCoverage?.complete === false) return serviceWords(category.detail);
     const found = [...(category.findingsCount > 0 ? [`${category.findingsCount} 条发现`] : []), ...(category.excludedCount > 0 ? [`${category.excludedCount} 条没能对上原文`] : [])];
     return found.length === 0 ? null : found.join('，');
   }

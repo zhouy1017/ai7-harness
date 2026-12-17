@@ -75,7 +75,8 @@ function notesAtRevision(db: DatabaseSync, branchId: string, revisionId: string)
     if (db.prepare('SELECT 1 FROM manuscript_note_sources WHERE revision_id = ? LIMIT 1').get(revisionId)) notesAt = revisionId;
   } else if (prior?.branchId === branchId && prior.revisionId === current.parent_revision_id && prior.sourceId === sourceId) {
     notesAt = prior.notesAt;
-  } else if (db.prepare("SELECT 1 FROM manuscript_block_versions WHERE revision_id = ? AND kind = 'note' LIMIT 1").get(revisionId)) {
+  } else if (db.prepare('SELECT kind FROM manuscript_block_versions WHERE revision_id = ? ORDER BY position DESC LIMIT 1').get(revisionId)?.kind === 'note') {
+    // Notes follow every body block, so the last block answers for the whole revision.
     const origin = db.prepare(`WITH RECURSIVE ${REVISION_IMPORT_LINEAGE} SELECT revision_id FROM lineage child
       WHERE NOT EXISTS (SELECT 1 FROM lineage parent WHERE parent.revision_id = child.parent_revision_id)
       AND EXISTS (SELECT 1 FROM manuscript_note_sources WHERE revision_id = child.revision_id)`).get(revisionId, branchId);

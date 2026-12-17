@@ -34,6 +34,7 @@ import {
   memoryActionLabel,
   memoryActions,
   memoryBasisLine,
+  memoryLastReviewLine,
   memoryProvenanceLine,
   memoryRefusalSentence,
   memorySourceLine,
@@ -506,8 +507,10 @@ export function mountLearningManagement(options: MountLearningManagementOptions)
     item.append(head, el('p', 'learning-rule-meta', `${dimension(memory.editorialDimension)} · ${scope(memory)} · ${memoryOriginLabel(memory)}${technicalWords(` · ${memory.itemId} v${memory.ordinal}`)}`));
     if (memory.conditions.length > 0) item.append(el('p', 'learning-rule-detail', `适用条件：${memory.conditions.join('；')}`));
     if (memory.exceptions.length > 0) item.append(el('p', 'learning-rule-detail', `例外：${memory.exceptions.join('；')}`));
-    item.append(el('p', 'field-note learning-rule-basis', `${memoryBasisLine(memory)} · ${localInstantLabel(memory.recordedAt)}`),
-      ...evidenceNodes(memory, rules?.provenance.get(memory.versionId)));
+    const provenance = rules?.provenance.get(memory.versionId);
+    item.append(el('p', 'field-note learning-rule-basis', `${memoryBasisLine(memory)} · ${localInstantLabel(memory.recordedAt)}`));
+    if (provenance?.lastReview) item.append(el('p', 'field-note learning-rule-use', memoryLastReviewLine(provenance.lastReview, localInstantLabel)));
+    item.append(...evidenceNodes(memory, provenance));
     const mine = open?.itemId === memory.itemId ? open.kind : null;
     const actions = el('div', 'button-row learning-rule-actions');
     for (const action of memoryActions(memory.state)) {

@@ -14,12 +14,20 @@ const UNAVAILABLE = '无法核实审阅底账的本处保留决定，已停止�
 const definitions = Object.entries({ ...REVIEW_LEDGER_SCHEMA_SQL, ...REVIEW_LEDGER_TRIGGER_SQL })
   .map(([name, sql]) => [name, canonicalSchemaSql(sql)] as const);
 
-/** Only a pre-ledger database can have no ledger relations. Partial installations never authorize a write. */
+const verified = new WeakMap<DatabaseSync, number>();
+
+/**
+ * Only a pre-ledger database can have no ledger relations. Partial installations never authorize a write. A replacement asks once
+ * per place, so a verified schema is read again only after SQLite counts a change to it.
+ */
 function installed(db: DatabaseSync, required: boolean): boolean {
+  const version = Number(db.prepare('PRAGMA schema_version').get()!.schema_version);
+  if (verified.get(db) === version) return true;
   const actual = new Map(db.prepare("SELECT name,sql FROM sqlite_schema WHERE name GLOB 'review_ledger*' AND sql IS NOT NULL")
     .all().map(row => [String(row.name), canonicalSchemaSql(String(row.sql))]));
   if (!required && !actual.size && Number(db.prepare('PRAGMA user_version').get()?.user_version) < 122) return false;
   requireStore(definitions.every(([name, sql]) => actual.get(name) === sql), 'REVIEW_LEDGER_UNAVAILABLE', UNAVAILABLE);
+  verified.set(db, version);
   return true;
 }
 

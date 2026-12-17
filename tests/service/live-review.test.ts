@@ -654,6 +654,7 @@ describe('学习回溯 over the 本社审阅偏好 consumer (Issue #912)', () =>
     await loop;
     expect(sent).toBe(sendsAtExclusion);
     expect(runOf(book.bookId, reading.reviewRunId)).toMatchObject({ state: 'scope-changed', scopeStop: 'house-review-preference', canContinue: false });
+    expect(() => driver.continue(reading.reviewRunId)).toThrowError(/^这次审阅参考的审阅偏好或本书例外已停止使用或有了变化，不能继续。请重新准备这一类审阅/u);
     expect(typosOutcome(book.bookId)?.classification).toBe('interrupted');
   }, 180_000);
 

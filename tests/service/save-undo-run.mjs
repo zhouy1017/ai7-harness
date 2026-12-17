@@ -3,7 +3,8 @@ import { registerHooks } from 'node:module';
 import { DatabaseSync, StatementSync } from 'node:sqlite';
 
 // node --max-old-space-size=256 --experimental-transform-types tests/service/save-undo-run.mjs repeated
-// Choose one of save, long, repeated, unrelated, away, move, version. Append --profile for a separate instrumented run.
+// Choose one of save, long, repeated, unrelated, away, move, version, huge, dense, across. Every group also times typing and the
+// first window after a restart. Append --warm to compare the first round with the last, --profile for a separate instrumented run.
 // Use the pinned runtime in one process, resolving the repository's NodeNext source imports.
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -44,20 +45,19 @@ function profile() {
           anchors.clear();
           for (const row of result) anchors.set(row.rowid ?? row.mark_id, row);
         } else if (/^UPDATE editorial_marks SET (from_grapheme|to_grapheme|followed_journal_sequence) =/.test(sql) && sql.includes('followed_journal_sequence = ?')) {
-          add('followMs', elapsed);
           const old = anchors.get(args.at(-1));
-          if (!old) add('unclassified');
-          else if (args.length === 2) add('versionOnly');
-          else if ((args.length === 5 && old.from_grapheme !== args[0]) || old.to_grapheme !== args.at(-4)) add('moved');
-          else if (old.anchor_state !== args.at(-3)) add('stateChanged');
-          else add('versionOnly');
+          const kind = !old ? 'unclassified' : args.length === 2 ? 'versionOnly'
+            : (args.length === 5 && old.from_grapheme !== args[0]) || old.to_grapheme !== args.at(-4) ? 'moved'
+              : old.anchor_state !== args.at(-3) ? 'stateChanged' : 'versionOnly';
+          add(kind);
+          add(kind + 'Ms', elapsed);
         } else if (sql.startsWith('SELECT em.mark_id, em.kind, em.block_id, em.from_grapheme')) {
           add('windows');
           add('windowMarksMs', elapsed);
         } else if (sql.includes('FROM manuscript_command_edits')) {
           add('commandReads');
           add('commandReadMs', elapsed);
-        } else if (sql.includes("FROM manuscript_block_versions WHERE revision_id = ? AND kind = 'note'")) {
+        } else if (sql.startsWith('SELECT kind FROM manuscript_block_versions WHERE revision_id = ?')) {
           add('noteLookupMs', elapsed);
         }
         return result;

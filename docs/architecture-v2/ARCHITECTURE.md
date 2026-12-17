@@ -94,7 +94,7 @@ The service is the only local product authority and contains these cohesive modu
 
 | Module | Responsibility |
 | --- | --- |
-| Book, Source and Series | Book identity, explicit Source Version acquisition/provenance, Source Acquisition Records, Series membership, Series Knowledge candidate/promotion/revision lifecycle, and current retrieval exclusions. |
+| Book, Source and Series | Book identity, Book People and confirmed author and editor identities with their single reading point ([ADR 0116](../adr/0116-confirm-author-and-editor-identity-across-books.md)), explicit Source Version acquisition/provenance, Source Acquisition Records, Series membership, Series Knowledge candidate/promotion/revision lifecycle, and current retrieval exclusions. |
 | Manuscript | Blocks, revisions, branches, journals, checkpoints, recovery, bounded editor windows, import/export fidelity. |
 | Projection and Retrieval | Disk-backed or bounded lexical/outline indexes, retrieval chunks and embeddings, revision freshness, Exact Fetch. |
 | Covered Manuscript Analysis | Coverage Manifests, structure-aware Analysis Units, exact DSH Analysis Contract bindings, typed unit/reducer results, immutable Result Set Revisions, invalidation/reuse lineage, gaps/conflicts/currentness, feedback and analysis-quality measures. |
@@ -107,7 +107,7 @@ The service is the only local product authority and contains these cohesive modu
 | Capability Facade | Domain-shaped operations, scope enforcement, per-Run activation, bounded import/export, native-file-adapter coordination and research boundaries; never roaming filesystem access. |
 | Provider and Credential | Model Role resolution, Provider Preflight, approved fallback, outbound-data category, opaque credentials. |
 | Provider Payload/Egress Gate | AI7-owned final inspection of the complete model-bound payload immediately before transmission. |
-| Editorial Intelligence | Context assembly inputs, factual review, proposal formation, quality signals, editorial memory and learning lineage. |
+| Editorial Intelligence | Context assembly inputs, factual review, proposal formation, quality signals, editorial memory, learning lineage and the deterministic arbitration between rules, shared by selection, checking a result and Apply ([ADR 0115](../adr/0115-arbitrate-rules-in-six-layers-and-learn-from-rework.md)). |
 | `PrimaryAgentHarness` boundary | The AI7-owned composition and containment boundary around the DSH runtime: technical sessions, turns, tool registry, events, interruption, and compaction. |
 
 The service may schedule multiple Runs, model-free background work, indexing, and explicitly enrolled background manuscript-analysis Runs. DSH owns only the generic agent turns inside agent executions; AI7 owns why those executions exist and what may follow from them. AI7 still does not adopt DSH `schedule`, `jobs`, or workflow packages as product authorities.

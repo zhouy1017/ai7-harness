@@ -24,8 +24,11 @@ export function commitFindingAdoption(db: DatabaseSync, target: { markId: string
       continue;
     }
     recordReviewFindingAdoption(db, { ...finding, revisionId, effectId, recordedAt });
-    if (db.prepare('SELECT 1 FROM review_finding_dialogue_turns WHERE review_run_id=? AND finding_id=?')
-      .get(finding.reviewRunId, finding.findingId)) findingMaterial(db, findingContext(db, finding)).record();
+    // A correction, in the dialogue or in the editor's own text, is complete once its version is adopted (ADR 0115 §5).
+    if (db.prepare(`SELECT 1 FROM review_finding_dialogue_turns WHERE review_run_id=?1 AND finding_id=?2 UNION ALL
+      SELECT 1 FROM manuscript_effect_targets t JOIN proposal_change_items i USING(item_id) JOIN proposal_item_decisions d USING(decision_id)
+      WHERE t.effect_id=?3 AND i.mark_id=?4 AND d.disposition='accepted-with-edit' LIMIT 1`)
+      .get(finding.reviewRunId, finding.findingId, effectId, target.markId)) findingMaterial(db, findingContext(db, finding)).record();
   }
   requireStore(!revision || (matched && target.insertText === revision.replacement), 'REVIEW_REVISION_INVALID', '所选版本与修改建议不匹配。');
 }

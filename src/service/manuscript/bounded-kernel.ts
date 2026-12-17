@@ -79,6 +79,21 @@ export function graphemes(text: string): string[] {
 }
 
 let nestedTransactions = 0;
+const replayed = new WeakSet<DatabaseSync>();
+
+/**
+ * Run the writes of one undone or redone step under the caller's savepoint alone (Issue #1939). The step fails as a whole, so a
+ * savepoint per place adds nothing, and each one keeps its own copy of every page it touches until the step ends. `operation`
+ * must let every refusal reach the caller.
+ */
+export function withoutInnerSavepoints<T>(db: DatabaseSync, operation: () => T): T {
+  replayed.add(db);
+  try {
+    return operation();
+  } finally {
+    replayed.delete(db);
+  }
+}
 
 /**
  * One bounded write: its own `BEGIN IMMEDIATE`, or — inside a caller's transaction, as a replacement written as per-occurrence
@@ -86,6 +101,7 @@ let nestedTransactions = 0;
  */
 export function transact<T>(db: DatabaseSync, operation: () => T): T {
   if (db.isTransaction) {
+    if (replayed.has(db)) return operation();
     const savepoint = `ai7_bounded_${++nestedTransactions}`;
     db.exec(`SAVEPOINT ${savepoint}`);
     try {
