@@ -61,6 +61,20 @@ function checkLocation(id, label) {
   return sites.length === 1 ? 'DESKTOP/check-line/' + id + '/' + sites[0] : null;
 }
 
+// The check's own name, only when a source this control has compared with its own spells it out as one quoted literal (#1982).
+// A label put together at run time stays out; its reviewed lines are in the site record.
+function checkName(id, label) {
+  if (!label) return null;
+  const quoted = ["'" + label + "'", '"' + label + '"', '`' + label + '`'];
+  for (const source of Object.values(journeySources(id))) {
+    try {
+      const text = readFileSync(source, 'utf8');
+      if (quoted.some(literal => text.includes(literal))) return 'DESKTOP/check/' + id + '/' + label;
+    } catch { /* A helper that cannot be read names nothing. */ }
+  }
+  return null;
+}
+
 function confirmedSites(id, stage, stderr) {
   const prefix = id + '/' + stage + '/site/';
   const sites = stderr.split(/\r?\n/u).filter(line => line.startsWith(prefix));
@@ -90,7 +104,7 @@ function pointerState(detail) {
 }
 
 // Only control-owned vocabulary may be rendered in hosted logs. In particular
-// do not forward a check label, the pointer record, the command or stderr.
+// do not forward a check label the reviewed sources do not spell out, the pointer record, the command or stderr.
 export function journeyDiagnostics(id, result) {
   if (!ADMITTED_JOURNEYS.includes(id)) return ['DESKTOP/invalid'];
   const child = { stdout: result.stdout ?? '', stderr: result.stderr ?? '', controllerSignal: null,
@@ -103,6 +117,8 @@ export function journeyDiagnostics(id, result) {
   const sites = confirmedSites(id, failure.location, child.stderr);
   if (sites) lines.push('DESKTOP/site/' + id + '/' + sites);
   const label = collectJourneyCheck(child, id, failure);
+  const name = checkName(id, label);
+  if (name) lines.push(name);
   const line = checkLocation(id, label);
   if (line) lines.push(line);
   const native = /^upgrade-native-(window|disclosure|default-focus|action|focus-owner|focus-disabled|focus-hidden|focus-name|foreground|focus-changed|multiple-windows|timeout|helper)$/u.exec(label);

@@ -2124,12 +2124,17 @@ export function formatJourneyCheckLine(journey, location, error) {
 }
 
 // For a dynamic assertion, the label alone cannot identify the call site.
-// Keep only line numbers in this Journey and its reviewed input helpers.
+// Keep only line numbers in this Journey and its reviewed helpers: a check in a shared step names that step's own line (#1982).
 export function journeySources(journey) {
   return {
     runner: journeyModuleUrl(journey),
     pointer: new URL('./dispatch-chooser.mjs', import.meta.url),
     navigation: new URL('./short-navigation.mjs', import.meta.url),
+    comments: new URL('./comments-pane.mjs', import.meta.url),
+    paging: new URL('./marks-paging.mjs', import.meta.url),
+    drafts: new URL('./mark-drafts.mjs', import.meta.url),
+    launch: new URL('./launch-task-bar.mjs', import.meta.url),
+    review: new URL('./launch-review-sheet.mjs', import.meta.url),
     ...(journey === 'J-13' ? { install: new URL('./j13-skill-install.mjs', import.meta.url) } : {}),
   };
 }
