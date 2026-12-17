@@ -23,6 +23,7 @@ import {
   IMPORTED_MARKS_RECIPE,
   IMPORTED_MARKS_REJECTED_BLOCKS,
 } from './composed-docx.mjs';
+import { attachFailureState, targetStateScript } from './dispatch-chooser.mjs';
 import { DIRECT_EDIT, captureJournalEdit, CAPTURE_JOURNAL_EDIT, journalEditPersisted, MANUSCRIPT_JOURNAL_SEQUENCE, MANUSCRIPT_RAIL_POSITION, manuscriptBoundary, attachProductOutput, awaitWithinDeadline, createJ01CompletionLocation, discloseJourneySkip, installJourneyCancellationCleanup, journeyCheckFailure, LOCAL_ONLY_DOC, localDebugEnabled, localManuscriptAvailable, localManuscriptPath, recordDebugDetail, reportJourneyFailure, settleOnBrowserDisconnect, SIDEBAR, SIDEBAR_LIBRARY_READY, sidebarBookCurrent, sidebarNavigate, runJ14DarkPass } from './controller.mjs';
 import { classifyBrowserLaunchMiss, classifyRendererTargetMiss, createLaunchTrace, formatReadinessTrace, observeLaunchStart, probeStalledProduct, readBrowserLog, sampleProductProcesses, waitingForService } from './readiness-trace.mjs';
 
@@ -69,6 +70,9 @@ const RENDERER_CDP_FAILURE = journeyCheckFailure('J-01', 'renderer-cdp-response'
 const RENDERER_CDP_TIMEOUT = journeyCheckFailure('J-01', 'renderer-cdp-timeout');
 const RENDERER_SESSION_CLOSED = journeyCheckFailure('J-01', 'renderer-session-closed');
 let diagnosticLocation = 'entry';
+// Issue #1673: how the renderer session reads its own state, set by the carrier the run uses last. Read only once a run has
+// failed at `renderer-session-closed`, so a passing run never asks the browser anything more.
+let sessionProbe = null;
 // The launch in flight (Issue #518): its scenario, when it began and whether its renderer target attached. What the
 // product reported while J-01 waited is read from Playwright's `browser` log, whose file this run keeps in its run root.
 let launchInFlight = null;
@@ -103,6 +107,58 @@ async function requireTracedReadiness() {
     if (trace !== null && trace.launched !== null && trace.last === 'readiness-signal' && trace.ready !== null && trace.target) return;
     requireJourney(Date.now() < deadline, 'readiness-trace');
     await new Promise((settle) => setTimeout(settle, 50));
+  }
+}
+
+/** Issue #1673: the page windows the browser still lists and how many of them are not minimised, as counts. */
+async function readWindowState(sendRoot) {
+  const { targetInfos } = await sendRoot('Target.getTargets', {}, Date.now() + 3_000);
+  const pages = targetInfos.filter((target) => target.type === 'page');
+  let visibleWindows = 0;
+  let unreadWindows = 0;
+  for (const page of pages) {
+    try {
+      const { bounds } = await sendRoot('Browser.getWindowForTarget', { targetId: page.targetId }, Date.now() + 3_000);
+      if (bounds?.windowState !== 'minimized') visibleWindows += 1;
+    } catch {
+      unreadWindows += 1;
+    }
+  }
+  return { windowsRead: true, windows: pages.length, visibleWindows, unreadWindows };
+}
+
+/** Issue #1673: what the renderer session looks like after it closed, or `unavailable` when it cannot be read in time. */
+async function sessionStateNow() {
+  const unavailable = { kind: 'session', unavailable: true };
+  if (sessionProbe === null) return unavailable;
+  let timer;
+  try {
+    return await Promise.race([
+      sessionProbe(),
+      new Promise((settle) => { timer = setTimeout(() => settle(unavailable), 10_000); }),
+    ]);
+  } catch {
+    return unavailable;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Issue #1673: the import page's target chooser, read after its wait failed, or `unavailable` when the page cannot be read. */
+async function targetStateNow(renderer, choiceId) {
+  let timer;
+  try {
+    const read = renderer.evaluate(targetStateScript(choiceId));
+    read.catch(() => undefined);
+    const state = await Promise.race([
+      read,
+      new Promise((settle) => { timer = setTimeout(() => settle(null), 5_000); }),
+    ]);
+    return state === null ? { kind: 'target', unavailable: true } : { kind: 'target', ...state };
+  } catch {
+    return { kind: 'target', unavailable: true };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -448,6 +504,17 @@ async function attachRendererTarget(browser, onTarget = () => undefined) {
   onTarget();
   let nextId = 1;
   const pending = new Map();
+  let detached = false;
+  let closedWithPending = 0;
+  sessionProbe = async () => ({
+    kind: 'session',
+    browserConnected: browser.isConnected(),
+    sessionsOpen: detached ? 0 : 1,
+    sessionsClosed: detached ? 1 : 0,
+    pendingAtClose: closedWithPending,
+    pendingNow: pending.size,
+    ...(await readWindowState(sendRoot).catch(() => ({ windowsRead: false, windows: 0, visibleWindows: 0, unreadWindows: 0 }))),
+  });
   rootSession.on('Target.receivedMessageFromTarget', ({ sessionId: incomingSessionId, message }) => {
     if (incomingSessionId !== sessionId) return;
     let response;
@@ -465,6 +532,8 @@ async function attachRendererTarget(browser, onTarget = () => undefined) {
   });
   rootSession.on('Target.detachedFromTarget', ({ sessionId: detachedSessionId }) => {
     if (detachedSessionId !== sessionId) return;
+    detached = true;
+    closedWithPending = pending.size;
     for (const completion of pending.values()) completion.reject(RENDERER_SESSION_CLOSED);
     pending.clear();
   });
@@ -550,9 +619,19 @@ async function createRendererManager(browser) {
   const renderers = new Map();
   const pending = new Map();
   const detachedSessions = new Set();
+  let closedWithPending = 0;
   let nextId = 1;
   const sendRoot = (method, params = {}, deadline = Date.now() + PRODUCT_READY_TIMEOUT_MS) =>
     awaitCdpOperation(withBrowserConnection(root.send(method, params)), deadline);
+  sessionProbe = async () => ({
+    kind: 'session',
+    browserConnected: browser.isConnected(),
+    sessionsOpen: Math.max(0, renderers.size - detachedSessions.size),
+    sessionsClosed: detachedSessions.size,
+    pendingAtClose: closedWithPending,
+    pendingNow: pending.size,
+    ...(await readWindowState(sendRoot).catch(() => ({ windowsRead: false, windows: 0, visibleWindows: 0, unreadWindows: 0 }))),
+  });
   root.on('Target.receivedMessageFromTarget', ({ sessionId, message }) => {
     let response;
     try {
@@ -573,6 +652,7 @@ async function createRendererManager(browser) {
     for (const [key, completion] of pending) {
       if (!key.startsWith(`${sessionId}:`)) continue;
       pending.delete(key);
+      closedWithPending += 1;
       completion.reject(RENDERER_SESSION_CLOSED);
     }
   });
@@ -2135,7 +2215,13 @@ async function runEmptyBookFirstImport(renderer, expectation, restartReviewedImp
 
   const dropPoint = await renderer.evaluate(`(() => { const b=document.querySelector('.book-overview').getBoundingClientRect(); return {x:Math.min(innerWidth-20,b.left+b.width/2),y:Math.min(innerHeight-20,b.top+50)}; })()`);
   for (const type of ['dragEnter','dragOver','drop']) await renderer.send('Input.dispatchDragEvent', {type,...dropPoint,data:{items:[],files:[SAMPLE1_PATH],dragOperationsMask:1}});
-  await waitFor(renderer, `document.querySelector('[data-import-relationship-choices]')`, 'existing-book-target-selected');
+  try {
+    await waitFor(renderer, `document.querySelector('[data-import-relationship-choices]')`, 'existing-book-target-selected');
+  } catch (error) {
+    // Issue #1673: on this failure only, say what the import page offered. The wait itself is as it was.
+    attachFailureState(error, await targetStateNow(renderer, `existing-book:${bookId}`));
+    throw error;
+  }
   await assertRenderer(
     renderer,
     `(() => { const target = document.querySelector('#import-book'); const label = target?.selectedOptions[0]?.textContent ?? ''; return target?.value === ${JSON.stringify(`existing-book:${bookId}`)} && label.includes(${JSON.stringify(title)}) && label.includes(${JSON.stringify(internalNumber)}) && !label.includes(${JSON.stringify(bookId)}) && document.querySelector('[data-import-relationship="first-manuscript"]')?.checked && Array.from(document.querySelectorAll('.import-page-actions button')).some(button=>button.textContent==='导入') && (()=>{const detail=document.querySelector('.import-book-choice .technical-details');return document.documentElement.dataset.technicalLayerVisible!=='true'||detail instanceof HTMLDetailsElement && (!detail.open || detail.hidden) && Array.from(detail.querySelectorAll('dt')).map(node=>node.textContent).join()==='图书 ID' && detail.querySelector('dd')?.textContent===${JSON.stringify(bookId)};})(); })()`,
@@ -4856,6 +4942,8 @@ async function main() {
     // Issue #518: what the launch in flight reported, read now, while its log and product are still there.
     const trace = launchTraceNow();
     if (trace !== null) readinessLine = formatReadinessTrace('J-01', trace);
+    // Issue #1673: a closed renderer session names what the browser and the session looked like, read before cleanup.
+    if (error === RENDERER_SESSION_CLOSED) attachFailureState(error, await sessionStateNow());
     throw error;
   } finally {
     try {

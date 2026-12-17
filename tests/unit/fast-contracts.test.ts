@@ -114,13 +114,13 @@ it('requires every reviewed case and the exact file and shard identities even on
   const verify = (file: ReturnType<typeof row>) => contractResult(plan, [units, run('service-1', [file])]);
   expect(await contractResult(plan, [units])).toMatchObject({ outcome: 'missing-step', missing: 1 });
   expect(await verify(row('private-marker', 17))).toEqual({
-    outcome: 'file-mismatch', reported: 4, missing: 1, skipped: 0, passed: 118, failed: 0,
+    outcome: 'file-mismatch', slowestSeconds: 0, elapsedSeconds: [0, 0], reported: 4, missing: 1, skipped: 0, passed: 118, failed: 0,
   });
   expect(await verify(row(fixed[3]!, 16))).toMatchObject({ outcome: 'incomplete-counterexamples' });
   expect(await verify({ ...row(fixed[3]!), passed: 16, skipped: 1 })).toMatchObject({ outcome: 'required-skip' });
   expect(await contractResult(plan, [units, { ...serviceRun, exit: 1 }])).toMatchObject({ outcome: 'step-failed' });
   expect(await contractResult(plan, [units, serviceRun])).toEqual({
-    outcome: 'passed', reported: 4, missing: 0, skipped: 0, passed: 118, failed: 0,
+    outcome: 'passed', slowestSeconds: 0, elapsedSeconds: [0, 0], reported: 4, missing: 0, skipped: 0, passed: 118, failed: 0,
   });
 });
 
@@ -134,7 +134,7 @@ it('runs Vitest with the external reporter and discards untrusted diagnostics ev
     const run = runStep(steps(plan)[0], cwd, process.cwd());
     expect(JSON.stringify(run)).not.toContain('private-marker');
     const diagnostics = failedChecks([file], run.files, () => source);
-    expect(diagnostics).toEqual(body ? { positions: [1], failedSites: [{ position: 1, line: 2 }] }
+    expect(diagnostics).toEqual(body ? { positions: [1], failedSites: [{ position: 1, line: 2, kind: 'error', seconds: expect.any(Number) }] }
       : { positions: [], failedSites: [] });
     return verifyResults(plan, [run]);
   };
