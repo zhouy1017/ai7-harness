@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { estimateUsageCost, usageCsv, UNBOUND_ROUTE_LABEL } from '../../src/shared/usage.js';
-import type { UsageProjection } from '../../src/shared/protocol.js';
+import type { UsageProjection, UsageRunLinkProjection } from '../../src/shared/protocol.js';
 import {
   USAGE_UNPRICED,
   moneyText,
@@ -8,6 +8,7 @@ import {
   usagePeriodLabel,
   usageRouteLabel,
   usageRowLabel,
+  usageRunLinkLabel,
   usageTaskKindLabel,
 } from '../../src/renderer/usage-labels.js';
 import { bindingRefusalLabel } from '../../src/renderer/commands-labels.js';
@@ -18,6 +19,13 @@ const price = { inputPerMillion: 2, outputPerMillion: 8, currency: 'CNY', entere
 
 it('names the Book-less session in editorial words in usage grouping', () => {
   expect(usageTaskKindLabel('global-agent-dialogue')).toBe('全域对话');
+});
+
+it('names a trial reading apart from a review, and never shows an unconfirmed use as none', () => {
+  const trial: UsageRunLinkProjection = { runRecordId: 'c', taskIntentId: null, bookId: 'b', bookTitle: '合成', taskKind: 'model-comparison', reviewRunId: 'r', route: 'opencode-go', recordedAt: '2026-12-17T00:00:00.000Z',
+    inputTokens: 1200, outputTokens: 7, usageUnconfirmed: false, report: null };
+  expect([trial, { ...trial, usageUnconfirmed: true }, { ...trial, inputTokens: 0, outputTokens: 0, usageUnconfirmed: true }].map((run) => usageRunLinkLabel(run, () => '今天')))
+    .toEqual(['换模型试读 · 今天 · 输入 1,200 · 输出 7', '换模型试读 · 今天 · 已发送，用量不全：输入 1,200 · 输出 7', '换模型试读 · 今天 · 已发送，用量不明']);
 });
 
 describe('the estimate', () => {
@@ -46,7 +54,7 @@ describe('the estimate', () => {
 });
 
 const projection: UsageProjection = {
-  range: 'all', groupBy: 'book', asOf: '2026-10-17T00:00:00.000Z', since: null, unrecordedRuns: 0, emptyLabel: null,
+  range: 'all', groupBy: 'book', asOf: '2026-10-17T00:00:00.000Z', since: null, unrecordedRuns: 0, unconfirmedTrials: 0, emptyLabel: null,
   totals: { runCount: 3, inputTokens: 3000, outputTokens: 600, byRoute: [] },
   rows: [
     { key: 'b1b1b1b1-0000-4000-8000-000000000001', label: '《含逗号，的书名》', runCount: 2, inputTokens: 2000, outputTokens: 400,

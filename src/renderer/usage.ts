@@ -24,6 +24,7 @@ import {
   USAGE_COLUMNS,
   USAGE_PRICE_FIELDS,
   USAGE_STATUS_LINES,
+  USAGE_UNCONFIRMED_NOTE,
   USAGE_UNRECORDED_NOTE,
   tokenText,
   usageCostLine,
@@ -207,6 +208,7 @@ export function mountUsage(options: MountUsageOptions): void {
       table.append(grid, foot);
     }
     if (usage.unrecordedRuns > 0) summary.append('；', el('span', 'usage-unrecorded', USAGE_UNRECORDED_NOTE(usage.unrecordedRuns)));
+    if (usage.unconfirmedTrials > 0) summary.append('；', el('span', 'usage-unconfirmed', USAGE_UNCONFIRMED_NOTE(usage.unconfirmedTrials)));
     exportRow.hidden = usage.emptyLabel !== null;
   };
 

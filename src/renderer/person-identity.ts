@@ -174,7 +174,10 @@ export function mountPersonIdentity(options: PersonIdentityOptions): { refresh()
     for (const act of shown.acts) acts.append(el('li', undefined, `${localDayTimeLabel(act.at)} · ${act.text}`));
     history.append(el('summary', undefined, WORDS.history), acts);
     const several = persons!.signatures.filter((entry) => entry.role === signature.role).length > 1 && persons!.chapters.length > 0;
-    return [...(shown.signatures.length > 1 ? [note(`用过的署名：${shown.signatures.join('、')}`)] : []), books, ...merges, history,
+    const rules = el('ul', 'person-rules');
+    for (const rule of shown.rules ?? []) rules.append(el('li', undefined, `${rule.text}${rule.active ? '' : '（本书现在没有采用）'}`));
+    return [...(shown.signatures.length > 1 ? [note(`用过的署名：${shown.signatures.join('、')}`)] : []), books,
+      ...((shown.rules ?? []).length === 0 ? [] : [note(`写给这位${ROLE[shown.role]}的规则，可在「知识库 › 审阅偏好」修改`), rules]), ...merges, history,
       row(button('link', WORDS.link, 'secondary', () => show('choose', signature)), ...(several ? [button('chapters', WORDS.chapters, 'secondary', () => show('chapters', signature))] : []),
         ...(shown.books.filter((book) => book.current).length > 1 ? [button('split', WORDS.split, 'secondary', () => show('split', signature))] : []),
         button('withdraw', WORDS.withdraw, 'quiet', () => void change(signature, { kind: 'withdraw' })), button('close', WORDS.close, 'quiet', close))];

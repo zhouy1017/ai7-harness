@@ -125,6 +125,8 @@ describe('the words of the 审阅 destination', () => {
       'convert-to-suggestion': '转为修改建议',
       'convert-confirm': '转为修改建议',
       'convert-cancel': '取消',
+      'trial-apply': '接受并应用',
+      'trial-cancel': '取消',
       'ignore-now': '忽略',
       ignore: '忽略并备注…',
       'ignore-confirm': '确认忽略',

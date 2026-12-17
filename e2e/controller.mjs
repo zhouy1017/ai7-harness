@@ -1187,8 +1187,10 @@ export const JOURNEY_LOCATIONS = Object.freeze({
     // a page at a time, 记为长期偏好, restart, both themes, the stale refusals and the one Apply.
     'finding-feedback-review',
     'finding-feedback-refused-send',
+    'model-comparison-refused',
     'finding-feedback-seed',
     'finding-feedback-history',
+    'model-comparison-result',
     'finding-feedback-remember',
     'finding-feedback-restart',
     'finding-feedback-themes',
@@ -1774,6 +1776,7 @@ export const JOURNEY_LOCATIONS = Object.freeze({
     'editorial-memory-governance',
     // Issue #1526: a selected admitted reference reaches the initial evaluation's plan preview, which creates no Task.
     'launch-reference-preview',
+    'person-rule',
     'zero-loopback-requests',
     'completion-browser-close',
     'completion-cleanup',

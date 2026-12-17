@@ -1,7 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { LocalCheckTables } from '../../../shared/protocol/procedures.js';
 import { DIGEST_PATTERN, UUID_PATTERN, hasExactKeys, isRecord } from '../../analysis/canonical.js';
-import type { StandardTableKind, StandardStrength } from '../../standard-tables.js';
+import { STANDARD_STRENGTH_LABELS, shownStrength, type ShownStandardStrength } from '../../../shared/protocol/standard-tables.js';
+import { isRecommendedTable, type StandardTableKind, type StandardStrength } from '../../standard-tables.js';
 import readings from './mandarin-readings.json' with { type: 'json' };
 
 export interface LibraryPin {
@@ -29,7 +30,8 @@ export function missingStandardTableIds(db: DatabaseSync, pins: readonly Pick<Li
   return new Set(pins.filter(pin => !version.get(pin.tableId, pin.versionId, pin.digest)).map(pin => pin.tableId));
 }
 
-export const STRENGTH = { national: '国家规范（应改）', dictionary: '辞书推荐（建议改）', house: '本社要求（按本社体例改）' };
+const STORED: readonly string[] = ['national', 'dictionary', 'house'] satisfies StandardStrength[];
+const RANK = Object.keys(STANDARD_STRENGTH_LABELS);
 export interface EntryEvidence {
   tableId: string; recommended: string; discouraged: string[]; condition: string | null; source: string | null; strength: StandardStrength;
 }
@@ -55,16 +57,28 @@ function nearWord(a: string, b: string): boolean {
   return differences.length === 1 && sameReading(left[differences[0]!]!, right[differences[0]!]!);
 }
 
-/** Derive the card and Apply payload from the entry evidence also kept by historical results. */
-export function libraryDetail(pins: readonly LibraryPin[], rule: LibraryRule, literal: string, entries: unknown) {
+const entryStrength = (entry: Pick<EntryEvidence, 'tableId' | 'strength'>): ShownStandardStrength =>
+  shownStrength(entry.strength, isRecommendedTable(entry.tableId));
+
+/** The strengths a finding showed: a result made before GF 1001-2001 read as a recommendation keeps the one it was given. */
+export function findingStrengths(pins: readonly LibraryPin[], candidate: { readonly ruleId: string; readonly quote: string; readonly observation: string; readonly entries: readonly EntryEvidence[] }): ShownStandardStrength[] {
+  const now = libraryDetail(pins, candidate.ruleId as LibraryRule, candidate.quote, candidate.entries)?.observation === candidate.observation;
+  return [...new Set(candidate.entries.map((entry) => now ? entryStrength(entry) : entry.strength))];
+}
+
+/**
+ * Derive the card and Apply payload from the entry evidence also kept by historical results. `earlier` derives the words of a result
+ * made while every national table read as a requirement, by which such a result is still known to be whole.
+ */
+export function libraryDetail(pins: readonly LibraryPin[], rule: LibraryRule, literal: string, entries: unknown, earlier = false) {
   if (!Array.isArray(entries) || !entries.length) return null;
-  const lines: string[] = [];
+  const lines: { strength: ShownStandardStrength; words: string }[] = [];
   const forms = new Set<string>();
   let conditional = false;
   let advisory = false;
   for (const entry of entries) {
     if (!isRecord(entry) || !hasExactKeys(entry, ['tableId', 'recommended', 'discouraged', 'condition', 'source', 'strength']) ||
-        typeof entry.strength !== 'string' || !Object.hasOwn(STRENGTH, entry.strength) ||
+        typeof entry.strength !== 'string' || !STORED.includes(entry.strength) ||
         typeof entry.recommended !== 'string' || (!entry.recommended && rule !== 'C01') || !Array.isArray(entry.discouraged) || !entry.discouraged.every(d => typeof d === 'string') ||
         !(entry.condition === null || typeof entry.condition === 'string') || !(entry.source === null || typeof entry.source === 'string')) return null;
     const pin = pins.find(pin => pin.tableId === entry.tableId);
@@ -82,10 +96,13 @@ export function libraryDetail(pins: readonly LibraryPin[], rule: LibraryRule, li
     conditional ||= Boolean(entry.condition);
     const comparison = rule === 'C01' ? '未收录此字，表外用字请核对' : pin.kind === 'common-words' ? `收录“${entry.recommended}”；可能是不常用的写法，请核对`
       : `${entry.discouraged.join('、')} → ${entry.recommended}`;
-    lines.push(`${STRENGTH[entry.strength as StandardStrength]} · ${pin.name}（${pin.label}） · ${entry.source || pin.source} · ${comparison}${entry.condition ? ' · ' + entry.condition : ''}`);
+    const strength = earlier ? entry.strength as StandardStrength : entryStrength(entry as unknown as EntryEvidence);
+    lines.push({ strength, words: `${STANDARD_STRENGTH_LABELS[strength]} · ${pin.name}（${pin.label}） · ${entry.source || pin.source} · ${comparison}${entry.condition ? ' · ' + entry.condition : ''}` });
   }
   if (rule === 'C02' && !entries.some(entry => pins.some(pin => pin.tableId === entry.tableId && pin.kind === 'character-forms'))) return null;
-  return { basis: 'standard-table' as const, observation: lines.join('\n') + (forms.size > 1 && !advisory ? '\n各表写法不一致，请核对。' : ''),
+  // A requirement met at the same place is said before the recommendation. Without one the tables keep their own order.
+  if (lines.some(({ strength }) => strength === 'recommended')) lines.sort((a, b) => RANK.indexOf(a.strength) - RANK.indexOf(b.strength));
+  return { basis: 'standard-table' as const, observation: lines.map(({ words }) => words).join('\n') + (forms.size > 1 && !advisory ? '\n各表写法不一致，请核对。' : ''),
     replacement: rule === 'V01' && !advisory && !conditional && forms.size === 1 && !forms.has(literal) ? [...forms][0]! : null };
 }
 

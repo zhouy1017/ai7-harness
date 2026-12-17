@@ -1,4 +1,4 @@
-import { loadLibraryCheck, libraryDetail, selectedStandardTables } from '../../src/service/review/deterministic/library-check.js';
+import { findingStrengths, loadLibraryCheck, libraryDetail, selectedStandardTables } from '../../src/service/review/deterministic/library-check.js';
 import { readSeedRows } from '../../src/service/standard-table-seed.cjs';
 import { randomUUID } from 'node:crypto';
 import { fixedArchiveTime } from '../../src/shared/archive-time.js';
@@ -11,7 +11,7 @@ import { convertTable } from '../../src/service/standard-tables/conversion.js';
 import { formattingParts } from '../../src/service/standard-tables/library.js';
 import { standardsTable } from '../../src/service/fast-role/flash-task-contract.js';
 import {
-  installPreinstalledStandardTables, PREINSTALLED_TABLE_KEYS, preinstalledEntries, preinstalledKind, requireStandardTableEntries, standardTableDigest, standardTableEntryOrphans,
+  installPreinstalledStandardTables, isRecommendedTable, PREINSTALLED_TABLE_KEYS, preinstalledDigest, preinstalledEntries, preinstalledTableId, preinstalledKind, requireStandardTableEntries, standardTableDigest, standardTableEntryOrphans,
   STANDARD_TABLE_SCHEMA_SQL,
   type PreinstalledTableKey,
 } from '../../src/service/standard-tables.js';
@@ -287,6 +287,22 @@ describe('the 字表与词表 library (R5-L1)', () => {
     expect(provenance).toContain('频序号');
     expect(provenance).toMatch(/没有许可|未声明许可|不含许可/u);
   });
+});
+
+it('reads GF 1001-2001 as issued as a recommendation, after any requirement met at the same place, and knows an earlier result by its own words (ADR 0106)', () => {
+  const pin = (tableId: string, digest: string, name: string) => ({ tableId, versionId: 'v', digest, kind: 'word-forms', name, label: '版', source: '来源' }) as const;
+  const gf = pin(preinstalledTableId('gf-1001-2001'), preinstalledDigest('gf-1001-2001'), '推荐表'), own = pin('own', 'a'.repeat(64), '自行导入的表');
+  const entry = (tableId: string) => ({ tableId, recommended: '按语', discouraged: ['案语'], condition: null, source: null, strength: 'national' as const });
+  const says = (pins: Parameters<typeof libraryDetail>[0], ids: string[], earlier?: boolean) => libraryDetail(pins, 'V01', '案语', ids.map(entry), earlier)!.observation;
+  expect(says([gf], [gf.tableId])).toBe('国家推荐规范（建议改） · 推荐表（版） · 来源 · 案语 → 按语');
+  expect(says([gf, own], [gf.tableId, 'own']).split('\n').map((line) => line.split(' · ').slice(0, 2))).toEqual([['国家规范（应改）', '自行导入的表（版）'], ['国家推荐规范（建议改）', '推荐表（版）']]);
+  const earlier = says([gf], [gf.tableId], true), candidate = { ruleId: 'V01', quote: '案语', entries: [entry(gf.tableId)] };
+  expect(earlier).toBe('国家规范（应改） · 推荐表（版） · 来源 · 案语 → 按语');
+  expect([findingStrengths([gf], { ...candidate, observation: earlier }), findingStrengths([gf], { ...candidate, observation: says([gf], [gf.tableId]) })]).toEqual([['national'], ['recommended']]);
+  expect(libraryDetail([gf], 'V01', '案语', [{ ...entry(gf.tableId), strength: 'recommended' }])).toBeNull();
+  expect(PREINSTALLED_TABLE_KEYS.filter((key) => isRecommendedTable(preinstalledTableId(key)))).toEqual(['gf-1001-2001']);
+  // An edited version is still this table.
+  expect(says([{ ...gf, digest: 'b'.repeat(64) }], [gf.tableId])).toBe(says([gf], [gf.tableId]));
 });
 
 it('resolves disagreement, conditional mappings and common-word overlaps from applied library rows (#1717)', async () => {

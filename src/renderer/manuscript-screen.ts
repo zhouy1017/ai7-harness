@@ -1,5 +1,7 @@
 import { reviewReturnButton } from './review-return.js';
 import { rendererErrorCode } from './error-words.js';
+import { AGREEMENT_SETTLED } from '../shared/protocol/rule-note.js';
+import { mountAgreedPlaces } from './agreed-places.js';
 import type { TaskLaunchRequest } from './task-drawer.js';
 import { BookOwnershipFailure, sendJournalEdit } from './navigation-generation.js';
 import { reviewReportExportButton } from './review-report-export.js';
@@ -819,6 +821,15 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   windowActions.append(previousWindow, nextWindow);
   const localThumb = element('div', 'local-thumb');
   localThumb.setAttribute('aria-hidden', 'true');
+  // What was settled with the author: the editor's own typing is told once, and a write AI7 was refused asks here (Issue #1935).
+  const agreedPlaces = isDocument ? null : mountAgreedPlaces({ api, bookId: initialWindow.bookId, branchId: initialWindow.branchId, setStatus, errorMessage: rendererErrorMessage });
+  if (agreedPlaces !== null) {
+    manuscript.append(agreedPlaces.element);
+    editorHost.addEventListener('input', () => {
+      const at = document.getSelection()?.anchorNode, block = (at instanceof Element ? at : at?.parentElement)?.closest<HTMLElement>('[data-block-id]');
+      if (block?.dataset['blockId'] !== undefined) agreedPlaces.typed(block.dataset['blockId']);
+    });
+  }
   manuscript.append(editorWindow, localThumb, windowActions);
   const updateScrollChrome = (): void => {
     const overflow = editorWindow.scrollHeight - editorWindow.clientHeight;
@@ -1518,6 +1529,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
       setAuthoritativeMutation(false);
       return result;
     } catch (error) {
+      if (rendererErrorCode(error) === AGREEMENT_SETTLED) void agreedPlaces?.ask();
       if (!authoritativeMutation || !target || !continuity) {
         if (authoritativeMutation) setAuthoritativeMutation(false);
         setStatus(rendererErrorMessage(error, technicalWords('待保存编辑未能排空；权威操作未开始。', '刚才的编辑尚未保存，这项操作没有开始。')), 'error');

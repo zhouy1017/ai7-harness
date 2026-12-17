@@ -1,7 +1,7 @@
 import { supportsEditorialMemoryPolicy } from '../../shared/protocol.js';
 import { referencedRules } from './rule-references.js';
 import type { DatabaseSync } from 'node:sqlite';
-import type { GlobalMemoryItem, HouseReviewPreferenceUse, HouseReviewPreferenceVersion, RecordLearningSupervisionInput, ReviewPreferenceLifecycleInput, TrustedOperationalScope } from '../../shared/protocol.js';
+import type { GlobalMemoryItem, HouseReviewPreferenceUse, HouseReviewPreferenceVersion, ReviewPreferenceLifecycleInput, StoredLearningSupervisionInput, TrustedOperationalScope } from '../../shared/protocol.js';
 import type { WordTrackedEditLearningSource } from '../../shared/protocol/learning.js';
 import { HouseReviewPreferenceLedger, housePreferenceLabel, preferenceNames, withoutNames } from '../house-review-preference.js';
 import { EditorialLearningLedger } from './ledger.js';
@@ -83,7 +83,7 @@ export class EditorialMemoryFacade {
   }
   redact(text: string, names: readonly string[]) { return withoutNames(text, names); }
   directives(scope: TrustedOperationalScope) { return new SupervisionDirectives(this.db).history(scope); }
-  recordSupervision(scope: TrustedOperationalScope, input: RecordLearningSupervisionInput, items: readonly GlobalMemoryItem[]) {
+  recordSupervision(scope: TrustedOperationalScope, input: StoredLearningSupervisionInput, items: readonly GlobalMemoryItem[]) {
     const memoryTargets = new SupervisionDirectives(this.db).memoryTargets(input.targets);
     requireStore(memoryTargets.length === 0 || memoryTargets.length === input.targets.length, 'LEARNING_SUPERVISION_INVALID', '请分别治理记忆与偏好条目。');
     let directive;

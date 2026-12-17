@@ -39,7 +39,7 @@ const VALID: { readonly [Name in ReturnedReviewOperation]: ReturnedReviewOperati
   compareReturned: { ...link, reviewRunId: id(4), subjects: [{ kind: 'member', id: 'mem_1' }] }, readReturnedPremises: { bookId: BOOK, ledgerId: id(9), targetRevisionId: id(3) },
   previewReplyOutline: ref, exportReplyOutline: { ref, digest: HEX, destination: PATH }, listSentOutlines: { bookId: BOOK }, receiveReturnedOutline: { bookId: BOOK, path: PATH },
   listReturnedReplies: { bookId: BOOK, exportId: id(5) }, confirmReturnedReply: { bookId: BOOK, replyId: HEX, revision: 0, source: { kind: 'other', label: '同事' }, distinct: true },
-  readAgreement: exchange, listLockedAgreements: scope, recordAgreement: agree, acknowledgeAgreement: { ref: exchange, expectedRevision: 1, changeId: HEX },
+  readAgreement: exchange, listLockedAgreements: scope, listAgreedPlaces: { bookId: BOOK, branchId: id(6) }, recordAgreement: agree, acknowledgeAgreement: { ref: exchange, expectedRevision: 1, changeId: HEX },
   openReturnedOutline: outline, confirmReturnedOutline: { request: outline, digest: HEX, choices: [{ id: 'judgment:1', field: 'question', use: 'last' }], leave: ['judgment:2'] },
   inspectContinuation: { ...link, reviewRunId: id(4) }, previewContinuation: recheck, launchContinuation: { ...recheck, clientCommandId: id(7), previewed: HEX, startWhen: 'when-online', rememberedChoice: true },
   carryContinuation: { ...link, reviewRunId: id(4), subject: { kind: 'judgment', id: 'jdg_1' }, expectedOldRevision: 1, expectedRevision: 2, clientCommandId: id(7) },

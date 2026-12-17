@@ -163,6 +163,11 @@ export const PREINSTALLED_TABLE_KEYS: readonly PreinstalledTableKey[] = ['tgh-20
 export function preinstalledEntries(key: PreinstalledTableKey): StandardEntry[] { return PREINSTALLED[key].entries(); }
 /** A pre-installed table's pinned version-1 digest. */
 export function preinstalledDigest(key: PreinstalledTableKey): string { return PREINSTALLED[key].digest; }
+/**
+ * GF 1001-2001 was issued as a recommendation for trial use, so it reads 「国家推荐规范（建议改）」 (Owner 2026-12-17; ADR 0106), whatever
+ * rows the editor has changed. The table is known by its identity and nothing stored says so.
+ */
+export function isRecommendedTable(tableId: string): boolean { return tableId === preinstalledTableId('gf-1001-2001'); }
 export function preinstalledKind(key: PreinstalledTableKey): StandardTableKind { return PREINSTALLED[key].kind; }
 
 /** The fixed namespace of the pre-installed tables' ids (a name-based, version-5 UUID is made under it). Never change it. */

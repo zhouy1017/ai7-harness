@@ -28,6 +28,8 @@ import { recordedReviewBasisWords, reviewBasisWords } from './review-basis.js';
 import { reviewExcludedHeading, reviewConsequenceEstimate, reviewReadFailedLine, reviewPartMoreName,
   REVIEW_STATISTICS_TOTALS_WHOLE, REVIEW_PART_MORE, REVIEW_PART_REREAD, REVIEW_PAGE_FAILED, REVIEW_REREAD } from './review-labels.js';
 import { learningReasonAskCard } from './analysis-feedback.js';
+import { COMPARISON_APPLY_HINT, COMPARISON_APPLY_LABEL, COMPARISON_REDO_OPENED } from './model-comparison-labels.js';
+import { createModelComparison } from './model-comparison.js';
 import { createFindingFeedback, feedbackBatchLockedLine, feedbackBatchNothingLocked, originalApplyBlock } from './finding-feedback.js';
 import { appendTaskPlanPage, retainTaskPlanPages } from './analysis-paging.js';
 import { TASK_PAGE_FAILED, TASK_SELECTED_CHAPTER_NOT_LOADED, taskPageMore } from './analysis-paging-labels.js';
@@ -69,6 +71,7 @@ import {
 } from '../shared/protocol.js';
 import { reportExportLabel } from '../shared/report-wording.js';
 import { applyOnce } from './manuscript-apply.js';
+import { ruleNoteParts } from './rule-note.js';
 import { mountHouseWordList } from './house-word-list.js';
 import { houseSavedAt } from './house-word-list-labels.js';
 import { parseBookTerms, validBookTerms } from '../shared/protocol/deterministic.js';
@@ -243,7 +246,7 @@ export interface ReviewWorkspaceSurface {
 type ReviewApi = Partial<Pick<RendererApi, 'inspectBookSeries' | 'inspectHouseWordList' | 'saveHouseWordList' | 'skillLibrary' | 'inspectBookBrief' | 'updateBookBrief'>> & Pick<
   RendererApi,
   'getModelServiceSettings' | 'previewTaskLaunch' | 'launchReviewRun' | 'inspectReviewWorkspace' | 'prepareReviewRun' | 'continueReviewRun' | 'cancelReviewRun' | 'recordReviewFindingDisposition' | 'recordLearningReasonAsk' |
-  'getTaskPlanPage' | 'searchReferableMaterials' |
+  'getTaskPlanPage' | 'searchReferableMaterials' | 'readAgreement' | 'recordAgreement' |
   // 模型自带的联网搜索与读取网页：一次运行的记录，以及编辑按下的改用 (Issue #1771).
   'inspectNativeWebSwitch' | 'switchFailedNativeWeb' |
   'generateReviewReport' | 'generateReviewSynthesis' | 'applyChangeSuggestion' | 'applyChangeSuggestionBatch' | 'getManuscriptApplyOutcome' | 'inspectApplyReceipt' |
@@ -260,7 +263,9 @@ type ReviewApi = Partial<Pick<RendererApi, 'inspectBookSeries' | 'inspectHouseWo
   // A source's 复制链接 and 在浏览器中打开 (Issue #1683).
   'openSourceInBrowser' | 'runEditorClipboardCommand' |
   // 审阅卡片的反馈 (#1770 C2).
-  'inspectReviewFindingDialogue' | 'followUpReviewFinding' | 'adoptReviewFindingRevision' | 'rememberReviewFindingFeedback'
+  'inspectReviewFindingDialogue' | 'followUpReviewFinding' | 'adoptReviewFindingRevision' | 'rememberReviewFindingFeedback' |
+  // 换模型试读 (#1937).
+  'previewModelComparison' | 'startModelComparison' | 'stopModelComparison' | 'inspectModelComparison'
 >;
 
 export interface MountReviewWorkspaceOptions {
@@ -317,6 +322,9 @@ interface ConvertForm {
   rationale: string;
   problem: string | null;
 }
+
+/** 用这一条 of 换模型试读 (#1937): the card's own Apply, started from the trial's words and confirmed by the editor. */
+interface TrialForm { readonly findingId: string; text: string }
 
 interface BatchItem {
   readonly findingId: string;
@@ -512,7 +520,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
   let historyOpen = retained?.history ?? false;
   /** Whether 历史 is open: as the fold on screen shows it, or as last kept while none is drawn. */
   const historyShown = (): boolean => card?.querySelector<HTMLDetailsElement>('details.review-history-fold')?.open ?? historyOpen;
-  const ui: { ignore: IgnoreForm | null; convert: ConvertForm | null; batch: BatchStrip | null; capabilityFindingId: string | null;
+  const ui: { ignore: IgnoreForm | null; convert: ConvertForm | null; trial?: TrialForm | null; batch: BatchStrip | null; capabilityFindingId: string | null;
     applied?: { categoryId: string; count: number; skipped: number; locked?: number } | null; } = {
     ignore: null,
     convert: null,
@@ -618,6 +626,27 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         settleFinding(shown, { status: 'handled', statusLabel: REVIEW_FINDING_STATUS_LABELS.handled, statusDetail: REVIEW_SETTLED_DETAILS.applied, markStatus: 'applied' });
         return true;
       }, capabilityRefusal(shown), shown);
+    },
+  });
+  // 换模型试读 (#1937): reads beside the card and writes nothing; what the editor takes from it goes through this card's own steps.
+  const modelComparison = createModelComparison({
+    api, root: host, settings: () => api.getModelServiceSettings(), setStatus: options.setStatus, errorMessage: options.errorMessage,
+    use: ({ findingId }, text, note) => {
+      const run = projection?.run, shown = run?.findings.find((entry) => entry.findingId === findingId);
+      if (run == null || shown === undefined || working) return;
+      ui.ignore = ui.convert = ui.trial = null;
+      if (shown.output === 'annotation') { void openConvert(run, shown, { text, note }); return; }
+      ui.trial = { findingId, text };
+      pendingFocus = { findingId, field: 'trial-text' };
+      paintFinding(run, findingId);
+      applyPendingFocus();
+    },
+    returnToCard: ({ findingId }) => { card?.querySelector<HTMLElement>(`article[data-finding-id="${findingId}"]`)?.focus(); },
+    redo: ({ findingId, categoryId, chapterBlockId }) => {
+      const opener = card?.querySelector<HTMLElement>(`article[data-finding-id="${findingId}"]`);
+      if (opener == null) return;
+      void openSheet({ categories: [categoryId], scope: 'chapters', from: chapterBlockId, to: chapterBlockId }, opener);
+      options.setStatus(COMPARISON_REDO_OPENED);
     },
   });
   /**
@@ -1414,7 +1443,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     query.filters = { ...NO_FILTERS };
     query.pages = 1;
     ui.ignore = null;
-    ui.convert = null;
+    ui.convert = ui.trial = null;
     ui.batch = null;
     ui.capabilityFindingId = null;
     focusRunHeading = true;
@@ -2125,7 +2154,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     if (finding.replacement !== null) main.append(el('p', 'review-finding-replacement', reviewReplacementLine(finding.replacement)));
     main.append(el('p', 'review-finding-note', houseAnnotationWords(finding.quotation === undefined ? finding.note : withoutAnchorMarkers(finding.note))));
     // The words and the rules are two questions: each says its own reason, and neither stands for the other.
-    if (finding.constraintReason !== undefined) main.append(el('p', 'review-finding-state', reviewConstraintLine(serviceWords(finding.constraintReason))));
+    if (finding.constraintReason !== undefined) main.append(el('p', 'review-finding-state', finding.ruleNote === undefined ? reviewConstraintLine(serviceWords(finding.constraintReason)) : finding.constraintReason));
+    if (finding.ruleNote !== undefined) main.append(...ruleNoteParts(finding.ruleNote, { api, errorMessage: options.errorMessage, reopened: () => refresh(true) }));
     const referencedRules = findingReferencedRules(finding);
     if (referencedRules !== null) main.append(referencedRules);
     if (finding.clauseRefs.length === 0) main.append(el('p', 'review-finding-basis', reviewBasisWords(category.basis)));
@@ -2156,6 +2186,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     // A 修改建议 keeps 拒绝 direct; one whose words changed (nothing left to accept) keeps 忽略 direct beside its disabled 接受并应用.
     const direct = finding.output !== 'change-suggestion' ? null : finding.markId === null ? 'ignore-now' : 'reject';
     const extras = controls.filter((control) => control !== controls[0] && control !== primary && !(direct !== null && control.dataset['reviewAction'] === direct));
+    // Only what a model read under a review contract can be read again by another; 事实核查 is checked on the web, claim by claim.
+    if (category.taskIntentId !== null && category.categoryId !== 'factual-review') extras.push(modelComparison.entry(run.reviewRunId, finding));
     if (extras.length > 0) {
       const more = el('details', 'review-more review-card-more');
       const summary = el('summary', undefined, '⋯');
@@ -2171,6 +2203,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     if (ui.capabilityFindingId === finding.findingId) article.append(capabilityNote());
     if (ui.ignore?.findingId === finding.findingId) article.append(renderIgnoreForm(run, finding, ui.ignore));
     if (ui.convert?.findingId === finding.findingId) article.append(renderConvertForm(run, finding, ui.convert));
+    if (ui.trial?.findingId === finding.findingId) article.append(renderTrialForm(run, finding, ui.trial));
     article.append(options.technicalDetails(
       'review-facts',
       el('dt', undefined, '发现'), el('dd', 'technical-identity', `${finding.findingId} · 第 ${finding.ordinal} 条`),
@@ -2305,6 +2338,23 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       event.preventDefault();
       closeInline('convert', finding.findingId);
     });
+    return wrap;
+  }
+
+  function renderTrialForm(run: ReviewRunProjection, finding: ReviewFindingProjection, form: TrialForm): HTMLElement {
+    const wrap = el('div', 'review-inline-form review-trial-form'), field = el('label', 'review-field'), text = el('textarea');
+    text.rows = 2;
+    text.value = form.text;
+    text.dataset['reviewField'] = 'trial-text';
+    text.addEventListener('input', () => { form.text = text.value; });
+    field.append(el('span', undefined, COMPARISON_APPLY_LABEL), text);
+    const closeForm = (): void => { ui.trial = null; paintFinding(run, finding.findingId); card?.querySelector<HTMLElement>(`article[data-finding-id="${finding.findingId}"]`)?.focus(); };
+    const confirm = actionButton('trial-apply', 'primary', () => void acceptApply(run, finding, form.text === finding.replacement ? null : form.text));
+    const cancel = actionButton('trial-cancel', 'quiet', closeForm), row = el('div', 'button-row');
+    holdForWork(confirm, cancel);
+    row.append(el('span', 'review-convert-consequence', COMPARISON_APPLY_HINT), confirm, cancel);
+    wrap.append(field, row);
+    wrap.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !event.isComposing) { event.preventDefault(); closeForm(); } });
     return wrap;
   }
 
@@ -2775,7 +2825,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     }
   }
 
-  async function acceptApply(run: ReviewRunProjection, finding: ReviewFindingProjection): Promise<void> {
+  /** `editedText` is the editor's own confirmed wording in place of the proposal's; `null` applies the proposal as it stands. */
+  async function acceptApply(run: ReviewRunProjection, finding: ReviewFindingProjection, editedText: string | null = null): Promise<void> {
     const markId = finding.markId;
     if (markId === null) return;
     ui.capabilityFindingId = null;
@@ -2783,13 +2834,14 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       const applied = await applyOnce(
         run.manuscript,
         (clientEffectId) => api.applyChangeSuggestion({
-          ...binding(run, finding), markId, clientEffectId, interaction: 'accept-and-apply', editedText: null, reason: null,
+          ...binding(run, finding), markId, clientEffectId, interaction: editedText === null ? 'accept-and-apply' : 'accept-edited-and-apply', editedText, reason: null,
         }),
         (input) => api.getManuscriptApplyOutcome(input),
         undefined,
         async (clientEffectId, recovery) => { options.setStatus(recovery === 'confirming' ? '正在确认应用结果' : '结果待确认', 'busy'); await api.inspectApplyReceipt({ manuscriptId: run.manuscript.manuscriptId, branchId: run.manuscript.branchId, clientEffectId, recovery }); },
       );
       const settled = applied.acknowledged || applied.outcome?.state === 'committed';
+      if (settled) ui.trial = null;
       if (settled) settleFinding(finding, { status: 'handled', statusLabel: REVIEW_FINDING_STATUS_LABELS.handled, statusDetail: REVIEW_SETTLED_DETAILS.applied, markStatus: 'applied' });
       if (applied.acknowledged) {
         options.setStatus(REVIEW_STATUS_LINES.applied, 'success');
@@ -2830,7 +2882,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     }, capabilityRefusal(finding), finding);
   }
 
-  async function openConvert(run: ReviewRunProjection, finding: ReviewFindingProjection): Promise<void> {
+  async function openConvert(run: ReviewRunProjection, finding: ReviewFindingProjection, words?: { readonly text: string; readonly note: string }): Promise<void> {
     const markId = finding.markId;
     if (markId === null) return;
     ui.capabilityFindingId = null;
@@ -2839,7 +2891,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     await act(REVIEW_STATUS_LINES.openingConvert, REVIEW_STATUS_LINES.convertFailed, async () => {
       const markCard = await api.getEditorialMarkCard({ manuscriptId: run.manuscript.manuscriptId, branchId: run.manuscript.branchId, markId });
       ui.ignore = null;
-      ui.convert = { findingId: finding.findingId, markId, blockId: finding.blockId, proposedText: markCard.pinnedText, rationale: markCard.body, problem: null };
+      ui.convert = { findingId: finding.findingId, markId, blockId: finding.blockId, proposedText: words?.text ?? markCard.pinnedText, rationale: words?.note ?? markCard.body, problem: null };
       options.setStatus(REVIEW_STATUS_LINES.convertOpened);
       pendingFocus = { findingId: finding.findingId, field: 'convert-to' };
       return true;
@@ -3767,7 +3819,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       query.filters = { ...NO_FILTERS };
       query.pages = 1;
       ui.ignore = null;
-      ui.convert = null;
+      ui.convert = ui.trial = null;
       ui.batch = null;
       ui.capabilityFindingId = null;
       state.launched = true;
@@ -3831,6 +3883,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       releaseAnchor();
       destroyed = true;
       findingFeedback.destroy();
+      modelComparison.destroy();
       if (toastShown) hideToast();
       unregisterCommands?.();
       document.removeEventListener('keydown', escapeFromPage);

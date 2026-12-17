@@ -14,7 +14,7 @@ import { ServiceCallError, type ServiceClient } from './service-client.js';
 /** Where each call names its Book. */
 const READS = {
   inspectReturnedReview: ['bookId'], previewReturnedLink: ['bookId'], compareReturned: ['bookId'], readReturnedPremises: ['bookId'], previewReplyOutline: ['key', 'bookId'],
-  listSentOutlines: ['bookId'], listReturnedReplies: ['bookId'], readAgreement: ['scope', 'bookId'], listLockedAgreements: ['bookId'],
+  listSentOutlines: ['bookId'], listReturnedReplies: ['bookId'], readAgreement: ['scope', 'bookId'], listLockedAgreements: ['bookId'], listAgreedPlaces: ['bookId'],
   openReturnedOutline: ['scope', 'bookId'], inspectContinuation: ['bookId'], previewContinuation: ['bookId'],
 } as const;
 const WRITES = {

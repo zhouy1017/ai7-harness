@@ -2,9 +2,10 @@ import type { RendererApi } from '../shared/protocol.js';
 import type { LightEditChange, LightEditCommands, LightEditConfirmation, LightEditPreview, LightEditRange, LightEditRow,
   LightEditScope } from '../shared/protocol/light-edit.js';
 import { applyOnce } from './manuscript-apply.js';
+import { ruleNoteParts } from './rule-note.js';
 import { technicalWords } from './technical-layer.js';
 
-export interface LightEditHost extends LightEditCommands, Pick<RendererApi, 'getManuscriptApplyOutcome' | 'undoManuscript' | 'inspectApplyReceipt'> {
+export interface LightEditHost extends LightEditCommands, Pick<RendererApi, 'getManuscriptApplyOutcome' | 'undoManuscript' | 'inspectApplyReceipt' | 'readAgreement' | 'recordAgreement'> {
   readonly scope: LightEditScope;
   /** The editor owns composition, pending input, continuity and refreshing the visible window. */
   ready(): boolean;
@@ -62,6 +63,7 @@ export function renderLightEdit(host: LightEditHost) {
     if (row.proposed !== null) entry.append(element('p', row.proposed === '' ? '拟删除' : `拟改为「${row.proposed}」`));
     entry.append(element('p', `依据　${row.basis}`));
     if (row.exclusion !== null) entry.append(element('p', `不纳入本批　${row.exclusion}`));
+    if (row.ruleNote !== undefined) entry.append(...ruleNoteParts(row.ruleNote, { api: host, errorMessage: host.errorMessage, reopened: () => void preview() }));
     return entry;
   }
 

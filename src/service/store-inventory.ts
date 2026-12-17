@@ -279,6 +279,8 @@ export const INVENTORY_TABLES = [
   'review_ledger_revisions',
   'review_ledgers',
   'review_local_stage_artifacts',
+  'review_model_comparison_results',
+  'review_model_comparisons',
   'review_reports',
   'review_run_authorizations',
   'review_run_category_events',

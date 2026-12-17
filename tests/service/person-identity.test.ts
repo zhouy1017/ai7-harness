@@ -224,7 +224,8 @@ describe('the records through an upgrade', () => {
     const before = reading();
     store.close();
     database((db) => {
-      expect(asEarlierRevision(db, 123).sort()).toEqual(['authors', 'book_person_links', 'editor_profiles', 'person_identity_events']);
+      // Later revisions add relations of their own.
+      expect(asEarlierRevision(db, 123)).toEqual(expect.arrayContaining(['authors', 'book_person_links', 'editor_profiles', 'person_identity_events']));
       // A process that stops inside the step: its work is never committed.
       db.exec('BEGIN IMMEDIATE');
       for (const object of baselineSchemaObjects().filter((entry) => entry.name === 'authors')) db.exec(object.sql);

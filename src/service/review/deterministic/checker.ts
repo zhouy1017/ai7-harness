@@ -79,13 +79,13 @@ function tableCandidateId(plan: LocalCheckTablePlan, rule: TableRuleId, blockId:
 function tableVersion(plan: LocalCheckTablePlan, rule: unknown) {
   return plan.schema === 'ai7.review.local-plan/5' && rule !== 'T01' ? 2 : 1;
 }
-function tableMatch(plan: LocalCheckTablePlan, rule: TableRuleId, quote: string, entries?: EntryEvidence[]): Pick<TableCandidate, 'basis' | 'observation' | 'replacement'> | null {
+function tableMatch(plan: LocalCheckTablePlan, rule: TableRuleId, quote: string, entries?: EntryEvidence[], earlier = false): Pick<TableCandidate, 'basis' | 'observation' | 'replacement'> | null {
   const tables = plan.options.tables!;
   if (rule === 'T01') {
     const entry = tables.bookTerms.find((entry) => entry.variants.includes(quote));
     return entry === undefined ? null : { basis: 'book-term-table', observation: `本书${entry.kind === 'person' ? '人名' : entry.kind === 'place' ? '地名' : '术语'}表指定“${entry.preferred}”；核对所列异写。`, replacement: entry.preferred };
   }
-  if (plan.schema === 'ai7.review.local-plan/5') return libraryDetail(plan.standardTables, rule, quote, entries);
+  if (plan.schema === 'ai7.review.local-plan/5') return libraryDetail(plan.standardTables, rule, quote, entries, earlier);
   if (rule === 'V01' && tables.variantWords) {
     const entry = legacyTables().words.get(quote);
     if (entry === undefined) return null;
@@ -101,6 +101,14 @@ function tableMatch(plan: LocalCheckTablePlan, rule: TableRuleId, quote: string,
   return null;
 }
 /** Only form-preserving mechanical operations enter Apply; uncertain readings stay annotations. */
+/** What the frozen tables say of this quotation, in the words of today or of the time the result was made. */
+function tableCandidateStands(plan: LocalCheckTablePlan, candidate: TableCandidate): boolean {
+  return [false, true].some((earlier) => {
+    const expected = tableMatch(plan, candidate.ruleId, candidate.quote, candidate.entries, earlier);
+    return expected !== null && candidate.basis === expected.basis && candidate.observation === expected.observation && candidate.replacement === expected.replacement;
+  });
+}
+
 export function mechanicalReplacement(candidate: AnyLocalCandidate): string | null {
   if ('replacement' in candidate) return candidate.replacement;
   if (candidate.ruleId === 'P02' && candidate.quote === '…') return '……';
@@ -134,8 +142,7 @@ export function validateLocalResultV3(value: unknown, plan: LocalCheckTablePlan)
       typeof candidate.quote === 'string' && candidate.quote.length > 0 && candidate.quote.length <= 65536 && typeof candidate.observation === 'string' && candidate.observation.length <= 2000);
     const typed = candidate as unknown as AnyLocalCandidate;
     if ('replacement' in typed) {
-      const expected = tableMatch(plan, typed.ruleId, typed.quote, typed.entries);
-      requireV2(expected !== null && typed.basis === expected.basis && typed.observation === expected.observation && typed.replacement === expected.replacement);
+      requireV2(tableCandidateStands(plan, typed));
     } else if (typed.ruleId === 'H01') requireV2(typed.basis === 'house-word-list' && typeof typed.entryId === 'string' && UUID_PATTERN.test(typed.entryId) && canonicalJson(typed.houseWordList) === canonicalJson(plan.houseWordList?.pin));
     else requireV2(typed.basis === 'national-standard' || typed.basis === 'editor-convention');
     ids.add(candidate.id);
@@ -169,9 +176,7 @@ function candidateHasFrozenAnchor(plan: AnyLocalCheckPlan, candidate: AnyLocalCa
   }
   if ('replacement' in candidate) {
     if (!isLocalTablePlan(plan)) return false;
-    const expected = tableMatch(plan, candidate.ruleId, candidate.quote, candidate.entries);
-    return expected !== null && candidate.version === tableVersion(plan, candidate.ruleId) && candidate.basis === expected.basis && candidate.observation === expected.observation &&
-      candidate.replacement === expected.replacement && candidate.id === tableCandidateId(plan, candidate.ruleId, candidate.blockId, candidate.from, candidate.to) &&
+    return tableCandidateStands(plan, candidate) && candidate.version === tableVersion(plan, candidate.ruleId) && candidate.id === tableCandidateId(plan, candidate.ruleId, candidate.blockId, candidate.from, candidate.to) &&
       block !== undefined && Number.isSafeInteger(candidate.from) && Number.isSafeInteger(candidate.to) && candidate.from >= 0 && candidate.to > candidate.from &&
       (graphemes === undefined ? sliceGraphemes(block.text, candidate.from, candidate.to) : graphemes.slice(candidate.from, candidate.to).join('')) === candidate.quote;
   }

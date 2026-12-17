@@ -22,7 +22,9 @@ afterEach(async () => { governor.close(); await governor.whenIdle(); await roots
 
 async function open(answer: CapturedOrdinaryAnswer) {
   const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
-  const capture = capturedOrdinaryExecution(store, roots.codeRoot, roots.dataRoot, governor, answer);
+  const capture = capturedOrdinaryExecution(store, roots.codeRoot, roots.dataRoot, governor, answer,
+    // As the product wires it: asked before every request. The document is another file than the manuscript, as an editor's is.
+    { materialGuard: (runRecordId, ledger) => store.materialGuard(runRecordId, ledger) });
   const driver = new ReviewRunDriver(store.reviewRunDriveSteps, capture.owner);
   const close = async (): Promise<void> => {
     const stopped = driver.dispose(); await capture.owner.dispose(); await stopped;

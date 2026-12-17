@@ -1,4 +1,5 @@
 import type { ContentGap } from './editorial-content.js';
+import type { RuleNote } from './rule-note.js';
 
 /** One review of one version. Commands on this view carry only service-issued identities and the editor's choices. */
 export interface LightEditScope {
@@ -23,6 +24,8 @@ export interface LightEditRow extends LightEditRange {
   readonly proposed: string | null;
   readonly basis: string;
   readonly exclusion: string | null;
+  /** The rules behind the exclusion, when one is (Issue #1935). */
+  readonly ruleNote?: RuleNote;
 }
 
 export interface LightEditPreview {

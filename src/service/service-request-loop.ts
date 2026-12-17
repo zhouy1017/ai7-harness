@@ -2,7 +2,7 @@ import type { FindingExecution } from './review/finding-operations.js';
 import { StoreError } from './store-records.js';
 import { randomUUID } from 'node:crypto';
 import type { Writable } from 'node:stream';
-import { MAX_FRAME_BYTES, type FastModelSelectionInput, type ModelConnectionTestStatus, type ServiceFailureResponse, type ServiceRequest, type ServiceResponse } from '../shared/protocol.js';
+import { MAX_FRAME_BYTES, type FastModelSelectionInput, type ModelConnectionTestStatus, type ReviewFindingIdentity, type ServiceFailureResponse, type ServiceRequest, type ServiceResponse } from '../shared/protocol.js';
 import type { ModelRequestGovernor, ModelRequestProducer } from './analysis/execution.js';
 import type { ModelConnectionTestExecution } from './fast-role/fast-role-execution.js';
 import { FastRoleError } from './fast-role/fast-role-error.js';
@@ -30,6 +30,10 @@ interface ActiveProbe {
   readonly producer: ModelRequestProducer;
   done: Promise<void>;
 }
+
+/** The two requests about one finding that wait for a model outside the effect lane, one at a time. */
+type FindingRequest = Extract<ServiceRequest, { op: 'followUpReviewFinding' | 'startModelComparison' }>;
+const waitsForFinding = (request: ServiceRequest): request is FindingRequest => request.op === 'followUpReviewFinding' || request.op === 'startModelComparison';
 
 /** The existing length-prefixed service input, including split/coalesced frames and truncated EOF. */
 async function* readFrames(input: AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array> {
@@ -70,7 +74,7 @@ async function* readFrames(input: AsyncIterable<Uint8Array>): AsyncGenerator<Uin
 export class ServiceRequestLoop {
   readonly #options: ServiceRequestLoopOptions;
   #probe: ActiveProbe | null = null;
-  #finding: { cancellation: AbortController; done: Promise<void> } | null = null;
+  #finding: { readonly request: FindingRequest; readonly cancellation: AbortController; stopped: boolean; done: Promise<void> } | null = null;
   #pendingEffects = 0;
   #effects = Promise.resolve();
   #writes = Promise.resolve();
@@ -200,12 +204,13 @@ export class ServiceRequestLoop {
     if (refusal !== null) await this.#write(refusal);
   }
 
-  async #startFinding(request: Extract<ServiceRequest, { op: 'followUpReviewFinding' }>): Promise<void> {
+  async #startFinding(request: FindingRequest): Promise<void> {
     await this.#effect(() => {
       const busy = () => new StoreError('REVIEW_DIALOGUE_BUSY', '请等待上一条操作完成。');
       if (this.#finding || this.#closing) return this.#write(this.#options.failure(request.id, busy()));
       const cancellation = new AbortController();
       const { signal } = cancellation;
+      const active = { request, cancellation, stopped: false, done: Promise.resolve() };
       const check = () => {
         signal.throwIfAborted();
         this.#requireOpenStore();
@@ -227,18 +232,29 @@ export class ServiceRequestLoop {
         },
       });
       const stopped = new Promise<null>(resolve => signal.addEventListener('abort', () => resolve(null), { once: true }));
-      const done = Promise.race([response, stopped]).then(async result => {
+      active.done = Promise.race([response, stopped]).then(async result => {
         clearTimeout(timer);
         if (this.#failure) return;
         if (!result) {
-          const interrupted = new StoreError('REVIEW_DIALOGUE_INTERRUPTED', '追问已中断，请核对对话记录。');
+          const interrupted = active.stopped ? new StoreError('MODEL_COMPARISON_STOPPED', '试读已停止，不会自动重发。')
+            : request.op === 'startModelComparison' ? new StoreError('MODEL_COMPARISON_INTERRUPTED', '试读中断了，结果不明，不会自动重发。')
+            : new StoreError('REVIEW_DIALOGUE_INTERRUPTED', '追问已中断，请核对对话记录。');
           return this.#write(this.#options.failure(request.id, interrupted));
         }
         await this.#write(result);
         await this.#effect(() => this.#options.afterResponse?.(request, result));
       }).catch((error: unknown) => this.#fatal(error)).finally(() => { clearTimeout(timer); this.#finding = null; });
-      this.#finding = { cancellation, done };
+      this.#finding = active;
     });
+  }
+
+  /** 停止试读 (#1937): the cancellation a close or the deadline uses, for the one trial named. The read loop answers once it has ended. */
+  async #stopTrial({ reviewRunId, findingId }: ReviewFindingIdentity): Promise<void> {
+    const active = this.#finding;
+    if (active?.request.op !== 'startModelComparison' || active.request.input.reviewRunId !== reviewRunId || active.request.input.findingId !== findingId) return;
+    active.stopped = true;
+    active.cancellation.abort();
+    await active.done;
   }
 
   async run(): Promise<void> {
@@ -253,13 +269,14 @@ export class ServiceRequestLoop {
           await this.#write(this.#options.failure(error instanceof ProtocolError ? error.requestId : 'invalid', error));
           continue;
         }
-        if (request.op === 'followUpReviewFinding') { await this.#startFinding(request); continue; }
+        if (waitsForFinding(request)) { await this.#startFinding(request); continue; }
         if (request.op === 'testModelServiceConnection') { await this.#startProbe(request); continue; }
         if (request.op === 'shutdown') {
           this.close();
           // Completion can re-enter the effect lane; never await it while holding that lane.
           await Promise.all([this.#probe?.done, this.#finding?.done]);
         }
+        if (request.op === 'stopModelComparison') await this.#stopTrial(request.input);
         const response = await this.#effect(() => this.#options.dispatch(request));
         await this.#write(response);
         this.#options.afterResponse?.(request, response);

@@ -535,6 +535,8 @@ import {
   RetrievalError,
   type RetrievalSource,
 } from './retrieval/index.js';
+import { ModelComparisons } from './review/model-comparison.js';
+import { modelServiceChannelOf } from '../shared/protocol/model-service.js';
 import { materialRetrievalSources } from './retrieval/source-readers.js';
 import { searchReferableMaterials, type RetrievalAssist } from './retrieval/flash-assist.js';
 import {
@@ -721,6 +723,7 @@ import { MaintenanceCaseError, MaintenanceCases } from './maintenance-cases.js';
 import { BookPeople, BookPeopleError } from './book-people.js';
 import { BookBriefs, reviewRunBriefUse } from './book-brief.js';
 import { PersonIdentities } from './people/person-identities.js';
+import { RulePeople } from './rules/person-rules.js';
 import { endLeftSignatures } from './people/person-records.js';
 import type { PersonIdentityOperation, PersonIdentityOperationMap } from '../shared/protocol/person-identity.js';
 import { WholeReview } from './whole-review.js';
@@ -2751,6 +2754,34 @@ export class EditorialStore {
   }
 
   get findingDialogue() { return new FindingOperations(this.#authority, (input, revision) => editorialMarkOperations.applyChangeSuggestion(this.#editorialMarkOperationsHost, input, revision)); }
+
+  /** 换模型试读 (#1937): reads the first reading's frozen records and writes nothing but its own two relations. */
+  get modelComparison() {
+    const connections = () => this.getModelServiceConnections();
+    return new ModelComparisons({
+      db: this.#authority, codeRoot: this.#codeRoot, operationalScope: this.#baselineAnalysis.launch.operationalScope,
+      read: (operation) => this.#reviewCall(() => this.#analysisCall(operation)),
+      ledgerForRun: (runRecordId) => this.executionLedgerForRun(runRecordId),
+      categoryEntry: (reviewRunId, categoryId) => this.#reviewRuns.frozenCategory(reviewRunId, categoryId).entry,
+      definitionWithout: (reviewRunId, categoryId, dropMaterials) => {
+        const { entry, materials } = this.#reviewRuns.frozenCategory(reviewRunId, categoryId);
+        return reviewOperations.reviewLedgerOf(this.#reviewOperationsHost, entry, dropMaterials ? undefined : materials, undefined, undefined, null).definition;
+      },
+      guards: { material: (runRecordId, ledger) => this.materialGuard(runRecordId, ledger)?.code ?? null, influence: (runRecordId) => this.learningInfluenceGuard(runRecordId),
+        series: (runRecordId) => this.seriesScopeGuard(runRecordId) },
+      retrieval: ({ bookId, manuscriptId, revisionId, blockIds, definition, sources }) => {
+        // The tools of the first reading over the same pinned records, and of the manuscript only the passages this reading names.
+        const manuscript = this.manuscriptRetrievalSource(bookId, manuscriptId, revisionId);
+        return new RetrievalIndex([{ ...manuscript, read: () => { const reading = manuscript.read(); return { ...reading, segments: reading.segments.filter((segment) => segment.blockId !== undefined && blockIds.has(segment.blockId)) }; } },
+          ...materialRetrievalSources({ bookId, references: definition.materialReferences?.sources ?? [] }, (scope, id, from) => this.readMaterialIndexForTask(scope, id, from))], sources);
+      },
+      preferenceLines: (taskIntentId) => this.#memoryFacade().pinned(taskIntentId)?.lines.length ?? 0,
+      launchChoice: (config) => this.#launchChoice('main-editorial', config),
+      connectionGeneration: (binding) => this.replacementFrozen() || modelSearchSettings.frozenConnectionRefusal(connections(), binding) !== null ? null
+        : connections().find((entry) => entry.credentialReference === binding.credentialReference)?.credentialUpdatedAt ?? null,
+      modelLabel: (route, modelId) => { const channel = modelServiceChannelOf(route); return channel === null ? modelId : this.getModelServiceModels(channel).find((model) => model.modelId === modelId)?.modelLabel ?? modelId; },
+    });
+  }
   reviewFindingOfMark(markId: string) { return reviewOperations.reviewFindingOfMark(this.#reviewOperationsHost, markId); }
 
   /**
@@ -7009,7 +7040,13 @@ export class EditorialStore {
   /** 跨书身份 (Issue #1934): each call goes to the one owner of the person records. */
   personIdentity<Name extends PersonIdentityOperation>(operation: Name, input: PersonIdentityOperationMap[Name]['input']): PersonIdentityOperationMap[Name]['output'] {
     this.#assertAvailable();
-    const call = (): unknown => new PersonIdentities(this.#authority)[operation](input as never);
+    const call = (): unknown => {
+      const answer = new PersonIdentities(this.#authority)[operation](input as never);
+      if (operation !== 'inspectPersonProfile') return answer;
+      const { role, bookId, name } = input as PersonIdentityOperationMap['inspectPersonProfile']['input'];
+      const { entries } = this.#memoryFacade().preferenceReplay(this.#baselineAnalysis.launch.operationalScope);
+      return { ...answer, rules: new RulePeople(this.#authority).rulesOf(role, { bookId, name }, [...entries.values()].filter((entry) => !entry.retired).map((entry) => entry.item)) };
+    };
     return this.#peopleCall(() => operation === 'changeBookPerson' ? this.#transaction(this.#authority, call) : call()) as PersonIdentityOperationMap[Name]['output'];
   }
 
@@ -8213,7 +8250,8 @@ export class EditorialStore {
   /** Verify the consuming ledger's frozen material boundary; no material paragraphs are paged or composed here. */
   materialGuard(runRecordId: string, ledger: BaselineAnalysisStore): MaterialGuardRefusal | null {
     this.#assertAvailable();
-    const deliverable = this.#reviewRuns.deliverableGuard(runRecordId, ledger.launch.live !== null);
+    // Only developer-live holds a deliverable to the admitted manuscript's own source; in ordinary production the editor's finished ones may go.
+    const deliverable = this.#reviewRuns.deliverableGuard(runRecordId, ledger.launch.operationalScope === 'developer-live' && ledger.launch.live !== null);
     if (deliverable !== null) return deliverable;
     const intent = this.#authority.prepare('SELECT t.task_intent_id, t.book_id, t.canonical_json FROM analysis_run_records r JOIN analysis_task_intents t ON t.task_intent_id = r.task_intent_id WHERE r.run_record_id = ?').get(runRecordId) as SqlRow | undefined;
     requireStore(intent !== undefined, 'ANALYSIS_RUN_INVALID', '运行记录不存在。');

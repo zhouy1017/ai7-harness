@@ -70,12 +70,18 @@ function requireCurrentScope(db: DatabaseSync, scope: LightEditScope): void {
 /** 作者风格禁区 is the editor's own sentence. Only one whose every part speaks of dialogue is settled, because K02 never edits speech. */
 const DIALOGUE_ONLY = /^(?:请)?(?:保留|保护|尊重|不改|不动)?(?:所有|全部)?(?:人物|角色)?的?(?:方言|口语|口头禅|土话)?的?(?:对白|对话|人物话语)(?:中的|里的)?(?:方言|口语|口头禅|土话)?(?:原样|原貌)?$/u;
 
+/** Whether an editor's 作者风格禁区 names dialogue and nothing else, so a program can tell the places it protects. */
+export function protectsDialogueOnly(text: string): boolean {
+  const parts = text.split(/[，,、；;。]|以及|和|与|及/u).map((part) => part.trim()).filter((part) => part !== '');
+  return parts.length > 0 && parts.every((part) => DIALOGUE_ONLY.test(part));
+}
+
 function requireClearStyle(db: DatabaseSync, scope: LightEditScope): void {
   let written: (string | null | undefined)[];
   // What the review was started under and what the Book's brief says now both hold.
   try { written = [new BookBriefs(db).current(scope.bookId).fields.protectedStyle, pinnedBookBrief(db, scope.reviewRunId)?.fields.protectedStyle]; }
   catch (error) { throw damaged(error, '本书编辑简报的记录无法核对，保护范围不明。'); }
-  const unclear = written.find((text) => text != null && text.split(/[，,、；;。]|以及|和|与|及/u).map((part) => part.trim()).filter((part) => part !== '').some((part) => !DIALOGUE_ONLY.test(part)));
+  const unclear = written.find((text) => text != null && text.trim() !== '' && !protectsDialogueOnly(text));
   if (unclear != null) throw new Unknown('STYLE_SCOPE_UNCLEAR', `本书编辑简报写明“${unclear}”，程序不能确定保护哪些段落，请逐处核对。`);
 }
 

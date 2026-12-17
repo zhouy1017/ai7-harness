@@ -419,6 +419,8 @@ export const MERGE_TABLE_POLICY: Readonly<Record<string, MergeTablePolicy>> = {
   review_finding_dialogue_turns: 'owned',
   review_finding_revisions: 'owned',
   review_finding_adoptions: 'owned',
+  review_model_comparisons: 'owned',
+  review_model_comparison_results: 'owned',
   learning_material_events: 'house',
   learning_material_event_versions: 'house',
   learning_material_event_processing: 'house',

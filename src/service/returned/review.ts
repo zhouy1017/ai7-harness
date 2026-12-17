@@ -7,6 +7,7 @@ import type { DeliveryEnvironment } from '../delivery-drafts.js';
 import type { ReviewLedgers } from '../review/review-ledger.js';
 import { requireStore } from '../store-records.js';
 import { ReturnedAgreements } from './agreement.js';
+import { agreedPlaces } from './agreement-places.js';
 import { ReturnedContinuation, type ContinuationPorts } from './continuation.js';
 import { ReturnedIdentity } from './identity.js';
 import { OutlineLocks, ReturnedOutlines } from './outline.js';
@@ -91,6 +92,7 @@ export class ReturnedReview {
 
     readAgreement: (ref) => this.#agreements.readAgreement(ref),
     listLockedAgreements: (scope) => this.#agreements.listLockedAgreements(scope),
+    listAgreedPlaces: ({ bookId, branchId }) => agreedPlaces(this.#host.db, bookId, branchId),
     recordAgreement: (input) => this.#agreements.recordAgreement(input),
     acknowledgeAgreement: (input) => this.#agreements.acknowledgeAgreement(input),
 

@@ -10,7 +10,7 @@ import { configureCommandLabels } from './commands.js';
 import { mountKeyboardSettings } from './keyboard-settings.js';
 import { KEYBOARD_TITLE } from './keyboard-labels.js';
 import { mountUsage } from './usage.js';
-import { USAGE_RETURN, USAGE_TITLE, USAGE_RUN_TITLE, USAGE_RUN_REPORT_ABSENT, usageRunIdentity } from './usage-labels.js';
+import { USAGE_RETURN, USAGE_TITLE, USAGE_RUN_TITLE, USAGE_RUN_REPORT_ABSENT, USAGE_TRIAL_WHERE, usageRunIdentity, usageRunLinkLabel } from './usage-labels.js';
 import { CALIBRATION_PAGE_TITLE, CALIBRATION_STATUS } from './evaluation-calibration-labels.js';
 import { ViewPreferences, renderViewSettings } from './layout.js';
 import { localInstantLabel } from './plan-preview-labels.js';
@@ -150,7 +150,8 @@ async function openUsageRun(run: import('../shared/protocol.js').UsageRunLinkPro
     content.dataset['usageRunDetail'] = run.runRecordId;
     content.append(element('h2', undefined, USAGE_RUN_TITLE),
       element('p', undefined, run.bookTitle), element('p', 'technical-identity', usageRunIdentity(run.runRecordId)));
-    if (run.report === null) content.append(element('p', 'field-note', USAGE_RUN_REPORT_ABSENT));
+    if (run.taskIntentId === null) content.append(element('p', undefined, usageRunLinkLabel(run, localInstantLabel)), element('p', 'field-note', USAGE_TRIAL_WHERE));
+    else if (run.report === null) content.append(element('p', 'field-note', USAGE_RUN_REPORT_ABSENT));
     else {
       // This page is not a Book's own: no listed page is opened and nothing is switched from here.
       const report = renderRunReport(run.report);
