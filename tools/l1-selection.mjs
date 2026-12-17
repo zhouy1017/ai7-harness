@@ -262,19 +262,115 @@ function affectedTests(paths, consumers, focused) {
   return [...reached].filter(file => file.startsWith('tests/') && file.endsWith('.test.ts'));
 }
 
+// A file added by this difference did not exist in the tree every unchanged file was written against, so no unchanged
+// file can import it, re-export it or name its path. Its only consumers are files this difference changes or adds, and
+// each of those is selected by its own rule. Candidate blobs are read as data and parsed, never executed. Two things
+// can still reach a file without naming it, and both keep the wide plan: an unchanged module that loads code by a
+// computed specifier, and a file the difference adds that nothing grounded in a changed file mentions.
+const sourceFile = /^src\/.*\.tsx?$/u;
+const codeFile = /\.(?:[cm]?[jt]sx?)$/u;
+const testFile = /^tests\/(?:unit|service)\/.*\.test\.ts$/u;
+
+/** Every repository path a string in this source can name, relative strings resolved against the file and .js read as .ts. */
+function namedPaths(path, text) {
+  const named = new Set();
+  const add = value => {
+    if (!/^\.{1,2}\//u.test(value)) return;
+    const target = posix.join(posix.dirname(path), value);
+    named.add(target);
+    named.add(target.replace(/\.js(x?)$/u, '.ts$1'));
+  };
+  const visit = node => {
+    if (ts.isStringLiteralLike(node)) add(node.text.replaceAll('\\', '/'));
+    else if (ts.isTemplateHead(node)) add(node.text.replaceAll('\\', '/') + '*');
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true));
+  return named;
+}
+
+/**
+ * Directories an unchanged module may load code from by a specifier it computes; '' stands for any place. A computed
+ * `import()` argument that is a constant string names a package or one file; `require` counts only where
+ * `createRequire` makes it a loader, since the repository also uses that name for its own assertion helper.
+ */
+function computedLoaders(cwd, changed) {
+  const loaders = [];
+  for (const path of files(cwd, 'src/**/*.{ts,tsx}')) {
+    if (changed.has(path)) continue;
+    const text = readFileSync(join(cwd, path), 'utf8');
+    const requires = text.includes('createRequire');
+    if (!/\bimport\s*\(/u.test(text) && !requires) continue;
+    const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+    const constants = new Map();
+    for (const statement of source.statements) {
+      if (!ts.isVariableStatement(statement)) continue;
+      for (const { name, initializer } of statement.declarationList.declarations) {
+        if (ts.isIdentifier(name) && initializer && ts.isStringLiteralLike(initializer)) constants.set(name.text, initializer.text);
+      }
+    }
+    const place = head => /^\.{1,2}\//u.test(head) ? posix.join(posix.dirname(path), head.slice(0, head.lastIndexOf('/') + 1)).replace(/\/?$/u, '/') : null;
+    const visit = node => {
+      const call = ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        requires && ts.isIdentifier(node.expression) && node.expression.text === 'require');
+      const argument = call ? node.arguments[0] : undefined;
+      if (argument && !ts.isStringLiteralLike(argument)) {
+        const known = ts.isIdentifier(argument) ? constants.get(argument.text) : undefined;
+        if (known !== undefined) { if (/^\.{1,2}\//u.test(known)) loaders.push(posix.join(posix.dirname(path), known)); }
+        else {
+          const head = ts.isTemplateExpression(argument) ? argument.head.text
+            : ts.isBinaryExpression(argument) && ts.isStringLiteralLike(argument.left) ? argument.left.text : '';
+          loaders.push(head === '' ? '' : place(head) ?? '');
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+  }
+  return loaders;
+}
+
+/**
+ * The files this difference adds under src that a changed or added file reaches, directly or through other added
+ * files. `read` returns the text of a path in the candidate, or null; without it nothing is reached.
+ */
+function referencedAdditions(changes, cwd, read) {
+  const added = new Set(changes.filter(({ status, paths }) => status === 'A' && sourceFile.test(paths[0])).map(({ paths }) => paths[0]));
+  if (!added.size || !read) return new Set();
+  const changed = new Set(changes.flatMap(({ paths }) => paths));
+  const loaders = computedLoaders(cwd, changed);
+  const reachable = new Set([...added].filter(path => !loaders.some(directory => directory === '' || path.startsWith(directory))));
+  const grounded = changes.filter(({ status, paths }) => status === 'M' && codeFile.test(paths[0]) || status === 'A' && testFile.test(paths[0])).map(({ paths }) => paths[0]);
+  const queue = [...grounded], seen = new Set(grounded), referenced = new Set();
+  while (queue.length) {
+    const path = queue.pop();
+    const text = read(path);
+    if (typeof text !== 'string') continue;
+    for (const named of namedPaths(path, text)) {
+      const wildcard = named.endsWith('*');
+      for (const target of reachable) {
+        if (referenced.has(target) || !(wildcard ? target.startsWith(named.slice(0, -1)) : target === named)) continue;
+        referenced.add(target);
+        if (!seen.has(target)) { seen.add(target); queue.push(target); }
+      }
+    }
+  }
+  return referenced;
+}
+
 // stage = edit (one group), commit (union + types), pr (also affected service shards).
 // Takes the complete readChanges().changes, never just a list of surviving paths.
-export function selectTests(stage, changes, cwd = process.cwd()) {
+export function selectTests(stage, changes, cwd = process.cwd(), read = path => { try { return readFileSync(join(cwd, path), 'utf8'); } catch { return null; } }) {
   if (!['edit', 'commit', 'pr'].includes(stage)) throw new Error('invalid-stage');
-  return select(stage, changes, cwd);
+  return select(stage, changes, cwd, undefined, read);
 }
 
 // Use the reviewed test graph. New tests may add work, never replace an existing consumer.
-export function selectAdjacentTests(changes, cwd, fixed) {
-  return select('pr', changes, cwd, fixed);
+export function selectAdjacentTests(changes, cwd, fixed, read = null) {
+  return select('pr', changes, cwd, fixed, read);
 }
 
-function select(stage, changes, cwd, fixed) {
+function select(stage, changes, cwd, fixed, read = null) {
   if (!changes.length) throw new Error('empty-diff');
   const localUnits = files(cwd, 'tests/unit/**/*.test.ts');
   const units = [...localUnits];
@@ -286,7 +382,7 @@ function select(stage, changes, cwd, fixed) {
   const selected = new Set();
   const reasons = new Set();
   let unbounded = false;
-  let localGraph, adjacentGraph;
+  let localGraph, adjacentGraph, referenced;
   let journeyReaders;
   function add(reason, tests) {
     reasons.add(reason);
@@ -299,6 +395,14 @@ function select(stage, changes, cwd, fixed) {
     unbounded = true;
     add(reason, units);
     if (stage === 'pr') add(reason, services);
+  }
+  function addSourceReaders(path, graph) {
+    for (const [source, readers] of graph.readers) {
+      if (source.endsWith('/') ? !path.startsWith(source) : path !== source) continue;
+      const tests = affectedTests(readers, graph.consumers, false)
+        .filter(test => stage === 'pr' || test.startsWith('tests/unit/'));
+      if (tests.length) add('source-readers', tests);
+    }
   }
   if (fixed) add('fixed-counterexamples', fixed);
   // The trusted graph predates the candidate. Index additions before selecting
@@ -394,6 +498,10 @@ function select(stage, changes, cwd, fixed) {
         if (returned) add('returned-' + returned, returnedTests(returned, path, stage, inventory));
       } else if (!bounded && (stage !== 'edit' && /^src\/shared\/|(?:^|\/)(?:store|storage|database|data-version|migrations?|.*schema|types)(?:[./-]|$)/.test(path))) {
         widen('shared-or-storage');
+      } else if (status === 'A' && !returned && !bounded && (referenced ??= referencedAdditions(changes, cwd, read)).has(path)) {
+        // Only changed files can use it, and they are selected themselves. A directory scan by a test still applies.
+        reasons.add('added-source-referenced');
+        addSourceReaders(path, fixed ? adjacentGraph ??= importers(cwd, stage !== 'edit', true, impacts) : localGraph ??= importers(cwd, stage !== 'edit', false));
       } else if (returned || (status !== 'D' && status !== 'R' && /^src\/.*\.tsx?$/.test(path))) {
         if (bounded) {
           if (edge) add('reviewed-' + edge, edgeChecks(edge, stage));
@@ -435,12 +543,7 @@ function select(stage, changes, cwd, fixed) {
           } else add('service-consumers', relatedServices);
         }
         // Source readers are additive: a broad directory scan must never suppress an unmapped fallback.
-        for (const [source, readers] of graph.readers) {
-          if (source.endsWith('/') ? !path.startsWith(source) : path !== source) continue;
-          const tests = affectedTests(readers, graph.consumers, false)
-            .filter(test => stage === 'pr' || test.startsWith('tests/unit/'));
-          if (tests.length) add('source-readers', tests);
-        }
+        addSourceReaders(path, graph);
       } else widen('unmapped-or-runtime-input');
     }
   }

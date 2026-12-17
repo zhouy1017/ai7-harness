@@ -235,13 +235,14 @@ function runInCopy(cwd, files, step, runStep) {
   }
 }
 
-export async function planContracts(changes) {
+// `read` gives the text of a candidate file, so an added source file can be matched with the changed files that use it.
+export async function planContracts(changes, read = null) {
   const { selectAdjacentTests } = await import('../l1-selection.mjs');
   const affected = changes.flatMap(change => {
     const files = change.status === 'M' && change.paths.length === 1 && consumers.get(change.paths[0]);
     return files ? files.map(file => ({ status: 'M', paths: [file] })) : [change];
   });
-  return selectAdjacentTests(affected, controlRoot, [...fixed.keys()]);
+  return selectAdjacentTests(affected, controlRoot, [...fixed.keys()], read);
 }
 
 async function reviewedContracts(tests) {
@@ -320,7 +321,8 @@ export async function runFastContracts(args, cwd = process.cwd()) {
       }
     }
     checkContracts(trusted, subject, { units: [], services: [] }, review ? trusted : comparison(cwd, identity.base));
-    const plan = review ? await reviewedContracts(review.tests) : await planContracts(changes);
+    const plan = review ? await reviewedContracts(review.tests)
+      : await planContracts(changes, path => files.has(path) ? readBlob(join(cwd, path), files.get(path)).toString('utf8') : null);
     const expected = steps(plan);
     Object.assign(result, { units: plan.units.length, services: plan.services.length, reasons: plan.reasons,
       planDigest: createHash('sha256').update(JSON.stringify([identity, expected])).digest('hex') });
