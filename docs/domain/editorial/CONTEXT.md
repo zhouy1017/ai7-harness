@@ -255,6 +255,16 @@ _Avoid_: Editorial preference, hidden classifier
 The traceable relationship from Learning Material and its explicit or automatic eligibility through signals, curation, candidates, activated memory, supervision/remediation and later tasks that used it.
 _Avoid_: Generic activity log, model transcript
 
+**Rework Event**:
+The one learning event of a review finding the editor corrected: the suggestion as first given, the editor's own words or hand edit, and the version actually adopted, with the place and range. However many turns, versions or repeated clicks it has, it counts once; versions not adopted are history ([ADR 0115 §5](../../adr/0115-arbitrate-rules-in-six-layers-and-learn-from-rework.md#5-learning-from-rework)).
+_中文_: 返工事件
+_Avoid_: a rejection without a correction, ordinary chat, an author's reply, 收起同因, a model comparison
+
+**Rule Arbitration**:
+The program's fixed decision about which of several conflicting rules governs one place, by six layers of authority and then by the narrower scope. It names the governing rule, the excluded and overridden ones and the reasons; a conflict it cannot settle stays open for the editor ([ADR 0115](../../adr/0115-arbitrate-rules-in-six-layers-and-learn-from-rework.md)).
+_中文_: 规则仲裁
+_Avoid_: a model's judgement, retrieval ranking, confidence, the newest rule wins
+
 **Global Editorial Memory Item**:
 An inspectable, versioned editorial preference derived from eligible local decisions across the Working Corpus, with applicability, examples, confidence, source lineage and activation state. Global influence grants no whole-library manuscript access or factual authority.
 _中文_: 全域审美记忆条目
@@ -606,9 +616,24 @@ _中文_: 资料索引
 _Avoid_: Manuscript Retrieval Chunk, a model context, a Run Source Scope grant, a cloud index
 
 **Book People**:
-A Book's 作者, 责编 and 相关人 — authors and editors possibly several, a 相关人 a name with a role from the house list — recorded on the Book and used as attribution dimensions in Editorial Learning and House Editorial Memory ([ADR 0077](../../adr/0077-adopt-the-editor-facing-surface-specification-as-the-execution-standard.md)).
+A Book's 作者, 责编 and 相关人 — authors and editors possibly several, a 相关人 a name with a role from the house list — recorded on the Book and used as attribution dimensions in Editorial Learning and House Editorial Memory ([ADR 0077](../../adr/0077-adopt-the-editor-facing-surface-specification-as-the-execution-standard.md)). These are the names as signed. The same name in another Book identifies nobody.
 _中文_: 图书人员
-_Avoid_: an account, a permission, a Series member, a Learning Eligibility Decision
+_Avoid_: an account, a permission, a Series member, a Learning Eligibility Decision, an Author Identity
+
+**Author Identity**:
+The person an editor confirmed behind an author signature in one or more Books (`Author`). It gathers pen names and keeps every Book's signature as written; it grants no access, learning or sending authority ([ADR 0116](../../adr/0116-confirm-author-and-editor-identity-across-books.md)).
+_中文_: 作者档案
+_Avoid_: an author's name, a search match, an account, a style profile inferred by a model
+
+**Editor Profile**:
+The person an editor confirmed behind a 责编 signature in one or more Books (`EditorProfile`). It is separate from an Author Identity even when one person holds both, and its merge with another profile joins no permissions ([ADR 0116](../../adr/0116-confirm-author-and-editor-identity-across-books.md)).
+_中文_: 责编档案
+_Avoid_: a login, a job title, a permission, Book People
+
+**Book Person Link**:
+The versioned record that ties one signature of one Book to an Author Identity or Editor Profile, with its role, order, chapters, first and last manuscript version and confirmation state. Without a confirmed link the answer is 未关联, 有歧义, 合著不明 or 已撤销, and automatic rules about the person stay off ([ADR 0116](../../adr/0116-confirm-author-and-editor-identity-across-books.md)).
+_中文_: 人员关联
+_Avoid_: a name comparison, a change to Book People, Series membership
 
 **Writing Task**:
 A Task that drafts a Production Document from the manuscript synopsis and characters, the Evaluation Record's conclusion and marketing points, house Exemplars organized by Book and Book metadata under the editor's audience, channel and requirements; its Task Outcome is an Editorial Artifact draft in the 起草 phase, and an Exemplar is referenced, never copied ([ADR 0077](../../adr/0077-adopt-the-editor-facing-surface-specification-as-the-execution-standard.md)).
@@ -647,7 +672,7 @@ _Avoid_: a Review Run over chosen categories or chapters, a set of calls, a summ
 **Book Editorial Brief**:
 The versioned five-field statement of a Book's editorial scale — genre, period and register, the author's protected style, current stage, and linked authors and editors from its Book People. Every field may stay 未定; the stage is background and removes no required check; each Full Manuscript Review fixes the version it used.
 _中文_: 本书编辑简报
-_Avoid_: a delivery-purpose choice, a task plan, a Run Authorization, a cross-Book profile, a fact about the author
+_Avoid_: a delivery-purpose choice, a task plan, a Run Authorization, an Author Identity, a fact about the author
 
 **Working Reading Ledger**:
 The Book-owned working record of what a whole-manuscript reading found, chapter by chapter — people and names, times, planted and answered threads, what the reader knows at that point — each entry with its exact source range and whether it is observed, inferred or disputed. It supports judgments and later premise checks and expires with the revision it read.

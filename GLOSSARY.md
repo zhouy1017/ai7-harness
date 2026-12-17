@@ -211,6 +211,12 @@ This maintained bilingual reference routes readers to target-qualified definitio
 | Materials Library Item | 资料条目 | [AI7 Editorial](./docs/domain/editorial/CONTEXT.md) |
 | Material Index | 资料索引 | [AI7 Editorial](./docs/domain/editorial/CONTEXT.md) |
 | Book People | 图书人员 | [AI7 Editorial](./docs/domain/editorial/CONTEXT.md) |
+| Author Identity | 作者档案 | [AI7 Editorial](./docs/domain/editorial/CONTEXT.md) |
+| Editor Profile | 责编档案 | [AI7 Editorial](./docs/domain/editorial/CONTEXT.md) |
+| Book Person Link | 人员关联 | [AI7 Editorial](./docs/domain/editorial/CONTEXT.md) |
+| Rework Event | 返工事件 | [AI7 Editorial](./docs/domain/editorial/CONTEXT.md) |
+| Rule Arbitration | 规则仲裁 | [AI7 Editorial](./docs/domain/editorial/CONTEXT.md) |
+| Model Comparison Reading | 换模型试读 | [AI7 Execution](./docs/domain/execution/CONTEXT.md) |
 | Writing Task | 写作任务 | [AI7 Editorial](./docs/domain/editorial/CONTEXT.md) |
 | Data Version | 数据版本 | [AI7 Execution](./docs/domain/execution/CONTEXT.md) |
 | Pricing and First-print Actuals | 定价与首印实际数据 | [AI7 Editorial](./docs/domain/editorial/CONTEXT.md) |
@@ -390,10 +396,14 @@ The inheritance audit resolved the definition owners for these terms. They remai
 | Book Delivery Package | a per-document package / an exported file / 发稿 / 交付 / release proof |
 | Materials Library Item | Source Version of a Book / Working Corpus entry / Run Source Scope / factual evidence |
 | Material Index | Manuscript Retrieval Chunk / model context / Run Source Scope grant / cloud index |
-| Book People | account / permission / Series member / Learning Eligibility Decision |
+| Book People | account / permission / Series member / Learning Eligibility Decision / Author Identity |
+| Author Identity | an author's name / account / Book People / inferred style profile |
+| Editor Profile | login / permission / Book People / Author Identity |
+| Rule Arbitration | model judgement / retrieval ranking / Policy Document activation |
+| Model Comparison Reading | retry / fallback / finding follow-up / model ranking |
 | Writing Task | delivery / publication / Exemplar copy / Reader's Report task |
 | Full Manuscript Review | Review Run over chosen categories / a set of model calls / a purpose-specific review |
-| Book Editorial Brief | delivery-purpose choice / task plan / Run Authorization / cross-Book profile |
+| Book Editorial Brief | delivery-purpose choice / task plan / Run Authorization / Author Identity |
 | Working Reading Ledger | manuscript text / Review Ledger / Check Coverage Record / Series Knowledge |
 | Review Ledger | Task Ledger / Working Reading Ledger / Report / a delivery |
 | Editorial Judgment | Editorial Error Finding / Proposal Change Item / Review Decision |

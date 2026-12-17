@@ -129,7 +129,7 @@ Added by [ADR 0071](../adr/0071-state-the-decision-layer-and-run-liveness-rules.
 - **V2-UX-BOOK-003**: AI7 never reduces a Book to one progress percentage or implies that its Editorial Deliverables share one Workflow Instance or phase.
 - **V2-UX-BOOK-004**: Workflow, Tasks, Evidence, Proposals, sources, Series context, and history/recovery appear as Contextual Work Lenses bound to the relevant Book or deliverable and open their authoritative records.
 - **V2-UX-BOOK-005**: Visual priority for the Manuscript does not merge authority, version history, workflow state, review, signoff, delivery, or release decisions across Editorial Deliverables.
-- **V2-UX-BOOK-006**: A Book carries `作者`, `责编` and `相关人`. Authors and editors may be several people; a 相关人 takes a role from a house list (校对 / 美编 / 译者 / 外审专家 / 作者经纪 / 营销 / 其他) and a name. The library card shows them and filters by 责编; feedback history, Learning Eligibility records and House Editorial Memory attribute by author and editor (FDBK-013) (ADR 0077).
+- **V2-UX-BOOK-006**: A Book carries `作者`, `责编` and `相关人`. Authors and editors may be several people; a 相关人 takes a role from a house list (校对 / 美编 / 译者 / 外审专家 / 作者经纪 / 营销 / 其他) and a name. The library card shows them and filters by 责编; feedback history, Learning Eligibility records and House Editorial Memory attribute by author and editor (FDBK-013) (ADR 0077). An equal name in another Book identifies nobody until an editor confirms it (ADR 0116).
 
 ## Series membership and sharing scope
 
@@ -1102,7 +1102,7 @@ Added by [ADR 0077](../adr/0077-adopt-the-editor-facing-surface-specification-as
 - **V2-UX-FDBK-010**: `质量与学习` is passive history for ordinary feedback and becomes action-oriented only for a real governed Learning Material, eligibility, memory, or audit decision; the design of those later decisions remains separate.
 - **V2-UX-FDBK-011**: Eligible feedback enters ADR 0094’s disclosed opt-out local learning/curation envelope with lineage and effective overrides; the learning agent may ask the editor for a decision's reason with options plus optional text, never blocking, at a frequency the editor sets down to off (ADR 0095 §7). Feedback alone grants no ambient source access, remote curation permission, factual correctness, Foundation Model training, Apply or publication.
 - **V2-UX-FDBK-012**: Editor feedback may express taste, style, usefulness, or editorial judgment but never establishes Reference Integrity, Claim Support, or Factual Verification. Any locally retained excerpt remains governed by the accepted egress boundary.
-- **V2-UX-FDBK-013**: Feedback History View, Learning Eligibility records and House Editorial Memory entries carry the Book's author and editor as attribution dimensions, filterable beside Book, origin, time and Editorial Dimension; AI7's suggestions may cite the same author's or editor's earlier dispositions (ADR 0077).
+- **V2-UX-FDBK-013**: Feedback History View, Learning Eligibility records and House Editorial Memory entries carry the Book's author and editor as attribution dimensions, filterable beside Book, origin, time and Editorial Dimension; AI7's suggestions may cite the same author's or editor's earlier dispositions in this Book, and in another Book only under a confirmed identity on both sides (ADR 0077, ADR 0116).
 
 ## Learning Material eligibility
 

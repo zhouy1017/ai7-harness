@@ -297,6 +297,11 @@ A non-negotiable capability, context, policy, or compatibility condition for one
 _中文_: 模型角色硬性要求
 _Avoid_: Model-role Preference, provider choice
 
+**Model Comparison Reading**:
+A deliberate second reading of the same passages under the same recorded conditions with only the model changed, shown beside the first result. It is a linked attempt with its own recipient, authority and budget; it writes no finding, decision, coverage, default or learning evidence ([model routing](../../development/model-routing.md#compare-another-model-on-the-same-passages)).
+_中文_: 换模型试读
+_Avoid_: a retry, a fallback, a finding follow-up, a model ranking, a Full Manuscript Review
+
 **Model-role Preference**:
 A quality, cost, or speed ranking applied only after every hard user and policy constraint is satisfied.
 _中文_: 模型角色偏好
