@@ -184,8 +184,6 @@ function requiresReview(path, returned, stage) {
   return stage !== 'edit' && /^src\/service\/(?:import-review-records|analysis\/(?:baseline-analysis-store|reuse-plan)|review\/review-ledger(?:-coverage|-facts)?)\.ts$/u.test(path);
 }
 
-const deliverableComparison = [unit('deliverable-comparison'), service('deliverable-comparison'), service('cross-deliverable-consistency')];
-
 // Additional contracts not expressed by imports, including consumers of persisted/serialized values.
 const contracts = new Map([
   ['tests/support/quotation-trail.ts', [unit('quotation-trail'), service('delivery-counterexamples')]],
@@ -195,9 +193,6 @@ const contracts = new Map([
   ['src/service/report-export.ts', [...logic, service('review-runs')]],
   ['src/service/review/review-report.ts', [...logic, service('review-runs')]],
   ['src/service/review/review-category-reducers.ts', [...logic, service('review-runs')]],
-  // The comparison reaches its results through the category's frozen contract and the Run's stored unit records.
-  ['src/service/review/deliverable-comparison.ts', deliverableComparison],
-  ['tests/support/deliverable-review.ts', deliverableComparison],
   ['src/service/learning/retrieval.ts', [unit('learning-retrieval'), unit('house-review-preference'), service('learning-eligibility')]],
   ['src/service/task-authorization.ts', [unit('task-authorization-readings'), service('task-authorization')]],
 ]);

@@ -352,23 +352,6 @@ it('keeps workbench state with the editor even though the file is named store', 
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
 
-it('binds the deliverable comparison and its fixture to their results, before the trusted checkout holds them', async () => {
-  const { selectAdjacentTests } = await import(new URL('../../tools/l1-selection.mjs', import.meta.url).href);
-  const cwd = mkdtempSync(join(tmpdir(), 'ai7-comparison-impact-'));
-  try {
-    for (const dir of ['tests/unit', 'tests/service']) mkdirSync(join(cwd, dir), { recursive: true });
-    for (const path of [unit('fixed'), service('cross-deliverable-consistency'), service('database-replacement')]) writeFileSync(join(cwd, path), '');
-    const own = [unit('deliverable-comparison'), service('deliverable-comparison')];
-    const sources = ['src/service/review/deliverable-comparison.ts', 'tests/support/deliverable-review.ts'].map(path => ({ status: 'A', paths: [path] }));
-    const added = own.map(path => ({ status: 'A', paths: [path] }));
-    const plan = selectAdjacentTests([...sources, ...added], cwd, [unit('fixed')]);
-    expect(plan.unbounded).toBe(false);
-    expect([...plan.units, ...plan.services]).toEqual([unit('deliverable-comparison'), unit('fixed'), service('cross-deliverable-consistency'), service('deliverable-comparison')]);
-    // Without its tests the module has no evidence, and nothing stands in for them.
-    expect(() => selectAdjacentTests(sources, cwd, [unit('fixed')])).toThrow('missing-test');
-  } finally { rmSync(cwd, { recursive: true, force: true }); }
-});
-
 it('targets the nearest logic on edit, then adds adjacent contracts and direct service consumers', () => {
   const cwd = mkdtempSync(join(tmpdir(), 'ai7-l1-graph-'));
   const put = (path: string, value = '') => writeFileSync(join(cwd, path), value);
