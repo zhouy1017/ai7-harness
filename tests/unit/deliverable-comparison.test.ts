@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { ReviewDeliverableParticipant, ReviewDeliverableReading } from '../../src/service/production-documents.js';
 import { comparedParagraphs, deliverableCoverage, deliverableCoverageLine, deliverableSections, placeRanges, sectionsAreExact } from '../../src/service/review/deliverable-comparison.js';
 import { reviewCategoryKindDefinition } from '../../src/service/review/review-category-kind.js';
-import { deliverableCoverageView, reviewClauseLine, reviewNoFindingsLine, withoutDocumentIdentities } from '../../src/renderer/review-labels.js';
+import { houseAnnotationWords } from '../../src/renderer/editorial-mark-labels.js';
+import { learningDisclosureWords } from '../../src/renderer/learning-management-labels.js';
+import { deliverableCoverageView, earlierFindings, reviewClauseLine, reviewNoFindingsLine, withoutDocumentIdentities } from '../../src/renderer/review-labels.js';
 import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
 import { filler } from '../support/deliverable-review.js';
 
@@ -117,4 +119,22 @@ it('cites a deliverable by its title, version and paragraph, without an identity
 it('never says that a stopped review found nothing when it did', () => {
   expect(reviewNoFindingsLine({ categories: [{}, { unplacedFindings: 2 }] })).toBe('已找到 2 条发现，还没有放到稿件上。');
   expect(reviewNoFindingsLine({ categories: [{}] })).toBe('这次审阅还没有发现。');
+});
+
+it('names what earlier reviews found and nobody has decided, with the way to it', () => {
+  const categories = [{ earlierFindings: [{ reviewRunId: 'b', ordinal: 2, pending: 1 }, { reviewRunId: 'a', ordinal: 1, pending: 3 }] }, { earlierFindings: [{ reviewRunId: 'a', ordinal: 1, pending: 1 }] }];
+  expect(reviewNoFindingsLine({ categories })).toBe('这次没有新的发现。');
+  expect(earlierFindings({ categories })).toEqual([{ reviewRunId: 'b', line: '第 2 次审阅找到的 1 条仍待处理。', open: '查看第 2 次审阅' }, { reviewRunId: 'a', line: '第 1 次审阅找到的 4 条仍待处理。', open: '查看第 1 次审阅' }]);
+});
+
+it('reads a rule by its title and a source by its edition outside the developer mode', () => {
+  const note = 'V01/v1 · 辞书推荐（建议改） · 《现代汉语常用词表（第2版）》（2021 第2版） · 文字版取自 zispace/hanzi-words-cycb 仓库的提交 712fb0f0c420f6ceca0778ca46eb3cc3cbc5a9d8（文件「现代汉语常用词表（第2版）.tsv」），仅取词语与频序号。 · 收录“合成”；可能是不常用的写法，请核对';
+  setTechnicalLayerVisible(false);
+  expect(houseAnnotationWords(note)).toBe('辞书推荐（建议改） · 《现代汉语常用词表（第2版）》（2021 第2版） · 文字版取自公开整理的电子版，仅取词语与频序号。 · 收录“合成”；可能是不常用的写法，请核对');
+  expect(houseAnnotationWords('C01/v2 · 请编辑复核')).toBe('请编辑复核');
+  expect(houseAnnotationWords('有限条款检查 · N01/v1 · 小数点前补零。')).toBe('有限条款检查 · 小数点前补零。');
+  expect(learningDisclosureWords('发送给 opencode-go · deepseek-v4.1-flash 整理，再由 opencode-go · deepseek-v4-pro 归纳。')).not.toMatch(/opencode-go|deepseek-v4/u);
+  setTechnicalLayerVisible(true);
+  expect(houseAnnotationWords(note)).toBe(note);
+  setTechnicalLayerVisible(false);
 });

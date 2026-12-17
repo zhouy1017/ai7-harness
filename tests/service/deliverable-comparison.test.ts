@@ -130,7 +130,10 @@ describe('a comparison that did not finish', () => {
       const before = session.sent().length;
       const second = await session.review({ kind: 'changed', fromChapterBlockId: null, toChapterBlockId: null });
       expect(session.sent().slice(before).map((message) => message.split(' · ')[0])).toEqual(['审阅单元 2/3']);
-      // The conflict already stands on the manuscript from the first review, and is not put there twice.
+      // The conflict already stands on the manuscript from the first review, and is not put there twice; it is named as still waiting.
+      expect(second.categories[0]).toMatchObject({ earlierFindings: [{ reviewRunId: first.reviewRunId, ordinal: 1, pending: 1 }], detail: '已形成 0 条发现：0 条在稿件上。第 1 次审阅找到的 1 条仍待处理。' });
+      session.store.recordReviewFindingDisposition(session.bookId, first.reviewRunId, first.findings[0]!.findingId, '编辑已核对');
+      expect(session.store.inspectReviewWorkspace(session.bookId, second.reviewRunId).run!.categories[0]).not.toHaveProperty('earlierFindings');
       expect(second).toMatchObject({ state: 'settled', findings: [], categories: [{ deliverableCoverage: { complete: true, documents: [{ sections: 3, comparedSections: 3, missing: [] }] } }] });
       expect(tasks()).toContain('review-completed');
       expect(tasks()).not.toContain('review-stopped');

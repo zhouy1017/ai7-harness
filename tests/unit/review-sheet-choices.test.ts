@@ -2,7 +2,7 @@ import { preferenceDefaults } from '../../src/shared/preferences.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_QUICK_ACTIONS } from '../../src/shared/preferences.js';
 import { mountReviewWorkspace, type MountReviewWorkspaceOptions, type ReviewWorkspaceSurface } from '../../src/renderer/review-workspace.js';
-import { effectiveCategories, reviewSheetRequest, sheetPreparationReason, type SheetState } from '../../src/renderer/review-sheet-choices.js';
+import { effectiveCategories, openingScope, reviewSheetRequest, sheetPreparationReason, type SheetState } from '../../src/renderer/review-sheet-choices.js';
 import { REVIEW_LOCAL_ONLY_LINE, REVIEW_PICK_CATEGORY } from '../../src/renderer/review-labels.js';
 import type { EvidenceAssuranceLevel } from '../../src/shared/protocol/factual-verification.js';
 import type { RendererApi, ReviewWorkspaceCategoryProjection, ReviewWorkspaceProjection } from '../../src/shared/protocol.js';
@@ -19,6 +19,12 @@ const LOCAL = { punctuation: 'chinese-prose', numerals: 'off', publication: 'unk
   tables: { characters: true, variantWords: true, bookTerms: [], houseWordList: null } } as const;
 const WHOLE = { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null } as const;
 const PIN = { procedureId: 'ai7-procedure/fixed', version: 2, digest: 'a'.repeat(64) };
+
+it('opens a new review on a scope every Book can take, whatever the last one was', () => {
+  const options = { whole: on, changed: on, selection: off('无'), chapters: { ...on, basis: 'outline' as const, chapters: CHAPTERS } };
+  expect((['whole', 'chapters', 'changed', 'selection'] as const).map((remembered) => openingScope(remembered, options))).toEqual(['whole', 'chapters', 'whole', 'whole']);
+  expect(openingScope('chapters', { ...options, chapters: { ...off('没有章节'), basis: 'outline', chapters: [] } })).toBe('whole');
+});
 
 function category(categoryId: string, extra: Partial<ReviewWorkspaceCategoryProjection> = {}): ReviewWorkspaceCategoryProjection {
   return { categoryId, label: categoryId, description: '提供审阅发现。补充说明。', output: 'annotation', riskPointsOnly: false, batchApply: false, searchEngine: categoryId === 'factual-review',

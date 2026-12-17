@@ -942,6 +942,7 @@ interface CategoryView {
   readonly deliverables?: ReviewDeliverableCoverageProjection;
   /** What a stopped check found and nothing put on the manuscript (Issue #1958). */
   readonly unplaced?: number;
+  readonly earlier?: ReviewRunCategoryProjection['earlierFindings'];
 }
 
 interface RunView {
@@ -4083,7 +4084,7 @@ export class ReviewRunStore {
     const bookWide = options.bookWide ?? false;
     const readConclusions = options.conclusions ?? (() => new Map<string, string>());
     const snapshot = this.#runOfBook(bookId, reviewRunId);
-    const view = this.#runView(snapshot);
+    const view = this.#withEarlierFindings(this.#runView(snapshot));
     requireReview(view.authorization !== null, 'REVIEW_REPORT_UNAVAILABLE', '这次审阅尚未授权，还没有可以报告的结果。');
     requireReview(bookWide || !view.driving, 'REVIEW_REPORT_UNAVAILABLE', '审阅进行中；结束后再生成报告。');
     const views = bookWide ? (this.#db.prepare('SELECT * FROM review_runs WHERE book_id = ? ORDER BY ordinal DESC').all(bookId) as SqlRow[])
@@ -4299,7 +4300,7 @@ export class ReviewRunStore {
     const views = new Map(listed.map((snapshot) => [snapshot.reviewRunId, this.#runView(snapshot, chains)] as const));
     if (opened !== null && !views.has(opened.reviewRunId)) views.set(opened.reviewRunId, this.#runView(opened, chains));
     const driving = this.#bookIsDriving(bookId);
-    const run = opened === null ? null : this.#runProjection(views.get(opened.reviewRunId)!, readings, chapters, page);
+    const run = opened === null ? null : this.#runProjection(this.#withEarlierFindings(views.get(opened.reviewRunId)!), readings, chapters, page);
     const workspace: ReviewWorkspaceProjection = {
       bookId,
       standardTables: enabledStandardTables(this.#db).map(({ tableId, kind, name, label }) => ({ tableId, kind, name, label })),
@@ -5235,6 +5236,34 @@ export class ReviewRunStore {
     };
   }
 
+  /**
+   * The opened Run, saying of each check that took up part of its text again what earlier reviews found in the rest and nobody
+   * has decided (Issue #1958): without it, 「0 条发现」 reads as a clean manuscript.
+   */
+  #withEarlierFindings(view: RunView): RunView {
+    const runs = new Map<string, Map<string, FindingView>>();
+    const earlier = this.#db.prepare(`SELECT r.* FROM review_findings f JOIN review_runs r ON r.review_run_id = f.review_run_id
+      WHERE r.book_id = ? AND f.category_id = ? AND f.kind_ref = ? AND r.ordinal < ? ORDER BY r.ordinal DESC LIMIT 1`);
+    return { ...view, categories: view.categories.map((category): CategoryView => {
+      const revisionId = category.materialized?.resultSetRevisionId;
+      if (category.state !== 'settled' || revisionId == null) return category;
+      const { categoryId } = category.category, own = new Set(view.findings.filter((finding) => finding.categoryId === categoryId).map((finding) => finding.kindRef));
+      const pending = new Map<string, { reviewRunId: string; ordinal: number; pending: number }>();
+      for (const { id } of this.#db.prepare("SELECT json_extract(f.value, '$.findingId') id FROM analysis_result_set_revisions r, json_each(r.canonical_json, '$.findings') f WHERE r.revision_id = ?").all(revisionId)) {
+        if (typeof id !== 'string' || own.has(id)) continue;
+        const row = earlier.get(view.snapshot.bookId, categoryId, id, view.snapshot.ordinal) as SqlRow | undefined;
+        if (row === undefined) continue;
+        const reviewRunId = text(row.review_run_id);
+        if (!runs.has(reviewRunId)) runs.set(reviewRunId, new Map(this.#findingViews(this.#snapshotOf(row), null).map((finding) => [`${finding.categoryId}\n${finding.kindRef}`, finding])));
+        if (runs.get(reviewRunId)!.get(`${categoryId}\n${id}`)?.status !== 'pending') continue;
+        pending.set(reviewRunId, { reviewRunId, ordinal: integer(row.ordinal), pending: (pending.get(reviewRunId)?.pending ?? 0) + 1 });
+      }
+      if (pending.size === 0) return category;
+      const listed = [...pending.values()].sort((left, right) => right.ordinal - left.ordinal);
+      return { ...category, earlier: listed, detail: `${category.detail ?? ''}${listed.map((entry) => `第 ${entry.ordinal} 次审阅找到的 ${entry.pending} 条仍待处理`).join('；')}。` };
+    }) };
+  }
+
   /** A Run's categories and its own state, from the records alone: everything `#runView` reads but the findings. */
   #runStateView(snapshot: RunSnapshot): Omit<RunView, 'findings' | 'historicallyAffected'> {
     snapshot = this.#run(snapshot.reviewRunId);
@@ -5746,6 +5775,7 @@ export class ReviewRunStore {
         progress: live,
         ...(categoryView.deliverables === undefined ? {} : { deliverableCoverage: categoryView.deliverables }),
         ...(categoryView.unplaced === undefined ? {} : { unplacedFindings: categoryView.unplaced }),
+        ...(categoryView.earlier === undefined ? {} : { earlierFindings: categoryView.earlier }),
         findingsCount: findingsOf(category.categoryId),
         excludedCount: typeof excluded === 'number' ? excluded : 0,
       };
@@ -5842,7 +5872,11 @@ export class ReviewRunStore {
           const strengths = (Object.keys(STANDARD_STRENGTH_LABELS) as ShownStandardStrength[]).map(strength => ({
             label: STANDARD_STRENGTH_LABELS[strength], count: batch.filter(f => f.standardStrengths?.includes(strength)).length,
           })).filter(row => row.count);
-          return { strengths, planDigest: snapshot.localPlan!.digest, options: snapshot.localPlan!.options, state: last?.state ?? 'prepared', paragraphs: snapshot.localPlan!.blocks.length,
+          // The heading counts what is listed under it; the batch above counts what one step would change.
+          const listed = view.findings.filter((finding) => finding.categoryId === LOCAL_CHECK_CATEGORY);
+          const listedStrengths = (Object.keys(STANDARD_STRENGTH_LABELS) as ShownStandardStrength[]).map((strength) => ({
+            label: STANDARD_STRENGTH_LABELS[strength], count: listed.filter((finding) => finding.standardStrengths?.includes(strength)).length })).filter((row) => row.count);
+          return { strengths, listedStrengths, planDigest: snapshot.localPlan!.digest, options: snapshot.localPlan!.options, state: last?.state ?? 'prepared', paragraphs: snapshot.localPlan!.blocks.length,
             counts: versionedLocalCounts(snapshot.localPlan!, result), excluded: [...(result?.excluded ?? []), ...(result?.candidates.filter((candidate) => !valid.has(candidate.id)).slice(0, 256).map((candidate) => ({ candidateId: candidate.id, reason: 'exact-grapheme-anchor-invalid' })) ?? [])] };
         })() }),
         reviewRunId: snapshot.reviewRunId,

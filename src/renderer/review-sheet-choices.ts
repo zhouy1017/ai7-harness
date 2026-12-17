@@ -80,6 +80,14 @@ export interface SheetState {
   definition: { readonly composite: boolean; readonly pin: ProcedureDefinitionPin; readonly title: string; readonly categoryIds: readonly string[] } | null;
 }
 
+/**
+ * The scope a new sheet opens with. 只审改动过的章 answers one Book at one moment and 当前选区 one selection: remembered, the first
+ * greys every check of a Book never reviewed, in every later session (Issue #1958).
+ */
+export function openingScope(remembered: ReviewScopeKind, options: ReviewWorkspaceProjection['scopeOptions']): ReviewScopeKind {
+  return remembered === 'chapters' && options.chapters.available ? 'chapters' : 'whole';
+}
+
 export function localOnly(state: SheetState): boolean {
   return state.definition === null && state.categories.has('local-text-check');
 }

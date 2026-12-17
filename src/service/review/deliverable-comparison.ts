@@ -256,7 +256,7 @@ export function deliverableCoverage(reading: ReviewDeliverableReading, units: re
     ...(open.length > 0 || closed.length === 0 ? [closed.length === 0 ? '可以再审一次，从头比对。' : `可以再审一次，范围选「${REVIEW_SCOPE_LABELS.changed}」，只补没有完成的部分。`] : []),
     ...(outOfScope ? [`范围选「${REVIEW_SCOPE_LABELS.whole}」再审一次，可以比对其余部分。`] : []),
     ...(cutBefore ? ['重新审阅时会比对全文。'] : []),
-    ...(beyond || owed.some((entry) => entry.reason === OVER_LIMIT) ? ['把这次不需要比对的交付物标为「本书不做」后再审一次。'] : []),
+    ...(beyond || owed.some((entry) => entry.reason === OVER_LIMIT) ? ['要让其余的也参加，先把这次不需要比对的交付物标为「本书不做」。'] : []),
     ...(unreadable || owed.some((entry) => entry.reason !== OVER_LIMIT) ? ['无法读取的部分需要人工核对。'] : []),
   ].join('');
   return { ended: units !== null, complete, openParts: open.length, beyondRetry, documents, leftOut: reading.leftOut.map(({ title, reason, owed }) => ({ title, reason, owed: owed === true })), next };

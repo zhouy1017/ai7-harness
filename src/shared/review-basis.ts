@@ -29,6 +29,17 @@ export function withoutAnchorMarkers(note: string): string {
     .replaceAll(`${REVIEW_GUESSED_ANCHOR_NOTE_PREFIX}${REVIEW_PUNCTUATION_ALIGNED_NOTE}`, '').replaceAll(REVIEW_GUESSED_ANCHOR_NOTE_PREFIX, '');
 }
 
+/**
+ * A local rule's identity and where an electronic text was fetched from are kept with the record and its digest; the editor reads
+ * the rule by its title and the source by its edition (Issue #1958).
+ */
+export function plainRecordWords(text: string): string {
+  return text.replace(/(^|\n| · )(?:[PN]0\d|H01|C0\d|V01|T01)\/v\d+ · /gu, '$1')
+    .replace(/文字版取自 [\w./-]+ 仓库的提交 [0-9a-f]{40}（文件「[^」]*」）/gu, '文字版取自公开整理的电子版')
+    .replace('字集与序号取自 Unicode 17.0.0 Unihan 的 kTGH 属性', '字集与序号取自公开的汉字编码数据')
+    .replace('对照形取自公开表的编码字形，并以 Unihan kSimplifiedVariant 补充', '对照形取自公开的汉字编码数据');
+}
+
 type BatchFinding = Pick<import('./protocol/review-runs.js').ReviewFindingProjection,
   'note' | 'markId' | 'markStatus' | 'anchorState' | 'replacement' | 'blockId' | 'fromGrapheme' | 'toGrapheme' | 'originalApplyBlockedByRevision' | 'quotation' | 'constraintReason'>;
 

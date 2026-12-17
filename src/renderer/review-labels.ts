@@ -89,6 +89,7 @@ export const REVIEW_ACTION_LABELS = {
   'open-search-settings': '设置联网检索',
   'rereview-changed': '只审改动过的章',
   'open-run': '查看这次审阅',
+  'open-earlier': '查看那次审阅',
   // 开始审阅 (ADR 0096 §3): the sheet's one explicit action; 先看计划 opens the plan first.
   start: '开始审阅',
   prepare: '先看计划',
@@ -491,8 +492,9 @@ export const REVIEW_FILTER_ALL = '全部';
 export const REVIEW_FILTER_NOTE = '筛选只改变这里显示哪些发现，不改变发现本身。';
 export const REVIEW_NO_FINDINGS = '这次审阅还没有发现。';
 /** Nothing stands on the manuscript, and a stopped check did find something: never said to have found nothing. */
-export function reviewNoFindingsLine(run: { readonly categories: ReadonlyArray<Pick<ReviewRunCategoryProjection, 'unplacedFindings'>> }): string {
+export function reviewNoFindingsLine(run: { readonly categories: ReadonlyArray<Pick<ReviewRunCategoryProjection, 'unplacedFindings' | 'earlierFindings'>> }): string {
   const found = run.categories.reduce((sum, category) => sum + (category.unplacedFindings ?? 0), 0);
+  if (found === 0 && run.categories.some((category) => category.earlierFindings !== undefined)) return '这次没有新的发现。';
   return found === 0 ? REVIEW_NO_FINDINGS : `已找到 ${found} 条发现，还没有放到稿件上。`;
 }
 export const REVIEW_NO_FILTERED_FINDINGS = '没有符合筛选的发现。';
@@ -541,6 +543,13 @@ export function reviewReplacementLine(replacement: string): string {
 /** A cited deliverable is recorded with its exact document and version; the editor reads its title, its version and the paragraph. */
 export function withoutDocumentIdentities(title: string): string {
   return title.replace(/^交付物（只读） · /u, '交付物 · ').replace(/ · 文档 [0-9a-f-]{36} · 修订 [0-9a-f-]{36}( · 第 \d+ 段)（只读）(?: · deliverable\/[\w./-]+)?$/u, '$1');
+}
+
+/** One earlier review whose findings still wait, across the checks that kept them; its own button opens it. */
+export function earlierFindings(run: { readonly categories: ReadonlyArray<Pick<ReviewRunCategoryProjection, 'earlierFindings'>> }): Array<{ reviewRunId: string; line: string; open: string }> {
+  const runs = new Map<string, { ordinal: number; pending: number }>();
+  for (const entry of run.categories.flatMap((category) => category.earlierFindings ?? [])) runs.set(entry.reviewRunId, { ordinal: entry.ordinal, pending: entry.pending + (runs.get(entry.reviewRunId)?.pending ?? 0) });
+  return [...runs].sort(([, left], [, right]) => right.ordinal - left.ordinal).map(([reviewRunId, { ordinal, pending }]) => ({ reviewRunId, line: `第 ${ordinal} 次审阅找到的 ${pending} 条仍待处理。`, open: `查看第 ${ordinal} 次审阅` }));
 }
 
 export function reviewClauseLine(clause: { documentTitle: string; clauseId: string; text: string }): string {

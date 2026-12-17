@@ -112,6 +112,7 @@ describe('the words of the 审阅 destination', () => {
       'open-search-settings': '设置联网检索',
       'rereview-changed': '只审改动过的章',
       'open-run': '查看这次审阅',
+      'open-earlier': '查看那次审阅',
       start: '开始审阅',
       prepare: '先看计划',
       'quick-start': '快速开始',

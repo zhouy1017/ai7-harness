@@ -18,7 +18,7 @@ import { modelEffortWords } from './model-effort-labels.js';
 import { createSheet, sheetContent } from './components/sheet.js';
 import { readActionDefaults, rememberActionDefaults, readEvidenceAssuranceLevel, rememberEvidenceAssuranceLevel } from './action-defaults.js';
 import {
-  createReviewChoices, effectiveCategories, localCheckCategory, localOnly, reviewSheetRequest, sheetChapters, sheetPreparationReason,
+  createReviewChoices, effectiveCategories, localCheckCategory, localOnly, openingScope, reviewSheetRequest, sheetChapters, sheetPreparationReason,
   type SheetSelection, type SheetState,
 } from './review-sheet-choices.js';
 import { hideToast, showToast } from './components/toast.js';
@@ -143,6 +143,7 @@ import {
   REVIEW_NOT_DO,
   REVIEW_NO_FILTERED_FINDINGS,
   reviewNoFindingsLine,
+  earlierFindings,
   REVIEW_BATCH_DONE,
   REVIEW_SETTLED_DETAILS,
   REVIEW_UNDO,
@@ -1970,6 +1971,11 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       // Unfiltered, an empty Run says only that it has no findings: 「已显示 0 / 0 条」 would say nothing more.
       filters.append(el('span', `${filtered ? 'review-filtered' : ''}${empty === null ? '' : ' review-no-findings'}`.trim(), `${filtered ? `${reviewShownLine(run.findings.length, run.findingsTotal)} ` : ''}${status}。`));
     }
+    for (const entry of earlierFindings(run)) {
+      const earlier = el('p', 'attention-note review-earlier-findings', entry.line);
+      earlier.append(' ', actionButton('open-earlier', 'quiet', () => openRun(entry.reviewRunId), entry.open));
+      section.append(earlier);
+    }
     for (const category of run.categories) {
       const findings = run.findings.filter((finding) => finding.categoryId === category.categoryId);
       // A category with nothing on show draws no heading: none found, or none matching the filters with every page read.
@@ -2061,7 +2067,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       const detail = serviceWords(finding.statusDetail);
       return [el('p', 'review-finding-note', houseAnnotationWords(finding.note)), ...[findingReferencedRules(finding)].filter((node): node is HTMLDetailsElement => node !== null),
         ...(finding.clauseRefs.length === 0 ? [el('p', 'review-finding-basis', reviewBasisWords(category.basis))] : finding.clauseRefs.map((clause) => el('p', 'review-finding-basis', reviewClauseLine(clause)))),
-        ...(finding.stateLine !== null && finding.stateLine !== '未外部复核' ? [el('p', 'review-finding-state', finding.stateLine)] : []),
+        ...(finding.stateLine !== null && finding.stateLine !== '未外部复核' ? [el('p', 'review-finding-state', houseAnnotationWords(finding.stateLine))] : []),
         ...(finding.anchorState === 'anchor-changed' ? [el('p', 'review-finding-state', REVIEW_ANCHOR_CHANGED)] : []),
         ...(finding.status !== 'pending' && detail !== serviceWords(finding.statusLabel) ? [el('p', 'review-finding-status-detail', detail)] : []),
         ...(finding.ignoreReason === null ? [] : [el('p', 'review-finding-ignore-reason', reviewIgnoreReasonLine(finding.ignoreReason))]),
@@ -2103,8 +2109,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       if (category.categoryId === 'local-text-check') batch.textContent = '批量采纳机械修正';
       batch.setAttribute('aria-expanded', ui.batch?.categoryId === category.categoryId ? 'true' : 'false');
       holdForWork(batch);
-      if (category.categoryId === 'local-text-check' && run.localCheck?.strengths?.length) {
-        heading.append(el('span', 'field-note', run.localCheck.strengths.map(row => row.label + ' ' + row.count + ' 条').join(' · ')));
+      if (category.categoryId === 'local-text-check' && (run.localCheck?.listedStrengths ?? run.localCheck?.strengths)?.length) {
+        heading.append(el('span', 'field-note', (run.localCheck!.listedStrengths ?? run.localCheck!.strengths)!.map(row => row.label + ' ' + row.count + ' 条').join(' · ')));
       }
       heading.append(batch);
     }
@@ -2180,7 +2186,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const stateLine = hasVerification && finding.stateLine === '未外部复核' ? null : finding.stateLine;
     const lines = [stateLine, finding.anchorState === 'anchor-changed' ? REVIEW_ANCHOR_CHANGED : null]
       .filter((line, index, all): line is string => line !== null && all.indexOf(line) === index);
-    for (const line of lines) main.append(el('p', 'review-finding-state', line));
+    for (const line of lines) main.append(el('p', 'review-finding-state', houseAnnotationWords(line)));
     const retained = research.get(finding.findingId);
     const attached = category.categoryId === 'factual-review' ? evidence.get(finding.findingId) ?? [] : [];
     const sources = attached.length > 0 || category.categoryId !== 'factual-review' || retained === undefined ? null : findingResearchLines(retained, finding, localInstantLabel);
@@ -3209,7 +3215,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       categories: new Set(prefill?.categories ?? defaults.reviewCategories.filter((id) => projection!.categories.some((entry) => entry.categoryId === id && entry.available))),
       materialIds: new Set(),
       selection: prefill?.selection ?? null,
-      scope: prefill?.scope ?? (projection.scopeOptions[defaults.reviewScope].available && defaults.reviewScope !== 'selection' ? defaults.reviewScope : 'whole'),
+      scope: prefill?.scope ?? openingScope(defaults.reviewScope, projection.scopeOptions),
       from: prefill?.from ?? defaults.reviewFrom ?? projection.scopeOptions.chapters.chapters[0]?.blockId ?? null,
       to: prefill?.to ?? defaults.reviewTo ?? projection.scopeOptions.chapters.chapters.at(-1)?.blockId ?? null,
       problem: null,

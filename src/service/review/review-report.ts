@@ -18,7 +18,7 @@ import { graphemeCount, sliceGraphemes } from '../analysis/factual-review-contra
 import { chapterOfPosition } from './review-scope.js';
 import { resolveEditorialMarkCategory } from '../../shared/editorial-mark-category.js';
 import { withheldReplacementLine } from '../../shared/quotation-wording.js';
-import { reviewNoteAnchor, withoutAnchorMarkers } from '../../shared/review-basis.js';
+import { plainRecordWords, reviewNoteAnchor, withoutAnchorMarkers } from '../../shared/review-basis.js';
 import type { JudgedQuotation } from './review-quotation.js';
 
 /**
@@ -141,10 +141,10 @@ function statedQuotation(finding: ReviewReportFindingInput): JudgedQuotation {
 export function reportEntryOf(entry: ReviewReportFindingEntry, judged: JudgedQuotation, complete: boolean): ReviewReportFindingEntry {
   const { words, quotation } = judged;
   const proposed = quotation.level === 'verbatim' ? null : entry.suggestedText;
-  const reasoned = (text: string): string => withoutAnchorMarkers(text) + (proposed === null || quotation.level !== 'candidates' ? '' : withheldReplacementLine(proposed));
+  const reasoned = (text: string): string => plainRecordWords(withoutAnchorMarkers(text)) + (proposed === null || quotation.level !== 'candidates' ? '' : withheldReplacementLine(proposed));
   return {
     ...entry,
-    ...(entry.summary === undefined ? {} : { summary: withoutAnchorMarkers(entry.summary) }),
+    ...(entry.summary === undefined ? {} : { summary: plainRecordWords(withoutAnchorMarkers(entry.summary)) }),
     ...(entry.rationale === undefined ? {} : { rationale: reasoned(entry.rationale) }),
     originalText: words,
     quote: complete ? words : reportQuote(words),
@@ -156,7 +156,7 @@ export function reportEntryOf(entry: ReviewReportFindingEntry, judged: JudgedQuo
 
 type ReportMustItem = ReviewReportRecord['mustItems']['items'][number];
 export function reportMustItemOf(item: ReportMustItem, judged: JudgedQuotation): ReportMustItem {
-  return { ...item, quote: reportQuote(judged.words), quotation: boundedQuotation(judged.quotation), note: withoutAnchorMarkers(item.note) };
+  return { ...item, quote: reportQuote(judged.words), quotation: boundedQuotation(judged.quotation), note: plainRecordWords(withoutAnchorMarkers(item.note)) };
 }
 
 /** 统合总结 cites findings by their words: the same judgement decides which of them it may still quote. */

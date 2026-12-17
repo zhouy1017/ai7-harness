@@ -73,6 +73,7 @@ import {
   SAFE_MERGE_LINE,
   markDriftNote,
   markIsHandled,
+  houseAnnotationWords,
   markDisplayNote,
   markTimeLabel,
   selectionMenuReason,
@@ -2322,7 +2323,7 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     const list = el('ul', 'editorial-mark-basis');
     for (const basis of card.basis) {
       const item = el('li');
-      item.append(el('strong', undefined, technicalWords(basis.label, withoutDocumentIdentities(basis.label))));
+      item.append(el('strong', undefined, technicalWords(basis.label, withoutDocumentIdentities(houseAnnotationWords(basis.label)))));
       if (basis.quote !== null) item.append(el('span', 'editorial-mark-basis-quote', `「${basis.quote}」`));
       list.append(item);
     }

@@ -10,6 +10,8 @@ import {
   type LearningPassStatus,
   type LearningQueueProjection,
 } from '../shared/protocol/learning.js';
+import { CONFIGURED_PROVIDER_LABELS, CONFIGURED_RUNTIME_MODEL_LABELS } from '../shared/provider-configuration.generated.js';
+import { modelLabelWords, technicalWords } from './technical-layer.js';
 
 /**
  * 质量与学习 › 自动学习's words (Issue #1768 S4, ADR 0109): the grant and its one renewal, the queue, and the rules background
@@ -204,6 +206,14 @@ export function memoryProvenanceLine(provenance: Pick<LearningMemoryProvenance, 
 /** Whether the latest review really carried this rule, apart from whether it is enabled now. */
 export function memoryLastReviewLine(review: NonNullable<LearningMemoryProvenance['lastReview']>, time: (iso: string) => string): string {
   return `最近一次审阅（《${review.title}》，${time(review.startedAt)}）${review.carried ? '带入了这条审阅偏好。' : '没有带入这条审阅偏好。'}`;
+}
+
+/** The grant keeps the exact recipients it was given for; the editor reads the service and the model by their names. */
+export function learningDisclosureWords(disclosure: string): string {
+  return technicalWords(disclosure, disclosure.replace(/([a-z][a-z0-9-]*) · ([\w.:/-]+)/gu, (sentence, route: string, model: string) => {
+    const channel = (CONFIGURED_PROVIDER_LABELS as Readonly<Record<string, string>>)[route], label = (CONFIGURED_RUNTIME_MODEL_LABELS as Readonly<Record<string, string>>)[`${route}/${model}`];
+    return channel === undefined ? sentence : `${channel}的 ${label ?? modelLabelWords({ modelId: model, modelLabel: model })}`;
+  }));
 }
 
 const SOURCE_ORIGINS: Readonly<Record<LearningMemorySource['origin'], string>> = {
