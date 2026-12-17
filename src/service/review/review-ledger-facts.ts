@@ -9,6 +9,8 @@ import { compositeMembers } from '../procedures/composite.js';
 import { exactLocalCandidateIds, type AnyLocalCheckResult } from './deterministic/checker.js';
 import type { AnyLocalCheckPlan } from './deterministic/plan.js';
 import type { ScanContribution, ScanIssue, ScanPiece } from './review-ledger-coverage.js';
+import type { ReviewDeliverableReading } from '../production-documents.js';
+import { deliverableCoverageLine, readDeliverableCoverage } from './deliverable-comparison.js';
 import { READ_THROUGH_CATEGORY } from './read-through-contract.js';
 import { findingSources, taskSources, type SourceCheck } from './review-ledger-sources.js';
 import { judgeQuotation, type JudgedQuotation, type QuotationSource, type ReviewQuotations } from './review-quotation.js';
@@ -44,6 +46,7 @@ export interface RunCategory {
   readonly categoryId: string;
   readonly executor: string;
   readonly entry: { readonly label: string; readonly batchApply: boolean; readonly riskPointsOnly: boolean; readonly synthesisKey?: string;
+    readonly deliverables?: ReviewDeliverableReading;
     readonly seriesKnowledge?: { readonly revisions: ReadonlyArray<{ readonly revisionId: string }> } };
   readonly task: null | { readonly taskIntentId: string };
 }
@@ -232,6 +235,10 @@ function resultIssue(db: DatabaseSync, bookId: string, sources: SourceCheck, cat
   // The leads of an older review have no Run of their own: they are read from the baseline's result.
   if (runRecordId !== null && finalState !== 'completed' && finalState !== 'completed-with-gaps') {
     return { state: 'unfinished', code: finalState || 'not-ended', reason: '这一项没有正常结束，部分检查未完成。', resume: 'supplement-run' };
+  }
+  if (category.entry.deliverables !== undefined) {
+    const coverage = readDeliverableCoverage(db, category.entry.deliverables, runRecordId, true);
+    if (coverage.beyondRetry) return { state: 'unfinished', code: 'deliverables-not-compared', reason: deliverableCoverageLine(coverage), resume: 'supplement-run' };
   }
   return category.categoryId === 'factual-review' ? factualIssue(db, bookId, runRecordId!, Array.isArray(body.findings) ? body.findings.length : 0, sources) : null;
 }

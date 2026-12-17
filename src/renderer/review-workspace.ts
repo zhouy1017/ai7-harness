@@ -111,7 +111,8 @@ import {
   REVIEW_CANNOT_CONVERT,
   REVIEW_CAPABILITY_REASON,
   REVIEW_CARD_HEADING,
-  REVIEW_CATEGORY_STATE_PILLS,
+  deliverableCoverageLines,
+  reviewCategoryPill,
   REVIEW_CHAPTER_FROM,
   REVIEW_CHAPTER_PLACEHOLDER,
   REVIEW_CHAPTER_TO,
@@ -1629,6 +1630,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     // A category that cannot go ahead says so here too: it is what the one approval would be refused for.
     for (const category of run.categories) {
       if (category.detail !== null) section.append(el('p', 'attention-note', `${category.label}：${serviceWords(category.detail)}`));
+      section.append(...deliverableCoverageList(category));
     }
     const actions = el('div', 'button-row review-plan-actions');
     const open = actionButton('view-plan', 'primary', () => options.openPlan(run.reviewRunId), TASK_PLAN_OPEN_START);
@@ -1778,6 +1780,15 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     }
   }
 
+  /** 跨交付物一致性 names each deliverable, how much of it was compared, and every place that was not (Issue #1938). */
+  function deliverableCoverageList(category: ReviewRunCategoryProjection): HTMLElement[] {
+    if (category.deliverableCoverage === undefined) return [];
+    const list = el('ul', 'review-deliverable-coverage');
+    list.dataset['deliverablesComplete'] = String(category.deliverableCoverage.complete);
+    list.append(...deliverableCoverageLines(category.deliverableCoverage).map((line) => el('li', line.open ? 'review-deliverable-open' : undefined, line.text)));
+    return [list];
+  }
+
   function progressList(run: ReviewRunProjection): HTMLElement {
     const list = el('ol', 'review-progress');
     if (run.state === 'running' && progressFloor?.runId === run.reviewRunId && progressFloor.height > 0) list.style.minHeight = `${progressFloor.height}px`;
@@ -1789,8 +1800,9 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       if (category.progress !== null) item.dataset['reviewProgress'] = `${category.progress.unitsSettled}/${category.progress.unitsTotal}`;
       item.append(
         el('span', 'review-progress-label', category.label),
-        pillElement(serviceWords(category.stateLabel), REVIEW_CATEGORY_STATE_PILLS[category.state]),
+        pillElement(serviceWords(category.stateLabel), reviewCategoryPill(category)),
         el('span', 'review-progress-detail', reviewCategoryProgressLine(category, now)),
+        ...deliverableCoverageList(category),
       );
       list.append(item);
     }

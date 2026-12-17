@@ -382,7 +382,10 @@ export function reviewCategoryBasis(entry: ReviewCategoryConfigurationEntry): Re
     procedure: { title: entry.procedure.title, version: entry.procedure.version },
     ...(entry.seriesKnowledge === undefined ? {} : { seriesKnowledge: true }),
     ...(entry.seriesScopes === undefined ? {} : { seriesScopes: entry.seriesScopes.map(({ title }) => ({ title })) }),
-    ...(entry.deliverables === undefined ? {} : { deliverables: entry.deliverables }),
+    // The words stay in the Run's own record: what is shown names each document and how much of it takes part.
+    ...(entry.deliverables === undefined ? {} : { deliverables: { leftOut: entry.deliverables.leftOut.map(({ title, reason }) => ({ title, reason })),
+      participants: entry.deliverables.participants.map(({ typeLabel, title, versionLabel, documentId, revisionId, laterSaves, omittedParagraphs, paragraphs, sections }) => ({ typeLabel, title, versionLabel, documentId, revisionId, laterSaves, omittedParagraphs,
+        ...(sections === undefined ? { paragraphs: paragraphs.map(({ truncated }) => ({ truncated })) } : { paragraphs: [], sections: sections.length }) })) } }),
   };
 }
 
