@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { cpSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync, StatementSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ManuscriptApplyStore } from '../../src/service/manuscript-apply.js';
 import { HISTORY_BATCH } from '../../src/service/manuscript/bounded-kernel.js';
 import { EditorialStore } from '../../src/service/store.js';
+import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import { writeSyntheticDocx } from '../support/synthetic-docx.js';
 import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
 
@@ -52,12 +55,12 @@ function preview(replacement = '新文') {
 
 const replace = () => store.commitReplacementRevisions({ previewId: preview(), windowStartBlockId: window().blocks[0]!.blockId });
 
-function annotate(at: number) {
+function annotate(at: number, index = 0) {
   const initial = window();
-  const block = initial.blocks[0]!;
+  const block = initial.blocks[index]!;
   return store.createEditorialMark({ manuscriptId, branchId, clientMarkId: randomUUID(),
     blockId: block.blockId, windowStartBlockId: block.blockId, baseBlockDigest: block.digest, baseRevisionId: initial.revisionId,
-    expectedJournalSequence: initial.journalSequence, fromGrapheme: at, toGrapheme: at + 1, selectedText: block.text[at]!,
+    expectedJournalSequence: initial.journalSequence, fromGrapheme: at, toGrapheme: at + 1, selectedText: graphemesOf(block.text)[at]!,
     kind: 'annotation', body: '说明', proposedText: null, rationale: null, highlightColor: null }).markId;
 }
 
@@ -176,4 +179,117 @@ it('rolls back every reversal on a mid-step failure and leaves the step retryabl
   for (const id of batch.markIds) expect(card(id).status).toBe('applied');
   expect(undo()).toMatchObject({ blocked: false, canRedo: true });
   expect(window().blocks.map(b => b.text)).toEqual(['甲旧乙旧丙', '丁旧戊']);
+});
+
+it('keeps one fallback point per undone step and one structure check per connection, however many places the step holds', async () => {
+  await importBook(['甲旧乙旧丙', ...Array.from({ length: 20 }, (_, i) => i + '旧')]);
+  // Each extra point keeps its own copy of every page it touches, and each extra check reads the whole schema again.
+  const count = (action: () => unknown) => {
+    const exec = vi.spyOn(DatabaseSync.prototype, 'exec');
+    const all = vi.spyOn(StatementSync.prototype, 'all');
+    action();
+    const points = exec.mock.calls.filter(([sql]) => sql.startsWith('SAVEPOINT')).length;
+    const checks = all.mock.contexts.filter(statement => (statement as StatementSync).sourceSQL.includes('review_ledger*')).length;
+    vi.restoreAllMocks();
+    return { points, checks };
+  };
+  let replaced = 0;
+  expect(count(() => { replaced = replace().replaced; }).checks).toBe(1);
+  expect(replaced).toBe(22);
+  expect(count(undo).points).toBe(1);
+  expect(count(redo)).toEqual({ points: 1, checks: 0 });
+});
+
+it.each([1, 2, 3])('matches every earlier text and annotation through a random run of edits, undo, redo and restarts (%i)', async (seed) => {
+  let state = seed * 7919;
+  const random = (limit: number) => { state = (state * 48271) % 2147483647; return state % limit; };
+  let fresh = 0x4e00;
+  const letters = (length: number) => Array.from({ length }, () => String.fromCodePoint(fresh++)).join('');
+  await importBook(Array.from({ length: 5 }, () => letters(4) + '旧' + letters(4) + '旧' + letters(4)));
+  const ids: string[] = [];
+  const read = () => ({ texts: window().blocks.map(block => block.text), marks: new Map(ids.map(id => [id, card(id)])) });
+  // The states a step leads between. A mark placed later belongs to the state it was placed in.
+  const states = [read()];
+  const lost = new Set<string>();
+  let at = 0;
+  const matches = (expected: ReturnType<typeof read>) => {
+    const now = read();
+    expect(now.texts).toEqual(expected.texts);
+    for (const [id, was] of expected.marks) {
+      const is = now.marks.get(id)!;
+      expect(is).toMatchObject({ kind: was.kind, source: was.source, blockId: was.blockId });
+      // A mark whose words were taken away may stay marked as changed once neighbouring steps moved them. It never points elsewhere.
+      if (was.anchorState === 'exact' && (is.anchorState === 'exact' || !lost.has(id))) {
+        expect(is).toMatchObject({ anchorState: 'exact', fromGrapheme: was.fromGrapheme, toGrapheme: was.toGrapheme });
+      }
+    }
+    for (const [id, mark] of now.marks) if (mark.anchorState !== 'exact') lost.add(id);
+    else {
+      const block = window().blocks.find(item => item.blockId === mark.blockId)!;
+      expect(graphemesOf(block.text).slice(mark.fromGrapheme, mark.toGrapheme).join('')).toBe(mark.pinnedText);
+    }
+  };
+  const stepped = () => { states.length = ++at; states.push(read()); matches(states[at]!); };
+  for (let i = 0; i < 70; i++) {
+    const choice = random(10);
+    const view = window();
+    const index = random(view.blocks.length);
+    const block = view.blocks[index]!;
+    if (choice < 2) {
+      ids.push(annotate(random(block.text.length), index));
+      states[at] = read();
+    } else if (choice < 5) {
+      const from = random(block.text.length);
+      store.flushJournalEdit({ manuscriptId, branchId, clientEditId: randomUUID(), baseRevisionId: view.revisionId,
+        windowStartBlockId: view.blocks[0]!.blockId, blockId: block.blockId, baseBlockDigest: block.digest, expectedJournalSequence: view.journalSequence,
+        fromGrapheme: from, toGrapheme: Math.min(from + random(3), block.text.length), insertText: letters(1 + random(2)) });
+      stepped();
+    } else if (choice === 5 && view.blocks.some(item => item.text.includes('旧'))) {
+      const { markIds } = store.commitReplacementRevisions({ previewId: preview(letters(1 + random(2)) + (random(2) ? '旧' : '')), windowStartBlockId: view.blocks[0]!.blockId });
+      ids.push(...markIds);
+      stepped();
+    } else if (choice < 8) {
+      if (at === 0) continue;
+      expect(undo().blocked).toBe(false);
+      matches(states[--at]!);
+    } else if (choice === 8) {
+      if (at === states.length - 1) continue;
+      expect(redo().blocked).toBe(false);
+      matches(states[++at]!);
+    } else {
+      store.markCleanShutdown();
+      store.close();
+      store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+      matches(states[at]!);
+    }
+  }
+  while (at > 0) { undo(); matches(states[--at]!); }
+  while (at < states.length - 1) { redo(); matches(states[++at]!); }
+});
+
+it.each(['replacement', 'undo'] as const)('reopens on the whole state before a %s that was cut off half way', async (action) => {
+  await importBook();
+  const ids = [annotate(0), annotate(2), annotate(4)];
+  if (action === 'undo') replace();
+  const before = window();
+  const cards = ids.map(card);
+  const cut = join(roots.inputRoot, 'cut');
+  const method = action === 'undo' ? 'reverseForStep' : 'apply';
+  const original = ManuscriptApplyStore.prototype[method] as (...args: unknown[]) => unknown;
+  let calls = 0;
+  vi.spyOn(ManuscriptApplyStore.prototype, method).mockImplementation(function (this: ManuscriptApplyStore, ...args: unknown[]) {
+    // What a process that stops here leaves on disk: the files as they are, two of the three places written.
+    if (++calls === 3) cpSync(roots.dataRoot, cut, { recursive: true, filter: path => !path.endsWith('-shm') });
+    return original.apply(this, args) as never;
+  });
+  if (action === 'undo') undo(); else replace();
+  vi.restoreAllMocks();
+  expect(calls).toBe(3);
+  expect(window().workingDigest).not.toBe(before.workingDigest);
+  store.markCleanShutdown();
+  store.close();
+  store = await EditorialStore.open(cut, roots.codeRoot);
+  expect(window()).toMatchObject({ blocks: before.blocks, journalSequence: before.journalSequence, workingDigest: before.workingDigest });
+  expect(ids.map(card)).toEqual(cards);
+  expect(store.inspectEditorHistory(manuscriptId, branchId).undo?.kind ?? null).toBe(action === 'undo' ? 'replace-all' : null);
 });

@@ -87,7 +87,7 @@ describe('the note block (#1204)', () => {
       try {
         const probes = new Set(reads.mock.contexts.filter(statement => statement instanceof StatementSync).map(statement => statement.sourceSQL)
           .filter(sql => sql.startsWith('SELECT source_version_id, parent_revision_id,') || sql.startsWith('SELECT 1 FROM manuscript_note_sources WHERE') ||
-            sql.startsWith('SELECT 1 FROM manuscript_block_versions WHERE revision_id = ? AND kind')));
+            sql.startsWith('SELECT kind FROM manuscript_block_versions WHERE revision_id = ?')));
         expect(probes.size).toBeGreaterThan(1);
         for (const sql of probes) {
           const plan = plans.prepare('EXPLAIN QUERY PLAN ' + sql).all(...Array<null>(sql.split('?').length - 1).fill(null));
@@ -95,6 +95,12 @@ describe('the note block (#1204)', () => {
         }
       } finally { plans.close(); }
     } finally { reads.mockRestore(); }
+    store.markCleanShutdown();
+    store.close();
+    store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+    expect(plain.view().blocks.some(row => row.note || row.noteLinks)).toBe(false);
+    expect(noted.view().blocks.filter(row => row.noteLinks?.length)).toHaveLength(2);
+    expect(noted.view().blocks.filter(row => row.note)).toHaveLength(2);
   });
   it('keeps both note links on the absorbing paragraph through a merge and undo', async () => {
     const { book, view } = await importNotes();

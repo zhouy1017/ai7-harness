@@ -646,6 +646,7 @@ import {
 } from './manuscript-format.js';
 import { convertTextManuscript, isTextConversionRefusal, type ConversionLoss } from './text-manuscript.js';
 import { ManuscriptApplyStore } from './manuscript-apply.js';
+import type { ReplacementRevisionStores } from './replacement-revisions.js';
 import { OUTCOME_UNKNOWN_NOT_RESENT } from './analysis/outcome-unknown.js';
 import {
   newSeriesKnowledgeReadings,
@@ -1496,6 +1497,12 @@ export class EditorialStore {
   #evaluationRewrites!: EvaluationRewrites;
   readonly #editorialMarks: EditorialMarkStore;
   readonly #manuscriptApply: ManuscriptApplyStore;
+  /**
+   * 全部替换, undo and redo write on the journal connection (Issue #1939), beside the search and preview before them and the window
+   * after them. A commit on one connection empties the other's page cache, and the authority connection keeps its temporary
+   * pages in a file for the reimport's sake.
+   */
+  readonly #stepStores: ReplacementRevisionStores;
   readonly #reviewRuns: ReviewRunStore;
   /** 可复用工序 and 开发建议 (Issue #65, S30; ADR 0087): the house's Captured Procedures and Developer Capability Proposals. */
   readonly #capturedProcedures: CapturedProcedures;
@@ -1626,6 +1633,8 @@ export class EditorialStore {
     this.#rules = new DefaultExecutionRuleLedger(authority);
     this.#enrollments = new BackgroundAnalysisEnrollmentLedger(authority);
     this.#manuscriptApply = new ManuscriptApplyStore(authority, boundedAuthority, this.#editorialMarks, lifetimeId);
+    const stepMarks = new EditorialMarkStore(journal, () => baselineAnalysis.launch.operationalScope);
+    this.#stepStores = { db: journal, manuscript: bounded, marks: stepMarks, apply: new ManuscriptApplyStore(journal, bounded, stepMarks, lifetimeId) };
     // 知识库 › 审阅规范文件 (Issue #427, S79a): a Review Run prepared now applies each guideline document at its latest version.
     this.#reviewGuidelines = new ReviewGuidelineLedger(authority);
     this.#guidelineFormatting = new ReviewGuidelineFormatting(this.#reviewGuidelines, this.#assertAvailable.bind(this), this.#guidelineCall.bind(this));
@@ -1958,7 +1967,9 @@ export class EditorialStore {
       new SupervisionDirectives(authority).validate();
       new HouseReviewPreferenceLedger(authority).validate();
       journal = new DatabaseSync(databasePath);
-      configureDatabase(journal);
+      // Typing, search and the steps over many places write here. One replacement of 64 places touches more pages than SQLite's
+      // own 2 MB keeps (Issue #1939); the cache fills only as pages are used.
+      configureDatabase(journal, 'MEMORY', 16 * 1024);
       ingest = new DatabaseSync(databasePath);
       configureDatabase(ingest);
       const lifetimeId = randomUUID();
@@ -7716,7 +7727,7 @@ export class EditorialStore {
       get authority() { return store.#authority; },
       get bounded() { return store.#bounded; },
       get boundedAuthority() { return store.#boundedAuthority; },
-      get recoveryObjects() { return store.#recoveryObjects; }, get manuscriptApply() { return store.#manuscriptApply; },
+      get recoveryObjects() { return store.#recoveryObjects; }, get stepStores() { return store.#stepStores; },
       get lifetimeId() { return store.#lifetimeId; },
       assertAvailable: this.#assertAvailable.bind(this),
       boundedCall: this.#boundedCall.bind(this),
@@ -7754,6 +7765,7 @@ export class EditorialStore {
       get lifetimeId() { return store.#lifetimeId; },
       get editorialMarks() { return store.#editorialMarks; },
       get manuscriptApply() { return store.#manuscriptApply; },
+      get stepStores() { return store.#stepStores; },
       get proposalConflicts() { return store.#proposalConflicts; },
       markCall: this.#markCall.bind(this),
       conflictCall: this.#conflictCall.bind(this),

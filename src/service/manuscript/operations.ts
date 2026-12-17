@@ -34,7 +34,7 @@ import type {
 } from '../bounded-manuscript.js';
 import type { RecoveryObjectStore } from '../recovery-objects.js';
 import { EditorialMarkError } from '../editorial-marks.js';
-import type { ManuscriptApplyStore } from '../manuscript-apply.js';
+import type { ReplacementRevisionStores } from '../replacement-revisions.js';
 import { editorStepSummary, replayEditorStep, type EditorStepHost } from './editor-steps.js';
 import { asNumber, asString, requireStore, StoreError, type SqlRow } from '../store-records.js';
 
@@ -51,8 +51,8 @@ export interface ManuscriptOperationsHost {
   /** The bounded manuscript store on the authority connection. */
   readonly boundedAuthority: BoundedManuscriptStore;
   readonly recoveryObjects: RecoveryObjectStore;
-  /** The Apply owner on the authority connection, which an editor step's Effects are written through (Issue #1654). */
-  readonly manuscriptApply: ManuscriptApplyStore;
+  /** The owners an editor step is replayed through, its Effects included (Issue #1654), on one connection. */
+  readonly stepStores: ReplacementRevisionStores;
   readonly lifetimeId: string;
   assertAvailable(): void;
   boundedCall<T>(operation: () => T): T;
@@ -232,15 +232,16 @@ export function dismissReplacementPreview(host: ManuscriptOperationsHost, previe
 // ---- History: the storage-facing interface for R5 (undo, redo, revisions, milestones, recovery) -----------------
 
 /**
- * Ctrl+Z and redo by editor step (Issue #1654), on the authority connection: a step may hold Apply Effects, which only the Apply
- * owner there writes. A refusal of the Apply owner reaches the caller as the store's own refusal.
+ * Ctrl+Z and redo by editor step (Issue #1654), on the connection of the step stores: a step may hold Apply Effects, which only
+ * the Apply owner there writes. A refusal of the Apply owner reaches the caller as the store's own refusal.
  */
 function editorStep(host: ManuscriptOperationsHost, action: 'undo' | 'redo', input: ManuscriptHistoryInput): DurableHistoryProjection {
   const binding = { manuscriptId: input.manuscriptId, branchId: input.branchId };
+  const { db, manuscript, apply } = host.stepStores;
   const stepHost: EditorStepHost = {
-    db: host.authority, ...host.boundedAuthority.editorStepHost(input.manuscriptId, input.branchId, host.lifetimeId),
-    reverseEffect: (effectId, interaction) => host.manuscriptApply.reverseForStep(binding, effectId, interaction),
-    reapplyEffect: (effectId, interaction) => host.manuscriptApply.reapplyForStep(binding, effectId, interaction),
+    db, ...manuscript.editorStepHost(input.manuscriptId, input.branchId, host.lifetimeId),
+    reverseEffect: (effectId, interaction) => apply.reverseForStep(binding, effectId, interaction),
+    reapplyEffect: (effectId, interaction) => apply.reapplyForStep(binding, effectId, interaction),
   };
   try {
     return host.boundedCall(() => replayEditorStep(stepHost, action, input.expectedWorkingDigest, input.expectedStepId));

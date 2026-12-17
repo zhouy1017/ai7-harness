@@ -18,7 +18,7 @@ import { isModelTextAttemptProvenance } from './material-index.js';
 import { hasExactKeys, isRecord } from './analysis/canonical.js';
 import { cacheStatements } from './statement-cache.js';
 
-export function configureDatabase(db: DatabaseSync, tempStore: 'MEMORY' | 'FILE' = 'MEMORY'): void {
+export function configureDatabase(db: DatabaseSync, tempStore: 'MEMORY' | 'FILE' = 'MEMORY', cacheKiB = 2000): void {
   db.exec(`
     PRAGMA foreign_keys = ON;
     PRAGMA recursive_triggers = ON;
@@ -29,6 +29,7 @@ export function configureDatabase(db: DatabaseSync, tempStore: 'MEMORY' | 'FILE'
     PRAGMA trusted_schema = OFF;
     PRAGMA secure_delete = ON;
     PRAGMA temp_store = ${tempStore};
+    PRAGMA cache_size = -${cacheKiB};
   `);
   const recursiveTriggers = db.prepare('PRAGMA recursive_triggers').get() as SqlRow;
   requireStore(
