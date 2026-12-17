@@ -59,6 +59,7 @@ import {
   reviewCategoryKindId,
   MAX_FRAME_BYTES,
   MAX_REVIEW_FINDING_REASON_CHARACTERS,
+  REVIEW_IGNORE_DEFAULT_REASON,
   MAX_REVIEW_FINDINGS_PER_PAGE, MAX_BATCH_APPLY_SUGGESTIONS,
   MAX_REVIEW_RUN_SUMMARIES,
   REVIEW_COVERAGE_STATE_LABELS,
@@ -3180,7 +3181,8 @@ export class ReviewRunStore {
     requireReview(stop === null, 'REVIEW_RUN_STOPPED',
       stop === 'cancelled' ? '这次审阅已取消；不能继续审阅。'
         : stop === 'plan-moved' ? '这次审阅等待联网时计划已经变化，没有开始；请新建一次审阅。'
-          : `这次审阅显示「${SERIES_RETRIEVAL_SCOPE_CHANGED_LABEL}」；只能修改计划并重新授权，或取消任务。`);
+          : this.#scopeStopOf(reviewRunId) === 'house-review-preference' ? INFLUENCE_STOPPED_REASON
+            : `这次审阅显示「${SERIES_RETRIEVAL_SCOPE_CHANGED_LABEL}」；只能修改计划并重新授权，或取消任务。`);
     this.#driving.set(reviewRunId, snapshot.bookId);
     // A composite's members marked 空闲时处理 (Issue #1200) take their turn after every other member, in their own order.
     const deferred = this.#deferredMembers(snapshot);
@@ -5443,7 +5445,7 @@ export class ReviewRunStore {
           blockExists: finding.blockPosition !== null },
         decision: currentBlock !== undefined
           ? { kind: 'reject', input: { manuscriptId, branchId, windowStartBlockId: text(currentBlock.block_id), markId: finding.markId!, disposition: 'rejected', editedText: null, reason: null } }
-          : canIgnore ? { kind: 'ignore', input: { bookId, reviewRunId, findingId: finding.findingId, disposition: 'ignored', reason: '编辑决定忽略' } } : null,
+          : canIgnore ? { kind: 'ignore', input: { bookId, reviewRunId, findingId: finding.findingId, disposition: 'ignored', reason: REVIEW_IGNORE_DEFAULT_REASON } } : null,
         ...(finding.originalApplyBlockedByRevision ? { originalApplyBlockedByRevision: true } : suggested !== null && suggested.words !== '' ? {
           suggestion: { manuscriptId, branchId, markId: finding.markId!, blockId: finding.blockId,
             batchAllowed: !reviewFindingHasGuessedAnchor(finding.note) && suggested.quotation.level === 'verbatim' && category?.entry.batchApply === true,
@@ -5840,6 +5842,8 @@ export class ReviewRunStore {
   }
 }
 
+/** Why 继续 is refused once learning, a preference or a Book exception this Run was prepared with no longer stands. */
+const INFLUENCE_STOPPED_REASON = '这次审阅参考的审阅偏好或本书例外已停止使用或有了变化，不能继续。请重新准备这一类审阅，新的计划只用现在的偏好和例外；不再需要时可以取消任务。';
 const RULES_CHANGED_DETAIL = '本书例外或本次采用的偏好已变化，请重新准备这一类审阅。';
 
 /** How many of a category's findings are not settled quotations, in its own line; nothing when all are. */

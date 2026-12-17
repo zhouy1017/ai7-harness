@@ -960,6 +960,8 @@ export const MAX_REVIEW_RUN_CATEGORIES = 10;
 
 /** 忽略并说明's reason, in characters once trimmed; a blank one is no reason (V2-UX-REV-004). */
 export const MAX_REVIEW_FINDING_REASON_CHARACTERS = 500;
+/** What 忽略 records when the editor wrote no reason (Issue #1410 item 6). It fills the field and says nothing the editor said. */
+export const REVIEW_IGNORE_DEFAULT_REASON = '编辑决定忽略';
 
 /** A finding of a Review Run: `rvf_` and 24 hex digits, content-derived from the Run, the category and the kind-level finding. */
 export const REVIEW_FINDING_ID_PATTERN = /^rvf_[0-9a-f]{24}$/u;

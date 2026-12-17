@@ -133,10 +133,12 @@ export interface BackgroundLearningMemoryVersion {
 export type LearningMemorySourceOrigin = 'feedback' | 'decision' | 'manual' | 'word' | 'supervision';
 /**
  * Why a recorded source counts for nothing now. `learning-off` covers every source at once; `superseded` means the source moved on
- * after this version read it; `book-only` supports no House rule; `memory-prompted` is an acceptance this same memory led to.
+ * after this version read it; `book-only` supports no House rule; `memory-prompted` is an acceptance this same memory led to,
+ * `no-reason` a rejection or an ignore the editor gave no reason for, and `author-return` what came with a file the editor confirmed
+ * as the author's return.
  */
 export type LearningMemorySourceUnavailable = 'learning-off' | 'excluded' | 'deferred' | 'withdrawn' | 'superseded' | 'held' |
-  'outcome-unknown' | 'book-only' | 'memory-prompted' | 'unproven';
+  'outcome-unknown' | 'book-only' | 'memory-prompted' | 'no-reason' | 'author-return' | 'unproven';
 /**
  * The existing entrance to the one material behind a source. `material` opens and decides in 学习准入 (`inspectLearningMaterial`,
  * `decideLearningMaterial`, with the source's Book). `signal` can only be stopped (`changeEditorialLearning`, `kind: 'material'`).
@@ -178,6 +180,11 @@ export interface LearningMemoryProvenance {
   readonly sources: readonly LearningMemorySource[];
   /** Continue with the history operation's `sourceOffset`; `null` at the end. */
   readonly nextSourceOffset: number | null;
+  /**
+   * The latest review that sent a request, of the rule's Book or of any Book for a House rule, and whether it carried any version of
+   * this rule. The list of rules gives it; `null` before the first such review.
+   */
+  readonly lastReview?: { readonly title: string; readonly startedAt: string; readonly carried: boolean } | null;
 }
 
 /** What `changeBackgroundLearningMemory` refuses, each under its own code; nothing is changed. Any other failure keeps its own code. */

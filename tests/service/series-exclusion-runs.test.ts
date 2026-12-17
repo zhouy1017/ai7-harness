@@ -303,7 +303,7 @@ describe('a Series Retrieval Exclusion over Review Runs', () => {
       expect([stopped.categories[0]!.state, stopped.categories[0]!.stateLabel]).toEqual(['refused', SERIES_RETRIEVAL_SCOPE_CHANGED_LABEL]);
       expect(stopped.categories[0]!.detail).toContain(`${ITEM_LABEL}在这次审阅准备之后被排除在书系检索之外`);
       // It is never driven again: the drive loop refuses a stopped Run.
-      expect(() => driver.continue(approved.reviewRunId)).toThrowError(/只能修改计划并重新授权，或取消任务/u);
+      expect(() => driver.continue(approved.reviewRunId)).toThrowError(`这次审阅显示「${SERIES_RETRIEVAL_SCOPE_CHANGED_LABEL}」；只能修改计划并重新授权，或取消任务。`);
       expect(run(store, bookId, approved.reviewRunId).state).toBe('scope-changed');
       expect(store.inspectTaskPlan({ bookId, kind: 'review-run', ref: approved.reviewRunId }).state).toEqual({ key: 'stopped', label: SERIES_RETRIEVAL_SCOPE_CHANGED_LABEL });
 

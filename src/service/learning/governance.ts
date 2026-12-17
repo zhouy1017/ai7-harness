@@ -10,10 +10,10 @@ import { requireStore } from '../store-records.js';
 import { readBackgroundMemoryVersion, recordBackgroundMemoryVersion } from './background-memory.js';
 import { BackgroundLearning } from './background-operations.js';
 import { BACKGROUND_LEARNING } from './configuration.js';
-import { decisionCarriedMemory } from './memory-use.js';
+import { decisionCarriedMemory, latestReviewUse } from './memory-use.js';
 import { preferenceRelevant } from './retrieval.js';
 import { provenanceReader, sourceGone, type CountedEvidence as Evidence } from './provenance.js';
-import { eligibleEvent, permitsHouse, resolveObservation, verify } from './synthesis-sources.js';
+import { eligibleEvent, permitsHouse, resolveObservation, verify, withoutPreference } from './synthesis-sources.js';
 
 export type Rule = Pick<Memory, 'rule' | 'conditions' | 'exceptions' | 'editorialDimension' | 'scope'>;
 
@@ -115,13 +115,15 @@ export function missingBookMemory(host: Pick<Host, 'authority' | 'memoryFacade'>
   });
 }
 
-// Collapse connected decisions and effects.
+// Collapse connected decisions and effects. A hand edit joins the finding whose words it changed, and never makes two findings one.
 function independentGroups(entries: readonly Evidence[]): Evidence[][] {
   const groups: { keys: Set<string>; entries: Evidence[] }[] = [];
-  for (const entry of entries) {
+  const findingsOf = ({ source }: Evidence) => source.version.originals.filter(o => o.kind === 'finding').map(o => `finding:${o.id}:${o.sha256}`);
+  const handEdit = ({ source }: Evidence) => source.event.identity.kind === 'manual-edit-journal';
+  for (const entry of entries.filter(e => !handEdit(e))) {
     const { version, event } = entry.source;
     const decision = version.finalDecision?.decision;
-    const keys = new Set([event.eventKey, ...version.originals.filter(o => o.kind === 'apply-effect').map(o => o.kind + ':' + o.id)]);
+    const keys = new Set([event.eventKey, ...findingsOf(entry), ...version.originals.filter(o => o.kind === 'apply-effect').map(o => o.kind + ':' + o.id)]);
     if (decision) keys.add(decision.kind + ':' + decision.id);
     const group = { keys, entries: [entry] };
     for (let i = groups.length - 1; i >= 0; i--) {
@@ -132,6 +134,12 @@ function independentGroups(entries: readonly Evidence[]): Evidence[][] {
       groups.splice(i, 1);
     }
     groups.push(group);
+  }
+  for (const entry of entries.filter(handEdit)) {
+    const findings = findingsOf(entry);
+    const home = groups.find(({ keys }) => findings.some(key => keys.has(key)));
+    if (home) home.entries.push(entry);
+    else groups.push({ keys: new Set(findings), entries: [entry] });
   }
   return groups.map(group => group.entries);
 }
@@ -164,8 +172,9 @@ export function evidenceFor(host: Host, rule: Rule, refs: readonly LearningMemor
       catch { continue; }
     }
     const decision = source.version.finalDecision;
-    // Acceptances cannot reinforce a memory version carried by the request behind the suggestion.
-    if (decision?.kind.startsWith('accepted') && decisionCarriedMemory(host.authority, decision.decision, itemId)) continue;
+    if (withoutPreference(host.authority, source.version)) continue;
+    // Acceptances cannot reinforce a memory version carried by the request behind the suggestion. Correcting it still speaks against it.
+    if (decision?.kind.startsWith('accepted') && !(decision.kind === 'accepted-with-edit' && ref.weight === 'opposing') && decisionCarriedMemory(host.authority, decision.decision, itemId)) continue;
     if (entries.get(ref.eventKey)?.ref.weight !== 'opposing') entries.set(ref.eventKey, { ref, source });
   }
   return [...entries.values()].sort((a,b) => a.ref.eventKey.localeCompare(b.ref.eventKey));
@@ -234,7 +243,15 @@ export function inspectMemory(host: Host, input: Ops['inspectBackgroundLearningM
     const rows = transact(host.authority, () => latestMemories(host, input.bookId).map(m => refresh(host, m))
       .filter(m => (!input.state || m.state === input.state) && (!input.after || m.itemId > input.after)));
     const { items, provenance } = described(host, input.bookId, rows.slice(0, PAGE.versions), { offset: 0, limit: PAGE.sources });
-    return { items, nextCursor: rows.length > items.length ? items.at(-1)!.itemId : null, provenance };
+    const reviews = new Map<string | null, ReturnType<typeof latestReviewUse>>();
+    const lastReview = ({ itemId, scope }: Memory) => {
+      const bookId = scope.kind === 'book' ? scope.bookId : input.bookId;
+      if (!reviews.has(bookId)) reviews.set(bookId, latestReviewUse(host.authority, bookId));
+      const review = reviews.get(bookId);
+      return review ? { title: review.title, startedAt: review.startedAt, carried: review.itemIds.has(itemId) } : null;
+    };
+    return { items, nextCursor: rows.length > items.length ? items.at(-1)!.itemId : null,
+      provenance: provenance.map((entry, index) => ({ ...entry, lastReview: lastReview(items[index]!) })) };
   });
 }
 

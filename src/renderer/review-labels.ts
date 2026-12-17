@@ -667,8 +667,7 @@ export function reviewBatchReadyLine(count: number): string {
   return `将把 ${count} 条修改建议写入稿件；请核对后确认应用。`;
 }
 
-/** The reason 忽略 records when the editor writes none (Issue #1410 item 6). */
-export const REVIEW_IGNORE_DEFAULT_REASON = '编辑决定忽略';
+export { REVIEW_IGNORE_DEFAULT_REASON } from '../shared/protocol/review-runs.js';
 export const REVIEW_BATCH_UNDO_FAILED = '未能撤销本批应用。';
 /** 撤销本批应用's outcome: all reversed, or how far it came before one could not be. */
 export function reviewBatchUndoneLine(total: number): string {

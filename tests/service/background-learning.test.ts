@@ -212,6 +212,9 @@ it('rechecks editor-only limits on admitted decisions across two Books without r
   }
   refs.push(observe('普通修改'));
   expect(check()).toMatchObject({ state: 'active', basis: { independentEvents: 5, eligibleBooks: 2 } });
+  // A Book the editor keeps out of learning is no part of the five, whatever its materials were admitted for.
+  store.changeEditorialLearning({ kind: 'book', bookId: book.bookId, excluded: true, expectedEntries: queue().controlEntries });
+  expect(check()).toMatchObject({ state: 'held', basis: { independentEvents: 3, eligibleBooks: 1 } });
 });
 
 it('shows a House rule its sources across two Books, opens each one’s own entrance and refuses a restore once one is excluded', async () => {
