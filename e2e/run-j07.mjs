@@ -1,6 +1,6 @@
 import { IMPORT_LANDING, importHistory } from './short-navigation.mjs';
 import { chooseImportTarget } from './import-page.mjs';
-import { pointerClick } from './dispatch-chooser.mjs';
+import { controlCentre, pointerClick, settledPoint } from './dispatch-chooser.mjs';
 import { setDeveloperMode } from './ordinary-pages.mjs';
 import { launchTaskFromBar } from './launch-task-bar.mjs';
 import { createHash, randomBytes } from 'node:crypto';
@@ -3490,7 +3490,8 @@ async function main() {
     };
     /** Two presses on one point, the way a hand opens a title for editing. */
     const doubleClick = async (selector, name) => {
-      const point = await renderer.evaluate(`(() => { const node=document.querySelector(${JSON.stringify(selector)}); node.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}); const box=node.getBoundingClientRect(); return { x: box.left+box.width/2, y: box.top+box.height/2 }; })()`);
+      await renderer.evaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center',inline:'nearest',behavior:'instant'})`);
+      const point = await settledPoint(renderer, waitFor, controlCentre(selector), `${name}-point-settled`);
       for (const clickCount of [1, 2]) {
         await renderer.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', buttons: 1, clickCount });
         await renderer.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', buttons: 0, clickCount });

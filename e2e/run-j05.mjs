@@ -3,7 +3,7 @@ import { IMPORT_LANDING } from './short-navigation.mjs';
 import { LOCAL_CHECK_CARDS_CARRY_NO_FEEDBACK } from './finding-feedback.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { draftClick, draftKey, draftGeometry, draftSelect, draftWheelToAnchor, markDraftKept, draftReviewRunIds, draftReviewRunsUnchanged } from './mark-drafts.mjs';
-import { chooseDispatch, pointerClick } from './dispatch-chooser.mjs';
+import { chooseDispatch, pointerClick, settledPoint } from './dispatch-chooser.mjs';
 import { pressReviewControl } from './launch-review-sheet.mjs';
 import { commentsPaneForms, commentsSelectMark, commentsTriageForms } from './comments-pane.mjs';
 import { commentsMarksPaging, railJump } from './marks-paging.mjs';
@@ -1286,8 +1286,7 @@ async function main() {
     // A real right press on the moved words opens their menu; real presses choose 打开修改建议 and 撤销本次修改.
     const movedMark = JSON.stringify(`[data-testid="manuscript-editor"] [data-block-id="${moved}"] .editorial-mark[data-mark-kind="change-suggestion"]`);
     await renderer.evaluate(`document.querySelector(${movedMark})?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })`);
-    const markPoint = await renderer.evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => { const node = document.querySelector(${movedMark}); const rect = node?.getClientRects()[0]; if (!rect) return resolve(null); const x = rect.left + Math.min(rect.width / 2, 8), y = rect.top + rect.height / 2; resolve(x >= 0 && y >= 0 && x <= innerWidth && y <= innerHeight && node.contains(document.elementFromPoint(x, y)) ? { x, y } : null); })))`);
-    requireJourney(markPoint !== null, 'split-reversal-mark-under-pointer');
+    const markPoint = await settledPoint(renderer, waitFor, `(() => { const node = document.querySelector(${movedMark}); const rect = node?.getClientRects()[0]; if (!rect) return null; const x = rect.left + Math.min(rect.width / 2, 8), y = rect.top + rect.height / 2; return x >= 0 && y >= 0 && x <= innerWidth && y <= innerHeight && node.contains(document.elementFromPoint(x, y)) ? { x, y } : null; })()`, 'split-reversal-mark-under-pointer');
     await renderer.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...markPoint, button: 'none', buttons: 0 });
     await renderer.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...markPoint, button: 'right', buttons: 2, clickCount: 1 });
     await renderer.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...markPoint, button: 'right', buttons: 0, clickCount: 1 });
