@@ -2,23 +2,36 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 import { writeFile } from 'node:fs/promises';
+import { cpus } from 'node:os';
 import { join } from 'node:path';
 import { EditorialStore } from '../../src/service/store.js';
 import { buildSyntheticDocx } from '../support/synthetic-docx.js';
 import { createServiceTestRoots } from '../support/temp-data-root.js';
 
 const mode = process.argv[2]!;
-assert.ok(['save', 'long', 'repeated', 'unrelated', 'move', 'version', 'away'].includes(mode), 'Choose one measurement group');
+assert.ok(['save', 'long', 'repeated', 'unrelated', 'move', 'version', 'away', 'huge', 'dense', 'across'].includes(mode), 'Choose one measurement group');
 const hits = 64;
-const rounds = mode === 'repeated' || mode === 'unrelated' ? 15 : 3;
+const rounds = mode === 'save' || mode === 'long' ? 0 : ['move', 'version', 'away'].includes(mode) ? 3 : 15;
 const target = '甲乙丙';
 const other = '丁戊己';
 const replacement = '庚辛壬癸';
-const offset = 48;
-const length = mode === 'long' ? 192 : 96;
-const paragraphs = Array.from({ length: 184320 / length }, (_, i) => ({
+// huge: 46000 short paragraphs. The others hold 184320 characters.
+const length = mode === 'long' ? 192 : mode === 'huge' ? 40 : 96;
+const count = mode === 'huge' ? 46000 : 184320 / length;
+const offset = mode === 'huge' ? 16 : 48;
+const paragraphs = Array.from({ length: count }, (_, i) => ({
   text: '前'.repeat(offset) + (i < hits ? target : i >= 256 && i < 256 + hits ? other : '空空空') + '后'.repeat(length - offset - 3),
 }));
+const span = (from: number, size: number) => Array.from({ length: size }, (_, i) => from + i);
+// Live annotations: which zero-based paragraphs hold them, and the character each one stands on. dense puts 48 in each edited
+// paragraph, half of them behind the edit. across spreads the same 3072 over 768 paragraphs the edits never touch.
+const annotations: { first: number; blocks: number; at: number[] } | undefined = {
+  move: { first: 0, blocks: hits, at: span(64, 12) },
+  version: { first: 0, blocks: hits, at: span(20, 12) },
+  away: { first: 256, blocks: hits, at: span(20, 12) },
+  dense: { first: 0, blocks: hits, at: [...span(20, 24), ...span(64, 24)] },
+  across: { first: 512, blocks: 768, at: span(20, 4) },
+}[mode];
 
 const trace = channel('save-undo');
 function timed<T>(samples: number[], name: string, action: () => T): T {
@@ -30,7 +43,14 @@ function timed<T>(samples: number[], name: string, action: () => T): T {
   return result;
 }
 
+function busy() {
+  const times = cpus().map(cpu => cpu.times);
+  const idle = times.reduce((sum, t) => sum + t.idle, 0);
+  return { idle, total: times.reduce((sum, t) => sum + t.user + t.nice + t.sys + t.irq + t.idle, 0) };
+}
+
 async function measure() {
+  const began = busy();
   const roots = await createServiceTestRoots();
   let store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   try {
@@ -47,69 +67,39 @@ async function measure() {
     const window = () => store.getManuscriptWindow(manuscriptId, branchId, null);
     const first = window();
     const windowStartBlockId = first.blocks[0]!.blockId;
-    assert.equal(first.position.totalCharacters, 184320);
-    if (mode === 'save' || mode === 'long') {
-      // Make the first milestone a new revision too, so the first cold read cannot use the imported revision.
-      store.flushJournalEdit({ clientEditId: randomUUID(), manuscriptId, branchId, baseRevisionId: first.revisionId,
-        blockId: windowStartBlockId, windowStartBlockId, baseBlockDigest: first.blocks[0]!.digest, expectedJournalSequence: first.journalSequence,
-        fromGrapheme: offset + 5, toGrapheme: offset + 6, insertText: '初' });
-      const saves: number[] = [];
-      const reads: number[] = [];
-      let revision = first.revisionId;
-      for (let j = 0; j < 3; j++) {
-        const milestone = await store.saveMilestone(manuscriptId, branchId, '合成' + j, 'stage-archive', null, '');
-        assert.notEqual(milestone.revisionId, revision);
-        revision = milestone.revisionId;
-        store.markCleanShutdown();
-        store.close();
-        store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
-        let now = timed(reads, 'cold', window);
-        assert.equal(now.revisionId, milestone.revisionId);
-        for (let i = 0; i < 12; i++) {
-          const block = now.blocks[0]!;
-          const insertText = i % 2 ? '甲' : '改';
-          const input = { clientEditId: randomUUID(), manuscriptId, branchId, baseRevisionId: now.revisionId,
-            blockId: block.blockId, windowStartBlockId, baseBlockDigest: block.digest, expectedJournalSequence: now.journalSequence,
-            fromGrapheme: offset, toGrapheme: offset + 1, insertText };
-          const ack = timed(saves, i ? 'save' : 'first', () => store.flushJournalEdit(input));
-          assert.equal(ack.sequence, now.journalSequence + 1);
-          now = ack.window;
-          assert.equal(now.blocks[0]!.text[offset], insertText);
+    assert.equal(first.position.totalCharacters, count * length);
+
+    if (annotations) {
+      let cursor: string | null = null;
+      let reached = annotations.first;
+      const last = annotations.first + annotations.blocks;
+      do {
+        const page = store.getManuscriptWindow(manuscriptId, branchId, cursor);
+        for (const block of page.blocks) {
+          if (block.position !== reached + 1 || reached === last) continue;
+          for (const at of annotations.at) {
+            store.createEditorialMark({ clientMarkId: randomUUID(), manuscriptId, branchId, baseRevisionId: page.revisionId,
+              blockId: block.blockId, windowStartBlockId: page.blocks[0]!.blockId, baseBlockDigest: block.digest, expectedJournalSequence: page.journalSequence,
+              fromGrapheme: at, toGrapheme: at + 1, selectedText: block.text[at]!, kind: 'annotation', highlightColor: null,
+              body: '批注', proposedText: null, rationale: null });
+          }
+          reached = block.position;
         }
-      }
-      console.info(JSON.stringify({ mode, length, reads, saves, peakMiB: process.resourceUsage().maxRSS / 1024 }));
-      return;
+        cursor = page.nextCursor;
+      } while (cursor && reached < last);
+      assert.equal(reached, last);
     }
+
     function search(query: string) {
       const { searchId } = store.createSearch(manuscriptId, branchId, query);
       let progress = store.advanceSearch(searchId);
       while (!progress.done) progress = store.advanceSearch(searchId);
       assert.equal(progress.summary.totalMatches, hits);
-      assert.equal(progress.totalBlocks, paragraphs.length);
+      assert.equal(progress.totalBlocks, count);
       return searchId;
     }
     const commits: number[] = [];
     const undos: number[] = [];
-    if (mode === 'move' || mode === 'version' || mode === 'away') {
-      const from = mode === 'move' ? 64 : 20;
-      let cursor: string | null = null;
-      let count = 0;
-      do {
-        const page = store.getManuscriptWindow(manuscriptId, branchId, cursor);
-        for (const block of page.blocks) {
-          if (!block.text.includes(mode === 'away' ? other : target) || block.position <= count) continue;
-          for (let n = 0; n < 12; n++) {
-            store.createEditorialMark({ clientMarkId: randomUUID(), manuscriptId, branchId, baseRevisionId: page.revisionId,
-              blockId: block.blockId, windowStartBlockId: page.blocks[0]!.blockId, baseBlockDigest: block.digest, expectedJournalSequence: page.journalSequence,
-              fromGrapheme: from + n, toGrapheme: from + n + 1, selectedText: block.text[from + n]!, kind: 'annotation', highlightColor: null,
-              body: '批注', proposedText: null, rationale: null });
-          }
-          count = block.position;
-        }
-        cursor = page.nextCursor;
-      } while (cursor && count < (mode === 'away' ? 256 : 0) + hits);
-      assert.equal(count, (mode === 'away' ? 256 : 0) + hits);
-    }
     for (let i = 0; i < rounds; i++) {
       const query = mode === 'unrelated' && i < 12 ? other : target;
       const phase = i >= rounds - 3 ? 'late' : i < 3 ? 'early' : '';
@@ -124,8 +114,38 @@ async function measure() {
       assert.ok(!undone.blocked && undone.canRedo);
       assert.equal(window().workingDigest, undone.workingDigest);
     }
-    search(target);
-    console.info(JSON.stringify({ mode, hits, commits, undos, peakMiB: process.resourceUsage().maxRSS / 1024 }));
+    if (rounds) search(target);
+
+    // Typing, then the first window after a restart. Change the text before the first milestone too, so that each cold read
+    // meets a revision nothing has read before.
+    let now = window();
+    const type = (samples: number[], name: string, at: number, insertText: string) => {
+      const block = now.blocks[0]!;
+      const input = { clientEditId: randomUUID(), manuscriptId, branchId, baseRevisionId: now.revisionId,
+        blockId: block.blockId, windowStartBlockId, baseBlockDigest: block.digest, expectedJournalSequence: now.journalSequence,
+        fromGrapheme: at, toGrapheme: at + 1, insertText };
+      const ack = timed(samples, name, () => store.flushJournalEdit(input));
+      assert.equal(ack.sequence, now.journalSequence + 1);
+      now = ack.window;
+      assert.equal(now.blocks[0]!.text[at], insertText);
+    };
+    type([], '', offset + 5, '初');
+    const saves: number[] = [];
+    const reads: number[] = [];
+    for (let j = 0; j < 3; j++) {
+      const milestone = await store.saveMilestone(manuscriptId, branchId, '合成' + j, 'stage-archive', null, '');
+      assert.notEqual(milestone.revisionId, now.revisionId);
+      store.markCleanShutdown();
+      store.close();
+      store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+      now = timed(reads, 'cold', window);
+      assert.equal(now.revisionId, milestone.revisionId);
+      for (let i = 0; i < 12; i++) type(saves, i ? 'save' : 'first', offset + 6, i % 2 ? '甲' : '改');
+    }
+    const ended = busy();
+    console.info(JSON.stringify({ mode, paragraphs: count, characters: count * length, annotations: annotations ? annotations.blocks * annotations.at.length : 0,
+      hits, commits, undos, saves, reads, peakMiB: Math.round(process.resourceUsage().maxRSS / 1024),
+      hostBusyPercent: Math.round(100 * (1 - (ended.idle - began.idle) / (ended.total - began.total))) }));
   } finally {
     store.markCleanShutdown();
     store.close();
