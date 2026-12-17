@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
 import type { JournalStructuralEdit, ManuscriptReimportCommitProjection, ReimportGroupVerb, ReviewBeforeManuscriptReimportProjection } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeRevisedDocx, sourceSpanText } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for a reimport over the editor's structural edits (Issue #1175; ADR 0096 §1, ADR 0006): the
 // unchanged source file reimported three-way over a split or merged paragraph pairs the descendant paragraphs with the one
@@ -18,7 +19,7 @@ let sourceVersionId: string;
 let base: string;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots();
+  roots = await createSeededServiceTestRoots();
   base = join(roots.inputRoot, 'base.docx');
   await composeRevisedDocx(base, { source: ADMITTED_BASELINE_DOCX, title: '结构重新导入组稿', paragraphs: [21, 22, 23, 24].map((block) => ({ runs: [{ text: { block } }] })) });
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);

@@ -10,7 +10,8 @@ import { matchesEditorialMarkFilter } from '../../src/renderer/editorial-mark-fi
 import { editorialMarkFilterModel } from '../../src/shared/editorial-mark-category.js';
 import { MAX_FRAME_BYTES, MAX_WINDOW_MARKS, type EditorialMarkAnchorProjection, type FindPendingMarkInput, type ManuscriptWindowProjection,
   type ServiceResponse } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book } from '../support/sample1-baseline.js';
 
 // #1604: exact admitted sample1 with a tester's edit — one paragraph lengthened and covered by produced marks, provider-free.
@@ -19,7 +20,7 @@ const LOCAL: MarkModelBinding = { route: 'ai7-local-deterministic', model: 'loca
 const OTHER: MarkModelBinding = { route: 'test-route', model: 'test-model' };
 let roots: ServiceTestRoots;
 let store: EditorialStore;
-beforeEach(async () => { roots = await createServiceTestRoots('ai7-window-marks-'); });
+beforeEach(async () => { roots = await createSeededServiceTestRoots('ai7-window-marks-'); });
 afterEach(async () => { store?.close(); store = undefined!; await roots.dispose(); });
 
 type Book = Awaited<ReturnType<typeof importSample1Book>>;

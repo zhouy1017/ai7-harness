@@ -8,7 +8,8 @@ import { HISTORY_BATCH } from '../../src/service/manuscript/bounded-kernel.js';
 import { EditorialStore } from '../../src/service/store.js';
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import { writeSyntheticDocx } from '../support/synthetic-docx.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 let roots: ServiceTestRoots;
 let store: EditorialStore;
@@ -20,7 +21,7 @@ const redo = () => store.redoManuscript(manuscriptId, branchId, window().working
 const card = (id: string) => store.getEditorialMarkCard(manuscriptId, branchId, id);
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots();
+  roots = await createSeededServiceTestRoots();
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
 });
 

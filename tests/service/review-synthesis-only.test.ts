@@ -15,7 +15,8 @@ import type { LaunchPolicyProjection, ReviewRunScopeRequest } from '../../src/sh
 import { BASELINE_PROMPT_CONTRACT_DIGEST, parseUnitMessageHeader, unitRequestDigest } from '../../src/service/analysis/contract.js';
 import { capturedMapAnswer, capturedOrdinaryExecution } from '../support/captured-ordinary-transport.js';
 import { sample1SynthesisAnswer } from '../support/review-synthesis-answer.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 import { TYPOS_AND_USAGE } from '../support/review-categories.js';
 import { renderReportExport } from '../../src/service/report-export.js';
@@ -32,7 +33,7 @@ let launchPolicy: LaunchPolicyProjection;
 let releases: Array<() => void>;
 type Book = Awaited<ReturnType<typeof importSample1Book>>;
 interface Session { store: EditorialStore; owner: ReturnType<typeof capturedOrdinaryExecution>['owner']; driver: ReviewRunDriver; capture: ReturnType<typeof capturedOrdinaryExecution> }
-beforeEach(async () => { roots = await createServiceTestRoots('ai7-review-synthesis-only-'); requestGovernor = new ModelRequestGovernor(); releases = []; });
+beforeEach(async () => { roots = await createSeededServiceTestRoots('ai7-review-synthesis-only-'); requestGovernor = new ModelRequestGovernor(); releases = []; });
 afterEach(async () => { for (const release of releases) release(); requestGovernor.close(); await requestGovernor.whenIdle(); await roots.dispose(); });
 
 /** The synthesis answers whose ordinal `fails` names are refused; every other one is the authored SampleBook summary. */

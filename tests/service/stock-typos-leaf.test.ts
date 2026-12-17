@@ -5,7 +5,7 @@ import { BaselineAnalysisExecutionOwner, ModelRequestGovernor, type UnitHold } f
 import { resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
 import { reviewCategoryKindDefinition } from '../../src/service/review/review-category-kind.js';
 import { loadModelFixture, STOCK_TYPOS_LEAF_FIXTURE, type ModelFixtureEntry, type ModelFixtureResponse } from '../../src/service/provider/model-fixture.js';
-import { createServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { TYPOS_AND_USAGE, STYLE_AND_FORMAT } from '../support/review-categories.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 import type { LaunchPolicyProjection, ReviewCategoryProjection, ReviewCategoryTaskRequest } from '../../src/shared/protocol.js';
@@ -19,7 +19,7 @@ afterEach(async () => { governor.close(); await governor.whenIdle(); });
 interface Application { store: EditorialStore; owner: BaselineAnalysisExecutionOwner; bookId: string; launchPolicy: LaunchPolicyProjection }
 interface Options { readonly unitHold?: UnitHold; readonly response?: (entry: ModelFixtureEntry) => ModelFixtureResponse }
 async function withBook(body: (application: Application) => Promise<void>, options: Options = {}): Promise<void> {
-  const roots = await createServiceTestRoots('ai7-stock-leaf-');
+  const roots = await createSeededServiceTestRoots('ai7-stock-leaf-');
   const launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   const loaded = await loadModelFixture(resolve(roots.codeRoot, 'tests/fixtures/model'), STOCK_TYPOS_LEAF_FIXTURE);
   // A test may answer one unit otherwise through the same deterministic adapter; the fixture's pinned identity is unchanged.

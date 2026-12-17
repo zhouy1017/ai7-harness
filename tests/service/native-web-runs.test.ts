@@ -19,7 +19,8 @@ import { researchStatusLine } from '../../src/shared/research-status.js';
 import { answerWire, readWire, WIRE_USAGE, type NativeOutcome, type NativeRoute, type WireAnswer, type WireRequest } from '../support/native-web-run.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, requireExactSample1 } from '../support/sample1-baseline.js';
 import { sample1Seed } from '../support/sample1-seed.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { legacyFixtureService } from '../support/upgrade-sample1.js';
 
 // #1771 W2b2: the model's own web tools through the real store, v39 policy, frozen plan, harness, gate, admission ledger and
@@ -100,7 +101,7 @@ const allowed = () => ORDINARY_PRODUCTION_ALLOWED_BINDINGS.find((entry) => entry
 
 async function open(chosen: NativeRoute, settings: { saved?: boolean; forced?: boolean } = {}): Promise<void> {
   route = chosen;
-  roots = await createServiceTestRoots('ai7-native-web-');
+  roots = await createSeededServiceTestRoots('ai7-native-web-');
   const seed = await seeded();
   seed.place(roots.dataRoot);
   bookId = seed.book.bookId;
@@ -357,7 +358,7 @@ it.each([['anthropic-claude', ['web_search', 'web_fetch'], 'not-called'], ['deep
 it('runs a plan authorized under v38 exactly as it was frozen, with the search service it named and no native tool', async () => {
   // The shared seed already has today's schema. Create its equivalent with v38, which must open this root first.
   route = 'deepseek-open-platform';
-  roots = await createServiceTestRoots('ai7-native-web-');
+  roots = await createSeededServiceTestRoots('ai7-native-web-');
   await requireExactSample1(roots.codeRoot);
   const earlier = await legacyFixtureService(roots.dataRoot, roots.codeRoot, '7bea0e75d2c5de10484f0b0c0f981c051628b662');
   store = await earlier.EditorialStore.open(roots.dataRoot, earlier.checkout) as unknown as EditorialStore;

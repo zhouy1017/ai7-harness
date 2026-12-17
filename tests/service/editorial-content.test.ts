@@ -15,7 +15,8 @@ import type { ContentAnchor, RevealCandidate } from '../../src/shared/protocol/e
 import type { StandardTableRow } from '../../src/shared/protocol/standard-tables.js';
 import { asEarlierRevision } from '../support/earlier-revision.js';
 import { importSample1Book } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Issue #1882: the built-in content against a real store. Exact admitted sample1 with tester-authored paragraphs, no provider.
 type Book = Awaited<ReturnType<typeof importSample1Book>>;
@@ -24,7 +25,7 @@ let roots: ServiceTestRoots;
 let store: EditorialStore | undefined;
 let db: DatabaseSync | undefined;
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-editorial-content-');
+  roots = await createSeededServiceTestRoots('ai7-editorial-content-');
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('the built-in content sent a request'); }));
 });
 afterEach(async () => {

@@ -24,7 +24,8 @@ import { answered } from '../support/read-through-book.js';
 import { createResearchRunFixture } from '../support/research-run-fixture.js';
 import { LedgerSession, ledgerDatabase } from '../support/review-ledger.js';
 import { sample1Seed, type Sample1Seed } from '../support/sample1-seed.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 const seeded = sample1Seed({ title: '作者提纲' });
 const fixture = 'sample1-review-cross-chapter-authored';
@@ -34,7 +35,7 @@ let db: DatabaseSync;
 
 beforeEach(async () => {
   const seed = await seeded();
-  roots = await createServiceTestRoots('ai7-delivery-ledger-');
+  roots = await createSeededServiceTestRoots('ai7-delivery-ledger-');
   seed.place(roots.dataRoot);
   book = seed.book;
 });

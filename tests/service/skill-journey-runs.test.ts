@@ -14,7 +14,8 @@ import type { SkillLibraryRendererApi } from '../../src/shared/protocol/skill-li
 import { recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 import { sample1Seed } from '../support/sample1-seed.js';
 import { serveSkillLibrary } from '../support/skill-library-bridge.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 /**
  * Issue #1772 (K8b): what J-13's `j13-skill-install` preset does to one review of exact sample1, below the window. The real library,
@@ -28,7 +29,7 @@ const WHOLE = { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null 
 const seeded = sample1Seed({ title: 'sample1 技能工序' });
 let roots: ServiceTestRoots;
 let governor: ModelRequestGovernor;
-beforeEach(async () => { roots = await createServiceTestRoots('ai7-skill-journey-'); governor = new ModelRequestGovernor(); });
+beforeEach(async () => { roots = await createSeededServiceTestRoots('ai7-skill-journey-'); governor = new ModelRequestGovernor(); });
 afterEach(async () => { governor.close(); await governor.whenIdle(); await roots.dispose(); });
 
 interface Unit { readonly unitOrdinal: number; readonly payloadDigest: string | null; readonly unitMessageDigest: string; readonly skillUsage?: ReadonlyArray<{ readonly pin: { readonly skillId: string; readonly revisionId: string }; readonly files: ReadonlyArray<{ readonly path: string }> }> }

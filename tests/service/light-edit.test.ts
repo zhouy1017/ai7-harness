@@ -26,7 +26,8 @@ import { installMiniDom, type MiniElement } from '../support/mini-dom.js';
 import { launchComprehensive } from '../support/comprehensive-review.js';
 import { capturedOrdinaryExecution } from '../support/captured-ordinary-transport.js';
 import { writeSyntheticDocx } from '../support/synthetic-docx.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 let roots: ServiceTestRoots;
 let store: EditorialStore;
@@ -58,7 +59,7 @@ function connect() {
 }
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots();
+  roots = await createSeededServiceTestRoots();
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   const path = join(roots.inputRoot, '核红.docx');
   await writeSyntheticDocx(path, { paragraphs: [{ style: 'Title', text: '核红' }, { text: first }, { text: second }] });

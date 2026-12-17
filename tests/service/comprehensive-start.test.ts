@@ -20,7 +20,8 @@ import { reimportVersion } from '../support/reimport-version.js';
 import { LedgerSession } from '../support/review-ledger.js';
 import { sample1Seed } from '../support/sample1-seed.js';
 import { writeSyntheticDocx } from '../support/synthetic-docx.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // 全面审阅 starts only as its editor last read it (#1872): the recipients of the plan on screen, and the manuscript a 确认没有章名 was
 // given for. Real store, offer, preview, launch and driver over authored books; the transport is in process.
@@ -48,7 +49,7 @@ async function restart(): Promise<void> {
 const connect = (route: 'openai-platform') => { const saved = store.saveModelServiceConnection('合成另一连接', null, 'needs-attention', route); store.saveModelServiceConnection(saved.connectionName, saved.credentialReference, 'ready', route); };
 const search = (id: 'search-tinyfish' | 'search-brave') => { store.saveSearchBackendCredential(id, store.getSearchBackendConnections().find((entry) => entry.backendId === id)?.credentialReference ?? null, 'ready'); store.selectSearchBackend(id); };
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-comprehensive-start-'); governor = new ModelRequestGovernor();
+  roots = await createSeededServiceTestRoots('ai7-comprehensive-start-'); governor = new ModelRequestGovernor();
   await open();
   store.selectMainRoleModel(...PRO);
   seedModelEfforts(store, PRO[0], { [PRO[1]]: ['low', 'high'] });
@@ -352,7 +353,7 @@ describe('a start whose plan has not changed', () => {
 });
 
 it('holds in the offline fixture launch too: the local check, one check and its later round each start under the plan just read', async () => {
-  const apart = await createServiceTestRoots('ai7-offline-start-');
+  const apart = await createSeededServiceTestRoots('ai7-offline-start-');
   (await offlineSeed()).place(apart.dataRoot);
   const { book } = await offlineSeed(), session = await LedgerSession.open(apart, 'sample1-review-cross-chapter-authored');
   try {

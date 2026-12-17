@@ -29,7 +29,8 @@ import {
   type ManuscriptWindowProjection,
 } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx, composeRevisedDocx, sourceSpanText, type ComposedManuscriptRequest } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // What a real disk does to a write, planted one call at a time (Issue #537): a file held open without read sharing, or a
 // cloud placeholder that cannot download offline, cannot be read; another program can take a stage's name first.
@@ -79,7 +80,7 @@ let roots: ServiceTestRoots;
 let outbox: string;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots();
+  roots = await createSeededServiceTestRoots();
   outbox = join(roots.inputRoot, 'exports');
   await mkdir(outbox);
 });

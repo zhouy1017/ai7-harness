@@ -34,7 +34,8 @@ import {
 } from '../../src/shared/protocol.js';
 import { ReviewLedgers } from '../../src/service/review/review-ledger.js';
 import { ledgerDatabase } from '../support/review-ledger.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 import { sample1Seed, type Sample1Seed } from '../support/sample1-seed.js';
 import { mergeClaimEvidenceUnits } from '../../src/service/analysis/factual-review-evidence.js';
@@ -126,7 +127,7 @@ function quoteFrom(unit: string, offset = 0): { quote: string; blockOrdinal: num
 async function setup(initial: Scenario): Promise<void> {
   scenario = initial;
   connected = false;
-  roots = await createServiceTestRoots('ai7-factual-verification-');
+  roots = await createSeededServiceTestRoots('ai7-factual-verification-');
   policy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot, 'developer-live');
   const seed = await seeded();
   seed.place(roots.dataRoot);
@@ -663,7 +664,7 @@ describe('factual claim occurrence ledger', () => {
       const path = join(roots.inputRoot, 'resumed-claim.ai7db');
       const preparation = await store.prepareDatabaseExport(path, true);
       expect((await store.approveDatabaseExport(preparation.preparationId, true)).outcome).toBe('created');
-      const targetRoots = await createServiceTestRoots('ai7-resumed-claim-merge-');
+      const targetRoots = await createSeededServiceTestRoots('ai7-resumed-claim-merge-');
       let target = await EditorialStore.open(targetRoots.dataRoot, roots.codeRoot);
       try {
         const preview = await target.inspectDatabaseImport(path);
@@ -720,7 +721,7 @@ describe('factual claim occurrence ledger', () => {
     const packagePath = join(roots.inputRoot, 'claim-ledger.ai7db');
     const preparation = await store.prepareDatabaseExport(packagePath, true);
     expect((await store.approveDatabaseExport(preparation.preparationId, true)).outcome).toBe('created');
-    const targetRoots = await createServiceTestRoots('ai7-claim-merge-target-');
+    const targetRoots = await createSeededServiceTestRoots('ai7-claim-merge-target-');
     let target = await EditorialStore.open(targetRoots.dataRoot, roots.codeRoot);
     try {
       const preview = await target.inspectDatabaseImport(packagePath);

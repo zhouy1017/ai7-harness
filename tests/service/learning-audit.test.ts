@@ -14,7 +14,8 @@ import type {
   ManuscriptWindowProjection,
 } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx, type ComposedManuscriptRequest } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for 质量与学习 › 学习回溯 (Issue #62, plan slice S27a; V2-UX-LAUD-001 to LAUD-012) over the
 // real store: the Book-grouped audit list and its filters, the Learning Lineage Explorer's whole decision chain, and
@@ -26,7 +27,7 @@ const EXCERPT: ComposedManuscriptRequest = { source: ADMITTED_BASELINE_DOCX, sta
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-learning-audit-');
+  roots = await createSeededServiceTestRoots('ai7-service-learning-audit-');
 });
 
 afterEach(async () => {

@@ -26,7 +26,8 @@ import {
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx } from '../support/composed-fixture.js';
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import { STYLE_AND_FORMAT, TYPOS_AND_USAGE } from '../support/review-categories.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import {
   importSample1Book,
   pinEditorialWorkspaceProfileRevision2,
@@ -65,7 +66,7 @@ let roots: ServiceTestRoots;
 let launchPolicy: LaunchPolicyProjection;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-global-attention-');
+  roots = await createSeededServiceTestRoots('ai7-service-global-attention-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   expect(launchPolicy.integrityState).toBe('verified');
 });

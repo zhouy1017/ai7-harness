@@ -4,12 +4,12 @@ import { expect, it } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
 import { createLibraryScreen } from '../../src/renderer/library-screen.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx } from '../support/composed-fixture.js';
-import { createServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { installMiniDom, miniDocument, MiniElement } from '../support/mini-dom.js';
 
 // Exercise the renderer's actual choice of window and receipt with the projections issued by the store.
 it.each(['new-book', 'first-manuscript'] as const)('opens the first block and exact import record after %s, then resumes the saved block', async (target) => {
-  const roots = await createServiceTestRoots();
+  const roots = await createSeededServiceTestRoots();
   let store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   const restore = installMiniDom();
   try {

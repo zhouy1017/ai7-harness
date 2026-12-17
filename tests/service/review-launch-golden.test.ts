@@ -6,7 +6,7 @@ import { canonicalJson } from '../../src/service/analysis/canonical.js';
 import { EditorialStore } from '../../src/service/store.js';
 import { resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
 import { loadModelFixture, type ResolvedModelFixture } from '../../src/service/provider/model-fixture.js';
-import { createServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 
 const sequence = vi.hoisted(() => ({ value: 0 }));
@@ -55,7 +55,7 @@ it('keeps the no-options review launch records byte-identical to the S-tasks bas
   sequence.value = 0;
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-11-21T00:00:00.000Z'));
-  const roots = await createServiceTestRoots('ai7-review-launch-golden-');
+  const roots = await createSeededServiceTestRoots('ai7-review-launch-golden-');
   let store: EditorialStore | undefined;
   try {
     const policy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
@@ -90,7 +90,7 @@ it.each(['now', 'when-online'] as const)('keeps legacy model-free launch options
   sequence.value = 0;
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-11-21T00:00:00.000Z'));
-  const roots = await createServiceTestRoots('ai7-local-launch-golden-');
+  const roots = await createSeededServiceTestRoots('ai7-local-launch-golden-');
   let store: EditorialStore | undefined;
   try {
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);

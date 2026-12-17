@@ -5,12 +5,12 @@ import { EditorialStore } from '../../src/service/store.js';
 import { resolveSourceCheckoutLaunchPolicy, DEVELOPER_LIVE_POLICY_BINDING, ORDINARY_PRODUCTION_ALLOWED_BINDINGS } from '../../src/service/launch-policy.js';
 import { DEVELOPMENT_OPENCODE_GO_CREDENTIAL_REFERENCE } from '../../src/shared/protected-secret-identity.js';
 import { canonicalJson, sha256Hex } from '../../src/service/analysis/canonical.js';
-import { createServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 
 describe('a review Run freezes its search backend', () => {
   it('prepares a fresh factual Task on the same book after changing search backend, preserving the old plan', async () => {
-    const roots = await createServiceTestRoots();
+    const roots = await createSeededServiceTestRoots();
     const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     try {
       const policy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot, 'developer-live');
@@ -44,7 +44,7 @@ describe('a review Run freezes its search backend', () => {
   });
 
   it.each(['opencode-go'] as const)('explains missing search setup for %s', async (route) => {
-    const roots = await createServiceTestRoots();
+    const roots = await createSeededServiceTestRoots();
     const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     try {
       const configured = { ...ORDINARY_PRODUCTION_ALLOWED_BINDINGS.find((entry) => entry.route === route)!, credentialReference: randomUUID() };
@@ -65,7 +65,7 @@ describe('a review Run freezes its search backend', () => {
   });
 
   it.each(['deepseek-open-platform', 'openai-platform', 'anthropic-claude'] as const)('freezes %s native search and its model UUID, round-tripping the configured override', async (route) => {
-    const roots = await createServiceTestRoots();
+    const roots = await createSeededServiceTestRoots();
     const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     try {
       const configured = { ...ORDINARY_PRODUCTION_ALLOWED_BINDINGS.find((entry) => entry.route === route)!, credentialReference: randomUUID() };
@@ -111,7 +111,7 @@ describe('a review Run freezes its search backend', () => {
   });
 
   it.each([true, false])('uses configured Brave for OpenCode Go when selected=%s', async (selected) => {
-    const roots = await createServiceTestRoots();
+    const roots = await createSeededServiceTestRoots();
     const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     try {
       const configured = { ...ORDINARY_PRODUCTION_ALLOWED_BINDINGS.find((row) => row.route === 'opencode-go')!, credentialReference: randomUUID() };
@@ -131,7 +131,7 @@ describe('a review Run freezes its search backend', () => {
   });
 
   it('uses a newly chosen or cleared fallback in a fresh same-book preparation', async () => {
-    const roots = await createServiceTestRoots();
+    const roots = await createSeededServiceTestRoots();
     const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     try {
       const configured = { ...ORDINARY_PRODUCTION_ALLOWED_BINDINGS[0], credentialReference: randomUUID() };
@@ -167,7 +167,7 @@ describe('a review Run freezes its search backend', () => {
   });
 
   it('keeps A in the authorized facts and drawer after selection changes to B', async () => {
-    const roots = await createServiceTestRoots();
+    const roots = await createSeededServiceTestRoots();
     const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     try {
       const policy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot, 'developer-live');
@@ -220,7 +220,7 @@ describe('a review Run freezes its search backend', () => {
   });
 
   it('uses official DeepSeek model credentials for 初评 without search setup', async () => {
-    const roots = await createServiceTestRoots();
+    const roots = await createSeededServiceTestRoots();
     const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     try {
       const configured = { ...ORDINARY_PRODUCTION_ALLOWED_BINDINGS.find((binding) => binding.route === 'deepseek-open-platform')!, credentialReference: randomUUID() };

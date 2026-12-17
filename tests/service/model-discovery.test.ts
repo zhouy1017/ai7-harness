@@ -4,7 +4,7 @@ import { modelServiceChannels } from '../../src/service/launch-policy.js';
 import type { ModelServiceRouteId } from '../../src/shared/protocol/model-service.js';
 import { refreshModelServiceModels } from '../../src/service/provider/model-discovery.js';
 import { listProviderModels, modelRequestNotSent, PROVIDER_ROUTE_PROFILES } from '../../src/service/provider/deepseek-adapter.js';
-import { createServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 let store: EditorialStore | undefined;
 afterEach(() => { store?.close(); store = undefined; });
@@ -57,7 +57,7 @@ describe('account model discovery', () => {
   });
 
   it('keeps CI provider-free and persists live catalogue metadata through restart and offline refresh', async () => {
-    const roots = await createServiceTestRoots('ai7-model-discovery-');
+    const roots = await createSeededServiceTestRoots('ai7-model-discovery-');
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     store.saveModelServiceConnection('Synthetic account', null, 'ready', 'anthropic-claude');
     const resolver = { resolve: vi.fn(async () => 'synthetic') };
@@ -100,7 +100,7 @@ describe('account model discovery', () => {
 
   it('keeps only known OpenCode Go efforts and isolates malformed models', async () => {
     const route = 'opencode-go';
-    const roots = await createServiceTestRoots('ai7-model-discovery-');
+    const roots = await createSeededServiceTestRoots('ai7-model-discovery-');
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     store.saveModelServiceConnection('Synthetic account', null, 'ready', route);
     const row = (id: string, effort: unknown) => ({ id, capabilities: { reasoning: { supported: true, effort } } });
@@ -121,7 +121,7 @@ describe('account model discovery', () => {
 
   it('publishes Gemini only after the final page and uses exact documented efforts for known models', async () => {
     const route = 'google-gemini';
-    const roots = await createServiceTestRoots('ai7-model-discovery-');
+    const roots = await createSeededServiceTestRoots('ai7-model-discovery-');
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     store.saveModelServiceConnection('Synthetic account', null, 'ready', route);
     const page = (id: string, thinking: boolean, nextPageToken?: string) => response({
@@ -146,7 +146,7 @@ describe('account model discovery', () => {
 
   it('reads legacy rows, and OpenAI catalogue fields do not become effort evidence', async () => {
     const route = 'openai-platform';
-    const roots = await createServiceTestRoots('ai7-model-discovery-');
+    const roots = await createSeededServiceTestRoots('ai7-model-discovery-');
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     const connection = store.saveModelServiceConnection('Synthetic account', null, 'ready', route);
     const legacy = { modelId: 'legacy-openai', modelLabel: 'Legacy name' };
@@ -183,7 +183,7 @@ describe('account model discovery', () => {
     ['empty data', 'MODEL_DISCOVERY_EMPTY', async () => response({ data: [] })],
     ['invalid JSON', 'MODEL_DISCOVERY_INVALID', async () => new Response('{', { headers: { 'content-type': 'application/json' } })],
   ] as const)('reports %s and retains the last successful catalogue', async (_name, code, fetchResult) => {
-    const roots = await createServiceTestRoots('ai7-model-discovery-');
+    const roots = await createSeededServiceTestRoots('ai7-model-discovery-');
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     const connection = store.saveModelServiceConnection('Synthetic account', null, 'ready', 'anthropic-claude');
     const resolver = { resolve: async () => 'synthetic' };
@@ -208,7 +208,7 @@ describe('account model discovery', () => {
   });
 
   it('keeps the last successful catalogue when re-saving the credential precedes failed discovery', async () => {
-    const roots = await createServiceTestRoots('ai7-model-discovery-');
+    const roots = await createSeededServiceTestRoots('ai7-model-discovery-');
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     const connection = store.saveModelServiceConnection('Synthetic account', null, 'ready', 'anthropic-claude');
     const resolver = { resolve: async () => 'synthetic' };
@@ -224,7 +224,7 @@ describe('account model discovery', () => {
   });
 
   it('falls back to defaults when a gateway has no models endpoint', async () => {
-    const roots = await createServiceTestRoots('ai7-model-discovery-');
+    const roots = await createSeededServiceTestRoots('ai7-model-discovery-');
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     store.saveModelServiceConnection('Synthetic gateway', null, 'ready', 'opencode-go');
     await refreshModelServiceModels(store, { scope: 'ordinary-production', nativeFetch: vi.fn(async () => new Response('', { status: 404 })) }, 'opencode-go', { resolve: async () => 'synthetic' });
@@ -232,7 +232,7 @@ describe('account model discovery', () => {
   });
 
   it('discards discovery if its credential changed while reading the protected value', async () => {
-    const roots = await createServiceTestRoots('ai7-model-discovery-');
+    const roots = await createSeededServiceTestRoots('ai7-model-discovery-');
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     const connection = store.saveModelServiceConnection('Synthetic account', null, 'ready', 'anthropic-claude');
     const send = vi.fn<typeof fetch>();
@@ -244,7 +244,7 @@ describe('account model discovery', () => {
 
   it.each(['newer refresh', 'new credential'] as const)('discards a late response after a %s', async (change) => {
     const route = 'opencode-go';
-    const roots = await createServiceTestRoots('ai7-model-discovery-');
+    const roots = await createSeededServiceTestRoots('ai7-model-discovery-');
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     const connection = store.saveModelServiceConnection('Synthetic account', null, 'ready', route);
     const pendingResponse = Promise.withResolvers<Response>();

@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, beforeEach } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { DialogueExecutionOwner } from '../../src/service/dialogue/dialogue-execution.js';
 import {
   HouseReviewPreferenceLedger,
@@ -48,7 +49,7 @@ const create = (text: string): RecordLearningSupervisionInput => ({ operation: '
   categoryId: 'typos-and-usage', text, effect: 'guide' });
 const pinOf = ({ itemId, revisionId }: GlobalMemoryPin): GlobalMemoryPin => ({ itemId, revisionId });
 async function open(): Promise<EditorialStore> {
-  roots = await createServiceTestRoots('ai7-global-agent-');
+  roots = await createSeededServiceTestRoots('ai7-global-agent-');
   return store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
 }
 
@@ -172,7 +173,7 @@ describe('revision 87 (Issue #1083)', () => {
     db.prepare("SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND name <> 'review_run_synthesis' AND name NOT LIKE 'dialogue_tasks%' AND name NOT LIKE 'learning_supervision_directives%' ORDER BY name").all() as Array<{ name: string; sql: string }>;
 
   it('keeps developer-live refused and resolves the dedicated v27 Book-less rule beside the Book dialogue', async () => {
-    roots = await createServiceTestRoots('ai7-global-agent-policy-');
+    roots = await createSeededServiceTestRoots('ai7-global-agent-policy-');
     const live = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot, 'developer-live');
     const fast = { route: 'opencode-go', endpoint: OPENCODE_GO_ROUTE_PROFILE.endpoint, model: OPENCODE_GO_MODEL,
       credentialSlot: OPENCODE_GO_ROUTE_PROFILE.credentialSlot, credentialReference: '00000000-0000-4000-8000-000000001083' };

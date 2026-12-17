@@ -18,7 +18,8 @@ import * as harness from '../../src/service/harness/primary-agent-harness.js';
 import * as transport from '../../src/service/provider/live-transmission.js';
 import { EditorialMarkStore } from '../../src/service/editorial-marks.js';
 import { decodeRequest, ProtocolError } from '../../src/service/request-frames.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book } from '../support/sample1-baseline.js';
 import type { LocalCheckOptions } from '../../src/shared/protocol/procedures.js';
 import type { LaunchPolicyProjection, ReviewRunScopeRequest } from '../../src/shared/protocol.js';
@@ -28,7 +29,7 @@ const OPTIONS: LocalCheckOptions = { punctuation: 'chinese-prose', numerals: 'of
 const WHOLE: ReviewRunScopeRequest = { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null };
 let roots: ServiceTestRoots;
 let store: EditorialStore;
-beforeEach(async () => { roots = await createServiceTestRoots('ai7-local-review-'); });
+beforeEach(async () => { roots = await createSeededServiceTestRoots('ai7-local-review-'); });
 afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); try { store?.close(); } catch { /* closed by a restart test */ } await roots.dispose(); });
 function noModel(): ReviewRunExecutionOwner {
   return { get busy(): boolean { throw new Error('local stage consulted model governor'); },

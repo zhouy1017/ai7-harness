@@ -17,13 +17,14 @@ import type { LaunchPolicyProjection, ReviewRunScopeRequest } from '../../src/sh
 import { capturedOrdinaryExecution, type CapturedOrdinaryAnswer } from '../support/captured-ordinary-transport.js';
 import { previewed } from '../support/comprehensive-review.js';
 import { CHAPTERS, RETURN_LINE, SPARE_KEY_LINE, answered, called, importReadThroughBook, readThroughAnswer, refOf } from '../support/read-through-book.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Issue #1884: 按章通读 through the real Task, Run, gate, tool session and Result Set over an authored book. The model is an in-process
 // schedule behind the ordinary transport; nothing opens a socket.
 const WHOLE: ReviewRunScopeRequest = { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null };
 let roots: ServiceTestRoots, governor: ModelRequestGovernor;
-beforeEach(async () => { roots = await createServiceTestRoots('ai7-read-through-'); governor = new ModelRequestGovernor(); });
+beforeEach(async () => { roots = await createSeededServiceTestRoots('ai7-read-through-'); governor = new ModelRequestGovernor(); });
 afterEach(async () => { governor.close(); await governor.whenIdle(); await roots.dispose(); });
 
 type Controls = Parameters<typeof capturedOrdinaryExecution>[5];

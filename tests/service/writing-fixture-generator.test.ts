@@ -33,7 +33,8 @@ import {
 } from '../../src/service/writing/writing-contract.js';
 import { fixtureEntryKey, type ModelFixtureEntry, type ResolvedModelFixture } from '../../src/service/provider/model-fixture.js';
 import type { LaunchPolicyProjection } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection, requireExactSample1 } from '../support/sample1-baseline.js';
 import {
   AUTHORED_LIBRARY_DRAFT,
@@ -89,7 +90,7 @@ function add(entry: ModelFixtureEntry, order: string): void {
 }
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-s84-generate-');
+  roots = await createSeededServiceTestRoots('ai7-s84-generate-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   await seedSynopsisBaselineAnswers(fixture.entries, roots.codeRoot);
 });
@@ -129,7 +130,7 @@ function answerUnits(prepared: WritingProjection, draft: unknown, order: string)
 
 /** One pass of J-07's 写作任务: a fresh import of exact sample1, the Task prepared, and the draft run to its end. */
 async function pass(layout: boolean, withBaseline = false): Promise<boolean> {
-  const scenario = await createServiceTestRoots('ai7-s84-generate-pass-');
+  const scenario = await createSeededServiceTestRoots('ai7-s84-generate-pass-');
   const store = await EditorialStore.open(scenario.dataRoot, scenario.codeRoot, {
     induceUnprovableReconciliation: false,
     persistLegacyReviewedDraft: false,

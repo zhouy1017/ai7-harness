@@ -13,7 +13,8 @@ import {
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import { PUBLICATION_FORBIDDEN_WORDS, type MaintenanceCaseResultProjection } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx, type ComposedManuscriptRequest } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for ⑥ 维护事项 (Issue #426, plan slice S68a; V2-UX-MAINT-001 to 011, ADR 0040) over the
 // real `EditorialStore` on a temporary Agent Data Root. The manuscript is composed from the one admitted SampleBook; the
@@ -25,7 +26,7 @@ const LEDGER = Object.keys(MAINTENANCE_CASE_SCHEMA_SQL);
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots();
+  roots = await createSeededServiceTestRoots();
 });
 
 afterEach(async () => {

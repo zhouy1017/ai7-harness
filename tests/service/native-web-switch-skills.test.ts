@@ -13,14 +13,15 @@ import { EditorialStore } from '../../src/service/store.js';
 import { launchFromSnapshot, type SwitchedLaunch } from '../../src/service/task-launch-snapshots.js';
 import { BASELINE_ANALYSIS_KIND, BASELINE_ANALYSIS_TASK_GOAL, type LaunchPolicyProjection } from '../../src/shared/protocol.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // #1771 W3: 改用 changes where a search or a page is read, never which Skills take part. The real store and ledger on the admitted
 // sample1 with synthetic Skills under development-ci with a synthetic switch marker; every Run waits and none is sent.
 let roots: ServiceTestRoots, store: EditorialStore, db: DatabaseSync, use: ImportedSkillExecution, policy: LaunchPolicyProjection, bookId: string;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-switch-skills-');
+  roots = await createSeededServiceTestRoots('ai7-switch-skills-');
   policy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   const route = await loadModelFixture(resolve(fileURLToPath(new URL('../fixtures/model/', import.meta.url))), 'sample1-baseline-happy');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot, { induceUnprovableReconciliation: false, persistLegacyReviewedDraft: false, induceReimportProofTamper: false,

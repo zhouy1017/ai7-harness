@@ -10,7 +10,8 @@ import { proxyAwareFetch } from '../../src/service/provider/proxy-setting.js';
 import { EditorialStore, StoreError } from '../../src/service/store.js';
 import { BASELINE_ANALYSIS_TASK_GOAL, type BaselineAnalysisProjection, type LaunchPolicyProjection } from '../../src/shared/protocol.js';
 import { SAMPLE1_UNITS, importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { accountLimitReached } from '../../src/service/task-plan.js';
 
 // One explicit model-request capability per test application.
@@ -32,7 +33,7 @@ let fixture: ResolvedModelFixture;
 const FIXTURES_ROOT = resolve(fileURLToPath(new URL('../fixtures/model/', import.meta.url)));
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-account-limit-');
+  roots = await createSeededServiceTestRoots('ai7-service-account-limit-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   expect(launchPolicy.integrityState).toBe('verified');
   fixture = await loadModelFixture(FIXTURES_ROOT, 'sample1-baseline-account-limit');

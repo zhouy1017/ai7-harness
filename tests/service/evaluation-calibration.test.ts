@@ -12,7 +12,8 @@ import { LATEST_SCHEMA_VERSION } from '../../src/service/task-authorization.js';
 import { MAX_FIRST_PRINT, MAX_PRICE_FEN } from '../../src/shared/evaluation-calibration.js';
 import { PUBLICATION_FORBIDDEN_WORDS, type DesignatePublicationVersionInput, type EvaluationCalibrationProjection } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx, type ComposedManuscriptRequest } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for 设置 › 评估校准与预测 (Issue #430, plan slice S82; V2-UX-EVAL-010, EVAL-011, EVAL-014; ADR
 // 0076 §7) over the real store: 定价与首印 entered for a Book's current 发稿版本 and shown on 交付物's line, the house's two
@@ -27,7 +28,7 @@ const ACTUALS_TABLES = Object.keys(EVALUATION_CALIBRATION_SCHEMA_SQL);
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-evaluation-calibration-');
+  roots = await createSeededServiceTestRoots('ai7-service-evaluation-calibration-');
 });
 
 afterEach(async () => {

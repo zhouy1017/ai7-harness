@@ -13,7 +13,8 @@ import {
   type LibraryMaterialsProjection,
 } from '../../src/shared/protocol.js';
 import { sample1Path } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for 知识库 › 资料库 (Issue #427, plan slice S79c; V2-UX-KB-007, KB-002, ATTN-009,
 // LEARN-004 to LEARN-007) over the real store on a temporary Agent Data Root. The collected item is exact `sample1` — an
@@ -25,7 +26,7 @@ import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-d
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-library-materials-');
+  roots = await createSeededServiceTestRoots('ai7-service-library-materials-');
 });
 
 afterEach(async () => {

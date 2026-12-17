@@ -16,14 +16,15 @@ import type { WholeReviewOperation, WholeReviewOperationMap } from '../../src/sh
 import { capturedOrdinaryExecution } from '../support/captured-ordinary-transport.js';
 import { CHAPTERS, importReadThroughBook, readThroughAnswer } from '../support/read-through-book.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2 } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // The workbench's own commands and store over the real service store (Issue #1886): the offer, the brief, the start, the read-through's
 // ledger and the decisions it shows are the records. The model is an in-process schedule; nothing opens a socket.
 const SIX = ['local-text-check', 'typos-and-usage', 'style-and-format', 'plot-consistency', 'factual-review', 'read-through'];
 let roots: ServiceTestRoots, governor: ModelRequestGovernor;
 let closing: Array<() => Promise<void>>;
-beforeEach(async () => { roots = await createServiceTestRoots('ai7-review-workbench-'); governor = new ModelRequestGovernor(); closing = []; });
+beforeEach(async () => { roots = await createSeededServiceTestRoots('ai7-review-workbench-'); governor = new ModelRequestGovernor(); closing = []; });
 afterEach(async () => { for (const close of closing.reverse()) await close(); governor.close(); await governor.whenIdle(); await roots.dispose(); });
 
 async function open() {

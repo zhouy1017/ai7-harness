@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
 import { MAX_WINDOW_BLOCKS } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 const TITLE = '组稿书稿标题';
 const REPLACEMENT = '已替换文本';
@@ -12,7 +13,7 @@ const segmenter = new Intl.Segmenter('zh-CN', { granularity: 'grapheme' });
 let roots: ServiceTestRoots;
 let store: EditorialStore;
 beforeEach(async () => {
-  roots = await createServiceTestRoots();
+  roots = await createSeededServiceTestRoots();
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
 });
 afterEach(async () => { store.close(); await roots.dispose(); });

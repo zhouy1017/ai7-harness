@@ -22,7 +22,8 @@ import {
   composeManuscriptDocx,
   type ComposedManuscriptRequest,
 } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for ⑥ 发稿 (Issue #414, plan slice S65): Milestone Versions with their
 // purposes, 设为发稿版本 and the 交付物 read, over the real `EditorialStore` on a temporary Agent Data
@@ -44,7 +45,7 @@ const MILESTONE_ITEM_KEYS = [
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots();
+  roots = await createSeededServiceTestRoots();
 });
 
 afterEach(async () => {

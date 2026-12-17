@@ -13,7 +13,8 @@ import { capturedOrdinaryExecution, type CapturedOrdinaryAnswer } from '../suppo
 import { comprehensiveOffer, previewed } from '../support/comprehensive-review.js';
 import { importReadThroughBook, readThroughAnswer } from '../support/read-through-book.js';
 import { seedModelEfforts } from '../support/model-effort-catalogue.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Issue #1887: one whole-book review scans and reads through under one named role and recipient, from its preview to the request that
 // leaves. Real store, preview, launch, driver and gate over an authored book; the transport is in process and refuses any other endpoint.
@@ -38,7 +39,7 @@ const PRO = { route: 'opencode-go', model: 'kimi-k3' } as const;
 const OTHERS = [['foreground-flash', 'openai-platform', 'gpt-5.6-luna'], ['underlying-pro', 'anthropic-claude', 'claude-opus-5'], ['underlying-flash', 'google-gemini', 'gemini-3.8-flash']] as const;
 
 let roots: ServiceTestRoots, governor: ModelRequestGovernor;
-beforeEach(async () => { shipped.mixed = false; shipped.kind = null; roots = await createServiceTestRoots('ai7-role-binding-'); governor = new ModelRequestGovernor(); });
+beforeEach(async () => { shipped.mixed = false; shipped.kind = null; roots = await createSeededServiceTestRoots('ai7-role-binding-'); governor = new ModelRequestGovernor(); });
 afterEach(async () => { governor.close(); await governor.whenIdle(); await roots.dispose(); });
 
 /** `four` gives each role its own connection; otherwise 前台 Pro's one connection serves them all. `revoked` are the references whose secret is gone. */

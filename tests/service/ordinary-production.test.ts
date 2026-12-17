@@ -67,7 +67,8 @@ import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx } from '../support/compos
 import { SAMPLE1_UNITS, importSample1Book, pinEditorialWorkspaceProfileRevision2 } from '../support/sample1-baseline.js';
 import { sample1Seed } from '../support/sample1-seed.js';
 import { legacySampleService } from '../support/upgrade-sample1.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // One explicit model-request capability per test application.
 // Registered first: the stack-ordered final hook runs after existing consumer teardown.
@@ -93,7 +94,7 @@ let opened: EditorialStore[] = [];
 let owners: BaselineAnalysisExecutionOwner[] = [];
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-production-');
+  roots = await createSeededServiceTestRoots('ai7-service-production-');
   opened = [];
   owners = [];
 });

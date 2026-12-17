@@ -22,7 +22,8 @@ import { BASELINE_ANALYSIS_TASK_GOAL, SERIES_RETRIEVAL_SCOPE_CHANGED_LABEL, type
 import { LITERARY_EXPRESSION, TYPOS_AND_USAGE } from '../support/review-categories.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection, requireExactSample1 } from '../support/sample1-baseline.js';
 import { J13_PLACE, J13_SERIES_TITLE, makeJ13Series } from '../support/series-consistency.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { AUTHORED_WRITING_DRAFT, AUTHORED_WRITING_PASSAGES, WRITING_REQUEST } from '../support/writing-task.js';
 
 // One explicit model-request capability per test application.
@@ -45,7 +46,7 @@ let roots: ServiceTestRoots;
 let launchPolicy: LaunchPolicyProjection;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-start-when-online-followups-');
+  roots = await createSeededServiceTestRoots('ai7-service-start-when-online-followups-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   expect(launchPolicy.integrityState).toBe('verified');
 });

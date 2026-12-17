@@ -24,7 +24,8 @@ import { capturedMapAnswer, capturedOrdinaryExecution } from '../support/capture
 import { setLibraryDecision } from '../support/library-materials.js';
 import { sample1SynthesisAnswer } from '../support/review-synthesis-answer.js';
 import { sample1Seed } from '../support/sample1-seed.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 import { canonicalRecord } from '../../src/service/analysis/canonical.js';
 import { RUN_SYNTHESIS_SCHEMA_SQL } from '../../src/service/review/run-synthesis-storage.js';
@@ -40,7 +41,7 @@ let heldReleases: Array<() => void>;
 let restatedBranch: string | null = null;
 type Book = Awaited<ReturnType<typeof importSample1Book>>;
 interface Session { store: EditorialStore; owner: ReturnType<typeof capturedOrdinaryExecution>['owner']; driver: ReviewRunDriver; capture: ReturnType<typeof capturedOrdinaryExecution> }
-beforeEach(async () => { roots = await createServiceTestRoots('ai7-review-synthesis-'); requestGovernor = new ModelRequestGovernor(); heldReleases = []; restatedBranch = null; });
+beforeEach(async () => { roots = await createSeededServiceTestRoots('ai7-review-synthesis-'); requestGovernor = new ModelRequestGovernor(); heldReleases = []; restatedBranch = null; });
 afterEach(async () => { requestGovernor.close(); await requestGovernor.whenIdle(); await roots.dispose(); });
 
 // A case whose first act is the import starts from a copy of one imported sample1 store (#1621); the case that imports a second Book keeps

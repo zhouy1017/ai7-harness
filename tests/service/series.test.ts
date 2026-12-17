@@ -15,7 +15,8 @@ import {
   MAX_SERIES_MEMBERS_PAGE,
   type SeriesImpactGroupProjection,
 } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for 书系 › 成员与共享范围 (Issue #63, plan slice S28a; V2-UX-SER-001 to SER-012; ADR 0002,
 // ADR 0036) over the real store: 新建书系, the four-part Series Membership Impact Preview, 加入书系 and 移出书系 against the
@@ -28,7 +29,7 @@ const SERIES_TABLES = Object.keys(SERIES_SCHEMA_SQL);
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-series-');
+  roots = await createSeededServiceTestRoots('ai7-service-series-');
 });
 
 afterEach(async () => {

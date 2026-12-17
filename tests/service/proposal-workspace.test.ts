@@ -8,7 +8,8 @@ import { MAX_FRAME_BYTES, applyReceiptState, legacyApplyOutcome, type Manuscript
 import { applyOnce } from '../../src/renderer/manuscript-apply.js';
 import { readProposalWorkspace } from '../../src/renderer/proposal-workspace.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx, type ComposedManuscriptRequest } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { readApplyOutcomeAttention } from '../../src/service/global-attention.js';
 
 // Service-integration suite (L2) for AI7 Apply on Change Suggestions (Issue #408). The manuscript is
@@ -23,7 +24,7 @@ const EFFECT_RELATIONS = ['manuscript_effect_receipts', 'manuscript_effect_dispa
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots();
+  roots = await createSeededServiceTestRoots();
 });
 
 afterEach(async () => {
