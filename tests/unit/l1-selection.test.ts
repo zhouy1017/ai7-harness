@@ -646,12 +646,11 @@ it('requires the whole five-file selection even when both trailing shards pass (
   const plan = selectTests('pr', modified(...five));
   const result = (file: string, passed: number) => ({ file, total: passed, passed, skipped: 0, failed: 0, state: 'passed' });
   const step = (id: string, files: ReturnType<typeof result>[]) => ({ id, files, exit: 0, complete: true });
-  const runs = [
-    step('check', []),
-    step('service-1', [result(five[0]!, 126)]),
-    step('service-2', [result(five[1]!, 21)]),
-    step('service-3', [result(five[2]!, 9), result(five[3]!, 19), result(five[4]!, 2)]),
-  ];
+  // The recorded durations decide which shard a file is in, so the groups come from the plan itself.
+  const passed = new Map(five.map((file, index) => [file, [126, 21, 9, 19, 2][index]!]));
+  expect(plan.shards).toHaveLength(3);
+  expect(plan.shards.flat().sort()).toEqual([...five].sort());
+  const runs = [step('check', []), ...plan.shards.map((files: string[], index: number) => step('service-' + (index + 1), files.map((file) => result(file, passed.get(file)!))))];
   expect(verifyResults(plan, runs.filter(run => run.id !== 'service-1'))).toBe('missing-step');
   expect(verifyResults(plan, runs.slice(1))).toBe('missing-step');
   expect(verifyResults(plan, [...runs, runs[1]])).toBe('duplicate-or-extra-step');
