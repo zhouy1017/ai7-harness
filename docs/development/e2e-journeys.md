@@ -1,5 +1,21 @@
 # E2E journeys: what each admitted runner proves
 
+## Wave 3 evidence
+
+[PR #1971](https://github.com/zhouy1017/ai7-harness/pull/1971) integrates 0.8.1 Alpha. [#1932](https://github.com/zhouy1017/ai7-harness/issues/1932) records each source, result and limit, and the final run and trial copy with their own build identity.
+
+| Boundary | What was checked | What remains open |
+| --- | --- | --- |
+| Identity | Temporary databases cover equal names, pen names, co-authors, a changed editor, merge, undo, split and withdrawal. Around a merge every other table is identical row by row. An interrupted upgrade from revision 123 keeps every name. | Names entered by several editors on separate machines. |
+| Rules | Each conflict gives one answer in any input order. Four ways of writing over a settled place failed the test on the previous baseline and are refused now. A rule for a person reaches the captured review request and leaves it when the link is withdrawn. | Free text has no action a program can check. It orders what is sent and makes a batch wait. |
+| Learning | Excluded sources are absent from collection and from both captured requests. An undo is counted again. | What live models make of the new samples. |
+| Another model | Offline substitutes cover a changed manuscript, a missing tool, a refused recipient, stopping and a late answer. The record, card and exported report give the words that were written. | Live answers, their cost and 「不可直接比较」 in a real window. |
+| Whole deliverables | A conflict after paragraph 64, after 10,000 characters, at the end of a long paragraph and across two sections is found. A repeated review sends only what was missing. | A contradiction that shares no words with the manuscript can be missed, and the result says so. |
+| Long manuscripts | Random edits, undo and restarts keep text and comments in place, and so does a file copied in the middle of a write. Figures are in [#1939](https://github.com/zhouy1017/ai7-harness/issues/1939) and [#1958](https://github.com/zhouy1017/ai7-harness/issues/1958). | Time from an input method to the screen. |
+| Real windows | [#1958](https://github.com/zhouy1017/ai7-harness/issues/1958): an independent walk at 1440×900, 1920×1080 and 1024×720 with real pointer and keyboard input, in three palettes. | Screen readers, system input methods and live services. |
+
+Two verification changes landed under [ADR 0114](../adr/0114-land-circular-gate-changes-before-verifying-them.md) after their own runs ended in a control mismatch ([PR #1949](https://github.com/zhouy1017/ai7-harness/pull/1949), [PR #1952](https://github.com/zhouy1017/ai7-harness/pull/1952)). The second went in with one red assertion in its own unit test, repaired by [PR #1953](https://github.com/zhouy1017/ai7-harness/pull/1953) through the ordinary Gate. The hosted check can now run the complete unit and service sets.
+
 ## Wave 2 evidence
 
 [PR #1929](https://github.com/zhouy1017/ai7-harness/pull/1929) integrated 0.8.0 Alpha at `dev@b387c1405ebd7733a51ade0183be8e5aee4387ff`. Check the final run and the trial copy against the exact source recorded in [#1902](https://github.com/zhouy1017/ai7-harness/issues/1902). Each has its own build identity.
