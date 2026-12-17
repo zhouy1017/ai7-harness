@@ -3672,6 +3672,9 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const problem = el('p', 'review-problem review-sheet-problem');
     problem.id = uid('sheet-problem');
     problem.setAttribute('role', 'alert');
+    problem.tabIndex = -1;
+    // An alert takes no name from its words; with one, it is read out when the focus rests on it.
+    problem.setAttribute('aria-labelledby', problem.id);
     const progress = el('p', 'review-preparation-progress');
     progress.setAttribute('aria-live', 'polite');
     const start = actionButton('start', 'primary', () => void startOrEstimateRun(state, 'start'));
@@ -3707,11 +3710,12 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     syncLaunchModelSettings(primaryActions);
     const estimatePanel = primaryActions.querySelector<HTMLDetailsElement>('.task-launch-estimate')!;
     estimatePanel.addEventListener('toggle', () => { if (estimatePanel.open) void startOrEstimateRun(state); });
-    actions.append(procedureField, primaryActions, el('small', 'review-management-note', technicalWords('规范文件与工序在知识库里管理；这里只选用', '规范文件在知识库里管理；这里只选用')));
+    // Directly under the bar and outside the part that scrolls, so a refusal is in view at any window height (Issue #1958).
+    actions.append(procedureField, primaryActions, problem, el('small', 'review-management-note', technicalWords('规范文件与工序在知识库里管理；这里只选用', '规范文件在知识库里管理；这里只选用')));
     const bar = el('div', 'review-sheet-bar'); bar.append(title, close);
     state.brief ??= createBookBrief({ bookId: options.bookId, mode: 'launch', api, setStatus: options.setStatus, errorMessage: options.errorMessage,
       changed: () => { estimateGeneration += 1; delete state.clientCommandId; delete state.estimate; state.problem = null; if (sheetState === state) sheetUpdate(); } });
-    form.append(choices.element, localOptions, scopes, state.brief.element, networkNotice, networkSettings, problem, progress, actions);
+    form.append(choices.element, localOptions, scopes, state.brief.element, networkNotice, networkSettings, progress, actions);
     form.addEventListener('submit', (event) => event.preventDefault());
     // Input precedes a checkbox's change handler: invalidate the estimate without repainting its not-yet-stored tick.
     for (const event of ['input', 'change']) form.addEventListener(event, (changed) => {
@@ -3770,7 +3774,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       progress.textContent = state.launchPending ? '正在启动审阅…' : state.choicePending ? '正在更新可用的审阅范围…' : '';
       prepare.disabled = preparing || loading || networkBlocked || blocked !== null || effective.length === 0 || state.scope === null;
       for (const control of [prepare, start]) {
-        if (blocked !== null) control.setAttribute('aria-describedby', problem.id);
+        if (!problem.hidden) control.setAttribute('aria-describedby', problem.id);
         else control.removeAttribute('aria-describedby');
       }
       if (local && (invalidTerms || (state.localOptions.punctuation === 'off' && state.localOptions.numerals === 'off' && (state.localOptions.tables?.tableIds?.length === 0 || !state.localOptions.tables?.characters && !state.localOptions.tables?.variantWords) && state.localOptions.tables?.bookTerms.length === 0 && state.localOptions.tables?.houseWordList === null) || (state.localOptions.numerals !== 'off' && !state.localOptions.numeralsConfirmed))) prepare.disabled = true;
@@ -3822,33 +3826,40 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
 
   async function startOrEstimateRun(state: SheetState, mode: 'preview' | 'start' = 'preview'): Promise<void> {
     if (destroyed || state.launchPending || state.choicePending || projection === null) return;
+    const pressedFrom = document.activeElement;
+    // Every refusal is drawn on the one line under the bar (Issue #1958). A refused 开始审阅 rests the focus there, since the button
+    // went off while the start was on its way; an editor who has moved on since, or who asked only for the plan, stays put.
+    const refused = (): void => {
+      sheetUpdate();
+      const at = document.activeElement;
+      if (mode === 'start' && (at === null || at === document.body || at === pressedFrom)) sheet.querySelector<HTMLElement>('.review-sheet-problem')?.focus();
+    };
     // The version on show is the version pinned, and never while a choice is still loading (S31 review P2-1; REUSE-054).
     const resolved = state.procedure?.resolved ?? null;
     const shown = resolved === null ? null : sheet.querySelector<HTMLSelectElement>('[data-review-field="procedure-version"]')?.value ?? null;
     const choice = procedurePreparationPin(resolved, shown, state.requests.loading);
     if (choice.refusal !== null) {
       state.problem = choice.refusal;
-      sheetUpdate();
+      refused();
       return;
     }
     const blocked = sheetPreparationReason(projection, state);
     if (blocked !== null) {
       state.problem = blocked;
-      sheetUpdate();
+      refused();
       return;
     }
     const request = reviewSheetRequest(projection, state, choice.pin);
     state.problem = 'problem' in request ? request.problem : null;
     if ('problem' in request) {
-      // The problem line is an alert, so it is heard where the editor stands; focus stays on 先看计划.
-      sheetUpdate();
+      refused();
       return;
     }
     // An edit of the brief left open is neither the Book's nor this review's: the editor says which before anything is sent.
     const unsaved = state.brief?.blocker() ?? null;
     if (unsaved !== null) {
       state.problem = unsaved;
-      sheetUpdate();
+      refused();
       return;
     }
     const { categoryIds, scope } = request;
@@ -3856,7 +3867,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const unread = categoryIds.every((categoryId) => categoryId === 'local-text-check') ? null : state.chooser?.problem() ?? null;
     if (unread !== null) {
       state.problem = unread;
-      sheetUpdate();
+      refused();
       return;
     }
     const skills = state.skills?.read();
@@ -3930,7 +3941,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       // What the sheet showed is no longer who would receive it: only another 先看计划 says so now.
       if (options.errorCode(error) === 'REVIEW_PREVIEW_CHANGED') { delete state.estimate; }
       announceReasonOnce(state, options.errorMessage(error, REVIEW_STATUS_LINES.launchFailed), options.setStatus);
-      sheetUpdate();
+      refused();
     }
   }
 

@@ -291,6 +291,47 @@ describe('the mounted new-review form', () => {
     expect(view.launchReviewRun).toHaveBeenCalledOnce();
   });
 
+  it('says every refused 开始审阅 in one place beside the button, and rests the focus on it (#1958)', async () => {
+    const launch = vi.fn(async (): Promise<unknown> => { throw new Error('service refusal'); });
+    const view = await openSheet(launch); await view.open();
+    const refusal = () => {
+      const line = view.root.querySelector('.review-sheet-problem')!;
+      return { text: line.textContent, shown: !line.hidden, beside: line.closest('.sheet-foot') !== null, focused: miniDocument.activeElement === line,
+        told: view.root.querySelector('[data-review-action="start"]')!.getAttribute('aria-describedby') === line.id && line.getAttribute('aria-labelledby') === line.id };
+    };
+    const start = async () => { const button = view.root.querySelector('[data-review-action="start"]')!; button.focus(); await view.press('[data-review-action="start"]'); };
+    const refused = { shown: true, beside: true, focused: true, told: true };
+
+    // The service refuses: a missing key is one of its reasons.
+    await start();
+    expect(refusal()).toEqual({ text: '无法启动这次审阅。', ...refused });
+
+    // The form's own refusal, before anything is asked.
+    await view.change(view.root.querySelector('[data-review-scope-option="chapters"] input')!, true);
+    expect(refusal()).toMatchObject({ shown: false, told: false });
+    await view.change(view.root.querySelector('[data-review-chapter="from"]')!, '');
+    await start();
+    expect(launch).toHaveBeenCalledOnce();
+    expect(refusal()).toMatchObject(refused);
+    expect(refusal().text).not.toBe('无法启动这次审阅。');
+  });
+
+  it('leaves the focus where the editor moved it while the start was on its way, and where a refused plan was asked for (#1958)', async () => {
+    const launching = deferred<unknown>();
+    const view = await openSheet(() => launching.promise.then(() => { throw new Error('service refusal'); }), async () => { throw new Error('plan refusal'); }); await view.open();
+    const prepare = view.root.querySelector('[data-review-action="prepare"]')!;
+    prepare.focus(); await view.press('[data-review-action="prepare"]');
+    expect(view.root.querySelector('.review-sheet-problem')!.hidden).toBe(false);
+    expect(miniDocument.activeElement).toBe(prepare);
+
+    const start = view.root.querySelector('[data-review-action="start"]')!;
+    start.focus(); start.click(); await flush();
+    const elsewhere = new MiniElement('input'); miniDocument.body.append(elsewhere); elsewhere.focus();
+    launching.resolve(null); await flush();
+    expect(view.root.querySelector('.review-sheet-problem')!.hidden).toBe(false);
+    expect(miniDocument.activeElement).toBe(elsewhere);
+  });
+
   it('starts the local check although nothing about the model can be read (#1887)', async () => {
     const view = await openSheet(); view.getModelServiceSettings.mockRejectedValue(new Error('unreadable'));
     await view.open();
