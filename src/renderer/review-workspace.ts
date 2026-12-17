@@ -3673,6 +3673,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     problem.id = uid('sheet-problem');
     problem.setAttribute('role', 'alert');
     problem.tabIndex = -1;
+    // An alert takes no name from its words; with one, it is read out when the focus rests on it.
+    problem.setAttribute('aria-labelledby', problem.id);
     const progress = el('p', 'review-preparation-progress');
     progress.setAttribute('aria-live', 'polite');
     const start = actionButton('start', 'primary', () => void startOrEstimateRun(state, 'start'));

@@ -297,7 +297,7 @@ describe('the mounted new-review form', () => {
     const refusal = () => {
       const line = view.root.querySelector('.review-sheet-problem')!;
       return { text: line.textContent, shown: !line.hidden, beside: line.closest('.sheet-foot') !== null, focused: miniDocument.activeElement === line,
-        told: view.root.querySelector('[data-review-action="start"]')!.getAttribute('aria-describedby') === line.id };
+        told: view.root.querySelector('[data-review-action="start"]')!.getAttribute('aria-describedby') === line.id && line.getAttribute('aria-labelledby') === line.id };
     };
     const start = async () => { const button = view.root.querySelector('[data-review-action="start"]')!; button.focus(); await view.press('[data-review-action="start"]'); };
     const refused = { shown: true, beside: true, focused: true, told: true };
