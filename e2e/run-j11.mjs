@@ -1622,9 +1622,12 @@ async function main() {
     await pointerClick(renderer, waitFor, `${person} [data-person-action="same"]`, 'person-identity-same');
     await waitFor(renderer, `${personState('confirmed', '已确认 · 另有 1 本书')} && document.querySelectorAll(${JSON.stringify(`${person} [data-person-book]`)}).length === 2`, 'person-identity-confirmed');
     await assertRenderer(renderer, `(() => { const card = document.querySelector(${JSON.stringify(personCard)}); return card.scrollWidth <= card.clientWidth + 1 && !/[0-9a-f]{8}-[0-9a-f]{4}/u.test(card.textContent); })()`, 'person-identity-fits-and-names-no-identifier');
-    await pointerClick(renderer, waitFor, `${person} [data-person-book="${firstId}"] [data-person-action="open-book"]`, 'person-identity-open-related');
+    // The first Book's own page finds the person as well. (`打开` there opens another Book in its own window, as everywhere.)
+    await backToLibrary(renderer, 'person-identity-first');
+    await clickSelector(renderer, `[data-screen="landing"] section.recent-work article.book-summary-item button[data-book-id="${firstId}"]`, 'person-identity-first-book');
     await waitFor(renderer, `document.querySelector('[data-screen="book-overview"] .book-overview')?.dataset.bookId === ${JSON.stringify(firstId)} && ${personState('confirmed', '已确认 · 另有 1 本书')}`, 'person-identity-found-by-person');
     await pointerClick(renderer, waitFor, `${person} [data-person-action="profile"]`, 'person-identity-profile');
+    await waitFor(renderer, `document.querySelector(${JSON.stringify(`${person} [data-person-book="${secondId}"]`)})?.textContent.includes(${JSON.stringify(`《${SECOND.title}》`)})`, 'person-identity-related-book');
     await pointerClick(renderer, waitFor, `${person} [data-person-action="withdraw"]`, 'person-identity-withdraw');
     await waitFor(renderer, personState('withdrawn', '已撤销 · 只按本书署名使用'), 'person-identity-withdrawn');
 
