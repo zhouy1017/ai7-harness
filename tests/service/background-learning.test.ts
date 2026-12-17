@@ -245,8 +245,11 @@ it('shows a House rule its sources across two Books, opens each one’s own entr
   expect(provenance[0]).toMatchObject({ observations: 3, counted: 2, independent: { supporting: 2, opposing: 0, books: 2 } });
   const counted = provenance[0]!.sources.filter((source) => source.standing === 'counted');
   expect(new Set(counted.map(({ book: owner }) => owner?.title))).toEqual(new Set(['自动学习样书', '自动学习第二本']));
-  expect(provenance[0]!.sources.filter(({ standing }) => standing === 'unavailable')).toEqual([{ origin: 'decision', weight: 'supporting', standing: 'unavailable', reason: 'book-only' }]);
+  expect(provenance[0]!.sources.filter(({ standing }) => standing === 'unavailable')).toEqual([{ origin: 'decision', weight: 'supporting', standing: 'unavailable', reason: 'book-only',
+    // The house view says which Book and when, so the editor can find it (#1958).
+    recordedAt: expect.any(String), book: { bookId: book.bookId, title: '自动学习第二本' } }]);
   // For one Book, the other Book stays unnamed and its material unreachable.
+  expect(JSON.stringify(inspectMemory(host, { bookId: first.bookId }).provenance)).not.toContain('自动学习第二本');
   expect(inspectMemory(host, { bookId: first.bookId }).provenance[0]!.sources.filter((source) => source.standing === 'counted' && source.book === null && source.entrance === null)).toHaveLength(1);
   expect(JSON.stringify(provenance)).not.toMatch(/合成建议|改正标点|统一格式|[a-f0-9]{64}/u);
 
@@ -269,5 +272,5 @@ it('shows a House rule its sources across two Books, opens each one’s own entr
   const manual = memoryHistory(host, { itemId: direct.itemId }).provenance[0]!.sources[0]!;
   expect(manual).toMatchObject({ origin: 'manual', standing: 'counted', decision: null, entrance: { kind: 'signal' } });
   store.changeEditorialLearning({ kind: 'material', signalId: (manual as { entrance: { signalId: string } }).entrance.signalId });
-  expect(memoryHistory(host, { itemId: direct.itemId }).provenance[0]!.sources).toEqual([{ origin: 'manual', weight: 'supporting', standing: 'unavailable', reason: 'excluded' }]);
+  expect(memoryHistory(host, { itemId: direct.itemId }).provenance[0]!.sources).toEqual([{ origin: 'manual', weight: 'supporting', standing: 'unavailable', reason: 'excluded', recordedAt: expect.any(String), book: { bookId: first.bookId, title: '自动学习样书' } }]);
 });
