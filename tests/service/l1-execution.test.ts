@@ -77,6 +77,28 @@ it('observes an actual service worker, rejects its forged success and runs the r
   } finally { rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }); }
 });
 
+it('says in fixed words whether a case ran out of time, disagreed or threw, and gives the hosted copy a longer default', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'ai7-failures-'));
+  const file = 'tests/service/fixture.test.ts';
+  try {
+    mkdirSync(join(cwd, 'tests/service'), { recursive: true });
+    mkdirSync(join(cwd, 'tests/support'));
+    writeFileSync(join(cwd, 'tests/support/development-renderer.ts'), '');
+    symlinkSync(join(process.cwd(), 'node_modules'), join(cwd, 'node_modules'), 'junction');
+    writeFileSync(join(cwd, file), ["import { expect, it } from 'vitest';",
+      "it('hidden-marker 1', () => new Promise(() => {}), 1_200);",
+      "it('hidden-marker 2', () => { expect('hidden-marker').toBe('other'); });",
+      "it('hidden-marker 3', () => { throw Error('Test timed out in hidden-marker'); });",
+      "it('hidden-marker 4', ({ task }) => { expect(task.timeout).toBe(90_000); });"].join('\n'));
+    const plan = focusedPlan('service', [file], cwd);
+    const run = runStep(steps(plan)[0], cwd, process.cwd());
+    expect(JSON.stringify(run)).not.toContain('hidden-marker');
+    expect(run.files[0].failures).toEqual([{ line: 2, kind: 'timeout', seconds: 1 }, { line: 3, kind: 'assertion', seconds: 0 }, { line: 4, kind: 'error', seconds: 0 }]);
+    expect(run.files[0]).toMatchObject({ failed: 3, passed: 1, slowestSeconds: 1 });
+    expect(verifyResults(plan, [run])).toBe('step-failed');
+  } finally { rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }); }
+});
+
 // A hosted Windows runner's temporary directory is an 8.3 short path (`RUNNER~1`). The step must still hand its tests the canonical one.
 it.skipIf(process.platform !== 'win32')('gives each step a canonical temporary directory even when the host names it by a short path', (context) => {
   const long = mkdtempSync(join(tmpdir(), 'ai7-a-long-directory-name-'));
