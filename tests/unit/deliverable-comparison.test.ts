@@ -65,6 +65,17 @@ describe('earlier records and short documents', () => {
   });
 });
 
+it('says of a long document alone that its paragraphs were picked, also when every section was compared', () => {
+  const long = { ...whole(Array.from({ length: 90 }, (_, index) => told(index + 1, filler(index, 200)))), title: '长稿' };
+  // Two sections, and still whole in every request.
+  const short = { ...whole(Array.from({ length: 40 }, (_, index) => told(index + 1, filler(index, 60)))), title: '短稿' };
+  const lines = (...documents: ReviewDeliverableParticipant[]) => deliverableCoverageLines(deliverableCoverage(reading(...documents),
+    [{ ordinal: 1, code: null, compared: documents.map((document) => [[0, document.paragraphs.length - 1]]) }])).map((line) => line.text);
+  expect(lines(long, short)).toEqual(['新闻稿《长稿》版本 1：共 4 节，已比对 4 节', '新闻稿《短稿》版本 1：共 2 节，已比对 2 节',
+    '《长稿》篇幅较长，按共有的人名、时间、数字和说法挑段对照，换了说法的矛盾可能漏掉。']);
+  expect(lines(short)).toEqual(['新闻稿《短稿》版本 1：共 2 节，已比对 2 节']);
+});
+
 it('names a part outside the chosen manuscript range apart from one whose request failed', () => {
   const document = whole(Array.from({ length: 90 }, (_, index) => told(index + 1, filler(index, 200))));
   const coverage = deliverableCoverage(reading(document), [{ ordinal: 1, code: null, compared: [[[0, 24]]] }, { ordinal: 2, code: 'adapter-failure' }, { ordinal: 3, code: 'out-of-scope' }, { ordinal: 4, code: 'out-of-scope' }]);

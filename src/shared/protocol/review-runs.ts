@@ -617,6 +617,8 @@ export interface ReviewDeliverableCoverageProjection {
     /** `null` in a review from before whole texts were compared. */
     sections: number | null;
     comparedSections: number | null;
+    /** Too long to stand whole beside every part of the manuscript: its paragraphs were picked by what they share with each. */
+    picked: boolean;
     missing: ReadonlyArray<ReviewDeliverablePlace>;
     unreadable: ReadonlyArray<ReviewDeliverablePlace>;
   }>;

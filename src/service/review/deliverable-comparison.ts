@@ -227,7 +227,7 @@ export function deliverableCoverage(reading: ReviewDeliverableReading, units: re
     missing.push(...cut.map(({ position }) => ({ from: position, to: position, reason: '当时只读了这一段的开头' })));
     if (document.omittedParagraphs > 0) missing.push({ from: document.paragraphs.at(-1)!.position + 1, to: null, reason: `当时没有读后面的 ${document.omittedParagraphs} 段` });
     return { title: document.title, typeLabel: document.typeLabel, versionLabel: document.versionLabel,
-      sections: document.sections?.length ?? null,
+      sections: document.sections?.length ?? null, picked: !shortDocument(document),
       comparedSections: document.sections === undefined ? null : document.sections.filter((section) => Array.from({ length: section.to - section.from }, (_, index) => section.from + index).every((place) => carried.has(place))).length,
       missing, unreadable: (document.unreadable ?? []).map((position) => ({ from: position, to: position, reason: '这一段的记录已损坏，无法读取' })) };
   });

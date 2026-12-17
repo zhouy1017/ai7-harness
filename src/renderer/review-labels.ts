@@ -367,6 +367,7 @@ function placesByReason(places: ReadonlyArray<DeliverablePlace>): string[] {
 
 /** Each deliverable with how much of it was compared, the places that were not, and the documents that took no part. */
 export function deliverableCoverageLines(coverage: DeliverableCoverage): Array<{ text: string; open: boolean }> {
+  const picked = coverage.documents.filter((document) => document.picked).map((document) => `《${document.title}》`).join('');
   return [
     ...coverage.documents.flatMap((document) => {
       const name = `${document.typeLabel}《${document.title}》${document.versionLabel}`;
@@ -376,6 +377,8 @@ export function deliverableCoverageLines(coverage: DeliverableCoverage): Array<{
         ...placesByReason(document.missing).map((places) => ({ text: `没有比对：${name} ${places}`, open: true })),
         ...placesByReason(document.unreadable).map((places) => ({ text: `无法读取：${name} ${places}`, open: true }))];
     }),
+    // 「已比对 N/N 节」 alone would read as every paragraph held against the whole book.
+    ...(picked === '' ? [] : [{ text: `${picked}篇幅较长，按共有的人名、时间、数字和说法挑段对照，换了说法的矛盾可能漏掉。`, open: false }]),
     ...(coverage.openParts === 0 ? [] : [{ text: `稿件还有 ${coverage.openParts} 处没有完成比对`, open: true }]),
     ...coverage.leftOut.map((entry) => ({ text: `没有参与：《${entry.title}》（${serviceWords(entry.reason)}）`, open: false })),
     ...(coverage.next === null ? [] : [{ text: coverage.next, open: false }]),
