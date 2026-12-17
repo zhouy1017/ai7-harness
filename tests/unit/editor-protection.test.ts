@@ -119,6 +119,8 @@ describe('a refused journal write', () => {
     expect(classifyJournalFailure({ code: EDIT_JOURNAL_FAULT_CODE, message: '' })).toBe('unavailable');
     expect(classifyJournalFailure({ code: 'SERVICE_STOPPED', message: '' })).toBe('unavailable');
     expect(classifyJournalFailure({ code: 'SERVICE_REQUEST_FAILED', message: '' })).toBe('unavailable');
+    // The service's full request queue (Issue #1967) refuses a save with this code: protection mode keeps the text and retries it.
+    expect(classifyJournalFailure({ code: 'SERVICE_UNAVAILABLE', message: '' })).toBe('unavailable');
     expect(classifyJournalFailure(new Error('timeout'))).toBe('unavailable');
     expect(classifyJournalFailure(null)).toBe('unavailable');
   });
