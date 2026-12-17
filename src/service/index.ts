@@ -159,6 +159,8 @@ function requireNothingRunning(
 /** 润色这段 and 基于当前稿件重新生成建议 (Issue #842): the launch's fast-role owner and the requests it has made. */
 interface FastRoleContext {
   readonly sendFinding: import('./review/finding-operations.js').FindingSend;
+  /** 换模型试读 (#1937); `null` outside ordinary production, where nothing is sent for it. */
+  readonly sendComparison: import('./review/model-comparison-execution.js').ComparisonSend | null;
   readonly owner: FastRoleExecutionOwner;
   readonly requests: FastRoleRequests;
   readonly detachedWork?: () => boolean;
@@ -221,6 +223,12 @@ async function dispatch(
       return { id: request.id, ok: true, op: request.op, result: store.findingDialogue.inspect(request.input) };
     case 'followUpReviewFinding':
       return { id: request.id, ok: true, op: request.op, result: await store.findingDialogue.follow(request.input, fastRole.sendFinding, findingExecution) };
+    case 'previewModelComparison':
+      return { id: request.id, ok: true, op: request.op, result: store.modelComparison.preview(request.input) };
+    case 'startModelComparison':
+      return { id: request.id, ok: true, op: request.op, result: await store.modelComparison.start(request.input, fastRole.sendComparison, findingExecution) };
+    case 'inspectModelComparison':
+      return { id: request.id, ok: true, op: request.op, result: store.modelComparison.inspect(request.input) };
     case 'rememberReviewFindingFeedback':
       return { id: request.id, ok: true, op: request.op, result: store.findingDialogue.remember(request.input) };
     case 'adoptReviewFindingRevision':
@@ -2287,6 +2295,7 @@ async function run(): Promise<void> {
     { materialTranslator, evidenceTranslator, MATERIAL_TRANSLATION_KIND },
     { AgentWorkspace: AgentWorkspaceClass },
     { ServiceRequestLoop },
+    { modelComparisonSender },
   ] =
     await Promise.all([
       import('./store.js'),
@@ -2305,6 +2314,7 @@ async function run(): Promise<void> {
       import('./fast-role/material-translation-contract.js'),
       import('./agent-workspace/workspace.js'),
       import('./service-request-loop.js'),
+      import('./review/model-comparison-execution.js'),
     ]);
   StoreErrorClass = StoreError;
   // The Edit Journal write-failure injection (Issue #951, T0-1): armed only by J-02's armed launch, refused everywhere else.
@@ -2618,7 +2628,8 @@ async function run(): Promise<void> {
             () => productionState.fast?.reasoningEffort)
           : null,
     });
-    fastRole = { owner: fastRoleOwner, sendFinding: async (binding, message, beforeSend, signal) => {
+    fastRole = { owner: fastRoleOwner, sendComparison: production === null ? null
+      : modelComparisonSender({ codeRoot, runtime: production, secretResolver: createKeyringSecretResolver(), requestGovernor }), sendFinding: async (binding, message, beforeSend, signal) => {
       // A recording launch answers here or refuses; it never reaches the ordinary sender below (#1829).
       if (developerLive?.launch.recordingProvider !== undefined) {
         const { recordingFindingSend } = await import('./review/recording-finding-send.js');

@@ -183,6 +183,7 @@ import { BACKGROUND_LEARNING_CHANNELS, type BackgroundLearningRendererApi,
   type PreferenceAdoptionCursor,
 } from './protocol/learning.js';
 import type { FindingDialogueOperations, FindingDialogueRendererApi } from './protocol/finding-dialogue.js';
+import type { ModelComparisonOperations, ModelComparisonRendererApi } from './protocol/model-comparison.js';
 import type { AnalysisFeedbackDimension, AnalysisFeedbackJudgment } from './analysis-feedback.js';
 import type { ConflictUnit, ConflictUnitResolution } from './conflict-units.js';
 import type { ConfiguredCredentialSlot, ConfiguredRouteId } from './provider-configuration.generated.js';
@@ -366,6 +367,7 @@ export * from './protocol/deliverables.js';
 export * from './protocol/procedures.js';
 export * from './protocol/learning.js';
 export * from './protocol/finding-dialogue.js';
+export * from './protocol/model-comparison.js';
 
 export * from './protocol/analysis.js';
 export * from './protocol/task-kinds.js';
@@ -3849,7 +3851,7 @@ export interface UsageProjection {
 /** The result of 导出为 CSV…: a file of numbers and ids, written where the editor chose. */
 export type UsageCsvExportResult = { outcome: 'cancelled' } | { outcome: 'written'; rows: number };
 
-export interface ServiceOperationMap extends StandardTableOperations, GlobalAgentOperations, HouseWordListOperations, ReviewPreferenceLifecycleOperations, ImportReviewServiceOperations, BackgroundLearningOperations, FindingDialogueOperations, NativeWebSwitchOperations, SearchSuggestionsOperations, SkillLibraryServiceOperations, BookBriefOperationMap, WholeReviewOperationMap, ReturnedReviewOperationMap {
+export interface ServiceOperationMap extends StandardTableOperations, GlobalAgentOperations, HouseWordListOperations, ReviewPreferenceLifecycleOperations, ImportReviewServiceOperations, BackgroundLearningOperations, FindingDialogueOperations, ModelComparisonOperations, NativeWebSwitchOperations, SearchSuggestionsOperations, SkillLibraryServiceOperations, BookBriefOperationMap, WholeReviewOperationMap, ReturnedReviewOperationMap {
   getSearchBackendSettings: { input: Record<string, never>; output: SearchBackendSettingsProjection };
   selectSearchBackend: { input: SearchBackendSelectionInput; output: SearchBackendSettingsProjection };
   probeSearchBackend: { input: { backendId: string; candidateId?: SearchCandidateId }; output: SearchBackendProbeProjection };
@@ -4924,7 +4926,7 @@ export type PickerReselectResult =
   | { status: 'cancelled' }
   | { status: 'reselected'; continuation: ContinueImportProjection };
 
-export interface RendererApi extends StandardTableRendererApi, GlobalAgentRendererApi, HouseWordListApi, ReviewPreferenceLifecycleRendererApi, BackgroundLearningRendererApi, FindingDialogueRendererApi, NativeWebSwitchApi, SearchSuggestionsApi, SkillLibraryRendererApi, WholeReviewRendererApi, ReturnedReviewRendererApi {
+export interface RendererApi extends StandardTableRendererApi, GlobalAgentRendererApi, HouseWordListApi, ReviewPreferenceLifecycleRendererApi, BackgroundLearningRendererApi, FindingDialogueRendererApi, ModelComparisonRendererApi, NativeWebSwitchApi, SearchSuggestionsApi, SkillLibraryRendererApi, WholeReviewRendererApi, ReturnedReviewRendererApi {
   selectSearchBackend(input: SearchBackendSelectionInput): Promise<ModelServiceSettingsProjection>;
   probeSearchBackend(input: { backendId: string; candidateId?: SearchCandidateId }): Promise<SearchBackendProbeProjection>;
   saveSearchBackendCredential(input: { backendId: string; secret: string } | { backendId: string; reuseModelCredential: true }): Promise<ModelServiceSettingsProjection>;

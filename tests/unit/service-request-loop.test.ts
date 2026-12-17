@@ -158,13 +158,14 @@ describe('the production framed service loop', () => {
 
   function send(id: string, op: string, value: unknown = {}): void { input.write(frame({ id, op, input: value })); }
 
-  it.each(['shutdown', 'EOF'])('cancels a finding on %s without awaiting an uncooperative sender', async mode => {
+  const TRIAL = { reviewRunId: randomUUID(), findingId: 'rvf_' + 'a'.repeat(24), clientCommandId: randomUUID(), executionConfig: { modelConnectionId: 'connection', modelId: 'model' }, receipt: 'a'.repeat(64) };
+  it.each([['shutdown', 'followUpReviewFinding'], ['EOF', 'followUpReviewFinding'], ['shutdown', 'startModelComparison']])('on %s cancels a %s without awaiting an uncooperative sender', async (mode, operation) => {
     const answer = deferred();
     const started = deferred();
     const finished = deferred();
     let writes = 0;
     dispatch = async (op, finding) => {
-      if (op !== 'followUpReviewFinding') return;
+      if (op !== operation) return;
       finding!.beforeSend();
       started.resolve();
       await answer.promise;
@@ -174,13 +175,13 @@ describe('the production framed service loop', () => {
       finished.resolve();
     };
     start();
-    send('f', 'followUpReviewFinding');
+    send('f', operation, operation === 'startModelComparison' ? TRIAL : {});
     await started.promise;
     expect(loop!.detached).toBe(true);
     if (mode === 'shutdown') send('s', 'shutdown');
     else input.end();
     await running;
-    expect(await output.response('f')).toMatchObject({ ok: false, error: { code: 'REVIEW_DIALOGUE_INTERRUPTED' } });
+    expect(await output.response('f')).toMatchObject({ ok: false, error: { code: operation === 'startModelComparison' ? 'MODEL_COMPARISON_INTERRUPTED' : 'REVIEW_DIALOGUE_INTERRUPTED' } });
     answer.resolve();
     await finished.promise;
     expect(writes).toBe(0);

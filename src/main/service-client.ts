@@ -93,7 +93,7 @@ export function requestTimeoutMs(operation: ServiceOperation, input?: unknown): 
   if (operation === 'testModelServiceConnection') return null;
   if (operation === 'ready') return STARTUP_READY_TIMEOUT_MS;
   // The service cancels the finding after ten minutes including governor admission.
-  if (operation === 'followUpReviewFinding') return LONG_REQUEST_TIMEOUT_MS + REQUEST_TIMEOUT_MS;
+  if (operation === 'followUpReviewFinding' || operation === 'startModelComparison') return LONG_REQUEST_TIMEOUT_MS + REQUEST_TIMEOUT_MS;
   const long =
     operation === 'stageSelectedManuscript' || operation === 'commitNewBookImport' || operation === 'commitSourceImport' ||
     operation === 'commitManuscriptReimport' || operation === 'commitReplacement' || operation === 'commitReplacementRevisions' ||
@@ -222,7 +222,7 @@ function readinessIsExact(value: ServiceReadiness): boolean {
 }
 
 function detached(operation: ServiceOperation): boolean {
-  return operation === 'testModelServiceConnection' || operation === 'followUpReviewFinding';
+  return operation === 'testModelServiceConnection' || operation === 'followUpReviewFinding' || operation === 'startModelComparison';
 }
 
 export class ServiceClient {
@@ -442,7 +442,7 @@ export class ServiceClient {
     pending.timeout = setTimeout(() => {
       // A reply may have rejoined the effect lane behind one long ordinary operation.
       // Its own FIFO watchdog bounds that wait. Grant one write grace, never a rolling reset.
-      if (pending.operation === 'followUpReviewFinding' && !blocker) {
+      if ((pending.operation === 'followUpReviewFinding' || pending.operation === 'startModelComparison') && !blocker) {
         const first = [...this.#pending].find(([, entry]) => !detached(entry.operation));
         if (first) {
           pending.settlementBlockedBy = first[0];

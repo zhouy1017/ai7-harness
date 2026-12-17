@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { registerFindingDialogueHandlers } from '../../src/main/finding-dialogue-handlers.js';
 import { ServiceCallError } from '../../src/main/service-client.js';
-import { FINDING_DIALOGUE_CHANNELS, type RendererCallResult, type ReviewFindingDialogueProjection } from '../../src/shared/protocol.js';
+import { FINDING_DIALOGUE_CHANNELS, MODEL_COMPARISON_CHANNELS, type RendererCallResult, type ReviewFindingDialogueProjection } from '../../src/shared/protocol.js';
 
 type Event = { readonly sender: number };
 interface Owned { routeGeneration: number; routeRequestSequence: number; bookId: string | null }
-type Operation = keyof typeof FINDING_DIALOGUE_CHANNELS;
+const CHANNELS = { ...FINDING_DIALOGUE_CHANNELS, ...MODEL_COMPARISON_CHANNELS };
+type Operation = keyof typeof CHANNELS;
 
 const CARD = { reviewRunId: 'run-a', findingId: 'finding-1' };
 const MANUSCRIPT = { manuscriptId: 'manuscript-a', branchId: 'branch-a' };
@@ -47,7 +48,7 @@ function subject(answers: Partial<Record<Operation, (input: unknown) => Promise<
         : operation === 'rememberReviewFindingFeedback' ? { state: 'recorded', target: { kind: 'turn', turnId: 'turn-1' } } : dialogue()))(input);
     }) as never,
   });
-  const invoke = (operation: Operation, input: unknown, event: Event = { sender: 1 }) => handlers.get(FINDING_DIALOGUE_CHANNELS[operation])!(event, input);
+  const invoke = (operation: Operation, input: unknown, event: Event = { sender: 1 }) => handlers.get(CHANNELS[operation])!(event, input);
   return { invoke, owned, state, asked, serializeEffect };
 }
 
@@ -71,11 +72,12 @@ describe('the review card feedback bridge', () => {
     await expect(reply).resolves.toEqual({ ok: true, result: dialogue() });
   });
 
-  it.each(['route', 'book', 'authority', 'other-finding'] as const)('does not show a late answer after a changed %s', async (change) => {
+  // A trial reading (#1937) waits as a follow-up does: after the window left the Book its result is for nobody's screen.
+  it.each((['followUpReviewFinding', 'startModelComparison'] as const).flatMap((operation) => (['route', 'book', 'authority', 'other-finding'] as const).map((change) => [operation, change] as const)))('does not show a late %s answer after a changed %s', async (operation, change) => {
     const answer = Promise.withResolvers<ReviewFindingDialogueProjection>();
     const started = Promise.withResolvers<void>();
-    const bridge = subject({ followUpReviewFinding: () => { started.resolve(); return answer.promise; } });
-    const reply = bridge.invoke('followUpReviewFinding', FOLLOW);
+    const bridge = subject({ [operation]: () => { started.resolve(); return answer.promise; } });
+    const reply = bridge.invoke(operation, FOLLOW);
     await started.promise;
     if (change === 'route') bridge.owned.routeGeneration = 2;
     if (change === 'book') bridge.owned.bookId = 'book-b';
@@ -107,7 +109,7 @@ describe('the review card feedback bridge', () => {
     expect(bridge.asked).toEqual([]);
   });
 
-  it.each(Object.keys(FINDING_DIALOGUE_CHANNELS) as Operation[])('refuses %s for a Run of another Book before the service is asked', async (operation) => {
+  it.each(Object.keys(CHANNELS) as Operation[])('refuses %s for a Run of another Book before the service is asked', async (operation) => {
     const bridge = subject();
     const input = { ...FOLLOW, reviewRunId: 'run-of-another-book', revisionId: null, target: { kind: 'turn', turnId: 'turn-1' } };
     await expect(bridge.invoke(operation, input)).resolves.toMatchObject(refusal('AI7_SERVICE_ROUTE_INVALID'));

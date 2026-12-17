@@ -31,6 +31,10 @@ interface ActiveProbe {
   done: Promise<void>;
 }
 
+/** The two requests about one finding that wait for a model outside the effect lane, one at a time. */
+type FindingRequest = Extract<ServiceRequest, { op: 'followUpReviewFinding' | 'startModelComparison' }>;
+const waitsForFinding = (request: ServiceRequest): request is FindingRequest => request.op === 'followUpReviewFinding' || request.op === 'startModelComparison';
+
 /** The existing length-prefixed service input, including split/coalesced frames and truncated EOF. */
 async function* readFrames(input: AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array> {
   const header = Buffer.allocUnsafe(4);
@@ -200,7 +204,7 @@ export class ServiceRequestLoop {
     if (refusal !== null) await this.#write(refusal);
   }
 
-  async #startFinding(request: Extract<ServiceRequest, { op: 'followUpReviewFinding' }>): Promise<void> {
+  async #startFinding(request: FindingRequest): Promise<void> {
     await this.#effect(() => {
       const busy = () => new StoreError('REVIEW_DIALOGUE_BUSY', '请等待上一条操作完成。');
       if (this.#finding || this.#closing) return this.#write(this.#options.failure(request.id, busy()));
@@ -231,7 +235,8 @@ export class ServiceRequestLoop {
         clearTimeout(timer);
         if (this.#failure) return;
         if (!result) {
-          const interrupted = new StoreError('REVIEW_DIALOGUE_INTERRUPTED', '追问已中断，请核对对话记录。');
+          const interrupted = request.op === 'startModelComparison' ? new StoreError('MODEL_COMPARISON_INTERRUPTED', '试读中断了，结果不明，不会自动重发。')
+            : new StoreError('REVIEW_DIALOGUE_INTERRUPTED', '追问已中断，请核对对话记录。');
           return this.#write(this.#options.failure(request.id, interrupted));
         }
         await this.#write(result);
@@ -253,7 +258,7 @@ export class ServiceRequestLoop {
           await this.#write(this.#options.failure(error instanceof ProtocolError ? error.requestId : 'invalid', error));
           continue;
         }
-        if (request.op === 'followUpReviewFinding') { await this.#startFinding(request); continue; }
+        if (waitsForFinding(request)) { await this.#startFinding(request); continue; }
         if (request.op === 'testModelServiceConnection') { await this.#startProbe(request); continue; }
         if (request.op === 'shutdown') {
           this.close();

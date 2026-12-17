@@ -693,12 +693,17 @@ export class BaselineAnalysisStore {
   /** Resolve an immutable baseline revision by the authorized id/digest, never by latest at tool time. */
   pinnedToolSourcesForRun(runRecordId: string): PinnedLocalToolSources | null {
     const facts = this.loadExecutionPlan(runRecordId);
-    const sources = facts.compositionOptions?.sources;
+    return this.pinnedToolSources(facts.bookId, facts.compositionOptions);
+  }
+
+  /** The same for a frozen composition read from its plan, whose Run may have finished since. */
+  pinnedToolSources(bookId: string, options: CompositionOptions | undefined): PinnedLocalToolSources | null {
+    const sources = options?.sources;
     if (sources === undefined) return null;
     const pin = sources.baseline;
     if (pin === null) return sources;
     const row = this.#db.prepare(`SELECT r.* FROM analysis_result_set_revisions r JOIN analysis_result_sets s ON s.result_set_id = r.result_set_id
-      WHERE r.revision_id = ? AND s.book_id = ? AND s.kind = 'baseline-manuscript-analysis'`).get(pin.revisionId, facts.bookId);
+      WHERE r.revision_id = ? AND s.book_id = ? AND s.kind = 'baseline-manuscript-analysis'`).get(pin.revisionId, bookId);
     requireAnalysis(row !== undefined && row.sha256 === pin.digest && sha256Hex(asString(row.canonical_json)) === pin.digest,
       'ANALYSIS_RECORD_INVALID', '固定基线来源不可用。');
     const body = parseCanonicalJson(asString(row.canonical_json)) as { synthesis?: { entities?: unknown[]; events?: unknown[]; settingClaims?: unknown[] } };
