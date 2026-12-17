@@ -3,6 +3,8 @@ import { afterAll } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
 import { createServiceTestRoots, type ServiceTestRoots } from './temp-data-root.js';
 
+export type { ServiceTestRoots } from './temp-data-root.js';
+
 /**
  * Service-test roots whose Agent Data Root already holds an empty, cleanly closed store (#1621).
  *

@@ -22,8 +22,7 @@ import { customAnalysisKindDefinition } from '../../src/service/analysis/custom-
 import { locateQuotation } from '../../src/service/analysis/factual-review-contract.js';
 import { fixtureEntryKey, type ModelFixtureEntry, type ResolvedModelFixture } from '../../src/service/provider/model-fixture.js';
 import type { LaunchPolicyProjection } from '../../src/shared/protocol.js';
-import { type ServiceTestRoots } from '../support/temp-data-root.js';
-import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
+import { createSeededServiceTestRoots, type ServiceTestRoots } from '../support/seeded-roots.js';
 import { CUSTOM_DIMENSION_TEMPLATE, CUSTOM_DIMENSION_TITLE } from '../support/custom-analysis.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection, requireExactSample1 } from '../support/sample1-baseline.js';
 

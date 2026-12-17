@@ -12,8 +12,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
-import { type ServiceTestRoots } from '../support/temp-data-root.js';
-import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
+import { createSeededServiceTestRoots, type ServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, requireExactSample1 } from '../support/sample1-baseline.js';
 import {
   AUTHORED_POLISH_ANSWER,

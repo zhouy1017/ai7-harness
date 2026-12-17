@@ -28,8 +28,7 @@ import {
 } from '../../src/service/evaluation/readers-report-contract.js';
 import { fixtureEntryKey, loadModelFixture, type ModelFixtureEntry, type ResolvedModelFixture } from '../../src/service/provider/model-fixture.js';
 import type { LaunchPolicyProjection } from '../../src/shared/protocol.js';
-import { type ServiceTestRoots } from '../support/temp-data-root.js';
-import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
+import { createSeededServiceTestRoots, type ServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection, requireExactSample1 } from '../support/sample1-baseline.js';
 import { AUTHORED_PASSAGES, AUTHORED_SECTIONS, READERS_REPORT_FIXTURE_IDENTITY, finalizeAsJ11, runInitialEvaluationToEnd } from '../support/readers-report.js';
 

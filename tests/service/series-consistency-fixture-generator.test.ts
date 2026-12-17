@@ -32,8 +32,7 @@ import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
 import { seriesConsistencyEntry, seriesConsistencyFromSources } from '../../src/service/review/series-consistency.js';
 import { fixtureEntryKey, type ModelFixtureEntry, type ResolvedModelFixture } from '../../src/service/provider/model-fixture.js';
 import type { LaunchPolicyProjection, ReviewCategoryProjection } from '../../src/shared/protocol.js';
-import { type ServiceTestRoots } from '../support/temp-data-root.js';
-import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
+import { createSeededServiceTestRoots, type ServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection, requireExactSample1 } from '../support/sample1-baseline.js';
 import { J13_EDITOR_WORDS, J13_PLACE, J13_SERIES_TITLE, makeJ13Series } from '../support/series-consistency.js';
 

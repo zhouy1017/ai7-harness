@@ -21,8 +21,7 @@ import {
 import { EditorialStore } from '../../src/service/store.js';
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import type { ManuscriptWindowProjection, ScopedAiEditProjection, StartScopedAiEditInput } from '../../src/shared/protocol.js';
-import { type ServiceTestRoots } from '../support/temp-data-root.js';
-import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
+import { createSeededServiceTestRoots, type ServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, requireExactSample1 } from '../support/sample1-baseline.js';
 import { inMemoryFixture, polishSelectionOf, typeInto, unitResult } from '../support/fast-role.js';
 import { loadModelFixture } from '../../src/service/provider/model-fixture.js';
