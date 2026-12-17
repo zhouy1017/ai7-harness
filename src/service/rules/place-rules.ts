@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { graphemesOf } from '../../shared/mark-anchor.js';
 import type { ContentRange, SpeechAttribution } from '../../shared/protocol/editorial-content.js';
 import { RULE_NOTE_SENTENCES, type RuleNote, type RuleNoteEntry } from '../../shared/protocol/rule-note.js';
 import { BookBriefs, pinnedBookBrief } from '../book-brief.js';
@@ -8,7 +9,7 @@ import { readManuscriptSource } from '../editorial-content/manuscript-source.js'
 import { SpeechMap } from '../editorial-content/speaker-protection.js';
 import { agreedPlaces } from '../returned/agreement-places.js';
 import type { LibraryPin } from '../review/deterministic/library-check.js';
-import { preinstalledDigest, PREINSTALLED_TABLE_KEYS, preinstalledTableId } from '../standard-tables.js';
+import { preinstalledDigest, preinstalledTableId, type PreinstalledTableKey } from '../standard-tables.js';
 import { EVERYWHERE, RULE_LAYER, type Arbitration, type ArbitrationPlace, type ArbitrationRule } from './arbitrate.js';
 
 /**
@@ -36,7 +37,7 @@ export function agreementRules(db: DatabaseSync, bookId: string, branchId: strin
 
 /** The editor's own decision. Its owner has already found that it covers the place, an insertion point included. */
 export const decisionRule = (id: string, text: string): PlaceRule => ruleOf({ ruleId: `decision:${id}`, kind: 'local-decision',
-  layer: RULE_LAYER['this-place'], source: id, version: '1', title: '本处决定', text, action: { kind: 'forbid' } });
+  layer: RULE_LAYER['this-place'], source: id, version: '1', title: '编辑在本处的决定', text, action: { kind: 'forbid' } });
 
 /** What the editor asks for now at exactly this place. */
 export const instructionRule = (result: string): PlaceRule => ruleOf({ ruleId: 'task', kind: 'task', layer: RULE_LAYER['this-place'],
@@ -52,17 +53,19 @@ export function briefRules(db: DatabaseSync, bookId: string, reviewRunId: string
       action: protectsDialogueOnly(text!) ? { kind: 'forbid' } : null }));
 }
 
+/** Shipped tables whose own record names an issuer and a version. 附表1 says of itself that it is for reference only. */
+const ISSUED: readonly PreinstalledTableKey[] = ['tgh-2013', 'gf-1001-2001'];
 /**
- * The tables one mechanical proposal rests on. A national form governs only with its issuer: the shipped tables name theirs at the
- * version they ship. An edited or imported table keeps its present effect and stands without one.
+ * The tables one mechanical finding rests on. A national form is a layer 1 rule only as its issuer published it: an edited or imported
+ * table, and one that calls itself a reference, has nobody to name. It keeps the effect it has and is neither raised nor lowered.
  */
-export function tableRules(pins: readonly LibraryPin[], tableIds: readonly string[], strengths: readonly string[], result: string): PlaceRule[] {
+export function tableRules(pins: readonly LibraryPin[], tableIds: readonly string[], strengths: readonly string[], result: string | null): PlaceRule[] {
   return pins.filter((pin) => tableIds.includes(pin.tableId)).map((pin) => {
-    const national = strengths.includes('national'), key = PREINSTALLED_TABLE_KEYS.find((entry) => preinstalledTableId(entry) === pin.tableId);
+    const national = strengths.includes('national'), key = ISSUED.find((entry) => preinstalledTableId(entry) === pin.tableId);
     const issuer = key !== undefined && preinstalledDigest(key) === pin.digest ? pin.source : null;
     return ruleOf({ ruleId: `table:${pin.tableId}`, kind: national ? 'mandatory' : 'preference', layer: national ? RULE_LAYER.mandatory : RULE_LAYER.house,
       source: pin.tableId, version: pin.versionId, authority: national ? { force: 'mandatory', issuer } : { force: 'editor', issuer: '本社' },
-      title: `${pin.name}（${pin.label}）`, text: `写作「${result}」`, action: { kind: 'require', result } });
+      title: `${pin.name}（${pin.label}）`, text: result === null ? '这里的写法不合这份规范。' : `写作「${result}」`, action: { kind: 'require', result: result ?? pin.tableId } });
   });
 }
 
@@ -87,12 +90,14 @@ export function rulePlace(facts: Pick<ArbitrationPlace, 'bookId' | 'range'> & Pa
 const WHY = { 'lower-layer': '先后在后', learned: '编辑写的在先', 'wider-scope': '范围更宽' } as const;
 const LAYER_TITLES: Readonly<Record<number, string>> = { 1: '强制规定', 2: '本处决定', 3: '本书例外', 4: '作者', 5: '责编或书系', 6: '本社' };
 
+const excerpt = (text: string): string => { const shown = graphemesOf(text); return shown.length <= 200 ? text : `${shown.slice(0, 200).join('')}…`; };
+
 /** One ruling as the editor reads it, or `null` where nothing stands in the way. */
 export function noteOf(result: Arbitration, sentence?: string): RuleNote | null {
   if (result.outcome === 'proceed') return null;
   const entry = (standing: RuleNoteEntry['standing'], why: string | null) => ({ rule }: { readonly rule: ArbitrationRule }): RuleNoteEntry => {
     const { title, text } = rule as PlaceRule;
-    return { standing, source: `${LAYER_TITLES[rule.layer]} · ${title}`, text, why };
+    return { standing, source: `${LAYER_TITLES[rule.layer]} · ${title}`, text: excerpt(text), why };
   };
   const agreement = [...result.governing, ...result.open].flatMap(({ rule }) => (rule as PlaceRule).agreement ?? [])[0] ?? null;
   // The editor's own act is not a rule to read back to them.

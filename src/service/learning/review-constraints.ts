@@ -104,15 +104,18 @@ function categoryCheck(db: DatabaseSync, reviewRunId: string, categoryId: string
   const layered = run.arbitration === null ? null : { brief: briefRules(db, String(run.book_id), reviewRunId), speech: speechReader(db, branchId),
     tables: run.tables === null ? [] : JSON.parse(String(run.tables)) as LibraryPin[] };
   const local = (target: ReviewConstraintTarget): ReviewRuling | null => {
-    if (target.replacement === null) return null;
+    const standards = layered === null ? [] : tableRules(layered.tables, target.standardTableIds ?? [], target.standardStrengths ?? [], target.replacement);
+    if (target.replacement === null && !standards.some(({ kind }) => kind === 'mandatory')) return null;
     const kept = places.kept(target), decided = decidedHere(db, branchId, categoryId, target);
     const rules = [...places.agreements, ...(kept === null ? [] : [decisionRule('kept', kept)]), ...(decided ? [decisionRule('decided', DECIDED)] : []),
-      ...(layered === null ? [] : [...layered.brief, ...tableRules(layered.tables, target.standardTableIds ?? [], target.standardStrengths ?? [], target.replacement)])];
+      ...(layered?.brief ?? []), ...standards];
     const { blockId, fromGrapheme, toGrapheme } = target, range = { blockId, fromGrapheme, toGrapheme };
     const note = noteOf(arbitrate(rules, rulePlace({ bookId: String(run.book_id), categoryId, range,
       ...(rules.some(({ scope }) => scope.speech !== null) ? { speech: layered!.speech(range) } : {}) })), kept ?? (decided ? DECIDED : undefined));
     // What cannot be checked here only makes a batch wait; one proposal the editor reads is theirs to judge.
-    return note === null || note.outcome === 'unclear' ? null : { reason: note.reason, note };
+    if (note === null || note.outcome === 'unclear') return null;
+    // A finding that proposes no words is held by nothing. It only tells the editor that a requirement and a decision disagree.
+    return target.replacement === null && note.outcome !== 'escalate' ? null : { reason: note.reason, note };
   };
   if (run.task_id === null || !String(run.kind).startsWith('editorial-review/')) return local;
   const taskId = String(run.task_id), bookId = String(run.book_id), kind = String(run.kind);
