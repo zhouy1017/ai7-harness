@@ -72,6 +72,7 @@ const EXACT: ReadonlyArray<ExactRule> = [
   // #1616: display-only wording for service errors, outcomes and disclosures; stored text is untouched.
   exact('analysis/baseline-analysis-store.ts', '开发者实时绑定缺少必需的运行预算上限或凭据引用。', '开发者实时绑定缺少必需的用量上限或密钥引用。'),
   exact('analysis/baseline-analysis-store.ts', '主编辑角色缺少固定的凭据引用元数据。', '主编辑模型缺少已保存的密钥信息。'),
+  exact('analysis/material-plan-inputs.ts', '主编辑角色缺少固定的凭据引用元数据。', '主编辑模型缺少已保存的密钥信息。'),
   exact('analysis/baseline-analysis-store.ts', '该任务的前一修订版已不再是结果集的最新修订版；请基于最新修订版重新准备更新。', '这项任务依据的分析结果已不是最新的一份；请基于最新结果另做一份更新计划。'),
   exact('analysis/baseline-analysis-store.ts', '只有事实核查任务有证据保证级别。', '只有事实核查任务可以选择核查力度。'),
   exact('store.ts', '只有事实核查任务有证据保证级别。', '只有事实核查任务可以选择核查力度。'),

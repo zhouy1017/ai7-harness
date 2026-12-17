@@ -18,6 +18,7 @@ import * as requestAdmissionOperations from './request-admission-operations.js';
 import * as clarificationOperations from './clarification-operations.js';
 import * as runCheckpointOperations from './run-checkpoint-operations.js';
 import * as curationRuns from './curation-runs.js';
+import * as materialPlanInputs from './material-plan-inputs.js';
 import * as updateControls from './update-controls.js';
 import * as unconfirmedOutcomes from './unconfirmed-outcomes.js';
 import * as revisionHistory from './revision-history.js';
@@ -70,7 +71,6 @@ import {
   type ProcedureDefinitionPin,
   type FrozenWebToolsBackend,
   isResultSetPolicyPin,
-  selectedPolicyIdentityOf,
   BASELINE_ANALYSIS_KIND,
   WRITING_KIND,
   type AnalysisKindId,
@@ -96,7 +96,6 @@ import {
   type PlanRevisionDiffEntryProjection,
   type CredentialSlotId,
   type ReviewScopePlanCounts,
-  type RunBudgetCeilingState,
   type SafeRetryRepetition,
   MODEL_SERVICE_SETUP_REQUIRED_REASON,
 } from '../../shared/protocol.js';
@@ -106,11 +105,7 @@ import { platformToolsFromProjection } from '../provider/search-service.js';
 import type { WebAccessChoice } from '../provider/web-access.js';
 import { freezeSearchPlan, frozenWebFunctions, isRecordingLaunch, type FrozenSearchPlan } from './native-web-plan.js';
 import { readNativeWebReport, type TurnNativeWeb } from './native-web-record.js';
-import {
-  STOCK_TYPOS_LEAF_FIXTURE,
-  STOCK_TYPOS_LEAF_LOCAL_TOOLS,
-  localFixtureRegisteredProfile,
-} from '../provider/model-fixture.js';
+import { STOCK_TYPOS_LEAF_FIXTURE, STOCK_TYPOS_LEAF_LOCAL_TOOLS } from '../provider/model-fixture.js';
 import {
   providerPlanPolicyMetadata,
   PLAN_REVISION_REQUIRED_REASON,
@@ -293,7 +288,8 @@ type LedgerHost =
   & runResultRecords.RunResultRecordsHost
   & revisionHistory.RevisionHistoryHost
   & unconfirmedOutcomes.UnconfirmedOutcomesHost
-  & updateControls.UpdateControlsHost;
+  & updateControls.UpdateControlsHost
+  & materialPlanInputs.MaterialPlanInputsHost;
 
 export class BaselineAnalysisStore {
   readonly #requestAdmissionOperationsHost: requestAdmissionOperations.RequestAdmissionOperationsHost = this.#requestAdmissionOperationsHostOf();
@@ -371,6 +367,7 @@ export class BaselineAnalysisStore {
       get db() { return store.#db; },
       get definition() { return store.#definition; },
       get launch() { return store.#launch; },
+      get route() { return store.#route; },
       carriesPlan: this.#carriesPlan.bind(this),
       get definitionForRun() { return store.definitionForRun.bind(store); },
       derivePlan: this.#derivePlan.bind(this),
@@ -937,7 +934,7 @@ export class BaselineAnalysisStore {
     if (authorization === undefined) {
       planRevision = revisions.filter((entry) => entry.state === 'pending' && entry.priorPlanVersionId === currentVersion.planVersionId).at(-1) ?? null;
       if (planRevision === null) {
-        const live = this.#currentMaterialInputs(bookId, intent.mode, materialInputs.selectedRange, manifest.units.length,
+        const live = materialPlanInputs.currentMaterialInputs(this.#ledgerHost, bookId, intent.mode, materialInputs.selectedRange, manifest.units.length,
           planEditCeiling(planRecords.planVersionEdits(this.#ledgerHost, intent.taskIntentId, currentVersion.ordinal)), undefined, intent.backgroundRunBudgetCeiling);
         const diff = diffMaterialPlanInputs(materialInputs, live);
         if (diff.length > 0) {
@@ -1308,7 +1305,7 @@ export class BaselineAnalysisStore {
       const plan = planRecords.planRecords(this.#ledgerHost, intent.taskIntentId, intent.mode, current.ordinal);
       const manifest = plan['coverage-manifest'] as CoverageManifestProjection;
       const frozen = materialPlanInputsOfComponents(plan, intent.record);
-      const diff = diffMaterialPlanInputs(frozen, this.#currentMaterialInputs(intent.bookId, intent.mode, frozen.selectedRange, manifest.units.length,
+      const diff = diffMaterialPlanInputs(frozen, materialPlanInputs.currentMaterialInputs(this.#ledgerHost, intent.bookId, intent.mode, frozen.selectedRange, manifest.units.length,
         planEditCeiling(planRecords.planVersionEdits(this.#ledgerHost, intent.taskIntentId, current.ordinal)), undefined, intent.backgroundRunBudgetCeiling));
       revision = diff.length === 0 ? null : { planRevisionId: null, at: current.createdAt, changedFields: diff.map((entry) => entry.field) };
     }
@@ -1400,118 +1397,6 @@ export class BaselineAnalysisStore {
   }
 
   // ---- plan versions and revisions ---------------------------------------------------------------
-
-  /**
-   * The material plan inputs a plan prepared **now** would freeze: the Main Editorial Role connection
-   * (provider, model, adapter and configuration revisions, Credential Reference — never its readiness),
-   * the highest pinned authority sidecar with its native carrier, the range the caller names, the
-   * Book's latest Result Set Revision for an update Task, the launch's ceiling, and the outbound
-   * category and expected outcome class this kind's plan builder and definition would declare. Read
-   * leniently so a drifted pin or binding yields a diff rather than a refusal. The unit count is the
-   * frozen Coverage Manifest's, so the policy's per-frozen-unit default resolves to the same total the
-   * freeze wrote.
-   *
-   * This is the live half of the comparison; the frozen half is read from the plan components and the
-   * Task Intent record (Issue #281). The two halves therefore differ whenever durable state moved —
-   * a re-bound ceiling, a re-pinned sidecar, a contract that now promises another outcome class —
-   * which is exactly when ADR 0009 suspends the plan for a Plan Revision.
-   */
-  #currentMaterialInputs(
-    bookId: string,
-    mode: AnalysisTaskMode,
-    selectedRange: BaselineAnalysisSelectedRange | null,
-    unitCount: number,
-    /**
-     * The ceiling the plan version's own edit sets (Issue #51, S16a): the editor's, which is the plan's to hold and never
-     * a drift of it. The launch sets none outside developer-live, where the launch's is the one there is.
-     */
-    editorCeiling: RunBudgetCeilingState = 'unset',
-    frozenProductionBinding?: MaterialPlanInputsProjection['providerBinding'],
-    /** A 后台分析登记's Task: the Book's share of the Enrollment's ceiling, which replaces the editor's (Issue #864). */
-    backgroundCeiling: BackgroundRunBudgetCeiling | null = null,
-  ): MaterialPlanInputsProjection {
-    const connection = this.#db.prepare(
-      `SELECT provider_id, model_id, adapter_revision, configuration_revision, credential_reference
-       FROM model_service_connections WHERE connection_id = 'main-editorial-deepseek-v4-pro'`,
-    ).get() as SqlRow | undefined;
-    // A live binding names its own route and reference; ordinary production's may be the Go row alone (Issue #811).
-    requireAnalysis(frozenProductionBinding !== undefined || connection !== undefined || this.#launch.live !== null, 'ANALYSIS_PROVIDER_BINDING_UNAVAILABLE', '主编辑角色缺少固定的凭据引用元数据。');
-    // Drift is a comparison of like with like: the re-derivation must name the binding this launch
-    // binds, exactly as the freeze did. Under developer-live that is the live route, its development
-    // Credential Reference, and the launch form's ceiling — not the production connection row, whose
-    // binding this scope never uses. Otherwise every developer-live plan would look drifted at once.
-    const live = this.#launch.live;
-    const latest = this.#isInitial(mode) ? undefined : revisionHistory.revisionRows(this.#ledgerHost, bookId).at(-1);
-    return {
-      ...this.#selectedPlanMetadata(),
-      providerBinding: frozenProductionBinding ?? (live === null
-        ? {
-            providerId: asString(connection!.provider_id),
-            // The denied production binding a development-ci plan freezes names the model Issue #712 named; since revision 72
-            // the connection row names its route's current model instead, which no development-ci plan calls (Issue #811).
-            modelId: 'deepseek-v4-pro',
-            adapterRevision: asNumber(connection!.adapter_revision),
-            configurationRevision: asNumber(connection!.configuration_revision),
-            credentialReference: asString(connection!.credential_reference),
-          }
-        : {
-            providerId: live.route,
-            modelId: live.model,
-            adapterRevision: 1,
-            configurationRevision: 1,
-            credentialReference: live.credentialReference,
-          }),
-      artifactPin: {
-        identity: '@ai7/editorial-workspace-profile',
-        version: '1.0.0',
-        nativeCarrierSha256: NATIVE_CARRIER_DIGEST,
-        sidecarRevision: 2,
-        sidecarSha256: SIDECAR_DIGEST,
-      },
-      selectedRange: this.#definition.mode(mode).rangeBound ? selectedRange : null,
-      predecessorRevision: latest === undefined ? null : { revisionId: asString(latest.revision_id), ordinal: asNumber(latest.ordinal), digest: asString(latest.sha256) },
-      runBudgetCeiling: this.#planCeiling(unitCount, editorCeiling, backgroundCeiling),
-      outboundDataCategory: this.#launch.operationalScope === 'ordinary-production' ? 'unpublished-excerpts' : 'public-or-synthetic',
-      expectedOutcome: this.#definition.expectedOutcome,
-    };
-  }
-
-  #selectedPlanMetadata(policy = this.#launch.policy): Pick<MaterialPlanInputsProjection, 'selectedPolicyIdentity' | 'localFixtureProfile'> {
-    if (policy?.selectedPolicyIdentity === undefined) {
-      requireAnalysis(!['v21', 'v22', 'v23', 'v24', 'v25', 'v26'].includes(policy?.activePolicySetVersion ?? '') && !['v29', 'v30', 'v31', 'v32', 'v33', 'v34', 'v35', 'v36', 'v37', 'v38', 'v39', 'v40'].includes(policy?.providerProcessing.version ?? ''),
-        'ANALYSIS_POLICY_UNAVAILABLE', '当前计划缺少已选处理策略身份。');
-      return {};
-    }
-    const selected = selectedPolicyIdentityOf(policy.selectedPolicyIdentity);
-    requireAnalysis(policy.integrityState === 'verified' && selected !== null && selected.providerProcessingVersion === policy.providerProcessing.version,
-      'ANALYSIS_POLICY_UNAVAILABLE', '已选处理策略身份无效。');
-    if (selected.providerProcessingVersion !== 'v29' || this.#route === null) return { selectedPolicyIdentity: selected };
-    const runtime = this.#launch.localFixtureRuntime?.();
-    requireAnalysis(runtime !== undefined && runtime !== null && canonicalJson(runtime.selectedPolicyIdentity) === canonicalJson(selected),
-      'ANALYSIS_POLICY_UNAVAILABLE', '本地夹具策略目录缺失或不一致。');
-    // Plan inputs are also re-derived to detect drift; a launch whose fixture cannot serve this kind must read as drift, not
-    // fail the read. Execution still refuses an unserved fixture before any replay (LocalFixturePolicyCatalog.entriesFor).
-    return { selectedPolicyIdentity: selected,
-      localFixtureProfile: runtime.catalog.legacyProfile(selected, localFixtureRegisteredProfile(this.#definition.kind, null)) };
-  }
-
-  /**
-   * The ceiling a plan freezes (Issue #51; ADR 0070; Issue #864): a 后台分析登记's Task its Book's share of the Enrollment's
-   * ceiling — under developer-live the lower of that share and the launch's own — and every other Task the editor's outside
-   * developer-live and the launch's under it.
-   */
-  #planCeiling(unitCount: number, editorCeiling: RunBudgetCeilingState, background: BackgroundRunBudgetCeiling | null): RunBudgetCeilingState {
-    // Developer launches own their immutable ceiling. Ordinary plans keep the editor's editable ceiling.
-    const inherited = this.#launch.live !== null && this.#launch.live.scope !== 'ordinary-production' && this.#definition.structuredOnly === true
-      ? this.#definition.inheritedBudgetCeiling : undefined;
-    if (inherited !== undefined) return inherited === 'unset' ? editorCeiling : editorCeiling === 'unset' ? inherited
-      : { kind: 'tokens', maxTotalTokens: Math.min(inherited.maxTotalTokens, editorCeiling.maxTotalTokens) };
-    const live = this.#launch.live;
-    const share = background === null ? null : { kind: 'tokens' as const, maxTotalTokens: background.maxTotalTokens };
-    if (live === null || live.scope === 'ordinary-production') return share ?? editorCeiling;
-    const launch = resolveDeveloperLiveCeiling(live.runBudgetCeiling, unitCount);
-    return share === null || launch.maxTotalTokens < share.maxTotalTokens ? launch : share;
-  }
 
   /**
    * Where the Book's primary manuscript stands now (Issue #95, S39): its branch, revision, journal and working digest — what a
@@ -1622,7 +1507,7 @@ export class BaselineAnalysisStore {
       liveKindRule(this.#launch.policy, BASELINE_ANALYSIS_KIND, [], 'background') !== null;
     requireAnalysis(UUID_PATTERN.test(bookId) && (live === null || liveWriting || liveBackground) && !this.#definition.mode(mode).rangeBound,
       'ANALYSIS_RULE_FACTS_INVALID', '无法读取默认执行规则所需的当前事实。');
-    return this.#currentMaterialInputs(bookId, mode, null, liveWriting ? this.#workingUnitCount(bookId) : 0);
+    return materialPlanInputs.currentMaterialInputs(this.#ledgerHost, bookId, mode, null, liveWriting ? this.#workingUnitCount(bookId) : 0);
   }
 
   /** How many units a checkpoint of the Book's primary manuscript would freeze now: its working blocks' manifest. */
@@ -1725,7 +1610,7 @@ export class BaselineAnalysisStore {
     const pending = existing.planRevision;
     const instant = new Date().toISOString();
     const manifest = existing.coverageManifest;
-    const proposed = this.#currentMaterialInputs(bookId, intent.mode, requestedRange, manifest.units.length,
+    const proposed = materialPlanInputs.currentMaterialInputs(this.#ledgerHost, bookId, intent.mode, requestedRange, manifest.units.length,
       planEditCeiling(planRecords.planVersionEdits(this.#ledgerHost, intent.taskIntentId, current.ordinal)), undefined, intent.backgroundRunBudgetCeiling);
     const storedCounts = existing.update?.reusePlan?.counts ?? null;
     const countsFor = (inputs: MaterialPlanInputsProjection): AnalysisReusePlanCounts | null =>
@@ -2914,7 +2799,7 @@ export class BaselineAnalysisStore {
         researchDeclaration: definition.factualClaims === undefined ? researchDeclaration : { webSearch: false, searchEngine: null },
       }) });
     const providerPlan = {
-      ...this.#selectedPlanMetadata(input.policy),
+      ...materialPlanInputs.selectedPlanMetadata(this.#ledgerHost, input.policy),
       ...searchPlan,
       role: 'Main Editorial Role',
       capabilities: [],
@@ -2928,7 +2813,7 @@ export class BaselineAnalysisStore {
             credentialSlot: 'deepseek-api-key',
             credentialReference: facts.credentialReference,
             credentialReadiness: input.credentialReadiness ?? facts.credentialOperationState,
-            providerProcessing: { operationalScope: 'development-ci', version: this.#selectedPlanMetadata(input.policy).selectedPolicyIdentity?.providerProcessingVersion ?? 'v1',
+            providerProcessing: { operationalScope: 'development-ci', version: materialPlanInputs.selectedPlanMetadata(this.#ledgerHost, input.policy).selectedPolicyIdentity?.providerProcessingVersion ?? 'v1',
               decision: 'deny', authorizedLiveTransmissionCount: 0 },
           }
         : {
@@ -2958,7 +2843,7 @@ export class BaselineAnalysisStore {
               fixtureLineage: this.#route.fixtureLineage,
             },
       outboundDataCategory: production !== null ? 'unpublished-excerpts' : 'public-or-synthetic',
-      runBudgetCeiling: this.#planCeiling(manifest.units.length, planEditCeiling(edits), intent.backgroundRunBudgetCeiling),
+      runBudgetCeiling: materialPlanInputs.planCeiling(this.#ledgerHost, manifest.units.length, planEditCeiling(edits), intent.backgroundRunBudgetCeiling),
     };
     const returned = continuationCheck(this.#db, definition, manifest, providerPlan, intent.predecessorRevisionId);
     let reusePlan: AnalysisPlanRecord | null = null;
@@ -3776,7 +3661,7 @@ export class BaselineAnalysisStore {
     const plan = planRecords.planRecords(this.#ledgerHost, intent.taskIntentId, intent.mode, version.ordinal);
     const frozen = materialPlanInputsOfComponents(plan, intent.record);
     const manifest = plan['coverage-manifest'] as CoverageManifestProjection;
-    const live = this.#currentMaterialInputs(intent.bookId, intent.mode, frozen.selectedRange, manifest.units.length,
+    const live = materialPlanInputs.currentMaterialInputs(this.#ledgerHost, intent.bookId, intent.mode, frozen.selectedRange, manifest.units.length,
       planEditCeiling(planRecords.planVersionEdits(this.#ledgerHost, intent.taskIntentId, version.ordinal)),
       // An authorized production Run owns its connection; settings select the next Task's connection (#811 revision 9).
       this.#launch.operationalScope === 'ordinary-production' ? frozen.providerBinding : undefined, intent.backgroundRunBudgetCeiling);
@@ -3973,7 +3858,7 @@ export class BaselineAnalysisStore {
         ('reasoningEffort' in route ? route.reasoningEffort ?? null : null) ===
           effectiveModelReasoningEffort(modelProfileFor(live.route, live.model), live.reasoningEffort), 'ANALYSIS_ROUTE_STALE', '当前启动的实时路由与冻结计划不一致。');
       requireAnalysis(providerPlan.remoteBinding.credentialReference === live.credentialReference &&
-        canonicalJson(runBudgetCeiling) === canonicalJson(this.#planCeiling(manifest.units.length, 'unset', intent.backgroundRunBudgetCeiling)),
+        canonicalJson(runBudgetCeiling) === canonicalJson(materialPlanInputs.planCeiling(this.#ledgerHost, manifest.units.length, 'unset', intent.backgroundRunBudgetCeiling)),
       'ANALYSIS_ROUTE_STALE', '当前启动的凭据引用或运行预算上限与冻结计划不一致。');
     } else {
       requireAnalysis(providerPlan.executionRoute.kind === LOCAL_DETERMINISTIC_ROUTE, 'ANALYSIS_ROUTE_ABSENT', '计划没有可执行的本地路由。');
@@ -4018,7 +3903,7 @@ export class BaselineAnalysisStore {
     // Outside developer-live the ceiling the Run is held to is the one the editor set in this version, or none (Issue #51).
     // A 后台分析登记's Task is held to its Book's share under every scope (Issue #864).
     requireAnalysis((live !== null && intent.backgroundRunBudgetCeiling === null) ||
-      canonicalJson(runBudgetCeiling) === canonicalJson(this.#planCeiling(manifest.units.length, planEditCeiling(editorEdits), intent.backgroundRunBudgetCeiling)),
+      canonicalJson(runBudgetCeiling) === canonicalJson(materialPlanInputs.planCeiling(this.#ledgerHost, manifest.units.length, planEditCeiling(editorEdits), intent.backgroundRunBudgetCeiling)),
       'ANALYSIS_RECORD_INVALID', '计划的预算上限与计划修改不一致。');
     let update: ExecutionUpdateFacts | null = null;
     if (this.#carriesPlan(intent.mode)) {
