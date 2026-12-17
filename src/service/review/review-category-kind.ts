@@ -26,6 +26,7 @@ import {
   REVIEW_CATEGORY_SUCCESSOR_REVISION_SCHEMA,
   REVIEW_CATEGORY_UNIT_RESULT_SCHEMA,
   buildReviewCategoryUnitMessage,
+  carriedDeliverables,
   parseReviewCategoryUnitMessageHeader,
   parseReviewCategoryUnitResult,
   reviewCategoryContract,
@@ -43,6 +44,7 @@ import {
   parseReviewCrossChapterResult,
   type ReviewCrossChapterResult,
 } from './review-category-contract.js';
+import { sameDeliverablePlace } from './deliverable-comparison.js';
 import { applyReviewCrossChapter, reduceReviewCategory, reviewCrossChapterInput, type ReviewUnitOutcome } from './review-category-reducers.js';
 import type { LocalToolsRule } from '../provider/local-tools.js';
 import { ruleNamedToolSchemas } from '../provider/platform-tools.js';
@@ -149,6 +151,8 @@ function compileReviewCategory(input: ReviewCategoryContractInput, version: 1 | 
     return reviewCrossChapterInput({ categoryId: category.categoryId, ...context, outcomes: closed as readonly ReviewUnitOutcome[] }, baseline, reviewUnitFixtureContractDigest(contract));
   };
   const deliverableRefs = category.deliverables?.flatMap((document) => document.paragraphs.map((paragraph) => paragraph.ref));
+  const carried = carriedDeliverables(contract);
+  const samePlace = carried === null ? undefined : sameDeliverablePlace(category.deliverables!);
   const identity: ReviewCategoryIdentityProjection = {
     categoryId: category.categoryId,
     label: category.label,
@@ -181,13 +185,14 @@ function compileReviewCategory(input: ReviewCategoryContractInput, version: 1 | 
     outOfScope: 'leave-unreviewed',
     systemPrompt: contract.systemPrompt,
     promptContractDigest,
-    ...(category.deliverables === undefined ? {} : { livePromptContractDigest: () => reviewCategoryContractDigest(reviewCategoryContract(input, version, names, occurrencePrompt)) }),
+    ...(category.deliverables === undefined ? {} : { retriesUnfinished: true as const, livePromptContractDigest: () => reviewCategoryContractDigest(reviewCategoryContract(input, version, names, occurrencePrompt)) }),
     unitResultSchema: contract.responseSchema,
     revisionSchema: REVIEW_CATEGORY_RESULT_SET_REVISION_SCHEMA,
     successorRevisionSchema: REVIEW_CATEGORY_SUCCESSOR_REVISION_SCHEMA,
     schemaDigest: synthesis ? sha256Hex(canonicalJson({ unitSchemaDigest: reviewCategorySchemaDigest(promptContractDigest, version),
       crossChapterContractDigest: REVIEW_CROSS_CHAPTER_CONTRACT_DIGEST })) : reviewCategorySchemaDigest(promptContractDigest, version),
-    reducerDigest: synthesis ? sha256Hex(canonicalJson({ predecessor: REVIEW_CATEGORY_REDUCER_DIGEST, mergeRule: 'exact-block-grapheme-occurrence-and-replacement', synthesis: REVIEW_CROSS_CHAPTER_CONTRACT_DIGEST })) : REVIEW_CATEGORY_REDUCER_DIGEST,
+    reducerDigest: synthesis ? sha256Hex(canonicalJson({ predecessor: REVIEW_CATEGORY_REDUCER_DIGEST, mergeRule: 'exact-block-grapheme-occurrence-and-replacement', synthesis: REVIEW_CROSS_CHAPTER_CONTRACT_DIGEST }))
+      : samePlace !== undefined ? sha256Hex(canonicalJson({ predecessor: REVIEW_CATEGORY_REDUCER_DIGEST, mergeRule: 'overlapping-range-and-adjacent-deliverable-paragraph' })) : REVIEW_CATEGORY_REDUCER_DIGEST,
     reducerStages: synthesis ? [...REVIEW_CATEGORY_REDUCER_STAGES, 'cross-unit-reduction', 'cross-chapter-consistency'] : REVIEW_CATEGORY_REDUCER_STAGES,
     executionSteps: synthesis ? [...executionSteps.slice(0, -1), '按精确位置跨单元归并并保留来源', '一次跨章一致性综合', executionSteps.at(-1)!] : executionSteps,
     updateExecutionSteps: ['派生覆盖清单并计算审阅范围计划', '按血缘复用内容一致的已审单元', ...executionSteps.slice(1, 4),
@@ -236,7 +241,7 @@ function compileReviewCategory(input: ReviewCategoryContractInput, version: 1 | 
         (excluded) => excluded.reason,
       ),
     ],
-    buildUnitMessage: (unit, totalUnits, blocksById) => buildReviewCategoryUnitMessage(contract, unit, totalUnits, blocksById),
+    buildUnitMessage: (unit, totalUnits, blocksById) => buildReviewCategoryUnitMessage(contract, unit, totalUnits, blocksById, carried?.(unit, totalUnits, blocksById).places),
     // A message of another category is not this kind's: the header names the category it belongs to.
     parseUnitMessageHeader: (text) => {
       const header = parseReviewCategoryUnitMessageHeader(text);
@@ -245,14 +250,20 @@ function compileReviewCategory(input: ReviewCategoryContractInput, version: 1 | 
         : { ordinal: header.ordinal, total: header.total, unitDigest: header.unitDigest };
     },
     requestDigest: (unitOrdinal, unitDigest) => reviewCategoryRequestDigest(promptContractDigest, category.categoryId, unitOrdinal, unitDigest),
-    parseUnitResult: (text, unit) => parseReviewCategoryUnitResult(text, {
-      version,
-      unitOrdinal: unit.ordinal,
-      blockCount: reviewCategoryMessageBlockIds(unit).length,
-      output: category.output,
-      clauseIds: [...clauseIds, ...(deliverableRefs ?? [])],
-      ...(deliverableRefs === undefined ? {} : { deliverableRefs }),
-    }),
+    parseUnitResult: (text, unit, blocks, totalUnits) => {
+      // A finding may cite only what its own request carried.
+      const own = carried === null || blocks === undefined || totalUnits === undefined ? null : carried(unit, totalUnits, blocks);
+      const refs = own?.refs ?? deliverableRefs;
+      return parseReviewCategoryUnitResult(text, {
+        version,
+        unitOrdinal: unit.ordinal,
+        blockCount: reviewCategoryMessageBlockIds(unit).length,
+        output: category.output,
+        clauseIds: [...clauseIds, ...(refs ?? [])],
+        ...(refs === undefined ? {} : { deliverableRefs: refs }),
+        ...(own === null ? {} : { compared: own.compared }),
+      });
+    },
     reduce: (reductionInput) => {
       const local = reduceReviewCategory({
         categoryId: category.categoryId,
@@ -261,6 +272,7 @@ function compileReviewCategory(input: ReviewCategoryContractInput, version: 1 | 
         reusedUnitOrdinals: reductionInput.reusedUnitOrdinals,
         blocks: reductionInput.blocks,
         exactOccurrences: synthesis,
+        ...(samePlace === undefined ? {} : { samePlace }),
       });
       const reduction = synthesis ? applyReviewCrossChapter(local, reductionInput.crossUnit, category.categoryId) : local;
       return {
@@ -282,7 +294,8 @@ function compileReviewCategory(input: ReviewCategoryContractInput, version: 1 | 
     },
     unitRecord: (result) => {
       const unit = result as ReviewCategoryUnitResult;
-      return { ...(unit.salvaged === undefined ? {} : { salvaged: unit.salvaged }), findings: unit.findings, ...(unit.rejected === undefined ? {} : { rejected: unit.rejected, acceptedIndexes: unit.acceptedIndexes }) };
+      return { ...(unit.salvaged === undefined ? {} : { salvaged: unit.salvaged }), findings: unit.findings, ...(unit.rejected === undefined ? {} : { rejected: unit.rejected, acceptedIndexes: unit.acceptedIndexes }),
+        ...(unit.compared === undefined ? {} : { compared: unit.compared }) };
     },
     unitResultOfRecord: (record, unitOrdinal): ReviewCategoryUnitResult => ({
       ...(record.salvaged === undefined ? {} : { salvaged: record.salvaged as NonNullable<ReviewCategoryUnitResult['salvaged']> }),
@@ -290,6 +303,7 @@ function compileReviewCategory(input: ReviewCategoryContractInput, version: 1 | 
       unitOrdinal,
       ...(record.rejected === undefined ? {} : { rejected: record.rejected as NonNullable<ReviewCategoryUnitResult['rejected']>, acceptedIndexes: record.acceptedIndexes as number[] }),
       findings: record.findings as ReviewCategoryUnitResult['findings'],
+      ...(record.compared === undefined ? {} : { compared: record.compared as NonNullable<ReviewCategoryUnitResult['compared']> }),
     }),
     // The contract names a block by its position in the unit message, which a reused unit keeps.
     remapReusedResult: (result, predecessorUnit, newUnit) => carryPositionalResult(result as ReviewCategoryUnitResult, predecessorUnit, newUnit),

@@ -64,7 +64,7 @@ export interface ReviewCategoryBasis {
   readonly seriesKnowledge?: boolean;
   readonly seriesScopes?: ReadonlyArray<{ readonly title: string }>;
   readonly deliverables?: {
-    readonly participants: ReadonlyArray<{ readonly typeLabel: string; readonly title: string; readonly versionLabel: string; readonly documentId: string; readonly revisionId: string; readonly laterSaves: number; readonly omittedParagraphs: number; readonly paragraphs: ReadonlyArray<{ readonly truncated: boolean }> }>;
+    readonly participants: ReadonlyArray<{ readonly typeLabel: string; readonly title: string; readonly versionLabel: string; readonly documentId: string; readonly revisionId: string; readonly laterSaves: number; readonly omittedParagraphs: number; readonly paragraphs: ReadonlyArray<{ readonly truncated: boolean }>; readonly sections?: number }>;
     readonly leftOut: ReadonlyArray<{ readonly title: string; readonly reason: string }>;
   };
 }
@@ -79,7 +79,8 @@ export function technicalReviewBasis(entry: ReviewCategoryBasis): string {
   if (entry.deliverables !== undefined) {
     const named = entry.deliverables.participants.map((document) => `${document.typeLabel}《${document.title}》${document.versionLabel}（文档 ${document.documentId} · 修订 ${document.revisionId}）`
       + (document.laterSaves === 0 ? '' : `；定稿后另有 ${document.laterSaves} 次保存，未参与`)
-      + (document.omittedParagraphs === 0 && !document.paragraphs.some((paragraph) => paragraph.truncated) ? '' : '；仅比较标明的有界片段'));
+      + (document.omittedParagraphs === 0 && !document.paragraphs.some((paragraph) => paragraph.truncated) ? '' : '；仅比较标明的有界片段')
+      + (document.sections === undefined ? '' : `；全文共 ${document.sections} 节`));
     return `依据：所选稿件与${named.length === 0 ? '这本书的编辑交付物' : named.join('、')}`
       + entry.deliverables.leftOut.map((document) => `；未参与《${document.title}》：${document.reason}`).join('') + ` · ${procedure} · 交付物只读 · 不使用搜索引擎`;
   }

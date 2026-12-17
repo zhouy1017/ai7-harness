@@ -43,6 +43,7 @@ import { clarificationPlanBaseDigest } from '../provider/clarification-contract.
 import { TASK_MATERIAL_LIVE_UNAVAILABLE, taskMaterialSettled, taskMaterialSources, type TaskMaterialBoundary, type TaskMaterialReading, type MaterialGuardRefusal } from '../task-material-references.js';
 import { liveMaterialRule, liveKindAdmission } from '../analysis/live-kind-admission.js';
 import { reviewDeliverables, REVIEW_DELIVERABLE_CHANGED } from '../production-documents.js';
+import { deliverableCoverageLine, readDeliverableCoverage } from './deliverable-comparison.js';
 import { liveReviewRule, liveReviewUnavailableReason } from './live-review-admission.js';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import {
@@ -82,6 +83,7 @@ import {
   type ReviewCategoryResultSetRevisionProjection,
   type ReviewChapterOptionProjection,
   type ReviewCoverageRowProjection,
+  type ReviewDeliverableCoverageProjection,
   type ReviewFindingPageRequest,
   type ReviewExcludedFindingProjection,
   type ReviewFindingProjection,
@@ -156,6 +158,7 @@ import {
   reviewFindingStatus,
   newestSuggestionVersion,
   reviewRunCategoryState,
+  REVIEW_DELIVERABLES_OPEN_LABEL,
   reviewRunCategoryStateLabel,
   reviewRunCategoryStopLabel,
   reviewRunState,
@@ -924,6 +927,8 @@ interface CategoryView {
   readonly retained?: CategoryEvent | null;
   /** A composite member marked 空闲时处理 whose Run waits on the idle lane (Issue #1200). */
   readonly idleQueued?: true;
+  /** What 跨交付物一致性 compared, and what it did not (Issue #1938). */
+  readonly deliverables?: ReviewDeliverableCoverageProjection;
 }
 
 interface RunView {
@@ -3051,7 +3056,8 @@ export class ReviewRunStore {
     const baselineMissing = baseline?.missingUnitOrdinals ?? [];
     const completeCategories = new Set(modelCategories.filter(entry => {
       const event = this.#events(snapshot.reviewRunId, entry.categoryId).findLast(event => event.state === 'materialized');
-      return event?.runRecordId != null && this.#categoryLedger(entry, snapshot).currentRunState(event.runRecordId) === 'completed';
+      return event?.runRecordId != null && this.#categoryLedger(entry, snapshot).currentRunState(event.runRecordId) === 'completed' &&
+        (entry.entry.deliverables === undefined || readDeliverableCoverage(this.#db, entry.entry.deliverables, event.runRecordId, true).complete);
     }).map(entry => entry.categoryId));
     const missingCategories = coverage.filter(entry => entry.unitsRead < entry.unitsTotal || !completeCategories.has(entry.categoryId)).map(entry =>
       `${entry.label}（已读 ${entry.unitsRead}/${entry.unitsTotal} 个阅读范围；${entry.missingUnitOrdinals.length ? `未读第 ${reviewSynthesisOrdinalRanges(entry.missingUnitOrdinals)} 范围` : '部分检查未完成'}）`);
@@ -4437,8 +4443,10 @@ export class ReviewRunStore {
     if (entry.deliverables === undefined) return null;
     const current = reviewDeliverables(this.#db, bookId);
     if (current.unavailableReason !== null) return `${REVIEW_DELIVERABLE_CHANGED} ${current.unavailableReason}`;
+    // An earlier plan froze the beginning of each text alone. The same versions stand, so it keeps that scope and is not moved by it.
+    const whole = entry.deliverables.participants.every((participant) => participant.sections !== undefined);
     const pins = (reading: typeof current): string => canonicalJson(reading.participants.map(({ documentId, revisionId, revisionDigest, sourceDigest, paragraphs }) =>
-      ({ documentId, revisionId, revisionDigest, sourceDigest, paragraphs })));
+      ({ documentId, revisionId, revisionDigest, sourceDigest, ...(whole ? { paragraphs } : {}) })));
     return pins(current) === pins(entry.deliverables) ? null : REVIEW_DELIVERABLE_CHANGED;
   }
 
@@ -5039,6 +5047,7 @@ export class ReviewRunStore {
       selectionBase,
       stale: revision !== null && revision.freshness.state === 'stale',
       unreadChanges: unread.units > 0,
+      unfinished: entry.deliverables !== undefined && revision !== null && revision.gaps.some((gap) => gap.code !== 'out-of-scope'),
       syncUnavailableReason: actions?.['review-sync']?.unavailableReason ?? null,
       baselineRevision: baseline.revision !== null,
     };
@@ -5256,12 +5265,18 @@ export class ReviewRunStore {
           ...(claims.notStarted === 0 ? [] : [`${claims.notStarted} 条尚未开始联网核查`]),
           ...(claims.unfinished === 0 ? [] : [`${claims.unfinished} 条联网核查尚未完成`]), '已取得的证据与发现仍可查看。'].filter(Boolean).join('；');
       }
+      const ended = !pending && last !== null;
+      const deliverables = category.entry.deliverables === undefined ? undefined
+        : readDeliverableCoverage(this.#db, category.entry.deliverables, events.findLast((event) => event.runRecordId !== null)?.runRecordId ?? null, ended);
+      const open = deliverables !== undefined && state === 'settled' && !deliverables.complete;
+      if (open) completionDetail = `${last?.detail ?? ''}${deliverableCoverageLine(deliverables)}`;
       return {
         category,
         events,
         state,
+        ...(deliverables === undefined ? {} : { deliverables }),
         // A category the exclusion stopped, or the editor then cancelled, reads the stop's own words (SER-024).
-        stateLabel: reviewRunCategoryStopLabel(last?.record.code) ?? idle ?? reviewRunCategoryStateLabel(state, waitingForPlace),
+        stateLabel: reviewRunCategoryStopLabel(last?.record.code) ?? idle ?? (open ? REVIEW_DELIVERABLES_OPEN_LABEL : reviewRunCategoryStateLabel(state, waitingForPlace)),
         ...(idle === RUN_WAITING_IDLE_LABEL ? { idleQueued: true as const } : {}),
         detail: completionDetail ?? (waitingForPlace ? REVIEW_CATEGORY_PLACE_WAIT_DETAIL : derived ?? (last === null || last.state === 'dispatched' ? null : last.detail)),
         pending,
@@ -5273,6 +5288,7 @@ export class ReviewRunStore {
       authorized: authorization !== null,
       driving,
       categories: categories.filter((view) => view.category.entry.synthesisKey === undefined || view.pending && this.#synthesisEligible(snapshot)).map((view) => ({ pending: view.pending, materialized: view.materialized !== null,
+        incomplete: view.deliverables?.ended === true && !view.deliverables.complete,
         retained: typeof view.retained?.record.findingCount === 'number' && view.retained.record.findingCount > 0 })),
       stop,
       waiting,
@@ -5371,6 +5387,7 @@ export class ReviewRunStore {
             state: category.state,
             stateLabel: category.stateLabel,
             pending: category.pending,
+            ...(category.deliverables?.ended === true && !category.deliverables.complete ? { incomplete: true as const } : {}),
             detail: category.detail,
             progress: dispatched === null ? null : progress(dispatched),
           };
@@ -5390,15 +5407,18 @@ export class ReviewRunStore {
                                 WHERE json_extract(member.value, '$.entry.synthesisKey') IS NOT NULL)))`;
     const categories = `json_array_length(r.canonical_json, '$.categories')`;
     const lastEvent = `(SELECT max(e.recorded_at) FROM review_run_category_events e WHERE e.review_run_id = r.review_run_id)`;
-    // Each Book's latest Run, approved and not yet on the manuscript in every category.
+    // Each Book's latest Run, approved and not yet on the manuscript in every category. One that compared deliverables may be
+    // there and still not have compared them all: only its own reading tells, so it is read and dropped when it is done.
     const latest = (this.#db.prepare(
-      `SELECT r.*, b.title book_title FROM review_runs r JOIN books b ON b.book_id = r.book_id
+      `SELECT r.*, b.title book_title, ${materialized} reached, ${categories} members FROM review_runs r JOIN books b ON b.book_id = r.book_id
        WHERE r.ordinal = (SELECT max(r2.ordinal) FROM review_runs r2 WHERE r2.book_id = r.book_id)
          AND (? = 1 OR EXISTS (SELECT 1 FROM review_run_authorizations a WHERE a.review_run_id = r.review_run_id))
-         AND ${materialized} < ${categories}
+         AND (${materialized} < ${categories} OR EXISTS (SELECT 1 FROM json_each(r.canonical_json, '$.categories') member
+           WHERE json_type(member.value, '$.entry.deliverables') = 'object'))
          AND (? IS NULL OR r.book_id = ?)
        ORDER BY r.created_at, r.review_run_id LIMIT ?`,
-    ).all(scope?.prepared === true ? 1 : 0, scope?.bookId ?? null, scope?.bookId ?? null, limit) as SqlRow[]).map(read);
+    ).all(scope?.prepared === true ? 1 : 0, scope?.bookId ?? null, scope?.bookId ?? null, limit) as SqlRow[])
+      .map((row) => ({ row, reading: read(row) })).filter(({ row, reading }) => reading.state !== 'settled' || integer(row.reached) < integer(row.members)).map(({ reading }) => reading);
     // Every Run on the manuscript in every category whose last category finished within the window.
     const completed = (this.#db.prepare(
       `SELECT r.*, b.title book_title FROM review_runs r JOIN books b ON b.book_id = r.book_id
@@ -5680,6 +5700,7 @@ export class ReviewRunStore {
         plan: category.task?.plan ?? null,
         ...(category.task === null ? {} : nativeWebRunOfTask(this.#db, category.task.taskIntentId)),
         progress: live,
+        ...(categoryView.deliverables === undefined ? {} : { deliverableCoverage: categoryView.deliverables }),
         findingsCount: findingsOf(category.categoryId),
         excludedCount: typeof excluded === 'number' ? excluded : 0,
       };

@@ -24,7 +24,8 @@ import type { PackageDeliveryReading, PackageDocumentReading } from './book-deli
 import { ProductionDocumentOriginError, productionDocumentOriginMarks } from './production-document-origins.js';
 import { WRITING_DRAFT_PARSER_IDENTITY } from './writing-tasks.js';
 import type { ProductionDocumentWorkflow } from './production-document-workflow.js';
-import { graphemeCount, sliceGraphemes } from './analysis/factual-review-contract.js';
+import { sliceGraphemes } from './analysis/factual-review-contract.js';
+import { deliverableSections, MAX_REVIEW_DELIVERABLES, OVER_LIMIT, type ReviewDeliverableSection } from './review/deliverable-comparison.js';
 import {
   listProductionDocumentTypes,
   productionDocumentTypeConfiguration,
@@ -86,7 +87,7 @@ export function productionDocumentVersionLabel(ordinal: number): string {
   return `版本 ${ordinal}`;
 }
 
-/** A bounded, read-only view of the exact finalized version compared by a Review Run (#813). */
+/** A read-only view of the exact finalized version compared by a Review Run (#813), whole since #1938. */
 export interface ReviewDeliverableParticipant {
   readonly documentId: string;
   readonly typeId: string;
@@ -97,13 +98,19 @@ export interface ReviewDeliverableParticipant {
   readonly revisionDigest: string;
   readonly sourceDigest: string;
   readonly laterSaves: number;
+  /** Above zero, as a `truncated` paragraph, only in a record from before #1938, which read the beginning of a document alone. */
   readonly omittedParagraphs: number;
-  readonly paragraphs: ReadonlyArray<{ readonly ref: string; readonly position: number; readonly text: string; readonly truncated: boolean }>;
+  readonly paragraphs: ReadonlyArray<{ readonly ref: string; readonly position: number; readonly text: string; readonly truncated: boolean; readonly graphemes?: number }>;
+  /** The whole text in sections that cover it exactly once; absent in a record from before #1938. */
+  readonly sections?: readonly ReviewDeliverableSection[];
+  /** Positions of the paragraphs whose own record does not read back. */
+  readonly unreadable?: readonly number[];
 }
 
 export interface ReviewDeliverableReading {
   readonly participants: readonly ReviewDeliverableParticipant[];
-  readonly leftOut: ReadonlyArray<{ readonly documentId: string; readonly title: string; readonly reason: string }>;
+  /** `owed`: it should have been compared and could not be, unlike a draft or a type this Book does without. */
+  readonly leftOut: ReadonlyArray<{ readonly documentId: string; readonly title: string; readonly reason: string; readonly owed?: true }>;
   readonly unavailableReason: string | null;
 }
 
@@ -119,13 +126,12 @@ export const REVIEW_DELIVERABLE_CHANGED = '跨交付物一致性所依据的交�
  */
 export function reviewDeliverables(db: DatabaseSync, bookId: string): ReviewDeliverableReading {
   const participants: ReviewDeliverableParticipant[] = [];
-  const leftOut: Array<{ documentId: string; title: string; reason: string }> = [];
+  const leftOut: Array<ReviewDeliverableReading['leftOut'][number]> = [];
   const houseTypes = listProductionDocumentTypes(db).types.map((type) => type.typeId);
   const rows = db.prepare(`SELECT pd.*, coalesce(meta.type_id, pd.type_id) type_id FROM production_documents pd
     LEFT JOIN production_document_metadata meta ON meta.document_id = pd.document_id
     WHERE pd.book_id = ? AND coalesce(meta.deleted, 0) = 0 AND coalesce(meta.type_id, pd.type_id) IN (${houseTypes.map(() => '?').join(', ')})
-    ORDER BY coalesce(meta.type_id, pd.type_id), pd.created_at, pd.rowid LIMIT 17`).all(bookId, ...houseTypes) as SqlRow[];
-  if (rows.length > 16) return { participants, leftOut, unavailableReason: '交付物数量超出本次比对边界。' };
+    ORDER BY coalesce(meta.type_id, pd.type_id), pd.created_at, pd.rowid`).all(bookId, ...houseTypes) as SqlRow[];
   let corrupt: string | null = null;
   for (const row of rows) {
     const documentId = text(row.document_id);
@@ -179,40 +185,36 @@ export function reviewDeliverables(db: DatabaseSync, bookId: string): ReviewDeli
       requireDocument(revision !== undefined && revision.revision_digest === chosen.revision_digest, 'PRODUCTION_DOCUMENT_RECORD_INVALID', '生产文档版本与其修订版不一致。');
       const blocks = db.prepare(`SELECT v.* FROM manuscript_block_versions v JOIN manuscript_blocks b ON b.block_id = v.block_id
         AND b.manuscript_id = ? WHERE v.revision_id = ? ORDER BY v.position`).iterate(documentId, revisionId) as IterableIterator<SqlRow>;
-      // Bound each document to 10,000 graphemes and 64 paragraphs. Every retained paragraph states whether it was cut.
-      let remaining = 10_000;
-      let readableParagraphs = 0;
+      let positions = 0;
+      const unreadable: number[] = [];
       const paragraphs: ReviewDeliverableParticipant['paragraphs'][number][] = [];
       for (const block of blocks) {
-        const words = text(block.text);
-        requireDocument(sha256Hex(canonicalJson({ kind: text(block.kind), level: block.level, text: words })) === text(block.digest),
-          'PRODUCTION_DOCUMENT_RECORD_INVALID', '生产文档段落与其摘要不一致。');
-        if (words.trim().length === 0) continue;
-        readableParagraphs += 1;
-        if (remaining === 0 || paragraphs.length === 64) continue;
-        const kept = sliceGraphemes(words, 0, Math.min(remaining, 2_000));
-        if (kept.trim().length === 0) continue;
-        const position = integer(block.position);
-        paragraphs.push({ ref: `${refPrefix}/${position}`, position, text: kept, truncated: kept !== words });
-        remaining -= graphemeCount(kept);
+        const position = integer(block.position), words = text(block.text);
+        positions = position;
+        if (sha256Hex(canonicalJson({ kind: text(block.kind), level: block.level, text: words })) !== text(block.digest)) unreadable.push(position);
+        else if (words.trim().length > 0) paragraphs.push({ ref: `${refPrefix}/${position}`, position, text: words, truncated: false, graphemes: integer(block.grapheme_length) });
       }
       // A finalized version the editor emptied is a state of the document, not a damaged record: it sits out, named.
       if (paragraphs.length === 0) {
-        leftOut.push({ documentId, title, reason: '定稿版本没有可比对的文字' });
+        leftOut.push(unreadable.length === 0 ? { documentId, title, reason: '定稿版本没有可比对的文字' } : { documentId, title, reason: '生产文档段落与其摘要不一致。', owed: true });
+        continue;
+      }
+      if (participants.length === MAX_REVIEW_DELIVERABLES) {
+        leftOut.push({ documentId, title, reason: OVER_LIMIT, owed: true });
         continue;
       }
       const later = db.prepare("SELECT count(*) total FROM production_document_versions WHERE document_id = ? AND origin = 'saved' AND version > ?").get(documentId, integer(chosen.version)) as SqlRow;
       participants.push({ documentId, typeId, typeLabel, title, versionLabel: productionDocumentVersionLabel(integer(chosen.version)),
         revisionId, revisionDigest: text(chosen.revision_digest), sourceDigest: text(revision.source_digest), paragraphs,
-        laterSaves: integer(later.total),
-        omittedParagraphs: readableParagraphs - paragraphs.length });
+        laterSaves: integer(later.total), omittedParagraphs: 0,
+        sections: deliverableSections(paragraphs, positions), ...(unreadable.length === 0 ? {} : { unreadable }) });
     } catch (error) {
       if (!(error instanceof ProductionDocumentError)) throw error;
       corrupt ??= error.message;
-      leftOut.push({ documentId, title, reason: error.message });
+      leftOut.push({ documentId, title, reason: error.message, owed: true });
     }
   }
-  return { participants, leftOut, unavailableReason: corrupt ?? (participants.length > 0 ? null : rows.length === 0 ? REVIEW_DELIVERABLES_ABSENT
+  return { participants, leftOut, unavailableReason: participants.length > 0 ? null : corrupt ?? (rows.length === 0 ? REVIEW_DELIVERABLES_ABSENT
     : leftOut.every((entry) => entry.reason === REVIEW_DELIVERABLES_DRAFT) ? REVIEW_DELIVERABLES_DRAFT
       : leftOut.map((entry) => `「${entry.title}」：${entry.reason}`).join('；')) };
 }

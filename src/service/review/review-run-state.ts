@@ -96,6 +96,9 @@ export const REVIEW_RUN_CATEGORY_STATE_LABELS = {
   refused: '未能开始',
 } as const satisfies Record<ReviewRunCategoryState, string>;
 
+/** A settled 跨交付物一致性 that did not compare everything (Issue #1938): its findings stand, and it is not done. */
+export const REVIEW_DELIVERABLES_OPEN_LABEL = '没有比完 · 发现可处理' as const;
+
 /**
  * A category whose turn came while every place of the governor is taken (Issue #632; V2-UX-CONC-007): it waits for a place
  * behind the starts already waiting for one, and reads so rather than 等待审阅. Nothing of it is sent meanwhile.
@@ -206,7 +209,8 @@ export type ReviewRunStop = 'scope-changed' | 'cancelled' | 'plan-moved';
 export function reviewRunState(input: {
   readonly authorized: boolean;
   readonly driving: boolean;
-  readonly categories: ReadonlyArray<{ readonly pending: boolean; readonly materialized: boolean; readonly retained?: boolean }>;
+  /** `incomplete`: written, with part of what it compares never compared, so the Run is never 已完成 (Issue #1938). */
+  readonly categories: ReadonlyArray<{ readonly pending: boolean; readonly materialized: boolean; readonly retained?: boolean; readonly incomplete?: boolean }>;
   /**
    * What stopped the Run for good, from its categories' events (Issue #64, S29b): a Series Retrieval Exclusion, which leaves
    * only 修改计划并重新授权 and 取消任务 — never 继续审阅 (SER-024) — or the editor's 取消任务 after it. Absent, nothing did.
@@ -229,7 +233,7 @@ export function reviewRunState(input: {
     return input.driving ? { state: 'running', canContinue: false } : { state: 'partial', canContinue: true };
   }
   const materialized = input.categories.filter((category) => category.materialized).length;
-  if (materialized === input.categories.length) return { state: 'settled', canContinue: false };
+  if (materialized === input.categories.length && !input.categories.some((category) => category.incomplete === true)) return { state: 'settled', canContinue: false };
   // Retained terminal findings are useful output, never complete coverage or authority to continue.
   return { state: materialized === 0 && !input.categories.some((category) => category.retained === true) ? 'failed' : 'partial', canContinue: false };
 }
