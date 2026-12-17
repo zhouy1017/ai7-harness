@@ -11,7 +11,8 @@ import { writeDatabasePackage } from '../../src/service/database-exports.js';
 import { ScheduledBackups, backupFailureReason, backupFileName, backupLocationFor, SCHEDULED_BACKUP_SCHEMA_SQL } from '../../src/service/scheduled-backups.js';
 import { EditorialStore, StoreError } from '../../src/service/store.js';
 import { LATEST_SCHEMA_VERSION, SCHEDULED_BACKUP_SCHEMA_VERSION } from '../../src/service/task-authorization.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { SCHEDULED_BACKUP_TRIGGER_SQL } from '../../src/service/scheduled-backups.js';
 
 const payloadWalk = vi.hoisted(() => ({ root: null as string | null, pause: null as (() => Promise<void>) | null }));
@@ -87,7 +88,7 @@ function beside(sql: string): void {
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-scheduled-backup-');
+  roots = await createSeededServiceTestRoots('ai7-service-scheduled-backup-');
 });
 
 afterEach(async () => {

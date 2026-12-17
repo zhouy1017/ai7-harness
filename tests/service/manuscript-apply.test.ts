@@ -10,7 +10,8 @@ import {
   composeManuscriptDocx,
   type ComposedManuscriptRequest,
 } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for AI7 Apply on Change Suggestions (Issue #408). The manuscript is
 // composed from the one admitted SampleBook; every string written into it is authored here, and
@@ -24,7 +25,7 @@ const EFFECT_RELATIONS = ['manuscript_effect_receipts', 'manuscript_effect_dispa
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots();
+  roots = await createSeededServiceTestRoots();
 });
 
 afterEach(async () => {

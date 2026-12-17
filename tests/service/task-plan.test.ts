@@ -24,7 +24,8 @@ import {
   type TaskPlanKind,
   type TaskPlanProjection,
 } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { TYPOS_AND_USAGE } from '../support/review-categories.js';
 import { canonicalJson, sha256Hex } from '../../src/service/analysis/canonical.js';
 import { reviewCategoryKindDefinition } from '../../src/service/review/review-category-kind.js';
@@ -60,7 +61,7 @@ let roots: ServiceTestRoots;
 let launchPolicy: LaunchPolicyProjection;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-task-plan-');
+  roots = await createSeededServiceTestRoots('ai7-service-task-plan-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   expect(launchPolicy.integrityState).toBe('verified');
   expect(launchPolicy.operationalScope).toBe('development-ci');

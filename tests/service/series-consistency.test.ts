@@ -19,7 +19,8 @@ import {
   SERIES_CONSISTENCY_UNREADABLE_REASON,
 } from '../../src/service/review/series-consistency.js';
 import type { LaunchPolicyProjection, ReviewRunProjection, ReviewWorkspaceCategoryProjection } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection, requireExactSample1 } from '../support/sample1-baseline.js';
 import {
   J13_EDITOR_WORDS,
@@ -67,7 +68,7 @@ let roots: ServiceTestRoots;
 let launchPolicy: LaunchPolicyProjection;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-series-consistency-');
+  roots = await createSeededServiceTestRoots('ai7-service-series-consistency-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
 });
 

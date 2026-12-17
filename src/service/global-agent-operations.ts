@@ -43,6 +43,7 @@ import { resolveProcedureDefinition } from './procedures/definition-store.js';
 import { LocalFixturePolicyCatalog, type LocalFixtureRuntimeContext } from './provider/model-fixture.js';
 import { DatabaseSync } from 'node:sqlite';
 import { asString, canonicalJson, requireStore, type SqlRow } from './store-records.js';
+import { RulePeople } from './rules/person-rules.js';
 import { BaselineAnalysisStore } from './analysis/baseline-analysis-store.js';
 import { BUILTIN_REVIEW_CATEGORY_CONFIGURATION, reviewCategoryEntry } from './review/category-configuration.js';
 import {
@@ -89,6 +90,7 @@ export function inspectGlobalAgent(host: GlobalAgentOperationsHost, live: (attem
     const items = [...governedPreferences(preferenceItems(base), facts.legacyDirectives).values()].filter((entry) => !entry.retired)
       .map((entry) => ({ ...entry.item, text: redact(entry.item.text), revisionId: entry.item.revisionId + '@' + (basis.directives.at(-1)?.directiveId ?? 'base'),
         row: preferenceRow(entry, basis.preference?.recordedAt) }));
+    const people = new RulePeople(host.authority);
     const mutableMemories = facts.revisions.map(entry => ({ ...editorialMemoryGovernanceItem(entry, entry.current.editorialDimension), text: redact(entry.current.title) }));
     const sources: GlobalAgentSourceCandidate[] = [
       ...facts.revisions.flatMap(entry => entry.sourceRevision === null ? [] : [{ itemId: entry.current.itemId,
@@ -105,8 +107,10 @@ export function inspectGlobalAgent(host: GlobalAgentOperationsHost, live: (attem
         : '此处暂不能调用模型。记忆与学习监督操作仅在本机记录，不读取稿件。',
       categories: BUILTIN_REVIEW_CATEGORY_CONFIGURATION.categories.map(({ categoryId, label }) => ({ categoryId, label })),
       books: host.authority.prepare('SELECT book_id, title FROM books ORDER BY title, book_id').all().map((row) => ({ bookId: String(row.book_id), title: String(row.title) })),
-      items: [...items, ...mutableMemories], sourceCandidates: [
-        ...items.filter(item => item.state === 'active').map((item) => ({ itemId: item.itemId, revisionId: item.revisionId, kind: item.kind,
+      people: people.choices(),
+      // A person's rule belongs to that person's Books, and this dialogue has none: it is never offered as a House rule to carry along.
+      items: [...items.map((item) => item.person === undefined ? item : { ...item, reach: people.reach(item.person) }), ...mutableMemories], sourceCandidates: [
+        ...items.filter(item => item.state === 'active' && item.person === undefined).map((item) => ({ itemId: item.itemId, revisionId: item.revisionId, kind: item.kind,
           title: `本社审阅偏好 · ${reviewCategoryDisplayLabel(item.categoryId, reviewCategoryEntry(item.categoryId)?.label)}`, text: item.text })),
         ...sources,
       ], directives: basis.directives, history: internalGlobalAgentHistory(host, live) };

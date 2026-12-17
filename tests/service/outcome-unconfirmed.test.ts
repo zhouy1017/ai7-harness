@@ -25,7 +25,8 @@ import {
 } from '../../src/shared/protocol.js';
 import { TYPOS_AND_USAGE } from '../support/review-categories.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection, requireExactSample1 } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { reviewCategoryKindDefinition } from '../../src/service/review/review-category-kind.js';
 import { OUTCOME_UNKNOWN_CARRIED } from '../../src/service/analysis/outcome-unknown.js';
 import { OutcomeResolutionLedger } from '../../src/service/analysis/outcome-resolutions.js';
@@ -54,7 +55,7 @@ let roots: ServiceTestRoots;
 let launchPolicy: LaunchPolicyProjection;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-outcome-unconfirmed-');
+  roots = await createSeededServiceTestRoots('ai7-service-outcome-unconfirmed-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   expect(launchPolicy.integrityState).toBe('verified');
   writeFileSync(join(roots.dataRoot, '..', 'j10-unit-hold.txt'), 'release');
@@ -644,7 +645,7 @@ describe('结果待确认 a completed Run left (Issue #757)', () => {
     let accountingDigest = '';
     const runOver = async (drop: 'cross-unit-reduction' | 'assurance-sampling' | 'run-report-reflection' | null, title: string, body: (store: EditorialStore, projection: BaselineAnalysisProjection) => Promise<void> | void) => {
       const outer = roots;
-      roots = await createServiceTestRoots('ai7-service-outcome-unconfirmed-step-');
+      roots = await createSeededServiceTestRoots('ai7-service-outcome-unconfirmed-step-');
       writeFileSync(join(roots.dataRoot, '..', 'j10-unit-hold.txt'), 'release');
       const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot, { baselineAnalysisRoute: null,
         induceUnprovableReconciliation: false, persistLegacyReviewedDraft: false, induceReimportProofTamper: false,

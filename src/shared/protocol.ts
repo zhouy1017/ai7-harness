@@ -185,6 +185,7 @@ import { BACKGROUND_LEARNING_CHANNELS, type BackgroundLearningRendererApi,
   type PreferenceAdoptionCursor,
 } from './protocol/learning.js';
 import type { FindingDialogueOperations, FindingDialogueRendererApi } from './protocol/finding-dialogue.js';
+import type { ModelComparisonOperations, ModelComparisonRendererApi } from './protocol/model-comparison.js';
 import type { AnalysisFeedbackDimension, AnalysisFeedbackJudgment } from './analysis-feedback.js';
 import type { ConflictUnit, ConflictUnitResolution } from './conflict-units.js';
 import type { ConfiguredCredentialSlot, ConfiguredRouteId } from './provider-configuration.generated.js';
@@ -368,6 +369,7 @@ export * from './protocol/deliverables.js';
 export * from './protocol/procedures.js';
 export * from './protocol/learning.js';
 export * from './protocol/finding-dialogue.js';
+export * from './protocol/model-comparison.js';
 
 export * from './protocol/analysis.js';
 export * from './protocol/task-kinds.js';
@@ -406,9 +408,19 @@ export * from './protocol/scoped-edit.js';
  * Schema 116 (PR #1503's in-place 115 -> 116 migration) and Data Version 1
  * remain separate compatibility identities; closure adds no migration.
  *
+ * Protocol 213 (#1935, Wave 3): six layers of rules — a rule's scope may be a confirmed person (protocol/global-agent.ts), `people` and `reach`
+ * on the assistant's projection, `rules` on a person's profile, listAgreedPlaces, and the optional `ruleNote` on findings and 轻改 rows as
+ * protocol/rule-note.ts names it. Where a settled place holds a change, `basis` on that place, the optional `withheldReplacement` on a finding and
+ * the optional `heldMarkIds` on 让 AI 修改 say when it was settled, what AI7 proposed and which suggestions wait. No relation is added; schema and Data Version 2 are unchanged.
+ *
+ * Protocol 212 (#1937, Wave 3): 换模型试读 — previewModelComparison, startModelComparison, stopModelComparison and inspectModelComparison, as
+ * protocol/model-comparison.ts names them. Schema 125 adds their two relations; Data Version 2 is unchanged.
+ *
  * Protocol 211 (#1934, Wave 3): the confirmed person behind a signature — inspectBookPersons, inspectPersonProfile, findPersonSignatures and
  * changeBookPerson, as protocol/person-identity.ts names them, and `sharedWith` on the brief's offered people. Schema 124 adds their
- * relations; Data Version 2 is unchanged.
+ * relations; Data Version 2 is unchanged. The same version also carries, with no relation of their own (#1954): the optional
+ * `deliverableCoverage` on a review category (#1938), the optional `lastReview` on what a learned rule rests on and the reasons 'no-reason' and
+ * 'author-return' (#1936).
  *
  * Protocol 210 (#1912, Wave 2): 返稿续审 — the confirmed return, the comparisons with it, Word replies, author agreements and the checks it still needs, as
  * protocol/returned-review.ts names them. Schema 123 adds their relations; Data Version 2 is unchanged.
@@ -434,7 +446,7 @@ export * from './protocol/scoped-edit.js';
  * Protocol 202 (#1459 R1 closure, 0.7.0): PR #1462 (#1435) adds `guessed-anchor` to
  * ProposalDraftBatchProjection.excluded.reason. No other R1 change alters IPC.
  */
-export const SERVICE_PROTOCOL_VERSION = 211 as const;
+export const SERVICE_PROTOCOL_VERSION = 213 as const;
 
 export { BOOK_FINDINGS_PAGE_SIZE } from './protocol/review.js';
 export type { BookFindingProjection, BookFindingsProjection, BookFindingsReadProjection, InspectBookFindingsInput, InspectBookFindingsServiceInput, BookFindingsFilters, BookFindingPlace, BookFindingDecision } from './protocol/review.js';
@@ -747,6 +759,7 @@ export const IPC_CHANNELS = {
   confirmReturnedReply: 'ai7:confirm-returned-reply',
   readAgreement: 'ai7:read-agreement',
   listLockedAgreements: 'ai7:list-locked-agreements',
+  listAgreedPlaces: 'ai7:list-agreed-places',
   recordAgreement: 'ai7:record-agreement',
   acknowledgeAgreement: 'ai7:acknowledge-agreement',
   openReturnedOutline: 'ai7:open-returned-outline',
@@ -3803,19 +3816,22 @@ export interface InspectUsageInput {
 
 /** One Run of a row: the exact record the editor can open. */
 export interface UsageRunLinkProjection {
+  /** The Run Record, or the comparison of a 换模型试读, which belongs to no Run and no Task. */
   runRecordId: string;
-  taskIntentId: string;
+  taskIntentId: string | null;
   bookId: string;
   bookTitle: string;
   /** The ledger Task kind, exactly as recorded. */
   taskKind: string;
-  /** The Review Run this Run is one category of; `null` for every other kind. */
+  /** The Review Run this Run is one category of, or whose finding a trial read again; `null` for every other kind. */
   reviewRunId: string | null;
   /** The route the Run's Execution Binding names; `null` when it was never bound. */
   route: string | null;
   recordedAt: string;
   inputTokens: number;
   outputTokens: number;
+  /** A trial that was sent and whose whole use never came back: the figures are only what was confirmed. */
+  usageUnconfirmed: boolean;
   /** The persisted report for this exact Run, independent of the Book's current plan. */
   report: RunReportProjection | null;
 }
@@ -3850,6 +3866,8 @@ export interface UsageProjection {
   totals: { runCount: number; inputTokens: number; outputTokens: number; byRoute: ReadonlyArray<UsageRouteTokensProjection> };
   /** Runs in range that settled without a usage record: named, never counted as zero. */
   unrecordedRuns: number;
+  /** 换模型试读 in range that were sent without their whole use coming back (#1937): counted as sent, and named. */
+  unconfirmedTrials: number;
   /** `尚无用量` when no row exists. */
   emptyLabel: typeof USAGE_EMPTY_LABEL | null;
   /** Present only when one exact report was requested; no current-plan lookup. */
@@ -3859,7 +3877,7 @@ export interface UsageProjection {
 /** The result of 导出为 CSV…: a file of numbers and ids, written where the editor chose. */
 export type UsageCsvExportResult = { outcome: 'cancelled' } | { outcome: 'written'; rows: number };
 
-export interface ServiceOperationMap extends StandardTableOperations, GlobalAgentOperations, HouseWordListOperations, ReviewPreferenceLifecycleOperations, ImportReviewServiceOperations, BackgroundLearningOperations, FindingDialogueOperations, NativeWebSwitchOperations, SearchSuggestionsOperations, SkillLibraryServiceOperations, BookBriefOperationMap, WholeReviewOperationMap, ReturnedReviewOperationMap, PersonIdentityOperationMap {
+export interface ServiceOperationMap extends StandardTableOperations, GlobalAgentOperations, HouseWordListOperations, ReviewPreferenceLifecycleOperations, ImportReviewServiceOperations, BackgroundLearningOperations, FindingDialogueOperations, ModelComparisonOperations, NativeWebSwitchOperations, SearchSuggestionsOperations, SkillLibraryServiceOperations, BookBriefOperationMap, WholeReviewOperationMap, ReturnedReviewOperationMap, PersonIdentityOperationMap {
   getSearchBackendSettings: { input: Record<string, never>; output: SearchBackendSettingsProjection };
   selectSearchBackend: { input: SearchBackendSelectionInput; output: SearchBackendSettingsProjection };
   probeSearchBackend: { input: { backendId: string; candidateId?: SearchCandidateId }; output: SearchBackendProbeProjection };
@@ -4934,7 +4952,7 @@ export type PickerReselectResult =
   | { status: 'cancelled' }
   | { status: 'reselected'; continuation: ContinueImportProjection };
 
-export interface RendererApi extends StandardTableRendererApi, GlobalAgentRendererApi, HouseWordListApi, ReviewPreferenceLifecycleRendererApi, BackgroundLearningRendererApi, FindingDialogueRendererApi, NativeWebSwitchApi, SearchSuggestionsApi, SkillLibraryRendererApi, WholeReviewRendererApi, ReturnedReviewRendererApi, PersonIdentityRendererApi {
+export interface RendererApi extends StandardTableRendererApi, GlobalAgentRendererApi, HouseWordListApi, ReviewPreferenceLifecycleRendererApi, BackgroundLearningRendererApi, FindingDialogueRendererApi, ModelComparisonRendererApi, NativeWebSwitchApi, SearchSuggestionsApi, SkillLibraryRendererApi, WholeReviewRendererApi, ReturnedReviewRendererApi, PersonIdentityRendererApi {
   selectSearchBackend(input: SearchBackendSelectionInput): Promise<ModelServiceSettingsProjection>;
   probeSearchBackend(input: { backendId: string; candidateId?: SearchCandidateId }): Promise<SearchBackendProbeProjection>;
   saveSearchBackendCredential(input: { backendId: string; secret: string } | { backendId: string; reuseModelCredential: true }): Promise<ModelServiceSettingsProjection>;

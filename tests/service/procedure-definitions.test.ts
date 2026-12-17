@@ -7,7 +7,8 @@ import type { LocalCheckOptions } from '../../src/shared/protocol/procedures.js'
 import { EditorialStore } from '../../src/service/store.js';
 import { resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
 import { BASELINE_ANALYSIS_TASK_GOAL, BASELINE_ANALYSIS_MODE_GOALS, type BaselineAnalysisUpdateRequest, type ProcedureDefinitionPin } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 
 let roots: ServiceTestRoots;
@@ -23,7 +24,7 @@ async function prepare(store: EditorialStore, bookId: string, update: BaselineAn
 
 describe('Procedure Definition persistence and exact plan pins', () => {
   it('captures only the frozen procedure of a completed Run without copying manuscript or output', async () => {
-    roots = await createServiceTestRoots('ai7-procedure-capture-');
+    roots = await createSeededServiceTestRoots('ai7-procedure-capture-');
     const fixture = await loadModelFixture(join(roots.codeRoot, 'tests/fixtures/model'), 'sample1-baseline-one-unit-failure');
     const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot, {
       induceUnprovableReconciliation: false, persistLegacyReviewedDraft: false, induceReimportProofTamper: false,
@@ -58,7 +59,7 @@ describe('Procedure Definition persistence and exact plan pins', () => {
     } finally { await owner.dispose(); requestGovernor.close(); await requestGovernor.whenIdle(); store.close(); }
   });
   it('keeps the selected immutable version on a prepared Plan and Run across a later edit and restart', async () => {
-    roots = await createServiceTestRoots('ai7-procedure-pins-');
+    roots = await createSeededServiceTestRoots('ai7-procedure-pins-');
     let store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     let bookId: string, pin: ProcedureDefinitionPin;
     try {
@@ -90,7 +91,7 @@ describe('Procedure Definition persistence and exact plan pins', () => {
   });
 
   it('runs and captures an edited deterministic procedure with explicit options and no model', async () => {
-    roots = await createServiceTestRoots('ai7-procedure-local-');
+    roots = await createSeededServiceTestRoots('ai7-procedure-local-');
     const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     try {
       const { bookId } = await importSample1Book(store, roots.codeRoot, '离线工序公开样书');
@@ -123,7 +124,7 @@ describe('Procedure Definition persistence and exact plan pins', () => {
   });
 
   it('creates a house procedure, rejects an incompatible order, and stops later use without deleting history', async () => {
-    roots = await createServiceTestRoots('ai7-procedure-edit-');
+    roots = await createSeededServiceTestRoots('ai7-procedure-edit-');
     const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     try {
       const original = store.procedureLibrary({ action: 'inspect' }).procedures.find((entry) => entry.executorKind === 'writing')!;

@@ -31,7 +31,8 @@ import {
 } from '../../src/shared/protocol.js';
 import { TYPOS_AND_USAGE } from '../support/review-categories.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection, requireExactSample1 } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { LATEST_SCHEMA_VERSION } from '../../src/service/task-authorization.js';
 import { canonicalRecord } from '../../src/service/analysis/canonical.js';
 import { REVIEW_GUIDELINE_TRIGGER_SQL } from '../../src/service/review-guidelines.js';
@@ -84,7 +85,7 @@ let roots: ServiceTestRoots;
 let launchPolicy: LaunchPolicyProjection;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-review-guidelines-');
+  roots = await createSeededServiceTestRoots('ai7-service-review-guidelines-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
 });
 

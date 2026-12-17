@@ -116,6 +116,8 @@ export interface ReviewDeliverableReading {
 
 export const REVIEW_DELIVERABLES_ABSENT = '这本书还没有编辑交付物；有了交付物后才能选。';
 export const REVIEW_DELIVERABLES_DRAFT = '这本书的交付物还没有定稿；定稿或发稿后才能选';
+/** Which check of its record failed is of no use to the editor; that nothing of it was read is. */
+export const REVIEW_DELIVERABLE_DAMAGED = '这份文档的记录已损坏，读不出来';
 export const REVIEW_DELIVERABLE_CHANGED = '跨交付物一致性所依据的交付物定稿版本或参与状态已经变化；请重新准备这次审阅。';
 
 /**
@@ -139,7 +141,9 @@ export function reviewDeliverables(db: DatabaseSync, bookId: string): ReviewDeli
     const typeLabel = documentTypeLabel(typeId, db);
     const peers = rows.filter((candidate) => candidate.type_id === typeId);
     const refPrefix = peers.length === 1 ? `deliverable/${typeId}` : `deliverable/${typeId}/${peers.findIndex((candidate) => candidate.document_id === documentId) + 1}`;
-    let title = typeLabel;
+    // Its name is the editor's and is read first, so a record that does not read back is still told apart from its peers.
+    const branch = db.prepare('SELECT name FROM manuscript_branches WHERE manuscript_id = ?').get(documentId) as SqlRow | undefined;
+    let title = branch === undefined ? typeLabel : text(branch.name);
     try {
       const recordDigest = sha256Hex(canonicalJson({
         schema: 'ai7.production-document/1', documentId, bookId, typeId,
@@ -167,8 +171,7 @@ export function reviewDeliverables(db: DatabaseSync, bookId: string): ReviewDeli
       const titleRow = db.prepare("SELECT text FROM manuscript_block_versions WHERE revision_id = ? AND kind = 'title' ORDER BY position LIMIT 1").get(text(chosen?.revision_id ?? latest.revision_id)) as SqlRow | undefined;
       // The title is one prompt line: whitespace and control characters collapse, and an empty title falls back to the type.
       const heading = titleRow === undefined ? '' : sliceGraphemes(text(titleRow.text).replace(/[\s\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim(), 0, 80).trim();
-      const branch = db.prepare('SELECT name FROM manuscript_branches WHERE manuscript_id = ?').get(documentId) as SqlRow | undefined;
-      title = branch === undefined ? (heading.length > 0 ? heading : typeLabel) : text(branch.name);
+      if (branch === undefined && heading.length > 0) title = heading;
       if (decision?.decision === 'not-for-this-book') {
         leftOut.push({ documentId, title, reason: '本书不做' });
         continue;
@@ -196,7 +199,7 @@ export function reviewDeliverables(db: DatabaseSync, bookId: string): ReviewDeli
       }
       // A finalized version the editor emptied is a state of the document, not a damaged record: it sits out, named.
       if (paragraphs.length === 0) {
-        leftOut.push(unreadable.length === 0 ? { documentId, title, reason: '定稿版本没有可比对的文字' } : { documentId, title, reason: '生产文档段落与其摘要不一致。', owed: true });
+        leftOut.push(unreadable.length === 0 ? { documentId, title, reason: '定稿版本没有可比对的文字' } : { documentId, title, reason: REVIEW_DELIVERABLE_DAMAGED, owed: true });
         continue;
       }
       if (participants.length === MAX_REVIEW_DELIVERABLES) {
@@ -210,8 +213,8 @@ export function reviewDeliverables(db: DatabaseSync, bookId: string): ReviewDeli
         sections: deliverableSections(paragraphs, positions), ...(unreadable.length === 0 ? {} : { unreadable }) });
     } catch (error) {
       if (!(error instanceof ProductionDocumentError)) throw error;
-      corrupt ??= error.message;
-      leftOut.push({ documentId, title, reason: error.message, owed: true });
+      corrupt ??= `「${title}」：${REVIEW_DELIVERABLE_DAMAGED}`;
+      leftOut.push({ documentId, title, reason: REVIEW_DELIVERABLE_DAMAGED, owed: true });
     }
   }
   return { participants, leftOut, unavailableReason: participants.length > 0 ? null : corrupt ?? (rows.length === 0 ? REVIEW_DELIVERABLES_ABSENT

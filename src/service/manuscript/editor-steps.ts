@@ -295,6 +295,34 @@ function putStepAnchors(db: DatabaseSync, stepId: string, side: 'pre' | 'post', 
     .run(sequence, stepId, side, JSON.stringify(markIds), stepId, side);
 }
 
+// ---- the cards a 全部替换 made ----------------------------------------------------------------------------------------
+
+/** The marks of `stepId` whose slot this step's own undo wrote last: a slot a card took back by hand is not among them. */
+const STEP_UNDONE_MARKS = `SELECT p.mark_id FROM editor_step_effects e JOIN manuscript_effect_targets t ON t.effect_id = e.effect_id
+  JOIN proposal_change_items p ON p.item_id = t.item_id
+  WHERE e.step_id = ? AND e.written_by_step_id = e.step_id AND e.written_as = 'undo'
+    AND e.generation = (SELECT max(generation) FROM editor_step_effects WHERE step_id = e.step_id AND slot = e.slot)`;
+
+/**
+ * 全部替换 writes its cards and applies them in one step, so undoing the step takes those cards back too, instead of leaving one
+ * pending suggestion per place (Issue #1958). Nothing is deleted: the rows, decisions and Effects stay. A card taken back no
+ * longer follows the text, so it keeps the digest of the paragraph it stood in.
+ */
+function takeBackStepCards(db: DatabaseSync, stepId: string, now: string): void {
+  db.prepare(`UPDATE editorial_marks SET status = 'removed', updated_at = ?, pinned_from_grapheme = from_grapheme, pinned_to_grapheme = to_grapheme,
+      pinned_journal_sequence = followed_journal_sequence,
+      pinned_block_digest = (SELECT w.digest FROM working_blocks w WHERE w.branch_id = editorial_marks.branch_id AND w.block_id = editorial_marks.block_id)
+    WHERE status = 'open' AND anchor_state = 'exact' AND mark_id IN (${STEP_UNDONE_MARKS})`).run(now, stepId);
+}
+
+/** Before a redo applies them again. A card whose paragraph is not as it was left is drifted, and the redo is refused as changed. */
+function standStepCards(db: DatabaseSync, stepId: string, sequence: number, now: string): void {
+  db.prepare(`UPDATE editorial_marks SET status = 'open', updated_at = ?, followed_journal_sequence = ?,
+      anchor_state = CASE WHEN pinned_block_digest = (SELECT w.digest FROM working_blocks w
+        WHERE w.branch_id = editorial_marks.branch_id AND w.block_id = editorial_marks.block_id) THEN 'exact' ELSE 'drifted' END
+    WHERE status = 'removed' AND mark_id IN (${STEP_UNDONE_MARKS})`).run(now, sequence, stepId);
+}
+
 // ---- undo and redo ----------------------------------------------------------------------------------------------------
 
 export interface EditorStepBinding { manuscriptId: string; branchId: string; revisionId: string; revisionLabel: string; journalSequence: number; workingDigest: string }
@@ -436,6 +464,7 @@ function replayStep(host: EditorStepHost, step: StepRow, action: 'undo' | 'redo'
   const replay = contextOf(db).replay!;
   const interaction = action === 'undo' ? 'undo-step' : 'redo-step';
   const standing = step.kind === 'accept-batch' ? marksStandingOn(db, step.stepId, action === 'undo' ? 'post' : 'pre') : [];
+  if (step.kind === 'replace-all' && action === 'redo') standStepCards(db, step.stepId, host.binding().journalSequence, new Date().toISOString());
   let lastGroup: string | null = null;
   for (const part of parts) {
     // Where this part stands, read before it runs: a part refused here is the place the answer names (a blocked step).
@@ -468,6 +497,7 @@ function replayStep(host: EditorStepHost, step: StepRow, action: 'undo' | 'redo'
       replay.target = null;
     }
   }
+  if (step.kind === 'replace-all' && action === 'undo') takeBackStepCards(db, step.stepId, new Date().toISOString());
   if (replay.wrote && standing.length > 0) {
     // A reversal can follow a moved suggestion. Only restore saved coordinates on a byte-identical block.
     const side = action === 'undo' ? 'pre' : 'post';

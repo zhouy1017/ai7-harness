@@ -13,7 +13,8 @@ import { resolveFixtureEntry, loadModelFixture, type ModelFixtureEntry, type Res
 import { EditorialStore } from '../../src/service/store.js';
 import { BASELINE_ANALYSIS_TASK_GOAL, type BaselineAnalysisProjection, type LaunchPolicyProjection } from '../../src/shared/protocol.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // One explicit model-request capability per test application.
 // Registered first: the stack-ordered final hook runs after existing consumer teardown.
@@ -41,7 +42,7 @@ const UNKNOWN_STEP_REASON = `${UNKNOWN_REASON}；${OUTCOME_UNKNOWN_NOT_RESENT}�
 const DROPPED = { kind: 'outcome-unknown' as const, message: '合成：回答没有完整传回。' };
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-outcome-unknown-steps-');
+  roots = await createSeededServiceTestRoots('ai7-service-outcome-unknown-steps-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   expect(launchPolicy.integrityState).toBe('verified');
 });

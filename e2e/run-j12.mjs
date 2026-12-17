@@ -1567,7 +1567,7 @@ async function main() {
       const names=Array.from(row?.querySelectorAll('.preference-actions > button')??[], node=>node.textContent+(node.disabled?':disabled':''));
       const fresh=section?.querySelector('[data-preference-editor="new"] textarea');
       return Boolean(row)&&row.querySelectorAll('p')[1]?.textContent===${JSON.stringify(`${createdPreference.label} · 本社 · 已启用`)}&&
-        names.join(',')==='停用,编辑偏好'&&fresh?.value===''&&section.querySelector('[role="status"]')?.textContent==='学习记录已更新。'&&
+        names.join(',')==='停用,编辑偏好'&&fresh?.value===''&&section.querySelector('[role="status"]')?.textContent==='已新增并启用，用于本社所有的书。'&&
         !/ordinary-production|developer-live|查看技术详情|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-/u.test(section.textContent);
     })()`, 'ordinary-preference-active-row');
     await assertRenderer(primary, `(() => { const edit=Array.from(${preferenceRow(createdRule.itemId)}.querySelectorAll('.preference-actions > button')).find(node=>node.textContent==='编辑偏好'); if(!edit||edit.disabled)return false; edit.click(); return true; })()`, 'ordinary-preference-edit-open');
@@ -2557,7 +2557,7 @@ async function main() {
     requireJourney((await readdir(diagnosticsBundle)).sort().join(',') === 'README.txt,crashes,summary.json', 'diagnostics-allowed-files');
     const diagnosticsSummary = JSON.parse(await readFile(resolve(diagnosticsBundle, 'summary.json'), 'utf8'));
     // 数据版本 and 数据库修订 named apart (Issue #967): the Data Version is 2, the schema revision the store's own.
-    requireJourney(diagnosticsSummary.appVersion === packageVersion && diagnosticsSummary.dataVersion === 2 && diagnosticsSummary.schemaRevision === CREDENTIAL_CLEANUP_SCHEMA_VERSION && diagnosticsSummary.protocol === 211 &&
+    requireJourney(diagnosticsSummary.appVersion === packageVersion && diagnosticsSummary.dataVersion === 2 && diagnosticsSummary.schemaRevision === CREDENTIAL_CLEANUP_SCHEMA_VERSION && diagnosticsSummary.protocol === 213 &&
       diagnosticsSummary.policySetVersion === 'no-policy-lock' && diagnosticsSummary.logs === '无日志文件', 'diagnostics-summary');
     requireJourney((await readFile(resolve(diagnosticsBundle, 'README.txt'), 'utf8')).includes('不含数据库、书稿'), 'diagnostics-exclusions');
     await click(primary, '查看诊断位置', 'diagnostics-reveal');

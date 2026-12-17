@@ -14,7 +14,8 @@ import { strFromU8, unzipSync, zipSync } from 'fflate';
 import { canonicalRecord, parseCanonicalJson, sha256Hex } from '../../src/service/analysis/canonical.js';
 import { writeDatabasePackage } from '../../src/service/database-exports.js';
 import { extractReplacement, preReplaceBackupFileName, replacementStagingFor } from '../../src/service/database-replacement.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { MAX_DATABASE_REPLACEMENTS_LISTED, FACTUAL_REVIEW_TASK_GOAL, BASELINE_ANALYSIS_TASK_GOAL } from '../../src/shared/protocol.js';
 import { fixedArchiveTime } from '../../src/shared/archive-time.js';
 import { ADMITTED_BASELINE_DOCX, composeRevisedDocx } from '../support/composed-fixture.js';
@@ -62,7 +63,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-database-replacement-');
+  roots = await createSeededServiceTestRoots('ai7-service-database-replacement-');
 });
 
 afterEach(async () => {

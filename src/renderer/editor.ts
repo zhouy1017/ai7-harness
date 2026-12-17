@@ -450,6 +450,12 @@ function positionAtPointClampedToBlockEnd(document: ProseMirrorNode, point: Edit
   return found.position + 1 + parts.slice(0, Math.min(point.grapheme, parts.length)).join('').length;
 }
 
+/** The text's own undo and redo keys under Ctrl (Command on macOS). Ctrl+Y redoes as Ctrl+Shift+Z does (Issue #1958). */
+export function historyCommand(key: string, shift: boolean): 'undo' | 'redo' | null {
+  if (key === 'z') return shift ? 'redo' : 'undo';
+  return key === 'y' && !shift ? 'redo' : null;
+}
+
 export function mountBoundedEditor(options: MountOptions): BoundedEditor {
   let windowProjection = options.initialWindow;
   let baselines = baselineMap(windowProjection);
@@ -1140,9 +1146,10 @@ export function mountBoundedEditor(options: MountOptions): BoundedEditor {
           void flush();
           return true;
         }
-        if (modifier && !event.altKey && key === 'z') {
+        const history = modifier && !event.altKey ? historyCommand(key, event.shiftKey) : null;
+        if (history !== null) {
           event.preventDefault();
-          options.onCommand(event.shiftKey ? 'redo' : 'undo');
+          options.onCommand(history);
           return true;
         }
         // 查找 is a remappable command (Issue #936, KEY-002): the window's dispatcher answers its chord, behind the same guard above.

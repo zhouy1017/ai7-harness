@@ -22,7 +22,8 @@ import {
   type ReviewRunScopeRequest,
 } from '../../src/shared/protocol.js';
 import { TYPOS_AND_USAGE } from '../support/review-categories.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import {
   importSample1Book,
   pinEditorialWorkspaceProfileRevision2,
@@ -57,7 +58,7 @@ let roots: ServiceTestRoots;
 let launchPolicy: LaunchPolicyProjection;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-book-tasks-');
+  roots = await createSeededServiceTestRoots('ai7-service-book-tasks-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   expect(launchPolicy.integrityState).toBe('verified');
 });

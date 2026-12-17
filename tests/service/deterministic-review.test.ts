@@ -18,7 +18,8 @@ import * as harness from '../../src/service/harness/primary-agent-harness.js';
 import * as transport from '../../src/service/provider/live-transmission.js';
 import { EditorialMarkStore } from '../../src/service/editorial-marks.js';
 import { decodeRequest, ProtocolError } from '../../src/service/request-frames.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book } from '../support/sample1-baseline.js';
 import type { LocalCheckOptions } from '../../src/shared/protocol/procedures.js';
 import type { LaunchPolicyProjection, ReviewRunScopeRequest } from '../../src/shared/protocol.js';
@@ -28,7 +29,7 @@ const OPTIONS: LocalCheckOptions = { punctuation: 'chinese-prose', numerals: 'of
 const WHOLE: ReviewRunScopeRequest = { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null };
 let roots: ServiceTestRoots;
 let store: EditorialStore;
-beforeEach(async () => { roots = await createServiceTestRoots('ai7-local-review-'); });
+beforeEach(async () => { roots = await createSeededServiceTestRoots('ai7-local-review-'); });
 afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); try { store?.close(); } catch { /* closed by a restart test */ } await roots.dispose(); });
 function noModel(): ReviewRunExecutionOwner {
   return { get busy(): boolean { throw new Error('local stage consulted model governor'); },
@@ -126,7 +127,7 @@ describe('provider-free local ReviewRun', () => {
       const advisory = findings().find(f => f.quote === '苹裹');
       expect(advisory).toMatchObject({ output: 'annotation', replacement: null, note: expect.stringContaining('可能是不常用的写法，请核对') });
       expect(advisory?.note).toContain('辞书推荐（建议改）');
-      expect(findings().find(f => f.quote === '按纳')).toMatchObject({ output: 'change-suggestion', replacement: '按捺', note: expect.stringContaining('国家规范（应改）') });
+      expect(findings().find(f => f.quote === '按纳')).toMatchObject({ output: 'change-suggestion', replacement: '按捺', note: expect.stringContaining('国家推荐规范（建议改）') });
       const disabled = prepare(book,policy,options,scope);
       authorize(book,disabled);
       const second = new ReviewRunDriver(store.reviewRunDriveSteps,noModel());

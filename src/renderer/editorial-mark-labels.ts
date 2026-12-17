@@ -9,7 +9,7 @@ import { localDayTimeLabel } from '../shared/report-wording.js';
 import { SELECTION_SPAN_NOTE } from '../shared/selection-span.js';
 import { technicalWords } from './technical-layer.js';
 import { modelEffortWords } from './model-effort-labels.js';
-import { REVIEW_UNCHECKED_DISCLOSURE, REVIEW_GUESSED_ANCHOR_NOTE_PREFIX, REVIEW_PUNCTUATION_ALIGNED_NOTE, reviewFindingHasGuessedAnchor } from '../shared/review-basis.js';
+import { plainRecordWords, REVIEW_UNCHECKED_DISCLOSURE, REVIEW_GUESSED_ANCHOR_NOTE_PREFIX, REVIEW_PUNCTUATION_ALIGNED_NOTE, reviewFindingHasGuessedAnchor } from '../shared/review-basis.js';
 
 /** The 批注栏's words for working through what is pending (Issue #1523). */
 export const COMMENTS_TRIAGE_WORDS = {
@@ -72,7 +72,7 @@ export function markIsHandled(mark: { status: string; disposition?: string | nul
 const HOUSE_ANNOTATION = /^本社敏感词表 第\d+版 · H01\/v1\n(词条：[^\n]*\n词条说明：[\s\S]*?\n命中本社词条，请编辑判断。)\n词条 \S+ · 词表 \S+ · 版本 \S+ · 摘要 [0-9a-f]{64}$/u;
 export function houseAnnotationWords(note: string): string {
   const found = HOUSE_ANNOTATION.exec(note);
-  if (found === null) return note;
+  if (found === null) return technicalWords(note, plainRecordWords(note));
   return technicalWords(note, `本社词表\n${found[1]}`);
 }
 

@@ -20,7 +20,8 @@ import {
 } from '../../src/shared/protocol.js';
 import { DEFAULT_TYPOGRAPHY } from '../../src/shared/preferences.js';
 import { importSample1Book, requireExactSample1 } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for Editing Protection Mode's service half (Issue #951, wave 12 slice 12a; T0-1, DUR-006,
 // DUR-012, VIEW-006) over the real `EditorialStore` on a temporary Agent Data Root with exact `sample1`. The write-failure
@@ -32,7 +33,7 @@ const CURRENT: ManuscriptExportTargetInput = { kind: 'current' };
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots();
+  roots = await createSeededServiceTestRoots();
   await requireExactSample1(roots.codeRoot);
 });
 

@@ -6,6 +6,7 @@ import type { RendererApi } from '../shared/protocol.js';
 import type { BackgroundLearningMemoryState, BackgroundLearningMemoryVersion, LearningCurationBudget, LearningMemoryProvenance, LearningMemorySource,
   LearningQueueProjection } from '../shared/protocol/learning.js';
 import {
+  learningDisclosureWords,
   AUTOMATIC_RULES_HEADING,
   AUTOMATIC_RULES_NOTE,
   EXCLUSION_LABELS,
@@ -281,7 +282,7 @@ export function mountLearningManagement(options: MountLearningManagementOptions)
         }
         adjust.append(el('p', 'field-note', LEARNING_BUDGET_LABELS.bounds));
         say();
-        terms.append(el('p', 'learning-disclosure', offer.disclosure), summary, adjust, start);
+        terms.append(el('p', 'learning-disclosure', learningDisclosureWords(offer.disclosure)), summary, adjust, start);
         node.append(terms);
       }
     }

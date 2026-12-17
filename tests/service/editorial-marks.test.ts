@@ -20,7 +20,8 @@ import {
 } from '../support/composed-fixture.js';
 import { writeSyntheticDocx } from '../support/synthetic-docx.js';
 import { MAX_RAIL_CHAPTERS } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for Editorial Marks (Issue #407). It drives the real `EditorialStore`
 // on a temporary Agent Data Root. The manuscript is composed from the one admitted SampleBook, so no
@@ -33,7 +34,7 @@ const NOTE_SENTINEL = '仅编辑可见的备注哨兵文本';
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots();
+  roots = await createSeededServiceTestRoots();
 });
 
 afterEach(async () => {

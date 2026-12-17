@@ -1,5 +1,6 @@
 import type { EditorialMarkCardProjection } from '../shared/protocol.js';
 import { resolveEditorialMarkCategory } from '../shared/editorial-mark-category.js';
+import { reviewWordingSource } from '../shared/report-wording.js';
 import { MARK_KIND_LABELS, markSourceLine, markSourceMark, markIsHandled, markDisplayNote, markStateLabel, markTimeLabel } from './editorial-mark-labels.js';
 
 /** Renderer-session memory shared by cards even when the manuscript surface is remounted. */
@@ -108,6 +109,11 @@ export function renderEditorialMarkCard(card: EditorialMarkCardProjection, optio
     arrow.setAttribute('aria-hidden', 'true');
     content.append(original, arrow, proposed);
     expandedContent.append(content);
+    if (suggestion.decision?.fromTrial !== undefined) {
+      const source = node('p', 'muted editorial-mark-trial', reviewWordingSource({ from: 'trial', model: suggestion.decision.fromTrial }));
+      source.dataset['markBlock'] = 'wording-source';
+      expandedContent.append(source);
+    }
     if (suggestion.rationale.trim()) {
       const rationale = node('p', 'editorial-mark-rationale', displayNote.text);
       rationale.dataset['markBlock'] = 'rationale';

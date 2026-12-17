@@ -41,15 +41,40 @@ import { localInstantLabel } from './plan-preview-labels.js';
 /** The value of a choice the editor has to make again; no dimension or Book has it. */
 const RESELECT = '?';
 
+type PersonScope = import('../shared/protocol.js').PersonRuleScopeInput;
+type PersonChoice = import('../shared/protocol.js').RulePersonChoice;
+const PERSON_ROLE = { author: '作者', editor: '责编' } as const;
+/** The choice that leaves a rule with the person it has: only its words change, and it reaches no Book it did not reach before. */
+const KEEP_PERSON = 'person';
+const personValue = ({ role, signature }: PersonScope): string => signature === null ? KEEP_PERSON : `${KEEP_PERSON}/${role}/${signature.bookId}/${signature.name}`;
+const titled = (books: readonly string[]): string => books.map((title) => `《${title}》`).join('、');
+const unclearLine = (books: readonly string[]): string => `${titled(books)}由多人署名，负责的人还没有定，暂时不用。`;
+export function personChoiceLabel({ role, names, books: used, unclear }: PersonChoice): string {
+  const books = [...used, ...unclear];
+  return `${PERSON_ROLE[role]}：${names.join('、')}（${books.length === 1 ? titled(books) : `《${books[0]}》等 ${books.length} 本`}）`;
+}
+/** How a row names whose rule it is, and that it waits when it holds in no Book now. */
+export function rulePersonLabel(item: Pick<import('../shared/protocol.js').GlobalMemoryItem, 'person' | 'reach'>): string {
+  const role = PERSON_ROLE[item.person!.role], names = item.reach?.names ?? [], books = item.reach?.books ?? [], unclear = item.reach?.unclear ?? [];
+  const waiting = unclear.length === 0 ? '' : ` · ${unclearLine(unclear).slice(0, -1)}`;
+  if (books.length === 0 && unclear.length > 0) return `${role}：${names.join('、')}${waiting}`;
+  return books.length === 0 ? `${role}${names.length === 0 ? '' : `：${names.join('、')}`} · 现在没有用在任何书上，请重新选择它属于谁` : `${role}：${names.join('、')} · 用于${titled(books)}${waiting}`;
+}
+
+/** What each editor says about the Books its scope reaches, said again when the scope is put back rather than chosen. */
+const reachLines = new WeakMap<HTMLElement, () => void>();
+
 /**
  * Puts a refused rule back into its editor, whole (#1768). A dimension or Book it was written for that is no longer offered is
  * never replaced by another one, least of all by a wider scope: the editor picks again, and nothing is saved until then. `moved`
  * says the rule changed underneath an edit, so the draft is never laid over a newer version unexplained.
  */
-export function restorePreferenceDraft(form: HTMLElement, draft: { text: string; choices: { categoryId: string; bookId: string | null } | null; moved: boolean }): void {
+export function restorePreferenceDraft(form: HTMLElement, draft: { text: string; choices: { categoryId: string; bookId: string | null } | null; person?: PersonScope; moved: boolean }): void {
   const text = form.querySelector('textarea')!;
   const notes: string[] = [];
-  for (const [label, value] of draft.choices === null ? [] : [['适用维度', draft.choices.categoryId], ['适用范围', draft.choices.bookId ?? '']] as const) {
+  const scoped = draft.person === undefined ? draft.choices?.bookId ?? '' : personValue(draft.person);
+  for (const [label, value] of [...(draft.choices === null ? [] : [['适用维度', draft.choices.categoryId]] as const),
+    ...(draft.choices === null && draft.person === undefined ? [] : [['适用范围', scoped]] as const)]) {
     const select = form.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
     if (Array.from(select.querySelectorAll('option')).some((option) => option.value === value)) { select.value = value; continue; }
     const ask = el('option', undefined, `请重新选择${label}`); ask.value = RESELECT; ask.disabled = true; ask.selected = true;
@@ -58,6 +83,7 @@ export function restorePreferenceDraft(form: HTMLElement, draft: { text: string;
   }
   if (draft.moved) notes.push('这条审阅偏好在你编辑时有了变化，上面是它现在的内容；你写的内容仍在这里，请核对后再保存。');
   text.value = draft.text;
+  reachLines.get(form)?.();
   for (const sentence of notes) { const note = el('p', 'field-note', sentence); note.setAttribute('role', 'alert'); note.dataset['preferenceDraftNote'] = ''; form.append(note); }
   (form.querySelector<HTMLElement>('select[aria-invalid="true"]') ?? text).focus();
 }
@@ -66,6 +92,8 @@ export function restorePreferenceDraft(form: HTMLElement, draft: { text: string;
 export function editorialPreferenceEditor(options: {
   categories: readonly { categoryId: string; label: string }[];
   books: readonly { bookId: string; title: string }[];
+  /** The confirmed authors and responsible editors a rule can be written for (Issue #1935). */
+  people?: readonly PersonChoice[];
   existing?: import('../shared/protocol.js').GlobalMemoryItem;
   /**
    * The Book a new rule starts on (Issue #1410 item 28): the Book the editor is working on, when it is one of `books`. Without
@@ -87,17 +115,40 @@ export function editorialPreferenceEditor(options: {
   for (const book of options.books) {
     const option = el('option', undefined, `本书：《${book.title}》`); option.value = book.bookId; scope.append(option);
   }
+  const own = options.existing?.person, people = new Map<string, PersonChoice>();
+  if (own !== undefined) {
+    const option = el('option', undefined, `不变（${PERSON_ROLE[own.role]}：${options.existing!.reach?.names.join('、') || '待定'}）`); option.value = KEEP_PERSON; scope.prepend(option);
+  }
+  for (const choice of options.people ?? []) {
+    if (own !== undefined && own.role !== choice.role) continue;
+    const value = personValue({ kind: 'person', role: choice.role, signature: choice.signature }), option = el('option', undefined, personChoiceLabel(choice));
+    option.value = value; people.set(value, choice); scope.append(option);
+  }
+  const reach = el('p', 'field-note'); reach.setAttribute('aria-live', 'polite'); reach.dataset['preferenceReach'] = '';
+  const sayReach = (): void => {
+    const choice = people.get(scope.value), kept = scope.value === KEEP_PERSON, shown = choice ?? (kept ? options.existing?.reach : undefined);
+    const used = shown === undefined || shown.books.length === 0 ? '' : choice === undefined ? `只改文字，仍用于${titled(shown.books)}。`
+      : `保存后用于${titled(shown.books)}。以后确认是同一个人的书也会用到。`;
+    const waiting = shown === undefined || shown.unclear.length === 0 ? '' : unclearLine(shown.unclear);
+    reach.textContent = used + waiting || (kept ? '这条规则现在没有用在任何书上。请选择它属于谁。' : '');
+    reach.hidden = reach.textContent === '';
+  };
   // The rule is the editor's own content: nothing here caps or cuts it (#1768). The service says what it will not carry.
   const text = el('textarea'); text.rows = 2; text.required = true;
   text.setAttribute('aria-label', '一句话偏好规则'); text.placeholder = '写下一条编辑规则，可包含脱敏的短语正反例';
   if (options.existing) {
     category.value = options.existing.categoryId; category.disabled = true;
-    scope.value = options.existing.bookId ?? ''; scope.disabled = true; text.value = options.existing.text;
+    if (own === undefined) { scope.value = options.existing.bookId ?? ''; scope.disabled = true; } else {
+      for (const option of Array.from(scope.querySelectorAll('option'))) if (!option.value.startsWith(KEEP_PERSON)) option.remove();
+      scope.value = KEEP_PERSON;
+    }
+    text.value = options.existing.text;
   } else if (options.defaultBookId != null && options.books.some((book) => book.bookId === options.defaultBookId)) {
     scope.value = options.defaultBookId;
   }
   const save = el('button', 'button primary', options.existing ? '保存偏好' : '新增并启用偏好'); save.type = 'submit';
-  form.append(category, scope, text, save);
+  form.append(category, scope, text, save, reach);
+  scope.addEventListener('change', sayReach); reachLines.set(form, sayReach); sayReach();
   for (const select of [category, scope]) select.addEventListener('change', () => { if (select.value !== RESELECT) select.removeAttribute('aria-invalid'); });
   const leave = options.cancel;
   if (leave !== undefined) {
@@ -115,7 +166,8 @@ export function editorialPreferenceEditor(options: {
     if (unchosen !== undefined) { unchosen.focus(); return; }
     options.save({ actionId: crypto.randomUUID(), operation: options.existing ? 'correct' : 'create',
       targets: options.existing ? [{ itemId: options.existing.itemId, revisionId: options.existing.revisionId }] : [],
-      categoryId: category.value, scope: scope.value ? { kind: 'book', bookId: scope.value } : { kind: 'house' },
+      categoryId: category.value, scope: people.has(scope.value) ? { kind: 'person', role: people.get(scope.value)!.role, signature: people.get(scope.value)!.signature }
+        : scope.value === KEEP_PERSON ? { kind: 'person', role: own!.role, signature: null } : scope.value ? { kind: 'book', bookId: scope.value } : { kind: 'house' },
       text: text.value.trim(), effect: 'guide' });
   });
   return form;

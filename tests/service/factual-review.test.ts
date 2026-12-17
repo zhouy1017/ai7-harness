@@ -28,7 +28,8 @@ import {
   type LaunchPolicyProjection,
 } from '../../src/shared/protocol.js';
 import { runReportUsageReconciles } from '../../src/service/analysis/run-report.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import {
   SAMPLE1_UNITS,
   importSample1Book,
@@ -57,7 +58,7 @@ let baselineFixture: ResolvedModelFixture;
 let factualFixture: ResolvedModelFixture;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-factual-');
+  roots = await createSeededServiceTestRoots('ai7-service-factual-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   expect(launchPolicy.integrityState).toBe('verified');
   baselineFixture = await loadModelFixture(FIXTURES_ROOT, 'sample1-baseline-one-unit-failure');

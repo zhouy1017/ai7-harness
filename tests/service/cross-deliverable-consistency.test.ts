@@ -23,7 +23,8 @@ import { parseModelFixture, loadModelFixture, type ResolvedModelFixture } from '
 import { ownBlockIdsOf, substituteBlockPlaceholders, substituteAssuranceSamplingRefPlaceholders } from '../../src/service/provider/local-deterministic-adapter.js';
 import type { LaunchPolicyProjection, ReviewRunProjection, ReviewCategoryResultSetRevisionProjection } from '../../src/shared/protocol.js';
 import { DEVELOPMENT_OPENCODE_GO_CREDENTIAL_REFERENCE } from '../../src/shared/protected-secret-identity.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 
 // One explicit model-request capability per test application.
@@ -44,7 +45,7 @@ let driver: ReviewRunDriver | undefined;
 let book: Awaited<ReturnType<typeof importSample1Book>>;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-cross-deliverable-');
+  roots = await createSeededServiceTestRoots('ai7-cross-deliverable-');
   control = { baselineAnalysisRoute: null, induceUnprovableReconciliation: false, persistLegacyReviewedDraft: false,
     induceReimportProofTamper: false, induceAbandonObjectRemovalFailure: false, interruptAfterAbandonObjectRemoval: false };
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot, control);
@@ -271,7 +272,7 @@ describe('cross-deliverable participants and revision lineage', () => {
     await finalize(doc.documentId);
     db.exec('DROP TRIGGER production_documents_no_update');
     db.prepare('UPDATE production_documents SET record_digest = ? WHERE document_id = ?').run('0'.repeat(64), doc.documentId);
-    expect(entry().unavailableReason).toBe('生产文档记录与其摘要不一致。');
+    expect(entry().unavailableReason).toBe('「新闻稿」：这份文档的记录已损坏，读不出来');
   });
 
   it('refuses changed participants through plan-changed before authorization and pins the original snapshot', async () => {

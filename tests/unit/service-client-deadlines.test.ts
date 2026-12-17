@@ -90,7 +90,9 @@ describe('serial service request execution deadlines', () => {
       baseBlockDigest: 'a'.repeat(64), expectedJournalSequence: 1, fromGrapheme: 0, toGrapheme: 0, insertText: '合成' });
   }
 
-  it('lets journal and inspection pass a slow finding and rejects a competing send', async () => {
+  // 换模型试读 (#1937) waits in the one lane a follow-up waits in, past the ordinary deadline, and neither holds a save.
+  const trial = () => ({ reviewRunId: randomUUID(), findingId: 'rvf_' + 'a'.repeat(24), clientCommandId: randomUUID(), executionConfig: { modelConnectionId: 'connection', modelId: 'model' }, receipt: 'a'.repeat(64) });
+  it.each(['followUpReviewFinding', 'startModelComparison'] as const)('lets journal and inspection pass a slow %s and rejects a competing send', async (slowOperation) => {
     const answer = Promise.withResolvers<void>();
     const events: string[] = [];
     const governor = new ModelRequestGovernor();
@@ -100,21 +102,21 @@ describe('serial service request execution deadlines', () => {
       failure: id => ({ id, ok: false, error: { code: 'BUSY', message: 'busy' } }),
       dispatch: async ({ id, op }) => {
         events.push(op);
-        if (op === 'followUpReviewFinding') await answer.promise;
+        if (op === slowOperation) await answer.promise;
         return { id, op, ok: true, result: op } as unknown as ServiceResponse;
       },
     });
     const running = loop.run();
     try {
-      const slow = outcome(client.call('followUpReviewFinding', question));
-      const duplicate = outcome(client.call('followUpReviewFinding', question));
+      const slow = outcome(slowOperation === 'followUpReviewFinding' ? client.call(slowOperation, question) : client.call(slowOperation, trial()));
+      const duplicate = outcome(slowOperation === 'followUpReviewFinding' ? client.call('startModelComparison', trial()) : client.call('followUpReviewFinding', question));
       const save = outcome(autosave());
       const read = outcome(client.call('inspectReviewFindingDialogue', question));
       await vi.advanceTimersByTimeAsync(31_000);
-      expect(events).toEqual(['followUpReviewFinding', 'flushJournalEdit', 'inspectReviewFindingDialogue']);
+      expect(events).toEqual([slowOperation, 'flushJournalEdit', 'inspectReviewFindingDialogue']);
       expect(await Promise.all([duplicate, save, read])).toEqual(['BUSY', 'flushJournalEdit', 'inspectReviewFindingDialogue']);
       answer.resolve();
-      expect(await slow).toBe('followUpReviewFinding');
+      expect(await slow).toBe(slowOperation);
       expect(peer.kill).not.toHaveBeenCalled();
     } finally { answer.resolve(); peer.input.end(); await running; governor.close(); }
   });

@@ -82,11 +82,12 @@ export function provenanceReader(host: Host, bookId: string | null) {
     const sources = recorded.slice(offset, offset + limit).map(({ ref, event }): LearningMemorySource => {
       const base = { origin: ORIGINS[event.identity.kind], weight: ref.weight };
       const found = counted.get(ref.eventKey);
-      if (found === undefined) return { ...base, standing: 'unavailable', reason: unavailableReason(host, memory, ref) };
+      const book = bookId !== null && bookId !== event.bookId ? null : { bookId: event.bookId, title: once(titles, event.bookId, () =>
+        String(host.authority.prepare('SELECT title FROM books WHERE book_id = ?').get(event.bookId)!.title)) };
+      if (found === undefined) return { ...base, standing: 'unavailable', reason: unavailableReason(host, memory, ref), 
+        ...(book === null || memory.scope.kind === 'book' && memory.scope.bookId !== event.bookId ? {} : { recordedAt: event.recordedAt, book }) };
       const { version, house } = found.source;
-      return { ...base, standing: 'counted', independentGroup: found.group, eligibility: house ? 'house' : 'book', recordedAt: event.recordedAt,
-        book: bookId !== null && bookId !== event.bookId ? null : { bookId: event.bookId, title: once(titles, event.bookId, () =>
-          String(host.authority.prepare('SELECT title FROM books WHERE book_id = ?').get(event.bookId)!.title)) },
+      return { ...base, standing: 'counted', independentGroup: found.group, eligibility: house ? 'house' : 'book', recordedAt: event.recordedAt, book,
         decision: version.finalDecision?.kind ?? null, explicit: explicitKind(memory, ref, version),
         entrance: bookId !== null && bookId !== event.bookId ? null : entrance(event, version) };
     });

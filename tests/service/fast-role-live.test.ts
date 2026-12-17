@@ -34,7 +34,8 @@ import { PROVIDER_LEDGER_FILE, isItemLine, type ProviderLedgerLine } from '../..
 import { EditorialStore } from '../../src/service/store.js';
 import type { DevelopmentValidationIntent, FastInteractionRequestProjection, LaunchPolicyProjection } from '../../src/shared/protocol.js';
 import { MODEL_ROUTE_NOT_SERVED_REASON } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, requireExactSample1 } from '../support/sample1-baseline.js';
 import { loadModelFixture } from '../../src/service/provider/model-fixture.js';
 import {
@@ -98,7 +99,7 @@ let store: EditorialStore;
 let book: Sample1Book;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-fast-role-live-');
+  roots = await createSeededServiceTestRoots('ai7-service-fast-role-live-');
   await requireExactSample1(roots.codeRoot);
   cacheRoot = await mkdtemp(join(tmpdir(), 'ai7-fast-role-cache-'));
   const verified = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot, 'developer-live');

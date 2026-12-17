@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
 import { EditorialLearningLedger } from '../../src/service/learning/ledger.js';
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book } from '../support/sample1-baseline.js';
 
 let roots: ServiceTestRoots | undefined;
@@ -13,7 +14,7 @@ let store: EditorialStore | undefined;
 afterEach(async () => { store?.close(); store = undefined; await roots?.dispose(); roots = undefined; });
 
 async function setup() {
-  roots = await createServiceTestRoots('ai7-learning-asks-');
+  roots = await createSeededServiceTestRoots('ai7-learning-asks-');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   const book = await importSample1Book(store, roots.codeRoot, '学习询问测试');
   const window = store.getManuscriptWindow(book.manuscriptId, book.branchId, null);

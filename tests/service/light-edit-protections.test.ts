@@ -14,7 +14,8 @@ import type { JournalEditInput } from '../../src/shared/protocol.js';
 import { EMPTY_BOOK_BRIEF, type BookBriefFields } from '../../src/shared/protocol/book-brief.js';
 import { graphemeCount } from '../../src/service/analysis/factual-review-contract.js';
 import { writeSyntheticDocx } from '../support/synthetic-docx.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Issue #1882 for #1885: what a batch must leave alone, read from a real store and a real imported Word file. Synthetic words only.
 const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
@@ -29,7 +30,7 @@ let roots: ServiceTestRoots;
 let store: EditorialStore;
 let db: DatabaseSync;
 let scope: LightEditScope;
-beforeEach(async () => { roots = await createServiceTestRoots('ai7-light-edit-protections-'); store = await EditorialStore.open(roots.dataRoot, roots.codeRoot); });
+beforeEach(async () => { roots = await createSeededServiceTestRoots('ai7-light-edit-protections-'); store = await EditorialStore.open(roots.dataRoot, roots.codeRoot); });
 afterEach(async () => { db.close(); store.markCleanShutdown(); store.close(); await roots.dispose(); });
 
 async function book(lines: readonly Line[], options: { readonly terms?: readonly BookTermEntry[]; readonly brief?: Partial<BookBriefFields>; readonly start?: boolean; readonly text?: true; readonly word?: 'suggestions' | 'accepted-baseline' } = {}): Promise<void> {

@@ -20,13 +20,14 @@ import { createResearchRunFixture, ENGLISH, MUSEUM, WIKI } from '../support/rese
 import { LedgerSession, LOCAL_CHECK, ledgerDatabase } from '../support/review-ledger.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 import { J13_EDITOR_WORDS, joinSeries, leaveSeries, makeJ13Series, takeInRevision } from '../support/series-consistency.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // What a ledger may still rest on (Issue #1880): the real read-through (#1884) and the real records of 资料库, 书系知识 and 来源与证据,
 // each changed through the store as an editor changes it. The model is an in-process schedule; nothing opens a socket.
 const WHOLE = { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null } as const;
 let roots: ServiceTestRoots, db: DatabaseSync | null, closing: Array<() => Promise<void>>;
-beforeEach(async () => { roots = await createServiceTestRoots('ai7-ledger-sources-'); db = null; closing = []; });
+beforeEach(async () => { roots = await createSeededServiceTestRoots('ai7-ledger-sources-'); db = null; closing = []; });
 afterEach(async () => {
   if (db?.isOpen) db.close();
   for (const close of closing.reverse()) await close();

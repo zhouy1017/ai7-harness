@@ -5,7 +5,8 @@ import { ORDINARY_PRODUCTION_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicy
 import { EditorialStore, StoreError } from '../../src/service/store.js';
 import { BASELINE_ANALYSIS_TASK_GOAL, type BaselineAnalysisProjection, type LaunchPolicyProjection } from '../../src/shared/protocol.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2 } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Issue #287 under the 0.8.0 line: two admitted bindings are now reachable in ordinary production, so the drift ADR 0009
 // describes can be driven with real records. The editor prepares a plan on one admitted binding, then the launch is bound to
@@ -25,7 +26,7 @@ let store: EditorialStore;
 let bookId: string;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-plan-binding-drift-');
+  roots = await createSeededServiceTestRoots('ai7-service-plan-binding-drift-');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot, {
     induceUnprovableReconciliation: false, persistLegacyReviewedDraft: false, induceReimportProofTamper: false,
     induceAbandonObjectRemovalFailure: false, interruptAfterAbandonObjectRemoval: false, baselineAnalysisRoute: null,

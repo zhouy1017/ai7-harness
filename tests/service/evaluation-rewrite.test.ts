@@ -33,7 +33,8 @@ import {
 import { AUTHORED_REWRITE_OBSERVATIONS, AUTHORED_REWRITE_WORDS, EVALUATION_REWRITE_FIXTURE_IDENTITY, EVALUATION_REWRITE_V1_FIXTURE_IDENTITY, J11_REWRITE_ADJUSTMENTS, beginRewriteAsJ11 } from '../support/evaluation-rewrite.js';
 import { finalizeAsJ11, runInitialEvaluationToEnd } from '../support/readers-report.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection, requireExactSample1 } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { AUTHORED_MARKET } from '../support/initial-evaluation-market.js';
 
 // One explicit model-request capability per test application.
@@ -52,7 +53,7 @@ let launchPolicy: LaunchPolicyProjection;
 let fixture: ResolvedModelFixture;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-evaluation-rewrite-');
+  roots = await createSeededServiceTestRoots('ai7-service-evaluation-rewrite-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   fixture = await loadModelFixture(FIXTURES_ROOT, EVALUATION_REWRITE_FIXTURE_IDENTITY);
   expect(fixture.provenance).toBe('authored');

@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { LIBRARY_MATERIAL_SCHEMA_SQL, LIBRARY_MATERIAL_TRIGGER_SQL, LibraryMaterialLedger } from '../../src/service/library-materials.js';
 import { EditorialStore, StoreError } from '../../src/service/store.js';
 import type { LibraryMaterialDecisionInput, LibraryMaterialProjection } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // 「暂不使用」 (Issue #1671): a decision recorded as an appended `deferred` eligibility record that carries `notUsed: true`, so
 // that a build which does not know the marker (0.7.3) still reads it as 稍后决定, or as unattributed. The ledger is exercised
@@ -19,7 +20,7 @@ let bookA: string;
 let bookB: string;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-library-not-used-');
+  roots = await createSeededServiceTestRoots('ai7-service-library-not-used-');
   db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE books (book_id TEXT PRIMARY KEY, title TEXT NOT NULL)');
   bookA = randomUUID();

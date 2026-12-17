@@ -96,7 +96,10 @@ export interface ReviewReportFindingEntry {
   readonly chapterLabel: string;
   readonly locationLabel: string;
   readonly quote: string;
+  /** What the manuscript now reads where the editor decided on other words than the suggestion's; otherwise the suggestion. */
   readonly suggestedText: string | null;
+  /** Where those other words came from, beside the suggestion they replaced (#1958 B1). */
+  readonly adopted?: string;
   readonly reason: string;
   readonly sources: ReadonlyArray<ReviewEvidenceSource>;
 }
@@ -146,6 +149,9 @@ export interface BookFindingProjection {
   originalApplyBlockedByRevision?: true;
   /** As on `ReviewFindingProjection`: a held proposal carries no `suggestion`. */
   constraintReason?: string;
+  ruleNote?: import('./rule-note.js').RuleNote;
+  /** As on `ReviewFindingProjection`. */
+  withheldReplacement?: string;
   /** Exact open suggestion offered by the owning review; Apply still revalidates this binding. */
   suggestion?: { manuscriptId: string; branchId: string; markId: string; blockId: string; batchAllowed: boolean; quote: string; replacement: string };
   id: string;

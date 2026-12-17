@@ -16,7 +16,8 @@ import { RESUME_BLOCKED_OFFLINE, RUN_CONTROL_CANCELLING_REASON } from '../../src
 import { controlledUnitHold } from '../../src/service/unit-hold.js';
 import { BASELINE_ANALYSIS_TASK_GOAL, type BaselineAnalysisProjection, type LaunchPolicyProjection } from '../../src/shared/protocol.js';
 import { SAMPLE1_UNITS, importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // One explicit model-request capability per test application.
 // Registered first: the stack-ordered final hook runs after existing consumer teardown.
@@ -41,7 +42,7 @@ const FIXTURES_ROOT = resolve(fileURLToPath(new URL('../fixtures/model/', import
 const ONLINE: TaskPlanConnectivity = { reading: () => 'online', reachesNetwork: () => false, slotBusy: () => false };
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-continue-');
+  roots = await createSeededServiceTestRoots('ai7-service-continue-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   expect(launchPolicy.integrityState).toBe('verified');
   fixture = await loadModelFixture(FIXTURES_ROOT, 'sample1-baseline-happy');

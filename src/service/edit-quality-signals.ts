@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { deriveSpanEdit, followBlockTextChange, followSpanEdit, graphemesOf } from '../shared/mark-anchor.js';
 import type { EditQualitySignalsProjection, TrustedOperationalScope } from '../shared/protocol.js';
 import { canonicalJson, sha256Hex } from './analysis/canonical.js';
+import { trialOfDecision } from './review/decided-wording.js';
 
 /** Grapheme Levenshtein distance for accepted-with-edit text; common edges avoid work on unchanged prose. */
 export function graphemeEditVolume(before: string, after: string): number {
@@ -78,6 +79,8 @@ function* targetSignals(db: DatabaseSync, bookId: string | null, operationalScop
       AND NOT EXISTS(SELECT 1 FROM manuscript_effect_approvals a WHERE a.effect_id = i.effect_id AND a.interaction IN ('undo-step', 'redo-step'))
     ORDER BY i.book_id, i.effect_id, t.ordinal`).all(bookId, bookId);
   for (const target of targets) {
+    // Words taken from 换模型试读 measure neither the suggestion nor the editor's rework of it (ADR 0115 §5).
+    if (trialOfDecision(db, String(target.decision_id)) !== null) continue;
     if (operationalScope !== undefined) {
       const origin = db.prepare(`SELECT r.canonical_json, r.sha256 FROM review_findings f
         JOIN review_run_category_events e ON e.review_run_id = f.review_run_id AND e.category_id = f.category_id AND e.state = 'materialized'

@@ -28,7 +28,8 @@ import {
   type LaunchPolicyProjection,
 } from '../../src/shared/protocol.js';
 import { SAMPLE1_UNITS, importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { CLARIFICATION_UNANSWERABLE_ENDED, PLAN_EDIT_DRIFT_REASON } from '../../src/service/task-plan.js';
 
 // One explicit model-request capability per test application.
@@ -55,7 +56,7 @@ const tokens = (maxTotalTokens: number) => ({ kind: 'tokens' as const, maxTotalT
 const UNIT_TOKENS = [1760, 1320, 1840, 1700, 1580, 1600, 1660, 920];
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-budget-');
+  roots = await createSeededServiceTestRoots('ai7-service-budget-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   expect(launchPolicy.integrityState).toBe('verified');
   fixture = await loadModelFixture(FIXTURES_ROOT, 'sample1-baseline-happy');

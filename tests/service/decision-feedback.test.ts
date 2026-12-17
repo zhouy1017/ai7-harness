@@ -13,7 +13,8 @@ import type {
   RecordProposalDecisionFeedbackInput,
 } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx, type ComposedManuscriptRequest } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for the Contextual Feedback Prompt of a Proposal Decision (Issue #61, plan slice S26a;
 // V2-UX-FDBK-001 to FDBK-007, PDEC-008 to PDEC-010, MARK-005) over the real store. The manuscript is composed from the one
@@ -24,7 +25,7 @@ const EXCERPT: ComposedManuscriptRequest = { source: ADMITTED_BASELINE_DOCX, sta
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-decision-feedback-');
+  roots = await createSeededServiceTestRoots('ai7-service-decision-feedback-');
 });
 
 afterEach(async () => {

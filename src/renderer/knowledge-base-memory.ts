@@ -2,7 +2,7 @@ import { renderReviewPreferenceGroups, type PreferenceLifecycleState } from './r
 import { rendererErrorCode, rendererErrorMessage } from './error-words.js';
 import { technicalLayerVisible, technicalWords } from './technical-layer.js';
 import { localInstantLabel } from './plan-preview-labels.js';
-import type { EditorialLearningProjection, HouseReviewPreferenceProjection, LearningSignal, RendererApi } from '../shared/protocol.js';
+import type { EditorialLearningProjection, HouseReviewPreferenceProjection, LearningSignal, RecordLearningSupervisionInput, RendererApi } from '../shared/protocol.js';
 import { learningChoiceLabel, REVIEW_PREFERENCES_NOTE } from './quality-learning-labels.js';
 import { editorialPreferenceEditor, mountWordTrackedEditDetail, restorePreferenceDraft } from './quality-learning.js';
 import { mountLearningManagement } from './learning-management.js';
@@ -82,8 +82,15 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
   const status = el('p', ''); status.setAttribute('role', 'status');
   const lifecycleState: PreferenceLifecycleState = { confirmId: null, confirmSentence: '', confirmError: '', focusId: null, focusLabel: '', refusalLabel: '' };
   const named = (root: Element, name: string) => Array.from(root.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input, select')).find((node) => node.name === name);
-  /** `refused` runs after a refusal has been drawn: it puts back what the editor had written, which the redraw would drop. */
-  const run = (operation: () => Promise<EditorialLearningProjection>, message = '学习记录已更新。', deleteItemId?: string, refused?: () => void): void => {
+  /** The Books a saved rule is used in, as the records just read say; a person's rule may reach none. */
+  const usedIn = ({ scope, text, categoryId }: RecordLearningSupervisionInput): string => {
+    if (scope.kind === 'book') return `，用于《${global.books.find(({ bookId }) => bookId === scope.bookId)?.title ?? '本书'}》`;
+    if (scope.kind !== 'person') return '，用于本社所有的书';
+    const books = global.items.findLast((item) => item.person?.role === scope.role && item.text === text && item.categoryId === categoryId)?.reach?.books ?? [];
+    return books.length === 0 ? '，现在还没有用在任何书上' : `，用于${books.map((title) => `《${title}》`).join('、')}`;
+  };
+  /** `refused` runs after a refusal has been drawn: it puts back what the editor had written, which the redraw would drop. `saved` runs after a success has. */
+  const run = (operation: () => Promise<EditorialLearningProjection>, message: string | (() => string) = '学习记录已更新。', deleteItemId?: string, refused?: () => void, saved?: () => void): void => {
     if (busy || refreshFailed || !section.isConnected) return;
     busy = true; paint();
     let changed = false; let completed = false;
@@ -93,7 +100,7 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
       [global, house] = await Promise.all([api.inspectGlobalAgent(), api.inspectHouseReviewPreference()]);
       if (!section.isConnected) return;
       lifecycleState.confirmId = null; lifecycleState.confirmError = '';
-      selected.clear(); signalOffset = 0; itemOffset = 0; exclusionOffset = 0; status.textContent = message; completed = true;
+      selected.clear(); signalOffset = 0; itemOffset = 0; exclusionOffset = 0; status.textContent = typeof message === 'string' ? message : message(); completed = true;
       // 自动学习 has read the record again before this section draws, so both show the same state.
       await link?.changed().catch(() => {});
     })
@@ -132,6 +139,7 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
           lifecycleState.focusId = null;
         }
         if (!changed) refused?.();
+        if (completed) saved?.();
       } });
   };
   const action = (label: string, operation: () => void): HTMLButtonElement => {
@@ -151,10 +159,10 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
     switchLabel.prepend(enabled);
     if (technicalLayerVisible) section.append(switchLabel); else heading.append(switchLabel);
     section.append(status);
-    const savePreference = (input: import('../shared/protocol.js').RecordLearningSupervisionInput) => run(async () => {
+    const savePreference = (input: RecordLearningSupervisionInput) => run(async () => {
       await api.recordLearningSupervision(input);
       return api.inspectEditorialLearning({ signalOffset: 0, itemOffset: 0 });
-    }, undefined, undefined, () => {
+    }, () => `${input.operation === 'create' ? '已新增并启用' : '已保存这条审阅偏好'}${usedIn(input)}。`, undefined, () => {
       // A refused rule goes back into its editor, whole: the one for a new rule, or the row's own, opened again. The row is found
       // by the rule's own identity, and a rule that moved meanwhile says so beside the draft.
       const target = input.targets[0];
@@ -164,9 +172,21 @@ export async function mountEditorialMemory(root: HTMLElement, api: RendererApi,
       if (form === undefined) { status.textContent += ' 这条审阅偏好现在不能编辑，刚才写的内容没有保存。'; return; }
       const now = target === undefined ? undefined : page.items.find((item) => item.current.itemId === target.itemId)?.current.versionId ?? global?.items.find((item) => item.itemId === target.itemId)?.revisionId;
       restorePreferenceDraft(form, { text: input.text, moved: target !== undefined && now !== target.revisionId,
-        choices: target !== undefined ? null : { categoryId: input.categoryId, bookId: input.scope.kind === 'book' ? input.scope.bookId : null } });
+        choices: target !== undefined ? null : { categoryId: input.categoryId, bookId: input.scope.kind === 'book' ? input.scope.bookId : null },
+        ...(input.scope.kind === 'person' ? { person: input.scope } : {}) });
+    }, () => {
+      const target = input.targets[0];
+      if (target !== undefined) {
+        (Array.from(section.querySelectorAll<HTMLElement>('article')).find((node) => node.dataset['memoryItem'] === target.itemId || node.dataset['reviewPreference'] === target.itemId)
+          ?.querySelector<HTMLElement>('[data-preference-edit]') ?? section.querySelector<HTMLElement>('[data-memory-preferences] h4'))?.focus();
+        return;
+      }
+      // The next rule is usually for the same people and the same dimension, so both choices stay and the words start again.
+      const form = Array.from(section.querySelectorAll<HTMLFormElement>('form')).find((node) => node.dataset['preferenceEditor'] === 'new');
+      if (form !== undefined) restorePreferenceDraft(form, { text: '', moved: false, choices: { categoryId: input.categoryId, bookId: input.scope.kind === 'book' ? input.scope.bookId : null },
+        ...(input.scope.kind === 'person' ? { person: input.scope } : {}) });
     });
-    section.append(editorialPreferenceEditor({ categories: global.categories, books: global.books, defaultBookId: defaultBookId(), save: savePreference }));
+    section.append(editorialPreferenceEditor({ categories: global.categories, books: global.books, ...(global.people === undefined ? {} : { people: global.people }), defaultBookId: defaultBookId(), save: savePreference }));
     if (!technicalLayerVisible && global !== null) {
       section.classList.add('review-preferences-ordinary');
       section.append(el('p', REVIEW_PREFERENCES_NOTE));
@@ -402,7 +422,7 @@ export function renderHouseReviewPreference(root: HTMLElement, projection: House
     for (const line of version.lines) {
       const item = el('li', line.text);
       const bookTitle = line.bookId === null ? null : line.sources.find((source) => source.bookId === line.bookId)?.bookTitle ?? null;
-      item.append(el('p', `${technicalWords('学习准入', '可用于学习')}：${learningChoiceLabel(line.bookId === null ? 'house' : 'book')}${bookTitle === null ? '' : `《${bookTitle}》`}`));
+      item.append(el('p', `${technicalWords('学习准入', '可用于学习')}：${line.person !== undefined ? line.person.role === 'author' ? '作者的规则' : '责编的规则' : learningChoiceLabel(line.bookId === null ? 'house' : 'book')}${bookTitle === null ? '' : `《${bookTitle}》`}`));
       const books = new Map<string, Set<string>>();
       const authors = new Map<string, Set<string>>();
       const editors = new Map<string, Set<string>>();

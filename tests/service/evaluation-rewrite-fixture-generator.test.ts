@@ -28,7 +28,8 @@ import {
 } from '../../src/service/evaluation/evaluation-rewrite-contract.js';
 import { fixtureEntryKey, loadModelFixture, type ModelFixtureEntry, type ResolvedModelFixture } from '../../src/service/provider/model-fixture.js';
 import type { LaunchPolicyProjection } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection, requireExactSample1 } from '../support/sample1-baseline.js';
 import { finalizeAsJ11, runInitialEvaluationToEnd } from '../support/readers-report.js';
 import { AUTHORED_REWRITE_OBSERVATIONS, AUTHORED_REWRITE_WORDS, EVALUATION_REWRITE_FIXTURE_IDENTITY, beginRewriteAsJ11 } from '../support/evaluation-rewrite.js';
@@ -74,7 +75,7 @@ function add(entry: ModelFixtureEntry, order: string): void {
 }
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-s81b2-generate-');
+  roots = await createSeededServiceTestRoots('ai7-s81b2-generate-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   // The 初评 the version begins from runs on the fixtures this one is layered over.
   base = await loadModelFixture(FIXTURES_ROOT, 'sample1-readers-report-authored');
@@ -85,7 +86,7 @@ afterEach(async () => { await roots.dispose(); });
 
 /** One pass of J-11's rewrite: a fresh import of exact sample1, its 初评, a 定稿 version, J-11's 第 15 版 words, and the rewrite. */
 async function pass(withBaseline = false): Promise<boolean> {
-  const scenario = await createServiceTestRoots('ai7-s81b2-generate-pass-');
+  const scenario = await createSeededServiceTestRoots('ai7-s81b2-generate-pass-');
   const store = await EditorialStore.open(scenario.dataRoot, scenario.codeRoot, {
     induceUnprovableReconciliation: false,
     persistLegacyReviewedDraft: false,

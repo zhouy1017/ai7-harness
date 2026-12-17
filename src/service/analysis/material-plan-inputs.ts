@@ -131,3 +131,8 @@ export function planCeiling(host: MaterialPlanInputsHost, unitCount: number, edi
   const launch = resolveDeveloperLiveCeiling(live.runBudgetCeiling, unitCount);
   return share === null || launch.maxTotalTokens < share.maxTotalTokens ? launch : share;
 }
+
+/** Whether this launch names a connection at all: without one nothing can be compared with a plan's, and nothing can start. */
+export function bindsConnection(host: MaterialPlanInputsHost): boolean {
+  return host.launch.live !== null || host.db.prepare("SELECT 1 FROM model_service_connections WHERE connection_id = 'main-editorial-deepseek-v4-pro'").get() !== undefined;
+}

@@ -13,7 +13,8 @@ import {
   type ManuscriptWindowProjection,
 } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx, type ComposedManuscriptRequest } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for 质量与学习 › 反馈历史 (Issue #61, plan slice S26c review; V2-UX-FDBK-009, FDBK-010, FDBK-013)
 // over the real store. The manuscript is composed from the one admitted SampleBook and no assertion prints its text: the
@@ -24,7 +25,7 @@ const EXCERPT: ComposedManuscriptRequest = { source: ADMITTED_BASELINE_DOCX, sta
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-feedback-history-');
+  roots = await createSeededServiceTestRoots('ai7-service-feedback-history-');
 });
 
 afterEach(async () => {

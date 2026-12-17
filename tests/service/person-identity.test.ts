@@ -10,13 +10,14 @@ import { configureDatabase } from '../../src/service/store-schema.js';
 import { asEarlierRevision } from '../support/earlier-revision.js';
 import { pinEditorialWorkspaceProfileRevision2 } from '../support/sample1-baseline.js';
 import { writeSyntheticDocx } from '../support/synthetic-docx.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // 跨书身份 (Issue #1934; ADR 0116) over the real store. Every title, name and paragraph is authored here.
 
 let roots: ServiceTestRoots, store: EditorialStore;
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-person-identity-');
+  roots = await createSeededServiceTestRoots('ai7-person-identity-');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
 });
 afterEach(async () => { vi.useRealTimers(); store.close(); await roots.dispose(); });
@@ -81,11 +82,48 @@ describe('who a signature is', () => {
 
   it('keeps two people of one name apart: neither profile shows the other’s Book, and the pair is not offered as open again', () => {
     const first = book('身份之书甲', ['周一']), second = book('身份之书乙', ['周一']);
-    change(first, '周一', { kind: 'distinguish', other: { bookId: second, name: '周一' } });
+    const apart = change(first, '周一', { kind: 'distinguish', other: { bookId: second, name: '周一' } });
+    expect(apart.completionLabel).toBe('已记为不是同一个人');
+    // Nobody was confirmed by it, on either side, so no rule that follows a person can start.
+    expect([first, second].map((bookId) => [answer(bookId).state, signature(bookId, '周一').state, code(() => profile(bookId, '周一'))])).toEqual(Array(2).fill(['unlinked', 'unlinked', 'BOOK_PERSON_UNCONFIRMED']));
+    expect(database((db) => ['authors', 'book_person_links'].map((table) => db.prepare(`SELECT count(*) n FROM ${table}`).get()!.n))).toEqual([0, 0]);
+    expect([signature(first, '周一').candidates[0]!.relation, signature(second, '周一').candidates[0]!.relation]).toEqual(['different', 'different']);
+    own(first, '周一'); own(second, '周一');
     expect(idOf(first)).not.toBe(idOf(second));
     expect([titlesOf(first, '周一'), titlesOf(second, '周一')]).toEqual([['身份之书甲'], ['身份之书乙']]);
-    expect([signature(first, '周一').candidates[0]!.relation, signature(second, '周一').candidates[0]!.relation]).toEqual(['different', 'different']);
+    expect(signature(first, '周一').candidates[0]!.relation).toBe('different');
   });
+
+  it('keeps the editor’s word that two are different with the person it was said of, until the editor says otherwise', () => {
+    const [a, b, c] = [book('区分之书甲', ['周一']), book('区分之书乙', ['周一']), book('区分之书丙', ['周一'])];
+    change(a, '周一', { kind: 'distinguish', other: { bookId: b, name: '周一' } });
+    expect(code(() => change(b, '周一', { kind: 'distinguish', other: { bookId: a, name: '周一' } }))).toBe('BOOK_PERSON_ALREADY');
+    same(a, '周一', { bookId: c, name: '周一' });
+    const relation = (from: string, to: string) => signature(from, '周一').candidates.find((entry) => entry.bookId === to)!.relation;
+    expect([relation(c, b), relation(b, c)]).toEqual(['different', 'different']);
+    expect([answer(b).state, personRuleReaches(answer(b), { personId: idOf(a), attachedAt: '2099-01-01T00:00:00.000Z' })]).toEqual(['unlinked', false]);
+    // Reconsidered: one person after all. Withdrawing that later leaves the pair open, not told apart again.
+    same(b, '周一', { bookId: a, name: '周一' });
+    expect([idOf(b) === idOf(a), relation(a, b)]).toEqual([true, 'same']);
+    change(b, '周一', { kind: 'withdraw' });
+    expect(relation(b, a)).toBe('open');
+    // A name that left the Book and came back is a new signature, and nothing was said of it.
+    change(b, '周一', { kind: 'distinguish', other: { bookId: a, name: '周一' } });
+    people(b, ['吴二']); people(b, ['周一']);
+    expect(relation(b, a)).toBe('open');
+  });
+
+  it('counts every Book with the name, lists the undecided ones first, and says how many a search found', () => {
+    const first = book('众多之书', ['周一']), others = Array.from({ length: 22 }, (_, index) => book(`同名之书${String(index + 1).padStart(2, '0')}`, ['周一']));
+    expect(signature(first, '周一')).toMatchObject({ sameName: { total: 22, open: 22 } });
+    expect(signature(first, '周一').candidates).toHaveLength(22);
+    const newest = others.at(-1)!;
+    change(first, '周一', { kind: 'distinguish', other: { bookId: newest, name: '周一' } });
+    const seen = signature(first, '周一');
+    expect([seen.sameName, seen.candidates.findIndex((entry) => entry.bookId === newest)]).toEqual([{ total: 22, open: 21 }, 21]);
+    const find = (text: string) => store.personIdentity('findPersonSignatures', { bookId: first, role: 'author', name: '周一', text });
+    expect([find('周一').total, find('同名之书01')]).toMatchObject([22, { total: 1, found: [{ bookTitle: '同名之书01' }] }]);
+  }, 60_000);
 
   it('takes a pen name by the editor’s word alone, and never joins an author with an editor of the same name', () => {
     const first = book('身份之书甲', ['周一'], ['周一']), second = book('身份之书乙', ['合成笔名']);
@@ -224,7 +262,8 @@ describe('the records through an upgrade', () => {
     const before = reading();
     store.close();
     database((db) => {
-      expect(asEarlierRevision(db, 123).sort()).toEqual(['authors', 'book_person_links', 'editor_profiles', 'person_identity_events']);
+      // Later revisions add relations of their own.
+      expect(asEarlierRevision(db, 123)).toEqual(expect.arrayContaining(['authors', 'book_person_links', 'editor_profiles', 'person_identity_events']));
       // A process that stops inside the step: its work is never committed.
       db.exec('BEGIN IMMEDIATE');
       for (const object of baselineSchemaObjects().filter((entry) => entry.name === 'authors')) db.exec(object.sql);

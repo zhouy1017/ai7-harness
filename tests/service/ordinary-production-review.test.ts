@@ -28,7 +28,8 @@ import { reviewCategoryKindDefinition } from '../../src/service/review/review-ca
 import { HouseReviewPreferenceLedger } from '../../src/service/house-review-preference.js';
 import { parseAssuranceSamplingListedRefs } from '../../src/service/analysis/assurance-sampling-contract.js';
 import type { LaunchPolicyProjection, ReviewCrossChapterInput } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2 } from '../support/sample1-baseline.js';
 import { sample1DerivedLibraryItem } from '../editorial-cases/runner/run-setups.js';
 import { makeJ13Series } from '../support/series-consistency.js';
@@ -146,7 +147,7 @@ async function productionReview(
   usePreferences: boolean | 'library' = false,
   control: ProductionReviewControl = {},
 ) {
-  roots = await createServiceTestRoots('ai7-production-review-');
+  roots = await createSeededServiceTestRoots('ai7-production-review-');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot, {
     induceUnprovableReconciliation: false, persistLegacyReviewedDraft: false, induceReimportProofTamper: false,
     induceAbandonObjectRemovalFailure: false, interruptAfterAbandonObjectRemoval: false, baselineAnalysisRoute: null,

@@ -17,8 +17,10 @@ import { canonicalRecord } from '../analysis/canonical.js';
 import { graphemeCount, sliceGraphemes } from '../analysis/factual-review-contract.js';
 import { chapterOfPosition } from './review-scope.js';
 import { resolveEditorialMarkCategory } from '../../shared/editorial-mark-category.js';
+import type { ReviewFindingWritten } from '../../shared/protocol/review-runs.js';
+import { reviewAdoptedLine } from '../../shared/report-wording.js';
 import { withheldReplacementLine } from '../../shared/quotation-wording.js';
-import { reviewNoteAnchor, withoutAnchorMarkers } from '../../shared/review-basis.js';
+import { plainRecordWords, reviewNoteAnchor, withoutAnchorMarkers } from '../../shared/review-basis.js';
 import type { JudgedQuotation } from './review-quotation.js';
 
 /**
@@ -73,6 +75,9 @@ export interface ReviewReportFindingInput {
   /** Where the finding stands, so the same place is one row across categories; a finding without it is a row of its own. */
   readonly place?: { readonly blockId: string; readonly position: number | null; readonly fromGrapheme: number; readonly toGrapheme: number };
   readonly replacement?: string | null;
+  /** The words the editor decided on instead, and whether they stand in the manuscript already. */
+  readonly written?: ReviewFindingWritten;
+  readonly applied?: boolean;
   readonly chapter?: ReportChapter;
   readonly sources?: ReadonlyArray<ReviewEvidenceSource>;
   readonly conclusion?: string | null;
@@ -141,10 +146,10 @@ function statedQuotation(finding: ReviewReportFindingInput): JudgedQuotation {
 export function reportEntryOf(entry: ReviewReportFindingEntry, judged: JudgedQuotation, complete: boolean): ReviewReportFindingEntry {
   const { words, quotation } = judged;
   const proposed = quotation.level === 'verbatim' ? null : entry.suggestedText;
-  const reasoned = (text: string): string => withoutAnchorMarkers(text) + (proposed === null || quotation.level !== 'candidates' ? '' : withheldReplacementLine(proposed));
+  const reasoned = (text: string): string => plainRecordWords(withoutAnchorMarkers(text)) + (proposed === null || quotation.level !== 'candidates' ? '' : withheldReplacementLine(proposed));
   return {
     ...entry,
-    ...(entry.summary === undefined ? {} : { summary: withoutAnchorMarkers(entry.summary) }),
+    ...(entry.summary === undefined ? {} : { summary: plainRecordWords(withoutAnchorMarkers(entry.summary)) }),
     ...(entry.rationale === undefined ? {} : { rationale: reasoned(entry.rationale) }),
     originalText: words,
     quote: complete ? words : reportQuote(words),
@@ -156,7 +161,7 @@ export function reportEntryOf(entry: ReviewReportFindingEntry, judged: JudgedQuo
 
 type ReportMustItem = ReviewReportRecord['mustItems']['items'][number];
 export function reportMustItemOf(item: ReportMustItem, judged: JudgedQuotation): ReportMustItem {
-  return { ...item, quote: reportQuote(judged.words), quotation: boundedQuotation(judged.quotation), note: withoutAnchorMarkers(item.note) };
+  return { ...item, quote: reportQuote(judged.words), quotation: boundedQuotation(judged.quotation), note: plainRecordWords(withoutAnchorMarkers(item.note)) };
 }
 
 /** 统合总结 cites findings by their words: the same judgement decides which of them it may still quote. */
@@ -233,7 +238,8 @@ function reportFindings(input: ReviewReportInput): NonNullable<ReviewReportRecor
         translation: input.complete || source.translation === null ? source.translation : reportQuote(source.translation, MAX_REPORT_SOURCE_GRAPHEMES),
       });
     }
-    const replacements = distinct(members.flatMap((member) => member.replacement ?? []));
+    const replacements = distinct(members.flatMap((member) => member.written?.text ?? member.replacement ?? []));
+    const adopted = distinct(members.flatMap((member) => member.written === undefined ? [] : reviewAdoptedLine(member.written, member.applied === true, member.replacement ?? null))).join('');
     const first = members[0]!;
     const severity = SEVERITY_ORDER.find((candidate) => members.some((member) => member.severity === candidate))!;
     const reason = distinct(members.map((member) => member.note)).join('；');
@@ -260,6 +266,7 @@ function reportFindings(input: ReviewReportInput): NonNullable<ReviewReportRecor
       locationLabel: first.locationLabel,
       quote: first.quote,
       suggestedText: replacements.length === 0 ? null : replacements.join(' / '),
+      ...(adopted === '' ? {} : { adopted }),
       reason,
       sources: [...sources.values()],
     }, statedQuotation(first), input.complete === true);

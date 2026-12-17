@@ -23,7 +23,8 @@ import {
   type RunReportRecord,
 } from '../../src/service/analysis/run-report.js';
 import { RUN_REPORT_STAGES } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import {
   SAMPLE1_BLOCKS,
   SAMPLE1_UNITS,
@@ -53,7 +54,7 @@ let launchPolicy: LaunchPolicyProjection;
 let fixture: ResolvedModelFixture;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-analysis-');
+  roots = await createSeededServiceTestRoots('ai7-service-analysis-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   expect(launchPolicy.integrityState).toBe('verified');
   fixture = await loadModelFixture(FIXTURES_ROOT, 'sample1-baseline-one-unit-failure');

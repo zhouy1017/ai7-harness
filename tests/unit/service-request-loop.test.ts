@@ -158,13 +158,14 @@ describe('the production framed service loop', () => {
 
   function send(id: string, op: string, value: unknown = {}): void { input.write(frame({ id, op, input: value })); }
 
-  it.each(['shutdown', 'EOF'])('cancels a finding on %s without awaiting an uncooperative sender', async mode => {
+  const TRIAL = { reviewRunId: randomUUID(), findingId: 'rvf_' + 'a'.repeat(24), clientCommandId: randomUUID(), executionConfig: { modelConnectionId: 'connection', modelId: 'model' }, receipt: 'a'.repeat(64) };
+  it.each([['shutdown', 'followUpReviewFinding'], ['EOF', 'followUpReviewFinding'], ['shutdown', 'startModelComparison']])('on %s cancels a %s without awaiting an uncooperative sender', async (mode, operation) => {
     const answer = deferred();
     const started = deferred();
     const finished = deferred();
     let writes = 0;
     dispatch = async (op, finding) => {
-      if (op !== 'followUpReviewFinding') return;
+      if (op !== operation) return;
       finding!.beforeSend();
       started.resolve();
       await answer.promise;
@@ -174,17 +175,53 @@ describe('the production framed service loop', () => {
       finished.resolve();
     };
     start();
-    send('f', 'followUpReviewFinding');
+    send('f', operation, operation === 'startModelComparison' ? TRIAL : {});
     await started.promise;
     expect(loop!.detached).toBe(true);
     if (mode === 'shutdown') send('s', 'shutdown');
     else input.end();
     await running;
-    expect(await output.response('f')).toMatchObject({ ok: false, error: { code: 'REVIEW_DIALOGUE_INTERRUPTED' } });
+    expect(await output.response('f')).toMatchObject({ ok: false, error: { code: operation === 'startModelComparison' ? 'MODEL_COMPARISON_INTERRUPTED' : 'REVIEW_DIALOGUE_INTERRUPTED' } });
     answer.resolve();
     await finished.promise;
     expect(writes).toBe(0);
     expect(output.frames.filter(frame => frame.id === 'f')).toHaveLength(1);
+  });
+
+  // 停止试读 (#1937): the press that stops one waiting trial, answered from the record once the wait is over.
+  it('stops only the trial the editor names, then answers; a follow-up on the same finding goes on', async () => {
+    const { reviewRunId, findingId } = TRIAL, stop = { reviewRunId, findingId }, answers = [deferred(), deferred()], signals: AbortSignal[] = [], waits = [deferred(), deferred()];
+    let writes = 0;
+    dispatch = async (op, finding) => {
+      if (finding === undefined || op === 'stopModelComparison') return;
+      const turn = signals.push(finding.signal) - 1;
+      finding.beforeSend();
+      waits[turn]!.resolve();
+      await answers[turn]!.promise;
+      await finding.settle(() => ++writes).catch(() => undefined);
+    };
+    start();
+    send('t', 'startModelComparison', TRIAL);
+    await waits[0]!.promise;
+    send('other', 'stopModelComparison', { ...stop, findingId: 'rvf_' + 'b'.repeat(24) });
+    expect(await output.response('other')).toMatchObject({ ok: true });
+    expect([signals[0]!.aborted, loop!.detached]).toEqual([false, true]);
+    send('stop', 'stopModelComparison', stop);
+    expect(await output.response('stop')).toMatchObject({ ok: true });
+    expect([signals[0]!.aborted, loop!.detached]).toEqual([true, false]);
+    expect(output.frames.map((frame) => frame.id)).toEqual(['other', 't', 'stop']);
+    expect(output.frames[1]).toMatchObject({ ok: false, error: { code: 'MODEL_COMPARISON_STOPPED' } });
+    // The answer that still comes is written nowhere.
+    answers[0]!.resolve();
+    send('f', 'followUpReviewFinding', { ...stop, clientCommandId: randomUUID(), question: '为什么？' });
+    await waits[1]!.promise;
+    send('again', 'stopModelComparison', stop);
+    expect(await output.response('again')).toMatchObject({ ok: true });
+    expect([signals[1]!.aborted, writes]).toEqual([false, 0]);
+    answers[1]!.resolve();
+    expect(await output.response('f')).toMatchObject({ ok: true });
+    expect(writes).toBe(1);
+    input.end(); await running;
   });
 
   it('serves settings and cancellation while a real probe waits, then holds capacity through JSON cleanup', async () => {

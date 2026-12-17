@@ -15,7 +15,8 @@ import { reviewCategoryKindDefinition } from '../../src/service/review/review-ca
 import { DEVELOPMENT_OPENCODE_GO_CREDENTIAL_REFERENCE } from '../../src/shared/protected-secret-identity.js';
 import { installNodeNetworkDenial } from '../../src/shared/network-denial.js';
 import { reviewCategoryKindId, type BaselineAnalysisProjection, type LaunchPolicyProjection } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 import { withRuleFor } from '../support/policy-rules.js';
 
@@ -36,7 +37,7 @@ interface ChatBody { tools?: Array<{ function: { name: string } }>; messages: Ar
 type Turn = (header: { ordinal: number; total: number }, toolResults: string[], call: (name: string, args: unknown) => Response, answer: (text: string) => Response) => Response;
 
 async function session(name: string, policyOf: (policy: LaunchPolicyProjection) => LaunchPolicyProjection = (policy) => policy) {
-  const roots: ServiceTestRoots = await createServiceTestRoots(`ai7-local-retrieval-${name}-`);
+  const roots: ServiceTestRoots = await createSeededServiceTestRoots(`ai7-local-retrieval-${name}-`);
   const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   const selected = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot, 'developer-live');
   expect(selected.providerProcessing.version).toBe('v24');
@@ -191,7 +192,7 @@ describe('a Run\'s own retrieval binding after the vectors left (R5-F2c; inherit
     // The store's real `retrievalIndexForRun` over the product's own read of an imported Public SampleBook. The ledger is a seam
     // double answering only `loadExecutionPlan` (the Book, its revision, no 资料), `definition` (a non-writing kind with no
     // material references) and `pinnedToolSourcesForRun` (the 长妈妈 / 阿长 records R5-F2a's unit case pins); it writes nothing.
-    const roots = await createServiceTestRoots('ai7-local-retrieval-run-alias-');
+    const roots = await createSeededServiceTestRoots('ai7-local-retrieval-run-alias-');
     const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     try {
       const staged = await store.stageSelectedManuscript(randomUUID(), join(roots.codeRoot, 'SampleBooks', 'luxun-zhaohua-xishi.docx'));

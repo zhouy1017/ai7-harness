@@ -8,6 +8,8 @@ decides: how #1152 is implemented — the Owner's directions of 2026-11-19, incl
 
 # 0106 · Keep 字表与词表 as an importable library, and check 规范用语 against it
 
+> Amended on the Owner's decision of 2026-12-17 ([#1935](https://github.com/zhouy1017/ai7-harness/issues/1935)): GF 1001-2001 was issued as a recommended trial standard, so what the editor reads of it is 「国家推荐规范（建议改）」 in place of 「国家规范（应改）」. 《通用规范汉字表》, its 附表1, the 常用词表 and every imported table keep their wording. The table is known by its identity alone, so a version in which the editor changed rows reads the same. The issuer stands behind the shipped content only. Its stored entries stay `national`, so no digest, reinstall or migration follows. Results already made and files already exported keep the words they were given. The sentences this changes are marked 2026-12-17 below.
+>
 > Amended by [ADR 0107 §2–§3](./0107-rename-fast-interaction-to-underlying-flash-role-and-unify-low-level-model-services.md#2--unified-task-catalog-on-the-underlying-flash-service): model formatting in §3 (`standards-table-formatting`) runs on the unified **Underlying Flash Service** (`Underlying Flash Role` / `底层辅助角色` / `底层辅助模型（Flash）`) registered in R5-F1 ([#1608](https://github.com/zhouy1017/ai7-harness/issues/1608)).
 
 ## Context
@@ -46,7 +48,7 @@ The local text check's three standards tables are compiled into the program:
 
 ### The standards landscape
 
-- **GF 1001-2001 《第一批异形词整理表》** (教育部、国家语委; 338 groups and a 44-group appendix) is the national language standard for 异形词.
+- **GF 1001-2001 《第一批异形词整理表》** (教育部、国家语委; 338 groups and a 44-group appendix) is the national language standard for 异形词, issued as a recommendation for trial use and not as a requirement (2026-12-17).
 - **No single national standard lists every recommended word form.** Dictionaries give recommended forms: 《现代汉语词典》 第7版, 《现代汉语规范词典》 第3版. They are copyrighted, so their tables can only be house-imported.
 - **Scientific and technical terms** follow the terms published by 全国科学技术名词审定委员会. The press industry standard 《学术出版规范 科学技术名词》 (CY/T 119—2015) asks academic publications to use them.
 - **《现代汉语常用词表（第2版）》** (李行健、苏新春 主编, 教育部语言文字信息管理司 组编, 商务印书馆 2021) lists 56,790 common words by frequency. It gives recommended spellings only: it says which form is common, never which form to avoid. It is a reference work, not a promulgated standard (no GF or GB number).
@@ -81,7 +83,7 @@ Each entry carries:
 | Rank | For a 常用词 entry, its frequency rank in the source, when the source gives one |
 | Condition / note | When the entry applies, or what the editor should weigh; an entry with a condition never proposes a replacement |
 | Source | Where in the issuing source the entry stands (e.g. 「附表1 第4950号」, a page and row) |
-| Strength | 国家规范（应改） · 辞书推荐（建议改） · 本社要求（按本社体例改） |
+| Strength | 国家规范（应改） · 辞书推荐（建议改） · 本社要求（按本社体例改）. GF 1001-2001, edited or not, is stored as 国家规范 and reads 国家推荐规范（建议改） (2026-12-17) |
 | Source text | For an imported table, the place in the imported file the entry was read from |
 
 ### 3 · Import: any file, one result
@@ -137,7 +139,7 @@ The editor sees only the tables they imported (direction 2). The source file and
 | --- | --- | --- | --- |
 | 《通用规范汉字表》 | 规范字 | 国家规范 | 8,105 members |
 | 《通用规范汉字表》 附表1 | 字形对照 | 国家规范 | the encoded correspondences of today's `characterForms` |
-| GF 1001-2001 《第一批异形词整理表》 | 词形 | 国家规范 | 338 main groups; the 44 appendix groups carry the condition 「附录，仅供参考」 |
+| GF 1001-2001 《第一批异形词整理表》 | 词形 | 国家规范, read as 国家推荐规范（建议改） (2026-12-17) | 338 main groups; the 44 appendix groups carry the condition 「附录，仅供参考」 |
 | 《现代汉语常用词表（第2版）》 (the default 常用词表) | 常用词 | 辞书推荐 | 56,462 words with their frequency ranks, from the repository transcription at commit `712fb0f` |
 
 > Commander clarification, 2026-11-21, following §6 and §10: the condition of the 44 appendix groups is the data's own text, 「2001年附录参考；须按2013年字表及具体语境复核。」, kept verbatim so that results pinned to version 1 read the same; 「附录，仅供参考」 in the table above was a paraphrase. The 44 groups also carry the source 「附录」, so the main / appendix split lives in the data and not only in a note's wording (R5-L1, [#1649](https://github.com/zhouy1017/ai7-harness/issues/1649)).
@@ -172,7 +174,7 @@ They behave like any imported table: they can be disabled, deleted, or replaced 
 - **Disagreement.** Two enabled tables can disagree on the same text: different recommended forms, or one table's recommended form is another's discouraged form (芒果 / 杧果). Then the place becomes one annotation listing every entry with its strength. Nothing is proposed, and the editor decides.
 - **The Book's own term table wins.** The Book's T01 term table still overrides a general word form for its listed names.
 
-The card shows the strength label first (国家规范（应改）, 辞书推荐（建议改） or 本社要求（按本社体例改）), then the basis (table name, version label, the entry's source) and the condition. 批量采纳机械修正 keeps its current rule. Before adopting, it shows how many suggestions it holds per strength.
+The card shows the strength label first (国家规范（应改）, 国家推荐规范（建议改）, 辞书推荐（建议改） or 本社要求（按本社体例改）; a 国家规范 met at the same place comes before the recommendation), then the basis (table name, version label, the entry's source) and the condition. 批量采纳机械修正 keeps its current rule. Before adopting, it shows how many suggestions it holds per strength.
 
 ### 8 · What stays
 

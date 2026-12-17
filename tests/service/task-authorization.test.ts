@@ -11,7 +11,8 @@ import {
   type LaunchPolicyProjection,
   type ProviderProcessingPin,
 } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for task authorization. `TaskAuthorizationStore` gates its whole
 // surface on exact `sample1` primary-manuscript lineage (`src/service/task-authorization.ts`
@@ -46,7 +47,7 @@ const DEVELOPER_LIVE_PIN: ProviderProcessingPin = {
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-task-');
+  roots = await createSeededServiceTestRoots('ai7-service-task-');
 });
 
 afterEach(async () => {

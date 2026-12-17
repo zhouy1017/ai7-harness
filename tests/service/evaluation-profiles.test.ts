@@ -9,10 +9,11 @@ import { EditorialStore } from '../../src/service/store.js';
 import { LATEST_SCHEMA_VERSION } from '../../src/service/task-authorization.js';
 import type { EvaluationContent, EvaluationProfileProjection, SaveEvaluationProfileInput } from '../../src/shared/protocol.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 let roots: ServiceTestRoots;
-beforeEach(async () => { roots = await createServiceTestRoots('ai7-service-profile-'); });
+beforeEach(async () => { roots = await createSeededServiceTestRoots('ai7-service-profile-'); });
 afterEach(async () => roots.dispose());
 function edit(profile: EvaluationProfileProjection, readiness: string[] = []): SaveEvaluationProfileInput {
   return { expectedSha256: profile.sha256, items: profile.items.map((item) => ({ itemId: item.itemId, label: item.label, description: item.description ?? '' })), readiness };
@@ -25,7 +26,7 @@ function finalContent(content: EvaluationContent): EvaluationContent {
 describe('知识库 › 评估方案, prospective snapshots over the real store', () => {
   it('carries every house version and its record snapshots through full export and replacement', async () => {
     const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
-    const targetRoots = await createServiceTestRoots('ai7-service-profile-replacement-');
+    const targetRoots = await createSeededServiceTestRoots('ai7-service-profile-replacement-');
     let target = await EditorialStore.open(targetRoots.dataRoot, roots.codeRoot);
     try {
       const book = await importSample1Book(store, roots.codeRoot, '全库方案版本');

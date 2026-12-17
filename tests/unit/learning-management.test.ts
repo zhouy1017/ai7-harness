@@ -298,7 +298,7 @@ describe('the rules background learning formed', () => {
       counted(1, { origin: 'feedback', explicit: 'button', entrance: { kind: 'material', materialKey: MATERIAL_KEY } }),
       counted(1, { origin: 'manual', decision: null, eligibility: 'book', entrance: { kind: 'signal', signalId: SIGNAL_ID } }),
       counted(2, { weight: 'opposing', decision: 'rejected', book: null, entrance: null }),
-      { origin: 'word', weight: 'supporting', standing: 'unavailable', reason: 'withdrawn' },
+      { origin: 'word', weight: 'supporting', standing: 'unavailable', reason: 'withdrawn', recordedAt: AT, book: { bookId: uuid(7), title: '合成之书' } },
       { origin: 'supervision', weight: 'supporting', standing: 'unavailable', reason: 'book-only' },
     ];
     const { api, root, openMaterial, changed, status } = await mount({ rules: [rule(1)], sources });
@@ -317,7 +317,7 @@ describe('the rules background learning formed', () => {
       `支持 · 审阅卡片上的反馈 · 《合成之书》 · 接受 · 你选了「记为长期偏好」 · 第 1 项 · 可用于本社 · ${localInstantLabel(AT)}`,
       `支持 · 直接修改稿件 · 《合成之书》 · 第 1 项 · 只用于这本书 · ${localInstantLabel(AT)}`,
       `反对 · 对修改建议的处理 · 拒绝 · 第 2 项 · 可用于本社 · ${localInstantLabel(AT)}`,
-      '支持 · Word 文件修订 · 现在不算数：来源已撤回',
+      `支持 · Word 文件修订 · 《合成之书》 · ${localInstantLabel(AT)} · 现在不算数：来源已撤回`,
       '支持 · 学习指令 · 现在不算数：只能用于它所在的那本书，不能支持本社范围的审阅偏好',
     ]);
     // One action per entrance the service gave, none elsewhere; no key of a material or signal is drawn anywhere.

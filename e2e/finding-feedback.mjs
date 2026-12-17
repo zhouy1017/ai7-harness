@@ -37,11 +37,11 @@ const EXCHANGES = [
 const TURNS = EXCHANGES.length;
 const TECHNICAL = String.raw`/[0-9a-f]{8}-[0-9a-f]{4}-|[0-9a-f]{16,}|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|ordinary-production|development-ci|developer-live/u`;
 
-async function loadSeed(codeRoot, runRoot) {
+export async function loadSeed(codeRoot, runRoot, fixture = 'finding-dialogue-fixture') {
   // The fixture is built outside the checkout as J-04's retained-source fixture is: installed packages keep their own location.
-  const helper = resolve(runRoot, 'finding-dialogue-fixture.mjs');
+  const helper = resolve(runRoot, `${fixture}.mjs`);
   const dependencyRequire = createRequire(resolve(codeRoot, 'package.json'));
-  await build({ entryPoints: [resolve(codeRoot, 'tests/support/finding-dialogue-fixture.ts')], bundle: true, platform: 'node', format: 'esm',
+  await build({ entryPoints: [resolve(codeRoot, `tests/support/${fixture}.ts`)], bundle: true, platform: 'node', format: 'esm',
     outfile: helper, logLevel: 'silent',
     plugins: [{ name: 'installed-fixture-packages', setup(builder) {
       builder.onResolve({ filter: /^[\w@]/ }, (args) => {
@@ -183,6 +183,8 @@ export function findingFeedbackJourney(io, context) {
   };
 
   return {
+    /** What 换模型试读 (#1937) reads beside the same card. */
+    shown: { identity: () => identity, card, blockText },
     /** A second Run of the same one-category review: its finding is pending and has been neither applied nor asked about. */
     async review() {
       await io.openReview(page(), 'feedback-review');
@@ -215,7 +217,7 @@ export function findingFeedbackJourney(io, context) {
     async refusedSend() {
       const before = await read();
       // The card's own correction is as it was: its actions in their order, 反馈 after them and outside the ⋯ menu.
-      requireJourney(before.status === 'pending' && before.actions.join() === 'go-to-text,accept-apply,reject,toggle' && before.toggle?.text === '反馈' &&
+      requireJourney(before.status === 'pending' && before.actions.join() === 'go-to-text,accept-apply,reject,toggle,review-more review-card-more' && before.toggle?.text === '反馈' &&
         before.toggle.expanded === 'false' && before.toggle.controls && !before.open, 'feedback-entry-beside-actions', { actions: before.actions.length, open: before.open });
       // By keyboard: from the card, Tab passes its own actions first, then reaches 反馈.
       await page().evaluate(`document.querySelector(${JSON.stringify(card())}).focus({ preventScroll: true })`);
@@ -280,6 +282,7 @@ export function findingFeedbackJourney(io, context) {
       }
       requireJourney(seeded.turns === TURNS && seeded.revisions === 2 && seeded.unknownTurns === 1 && seeded.records === TURNS * 2 - 1, 'feedback-seed-written',
         { turns: seeded.turns, revisions: seeded.revisions, records: seeded.records });
+      await context.alsoSeed?.();
       await io.launch();
       await openBookReview('feedback-seeded');
     },

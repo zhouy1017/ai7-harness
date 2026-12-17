@@ -21,7 +21,7 @@ import type { IntentFacts, ManuscriptCheckpointBinding, PlanVersionFacts, SqlRow
 import { FACTUAL_POLICY_MINIMUM_REASON, asNumber, asString, launchSetsCeilingOf, levelBelowPolicyMinimum, transact } from './run-state.js';
 import { revisionRows, planPredecessor, type RevisionHistoryHost } from './revision-history.js';
 import { planVersionFacts, planVersionEdits, planRecords, planDigests, providerPlansDifferOnlyIn, planRevisionProjections, type PlanRecordsHost } from './plan-records.js';
-import { currentMaterialInputs, type MaterialPlanInputsHost } from './material-plan-inputs.js';
+import { currentMaterialInputs, bindsConnection, type MaterialPlanInputsHost } from './material-plan-inputs.js';
 import { writePlanVersion, type PlanFreezingHost } from './plan-freezing.js';
 
 export interface PlanRevisionsHost extends RevisionHistoryHost, PlanRecordsHost, MaterialPlanInputsHost, PlanFreezingHost {
@@ -304,7 +304,7 @@ export function pendingPlanRevision(host: PlanRevisionsHost, intentRow: SqlRow):
   let revision: { planRevisionId: string | null; at: string; changedFields: ReadonlyArray<string> } | null = stored === undefined
     ? null
     : { planRevisionId: stored.planRevisionId, at: stored.detectedAt ?? current.createdAt, changedFields: stored.changedFields };
-  if (revision === null) {
+  if (revision === null && bindsConnection(host)) {
     const plan = planRecords(host, intent.taskIntentId, intent.mode, current.ordinal);
     const manifest = plan['coverage-manifest'] as CoverageManifestProjection;
     const frozen = materialPlanInputsOfComponents(plan, intent.record);

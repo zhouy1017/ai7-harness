@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
-import { createServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { ORDINARY_PRODUCTION_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicy, resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
 import type { ModelServiceRouteId } from '../../src/shared/protocol.js';
 import { probeConfiguredSearchBackend } from '../../src/service/provider/search-service.js';
@@ -8,7 +8,7 @@ import { CredentialBroker } from '../../src/service/provider/credential-broker.j
 
 describe('the persisted search settings and schema 74', () => {
   it('tests a configured search key before a Main model exists, using a fixed public query', async () => {
-    const roots = await createServiceTestRoots();
+    const roots = await createSeededServiceTestRoots();
     const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     try {
       const policy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot, 'ordinary-production', null);
@@ -26,7 +26,7 @@ describe('the persisted search settings and schema 74', () => {
     } finally { store.close(); await roots.dispose(); }
   });
   it('makes the first ready key the default and clears a removed fallback', async () => {
-    const roots = await createServiceTestRoots();
+    const roots = await createSeededServiceTestRoots();
     const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     try {
       expect(store.getSearchBackendSettings().backends.find((entry) => entry.backendId === 'search-tinyfish')!.reachable).toBe(false);
@@ -40,7 +40,7 @@ describe('the persisted search settings and schema 74', () => {
     } finally { store.close(); await roots.dispose(); }
   });
   it('keeps selection and opaque per-backend credential references across restart', async () => {
-    const roots = await createServiceTestRoots();
+    const roots = await createSeededServiceTestRoots();
     let store: EditorialStore | undefined;
     try {
       store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
@@ -71,7 +71,7 @@ describe('the persisted search settings and schema 74', () => {
   });
 
   it('persists the default-off source override when switching the selected backend and reopening', async () => {
-    const roots = await createServiceTestRoots();
+    const roots = await createSeededServiceTestRoots();
     let store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     try {
       expect(store.getSearchBackendSettings().alwaysUseSelectedBackend).toBe(false);
@@ -85,7 +85,7 @@ describe('the persisted search settings and schema 74', () => {
   });
 
   it('discloses the DeepSeek direct-search candidate as unmeasured and unselectable beside the unchanged ranked backends (Issue #1055)', async () => {
-    const roots = await createServiceTestRoots();
+    const roots = await createSeededServiceTestRoots();
     let store: EditorialStore | undefined;
     try {
       store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
@@ -110,7 +110,7 @@ describe('the persisted search settings and schema 74', () => {
 describe('what the selected model can do on the web by itself (ADR 0110, #1771)', () => {
   /** The store with one saved model connection, chosen for the main roles and bound the way the service binds it. */
   async function selected(route: ModelServiceRouteId, model?: string) {
-    const roots = await createServiceTestRoots();
+    const roots = await createSeededServiceTestRoots();
     const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     const { credentialReference } = store.saveModelServiceConnection('合成模型连接', null, 'ready', route);
     const allowed = ORDINARY_PRODUCTION_ALLOWED_BINDINGS.find((entry) => entry.route === route)!;

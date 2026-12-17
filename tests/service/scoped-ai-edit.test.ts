@@ -21,7 +21,8 @@ import {
 import { EditorialStore } from '../../src/service/store.js';
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import type { ManuscriptWindowProjection, ScopedAiEditProjection, StartScopedAiEditInput } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, requireExactSample1 } from '../support/sample1-baseline.js';
 import { inMemoryFixture, polishSelectionOf, typeInto, unitResult } from '../support/fast-role.js';
 import { loadModelFixture } from '../../src/service/provider/model-fixture.js';
@@ -41,7 +42,7 @@ let db: DatabaseSync;
 
 beforeEach(async () => {
   requestGovernor = new ModelRequestGovernor();
-  roots = await createServiceTestRoots('ai7-service-scoped-edit-');
+  roots = await createSeededServiceTestRoots('ai7-service-scoped-edit-');
   await requireExactSample1(roots.codeRoot);
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   book = await importSample1Book(store, roots.codeRoot, '局部修改');

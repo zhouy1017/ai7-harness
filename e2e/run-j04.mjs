@@ -2,6 +2,7 @@ import { IMPORT_LANDING, importHistory } from './short-navigation.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { checkRetainedFindingSources } from './retained-finding-sources.mjs';
 import { findingFeedbackJourney } from './finding-feedback.mjs';
+import { modelComparisonJourney } from './model-comparison.mjs';
 import { pressReachable } from './task-card-reach.mjs';
 import { findingsTextReturnsToFindings } from './return-places.mjs';
 import { checkNoNativeWeb } from './native-web-boundary.mjs';
@@ -3664,15 +3665,22 @@ async function main() {
     const feedback = findingFeedbackJourney({ requireJourney, waitFor, assertRenderer, pressTab, page: () => renderer,
       close: async () => { await closeOwnedBrowser(); cancellation.throwIfRequested(); }, launch: async () => { await launchForCleanup(); },
       openReview: openReviewDestination, action: reviewAction },
-    { dataRoot, runRoot, codeRoot: ROOT, bookId: overlapBook.bookId, authoredPassage: 'Ａ　Ｂ', textWith: (passage) => `开头👩‍💻${passage}结尾` });
+    { dataRoot, runRoot, codeRoot: ROOT, bookId: overlapBook.bookId, authoredPassage: 'Ａ　Ｂ', textWith: (passage) => `开头👩‍💻${passage}结尾`,
+      alsoSeed: () => comparison.seed(dataRoot, runRoot, ROOT, 'Ａ　Ｂ') });
+    // #1937: 换模型试读 on the same finding, its real refusal before the seeded record and the two results after it.
+    const comparison = modelComparisonJourney({ requireJourney, waitFor, page: () => renderer }, feedback.shown);
     at('finding-feedback-review');
     await feedback.review();
     at('finding-feedback-refused-send');
     await feedback.refusedSend();
+    at('model-comparison-refused');
+    await comparison.refused();
     at('finding-feedback-seed');
     await feedback.seed();
     at('finding-feedback-history');
     await feedback.history();
+    at('model-comparison-result');
+    await comparison.result();
     at('finding-feedback-remember');
     await feedback.remember();
     at('finding-feedback-restart');

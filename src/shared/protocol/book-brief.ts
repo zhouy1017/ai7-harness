@@ -166,7 +166,7 @@ export function bookBriefFieldText(fields: BookBriefFields, field: keyof BookBri
       return parts.length === 0 ? BOOK_BRIEF_UNDECIDED : fields.period.scale === null ? `${parts[0]!} · 尺度${BOOK_BRIEF_UNDECIDED}` : parts.join(' · ');
     }
     case 'stage': return fields.stage === null ? BOOK_BRIEF_UNDECIDED : BOOK_BRIEF_STAGES[fields.stage];
-    case 'people': return fields.people.length === 0 ? '未关联'
+    case 'people': return fields.people.length === 0 ? '未选择'
       : fields.people.map((person) => bookBriefPersonText({ field: person.field, name: person.name })).join('、');
     default: return fields[field] ?? BOOK_BRIEF_UNDECIDED;
   }
