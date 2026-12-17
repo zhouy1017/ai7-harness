@@ -45,7 +45,8 @@ function decided(id: string, over: { decision?: string; kind?: 'accepted' | 'rej
   const result = transact(db, () => recordLearningMaterialEvent(db, { bookId, businessTaskId: 'task', editorialDimension: 'typos-and-usage', operationalScope: 'ordinary-production',
     identity: card ? { kind: 'review-finding', reviewRunId: 'run', findingId: id } : { kind: 'proposal-decision', proposalItemId: id }, recordedAt: at(minute),
     materials: [{ materialKey: `proposal-decision:${decision}`, materialDigest: digest }], originals: [{ kind: 'finding', id, sha256: digest }],
-    finalDecision: { kind, decision: { kind: 'proposal-decision', id: decision, sha256: digest }, reason: null }, explicitIntent: null }));
+    finalDecision: { kind, decision: { kind: 'proposal-decision', id: decision, sha256: digest },
+      reason: kind === 'rejected' ? { kind: 'decision-feedback', id: decision, sha256: digest } : null }, explicitIntent: null }));
   if (result.state !== 'recorded') throw new Error(result.state);
   return { eventKey: result.event.eventKey, version: result.version.version, weight };
 }

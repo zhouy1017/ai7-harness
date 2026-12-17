@@ -3,7 +3,7 @@ import { mountLearningManagement, type LearningManagementApi } from '../../src/r
 import {
   DEFAULT_LEARNING_BUDGET, LEARNING_BUDGET_LABELS, LEARNING_OFFER_UNAVAILABLE, LEARNING_QUEUE_STATUS, LEARNING_RENEWAL_NOTE, LEARNING_REPLACES_PRIOR_NOTE,
   MEMORY_ACTION_DONE, MEMORY_ACTION_EFFECTS, MEMORY_STATUS,
-  learningQueueFacts, learningQueueSentence, memoryActionLabel, memoryActions, memoryBasisLine, memoryOriginLabel, readLearningBudget, startingLearningBudget,
+  learningQueueFacts, learningQueueSentence, memoryActionLabel, memoryActions, memoryBasisLine, memoryLastReviewLine, memoryOriginLabel, readLearningBudget, startingLearningBudget,
 } from '../../src/renderer/learning-management-labels.js';
 import { mountReviewPreferences } from '../../src/renderer/knowledge-base-memory.js';
 import type { EditorialLearningProjection, RendererApi } from '../../src/shared/protocol.js';
@@ -277,6 +277,20 @@ describe('the rules background learning formed', () => {
     setTechnicalLayerVisible(true);
     const developer = host(); await mountLearningManagement({ root: developer, api: setup({ rules: [shown] }).api }).load();
     expect(developer.textContent).toContain(shown.itemId);
+  });
+
+  it('says whether the latest review carried a rule, and nothing before the first one', async () => {
+    const made = setup({ rules: [rule(1, 'active'), rule(2, 'active')] });
+    const read = made.api.inspectBackgroundLearningMemory.getMockImplementation()!;
+    made.api.inspectBackgroundLearningMemory.mockImplementation(async (input) => {
+      const page = await read(input);
+      return { ...page, provenance: page.provenance.map((entry, index) => ({ ...entry, lastReview: index === 0 ? { title: '合成之书', startedAt: AT, carried: true } : null })) };
+    });
+    const root = host();
+    await mountLearningManagement({ root, api: made.api }).load();
+    const lines = [...root.querySelectorAll('[data-background-memory]')].map((row) => row.querySelector('.learning-rule-use')?.textContent ?? null);
+    expect(lines).toEqual([expect.stringMatching(/^最近一次审阅（《合成之书》，.+）带入了这条审阅偏好。$/u), null]);
+    expect(memoryLastReviewLine({ title: '合成之书', startedAt: AT, carried: false }, () => '今天')).toBe('最近一次审阅（《合成之书》，今天）没有带入这条审阅偏好。');
   });
 
   it('lists what a version rests on: each source, the ones sharing a decision, the ones that no longer count and why, and an action only where an entrance was given', async () => {

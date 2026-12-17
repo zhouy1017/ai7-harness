@@ -6,7 +6,7 @@ import type { EditorialLearningStoreHost as Host } from '../house-review-prefere
 import { LearningEligibilityError } from '../learning-eligibility.js';
 import { StoreError } from '../store-records.js';
 import { admissionOf, readLearningEventProcessing, readLearningMaterialEvent } from './material-events.js';
-import { eligibleEvent, InvalidObservation, permitsHouse, resolveObservation } from './synthesis-sources.js';
+import { eligibleEvent, InvalidObservation, permitsHouse, resolveObservation, withoutPreference } from './synthesis-sources.js';
 
 /**
  * What one exact memory version rests on (#1768 S4b, ADR 0109 §2), for 质量与学习. A read over the version's own recorded evidence:
@@ -41,6 +41,7 @@ function unavailableReason(host: Host, memory: Memory, ref: LearningMemoryEviden
     try { if (!permitsHouse(resolveObservation(host, ref, event.bookId))) return 'book-only'; }
     catch (error) { if (sourceGone(error)) return 'unproven'; throw error; }
   } else if (memory.scope.bookId !== event.bookId) return 'unproven';
+  if (withoutPreference(host.authority, version)) return 'no-reason';
   // Eligible and in scope, so only governance's self-reinforcement check leaves an acceptance out.
   return version.finalDecision?.kind.startsWith('accepted') ? 'memory-prompted' : 'unproven';
 }

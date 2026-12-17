@@ -333,12 +333,18 @@ it('runs the standard review on an automatic rule alone, and stops an authorized
   expect(sent.length).toBeGreaterThan(1);
   expect(sent.every((body) => memoryLines(body).includes('- [自动归纳·本社·typos-and-usage] 统一连接词'))).toBe(true);
   expect(use(first.reviewRunId)).toEqual([memory!.versionId]);
+  const lastReview = () => inspectMemory(host(), { bookId: null }).provenance.find(({ itemId }) => itemId === memory!.itemId)!.lastReview;
+  expect(lastReview()).toMatchObject({ title: '合成记忆请求', carried: true });
   const total = bodies.length;
   const second = review();
   changeMemory(host(), { itemId: memory!.itemId, expectedVersionId: memory!.versionId, action: 'deactivate' });
   await second.drive();
   expect(bodies).toHaveLength(total);
   expect(use(second.reviewRunId)).toEqual([]);
+  // The second review sent nothing, so the first is still the latest that carried anything; a third goes without the rule.
+  expect(lastReview()).toMatchObject({ carried: true });
+  await review().drive();
+  expect(lastReview()).toMatchObject({ carried: false });
 }, 60_000);
 
 async function askOnSelection(): Promise<string> {
@@ -373,6 +379,8 @@ it('never counts an accepted suggestion for a rule its own request carried, what
   const counted = (item: BackgroundLearningMemoryVersion) => evidenceFor(host(), item, refs, item.itemId).map(({ ref }) => ref.eventKey);
   expect(counted(memory!)).toEqual([independent.eventKey]);
   expect(counted(unrelated)).toEqual(refs.map(({ eventKey }) => eventKey).sort());
+  // Correcting what the rule led to still speaks against it.
+  expect(evidenceFor(host(), memory!, [{ ...plan, weight: 'opposing' }], memory!.itemId)).toHaveLength(1);
 }, 60_000);
 
 it('shares the answer between two reviews whose findings one decision settles, and a withdrawn acceptance counts for nothing', async () => {

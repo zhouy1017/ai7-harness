@@ -59,6 +59,7 @@ import {
   reviewCategoryKindId,
   MAX_FRAME_BYTES,
   MAX_REVIEW_FINDING_REASON_CHARACTERS,
+  REVIEW_IGNORE_DEFAULT_REASON,
   MAX_REVIEW_FINDINGS_PER_PAGE, MAX_BATCH_APPLY_SUGGESTIONS,
   MAX_REVIEW_RUN_SUMMARIES,
   REVIEW_COVERAGE_STATE_LABELS,
@@ -5443,7 +5444,7 @@ export class ReviewRunStore {
           blockExists: finding.blockPosition !== null },
         decision: currentBlock !== undefined
           ? { kind: 'reject', input: { manuscriptId, branchId, windowStartBlockId: text(currentBlock.block_id), markId: finding.markId!, disposition: 'rejected', editedText: null, reason: null } }
-          : canIgnore ? { kind: 'ignore', input: { bookId, reviewRunId, findingId: finding.findingId, disposition: 'ignored', reason: '编辑决定忽略' } } : null,
+          : canIgnore ? { kind: 'ignore', input: { bookId, reviewRunId, findingId: finding.findingId, disposition: 'ignored', reason: REVIEW_IGNORE_DEFAULT_REASON } } : null,
         ...(finding.originalApplyBlockedByRevision ? { originalApplyBlockedByRevision: true } : suggested !== null && suggested.words !== '' ? {
           suggestion: { manuscriptId, branchId, markId: finding.markId!, blockId: finding.blockId,
             batchAllowed: !reviewFindingHasGuessedAnchor(finding.note) && suggested.quotation.level === 'verbatim' && category?.entry.batchApply === true,

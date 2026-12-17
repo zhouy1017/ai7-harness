@@ -201,6 +201,11 @@ export function memoryProvenanceLine(provenance: Pick<LearningMemoryProvenance, 
     count(opposing)} 项反对，来自 ${count(books)} 本书。`;
 }
 
+/** Whether the latest review really carried this rule, apart from whether it is enabled now. */
+export function memoryLastReviewLine(review: NonNullable<LearningMemoryProvenance['lastReview']>, time: (iso: string) => string): string {
+  return `最近一次审阅（《${review.title}》，${time(review.startedAt)}）${review.carried ? '带入了这条审阅偏好。' : '没有带入这条审阅偏好。'}`;
+}
+
 const SOURCE_ORIGINS: Readonly<Record<LearningMemorySource['origin'], string>> = {
   feedback: '审阅卡片上的反馈', decision: '对修改建议的处理', manual: '直接修改稿件', word: 'Word 文件修订', supervision: '学习指令',
 };
@@ -217,6 +222,7 @@ const SOURCE_UNAVAILABLE: Readonly<Record<LearningMemorySourceUnavailable, strin
   'outcome-unknown': '整理它的那次发送结果不确定',
   'book-only': '只能用于它所在的那本书，不能支持本社范围的审阅偏好',
   'memory-prompted': '这是这条审阅偏好自己带来的接受，不能反过来当作依据',
+  'no-reason': '没有说明原因，不代表你的偏好',
   unproven: '现在无法核实',
 };
 /** One recorded source in facts only: its side, where it came from, and either why it counts or why it does not. */

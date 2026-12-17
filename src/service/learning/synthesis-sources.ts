@@ -1,4 +1,7 @@
-import type { LearningEventVersionReference, LearningExplicitIntent, LearningOriginalReference } from '../../shared/protocol/learning.js';
+import type { DatabaseSync } from 'node:sqlite';
+import type { ReviewFindingIdentity } from '../../shared/protocol/finding-dialogue.js';
+import type { LearningEventVersion, LearningEventVersionReference, LearningExplicitIntent, LearningOriginalReference } from '../../shared/protocol/learning.js';
+import { REVIEW_IGNORE_DEFAULT_REASON } from '../../shared/protocol/review-runs.js';
 import { graphemesOf } from '../../shared/mark-anchor.js';
 import { canonicalJson, canonicalRecord, sha256Hex } from '../analysis/canonical.js';
 import type { EditorialLearningStoreHost as Host } from '../house-review-preference.js';
@@ -65,6 +68,32 @@ export function instruction(text: string, source: LearningOriginalReference, fie
   return { kind: 'editor-words', source, field, fromGrapheme: 0, toGrapheme: graphemesOf(text).length };
 }
 
+/**
+ * A rejection or an ignore the editor said nothing about implies no preference either way (ADR 0115 §5): no reason, no words on
+ * the card and no request to remember it. The words 忽略 fills in by itself are not a reason.
+ */
+export function withoutPreference(db: DatabaseSync, { finalDecision, explicitIntent, originals }: LearningEventVersion): boolean {
+  if (finalDecision === null || explicitIntent !== null || originals.some(({ kind }) => kind === 'finding-turn')) return false;
+  return finalDecision.kind === 'rejected' ? finalDecision.reason === null : finalDecision.kind === 'ignored' &&
+    db.prepare('SELECT reason FROM review_finding_dispositions WHERE disposition_id=?').get(finalDecision.decision.id)?.reason === REVIEW_IGNORE_DEFAULT_REASON;
+}
+
+/**
+ * Which version of a finding now stands in the manuscript, and the text the editor wrote over it. Deciding adopts nothing until
+ * it is applied, and an AI version adopted on a card that shares this mark is never passed off as the editor's words.
+ */
+function adoptedVersion(db: DatabaseSync, finding: ReviewFindingIdentity, decision: LearningEventVersion['finalDecision'], replacement: string | null) {
+  const row = decision?.decision.kind !== 'proposal-decision' ? undefined : db.prepare(`SELECT d.disposition, d.edited_text, i.proposed_text,
+    EXISTS(SELECT 1 FROM manuscript_effect_targets t WHERE t.item_id=d.item_id AND t.decision_id=d.decision_id) applied
+    FROM proposal_item_decisions d JOIN proposal_change_items i USING(item_id) WHERE d.decision_id=?`).get(decision.decision.id);
+  const applied = row?.applied === 1;
+  const adoption = readReviewFindingAdoption(db, finding);
+  const aiVersion = adoption !== null && db.prepare('SELECT 1 FROM review_finding_adoptions WHERE effect_id=? AND revision_id IS NOT NULL').get(adoption.effectId) !== undefined;
+  return { original: applied && row.disposition === 'accepted' && row.proposed_text === replacement,
+    revisionId: applied ? adoption?.revisionId ?? null : null,
+    editorEdit: row?.disposition === 'accepted-with-edit' && !aiVersion ? { text: String(row.edited_text), adopted: applied } : null };
+}
+
 /** Resolve the immutable prefix afresh. Only the closed fields below enter the model packet. */
 export function resolveObservation(host: Host, ref: LearningEventVersionReference, bookId: string) {
   const found = eligibleEvent(host, ref);
@@ -119,7 +148,9 @@ export function resolveObservation(host: Host, ref: LearningEventVersionReferenc
     verify(card.bookId === bookId && card.frozen?.scope === 'ordinary-production' && card.frozen.taskId === event.businessTaskId);
     original('finding', identity.findingId, card.digest);
     const { quote, note, replacement, blockId, fromGrapheme, toGrapheme } = card.source;
-    body.finding = { quote, aiObservation: note, aiReplacement: replacement };
+    const adopted = adoptedVersion(db, identity, finalDecision, replacement);
+    body.finding = { quote, aiObservation: note, aiReplacement: replacement, adopted: adopted.original };
+    body.editorEdit = adopted.editorEdit;
     const { turns, revisions } = findingHistory(db, identity);
     if (originals.some(o => o.kind === 'finding-turn')) verify(originals.some(o => o.kind === 'review-plan'));
     if (originals.some(o => o.kind === 'review-plan')) {
@@ -143,7 +174,7 @@ export function resolveObservation(host: Host, ref: LearningEventVersionReferenc
         if (explicit) words = turn.question;
       }
       return [{ ordinal: turn.ordinal, editorQuestion: turn.question, aiAnswer: turn.answer, marked: marked ? target!.kind : null,
-        aiRevision: revision ? { observation: revision.observation, replacement: revision.replacement } : null }];
+        aiRevision: revision ? { observation: revision.observation, replacement: revision.replacement, adopted: revision.revisionId === adopted.revisionId } : null }];
     });
     verify(!target || selected);
     const adoption = readReviewFindingAdoption(db, { reviewRunId: identity.reviewRunId, findingId: identity.findingId });
@@ -183,7 +214,7 @@ export function resolveObservation(host: Host, ref: LearningEventVersionReferenc
           ON (a.review_run_id=b.review_run_id AND a.finding_id=b.finding_id OR a.mark_id=b.mark_id)
           WHERE a.review_run_id=? AND a.finding_id=? AND b.review_run_id=? AND b.finding_id=?`)
           .get(identity.reviewRunId, identity.findingId, String(row.review_run_id), String(row.finding_id)));
-      editorReason = String(row.reason);
+      if (row.reason !== REVIEW_IGNORE_DEFAULT_REASON) editorReason = String(row.reason);
     }
     if (editorReason && reason && !explicit) {
       explicit = instruction(editorReason, reason, 'editor-reason');
