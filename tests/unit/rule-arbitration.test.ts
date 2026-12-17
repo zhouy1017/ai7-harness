@@ -151,6 +151,8 @@ describe('cases with their own outcome', () => {
     // Neither a requirement nor the House's: the sentence says only that the Book's own rule holds.
     expect(noteOf(arbitrate([table(pin('gf-1001-2001')), rule('brief', 3, keep)], place))!.reason).toBe('按本书例外保留，这处先不改。');
     expect(table(pin('gf-1001-2001'))).toMatchObject({ layer: 6, kind: 'preference', authority: { issuer: '发布机构' } });
+    // An edited version stays discretionary, and the issuer is not named for words that are no longer its own.
+    expect(table(pin('gf-1001-2001', 'edited'))).toMatchObject({ layer: 6, kind: 'preference', authority: { force: 'editor', issuer: '本社' } });
     for (const changed of [pin('tgh-2013', 'edited'), pin('tgh-2013-annex-1')]) expect(settled([table(changed), protectors[0]!])).toMatchObject({ outcome: 'hold', unowned: [{ rule: { layer: 1 } }] });
   });
   it('asks before reopening what was agreed with the author', () => {

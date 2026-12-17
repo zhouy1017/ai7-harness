@@ -80,7 +80,7 @@ export class StandardTableLibrary {
     const version = this.host.db.prepare(`${VERSION_SELECT} WHERE table_id = ? AND version_id = COALESCE(?, (SELECT current_version_id FROM standard_tables WHERE table_id = ?))`)
       .get(tableId, versionId ?? null, tableId) as unknown as StandardTableVersion | undefined;
     requireStore(version, 'STANDARD_TABLE_NOT_FOUND', '这份字表或版本已删除，请刷新列表。');
-    return isRecommendedTable({ tableId, digest: version.digest }) ? { ...version, recommended: true } : version;
+    return isRecommendedTable(tableId) ? { ...version, recommended: true } : version;
   }
   #rows(versionId: string): Row[] { return (this.host.db.prepare(`${ROW_SELECT} WHERE version_id = ? ORDER BY position`).all(versionId) as unknown as DbRow[]).map(r => withoutPosition(fromDb(r))); }
   inspectStandardTables(input: Ops['inspectStandardTables']['input'] = {}): StandardTablesProjection {
@@ -171,7 +171,7 @@ export class StandardTableLibrary {
       name: input.name ?? read.name ?? table?.name ?? basename(fileName, extname(fileName)), kind: input.kind ?? read.kind ?? table?.kind ?? 'word-forms',
       versionLabel: input.versionLabel ?? read.versionLabel ?? String((current?.ordinal ?? 0) + 1), sourceDescription: input.sourceDescription ?? read.sourceDescription ?? fileName,
       proposedStrength: input.strength ?? rows[0]?.strength ?? 'house', sourceFileName: fileName, entries: [], total: rows.length, offset: 0, conversionReport: report, diff: null,
-      ...(current?.recommended ? { currentRecommended: true as const } : {}) };
+      ...(current?.recommended ? { recommended: true as const } : {}) };
     const preview = { view, rows, bytes, diff: current ? standardTableDiff(this.#rows(current.versionId), rows) : null };
     if (this.#previews.size >= 8) this.#previews.delete(this.#previews.keys().next().value!); this.#previews.set(previewId, preview);
     return this.#page(preview);

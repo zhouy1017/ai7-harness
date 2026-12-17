@@ -72,13 +72,15 @@ it('opens and searches entries, then displays the original in the same card', as
   expect(root.querySelector('[data-standard-table-id="table"] [data-standard-table-source]')?.textContent).toContain('词表.tsv原文件的合成文字');
 });
 
-it('says the recommended table’s strength on every row of the version that was issued, and of no other version', async () => {
-  const { root, api } = await setup();
-  api.inspectStandardTable.mockResolvedValueOnce({ ...inspection, selected: { ...inspection.selected, recommended: true } }); await click(root, 'inspect');
+it('says the recommended table’s strength on its rows, in their choices and in a new version of it', async () => {
+  const { root, api } = await setup(), selected = { ...inspection.selected, recommended: true as const };
+  api.inspectStandardTable.mockResolvedValueOnce({ ...inspection, selected }); await click(root, 'inspect');
   expect(root.textContent).toContain('国家推荐规范（建议改）'); expect(root.textContent).not.toContain('国家规范（应改）');
-  api.inspectStandardTable.mockResolvedValueOnce({ ...inspection, selected: inspection.versions[1]! });
-  field(root, 'version', 'v1', 'change'); await vi.waitFor(() => expect(root.textContent).toContain('国家规范（应改）'));
-  expect(root.textContent).not.toContain('国家推荐规范');
+  const other = makeApi(); other.previewStandardTableImport.mockResolvedValue({ ...preview, tableId: 'table', expectedVersionId: 'v2', recommended: true,
+    diff: { added: [row], removed: [], changed: [{ before: row, after: { ...row, condition: '本社标题' } }], counts: { added: 1, removed: 0, changed: 1 } } });
+  const next = await setup(other); await click(next.root, 'import-version');
+  expect(next.root.querySelector('[data-standard-table-diff]')!.textContent).toContain('国家推荐规范（建议改）');
+  expect(next.root.textContent).not.toContain('国家规范（应改）');
 });
 
 it('confirms held rows and preserves their absolute positions across search pages when saving', async () => {

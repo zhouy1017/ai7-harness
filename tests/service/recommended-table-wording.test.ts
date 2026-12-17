@@ -12,7 +12,7 @@ import { LOCAL_CHECK } from '../support/review-ledger.js';
 const program = vi.hoisted(() => ({ earlier: false }));
 vi.mock('../../src/service/standard-tables.js', async (original) => {
   const module = await original<typeof import('../../src/service/standard-tables.js')>();
-  return { ...module, isRecommendedTable: (pin: { tableId: string; digest: string }) => !program.earlier && module.isRecommendedTable(pin) };
+  return { ...module, isRecommendedTable: (tableId: string) => !program.earlier && module.isRecommendedTable(tableId) };
 });
 const REQUIRED = '国家规范（应改）', RECOMMENDED = '国家推荐规范（建议改）', GF = preinstalledTableId('gf-1001-2001');
 let session: CounterexampleReview, book: ReviewBook, target: string;
@@ -81,12 +81,24 @@ it('gives the new words to an annotation a repeat review names again, on its car
   expect(comments).not.toContain(`${REQUIRED} · GF 1001-2001`);
 });
 
-it('changes nothing for a table the editor has edited, and nothing in what the library stores', async () => {
+it('still reads as a recommendation after the editor changes a row of it, and stores what it stored before', async () => {
   const library = session.store.standardTables, shown = await library.inspectStandardTable({ tableId: GF });
   expect(shown.selected).toMatchObject({ recommended: true, digest: preinstalledDigest('gf-1001-2001') });
   expect(shown.entries[0]!.strength).toBe('national');
   const { position, ...row } = shown.entries[0]!;
   const edited = await library.saveStandardTable({ tableId: GF, expectedVersionId: shown.selected.versionId, edits: [{ position, row: { ...row, source: '本社核对' } }] });
-  expect(edited.selected).not.toHaveProperty('recommended');
-  expect(found(await review(), '案语').note).toMatch(/^国家规范（应改） · GF 1001-2001/u);
+  expect(edited.selected).toMatchObject({ ordinal: 2, recommended: true });
+  const first = await review(), finding = found(first, '案语');
+  expect(finding).toMatchObject({ replacement: '按语', note: expect.stringMatching(/^国家推荐规范（建议改） · GF 1001-2001/u) });
+  // It stays the editor's to overrule, and nobody but the house stands behind an edited version.
+  session.store.recordReviewFindingDisposition(book.bookId, first.reviewRunId, finding.findingId, '本处保留');
+  expect(found(await review(), '案语')).toMatchObject({ status: 'ignored', replacement: null, ruleNote: { outcome: 'hold', entries: [{ standing: 'governing' }, { standing: 'overridden', source: '国家推荐规范（建议改） · GF 1001-2001《第一批异形词整理表》（2）' }] } });
+});
+
+it('leaves an imported copy of the same words with the strength it was given', async () => {
+  const library = session.store.standardTables;
+  await library.setStandardTableEnabled({ tableId: GF, enabled: false });
+  await library.saveStandardTable({ name: '合成自行导入', kind: 'word-forms', versionLabel: '1', sourceDescription: '合成来源', edits: [{ position: null,
+    row: { recommended: '按语', discouraged: ['案语'], rank: null, condition: null, source: null, strength: 'national', status: 'applied', reviewNote: null, sourceText: null } }] } as never);
+  expect(found(await review(), '案语').note).toMatch(/^国家规范（应改） · 合成自行导入/u);
 });

@@ -300,8 +300,9 @@ it('reads GF 1001-2001 as issued as a recommendation, after any requirement met 
   expect(earlier).toBe('国家规范（应改） · 推荐表（版） · 来源 · 案语 → 按语');
   expect([findingStrengths([gf], { ...candidate, observation: earlier }), findingStrengths([gf], { ...candidate, observation: says([gf], [gf.tableId]) })]).toEqual([['national'], ['recommended']]);
   expect(libraryDetail([gf], 'V01', '案语', [{ ...entry(gf.tableId), strength: 'recommended' }])).toBeNull();
-  expect(PREINSTALLED_TABLE_KEYS.filter((key) => isRecommendedTable({ tableId: preinstalledTableId(key), digest: preinstalledDigest(key) }))).toEqual(['gf-1001-2001']);
-  expect(isRecommendedTable({ ...gf, digest: 'b'.repeat(64) })).toBe(false);
+  expect(PREINSTALLED_TABLE_KEYS.filter((key) => isRecommendedTable(preinstalledTableId(key)))).toEqual(['gf-1001-2001']);
+  // An edited version is still this table.
+  expect(says([{ ...gf, digest: 'b'.repeat(64) }], [gf.tableId])).toBe(says([gf], [gf.tableId]));
 });
 
 it('resolves disagreement, conditional mappings and common-word overlaps from applied library rows (#1717)', async () => {

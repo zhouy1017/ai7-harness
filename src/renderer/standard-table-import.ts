@@ -15,17 +15,17 @@ export function mountStandardTableImport(root: HTMLElement, initial: StandardTab
     root.dataset[preview ? 'standardTablePreview' : 'standardTableCreate'] = '';
     root.append(tableNode('h3', preview ? `${preview.tableId ? '导入新版本' : '导入预览'} · ${preview.sourceFileName}` : '新建字表或词表'));
     const entries = tableNode('div', undefined, 'standard-table-entries');
-    const paintRows = (): void => renderTableRows(entries, preview?.entries ?? [], draft);
-    metadataFields(root, metadata, strength, value => { strength = value; draft.setStrength(value); paintRows(); }, preview?.tableId != null);
+    const paintRows = (): void => renderTableRows(entries, preview?.entries ?? [], draft, preview?.recommended);
+    metadataFields(root, metadata, strength, value => { strength = value; draft.setStrength(value); paintRows(); }, preview?.tableId != null, preview?.recommended);
     if (preview) {
       root.append(tableNode('p', countsLabel(preview.conversionReport.counts)));
       for (const part of preview.conversionReport.parts) if (part.reason) root.append(tableNode('p', `第 ${part.part} 部分：${part.reason}`, 'attention-note'));
       if (preview.diff) {
         const diff = preview.diff; const changes = tableNode('details'); changes.dataset['standardTableDiff'] = ''; changes.open = true;
         changes.append(tableNode('summary', `新增 ${diff.counts.added} · 删除 ${diff.counts.removed} · 修改 ${diff.counts.changed}`));
-        for (const row of diff.added) changes.append(tableNode('p', `新增：${rowSummary(row)}`));
-        for (const row of diff.removed) changes.append(tableNode('p', `删除：${rowSummary(row, preview.currentRecommended)}`));
-        for (const row of diff.changed) changes.append(tableNode('p', `修改：${rowSummary(row.before, preview.currentRecommended)} → ${rowSummary(row.after)}`));
+        for (const row of diff.added) changes.append(tableNode('p', `新增：${rowSummary(row, preview.recommended)}`));
+        for (const row of diff.removed) changes.append(tableNode('p', `删除：${rowSummary(row, preview.recommended)}`));
+        for (const row of diff.changed) changes.append(tableNode('p', `修改：${rowSummary(row.before, preview.recommended)} → ${rowSummary(row.after, preview.recommended)}`));
         root.append(changes);
       }
     }

@@ -57,13 +57,13 @@ function nearWord(a: string, b: string): boolean {
   return differences.length === 1 && sameReading(left[differences[0]!]!, right[differences[0]!]!);
 }
 
-const entryStrength = (pins: readonly LibraryPin[], entry: Pick<EntryEvidence, 'tableId' | 'strength'>): ShownStandardStrength =>
-  shownStrength(entry.strength, pins.some((pin) => pin.tableId === entry.tableId && isRecommendedTable(pin)));
+const entryStrength = (entry: Pick<EntryEvidence, 'tableId' | 'strength'>): ShownStandardStrength =>
+  shownStrength(entry.strength, isRecommendedTable(entry.tableId));
 
 /** The strengths a finding showed: a result made before GF 1001-2001 read as a recommendation keeps the one it was given. */
 export function findingStrengths(pins: readonly LibraryPin[], candidate: { readonly ruleId: string; readonly quote: string; readonly observation: string; readonly entries: readonly EntryEvidence[] }): ShownStandardStrength[] {
   const now = libraryDetail(pins, candidate.ruleId as LibraryRule, candidate.quote, candidate.entries)?.observation === candidate.observation;
-  return [...new Set(candidate.entries.map((entry) => now ? entryStrength(pins, entry) : entry.strength))];
+  return [...new Set(candidate.entries.map((entry) => now ? entryStrength(entry) : entry.strength))];
 }
 
 /**
@@ -96,7 +96,7 @@ export function libraryDetail(pins: readonly LibraryPin[], rule: LibraryRule, li
     conditional ||= Boolean(entry.condition);
     const comparison = rule === 'C01' ? '未收录此字，表外用字请核对' : pin.kind === 'common-words' ? `收录“${entry.recommended}”；可能是不常用的写法，请核对`
       : `${entry.discouraged.join('、')} → ${entry.recommended}`;
-    const strength = earlier ? entry.strength as StandardStrength : entryStrength(pins, entry as unknown as EntryEvidence);
+    const strength = earlier ? entry.strength as StandardStrength : entryStrength(entry as unknown as EntryEvidence);
     lines.push({ strength, words: `${STANDARD_STRENGTH_LABELS[strength]} · ${pin.name}（${pin.label}） · ${entry.source || pin.source} · ${comparison}${entry.condition ? ' · ' + entry.condition : ''}` });
   }
   if (rule === 'C02' && !entries.some(entry => pins.some(pin => pin.tableId === entry.tableId && pin.kind === 'character-forms'))) return null;

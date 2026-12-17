@@ -8,7 +8,7 @@ decides: how #1152 is implemented — the Owner's directions of 2026-11-19, incl
 
 # 0106 · Keep 字表与词表 as an importable library, and check 规范用语 against it
 
-> Amended on the Owner's decision of 2026-12-17 ([#1935](https://github.com/zhouy1017/ai7-harness/issues/1935)): GF 1001-2001 was issued as a recommended trial standard, so what the editor reads of it is 「国家推荐规范（建议改）」 in place of 「国家规范（应改）」. 《通用规范汉字表》, its 附表1, the 常用词表 and every imported or edited table keep their wording. The table is known by its identity and shipped content digest. Its stored entries stay `national`, so no digest, reinstall or migration follows. Results already made and files already exported keep the words they were given. The sentences this changes are marked 2026-12-17 below.
+> Amended on the Owner's decision of 2026-12-17 ([#1935](https://github.com/zhouy1017/ai7-harness/issues/1935)): GF 1001-2001 was issued as a recommended trial standard, so what the editor reads of it is 「国家推荐规范（建议改）」 in place of 「国家规范（应改）」. 《通用规范汉字表》, its 附表1, the 常用词表 and every imported table keep their wording. The table is known by its identity alone, so a version in which the editor changed rows reads the same. The issuer stands behind the shipped content only. Its stored entries stay `national`, so no digest, reinstall or migration follows. Results already made and files already exported keep the words they were given. The sentences this changes are marked 2026-12-17 below.
 >
 > Amended by [ADR 0107 §2–§3](./0107-rename-fast-interaction-to-underlying-flash-role-and-unify-low-level-model-services.md#2--unified-task-catalog-on-the-underlying-flash-service): model formatting in §3 (`standards-table-formatting`) runs on the unified **Underlying Flash Service** (`Underlying Flash Role` / `底层辅助角色` / `底层辅助模型（Flash）`) registered in R5-F1 ([#1608](https://github.com/zhouy1017/ai7-harness/issues/1608)).
 
@@ -83,7 +83,7 @@ Each entry carries:
 | Rank | For a 常用词 entry, its frequency rank in the source, when the source gives one |
 | Condition / note | When the entry applies, or what the editor should weigh; an entry with a condition never proposes a replacement |
 | Source | Where in the issuing source the entry stands (e.g. 「附表1 第4950号」, a page and row) |
-| Strength | 国家规范（应改） · 辞书推荐（建议改） · 本社要求（按本社体例改）. GF 1001-2001 as issued is stored as 国家规范 and reads 国家推荐规范（建议改） (2026-12-17) |
+| Strength | 国家规范（应改） · 辞书推荐（建议改） · 本社要求（按本社体例改）. GF 1001-2001, edited or not, is stored as 国家规范 and reads 国家推荐规范（建议改） (2026-12-17) |
 | Source text | For an imported table, the place in the imported file the entry was read from |
 
 ### 3 · Import: any file, one result
