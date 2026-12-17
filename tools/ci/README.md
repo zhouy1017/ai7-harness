@@ -59,7 +59,7 @@ The dispatch commit and `ref` must match. Omit the PR, base and retired control 
 One Windows job builds and runs one selected Journey. Matrix jobs continue independently after a failure. Each must report exactly one start and one awaited completion, exit cleanly and retain the pinned sources. A full candidate or final check requires every admitted ID in this run and attempt. The confirmation checks actual jobs and steps, including the last finisher. No status or admission is inferred from the text below.
 
 - `DESKTOP/failed-at` gives the registered stage. `site` identifies up to three reviewed files and line numbers. `check-line` names the unique matching line in that Journey.
-- `native` identifies the focus or disclosure condition in the upgrade dialog. `pointer` distinguishes a moving, hidden, missing or covered target. The control rechecks readiness before pressing. It never repeats a disputed click.
+- `native` identifies the focus or disclosure condition in the upgrade dialog. `pointer` distinguishes a moving, hidden, missing or covered target. `state` counts what J-01 found when its renderer session closed or its import target was not offered, in fixed words and numbers only. The control rechecks readiness before pressing. It never repeats a disputed click.
 - `timeout`, `output-limit`, `source-mismatch` and missing completion each fail the job. For short paths use the bounded `DESKTOP/short` code. Keep raw child output, selectors, stack text, page contents, file paths and credentials out of reports.
 
 Recheck the failed behavior and its affected contracts only. A new complete attempt is required at the final checkpoint. Diagnostic runs never write the required PR status.
