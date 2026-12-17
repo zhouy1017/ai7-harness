@@ -3129,6 +3129,9 @@ async function main() {
     await assertRenderer(renderer, `(() => { const sheet=document.querySelector('[data-sheet].writing-task-sheet'); return sheet.open && !sheet.matches(':modal') && sheet.getAttribute('aria-modal')==='false' && sheet.querySelector('.sheet-bar') && sheet.querySelector('.sheet-body') && sheet.querySelector('.sheet-foot'); })()`, 'writing-shared-nonmodal-sheet');
     requireJourney(JSON.stringify(writingSheet.similarMaterials) === JSON.stringify([[1, '相似段落检索', 1_000,
       [['使用当前选中文字', 'button', false], ['检索相似段落', 'button', false]]]]), 'writing-sheet-retrieval-control', writingSheet.similarMaterials);
+    // The sheet's footer names the model once the settings have been read; in a 1008x681 window that adds a second row, and the
+    // footer then rises over the search field below it. The field is reached once that read has landed: 开始写作 waits for it too (#1980).
+    await waitFor(renderer, `document.querySelector('.writing-task-sheet .sheet-foot [data-task-drawer-control="launch"]')?.disabled===false`, 'writing-sheet-launch-read');
     // 相似段落检索 says what leaves the machine (0.7.9 review 2.3): beside the field what a search may send, beside the answer what
     // this one sent. The editor writes words and presses 检索相似段落 — each reached by the wheel and asserted inside the window
     // before its press. This guest connects no model, so the answer reads 没有发送.
