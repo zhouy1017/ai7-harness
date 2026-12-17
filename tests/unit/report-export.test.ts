@@ -1,3 +1,4 @@
+import { reviewAdoptedLine } from '../../src/shared/report-wording.js';
 import { createHash } from 'node:crypto';
 import { SAMPLE1_SYNTHESIS } from '../support/review-synthesis-projection.js';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -294,6 +295,21 @@ describe('the 审阅报告 as a file', () => {
     expect(blocks.filter((block) => block.kind === 'heading').map((block) => `${block.level}:${block.text}`)).toEqual([
       '1:一、审阅说明', '1:二、问题统计', '1:三、建议优先处理的重点问题', '1:四、逐项问题清单', '2:第一章 示例', '2:第二章 示例']);
   });
+});
+
+it('writes the words the manuscript really took, and whose they are, in every format (#1958 B1)', () => {
+  const adopted = reviewAdoptedLine({ text: '实际写入的一句', from: 'trial', model: '模型乙' }, true, '原来的建议');
+  expect(adopted).toBe('已写进稿件，来自换模型试读（模型乙）。AI7 原来建议改为「原来的建议」。');
+  const entry = { findingIds: ['f'], categoryLabels: ['错别字与规范用语'], severityLabel: '建议处理', statusLabel: '已处理', chapterLabel: '章节 1（内容块 1–9）', locationLabel: '内容块 3', quote: '示例引文',
+    suggestedText: '实际写入的一句', adopted, reason: '示例理由。', sources: [] };
+  const findings = { title: '发现详单' as const, omitted: 0, entries: [entry] };
+  const docx = strFromU8(unzipSync(renderReportExport(input({ schema: 'ai7.review.report/2', findings }), 'docx', { emit: true }).bytes!)['word/document.xml']!);
+  const at = docx.indexOf('采用情况');
+  expect([docx.includes('实际写入的一句'), at > docx.indexOf('建议修改后的文本'), docx.includes(adopted)]).toEqual([true, true, true]);
+  const markdown = decode(renderReportExport(input({ findings }), 'markdown', { emit: true }).bytes);
+  expect(markdown).toContain('改为：「实际写入的一句」');
+  expect(markdown).toContain('采用情况：');
+  expect(markdown).not.toContain('建议改为：');
 });
 
 it.each(['missing', 'budget'] as const)('omits %s synthesis from a published DOCX (#1433 R9d)', state => {

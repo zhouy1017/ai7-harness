@@ -14,6 +14,8 @@ import { deliverableCoverageLine, readDeliverableCoverage } from './deliverable-
 import { READ_THROUGH_CATEGORY } from './read-through-contract.js';
 import { findingSources, taskSources, type SourceCheck } from './review-ledger-sources.js';
 import { judgeQuotation, type JudgedQuotation, type QuotationSource, type ReviewQuotations } from './review-quotation.js';
+import type { ReviewFindingWritten } from '../../shared/protocol/review-runs.js';
+import { decidedWording } from './decided-wording.js';
 import { newestSuggestionVersion, reviewFindingStatus, type ReviewMarkStatus } from './review-run-state.js';
 import { readLocalStageArtifacts } from './review-runs.js';
 
@@ -400,7 +402,7 @@ export function readRunFacts(db: DatabaseSync, run: LedgerRun, text: RevisionTex
 }
 
 /** What the existing card records for each finding now (MARK-010), read from its own owners and kept by them. */
-export function readHandling(db: DatabaseSync, reviewRunIds: ReadonlyArray<string>): ReadonlyMap<string, { status: ReviewFindingStatus; detail: string }> {
+export function readHandling(db: DatabaseSync, reviewRunIds: ReadonlyArray<string>): ReadonlyMap<string, { status: ReviewFindingStatus; detail: string; written?: ReviewFindingWritten }> {
   interface Version { readonly markId: string | null; readonly kind: EditorialMarkKind | null; readonly markStatus: ReviewMarkStatus | null; readonly decision: string | null; readonly convertedTo: EditorialMarkKind | null }
   const columns = (mark: string): string => `${mark}.kind mark_kind, ${mark}.status mark_status,
     (SELECT d.disposition FROM proposal_change_items i JOIN proposal_item_decisions d ON d.item_id = i.item_id WHERE i.mark_id = ${mark}.mark_id ORDER BY d.ordinal DESC LIMIT 1) decision,
@@ -408,7 +410,7 @@ export function readHandling(db: DatabaseSync, reviewRunIds: ReadonlyArray<strin
   const version = (row: SqlRow): Version => ({ markId: row.mark_id as string | null, kind: row.mark_kind as EditorialMarkKind | null, markStatus: row.mark_status as ReviewMarkStatus | null,
     decision: row.decision as string | null, convertedTo: row.converted_to as EditorialMarkKind | null });
   const next = db.prepare(`SELECT m.mark_id, ${columns('m')} FROM editorial_marks m WHERE m.converted_from_mark_id = ? AND m.kind = 'change-suggestion' ORDER BY m.created_at LIMIT 1`);
-  const rows = db.prepare(`SELECT f.review_run_id, f.finding_id, f.mark_id, ${columns('em')}, EXISTS(SELECT 1 FROM review_finding_dispositions x
+  const rows = db.prepare(`SELECT f.review_run_id, f.finding_id, f.mark_id, f.replacement, ${columns('em')}, EXISTS(SELECT 1 FROM review_finding_dispositions x
       JOIN review_findings y ON y.review_run_id = x.review_run_id AND y.finding_id = x.finding_id
       WHERE (y.review_run_id = f.review_run_id AND y.finding_id = f.finding_id) OR (f.mark_id IS NOT NULL AND y.mark_id = f.mark_id)) ignored
     FROM review_findings f LEFT JOIN editorial_marks em ON em.mark_id = f.mark_id WHERE f.review_run_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(reviewRunIds)) as SqlRow[];
@@ -419,7 +421,8 @@ export function readHandling(db: DatabaseSync, reviewRunIds: ReadonlyArray<strin
     });
     const { status, statusDetail } = reviewFindingStatus({ ignored: row.ignored === 1, markId: mark.markId, markStatus: mark.markStatus, convertedTo: mark.convertedTo,
       decision: mark.decision === 'accepted' || mark.decision === 'accepted-with-edit' || mark.decision === 'rejected' ? mark.decision : null });
-    return [`${String(row.review_run_id)}/${String(row.finding_id)}`, { status, detail: statusDetail }] as const;
+    const written = mark.markId === null || mark.decision !== 'accepted' && mark.decision !== 'accepted-with-edit' ? null : decidedWording(db, mark.markId, row.replacement as string | null);
+    return [`${String(row.review_run_id)}/${String(row.finding_id)}`, { status, detail: statusDetail, ...(written === null ? {} : { written }) }] as const;
   }));
 }
 

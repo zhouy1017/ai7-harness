@@ -19,7 +19,8 @@ import {
   type ReviewScopeKind,
   type ReviewWorkspaceProjection,
 } from '../shared/protocol.js';
-import { reviewCountsLine } from '../shared/report-wording.js';
+import { reviewCountsLine, reviewWordingSource } from '../shared/report-wording.js';
+import type { ReviewFindingWritten } from '../shared/protocol/review-runs.js';
 import { attemptStateLabel, elapsedLabel, runStepIsStale } from './plan-preview-labels.js';
 
 // The 审阅报告's words have one owner, shared with the service's report writer (Issue #500, S64b part 2).
@@ -506,6 +507,15 @@ export function reviewQuote(quote: string): string {
 /** What a 修改建议 proposes in place of its quotation; an empty replacement proposes deleting it. */
 export function reviewReplacementLine(replacement: string): string {
   return replacement.length === 0 ? '建议删去这段文字' : `改为「${replacement}」`;
+}
+
+/** What the editor's decision put there instead, said first on the card; the suggestion it replaced follows as history. */
+export function reviewWrittenLine(written: ReviewFindingWritten, applied: boolean): string {
+  if (written.text === '') return applied ? '已从稿件删去这段文字' : '已决定删去这段文字';
+  return `${applied ? '已改为' : '已决定改为'}「${written.text}」`;
+}
+export function reviewWrittenSourceLine(written: ReviewFindingWritten, suggested: string | null): string {
+  return `${reviewWordingSource(written)}${suggested === null ? '' : suggested === '' ? ' · AI7 原来建议删去这段文字' : ` · AI7 原来建议改为「${suggested}」`}`;
 }
 
 export function reviewClauseLine(clause: { documentTitle: string; clauseId: string; text: string }): string {

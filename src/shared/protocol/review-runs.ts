@@ -655,6 +655,16 @@ export interface ReviewRunCategoryProjection {
 }
 
 /** One finding of a Review Run: one record with the Editorial Mark it became (MARK-010, FIND-002). */
+/** What the editor's decision put in place of the quotation where that is not the suggestion's own wording (#1958 B1). */
+export interface ReviewFindingWritten {
+  /** Empty when the decision deletes the quoted words. */
+  readonly text: string;
+  /** 换模型试读, a correction adopted in 反馈, or the editor's own hand. */
+  readonly from: 'trial' | 'revision' | 'editor';
+  /** The model of the trial the words came from. */
+  readonly model?: string;
+}
+
 export interface ReviewFindingProjection {
   findingId: string;
   categoryId: string;
@@ -688,6 +698,8 @@ export interface ReviewFindingProjection {
   learningDecisionId?: string | null;
   /** What a 修改建议 proposes in place of the quotation (empty proposes deleting it); `null` for a 批注. */
   replacement: string | null;
+  /** Present once the editor decided on other words than `replacement`: the words that stand, never the suggestion's. */
+  written?: ReviewFindingWritten;
   clauseRefs: ReadonlyArray<{ documentTitle: string; clauseId: string; text: string }>;
   /** The finding's own state line, such as 事实核查's `未外部复核`; `null` when it has none. */
   stateLine: string | null;

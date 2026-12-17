@@ -94,6 +94,8 @@ export interface ProposalItemDecisionProjection {
   disposition: ProposalItemDisposition;
   /** The text the editor accepted instead of AI7's or their own first wording. */
   editedText: string | null;
+  /** The model of the 换模型试读 the accepted words came from (#1958 B1); absent for any other wording. */
+  fromTrial?: string;
   /** The editor's Non-blocking Decision Reason as it now stands, and how it was given (V2-UX-PDEC-010). */
   reason: string | null;
   reasonSource: 'reason-field' | 'suggested' | 'free-text' | null;

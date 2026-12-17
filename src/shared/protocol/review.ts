@@ -96,7 +96,10 @@ export interface ReviewReportFindingEntry {
   readonly chapterLabel: string;
   readonly locationLabel: string;
   readonly quote: string;
+  /** What the manuscript now reads where the editor decided on other words than the suggestion's; otherwise the suggestion. */
   readonly suggestedText: string | null;
+  /** Where those other words came from, beside the suggestion they replaced (#1958 B1). */
+  readonly adopted?: string;
   readonly reason: string;
   readonly sources: ReadonlyArray<ReviewEvidenceSource>;
 }

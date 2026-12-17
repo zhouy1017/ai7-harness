@@ -88,6 +88,7 @@
 .model-comparison-side { display: grid; align-content: start; justify-items: start; gap: .3rem; min-width: 0; padding: .5rem .6rem; border: 1px solid var(--boundary); border-radius: 8px; }
 .model-comparison-side-name { font-weight: 700; }
 .model-comparison-side p { max-width: 100%; overflow-wrap: anywhere; }
+.review-finding-trial button { margin-left: .3rem; }
 .model-comparison-manual ul { padding-left: 1.2rem; }
 @media (max-width: 720px) { .model-comparison-columns, .model-comparison-choice { grid-template-columns: minmax(0, 1fr); } }
 @media (forced-colors: active) { .model-comparison-side, .model-comparison-conditions { border-color: CanvasText; } }

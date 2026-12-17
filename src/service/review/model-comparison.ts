@@ -40,7 +40,7 @@ import { findingContext } from './finding-context.js';
 import { readReviewFindingAdoption, marksHeldByRevision } from './finding-dialogue.js';
 import type { FindingExecution } from './finding-operations.js';
 import type { ReadThroughJudgment } from './read-through-judgments.js';
-import { capacityOf, comparePairs, comparisonConditions, comparisonManualSteps, comparisonVerdict, replacementForCard, toolSupportOf } from './model-comparison-conditions.js';
+import { capacityOf, comparePairs, comparisonFailureReason, comparisonConditions, comparisonManualSteps, comparisonVerdict, replacementForCard, toolSupportOf } from './model-comparison-conditions.js';
 import type { ComparisonSend } from './model-comparison-execution.js';
 import { latestModelComparison, modelComparisonOfCommand, recordModelComparison, recordModelComparisonResult, type ModelComparisonRecord, type ModelComparisonResult,
   type StoredModelComparison } from './model-comparison-store.js';
@@ -278,7 +278,7 @@ export class ModelComparisons {
     const second = secondItems.map(judged);
     // Every condition the card's own writing step asks for. The step itself checks them again before it writes.
     const open = outcome === 'completed' && !stale && card.pending && card.source.markId !== null && readReviewFindingAdoption(db, finding) === null && !marksHeldByRevision(db, [card.source.markId]).has(card.source.markId);
-    return { finding, comparisonId: record.comparisonId, startedAt: record.startedAt, outcome, categoryLabel: record.categoryLabel, omittedPassages: record.omittedPassages,
+    return { finding, comparisonId: record.comparisonId, startedAt: record.startedAt, outcome, failure: outcome === 'failed' ? comparisonFailureReason(result!.code) : null, categoryLabel: record.categoryLabel, omittedPassages: record.omittedPassages,
       passages: record.passages.map(({ digest: _digest, ...passage }) => ({ ...passage, text: texts.get(passage.blockId) ?? '' })), conditions: record.conditions, verdict: record.verdict,
       first: { recipient: record.first.recipient, items: firstItems.map(judged) }, second: { recipient: record.second.recipient, items: second }, ...compared,
       manualSteps: outcome !== 'completed' ? [] : comparisonManualSteps({ first: firstItems, second: secondItems, ...compared, unplaced: result!.unplaced, noWebCheck: record.conditions.some((entry) => entry.id === 'web' && entry.state === 'different') }),

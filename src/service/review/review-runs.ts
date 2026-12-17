@@ -153,6 +153,7 @@ import { reviewRulingCheck, type ReviewRuling } from '../learning/review-constra
 import { STANDARD_STRENGTH_LABELS, type ShownStandardStrength } from '../../shared/protocol/standard-tables.js';
 import { RULE_ARBITRATION } from '../rules/arbitrate.js';
 import type { RuleNote } from '../../shared/protocol/rule-note.js';
+import { decidedWording } from './decided-wording.js';
 import { ReviewQuotations, judgeQuotation, type JudgedQuotation, type QuotationSource } from './review-quotation.js';
 import { MAX_REPORT_FINDING_BYTES, REVIEW_REPORT_SCHEMAS, boundedQuotation, buildReviewReport, reportChapterOf, reportContentDigest, reportQuote, reportSynthesisOf, reviewFindingCounts } from './review-report.js';
 export { reviewRunConclusions, reviewRunEvidence } from './report-evidence.js';
@@ -892,6 +893,8 @@ interface SuggestionVersionView {
 }
 
 interface FindingView {
+  /** The words the editor decided on, where they are not the suggestion's own. */
+  readonly written?: import('../../shared/protocol/review-runs.js').ReviewFindingWritten;
   readonly standardStrengths?: ShownStandardStrength[];
   readonly findingId: string;
   readonly categoryId: string;
@@ -4150,6 +4153,7 @@ export class ReviewRunStore {
           locationLabel: finding.blockPosition === null ? '内容块已不在当前稿件中' : `内容块 ${finding.blockPosition}`,
           place: { blockId: finding.blockId, position: finding.blockPosition, fromGrapheme: finding.fromGrapheme, toGrapheme: finding.toGrapheme },
           replacement: finding.replacement,
+          ...(finding.written === undefined ? {} : { written: finding.written, applied: finding.markStatus === 'applied' }),
           chapter: reportChapterOf(chapters, finding.blockPosition),
           sources: sources.get(finding.findingId) ?? [],
         })),
@@ -5552,6 +5556,7 @@ export class ReviewRunStore {
         decision: decision === null || decision === 'withdrawn' ? null : decision as 'accepted' | 'accepted-with-edit' | 'rejected',
         convertedTo: mark.convertedTo,
       });
+      const written = markId === null || decision !== 'accepted' && decision !== 'accepted-with-edit' ? null : decidedWording(this.#db, markId, nullableText(row.replacement));
       const legacy = Object.entries(legacyTables).find(([rule]) => nullableText(row.state_line)?.startsWith(rule))?.[1];
       const evidence = text(row.canonical_json).includes('"standardTableIds"') ? recordOf(text(row.canonical_json),text(row.sha256)) : null;
       const tableIds = evidence?.standardTableIds as string[] | undefined ?? (legacy ? [preinstalledTableId(legacy)] : []);
@@ -5593,6 +5598,7 @@ export class ReviewRunStore {
         constraint,
         learningDecisionId: nullableText(row.learning_decision_id),
         replacement: nullableText(row.replacement),
+        ...(written === null ? {} : { written }),
         clauseRef: nullableText(row.clause_ref),
         stateLine: nullableText(row.state_line),
         markId,
@@ -5763,6 +5769,7 @@ export class ReviewRunStore {
         ...(finding.categoryId === 'factual-review' ? { sourceFindingId: finding.kindRef } : {}),
         note: finding.note,
         replacement: finding.replacement,
+        ...(finding.written === undefined ? {} : { written: finding.written }),
         clauseRefs: clauseRefs(finding.categoryId, finding.clauseRef),
         referencedRuleVersions: finding.referencedRuleVersions,
         learningDecisionId: finding.learningDecisionId,
