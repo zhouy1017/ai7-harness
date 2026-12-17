@@ -1,0 +1,135 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createModelComparison, type ComparedFinding } from '../../src/renderer/model-comparison.js';
+import { capacityOf, comparePairs, comparisonConditions, comparisonVerdict, replacementForCard, toolSupportOf, type ComparisonFacts } from '../../src/service/review/model-comparison-conditions.js';
+import { modelProfileFor } from '../../src/service/provider/model-profile.js';
+import type { ModelComparisonItem, ModelComparisonPreviewProjection, ModelComparisonProjection, ModelComparisonRendererApi } from '../../src/shared/protocol/model-comparison.js';
+import type { ModelServiceSettingsProjection } from '../../src/shared/protocol.js';
+import { installMiniDom, miniDocument, MiniElement } from '../support/mini-dom.js';
+
+const FACTS: ComparisonFacts = { manuscriptLabel: '第 1 稿', categoryLabel: '合成类别', passageCount: 1, omittedPassages: 0, clauses: 3, brief: false, preferences: { count: 0, current: true },
+  materials: { titles: [], current: true }, skills: [], tools: { first: true, second: 'supported' }, web: false, laterStages: false, effort: { first: null, second: null }, capacity: 'fits', budget: { first: null, second: 900 } };
+const standing = (change: Partial<ComparisonFacts>) => { const rows = comparisonConditions({ ...FACTS, ...change }); return [comparisonVerdict(rows), rows.filter((row) => row.state === 'different' || row.state === 'to-check').map((row) => row.id)]; };
+
+describe('the conditions of both readings', () => {
+  it('calls them the same only when nothing but the model differs', () => {
+    expect(standing({})).toEqual(['same-conditions', []]);
+    expect(standing({ tools: { first: true, second: 'unsupported' } })).toEqual(['not-comparable', ['tools']]);
+    expect(standing({ tools: { first: true, second: 'to-check' } })).toEqual(['to-check', ['tools']]);
+    expect(standing({ capacity: 'to-check', web: true, skills: ['合成技能'], laterStages: true, materials: { titles: ['甲'], current: false }, preferences: { count: 2, current: false }, effort: { first: 'high', second: null } }))
+      .toEqual(['not-comparable', ['rules', 'evidence', 'skills', 'web', 'stages', 'effort', 'capacity']]);
+  });
+
+  it('takes a tool for supported only from a settled record of the exact model', () => {
+    const model = modelProfileFor('opencode-go', 'deepseek-v4.1-flash')!, record = (toolCalling: 'none' | 'function', kind: 'vendor-documentation' | 'unverified') =>
+      ({ ...model, capabilities: { ...model.capabilities, toolCalling }, evidence: { ...model.evidence, toolCalling: { kind } as never } });
+    expect([toolSupportOf(model), toolSupportOf(model, record('none', 'vendor-documentation')), toolSupportOf(model, record('none', 'unverified')), toolSupportOf(model, record('function', 'unverified'))])
+      .toEqual(['supported', 'unsupported', 'to-check', 'to-check']);
+    // The protocol family alone says nothing of a model nobody has recorded.
+    expect(toolSupportOf(modelProfileFor('opencode-go', 'synthetic-unlisted')!)).toBe('to-check');
+    expect([capacityOf(null, '甲', null), capacityOf(1_000, '甲乙', 100), capacityOf(100, '甲'.repeat(60), null), capacityOf(100, '甲'.repeat(900), null)]).toEqual(['to-check', 'fits', 'to-check', 'too-small']);
+  });
+
+  it('pairs the same words, reads one change the same in a wider quotation, and puts it into the card only where it fits', () => {
+    const item = (itemId: string, from: number, quote: string, replacement: string | null) => ({ itemId, blockId: 'b', fromGrapheme: from, toGrapheme: from + quote.length, quote, replacement, severityLabel: '建议处理', note: '合成' });
+    const first = [item('a', 2, '丙丁', '丙子'), item('c', 8, '壬', '癸')], wider = item('x', 0, '甲乙丙丁戊', '甲乙丙子戊'), later = item('y', 20, '末', null);
+    expect(comparePairs(first, [wider, later])).toEqual({ pairs: [{ firstItemId: 'a', secondItemId: 'x', sameWording: true, sameSeverity: true, sameReason: true }], onlyFirst: ['c'], onlySecond: ['y'] });
+    const card = first[0]!;
+    expect([replacementForCard(card, wider), replacementForCard(card, item('z', 3, '丁', '丑')), replacementForCard(card, item('z', 0, '甲乙丙丁', '全改')), replacementForCard(card, item('z', 3, '丁戊', '丑')), replacementForCard({ ...card, blockId: 'other' }, wider)])
+      .toEqual(['丙子', '丙丑', null, null, null]);
+  });
+});
+
+const CARD: ComparedFinding = { findingId: 'rvf_first', categoryId: 'literary-expression', status: 'pending', chapterBlockId: 'chapter' };
+const item = (itemId: string, replacement: string | null): ModelComparisonItem => ({ itemId, blockId: 'b', fromGrapheme: 0, toGrapheme: 4, quote: '原来这句', note: `理由 ${itemId}`, severityLabel: '建议处理', replacement, touchesKept: null });
+const PREVIEW: ModelComparisonPreviewProjection = { finding: { reviewRunId: 'run', findingId: CARD.findingId }, categoryLabel: '合成', passages: [{ blockId: 'b', position: 7, role: 'disputed', text: '原来这句话。' }], omittedPassages: 0,
+  conditions: comparisonConditions({ ...FACTS, tools: { first: true, second: 'unsupported' } }), verdict: 'not-comparable', first: { providerLabel: '合成渠道', modelLabel: '模型甲', effort: null }, second: null, expectedUsage: null, blocked: '请先选择要换用的模型。', receipt: null };
+const RESULT = { ...PREVIEW, comparisonId: '1aaa', startedAt: '2030-01-01T00:00:00.000Z', outcome: 'completed', first: { recipient: PREVIEW.first, items: [item(CARD.findingId, '原来那句')] },
+  second: { recipient: { providerLabel: '合成渠道', modelLabel: '模型乙', effort: null }, items: [item('second', '改过这句')] }, pairs: [{ firstItemId: CARD.findingId, secondItemId: 'second', sameWording: false, sameSeverity: true, sameReason: false }],
+  onlyFirst: [], onlySecond: [], manualSteps: ['两次改法不同的有 1 处，需要你来定。'], usage: null, stale: false, usable: [{ itemId: 'second', text: '改过这句', note: '理由' }] } as unknown as ModelComparisonProjection;
+const SETTINGS = { channels: [{ route: 'opencode-go', channelLabel: '合成渠道', models: [{ modelId: 'model-a', modelLabel: '模型甲' }, { modelId: 'model-b', modelLabel: '模型乙' }] }],
+  routeChoice: { routes: [{ route: 'opencode-go', connection: { connectionId: 'c', credentialOperationState: 'ready' } }] } } as unknown as ModelServiceSettingsProjection;
+
+describe('the side panel', () => {
+  let uninstall: () => void;
+  beforeEach(() => { uninstall = installMiniDom(); });
+  afterEach(() => uninstall());
+  const settled = async (): Promise<void> => { for (let turn = 0; turn < 12; turn += 1) await Promise.resolve(); };
+
+  function panel(latest: ModelComparisonProjection | null = null) {
+    const root = miniDocument.createElement('div') as unknown as MiniElement;
+    miniDocument.body.append(root);
+    const calls: string[] = [], status: string[] = [], start = Promise.withResolvers<ModelComparisonProjection>(), record = { latest };
+    const api: ModelComparisonRendererApi = {
+      previewModelComparison: async ({ executionConfig }) => { calls.push(`preview ${executionConfig?.modelId ?? '-'}`); return executionConfig === undefined ? PREVIEW : { ...PREVIEW, blocked: null, receipt: 'r', second: { providerLabel: '合成渠道', modelLabel: '模型乙', effort: null } }; },
+      startModelComparison: ({ executionConfig, receipt }) => { calls.push(`start ${executionConfig.modelId} ${receipt}`); return start.promise; },
+      inspectModelComparison: async () => { calls.push('inspect'); return { finding: PREVIEW.finding, comparison: record.latest }; },
+    };
+    const comparison = createModelComparison({ api, root: root as unknown as HTMLElement, settings: async () => SETTINGS, setStatus: Object.assign((text: string) => { status.push(text); }, { settle: () => undefined }), errorMessage: (_error, fallback) => fallback,
+      use: (_finding, text) => { calls.push(`use ${text}`); }, returnToCard: () => { calls.push('card'); }, redo: () => { calls.push('redo'); } });
+    const entry = comparison.entry('run', CARD) as unknown as MiniElement, find = (action: string) => root.querySelector(`[data-model-comparison="${action}"]`);
+    const press = async (action: string): Promise<void> => { find(action)!.click(); await settled(); };
+    const choose = async (value: string): Promise<void> => { const select = find('model')!; select.value = value; select.dispatchEvent({ type: 'change' }); await settled(); };
+    return { root, calls, status, start, record, comparison, open: async () => { entry.click(); await settled(); }, find, press, choose, text: () => root.textContent };
+  }
+
+  it('says what is read, by whom and what differs before it may start, and sends once on the editor’s own press', async () => {
+    const view = panel();
+    await view.open();
+    expect(view.text()).toContain('只读这几处，不代表全书');
+    expect(view.find('start')!.disabled).toBe(true);
+    // The first reading's own model is not on the list.
+    expect(view.root.querySelectorAll('option').map((option) => option.textContent)).toEqual(expect.arrayContaining(['请选择', '模型乙']));
+    expect(view.root.querySelectorAll('option').map((option) => option.textContent)).not.toContain('模型甲');
+    await view.choose('0');
+    for (const words of ['「合成渠道」的 模型乙', '预计用量：未知', '不可直接比较', '这个模型不支持，不能查']) expect(view.text()).toContain(words);
+    expect(view.calls).toEqual(['inspect', 'preview -', 'preview model-b']);
+    await view.press('start');
+    view.start.resolve(RESULT);
+    await settled();
+    expect(view.calls.slice(3)).toEqual(['start model-b r']);
+    for (const words of ['第一次 · 模型甲', '这次 · 模型乙', '两次改法不同的有 1 处', '两次都没有动到你保留或锁定的地方']) expect(view.text()).toContain(words);
+    await view.press('use');
+    expect(view.calls.slice(4)).toEqual(['inspect']);
+    expect(view.status).toEqual(['原文或这条意见刚有变化，没有采用。请重新查看。']);
+  });
+
+  it('hands the words to the card only while the record still offers them', async () => {
+    const view = panel(RESULT);
+    await view.open(); await view.press('use');
+    expect(view.calls).toEqual(['inspect', 'inspect', 'use 改过这句']);
+    await view.open(); await view.press('use-first');
+    await view.open(); await view.press('redo');
+    expect(view.calls.filter((call) => call !== 'inspect')).toEqual(['use 改过这句', 'card', 'redo']);
+    view.record.latest = { ...RESULT, stale: true, usable: [] };
+    await view.open();
+    expect([view.find('use'), view.find('use-first'), view.find('stale') !== null]).toEqual([null, null, true]);
+  });
+
+  it('keeps the model names and every word that tells the readings apart hidden until asked', async () => {
+    const view = panel();
+    await view.open();
+    const box = view.find('hide-names')!; box.checked = true; box.dispatchEvent({ type: 'change' });
+    await view.choose('0'); await view.press('start');
+    view.start.resolve(RESULT);
+    await settled();
+    for (const words of ['模型甲', '模型乙', '第一次', '这次']) expect(view.text()).not.toContain(words);
+    expect(view.text()).toContain('结果甲');
+    await view.press('show-names');
+    expect(view.text()).toContain('第一次 · 模型甲');
+  });
+
+  it('paints no late result into a closed panel, nor anything after the page is gone', async () => {
+    const view = panel();
+    await view.open(); await view.choose('0'); await view.press('start'); await view.press('close');
+    const closed = view.text();
+    view.start.resolve(RESULT);
+    await settled();
+    expect([view.text() === closed, view.status]).toEqual([true, ['试读读完了，可以在这条意见的「⋯」里查看。']]);
+    const gone = panel();
+    await gone.open(); await gone.choose('0'); await gone.press('start');
+    gone.comparison.destroy();
+    gone.start.resolve(RESULT);
+    await settled();
+    expect(gone.status).toEqual([]);
+  });
+});
