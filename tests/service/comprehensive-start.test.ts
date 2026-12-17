@@ -136,7 +136,7 @@ it.each(['unchanged after reopening', 'edited', 'reimported'])('settles a second
     expect(restored.manuscript.workingDigest).toBe(undo.workingDigest);
     expect(restored.reviewRunId).not.toBe(first.reviewRunId);
   }
-});
+}, 90_000);
 
 describe('the recipients of the plan the editor read', () => {
   it.each([

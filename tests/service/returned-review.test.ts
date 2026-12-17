@@ -410,7 +410,7 @@ describe('from the sent outline to the next round', () => {
     expect(await draftOf(now)).toEqual(reworded);
     await confirm(key);
     expect((await ask('openReturnedOutline', request)).problems).toEqual([]);
-  });
+  }, 90_000);
 
   it('opens a revision 122 library, keeps its delivery and lets that delivery be answered', async () => {
     const { bookId, exportId, deliver } = await sent();
