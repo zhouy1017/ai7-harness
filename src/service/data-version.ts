@@ -100,6 +100,7 @@ export const SCHEMA_REVISION_CLASSES: ReadonlyArray<ClassifiedSchemaRevision> = 
   { revision: 121, class: 'additive' }, // #1872: the Book's five-field editorial brief.
   { revision: 122, class: 'additive' }, // #1880, #1881, #1882: the review ledger, delivery drafts and built-in content choices.
   { revision: 123, class: 'additive' }, // #1905, #1908, #1912: Word replies, author agreements and the confirmed return.
+  { revision: 124, class: 'additive' }, // #1934: confirmed authors and editors, their links to Books, merges and splits.
 ];
 
 /**

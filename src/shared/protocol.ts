@@ -3,6 +3,8 @@ export * from './protocol/standard-tables.js';
 import type { SkillLibraryRendererApi, SkillLibraryServiceOperations, TaskSkillChoices } from './protocol/skill-library.js';
 export type * from './protocol/skill-library.js';
 import type { BookBriefOperationMap } from './protocol/book-brief.js';
+import type { PersonIdentityOperationMap, PersonIdentityRendererApi } from './protocol/person-identity.js';
+export type * from './protocol/person-identity.js';
 import type { ReturnedReviewOperationMap, ReturnedReviewRendererApi } from './protocol/returned-review.js';
 import type { WholeReviewOperationMap, WholeReviewRendererApi } from './protocol/whole-review.js';
 export type * from './protocol/book-brief.js';
@@ -406,6 +408,10 @@ export * from './protocol/scoped-edit.js';
  * Schema 116 (PR #1503's in-place 115 -> 116 migration) and Data Version 1
  * remain separate compatibility identities; closure adds no migration.
  *
+ * Protocol 211 (#1934, Wave 3): the confirmed person behind a signature — inspectBookPersons, inspectPersonProfile, findPersonSignatures and
+ * changeBookPerson, as protocol/person-identity.ts names them, and `sharedWith` on the brief's offered people. Schema 124 adds their
+ * relations; Data Version 2 is unchanged.
+ *
  * Protocol 210 (#1912, Wave 2): 返稿续审 — the confirmed return, the comparisons with it, Word replies, author agreements and the checks it still needs, as
  * protocol/returned-review.ts names them. Schema 123 adds their relations; Data Version 2 is unchanged.
  *
@@ -430,7 +436,7 @@ export * from './protocol/scoped-edit.js';
  * Protocol 202 (#1459 R1 closure, 0.7.0): PR #1462 (#1435) adds `guessed-anchor` to
  * ProposalDraftBatchProjection.excluded.reason. No other R1 change alters IPC.
  */
-export const SERVICE_PROTOCOL_VERSION = 210 as const;
+export const SERVICE_PROTOCOL_VERSION = 211 as const;
 
 export { BOOK_FINDINGS_PAGE_SIZE } from './protocol/review.js';
 export type { BookFindingProjection, BookFindingsProjection, BookFindingsReadProjection, InspectBookFindingsInput, InspectBookFindingsServiceInput, BookFindingsFilters, BookFindingPlace, BookFindingDecision } from './protocol/review.js';
@@ -711,6 +717,10 @@ export const IPC_CHANNELS = {
   updateBookPeople: 'ai7:j11:update-book-people',
   inspectBookBrief: 'ai7:inspect-book-brief',
   updateBookBrief: 'ai7:update-book-brief',
+  inspectBookPersons: 'ai7:inspect-book-persons',
+  inspectPersonProfile: 'ai7:inspect-person-profile',
+  findPersonSignatures: 'ai7:find-person-signatures',
+  changeBookPerson: 'ai7:change-book-person',
   offerComprehensiveReview: 'ai7:offer-comprehensive-review',
   inspectReviewLedger: 'ai7:inspect-review-ledger',
   syncReviewLedger: 'ai7:sync-review-ledger',
@@ -3851,7 +3861,7 @@ export interface UsageProjection {
 /** The result of 导出为 CSV…: a file of numbers and ids, written where the editor chose. */
 export type UsageCsvExportResult = { outcome: 'cancelled' } | { outcome: 'written'; rows: number };
 
-export interface ServiceOperationMap extends StandardTableOperations, GlobalAgentOperations, HouseWordListOperations, ReviewPreferenceLifecycleOperations, ImportReviewServiceOperations, BackgroundLearningOperations, FindingDialogueOperations, ModelComparisonOperations, NativeWebSwitchOperations, SearchSuggestionsOperations, SkillLibraryServiceOperations, BookBriefOperationMap, WholeReviewOperationMap, ReturnedReviewOperationMap {
+export interface ServiceOperationMap extends StandardTableOperations, GlobalAgentOperations, HouseWordListOperations, ReviewPreferenceLifecycleOperations, ImportReviewServiceOperations, BackgroundLearningOperations, FindingDialogueOperations, ModelComparisonOperations, NativeWebSwitchOperations, SearchSuggestionsOperations, SkillLibraryServiceOperations, BookBriefOperationMap, WholeReviewOperationMap, ReturnedReviewOperationMap, PersonIdentityOperationMap {
   getSearchBackendSettings: { input: Record<string, never>; output: SearchBackendSettingsProjection };
   selectSearchBackend: { input: SearchBackendSelectionInput; output: SearchBackendSettingsProjection };
   probeSearchBackend: { input: { backendId: string; candidateId?: SearchCandidateId }; output: SearchBackendProbeProjection };
@@ -4926,7 +4936,7 @@ export type PickerReselectResult =
   | { status: 'cancelled' }
   | { status: 'reselected'; continuation: ContinueImportProjection };
 
-export interface RendererApi extends StandardTableRendererApi, GlobalAgentRendererApi, HouseWordListApi, ReviewPreferenceLifecycleRendererApi, BackgroundLearningRendererApi, FindingDialogueRendererApi, ModelComparisonRendererApi, NativeWebSwitchApi, SearchSuggestionsApi, SkillLibraryRendererApi, WholeReviewRendererApi, ReturnedReviewRendererApi {
+export interface RendererApi extends StandardTableRendererApi, GlobalAgentRendererApi, HouseWordListApi, ReviewPreferenceLifecycleRendererApi, BackgroundLearningRendererApi, FindingDialogueRendererApi, ModelComparisonRendererApi, NativeWebSwitchApi, SearchSuggestionsApi, SkillLibraryRendererApi, WholeReviewRendererApi, ReturnedReviewRendererApi, PersonIdentityRendererApi {
   selectSearchBackend(input: SearchBackendSelectionInput): Promise<ModelServiceSettingsProjection>;
   probeSearchBackend(input: { backendId: string; candidateId?: SearchCandidateId }): Promise<SearchBackendProbeProjection>;
   saveSearchBackendCredential(input: { backendId: string; secret: string } | { backendId: string; reuseModelCredential: true }): Promise<ModelServiceSettingsProjection>;

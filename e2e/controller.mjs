@@ -1678,6 +1678,7 @@ export const JOURNEY_LOCATIONS = Object.freeze({
     'library-cards',
     'library-search',
     'restart-keeps-people',
+    'person-identity',
     'evaluation-book-imported',
     'navigation-late-answer',
     'evaluation-open',

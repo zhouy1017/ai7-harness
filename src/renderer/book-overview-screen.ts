@@ -7,6 +7,7 @@ import { AGENT_WORKSPACE_WORDS } from './agent-workspace-labels.js';
 import type { BookRecordPresentation, BookSummaryPageProjection, BookWorkOverviewProjection, ImportCommitProjection, ManuscriptReimportCommitProjection, ResolvedBookWorkbenchRoute, SourceImportCommitProjection, StagedImportProjection, TaskAuthorizationProjection, TaskPlanKind } from '../shared/protocol.js';
 import { mountBookPeople } from './book-people.js';
 import { createBookBrief } from './book-brief.js';
+import { mountPersonIdentity } from './person-identity.js';
 import { editorialContentPanel } from './editorial-content.js';
 import type { AnalysisFeedbackDimension } from '../shared/analysis-feedback.js';
 import { mountBookSeries } from './series.js';
@@ -148,6 +149,10 @@ function renderBookOverview(
   ));
   // 人员 (Issue #431, S83; BOOK-006): the Book's 作者, 责编 and 相关人, and 编辑人员….
   const peopleSlot = element('div', 'book-people-slot');
+  // 跨书的作者与责编 (Issue #1934): who those signatures are in other Books, by the editor's word alone.
+  const personSlot = element('section');
+  const personCard = mountPersonIdentity({ root: personSlot, bookId: overview.book.bookId, api, setStatus, errorMessage: rendererErrorMessage,
+    openBook: (book) => void openBookSection(book, 'overview') });
 
   mountBookPeople({
     root: peopleSlot,
@@ -156,6 +161,7 @@ function renderBookOverview(
     api: api,
     setStatus,
     errorMessage: rendererErrorMessage,
+    saved: () => void personCard.refresh(),
   });
   // 本书编辑简报 (Issue #1872): the five fields every later start reads, beside the people it may link.
   const briefCard = createBookBrief({ bookId: overview.book.bookId, mode: 'book', api, setStatus, errorMessage: rendererErrorMessage }).element;
@@ -474,7 +480,7 @@ function renderBookOverview(
   const history = element('details', 'book-overview-history');
   history.open = overview.manuscriptState.state !== 'populated' || sourceCompletion !== undefined;
   history.append(element('summary', undefined, technicalWords('精确记录', '导入记录')), records);
-  secondary.prepend(peopleSlot, briefCard, seriesSlot, agentEntry);
+  secondary.prepend(peopleSlot, personSlot, briefCard, seriesSlot, agentEntry);
   content.append(secondary, editorialContentPanel(api, overview.book), history);
   if (technicalLayerVisible) content.append(identity);
   if (sourceCompletion) {

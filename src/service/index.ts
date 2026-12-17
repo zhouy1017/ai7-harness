@@ -1380,6 +1380,11 @@ async function dispatch(
       return { id: request.id, ok: true, op: request.op, result: store.listBooks(request.input.after, request.input.filter ?? null) };
     case 'updateBookPeople':
       return { id: request.id, ok: true, op: request.op, result: store.updateBookPeople(request.input) };
+    case 'inspectBookPersons':
+    case 'inspectPersonProfile':
+    case 'findPersonSignatures':
+    case 'changeBookPerson':
+      return { id: request.id, ok: true, op: request.op, result: store.personIdentity(request.op, request.input) } as Extract<ServiceResponse, { ok: true }>;
     case 'inspectBookBrief':
       return { id: request.id, ok: true, op: request.op, result: store.inspectBookBrief(request.input) };
     case 'updateBookBrief':
