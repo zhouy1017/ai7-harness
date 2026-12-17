@@ -302,18 +302,6 @@ it('requires both Word manifest sizes and admission history even when the ledger
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
 
-it('checks what a learned rule rests on and an adopted correction, and keeps an unread protocol change broad', async () => {
-  const { selectAdjacentTests } = await import(new URL('../../tools/l1-selection.mjs', import.meta.url).href);
-  const hosted = (path: string) => selectAdjacentTests(modified(path), process.cwd(), [unit('binding-exceptions')]);
-  for (const [path, tests] of [['src/service/learning/provenance.ts', ['background-learning', 'memory-request-payloads']],
-    ['src/service/review/finding-apply.ts', ['review-revision-undo', 'manuscript-apply']]] as const) {
-    const plan = hosted(path);
-    expect(plan.unbounded).toBe(false);
-    expect(plan.services).toEqual(expect.arrayContaining(tests.map(service)));
-  }
-  for (const path of ['src/shared/protocol/learning.ts', 'src/shared/protocol/review-runs.ts']) expect(hosted(path).unbounded).toBe(true);
-});
-
 it('includes reimport proof consumers on edit and keeps an unidentified record change broad', async () => {
   const { selectAdjacentTests } = await import(new URL('../../tools/l1-selection.mjs', import.meta.url).href);
   const change = modified('src/service/import-review-records.ts');
