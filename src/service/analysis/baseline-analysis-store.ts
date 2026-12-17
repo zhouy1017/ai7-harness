@@ -304,6 +304,7 @@ import {
   namedNonEffects,
   providerConsequence,
   resolveDeveloperLiveCeiling,
+  revisionLineage,
   runBegan,
   runBudgetCeilingStateOf,
   runIsActive,
@@ -321,11 +322,17 @@ export { type UnitCheckpoint, type UnconfirmedUnitRecord, type UnconfirmedStage,
 export { SAMPLE1_SOURCE_DIGEST, RUN_QUEUED_LABEL, RUN_WAITING_IDLE_LABEL, RUN_IDLE_YIELD_LABEL, REUSE_PLAN_DRIFT_REASON, REUSE_PLAN_DRIFT_AUTHORIZE_REASON, UNREAD_WALK_CACHE_ENTRIES, CHAIN_REVISION_CACHE_ENTRIES, UNREAD_WALK_CACHE_WEIGHT, CHAIN_REVISION_CACHE_WEIGHT, RUN_CANCELLED_AFTER_START_LABEL, RUN_CANCELLING_DETAIL, RUN_PAUSING_DETAIL, RECONCILED_RESUMABLE_DETAIL, RECONCILED_PAUSED_DETAIL, RECONCILED_YIELDED_DETAIL, RECONCILED_INTERRUPTED_DETAIL, RECONCILED_QUEUED_DETAIL, BUDGET_REACHED_RUN_LABEL, ACCOUNT_LIMIT_RUN_LABEL, OUTCOME_UNKNOWN_RUN_LABEL, OUTCOME_UNKNOWN_NO_RESUME, unconfirmedOutcomeKey, frozenAssurancePromptContractDigest, assuranceContractMoved, BACKGROUND_AUTHORIZED_DETAIL, runIsActive, activeRunReason, MODEL_SERVICE_SETUP_REQUIRED, resolveDeveloperLiveCeiling, namedNonEffects, blockedReasons, providerConsequence, CARRIED_STAGES, FACTUAL_VERIFIED_FIXTURE_IDENTITY, FACTUAL_POLICY_MINIMUM_REASON, levelBelowPolicyMinimum } from './run-state.js';
 export { validateRequestAdmissionRecords } from './request-admissions.js';
 
-/** The aggregate indexes the new units. The old ordinal lives on the per-unit source, even after a chapter insertion. */
-function revisionLineage(units: readonly Pick<UnitResultRecord, 'unitOrdinal' | 'lineage'>[], mode: unknown) {
-  return units.map(({ unitOrdinal, lineage }) => mode === 'review-again' && lineage.kind === 'reused'
-    ? { ...lineage, unitOrdinal, reusedFrom: { revisionId: lineage.revisionId, unitOrdinal: lineage.unitOrdinal } }
-    : { unitOrdinal, ...lineage });
+/**
+ * The unread-changes walk of each latest revision, and each revision as the walk reads it (Issue #709; #711 review P2-2).
+ * Revisions are immutable once written, so both are kept by revision id: a read — the 审阅 screen's poll among them —
+ * walks the chain once per latest revision, and the plan, the gate and the coverage matrix share that one answer.
+ */
+export class RevisionChainReads {
+  readonly walks = new UnreadWalkCache<UnreadWalk>(UNREAD_WALK_CACHE_ENTRIES, UNREAD_WALK_CACHE_WEIGHT, unreadWalkWeight);
+  readonly revisions = new UnreadWalkCache<ChainRevisionRead>(CHAIN_REVISION_CACHE_ENTRIES, CHAIN_REVISION_CACHE_WEIGHT,
+    (read) => read === 'unreadable' ? 1 : manifestWeight(read.revision.manifest) + read.revision.units.size);
+  walksComputed = 0;
+  revisionsRead = 0;
 }
 
 export class BaselineAnalysisStore {
@@ -411,16 +418,7 @@ export class BaselineAnalysisStore {
   readonly #originalDefinition: AnalysisKindDefinition;
   #definition: AnalysisKindDefinition;
   readonly #work = new Map<string, PreparationWork>();
-  /**
-   * The unread-changes walk of each latest revision, and each revision as the walk reads it (Issue #709; #711 review P2-2).
-   * Revisions are immutable once written, so both are kept by revision id: a read — the 审阅 screen's poll among them —
-   * walks the chain once per latest revision, and the plan, the gate and the coverage matrix share that one answer.
-   */
-  readonly #unreadWalks = new UnreadWalkCache<UnreadWalk>(UNREAD_WALK_CACHE_ENTRIES, UNREAD_WALK_CACHE_WEIGHT, unreadWalkWeight);
-  readonly #chainRevisions = new UnreadWalkCache<ChainRevisionRead>(CHAIN_REVISION_CACHE_ENTRIES, CHAIN_REVISION_CACHE_WEIGHT,
-    (read) => read === 'unreadable' ? 1 : manifestWeight(read.revision.manifest) + read.revision.units.size);
-  #unreadWalksComputed = 0;
-  #chainRevisionsRead = 0;
+  readonly #chainReads = new RevisionChainReads();
   #launch: LaunchBinding = DEVELOPMENT_CI_LAUNCH;
 
   constructor(
@@ -2375,14 +2373,6 @@ export class BaselineAnalysisStore {
     ).all(bookId, this.#definition.kind) as SqlRow[];
   }
 
-  /** A revision's `outcome-unknown` gaps (Issue #51, S16c): the ranges whose request was sent and whose result is unknown. */
-  #unknownGapOrdinals(row: SqlRow): number[] {
-    const record = parseCanonicalJson(asString(row.canonical_json));
-    if (!isRecord(record) || !Array.isArray(record.gaps)) return [];
-    return record.gaps.flatMap((gap: unknown) =>
-      isRecord(gap) && gap.code === 'outcome-unknown' && typeof gap.unitOrdinal === 'number' ? [gap.unitOrdinal] : []);
-  }
-
   /**
    * 结果待确认 left in the Book's latest revision (Issue #51, S16c): its `outcome-unknown` gaps, which any Task that recomputes
    * them would send again — the background dispatcher never starts one over them (CTRL-007, CONT-011).
@@ -2892,18 +2882,18 @@ export class BaselineAnalysisStore {
 
   /** How many walks this ledger has computed: each latest revision is walked once, however often it is read. */
   get unreadWalksComputed(): number {
-    return this.#unreadWalksComputed;
+    return this.#chainReads.walksComputed;
   }
 
   /** How many revisions this ledger's walks have read from SQLite: one per revision while the chain stays cached (Issue #727). */
   get chainRevisionsRead(): number {
-    return this.#chainRevisionsRead;
+    return this.#chainReads.revisionsRead;
   }
 
   /** The walk of one latest revision, computed once (see {@link walkUnreadChanges}). */
   #unreadWalk(row: SqlRow): UnreadWalk {
     const revisionId = asString(row.revision_id);
-    const kept = this.#unreadWalks.get(revisionId);
+    const kept = this.#chainReads.walks.get(revisionId);
     if (kept !== undefined) return kept;
     const latest = this.#chainRevision(row);
     requireAnalysis(latest !== 'unreadable', 'ANALYSIS_RECORD_INVALID', '结果集修订版记录无效。');
@@ -2927,17 +2917,17 @@ export class BaselineAnalysisStore {
       followed.set(read.revision.revisionId, read.predecessorRevisionId);
       return read.revision;
     });
-    this.#unreadWalksComputed += 1;
-    this.#unreadWalks.set(revisionId, walk);
+    this.#chainReads.walksComputed += 1;
+    this.#chainReads.walks.set(revisionId, walk);
     return walk;
   }
 
   /** One revision as the walk reads it, and the revision it followed; `'unreadable'` when its records cannot be read. */
   #chainRevision(row: SqlRow): ChainRevisionRead {
     const revisionId = asString(row.revision_id);
-    const kept = this.#chainRevisions.get(revisionId);
+    const kept = this.#chainReads.revisions.get(revisionId);
     if (kept !== undefined) return kept;
-    this.#chainRevisionsRead += 1;
+    this.#chainReads.revisionsRead += 1;
     let read: ChainRevisionRead;
     try {
       const facts = this.#predecessorFacts(row);
@@ -2960,7 +2950,7 @@ export class BaselineAnalysisStore {
       if (!(error instanceof AnalysisError)) throw error;
       read = 'unreadable';
     }
-    this.#chainRevisions.set(revisionId, read);
+    this.#chainReads.revisions.set(revisionId, read);
     return read;
   }
 
