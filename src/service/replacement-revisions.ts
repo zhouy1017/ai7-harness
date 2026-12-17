@@ -29,7 +29,7 @@ export interface ReplacementRevisionsResult {
 }
 
 export interface ReplacementRevisionStores {
-  /** The authority connection the marks, the Apply records and `manuscript` all write through. */
+  /** The connection the marks, the Apply records and `manuscript` all write through. */
   readonly db: DatabaseSync;
   readonly manuscript: BoundedManuscriptStore;
   readonly marks: EditorialMarkStore;

@@ -40,7 +40,7 @@ import type { EditorialMarkStore, ProducedEditorialMarkInput } from './editorial
 import { decideInlineEditorRevision } from './inline-editor-revisions.js';
 import type { ManuscriptApplyStore } from './manuscript-apply.js';
 import type { ProposalConflictRegenerationLineage, ProposalConflictStore } from './proposal-conflicts.js';
-import { commitReplacementAsRevisions } from './replacement-revisions.js';
+import { commitReplacementAsRevisions, type ReplacementRevisionStores } from './replacement-revisions.js';
 import { requireStore } from './store-records.js';
 
 /**
@@ -55,6 +55,8 @@ export interface EditorialMarkOperationsHost {
   readonly lifetimeId: string;
   readonly editorialMarks: EditorialMarkStore;
   readonly manuscriptApply: ManuscriptApplyStore;
+  /** The owners 全部替换 writes through, on one connection. */
+  readonly stepStores: ReplacementRevisionStores;
   readonly proposalConflicts: ProposalConflictStore;
   markCall<T>(operation: () => T): T;
   conflictCall<T>(operation: () => T): T;
@@ -129,13 +131,11 @@ function refuseAiLocked(host: EditorialMarkOperationsHost, branchId: unknown, ma
 
 /**
  * 全部替换 as per-occurrence revision cards (Issue #1411): Lane 3A's `commitReplacementAsRevisions` in
- * `./replacement-revisions.js`, on the authority connection the marks and the Apply records write through, so every
+ * `./replacement-revisions.js`, on the one connection its marks and Apply records write through, so every
  * occurrence's revision is written in one transaction or none is.
  */
 export function commitReplacementRevisions(host: EditorialMarkOperationsHost, input: CommitReplacementRevisionsInput): ReplacementRevisionsProjection {
-  return host.markCall(() => host.boundedCall(() => commitReplacementAsRevisions({
-    db: host.authority, manuscript: host.boundedAuthority, marks: host.editorialMarks, apply: host.manuscriptApply,
-  }, input)));
+  return host.markCall(() => host.boundedCall(() => commitReplacementAsRevisions(host.stepStores, input)));
 }
 
 /** 🔒 锁定 (Issue #1412): a manuscript branch's AI edit locks. */
