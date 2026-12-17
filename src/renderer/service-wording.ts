@@ -91,7 +91,7 @@ const EXACT: ReadonlyArray<ExactRule> = [
   exact('analysis/baseline-analysis-store.ts', '只有已暂停或中断后可续行的任务可以续行。', '只有已暂停或中断后可继续的任务可以继续。'),
   exact('analysis/baseline-analysis-store.ts', '已保存的阅读进度无法核对，这次运行不能续行；请取消它，再重新开始。', '已保存的阅读进度无法核对，这次运行不能继续；请取消它，再重新开始。'),
   exact('analysis/baseline-analysis-store.ts', '已保存的阶段进度无法核对；不能续行。', '已保存的阶段进度无法核对；不能继续。'),
-  exact('analysis/baseline-analysis-store.ts', '当前启动的凭据引用或运行预算上限与冻结计划不一致。', '当前启动的密钥引用或用量上限与冻结计划不一致。'),
+  exact('analysis/execution-plan.ts', '当前启动的凭据引用或运行预算上限与冻结计划不一致。', '当前启动的密钥引用或用量上限与冻结计划不一致。'),
   exact('analysis/baseline-analysis-wire.ts', '这个阅读范围的分析结果超出可读取范围。', '这一部分的分析结果超出可读取范围。'),
   exact('analysis/baseline-analysis-wire.ts', '分析摘要超出可读取范围，请打开具体阅读范围。', '分析摘要超出可读取范围，请打开具体部分。'),
   exact('analysis/clarification-operations.ts', '按澄清回答接着处理这个阅读范围。', '按回答接着处理这一部分。'),
