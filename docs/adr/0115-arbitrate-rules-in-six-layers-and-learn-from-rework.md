@@ -38,7 +38,7 @@ Layers 4 and 5 hold rules an editor deliberately attached to that person or Seri
 | Authority | Who issued it and with what force: mandatory, written by an editor, or learned automatically |
 | Scope predicate | The Book, person, Series, genre, purpose, check, speaker, register and range it covers |
 | Action | The one action it requires or forbids |
-| Exceptions | The cases it names as outside |
+| Exceptions | The cases it names as outside, or none |
 | Validity | When it starts and ends, and whether it was withdrawn |
 
 A rule takes part in arbitration only when the program can fill every field from a record. Free text without a verified scope, an unknown speaker or register, and an unconfirmed reading of natural language remain advice. They may be shown and sent as context, they never act as a hard constraint, and any batch action they dispute waits for the editor.
@@ -75,10 +75,10 @@ New launches use the six layers once their implementation has landed. Until then
 **One event.** Rework is a completed form of the existing [Review Finding Dialogue](0109-learn-editorial-memory-in-the-background.md#4-closed-review-finding-dialogue-source) source, under the same finding identity. It links three versions:
 
 1. the suggestion as first given;
-2. the editor's own correction, in their words on the card or by hand in the text;
+2. the editor's own correction, in their words on the card or by hand when accepting it with edits;
 3. the version actually adopted.
 
-The event records the editorial dimension, the anchor in the original words and the range actually adopted. All three parts are needed. A decision without a correction stays the ordinary decision event of ADR 0109, and a rejection without a reason implies no preference. Versions the editor did not adopt stay as history, are marked as not adopted and never count as support.
+The event records the editorial dimension, the anchor in the original words and the range actually adopted. All three parts are needed. A decision without a correction stays the ordinary decision event of ADR 0109, a direct edit of the manuscript stays a manual edit, and a rejection without a reason implies no preference. Versions the editor did not adopt stay as history, are marked as not adopted and never count as support.
 
 **Two additions to the closed source.** The packet may also carry the editor's own edited text when the suggestion was accepted with edits, and a marker naming the adopted version. The first is already a listed field of the Native Proposal Decision family of [ADR 0101 §2](0101-admit-scoped-full-fidelity-learned-examples.md#2-three-closed-source-families). It follows the 2,048-grapheme ceiling of the other text fields. The recipients, purpose, one-Book boundary and other bounds are unchanged.
 
@@ -92,15 +92,15 @@ The event records the editorial dimension, the anchor in the original words and 
 
 **Scope.** Rework supports Book and House rules only. Automatic learning creates no author, editor or Series rule.
 
-**Re-evaluation.** Undoing the adoption, changing the decision, excluding the Book or material, withdrawing a source and a new counterexample each make a new version of the event. Every memory resting on it is counted again. One that falls below its threshold stops applying at once and keeps its history. Turning learning off stops collection, processing and use. A decision at its own place works with learning off.
+**Re-evaluation.** Undoing the adoption, changing the decision, excluding the Book or material and withdrawing a source each change what the event says. Every memory resting on it is counted again, as it is when a counterexample arrives. One that falls below its threshold stops applying at once and keeps its history. Turning learning off stops collection, processing and use. A decision at its own place works with learning off.
 
-**Admission.** Local collection needs no new grant. Processing uses the existing automatic-learning authorization, whose disclosure already names review feedback and the text before and after a change, and its two existing task kinds. The [policy index](../policies/README.md#approved-design-and-authority-boundaries) records this reading.
+**Admission.** Local collection needs no new grant. Processing uses the existing automatic-learning authorization, whose disclosure already names review feedback and the text before and after a change, and its two existing task kinds. The [policy index](../policies/README.md#rework-learning-and-model-comparison) records this reading.
 
 ## 6. Clauses amended
 
 | Owner | Affected sentences |
 | --- | --- |
-| [ADR 0109 §3](0109-learn-editorial-memory-in-the-background.md#3-use-and-authority) | The first two sentences, beginning “Precedence is mandatory rules” and “Automatic memory cannot override”, give way to §§1–3. The rest of §3 stands. |
+| [ADR 0109 §3](0109-learn-editorial-memory-in-the-background.md#3-use-and-authority) | The first two sentences, beginning “Precedence is mandatory rules” and “Automatic memory cannot override”, are replaced by §§1–3. The rest of §3 stands. |
 | [ADR 0109 §1](0109-learn-editorial-memory-in-the-background.md#1-editorial-work-and-learning) | “A card's turns and versions form one event” and the two sentences after it include the completed rework event. “Ordinary chat, Editor Notes, internal notes…” gains the exclusions of §5. |
 | [ADR 0109 §2](0109-learn-editorial-memory-in-the-background.md#2-synthesis-and-activation) | “Every turn and revision of one finding together counts once” includes the hand edit and the adopted version. The thresholds are unchanged. |
 | [ADR 0109 §4](0109-learn-editorial-memory-in-the-background.md#4-closed-review-finding-dialogue-source) | The lists beginning “Its exact original text fields” and “Its typed structural fields”, and “the quoted anchor and versions' text are the only admitted finding or manuscript wording”, gain the two additions of §5. |
