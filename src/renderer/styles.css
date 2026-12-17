@@ -582,6 +582,9 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .agreed-place { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: .3rem .6rem; min-width: 0; }
 .agreed-place .rule-ask { flex: 0 1 auto; margin: 0; }
 .agreed-place .rule-ask:has(textarea) { flex: 1 1 100%; }
+/* A right column laid over the text covers no part of the line: it ends where that column begins. */
+:root[data-right-column="overlay"] .editor-workspace:has(> :is(.manuscript-comments-pane, .manuscript-navigator):not([hidden])) .agreed-places { margin-right: clamp(300px, 26vw, 340px); }
+:root[data-right-column="overlay"] .editor-workspace:has(> .manuscript-workbench:not([hidden])) .agreed-places { margin-right: clamp(300px, 34vw, 360px); }
 /* While the reason is written, its own 取消 is the way back. */
 .agreed-places:has(textarea) > .button-row { display: none; }
 .review-finding-actions { margin-top: .6rem; }
