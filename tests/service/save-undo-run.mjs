@@ -4,7 +4,7 @@ import { DatabaseSync, StatementSync } from 'node:sqlite';
 
 // node --max-old-space-size=256 --experimental-transform-types tests/service/save-undo-run.mjs repeated
 // Choose one of save, long, repeated, unrelated, away, move, version, huge, dense, across. Every group also times typing and the
-// first window after a restart. Append --profile for a separate instrumented run.
+// first window after a restart. Append --warm to compare the first round with the last, --profile for a separate instrumented run.
 // Use the pinned runtime in one process, resolving the repository's NodeNext source imports.
 registerHooks({
   resolve(specifier, context, nextResolve) {

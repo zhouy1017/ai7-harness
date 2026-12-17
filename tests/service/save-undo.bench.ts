@@ -153,4 +153,7 @@ async function measure() {
   }
 }
 
+// A new process runs its first few seconds about a third faster whatever the store holds. With --warm the group runs on a store of
+// its own first, so that the last line compares the rounds of one store alone.
+if (process.argv.includes('--warm')) await measure();
 await measure();
