@@ -5,6 +5,7 @@ import type {
 import type { EditorialLearningStoreHost as Host } from '../house-review-preference.js';
 import { LearningEligibilityError } from '../learning-eligibility.js';
 import { StoreError } from '../store-records.js';
+import { isAuthorReturn } from './author-returns.js';
 import { admissionOf, readLearningEventProcessing, readLearningMaterialEvent } from './material-events.js';
 import { eligibleEvent, InvalidObservation, permitsHouse, resolveObservation, withoutPreference } from './synthesis-sources.js';
 
@@ -29,6 +30,7 @@ function unavailableReason(host: Host, memory: Memory, ref: LearningMemoryEviden
   const { event, version } = readLearningMaterialEvent(host.authority, ref.eventKey)!;
   const admission = admissionOf(host.authority, event.bookId, version.materials);
   if ('reason' in admission) return admission.reason === 'disabled' ? 'learning-off' : admission.reason === 'material-deferred' ? 'deferred' : 'excluded';
+  if (isAuthorReturn(host.authority, event)) return 'author-return';
   const state = readLearningEventProcessing(host.authority, ref.eventKey, version.version)?.state;
   if (state === 'withdrawn' || state === 'outcome-unknown') return state;
   if (version.version !== ref.version) return 'superseded';

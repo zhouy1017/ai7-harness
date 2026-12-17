@@ -223,6 +223,7 @@ const SOURCE_UNAVAILABLE: Readonly<Record<LearningMemorySourceUnavailable, strin
   'book-only': '只能用于它所在的那本书，不能支持本社范围的审阅偏好',
   'memory-prompted': '这是这条审阅偏好自己带来的接受，不能反过来当作依据',
   'no-reason': '没有说明原因，不代表你的偏好',
+  'author-return': '这是作者返稿里的修改，不代表你的偏好',
   unproven: '现在无法核实',
 };
 /** One recorded source in facts only: its side, where it came from, and either why it counts or why it does not. */

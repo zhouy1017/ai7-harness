@@ -134,10 +134,11 @@ export type LearningMemorySourceOrigin = 'feedback' | 'decision' | 'manual' | 'w
 /**
  * Why a recorded source counts for nothing now. `learning-off` covers every source at once; `superseded` means the source moved on
  * after this version read it; `book-only` supports no House rule; `memory-prompted` is an acceptance this same memory led to,
- * and `no-reason` a rejection or an ignore the editor gave no reason for.
+ * `no-reason` a rejection or an ignore the editor gave no reason for, and `author-return` what came with a file the editor confirmed
+ * as the author's return.
  */
 export type LearningMemorySourceUnavailable = 'learning-off' | 'excluded' | 'deferred' | 'withdrawn' | 'superseded' | 'held' |
-  'outcome-unknown' | 'book-only' | 'memory-prompted' | 'no-reason' | 'unproven';
+  'outcome-unknown' | 'book-only' | 'memory-prompted' | 'no-reason' | 'author-return' | 'unproven';
 /**
  * The existing entrance to the one material behind a source. `material` opens and decides in 学习准入 (`inspectLearningMaterial`,
  * `decideLearningMaterial`, with the source's Book). `signal` can only be stopped (`changeEditorialLearning`, `kind: 'material'`).

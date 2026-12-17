@@ -30,6 +30,7 @@ import { readWordParentSourcePin, wordParentSourcePinRecord, requireWordRevision
   type WordImportControlsSnapshot, type WordSampleDetailSource } from '../import-retention.js';
 import { WORD_DOCX_PARSER_IDENTITY, type WordTrackedCompilation } from '../docx.js';
 import type { ManualCommandSourceCursor, ManualCommandSourcePage } from '../bounded-manuscript.js';
+import { isReturnedFile } from './author-returns.js';
 import { boundedCurationExamples, CURATION_CONTRACT, validCurationBudget, type CuratedPreference } from './curation.js';
 import { REVIEW_PREFERENCE_REENABLE_SENTENCES, refuseReviewPreference, SupervisionDirectives } from './supervision-directives.js';
 
@@ -1032,7 +1033,8 @@ export class EditorialLearningLedger {
     if (signal.kind === 'manual-edit-journal') return this.#manualStanding(signal);
     if (signal.kind === 'word-tracked-edit') {
       this.#wordEvidence(signal.source);
-      return this.#wordStanding(signal, controls);
+      // A file the editor confirmed as the author's return says nothing about the editor while that stands.
+      return isReturnedFile(this.db, signal.source.sourceDigest) ? 'deferred' : this.#wordStanding(signal, controls);
     }
     if (signal.kind === 'proactive-reason' && signal.ask?.state !== 'answered') return 'deferred';
     if (signal.source.reviewRunId === null) {

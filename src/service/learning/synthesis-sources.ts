@@ -8,6 +8,7 @@ import type { EditorialLearningStoreHost as Host } from '../house-review-prefere
 import { learningMaterialDigest } from '../learning-eligibility.js';
 import { findingContext } from '../review/finding-context.js';
 import { findingHistory, readReviewFindingAdoption } from '../review/finding-dialogue.js';
+import { isAuthorReturn } from './author-returns.js';
 import { admissionOf, readLearningEventProcessing, readLearningMaterialEvent } from './material-events.js';
 import { decisionReferences, sourcesOfMark } from './material-sources.js';
 import { EditorialLearningLedger } from './ledger.js';
@@ -25,6 +26,7 @@ export function eligibleEvent(host: Pick<Host, 'authority' | 'memoryFacade'>, re
   const { event, version } = found;
   const state = readLearningEventProcessing(db, ref.eventKey, ref.version)?.state;
   if (state !== 'processed' && state !== 'processing' && state !== 'queued') return null;
+  if (isAuthorReturn(db, event)) return null;
   const standing = admissionOf(db, event.bookId, version.materials);
   if (!('admission' in standing)) return null;
   if (event.identity.kind === 'manual-edit-journal') {

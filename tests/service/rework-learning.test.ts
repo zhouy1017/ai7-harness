@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
+import { writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { canonicalRecord } from '../../src/service/analysis/canonical.js';
@@ -8,7 +9,7 @@ import { parseAssuranceSamplingListedRefs } from '../../src/service/analysis/ass
 import { ORDINARY_PRODUCTION_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
 import { recordBackgroundMemoryVersion } from '../../src/service/learning/background-memory.js';
 import { assess, evidenceFor, inspectMemory, memoryHistory } from '../../src/service/learning/governance.js';
-import { readLearningMaterialEvent } from '../../src/service/learning/material-events.js';
+import { readLearningEventProcessing, readLearningMaterialEvent } from '../../src/service/learning/material-events.js';
 import { resolveObservation } from '../../src/service/learning/synthesis-sources.js';
 import { ReturnedAgreements } from '../../src/service/returned/agreement.js';
 import { loadModelFixture, resolveFixtureEntry } from '../../src/service/provider/model-fixture.js';
@@ -23,8 +24,12 @@ import type { ReviewFindingProjection } from '../../src/shared/protocol.js';
 import type { BackgroundLearningMemoryVersion as Memory, LearningMemoryEvidence } from '../../src/shared/protocol/learning.js';
 import { standingBatchSuggestions } from '../../src/shared/review-basis.js';
 import { REVIEW_IGNORE_DEFAULT_REASON } from '../../src/shared/protocol/review-runs.js';
+import { freshBodyPackage } from '../../src/service/docx-export.js';
 import { capturedOrdinaryExecution } from '../support/captured-ordinary-transport.js';
 import { reviewedBook, reviewSeed } from '../support/returned-agreement.js';
+import { judged, ReturnedRounds } from '../support/returned-identity.js';
+import { askReturned } from '../support/returned-review.js';
+import { packed, partsOf } from '../support/returned-threads.js';
 import { TYPOS_AND_USAGE } from '../support/review-categories.js';
 import { sample1SynthesisAnswer } from '../support/review-synthesis-answer.js';
 import { recordMissingCredentialConnection } from '../support/sample1-baseline.js';
@@ -303,5 +308,101 @@ describe('what never enters learning', () => {
     } finally {
       await world.close(); governor.close(); await governor.whenIdle();
     }
+  }, 60_000);
+});
+
+describe('an author’s return', () => {
+  const FIRST = ['清晨没有人。', '他停在窗前…', '雨下了一夜。', '灯还亮着。', '海面很静。'];
+  const AUTHOR = '沈舟';
+  let roots: ServiceTestRoots, rounds: ReturnedRounds, governor: ModelRequestGovernor;
+  beforeEach(async () => { roots = await createServiceTestRoots('ai7-rework-return-'); rounds = await ReturnedRounds.open(roots); governor = new ModelRequestGovernor(); });
+  afterEach(async () => { await rounds?.close(); governor.close(); await governor.whenIdle(); await roots.dispose(); });
+
+  /** A manuscript whose last paragraph the author revised in Word and whose first one the author commented on. */
+  async function revised(name: string, paragraphs: readonly string[], from: string, to: string, comment: string): Promise<string> {
+    const by = `w:author="${AUTHOR}" w:date="2026-12-01T09:30:00Z"`, run = (text: string) => `<w:r><w:t>${text}</w:t></w:r>`;
+    const parts = partsOf(freshBodyPackage(name, paragraphs.map((text, index) => `<w:p>${index === 0
+      ? `<w:commentRangeStart w:id="1"/>${run(text)}<w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>` : run(text)}</w:p>`).join('') +
+      `<w:p>${run('末段')}<w:del w:id="2" ${by}><w:r><w:delText>${from}</w:delText></w:r></w:del><w:ins w:id="3" ${by}>${run(to)}</w:ins></w:p>`));
+    parts['word/comments.xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="1" ${by}><w:p>${run(comment)}</w:p></w:comment></w:comments>`;
+    parts['[Content_Types].xml'] = parts['[Content_Types].xml']!.replace('</Types>', '<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/></Types>');
+    const rels = 'word/_rels/document.xml.rels', link = '<Relationship Id="rIdComments" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>';
+    parts[rels] = parts[rels]!.replace('</Relationships>', `${link}</Relationships>`);
+    const path = join(roots.inputRoot, `${name}.docx`);
+    await writeFile(path, packed(parts));
+    return path;
+  }
+
+  it('counts nothing of a confirmed return as the editor’s, takes it up again once that is withdrawn, and leaves the same author’s other file alone', async () => {
+    const { store, db } = rounds, host = store.backgroundLearning.host;
+    const book = await rounds.importBook('合成稿', FIRST);
+    const sent = await rounds.deliver(book, await rounds.review(book, (place) => [judged('opening', '开头进入太慢', [place(1, '清晨')])]), 'opening');
+    bindLearning(store, roots.codeRoot);
+    /** The file as a Book of its own, learned from as ADR 0109 admits. */
+    const learnFrom = async (path: string, title: string) => {
+      const staged = await store.stageSelectedManuscript(randomUUID(), path), commitId = randomUUID();
+      const review = store.prepareNewBookReview(staged.draftId, staged.draftVersion, { kind: 'new-book', choiceId: staged.targetChoices.find(({ kind }) => kind === 'new-book')!.id as 'new-book', confirmedTitle: title }, true, 'retain',
+        { mode: 'suggestions', learnFromEdits: true, acceptedBaselineConfirmed: false });
+      await store.commitNewBookImport({ draftId: staged.draftId, expectedDraftVersion: review.draftVersion, reviewDigest: review.reviewDigest!, commitId });
+      await store.acknowledgeImportCompletion(commitId);
+    };
+    const returned = await revised('返稿', FIRST, '返稿旧词', '返稿新词', '作者批注');
+    await learnFrom(returned, '返稿另存');
+    await learnFrom(await revised('平常稿', ['平常的一段。'], '平常旧词', '平常新词', '平常批注'), '平常稿');
+    const back = await rounds.reimport(book, returned);
+
+    // The editor takes the author's revision, and answers the author's comment with a suggestion of their own.
+    const at = () => ({ manuscriptId: book.manuscriptId, branchId: book.branchId, windowStartBlockId: store.getManuscriptWindow(book.manuscriptId, book.branchId, null).blocks[0]!.blockId });
+    const imported = (kind: string) => String(db.prepare("SELECT mark_id FROM editorial_marks WHERE branch_id = ? AND source_kind = 'imported-author' AND kind = ?").get(book.branchId, kind)!.mark_id);
+    const accept = (markId: string) => store.recordChangeSuggestionDecision({ ...at(), markId, clientDecisionId: randomUUID(), disposition: 'accepted-with-edit', editedText: '返稿改定', reason: null });
+    accept(imported('change-suggestion'));
+    accept(store.updateEditorialMark({ ...at(), markId: imported('annotation'), action: 'convert', targetKind: 'change-suggestion', body: null, highlightColor: null, status: null, proposedText: '返稿答复', rationale: null }).markId);
+
+    const refs = db.prepare('SELECT event_key FROM learning_material_events ORDER BY rowid').all().map(({ event_key: key }): LearningMemoryEvidence =>
+      ({ eventKey: String(key), version: readLearningMaterialEvent(db, String(key))!.version.version, weight: 'supporting' }));
+    expect(db.prepare('SELECT kind FROM learning_material_events ORDER BY rowid').all().map(({ kind }) => kind)).toEqual(['word-tracked-edit', 'word-tracked-edit', 'proposal-decision', 'proposal-decision']);
+    const ordinary = refs[1]!;
+    const bookOf = ({ eventKey }: LearningMemoryEvidence) => readLearningMaterialEvent(db, eventKey)!.event.bookId;
+    const memories = refs.map((ref): Memory => ({ schema: 'ai7.global-editorial-memory/3', itemId: randomUUID(), versionId: randomUUID(), ordinal: 1, previousVersionId: null, operationalScope: 'ordinary-production',
+      rule: '统一合成写法', conditions: [], exceptions: [], editorialDimension: DIMENSION, scope: { kind: 'book', bookId: bookOf(ref) }, origin: 'editor', state: 'active',
+      basis: { kind: 'editor-action', actionId: randomUUID() }, evidence: [ref], synthesisRunId: null, recordedAt: new Date().toISOString() }));
+    const counted = () => refs.filter((ref, index) => evidenceFor(host, memories[index]!, [ref], 'new').length > 0);
+    expect(counted()).toEqual(refs);
+
+    const key = { bookId: book.bookId, exportId: sent, reimportRecordId: back.reimportRecordId, revisionId: back.revisionId };
+    const confirm = async () => (await askReturned(store, 'confirmReturnedLink', { ...key, clientCommandId: randomUUID(), doubts: [] })).confirmations[0]!.confirmationId;
+    const withdraw = (confirmationId: string) => askReturned(store, 'withdrawReturnedLink', { bookId: book.bookId, confirmationId, clientCommandId: randomUUID(), reason: '选错了送达' });
+    const organized = () => refs.slice(0, 2).map((ref) => store.prepareLearningCuration(bookOf(ref), db.prepare('SELECT signal_id FROM learning_signals WHERE book_id = ? ORDER BY rowid').all(bookOf(ref)).map(({ signal_id: id }) => String(id))).state);
+    expect(organized()).toEqual(['ready', 'ready']);
+    const confirmationId = await confirm();
+    expect(counted()).toEqual([ordinary]);
+    // The earlier candidate-only organizing reads the same files and holds the return too.
+    expect(organized()).toEqual(['held', 'ready']);
+    host.transaction(host.authority, () => memories.forEach((memory) => recordBackgroundMemoryVersion(host.authority, memory)));
+    const reasons = () => new Map(inspectMemory(host, { bookId: null }).provenance.map(({ itemId, sources: [source] }) => [itemId, source!.standing === 'counted' ? 'counted' : source!.reason]));
+    expect(memories.map(({ itemId }) => reasons().get(itemId))).toEqual(['author-return', 'counted', 'author-return', 'author-return']);
+
+    // The pass takes the ordinary file alone; what the return left here stays where it was, unsent.
+    const wire = await learn(store, governor);
+    expect(wire).toHaveLength(2);
+    for (const { user } of wire) {
+      expect(user).toContain('平常新词');
+      expect(user).not.toMatch(/返稿|作者批注/u);
+    }
+    const states = () => refs.map(({ eventKey, version }) => readLearningEventProcessing(db, eventKey, version)!.state);
+    expect(states()).toEqual(['queued', 'processed', 'queued', 'queued']);
+
+    await withdraw(confirmationId);
+    expect(counted()).toEqual(refs);
+    expect(memories.map(({ itemId }) => reasons().get(itemId))).toEqual(Array(4).fill('counted'));
+
+    // A rule AI7 formed from it stops with the next confirmation, keeps its history and is not turned on again by itself.
+    const formed: Memory = { ...memories[2]!, itemId: randomUUID(), versionId: randomUUID(), origin: 'automatic', basis: { kind: 'behaviour', independentEvents: 1, eligibleBooks: 1 },
+      synthesisRunId: String(db.prepare('SELECT synthesis_run_id id FROM learning_synthesis_events LIMIT 1').get()!.id) };
+    host.transaction(host.authority, () => recordBackgroundMemoryVersion(host.authority, formed));
+    const again = await confirm(), state = () => inspectMemory(host, { bookId: null }).items.find(({ itemId }) => itemId === formed.itemId)!.state;
+    expect(state()).toBe('inactive');
+    await withdraw(again);
+    expect([state(), memoryHistory(host, { itemId: formed.itemId }).versions.map((version) => version.state)]).toEqual(['inactive', ['inactive', 'active']]);
   }, 60_000);
 });
