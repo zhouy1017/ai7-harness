@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { mergeBooks } from '../../src/service/database-merge.js';
 import { ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
 import { modelComparisonSender } from '../../src/service/review/model-comparison-execution.js';
@@ -261,4 +262,20 @@ it('writes only through the card’s own step, and leaves the trial readable onc
     expect(text()).toBe(PASSAGE.replace(QUOTE, '熟门熟路地穿过老街'));
     expect(store.modelComparison.inspect(session.card).comparison).toMatchObject({ outcome: 'completed', stale: true, usable: [], second: { items: [{ replacement: '穿过老街' }] } });
   } finally { session.close(); }
+});
+
+it('travels with its Book into another library, for that Book alone', async () => {
+  const session = await open(), other = join(dirname(roots.dataRoot), 'other-data');
+  session.answers(() => reading());
+  const told = await session.start(RECORDED);
+  session.close();
+  (await EditorialStore.open(other, roots.codeRoot)).close();
+  const db = new DatabaseSync(join(other, 'store', 'ai7.sqlite'));
+  try {
+    db.prepare('ATTACH DATABASE ? AS src').run(join(roots.dataRoot, 'store', 'ai7.sqlite'));
+    mergeBooks(db, [session.bookId], { source: roots.dataRoot, target: other });
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  } finally { db.close(); }
+  const merged = await EditorialStore.open(other, roots.codeRoot);
+  try { expect(merged.modelComparison.inspect(session.card).comparison).toMatchObject({ comparisonId: told.comparisonId, outcome: 'completed', second: { items: [{ replacement: '穿过老街' }] } }); } finally { merged.close(); }
 });

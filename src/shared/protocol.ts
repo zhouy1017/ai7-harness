@@ -408,6 +408,9 @@ export * from './protocol/scoped-edit.js';
  * Schema 116 (PR #1503's in-place 115 -> 116 migration) and Data Version 1
  * remain separate compatibility identities; closure adds no migration.
  *
+ * Protocol 212 (#1937, Wave 3): 换模型试读 — previewModelComparison, startModelComparison and inspectModelComparison, as
+ * protocol/model-comparison.ts names them. Schema 125 adds their two relations; Data Version 2 is unchanged.
+ *
  * Protocol 211 (#1934, Wave 3): the confirmed person behind a signature — inspectBookPersons, inspectPersonProfile, findPersonSignatures and
  * changeBookPerson, as protocol/person-identity.ts names them, and `sharedWith` on the brief's offered people. Schema 124 adds their
  * relations; Data Version 2 is unchanged.
@@ -436,7 +439,7 @@ export * from './protocol/scoped-edit.js';
  * Protocol 202 (#1459 R1 closure, 0.7.0): PR #1462 (#1435) adds `guessed-anchor` to
  * ProposalDraftBatchProjection.excluded.reason. No other R1 change alters IPC.
  */
-export const SERVICE_PROTOCOL_VERSION = 211 as const;
+export const SERVICE_PROTOCOL_VERSION = 212 as const;
 
 export { BOOK_FINDINGS_PAGE_SIZE } from './protocol/review.js';
 export type { BookFindingProjection, BookFindingsProjection, BookFindingsReadProjection, InspectBookFindingsInput, InspectBookFindingsServiceInput, BookFindingsFilters, BookFindingPlace, BookFindingDecision } from './protocol/review.js';
