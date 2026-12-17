@@ -226,6 +226,20 @@ describe('the side panel', () => {
     expect([view.notice(), view.text().includes('这次 · 模型乙')]).toEqual([null, true]);
   });
 
+  it('tells the card drawn after leaving the page and coming back, when the trial of the earlier page is read', async () => {
+    const left = panel();
+    await left.open(); await left.choose('0'); await left.press('start');
+    left.comparison.destroy();
+    const back = panel(RESULT);
+    expect(back.notice()!.textContent).toContain('正在换模型试读');
+    left.start.resolve(RESULT);
+    await settled();
+    expect([back.drawn, left.drawn.length]).toEqual([[CARD.findingId], 1]);
+    expect(back.notice()!.textContent).toContain('换模型试读已经读完');
+    await back.open();
+    expect(back.notice()).toBeNull();
+  });
+
   it('asks the card to put its own suggestion aside while the names are hidden, and to show it again after', async () => {
     const view = panel(RESULT);
     await view.open(); await view.press('again');

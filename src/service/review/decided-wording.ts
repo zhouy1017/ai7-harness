@@ -18,11 +18,17 @@ const DECIDED = `SELECT i.mark_id, coalesce(d.edited_text, i.proposed_text) word
 const decidedOf = (row: Record<string, unknown> | undefined): Decided | null => row === undefined || row.disposition !== 'accepted' && row.disposition !== 'accepted-with-edit' ? null
   : { markId: String(row.mark_id), words: String(row.words), recordedAt: String(row.recorded_at) };
 
+/** Whether the finding's own adoption was a 修正 with exactly these words: that record says where they came from. */
+const fromCorrection = (db: DatabaseSync, { markId, words }: Decided): boolean => schemaHas(db, 'review_finding_adoptions') && db.prepare(`${LINEAGE} SELECT 1
+  FROM line JOIN review_findings f USING(mark_id) JOIN review_finding_adoptions a USING(review_run_id, finding_id)
+  JOIN review_finding_revisions v USING(review_run_id, finding_id, revision_id) WHERE json_extract(v.canonical_json, '$.replacement') = ? LIMIT 1`).get(markId, words) !== undefined;
+
 /**
  * The model whose 换模型试读 had proposed exactly these words for this passage before they were decided on, or `null`. Words the
  * finding proposed itself are its own, and words the editor changed are the editor's.
  */
-function trialModel(db: DatabaseSync, { markId, words, recordedAt }: Decided): string | null {
+function trialModel(db: DatabaseSync, decided: Decided): string | null {
+  const { markId, words, recordedAt } = decided;
   if (!schemaHas(db, 'review_model_comparisons')) return null;
   const rows = db.prepare(`${LINEAGE} SELECT f.canonical_json finding, c.canonical_json record, r.canonical_json result
     FROM line JOIN review_findings f USING(mark_id) JOIN review_model_comparisons c USING(review_run_id, finding_id)
@@ -31,6 +37,7 @@ function trialModel(db: DatabaseSync, { markId, words, recordedAt }: Decided): s
     const card = JSON.parse(String(row.finding)) as Parameters<typeof replacementForCard>[0] & { readonly replacement: string | null };
     if (card.replacement === words) return null;
     if ((JSON.parse(String(row.result)) as ModelComparisonResult).items.some((item) => replacementForCard(card, item) === words)) {
+      if (fromCorrection(db, decided)) return null;
       const { first, second } = JSON.parse(String(row.record)) as ModelComparisonRecord, { modelLabel, providerLabel } = second.recipient;
       return modelLabel === first.recipient.modelLabel ? `${modelLabel} · ${providerLabel}` : modelLabel;
     }
@@ -48,10 +55,7 @@ const wordingOf = (db: DatabaseSync, decided: Decided | null, original: string |
   if (decided === null || decided.words === original) return null;
   const model = trialModel(db, decided);
   if (model !== null) return { text: decided.words, from: 'trial', model };
-  const revised = schemaHas(db, 'review_finding_adoptions') && db.prepare(`${LINEAGE} SELECT 1 FROM line JOIN review_findings f USING(mark_id)
-    JOIN review_finding_adoptions a USING(review_run_id, finding_id) JOIN review_finding_revisions v USING(review_run_id, finding_id, revision_id)
-    WHERE json_extract(v.canonical_json, '$.replacement') = ? LIMIT 1`).get(decided.markId, decided.words) !== undefined;
-  return { text: decided.words, from: revised ? 'revision' : 'editor' };
+  return { text: decided.words, from: fromCorrection(db, decided) ? 'revision' : 'editor' };
 };
 
 /** The same of the decision one Apply wrote for the finding, which stays readable after that Apply was undone. */

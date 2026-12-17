@@ -396,6 +396,23 @@ describe('once the editor has taken the words of a trial (#1958 B1)', () => {
     } finally { session.close(); }
   });
 
+  it('names a 修正 adopted in 反馈 as that, even where a trial had put it in the same words', async () => {
+    const session = await open();
+    try {
+      session.answers(() => reading());
+      await session.start(RECORDED);
+      const { store, card } = session, text = JSON.stringify({ answer: '合成回复', revision: { observation: '合成说明', replacement: TRIED } });
+      const { revisions: [revision] } = await store.findingDialogue.follow({ ...card, question: '合成追问', basedOnRevisionId: null, clientCommandId: randomUUID() },
+        async (connection, _message, beforeSend) => {
+          beforeSend();
+          return { kind: 'answered', text, binding: { kindId: 'review-finding-dialogue', promptContractDigest: 'a'.repeat(64), route: connection.route, model: connection.model,
+            operationalScope: 'ordinary-production', policyRuleId: 'ordinary-production-review-finding-dialogue', fixtureSha256: null } };
+        });
+      store.findingDialogue.adopt({ ...card, revisionId: revision!.revisionId, clientCommandId: randomUUID() });
+      expect(session.run().findings[0]!.written).toEqual({ text: TRIED, from: 'revision' });
+    } finally { session.close(); }
+  });
+
   it('keeps words the editor changed as the editor’s own, which learning may read', async () => {
     const session = await open();
     try {

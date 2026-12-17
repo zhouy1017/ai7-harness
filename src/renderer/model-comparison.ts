@@ -47,7 +47,8 @@ export interface ModelComparison {
 
 type Side = 'first' | 'second';
 /** Trials by finding for the life of the window's document, so a card drawn again after leaving the page still shows one on its way. */
-const trialsByDocument = new WeakMap<Document, Map<string, 'running' | 'ready'>>();
+interface Trials { readonly states: Map<string, 'running' | 'ready'>; readonly watchers: Set<(findingId: string) => void> }
+const trialsByDocument = new WeakMap<Document, Trials>();
 interface Choice { readonly config: RuntimeExecutionConfig; readonly supported: ModelServiceSupportedEfforts | undefined; readonly route: string }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -133,8 +134,10 @@ export function createModelComparison(options: ModelComparisonOptions): ModelCom
   sheet.setAttribute('aria-label', words.COMPARISON_HEADING);
   options.root.append(sheet);
   let destroyed = false, hideNames = false, concealed: string | null = null;
-  const trials = trialsByDocument.get(document) ?? new Map<string, 'running' | 'ready'>();
-  trialsByDocument.set(document, trials);
+  const shared: Trials = trialsByDocument.get(document) ?? { states: new Map(), watchers: new Set() }, trials = shared.states;
+  trialsByDocument.set(document, shared);
+  const redraw = (findingId: string): void => options.changed(findingId);
+  shared.watchers.add(redraw);
   const trialKey = (reviewRunId: string, findingId: string): string => `${reviewRunId}/${findingId}`;
   const conceal = (findingId: string | null): void => {
     const before = concealed;
@@ -145,7 +148,8 @@ export function createModelComparison(options: ModelComparisonOptions): ModelCom
     const key = trialKey(reviewRunId, findingId);
     if ((trials.get(key) ?? null) === state) return;
     if (state === null) trials.delete(key); else trials.set(key, state);
-    if (!destroyed) options.changed(findingId);
+    // Whichever page shows the card now is told, the one the trial was started from or the one drawn since.
+    for (const watcher of shared.watchers) watcher(findingId);
   };
   /** Advances with every opening, choice and close: an answer that belongs to an earlier one paints nothing. */
   let generation = 0;
@@ -418,6 +422,6 @@ export function createModelComparison(options: ModelComparisonOptions): ModelCom
       return line;
     },
     conceals: (findingId) => concealed === findingId,
-    destroy() { destroyed = true; generation += 1; if (sheet.open) sheet.close(); sheet.remove(); },
+    destroy() { destroyed = true; shared.watchers.delete(redraw); generation += 1; if (sheet.open) sheet.close(); sheet.remove(); },
   };
 }
