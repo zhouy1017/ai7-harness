@@ -38,6 +38,14 @@ export function skipReason(file, line) {
   return !localOnlyAvailable(site.condition) ? 'local-input' : undefined;
 }
 
+/** Why one test failed, in fixed words and a number: never its title, message or values. */
+export function failureOf(test) {
+  const errors = test.result().errors ?? [];
+  const kind = errors.some(error => /^(?:Test|Hook) timed out in \d+ms\./u.test(String(error?.message ?? ''))) ? 'timeout'
+    : errors.some(error => error?.name === 'AssertionError') ? 'assertion' : 'error';
+  return { line: test.location?.line, kind, seconds: Math.round((test.diagnostic?.()?.duration ?? 0) / 1000) };
+}
+
 export function reportFile(module, collected) {
   const file = relative(process.cwd(), module.moduleId).replaceAll('\\', '/');
   const tests = [...module.children.allTests()];
@@ -54,7 +62,9 @@ export function reportFile(module, collected) {
   const count = state => [...module.children.allTests(state)].length;
   return { file, state: module.state(), total: collected ?? tests.length, passed: count('passed'), failed: count('failed'),
     skipped: skipped.length, skipSites, failedSites: [...module.children.allTests('failed')]
-      .map(test => test.location?.line).filter(Number.isSafeInteger) };
+      .map(test => test.location?.line).filter(Number.isSafeInteger),
+    failures: [...module.children.allTests('failed')].map(failureOf).filter(({ line }) => Number.isSafeInteger(line)),
+    slowestSeconds: Math.round(Math.max(0, ...tests.map(test => test.diagnostic?.()?.duration ?? 0)) / 1000) };
 }
 
 export default class L1Reporter {

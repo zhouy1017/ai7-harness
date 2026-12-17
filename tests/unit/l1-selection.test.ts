@@ -2,10 +2,11 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 const { readChanges, localChanges, parseChanges } = await import(new URL('../../tools/l1-diff.mjs', import.meta.url).href);
-const { selectTests } = await import(new URL('../../tools/l1-selection.mjs', import.meta.url).href);
+const selection = await import(new URL('../../tools/l1-selection.mjs', import.meta.url).href);
+const { selectTests } = selection;
 const { verifyResults } = await import(new URL('../../tools/l1.mjs', import.meta.url).href);
 const { reportFile } = await import(new URL('../../tools/l1-reporter.mjs', import.meta.url).href);
 const unit = (name: string) => 'tests/unit/' + name + '.test.ts';
@@ -31,6 +32,14 @@ it('keeps a single Journey or native helper repair within its own contracts', as
   expect(hosted.units).toEqual([...local.units, unit('binding-exceptions')].sort());
   expect(hosted.services).toEqual([]);
   expect(selectTests('pr', [...repair, ...modified('e2e/run-j99.mjs')]).excluded).toEqual(expect.objectContaining({ units: 0, services: 0 }));
+});
+
+it('selects the failure-state contract for the controller and the pointer helper', () => {
+  for (const path of ['e2e/dispatch-chooser.mjs', 'e2e/controller.mjs']) {
+    const plan = selectTests('edit', modified(path));
+    expect(plan.unbounded).toBe(false);
+    expect(plan.units).toContain(unit('journey-failure-state'));
+  }
 });
 
 it('keeps existing Journey readers and runs new tests that only exist in the candidate', async () => {
@@ -87,6 +96,157 @@ it('separates the release ledger, full runner diagnostics and short scenarios', 
   expect(short.units).toContain(unit('short-scenes'));
   expect(short.units).not.toContain(unit('check-version'));
   expect(selectTests('pr', modified('docs/development/unknown.md')).unbounded).toBe(true);
+});
+
+it('selects the provider configuration suites for the generator and the support page it writes', () => {
+  const generated = selectTests('pr', modified('tools/generate-provider-configuration.mjs', 'docs/development/provider-support.md'));
+  expect(generated).toMatchObject({ unbounded: false, services: [] });
+  expect(generated.units).toEqual(expect.arrayContaining([unit('provider-configuration'), unit('model-profile')]));
+});
+
+it('narrows an edit of the unversioned policy explanations and widens everything else under docs/policies', () => {
+  const explanations = selectTests('pr', modified('docs/policies/README.md', 'docs/policies/learning-eligibility-policy.md'));
+  expect(explanations).toMatchObject({ unbounded: false, services: [] });
+  expect(explanations.units).toEqual(expect.arrayContaining([unit('check-docs'), unit('ordinary-production-launch'), unit('runtime-policy-retirement')]));
+  expect(explanations.units.length).toBeLessThan(12);
+  const wide = (changes: Array<{ status: string; paths: string[] }>) => selectTests('pr', changes).unbounded;
+  // Versioned documents, schemas and machine-read records are product inputs.
+  for (const path of ['docs/policies/provider-processing-policy.v40.md', 'docs/policies/provider-processing-policy.v40.json',
+    'docs/policies/provider-processing-policy.v40.schema.json', 'docs/policies/active-policy-set.v1.json', 'docs/policies/unknown.txt']) {
+    expect(wide(modified(path)), path).toBe(true);
+  }
+  // A new, deleted or renamed document, and a mixed edit, are not the narrow case.
+  expect(wide([{ status: 'A', paths: ['docs/policies/new-note.md'] }])).toBe(true);
+  expect(wide([{ status: 'D', paths: ['docs/policies/README.md'] }])).toBe(true);
+  expect(wide([{ status: 'R', paths: ['docs/policies/README.md', 'docs/policies/INDEX.md'] }])).toBe(true);
+  expect(wide(modified('docs/policies/README.md', 'docs/policies/provider-processing-policy.v40.json'))).toBe(true);
+  expect(wide(modified('docs/policies/README.md', 'docs/development/unknown.md'))).toBe(true);
+});
+
+describe('an added source file that only changed files can use', () => {
+  const { selectAdjacentTests } = selection;
+  const fixedTests = [unit('binding-exceptions')];
+  const added = (...paths: string[]) => paths.map(path => ({ status: 'A', paths: [path] }));
+  const texts = (entries: Record<string, string>) => (path: string) => entries[path] ?? null;
+  /** A small repository whose unchanged files are what the control checkout holds. */
+  function repository(extra: Record<string, string> = {}) {
+    const root = mkdtempSync(join(tmpdir(), 'ai7-selection-'));
+    const files: Record<string, string> = {
+      'tests/unit/binding-exceptions.test.ts': "import '../../src/renderer/host.js';",
+      'tests/unit/host.test.ts': "import '../../src/renderer/host.js';",
+      'tests/service/host.test.ts': "import '../../src/renderer/host.js';",
+      'src/renderer/host.ts': 'export {};', 'src/renderer/orphan.ts': 'export {};', ...extra,
+    };
+    for (const [path, body] of Object.entries(files)) {
+      mkdirSync(join(root, path, '..'), { recursive: true });
+      writeFileSync(join(root, path), body);
+    }
+    return root;
+  }
+  const withRepository = (extra: Record<string, string>, run: (root: string) => void) => {
+    const root = repository(extra);
+    try { run(root); } finally { rmSync(root, { recursive: true, force: true }); }
+  };
+  const useHost = texts({ 'src/renderer/host.ts': "import { press } from './press.js'; export const host = press;" });
+
+  it('is not a reason to select every test when a changed file uses it, and still adds the tests of that file', () => {
+    withRepository({}, root => {
+      const plan = selectAdjacentTests([...modified('src/renderer/host.ts'), ...added('src/renderer/press.ts')], root, fixedTests, useHost);
+      expect(plan.unbounded).toBe(false);
+      expect(plan.reasons).toContain('added-source-referenced');
+      expect(plan.units).toContain(unit('host'));
+      expect(plan.services).toContain(service('host'));
+    });
+  });
+
+  it('follows a chain of added files that ends in a changed file, and a path named by a string', () => {
+    withRepository({}, root => {
+      const chain = texts({ 'src/renderer/host.ts': "export * from './press.js';", 'src/renderer/press.ts': "import './hold.js';" });
+      expect(selectAdjacentTests([...modified('src/renderer/host.ts'), ...added('src/renderer/press.ts', 'src/renderer/hold.ts')], root, fixedTests, chain).unbounded).toBe(false);
+      const worker = texts({ 'src/renderer/host.ts': "new Worker(new URL('./press.js', import.meta.url));" });
+      expect(selectAdjacentTests([...modified('src/renderer/host.ts'), ...added('src/renderer/press.ts')], root, fixedTests, worker).unbounded).toBe(false);
+    });
+  });
+
+  it('counts a test added with it as the user', () => {
+    withRepository({}, root => {
+      const plan = selectAdjacentTests(added('src/renderer/press.ts', 'tests/unit/press.test.ts'), root, fixedTests,
+        texts({ 'tests/unit/press.test.ts': "import '../../src/renderer/press.js';" }));
+      expect(plan.unbounded).toBe(false);
+      expect(plan.units).toContain(unit('press'));
+    });
+  });
+
+  it('still selects everything when nothing in the difference uses it, alone or only among added files', () => {
+    withRepository({}, root => {
+      expect(selectAdjacentTests(added('src/renderer/press.ts'), root, fixedTests, texts({})).unbounded).toBe(true);
+      expect(selectAdjacentTests([...modified('src/renderer/host.ts'), ...added('src/renderer/press.ts')], root, fixedTests, texts({ 'src/renderer/host.ts': 'export {};' })).unbounded).toBe(true);
+      const loop = texts({ 'src/renderer/press.ts': "import './hold.js';", 'src/renderer/hold.ts': "import './press.js';" });
+      expect(selectAdjacentTests(added('src/renderer/press.ts', 'src/renderer/hold.ts'), root, fixedTests, loop).unbounded).toBe(true);
+      // Without the candidate's text no use can be shown.
+      expect(selectAdjacentTests([...modified('src/renderer/host.ts'), ...added('src/renderer/press.ts')], root, fixedTests).unbounded).toBe(true);
+    });
+  });
+
+  it('still selects everything when the file that uses it is itself outside any test', () => {
+    withRepository({}, root => {
+      const plan = selectAdjacentTests([...modified('src/renderer/orphan.ts'), ...added('src/renderer/press.ts')], root, fixedTests,
+        texts({ 'src/renderer/orphan.ts': "import './press.js';" }));
+      expect(plan.unbounded).toBe(true);
+      expect(plan.reasons).toContain('unmapped-source');
+    });
+  });
+
+  it('still selects everything for the paths the storage and protocol rules guard, and for what is not TypeScript source', () => {
+    withRepository({}, root => {
+      for (const path of ['src/shared/press.ts', 'src/service/press-store.ts', 'src/service/press-schema.ts', 'src/service/migrations/press.ts', 'src/renderer/press.css', 'src/renderer/press.html']) {
+        const use = texts({ 'src/renderer/host.ts': `import './${path.split('/').pop()}';` });
+        expect(selectAdjacentTests([...modified('src/renderer/host.ts'), ...added(path)], root, fixedTests, use).unbounded, path).toBe(true);
+      }
+    });
+  });
+
+  it('still selects everything when an unchanged module loads code by a name it computes', () => {
+    withRepository({ 'src/renderer/plugins.ts': 'export const load = (name: string) => import(`./panels/${name}.js`);' }, root => {
+      const use = texts({ 'src/renderer/host.ts': "import './panels/press.js';" });
+      expect(selectAdjacentTests([...modified('src/renderer/host.ts'), ...added('src/renderer/panels/press.ts')], root, fixedTests, use).unbounded).toBe(true);
+      // Another directory is out of its reach, and so is a constant package name.
+      expect(selectAdjacentTests([...modified('src/renderer/host.ts'), ...added('src/renderer/press.ts')], root, fixedTests, useHost).unbounded).toBe(false);
+    });
+    withRepository({ 'src/service/anywhere.ts': 'export const load = (name: string) => import(name);' }, root => {
+      expect(selectAdjacentTests([...modified('src/renderer/host.ts'), ...added('src/renderer/press.ts')], root, fixedTests, useHost).unbounded).toBe(true);
+    });
+    withRepository({ 'src/service/pdf.ts': "const MODULE = 'pdfjs-dist/build/pdf.mjs'; export const load = () => import(MODULE);" }, root => {
+      expect(selectAdjacentTests([...modified('src/renderer/host.ts'), ...added('src/renderer/press.ts')], root, fixedTests, useHost).unbounded).toBe(false);
+    });
+  });
+
+  it('adds the tests that scan the source directory, as for any source file', () => {
+    withRepository({ 'tests/unit/scan.test.ts': "import { readdirSync } from 'node:fs'; readdirSync('src/renderer/');" }, root => {
+      const plan = selectAdjacentTests([...modified('src/renderer/host.ts'), ...added('src/renderer/press.ts')], root, fixedTests, useHost);
+      expect(plan.unbounded).toBe(false);
+      expect(plan.units).toContain(unit('scan'));
+    });
+  });
+
+  it('holds only while imports are relative paths: no alias or package import map exists', async () => {
+    const { readFileSync } = await import('node:fs');
+    const tsconfig = JSON.parse(readFileSync('tsconfig.json', 'utf8')) as { compilerOptions: Record<string, unknown> };
+    expect(tsconfig.compilerOptions).not.toHaveProperty('paths');
+    expect(tsconfig.compilerOptions).not.toHaveProperty('baseUrl');
+    expect(JSON.parse(readFileSync('package.json', 'utf8'))).not.toHaveProperty('imports');
+  });
+
+  it('keeps a real renderer change small: the install-card press fix adds one file used by two changed ones', () => {
+    // The path is assembled so that this file does not itself read as a test that names the added source.
+    const press = ['src/renderer', 'press-hold.ts'].join('/');
+    const changes = [...modified('src/renderer/global-agent.ts', 'src/renderer/skill-install.ts'), ...added(press)];
+    const read = texts({ 'src/renderer/global-agent.ts': "import { holdPress } from './press-hold.js';", 'src/renderer/skill-install.ts': "import { holdPress } from './press-hold.js';" });
+    const plan = selectAdjacentTests(changes, process.cwd(), [unit('quotation-trail')], read);
+    expect(plan.unbounded).toBe(false);
+    expect(plan.units.length).toBeLessThan(40);
+    expect(selectAdjacentTests(changes, process.cwd(), [unit('quotation-trail')]).unbounded).toBe(true);
+  });
 });
 
 it('keeps line breaks in Git paths and refuses truncated or unmerged records', () => {

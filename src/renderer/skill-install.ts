@@ -4,6 +4,7 @@ import type {
 } from '../shared/protocol.js';
 import type { SkillLabelTranslation } from '../shared/protocol/skill-writing.js';
 import { stateTerm } from './components/controls.js';
+import { holdWhilePressed } from './press-hold.js';
 import {
   SKILL_LABEL_ACTIONS, SKILL_LABEL_BESIDE, SKILL_LABEL_DISCLOSURE, SKILL_LABEL_STATUS, SKILL_TALK_RESULT, SKILL_TALK_USAGE_UNKNOWN, skillLabelLeavingLine, skillTalkUsageLine,
 } from './skill-conversation-labels.js';
@@ -136,6 +137,9 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) { event.preventDefault(); void find(); }
   });
   const stage = el('div', 'skill-install-stage');
+  // The card is drawn again whenever an answer arrives; what the editor is pressing is not replaced until it is released (#1867).
+  const hold = holdWhilePressed(stage);
+  const focusStage = (selector: string): void => hold.afterDraw(() => stage.querySelector<HTMLElement>(selector)?.focus());
   root.classList.add('skill-install');
   if (purpose === 'install') {
     const label = el('label', 'skill-install-entry'); label.append(el('span', undefined, SKILL_INSTALL_FIELD), field);
@@ -230,9 +234,11 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
     phase = 'previewed';
     setStatus(previews.length === 0 ? '没有可预览的内容' : '已预览，确认前不会保存任何内容');
     render();
-    stage.querySelector<HTMLElement>('[data-skill-preview] h5')?.focus();
+    focusStage('[data-skill-preview] h5');
   }
   async function find(): Promise<void> {
+    // A press held across the answer that says GitHub is not read still reaches the old button; it reads nothing.
+    if (github?.available === false) return;
     const text = field.value.trim();
     if (text === '') { notice = { tone: 'problem', text: '请先粘贴 GitHub 地址。' }; render(); field.focus(); return; }
     if (busy()) return;
@@ -250,7 +256,7 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
     phase = 'found';
     setStatus(answer.skills.length === 0 ? SKILL_INSTALL_NOTHING_FOUND : answer.question ?? '已读取，请选择要预览的技能');
     render();
-    stage.querySelector<HTMLElement>('[data-skill-install-choice]')?.focus();
+    focusStage('[data-skill-install-choice]');
   }
   async function preview(directories: readonly string[]): Promise<void> {
     if (found === null) return;
@@ -292,7 +298,7 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
       setStatus(SKILL_INSTALL_STATUS.installed, 'success');
       options.installed?.(answer.items);
       render();
-      stage.querySelector<HTMLElement>('[data-skill-installed]')?.focus();
+      focusStage('[data-skill-installed]');
       return;
     }
     if (answer.status === 'changed') {
@@ -333,7 +339,7 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
       if (answer.status === 'cancelled') setStatus(answer.message); else setStatus(answer.message, 'error');
     }
     render();
-    stage.querySelector<HTMLElement>('[data-skill-preview] h5')?.focus();
+    focusStage('[data-skill-preview] h5');
   }
   function reset(status?: string): void {
     step += 1; pending = null; labels.clear(); labelOffer = false;
@@ -414,7 +420,7 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
       if (!booksReviewed && scope === 'books') {
         note.append(el('p', undefined, SKILL_INSTALL_BOOKS_CHOOSE), button(SKILL_INSTALL_ACTIONS.confirmBooks, 'confirm-books', 'secondary', () => {
           booksReviewed = true; notice = null; render();
-          stage.querySelector<HTMLElement>('[data-skill-install-action="install-use"]')?.focus();
+          focusStage('[data-skill-install-action="install-use"]');
         }));
       }
       form.append(note);
@@ -430,7 +436,7 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
           if (booksReviewed) return;
           // Ticking the Books themselves is the editor's own answer to a title that was not resolved.
           booksReviewed = true; notice = null; render();
-          stage.querySelector<HTMLElement>(`[data-skill-install-book="${book.bookId}"]`)?.focus();
+          focusStage(`[data-skill-install-book="${book.bookId}"]`);
         });
         label.append(box, el('span', undefined, `《${book.title}》`));
         choices.append(label);
@@ -442,7 +448,8 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
     if (previews.some((shown) => picked.has(shown.previewId) && takesUse(shown) && shown.compatibility.omissions.length > 0)) form.append(el('p', 'field-note', SKILL_INSTALL_OMISSIONS_ACCEPT));
     return form;
   }
-  function render(): void {
+  function render(): void { hold.draw(paint); }
+  function paint(): void {
     root.dataset['skillInstall'] = phase;
     root.dataset['skillInstallWorking'] = String(busy());
     const unavailable = github?.available === false;
@@ -498,12 +505,12 @@ export function mountSkillInstall(options: SkillInstallOptions): SkillInstallCar
       if (candidates.length > 0) {
         // Asked for by the editor, said before it is sent, and apart from the installation below, which never waits for it.
         const offer = el('div', 'skill-install-labels'); offer.dataset['skillInstallLabels'] = labelOffer ? 'disclosed' : 'offered';
-        if (!labelOffer) offer.append(button(SKILL_LABEL_ACTIONS.offer, 'labels', 'quiet', () => { labelOffer = true; notice = null; render(); stage.querySelector<HTMLElement>('[data-skill-install-action="labels-send"]')?.focus(); }));
+        if (!labelOffer) offer.append(button(SKILL_LABEL_ACTIONS.offer, 'labels', 'quiet', () => { labelOffer = true; notice = null; render(); focusStage('[data-skill-install-action="labels-send"]'); }));
         else {
           offer.setAttribute('role', 'group'); offer.setAttribute('aria-label', SKILL_LABEL_ACTIONS.offer);
           const row = el('div', 'button-row');
           row.append(button(SKILL_LABEL_ACTIONS.send, 'labels-send', 'secondary', translate),
-            button(SKILL_LABEL_ACTIONS.discard, 'labels-discard', 'quiet', () => { labelOffer = false; render(); stage.querySelector<HTMLElement>('[data-skill-install-action="labels"]')?.focus(); }));
+            button(SKILL_LABEL_ACTIONS.discard, 'labels-discard', 'quiet', () => { labelOffer = false; render(); focusStage('[data-skill-install-action="labels"]'); }));
           offer.append(el('p', undefined, skillLabelLeavingLine(candidates.map((shown) => shown.name))), el('p', 'field-note', SKILL_LABEL_DISCLOSURE.never), el('p', 'field-note', SKILL_LABEL_DISCLOSURE.result), row);
         }
         section.append(offer);

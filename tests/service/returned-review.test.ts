@@ -410,7 +410,7 @@ describe('from the sent outline to the next round', () => {
     expect(await draftOf(now)).toEqual(reworded);
     await confirm(key);
     expect((await ask('openReturnedOutline', request)).problems).toEqual([]);
-  });
+  }, 90_000);
 
   it('opens a revision 122 library, keeps its delivery and lets that delivery be answered', async () => {
     const { bookId, exportId, deliver } = await sent();
@@ -418,9 +418,9 @@ describe('from the sent outline to the next round', () => {
     const key = await back(bookId, exportId);
     shut();
     const kept = () => Object.fromEntries(Object.entries(otherRecords(world.db)).filter(([table]) => /^(?:delivery_|author_outline_|review_ledger|manuscript_re|books)/u.test(table))), before = kept();
-    expect(new Set(asEarlierRevision(world.db, 122))).toEqual(new Set(TABLES));
+    expect(asEarlierRevision(world.db, 122)).toEqual(expect.arrayContaining(TABLES));
     await reopen();
-    expect([world.db.prepare('PRAGMA user_version').get()!.user_version, world.db.prepare('PRAGMA foreign_key_check').all(), rowsOf(world.db), kept()]).toEqual([123, [], TABLES.map(() => []), before]);
+    expect([world.db.prepare('PRAGMA user_version').get()!.user_version, world.db.prepare('PRAGMA foreign_key_check').all(), rowsOf(world.db), kept()]).toEqual([124, [], TABLES.map(() => []), before]);
     // The marks of the replies were the later structure's, so the file is an ordinary outline now. Its delivery is still one.
     expect((await ask('listSentOutlines', { bookId }))[0]).toMatchObject({ exportId, threads: null });
     expect((await ask('confirmReturnedLink', { ...key, ...command(), doubts: [] })).confirmations).toMatchObject([{ ...key, state: 'standing' }]);

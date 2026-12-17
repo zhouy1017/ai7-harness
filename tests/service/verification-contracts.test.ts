@@ -74,7 +74,7 @@ it('refuses an altered observer, catches a product lying on stdout and accepts t
     const broken = commit(subject, { [product]: 'export const answer = 2;',
       'tests/service/untrusted.test.ts': "import { it } from 'vitest';\nit('untrusted', () => { throw Error('untrusted'); });\n" });
     expect(execute(broken)).toMatchObject({ productVerdict: 'passed', outcome: 'step-failed',
-      stage: expect.stringMatching(/^service-\d+$/u), positions: [1], failedSites: [{ position: 1, line: 2 }] });
+      stage: expect.stringMatching(/^service-\d+$/u), positions: [1], failedSites: [{ position: 1, line: 2, kind: 'error', seconds: 0 }] });
     git(subject, 'checkout', '-q', '--detach', base);
     const dependencies = { 'package.json': '{"type":"module","version":"1.0.0","dependencies":{"example":"1.2.3"}}',
       'pnpm-lock.yaml': 'approved' };

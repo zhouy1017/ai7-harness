@@ -8,7 +8,7 @@ import { anchorWords, coverageOf, isUnderWay, otherMembers, revisionWords, type 
 import { FIRST_JUDGMENTS, judgmentKeys, type WorkbenchState, type WorkbenchStore } from './store.js';
 import {
   BRIEF_FIELD_LIMITS, briefChangeWords, BUDGET_TIERS, commissionWords, DECISION_LABELS, DECISIONS, decisionWords, FEEDBACK_STEP_LABELS, judgmentPlace, ledgerNotice,
-  LEFT_TO_YOU, personKey, personWords, recommendsRework, restartReviewLabel, RESUME_ACTIONS, severityWords, STANDING_LABELS, UNDECIDED, unfinishedHeading,
+  LEFT_TO_YOU, personKey, personWords, recommendsRework, restartReviewLabel, RESUME_ACTIONS, severityWords, signatureOf, STANDING_LABELS, UNDECIDED, unfinishedHeading,
 } from './words.js';
 
 /**
@@ -89,7 +89,7 @@ function Brief({ store, state, notices }: Drawn & { notices: ReadonlyArray<strin
     brief.view.offeredPeople.length === 0 ? null : h('fieldset', { class: 'workbench-choices' }, h('legend', null, '关联作者与责编'), brief.view.offeredPeople.map((person) => h('label', { key: personKey(person) },
       h('input', { type: 'checkbox', value: personKey(person), checked: fields.people.some((entry) => personKey(entry) === personKey(person)), onChange: (event: Event) => {
         const others = now().people.filter((entry) => personKey(entry) !== personKey(person));
-        store.editBrief({ people: (event.currentTarget as HTMLInputElement).checked ? [...others, person] : others });
+        store.editBrief({ people: (event.currentTarget as HTMLInputElement).checked ? [...others, signatureOf(person)] : others });
       } }), personWords(person)))),
     brief.edited === null ? null : h(Row, null, h('span', { class: 'workbench-note', 'data-brief-change': '' }, briefChangeWords(saved, brief.edited)),
       h(Button, { action: 'brief-action:save', label: brief.saving ? '正在保存…' : '保存到书本档案', tone: 'quiet', disabled: brief.saving, press: () => void store.saveBrief() })),
