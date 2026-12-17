@@ -8,8 +8,7 @@ import { BaselineAnalysisExecutionOwner, ModelRequestGovernor } from '../../src/
 import { allowedProductionBindingOf, ORDINARY_PRODUCTION_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2 } from '../support/sample1-baseline.js';
 import { legacyFixtureService } from '../support/upgrade-sample1.js';
-import { type ServiceTestRoots } from '../support/temp-data-root.js';
-import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
+import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
 import { ADMITTED_BASELINE_DOCX, composeRevisedDocx, sourceSpanText } from '../support/composed-fixture.js';
 
 let roots: ServiceTestRoots, store: EditorialStore, owner: BaselineAnalysisExecutionOwner;
@@ -37,7 +36,7 @@ async function run(): Promise<void> {
 }
 
 beforeEach(async () => {
-  roots = await createSeededServiceTestRoots('ai7-curation-');
+  roots = await createServiceTestRoots('ai7-curation-');
   store = undefined!;
   owner = undefined!;
 });

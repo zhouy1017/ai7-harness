@@ -6,8 +6,7 @@ import type { PreinstalledTableKey } from '../../src/service/standard-tables.js'
 import { mergeBooks } from '../../src/service/database-merge.js';
 import { inventoryStore } from '../../src/service/store-inventory.js';
 import { EditorialStore } from '../../src/service/store.js';
-import { type ServiceTestRoots } from '../support/temp-data-root.js';
-import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
+import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
 
 // R5-L1 (ADR 0106 §9, §10) over the real store: a new Agent Data Root starts with the four pre-installed tables and an ordinary
 // open reads no seed; export + replace-all carry the library; a Book merge never takes or changes it; the inventory counts it.
@@ -31,7 +30,7 @@ const DIGESTS = {
 let roots: ServiceTestRoots;
 const T = new Date(2026, 10, 21, 10, 0, 0);
 const storeOf = (root: string): string => join(root, 'store', 'ai7.sqlite');
-beforeEach(async () => { roots = await createSeededServiceTestRoots('ai7-standard-tables-'); seedReads.names.length = 0; });
+beforeEach(async () => { roots = await createServiceTestRoots('ai7-standard-tables-'); seedReads.names.length = 0; });
 afterEach(async () => { await roots.dispose(); });
 
 async function withDb<T>(root: string, run: (db: DatabaseSync) => T): Promise<T> {

@@ -67,7 +67,7 @@ import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx } from '../support/compos
 import { SAMPLE1_UNITS, importSample1Book, pinEditorialWorkspaceProfileRevision2 } from '../support/sample1-baseline.js';
 import { sample1Seed } from '../support/sample1-seed.js';
 import { legacySampleService } from '../support/upgrade-sample1.js';
-import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
 import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // One explicit model-request capability per test application.
@@ -93,8 +93,9 @@ let roots: ServiceTestRoots;
 let opened: EditorialStore[] = [];
 let owners: BaselineAnalysisExecutionOwner[] = [];
 
-beforeEach(async () => {
-  roots = await createSeededServiceTestRoots('ai7-service-production-');
+// The retained-policy cases run a predecessor's own service against a data root that does not exist yet; every other case starts from an empty store.
+beforeEach(async ({ task }) => {
+  roots = await (task.name.startsWith('keeps the authorized ') ? createServiceTestRoots : createSeededServiceTestRoots)('ai7-service-production-');
   opened = [];
   owners = [];
 });
