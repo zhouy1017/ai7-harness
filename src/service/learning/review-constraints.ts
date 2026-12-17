@@ -9,7 +9,7 @@ import { HouseReviewPreferenceLedger, housePreferencePeopleNames } from '../hous
 import { LearningEligibilityError } from '../learning-eligibility.js';
 import type { LibraryPin } from '../review/deterministic/library-check.js';
 import { arbitrate } from '../rules/arbitrate.js';
-import { agreementRules, briefRules, decisionRule, instructionRule, noteOf, rulePlace, speechReader, tableRules, type PlaceRule } from '../rules/place-rules.js';
+import { agreementRules, briefRules, decisionRule, instructionRule, noteOf, rulePlace, speechReader, tableRules, textRule, type PlaceRule } from '../rules/place-rules.js';
 import { requireStore } from '../store-records.js';
 import { readBackgroundMemoryVersion } from './background-memory.js';
 import type { EditorialMemorySnapshot } from './editorial-memory.js';
@@ -179,7 +179,7 @@ export function readReviewExceptions(db: DatabaseSync, input: ReviewExceptionInp
   if (categories.some(id => decidedHere(db, branchId, id, input))) return answer(DECIDED);
   const contexts = categories.map(id => ({ bookId, taskKind: `editorial-review/${id}` }));
   const ledger = new HouseReviewPreferenceLedger(db);
-  const candidates = ledger.candidates(operationalScope, { bookId }, housePreferencePeopleNames({ authority: db, bookPeople: new BookPeople(db) }));
+  const candidates = ledger.candidates(operationalScope, { bookId, blockId }, housePreferencePeopleNames({ authority: db, bookPeople: new BookPeople(db) }));
   const manual = candidates.filter(line => bindingBookRule(line) && line.active && line.bookId === bookId &&
     contexts.some(context => preferenceRelevant(line, context)));
   if (manual.some(line => !contexts.some(context => preferenceEligible(line, context)))) return answer(UNVERIFIED);
@@ -196,7 +196,12 @@ export function readReviewExceptions(db: DatabaseSync, input: ReviewExceptionInp
       if (context && backgroundCurrent(db, [line], bookId, context.taskKind)) manual.push(line);
     }
   }
-  return answer(manual.length ? '本书有适用的编辑例外，请逐项核对后处理。' : null, backgroundReferences(manual));
+  // Free text names no place a program can check, so a batch leaves the item to the editor. House wording alone never stops one.
+  const people = candidates.filter((line) => line.person !== undefined && contexts.some((context) => preferenceEligible(line, context)));
+  const texts = [...manual, ...people].map((line) => textRule(line));
+  const note = noteOf(arbitrate(texts, rulePlace({ bookId, range: { blockId, fromGrapheme, toGrapheme } })), manual.length > 0 ? '本书有适用的编辑例外，请逐项核对后处理。'
+    : people.some((line) => line.person === 'author') ? '这位作者有适用的规则，请逐项核对后处理。' : '这位责编有适用的规则，请逐项核对后处理。');
+  return answer(note?.reason ?? null, backgroundReferences(manual), note);
 }
 
 /** What protects this place, beside the change somebody asks for here now. */

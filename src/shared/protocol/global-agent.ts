@@ -1,3 +1,4 @@
+import type { BookPersonRole, BookSignature } from './person-identity.js';
 import type { DialogueAttemptProjection, SelectedPolicyIdentity, TrustedOperationalScope, MODEL_SERVICE_SETUP_REQUIRED_REASON } from '../protocol.js';
 
 export const GLOBAL_AGENT_POLICY_BLOCKED = '当前处理策略未允许' as const;
@@ -6,6 +7,12 @@ export type LearningSupervisionScope =
   | { readonly kind: 'house' }
   | { readonly kind: 'book'; readonly bookId: string }
   | { readonly kind: 'category'; readonly categoryId: string };
+/** The confirmed person a rule belongs to (Issue #1935; ADR 0116 §4). It reaches the Books that person signs, from this time on. */
+export interface RulePerson { readonly role: BookPersonRole; readonly personId: string; readonly attachedAt: string }
+/** A signature the editor picked: the service reads whose it is. `null` on a correction leaves the rule with the person it has. */
+export interface PersonRuleScopeInput { readonly kind: 'person'; readonly role: BookPersonRole; readonly signature: BookSignature | null }
+/** A person a rule can be written for, and the Books it would reach. */
+export interface RulePersonChoice { readonly role: BookPersonRole; readonly signature: BookSignature; readonly names: ReadonlyArray<string>; readonly books: ReadonlyArray<string> }
 export interface GlobalMemoryPin {
   readonly itemId: string;
   readonly revisionId: string;
@@ -16,6 +23,10 @@ export interface GlobalMemoryItem extends GlobalMemoryPin {
   readonly categoryId: string;
   readonly bookId: string | null;
   readonly state: 'proposed' | 'active' | 'inactive' | 'frozen';
+  /** Only a rule the editor wrote for a person; then `bookId` is `null` and it is no House rule. */
+  readonly person?: RulePerson;
+  /** On `inspectGlobalAgent`'s items only: who that is, and the Books the rule holds in now. No Book means it is paused. */
+  readonly reach?: { readonly names: ReadonlyArray<string>; readonly books: ReadonlyArray<string> };
   readonly lineage: ReadonlyArray<GlobalMemoryPin>;
   /** 审阅偏好's row facts (Issue #1655), on `preference` items of `inspectGlobalAgent` only; never sent with a question. */
   readonly row?: import('./learning.js').ReviewPreferenceRow;
@@ -25,13 +36,14 @@ export interface RecordLearningSupervisionInput {
   readonly actionId?: string;
   readonly operation: 'create' | 'merge' | 'correct' | 'deactivate' | 'supervise';
   readonly targets: ReadonlyArray<GlobalMemoryPin>;
-  readonly scope: LearningSupervisionScope;
+  readonly scope: LearningSupervisionScope | PersonRuleScopeInput;
   readonly text: string;
   readonly categoryId: string;
   readonly effect: 'guide' | 'freeze' | 'correct';
 }
 /** A stored directive may also hold 重新启用 / 删除 of one preference line, written only by those requests (Issue #1655). */
-export interface StoredLearningSupervisionInput extends Omit<RecordLearningSupervisionInput, 'operation'> {
+export interface StoredLearningSupervisionInput extends Omit<RecordLearningSupervisionInput, 'operation' | 'scope'> {
+  readonly scope: LearningSupervisionScope | ({ readonly kind: 'person' } & RulePerson);
   readonly operation: RecordLearningSupervisionInput['operation'] | 'reactivate' | 'retire';
 }
 export interface LearningSupervisionDirective extends StoredLearningSupervisionInput {
@@ -112,6 +124,7 @@ export interface GlobalAgentProjection {
   readonly categories: ReadonlyArray<{ readonly categoryId: string; readonly label: string }>;
   readonly books: ReadonlyArray<{ readonly bookId: string; readonly title: string }>;
   readonly items: ReadonlyArray<GlobalMemoryItem>;
+  readonly people?: ReadonlyArray<RulePersonChoice>;
   readonly sourceCandidates?: ReadonlyArray<GlobalAgentSourceCandidate>;
   readonly directives: ReadonlyArray<LearningSupervisionDirective>;
   readonly history: ReadonlyArray<GlobalAgentDialogueProjection>;

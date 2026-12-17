@@ -738,6 +738,8 @@ export interface HouseReviewPreferenceVersion {
   sourceCount: number;
   lines: ReadonlyArray<{
     text: string; categoryId: string; bookId: string | null;
+    /** A rule written for one confirmed person (Issue #1935); never a House line, though its `bookId` is `null`. */
+    person?: import('./global-agent.js').RulePerson;
     lineId?: string;
     owner?: { kind: 'legacy-preference'; itemId: string } | { kind: 'editorial-memory'; itemId: string; versionId: string };
     sources: ReadonlyArray<HouseReviewPreferenceSource>;

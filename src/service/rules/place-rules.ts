@@ -7,6 +7,7 @@ import { embeddedCatalogue } from '../editorial-content/catalogue.js';
 import { protectsDialogueOnly } from '../editorial-content/light-edit-protections.js';
 import { readManuscriptSource } from '../editorial-content/manuscript-source.js';
 import { SpeechMap } from '../editorial-content/speaker-protection.js';
+import { preferenceLayer, type PreferenceLineCandidate } from '../learning/retrieval.js';
 import { agreedPlaces } from '../returned/agreement-places.js';
 import type { LibraryPin } from '../review/deterministic/library-check.js';
 import { preinstalledDigest, preinstalledTableId, type PreinstalledTableKey } from '../standard-tables.js';
@@ -38,6 +39,10 @@ export function agreementRules(db: DatabaseSync, bookId: string, branchId: strin
 /** The editor's own decision. Its owner has already found that it covers the place, an insertion point included. */
 export const decisionRule = (id: string, text: string): PlaceRule => ruleOf({ ruleId: `decision:${id}`, kind: 'local-decision',
   layer: RULE_LAYER['this-place'], source: id, version: '1', title: '编辑在本处的决定', text, action: { kind: 'forbid' } });
+
+/** A rule the editor wrote in their own words for the Book, its author or its responsible editor: shown, and never more than advice. */
+export const textRule = (line: PreferenceLineCandidate): PlaceRule => ruleOf({ ruleId: `text:${line.versionId}/${line.lineIndex}`, kind: 'preference', layer: preferenceLayer(line),
+  source: line.directiveId ?? line.versionId, version: String(line.ordinal), title: '编辑写的规则', text: line.text, action: null });
 
 /** What the editor asks for now at exactly this place. */
 export const instructionRule = (result: string): PlaceRule => ruleOf({ ruleId: 'task', kind: 'task', layer: RULE_LAYER['this-place'],

@@ -720,6 +720,7 @@ import { MaintenanceCaseError, MaintenanceCases } from './maintenance-cases.js';
 import { BookPeople, BookPeopleError } from './book-people.js';
 import { BookBriefs, reviewRunBriefUse } from './book-brief.js';
 import { PersonIdentities } from './people/person-identities.js';
+import { RulePeople } from './rules/person-rules.js';
 import { endLeftSignatures } from './people/person-records.js';
 import type { PersonIdentityOperation, PersonIdentityOperationMap } from '../shared/protocol/person-identity.js';
 import { WholeReview } from './whole-review.js';
@@ -6998,7 +6999,13 @@ export class EditorialStore {
   /** 跨书身份 (Issue #1934): each call goes to the one owner of the person records. */
   personIdentity<Name extends PersonIdentityOperation>(operation: Name, input: PersonIdentityOperationMap[Name]['input']): PersonIdentityOperationMap[Name]['output'] {
     this.#assertAvailable();
-    const call = (): unknown => new PersonIdentities(this.#authority)[operation](input as never);
+    const call = (): unknown => {
+      const answer = new PersonIdentities(this.#authority)[operation](input as never);
+      if (operation !== 'inspectPersonProfile') return answer;
+      const { role, bookId, name } = input as PersonIdentityOperationMap['inspectPersonProfile']['input'];
+      const { entries } = this.#memoryFacade().preferenceReplay(this.#baselineAnalysis.launch.operationalScope);
+      return { ...answer, rules: new RulePeople(this.#authority).rulesOf(role, { bookId, name }, [...entries.values()].filter((entry) => !entry.retired).map((entry) => entry.item)) };
+    };
     return this.#peopleCall(() => operation === 'changeBookPerson' ? this.#transaction(this.#authority, call) : call()) as PersonIdentityOperationMap[Name]['output'];
   }
 

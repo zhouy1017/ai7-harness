@@ -290,7 +290,7 @@ it('publishes two same-category memories with true automatic/explicit ancestry, 
   expect(subject.globalAgentSourcesCurrent([pin])).toBe(false);
   const directive = corrected.directives.at(-1)!;
   subject.recordLearningSupervision({ actionId: directive.actionId!, operation: 'correct', targets: directive.targets,
-    scope: directive.scope, categoryId: directive.categoryId, text: directive.text, effect: directive.effect });
+    scope: { kind: 'house' }, categoryId: directive.categoryId, text: directive.text, effect: directive.effect });
   expect(subject.inspectGlobalAgent().directives.at(-1)!.directiveId).toBe(directive.directiveId);
   expect(() => govern([a], 'correct', '失效版本不能修正。')).toThrow();
   govern([current(a.itemId)], 'correct', '界'.repeat(160));
