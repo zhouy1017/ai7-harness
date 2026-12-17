@@ -9157,7 +9157,8 @@ export class EditorialStore {
       try {
         const baseline = this.#baselineAnalysis.attentionReadings(progress, '', limit, { bookId, cancelled: true });
         const custom = this.#customAnalysisAttention(progress, '', limit, { bookId, cancelled: true });
-        const review = this.#reviewRuns.attentionReadings(progress, '', limit, { bookId, prepared: true });
+        // 待我处理 asks each Book for its dialogues and finished drafts alone and reads the reviews of all Books itself (Issue #1958).
+        const review = work ? this.#reviewRuns.attentionReadings(progress, '', limit, { bookId, prepared: true }) : { latest: [], completed: [] };
         const otherOutcomes = (['initial-evaluation', 'readers-report', 'evaluation-rewrite', 'writing'] as const).flatMap((kind) => {
           const ledger = kind === 'initial-evaluation' ? this.#initialEvaluation : this.#anyLedgerOfKind(kind);
           return ledger === null ? [] : ledger.attentionReadings(progress, '', limit, { bookId, cancelled: true }).outcomes.map((outcome) => ({ kind, outcome }));
