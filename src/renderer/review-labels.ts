@@ -82,6 +82,8 @@ export const REVIEW_DESTINATION_ACTIONS = ['打开稿件', '工作概览'] as co
  * before the first version and `生成新版本` after it (`reviewGenerateReportLabel`).
  */
 export const REVIEW_ACTION_LABELS = {
+  'trial-apply': '接受并应用',
+  'trial-cancel': '取消',
   'new-review': '新建审阅',
   'new-local-check': '本地文字检查',
   'open-search-settings': '设置联网检索',

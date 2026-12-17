@@ -48,6 +48,7 @@ import { EDITORIAL_LEARNING_SCHEMA_SQL, EDITORIAL_LEARNING_TRIGGER_SQL } from '.
 import { LEARNING_EVENT_INDEX_SQL, LEARNING_EVENT_SCHEMA_SQL, LEARNING_EVENT_TRIGGER_SQL } from './learning/material-events.js';
 import { BACKGROUND_MEMORY_SCHEMA_SQL, BACKGROUND_MEMORY_TRIGGER_SQL } from './learning/background-memory.js';
 import { FINDING_DIALOGUE_SCHEMA_SQL, FINDING_DIALOGUE_TRIGGER_SQL } from './review/finding-dialogue.js';
+import { MODEL_COMPARISON_SCHEMA_SQL, MODEL_COMPARISON_TRIGGER_SQL } from './review/model-comparison-store.js';
 import { SUPERVISION_SCHEMA_SQL, SUPERVISION_TRIGGER_SQL } from './learning/supervision-directives.js';
 import { LIBRARY_MATERIAL_SCHEMA_SQL, LIBRARY_MATERIAL_TRIGGER_SQL } from './library-materials.js';
 import { MAINTENANCE_CASE_SCHEMA_SQL, MAINTENANCE_CASE_TRIGGER_SQL } from './maintenance-cases.js';
@@ -108,8 +109,8 @@ import { WRITING_TASK_SCHEMA_SQL, WRITING_TASK_TRIGGER_SQL } from './writing-tas
  * `BASELINE_SCHEMA_REVISION`, and writes the small step that brings a 117 store to it; `requireBaselineSchema` then checks the
  * whole list, so the step and the list can never disagree. The converter uses the unchanged revision-117 shape.
  */
-export const BASELINE_SCHEMA_REVISION = 124;
-export type BaselineSchemaRevision = 117 | 118 | 119 | 120 | 121 | 122 | 123 | typeof BASELINE_SCHEMA_REVISION;
+export const BASELINE_SCHEMA_REVISION = 125;
+export type BaselineSchemaRevision = 117 | 118 | 119 | 120 | 121 | 122 | 123 | 124 | typeof BASELINE_SCHEMA_REVISION;
 
 type Definitions = Readonly<Record<string, string>>;
 
@@ -184,6 +185,7 @@ const additions = [
   { revision: 123, definitions: [RETURNED_THREADS_SCHEMA_SQL, RETURNED_THREADS_TRIGGER_SQL, RETURNED_AGREEMENT_SCHEMA_SQL, RETURNED_AGREEMENT_TRIGGER_SQL,
     RETURNED_REVIEW_SCHEMA_SQL, RETURNED_REVIEW_TRIGGER_SQL] },
   { revision: 124, definitions: [PERSON_IDENTITY_SCHEMA_SQL, PERSON_IDENTITY_TRIGGER_SQL] },
+  { revision: 125, definitions: [MODEL_COMPARISON_SCHEMA_SQL, MODEL_COMPARISON_TRIGGER_SQL] },
 ] as const;
 
 export function isBaselineRevision(revision: number | null): revision is BaselineSchemaRevision {

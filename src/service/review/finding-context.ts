@@ -56,6 +56,6 @@ export function findingContext(db: DatabaseSync, { reviewRunId, findingId }: Rev
   const connection: ConfiguredProviderBinding = { route, model, endpoint: executionRoute.endpoint,
     credentialSlot: b.credentialSlot.slot, credentialReference: b.credentialSlot.credentialReference,
     ...(typeof executionRoute.reasoningEffort === 'string' ? { reasoningEffort: executionRoute.reasoningEffort } : {}) };
-  return { ...card, frozen: { binding, connection, scope: b.policyPin.operationalScope, taskId: b.taskIntentId } };
+  return { ...card, frozen: { binding, connection, scope: b.policyPin.operationalScope, taskId: b.taskIntentId, runRecordId: b.runRecordId } };
 }
 export type FindingContext = ReturnType<typeof findingContext>;

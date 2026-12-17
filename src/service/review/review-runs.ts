@@ -2120,6 +2120,13 @@ export class ReviewRunStore {
     }]);
   }
 
+  /** One category as its Run froze it: the configuration entry and the materials its Task read. */
+  frozenCategory(reviewRunId: string, categoryId: string): { readonly entry: ReviewCategoryConfigurationEntry; readonly materials: TaskMaterialBoundary | undefined } {
+    const snapshot = this.#frozenRun(reviewRunId), category = snapshot.categories.find((entry) => entry.categoryId === categoryId);
+    requireReview(category !== undefined, 'REVIEW_RECORD_INVALID', '审阅类别的记录缺失。');
+    return { entry: category.entry, materials: snapshot.materialReferences };
+  }
+
   ledgerForRun(runRecordId: string): BaselineAnalysisStore {
     const row = this.#db.prepare(`SELECT rr.review_run_id, rr.book_id FROM review_runs rr
       JOIN json_each(rr.canonical_json, '$.categories') c

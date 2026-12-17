@@ -535,6 +535,8 @@ import {
   RetrievalError,
   type RetrievalSource,
 } from './retrieval/index.js';
+import { ModelComparisons } from './review/model-comparison.js';
+import { modelServiceChannelOf } from '../shared/protocol/model-service.js';
 import { materialRetrievalSources } from './retrieval/source-readers.js';
 import { searchReferableMaterials, type RetrievalAssist } from './retrieval/flash-assist.js';
 import {
@@ -2752,6 +2754,34 @@ export class EditorialStore {
   }
 
   get findingDialogue() { return new FindingOperations(this.#authority, (input, revision) => editorialMarkOperations.applyChangeSuggestion(this.#editorialMarkOperationsHost, input, revision)); }
+
+  /** 换模型试读 (#1937): reads the first reading's frozen records and writes nothing but its own two relations. */
+  get modelComparison() {
+    const connections = () => this.getModelServiceConnections();
+    return new ModelComparisons({
+      db: this.#authority, codeRoot: this.#codeRoot, operationalScope: this.#baselineAnalysis.launch.operationalScope,
+      read: (operation) => this.#reviewCall(() => this.#analysisCall(operation)),
+      ledgerForRun: (runRecordId) => this.executionLedgerForRun(runRecordId),
+      categoryEntry: (reviewRunId, categoryId) => this.#reviewRuns.frozenCategory(reviewRunId, categoryId).entry,
+      definitionWithout: (reviewRunId, categoryId, dropMaterials) => {
+        const { entry, materials } = this.#reviewRuns.frozenCategory(reviewRunId, categoryId);
+        return reviewOperations.reviewLedgerOf(this.#reviewOperationsHost, entry, dropMaterials ? undefined : materials, undefined, undefined, null).definition;
+      },
+      guards: { material: (runRecordId, ledger) => this.materialGuard(runRecordId, ledger)?.code ?? null, influence: (runRecordId) => this.learningInfluenceGuard(runRecordId),
+        series: (runRecordId) => this.seriesScopeGuard(runRecordId) },
+      retrieval: ({ bookId, manuscriptId, revisionId, blockIds, definition, sources }) => {
+        // The tools of the first reading over the same pinned records, and of the manuscript only the passages this reading names.
+        const manuscript = this.manuscriptRetrievalSource(bookId, manuscriptId, revisionId);
+        return new RetrievalIndex([{ ...manuscript, read: () => { const reading = manuscript.read(); return { ...reading, segments: reading.segments.filter((segment) => segment.blockId !== undefined && blockIds.has(segment.blockId)) }; } },
+          ...materialRetrievalSources({ bookId, references: definition.materialReferences?.sources ?? [] }, (scope, id, from) => this.readMaterialIndexForTask(scope, id, from))], sources);
+      },
+      preferenceLines: (taskIntentId) => this.#memoryFacade().pinned(taskIntentId)?.lines.length ?? 0,
+      launchChoice: (config) => this.#launchChoice('main-editorial', config),
+      connectionGeneration: (binding) => this.replacementFrozen() || modelSearchSettings.frozenConnectionRefusal(connections(), binding) !== null ? null
+        : connections().find((entry) => entry.credentialReference === binding.credentialReference)?.credentialUpdatedAt ?? null,
+      modelLabel: (route, modelId) => { const channel = modelServiceChannelOf(route); return channel === null ? modelId : this.getModelServiceModels(channel).find((model) => model.modelId === modelId)?.modelLabel ?? modelId; },
+    });
+  }
   reviewFindingOfMark(markId: string) { return reviewOperations.reviewFindingOfMark(this.#reviewOperationsHost, markId); }
 
   /**

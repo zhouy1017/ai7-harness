@@ -1187,8 +1187,10 @@ export const JOURNEY_LOCATIONS = Object.freeze({
     // a page at a time, 记为长期偏好, restart, both themes, the stale refusals and the one Apply.
     'finding-feedback-review',
     'finding-feedback-refused-send',
+    'model-comparison-refused',
     'finding-feedback-seed',
     'finding-feedback-history',
+    'model-comparison-result',
     'finding-feedback-remember',
     'finding-feedback-restart',
     'finding-feedback-themes',
