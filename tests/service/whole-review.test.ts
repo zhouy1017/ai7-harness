@@ -17,7 +17,8 @@ import { capturedOrdinaryExecution, type CapturedOrdinaryAnswer } from '../suppo
 import { CHAPTERS, answered, importReadThroughBook, readThroughAnswer } from '../support/read-through-book.js';
 import { launchComprehensive } from '../support/comprehensive-review.js';
 import { asEarlierRevision } from '../support/earlier-revision.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // 全面审阅 → 底账 → 交付 → 轻改 through EditorialStore alone, as main asks for it (protocol 209). Authored words, an in-process
 // model schedule, and one real store that is closed and opened again between steps.
@@ -48,7 +49,7 @@ async function open(controls: Controls = {}, answer: CapturedOrdinaryAnswer = re
   const [opened, held, driving] = [store, capture, driver];
   close = async () => { const stopped = driving.dispose(); await held.owner.dispose(); await stopped; opened.markCleanShutdown(); opened.close(); close = async () => undefined; };
 }
-beforeEach(async () => { roots = await createServiceTestRoots('ai7-whole-review-'); governor = new ModelRequestGovernor(); await open(); });
+beforeEach(async () => { roots = await createSeededServiceTestRoots('ai7-whole-review-'); governor = new ModelRequestGovernor(); await open(); });
 afterEach(async () => { await close(); governor.close(); await governor.whenIdle(); await roots.dispose(); });
 async function reopen(...how: Parameters<typeof open>): Promise<void> { await close(); await open(...how); }
 

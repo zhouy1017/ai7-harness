@@ -12,7 +12,8 @@ import { loadModelFixture, type ResolvedModelFixture } from '../../src/service/p
 import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
 import type { LaunchPolicyProjection, ReviewRunProjection } from '../../src/shared/protocol.js';
 import { withHouseReviewPreferenceFor } from '../support/policy-rules.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 
 // One explicit model-request capability per test application.
@@ -34,7 +35,7 @@ let fixture: ResolvedModelFixture;
 let bookId: string;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-house-preference-materials-');
+  roots = await createSeededServiceTestRoots('ai7-house-preference-materials-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   fixture = await loadModelFixture(resolve(fileURLToPath(new URL('../fixtures/model/', import.meta.url))), 'sample1-review-cross-chapter-authored');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot, { induceUnprovableReconciliation: false, persistLegacyReviewedDraft: false, induceReimportProofTamper: false,

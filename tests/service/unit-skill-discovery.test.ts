@@ -14,10 +14,10 @@ import { BASELINE_ANALYSIS_TASK_GOAL } from '../../src/shared/protocol.js';
 import { capturedOrdinaryExecution } from '../support/captured-ordinary-transport.js';
 import { pinEditorialWorkspaceProfileRevision2 } from '../support/sample1-baseline.js';
 import { buildSyntheticDocx } from '../support/synthetic-docx.js';
-import { createServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 async function syntheticRun(retry = false) {
-  const roots = await createServiceTestRoots('ai7-unit-discovery-');
+  const roots = await createSeededServiceTestRoots('ai7-unit-discovery-');
   const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   const governor = new ModelRequestGovernor();
   await mkdir(roots.inputRoot, { recursive: true });

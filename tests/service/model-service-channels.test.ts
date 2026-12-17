@@ -3,7 +3,7 @@ import { EditorialStore } from '../../src/service/store.js';
 import { modelServiceChannels } from '../../src/service/launch-policy.js';
 import { CONFIGURED_RUNTIME_MODEL_TABLE } from '../../src/shared/provider-configuration.generated.js';
 import { MODEL_SERVICE_CHANNELS, modelServiceChannelOf, type ModelServiceConnectionProjection } from '../../src/shared/protocol.js';
-import { createServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { seedModelEfforts } from '../support/model-effort-catalogue.js';
 
 // Issue #1215: the one Settings flow reads its channels from the generated declarations and the runtime model table, and the
@@ -13,7 +13,7 @@ afterEach(() => { store?.close(); store = undefined; });
 
 describe('the model-service channel catalogue', () => {
   it('persists independent foreground models on one channel and across channels, and can set both atomically', async () => {
-    const roots = await createServiceTestRoots('ai7-role-models-');
+    const roots = await createSeededServiceTestRoots('ai7-role-models-');
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     const claude = store.saveModelServiceConnection('Synthetic Claude', null, 'ready', 'anthropic-claude');
     store.saveModelServiceConnection('Synthetic Gemini', null, 'ready', 'google-gemini');
@@ -43,7 +43,7 @@ describe('the model-service channel catalogue', () => {
   });
 
   it('retains a stale saved effort for display, blocks new roles, and allows an explicit reset', async () => {
-    const roots = await createServiceTestRoots('ai7-stale-effort-');
+    const roots = await createSeededServiceTestRoots('ai7-stale-effort-');
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     try {
       store.saveModelServiceConnection('Synthetic Claude', null, 'ready', 'anthropic-claude');
@@ -71,7 +71,7 @@ describe('the model-service channel catalogue', () => {
   });
 
   it('saves and reads a credential reference for each new slot, never a value, and retains the first configured channel', async () => {
-    const roots = await createServiceTestRoots('ai7-model-channels-');
+    const roots = await createSeededServiceTestRoots('ai7-model-channels-');
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     const saved = (['opencode-zen', 'anthropic-claude', 'google-gemini'] as const).map((route) => {
       const first = store!.saveModelServiceConnection(`Synthetic ${route}`, null, 'needs-attention', route);
@@ -89,7 +89,7 @@ describe('the model-service channel catalogue', () => {
   });
 
   it('chooses OpenAI with configured credentials without requiring a text connection test', async () => {
-    const roots = await createServiceTestRoots('ai7-model-channels-');
+    const roots = await createSeededServiceTestRoots('ai7-model-channels-');
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     const first = store.saveModelServiceConnection('Synthetic OpenAI', null, 'needs-attention', 'openai-platform');
     let connection = store.saveModelServiceConnection(first.connectionName, first.credentialReference, 'ready', 'openai-platform');

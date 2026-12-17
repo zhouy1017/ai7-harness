@@ -20,7 +20,8 @@ import {
 } from '../../src/shared/public-samplebooks.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx } from '../support/composed-fixture.js';
 import { pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { installNodeNetworkDenial } from '../../src/shared/network-denial.js';
 
 // One explicit model-request capability per test application.
@@ -44,7 +45,7 @@ let opened: EditorialStore[] = [];
 const CEILING = { kind: 'tokens', maxTotalTokens: 500_000 } as const;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-public-samplebooks-');
+  roots = await createSeededServiceTestRoots('ai7-service-public-samplebooks-');
   cacheRoot = await mkdtemp(join(tmpdir(), 'ai7-provider-cache-'));
   opened = [];
   livePolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot, 'developer-live');

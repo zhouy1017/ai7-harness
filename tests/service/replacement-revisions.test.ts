@@ -11,7 +11,8 @@ import { commitReplacementAsRevisions, type ReplacementRevisionStores } from '..
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import type { ManuscriptWindowProjection } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // 全部替换 as per-occurrence editor revisions (Issue #1409, #1411), on the service's own stores over the admitted SampleBook. Every
 // replaced word is an authored marker typed here; manuscript text is compared by the markers only.
@@ -21,7 +22,7 @@ import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-d
 const MARKER = '〔替换靶〕';
 const REPLACED = '〔已替换〕';
 let roots: ServiceTestRoots;
-beforeEach(async () => { roots = await createServiceTestRoots(); });
+beforeEach(async () => { roots = await createSeededServiceTestRoots(); });
 afterEach(async () => { await roots.dispose(); });
 
 function databaseFile(root: string): string {

@@ -19,7 +19,8 @@ import { BackgroundAnalysisDispatcher } from '../../src/service/background-analy
 import { EditorialStore, StoreError, type BackgroundAnalysisRuntime } from '../../src/service/store.js';
 import { BASELINE_ANALYSIS_MODE_GOALS, BASELINE_ANALYSIS_TASK_GOAL, FACTUAL_REVIEW_TASK_GOAL, type BaselineAnalysisProjection, type BaselineAnalysisUpdateMode, type LaunchPolicyProjection } from '../../src/shared/protocol.js';
 import { SAMPLE1_UNITS, importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // One explicit model-request capability per test application.
 // Registered first: the stack-ordered final hook runs after existing consumer teardown.
@@ -42,7 +43,7 @@ const FIXTURES_ROOT = resolve(fileURLToPath(new URL('../fixtures/model/', import
 const UNKNOWN_REASON = '该单元结果未知：请求已发出，但回答没有完整传回，无法确认模型服务是否已处理并计费。（AI7_OUTCOME_UNKNOWN）';
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-outcome-unknown-');
+  roots = await createSeededServiceTestRoots('ai7-service-outcome-unknown-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   expect(launchPolicy.integrityState).toBe('verified');
   fixture = await loadModelFixture(FIXTURES_ROOT, 'sample1-baseline-outcome-unknown');
@@ -312,7 +313,7 @@ describe('结果待确认 over the real store', () => {
     // Each variant on its own Agent Data Root, since a route is bound when the store opens.
     const runOver = async (route: ResolvedModelFixture, title: string) => {
       const outer = roots;
-      roots = await createServiceTestRoots('ai7-service-outcome-unknown-step-');
+      roots = await createSeededServiceTestRoots('ai7-service-outcome-unknown-step-');
       fixture = route;
       const store = await openWithRoute();
       const execution = owner(store);

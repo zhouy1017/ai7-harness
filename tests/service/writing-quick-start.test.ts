@@ -33,7 +33,8 @@ import { EditorialStore, StoreError } from '../../src/service/store.js';
 import { resendDisclosure } from '../../src/service/task-plan.js';
 import { WRITING_LIVE_UNAVAILABLE, type LaunchPolicyProjection, type WritingProjection } from '../../src/shared/protocol.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection, requireExactSample1 } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { WRITING_BOOK_TITLE, WRITING_FIXTURE_IDENTITY, WRITING_REQUEST } from '../support/writing-task.js';
 
 // One explicit model-request capability per test application.
@@ -68,7 +69,7 @@ let launchPolicy: LaunchPolicyProjection;
 let fixture: ResolvedModelFixture;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-writing-quick-');
+  roots = await createSeededServiceTestRoots('ai7-service-writing-quick-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   fixture = await loadModelFixture(FIXTURES_ROOT, WRITING_FIXTURE_IDENTITY);
 });

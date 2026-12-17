@@ -9,12 +9,12 @@ import { expect, it, vi } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
 import { ORDINARY_PRODUCTION_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
 import { BASELINE_ANALYSIS_TASK_GOAL, MAX_FRAME_BYTES } from '../../src/shared/protocol.js';
-import { createServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { writeSyntheticDocx } from '../support/synthetic-docx.js';
 
 // Observed bug #988: a generated long Book must prepare without the frame guard replacing its answer.
 it('keeps the prepared long-book reply below the frame budget', async () => {
-  const roots = await createServiceTestRoots('ai7-analysis-wire-');
+  const roots = await createSeededServiceTestRoots('ai7-analysis-wire-');
   const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot, {
     induceUnprovableReconciliation: false, persistLegacyReviewedDraft: false, induceReimportProofTamper: false,
     induceAbandonObjectRemovalFailure: false, interruptAfterAbandonObjectRemoval: false, baselineAnalysisRoute: null,

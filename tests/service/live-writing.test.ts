@@ -21,7 +21,8 @@ import { OPENCODE_GO_ROUTE_PROFILE } from '../../src/service/provider/deepseek-a
 import { OPENCODE_GO_V41_FLASH_PROFILE } from '../../src/service/provider/model-profile.js';
 import { DEVELOPMENT_OPENCODE_GO_CREDENTIAL_REFERENCE } from '../../src/shared/protected-secret-identity.js';
 import { BASELINE_ANALYSIS_TASK_GOAL, WRITING_LIVE_UNAVAILABLE, WRITING_MATERIAL_LIVE_UNAVAILABLE, type LaunchPolicyProjection, type WritingProjection } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 import { WRITING_REQUEST } from '../support/writing-task.js';
 import { SET_RULE_DEVELOPER_LIVE, SET_RULE_FIRST_BASELINE } from '../../src/service/default-execution-rules.js';
@@ -48,7 +49,7 @@ let announce: () => void;
 let release: () => void;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-live-writing-');
+  roots = await createSeededServiceTestRoots('ai7-live-writing-');
   policy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot, 'developer-live');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot, { baselineAnalysisRoute: null,
     induceUnprovableReconciliation: false, persistLegacyReviewedDraft: false, induceReimportProofTamper: false,

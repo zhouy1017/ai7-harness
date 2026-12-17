@@ -19,7 +19,8 @@ import {
   type UsageProjection,
 } from '../../src/shared/protocol.js';
 import { estimateUsageCost, usageCsv } from '../../src/shared/usage.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import {
   importSample1Book,
   pinEditorialWorkspaceProfileRevision2,
@@ -47,7 +48,7 @@ let baselineFixture: ResolvedModelFixture;
 let factualFixture: ResolvedModelFixture;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-usage-');
+  roots = await createSeededServiceTestRoots('ai7-service-usage-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   expect(launchPolicy.integrityState).toBe('verified');
   baselineFixture = await loadModelFixture(FIXTURES_ROOT, 'sample1-baseline-one-unit-failure');

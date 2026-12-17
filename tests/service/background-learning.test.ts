@@ -14,7 +14,8 @@ import type { BackgroundLearningMemoryVersion } from '../../src/shared/protocol/
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import { ADMITTED_BASELINE_DOCX, composeRevisedDocx } from '../support/composed-fixture.js';
 import { importSample1Book } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // 自动学习 S1 (#1768, ADR 0109 §1–§3) over the real store: every existing producer reaches the intake in its own transaction, and
 // only the renewed grant lets a batch be taken. The models are synthetic bindings, and nothing here can send.
@@ -24,7 +25,7 @@ let book: Awaited<ReturnType<typeof importSample1Book>>;
 const budget = { maxPasses: 2, totalTokens: 40_000, perPassTokens: 20_000 };
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-background-learning-');
+  roots = await createSeededServiceTestRoots('ai7-background-learning-');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   book = await importSample1Book(store, roots.codeRoot, '自动学习样书');
   const connection = store.saveModelServiceConnection('Synthetic learning transport', null, 'needs-attention', 'opencode-go');

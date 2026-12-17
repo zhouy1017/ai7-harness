@@ -7,7 +7,8 @@ import { loadModelFixture, type ResolvedModelFixture } from '../../src/service/p
 import { EditorialStore } from '../../src/service/store.js';
 import { BASELINE_ANALYSIS_TASK_GOAL, type LaunchPolicyProjection, type TaskWorkProjection } from '../../src/shared/protocol.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // 用时 (Issue #1670) over the real store and exact `sample1`: the run states a baseline Run records — written through the ledger's
 // own public `recordRunState`, exactly the rows every version before this one wrote — read as one working time on the plan, the
@@ -25,7 +26,7 @@ let governor: ModelRequestGovernor;
 beforeEach(() => { governor = new ModelRequestGovernor(); });
 afterEach(async () => { governor.close(); await governor.whenIdle(); });
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-task-work-');
+  roots = await createSeededServiceTestRoots('ai7-service-task-work-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   fixture = await loadModelFixture(FIXTURES_ROOT, 'sample1-baseline-happy');
 });

@@ -21,7 +21,8 @@ import { TASK_MATERIAL_LIVE_UNAVAILABLE, type TaskMaterialSource } from '../../s
 import type { LaunchPolicyProjection, InitialEvaluationProjection, ReadersReportProjection } from '../../src/shared/protocol.js';
 import { INITIAL_EVALUATION_UNIT_RESULT_SCHEMA, INITIAL_EVALUATION_SYNTHESIS_RESULT_SCHEMA } from '../../src/service/evaluation/initial-evaluation-contract.js';
 import { READERS_REPORT_UNIT_RESULT_SCHEMA, READERS_REPORT_SYNTHESIS_RESULT_SCHEMA } from '../../src/service/evaluation/readers-report-contract.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 
 // One explicit model-request capability per test application.
@@ -63,7 +64,7 @@ async function close(): Promise<void> {
   try { capture.assertMatched(); store.markCleanShutdown(); } finally { store.close(); }
 }
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-evaluation-library-');
+  roots = await createSeededServiceTestRoots('ai7-evaluation-library-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   const base = await loadModelFixture(resolve(fileURLToPath(new URL('../fixtures/model/', import.meta.url))), 'sample1-evaluation-authored');
   entries = new Map(base.entries);

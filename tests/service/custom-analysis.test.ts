@@ -14,7 +14,8 @@ import { CUSTOM_ANALYSIS_DIMENSION_SCHEMA_SQL } from '../../src/service/custom-a
 import { MERGE_TABLE_POLICY } from '../../src/service/database-merge.js';
 import { fixtureEntryKey, loadModelFixture, type ModelFixtureEntry, type ResolvedModelFixture } from '../../src/service/provider/model-fixture.js';
 import { CUSTOM_ANALYSIS_ASSURANCE_STATEMENT, type CustomAnalysisDimensionsProjection, type LaunchPolicyProjection } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { CUSTOM_DIMENSION_TEMPLATE, CUSTOM_DIMENSION_TITLE } from '../support/custom-analysis.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection, requireExactSample1 } from '../support/sample1-baseline.js';
 
@@ -36,7 +37,7 @@ let launchPolicy: LaunchPolicyProjection;
 let fixture: ResolvedModelFixture;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-custom-analysis-');
+  roots = await createSeededServiceTestRoots('ai7-service-custom-analysis-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   fixture = await loadModelFixture(FIXTURES_ROOT, 'sample1-custom-analysis-authored');
   expect(fixture.provenance).toBe('authored');

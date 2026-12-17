@@ -5,7 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
 import { IMPORTED_SKILL_UPDATE_RULE_CONFIRMATION } from '../../src/service/imported-skill-schema.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 let roots: ServiceTestRoots | undefined;
 afterEach(async () => { await roots?.dispose(); roots = undefined; });
@@ -21,7 +22,7 @@ function counts(): Record<string, number> {
   } finally { db.close(); }
 }
 async function open(): Promise<EditorialStore> {
-  roots ??= await createServiceTestRoots('ai7-imported-skill-update-');
+  roots ??= await createSeededServiceTestRoots('ai7-imported-skill-update-');
   return EditorialStore.open(roots.dataRoot, roots.codeRoot);
 }
 async function importPlain(store: EditorialStore) {

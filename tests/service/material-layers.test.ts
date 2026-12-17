@@ -22,7 +22,8 @@ import type { LibraryMaterialKind, LibraryMaterialProjection } from '../../src/s
 import { malformedPdf, sampleTextPdf, syntheticPdf } from '../fixtures/material-formats/synthetic-pdf.js';
 import { withoutRuleFor } from '../support/policy-rules.js';
 import { sample1Path } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // One explicit model-request capability per test application.
 // Registered first: the stack-ordered final hook runs after existing consumer teardown.
@@ -39,7 +40,7 @@ afterEach(async () => { requestGovernor.close(); await requestGovernor.whenIdle(
 let roots: ServiceTestRoots;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-material-layers-');
+  roots = await createSeededServiceTestRoots('ai7-service-material-layers-');
 });
 
 afterEach(async () => {

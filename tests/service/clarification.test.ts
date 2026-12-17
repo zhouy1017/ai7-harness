@@ -34,7 +34,8 @@ import {
   type LaunchPolicyProjection,
 } from '../../src/shared/protocol.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // One explicit model-request capability per test application.
 // Registered first: the stack-ordered final hook runs after existing consumer teardown.
@@ -61,7 +62,7 @@ const FIXTURES_ROOT = resolve(fileURLToPath(new URL('../fixtures/model/', import
 const ASK_FIRST = { removedSteps: [], disallowedAdaptations: [], askFirstAdaptations: ['safe-retry'] } as const;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-clarification-');
+  roots = await createSeededServiceTestRoots('ai7-service-clarification-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   expect(launchPolicy.integrityState).toBe('verified');
   happy = await loadModelFixture(FIXTURES_ROOT, 'sample1-baseline-happy');

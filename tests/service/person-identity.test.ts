@@ -10,13 +10,14 @@ import { configureDatabase } from '../../src/service/store-schema.js';
 import { asEarlierRevision } from '../support/earlier-revision.js';
 import { pinEditorialWorkspaceProfileRevision2 } from '../support/sample1-baseline.js';
 import { writeSyntheticDocx } from '../support/synthetic-docx.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // 跨书身份 (Issue #1934; ADR 0116) over the real store. Every title, name and paragraph is authored here.
 
 let roots: ServiceTestRoots, store: EditorialStore;
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-person-identity-');
+  roots = await createSeededServiceTestRoots('ai7-person-identity-');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
 });
 afterEach(async () => { vi.useRealTimers(); store.close(); await roots.dispose(); });

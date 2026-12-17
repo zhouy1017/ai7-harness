@@ -11,7 +11,8 @@ import { loadModelFixture, type ResolvedModelFixture } from '../../src/service/p
 import { EditorialStore, StoreError } from '../../src/service/store.js';
 import { canonicalJson, sha256Hex } from '../../src/service/analysis/canonical.js';
 import type { EditorialPolishProjection, FastInteractionRequestProjection, ProposalConflictRegenerationProjection } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, requireExactSample1 } from '../support/sample1-baseline.js';
 import {
   AUTHORED_POLISH_SUGGESTIONS,
@@ -49,7 +50,7 @@ let store: EditorialStore;
 let book: Sample1Book;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-fast-role-');
+  roots = await createSeededServiceTestRoots('ai7-service-fast-role-');
   await requireExactSample1(roots.codeRoot);
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   book = await importSample1Book(store, roots.codeRoot, '润色与重新生成');

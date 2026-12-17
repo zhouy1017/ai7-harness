@@ -7,7 +7,8 @@ import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import type { DurableHistoryProjection, JournalStructuralEdit, ManuscriptWindowProjection } from '../../src/shared/protocol.js';
 import { DEFAULT_MANUSCRIPT_EXPORT_OPTIONS } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Service-integration suite (L2) for undo by editor step (Issue #1654; ADR 0105 §1; the #1555 design record §1 and §5): every
 // editor action is one step, Ctrl+Z takes back the newest whatever its kind, a step owns the Effect generations it wrote, and a
@@ -19,7 +20,7 @@ let store: EditorialStore;
 let book: { manuscriptId: string; branchId: string };
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots();
+  roots = await createSeededServiceTestRoots();
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   book = await importBook('步骤组稿', 1);
 });

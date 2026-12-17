@@ -16,7 +16,8 @@ import {
   type DialogueSelectionInput,
   type LaunchPolicyProjection,
 } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection, requireExactSample1 } from '../support/sample1-baseline.js';
 import { WRITING_FIXTURE_IDENTITY, WRITING_REQUEST } from '../support/writing-task.js';
 
@@ -41,7 +42,7 @@ let launchPolicy: LaunchPolicyProjection;
 let fixture: ResolvedModelFixture;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-service-task-intent-drafts-');
+  roots = await createSeededServiceTestRoots('ai7-service-task-intent-drafts-');
   await requireExactSample1(roots.codeRoot);
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
   fixture = await loadModelFixture(FIXTURES_ROOT, 'sample1-baseline-happy');

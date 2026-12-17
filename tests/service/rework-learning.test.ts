@@ -34,7 +34,8 @@ import { TYPOS_AND_USAGE } from '../support/review-categories.js';
 import { sample1SynthesisAnswer } from '../support/review-synthesis-answer.js';
 import { recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 import { sample1Seed } from '../support/sample1-seed.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Learning from rework (#1936, ADR 0115 §5) over the real store: the admitted `sample1`, authored or synthetic answers, and
 // learning requests captured at a synthetic transport. Nothing reaches a provider.
@@ -92,7 +93,7 @@ describe('one finding, one sample', () => {
 
   beforeEach(async () => {
     governor = new ModelRequestGovernor();
-    roots = await createServiceTestRoots('ai7-service-rework-');
+    roots = await createSeededServiceTestRoots('ai7-service-rework-');
     const seed = await seeded();
     seed.place(roots.dataRoot);
     book = seed.book;
@@ -258,7 +259,7 @@ describe('one finding, one sample', () => {
 
 describe('what never enters learning', () => {
   let seedRoots: ServiceTestRoots, seed: Awaited<ReturnType<typeof reviewSeed>>;
-  beforeAll(async () => { seedRoots = await createServiceTestRoots('ai7-rework-seed-'); seed = await reviewSeed(seedRoots); }, 60_000);
+  beforeAll(async () => { seedRoots = await createSeededServiceTestRoots('ai7-rework-seed-'); seed = await reviewSeed(seedRoots); }, 60_000);
   afterAll(async () => { await seedRoots?.dispose(); });
 
   it('keeps chat, internal notes, author replies, agreement records and internal analysis out of collection and of both requests', async () => {
@@ -315,7 +316,7 @@ describe('an author’s return', () => {
   const FIRST = ['清晨没有人。', '他停在窗前…', '雨下了一夜。', '灯还亮着。', '海面很静。'];
   const AUTHOR = '沈舟';
   let roots: ServiceTestRoots, rounds: ReturnedRounds, governor: ModelRequestGovernor;
-  beforeEach(async () => { roots = await createServiceTestRoots('ai7-rework-return-'); rounds = await ReturnedRounds.open(roots); governor = new ModelRequestGovernor(); });
+  beforeEach(async () => { roots = await createSeededServiceTestRoots('ai7-rework-return-'); rounds = await ReturnedRounds.open(roots); governor = new ModelRequestGovernor(); });
   afterEach(async () => { await rounds?.close(); governor.close(); await governor.whenIdle(); await roots.dispose(); });
 
   /** A manuscript whose last paragraph the author revised in Word and whose first one the author commented on. */

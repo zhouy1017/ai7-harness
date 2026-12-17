@@ -20,7 +20,8 @@ import { TYPOS_AND_USAGE } from '../support/review-categories.js';
 import { sample1SynthesisAnswer } from '../support/review-synthesis-answer.js';
 import { importSample1Book, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 import { sample1Seed } from '../support/sample1-seed.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // 统一审阅底账 (Issue #1880) over the real store: exact `sample1` (ADR 0043), the product's own Review Runs and the authored
 // offline answers. Expected members, places and gaps are read independently from the store and the saved manuscript revision.
@@ -33,7 +34,7 @@ let book: LedgerBook;
 let closing: Array<() => void | Promise<void>>;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-review-ledger-');
+  roots = await createSeededServiceTestRoots('ai7-review-ledger-');
   const seed = await seeded();
   seed.place(roots.dataRoot);
   book = seed.book;

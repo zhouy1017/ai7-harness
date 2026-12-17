@@ -12,7 +12,7 @@ import { resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-poli
 import { withAmbiguousClarificationValidation } from '../../src/service/provider/clarification-contract.js';
 import { loadModelFixture } from '../../src/service/provider/model-fixture.js';
 import { BASELINE_ANALYSIS_TASK_GOAL } from '../../src/shared/protocol.js';
-import { createServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
 
 // One explicit model-request capability per test application.
@@ -23,7 +23,7 @@ afterEach(async () => { requestGovernor.close(); await requestGovernor.whenIdle(
 
 // Original result-cache captures only: fresh Book/block identities, no credential, cache or Provider access.
 it.each(['baseline', 'ambiguous'] as const)('replays the recorded /2 %s Run and each recorded answer on a fresh sample1 import', async (mode) => {
-  const roots = await createServiceTestRoots('ai7-clarification-recorded-');
+  const roots = await createSeededServiceTestRoots('ai7-clarification-recorded-');
   let store: EditorialStore | undefined;
   let database: DatabaseSync | undefined;
   let owner: BaselineAnalysisExecutionOwner | undefined;

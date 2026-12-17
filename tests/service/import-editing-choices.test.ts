@@ -3,11 +3,12 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx, composeRevisedDocx } from '../support/composed-fixture.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import type { ReviewBeforeImportProjection } from '../../src/shared/protocol.js';
 let roots: ServiceTestRoots;
 let store: EditorialStore;
-beforeEach(async () => { roots = await createServiceTestRoots(); store = await EditorialStore.open(roots.dataRoot, roots.codeRoot); });
+beforeEach(async () => { roots = await createSeededServiceTestRoots(); store = await EditorialStore.open(roots.dataRoot, roots.codeRoot); });
 afterEach(async () => { store.close(); await roots.dispose(); });
 async function reopen() { store.markCleanShutdown(); store.close(); store = await EditorialStore.open(roots.dataRoot, roots.codeRoot); }
 async function finish(review: ReviewBeforeImportProjection) {
@@ -50,7 +51,7 @@ it('keeps structure choices after restart and commits a changed title like one p
   expect(continued.staged.titleSuggestion.value).toBe('原文件书名');
   expect(continued.staged.targetChoices.every((c) => c.selected === false)).toBe(true);
   const actual = await finish(store.prepareNewBookReview(staged.draftId, returned.draftVersion, target('新书名'), false, 'retain', undefined, continued.staged.savedStructureChoice));
-  const directRoots = await createServiceTestRoots(); const direct = await EditorialStore.open(directRoots.dataRoot, directRoots.codeRoot);
+  const directRoots = await createSeededServiceTestRoots(); const direct = await EditorialStore.open(directRoots.dataRoot, directRoots.codeRoot);
   try {
     const one = await direct.stageSelectedManuscript(randomUUID(), path);
     const review = direct.prepareNewBookReview(one.draftId, one.draftVersion, target('新书名'), false, 'retain', undefined, choice);
@@ -83,7 +84,7 @@ it('returns the Word choice and restores it from the staged read after restart (
   expect(continued.staged.targetChoices.every((c) => c.selected === false)).toBe(true);
   const again = store.prepareNewBookReview(staged.draftId, returned.draftVersion, target('Word 新名'), false, 'retain', choice);
   const actual = await finish(again);
-  const directRoots = await createServiceTestRoots(); const direct = await EditorialStore.open(directRoots.dataRoot, directRoots.codeRoot);
+  const directRoots = await createSeededServiceTestRoots(); const direct = await EditorialStore.open(directRoots.dataRoot, directRoots.codeRoot);
   try {
     const one = await direct.stageSelectedManuscript(randomUUID(), path);
     const review = direct.prepareNewBookReview(one.draftId, one.draftVersion, target('Word 新名'), false, 'retain', choice);

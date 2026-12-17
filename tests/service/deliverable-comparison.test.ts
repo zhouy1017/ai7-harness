@@ -11,13 +11,14 @@ import type { LaunchPolicyProjection, ReviewRunProjection } from '../../src/shar
 import { capturedOrdinaryExecution, type CapturedOrdinaryAnswer } from '../support/captured-ordinary-transport.js';
 import { CATEGORY, CHAPTERS, PRINT_CONFLICT, comparing, filler, finalizedDocument, sentPassages } from '../support/deliverable-review.js';
 import { importReadThroughBook } from '../support/read-through-book.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Issue #1938: the whole finalized text takes part in the comparison. Real Word files, a real store, and the model replaced by a
 // reader that sees the request alone; nothing opens a socket.
 const WHOLE = { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null } as const;
 let roots: ServiceTestRoots, governor: ModelRequestGovernor;
-beforeEach(async () => { roots = await createServiceTestRoots('ai7-deliverable-comparison-'); governor = new ModelRequestGovernor(); });
+beforeEach(async () => { roots = await createSeededServiceTestRoots('ai7-deliverable-comparison-'); governor = new ModelRequestGovernor(); });
 afterEach(async () => { governor.close(); await governor.whenIdle(); await roots.dispose(); });
 
 async function open(answer: CapturedOrdinaryAnswer) {

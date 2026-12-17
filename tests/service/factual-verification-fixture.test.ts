@@ -11,7 +11,8 @@ import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
 import { FACTUAL_REVIEW_PROMPT_CONTRACT_DIGEST, factualReviewRequestDigest } from '../../src/service/analysis/factual-review-contract.js';
 import { FACTUAL_REVIEW_PROMPT_CONTRACT_V2_STANDARD_DIGEST } from '../../src/service/analysis/factual-review-contract-v2.js';
 import { CORRECTION_ASSURANCE_INCOMPLETE_LABEL, FACTUAL_REVIEW_TASK_GOAL, type EvidenceAssuranceLevel, type LaunchPolicyProjection } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection, requireExactSample1 } from '../support/sample1-baseline.js';
 
 // One explicit model-request capability per test application.
@@ -29,7 +30,7 @@ let roots: ServiceTestRoots;
 let launchPolicy: LaunchPolicyProjection;
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-factual-verified-fixture-');
+  roots = await createSeededServiceTestRoots('ai7-factual-verified-fixture-');
   launchPolicy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
 });
 

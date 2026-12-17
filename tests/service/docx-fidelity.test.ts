@@ -10,7 +10,7 @@ import { DEFAULT_MANUSCRIPT_EXPORT_OPTIONS, type ManuscriptWindowProjection } fr
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import { buildCorpusSource, type CorpusSource, type CorpusVariant } from '../fixtures/docx-fidelity/builder.js';
 import classification from '../fixtures/docx-fidelity/classification.json' with { type: 'json' };
-import { createServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { stageHistoricalTrackedDocxFixture } from '../support/import-retention.js';
 
 // Issue #814 / J-01 and J-07, L2: use the actual import, edit, review, preparation, approval,
@@ -94,7 +94,7 @@ describe('edited DOCX fidelity corpus (#814)', () => {
   for (const source of classification.sources as CorpusSource[]) {
     for (const variant of Object.keys(classification.pairs) as CorpusVariant[]) {
       it(`${source} / ${variant}: classify the written file and freeze the same disclosure through restart`, async () => {
-        const roots = await createServiceTestRoots('ai7-docx-fidelity-');
+        const roots = await createSeededServiceTestRoots('ai7-docx-fidelity-');
         let store: EditorialStore | null = null;
         try {
           const original = await buildCorpusSource(source);

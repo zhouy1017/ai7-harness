@@ -17,7 +17,8 @@ import { localInstantLabel } from '../../src/renderer/plan-preview-labels.js';
 import { installMiniDom } from '../support/mini-dom.js';
 import type { RendererApi } from '../../src/shared/protocol.js';
 import type { CreateEditorialMemoryInput, EditorialMemoryVersion, GlobalMemoryPin, RecordLearningSupervisionInput } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2 } from '../support/sample1-baseline.js';
 
 let roots: ServiceTestRoots | undefined;
@@ -34,7 +35,7 @@ afterEach(async () => {
 /** Actual selected production policy/store/gate; only transport is synthetic. Nothing is sent to a provider. */
 async function sourceDecisions(admitLegacy = true) {
   requestGovernor = new ModelRequestGovernor();
-  roots = await createServiceTestRoots('ai7-memory-governance-');
+  roots = await createSeededServiceTestRoots('ai7-memory-governance-');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot, {
     induceUnprovableReconciliation: false, persistLegacyReviewedDraft: false, induceReimportProofTamper: false,
     induceAbandonObjectRemovalFailure: false, interruptAfterAbandonObjectRemoval: false, baselineAnalysisRoute: null,

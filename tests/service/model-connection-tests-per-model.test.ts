@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { EditorialStore, StoreError } from '../../src/service/store.js';
 import type { ModelConnectionTestStatus, ModelServiceConnectionProjection } from '../../src/shared/protocol.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // Issue #1671 B: the two connection tests of 模型服务 do not overwrite each other. The main model's result keeps the one stored
 // slot every build reads; the chosen lighter model's result is held for the life of the service. No provider is called: a result
@@ -13,7 +14,7 @@ let store: EditorialStore;
 let clock = Date.parse('2026-11-22T00:00:00.000Z');
 
 beforeEach(async () => {
-  roots = await createServiceTestRoots('ai7-connection-tests-per-model-');
+  roots = await createSeededServiceTestRoots('ai7-connection-tests-per-model-');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   store.saveModelServiceConnection('Synthetic google-gemini', null, 'ready', ROUTE);
   store.selectFastRoleModel(ROUTE, LIGHTER);

@@ -8,7 +8,8 @@ import { EditorialStore } from '../../src/service/store.js';
 import { graphemesOf } from '../../src/shared/mark-anchor.js';
 import type { SkillDraftSummary, SkillLibraryAction, SkillLibraryActions, SkillLibraryCommand } from '../../src/shared/protocol/skill-library.js';
 import { importSample1Book } from '../support/sample1-baseline.js';
-import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
+import { type ServiceTestRoots } from '../support/temp-data-root.js';
+import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
 // #1772 K7b over the real store: background learning writes the draft from two House practices, and only the editor's reviewed
 // confirmation saves it, while what it rests on still holds. The answers of the models are synthetic and nothing here can send.
@@ -18,7 +19,7 @@ let book: Awaited<ReturnType<typeof importSample1Book>>;
 
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
-  roots = await createServiceTestRoots('ai7-learned-skills-');
+  roots = await createSeededServiceTestRoots('ai7-learned-skills-');
   store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
   book = await importSample1Book(store, roots.codeRoot, '经验样书');
   const connection = store.saveModelServiceConnection('Synthetic learning transport', null, 'needs-attention', 'opencode-go');
