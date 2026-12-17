@@ -12,6 +12,7 @@ import { CounterexampleReview, type ReviewBook } from '../support/counterexample
 
 type Finding = ReviewRunProjection['findings'][number];
 const DECIDED = '这项修改与编辑在本处的决定冲突。请先核对本处决定。', CHANGED = '本书例外或本次采用的偏好已变化，请重新准备这一类审阅。';
+const STOPPED = '这次审阅参考的审阅偏好或本书例外已停止使用或有了变化，不能继续。请重新准备这一类审阅，新的计划只用现在的偏好和例外；不再需要时可以取消任务。';
 let session: CounterexampleReview;
 beforeEach(async () => {
   session = await CounterexampleReview.open();
@@ -126,6 +127,8 @@ it('stops an approved category whose rules changed before it began, says so, and
   session.prefer('合成后来确认的写法', book.bookId);
   const stopped = await session.drive(book, run);
   expect(stopped.categories[0]!.detail).toBe(CHANGED);
+  // 继续 names this reason and the way on, never the Series one.
+  expect(() => session.store.reviewRunDriveSteps.begin(run.reviewRunId)).toThrowError(expect.objectContaining({ code: 'REVIEW_RUN_STOPPED', message: STOPPED }));
   expect(stopped.findings).toEqual([]);
   expect(session.bodies).toHaveLength(0);
   expect((await session.review(book)).findings.length).toBeGreaterThan(0);
