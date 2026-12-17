@@ -89,6 +89,12 @@ it('separates the release ledger, full runner diagnostics and short scenarios', 
   expect(selectTests('pr', modified('docs/development/unknown.md')).unbounded).toBe(true);
 });
 
+it('selects the provider configuration suites for the generator and the support page it writes', () => {
+  const generated = selectTests('pr', modified('tools/generate-provider-configuration.mjs', 'docs/development/provider-support.md'));
+  expect(generated).toMatchObject({ unbounded: false, services: [] });
+  expect(generated.units).toEqual(expect.arrayContaining([unit('provider-configuration'), unit('model-profile')]));
+});
+
 it('keeps line breaks in Git paths and refuses truncated or unmerged records', () => {
   const header = ':100644 100644 ' + 'a'.repeat(40) + ' ' + 'b'.repeat(40) + ' ';
   expect(parseChanges(header + 'R100\0旧\n名\0新\t名\0')).toEqual([{ status: 'R', paths: ['旧\n名', '新\t名'] }]);
