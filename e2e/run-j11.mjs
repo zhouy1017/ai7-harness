@@ -4054,6 +4054,41 @@ async function main() {
     } finally { await renderer.send('Emulation.clearDeviceMetricsOverride'); }
     requireJourney(await renderer.evaluate(`window.ai7.inspectEvaluation({recordId:null}).then(page=>(page.initial.task?.taskIntentId??null)===${JSON.stringify(initialBeforeReference)})`)===true,'launch-reference-preview-creates-no-task');
 
+    at('person-rule');
+    // A rule for the author the editor confirmed (#1935): 审阅偏好 offers the person, says which Books it reaches before it is saved, and
+    // withdrawing the Book's link leaves it on the list, in use nowhere.
+    const openPreferences = async (name) => {
+      await sidebarNavigate(renderer, SIDEBAR.destination('knowledge'), `${name}-knowledge`);
+      await clickSelector(renderer, '[data-knowledge-category="memory"]', `${name}-preferences`);
+      await waitFor(renderer, `document.querySelector('[data-editorial-memory] [data-preference-editor="new"] textarea') && document.querySelector('[data-learning-enabled]')?.disabled === false`, `${name}-ready`);
+    };
+    const openFirstBook = async (name) => {
+      await sidebarNavigate(renderer, SIDEBAR.destination('library'), `${name}-library`);
+      await clickSelector(renderer, `button[data-book-id="${firstId}"]`, `${name}-book`);
+      await waitFor(renderer, `document.querySelector('[data-screen="book-overview"] .book-overview')?.dataset.bookId === ${JSON.stringify(firstId)} && document.querySelector(${JSON.stringify(person)})`, `${name}-overview`);
+    };
+    await openFirstBook('person-rule');
+    await pointerClick(renderer, waitFor, `${person} [data-person-action="choose"]`, 'person-rule-choose');
+    await pointerClick(renderer, waitFor, `${person} [data-person-action="alone"]`, 'person-rule-confirm');
+    await waitFor(renderer, `document.querySelector(${JSON.stringify(person)})?.dataset.personState === 'confirmed'`, 'person-rule-confirmed');
+    await openPreferences('person-rule');
+    const newRule = '[data-preference-editor="new"]', authorRule = '合成规则：这位作者的对白保留口语。';
+    const authorChoice = await renderer.evaluate(`Array.from(document.querySelector('${newRule} select[aria-label="适用范围"]').options).find(option=>option.textContent===${JSON.stringify(`作者：周一（《${FIRST.title}》）`)})?.value??null`);
+    requireJourney(typeof authorChoice === 'string', 'person-rule-offered');
+    await choose(renderer, `${newRule} select[aria-label="适用范围"]`, authorChoice, 'person-rule-scope');
+    await waitFor(renderer, `document.querySelector('${newRule} [data-preference-reach]')?.textContent.startsWith(${JSON.stringify(`保存后用于《${FIRST.title}》。`)})`, 'person-rule-reach');
+    await enterRule(renderer, assertRenderer, `${newRule} textarea`, authorRule, 'person-rule-words');
+    await pointerClick(renderer, waitFor, `${newRule} button[type="submit"]`, 'person-rule-save');
+    const authorRow = (words) => `Array.from(document.querySelectorAll('[data-memory-preferences] [data-review-preference]')).some(row=>row.querySelector('p')?.textContent===${JSON.stringify(authorRule)} && row.querySelectorAll('p')[1]?.textContent.includes(${JSON.stringify(words)}))`;
+    await waitFor(renderer, authorRow(`作者：周一 · 用于《${FIRST.title}》`), 'person-rule-listed');
+    await openFirstBook('person-rule-profile');
+    await pointerClick(renderer, waitFor, `${person} [data-person-action="profile"]`, 'person-rule-profile');
+    await waitFor(renderer, `document.querySelector(${JSON.stringify(`${person} .person-rules`)})?.textContent === ${JSON.stringify(authorRule)}`, 'person-rule-on-profile');
+    await pointerClick(renderer, waitFor, `${person} [data-person-action="withdraw"]`, 'person-rule-withdraw');
+    await waitFor(renderer, `document.querySelector(${JSON.stringify(person)})?.dataset.personState === 'withdrawn'`, 'person-rule-withdrawn');
+    await openPreferences('person-rule-paused');
+    await waitFor(renderer, authorRow('现在没有用在任何书上'), 'person-rule-paused');
+
     at('zero-loopback-requests');
     requireJourney(loopback.healthy() && loopback.observedRequests() === 0, 'zero-loopback-requests');
 

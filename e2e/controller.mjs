@@ -1774,6 +1774,7 @@ export const JOURNEY_LOCATIONS = Object.freeze({
     'editorial-memory-governance',
     // Issue #1526: a selected admitted reference reaches the initial evaluation's plan preview, which creates no Task.
     'launch-reference-preview',
+    'person-rule',
     'zero-loopback-requests',
     'completion-browser-close',
     'completion-cleanup',
