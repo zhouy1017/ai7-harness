@@ -165,7 +165,13 @@ export type LearningMemorySource = {
       /** `null` where no existing entrance reaches exactly this source, such as a Word import of several pairs. */
       readonly entrance: LearningMemorySourceEntrance | null;
     }
-  | { readonly standing: 'unavailable'; readonly reason: LearningMemorySourceUnavailable }
+  | {
+      readonly standing: 'unavailable';
+      readonly reason: LearningMemorySourceUnavailable;
+      /** When it was recorded and in which Book, so the editor can find it again; both absent for another Book's source, as above. */
+      readonly recordedAt?: string;
+      readonly book?: { readonly bookId: string; readonly title: string };
+    }
 );
 /**
  * What one exact memory version rests on as it stands today, beside the version and never part of it. `observations` counts every

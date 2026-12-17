@@ -1,5 +1,7 @@
 import type { StandardTableInspection, StandardTableRendererApi } from '../shared/protocol/standard-tables.js';
 import { TableDraft, renderTableRows, tableActions, tableButton, tableField, tableNode, tablePager, tableSelect } from './standard-table-editor.js';
+import { plainRecordWords } from '../shared/review-basis.js';
+import { technicalWords } from './technical-layer.js';
 
 export type TableWork = (work: () => Promise<void>) => void;
 
@@ -35,7 +37,7 @@ export function mountStandardTableDetail(root: HTMLElement, initial: StandardTab
     controls.querySelector<HTMLInputElement>('[data-standard-table-field="query"]')?.addEventListener('keydown', event => {
       if (event.key === 'Enter') { event.preventDefault(); search.click(); }
     });
-    root.append(controls, tableNode('p', inspection.selected.sourceDescription, 'field-note'));
+    root.append(controls, tableNode('p', technicalWords(inspection.selected.sourceDescription, plainRecordWords(inspection.selected.sourceDescription)), 'field-note'));
     if (!current) root.append(tableNode('p', '此为早期版本，仅供查看。当前版本的未保存修改仍保留。', 'field-note'));
     const entries = tableNode('div', undefined, 'standard-table-entries'); entries.dataset['standardTableEntries'] = '';
     const paintRows = (): void => renderTableRows(entries, inspection.entries, current ? draft : null, inspection.selected.recommended === true);

@@ -53,7 +53,6 @@ export interface ReviewOperationsHost extends ReviewEvidenceReader {
   readonly codeRoot: string;
   readonly reviewRuns: ReviewRunStore;
   readonly reviewCategoryLedgers: RecentCache<BaselineAnalysisStore>;
-  readonly reviewCategoryDefinitions: RecentCache<AnalysisKindDefinition>;
   readonly factualVerification: FactualVerificationLedger;
   readonly capturedProcedureHost: capturedProcedureOperations.CapturedProcedureStoreHost;
   readonly rules: DefaultExecutionRuleLedger;
@@ -173,7 +172,7 @@ export function reviewLedgerOf(host: ReviewOperationsHost, entry: ReviewCategory
   const input = reviewCategoryContractInput(entry);
   const contractVersion = frozenVersion ?? host.control.baselineAnalysisRoute?.reviewContractVersion ?? 2;
   const base = entry.synthesisKey === undefined
-    ? host.reviewCategoryDefinitions.obtain(JSON.stringify([input, contractVersion]), () => host.analysisCall(() => reviewCategoryKindDefinition(input, contractVersion)))
+    ? host.analysisCall(() => reviewCategoryKindDefinition(input, contractVersion))
     : runSynthesisKind(host.authority, entry.synthesisKey, entry.synthesisSource, contractVersion);
   const toolBase = frozenPromptDigest === undefined ? withReviewLocalTools(base, kindLocalTools(host.baselineAnalysis.launch.policy, base.kind)) : base;
   let scopes = entry.seriesScopes;

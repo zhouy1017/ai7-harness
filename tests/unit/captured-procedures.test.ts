@@ -183,6 +183,7 @@ describe('what a capture may keep (ADR 0087 §2; REUSE-019)', () => {
     expect(read('running')).toBe(CAPTURE_RUNNING);
     expect(read('cancelled')).toBe(CAPTURE_CANCELLED);
     expect(read('scope-changed')).toBe(CAPTURE_SCOPE_CHANGED);
+    expect(procedureCaptureSource({ authorized: true, state: 'scope-changed', canContinue: false, scopeStop: 'house-review-preference', categories: [] }, BUILTIN_REVIEW_CATEGORY_CONFIGURATION).unavailableReason).toBe('这次审阅因所参考的审阅偏好停止使用而停下，还没有完成；重新执行并审阅完成后才能保存。');
     expect(read('partial', true, true)).toBe(CAPTURE_CONTINUABLE);
     expect(read('failed', true, false, [category(STYLE, 'failed', '运行失败')])).toBe(CAPTURE_NOTHING_SETTLED);
     expect(read('settled')).toBeNull();

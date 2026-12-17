@@ -622,7 +622,8 @@ export interface ReviewDeliverableCoverageProjection {
     missing: ReadonlyArray<ReviewDeliverablePlace>;
     unreadable: ReadonlyArray<ReviewDeliverablePlace>;
   }>;
-  leftOut: ReadonlyArray<{ title: string; reason: string }>;
+  /** `owed`: it should have been compared and could not be. */
+  leftOut: ReadonlyArray<{ title: string; reason: string; owed: boolean }>;
   /** How the editor gets to the rest; `null` when there is none. */
   next: string | null;
 }
@@ -630,6 +631,13 @@ export interface ReviewDeliverableCoverageProjection {
 export interface ReviewRunCategoryProjection {
   /** Present exactly on 跨交付物一致性. */
   deliverableCoverage?: ReviewDeliverableCoverageProjection;
+  /** A check that stopped found these, and none of them stands on the manuscript; absent when there are none. */
+  unplacedFindings?: number;
+  /**
+   * A check that read only part again keeps the rest from earlier reviews: how many of their findings still wait, newest review
+   * first (Issue #1958). Absent when none does. They are those reviews' findings and never counted as this one's.
+   */
+  earlierFindings?: ReadonlyArray<{ reviewRunId: string; ordinal: number; pending: number }>;
   categoryId: string;
   label: string;
   position: number;
@@ -895,6 +903,8 @@ export interface ReviewRunProjection {
   referenceInput?: Omit<PrepareReviewRunInput, 'bookId'>;
   localCheck?: {
     strengths?: readonly { label: string; count: number }[];
+    /** Every finding listed under the check, by the same words; `strengths` counts only what one batch would change. */
+    listedStrengths?: readonly { label: string; count: number }[];
     planDigest: string;
     options: import('./procedures.js').LocalCheckOptions;
     state: string;

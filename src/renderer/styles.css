@@ -547,7 +547,9 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .review-progress > li { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .6rem; }
 .review-progress-label { font-weight: 800; }
 .review-progress-detail { flex-basis: 100%; color: var(--text-subdued); font-size: .9rem; }
-.review-deliverable-coverage { flex-basis: 100%; margin: 0; padding-left: 1.1rem; color: var(--text-subdued); font-size: .9rem; overflow-wrap: anywhere; }
+.review-deliverable-coverage { margin: .45rem 0 0; color: var(--text-subdued); font-size: .9rem; overflow-wrap: anywhere; }
+.review-deliverable-coverage ul { margin: .3rem 0; padding-left: 1.4rem; }
+.review-deliverable-coverage summary { cursor: pointer; }
 .review-deliverable-open { color: var(--text); }
 .review-filters { display: flex; flex-wrap: wrap; gap: .6rem 1rem; margin-top: .6rem; }
 .review-filter { display: grid; gap: .2rem; min-width: 0; font-size: .86rem; font-weight: 700; }

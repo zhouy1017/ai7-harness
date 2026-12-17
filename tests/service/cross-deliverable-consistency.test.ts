@@ -272,7 +272,7 @@ describe('cross-deliverable participants and revision lineage', () => {
     await finalize(doc.documentId);
     db.exec('DROP TRIGGER production_documents_no_update');
     db.prepare('UPDATE production_documents SET record_digest = ? WHERE document_id = ?').run('0'.repeat(64), doc.documentId);
-    expect(entry().unavailableReason).toBe('生产文档记录与其摘要不一致。');
+    expect(entry().unavailableReason).toBe('「新闻稿」：这份文档的记录已损坏，读不出来');
   });
 
   it('refuses changed participants through plan-changed before authorization and pins the original snapshot', async () => {

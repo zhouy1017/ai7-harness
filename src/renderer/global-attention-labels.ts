@@ -454,7 +454,7 @@ function attentionReason(item: GlobalAttentionItemProjection): string {
       return 'AI7 在运行时关闭，已完成的结果与未完成的范围均已保留。';
     case 'review-failed':
     case 'review-stopped':
-      return '部分审阅未完成，已完成的发现仍保留在稿件上。';
+      return '部分审阅没有完成，已有的结果都保留着。';
     case 'analysis-plan-revision':
       return '计划依据已有变化，请确认新计划后再开始。';
     case 'analysis-plan-moved':

@@ -18,7 +18,7 @@ import { modelEffortWords } from './model-effort-labels.js';
 import { createSheet, sheetContent } from './components/sheet.js';
 import { readActionDefaults, rememberActionDefaults, readEvidenceAssuranceLevel, rememberEvidenceAssuranceLevel } from './action-defaults.js';
 import {
-  createReviewChoices, effectiveCategories, localCheckCategory, localOnly, reviewSheetRequest, sheetChapters, sheetPreparationReason,
+  createReviewChoices, effectiveCategories, localCheckCategory, localOnly, openingScope, reviewSheetRequest, sheetChapters, sheetPreparationReason,
   type SheetSelection, type SheetState,
 } from './review-sheet-choices.js';
 import { hideToast, showToast } from './components/toast.js';
@@ -117,7 +117,7 @@ import {
   REVIEW_CANNOT_CONVERT,
   REVIEW_CAPABILITY_REASON,
   REVIEW_CARD_HEADING,
-  deliverableCoverageLines,
+  deliverableCoverageView,
   reviewCategoryPill,
   REVIEW_CHAPTER_FROM,
   REVIEW_CHAPTER_PLACEHOLDER,
@@ -145,7 +145,8 @@ import {
   REVIEW_LEDE,
   REVIEW_NOT_DO,
   REVIEW_NO_FILTERED_FINDINGS,
-  REVIEW_NO_FINDINGS,
+  reviewNoFindingsLine,
+  earlierFindings,
   REVIEW_BATCH_DONE,
   REVIEW_SETTLED_DETAILS,
   REVIEW_UNDO,
@@ -207,6 +208,7 @@ import {
   reviewReportFindingLines,
   reviewReportGeneratedLine,
   reviewReportMustItemLine,
+  reviewReportStateWords,
   reviewReportOmittedLine,
   reviewReportTotalsLine,
   reviewReportVersionLine,
@@ -1669,8 +1671,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     // A category that cannot go ahead says so here too: it is what the one approval would be refused for.
     for (const category of run.categories) {
       if (category.detail !== null) section.append(el('p', 'attention-note', `${category.label}：${serviceWords(category.detail)}`));
-      section.append(...deliverableCoverageList(category));
     }
+    section.append(...deliverableCoverage(run));
     const actions = el('div', 'button-row review-plan-actions');
     const open = actionButton('view-plan', 'primary', () => options.openPlan(run.reviewRunId), TASK_PLAN_OPEN_START);
     open.dataset['taskPlanOpen'] = 'review-run';
@@ -1819,13 +1821,30 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     }
   }
 
-  /** 跨交付物一致性 names each deliverable, how much of it was compared, and every place that was not (Issue #1938). */
-  function deliverableCoverageList(category: ReviewRunCategoryProjection): HTMLElement[] {
-    if (category.deliverableCoverage === undefined) return [];
-    const list = el('ul', 'review-deliverable-coverage');
-    list.dataset['deliverablesComplete'] = String(category.deliverableCoverage.complete);
-    list.append(...deliverableCoverageLines(category.deliverableCoverage).map((line) => el('li', line.open ? 'review-deliverable-open' : undefined, line.text)));
-    return [list];
+  /** The folds of a Run's comparison the editor opened, kept while the page is painted again. */
+  const openedCoverage = new Set<string>();
+  /**
+   * 跨交付物一致性 names what the editor can do, then what is missing, then each deliverable (Issue #1938, #1958). It stands under
+   * the progress list, which is redrawn as a Run moves and holds nothing to open.
+   */
+  function deliverableCoverage(run: ReviewRunProjection): HTMLElement[] {
+    return run.categories.flatMap((category) => {
+      if (category.deliverableCoverage === undefined) return [];
+      const view = deliverableCoverageView(category.deliverableCoverage), box = el('div', 'review-deliverable-coverage');
+      box.dataset['deliverablesComplete'] = String(category.deliverableCoverage.complete);
+      if (view.lead !== null) box.append(el('p', 'attention-note', view.lead));
+      const list = el('ul');
+      list.append(...view.lines.map((line) => el('li', line.open ? 'review-deliverable-open' : undefined, line.text)));
+      box.append(list, ...view.folds.map((fold, index) => {
+        const details = el('details'), lines = el('ul'), key = `${run.reviewRunId}:${index}`;
+        lines.append(...fold.lines.map((line) => el('li', undefined, line)));
+        details.append(el('summary', undefined, fold.summary), lines);
+        details.open = openedCoverage.has(key);
+        details.addEventListener('toggle', () => { if (details.open) openedCoverage.add(key); else openedCoverage.delete(key); });
+        return details;
+      }));
+      return [box];
+    });
   }
 
   function progressList(run: ReviewRunProjection): HTMLElement {
@@ -1841,7 +1860,6 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         el('span', 'review-progress-label', category.label),
         pillElement(serviceWords(category.stateLabel), reviewCategoryPill(category)),
         el('span', 'review-progress-detail', reviewCategoryProgressLine(category, now)),
-        ...deliverableCoverageList(category),
       );
       list.append(item);
     }
@@ -1850,7 +1868,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
 
   function renderProgress(run: ReviewRunProjection): HTMLElement {
     const section = el('section', 'review-progress-section');
-    section.append(el('h5', undefined, REVIEW_PROGRESS_HEADING), progressList(run));
+    section.append(el('h5', undefined, REVIEW_PROGRESS_HEADING), progressList(run), ...deliverableCoverage(run));
     return section;
   }
 
@@ -1958,11 +1976,16 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     }
     const filtered = Object.values(query.filters).some((value) => value !== null);
     if (filtered || run.findings.length === 0) {
-      const empty = run.findings.length === 0 ? (filtered ? REVIEW_NO_FILTERED_FINDINGS : REVIEW_NO_FINDINGS) : null;
+      const empty = run.findings.length === 0 ? (filtered ? REVIEW_NO_FILTERED_FINDINGS : reviewNoFindingsLine(run)) : null;
       const filter = filtered ? reviewFilteredLine(run.findingsTotal) : null;
       const status = [filter, empty].filter((line): line is string => line !== null).map((line) => line.replace(/。$/u, '')).join('；');
       // Unfiltered, an empty Run says only that it has no findings: 「已显示 0 / 0 条」 would say nothing more.
       filters.append(el('span', `${filtered ? 'review-filtered' : ''}${empty === null ? '' : ' review-no-findings'}`.trim(), `${filtered ? `${reviewShownLine(run.findings.length, run.findingsTotal)} ` : ''}${status}。`));
+    }
+    for (const entry of earlierFindings(run)) {
+      const earlier = el('p', 'attention-note review-earlier-findings', entry.line);
+      earlier.append(' ', actionButton('open-earlier', 'quiet', () => openRun(entry.reviewRunId), entry.open));
+      section.append(earlier);
     }
     for (const category of run.categories) {
       const findings = run.findings.filter((finding) => finding.categoryId === category.categoryId);
@@ -2055,7 +2078,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       const detail = serviceWords(finding.statusDetail);
       return [el('p', 'review-finding-note', houseAnnotationWords(finding.note)), ...[findingReferencedRules(finding)].filter((node): node is HTMLDetailsElement => node !== null),
         ...(finding.clauseRefs.length === 0 ? [el('p', 'review-finding-basis', reviewBasisWords(category.basis))] : finding.clauseRefs.map((clause) => el('p', 'review-finding-basis', reviewClauseLine(clause)))),
-        ...(finding.stateLine !== null && finding.stateLine !== '未外部复核' ? [el('p', 'review-finding-state', finding.stateLine)] : []),
+        ...(finding.stateLine !== null && finding.stateLine !== '未外部复核' ? [el('p', 'review-finding-state', houseAnnotationWords(finding.stateLine))] : []),
         ...(finding.anchorState === 'anchor-changed' ? [el('p', 'review-finding-state', REVIEW_ANCHOR_CHANGED)] : []),
         ...(finding.status !== 'pending' && detail !== serviceWords(finding.statusLabel) ? [el('p', 'review-finding-status-detail', detail)] : []),
         ...(finding.ignoreReason === null ? [] : [el('p', 'review-finding-ignore-reason', reviewIgnoreReasonLine(finding.ignoreReason))]),
@@ -2097,8 +2120,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       if (category.categoryId === 'local-text-check') batch.textContent = '批量采纳机械修正';
       batch.setAttribute('aria-expanded', ui.batch?.categoryId === category.categoryId ? 'true' : 'false');
       holdForWork(batch);
-      if (category.categoryId === 'local-text-check' && run.localCheck?.strengths?.length) {
-        heading.append(el('span', 'field-note', run.localCheck.strengths.map(row => row.label + ' ' + row.count + ' 条').join(' · ')));
+      if (category.categoryId === 'local-text-check' && (run.localCheck?.listedStrengths ?? run.localCheck?.strengths)?.length) {
+        heading.append(el('span', 'field-note', (run.localCheck!.listedStrengths ?? run.localCheck!.strengths)!.map(row => row.label + ' ' + row.count + ' 条').join(' · ')));
       }
       heading.append(batch);
     }
@@ -2190,7 +2213,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const stateLine = hasVerification && finding.stateLine === '未外部复核' ? null : finding.stateLine;
     const lines = [stateLine, finding.anchorState === 'anchor-changed' ? REVIEW_ANCHOR_CHANGED : null]
       .filter((line, index, all): line is string => line !== null && all.indexOf(line) === index);
-    for (const line of lines) main.append(el('p', 'review-finding-state', line));
+    for (const line of lines) main.append(el('p', 'review-finding-state', houseAnnotationWords(line)));
     const retained = research.get(finding.findingId);
     const attached = category.categoryId === 'factual-review' ? evidence.get(finding.findingId) ?? [] : [];
     const sources = attached.length > 0 || category.categoryId !== 'factual-review' || retained === undefined ? null : findingResearchLines(retained, finding, localInstantLabel);
@@ -2604,7 +2627,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       const block = el('div', 'review-report-summary');
       block.dataset['reviewCategory'] = entry.categoryId;
       block.append(
-        el('p', 'review-report-summary-title', `${entry.label} · ${entry.stateLine}`),
+        el('p', 'review-report-summary-title', `${entry.label} · ${reviewReportStateWords(entry.stateLine)}`),
         el('p', undefined, `${reviewCountsLine(entry.counts)} · ${recordedReviewBasisWords(entry, categories)} · ${reviewReportExcludedLine(entry.excludedCount)}`),
       );
       summaries.append(block);
@@ -3257,7 +3280,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       categories: new Set(prefill?.categories ?? defaults.reviewCategories.filter((id) => projection!.categories.some((entry) => entry.categoryId === id && entry.available))),
       materialIds: new Set(),
       selection: prefill?.selection ?? null,
-      scope: prefill?.scope ?? (projection.scopeOptions[defaults.reviewScope].available && defaults.reviewScope !== 'selection' ? defaults.reviewScope : 'whole'),
+      scope: prefill?.scope ?? openingScope(defaults.reviewScope, projection.scopeOptions),
       from: prefill?.from ?? defaults.reviewFrom ?? projection.scopeOptions.chapters.chapters[0]?.blockId ?? null,
       to: prefill?.to ?? defaults.reviewTo ?? projection.scopeOptions.chapters.chapters.at(-1)?.blockId ?? null,
       problem: null,

@@ -239,7 +239,7 @@ describe('one finding, one sample', () => {
     expect(standing([refOf(cardOf(reasoned)), refOf(cardOf(explained))])).toMatchObject({ basis: { independentEvents: 2 } });
     const memory = rule([refOf(cardOf(silent))], { state: 'held' });
     host().transaction(host().authority, () => recordBackgroundMemoryVersion(host().authority, { ...memory, origin: 'editor', basis: { kind: 'editor-action', actionId: randomUUID() } }));
-    expect(inspectMemory(host(), { bookId: null }).provenance[0]!.sources).toEqual([expect.objectContaining({ standing: 'unavailable', reason: 'no-reason' })]);
+    expect(inspectMemory(host(), { bookId: null }).provenance[0]!.sources).toEqual([expect.objectContaining({ standing: 'unavailable', reason: 'no-reason', recordedAt: expect.any(String), book: { bookId: book.bookId, title: expect.any(String) } })]);
   });
 
   it('stops a Book rule when one of its three samples is undone and keeps its history', async () => {

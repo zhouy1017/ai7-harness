@@ -47,6 +47,8 @@ it('says a recommendation in a new review of a library that already holds the ta
   const after = await review(), now = found(after, '案语');
   expect(now).toMatchObject({ replacement: '按语', markId: old.markId, note: old.note.replace(REQUIRED, RECOMMENDED) });
   expect(read(after).localCheck!.strengths).toContainEqual({ label: RECOMMENDED, count: 2 });
+  // The heading counts what is listed under it, the annotations no batch takes included.
+  expect(read(after).localCheck!.listedStrengths!.find((row) => row.label === RECOMMENDED)!.count).toBe(read(after).findings.filter((finding) => finding.note.includes(RECOMMENDED)).length);
   // The mark is the one the first review made, and reads as the review that named it last says.
   const card = session.store.getEditorialMarkCard(book.manuscriptId, book.branchId, now.markId!);
   expect([card.suggestion!.rationale, card.basis[0]!.label]).toEqual([now.note, now.note]);
