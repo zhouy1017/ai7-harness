@@ -88,7 +88,7 @@ The event records the editorial dimension, the anchor in the original words and 
 - repeated clicks, the same point in other words and 收起同因 add nothing;
 - adopting a suggestion that an existing memory prompted never strengthens that memory.
 
-**What stays out.** These never enter collection, tidying or synthesis: ordinary chat, internal notes, an author's reply or objection, agreement records, `internalAnalysis`, hand edits in a delivery draft and model comparison results. 本处保留 and the other decisions on an 编辑判断 take effect at their place and remain local records. Another source needs its own closed contract, disclosure and learning authorization first.
+**What stays out.** These never enter collection, tidying or synthesis: ordinary chat, internal notes, an author's reply or objection, agreement records, `internalAnalysis`, hand edits in a delivery draft and model comparison results. Revisions and comments in a Word file count as the author's while the editor's confirmation that the import is the author's return stands. 本处保留 and the other decisions on an 编辑判断 take effect at their place and remain local records. Another source needs its own closed contract, disclosure and learning authorization first.
 
 **Scope.** Rework supports Book and House rules only. Automatic learning creates no author, editor or Series rule.
 
@@ -101,7 +101,7 @@ The event records the editorial dimension, the anchor in the original words and 
 | Owner | Affected sentences |
 | --- | --- |
 | [ADR 0109 §3](0109-learn-editorial-memory-in-the-background.md#3-use-and-authority) | The first two sentences, beginning “Precedence is mandatory rules” and “Automatic memory cannot override”, are replaced by §§1–3. The rest of §3 stands. |
-| [ADR 0109 §1](0109-learn-editorial-memory-in-the-background.md#1-editorial-work-and-learning) | “A card's turns and versions form one event” and the two sentences after it include the completed rework event. “Ordinary chat, Editor Notes, internal notes…” gains the exclusions of §5. |
+| [ADR 0109 §1](0109-learn-editorial-memory-in-the-background.md#1-editorial-work-and-learning) | “A card's turns and versions form one event” and the two sentences after it include the completed rework event. “Ordinary chat, Editor Notes, internal notes…” gains the exclusions of §5, and “admitted Word revision imports” leaves out a confirmed author's return. |
 | [ADR 0109 §2](0109-learn-editorial-memory-in-the-background.md#2-synthesis-and-activation) | “Every turn and revision of one finding together counts once” includes the hand edit and the adopted version. The thresholds are unchanged. |
 | [ADR 0109 §4](0109-learn-editorial-memory-in-the-background.md#4-closed-review-finding-dialogue-source) | The lists beginning “Its exact original text fields” and “Its typed structural fields”, and “the quoted anchor and versions' text are the only admitted finding or manuscript wording”, gain the two additions of §5. |
 | [ADR 0113](0113-review-before-delivery.md#clauses-amended) | The paragraph that kept the precedence of ADR 0109 §3 in force until Wave C now names this record. |
