@@ -70,6 +70,7 @@ Upgrade, backup, restore and whole-library replacement carry all three records. 
 | Owner | Change |
 | --- | --- |
 | [ADR 0077 §3](0077-adopt-the-editor-facing-surface-specification-as-the-execution-standard.md#3--navigation-knowledge-base-and-settings) and [V2-UX-FDBK-013](../ui-ux-v2/requirements.md) | Author and editor stay attribution and filter dimensions by signature inside a Book. Citing the same author's or editor's earlier decisions from another Book needs a confirmed identity on both sides. |
+| [Editorial context](../domain/editorial/CONTEXT.md) | Adds **Author Identity**, **Editor Profile** and **Book Person Link**. **Book People** stays the list of names as signed. |
 | [ADR 0002](0002-book-series-cross-project-and-house-learning-scopes.md) | Unchanged. Identity adds no fifth scope: it is a condition inside the existing ones. |
 
 This record grants no manuscript access, learning source, recipient, provider call, release or `main` authority.

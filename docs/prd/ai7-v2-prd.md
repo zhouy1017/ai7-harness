@@ -182,6 +182,11 @@ Stories 149–158 come from ADR 0113 and the [BC design index](bc-redesign.md). 
 156. As a responsible editor, I want every passage shown as 原文 fetched from the stated manuscript version, so that an unverified quotation never reaches a report or an author.
 157. As a responsible editor, I want author-facing wording stored and exported separately from internal analysis, so that private risks and unselected opinions cannot leave with a file.
 158. As a responsible editor, I want a returned manuscript compared with earlier decisions and the passages they relied on, so that only affected items come back and agreements with the author stay protected.
+159. As a responsible editor, I want to confirm that a signature in two Books is the same person, or that it is not, so that nothing follows an author or editor across Books by name alone and a withdrawn confirmation stops at once.
+160. As a responsible editor, I want conflicting rules settled in one fixed order with the reason shown, so that a Book's exception is never displaced by a House habit and an open conflict waits for me.
+161. As a responsible editor, I want my corrections to teach AI7 in the background without extra questions, so that a repeated preference is kept, a single exception stays local and an undo is counted again.
+162. As a responsible editor, I want to read a disputed passage again with another model under the same conditions, so that I can compare both results without changing the first one, the manuscript or my defaults.
+163. As a responsible editor, I want confirming that two records are one person to leave every Book's permissions as they are, so that a merge never widens what AI7 may read, send or learn.
 
 ## Implementation Decisions
 

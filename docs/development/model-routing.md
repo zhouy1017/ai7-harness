@@ -57,6 +57,19 @@ The service resolves each actual member, task kind and reading window. Preview a
 
 Resolve dialogue per turn and selected material. A Book title gives global chat no Book access. An original finding follow-up uses one explicit request on the frozen model, connection and effort, without tools, injected preferences or automatic retry. Pin Skill versions and reject whole manuscripts supplied to a narrow converter. A local tool's returned passages count toward the outbound payload when carried to a model. Background work needs its own authority. The composite procedure orders and aggregates members without a separate charge.
 
+## Compare another model on the same passages
+
+An editor who doubts a result may read the same passages again with another model and see both results side by side (换模型试读). This is accepted design for [#1937](https://github.com/zhouy1017/ai7-harness/issues/1937). It is a deliberate advanced action, never a suggestion to spend more.
+
+- **A small sample.** Take the disputed passages and only the evidence they cannot do without. For a question about the whole book take a set of places that answer each other. Say that the sample does not stand for the whole book. Keep the first result as it is and do not run it again.
+- **One change.** Only the model differs. The frozen record names the manuscript version, range, original request, evidence versions, reference rules, Skills, tools and budget of both readings. List every further difference, such as another tool, reasoning effort, rule version or web result, and then say 「不可直接比较」.
+- **Unsupported is said first.** A missing tool, too small a window or an unavailable output form is stated before the start. A disputed or missing capability record shows 待核对, never as supported.
+- **Its own consent.** Show the new recipient and the expected usage, or 未知, before the start. The comparison is a new linked attempt with its own launch snapshot, reservation and receipt. The original finding follow-up keeps its frozen model. Without authority nothing is sent, and an unknown outcome is never resent automatically.
+- **Nothing is overwritten.** The result stays apart from findings, marks, the review ledger and coverage. It changes no manuscript text, decision, role default or remembered model choice, and it is no learning source. A result for an older manuscript version stays readable and cannot be applied to new text.
+- **The editor concludes.** Show differences in wording, conclusion and evidence, what was missed, whether protected places were kept and what is left to do by hand. The model names may be hidden first. The wording speaks of this one time and never of a better model. The editor uses one item, repeats selected chapters under a new estimate, or stops.
+
+The [policy index](../policies/README.md#rework-learning-and-model-comparison) records why the existing review kinds already admit this use.
+
 ## Sending, accounting and recovery
 
 M02 returns the decision. M03 owns the outcome through the existing Run. Link work, Run, stage, unit, attempt and physical request IDs. Deduplicate by source revision, procedure version, unit, input version and action generation. Repeating an identical command returns its handle. Reusing the command ID with changed inputs fails. Allocate member budgets inside the common ceiling. Atomically reserve before each send so settled usage, open reservations and the new upper bound fit every applicable limit on money, tokens, requests, concurrency, time and tool calls.

@@ -6,7 +6,7 @@ The Owner approved K01–K05 as the first groups to assess individually ([#1871]
 
 Preserve the five members of [全文审校 v1](../../src/service/procedures/preinstalled.ts) under one budget with their applicability and exemptions. They are `local-text-check`, `typos-and-usage`, `style-and-format`, `plot-consistency` and `factual-review`. Keep older tasks readable against their own versions. Add new reading stages under a new version. An unavailable required check remains a coverage gap, including when web access is denied.
 
-Standards identify the basis. Rules define conditions and exceptions. Skills describe how to investigate. Procedures order the work and define completion. [Rule precedence](../policies/learning-eligibility-policy.md#rule-precedence) resolves conflicts. No method grants a tool, a new recipient, learning, network access or permission to edit. User-installed Skills retain their own provenance. Free-text exemptions alone cannot satisfy a program check.
+Standards identify the basis. Rules define conditions and exceptions. Skills describe how to investigate. Procedures order the work and define completion. [ADR 0115](../adr/0115-arbitrate-rules-in-six-layers-and-learn-from-rework.md) resolves conflicts. No method grants a tool, a new recipient, learning, network access or permission to edit. User-installed Skills retain their own provenance. Free-text exemptions alone cannot satisfy a program check.
 
 ## First groups and acceptance criteria
 

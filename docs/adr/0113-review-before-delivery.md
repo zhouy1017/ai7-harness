@@ -107,6 +107,6 @@ Only these clauses change. Other obligations stand.
 | [ADR 0066](0066-add-model-driven-cross-unit-reduction-and-assurance-sampling.md) | Bounded reduction and synthesis keep their inputs. They can propose a judgement candidate and cannot prove a read-through (§2). |
 | [ADR 0104](0104-launch-tasks-with-an-immutable-execution-snapshot.md) | The snapshot gains the pins in §3. One-step start and replay rules stand. |
 
-[ADR 0109 §3](0109-learn-editorial-memory-in-the-background.md#3-use-and-authority)'s precedence stays in force. Book exceptions and decisions on one passage are protected within it ([#1863](https://github.com/zhouy1017/ai7-harness/issues/1863)). The six-layer arbitration planned for Wave C needs a named amendment of that clause first.
+The order between rules, with the protection of Book exceptions and of decisions on one passage, is owned by [ADR 0115](0115-arbitrate-rules-in-six-layers-and-learn-from-rework.md) since 2026-12-17. [ADR 0116](0116-confirm-author-and-editor-identity-across-books.md) owns the identity of authors and editors across Books.
 
 This record grants no new material, recipient, credential, provider call, recording, export, release or `main` authority.

@@ -105,5 +105,6 @@ The event records the editorial dimension, the anchor in the original words and 
 | [ADR 0109 §2](0109-learn-editorial-memory-in-the-background.md#2-synthesis-and-activation) | “Every turn and revision of one finding together counts once” includes the hand edit and the adopted version. The thresholds are unchanged. |
 | [ADR 0109 §4](0109-learn-editorial-memory-in-the-background.md#4-closed-review-finding-dialogue-source) | The lists beginning “Its exact original text fields” and “Its typed structural fields”, and “the quoted anchor and versions' text are the only admitted finding or manuscript wording”, gain the two additions of §5. |
 | [ADR 0113](0113-review-before-delivery.md#clauses-amended) | The paragraph that kept the precedence of ADR 0109 §3 in force until Wave C now names this record. |
+| [Editorial context](../domain/editorial/CONTEXT.md) | Adds **Rework Event** and **Rule Arbitration**. |
 
 This record grants no new recipient, credential, provider call, manuscript change, export, release or `main` authority.

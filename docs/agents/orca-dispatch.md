@@ -77,7 +77,7 @@ Each step has its own condition. Passing one does not grant the next:
 | PR Ready | Checks selected before hosted verification completed at the committed head, with the closure filled in | The writer's local runs; guest runs through the host runner | Assigned writer, unless the dispatch reserves it; governance and tool slices under #1831 stay Draft until the Commander accepts them |
 | Merge | Required hosted results for the current head/base and, where the table asks for it, the actual merged tree | Trusted hosted control, never a candidate's own claim | Session merge owner, serially |
 | Nightly package | The final `dev` tip passed the Full Gate; the packages are built from that same source in the same run ([ADR 0093](../adr/0093-automate-nightly-packages-and-windows-version-tag-releases.md)) | Trusted nightly workflow | Automatic under ADR 0093's standing scope; no request per night, and no authority to tag, release or promote |
-| Protection change, two-parent `dev`/`main` convergence, tag, release, `main` promotion | [Releasing](../development/releasing.md) and [development lines](development-lines.md) conditions for that action | The verification those owners name | A separate exact Owner authorization for each action; one never covers another |
+| Protection change, tag, release, `main` promotion | [Releasing](../development/releasing.md) and [development lines](development-lines.md) conditions for that action | The verification those owners name | A separate exact Owner authorization for each action; one never covers another |
 
 Ready lets the nightly queue test and merge a PR, so mark it only when that is intended. A check that never started, was cancelled, failed to start or ran on an older head/base has no result and is not a pass.
 

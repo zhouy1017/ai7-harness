@@ -20,7 +20,7 @@ Version 1 excludes fenced code opened at paragraph start by three or more matchi
 
 These IDs describe the implemented checker. [K01–K05](builtin-content.md) define separate content versions. In particular, K02's PUNC-01, SPACE-01, FORM-01 and NUM-01 do not change a saved local plan or extend its batch permissions. A table hit, free-text exemption or model suggestion cannot establish that a K02 predicate ran.
 
-New content must pin the applicable [rules and exceptions](../policies/learning-eligibility-policy.md#rule-precedence) with the source, procedure and table versions. Check the complete set locally before proposing and again before Apply. Keep 本处决定 and explicit 本书例外 effective independently of learning and retrieval capacity. Report missing dependencies as unchecked and leave disputed changes for the editor.
+New content must pin the applicable [rules and exceptions](../adr/0115-arbitrate-rules-in-six-layers-and-learn-from-rework.md) with the source, procedure and table versions. Check the complete set locally before proposing and again before Apply. Keep 本处决定 and explicit 本书例外 effective independently of learning and retrieval capacity. Report missing dependencies as unchecked and leave disputed changes for the editor.
 
 Each row has immutable rule version 1. The historical local@1 result contains only possible-issue annotations. Local@3 reuses these predicates and offers the bounded mechanical replacements listed below, while uncertain findings remain annotations.
 

@@ -1,6 +1,6 @@
 # BC redesign: start here
 
-Status: **approved design, 2026-12-14; governance in progress, 2026-12-15.** This page gives the approved decisions and points to the owner of each subject. It carries no second copy of their rules. Tracker: [#1767](https://github.com/zhouy1017/ai7-harness/issues/1767).
+Status: **approved design, 2026-12-14.** This page gives the approved decisions and points to the owner of each subject. It carries no second copy of their rules. Tracker: [#1767](https://github.com/zhouy1017/ai7-harness/issues/1767).
 
 ## What changes for the editor
 
@@ -15,7 +15,7 @@ A new manuscript is reviewed in full once. Every check, finding, judgement and d
 
 ## Where things stand
 
-| Fact | State on 2026-12-15 |
+| Fact | Starting state on 2026-12-15 |
 | --- | --- |
 | Design | All ten decisions approved by the Owner on 2026-12-14 |
 | Order | Corrected by the Owner on 2026-12-15 (below) |
@@ -32,7 +32,7 @@ On 2026-12-15 (12:50 and 12:51 UTC) the Owner closed the first part of Gate 0 as
 1. **Governance first.** These documents, the ADRs and the plan merge into `dev`. Minimal document checks are enough for them.
 2. **Wave 1 (Wave A) starts at once.** It absorbs the former second part of Gate 0: quotation truth, Book exceptions and the five-field brief. Full review, the ledger, the three delivery views, light correction and the first built-in content follow. The four verification layers are rewritten in parallel and judge the new work.
 3. **Wave B.** A returned manuscript meets earlier decisions, author replies and changed premises.
-4. **Wave C.** Stable author and editor identity, rule arbitration across books, same-condition model comparison and very long manuscripts.
+4. **Wave C.** Stable author and editor identity, rule arbitration across books, learning from rework, same-condition model comparison and very long manuscripts. The Owner started it on 2026-12-17 ([#1932](https://github.com/zhouy1017/ai7-harness/issues/1932)).
 
 Full automation of the installed packages waits for a real release. Every authorization and acceptance still applies. The [development plan](../development/development-plan.md) owns the detailed order, [Orca dispatch](../agents/orca-dispatch.md) owns dispatch and [CI and test boundaries](../agents/ci-test-boundaries.md) owns verification.
 
@@ -47,13 +47,13 @@ Full automation of the installed packages waits for a real release. Every author
 | 5 | 0.7.9 was merged unchanged. Its quotation and preference defects are repaired first. | #1862, #1863 |
 | 6 | Full review and one ledger come before any choice of delivery purpose | [ADR 0113](../adr/0113-review-before-delivery.md) |
 | 7 | Four verification layers. The Gate 0 order in this decision was corrected on 2026-12-15. | [CI and test boundaries](../agents/ci-test-boundaries.md) |
-| 8 | Join `dev` and `main` once, then fast-forward `main` only to a published stable release. Both Windows packages are accepted before tagging. Each action needs its own authorization. | [ADR 0112](../adr/0112-verify-both-windows-packages-before-tagging-and-promote-the-published-commit.md) |
+| 8 | Join `dev` and `main` once ([completed on 2026-12-17](../agents/development-lines.md#one-time-history-join)), then fast-forward `main` only to a published stable release. Both Windows packages are accepted before tagging. Each action needs its own authorization. | [ADR 0112](../adr/0112-verify-both-windows-packages-before-tagging-and-promote-the-published-commit.md) |
 | 9 | Accept the first built-in content group by group, K01–K05, with source rights checked. Protection is on, style only suggests, and text changes need confirmation. | `docs/development/builtin-content.md` |
 | 10 | Prove that release evidence cannot be added afterwards before fixing its tool. Set package retention from the trial period. | [Releasing](../development/releasing.md) |
 
 ## Product rules worth knowing first
 
-**Book brief (本书编辑简报).** Five optional fields: 作品体裁, 年代与语体尺度, 作者风格禁区, 当前阶段, and 关联作者／责编档案. An empty field means 未定 and never triggers modernization. The stage is background and removes no check. People refer only to records confirmed for this Book; equal names prove nothing. Each launch keeps the brief revision it used.
+**Book brief (本书编辑简报).** Five optional fields: 作品体裁, 年代与语体尺度, 作者风格禁区, 当前阶段, and 关联作者／责编档案. An empty field means 未定 and never triggers modernization. The stage is background and removes no check. People refer to this Book's own records, and to a person in other Books only after an editor confirmed the identity; equal names prove nothing. Each launch keeps the brief revision it used.
 
 **Three delivery views.** All three read the same ledger and may overlap, so their counts are never added together.
 
@@ -84,12 +84,14 @@ Switching views, merging and undoing a merge send no model request. Hand edits b
 | Subject | Owner |
 | --- | --- |
 | Review order, tracks, ledgers, staleness | [ADR 0113](../adr/0113-review-before-delivery.md) |
-| Requirements and user stories 149–158 | [PRD](ai7-v2-prd.md) |
+| Requirements and user stories 149–163 | [PRD](ai7-v2-prd.md) |
 | Runtime seams, recovery, migration | [Architecture](../architecture-v2/README.md) |
 | Terms | [Context map](../../CONTEXT-MAP.md) |
 | Screens, navigation, focus | [UI/UX V2](../ui-ux-v2/README.md) |
 | Model roles and routing | [ADR 0107](../adr/0107-rename-fast-interaction-to-underlying-flash-role-and-unify-low-level-model-services.md), `docs/development/model-routing.md` |
-| Learning and rule precedence | [ADR 0109](../adr/0109-learn-editorial-memory-in-the-background.md), [policy index](../policies/README.md) |
+| Rule order and learning from rework | [ADR 0115](../adr/0115-arbitrate-rules-in-six-layers-and-learn-from-rework.md), [ADR 0109](../adr/0109-learn-editorial-memory-in-the-background.md), [policy index](../policies/README.md) |
+| Author and editor identity across Books | [ADR 0116](../adr/0116-confirm-author-and-editor-identity-across-books.md) |
+| Reading the same passages with another model | [Model routing](../development/model-routing.md#compare-another-model-on-the-same-passages) |
 
 Paths shown as code are written by parallel governance slices and may not be present yet.
 
@@ -102,4 +104,4 @@ These need no Owner decision before work starts. Settle each in its implementati
 - The comparison set and measures for the read-through against direct long-context reading, recorded before results are seen.
 - Rights for each built-in content item, checked before distribution.
 
-The six-layer rule arbitration of Wave C first needs an amendment of ADR 0109 §3. Trying a cheaper reading, narrowing a Wave or dropping an item that gives no gain follows the approved conditions. Removing full review, the single ledger or an approved editor outcome returns to the Owner.
+Trying a cheaper reading, narrowing a Wave or dropping an item that gives no gain follows the approved conditions. Removing full review, the single ledger or an approved editor outcome returns to the Owner.
