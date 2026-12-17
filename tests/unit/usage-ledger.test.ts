@@ -20,7 +20,9 @@ beforeEach(() => {
     CREATE TABLE analysis_task_outcomes (outcome_id TEXT PRIMARY KEY, task_intent_id TEXT NOT NULL, run_record_id TEXT NOT NULL, recorded_at TEXT NOT NULL, canonical_json TEXT NOT NULL);
     CREATE TABLE analysis_execution_attempts (attempt_id TEXT PRIMARY KEY, run_record_id TEXT NOT NULL);
     CREATE TABLE analysis_execution_bindings (attempt_id TEXT PRIMARY KEY, canonical_json TEXT NOT NULL);
-    CREATE TABLE review_runs (review_run_id TEXT PRIMARY KEY, canonical_json TEXT NOT NULL);
+    CREATE TABLE review_runs (review_run_id TEXT PRIMARY KEY, book_id TEXT, canonical_json TEXT NOT NULL);
+    CREATE TABLE review_model_comparisons (comparison_id TEXT PRIMARY KEY, review_run_id TEXT NOT NULL, started_at TEXT NOT NULL, canonical_json TEXT NOT NULL);
+    CREATE TABLE review_model_comparison_results (comparison_id TEXT PRIMARY KEY, outcome TEXT NOT NULL, recorded_at TEXT NOT NULL, canonical_json TEXT NOT NULL);
   `);
   ledger = new UsageLedger(db);
 });

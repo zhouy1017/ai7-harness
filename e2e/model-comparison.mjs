@@ -58,6 +58,9 @@ export function modelComparisonJourney(io, context) {
       const shown = await placed();
       for (const words of ['第一次 · 合成模型甲', '这次 · 合成模型乙', '不可直接比较', '思考强度', '待核对', TRIAL, NOTE, '两次改法不同的有 1 处']) requireJourney(shown.text.includes(words), 'comparison-result-says', { word: words.length });
       requireJourney(!shown.technical, 'comparison-result-no-internal-words');
+      // 用量 keeps the trial as its own sent entry; this record reports no figures, so it is said to be unconfirmed and adds no tokens.
+      const usage = await page().evaluate(`window.ai7.inspectUsage({range:'all',groupBy:'taskKind'})`), trial = usage.rows.find((row) => row.key === 'model-comparison');
+      requireJourney(usage.unconfirmedTrials === 1 && trial?.runCount === 1 && trial.inputTokens === 0 && trial.runs[0]?.usageUnconfirmed === true, 'comparison-result-in-usage');
       requireJourney(shown.inside && !shown.modal && shown.pageFits, 'comparison-result-inside-window', { width: shown.width, height: shown.height });
       requireJourney(shown.right >= 0 && shown.right <= 24, 'comparison-result-on-the-right', { right: shown.right });
       requireJourney(shown.wraps && shown.columns === (shown.width > 720 ? 2 : 1), 'comparison-result-beside-each-other', { columns: shown.columns });

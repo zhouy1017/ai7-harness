@@ -184,6 +184,44 @@ it('never sends an unconfirmed reading again, on its own, on a repeated command 
   try { expect([reopened.modelComparison.inspect(session.card).comparison!.outcome, trials(), session.sent.length]).toEqual(['outcome-unknown', 2, 1]); } finally { reopened.close(); }
 });
 
+const usageOf = (session: Session) => session.store.inspectUsage({ range: 'all', groupBy: 'taskKind' });
+
+it('counts what a trial spent as its own use, apart from the review it reads beside and from learning', async () => {
+  const session = await open();
+  try {
+    const reviewed = usageOf(session), before = everythingElse();
+    session.answers(() => reading());
+    const { comparisonId } = await session.start(RECORDED);
+    const after = usageOf(session);
+    expect([after.totals.runCount - reviewed.totals.runCount, after.totals.inputTokens - reviewed.totals.inputTokens, after.totals.outputTokens - reviewed.totals.outputTokens]).toEqual([1, 20, 7]);
+    // The review's own rows read exactly as before.
+    expect(after.rows.filter((row) => row.key !== 'model-comparison')).toEqual(reviewed.rows);
+    expect(after.rows.find((row) => row.key === 'model-comparison')).toMatchObject({ runCount: 1, byRoute: [{ route: FIRST.route, runCount: 1, inputTokens: 20, outputTokens: 7 }],
+      runs: [{ runRecordId: comparisonId, taskIntentId: null, bookId: session.bookId, reviewRunId: session.card.reviewRunId, usageUnconfirmed: false, report: null }] });
+    // 学习用量 is read from the learning relations, and no byte of them or of the review's has moved.
+    expect([after.unconfirmedTrials, everythingElse()]).toEqual([0, before]);
+    expect(session.store.inspectUsage({ range: 'all', groupBy: 'book', runRecordId: comparisonId }).detail).toMatchObject({ runRecordId: comparisonId, inputTokens: 20, outputTokens: 7 });
+  } finally { session.close(); }
+});
+
+it('counts a trial whose outcome is unknown as sent, and says its use was not confirmed', async () => {
+  const session = await open();
+  try {
+    const before = usageOf(session).totals.runCount, stop = new AbortController();
+    session.answers(() => ({ cut: true }));
+    await session.start(RECORDED);
+    // Stopped once the request is out: the attempt stays what it is and nothing is asked again.
+    session.before.hook = () => stop.abort();
+    const { receipt } = session.preview(RECORDED);
+    await expect(session.store.modelComparison.start({ ...session.card, executionConfig: session.choose(RECORDED), clientCommandId: randomUUID(), receipt: receipt! }, session.send,
+      { signal: stop.signal, beforeSend: () => stop.signal.throwIfAborted(), settle: async (operation) => { stop.signal.throwIfAborted(); return operation(); } })).rejects.toBeDefined();
+    expect(session.store.modelComparison.inspect(session.card).comparison).toMatchObject({ outcome: 'outcome-unknown', usage: null });
+    const after = usageOf(session);
+    expect([session.sent.length, trials(), after.totals.runCount - before, after.unconfirmedTrials]).toEqual([2, 2, 2, 2]);
+    expect(after.rows.find((row) => row.key === 'model-comparison')!.runs.map((entry) => entry.usageUnconfirmed)).toEqual([true, true]);
+  } finally { session.close(); }
+});
+
 it('lists every further difference and calls the two readings 不可直接比较', async () => {
   const session = await open();
   try {

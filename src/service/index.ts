@@ -227,6 +227,8 @@ async function dispatch(
       return { id: request.id, ok: true, op: request.op, result: store.modelComparison.preview(request.input) };
     case 'startModelComparison':
       return { id: request.id, ok: true, op: request.op, result: await store.modelComparison.start(request.input, fastRole.sendComparison, findingExecution) };
+    // The request loop has ended the wait by now; what is left to say is what the record holds.
+    case 'stopModelComparison':
     case 'inspectModelComparison':
       return { id: request.id, ok: true, op: request.op, result: store.modelComparison.inspect(request.input) };
     case 'rememberReviewFindingFeedback':

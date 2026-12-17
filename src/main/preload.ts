@@ -546,6 +546,8 @@ const api: RendererApi & PreferencesRendererApi & AppearanceRendererApi & Notifi
     invoke<ServiceOperationMap['previewModelComparison']['output']>(MODEL_COMPARISON_CHANNELS.previewModelComparison, input),
   startModelComparison: (input: ServiceOperationMap['startModelComparison']['input']) =>
     invoke<ServiceOperationMap['startModelComparison']['output']>(MODEL_COMPARISON_CHANNELS.startModelComparison, input),
+  stopModelComparison: (input: ServiceOperationMap['stopModelComparison']['input']) =>
+    invoke<ServiceOperationMap['stopModelComparison']['output']>(MODEL_COMPARISON_CHANNELS.stopModelComparison, input),
   inspectModelComparison: (input: ServiceOperationMap['inspectModelComparison']['input']) =>
     invoke<ServiceOperationMap['inspectModelComparison']['output']>(MODEL_COMPARISON_CHANNELS.inspectModelComparison, input),
   listBooks: (input: ServiceOperationMap['listBooks']['input']) =>

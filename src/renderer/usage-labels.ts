@@ -28,6 +28,8 @@ export const USAGE_PRICES_HEADING = '单价';
 export const USAGE_PRICES_LEDE = '单价由你录入，AI7 不查询服务商；费用按用量与单价估算，并非账单。';
 export const USAGE_UNPRICED = '未填写单价，无法估算';
 export const USAGE_UNRECORDED_NOTE = (count: number): string => `另有 ${count.toLocaleString('zh-CN')} 次运行在运行报告出现之前结束，没有用量记录，未计入。`;
+export const USAGE_UNCONFIRMED_NOTE = (count: number): string => `其中 ${count.toLocaleString('zh-CN')} 次换模型试读已经发出，但没有收到完整的用量，实际花费可能更高。`;
+export const USAGE_TRIAL_WHERE = '这是一次换模型试读，不计入原来那次审阅。结果在那条审阅意见的「⋯」里查看。';
 export const USAGE_MORE_RUNS = '显示更多运行';
 export const USAGE_RUNS_SHOWN = (shown: number, total: number): string => `已列出 ${shown.toLocaleString('zh-CN')} 次运行，共 ${total.toLocaleString('zh-CN')} 次。`;
 export const USAGE_COLUMNS = ['运行次数', '输入用量', '输出用量', '估算费用'] as const;
@@ -66,6 +68,7 @@ const KIND_LABELS: Readonly<Record<string, string>> = {
   'readers-report': '审稿意见',
   'evaluation-rewrite': '按我的修改重新生成',
   writing: '写作任务',
+  'model-comparison': '换模型试读',
 };
 
 /** A ledger Task kind in the editor's words; a review category reads as 审阅, and an unknown kind as its own identity. */
@@ -118,7 +121,9 @@ export function usageCostLine(estimate: UsageCostEstimate): string {
 }
 
 export function usageRunLinkLabel(run: UsageRunLinkProjection, instant: (iso: string) => string): string {
-  return `${usageTaskKindLabel(run.taskKind)} · ${instant(run.recordedAt)} · 输入 ${tokenText(run.inputTokens)} · 输出 ${tokenText(run.outputTokens)}`;
+  const said = `${usageTaskKindLabel(run.taskKind)} · ${instant(run.recordedAt)}`, used = `输入 ${tokenText(run.inputTokens)} · 输出 ${tokenText(run.outputTokens)}`;
+  if (!run.usageUnconfirmed) return `${said} · ${used}`;
+  return run.inputTokens + run.outputTokens === 0 ? `${said} · 已发送，用量不明` : `${said} · 已发送，用量不全：${used}`;
 }
 
 export function usageRunsSummary(count: number): string {

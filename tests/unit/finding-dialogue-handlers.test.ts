@@ -86,6 +86,19 @@ describe('the review card feedback bridge', () => {
     await expect(reply).resolves.toMatchObject(refusal(change === 'authority' ? 'SERVICE_INTERRUPTED' : change === 'other-finding' ? 'AI7_SERVICE_ROUTE_INVALID' : 'AI7_SERVICE_ROUTE_STALE'));
   });
 
+  it('passes a stop of the trial while its answer is still awaited, for the window’s own Book alone', async () => {
+    const answer = Promise.withResolvers<never>(), started = Promise.withResolvers<void>(), stopped = { finding: CARD, comparison: null };
+    const bridge = subject({ startModelComparison: () => { started.resolve(); return answer.promise; }, stopModelComparison: async () => stopped });
+    const reply = bridge.invoke('startModelComparison', FOLLOW);
+    await started.promise;
+    await expect(bridge.invoke('stopModelComparison', CARD)).resolves.toMatchObject({ ok: true, result: stopped });
+    answer.reject(new ServiceCallError('MODEL_COMPARISON_STOPPED', '试读已停止。'));
+    await expect(reply).resolves.toMatchObject(refusal('MODEL_COMPARISON_STOPPED'));
+    bridge.owned.bookId = 'book-b';
+    await expect(bridge.invoke('stopModelComparison', CARD)).resolves.toMatchObject(refusal('AI7_SERVICE_ROUTE_INVALID'));
+    expect(bridge.asked).toEqual(['startModelComparison', 'stopModelComparison']);
+  });
+
   it('reports a rejected send without resending or holding later effects', async () => {
     const answer = Promise.withResolvers<ReviewFindingDialogueProjection>();
     const started = Promise.withResolvers<void>();

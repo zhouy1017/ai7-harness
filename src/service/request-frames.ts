@@ -333,7 +333,7 @@ function validPackageDocumentChoices(value: unknown): boolean {
 function validModelComparisonInput(op: string, input: unknown): boolean {
   if (!isRecord(input) || !validUuid(input.reviewRunId) || !isBoundedString(input.findingId, 28) || !REVIEW_FINDING_ID_PATTERN.test(input.findingId)) return false;
   const config = input.executionConfig, chosen = config !== undefined && validRuntimeExecutionConfig(config);
-  if (op === 'inspectModelComparison') return hasExactKeys(input, ['reviewRunId', 'findingId']);
+  if (op === 'inspectModelComparison' || op === 'stopModelComparison') return hasExactKeys(input, ['reviewRunId', 'findingId']);
   if (op === 'previewModelComparison') return hasExactKeys(input, ['reviewRunId', 'findingId', ...('executionConfig' in input ? ['executionConfig'] : [])]) && (config === undefined || chosen);
   return hasExactKeys(input, ['reviewRunId', 'findingId', 'clientCommandId', 'executionConfig', 'receipt']) && chosen && validUuid(input.clientCommandId) &&
     typeof input.receipt === 'string' && /^[0-9a-f]{64}$/u.test(input.receipt);

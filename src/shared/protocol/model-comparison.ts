@@ -90,6 +90,9 @@ export interface ModelComparisonPair {
   readonly sameReason: boolean;
 }
 
+/** A trial's own kind in 用量 (#1937): never the review's, whose figures it leaves alone. */
+export const MODEL_COMPARISON_USAGE_KIND = 'model-comparison';
+
 export type ModelComparisonOutcome =
   | 'running'
   | 'completed'
@@ -127,6 +130,14 @@ export interface ModelComparisonOperations {
     input: ReviewFindingIdentity & { clientCommandId: string; executionConfig: RuntimeExecutionConfig; receipt: string };
     output: ModelComparisonProjection;
   };
+  /**
+   * 停止试读: ends the finding's waiting trial, if it has one, and answers as the read below does. What had already left stays a sent
+   * attempt with an unknown outcome and is never sent again; a trial stopped before its first request leaves no record.
+   */
+  stopModelComparison: {
+    input: ReviewFindingIdentity;
+    output: ModelComparisonOperations['inspectModelComparison']['output'];
+  };
   inspectModelComparison: {
     input: ReviewFindingIdentity;
     /** The finding's latest comparison, or `null` when none was made. */
@@ -134,7 +145,7 @@ export interface ModelComparisonOperations {
   };
 }
 
-export const MODEL_COMPARISON_OPERATIONS = ['previewModelComparison', 'startModelComparison', 'inspectModelComparison'] as const satisfies
+export const MODEL_COMPARISON_OPERATIONS = ['previewModelComparison', 'startModelComparison', 'stopModelComparison', 'inspectModelComparison'] as const satisfies
   readonly (keyof ModelComparisonOperations)[];
 
 export type ModelComparisonRendererApi = {
@@ -143,5 +154,6 @@ export type ModelComparisonRendererApi = {
 
 export const MODEL_COMPARISON_CHANNELS = {
   previewModelComparison: 'ai7:model-comparison:preview', startModelComparison: 'ai7:model-comparison:start',
+  stopModelComparison: 'ai7:model-comparison:stop',
   inspectModelComparison: 'ai7:model-comparison:inspect',
 } as const satisfies Record<keyof ModelComparisonOperations, string>;

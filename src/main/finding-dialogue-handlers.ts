@@ -97,9 +97,10 @@ export function registerFindingDialogueHandlers<Event, Owned extends RouteWindow
   };
   handle('followUpReviewFinding', (event, input) => waiting(event, 'followUpReviewFinding', input));
 
-  // 换模型试读 (#1937) waits as a follow-up does. Its preview and its record are reads of the window's own Book.
+  // 换模型试读 (#1937) waits as a follow-up does. Its preview and its record are reads of the window's own Book, and so is
+  // the answer to a stop, which passes the waiting trial outside the effect queue.
   handle('startModelComparison', (event, input) => waiting(event, 'startModelComparison', input));
-  const reading = async <Operation extends 'previewModelComparison' | 'inspectModelComparison'>(event: Event, operation: Operation, input: Input<Operation>): Promise<Output<Operation>> => {
+  const reading = async <Operation extends 'previewModelComparison' | 'stopModelComparison' | 'inspectModelComparison'>(event: Event, operation: Operation, input: Input<Operation>): Promise<Output<Operation>> => {
     const owned = current(event);
     const { routeGeneration, routeRequestSequence } = owned;
     await admit(owned, input);
@@ -109,6 +110,7 @@ export function registerFindingDialogueHandlers<Event, Owned extends RouteWindow
     return answer;
   };
   handle('previewModelComparison', (event, input) => reading(event, 'previewModelComparison', input));
+  handle('stopModelComparison', (event, input) => reading(event, 'stopModelComparison', input));
   handle('inspectModelComparison', (event, input) => reading(event, 'inspectModelComparison', input));
 
   handle('rememberReviewFindingFeedback', (event, input) => {

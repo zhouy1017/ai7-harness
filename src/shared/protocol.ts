@@ -408,7 +408,7 @@ export * from './protocol/scoped-edit.js';
  * Schema 116 (PR #1503's in-place 115 -> 116 migration) and Data Version 1
  * remain separate compatibility identities; closure adds no migration.
  *
- * Protocol 212 (#1937, Wave 3): 换模型试读 — previewModelComparison, startModelComparison and inspectModelComparison, as
+ * Protocol 212 (#1937, Wave 3): 换模型试读 — previewModelComparison, startModelComparison, stopModelComparison and inspectModelComparison, as
  * protocol/model-comparison.ts names them. Schema 125 adds their two relations; Data Version 2 is unchanged.
  *
  * Protocol 211 (#1934, Wave 3): the confirmed person behind a signature — inspectBookPersons, inspectPersonProfile, findPersonSignatures and
@@ -3808,19 +3808,22 @@ export interface InspectUsageInput {
 
 /** One Run of a row: the exact record the editor can open. */
 export interface UsageRunLinkProjection {
+  /** The Run Record, or the comparison of a 换模型试读, which belongs to no Run and no Task. */
   runRecordId: string;
-  taskIntentId: string;
+  taskIntentId: string | null;
   bookId: string;
   bookTitle: string;
   /** The ledger Task kind, exactly as recorded. */
   taskKind: string;
-  /** The Review Run this Run is one category of; `null` for every other kind. */
+  /** The Review Run this Run is one category of, or whose finding a trial read again; `null` for every other kind. */
   reviewRunId: string | null;
   /** The route the Run's Execution Binding names; `null` when it was never bound. */
   route: string | null;
   recordedAt: string;
   inputTokens: number;
   outputTokens: number;
+  /** A trial that was sent and whose whole use never came back: the figures are only what was confirmed. */
+  usageUnconfirmed: boolean;
   /** The persisted report for this exact Run, independent of the Book's current plan. */
   report: RunReportProjection | null;
 }
@@ -3855,6 +3858,8 @@ export interface UsageProjection {
   totals: { runCount: number; inputTokens: number; outputTokens: number; byRoute: ReadonlyArray<UsageRouteTokensProjection> };
   /** Runs in range that settled without a usage record: named, never counted as zero. */
   unrecordedRuns: number;
+  /** 换模型试读 in range that were sent without their whole use coming back (#1937): counted as sent, and named. */
+  unconfirmedTrials: number;
   /** `尚无用量` when no row exists. */
   emptyLabel: typeof USAGE_EMPTY_LABEL | null;
   /** Present only when one exact report was requested; no current-plan lookup. */

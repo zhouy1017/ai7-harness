@@ -188,6 +188,42 @@ describe('the production framed service loop', () => {
     expect(output.frames.filter(frame => frame.id === 'f')).toHaveLength(1);
   });
 
+  // 停止试读 (#1937): the press that stops one waiting trial, answered from the record once the wait is over.
+  it('stops only the trial the editor names, then answers; a follow-up on the same finding goes on', async () => {
+    const { reviewRunId, findingId } = TRIAL, stop = { reviewRunId, findingId }, answers = [deferred(), deferred()], signals: AbortSignal[] = [], waits = [deferred(), deferred()];
+    let writes = 0;
+    dispatch = async (op, finding) => {
+      if (finding === undefined || op === 'stopModelComparison') return;
+      const turn = signals.push(finding.signal) - 1;
+      finding.beforeSend();
+      waits[turn]!.resolve();
+      await answers[turn]!.promise;
+      await finding.settle(() => ++writes).catch(() => undefined);
+    };
+    start();
+    send('t', 'startModelComparison', TRIAL);
+    await waits[0]!.promise;
+    send('other', 'stopModelComparison', { ...stop, findingId: 'rvf_' + 'b'.repeat(24) });
+    expect(await output.response('other')).toMatchObject({ ok: true });
+    expect([signals[0]!.aborted, loop!.detached]).toEqual([false, true]);
+    send('stop', 'stopModelComparison', stop);
+    expect(await output.response('stop')).toMatchObject({ ok: true });
+    expect([signals[0]!.aborted, loop!.detached]).toEqual([true, false]);
+    expect(output.frames.map((frame) => frame.id)).toEqual(['other', 't', 'stop']);
+    expect(output.frames[1]).toMatchObject({ ok: false, error: { code: 'MODEL_COMPARISON_STOPPED' } });
+    // The answer that still comes is written nowhere.
+    answers[0]!.resolve();
+    send('f', 'followUpReviewFinding', { ...stop, clientCommandId: randomUUID(), question: '为什么？' });
+    await waits[1]!.promise;
+    send('again', 'stopModelComparison', stop);
+    expect(await output.response('again')).toMatchObject({ ok: true });
+    expect([signals[1]!.aborted, writes]).toEqual([false, 0]);
+    answers[1]!.resolve();
+    expect(await output.response('f')).toMatchObject({ ok: true });
+    expect(writes).toBe(1);
+    input.end(); await running;
+  });
+
   it('serves settings and cancellation while a real probe waits, then holds capacity through JSON cleanup', async () => {
     await occupy(); const queued = nextAdmission(); const body = deferred<unknown>(); const consuming = deferred();
     native = async () => { consuming.resolve(); return body.promise; };

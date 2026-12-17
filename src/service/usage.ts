@@ -1,4 +1,5 @@
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
+import { MODEL_COMPARISON_USAGE_KIND } from '../shared/protocol/model-comparison.js';
 import { DialogueLedger } from './dialogue/dialogue-ledger.js';
 import { runReportProjection, type RunReportRecord } from './analysis/run-report.js';
 import { requireStore } from './store-records.js';
@@ -20,7 +21,7 @@ type SqlRow = Record<string, SQLOutputValue>;
 /**
  * 用量 (Issue #936, plan slice 11c; V2-UX-MSET-010). A read-only sum over the Task Outcomes the ledger already holds: the Run
  * Report's `usagePerStage` (the same figures the Run Budget Ceiling is measured against), the Run's Book and Task kind, and the
- * route its Execution Binding names. It adds no relation, writes nothing and never asks a Provider — a price is the editor's own
+ * route its Execution Binding names. A 换模型试读 is no Run and keeps its own figures, so it is read from its own record (#1937). It adds no relation, writes nothing and never asks a Provider — a price is the editor's own
  * entry and is applied by the window, not here.
  */
 
@@ -142,13 +143,14 @@ export class UsageLedger {
        WHERE (?1 IS NULL OR o.recorded_at >= ?1) AND o.recorded_at <= ?2
        ORDER BY o.recorded_at DESC, o.run_record_id DESC`,
     ).all(since, now.toISOString()) as SqlRow[];
-    outcomes.push(...this.#globalDialogueOutcomes(since, now.toISOString()));
+    outcomes.push(...this.#globalDialogueOutcomes(since, now.toISOString()), ...this.#modelComparisons(since, now.toISOString()));
     outcomes.sort((left, right) => String(right.recorded_at).localeCompare(String(left.recorded_at)) || String(right.run_record_id).localeCompare(String(left.run_record_id)));
 
     const reviewRuns = this.#reviewRunsOfTasks(outcomes);
     const rows = new Map<string, Accumulator>();
     const totals = { runCount: 0, inputTokens: 0, outputTokens: 0, byRoute: new Map<string | null, { runCount: number; inputTokens: number; outputTokens: number }>() };
     let unrecordedRuns = 0;
+    let unconfirmedTrials = 0;
     let detail: UsageRunLinkProjection | null = null;
 
     for (const outcome of outcomes) {
@@ -175,21 +177,23 @@ export class UsageLedger {
       }
       // Dialogue tokens contribute to usage, but a Book-less attempt creates no AI7 Run, count or report link.
       const runCount = outcome.global_dialogue === 1 || internal ? 0 : 1;
+      const trial = outcome.model_comparison === 1, usageUnconfirmed = trial && outcome.unconfirmed === 1;
+      if (usageUnconfirmed) unconfirmedTrials += 1;
       row.runCount += runCount;
       row.inputTokens += usage.inputTokens;
       row.outputTokens += usage.outputTokens;
       accumulate(row.byRoute, route, usage.inputTokens, usage.outputTokens, runCount);
       // A Book-less turn has no Run report or Book link to manufacture.
       if (!internal && outcome.global_dialogue !== 1 && ((row.runCount > runOffset && row.runs.length < USAGE_ROW_RUN_LINKS) || outcome.run_record_id === runRecordId)) {
-        const taskIntentId = String(outcome.task_intent_id);
+        const taskIntentId = trial ? null : String(outcome.task_intent_id);
         const link: UsageRunLinkProjection = {
           runRecordId: String(outcome.run_record_id), taskIntentId, bookId, bookTitle, taskKind: kind,
-          reviewRunId: reviewRuns.get(taskIntentId) ?? null, route, recordedAt, ...usage,
+          reviewRunId: taskIntentId === null ? String(outcome.review_run_id) : reviewRuns.get(taskIntentId) ?? null, route, recordedAt, ...usage, usageUnconfirmed,
           report: null,
         };
         if (row.runCount > runOffset && row.runs.length < USAGE_ROW_RUN_LINKS) row.runs.push(link);
         if (runRecordId !== undefined && outcome.run_record_id === runRecordId) {
-          detail = { ...link, report: this.#sealedReport(runRecordId, taskIntentId) };
+          detail = { ...link, report: taskIntentId === null ? null : this.#sealedReport(runRecordId, taskIntentId) };
         }
       }
       totals.runCount += runCount;
@@ -208,7 +212,7 @@ export class UsageLedger {
     return {
       range, groupBy, asOf: now.toISOString(), since, rows: projected,
       totals: { runCount: totals.runCount, inputTokens: totals.inputTokens, outputTokens: totals.outputTokens, byRoute: routesOf(totals.byRoute) },
-      unrecordedRuns,
+      unrecordedRuns, unconfirmedTrials,
       emptyLabel: projected.length === 0 ? USAGE_EMPTY_LABEL : null,
       ...(runRecordId === undefined ? {} : { detail }),
     };
@@ -253,6 +257,24 @@ export class UsageLedger {
       }
     }
     return outcomes;
+  }
+
+  /**
+   * 换模型试读 (#1937): each was sent under its own confirmation, so each is its own entry and none of its tokens reach the review it
+   * reads beside. One with no result, an unknown outcome or no reported figures was still sent: it counts, and says so.
+   */
+  #modelComparisons(since: string | null, until: string): SqlRow[] {
+    return this.#db.prepare(
+      `SELECT 1 model_comparison, c.comparison_id run_record_id, c.comparison_id task_intent_id, COALESCE(r.recorded_at, c.started_at) recorded_at,
+         'object' report_type, json_object('trial', json_extract(r.canonical_json, '$.usage')) usage, ?3 kind, v.book_id, bk.title, c.review_run_id,
+         json_extract(c.canonical_json, '$.second.binding.route') route,
+         r.outcome IS NULL OR r.outcome = 'outcome-unknown' OR json_extract(r.canonical_json, '$.usage') IS NULL unconfirmed
+       FROM review_model_comparisons c
+       JOIN review_runs v ON v.review_run_id = c.review_run_id
+       JOIN books bk ON bk.book_id = v.book_id
+       LEFT JOIN review_model_comparison_results r ON r.comparison_id = c.comparison_id
+       WHERE (?1 IS NULL OR COALESCE(r.recorded_at, c.started_at) >= ?1) AND COALESCE(r.recorded_at, c.started_at) <= ?2`,
+    ).all(since, until, MODEL_COMPARISON_USAGE_KIND) as SqlRow[];
   }
 
   /** The Review Run each review-category Task belongs to, read only when a Task of that family is among the Runs. */

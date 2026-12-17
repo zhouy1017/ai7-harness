@@ -263,7 +263,7 @@ type ReviewApi = Partial<Pick<RendererApi, 'inspectBookSeries' | 'inspectHouseWo
   // 审阅卡片的反馈 (#1770 C2).
   'inspectReviewFindingDialogue' | 'followUpReviewFinding' | 'adoptReviewFindingRevision' | 'rememberReviewFindingFeedback' |
   // 换模型试读 (#1937).
-  'previewModelComparison' | 'startModelComparison' | 'inspectModelComparison'
+  'previewModelComparison' | 'startModelComparison' | 'stopModelComparison' | 'inspectModelComparison'
 >;
 
 export interface MountReviewWorkspaceOptions {

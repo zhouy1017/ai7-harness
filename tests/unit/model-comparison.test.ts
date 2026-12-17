@@ -58,10 +58,11 @@ describe('the side panel', () => {
   function panel(latest: ModelComparisonProjection | null = null) {
     const root = miniDocument.createElement('div') as unknown as MiniElement;
     miniDocument.body.append(root);
-    const calls: string[] = [], status: string[] = [], start = Promise.withResolvers<ModelComparisonProjection>(), record = { latest };
+    const calls: string[] = [], status: string[] = [], start = Promise.withResolvers<ModelComparisonProjection>(), record = { latest, stop: null as Error | null };
     const api: ModelComparisonRendererApi = {
       previewModelComparison: async ({ executionConfig }) => { calls.push(`preview ${executionConfig?.modelId ?? '-'}`); return executionConfig === undefined ? PREVIEW : { ...PREVIEW, blocked: null, receipt: 'r', second: { providerLabel: '合成渠道', modelLabel: '模型乙', effort: null } }; },
       startModelComparison: ({ executionConfig, receipt }) => { calls.push(`start ${executionConfig.modelId} ${receipt}`); return start.promise; },
+      stopModelComparison: async () => { calls.push('stop'); if (record.stop !== null) throw record.stop; return { finding: PREVIEW.finding, comparison: record.latest }; },
       inspectModelComparison: async () => { calls.push('inspect'); return { finding: PREVIEW.finding, comparison: record.latest }; },
     };
     const comparison = createModelComparison({ api, root: root as unknown as HTMLElement, settings: async () => SETTINGS, setStatus: Object.assign((text: string) => { status.push(text); }, { settle: () => undefined }), errorMessage: (_error, fallback) => fallback,
@@ -116,6 +117,52 @@ describe('the side panel', () => {
     expect(view.text()).toContain('结果甲');
     await view.press('show-names');
     expect(view.text()).toContain('第一次 · 模型甲');
+  });
+
+  it('stops a trial on one press and says what is true of it: unknown once sent, nothing when it never left', async () => {
+    const view = panel();
+    await view.open(); await view.choose('0'); await view.press('start');
+    expect(view.text()).toContain('停止后不会重发');
+    view.record.latest = { ...RESULT, outcome: 'outcome-unknown', startedAt: '2999-01-01T00:00:00.000Z', second: { ...RESULT.second, items: [] }, pairs: [], usable: [] } as ModelComparisonProjection;
+    const stop = view.find('stop')!;
+    stop.click(); stop.click();
+    view.start.reject(new Error('stopped'));
+    await settled();
+    expect(view.calls.slice(3)).toEqual(['start model-b r', 'stop']);
+    expect(view.text()).toContain('结果不明：内容可能已经发出');
+    expect(view.status).toEqual([]);
+
+    // An earlier trial of the finding is not what was just stopped.
+    const unsent = panel({ ...RESULT, startedAt: '2000-01-01T00:00:00.000Z' });
+    await unsent.open(); await unsent.press('again'); await unsent.choose('0'); await unsent.press('start');
+    unsent.find('stop')!.click();
+    unsent.start.reject(new Error('stopped'));
+    await settled();
+    expect(unsent.text()).toContain('已停止，没有发送任何内容。');
+  });
+
+  it.each([true, false])('does not call a trial stopped that finished just before the press was heard (its answer first: %s)', async (first) => {
+    const view = panel();
+    await view.open(); await view.choose('0'); await view.press('start');
+    view.record.latest = RESULT;
+    if (first) view.start.resolve(RESULT);
+    view.find('stop')!.click();
+    view.start.resolve(RESULT);
+    await settled();
+    expect([view.status, view.text().includes('这次 · 模型乙')]).toEqual([[], true]);
+  });
+
+  it('can stop a trial found still running on return, and says when a stop could not be asked', async () => {
+    const running = { ...RESULT, outcome: 'running' } as ModelComparisonProjection, view = panel(running);
+    await view.open();
+    view.record.stop = new Error('refused');
+    await view.press('stop');
+    expect([view.status, view.find('stop')!.disabled]).toEqual([['没能停止试读。请重新打开查看。'], false]);
+    view.record.stop = null;
+    view.record.latest = { ...running, outcome: 'outcome-unknown' };
+    await view.press('stop');
+    expect(view.text()).toContain('结果不明');
+    expect(view.find('stop')).toBeNull();
   });
 
   it('paints no late result into a closed panel, nor anything after the page is gone', async () => {

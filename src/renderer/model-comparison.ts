@@ -205,17 +205,49 @@ export function createModelComparison(options: ModelComparisonOptions): ModelCom
 
   // ---- the one request -------------------------------------------------------------------------------
 
-  async function read(reviewRunId: string, finding: ComparedFinding, executionConfig: RuntimeExecutionConfig, receipt: string): Promise<void> {
-    const ticket = ++generation, identity = { reviewRunId, findingId: finding.findingId }, startedAt = Date.now();
+  /** Findings whose trial the editor stopped: the stop's own answer says what came of it, not the refusal of the start it ended, in whichever order they arrive. */
+  const stopping = new Set<string>();
+
+  /** A trial on its way since `since`, with its one way to stop. */
+  function running(reviewRunId: string, finding: ComparedFinding, since: number, after: readonly HTMLElement[] = []): void {
     const status = note(words.COMPARISON_RUNNING, 'running');
     status.setAttribute('role', 'status');
-    paint([note(words.COMPARISON_SCOPE, 'scope'), status], [button('quiet', words.COMPARISON_CLOSE, 'close', close)]);
+    const halt = button('secondary', words.COMPARISON_STOP, 'stop', () => void stop(halt, reviewRunId, finding, since));
+    paint([note(words.COMPARISON_SCOPE, 'scope'), status, el('p', 'model-comparison-quiet', words.COMPARISON_STOP_NOTE), ...after], [halt, button('quiet', words.COMPARISON_CLOSE, 'close', close)]);
+  }
+
+  async function stop(halt: HTMLButtonElement, reviewRunId: string, finding: ComparedFinding, since: number): Promise<void> {
+    if (halt.disabled) return;
+    const ticket = generation;
+    halt.disabled = true;
+    halt.textContent = words.COMPARISON_STOPPING;
+    stopping.add(finding.findingId);
+    try {
+      const { comparison } = await api.stopModelComparison({ reviewRunId, findingId: finding.findingId });
+      if (destroyed) return;
+      // It may have finished before the press was heard: then its own answer has been shown or announced.
+      if (!here(ticket)) { if (comparison?.outcome !== 'completed') options.setStatus(words.COMPARISON_STOPPED); else if (!sheet.open) options.setStatus(words.COMPARISON_READY); }
+      else if (comparison !== null && Date.parse(comparison.startedAt) >= since) result(reviewRunId, finding, comparison);
+      else paint([note(words.COMPARISON_STOPPED_UNSENT, 'stopped')], [button('secondary', words.COMPARISON_AGAIN, 'again', () => void prepare(reviewRunId, finding)), button('quiet', words.COMPARISON_CLOSE, 'close', close)]);
+    } catch (error) {
+      stopping.delete(finding.findingId);
+      if (destroyed) return;
+      halt.disabled = false;
+      halt.textContent = words.COMPARISON_STOP;
+      options.setStatus(options.errorMessage(error, words.COMPARISON_STOP_FAILED), 'error');
+    }
+  }
+
+  async function read(reviewRunId: string, finding: ComparedFinding, executionConfig: RuntimeExecutionConfig, receipt: string): Promise<void> {
+    const ticket = ++generation, identity = { reviewRunId, findingId: finding.findingId }, startedAt = Date.now();
+    stopping.delete(finding.findingId);
+    running(reviewRunId, finding, startedAt);
     try {
       const comparison = await api.startModelComparison({ ...identity, clientCommandId: crypto.randomUUID(), executionConfig, receipt });
       if (destroyed) return;
-      if (here(ticket)) result(reviewRunId, finding, comparison); else options.setStatus(words.COMPARISON_READY);
+      if (here(ticket)) result(reviewRunId, finding, comparison); else if (!stopping.has(finding.findingId)) options.setStatus(words.COMPARISON_READY);
     } catch (error) {
-      if (destroyed) return;
+      if (destroyed || stopping.has(finding.findingId)) return;
       const said = options.errorMessage(error, words.COMPARISON_START_FAILED);
       if (!here(ticket)) { options.setStatus(said, 'error'); return; }
       // What was sent is the record's to say: it is read back, and nothing is asked again from here.
@@ -232,9 +264,10 @@ export function createModelComparison(options: ModelComparisonOptions): ModelCom
     generation += 1;
     const again = button('secondary', words.COMPARISON_AGAIN, 'again', () => void prepare(reviewRunId, finding)), end = button('quiet', words.COMPARISON_END, 'end', close);
     const readPassages = passages(comparison.passages, comparison.omittedPassages, words.COMPARISON_PASSAGES_READ);
+    if (comparison.outcome === 'running') { running(reviewRunId, finding, Date.parse(comparison.startedAt), [readPassages]); return; }
     if (comparison.outcome !== 'completed') {
-      const said = { running: words.COMPARISON_RUNNING, 'outcome-unknown': words.COMPARISON_UNKNOWN, unreadable: words.COMPARISON_UNREADABLE, failed: words.COMPARISON_FAILED }[comparison.outcome];
-      paint([note(said, comparison.outcome, comparison.outcome !== 'running'), readPassages], comparison.outcome === 'running' ? [end] : [again, end]);
+      const said = { 'outcome-unknown': words.COMPARISON_UNKNOWN, unreadable: words.COMPARISON_UNREADABLE, failed: words.COMPARISON_FAILED }[comparison.outcome];
+      paint([note(said, comparison.outcome, true), readPassages], [again, end]);
       return;
     }
     const hidden = hideNames;
