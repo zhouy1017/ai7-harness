@@ -410,7 +410,8 @@ export * from './protocol/scoped-edit.js';
  *
  * Protocol 213 (#1935, Wave 3): six layers of rules — a rule's scope may be a confirmed person (protocol/global-agent.ts), `people` and `reach`
  * on the assistant's projection, `rules` on a person's profile, listAgreedPlaces, and the optional `ruleNote` on findings and 轻改 rows as
- * protocol/rule-note.ts names it. No relation is added; schema and Data Version 2 are unchanged.
+ * protocol/rule-note.ts names it. Where a settled place holds a change, `basis` on that place, the optional `withheldReplacement` on a finding and
+ * the optional `heldMarkIds` on 让 AI 修改 say when it was settled, what AI7 proposed and which suggestions wait. No relation is added; schema and Data Version 2 are unchanged.
  *
  * Protocol 212 (#1937, Wave 3): 换模型试读 — previewModelComparison, startModelComparison, stopModelComparison and inspectModelComparison, as
  * protocol/model-comparison.ts names them. Schema 125 adds their two relations; Data Version 2 is unchanged.

@@ -2590,7 +2590,7 @@ async function renderProposalWorkspace(input: { manuscriptId: string; branchId: 
   catch (error) { if (navigation.errorIsCurrent(error, route)) setStatus(rendererErrorMessage(error, '无法打开修改建议工作区。'), 'error'); return; }
   if (!route.isCurrent() || screen.firstElementChild !== origin) return;
   const content = panel(); content.dataset['bookId'] = bookId; content.classList.add('proposal-workspace');
-  const surface = mountProposalWorkspace({ root: content, api: api, input, bookTitle, setStatus,
+  const surface = mountProposalWorkspace({ root: content, api: api, input, bookId, bookTitle, setStatus,
     returnToManuscript: async (blockId, markId) => {
       const current = navigation.begin();
       const binding = { manuscriptId: input.manuscriptId, branchId: input.branchId };

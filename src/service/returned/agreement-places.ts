@@ -1,11 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { graphemesOf } from '../../shared/mark-anchor.js';
 import type { ContentRange } from '../../shared/protocol/editorial-content.js';
-import type { AgreedPlace } from '../../shared/protocol/returned-agreement.js';
+import { AUTHOR_CHANNEL_LABELS, type AgreedPlace } from '../../shared/protocol/returned-agreement.js';
 import { workingBlocksReached } from '../manuscript/structural-edits.js';
 import { schemaHas } from '../statement-cache.js';
 import { requireStore } from '../store-records.js';
-import { currentEntries } from './agreement-store.js';
+import { currentEntries, type SavedEntry } from './agreement-store.js';
 import { sentOutlines } from './threads-store.js';
 
 function standing(db: DatabaseSync, branchId: string, revisionId: string, { blockId, fromGrapheme, toGrapheme, quote }: ContentRange & { readonly quote: string }): Pick<AgreedPlace, 'ranges' | 'changed'> {
@@ -27,6 +27,13 @@ function standing(db: DatabaseSync, branchId: string, revisionId: string, { bloc
     : { ranges: blocks.map((block) => ({ blockId: block.blockId, fromGrapheme: 0, toGrapheme: Number.MAX_SAFE_INTEGER })), changed: true };
 }
 
+/** When it was settled and by what: the editor's own record of a call or a letter, or the author's reply in the returned file. */
+function basis({ source, recordedAt }: SavedEntry): string {
+  if (source.kind === 'communication') return `${source.date} ${AUTHOR_CHANNEL_LABELS[source.channel]}谈定，依据：${source.reference}`;
+  const at = new Date(recordedAt), day = [at.getFullYear(), at.getMonth() + 1, at.getDate()].map((part) => String(part).padStart(2, '0')).join('-');
+  return source.kind === 'reply' ? `${day} 按作者在退回稿里的回复谈定` : `${day} 谈定`;
+}
+
 /**
  * What the author and the editor settled in this branch's manuscript (Issue #1935; ADR 0115 §3), read from the delivered outlines
  * and their exchanges inside the caller's transaction. It says where; only the editor's reopening lifts it.
@@ -41,6 +48,6 @@ export function agreedPlaces(db: DatabaseSync, bookId: string, branchId: string)
     if (state !== 'consensus' && state !== 'retained') return [];
     const thread = sent.find((file) => file.exportId === exportId)?.threads?.find((item) => item.threadId === threadId);
     requireStore(thread, 'AGREEMENT_DAMAGED', '协商历史不完整，请恢复本书数据后再打开。');
-    return thread.members.map(({ anchor }) => ({ ref: { scope, exportId, threadId }, state, revision, appliesTo, exceptions, quote: anchor.quote, ...standing(db, branchId, scope.revisionId, anchor) }));
+    return thread.members.map(({ anchor }) => ({ ref: { scope, exportId, threadId }, state, revision, appliesTo, exceptions, basis: basis(entry), quote: anchor.quote, ...standing(db, branchId, scope.revisionId, anchor) }));
   }));
 }

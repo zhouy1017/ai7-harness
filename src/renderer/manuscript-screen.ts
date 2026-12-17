@@ -1,7 +1,7 @@
 import { reviewReturnButton } from './review-return.js';
 import { rendererErrorCode } from './error-words.js';
 import { AGREEMENT_SETTLED } from '../shared/protocol/rule-note.js';
-import { mountAgreedPlaces } from './agreed-places.js';
+import { AGREED_PLACES_WORDS, mountAgreedPlaces } from './agreed-places.js';
 import type { TaskLaunchRequest } from './task-drawer.js';
 import { BookOwnershipFailure, sendJournalEdit } from './navigation-generation.js';
 import { reviewReportExportButton } from './review-report-export.js';
@@ -817,15 +817,22 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   const localThumb = element('div', 'local-thumb');
   localThumb.setAttribute('aria-hidden', 'true');
   // What was settled with the author: the editor's own typing is told once, and a write AI7 was refused asks here (Issue #1935).
-  const agreedPlaces = isDocument ? null : mountAgreedPlaces({ api, bookId: initialWindow.bookId, branchId: initialWindow.branchId, setStatus, errorMessage: rendererErrorMessage });
-  if (agreedPlaces !== null) {
-    manuscript.append(agreedPlaces.element);
-    editorHost.addEventListener('input', () => {
-      const at = document.getSelection()?.anchorNode, block = (at instanceof Element ? at : at?.parentElement)?.closest<HTMLElement>('[data-block-id]');
-      if (block?.dataset['blockId'] !== undefined) agreedPlaces.typed(block.dataset['blockId']);
-    });
-  }
+  const agreedPlaces = isDocument ? null : mountAgreedPlaces({ api, bookId: initialWindow.bookId, branchId: initialWindow.branchId, setStatus, errorMessage: rendererErrorMessage,
+    focusEditor: () => editorHost.querySelector<HTMLElement>('.ProseMirror')?.focus({ preventScroll: true }) });
+  /** The last write of the manuscript was refused because its place was settled. */
+  let refusedAsAgreed = false;
+  const caretBlock = (): string | null => {
+    const at = document.getSelection()?.anchorNode, node = at instanceof Element ? at : at?.parentElement;
+    return node != null && editorHost.contains(node) ? node.closest<HTMLElement>('[data-block-id]')?.dataset['blockId'] ?? null : null;
+  };
+  const followCaret = (): void => { const blockId = caretBlock(); if (blockId !== null) agreedPlaces?.moved(blockId); };
   manuscript.append(editorWindow, localThumb, windowActions);
+  if (agreedPlaces !== null) {
+    // Below the text and in its flow: it neither covers the words nor moves the line the editor is reading.
+    manuscript.append(agreedPlaces.element);
+    editorHost.addEventListener('input', () => { const blockId = caretBlock(); if (blockId !== null) agreedPlaces.typed(blockId); });
+    document.addEventListener('selectionchange', followCaret);
+  }
   const updateScrollChrome = (): void => {
     const overflow = editorWindow.scrollHeight - editorWindow.clientHeight;
     previousWindow.hidden = currentWindow.previousCursor === null || (overflow > 0 && editorWindow.scrollTop > 24);
@@ -1220,6 +1227,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
     flush: async () => { await editor?.flush(); },
     current: () => editor?.currentWindow() ?? currentWindow,
     refresh: () => reloadWindow(),
+    ...(agreedPlaces === null ? {} : { held: async (markIds) => { await editorialMarks?.askAgreed(markIds); } }),
     setStatus,
     errorMessage: rendererErrorMessage,
   };
@@ -1501,6 +1509,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
     reconcile: (result: T) => Promise<void>,
   ): Promise<T | undefined> {
     if (authoritativeMutationBusy() || !editor) return undefined;
+    refusedAsAgreed = false;
     publishAuthoritativeMutationStarting(true);
     if (editor.isComposing()) {
       setStatus('请先完成当前输入法组合。', 'busy');
@@ -1524,7 +1533,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
       setAuthoritativeMutation(false);
       return result;
     } catch (error) {
-      if (rendererErrorCode(error) === AGREEMENT_SETTLED) void agreedPlaces?.ask();
+      refusedAsAgreed = agreedPlaces !== null && rendererErrorCode(error) === AGREEMENT_SETTLED;
       if (!authoritativeMutation || !target || !continuity) {
         if (authoritativeMutation) setAuthoritativeMutation(false);
         setStatus(rendererErrorMessage(error, technicalWords('待保存编辑未能排空；权威操作未开始。', '刚才的编辑尚未保存，这项操作没有开始。')), 'error');
@@ -1539,7 +1548,9 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
           setStatus(technicalWords(`${result.completionLabel}；编辑器已从刷新中断中恢复。`, `${result.completionLabel}；稿件已重新打开。`), 'success');
           return result;
         }
-        setStatus(rendererErrorMessage(error, technicalWords('权威操作未完成；编辑器已恢复到当前持久状态。', '操作未完成；稿件已恢复到最近保存的状态。')), 'error');
+        // Whoever asked for the write shows the question beside the text; here it is only said, and nothing is left busy.
+        if (refusedAsAgreed) setStatus(AGREED_PLACES_WORDS.notWritten);
+        else setStatus(rendererErrorMessage(error, technicalWords('权威操作未完成；编辑器已恢复到当前持久状态。', '操作未完成；稿件已恢复到最近保存的状态。')), 'error');
       } catch (refreshError) {
         pendingAuthoritativeRecovery = result
           ? { target, continuity, expected: result, reconcile: (value) => reconcile(value as T) }
@@ -2376,6 +2387,38 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   }
 
   /**
+   * One match of 全部替换 stands where the author and the editor settled the words, so none was written (Issue #1935). The matches are
+   * as fresh as they were: the editor leaves the settled ones out and replaces the rest, or reopens the exchange.
+   */
+  async function askAboutMatches(searchId: string): Promise<void> {
+    await dismissVisibleReplacementPreview();
+    const matches: SearchResultsProjection['results'][number][] = [];
+    for (let cursor: string | null = null, more = true; more;) {
+      const read: SearchResultsProjection = await api.getSearchResults({ searchId, cursor });
+      matches.push(...read.results.filter(({ matchId }) => !excludedMatchIds.has(matchId)));
+      cursor = read.nextCursor; more = cursor !== null;
+    }
+    const exclude = (ids: readonly string[]): void => {
+      for (const id of ids) excludedMatchIds.add(id);
+      for (const box of searchResults.querySelectorAll<HTMLInputElement>('.match-inclusion input')) box.checked = !excludedMatchIds.has(box.dataset['matchId']!);
+      updateExclusionSummary();
+      updateServiceControls();
+    };
+    /** At least one match stays in, and the service takes a bounded list. */
+    const fits = (ids: readonly string[]): boolean => ids.length < matches.length && excludedMatchIds.size + ids.length <= MAX_REPLACEMENT_EXCLUSIONS;
+    await agreedPlaces!.ask({
+      targets: matches.map(({ matchId, blockId, fromGrapheme, toGrapheme }) => ({ id: matchId, range: { blockId, fromGrapheme, toGrapheme } })),
+      keep: async (ids) => { if (fits(ids)) exclude(ids); },
+      skip: (ids) => {
+        if (!fits(ids)) { setStatus(`最多只能排除 ${MAX_REPLACEMENT_EXCLUSIONS.toLocaleString('zh-CN')} 处匹配。`, 'error'); replaceAllButton.focus(); return; }
+        exclude(ids);
+        void replaceAll().then(() => { if (document.activeElement === document.body) replaceAllButton.focus(); });
+      },
+      back: () => replaceAllButton.focus(),
+    });
+  }
+
+  /**
    * 全部替换（N 处） (Issue #1409, #1411): one click. The exact match set is prepared, frozen and validated against the state it was
    * found in, exactly as before, and then every included match is written as its own applied revision with its card, in one
    * transaction — all of them or none.
@@ -2425,7 +2468,9 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
         await loadOutline(true);
       });
       if (!written) {
-        if (!authoritativeMutation && !committed) {
+        if (!authoritativeMutation && !committed && refusedAsAgreed) {
+          try { await askAboutMatches(page.searchId); } catch (error) { setStatus(rendererErrorMessage(error, '没有替换；请重新查找后再试。'), 'error'); }
+        } else if (!authoritativeMutation && !committed) {
           try { await invalidateSearchState('替换未提交；请重新查找后再试。'); } catch (error) { setStatus(rendererErrorMessage(error, '无法关闭未提交的替换预览。'), 'error'); }
         }
         return;
@@ -2970,6 +3015,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
       manuscriptRail?.refresh();
       return written;
     },
+    ...(agreedPlaces === null ? {} : { agreed: { refused: () => refusedAsAgreed, ask: (refusal) => agreedPlaces.ask(refusal) } }),
     setStatus,
     errorMessage: rendererErrorMessage,
     inputMode: () => editor?.inputMode() ?? DEFAULT_EDITOR_INPUT_MODE,
@@ -3026,6 +3072,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
     if (scrollingTimer !== undefined) window.clearTimeout(scrollingTimer);
     if (taskBadgeTimer !== undefined) window.clearTimeout(taskBadgeTimer);
     document.removeEventListener('visibilitychange', taskBadgeVisibility);
+    document.removeEventListener('selectionchange', followCaret);
     if (milestonePersistenceTimer !== undefined) window.clearTimeout(milestonePersistenceTimer);
     if (railRefreshTimer !== undefined) window.clearTimeout(railRefreshTimer);
     milestonePersistenceRead += 1;

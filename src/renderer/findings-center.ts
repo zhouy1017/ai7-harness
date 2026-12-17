@@ -7,7 +7,9 @@ import { FINDINGS_CENTER_WORDS } from './findings-center-labels.js';
 import { serviceWords } from './service-wording.js';
 import { houseAnnotationWords } from './editorial-mark-labels.js';
 import { reviewConstraintLine } from '../shared/quotation-wording.js';
-import { ruleSources } from './rule-note.js';
+import { ruleNoteParts } from './rule-note.js';
+import { rendererErrorMessage } from './error-words.js';
+import { reviewWithheldLine } from './review-labels.js';
 
 // One status vocabulary on the three finding lists (Issue #1531): the review page's, the 批注栏's and 待办汇总's.
 const STATUS_TONES: Readonly<Record<string, StateTone>> = {
@@ -48,22 +50,22 @@ export function mountFindingsCenter(root: HTMLElement, read: (input: InspectBook
     root.querySelector('.findings-confirm')?.remove();
     try { feedback = await apply(items); } finally { busy = false; paintFeedback(); void load(); }
   };
+  const record = async ({ decision }: BookFindingProjection): Promise<void> => {
+    if (!decision) return;
+    if (decision.kind === 'ignore') {
+      const { reviewRunId, findingId, disposition, reason } = decision.input;
+      await window.ai7.recordReviewFindingDisposition({ reviewRunId, findingId, disposition, reason });
+    } else {
+      const { manuscriptId, branchId } = decision.input;
+      await window.ai7.getManuscriptWindow({ manuscriptId, branchId, cursor: null });
+      await window.ai7.recordChangeSuggestionDecision({ ...decision.input, clientDecisionId: crypto.randomUUID() });
+    }
+  };
   const decide = async (item: BookFindingProjection, button: HTMLButtonElement): Promise<void> => {
-    const decision = item.decision;
-    if (busy || !decision) return;
+    if (busy || !item.decision) return;
     busy = true; generation++; button.disabled = true;
     root.querySelector('.findings-confirm')?.remove();
-    try {
-      if (decision.kind === 'ignore') {
-        const { reviewRunId, findingId, disposition, reason } = decision.input;
-        await window.ai7.recordReviewFindingDisposition({ reviewRunId, findingId, disposition, reason });
-      }
-      else {
-        const { manuscriptId, branchId } = decision.input;
-        await window.ai7.getManuscriptWindow({ manuscriptId, branchId, cursor: null });
-        await window.ai7.recordChangeSuggestionDecision({ ...decision.input, clientDecisionId: crypto.randomUUID() });
-      }
-    } catch {
+    try { await record(item); } catch {
       const message = document.createElement('p'); message.setAttribute('role', 'alert'); message.textContent = '未能完成处理，请重试。';
       button.parentElement?.querySelector('[role="alert"]')?.remove(); button.parentElement?.append(message);
     } finally { busy = false; button.disabled = false; void load(); }
@@ -140,7 +142,12 @@ export function mountFindingsCenter(root: HTMLElement, read: (input: InspectBook
             const loc = document.createElement('p'); loc.className = 'finding-location';
             loc.textContent = item.suggestion?.quote ?? (item.target.kind === 'gap' ? `正文第 ${item.target.unitOrdinal} 部分` : item.target.kind === 'risk' ? '评估中的风险项' : '稿件中的审阅标记');
             words.append(body, why, loc);
-            if (item.constraintReason !== undefined) { const held = document.createElement('p'); held.className = 'finding-why'; held.textContent = item.ruleNote === undefined ? reviewConstraintLine(serviceWords(item.constraintReason)) : item.constraintReason; words.append(held); if (item.ruleNote !== undefined) words.append(ruleSources(item.ruleNote)); }
+            if (item.constraintReason !== undefined) { const held = document.createElement('p'); held.className = 'finding-why'; held.textContent = item.ruleNote === undefined ? reviewConstraintLine(serviceWords(item.constraintReason)) : item.constraintReason; words.append(held); if (item.withheldReplacement !== undefined) { const wanted = document.createElement('p'); wanted.className = 'finding-why'; wanted.textContent = reviewWithheldLine(item.withheldReplacement); words.append(wanted); } if (item.ruleNote !== undefined) words.append(...ruleNoteParts(item.ruleNote, {
+              api: window.ai7, errorMessage: rendererErrorMessage, reopened: () => void load(), keep: async () => {
+                if (busy) throw new Error('上一项处理还没有完成，请稍后再试。');
+                busy = true; generation++;
+                try { await record(item); } finally { busy = false; void load(); }
+              } })); }
             const rowActions = document.createElement('div'); rowActions.className = 'finding-actions';
             const link = createButton(); link.type = 'button'; link.textContent = item.place ? '查看审阅' : FINDINGS_CENTER_WORDS.open; link.addEventListener('click', () => open(item));
             rowActions.append(link);

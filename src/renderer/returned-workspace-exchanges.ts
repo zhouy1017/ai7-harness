@@ -1,3 +1,4 @@
+import { AUTHOR_CHANNEL_LABELS as channels } from '../shared/protocol/returned-agreement.js';
 import type { AgreementAction, AgreementRef, AgreementSource, AgreementView, AuthorCommunication, RecordAgreementInput } from '../shared/protocol/returned-agreement.js';
 import type { ReplySource, ReturnedFile, ReturnedReply, SentOutline } from '../shared/protocol/returned-threads.js';
 import { button, choice, field, node, note, problem, row, section, type ReturnPane } from './returned-workspace-controls.js';
@@ -5,7 +6,6 @@ import { button, choice, field, node, note, problem, row, section, type ReturnPa
 const actions: Record<AgreementAction, string> = {
   propose: '登记提议', object: '记录异议', agree: '确认双方共识', retain: '尊重作者保留', escalate: '升级终审', reopen: '重开协商',
 };
-const channels: Record<AuthorCommunication['channel'], string> = { email: '邮件', phone: '电话', meeting: '面谈', message: '消息' };
 
 export function exchanges() {
   let outline: SentOutline | undefined;

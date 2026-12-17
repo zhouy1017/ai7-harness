@@ -102,7 +102,7 @@ export function createStatusSurface(surface: HTMLElement, announcer?: HTMLElemen
  * composer or card revealed while the bar shows stops above it; one already open when the bar appears, or when the bar grows
  * or moves up, is revealed again, once (Issue #1710). The editor's own scrolling afterwards is left alone.
  */
-const BOTTOM_CONTROLS = '#screen .commit-bar, #screen .workbench-actions, #screen .evaluation-action-bar, #screen .task-overview-confirm:not([hidden]), #screen .window-actions .btn:not([hidden]), #screen .editor-identities, .technical-layer-control';
+const BOTTOM_CONTROLS = '#screen .commit-bar, #screen .workbench-actions, #screen .evaluation-action-bar, #screen .task-overview-confirm:not([hidden]), #screen .window-actions .btn:not([hidden]), #screen .agreed-places:not([hidden]), #screen .editor-identities, .technical-layer-control';
 const STATUS_AREA = '#screen .manuscript-surface';
 const TEXT_PANE = '#screen .editor-window';
 const FLOATING = '.editorial-mark-layer > *';

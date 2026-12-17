@@ -58,7 +58,7 @@ it('keeps selected-item actions visible and groups all wider scopes in a closed 
   const batch = vi.fn().mockResolvedValue({ included: [], excluded: [], nextOffset: null, scopeDigest: 'scope', workspace });
   const api = { inspectProposalWorkspace: vi.fn().mockResolvedValue(workspace), batchProposalDecisionDraft: batch } as unknown as RendererApi;
   const root = document.createElement('main'); document.body.append(root);
-  const surface = mountProposalWorkspace({ root, api, input: { manuscriptId: 'manuscript', branchId: 'branch', resultId: null },
+  const surface = mountProposalWorkspace({ root, api, input: { manuscriptId: 'manuscript', branchId: 'branch', resultId: null }, bookId: 'book',
     bookTitle: '合成测试', setStatus: vi.fn(), returnToManuscript: vi.fn(), openConflict: vi.fn() });
   surface.start();
   await vi.waitFor(() => expect(root.getAttribute('aria-busy')).toBe('false'));

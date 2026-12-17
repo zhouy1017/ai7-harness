@@ -65,6 +65,24 @@ it('stops a rule the moment its link is withdrawn, in what is prepared next and 
   expect(carried(first)).toEqual([]);
 });
 
+it('sends the rules of the author and the responsible editor with a review request, and neither once its link is withdrawn', async () => {
+  own(first); own(first, 'editor');
+  write('合成作者写法', first);
+  write('合成责编写法', first, 'editor');
+  const sent = async () => { const from = session.bodies.length; await session.review(first); return session.bodies.slice(from).join('\n'); };
+  const both = await sent();
+  expect(both).toContain('[编辑规则·本书作者·typos-and-usage] 合成作者写法');
+  expect(both).toContain('[编辑规则·本书责编·typos-and-usage] 合成责编写法');
+  change(first, { kind: 'withdraw' });
+  const one = await sent();
+  expect(one).toContain('合成责编写法');
+  expect(one).not.toContain('合成作者写法');
+  change(first, { kind: 'withdraw' }, 'editor');
+  const none = await sent();
+  expect(none).not.toBe('');
+  expect(none).not.toMatch(/合成作者写法|合成责编写法/u);
+}, 90_000);
+
 it('leaves a rule with the Books it had after a merge until the editor attaches it again, and a change of words does not', () => {
   vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
   const later = () => vi.setSystemTime(Date.now() + 60_000);

@@ -14,6 +14,11 @@ vi.mock('../../src/service/rules/arbitrate.js', async (original) => {
   return { ...module, get RULE_ARBITRATION() { return order.named ? module.RULE_ARBITRATION : undefined; } };
 });
 
+// What was settled with the author, standing in for a delivered outline and its exchange: the review has to run while it stands.
+const exchange = vi.hoisted(() => ({ places: [] as unknown[] }));
+vi.mock('../../src/service/returned/agreement-places.js', async (original) => ({
+  ...await original<typeof import('../../src/service/returned/agreement-places.js')>(), agreedPlaces: () => exchange.places }));
+
 // The six layers where a result returns and where it is written (Issue #1935), over the real store.
 const NARRATION = '合成旁白里俺们慢慢走过桥头去看水。', SPEECH = '老周说：“俺们今日偏不过桥去看水。”';
 let session: CounterexampleReview, book: ReviewBook, targets: string[];
@@ -26,7 +31,7 @@ beforeEach(async () => {
   session.answer = (blocks) => [NARRATION, SPEECH].map((text, index) => ({ blockOrdinal: blocks.find((block) => block.text.startsWith(text))!.ordinal,
     quote: text.slice(text.indexOf('俺们'), text.indexOf('俺们') + 6), severity: 'should', note: `合成建议${index}`, replacement: `我们合成${index}` }));
 });
-afterEach(async () => { order.named = true; await session.close(); });
+afterEach(async () => { order.named = true; exchange.places = []; await session.close(); });
 const protect = (protectedStyle: string | null, expectedVersion = 0) => session.store.updateBookBrief({ bookId: book.bookId, expectedVersion, fields: { ...EMPTY_BOOK_BRIEF, protectedStyle } });
 const at = (run: ReviewRunProjection, index: number) => session.store.inspectReviewWorkspace(book.bookId, run.reviewRunId).run!.findings.find((finding) => finding.blockId === targets[index])!;
 
@@ -88,4 +93,19 @@ it('asks the editor where 《通用规范汉字表》 meets a decision at this p
   expect(second.found('案语')).toMatchObject({ status: 'ignored', replacement: null, note: expect.stringContaining('GF 1001-2001'), constraintReason: '这项修改与编辑在本处的决定冲突。请先核对本处决定。',
     ruleNote: { outcome: 'hold', entries: [{ standing: 'governing', source: '本处决定 · 编辑在本处的决定' }, { standing: 'overridden', source: '国家推荐规范（建议改） · GF 1001-2001《第一批异形词整理表》（2001）', text: '写作「按语」' }] } });
   expect(session.workingText(book, targets[0]!)).toContain('案语');
+});
+
+it('keeps what AI7 proposed at a settled place readable, and stops asking once the exchange is reopened or the finding is closed', async () => {
+  const ref = { scope: { bookId: book.bookId, revisionId: 'rev', runId: 'run' }, exportId: 'export', threadId: 'thread' };
+  exchange.places = [{ ref, state: 'retained', revision: 2, quote: '俺们', appliesTo: '这一处', exceptions: '', basis: '2026-12-12 电话谈定，依据：合成纪要', changed: false,
+    ranges: targets.map((blockId) => ({ blockId, fromGrapheme: 0, toGrapheme: 16 })) }];
+  const run = await session.review(book), ask = '这处和作者已经谈定。要重新打开吗？';
+  expect(at(run, 0)).toMatchObject({ output: 'annotation', replacement: null, withheldReplacement: '我们合成0', constraintReason: ask, ruleNote: { agreement: ref } });
+  expect(session.store.inspectBookFindings(book.bookId).items.find((item) => item.place?.blockId === targets[0])).toMatchObject({ withheldReplacement: '我们合成0', ruleNote: { agreement: ref }, decision: { kind: 'ignore' } });
+  // The editor leaves one as it was settled: it is closed, says so, and asks nothing again.
+  session.store.recordReviewFindingDisposition(book.bookId, run.reviewRunId, at(run, 1).findingId, '编辑决定忽略');
+  expect(at(run, 1)).toMatchObject({ status: 'ignored', constraintReason: '这处和作者已经谈定。', ruleNote: { agreement: null } });
+  exchange.places = [];
+  expect(at(run, 0)).toMatchObject({ status: 'pending', withheldReplacement: '我们合成0', constraintReason: '这处协商已重新打开。可以把原来的改法转为修改建议，再决定要不要用。', ruleNote: { agreement: null, entries: [] } });
+  expect(at(run, 1)).toMatchObject({ status: 'ignored', constraintReason: '这处协商后来重新打开了。', ruleNote: { agreement: null } });
 });

@@ -1,3 +1,4 @@
+import type { AgreedRefusal } from './agreed-places.js';
 import { createDraftComposers } from './mark-draft-composers.js';
 import { markDrafts, type DraftScope, type DraftPlace } from './mark-drafts.js';
 import { editorialMarkCardMoreOpen as moreOpen, renderEditorialMarkCard, settleEditorialMarkCard, setEditorialMarkCardExpanded } from './editorial-mark-card.js';
@@ -150,6 +151,8 @@ export interface EditorialMarksSurface {
   recordAndApplyEditorRevision(range: Omit<RevisionSegment, 'proposedText'>, proposedText: string, rationale?: string | null): Promise<string | null>;
   /** An applied revision's card brought forward in the 批注栏 (Issue #1411): opened, scrolled to and highlighted. */
   revealRevision(markId: string): Promise<void>;
+  /** Asks about open suggestions left at places settled with the author (Issue #1935). */
+  askAgreed(markIds: ReadonlyArray<string>): Promise<void>;
   /**
    * 让 AI 修改… (Issue #1412): with words selected, on 仅修改所选部分 for them (Issue #1523); with nothing selected, the unlocked
    * parts of the section the caret is in, or of the whole text.
@@ -253,6 +256,8 @@ interface MountOptions {
    */
   writeInlineRevision?(operation: () => Promise<EditorialMarkCommandProjection>): Promise<EditorialMarkCommandProjection | undefined>;
   writeManuscript<T extends ManuscriptApplyCommandProjection>(operation: () => Promise<T>, done: string): Promise<T | undefined>;
+  /** What was settled with the author (Issue #1935): whether the last write was refused for it, and the bar that asks the editor. */
+  agreed?: { refused(): boolean; ask(refusal: AgreedRefusal): Promise<void> };
   setStatus(message: string, tone?: 'busy' | 'success' | 'error'): void;
   errorMessage(error: unknown, fallback: string): string;
   /** The surface's current input mode. Clipboard input remains available in both modes. */
@@ -2083,7 +2088,7 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     const first = markIds[0]!;
     await writeManuscript(first, (clientEffectId) => markIds.length === 1
       ? api.applyChangeSuggestion({ ...binding(), markId: first, clientEffectId, interaction: 'accept-and-apply', editedText: null, reason: null })
-      : api.applyChangeSuggestionBatch({ ...binding(), markIds, clientEffectId }), QUICK_REVISE_APPLIED, undefined, false);
+      : api.applyChangeSuggestionBatch({ ...binding(), markIds, clientEffectId }), QUICK_REVISE_APPLIED, undefined, false, markIds);
     return editor.currentWindow().marks.find((mark) => mark.markId === first)?.status === 'applied' ? first : null;
   }
 
@@ -2164,6 +2169,7 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     try {
       const result = await options.writeInlineRevision(() => update(markId, action, {}));
       if (result) { applyCommand(result); refreshComments(); }
+      else if (options.agreed?.refused() === true) await askAgreed([markId]);
     } catch (error) { options.setStatus(options.errorMessage(error, '修订未能更新。'), 'error'); }
     finally { working = false; workingMarks.delete(markId); scheduleCommentsLayout(); }
   }
@@ -2857,6 +2863,8 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     /** The decision an Apply starts from, when it may record a new one to ask about; `undefined` for a reversal. */
     decidedBefore?: string | null,
     reveal = true,
+    /** Every mark of the one write, when there are several. */
+    markIds: ReadonlyArray<string> = [markId],
   ): Promise<void> {
     if (destroyed || refuseWhileBusy()) return;
     working = true;
@@ -2890,14 +2898,45 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
       if (applied.outcome === null) throw applied.outcomeFailure;
       setRecovery(markId);
       if (applied.outcome.state === 'committed') options.setStatus(`${done}写入结果已从记录确认。`, 'success');
+      // The records say it was not written: nothing is being confirmed any more, and why it was refused stands as it was said.
+      else options.setStatus('');
       cardCache.invalidate(markId);
-      await openCard(markId);
+      const settled = applied.outcome.state === 'not-committed' && options.agreed?.refused() === true;
+      if (!settled || openCardId === markId) await openCard(markId);
+      // The question takes the place of the refusal, so it also takes the focus the card above was given.
+      if (settled) { refreshComments(); await askAgreed(markIds); }
     } catch (error) {
       options.setStatus(options.errorMessage(error, '无法确认这次应用的结果；请重新打开这条修改建议查看。'), 'error');
     } finally {
       working = false;
       workingMarks.delete(markId); scheduleCommentsLayout();
     }
+  }
+
+  /** 保持原定 turns these suggestions down with no reason given: their cards and the counts follow, and nothing is learnt from it. */
+  async function askAgreed(markIds: ReadonlyArray<string>): Promise<void> {
+    if (options.agreed === undefined || destroyed) return;
+    const { manuscriptId, branchId } = editor.currentWindow();
+    const cards = await Promise.all(markIds.map((markId) => api.getEditorialMarkCard({ manuscriptId, branchId, markId })));
+    await options.agreed.ask({
+      targets: cards.map(({ markId, blockId, fromGrapheme, toGrapheme }) => ({ id: markId, range: { blockId, fromGrapheme, toGrapheme } })),
+      keep: async (ids) => {
+        for (const markId of ids) {
+          const decide = (disposition: 'withdrawn' | 'rejected') => api.recordChangeSuggestionDecision({ ...binding(), markId, clientDecisionId: crypto.randomUUID(), disposition, editedText: null, reason: null });
+          // An acceptance recorded earlier is taken back first: one suggestion holds one decision at a time.
+          if (cards.find((card) => card.markId === markId)?.suggestion?.decision != null) await decide('withdrawn');
+          const result = await decide('rejected');
+          setRecovery(markId);
+          applyCommand(result);
+          if (openCardId === markId) closeFloating();
+        }
+      },
+      back: (outcome) => {
+        const apply = outcome === 'kept' ? null : (floating ?? commentNodes.get(markIds[0]!)?.node)?.querySelector<HTMLElement>('[data-mark-action="accept-and-apply"], [data-mark-action="apply-recorded"]');
+        // A folded card keeps its buttons out of sight, and nothing there can take the focus.
+        if (apply != null && apply.checkVisibility()) apply.focus(); else editor.focus();
+      },
+    });
   }
 
   const openCard = async (markId: string, form?: (card: EditorialMarkCardProjection, cancel: () => void) => FormConfig,
@@ -3714,6 +3753,7 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     },
     recordAndApplyEditorRevision,
     revealRevision,
+    askAgreed,
     // With words selected the composer opens on 仅修改所选部分 for them (Issue #1523); without, on the caret's section or the text.
     composeScopedAiEdit: () => {
       const selected = editor.selectedRange().kind;

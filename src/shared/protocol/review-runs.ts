@@ -715,6 +715,8 @@ export interface ReviewFindingProjection {
   constraintReason?: string;
   /** The rules behind that reason, when one is (Issue #1935). */
   ruleNote?: import('./rule-note.js').RuleNote;
+  /** What AI7 wanted to write at a place settled with the author. It is shown for the editor to judge and is never an Apply. */
+  withheldReplacement?: string;
   ignoreReason: string | null;
   /**
    * `此结果使用的材料后来被排除` when the finding's category read Series material later excluded (Issue #64, S29b; SER-026):

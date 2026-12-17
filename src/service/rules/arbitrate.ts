@@ -73,7 +73,7 @@ export interface Arbitration {
   readonly unowned: readonly { readonly rule: ArbitrationRule }[];
 }
 
-const overlaps = (a: ContentRange, b: ContentRange): boolean => a.blockId === b.blockId && a.fromGrapheme < b.toGrapheme && b.fromGrapheme < a.toGrapheme;
+export const overlaps = (a: ContentRange, b: ContentRange): boolean => a.blockId === b.blockId && a.fromGrapheme < b.toGrapheme && b.fromGrapheme < a.toGrapheme;
 const differs = (wanted: string | null, actual: string | null): boolean => wanted !== null && wanted !== actual;
 
 function outside(scope: RuleScope, place: ArbitrationPlace): ExclusionReason | 'speaker-unknown' | null {

@@ -97,7 +97,9 @@ export function renderReviewPreferenceGroups(options: {
     const row = preference.row;
     if (!row) { section.append(el('p', '无法读取更多审阅偏好。')); continue; }
     item.dataset['reviewPreference'] = preference.itemId;
-    item.append(el('p', preference.text), el('p', `${category(preference.categoryId)} · ${preference.person !== undefined ? rulePersonLabel(preference) : preference.bookId === null ? '本社' : `《${bookTitle(preference.bookId)}》`}${face(row)}`));
+    item.append(el('p', preference.text), el('p', `${category(preference.categoryId)} · ${preference.person !== undefined ? rulePersonLabel(preference) : preference.bookId === null ? '本社' : `《${bookTitle(preference.bookId)}》`}${
+      // A person's rule that reaches no Book is in use nowhere, and its label has just said so.
+      row.group === 'enabled' && preference.person !== undefined && preference.reach?.books.length === 0 ? '' : face(row)}`));
     const controls = el('div', ''); controls.className = 'preference-actions';
     if (row.group === 'enabled') controls.append(action('停用', () => { lifecycleState.focusId = preference.itemId; lifecycleState.focusLabel = '重新启用'; lifecycleState.refusalLabel = '停用'; run(async () => {
       await api.recordLearningSupervision({ operation: 'deactivate', targets: [{ itemId: preference.itemId, revisionId: preference.revisionId }],
