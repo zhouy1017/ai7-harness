@@ -3,6 +3,7 @@ import {
   classifyJourneyResult,
   collectJourneyCheck,
   collectJourneyPointerFailure,
+  collectJourneyStateFailure,
   collectReadingSizeFailure,
   collectReadinessTrace,
   collectJourneyDisclosures,
@@ -11,6 +12,7 @@ import {
   normalizePnpmArgs,
   runJourneyProcess,
 } from './controller.mjs';
+import { formatFailureState } from './dispatch-chooser.mjs';
 
 // A scenario a Journey skipped because its local-only material is absent is named here rather than
 // left invisible, so a completion result always says what it did not cover (ADR 0079 §5).
@@ -52,6 +54,8 @@ if (args.length !== 0) {
       if (readingSize !== null) console.error(`READING_SIZE_FAILURE/${journey}/${check}/${readingSize}`);
       const pointer = collectJourneyPointerFailure(result, journey, failure);
       if (pointer !== null) console.error(`POINTER_FAILURE/${journey}/${failure.location}/${pointer}`);
+      const state = collectJourneyStateFailure(result, journey, failure);
+      if (state !== null) console.error(`STATE_FAILURE/${journey}/${failure.location}/${formatFailureState(JSON.parse(state))}`);
       const readiness = collectReadinessTrace(result, journey);
       if (readiness !== null) console.error(`LOCAL_COMPLETION/${journey}/readiness/${readiness}`);
       process.exitCode = result.code || 1;

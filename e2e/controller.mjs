@@ -1,4 +1,4 @@
-import { pointerFailureDetail } from './dispatch-chooser.mjs';
+import { failureStateDetail, pointerFailureDetail } from './dispatch-chooser.mjs';
 import { spawn } from 'node:child_process';
 import { appendFileSync, createWriteStream, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -2149,6 +2149,9 @@ export function reportJourneyFailure(journey, location, error) {
   console.error(`${journey}/${admitted}`);
   const checkLine = formatJourneyCheckLine(journey, admitted, error);
   if (checkLine !== null) console.error(checkLine);
+  // Issue #1673: the state a check found, as counts and fixed words, rebuilt before it is printed.
+  const state = failureStateDetail(error?.stateFailure);
+  if (state !== null) console.error(`${journey}/${admitted}/state/${JSON.stringify(state)}`);
   const sites = journeySites(journey, error);
   if (sites) console.error(`${journey}/${admitted}/site/${sites}`);
   const pointer = pointerFailureDetail(error?.pointerFailure);
@@ -2623,6 +2626,16 @@ export function collectJourneyPointerFailure(result, journey, failure) {
   const lines = result.stderr.split(/\r?\n/u).filter(line => line.startsWith(prefix));
   if (lines.length !== 1 || lines[0].length - prefix.length > 4096) return null;
   try { const detail = pointerFailureDetail(JSON.parse(lines[0].slice(prefix.length))); return detail === null ? null : JSON.stringify(detail); }
+  catch { return null; }
+}
+
+/** Issue #1673: the one state line a failed child printed at its failed location, rebuilt as the closed shape, or `null`. */
+export function collectJourneyStateFailure(result, journey, failure) {
+  if (failure?.errorClass !== 'journey-failure') return null;
+  const prefix = `${journey}/${failure.location}/state/`;
+  const lines = result.stderr.split(/\r?\n/u).filter(line => line.startsWith(prefix));
+  if (lines.length !== 1 || lines[0].length - prefix.length > 1024) return null;
+  try { const detail = failureStateDetail(JSON.parse(lines[0].slice(prefix.length))); return detail === null ? null : JSON.stringify(detail); }
   catch { return null; }
 }
 
