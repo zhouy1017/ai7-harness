@@ -63,8 +63,8 @@ it('reads a Run from before the six layers in the order it was prepared under', 
   expect(refusalCode(() => session.applyFinding(book, speech))).toBe('accepted');
 });
 
-it('keeps the words and asks the editor where a national form meets a decision at this place', async () => {
-  session.type(book, targets[0]!, NARRATION.length, '合成案语這样写。');
+it('asks the editor where 《通用规范汉字表》 meets a decision at this place, and leaves every recommended form to that decision', async () => {
+  session.type(book, targets[0]!, NARRATION.length, '合成案语這样写込。');
   await session.milestone(book, '合成字形');
   const check = async () => {
     const run = session.store.launchReviewRun({ bookId: book.bookId, clientCommandId: randomUUID(), categoryIds: ['local-text-check'], scope: { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null },
@@ -73,14 +73,19 @@ it('keeps the words and asks the editor where a national form meets a decision a
     return { run, found: (quote: string) => findings.find((finding) => finding.blockId === targets[0] && finding.quote === quote)! };
   };
   const first = await check();
-  for (const quote of ['案语', '這']) {
+  for (const quote of ['案语', '這', '込']) {
     expect(first.found(quote)).not.toHaveProperty('constraintReason');
     session.store.recordReviewFindingDisposition(book.bookId, first.run.reviewRunId, first.found(quote).findingId, '本处保留');
   }
   const second = await check();
-  expect(second.found('案语')).toMatchObject({ status: 'ignored', replacement: null, constraintReason: '这处与强制规定不一致。原文已保留，请你裁定。',
-    ruleNote: { outcome: 'escalate', entries: [{ standing: 'governing', source: '强制规定 · GF 1001-2001《第一批异形词整理表》（2001）' }, { standing: 'open', source: '本处决定 · 编辑在本处的决定' }] } });
-  // 附表1 calls itself a reference, so it claims nothing over the editor.
+  expect(second.found('込')).toMatchObject({ status: 'ignored', replacement: null, constraintReason: '这处与强制规定不一致。原文已保留，请你裁定。',
+    ruleNote: { outcome: 'escalate', entries: [{ standing: 'governing', source: '强制规定 · 《通用规范汉字表》（2013）' }, { standing: 'open', source: '本处决定 · 编辑在本处的决定' }] } });
+  // 附表1 calls itself a reference, so its finding says nothing against the editor.
+  expect(second.found('這')).toMatchObject({ status: 'ignored', note: expect.stringContaining('附表1') });
   expect(second.found('這')).not.toHaveProperty('constraintReason');
+  // GF 1001-2001 was issued as a recommendation. Its change was offered once, and gives way to the decision as any other proposal does.
+  expect(first.found('案语')).toMatchObject({ replacement: '按语', note: expect.stringContaining('GF 1001-2001') });
+  expect(second.found('案语')).toMatchObject({ status: 'ignored', replacement: null, note: expect.stringContaining('GF 1001-2001'), constraintReason: '这项修改与编辑在本处的决定冲突。请先核对本处决定。',
+    ruleNote: { outcome: 'hold', entries: [{ standing: 'governing', source: '本处决定 · 编辑在本处的决定' }, { standing: 'overridden', source: '推荐规范 · GF 1001-2001《第一批异形词整理表》（2001）', text: '写作「按语」' }] } });
   expect(session.workingText(book, targets[0]!)).toContain('案语');
 });

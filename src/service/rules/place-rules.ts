@@ -21,6 +21,8 @@ export interface PlaceRule extends ArbitrationRule {
   /** What the editor reads as its source, and the words of the rule itself. */
   readonly title: string;
   readonly text: string;
+  /** Said instead of the layer's own name, for a rule of layer 6 that is not the House's. */
+  readonly from?: string;
   readonly agreement?: RuleNote['agreement'];
 }
 type Facts = Pick<PlaceRule, 'ruleId' | 'kind' | 'layer' | 'source' | 'version' | 'title' | 'text' | 'action'> & Partial<PlaceRule>;
@@ -58,18 +60,21 @@ export function briefRules(db: DatabaseSync, bookId: string, reviewRunId: string
       action: protectsDialogueOnly(text!) ? { kind: 'forbid' } : null }));
 }
 
-/** Shipped tables whose own record names an issuer and a version. 附表1 says of itself that it is for reference only. */
-const ISSUED: readonly PreinstalledTableKey[] = ['tgh-2013', 'gf-1001-2001'];
+/** The one shipped table that is a mandatory requirement, and only as its issuer published it. */
+const MANDATORY: PreinstalledTableKey = 'tgh-2013';
+/** Issued as a recommendation for trial use: national and discretionary, so anything the editor wrote or agreed stands over it. */
+const RECOMMENDED: PreinstalledTableKey = 'gf-1001-2001';
 /**
- * The tables one mechanical finding rests on. A national form is a layer 1 rule only as its issuer published it: an edited or imported
- * table, and one that calls itself a reference, has nobody to name. It keeps the effect it has and is neither raised nor lowered.
+ * The tables one mechanical finding rests on. Any other table marked national, an edited or imported one or 附表1 that calls itself a
+ * reference, has no issuer to name for a requirement. It keeps the effect it has and is neither raised nor lowered.
  */
 export function tableRules(pins: readonly LibraryPin[], tableIds: readonly string[], strengths: readonly string[], result: string | null): PlaceRule[] {
   return pins.filter((pin) => tableIds.includes(pin.tableId)).map((pin) => {
-    const national = strengths.includes('national'), key = ISSUED.find((entry) => preinstalledTableId(entry) === pin.tableId);
-    const issuer = key !== undefined && preinstalledDigest(key) === pin.digest ? pin.source : null;
-    return ruleOf({ ruleId: `table:${pin.tableId}`, kind: national ? 'mandatory' : 'preference', layer: national ? RULE_LAYER.mandatory : RULE_LAYER.house,
-      source: pin.tableId, version: pin.versionId, authority: national ? { force: 'mandatory', issuer } : { force: 'editor', issuer: '本社' },
+    const national = strengths.includes('national'), shipped = (key: PreinstalledTableKey) => preinstalledTableId(key) === pin.tableId && preinstalledDigest(key) === pin.digest;
+    const mandatory = national && !shipped(RECOMMENDED);
+    return ruleOf({ ruleId: `table:${pin.tableId}`, kind: mandatory ? 'mandatory' : 'preference', layer: mandatory ? RULE_LAYER.mandatory : RULE_LAYER.house,
+      source: pin.tableId, version: pin.versionId, authority: mandatory ? { force: 'mandatory', issuer: shipped(MANDATORY) ? pin.source : null } : { force: 'editor', issuer: national ? pin.source : '本社' },
+      ...(national && !mandatory ? { from: '推荐规范' } : {}),
       title: `${pin.name}（${pin.label}）`, text: result === null ? '这里的写法不合这份规范。' : `写作「${result}」`, action: { kind: 'require', result: result ?? pin.tableId } });
   });
 }
@@ -101,8 +106,8 @@ const excerpt = (text: string): string => { const shown = graphemesOf(text); ret
 export function noteOf(result: Arbitration, sentence?: string): RuleNote | null {
   if (result.outcome === 'proceed') return null;
   const entry = (standing: RuleNoteEntry['standing'], why: string | null) => ({ rule }: { readonly rule: ArbitrationRule }): RuleNoteEntry => {
-    const { title, text } = rule as PlaceRule;
-    return { standing, source: `${LAYER_TITLES[rule.layer]} · ${title}`, text: excerpt(text), why };
+    const { title, text, from } = rule as PlaceRule;
+    return { standing, source: `${from ?? LAYER_TITLES[rule.layer]} · ${title}`, text: excerpt(text), why };
   };
   const agreement = [...result.governing, ...result.open].flatMap(({ rule }) => (rule as PlaceRule).agreement ?? [])[0] ?? null;
   // The editor's own act is not a rule to read back to them.
@@ -110,7 +115,7 @@ export function noteOf(result: Arbitration, sentence?: string): RuleNote | null 
   const reason = result.outcome === 'escalate' ? RULE_NOTE_SENTENCES.escalate : agreement !== null ? RULE_NOTE_SENTENCES.agreed
     : result.outcome === 'check-fact' ? RULE_NOTE_SENTENCES.fact : result.outcome === 'undecided' ? RULE_NOTE_SENTENCES.undecided
     : sentence ?? (result.outcome === 'unclear' ? RULE_NOTE_SENTENCES.unclear
-      : result.overridden.some(({ rule }) => rule.layer === RULE_LAYER.house) ? RULE_NOTE_SENTENCES.overridden : RULE_NOTE_SENTENCES.kept);
+      : result.overridden.some(({ rule }) => rule.layer === RULE_LAYER.house && (rule as PlaceRule).from === undefined) ? RULE_NOTE_SENTENCES.overridden : RULE_NOTE_SENTENCES.kept);
   return { outcome: result.outcome, reason, agreement, entries: [
     ...result.governing.map(entry('governing', null)), ...shown.map(entry('open', '等你裁定')),
     ...result.overridden.map((item) => entry('overridden', WHY[item.reason])(item)), ...result.advice.map(entry('advice', '只作提示'))] };

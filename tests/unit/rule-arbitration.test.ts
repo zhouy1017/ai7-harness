@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { noteOf, tableRules } from '../../src/service/rules/place-rules.js';
+import { preinstalledDigest, preinstalledTableId, type PreinstalledTableKey } from '../../src/service/standard-tables.js';
 import { arbitrate, EVERYWHERE, RULE_LAYER, type ArbitrationPlace, type ArbitrationRule, type RuleScope } from '../../src/service/rules/arbitrate.js';
 
 const AT = '2026-12-17T08:00:00.000Z';
@@ -137,6 +139,19 @@ describe('cases with their own outcome', () => {
   it('keeps the words and asks the editor when a mandatory rule meets a protected place', () => {
     expect(settled([national, rule('kept', 2, keep, {}, { kind: 'local-decision' })])).toMatchObject({ outcome: 'escalate', governing: [{ rule: { ruleId: 'national' } }], open: [{ rule: { ruleId: 'kept' } }] });
     expect(settled([national, rule('house', 6, keep)]).outcome).toBe('proceed');
+  });
+  it('counts only 《通用规范汉字表》 as it was issued as mandatory, and lets every editor rule stand over a recommended table', () => {
+    const pin = (key: PreinstalledTableKey, digest = preinstalledDigest(key)) => ({ tableId: preinstalledTableId(key), versionId: key, digest, kind: 'word-forms', name: key, label: '版本', source: '发布机构' }) as const;
+    const table = (entry: ReturnType<typeof pin>) => tableRules([entry], [entry.tableId], ['national'], '推荐写法')[0]!;
+    const protectors = [rule('kept', 2, keep, {}, { kind: 'local-decision' }), rule('agreement', 2, keep, {}, { kind: 'agreement' }), rule('brief', 3, keep)];
+    for (const protector of protectors) {
+      expect(settled([table(pin('tgh-2013')), protector]).outcome).toBe('escalate');
+      expect(settled([table(pin('gf-1001-2001')), protector])).toMatchObject({ outcome: 'hold', governing: [{ rule: { ruleId: protector.ruleId } }], overridden: [{ by: protector.ruleId, reason: 'lower-layer' }], unowned: [] });
+    }
+    // Neither a requirement nor the House's: the sentence says only that the Book's own rule holds.
+    expect(noteOf(arbitrate([table(pin('gf-1001-2001')), rule('brief', 3, keep)], place))!.reason).toBe('按本书例外保留，这处先不改。');
+    expect(table(pin('gf-1001-2001'))).toMatchObject({ layer: 6, kind: 'preference', authority: { issuer: '发布机构' } });
+    for (const changed of [pin('tgh-2013', 'edited'), pin('tgh-2013-annex-1')]) expect(settled([table(changed), protectors[0]!])).toMatchObject({ outcome: 'hold', unowned: [{ rule: { layer: 1 } }] });
   });
   it('asks before reopening what was agreed with the author', () => {
     const agreement = rule('agreement', 2, keep, {}, { kind: 'agreement' }), task = rule('task', 2, standard, {}, { kind: 'task' });
