@@ -6,7 +6,7 @@ import { FIRST_JUDGMENTS, judgmentKeys } from './store.js';
 import type { MountWorkbenchView } from './view.js';
 import {
   BRIEF_FIELD_LIMITS, briefChangeWords, BUDGET_TIERS, commissionWords, DECISION_LABELS, DECISIONS, decisionWords, FEEDBACK_STEP_LABELS, judgmentPlace, ledgerNotice, LEFT_TO_YOU,
-  personKey, personWords, recommendsRework, restartReviewLabel, RESUME_ACTIONS, severityWords, UNDECIDED,
+  personKey, personWords, recommendsRework, restartReviewLabel, RESUME_ACTIONS, severityWords, signatureOf, UNDECIDED,
 } from './words.js';
 
 /**
@@ -70,7 +70,7 @@ export const mountNativeView: MountWorkbenchView = ({ store, root, chooser }) =>
     };
     const people = held.view.offeredPeople.map((person) => {
       const label = el('label'), box = el('input'); box.type = 'checkbox'; box.value = personKey(person); box.checked = shown.people.some((entry) => personKey(entry) === personKey(person));
-      box.addEventListener('change', () => { const others = now().people.filter((entry) => personKey(entry) !== personKey(person)); store.editBrief({ people: box.checked ? [...others, person] : others }); });
+      box.addEventListener('change', () => { const others = now().people.filter((entry) => personKey(entry) !== personKey(person)); store.editBrief({ people: box.checked ? [...others, signatureOf(person)] : others }); });
       label.append(box, personWords(person)); return label;
     });
     return [text('genre', '作品体裁', shown.genre, (line) => ({ genre: line })), text('background', '年代与语体尺度', shown.period.background, (line) => ({ period: { ...now().period, background: line } })),

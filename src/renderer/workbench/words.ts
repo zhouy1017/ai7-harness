@@ -4,7 +4,7 @@ import { LAUNCH_BUDGET_TIERS } from '../components/launch-bar.js';
 import { modelEffortWords } from '../model-effort-labels.js';
 import { serviceWords } from '../service-wording.js';
 import { technicalWords } from '../technical-layer.js';
-import { BOOK_BRIEF_UNDECIDED, MAX_BOOK_BRIEF_GENRE_CHARACTERS, MAX_BOOK_BRIEF_PERIOD_CHARACTERS, MAX_BOOK_BRIEF_STYLE_CHARACTERS, type BookBriefFields, type BookBriefPerson } from '../../shared/protocol/book-brief.js';
+import { BOOK_BRIEF_UNDECIDED, MAX_BOOK_BRIEF_GENRE_CHARACTERS, MAX_BOOK_BRIEF_PERIOD_CHARACTERS, MAX_BOOK_BRIEF_STYLE_CHARACTERS, bookBriefPersonText, type BookBriefFields, type BookBriefPerson } from '../../shared/protocol/book-brief.js';
 import { briefNeedsSaving, briefOverride, chapterCount, LEAD_LABELS, revisionWords } from './facts.js';
 import { REWORK_RECOMMENDATION_LIMIT, type FeedbackStep } from './facts.js';
 import type { WorkbenchState } from './store.js';
@@ -17,7 +17,9 @@ export function briefChangeWords(saved: BookBriefFields, edited: BookBriefFields
 }
 export const BRIEF_FIELD_LIMITS = { genre: MAX_BOOK_BRIEF_GENRE_CHARACTERS, background: MAX_BOOK_BRIEF_PERIOD_CHARACTERS, protectedStyle: MAX_BOOK_BRIEF_STYLE_CHARACTERS } as const;
 export const personKey = (person: BookBriefPerson): string => `${person.field}:${person.name}`;
-export const personWords = (person: BookBriefPerson): string => `${person.field === 'authors' ? '作者' : '责编'} ${person.name}`;
+export const personWords = bookBriefPersonText;
+/** What the brief records of an offered person: the Book's own signature, never what stands behind it. */
+export const signatureOf = ({ field, name }: BookBriefPerson): BookBriefPerson => ({ field, name });
 export const DECISIONS: readonly Exclude<ReviewLedgerDecisionChoice, 'withdraw'>[] = ['accept', 'keep-here', 'reject'];
 export const DECISION_LABELS = REVIEW_LEDGER_DECISION_LABELS;
 export const FEEDBACK_STEP_LABELS = { 'view-text': '看上下文', get 'view-gaps'() { return LEAD_LABELS['view-gaps']; }, 'keep-here': '本处保留', decide: null } as const satisfies Record<FeedbackStep, string | null>;

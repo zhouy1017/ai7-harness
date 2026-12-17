@@ -719,6 +719,9 @@ import { BookDeliveryPackageError, BookDeliveryPackages, type PackageReadersRepo
 import { MaintenanceCaseError, MaintenanceCases } from './maintenance-cases.js';
 import { BookPeople, BookPeopleError } from './book-people.js';
 import { BookBriefs, reviewRunBriefUse } from './book-brief.js';
+import { PersonIdentities } from './people/person-identities.js';
+import { endLeftSignatures } from './people/person-records.js';
+import type { PersonIdentityOperation, PersonIdentityOperationMap } from '../shared/protocol/person-identity.js';
 import { WholeReview } from './whole-review.js';
 import type { WholeReviewOperation, WholeReviewOperationMap } from '../shared/protocol/whole-review.js';
 import type { LaunchContinuationInput } from '../shared/protocol/returned-continuation.js';
@@ -6974,6 +6977,7 @@ export class EditorialStore {
   updateBookPeople(input: UpdateBookPeopleInput): BookPeopleResultProjection {
     return this.#peopleCall(() => this.#transaction(this.#authority, () => {
       const result = this.#bookPeople.update(input);
+      if (result.outcome === 'recorded') endLeftSignatures(this.#authority, input.bookId);
       const scope = this.#baselineAnalysis.launch.operationalScope;
       // An editor's words reach a record by a directive or, from /2 on, by an accepted memory: either is refiltered by the house's names now.
       const preferences = this.#memoryFacade();
@@ -6989,6 +6993,13 @@ export class EditorialStore {
     requireStore(this.#authority.prepare('SELECT 1 FROM books WHERE book_id = ?').get(bookId) !== undefined, 'BOOK_NOT_FOUND', '图书不存在。');
     return { brief: this.#peopleCall(() => new BookBriefs(this.#authority).current(bookId)),
       run: reviewRunId === null ? null : { reviewRunId, use: reviewRunBriefUse(this.#authority, bookId, reviewRunId) } };
+  }
+
+  /** 跨书身份 (Issue #1934): each call goes to the one owner of the person records. */
+  personIdentity<Name extends PersonIdentityOperation>(operation: Name, input: PersonIdentityOperationMap[Name]['input']): PersonIdentityOperationMap[Name]['output'] {
+    this.#assertAvailable();
+    const call = (): unknown => new PersonIdentities(this.#authority)[operation](input as never);
+    return this.#peopleCall(() => operation === 'changeBookPerson' ? this.#transaction(this.#authority, call) : call()) as PersonIdentityOperationMap[Name]['output'];
   }
 
   #wholeReview: WholeReview | undefined;

@@ -8,6 +8,7 @@ import { LIBRARY_OBJECT_DIRECTORY } from './library-materials.js';
 import { HARNESS_SESSION_LOG_DIRECTORY, harnessSessionLogBytes, harnessSessionLogPath, readHarnessSessionLog } from './harness/session-log.js';
 import { importBookContentChoices } from './editorial-content/state.js';
 import { importBookLearningControls } from './learning/ledger.js';
+import { carryPersonEvents } from './people/person-records.js';
 
 /**
  * 只导入其中的图书，与本机合并（重名的另存） (Issue #434, plan slice S86d; V2-UX-DSTO-017; ADR 0079 §1.5). A Book merges with
@@ -265,6 +266,12 @@ export const MERGE_TABLE_POLICY: Readonly<Record<string, MergeTablePolicy>> = {
   book_dimensions: 'owned',
   book_people_versions: 'owned',
   book_brief_versions: 'owned',
+  // 跨书身份 (#1934): a Book brings its own links and the people they name, each under its own record. Merges and distinctions are
+  // the house's word about people; carryPersonEvents takes only those between people who are all new here.
+  book_person_links: 'owned',
+  authors: 'shared',
+  editor_profiles: 'shared',
+  person_identity_events: 'house',
   // 统一审阅底账 and the delivery drafts made from it (#1880, #1881) travel with the review they name.
   review_ledgers: 'owned',
   review_ledger_revisions: 'owned',
@@ -1122,6 +1129,7 @@ function mergeListedBooks(
     // installing it writes them, not only the one the Book pinned. Data that has installed it keeps its own.
     pull('editorial_workspace_profile_sidecar_revisions',
       `x.native_artifact_id IN (SELECT i.artifact_id FROM src.native_artifact_installations i ${owned('native_artifact_installations', 'i')})`);
+    const appendPersonEvents = carryPersonEvents(db);
     // The stored files first: the content objects and the milestones' recovery objects the rows name, each read as it is copied
     // and held to the digest and length its row records.
     let files = 0;
@@ -1194,6 +1202,7 @@ function mergeListedBooks(
     }
     const selectedBook = db.prepare('SELECT 1 FROM temp.merge_books WHERE book_id = ?');
     rows += importBookLearningControls(db, (bookId) => selectedBook.get(bookId) !== undefined);
+    rows += appendPersonEvents();
     rows += importBookContentChoices(db, (bookId) => selectedBook.get(bookId) !== undefined);
     // The search index over the working text the Book brought, each row under its block's rowid here (Issue #1654).
     db.prepare(

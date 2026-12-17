@@ -1,8 +1,8 @@
 import type { RendererApi } from '../shared/protocol.js';
 import {
   BOOK_BRIEF_CARRIED_FIELDS, BOOK_BRIEF_FIELD_LABELS, BOOK_BRIEF_SCALES, BOOK_BRIEF_STAGES, BOOK_BRIEF_UNDECIDED, BRIEF_LOCAL_CHECK_REASON,
-  MAX_BOOK_BRIEF_GENRE_CHARACTERS, MAX_BOOK_BRIEF_PERIOD_CHARACTERS, MAX_BOOK_BRIEF_STYLE_CHARACTERS, bookBriefFieldText, bookBriefNotices, readBookBriefFields,
-  type BookBriefFields, type BookBriefLaunchChoice, type BookBriefNotice, type BookBriefOverride, type BookBriefPerson, type BookBriefProjection,
+  MAX_BOOK_BRIEF_GENRE_CHARACTERS, MAX_BOOK_BRIEF_PERIOD_CHARACTERS, MAX_BOOK_BRIEF_STYLE_CHARACTERS, bookBriefFieldText, bookBriefNotices, bookBriefPersonText, readBookBriefFields,
+  type BookBriefFields, type BookBriefLaunchChoice, type BookBriefNotice, type BookBriefOfferedPerson, type BookBriefOverride, type BookBriefPerson, type BookBriefProjection,
   type BookBriefUseProjection,
 } from '../shared/protocol/book-brief.js';
 
@@ -233,7 +233,7 @@ export function createBookBrief(options: BookBriefOptions): BookBriefView {
     return box;
   }
 
-  function peopleField(current: Draft, offered: ReadonlyArray<BookBriefPerson>, gone: ReadonlyArray<BookBriefPerson>, changed: () => void): HTMLElement {
+  function peopleField(current: Draft, offered: ReadonlyArray<BookBriefOfferedPerson>, gone: ReadonlyArray<BookBriefPerson>, changed: () => void): HTMLElement {
     const people = el('fieldset', 'book-brief-people');
     people.append(el('legend', undefined, BOOK_BRIEF_FIELD_LABELS.people));
     for (const person of [...offered, ...gone]) {
@@ -244,11 +244,11 @@ export function createBookBrief(options: BookBriefOptions): BookBriefView {
       box.disabled = working;
       box.dataset['briefPerson'] = `${person.field}:${person.name}`;
       box.addEventListener('change', () => {
-        current.people = box.checked ? [...current.people, person] : current.people.filter((entry) => !same(entry, person));
+        current.people = box.checked ? [...current.people, { field: person.field, name: person.name }] : current.people.filter((entry) => !same(entry, person));
         current.problem = null;
         changed();
       });
-      label.append(box, ` ${person.field === 'authors' ? '作者' : '责编'} ${person.name}${gone.includes(person) ? `（${WORDS.gonePerson}）` : ''}`);
+      label.append(box, ` ${bookBriefPersonText(person)}${gone.includes(person) ? `（${WORDS.gonePerson}）` : ''}`);
       people.append(label);
     }
     if (offered.length + gone.length === 0) people.append(el('p', 'field-note', WORDS.noPeople));

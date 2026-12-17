@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import {
   BOOK_BRIEF_CARRIED_FIELDS, BRIEF_LOCAL_CHECK_REASON, BRIEF_ROUTE_REASON, EMPTY_BOOK_BRIEF, bookBriefNotices, readBookBriefFields, readBookBriefLaunchChoice,
-  type BookBriefCategoryUse, type BookBriefFields, type BookBriefLaunchChoice, type BookBriefOperationMap, type BookBriefPerson, type BookBriefPin,
+  type BookBriefCategoryUse, type BookBriefFields, type BookBriefLaunchChoice, type BookBriefOfferedPerson, type BookBriefOperationMap, type BookBriefPerson, type BookBriefPin,
   type BookBriefProjection, type BookBriefUseProjection,
 } from '../shared/protocol/book-brief.js';
 import { UUID_PATTERN, canonicalJson, canonicalRecord, isRecord, sha256Hex } from './analysis/canonical.js';
 import { appendOnly } from './append-only.js';
 import { BookPeople } from './book-people.js';
+import { PersonIdentities } from './people/person-identities.js';
+import { PersonRecords } from './people/person-records.js';
 import { schemaHas } from './statement-cache.js';
 import { requireStore } from './store-records.js';
 
@@ -41,7 +43,7 @@ export class BookBriefs {
   current(bookId: string): BookBriefProjection {
     const latest = this.#latest(bookId);
     return { bookId, version: latest?.version ?? 0, recordedAt: latest?.recordedAt ?? null, fields: latest?.fields ?? EMPTY_BOOK_BRIEF,
-      offeredPeople: this.#people(bookId) };
+      offeredPeople: this.#offered(bookId) };
   }
 
   /** `保存简报`: all five fields against the version the editor read. The caller holds the transaction. */
@@ -79,6 +81,17 @@ export class BookBriefs {
     return { schema: 'ai7.book-brief-pin/1', bookId, versionId: latest?.versionId ?? null, version: latest?.version ?? 0, digest: latest?.digest ?? null,
       fields: { ...base, ...override },
       onlyThisRun: BOOK_BRIEF_CARRIED_FIELDS.filter((field) => Object.hasOwn(override, field) && canonicalJson(override[field]) !== canonicalJson(base[field])) };
+  }
+
+  /** The same people with what the editor confirmed behind them (#1934): a withdrawn link is gone here at once, and no name adds one. */
+  #offered(bookId: string): BookBriefOfferedPerson[] {
+    const people = this.#people(bookId);
+    if (!PersonRecords.present(this.#db)) return people;
+    const identities = new PersonIdentities(this.#db);
+    return people.map((person) => {
+      const sharedWith = identities.sharedWith(bookId, person.field === 'authors' ? 'author' : 'editor', person.name);
+      return sharedWith === null ? person : { ...person, sharedWith };
+    });
   }
 
   #people(bookId: string): BookBriefPerson[] {
