@@ -5499,6 +5499,7 @@ export class ReviewRunStore {
             quote: suggested.words, replacement: finding.replacement! },
         } : {}),
         ...rulingFields(ruling),
+        ...(finding.withheldReplacement === undefined ? {} : { withheldReplacement: finding.withheldReplacement }),
         target: { kind: 'review', reviewRunId, findingId: finding.findingId, blockId: finding.blockId },
       });
     }

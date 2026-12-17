@@ -9,6 +9,7 @@ import { houseAnnotationWords } from './editorial-mark-labels.js';
 import { reviewConstraintLine } from '../shared/quotation-wording.js';
 import { ruleNoteParts } from './rule-note.js';
 import { rendererErrorMessage } from './error-words.js';
+import { reviewWithheldLine } from './review-labels.js';
 
 // One status vocabulary on the three finding lists (Issue #1531): the review page's, the 批注栏's and 待办汇总's.
 const STATUS_TONES: Readonly<Record<string, StateTone>> = {
@@ -141,7 +142,7 @@ export function mountFindingsCenter(root: HTMLElement, read: (input: InspectBook
             const loc = document.createElement('p'); loc.className = 'finding-location';
             loc.textContent = item.suggestion?.quote ?? (item.target.kind === 'gap' ? `正文第 ${item.target.unitOrdinal} 部分` : item.target.kind === 'risk' ? '评估中的风险项' : '稿件中的审阅标记');
             words.append(body, why, loc);
-            if (item.constraintReason !== undefined) { const held = document.createElement('p'); held.className = 'finding-why'; held.textContent = item.ruleNote === undefined ? reviewConstraintLine(serviceWords(item.constraintReason)) : item.constraintReason; words.append(held); if (item.ruleNote !== undefined) words.append(...ruleNoteParts(item.ruleNote, {
+            if (item.constraintReason !== undefined) { const held = document.createElement('p'); held.className = 'finding-why'; held.textContent = item.ruleNote === undefined ? reviewConstraintLine(serviceWords(item.constraintReason)) : item.constraintReason; words.append(held); if (item.withheldReplacement !== undefined) { const wanted = document.createElement('p'); wanted.className = 'finding-why'; wanted.textContent = reviewWithheldLine(item.withheldReplacement); words.append(wanted); } if (item.ruleNote !== undefined) words.append(...ruleNoteParts(item.ruleNote, {
               api: window.ai7, errorMessage: rendererErrorMessage, reopened: () => void load(), keep: async () => {
                 if (busy) throw new Error('上一项处理还没有完成，请稍后再试。');
                 busy = true; generation++;

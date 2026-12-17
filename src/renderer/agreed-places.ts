@@ -7,17 +7,19 @@ export const AGREED_PLACES_WORDS = {
   typed: (quote: string) => `「${quote}」已和作者谈定。你可以继续改，协商记录不会变。`,
   refused: (quotes: readonly string[], count: number) => `没有写入：${quotes.map((quote) => `「${quote}」`).join('、')}和作者已经谈定${count > 1 ? `（共 ${count} 处）` : ''}。`,
   notWritten: '没有写入：这处和作者已经谈定。', moved: '没有写入：这处刚刚有变化，请再试一次。',
-  skip: (held: number, rest: number) => `跳过谈定的 ${held} 处，换其余 ${rest} 处`, close: '收起', known: '知道了',
+  skip: (held: number, rest: number, act = '换') => `跳过谈定的 ${held} 处，${act}其余 ${rest} 处`, close: '收起', known: '知道了',
 } as const;
 
 /** One write AI7 was refused, and how the surface that asked for it goes on. */
 export interface AgreedRefusal {
-  /** Each change that was to be written, and where. Only what was settled at one of these is asked about. */
+  /** Each change that was to be written, and where; places written together share one `id`. Only what was settled at one of these is asked about. */
   readonly targets: readonly { readonly id: string; readonly range: ContentRange }[];
   /** `保持原定`: these changes are closed, so nothing asks about them again. */
   keep(ids: readonly string[]): Promise<void>;
   /** The others can be written without them. */
   skip?(ids: readonly string[]): void;
+  /** What is done with the others, when it is not a replacement. */
+  readonly skipAct?: '应用';
   /** The bar is gone. The editor goes on from where this puts them. */
   back(outcome: 'kept' | 'reopened' | 'closed'): void;
 }
@@ -79,14 +81,14 @@ export function mountAgreedPlaces({ api, bookId, branchId, setStatus, errorMessa
       const hits = [...new Set(settled.map(exchangeOf))].flatMap((key) => {
         const places = settled.filter((place) => exchangeOf(place) === key &&
           refusal.targets.some(({ range }) => place.ranges.some((at) => overlaps(at, range))));
-        const ids = refusal.targets.filter(({ range }) => places.some((place) => place.ranges.some((at) => overlaps(at, range)))).map(({ id }) => id);
+        const ids = [...new Set(refusal.targets.filter(({ range }) => places.some((place) => place.ranges.some((at) => overlaps(at, range)))).map(({ id }) => id))];
         return places.length === 0 ? [] : [{ places, ids, row: document.createElement('div') }];
       });
       if (hits.length === 0) { setStatus(AGREED_PLACES_WORDS.moved, 'error'); refusal.back('closed'); return; }
       const open = new Set(hits), held = new Set(hits.flatMap(({ ids }) => ids)), { skip } = refusal;
-      let rest = refusal.targets.length - held.size;
+      let rest = new Set(refusal.targets.map(({ id }) => id)).size - held.size;
       const skipping = skip === undefined || rest === 0 ? null : button('', 'skip', () => { const ids = [...held]; hide(); skip(ids); });
-      const count = (): void => { if (skipping !== null) skipping.textContent = AGREED_PLACES_WORDS.skip(held.size, rest); };
+      const count = (): void => { if (skipping !== null) skipping.textContent = AGREED_PLACES_WORDS.skip(held.size, rest, refusal.skipAct); };
       count();
       const done = (gone: readonly (typeof hits)[number][], outcome: 'kept' | 'reopened'): void => {
         for (const hit of gone) { open.delete(hit); hit.row.remove(); }

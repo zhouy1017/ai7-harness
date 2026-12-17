@@ -2922,7 +2922,10 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
       targets: cards.map(({ markId, blockId, fromGrapheme, toGrapheme }) => ({ id: markId, range: { blockId, fromGrapheme, toGrapheme } })),
       keep: async (ids) => {
         for (const markId of ids) {
-          const result = await api.recordChangeSuggestionDecision({ ...binding(), markId, clientDecisionId: crypto.randomUUID(), disposition: 'rejected', editedText: null, reason: null });
+          const decide = (disposition: 'withdrawn' | 'rejected') => api.recordChangeSuggestionDecision({ ...binding(), markId, clientDecisionId: crypto.randomUUID(), disposition, editedText: null, reason: null });
+          // An acceptance recorded earlier is taken back first: one suggestion holds one decision at a time.
+          if (cards.find((card) => card.markId === markId)?.suggestion?.decision != null) await decide('withdrawn');
+          const result = await decide('rejected');
           setRecovery(markId);
           applyCommand(result);
           if (openCardId === markId) closeFloating();
@@ -2930,7 +2933,8 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
       },
       back: (outcome) => {
         const apply = outcome === 'kept' ? null : (floating ?? commentNodes.get(markIds[0]!)?.node)?.querySelector<HTMLElement>('[data-mark-action="accept-and-apply"], [data-mark-action="apply-recorded"]');
-        if (apply != null) apply.focus(); else editor.focus();
+        // A folded card keeps its buttons out of sight, and nothing there can take the focus.
+        if (apply != null && apply.checkVisibility()) apply.focus(); else editor.focus();
       },
     });
   }

@@ -505,7 +505,7 @@ export function reviewQuote(quote: string): string {
 
 /** What AI7 wanted at a place settled with the author: read before deciding whether to reopen it (Issue #1935). */
 export function reviewWithheldLine(replacement: string): string {
-  return replacement === '' ? 'AI7 原来想删去这几个字。' : `AI7 原来想改为「${replacement}」。`;
+  return replacement === '' ? '没有写入：AI7 原来想删去这几个字。' : `没有写入：AI7 原来想改为「${replacement}」。`;
 }
 
 /** What a 修改建议 proposes in place of its quotation; an empty replacement proposes deleting it. */

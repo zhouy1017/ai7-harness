@@ -147,6 +147,8 @@ export interface BookFindingProjection {
   /** As on `ReviewFindingProjection`: a held proposal carries no `suggestion`. */
   constraintReason?: string;
   ruleNote?: import('./rule-note.js').RuleNote;
+  /** As on `ReviewFindingProjection`. */
+  withheldReplacement?: string;
   /** Exact open suggestion offered by the owning review; Apply still revalidates this binding. */
   suggestion?: { manuscriptId: string; branchId: string; markId: string; blockId: string; batchAllowed: boolean; quote: string; replacement: string };
   id: string;

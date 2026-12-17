@@ -79,6 +79,9 @@ describe('修改建议工作区 with a held item (#1770)', () => {
       getManuscriptRail: vi.fn(async () => { throw new Error('no rail here'); }),
       saveProposalDecisionDraft: saveDraft, recordProposalDecision: record, applyChangeSuggestionBatch: applyBatch,
       inspectApplyReceipt: vi.fn(async () => ({ state: 'applied', reason: '', approvedAt: null, application: { changeCount: 1 }, branchId: 'branch', safeRetry: false, clientEffectId: 'effect' })),
+      getManuscriptApplyOutcome: vi.fn(async () => ({ state: 'not-committed' })),
+      listAgreedPlaces: vi.fn(async () => [{ ref: { scope: { bookId: 'book', revisionId: 'revision', runId: 'run' }, exportId: 'export', threadId: 'thread' }, state: 'retained', revision: 2, quote: '示例原话',
+        basis: '', appliesTo: '这一处', exceptions: '', changed: false, ranges: [{ blockId: 'b-a', fromGrapheme: 0, toGrapheme: 2 }] }]),
     };
     const api = new Proxy(calls, { get: (target, key) => Reflect.get(target, key) ?? unexpected }) as never;
     const root = miniDocument.createElement('div');
@@ -89,6 +92,24 @@ describe('修改建议工作区 with a held item (#1770)', () => {
     const control = (name: string): MiniElement | null => root.querySelector(`[data-proposal-action="${name}"]`);
     return { root, surface, saveDraft, record, applyBatch, unexpected, control, said: (): string => root.querySelector('[role="status"]')!.textContent };
   }
+
+  it('asks about the settled item of a batch, applies the rest without it, and turns it down when the editor keeps it (#1935)', async () => {
+    const refuse = (page: Awaited<ReturnType<typeof open>>) => page.applyBatch.mockRejectedValueOnce(Object.assign(new Error('这处和作者已经谈定。要重新打开吗？'), { code: 'AGREEMENT_SETTLED' }));
+    const press = async (page: Awaited<ReturnType<typeof open>>, label: string) => { page.root.querySelectorAll('button').find((entry) => entry.textContent === label)!.click(); await flush(); await flush(); };
+    const items = [item('a', { ...accepted, atomicGroupId: 'g' }), item('b', { ...accepted, atomicGroupId: 'g' }), item('c', accepted)];
+    const page = await open(items, 'a');
+    refuse(page); await press(page, '应用已采纳修改');
+    expect(page.root.querySelector('.agreed-places')!.textContent).toContain('没有写入：「示例原话」和作者已经谈定。');
+    // One member of a group is never left behind alone.
+    await press(page, '跳过谈定的 1 处，应用其余 1 处');
+    expect(page.applyBatch.mock.calls.map(([input]) => input.markIds)).toEqual([['m-a', 'm-b', 'm-c'], ['m-c']]);
+    refuse(page); await press(page, '应用已采纳修改');
+    await press(page, '保持原定');
+    expect(page.saveDraft.mock.calls).toEqual([[expect.objectContaining({ markIds: ['m-a', 'm-b'], disposition: 'rejected', atomicGroupId: 'g' })]]);
+    expect(page.record).toHaveBeenCalledTimes(1);
+    expect(page.root.querySelector('.agreed-places')!.hidden).toBe(true);
+    page.surface.destroy();
+  });
 
   it('offers no 拟采纳 on a held item, says why, and keeps 拟拒绝 and 暂不决定', async () => {
     const page = await open([held('a'), item('b')], 'a');

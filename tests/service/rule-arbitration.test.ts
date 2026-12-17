@@ -101,10 +101,11 @@ it('keeps what AI7 proposed at a settled place readable, and stops asking once t
     ranges: targets.map((blockId) => ({ blockId, fromGrapheme: 0, toGrapheme: 16 })) }];
   const run = await session.review(book), ask = '这处和作者已经谈定。要重新打开吗？';
   expect(at(run, 0)).toMatchObject({ output: 'annotation', replacement: null, withheldReplacement: '我们合成0', constraintReason: ask, ruleNote: { agreement: ref } });
+  expect(session.store.inspectBookFindings(book.bookId).items.find((item) => item.place?.blockId === targets[0])).toMatchObject({ withheldReplacement: '我们合成0', ruleNote: { agreement: ref }, decision: { kind: 'ignore' } });
   // The editor leaves one as it was settled: it is closed, says so, and asks nothing again.
   session.store.recordReviewFindingDisposition(book.bookId, run.reviewRunId, at(run, 1).findingId, '编辑决定忽略');
   expect(at(run, 1)).toMatchObject({ status: 'ignored', constraintReason: '这处和作者已经谈定。', ruleNote: { agreement: null } });
   exchange.places = [];
-  expect(at(run, 0)).toMatchObject({ status: 'pending', withheldReplacement: '我们合成0', constraintReason: '这处协商已重新打开。原来的改法没有写入，可以转为修改建议再处理。', ruleNote: { agreement: null, entries: [] } });
+  expect(at(run, 0)).toMatchObject({ status: 'pending', withheldReplacement: '我们合成0', constraintReason: '这处协商已重新打开。可以把原来的改法转为修改建议，再决定要不要用。', ruleNote: { agreement: null, entries: [] } });
   expect(at(run, 1)).toMatchObject({ status: 'ignored', constraintReason: '这处协商后来重新打开了。', ruleNote: { agreement: null } });
 });

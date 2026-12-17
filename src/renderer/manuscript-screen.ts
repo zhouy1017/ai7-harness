@@ -2414,7 +2414,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
       skip: (ids) => {
         if (!fits(ids)) { setStatus(`最多只能排除 ${MAX_REPLACEMENT_EXCLUSIONS.toLocaleString('zh-CN')} 处匹配。`, 'error'); replaceAllButton.focus(); return; }
         exclude(ids);
-        void replaceAll();
+        void replaceAll().then(() => { if (document.activeElement === document.body) replaceAllButton.focus(); });
       },
       back: () => replaceAllButton.focus(),
     });

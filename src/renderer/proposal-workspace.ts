@@ -303,15 +303,26 @@ export function mountProposalWorkspace(options: {
       root.insertBefore(agreed.element, message);
     }
     message.textContent = '没有写入：其中有和作者谈定的地方。';
+    const back = (): void => controls.querySelector<HTMLElement>('[data-proposal-action="apply-accepted"]')?.focus();
     await agreed.ask({
-      targets: items.map(({ markId, blockId, fromGrapheme, toGrapheme }) => ({ id: markId, range: { blockId, fromGrapheme, toGrapheme } })),
+      targets: items.map(({ markId, atomicGroupId, blockId, fromGrapheme, toGrapheme }) => ({
+        id: atomicGroupId === null ? markId : items.find((item) => item.atomicGroupId === atomicGroupId)!.markId, range: { blockId, fromGrapheme, toGrapheme } })),
       keep: async (ids) => {
-        for (const item of items.filter(({ markId }) => ids.includes(markId))) await api.recordChangeSuggestionDecision({ ...binding, windowStartBlockId: item.blockId, markId: item.markId,
-          clientDecisionId: crypto.randomUUID(), disposition: 'rejected', editedText: null, reason: null });
+        // They were accepted here, so they are turned down here: the same draft and decision, a group as a whole.
+        const turnedDown = new Set<string>();
+        for (const item of items) {
+          if (!ids.includes(item.markId) || turnedDown.has(item.markId)) continue;
+          const group = item.atomicGroupId === null ? [item] : workspace!.items.filter((entry) => entry.atomicGroupId === item.atomicGroupId);
+          for (const { markId } of group) turnedDown.add(markId);
+          workspace = await api.saveProposalDecisionDraft({ ...input, markIds: group.map(({ markId }) => markId), disposition: 'rejected', atomicGroupId: item.atomicGroupId, expectedScopeDigest: workspace!.scopeDigest });
+        }
+        workspace = await api.recordProposalDecision({ ...input, expectedScopeDigest: workspace!.scopeDigest, clientDecisionId: crypto.randomUUID() });
         await refresh();
+        message.textContent = '';
       },
-      skip: (ids) => void act(() => applyAccepted(ids)),
-      back: () => controls.querySelector<HTMLElement>('[data-proposal-action="apply-accepted"]')?.focus(),
+      skip: (ids) => void act(() => applyAccepted(ids)).then(() => { if (document.activeElement === document.body) back(); }),
+      skipAct: '应用',
+      back,
     });
   }
   return { start() { void act(async () => { workspace = await readProposalWorkspace(api, input); position = workspace.returnPosition ?? position; renderToolbar(); refreshList(); renderControls(); rail.refresh();

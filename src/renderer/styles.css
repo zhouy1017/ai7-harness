@@ -582,6 +582,8 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .agreed-place { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: .3rem .6rem; min-width: 0; }
 .agreed-place .rule-ask { flex: 0 1 auto; margin: 0; }
 .agreed-place .rule-ask:has(textarea) { flex: 1 1 100%; }
+/* While the reason is written, its own 取消 is the way back. */
+.agreed-places:has(textarea) > .button-row { display: none; }
 .review-finding-actions { margin-top: .6rem; }
 .review-finding-actions .primary, .review-finding-actions .secondary, .review-finding-actions .quiet, .review-group-heading > button { min-height: 28px; padding: .15rem .65rem; font-size: .86rem; }
 .review-inline-form { margin-top: .6rem; padding: .7rem; border: 1px dashed var(--boundary); border-radius: 9px; background: var(--surface-subdued); }
