@@ -314,6 +314,8 @@ interface ActiveRun {
    * and aborts a model request in flight. A sent request settles as its own outcome-unknown gap.
    */
   cancelRequested: boolean;
+  /** Settles at 取消任务, so a wait nothing else can end lets go of the Run (#1977). */
+  readonly cancellation: PromiseWithResolvers<null>;
   /** 暂停 (Issue #422, S76b): read between units like a cancellation; the Run then waits, keeping what it read. */
   pauseRequested: boolean;
   idleYieldRequested: boolean;
@@ -1494,6 +1496,7 @@ export class BaselineAnalysisExecutionOwner {
       requestAbort: new AbortController(),
       interrupted: false,
       cancelRequested: options.cancel === true,
+      cancellation: Promise.withResolvers<null>(),
       pauseRequested: false,
       idleYieldRequested: false,
       resumableOnInterrupt: ledger.definition.kind === BASELINE_ANALYSIS_KIND || ledger.definition.factualClaims !== undefined,
@@ -1686,6 +1689,7 @@ export class BaselineAnalysisExecutionOwner {
     if (active !== undefined) {
       active.cancelRequested = true;
       active.requestAbort.abort();
+      active.cancellation.resolve(null);
       return 'stopping';
     }
     if (ledger.currentRunState(runRecordId) !== 'cancelling') {
@@ -1903,6 +1907,10 @@ export class BaselineAnalysisExecutionOwner {
     const live = this.#live();
     // Ordinary production (Issue #811): the Run's route is its plan's, from the editor's configured binding when it froze.
     const production = isOrdinaryProductionRuntime(live) ? live : null;
+    // The credential store takes no abort signal, and it may never answer: a cancelled Run stops waiting and reads no value (#1977).
+    const credentialBroker = (): CredentialBroker => new CredentialBroker({
+      resolve: (reference) => Promise.race([this.#deps.secretResolver.resolve(reference), active.cancellation.promise]),
+    }, { developmentReferences: production === null ? 'admitted' : 'refused' });
     const localVersion = facts.selectedPolicyIdentity?.providerProcessingVersion === 'v29' ? 'v29' : 'v1';
     if (live === null) {
       if (policy.integrityState !== 'verified' || policy.operationalScope !== 'development-ci' || policy.providerProcessing.liveTransmissionAllowed !== false ||
@@ -2069,7 +2077,7 @@ export class BaselineAnalysisExecutionOwner {
         ...facts.compositionOptions, platformTools: webTools, localTools: false as const,
         researchDeclaration: webTools ? { webSearch: true, searchEngine: 'user-selected-backend' as const } : { webSearch: false, searchEngine: null },
       };
-      const broker = new CredentialBroker(this.#deps.secretResolver, { developmentReferences: production === null ? 'admitted' : 'refused' });
+      const broker = credentialBroker();
       const admittedUserMessages = new Set<string>(claimMessage === undefined ? [] : [claimMessage]);
       const acceptedOutputDigests = new Set<string>();
       let currentBindingDigest: string | null = null;
@@ -2404,7 +2412,11 @@ export class BaselineAnalysisExecutionOwner {
           };
           const snapshots = cache === null ? null : new ResearchSnapshotCache((live as DeveloperLiveRuntime).launch.providerCacheRoot);
           if (snapshots !== null) await snapshots.open();
-          if (backend !== null && await broker.checkPlanReadiness(backend.declaration.credentialSlot, facts.searchCredentialReference) !== 'present') throw new ExecutionAdmissionError('SEARCH_CREDENTIAL_MISSING', `${backend.declaration.displayName} 缺少密钥；请在 设置 › 模型服务 › 联网检索 配置。`); const fallback = facts.webToolsFallback === undefined ? undefined : await bindSearchFallback(facts.webToolsFallback, searchFallbackTermsOf(policy), bindingFacts.searchBackend!, broker); if (fallback !== undefined && 'refused' in fallback) throw new ExecutionAdmissionError(fallback.refused.code, fallback.refused.message); if (fallback !== undefined) bindingFacts = { ...bindingFacts, searchFallback: fallback.backend };
+          if (backend !== null && await broker.checkPlanReadiness(backend.declaration.credentialSlot, facts.searchCredentialReference) !== 'present' && !active.cancelRequested) throw new ExecutionAdmissionError('SEARCH_CREDENTIAL_MISSING', `${backend.declaration.displayName} 缺少密钥；请在 设置 › 模型服务 › 联网检索 配置。`);
+          const backup = facts.webToolsFallback === undefined ? undefined : await bindSearchFallback(facts.webToolsFallback, searchFallbackTermsOf(policy), bindingFacts.searchBackend!, broker);
+          if (backup !== undefined && 'refused' in backup && !active.cancelRequested) throw new ExecutionAdmissionError(backup.refused.code, backup.refused.message);
+          const fallback = backup === undefined || 'refused' in backup ? undefined : backup;
+          if (fallback !== undefined) bindingFacts = { ...bindingFacts, searchFallback: fallback.backend };
           platformSession = new PlatformToolSession({
             sourceExcluded: (url) => facts.factualDecision?.excludedSources.includes(url) ?? false,
             ...(claimSession?.stage !== 'web-verification' ? {} : { factualClaimAccounting: {
@@ -2504,7 +2516,12 @@ export class BaselineAnalysisExecutionOwner {
       if (stored !== null) scopeChanged();
       if (!settlingLocally()) {
         // Readiness is never invented for local settlement of a withdrawn continuation.
-        const credentialReadiness = live === null ? 'missing' : await this.#broker.checkReadiness({ bindingDigest, modelRole, slot: credentialSlot, credentialReference });
+        const credentialReadiness = live === null ? 'missing' : await credentialBroker().checkReadiness({ bindingDigest, modelRole, slot: credentialSlot, credentialReference });
+        // Cancelled before the store answered: no attempt is recorded, since its readiness was never learned.
+        if (live !== null && stored === null && active.cancelRequested && credentialReadiness !== 'present') {
+          recordCancelledWithoutRevision(ledger, facts.runRecordId, facts.taskIntentId, null, CANCELLED_BEFORE_UNITS);
+          return;
+        }
         if (stored === null) {
           const persisted = ledger.persistAttemptAndBinding({ runRecordId: facts.runRecordId, binding: bindingRecord, credentialReadiness });
           if (persisted.bindingDigest !== bindingDigest) throw new ExecutionAdmissionError('EXECUTION_BINDING_DIGEST_DRIFT', '执行绑定摘要在持久化时发生变化。');
