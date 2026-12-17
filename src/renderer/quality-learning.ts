@@ -116,7 +116,7 @@ export function editorialPreferenceEditor(options: {
     const value = personValue({ kind: 'person', role: choice.role, signature: choice.signature }), option = el('option', undefined, personChoiceLabel(choice));
     option.value = value; people.set(value, choice); scope.append(option);
   }
-  const reach = el('p', 'field-note'); reach.setAttribute('role', 'status'); reach.dataset['preferenceReach'] = '';
+  const reach = el('p', 'field-note'); reach.setAttribute('aria-live', 'polite'); reach.dataset['preferenceReach'] = '';
   const sayReach = (): void => {
     const choice = people.get(scope.value), kept = scope.value === KEEP_PERSON ? options.existing?.reach?.books ?? [] : null;
     reach.textContent = choice !== undefined ? `保存后用于${titled(choice.books)}。以后确认是同一个人的书也会用到。`

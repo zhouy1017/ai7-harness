@@ -823,7 +823,13 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   localThumb.setAttribute('aria-hidden', 'true');
   // What was settled with the author: the editor's own typing is told once, and a write AI7 was refused asks here (Issue #1935).
   const agreedPlaces = isDocument ? null : mountAgreedPlaces({ api, bookId: initialWindow.bookId, branchId: initialWindow.branchId, setStatus, errorMessage: rendererErrorMessage });
-  if (agreedPlaces !== null) manuscript.append(agreedPlaces.element);
+  if (agreedPlaces !== null) {
+    manuscript.append(agreedPlaces.element);
+    editorHost.addEventListener('input', () => {
+      const at = document.getSelection()?.anchorNode, block = (at instanceof Element ? at : at?.parentElement)?.closest<HTMLElement>('[data-block-id]');
+      if (block?.dataset['blockId'] !== undefined) agreedPlaces.typed(block.dataset['blockId']);
+    });
+  }
   manuscript.append(editorWindow, localThumb, windowActions);
   const updateScrollChrome = (): void => {
     const overflow = editorWindow.scrollHeight - editorWindow.clientHeight;
@@ -2708,11 +2714,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
     scrollContainer: editorWindow,
     platform: api.platform,
     initialWindow,
-    flushJournalEdit: async (input, action) => {
-      const saved = await sendJournalEdit(api, input, action);
-      agreedPlaces?.typed(input.blockId);
-      return saved;
-    },
+    flushJournalEdit: (input, action) => sendJournalEdit(api, input, action),
     readManuscriptImageChunk: (input) => api.readManuscriptImageChunk(input),
     onStateChange: (state) => {
       const closeRisk = authoritativeMutationBusy() || state.dirty || state.saving || state.retryRequired || (state.interrupted && state.dirty) ||

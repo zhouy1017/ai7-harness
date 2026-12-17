@@ -49,7 +49,7 @@ it('tells the editor once that typed words stand in a settled place, and offers 
   const places = mountAgreedPlaces({ api, bookId: 'book', branchId: 'branch', setStatus, errorMessage }), shown = places.element as unknown as MiniElement;
   await settle();
   places.typed('p2'); places.typed('p1'); places.typed('p1');
-  expect(setStatus.mock.calls).toEqual([['这一处已和作者谈定。你的改动已保存，协商记录没有变。']]);
+  expect(setStatus.mock.calls).toEqual([['这一处已和作者谈定。你可以继续改，协商记录不会变。']]);
   expect(places.element.hidden).toBe(true);
   await places.ask();
   expect(places.element.hidden).toBe(false);

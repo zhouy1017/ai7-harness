@@ -4,7 +4,7 @@ import { RULE_NOTE_SENTENCES } from '../shared/protocol/rule-note.js';
 import { agreementAsk } from './rule-note.js';
 
 export const AGREED_PLACES_WORDS = {
-  typed: '这一处已和作者谈定。你的改动已保存，协商记录没有变。',
+  typed: '这一处已和作者谈定。你可以继续改，协商记录不会变。',
   close: '收起', state: { consensus: '双方共识', retained: '尊重作者保留' },
 } as const;
 
