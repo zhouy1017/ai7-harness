@@ -18,6 +18,8 @@ import * as requestAdmissionOperations from './request-admission-operations.js';
 import * as clarificationOperations from './clarification-operations.js';
 import * as runCheckpointOperations from './run-checkpoint-operations.js';
 import * as curationRuns from './curation-runs.js';
+import * as revisionHistory from './revision-history.js';
+import { RevisionChainReads } from './revision-history.js';
 import * as runResultRecords from './run-result-records.js';
 import * as planRecords from './plan-records.js';
 import {
@@ -73,22 +75,16 @@ import {
   type AnalysisProjection,
   type AnalysisTaskMode,
   type BaselineAnalysisTaskMode,
-  type AnalysisFreshnessAxis,
   type AnalysisReusePlanCounts,
-  type AnalysisUnitLineage,
   type BaselineAnalysisExecutionBindingProjection,
-  type BaselineAnalysisHistoryEntryProjection,
-  type BaselineAnalysisHistoryProjection,
   type BaselineAnalysisPlanAdaptationProjection,
   type BaselineAnalysisPlanRevisionProjection,
   type BaselineAnalysisPlanVersionProjection,
   type BaselineAnalysisProjection,
   type BaselineAnalysisRangeOptionProjection,
   type BaselineAnalysisResultSetRevisionProjection,
-  type BaselineAnalysisRevisionUpdateProjection,
   type BaselineAnalysisRunState,
   type BaselineAnalysisSelectedRange,
-  type BaselineAnalysisUnitProjection,
   type BaselineAnalysisUpdateControlsProjection,
   type BaselineAnalysisUpdateMode,
   type BaselineAnalysisUpdateProjection,
@@ -166,14 +162,7 @@ import {
   unitContentKeys,
   type ManifestBlockInput,
 } from './coverage-manifest.js';
-import {
-  manifestWeight,
-  UnreadWalkCache,
-  unreadWalkWeight,
-  walkUnreadChanges,
-  type UnreadWalk,
-  type UnreadWalkCut,
-} from './unread-changes.js';
+import type { UnreadWalkCut } from './unread-changes.js';
 import { TASK_INPUT_CHECKPOINT_PURPOSE } from './identity.js';
 import {
   ACTIVE_SET_VERSION,
@@ -191,13 +180,7 @@ import {
   type ReusePlanPredecessor,
   type ScopePlanPredecessor,
 } from './reuse-plan.js';
-import {
-  NO_TASK_OUTCOME_REASON,
-  PRE_RUN_REPORT_REASON,
-  runReportDigest,
-  runReportProjection,
-  type RunReportRecord,
-} from './run-report.js';
+import { PRE_RUN_REPORT_REASON, runReportDigest, runReportProjection, type RunReportRecord } from './run-report.js';
 import { ASSURANCE_SAMPLING_PROMPT_CONTRACT_DIGEST } from './assurance-sampling-contract.js';
 import { LOCAL_DETERMINISTIC_MODEL, LOCAL_DETERMINISTIC_ROUTE } from '../provider/egress-gate.js';
 import type { AnalysisOutcomeAttentionReading, AnalysisTaskAttentionReading } from '../global-attention.js';
@@ -215,7 +198,6 @@ import type {
   BaselineAnalysisPrepareInput,
   BaselineAnalysisRouteFacts,
   CarriedStages,
-  ChainRevisionRead,
   CheckpointOwner,
   CheckpointPurpose,
   ExecutionBindingRecord,
@@ -299,7 +281,6 @@ import {
   namedNonEffects,
   providerConsequence,
   resolveDeveloperLiveCeiling,
-  revisionLineage,
   runBegan,
   runBudgetCeilingStateOf,
   runIsActive,
@@ -317,23 +298,11 @@ export { type UnitCheckpoint, type UnconfirmedUnitRecord, type UnconfirmedStage,
 export { SAMPLE1_SOURCE_DIGEST, RUN_QUEUED_LABEL, RUN_WAITING_IDLE_LABEL, RUN_IDLE_YIELD_LABEL, REUSE_PLAN_DRIFT_REASON, REUSE_PLAN_DRIFT_AUTHORIZE_REASON, UNREAD_WALK_CACHE_ENTRIES, CHAIN_REVISION_CACHE_ENTRIES, UNREAD_WALK_CACHE_WEIGHT, CHAIN_REVISION_CACHE_WEIGHT, RUN_CANCELLED_AFTER_START_LABEL, RUN_CANCELLING_DETAIL, RUN_PAUSING_DETAIL, RECONCILED_RESUMABLE_DETAIL, RECONCILED_PAUSED_DETAIL, RECONCILED_YIELDED_DETAIL, RECONCILED_INTERRUPTED_DETAIL, RECONCILED_QUEUED_DETAIL, BUDGET_REACHED_RUN_LABEL, ACCOUNT_LIMIT_RUN_LABEL, OUTCOME_UNKNOWN_RUN_LABEL, OUTCOME_UNKNOWN_NO_RESUME, unconfirmedOutcomeKey, frozenAssurancePromptContractDigest, assuranceContractMoved, BACKGROUND_AUTHORIZED_DETAIL, runIsActive, activeRunReason, MODEL_SERVICE_SETUP_REQUIRED, resolveDeveloperLiveCeiling, namedNonEffects, blockedReasons, providerConsequence, CARRIED_STAGES, FACTUAL_VERIFIED_FIXTURE_IDENTITY, FACTUAL_POLICY_MINIMUM_REASON, levelBelowPolicyMinimum } from './run-state.js';
 export { validateRequestAdmissionRecords } from './request-admissions.js';
 
-/**
- * The unread-changes walk of each latest revision, and each revision as the walk reads it (Issue #709; #711 review P2-2).
- * Revisions are immutable once written, so both are kept by revision id: a read — the 审阅 screen's poll among them —
- * walks the chain once per latest revision, and the plan, the gate and the coverage matrix share that one answer.
- */
-export class RevisionChainReads {
-  readonly walks = new UnreadWalkCache<UnreadWalk>(UNREAD_WALK_CACHE_ENTRIES, UNREAD_WALK_CACHE_WEIGHT, unreadWalkWeight);
-  readonly revisions = new UnreadWalkCache<ChainRevisionRead>(CHAIN_REVISION_CACHE_ENTRIES, CHAIN_REVISION_CACHE_WEIGHT,
-    (read) => read === 'unreadable' ? 1 : manifestWeight(read.revision.manifest) + read.revision.units.size);
-  walksComputed = 0;
-  revisionsRead = 0;
-}
-
 /** Everything the extracted operations may read or call; each module sees only its own interface. */
 type LedgerHost =
   & planRecords.PlanRecordsHost
-  & runResultRecords.RunResultRecordsHost;
+  & runResultRecords.RunResultRecordsHost
+  & revisionHistory.RevisionHistoryHost;
 
 export class BaselineAnalysisStore {
   readonly #requestAdmissionOperationsHost: requestAdmissionOperations.RequestAdmissionOperationsHost = this.#requestAdmissionOperationsHostOf();
@@ -407,13 +376,19 @@ export class BaselineAnalysisStore {
   #ledgerHostOf(): LedgerHost {
     const store = this;
     return {
+      get chainReads() { return store.#chainReads; },
       get db() { return store.#db; },
       get definition() { return store.#definition; },
       get launch() { return store.#launch; },
       carriesPlan: this.#carriesPlan.bind(this),
       get definitionForRun() { return store.definitionForRun.bind(store); },
       get executionBindingOf() { return store.executionBindingOf.bind(store); },
+      outcomeProjection: this.#outcomeProjection.bind(this),
+      recordedMode: this.#recordedMode.bind(this),
+      get unconfirmedOutcomesOf() { return store.unconfirmedOutcomesOf.bind(store); },
       unitResultOfRecord: this.#unitResultOfRecord.bind(this),
+      wholeFirstCounts: this.#wholeFirstCounts.bind(this),
+      workingHead: this.#workingHead.bind(this),
     };
   }
 
@@ -894,12 +869,12 @@ export class BaselineAnalysisStore {
         ...(intent.preparedByEnrollmentVersionId === null ? {} : { preparedByEnrollmentVersionId: intent.preparedByEnrollmentVersionId }),
       }),
     };
-    const revisionRows = this.#revisionRows(bookId);
+    const revisionRows = revisionHistory.revisionRows(this.#ledgerHost, bookId);
     const latestRow = revisionRows.at(-1);
     const latestOrdinal = latestRow === undefined ? 0 : asNumber(latestRow.ordinal);
-    const revision = latestRow === undefined ? null : this.#revisionProjection(latestRow, latestOrdinal);
-    const history = this.#history(bookId, revisionRows, revision);
-    const inspectedRevision = revisionId === null ? null : this.#inspectedRevision(revisionRows, revisionId, latestOrdinal);
+    const revision = latestRow === undefined ? null : revisionHistory.revisionProjection(this.#ledgerHost, latestRow, latestOrdinal);
+    const history = revisionHistory.history(this.#ledgerHost, bookId, revisionRows, revision);
+    const inspectedRevision = revisionId === null ? null : revisionHistory.inspectedRevision(this.#ledgerHost, revisionRows, revisionId, latestOrdinal);
     const checkpoint = this.#db.prepare('SELECT * FROM analysis_task_input_checkpoints WHERE task_intent_id = ?').get(intent.taskIntentId) as SqlRow | undefined;
     if (checkpoint === undefined) {
       this.#binding(bookId);
@@ -1468,7 +1443,7 @@ export class BaselineAnalysisStore {
     // Credential Reference, and the launch form's ceiling — not the production connection row, whose
     // binding this scope never uses. Otherwise every developer-live plan would look drifted at once.
     const live = this.#launch.live;
-    const latest = this.#isInitial(mode) ? undefined : this.#revisionRows(bookId).at(-1);
+    const latest = this.#isInitial(mode) ? undefined : revisionHistory.revisionRows(this.#ledgerHost, bookId).at(-1);
     return {
       ...this.#selectedPlanMetadata(),
       providerBinding: frozenProductionBinding ?? (live === null
@@ -1610,7 +1585,7 @@ export class BaselineAnalysisStore {
 
   /**
    * Whether the Book's latest Result Set Revision is current with the working text, read from its pin alone (#713 re-review,
-   * P3-3): the same comparison `#freshness` makes for the latest revision, with no projection built.
+   * P3-3): the same comparison `revisionFreshness` makes for the latest revision, with no projection built.
    */
   analysisFreshnessOf(bookId: string): 'absent' | 'current' | 'stale' {
     const latest = this.#db.prepare(
@@ -1672,13 +1647,13 @@ export class BaselineAnalysisStore {
   /** The reuse-plan counts a version would derive for the given range against the latest revision; `null` for a mode that carries no plan. */
   #reusePlanCountsFor(bookId: string, mode: AnalysisTaskMode, manifest: CoverageManifestProjection, selectedRange: BaselineAnalysisSelectedRange | null): AnalysisReusePlanCounts | null {
     if (!this.#carriesPlan(mode)) return null;
-    const latestRow = this.#isInitial(mode) ? undefined : this.#revisionRows(bookId).at(-1);
+    const latestRow = this.#isInitial(mode) ? undefined : revisionHistory.revisionRows(this.#ledgerHost, bookId).at(-1);
     if (latestRow === undefined && !this.#isInitial(mode)) return null;
     return this.#derivePlan(
       mode,
       this.#definition.mode(mode).rangeBound ? selectedRange : null,
       manifest,
-      latestRow === undefined ? null : this.#planPredecessor(latestRow),
+      latestRow === undefined ? null : revisionHistory.planPredecessor(this.#ledgerHost, latestRow),
     ).counts;
   }
 
@@ -2015,7 +1990,7 @@ export class BaselineAnalysisStore {
     definition = this.#selectedDefinition(this.#planDefinition(NO_PLAN_EDITS, mode), manifest.manuscript.bookId),
     continuation?: FrozenContinuation,
   ): AnalysisPlanRecord {
-    const prior = predecessor === null ? null : this.#revisionBody(this.#revisionRowById(predecessor.revisionId));
+    const prior = predecessor === null ? null : revisionHistory.revisionBody(this.#ledgerHost, revisionHistory.revisionRowById(this.#ledgerHost, predecessor.revisionId));
     const priorDefinition = prior === null ? null : this.definitionForDigest(String((prior.bindingPin as Record<string, unknown>).promptContractDigest));
     const procedureCompatible = definition.procedureBinding === undefined && priorDefinition?.procedureBinding === undefined ||
       prior?.schemaDigest === definition.schemaDigest;
@@ -2224,14 +2199,6 @@ export class BaselineAnalysisStore {
 
   // ---- revisions and history ---------------------------------------------------------------------
 
-  #revisionRows(bookId: string): SqlRow[] {
-    return this.#db.prepare(
-      `SELECT r.* FROM analysis_result_set_revisions r
-       JOIN analysis_result_sets s ON s.result_set_id = r.result_set_id
-       WHERE s.book_id = ? AND s.kind = ? ORDER BY r.ordinal`,
-    ).all(bookId, this.#definition.kind) as SqlRow[];
-  }
-
   /**
    * 结果待确认 left in the Book's latest revision (Issue #51, S16c): its `outcome-unknown` gaps, which any Task that recomputes
    * them would send again — the background dispatcher never starts one over them (CTRL-007, CONT-011).
@@ -2253,7 +2220,7 @@ export class BaselineAnalysisStore {
       isRecord(gap) && gap.code === 'outcome-unknown' && typeof gap.unitOrdinal === 'number' && typeof gap.reason === 'string'
         ? [[gap.unitOrdinal, gap.reason] as const] : []));
     if (reasons.size === 0) return new Map();
-    const manifest = this.#predecessorFacts(row).manifest;
+    const manifest = revisionHistory.predecessorFacts(this.#ledgerHost, row).manifest;
     const keys = unitContentKeys(manifest);
     return new Map(manifest.units.flatMap((unit, index) => reasons.has(unit.ordinal) ? [[keys[index]!, reasons.get(unit.ordinal)!] as const] : []));
   }
@@ -2335,7 +2302,7 @@ export class BaselineAnalysisStore {
         : [];
       let facts: ReusePlanPredecessor;
       try {
-        facts = this.#predecessorFacts(row);
+        facts = revisionHistory.predecessorFacts(this.#ledgerHost, row);
       } catch {
         // A revision whose plan no longer reads back names no range by content; the walk goes on past it.
         continue;
@@ -2454,125 +2421,6 @@ export class BaselineAnalysisStore {
     return sent.filter((unit) => unconfirmed.has(unit.key)).map((unit) => unit.ordinal).sort((left, right) => left - right);
   }
 
-  #revisionBody(row: SqlRow): Record<string, unknown> {
-    const body = parseCanonicalJson(asString(row.canonical_json)) as Record<string, unknown>;
-    requireAnalysis(body.schema === this.#definition.revisionSchema || body.schema === this.#definition.successorRevisionSchema,
-      'ANALYSIS_RECORD_INVALID', '结果集修订版记录无效。');
-    return body;
-  }
-
-  /** The `update` facts of a revision body; an initial-mode body carries none and is synthesized. */
-  #revisionUpdate(body: Record<string, unknown>, unitCount: number): BaselineAnalysisRevisionUpdateProjection {
-    const initial = this.#definition.initialMode;
-    if (!isRecord(body.update)) {
-      return {
-        mode: initial as BaselineAnalysisRevisionUpdateProjection['mode'],
-        modeLabel: this.#definition.mode(initial).label,
-        predecessor: null,
-        reusePlanDigest: null,
-        selectedRange: null,
-        counts: this.#wholeFirstCounts(unitCount),
-      };
-    }
-    const update = body.update as Omit<BaselineAnalysisRevisionUpdateProjection, 'modeLabel'>;
-    return { ...update, modeLabel: this.#recordedMode(update.mode).label };
-  }
-
-  #unitLineage(unit: Record<string, unknown>): AnalysisUnitLineage {
-    return isRecord(unit.lineage) ? unit.lineage as AnalysisUnitLineage : { kind: 'recomputed' };
-  }
-
-  #revisionProjection(row: SqlRow, latestOrdinal: number): BaselineAnalysisResultSetRevisionProjection {
-    const body = this.#revisionBody(row);
-    const revisionId = asString(row.revision_id);
-    const ordinal = asNumber(row.ordinal);
-    const units = (this.#db.prepare('SELECT * FROM analysis_unit_results WHERE revision_id = ? ORDER BY unit_ordinal').all(revisionId) as SqlRow[])
-      .map((unit) => {
-        const record = parseCanonicalJson(asString(unit.canonical_json)) as Record<string, unknown>;
-        return { ...record, lineage: this.#unitLineage(record) } as BaselineAnalysisUnitProjection;
-      });
-    if (ordinal < latestOrdinal && units.some((unit) => unit.state === 'gap' && unit.gap.code === 'outcome-unknown')) {
-      const set = this.#db.prepare('SELECT book_id FROM analysis_result_sets WHERE result_set_id = ?').get(asString(row.result_set_id)) as SqlRow;
-      const bookId = asString(set.book_id);
-      const all = this.unconfirmedOutcomesOf(bookId, this.#definition.kind, true).ranges;
-      const current = new Set(this.unconfirmedOutcomesOf(bookId, this.#definition.kind).ranges.map((range) => range.contentKey));
-      const earlier = new Set(all.filter((range) => !current.has(range.contentKey)).map((range) => range.contentKey));
-      try {
-        const manifest = this.#predecessorFacts(row).manifest;
-        const keys = unitContentKeys(manifest);
-        const keyOf = new Map(manifest.units.map((unit, index) => [unit.ordinal, keys[index]!] as const));
-        for (const unit of units) {
-          if (unit.state === 'gap' && unit.gap.code === 'outcome-unknown' && earlier.has(keyOf.get(unit.unitOrdinal)!)) unit.originalTextChanged = true;
-        }
-      } catch {
-        // An unreadable historical manifest cannot identify a range by content.
-      }
-    }
-    const manuscriptPin = body.manuscriptPin as BaselineAnalysisResultSetRevisionProjection['manuscriptPin'];
-    const coverage = body.coverage as BaselineAnalysisResultSetRevisionProjection['coverage'];
-    // The shared components are read the same way for every kind; the kind's own components — the
-    // baseline's sections and synthesis, the factual kind's findings and excluded appendix — are read
-    // back by its definition, so this projection never needs to know which kind it is serving.
-    return {
-      ...this.#definition.revisionComponents(body),
-      resultSetId: asString(row.result_set_id),
-      revisionId,
-      ordinal,
-      createdAt: asString(row.created_at),
-      digest: asString(row.sha256),
-      contractVersion: asString(row.contract_version),
-      manuscriptPin,
-      coverageManifestDigest: asString(row.coverage_manifest_sha256),
-      schemaDigest: asString(body.schemaDigest),
-      reducerDigest: asString(body.reducerDigest),
-      adapterPin: body.adapterPin as BaselineAnalysisResultSetRevisionProjection['adapterPin'],
-      bindingPin: body.bindingPin as BaselineAnalysisResultSetRevisionProjection['bindingPin'],
-      policyPin: body.policyPin as BaselineAnalysisResultSetRevisionProjection['policyPin'],
-      provenance: body.provenance as BaselineAnalysisResultSetRevisionProjection['provenance'],
-      usage: body.usage as BaselineAnalysisResultSetRevisionProjection['usage'],
-      update: this.#revisionUpdate(body, units.length),
-      lineage: revisionLineage(units, isRecord(body.update) ? body.update.mode : undefined),
-      coverage: { ...coverage, unitsReused: typeof coverage.unitsReused === 'number' ? coverage.unitsReused : 0 },
-      reducerClosure: body.reducerClosure as BaselineAnalysisResultSetRevisionProjection['reducerClosure'],
-      freshness: this.#freshness(manuscriptPin, ordinal < latestOrdinal),
-      assurance: body.assurance as BaselineAnalysisResultSetRevisionProjection['assurance'],
-      gaps: body.gaps as BaselineAnalysisResultSetRevisionProjection['gaps'],
-      units,
-      // The kind's own components complete the shape; which they are is the definition's to know.
-    } as unknown as BaselineAnalysisResultSetRevisionProjection;
-  }
-
-  #inspectedRevision(rows: SqlRow[], revisionId: string, latestOrdinal: number): NonNullable<BaselineAnalysisProjection['inspectedRevision']> {
-    const row = rows.find((candidate) => candidate.revision_id === revisionId);
-    requireAnalysis(row !== undefined, 'ANALYSIS_REVISION_NOT_FOUND', '本图书没有该结果集修订版。');
-    const revision = this.#revisionProjection(row, latestOrdinal);
-    return { revision, current: revision.ordinal === latestOrdinal, readOnly: true };
-  }
-
-  /**
-   * Exact-revision freshness through local deterministic comparison against the current branch
-   * head. A superseded (non-latest) revision keeps its original pin and is never current.
-   */
-  #freshness(pin: BaselineAnalysisResultSetRevisionProjection['manuscriptPin'], superseded: boolean): AnalysisFreshnessAxis {
-    const head = this.#workingHead(pin.manuscriptId, pin.bookId);
-    const current = !superseded && head.currentRevisionId === pin.revisionId && head.currentWorkingDigest === pin.revisionDigest;
-    return {
-      axis: 'freshness',
-      state: superseded ? 'superseded' : current ? 'current' : 'stale',
-      label: superseded
-        ? `精确修订版新鲜度：已被后续修订版取代 · 绑定 ${pin.revisionLabel}`
-        : current
-          ? `精确修订版新鲜度：当前 · 绑定 ${pin.revisionLabel}`
-          : `精确修订版新鲜度：已过期 · 绑定 ${pin.revisionLabel}，稿件已有后续已确认编辑`,
-      boundRevisionId: pin.revisionId,
-      boundRevisionDigest: pin.revisionDigest,
-      currentRevisionId: head.currentRevisionId,
-      currentWorkingDigest: head.currentWorkingDigest,
-      currentJournalSequence: head.currentJournalSequence,
-      comparison: 'local-deterministic',
-    };
-  }
-
   /** Whether a Task Input checkpoint still pins the working text: no edit since, by journal sequence and digest. */
   #checkpointIsCurrent(checkpoint: NonNullable<BaselineAnalysisProjection['checkpoint']>, bookId: string): boolean {
     const head = this.#workingHead(checkpoint.manuscriptId, bookId);
@@ -2597,110 +2445,9 @@ export class BaselineAnalysisStore {
     };
   }
 
-  #history(bookId: string, rows: SqlRow[], latest: BaselineAnalysisResultSetRevisionProjection | null): BaselineAnalysisHistoryProjection | null {
-    if (rows.length === 0 || latest === null) return null;
-    const resultSet = this.#db.prepare('SELECT * FROM analysis_result_sets WHERE book_id = ? AND kind = ?').get(bookId, this.#definition.kind) as SqlRow | undefined;
-    requireAnalysis(resultSet !== undefined, 'ANALYSIS_RECORD_INVALID', '结果集记录缺失。');
-    const entries = rows.map((row): BaselineAnalysisHistoryEntryProjection => {
-      const body = this.#revisionBody(row);
-      const ordinal = asNumber(row.ordinal);
-      const revisionId = asString(row.revision_id);
-      const unitDigests = body.unitDigests as ReadonlyArray<{ unitOrdinal: number; state: 'closed' | 'gap' }>;
-      const update = this.#revisionUpdate(body, unitDigests.length);
-      const pin = body.manuscriptPin as BaselineAnalysisResultSetRevisionProjection['manuscriptPin'];
-      const provenance = body.provenance as BaselineAnalysisResultSetRevisionProjection['provenance'];
-      // The whole outcome rather than its classification alone: the entry carries its Run's report, so the
-      // history opens every Run's report through the one reading that checks a report against its digest.
-      const outcomeRow = this.#db.prepare('SELECT * FROM analysis_task_outcomes WHERE run_record_id = ?').get(provenance.runRecordId) as SqlRow | undefined;
-      const outcome = outcomeRow === undefined ? null : this.#outcomeProjection(outcomeRow);
-      const coverage = body.coverage as BaselineAnalysisResultSetRevisionProjection['coverage'];
-      const freshness = ordinal === latest.ordinal ? latest.freshness : this.#freshness(pin, true);
-      return {
-        revisionId,
-        ordinal,
-        digest: asString(row.sha256),
-        createdAt: asString(row.created_at),
-        mode: update.mode as BaselineAnalysisHistoryEntryProjection['mode'],
-        modeLabel: update.modeLabel,
-        manuscriptPin: { revisionLabel: pin.revisionLabel, revisionId: pin.revisionId, revisionDigest: pin.revisionDigest },
-        coverageManifestDigest: asString(row.coverage_manifest_sha256),
-        contractVersion: this.#definition.contractVersion as BaselineAnalysisHistoryEntryProjection['contractVersion'],
-        counts: update.counts,
-        predecessor: update.predecessor,
-        reusePlanDigest: update.reusePlanDigest,
-        producingRun: {
-          taskIntentId: provenance.taskIntentId,
-          runRecordId: provenance.runRecordId,
-          attemptId: provenance.attemptId,
-          classification: outcome === null ? null : outcome.classification,
-        },
-        report: outcome === null ? null : outcome.report,
-        reportAbsentReason: outcome === null ? NO_TASK_OUTCOME_REASON : outcome.reportAbsentReason,
-        usage: body.usage as BaselineAnalysisResultSetRevisionProjection['usage'],
-        unitsTotal: coverage.unitsTotal,
-        unitsClosed: coverage.unitsClosed,
-        gapCount: (body.gaps as unknown[]).length,
-        conflictCount: this.#definition.conflictCountOf(body),
-        current: ordinal === latest.ordinal,
-        freshness: freshness.state,
-        freshnessLabel: freshness.label,
-      };
-    });
-    return {
-      resultSetId: asString(resultSet.result_set_id),
-      kind: this.#definition.kind,
-      createdAt: asString(resultSet.created_at),
-      latestOrdinal: latest.ordinal,
-      entries,
-    } as BaselineAnalysisHistoryProjection;
-  }
-
   /** Read immutable result history without revalidating a later prepared Task's current configuration. */
   inspectRevision(bookId: string, revisionId: string): NonNullable<AnalysisProjection['resultSetRevision']> {
-    const rows = this.#revisionRows(bookId);
-    return this.#inspectedRevision(rows, revisionId, rows.length === 0 ? 0 : asNumber(rows.at(-1)!.ordinal)).revision;
-  }
-
-  /** The predecessor facts a reuse plan is derived against, read from the immutable revision rows and the plan version its Run bound. */
-  #predecessorFacts(row: SqlRow): ReusePlanPredecessor {
-    const revisionId = asString(row.revision_id);
-    const taskIntentId = asString(row.task_intent_id);
-    const envelopeDigest = planRecords.envelopeDigestOfRun(this.#ledgerHost, asString(row.run_record_id));
-    const version = (envelopeDigest === undefined ? undefined : planRecords.planVersionByEnvelopeDigest(this.#ledgerHost, envelopeDigest)) ?? planRecords.planVersionFacts(this.#ledgerHost, taskIntentId).at(-1);
-    requireAnalysis(version !== undefined, 'ANALYSIS_RECORD_INVALID', '前一修订版的计划版本缺失。');
-    const manifest = planRecords.planRecords(this.#ledgerHost, taskIntentId, 'any', version.ordinal)['coverage-manifest'] as CoverageManifestProjection;
-    requireAnalysis(manifestDigestIsExact(manifest) && manifest.digest === asString(row.coverage_manifest_sha256),
-      'ANALYSIS_RECORD_INVALID', '前一修订版的覆盖清单记录无效。');
-    const unitStates = (this.#db.prepare('SELECT unit_ordinal, state FROM analysis_unit_results WHERE revision_id = ? ORDER BY unit_ordinal').all(revisionId) as SqlRow[])
-      .map((unit) => ({ unitOrdinal: asNumber(unit.unit_ordinal), state: asString(unit.state) as 'closed' | 'gap' }));
-    return {
-      revisionId,
-      ordinal: asNumber(row.ordinal),
-      digest: asString(row.sha256),
-      contractVersion: asString(row.contract_version),
-      coverageManifestDigest: asString(row.coverage_manifest_sha256),
-      manifest,
-      unitStates,
-    };
-  }
-
-  /**
-   * The predecessor facts this kind's plan derivation reads. A kind that leaves out-of-scope units
-   * unreviewed needs two more than the baseline does: the schema digest the predecessor pinned — the
-   * frozen category contract its units were read under — and which of its gaps were units it was never
-   * asked to read, which a later Run must tell apart from units it lost.
-   */
-  #planPredecessor(row: SqlRow): ReusePlanPredecessor | ScopePlanPredecessor {
-    const facts = this.#predecessorFacts(row);
-    if (this.#definition.outOfScope !== 'leave-unreviewed') return facts;
-    const unreviewedUnitOrdinals = this.#unreviewedOrdinals(facts.revisionId);
-    return {
-      ...facts,
-      schemaDigest: asString(this.#revisionBody(row).schemaDigest),
-      ...(typeof this.#revisionBody(row).categoryConfigurationIdentity === 'string' ? { categoryConfigurationIdentity: asString(this.#revisionBody(row).categoryConfigurationIdentity) } : {}),
-      unreviewedUnitOrdinals,
-      changedUnreadUnitOrdinals: [...this.#unreadWalk(row).changed.keys()].sort((left, right) => left - right),
-    };
+    return revisionHistory.inspectRevision(this.#ledgerHost, bookId, revisionId);
   }
 
   /**
@@ -2709,12 +2456,7 @@ export class BaselineAnalysisStore {
    * and the coverage matrix all read. Nothing for a kind that never leaves a unit unreviewed, or a Book with no revision.
    */
   unreadChanges(bookId: string): { readonly units: number; readonly blockIds: ReadonlySet<string>; readonly cut: UnreadWalkCut } {
-    const none = { units: 0, blockIds: new Set<string>(), cut: null };
-    if (this.#definition.outOfScope !== 'leave-unreviewed') return none;
-    const row = this.#revisionRows(bookId).at(-1);
-    if (row === undefined) return none;
-    const walk = this.#unreadWalk(row);
-    return { units: walk.changed.size, blockIds: walk.blockIds, cut: walk.cut };
+    return revisionHistory.unreadChanges(this.#ledgerHost, bookId);
   }
 
   /**
@@ -2727,7 +2469,7 @@ export class BaselineAnalysisStore {
     if (this.#definition.outOfScope !== 'leave-unreviewed' || update === null || update.reusePlan === null || update.predecessor === null ||
         !update.predecessorCurrent) return true;
     try {
-      const predecessor = this.#planPredecessor(this.#revisionRowById(update.predecessor.revisionId));
+      const predecessor = revisionHistory.planPredecessor(this.#ledgerHost, revisionHistory.revisionRowById(this.#ledgerHost, update.predecessor.revisionId));
       const returned = frozenContinuation(update.reusePlan);
       // The comprehensive procedure is selected only while launching. Resolve this member's frozen contract as dispatch does.
       const definition = this.definitionForDigest(promptContractDigest);
@@ -2747,86 +2489,6 @@ export class BaselineAnalysisStore {
   /** How many revisions this ledger's walks have read from SQLite: one per revision while the chain stays cached (Issue #727). */
   get chainRevisionsRead(): number {
     return this.#chainReads.revisionsRead;
-  }
-
-  /** The walk of one latest revision, computed once (see {@link walkUnreadChanges}). */
-  #unreadWalk(row: SqlRow): UnreadWalk {
-    const revisionId = asString(row.revision_id);
-    const kept = this.#chainReads.walks.get(revisionId);
-    if (kept !== undefined) return kept;
-    const latest = this.#chainRevision(row);
-    requireAnalysis(latest !== 'unreadable', 'ANALYSIS_RECORD_INVALID', '结果集修订版记录无效。');
-    // The revision each one this walk read followed, noted as it is read. `#chainRevision` hands back the read it has just
-    // kept, and the cache never lets go of the entry it just wrote, so the walk could not miss a predecessor it has read
-    // (Issue #727); the map only spares a second cache lookup per step.
-    const followed = new Map<string, string | null>([[latest.revision.revisionId, latest.predecessorRevisionId]]);
-    const walk = walkUnreadChanges(latest.revision, (revision) => {
-      const predecessorRevisionId = followed.get(revision.revisionId);
-      if (predecessorRevisionId === undefined) return 'unreadable';
-      if (predecessorRevisionId === null) return null;
-      let prior: SqlRow;
-      try {
-        prior = this.#revisionRowById(predecessorRevisionId);
-      } catch (error) {
-        if (error instanceof AnalysisError) return 'unreadable';
-        throw error;
-      }
-      const read = this.#chainRevision(prior);
-      if (read === 'unreadable') return 'unreadable';
-      followed.set(read.revision.revisionId, read.predecessorRevisionId);
-      return read.revision;
-    });
-    this.#chainReads.walksComputed += 1;
-    this.#chainReads.walks.set(revisionId, walk);
-    return walk;
-  }
-
-  /** One revision as the walk reads it, and the revision it followed; `'unreadable'` when its records cannot be read. */
-  #chainRevision(row: SqlRow): ChainRevisionRead {
-    const revisionId = asString(row.revision_id);
-    const kept = this.#chainReads.revisions.get(revisionId);
-    if (kept !== undefined) return kept;
-    this.#chainReads.revisionsRead += 1;
-    let read: ChainRevisionRead;
-    try {
-      const facts = this.#predecessorFacts(row);
-      const outOfScope = new Set(this.#unreviewedOrdinals(revisionId));
-      const intent = this.#db.prepare('SELECT predecessor_revision_id FROM analysis_task_intents WHERE task_intent_id = ?')
-        .get(asString(row.task_intent_id)) as SqlRow | undefined;
-      requireAnalysis(intent !== undefined, 'ANALYSIS_RECORD_INVALID', '结果集修订版的任务意图缺失。');
-      read = {
-        revision: {
-          revisionId,
-          ordinal: facts.ordinal,
-          contract: `${facts.contractVersion}\n${asString(this.#revisionBody(row).schemaDigest)}`,
-          manifest: facts.manifest,
-          units: new Map(facts.unitStates.map((unit) => [unit.unitOrdinal,
-            unit.state === 'closed' ? 'closed' : outOfScope.has(unit.unitOrdinal) ? 'out-of-scope' : 'failed'] as const)),
-        },
-        predecessorRevisionId: intent.predecessor_revision_id === null ? null : asString(intent.predecessor_revision_id),
-      };
-    } catch (error) {
-      if (!(error instanceof AnalysisError)) throw error;
-      read = 'unreadable';
-    }
-    this.#chainReads.revisions.set(revisionId, read);
-    return read;
-  }
-
-  /** A revision's `out-of-scope` gaps: the units its Run was never asked to read. */
-  #unreviewedOrdinals(revisionId: string): number[] {
-    const gapRows = this.#db.prepare("SELECT unit_ordinal, canonical_json FROM analysis_unit_results WHERE revision_id = ? AND state = 'gap' ORDER BY unit_ordinal")
-      .all(revisionId) as SqlRow[];
-    return gapRows.filter((unit) => {
-      const record = parseCanonicalJson(asString(unit.canonical_json));
-      return isRecord(record) && isRecord(record.gap) && record.gap.code === 'out-of-scope';
-    }).map((unit) => asNumber(unit.unit_ordinal));
-  }
-
-  #revisionRowById(revisionId: string): SqlRow {
-    const row = this.#db.prepare('SELECT * FROM analysis_result_set_revisions WHERE revision_id = ?').get(revisionId) as SqlRow | undefined;
-    requireAnalysis(row !== undefined, 'ANALYSIS_RECORD_INVALID', '前一结果集修订版缺失。');
-    return row;
   }
 
   #updateProjection(
@@ -2851,8 +2513,8 @@ export class BaselineAnalysisStore {
         reusePlanDigest,
       } as ReviewCategoryUpdateProjection;
     }
-    const predecessorRow = this.#revisionRowById(intent.predecessorRevisionId);
-    const body = this.#revisionBody(predecessorRow);
+    const predecessorRow = revisionHistory.revisionRowById(this.#ledgerHost, intent.predecessorRevisionId);
+    const body = revisionHistory.revisionBody(this.#ledgerHost, predecessorRow);
     const pin = body.manuscriptPin as BaselineAnalysisResultSetRevisionProjection['manuscriptPin'];
     return {
       mode: intent.mode as BaselineAnalysisUpdateMode,
@@ -2909,7 +2571,7 @@ export class BaselineAnalysisStore {
     const unit = preview.units.find((entry) => entry.ordinal === unitOrdinal);
     requireAnalysis(unit !== undefined, 'ANALYSIS_RANGE_INVALID', '所选阅读范围已改变，请重新选择。');
     const selectedRange = { startPosition: unit.startPosition, endPosition: unit.endPosition };
-    const predecessor = this.#planPredecessor(this.#revisionRowById(latest.revisionId));
+    const predecessor = revisionHistory.planPredecessor(this.#ledgerHost, revisionHistory.revisionRowById(this.#ledgerHost, latest.revisionId));
     return { selectedRange, expected: this.#derivePlan('reanalyze-range', selectedRange, preview, predecessor).counts };
   }
 
@@ -2942,7 +2604,7 @@ export class BaselineAnalysisStore {
       revisionDigest: head.currentWorkingDigest,
       blocks, ...(this.#definition.windowGraphemes === undefined ? {} : { windowGraphemes: this.#definition.windowGraphemes }),
     });
-    const predecessor = this.#planPredecessor(this.#revisionRowById(latest.revisionId));
+    const predecessor = revisionHistory.planPredecessor(this.#ledgerHost, revisionHistory.revisionRowById(this.#ledgerHost, latest.revisionId));
     const expected = (mode: AnalysisTaskMode, selectedRange: BaselineAnalysisSelectedRange | null): AnalysisReusePlanCounts =>
       this.#derivePlan(mode, selectedRange, preview, predecessor).counts;
     const freshness = latest.freshness.state === 'stale' ? 'stale' : 'current';
@@ -3481,7 +3143,7 @@ export class BaselineAnalysisStore {
     const blocks = input.preview?.blocks ?? this.readRevisionBlocks(checkpoint.manuscriptId, checkpoint.revisionId);
     const factualRange = this.#definition.kind === FACTUAL_REVIEW_KIND && input.selectedRange !== null;
     const priorManifest = !factualRange || intent.predecessorRevisionId === null ? null
-      : this.#planPredecessor(this.#revisionRowById(intent.predecessorRevisionId)).manifest;
+      : revisionHistory.planPredecessor(this.#ledgerHost, revisionHistory.revisionRowById(this.#ledgerHost, intent.predecessorRevisionId)).manifest;
     const positions = new Map(blocks.map(block => [block.blockId, block.position]));
     const manifest = deriveCoverageManifest({
       bookId: checkpoint.bookId,
@@ -3632,7 +3294,7 @@ export class BaselineAnalysisStore {
     const returned = continuationCheck(this.#db, definition, manifest, providerPlan, intent.predecessorRevisionId);
     let reusePlan: AnalysisPlanRecord | null = null;
     if (this.#carriesPlan(intent.mode)) {
-      const latestRow = this.#revisionRows(checkpoint.bookId).at(-1);
+      const latestRow = revisionHistory.revisionRows(this.#ledgerHost, checkpoint.bookId).at(-1);
       if (this.#isInitial(intent.mode)) {
         // A range-bound first Task starts the Result Set: a revision that appeared since it was
         // prepared makes it an update of that revision, which is a different Task.
@@ -3647,7 +3309,7 @@ export class BaselineAnalysisStore {
         intent.mode,
         this.#definition.mode(intent.mode).rangeBound ? requireSelectedRange(input.selectedRange, manifest.totalBlocks) : null,
         manifest,
-        latestRow === undefined ? null : this.#planPredecessor(latestRow),
+        latestRow === undefined ? null : revisionHistory.planPredecessor(this.#ledgerHost, latestRow),
         definition, returned?.scope,
       );
     }
@@ -4691,7 +4353,7 @@ export class BaselineAnalysisStore {
       'ANALYSIS_RECORD_INVALID', '计划的预算上限与计划修改不一致。');
     let update: ExecutionUpdateFacts | null = null;
     if (this.#carriesPlan(intent.mode)) {
-      const latestRow = this.#revisionRows(intent.bookId).at(-1);
+      const latestRow = revisionHistory.revisionRows(this.#ledgerHost, intent.bookId).at(-1);
       let predecessor: ReusePlanPredecessor | ScopePlanPredecessor | null = null;
       if (this.#isInitial(intent.mode)) {
         // A range-bound first Task still starts the Result Set at dispatch, or it does not start.
@@ -4699,10 +4361,10 @@ export class BaselineAnalysisStore {
           'ANALYSIS_PREDECESSOR_DRIFT', '本图书已存在结果集修订版；未开始执行。');
       } else {
         requireAnalysis(intent.predecessorRevisionId !== null, 'ANALYSIS_RECORD_INVALID', '更新任务缺少前一修订版。');
-        const predecessorRow = this.#revisionRowById(intent.predecessorRevisionId);
+        const predecessorRow = revisionHistory.revisionRowById(this.#ledgerHost, intent.predecessorRevisionId);
         requireAnalysis(latestRow !== undefined && asString(latestRow.revision_id) === intent.predecessorRevisionId,
           'ANALYSIS_PREDECESSOR_DRIFT', '该任务的前一修订版已不再是结果集的最新修订版；未开始执行。');
-        predecessor = this.#planPredecessor(predecessorRow);
+        predecessor = revisionHistory.planPredecessor(this.#ledgerHost, predecessorRow);
       }
       const stored = plan['reuse-plan'] as AnalysisPlanRecord;
       const rederived = this.#derivePlan(intent.mode, stored.selectedRange, manifest, predecessor, this.definitionForDigest(asString(envelope.promptContractDigest)), frozenContinuation(stored));
