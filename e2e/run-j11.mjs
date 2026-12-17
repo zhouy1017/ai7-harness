@@ -4067,6 +4067,7 @@ async function main() {
       await pointerClick(renderer, waitFor, `button[data-book-id="${firstId}"]`, `${name}-book`);
       await waitFor(renderer, `document.querySelector('[data-screen="book-overview"] .book-overview')?.dataset.bookId === ${JSON.stringify(firstId)} && document.querySelector(${JSON.stringify(person)})`, `${name}-overview`);
     };
+    await qualityMode(false, 'person-rule-ordinary');
     await openFirstBook('person-rule');
     await pointerClick(renderer, waitFor, `${person} [data-person-action="choose"]`, 'person-rule-choose');
     await pointerClick(renderer, waitFor, `${person} [data-person-action="alone"]`, 'person-rule-confirm');
