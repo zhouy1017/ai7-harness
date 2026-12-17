@@ -114,7 +114,7 @@ export function mountPersonIdentity(options: PersonIdentityOptions): { refresh()
   const note = (text: string): HTMLElement => el('p', 'field-note', text);
   /** Where a panel starts. It takes the focus when the panel opens, so a held or repeated Enter presses nothing. */
   const head = (text: string): HTMLElement => { const node = el('p', 'person-panel-head', text); node.tabIndex = -1; node.dataset['personHead'] = ''; return node; };
-  const alertOf = (text: string): HTMLElement => { const node = el('p', 'attention-note', text); node.setAttribute('role', 'alert'); node.tabIndex = -1; return node; };
+  const alertOf = (text: string): HTMLElement => { const node = el('p', 'attention-note', text); node.setAttribute('role', 'alert'); node.tabIndex = -1; node.dataset['personAlert'] = ''; return node; };
   const signatureOf = (key: string): BookSignatureProjection | null => persons?.signatures.find((entry) => keyOf(entry) === key) ?? null;
   const valued = (attribute: string, value: string): HTMLElement | undefined =>
     Array.from(root.querySelectorAll<HTMLElement>(`[${attribute}]`)).find((node) => node.getAttribute(attribute) === value);
@@ -152,7 +152,11 @@ export function mountPersonIdentity(options: PersonIdentityOptions): { refresh()
     for (const left of persons?.former ?? []) {
       nodes.push(note(`以前的${ROLE[left.role]}：${left.name}${left.until === null ? '' : `（到 ${day(left.until)} 的稿子为止）`}`));
     }
+    // The long list of chapters scrolls by itself: drawn again, it stays at the ones just chosen.
+    const scrolled = root.querySelector<HTMLElement>('.person-chapters')?.scrollTop ?? 0;
     root.replaceChildren(...nodes);
+    const chapters = root.querySelector<HTMLElement>('.person-chapters');
+    if (chapters !== null) chapters.scrollTop = scrolled;
     const target = typeof focus === 'function' ? focus() : focus === undefined ? null : root.querySelector<HTMLElement>(focus);
     target?.focus({ preventScroll });
   }
@@ -316,7 +320,7 @@ export function mountPersonIdentity(options: PersonIdentityOptions): { refresh()
       const text = options.errorMessage(error, WORDS.failed);
       panel = null; problem = { key: opened.key, place: null, text };
       options.setStatus(text, 'error');
-      draw('[role="alert"]');
+      draw('[data-person-alert]');
     }
   }
 
@@ -369,7 +373,7 @@ export function mountPersonIdentity(options: PersonIdentityOptions): { refresh()
       if (destroyed) return;
       problem = { key, place: panel?.kind === 'choose' ? place : null, text };
       options.setStatus(text, 'error');
-      draw('[role="alert"]');
+      draw('[data-person-alert]');
       return;
     }
     const next = signatureOf(key);

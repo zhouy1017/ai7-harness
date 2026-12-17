@@ -146,9 +146,10 @@ describe('the signatures on a Book’s 工作概览', () => {
     const { root, press, alert, chapters, changeBookPerson } = await refusedOnce('chapters');
     const box = (index: number): MiniElement => root.querySelector(`[data-person-chapter="${chapters[index]!.blockId}"]`)!;
     for (const index of [1, 2, 3]) { box(index).checked = true; box(index).dispatchEvent({ type: 'change', bubbles: true }); }
+    root.querySelector('.person-chapters')!.scrollTop = 120;
     await press('save-chapters');
     expect(alert().textContent).toBe('还没有保存：别的书的关联刚刚改过，这个署名没有变。你勾选的章节都还在，核对后再按一次「保存章节」。');
-    expect([focused() === alert(), [0, 1, 2, 3].map((index) => box(index).checked)]).toEqual([true, [false, true, true, true]]);
+    expect([focused() === alert(), root.querySelector('.person-chapters')!.scrollTop, [0, 1, 2, 3].map((index) => box(index).checked)]).toEqual([true, 120, [false, true, true, true]]);
     await press('save-chapters');
     expect(changeBookPerson.mock.lastCall![0]).toMatchObject({ basis: 5, change: { kind: 'chapters', blockIds: [1, 2, 3].map((index) => chapters[index]!.blockId) } });
   });
