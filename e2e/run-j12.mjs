@@ -2388,7 +2388,9 @@ async function main() {
     // A refused 事实核查 (here: a Book outside the admitted public SampleBooks under the provider-free launch) stays on the sheet,
     // disabled and saying the service's own reason; the range round trip is then made with the category this Book can choose.
     const rangeCategory = factualChoosable ? 'factual-review' : 'local-text-check';
-    const factualReasonLine = factualVerdict.factualReason === null ? null : `${String(factualVerdict.factualReason).split(/[；。]/u)[0]}。`;
+    // The sheet tells the service's reason in the editor's words (#1958): this launch has no saved connection, and no internal term is shown.
+    const factualReasonWords = { '主编辑角色缺少固定的凭据引用元数据。': '主编辑模型缺少已保存的密钥信息。' }[factualVerdict.factualReason] ?? factualVerdict.factualReason;
+    const factualReasonLine = factualVerdict.factualReason === null ? null : `${String(factualReasonWords).split(/[；。]/u)[0]}。`;
     const tasksBeforeFactualSheet = await primary.evaluate(`window.ai7.inspectBookTasks().then(tasks=>JSON.stringify(tasks))`);
     requireJourney(typeof tasksBeforeFactualSheet === 'string', 'factual-first-scope-tasks-before');
     await assertRenderer(primary, `(() => { const open=document.querySelector('[data-review-action="new-review"]'); if(!open||open.disabled)return false; open.click(); return true; })()`, 'factual-first-scope-new');
