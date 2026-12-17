@@ -95,6 +95,25 @@ it('selects the provider configuration suites for the generator and the support 
   expect(generated.units).toEqual(expect.arrayContaining([unit('provider-configuration'), unit('model-profile')]));
 });
 
+it('narrows an edit of the unversioned policy explanations and widens everything else under docs/policies', () => {
+  const explanations = selectTests('pr', modified('docs/policies/README.md', 'docs/policies/learning-eligibility-policy.md'));
+  expect(explanations).toMatchObject({ unbounded: false, services: [] });
+  expect(explanations.units).toEqual(expect.arrayContaining([unit('check-docs'), unit('ordinary-production-launch'), unit('runtime-policy-retirement')]));
+  expect(explanations.units.length).toBeLessThan(12);
+  const wide = (changes: Array<{ status: string; paths: string[] }>) => selectTests('pr', changes).unbounded;
+  // Versioned documents, schemas and machine-read records are product inputs.
+  for (const path of ['docs/policies/provider-processing-policy.v40.md', 'docs/policies/provider-processing-policy.v40.json',
+    'docs/policies/provider-processing-policy.v40.schema.json', 'docs/policies/active-policy-set.v1.json', 'docs/policies/unknown.txt']) {
+    expect(wide(modified(path)), path).toBe(true);
+  }
+  // A new, deleted or renamed document, and a mixed edit, are not the narrow case.
+  expect(wide([{ status: 'A', paths: ['docs/policies/new-note.md'] }])).toBe(true);
+  expect(wide([{ status: 'D', paths: ['docs/policies/README.md'] }])).toBe(true);
+  expect(wide([{ status: 'R', paths: ['docs/policies/README.md', 'docs/policies/INDEX.md'] }])).toBe(true);
+  expect(wide(modified('docs/policies/README.md', 'docs/policies/provider-processing-policy.v40.json'))).toBe(true);
+  expect(wide(modified('docs/policies/README.md', 'docs/development/unknown.md'))).toBe(true);
+});
+
 it('keeps line breaks in Git paths and refuses truncated or unmerged records', () => {
   const header = ':100644 100644 ' + 'a'.repeat(40) + ' ' + 'b'.repeat(40) + ' ';
   expect(parseChanges(header + 'R100\0旧\n名\0新\t名\0')).toEqual([{ status: 'R', paths: ['旧\n名', '新\t名'] }]);

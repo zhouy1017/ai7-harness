@@ -34,7 +34,7 @@ function sidebar() {
       name, group, toggle, closest: () => !toggle && active !== group ? {} : null,
       querySelector: () => ({ textContent: name }),
       getAttribute: (key: string) => key === 'aria-controls' ? group : key === 'aria-expanded' ? String(group === active) : null,
-      checkVisibility: () => toggle || group === active, getAnimations: () => [], matches: () => true,
+      checkVisibility: () => toggle || group === active, getAnimations: () => [], matches: (selector: string) => selector !== ':disabled',
       contains(node: unknown): boolean { return this === node; },
       getBoundingClientRect() { hit = this; return { left: 5, right: 25, width: 20, top: 5, bottom: 25, height: 20 }; },
     };

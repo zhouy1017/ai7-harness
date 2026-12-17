@@ -45,7 +45,8 @@ export function verifyResults(plan, runs) {
 // Run the already weighted members directly. Never apply a second --shard to a different input.
 export function runStep({ id, files, verdict }, cwd = process.cwd(), control) {
   const start = performance.now();
-  const root = mkdtempSync(join(realpathSync(tmpdir()), 'ai7-l1-'));
+  // `.native` resolves 8.3 short names (`RUNNER~1`) that the JavaScript realpath leaves as they are.
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'ai7-l1-'));
   try {
     const env = { TMP: root, TEMP: root, TMPDIR: root, AI7_L1_PIPE: '1' };
     for (const key of ['PATH', 'SystemRoot', 'WINDIR', 'COMSPEC', 'PATHEXT', 'USERPROFILE', 'HOME', 'LOCALAPPDATA']) {

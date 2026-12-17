@@ -371,6 +371,11 @@ function select(stage, changes, cwd, fixed) {
       } else if (/^(?:PROGRESS\.md|docs\/development\/(?:development-plan|versioning|e2e-journeys)\.md)$/.test(path)) {
         // These records remain product inputs in the hosted classifier.
         add('integration-records', [unit('check-docs'), unit('check-version'), unit('change-scope'), unit('nightly-queue')]);
+      } else if (status === 'M' && /^docs\/policies\/[A-Za-z][A-Za-z0-9-]*\.md$/.test(path)) {
+        // An existing unversioned explanation. Versioned `.vN.md`, `.json` and `.schema.json` stay product inputs, as does
+        // anything added, deleted or renamed here; only the document check and the units that read this directory apply.
+        add('policy-explanation', ['check-docs', 'ordinary-production-launch', 'runtime-policy-retirement', 'local-tools',
+          'platform-tools', 'primary-agent-harness-platform-tools', 'retrieval'].map(unit));
       } else if (path === 'tools/generate-provider-configuration.mjs' || path === 'docs/development/provider-support.md') {
         // The generator and the page it writes are checked by the provider configuration suite and the profile table it generates.
         add('provider-configuration', [unit('provider-configuration'), unit('model-profile')]);
