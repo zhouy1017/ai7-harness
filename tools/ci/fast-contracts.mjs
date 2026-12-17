@@ -264,6 +264,8 @@ export async function contractResult(plan, runs) {
     outcome = 'incomplete-counterexamples';
   }
   return { outcome, reported: actual.length, missing,
+    slowestSeconds: Math.max(0, ...actual.map(row => row.slowestSeconds ?? 0)),
+    elapsedSeconds: runs.map(run => Math.round((run.elapsedMs ?? 0) / 1000)),
     passed: actual.reduce((sum, row) => sum + row.passed, 0),
     failed: actual.reduce((sum, row) => sum + row.failed, 0),
     skipped: actual.reduce((sum, row) => sum + row.skipped, 0) };
@@ -282,7 +284,10 @@ export function failedChecks(members, rows, source) {
       const lines = source(file).split('\n');
       for (const line of new Set(row.failedSites)) {
         if (Number.isSafeInteger(line) && line > 0 && line <= lines.length &&
-            /^\s*(?:it|test)\s*[.(<]/u.test(lines[line - 1])) failedSites.push({ position, line });
+            /^\s*(?:it|test)\s*[.(<]/u.test(lines[line - 1])) {
+          const why = row.failures?.find(entry => entry.line === line);
+          failedSites.push({ position, line, ...(why ? { kind: why.kind, seconds: why.seconds } : {}) });
+        }
         if (failedSites.length === 10) break;
       }
     }

@@ -42,6 +42,10 @@ export function verifyResults(plan, runs) {
   return 'passed';
 }
 
+// The hosted Windows runner is several times slower than a workstation. A limit only stops a test that hangs, so the isolated
+// copy there gets a longer default. A test's own limit still wins, and a local run keeps the configured 30 s.
+const HOSTED_LIMITS = ['--testTimeout=90000', '--hookTimeout=90000'];
+
 // Run the already weighted members directly. Never apply a second --shard to a different input.
 export function runStep({ id, files, verdict }, cwd = process.cwd(), control) {
   const start = performance.now();
@@ -56,7 +60,7 @@ export function runStep({ id, files, verdict }, cwd = process.cwd(), control) {
     const runner = control ?? cwd;
     const config = verdict ? 'tests/service/product-verdict.vitest.config.ts' : 'vitest.config.ts';
     const args = check ? ['tools/check.mjs'] : [join(runner, 'node_modules/vitest/vitest.mjs'),
-      'run', '--maxWorkers=3', '--includeTaskLocation', '--no-cache', '--pool=forks',
+      'run', ...(control ? HOSTED_LIMITS : []), '--maxWorkers=3', '--includeTaskLocation', '--no-cache', '--pool=forks',
       '--config', join(runner, config), '--reporter=' + join(runner, 'tools/l1-reporter.mjs'),
       ...(verdict && verdict !== 'all' ? ['--testNamePattern', verdict === 'quotation' ? '原文' : '^(?!.*原文)'] : []), ...files];
     const child = spawnSync(process.execPath, args, {
@@ -69,11 +73,15 @@ export function runStep({ id, files, verdict }, cwd = process.cwd(), control) {
     try { report = JSON.parse(child.output[3]); } catch { return run; }
     if (!Array.isArray(report?.files)) return run;
     const count = value => Number.isSafeInteger(value) ? value : null;
-    const results = report.files.map(({ file, state, total, passed, failed, skipped, skipSites, failedSites }) => ({
+    const results = report.files.map(({ file, state, total, passed, failed, skipped, skipSites, failedSites, failures, slowestSeconds }) => ({
       file: files.includes(file) ? file : 'unexpected-file',
       state: ['passed', 'skipped', 'failed'].includes(state) ? state : 'unfinished',
       total: count(total), passed: count(passed), failed: count(failed), skipped: count(skipped),
       ...(failed && Array.isArray(failedSites) ? { failedSites: failedSites.filter(Number.isSafeInteger).slice(0, 10) } : {}),
+      ...(failed && Array.isArray(failures) ? { failures: failures.filter(entry => Number.isSafeInteger(entry?.line) &&
+        ['timeout', 'assertion', 'error'].includes(entry.kind) && Number.isSafeInteger(entry.seconds))
+        .slice(0, 10).map(({ line, kind, seconds }) => ({ line, kind, seconds })) } : {}),
+      ...(Number.isSafeInteger(slowestSeconds) ? { slowestSeconds } : {}),
       skipSites: Array.isArray(skipSites) && skipSites.every(line => skipReason(file, line)) ? skipSites : null,
     }));
     return { ...run, complete: report.complete === true, files: results, coldMs: Number(report.coldMs) };
