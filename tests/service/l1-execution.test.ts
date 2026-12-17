@@ -76,3 +76,28 @@ it('observes an actual service worker, rejects its forged success and runs the r
     expect(execute('')).toBe('passed');
   } finally { rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }); }
 });
+
+// A hosted Windows runner's temporary directory is an 8.3 short path (`RUNNER~1`). The step must still hand its tests the canonical one.
+it.skipIf(process.platform !== 'win32')('gives each step a canonical temporary directory even when the host names it by a short path', (context) => {
+  const long = mkdtempSync(join(tmpdir(), 'ai7-a-long-directory-name-'));
+  const short = spawnSync('cmd.exe', ['/d', '/c', `for %I in ("${long}") do @echo %~sI`], { encoding: 'utf8', windowsVerbatimArguments: true }).stdout.trim();
+  const cwd = mkdtempSync(join(long, 'step-'));
+  const file = 'tests/unit/temporary-directory.test.ts';
+  const saved = { TEMP: process.env.TEMP, TMP: process.env.TMP };
+  try {
+    if (short === '' || short.toLowerCase() === long.toLowerCase()) return context.skip();
+    mkdirSync(join(cwd, 'tests/unit'), { recursive: true });
+    mkdirSync(join(cwd, 'tests/support'));
+    writeFileSync(join(cwd, 'tests/support/development-renderer.ts'), '');
+    symlinkSync(join(process.cwd(), 'node_modules'), join(cwd, 'node_modules'), 'junction');
+    writeFileSync(join(cwd, file), "import { realpathSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { expect, it } from 'vitest';\n" +
+      "it('is canonical', () => { expect(tmpdir()).toBe(realpathSync.native(tmpdir())); });");
+    process.env.TEMP = process.env.TMP = short;
+    const plan = focusedPlan('unit', [file], cwd);
+    const run = runStep(steps(plan)[0], cwd, process.cwd());
+    expect(verifyResults(plan, [run])).toBe('passed');
+  } finally {
+    process.env.TEMP = saved.TEMP; process.env.TMP = saved.TMP;
+    rmSync(long, { recursive: true, force: true, maxRetries: 3 });
+  }
+}, 30_000);
