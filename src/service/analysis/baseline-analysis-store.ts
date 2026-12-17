@@ -18,6 +18,7 @@ import * as requestAdmissionOperations from './request-admission-operations.js';
 import * as clarificationOperations from './clarification-operations.js';
 import * as runCheckpointOperations from './run-checkpoint-operations.js';
 import * as curationRuns from './curation-runs.js';
+import * as planRecords from './plan-records.js';
 import {
   currentPreinstalledVersion,
   selectedProcedureForBook,
@@ -43,11 +44,7 @@ import {
   reviewCategoryEntry,
   reviewCategoryContractInput,
 } from '../review/category-configuration.js';
-import {
-  type CompositionOptions,
-  describeComposition,
-  STOCK_TYPOS_FANOUT, STOCK_TYPOS_LEAF,
-} from '../harness/primary-agent-harness.js';
+import { type CompositionOptions, describeComposition, STOCK_TYPOS_FANOUT } from '../harness/primary-agent-harness.js';
 import { toolSchemaPinForNewPlan } from '../provider/platform-tools.js';
 import type { PinnedLocalToolSources } from '../retrieval/index.js';
 import { kindResearchDeclaration, liveKindAdmission, liveKindRule, kindLocalTools } from './live-kind-admission.js';
@@ -101,9 +98,7 @@ import {
   type ModelCredentialOperationState,
   type PlanBoundarySplitProjection,
   type PlanRevisionDiffEntryProjection,
-  type PlanRevisionState,
   type CredentialSlotId,
-  type ExecutionRouteId,
   type ReviewCategoryUpdateControlsProjection,
   type ReviewCategoryUpdateProjection,
   type ReviewScopePlanCounts,
@@ -335,6 +330,10 @@ export class RevisionChainReads {
   revisionsRead = 0;
 }
 
+/** Everything the extracted operations may read or call; each module sees only its own interface. */
+type LedgerHost =
+  & planRecords.PlanRecordsHost;
+
 export class BaselineAnalysisStore {
   readonly #requestAdmissionOperationsHost: requestAdmissionOperations.RequestAdmissionOperationsHost = this.#requestAdmissionOperationsHostOf();
 
@@ -342,7 +341,7 @@ export class BaselineAnalysisStore {
     const store = this;
     return {
       get db() { return store.#db; },
-      planRecords: this.#planRecords.bind(this),
+      planRecords: (...args) => planRecords.planRecords(this.#ledgerHost, ...args),
       get carriedUsageOf() { return store.carriedUsageOf.bind(store); },
       get checkpointClarificationRequests() { return store.checkpointClarificationRequests.bind(store); },
       get checkpointModelRequests() { return store.checkpointModelRequests.bind(store); },
@@ -398,6 +397,18 @@ export class BaselineAnalysisStore {
       insertRunState: this.#insertRunState.bind(this),
       get recordRunState() { return store.recordRunState.bind(store); },
       get settleCuration() { return store.settleCuration.bind(store); },
+    };
+  }
+
+  // What the extracted operations read and call on this ledger, each through its own narrower interface.
+  readonly #ledgerHost: LedgerHost = this.#ledgerHostOf();
+
+  #ledgerHostOf(): LedgerHost {
+    const store = this;
+    return {
+      get db() { return store.#db; },
+      get definition() { return store.#definition; },
+      carriesPlan: this.#carriesPlan.bind(this),
     };
   }
 
@@ -899,13 +910,13 @@ export class BaselineAnalysisStore {
         actions: { canPrepare: revision === null, canAuthorize: false, canReconfirmPlan: false },
       });
     }
-    const versions = this.#planVersionFacts(intent.taskIntentId);
+    const versions = planRecords.planVersionFacts(this.#ledgerHost, intent.taskIntentId);
     const currentVersion = versions.at(-1);
     requireAnalysis(currentVersion !== undefined, 'ANALYSIS_RECORD_INVALID', '任务计划缺少计划版本。');
-    const plan = this.#planRecords(intent.taskIntentId, intent.mode, currentVersion.ordinal);
+    const plan = planRecords.planRecords(this.#ledgerHost, intent.taskIntentId, intent.mode, currentVersion.ordinal);
     const manifest = plan['coverage-manifest'] as CoverageManifestProjection;
     requireAnalysis(manifestDigestIsExact(manifest) && manifestCoversEveryBlock(manifest), 'ANALYSIS_RECORD_INVALID', '覆盖清单记录无效。');
-    const digests = this.#planDigests(intent.taskIntentId, currentVersion.ordinal);
+    const digests = planRecords.planDigests(this.#ledgerHost, intent.taskIntentId, currentVersion.ordinal);
     requireAnalysis(digests['plan-envelope'] === currentVersion.planEnvelopeDigest, 'ANALYSIS_RECORD_INVALID', '计划版本与其计划信封不一致。');
     const envelope = plan['plan-envelope'] as Record<string, unknown>;
     const authorization = this.#db.prepare('SELECT * FROM analysis_run_authorizations WHERE task_intent_id = ?').get(intent.taskIntentId) as SqlRow | undefined;
@@ -943,13 +954,13 @@ export class BaselineAnalysisStore {
     // state and compared with the frozen version; a stored pending Plan Revision takes precedence over a
     // live difference. After authorization the bound plan is final for its Run and nothing is compared.
     const materialInputs = materialPlanInputsOfComponents(plan, intent.record);
-    const revisions = this.#planRevisionProjections(intent.taskIntentId, versions);
+    const revisions = planRecords.planRevisionProjections(this.#ledgerHost, intent.taskIntentId, versions);
     let planRevision: BaselineAnalysisPlanRevisionProjection | null = null;
     if (authorization === undefined) {
       planRevision = revisions.filter((entry) => entry.state === 'pending' && entry.priorPlanVersionId === currentVersion.planVersionId).at(-1) ?? null;
       if (planRevision === null) {
         const live = this.#currentMaterialInputs(bookId, intent.mode, materialInputs.selectedRange, manifest.units.length,
-          planEditCeiling(this.#planEditsOf(intent.taskIntentId, currentVersion.ordinal)), undefined, intent.backgroundRunBudgetCeiling);
+          planEditCeiling(planRecords.planVersionEdits(this.#ledgerHost, intent.taskIntentId, currentVersion.ordinal)), undefined, intent.backgroundRunBudgetCeiling);
         const diff = diffMaterialPlanInputs(materialInputs, live);
         if (diff.length > 0) {
           const changedFields = diff.map((entry) => entry.field);
@@ -978,7 +989,7 @@ export class BaselineAnalysisStore {
       planEnvelopeDigest: entry.planEnvelopeDigest,
       planRevisionId: entry.planRevisionId,
       createdAt: entry.createdAt,
-      edits: this.#planEditsOf(intent.taskIntentId, entry.ordinal),
+      edits: planRecords.planVersionEdits(this.#ledgerHost, intent.taskIntentId, entry.ordinal),
       state: boundVersion !== null && entry.planVersionId === boundVersion.planVersionId
         ? 'bound'
         : entry.ordinal < currentVersion.ordinal || planRevision !== null ? 'superseded' : 'current',
@@ -1151,12 +1162,12 @@ export class BaselineAnalysisStore {
     requireAnalysis(UUID_PATTERN.test(taskIntentId) && DIGEST_PATTERN.test(planEnvelopeDigest), 'ANALYSIS_RECORD_INVALID', '任务计划标识无效。');
     const intent = this.#db.prepare('SELECT kind FROM analysis_task_intents WHERE task_intent_id = ?').get(taskIntentId) as SqlRow | undefined;
     requireAnalysis(intent !== undefined && intent.kind === this.#definition.kind, 'ANALYSIS_RECORD_INVALID', '任务计划不属于该分析种类。');
-    const version = this.#planVersionByEnvelopeDigest(planEnvelopeDigest);
+    const version = planRecords.planVersionByEnvelopeDigest(this.#ledgerHost, planEnvelopeDigest);
     requireAnalysis(version !== undefined && version.taskIntentId === taskIntentId, 'ANALYSIS_RECORD_INVALID', '任务计划版本缺失。');
     const checkpoint = this.#db.prepare('SELECT * FROM analysis_task_input_checkpoints WHERE task_intent_id = ?').get(taskIntentId) as SqlRow | undefined;
     requireAnalysis(checkpoint !== undefined, 'ANALYSIS_RECORD_INVALID', '任务输入固定点缺失。');
-    const components = this.#planRecords(taskIntentId, 'any', version.ordinal);
-    requireAnalysis(this.#planDigests(taskIntentId, version.ordinal)['plan-envelope'] === planEnvelopeDigest, 'ANALYSIS_RECORD_INVALID', '计划版本与其计划信封不一致。');
+    const components = planRecords.planRecords(this.#ledgerHost, taskIntentId, 'any', version.ordinal);
+    requireAnalysis(planRecords.planDigests(this.#ledgerHost, taskIntentId, version.ordinal)['plan-envelope'] === planEnvelopeDigest, 'ANALYSIS_RECORD_INVALID', '计划版本与其计划信封不一致。');
     return {
       checkpoint: {
         manuscriptId: asString(checkpoint.manuscript_id),
@@ -1307,20 +1318,20 @@ export class BaselineAnalysisStore {
    */
   #pendingPlanRevision(intentRow: SqlRow): AnalysisTaskAttentionReading['planRevision'] {
     const intent = this.#intentFacts(intentRow);
-    const versions = this.#planVersionFacts(intent.taskIntentId);
+    const versions = planRecords.planVersionFacts(this.#ledgerHost, intent.taskIntentId);
     const current = versions.at(-1);
     requireAnalysis(current !== undefined, 'ANALYSIS_RECORD_INVALID', '任务计划缺少计划版本。');
-    const stored = this.#planRevisionProjections(intent.taskIntentId, versions)
+    const stored = planRecords.planRevisionProjections(this.#ledgerHost, intent.taskIntentId, versions)
       .filter((entry) => entry.state === 'pending' && entry.priorPlanVersionId === current.planVersionId).at(-1);
     let revision: { planRevisionId: string | null; at: string; changedFields: ReadonlyArray<string> } | null = stored === undefined
       ? null
       : { planRevisionId: stored.planRevisionId, at: stored.detectedAt ?? current.createdAt, changedFields: stored.changedFields };
     if (revision === null) {
-      const plan = this.#planRecords(intent.taskIntentId, intent.mode, current.ordinal);
+      const plan = planRecords.planRecords(this.#ledgerHost, intent.taskIntentId, intent.mode, current.ordinal);
       const manifest = plan['coverage-manifest'] as CoverageManifestProjection;
       const frozen = materialPlanInputsOfComponents(plan, intent.record);
       const diff = diffMaterialPlanInputs(frozen, this.#currentMaterialInputs(intent.bookId, intent.mode, frozen.selectedRange, manifest.units.length,
-        planEditCeiling(this.#planEditsOf(intent.taskIntentId, current.ordinal)), undefined, intent.backgroundRunBudgetCeiling));
+        planEditCeiling(planRecords.planVersionEdits(this.#ledgerHost, intent.taskIntentId, current.ordinal)), undefined, intent.backgroundRunBudgetCeiling));
       revision = diff.length === 0 ? null : { planRevisionId: null, at: current.createdAt, changedFields: diff.map((entry) => entry.field) };
     }
     if (revision === null || revision.changedFields.includes('predecessorRevision')) return null;
@@ -1411,88 +1422,6 @@ export class BaselineAnalysisStore {
   }
 
   // ---- plan versions and revisions ---------------------------------------------------------------
-
-  #planVersionFacts(taskIntentId: string): PlanVersionFacts[] {
-    return (this.#db.prepare('SELECT * FROM analysis_plan_versions WHERE task_intent_id = ? ORDER BY ordinal').all(taskIntentId) as SqlRow[])
-      .map((row) => this.#planVersionOfRow(row));
-  }
-
-  #planVersionOfRow(row: SqlRow): PlanVersionFacts {
-    const record = parseCanonicalJson(asString(row.canonical_json)) as Record<string, unknown>;
-    requireAnalysis(record.planVersionId === row.plan_version_id && record.ordinal === row.ordinal && record.planEnvelopeDigest === row.plan_envelope_sha256,
-      'ANALYSIS_RECORD_INVALID', '计划版本记录无效。');
-    return {
-      planVersionId: asString(row.plan_version_id),
-      taskIntentId: asString(row.task_intent_id),
-      ordinal: asNumber(row.ordinal),
-      planRevisionId: row.plan_revision_id === null ? null : asString(row.plan_revision_id),
-      planEnvelopeDigest: asString(row.plan_envelope_sha256),
-      createdAt: asString(row.created_at),
-    };
-  }
-
-  #planVersionByEnvelopeDigest(planEnvelopeDigest: string): PlanVersionFacts | undefined {
-    const row = this.#db.prepare('SELECT * FROM analysis_plan_versions WHERE plan_envelope_sha256 = ?').get(planEnvelopeDigest) as SqlRow | undefined;
-    return row === undefined ? undefined : this.#planVersionOfRow(row);
-  }
-
-  #envelopeDigestOfRun(runRecordId: string): string | undefined {
-    const row = this.#db.prepare(
-      `SELECT a.plan_envelope_sha256 FROM analysis_run_records r
-       JOIN analysis_run_authorizations a ON a.authorization_id = r.authorization_id
-       WHERE r.run_record_id = ?`,
-    ).get(runRecordId) as SqlRow | undefined;
-    return row === undefined ? undefined : asString(row.plan_envelope_sha256);
-  }
-
-  /**
-   * Every Plan Revision of a Task in detection order, each with how it was settled.
-   *
-   * The rows are append-only and their immutability triggers stand, so a settled revision is never
-   * rewritten to say it is settled: the later row carries the fact and this read derives it (Issue
-   * #281). A revision is `resolved` when a later plan version links back to it, `reverted` when it is
-   * itself the way back to the inputs its prior version froze, `superseded` when a later revision on
-   * the same prior version names it in `supersedes`, and `pending` only while none of the three holds
-   * — which is what keeps an abandoned proposal from asking the editor to reconfirm it forever.
-   */
-  #planRevisionProjections(taskIntentId: string, versions: ReadonlyArray<PlanVersionFacts>): BaselineAnalysisPlanRevisionProjection[] {
-    const rows = this.#db.prepare('SELECT * FROM analysis_plan_revisions WHERE task_intent_id = ? ORDER BY rowid').all(taskIntentId) as SqlRow[];
-    const parsed = rows.map((row) => {
-      const record = parseCanonicalJson(asString(row.canonical_json)) as Record<string, unknown>;
-      const planRevisionId = asString(row.plan_revision_id);
-      requireAnalysis(record.planRevisionId === planRevisionId && Array.isArray(record.diff) && isRecord(record.proposed), 'ANALYSIS_RECORD_INVALID', '计划修订记录无效。');
-      const supersedes = record.supersedes === undefined ? [] : record.supersedes;
-      requireAnalysis(Array.isArray(supersedes) && supersedes.every((entry) => typeof entry === 'string') &&
-        (record.revert === undefined || record.revert === true), 'ANALYSIS_RECORD_INVALID', '计划修订记录无效。');
-      return { row, record, planRevisionId, supersedes: supersedes as string[], revert: record.revert === true };
-    });
-    const settledByLater = new Set(parsed.flatMap((entry) => entry.supersedes));
-    return parsed.map(({ row, record, planRevisionId, supersedes, revert }) => {
-      const diff = record.diff as PlanRevisionDiffEntryProjection[];
-      const changedFields = diff.map((entry) => entry.field);
-      const resolvedBy = versions.find((entry) => entry.planRevisionId === planRevisionId);
-      const priorOrdinal = asNumber(row.prior_ordinal);
-      const state: PlanRevisionState = resolvedBy !== undefined ? 'resolved'
-        : revert ? 'reverted'
-          : settledByLater.has(planRevisionId) ? 'superseded' : 'pending';
-      const nextOrdinal = resolvedBy?.ordinal ?? (revert ? priorOrdinal : null);
-      return {
-        planRevisionId,
-        priorPlanVersionId: asString(row.prior_plan_version_id),
-        priorOrdinal,
-        nextOrdinal,
-        trigger: asString(row.trigger_kind) as 'prepare' | 'inspect' | 'reconfirm' | 'plan-edit',
-        detectedAt: asString(row.detected_at),
-        changedFields,
-        diff,
-        proposed: record.proposed as unknown as MaterialPlanInputsProjection,
-        state,
-        supersedes,
-        resolved: state !== 'pending',
-        label: planRevisionLabel(priorOrdinal, nextOrdinal, changedFields, state),
-      };
-    });
-  }
 
   /**
    * The material plan inputs a plan prepared **now** would freeze: the Main Editorial Role connection
@@ -1812,14 +1741,14 @@ export class BaselineAnalysisStore {
     requestedRange: BaselineAnalysisSelectedRange | null,
     reconfirm: boolean,
   ): AnalysisProjection {
-    const current = this.#planVersionFacts(intent.taskIntentId).at(-1);
+    const current = planRecords.planVersionFacts(this.#ledgerHost, intent.taskIntentId).at(-1);
     requireAnalysis(current !== undefined && existing.planVersion !== null && existing.coverageManifest !== null, 'ANALYSIS_RECORD_INVALID', '任务计划缺少计划版本。');
     const stored = existing.planVersion.materialInputs;
     const pending = existing.planRevision;
     const instant = new Date().toISOString();
     const manifest = existing.coverageManifest;
     const proposed = this.#currentMaterialInputs(bookId, intent.mode, requestedRange, manifest.units.length,
-      planEditCeiling(this.#planEditsOf(intent.taskIntentId, current.ordinal)), undefined, intent.backgroundRunBudgetCeiling);
+      planEditCeiling(planRecords.planVersionEdits(this.#ledgerHost, intent.taskIntentId, current.ordinal)), undefined, intent.backgroundRunBudgetCeiling);
     const storedCounts = existing.update?.reusePlan?.counts ?? null;
     const countsFor = (inputs: MaterialPlanInputsProjection): AnalysisReusePlanCounts | null =>
       this.#reusePlanCountsFor(bookId, intent.mode, manifest, inputs.selectedRange);
@@ -1894,23 +1823,10 @@ export class BaselineAnalysisStore {
         planRevisionId,
         instant,
         // What the editor left out stays out: the new version answers the key-content change, not the edit.
-        edits: this.#planEditsOf(intent.taskIntentId, current.ordinal),
+        edits: planRecords.planVersionEdits(this.#ledgerHost, intent.taskIntentId, current.ordinal),
       });
     });
     return this.inspect(bookId);
-  }
-
-  /** What one plan version leaves out at the editor's word (Issue #419), read from its frozen execution plan. */
-  #planEditsOf(taskIntentId: string, ordinal: number): PlanEdits {
-    const row = this.#db.prepare(
-      "SELECT canonical_json FROM analysis_plan_records WHERE task_intent_id = ? AND plan_version = ? AND component = 'execution-plan'",
-    ).get(taskIntentId, ordinal) as SqlRow | undefined;
-    if (row === undefined) return NO_PLAN_EDITS;
-    try {
-      return planEditsOf(parseCanonicalJson(asString(row.canonical_json)), this.#definition.structuredOnly === true ? Number.MAX_SAFE_INTEGER : undefined);
-    } catch {
-      throw new AnalysisError('ANALYSIS_RECORD_INVALID', '计划记录的修改无效。');
-    }
   }
 
   /**
@@ -1962,9 +1878,9 @@ export class BaselineAnalysisStore {
     requireAnalysis(this.#definition.kind === BASELINE_ANALYSIS_KIND || (next.askFirstAdaptations ?? []).length === 0,
       'ANALYSIS_PLAN_EDIT_INVALID', '这项任务暂不能把安全重试改成先问你。');
     requireAnalysis(!launchSetsCeilingOf(this.#launch.live) || next.runBudgetCeiling === undefined, 'ANALYSIS_PLAN_EDIT_INVALID', PLAN_CEILING_LAUNCH_REASON);
-    const current = this.#planVersionFacts(intent.taskIntentId).at(-1);
+    const current = planRecords.planVersionFacts(this.#ledgerHost, intent.taskIntentId).at(-1);
     requireAnalysis(current !== undefined && current.ordinal === existing.planVersion.ordinal, 'ANALYSIS_RECORD_INVALID', '任务计划缺少计划版本。');
-    const prior = this.#planEditsOf(intent.taskIntentId, current.ordinal);
+    const prior = planRecords.planVersionEdits(this.#ledgerHost, intent.taskIntentId, current.ordinal);
     const diff = planEditDiff(prior, next);
     requireAnalysis(diff.length > 0, 'ANALYSIS_PLAN_EDIT_UNCHANGED', '计划没有改动。');
     const checkpointRow = this.#db.prepare('SELECT * FROM analysis_task_input_checkpoints WHERE task_intent_id = ?').get(intent.taskIntentId) as SqlRow | undefined;
@@ -1982,7 +1898,7 @@ export class BaselineAnalysisStore {
     const stored = existing.planVersion.materialInputs;
     // The connection's credential readiness is not key content: it may change after the plan froze, and the version an
     // edit writes keeps the one the edited version froze, so only the execution plan and the envelope differ.
-    const priorProvider = this.#planRecords(intent.taskIntentId, intent.mode, current.ordinal)['provider-resolution-plan'] as
+    const priorProvider = planRecords.planRecords(this.#ledgerHost, intent.taskIntentId, intent.mode, current.ordinal)['provider-resolution-plan'] as
       { remoteBinding: { credentialReadiness: ModelCredentialOperationState } };
     // The ceiling is a material input: the version this edit yields proposes the editor's (Issue #51, S16a).
     const proposed: MaterialPlanInputsProjection = { ...stored, runBudgetCeiling: !launchSetsCeilingOf(this.#launch.live) ? planEditCeiling(next) : stored.runBudgetCeiling };
@@ -2003,13 +1919,13 @@ export class BaselineAnalysisStore {
         edits: next,
         credentialReadiness: priorProvider.remoteBinding.credentialReadiness,
       });
-      const before = this.#planDigests(intent.taskIntentId, current.ordinal);
-      const after = this.#planDigests(intent.taskIntentId, current.ordinal + 1);
+      const before = planRecords.planDigests(this.#ledgerHost, intent.taskIntentId, current.ordinal);
+      const after = planRecords.planDigests(this.#ledgerHost, intent.taskIntentId, current.ordinal + 1);
       // A ceiling the editor moved moves the Provider Resolution Plan too — in that one field, and nothing else. A factual
       // Task's Evidence Assurance Level (Issue #901) moves its research declaration: the web tools backend the plan freezes and
       // the provider plan's naming of it, and nothing else.
       const levelMoved = planEditAssuranceLevel(prior) !== planEditAssuranceLevel(next);
-      const providerMoved = (ceilingMoved || levelMoved) && !this.#providerPlansDifferOnlyIn(intent.taskIntentId, current.ordinal, ceilingMoved, levelMoved);
+      const providerMoved = (ceilingMoved || levelMoved) && !planRecords.providerPlansDifferOnlyIn(this.#ledgerHost, intent.taskIntentId, current.ordinal, ceilingMoved, levelMoved);
       const moved = Object.keys({ ...before, ...after }).filter((component) =>
         component !== 'execution-plan' && component !== 'plan-envelope' && before[component] !== after[component] &&
         (component !== 'web-tools-backend' || !levelMoved) &&
@@ -2181,70 +2097,8 @@ export class BaselineAnalysisStore {
       ? { ...NO_PLAN_EDITS, evidenceAssuranceLevel: 'strict' } : NO_PLAN_EDITS;
     if (intent.redoOfRunRecordId === null) return NO_PLAN_EDITS;
     const prior = this.#redoneTaskIntentId(intent.redoOfRunRecordId);
-    const last = this.#planVersionFacts(prior).at(-1);
-    return last === undefined ? NO_PLAN_EDITS : this.#planEditsOf(prior, last.ordinal);
-  }
-
-  /** The frozen plan components of one plan version of a Task; an update Task must also carry its `reuse-plan`. */
-  #planRecords(taskIntentId: string, mode: AnalysisTaskMode | 'any', planVersion: number): Record<string, unknown> {
-    const rows = this.#db.prepare('SELECT component, canonical_json FROM analysis_plan_records WHERE task_intent_id = ? AND plan_version = ?').all(taskIntentId, planVersion) as SqlRow[];
-    const records: Record<string, unknown> = {};
-    for (const row of rows) records[asString(row.component)] = parseCanonicalJson(asString(row.canonical_json));
-    const required = ['manuscript-pin', 'artifact-pin', 'run-source-scope', 'coverage-manifest', 'provider-resolution-plan', 'execution-plan', 'plan-envelope'];
-    if (mode !== 'any' && this.#carriesPlan(mode)) required.push('reuse-plan');
-    for (const component of required) {
-      requireAnalysis(records[component] !== undefined, 'ANALYSIS_RECORD_INVALID', '任务计划记录图不完整。');
-    }
-    requireAnalysis(isRecord(records['provider-resolution-plan']), 'ANALYSIS_RECORD_INVALID', '处理策略计划记录无效。');
-    providerPlanPolicyMetadata(records['provider-resolution-plan']);
-    const envelope = records['plan-envelope'] as Record<string, unknown>;
-    const route = (records['provider-resolution-plan'] as { executionRoute?: { kind: string; model: string; fixtureIdentity?: string; fixtureSha256?: string } }).executionRoute;
-    if ((this.#definition.structuredOnly !== true && route?.fixtureIdentity === STOCK_TYPOS_LEAF_FIXTURE) || envelope.compositionVersion === 3 || envelope.compositionVersion === 4) {
-      const stock = reviewCategoryEntry('typos-and-usage')!;
-      const definition = withEditorialMemoryDefinition(withBookBrief(withModelClarification(reviewCategoryKindDefinition(reviewCategoryContractInput(stock), 2, STOCK_TYPOS_LEAF_LOCAL_TOOLS)),
-        envelope.bookBrief as BookBriefEnvelope | undefined ?? null), envelope.editorialMemory as EditorialMemorySnapshot | undefined ?? null);
-      const options = envelope.compositionOptions as CompositionOptions | undefined;
-      const procedure = resolveProcedureDefinition(this.#db, 'ai7-procedure/review-typos-and-usage', 2);
-      requireAnalysis((envelope.compositionVersion === 3 || envelope.compositionVersion === 4) && route !== undefined && options?.version === envelope.compositionVersion &&
-        (mode === 'any' || mode === 'review-first') && envelope.promptContractDigest === definition.promptContractDigest &&
-        canonicalJson(options.subagents) === canonicalJson(options.version === 4 ? STOCK_TYPOS_FANOUT : STOCK_TYPOS_LEAF) &&
-        canonicalJson(options.localTools) === canonicalJson(STOCK_TYPOS_LEAF_LOCAL_TOOLS) &&
-        canonicalJson(options.sources) === canonicalJson({ baseline: null, guidelines: stock.guidelineDocuments.map(({ documentId, version, clauses }) => ({ documentId, version, clauses })), terms: [] }) &&
-        procedure !== null && canonicalJson(options.procedure) === canonicalJson(procedure.pin) &&
-        canonicalJson(options.stages) === canonicalJson(procedure.document.stages.map((stage, index) => ({ ordinal: index + 1, stageType: stage.stageType, digest: sha256Hex(canonicalJson(stage)) }))) &&
-        (route.kind !== LOCAL_DETERMINISTIC_ROUTE || route.fixtureIdentity === STOCK_TYPOS_LEAF_FIXTURE),
-      'ANALYSIS_CHILD_PROFILE_REFUSED', '冻结的单元子代理配置不属于固定标准审阅。');
-      requireAnalysis(describeComposition(route.kind as ExecutionRouteId, route.model, definition.promptContractDigest, options).digest === envelope.behaviorCompositionDigest,
-        'ANALYSIS_CHILD_PROFILE_REFUSED', '冻结的单元子代理组合摘要不一致。');
-    }
-    if (envelope.webToolsBackendDigest !== undefined) {
-      const backend = records['web-tools-backend'];
-      const provider = records['provider-resolution-plan'] as Record<string, unknown>;
-      requireAnalysis(isRecord(backend) && canonicalRecord(backend).digest === envelope.webToolsBackendDigest && canonicalJson(backend) === canonicalJson(provider.webToolsBackend),
-        'ANALYSIS_RECORD_INVALID', '联网检索冻结记录与计划信封不一致。');
-    }
-    return records;
-  }
-
-  #planDigests(taskIntentId: string, planVersion: number): Record<string, string> {
-    return Object.fromEntries((this.#db.prepare('SELECT component, sha256 FROM analysis_plan_records WHERE task_intent_id = ? AND plan_version = ?').all(taskIntentId, planVersion) as SqlRow[])
-      .map((row) => [asString(row.component), asString(row.sha256)]));
-  }
-
-  /** Whether one version's Provider Resolution Plan and the next differ in the Run Budget Ceiling alone (Issue #51, S16a). */
-  #providerPlansDifferOnlyIn(taskIntentId: string, priorOrdinal: number, ceiling: boolean, tools: boolean): boolean {
-    const sansCeiling = (ordinal: number): string => {
-      const row = this.#db.prepare(
-        "SELECT canonical_json FROM analysis_plan_records WHERE task_intent_id = ? AND plan_version = ? AND component = 'provider-resolution-plan'",
-      ).get(taskIntentId, ordinal) as SqlRow | undefined;
-      requireAnalysis(row !== undefined, 'ANALYSIS_RECORD_INVALID', '任务计划记录图不完整。');
-      const record = parseCanonicalJson(asString(row.canonical_json));
-      requireAnalysis(isRecord(record), 'ANALYSIS_RECORD_INVALID', '任务计划记录图不完整。');
-      const { webAccess: _access, webToolsBackend: _backend, searchCredentialReference: _reference, webToolsFallback: _fallback, ...rest } = record as Record<string, unknown>;
-      const kept = tools ? rest : record;
-      return canonicalJson(ceiling ? { ...kept, runBudgetCeiling: null } : kept);
-    };
-    return sansCeiling(priorOrdinal) === sansCeiling(priorOrdinal + 1);
+    const last = planRecords.planVersionFacts(this.#ledgerHost, prior).at(-1);
+    return last === undefined ? NO_PLAN_EDITS : planRecords.planVersionEdits(this.#ledgerHost, prior, last.ordinal);
   }
 
   #runProjection(runRecord: SqlRow, progress: ProgressReader): NonNullable<BaselineAnalysisProjection['run']> {
@@ -2444,10 +2298,10 @@ export class BaselineAnalysisStore {
       const runRecordId = asString(row.run_record_id);
       // This history walk is kind-generic and must not require today's execution route
       // or interpret another kind's mode through this ledger's definition.
-      const envelopeDigest = this.#envelopeDigestOfRun(runRecordId);
-      const version = envelopeDigest === undefined ? undefined : this.#planVersionByEnvelopeDigest(envelopeDigest);
+      const envelopeDigest = planRecords.envelopeDigestOfRun(this.#ledgerHost, runRecordId);
+      const version = envelopeDigest === undefined ? undefined : planRecords.planVersionByEnvelopeDigest(this.#ledgerHost, envelopeDigest);
       requireAnalysis(version !== undefined, 'ANALYSIS_RECORD_INVALID', '失败运行的计划版本缺失。');
-      const manifest = this.#planRecords(asString(row.task_intent_id), 'any', version.ordinal)['coverage-manifest'] as CoverageManifestProjection;
+      const manifest = planRecords.planRecords(this.#ledgerHost, asString(row.task_intent_id), 'any', version.ordinal)['coverage-manifest'] as CoverageManifestProjection;
       requireAnalysis(manifestDigestIsExact(manifest), 'ANALYSIS_RECORD_INVALID', '失败运行的覆盖清单记录无效。');
       const keys = unitContentKeys(manifest);
       const recordedAt = asString(row.recorded_at);
@@ -2806,10 +2660,10 @@ export class BaselineAnalysisStore {
   #predecessorFacts(row: SqlRow): ReusePlanPredecessor {
     const revisionId = asString(row.revision_id);
     const taskIntentId = asString(row.task_intent_id);
-    const envelopeDigest = this.#envelopeDigestOfRun(asString(row.run_record_id));
-    const version = (envelopeDigest === undefined ? undefined : this.#planVersionByEnvelopeDigest(envelopeDigest)) ?? this.#planVersionFacts(taskIntentId).at(-1);
+    const envelopeDigest = planRecords.envelopeDigestOfRun(this.#ledgerHost, asString(row.run_record_id));
+    const version = (envelopeDigest === undefined ? undefined : planRecords.planVersionByEnvelopeDigest(this.#ledgerHost, envelopeDigest)) ?? planRecords.planVersionFacts(this.#ledgerHost, taskIntentId).at(-1);
     requireAnalysis(version !== undefined, 'ANALYSIS_RECORD_INVALID', '前一修订版的计划版本缺失。');
-    const manifest = this.#planRecords(taskIntentId, 'any', version.ordinal)['coverage-manifest'] as CoverageManifestProjection;
+    const manifest = planRecords.planRecords(this.#ledgerHost, taskIntentId, 'any', version.ordinal)['coverage-manifest'] as CoverageManifestProjection;
     requireAnalysis(manifestDigestIsExact(manifest) && manifest.digest === asString(row.coverage_manifest_sha256),
       'ANALYSIS_RECORD_INVALID', '前一修订版的覆盖清单记录无效。');
     const unitStates = (this.#db.prepare('SELECT unit_ordinal, state FROM analysis_unit_results WHERE revision_id = ? ORDER BY unit_ordinal').all(revisionId) as SqlRow[])
@@ -3033,9 +2887,9 @@ export class BaselineAnalysisStore {
     const row = this.#db.prepare('SELECT * FROM analysis_task_intents WHERE task_intent_id = ? AND book_id = ? AND kind = ?')
       .get(taskIntentId, bookId, this.#definition.kind) as SqlRow | undefined;
     requireAnalysis(row !== undefined, 'ANALYSIS_TASK_NOT_FOUND', '没有找到这项分析任务。');
-    const version = this.#planVersionFacts(taskIntentId).at(-1);
+    const version = planRecords.planVersionFacts(this.#ledgerHost, taskIntentId).at(-1);
     requireAnalysis(version !== undefined, 'ANALYSIS_PLAN_MISSING', '分析计划尚未准备。');
-    return this.#planRecords(taskIntentId, 'any', version.ordinal)['coverage-manifest'] as CoverageManifestProjection;
+    return planRecords.planRecords(this.#ledgerHost, taskIntentId, 'any', version.ordinal)['coverage-manifest'] as CoverageManifestProjection;
   }
 
   /** Derive only the range the editor actually selected; no plan is written. */
@@ -4216,7 +4070,7 @@ export class BaselineAnalysisStore {
       }
       // A newer snapshot may only follow all submitted units; no corrupt stage pin can send unfinished units first.
       const governed = this.requestAdmissionOf(runRecordId) !== null;
-      const plan = governed ? this.#planRecords(stored!.binding.taskIntentId, 'any', stored!.binding.planVersion) : null;
+      const plan = governed ? planRecords.planRecords(this.#ledgerHost, stored!.binding.taskIntentId, 'any', stored!.binding.planVersion) : null;
       const reuse = plan?.['reuse-plan'] as { units: Array<{ disposition: string }> } | undefined;
       const facts = governed ? null : this.loadExecutionPlan(runRecordId);
       const expected = definition.structuredOnly === true ? 0 : governed ? reuse === undefined ? this.#requestManifest(stored!).units.length : reuse.units.filter((unit) => unit.disposition === 'recomputed').length
@@ -4581,13 +4435,13 @@ export class BaselineAnalysisStore {
     const intentRow = this.#db.prepare('SELECT * FROM analysis_task_intents WHERE task_intent_id = ?').get(asString(run.task_intent_id)) as SqlRow | undefined;
     requireAnalysis(intentRow !== undefined, 'ANALYSIS_RECORD_INVALID', '任务意图缺失。');
     const intent = this.#intentFacts(intentRow);
-    const version = this.#planVersionByEnvelopeDigest(asString(run.plan_envelope_sha256));
+    const version = planRecords.planVersionByEnvelopeDigest(this.#ledgerHost, asString(run.plan_envelope_sha256));
     requireAnalysis(version !== undefined && version.taskIntentId === intent.taskIntentId, 'ANALYSIS_RECORD_INVALID', '运行授权绑定的计划版本缺失。');
-    const plan = this.#planRecords(intent.taskIntentId, intent.mode, version.ordinal);
+    const plan = planRecords.planRecords(this.#ledgerHost, intent.taskIntentId, intent.mode, version.ordinal);
     const frozen = materialPlanInputsOfComponents(plan, intent.record);
     const manifest = plan['coverage-manifest'] as CoverageManifestProjection;
     const live = this.#currentMaterialInputs(intent.bookId, intent.mode, frozen.selectedRange, manifest.units.length,
-      planEditCeiling(this.#planEditsOf(intent.taskIntentId, version.ordinal)),
+      planEditCeiling(planRecords.planVersionEdits(this.#ledgerHost, intent.taskIntentId, version.ordinal)),
       // An authorized production Run owns its connection; settings select the next Task's connection (#811 revision 9).
       this.#launch.operationalScope === 'ordinary-production' ? frozen.providerBinding : undefined, intent.backgroundRunBudgetCeiling);
     return diffMaterialPlanInputs(frozen, live).map((entry) => entry.label);
@@ -4741,10 +4595,10 @@ export class BaselineAnalysisStore {
     const checkpointRow = this.#db.prepare('SELECT * FROM analysis_task_input_checkpoints WHERE task_intent_id = ?').get(intent.taskIntentId) as SqlRow | undefined;
     requireAnalysis(checkpointRow !== undefined, 'ANALYSIS_RECORD_INVALID', '任务输入固定点缺失。');
     // The Run executes exactly the plan version its authorization bound, never a later one.
-    const version = this.#planVersionByEnvelopeDigest(asString(run.plan_envelope_sha256));
+    const version = planRecords.planVersionByEnvelopeDigest(this.#ledgerHost, asString(run.plan_envelope_sha256));
     requireAnalysis(version !== undefined && version.taskIntentId === intent.taskIntentId, 'ANALYSIS_RECORD_INVALID', '运行授权绑定的计划版本缺失。');
-    const plan = this.#planRecords(intent.taskIntentId, intent.mode, version.ordinal);
-    const digests = this.#planDigests(intent.taskIntentId, version.ordinal);
+    const plan = planRecords.planRecords(this.#ledgerHost, intent.taskIntentId, intent.mode, version.ordinal);
+    const digests = planRecords.planDigests(this.#ledgerHost, intent.taskIntentId, version.ordinal);
     const manifest = plan['coverage-manifest'] as CoverageManifestProjection;
     requireAnalysis(manifestDigestIsExact(manifest), 'ANALYSIS_RECORD_INVALID', '覆盖清单记录无效。');
     const providerPlan = plan['provider-resolution-plan'] as NonNullable<BaselineAnalysisProjection['providerResolutionPlan']>;
