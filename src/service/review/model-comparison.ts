@@ -204,7 +204,7 @@ export class ModelComparisons {
     const bound = answerTokens === null ? null : requestTokenBound({ system: definition.systemPrompt, tools: schemas, messages: [{ role: 'user', content: message.text }] }, answerTokens);
     const usageCeiling = bound === null ? null : bound * (localTools === null ? 1 : 1 + TOOL_ROUNDS);
     const capacity = model === null ? 'to-check' as const : capacityOf(model.context.tokens, `${definition.systemPrompt}${JSON.stringify(schemas)}${message.text}`, answerTokens);
-    const conditions = comparisonConditions({ manuscriptLabel: /^r(\d+)$/u.exec(plan.checkpoint.revisionLabel)?.[1] === undefined ? plan.checkpoint.revisionLabel : `第 ${plan.checkpoint.revisionLabel.slice(1)} 稿`,
+    const conditions = comparisonConditions({ manuscriptLabel: plan.checkpoint.revisionLabel.replace(/^r(\d+)$/u, '第 $1 稿'),
       categoryLabel: entry.label, passageCount: passages.length, omittedPassages: related.length + 1 - passages.length,
       clauses: entry.guidelineDocuments.reduce((count, document) => count + document.clauses.length, 0), brief: briefOf(original) !== null,
       preferences: { count: host.preferenceLines(frozen.taskId) + (editorialMemoryDefinition(original)?.memory.lines.length ?? 0), current: influenceChange === null },
