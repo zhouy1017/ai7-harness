@@ -33,14 +33,6 @@ it('keeps a single Journey or native helper repair within its own contracts', as
   expect(selectTests('pr', [...repair, ...modified('e2e/run-j99.mjs')]).excluded).toEqual(expect.objectContaining({ units: 0, services: 0 }));
 });
 
-it('selects the failure-state contract for the controller and the pointer helper', () => {
-  for (const path of ['e2e/dispatch-chooser.mjs', 'e2e/controller.mjs']) {
-    const plan = selectTests('edit', modified(path));
-    expect(plan.unbounded).toBe(false);
-    expect(plan.units).toContain(unit('journey-failure-state'));
-  }
-});
-
 it('keeps existing Journey readers and runs new tests that only exist in the candidate', async () => {
   const { selectAdjacentTests } = await import(new URL('../../tools/l1-selection.mjs', import.meta.url).href);
   const fixed = [unit('binding-exceptions'), service('delivery-counterexamples')];

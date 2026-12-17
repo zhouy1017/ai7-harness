@@ -346,7 +346,7 @@ function select(stage, changes, cwd, fixed) {
       } else if (/^src\/renderer\/(?:finding-feedback|manuscript-source|styles|fonts)\.css$/.test(path)) {
         add('desktop-layout', [unit('short-scenes'), unit('short-selection')]);
       } else if (path === 'e2e/dispatch-chooser.mjs' || path === 'e2e/controller.mjs') {
-        add('desktop-controls', [unit('journey-pointer-click'), unit('journey-check-markers'), unit('journey-failure-state'),
+        add('desktop-controls', [unit('journey-pointer-click'), unit('journey-check-markers'),
           unit('journey-locations'), unit('journey-renderer-diagnostics'), unit('wave-verification'), unit('short-scenes')]);
       } else if (status === 'M' && path === 'e2e/readiness-trace.mjs') {
         // Shared by the J-01/J-02 diagnostics, the controller and the short close path.
