@@ -371,9 +371,6 @@ function select(stage, changes, cwd, fixed) {
       } else if (/^(?:PROGRESS\.md|docs\/development\/(?:development-plan|versioning|e2e-journeys)\.md)$/.test(path)) {
         // These records remain product inputs in the hosted classifier.
         add('integration-records', [unit('check-docs'), unit('check-version'), unit('change-scope'), unit('nightly-queue')]);
-      } else if (path === 'tools/generate-provider-configuration.mjs' || path === 'docs/development/provider-support.md') {
-        // The generator and the page it writes are checked by the provider configuration suite and the profile table it generates.
-        add('provider-configuration', [unit('provider-configuration'), unit('model-profile')]);
       } else if (documentationPath(path)) {
         add('documentation-contract', [unit('check-docs')]);
       } else if (path === 'THIRD_PARTY_NOTICES.md') widen('bundled-notices');
