@@ -34,7 +34,7 @@ import type {
 import { MAX_REPLACEMENT_EXCLUSIONS, MAX_SEARCH_RESULTS, MILESTONE_PURPOSE_KINDS, MILESTONE_PURPOSE_LABELS, type MilestonePurposeKind } from '../shared/protocol.js';
 import {
   OUTLINE_EMPTY_LINE, REPLACE_LAST_LINE, REPLACE_NOTHING_LINE, REPLACE_SAME_LINE, SEARCH_STALE_LINE, outlineNoMatchLine, replaceAllLabel,
-  replacementRefusal, searchContextParts, searchHitsTitle, searchQueryRefusal,
+  replacementRefusal, searchContextParts, searchHitsTitle, searchResultExcerpt, searchQueryRefusal,
 } from './manuscript-search-labels.js';
 import { replacementRevisionRationale } from '../shared/editor-revision-words.js';
 import { AI_LOCK_SECTION_LABEL, AI_UNLOCK_SECTION_LABEL, setAiLocks, type ScopedAiEditHost } from './scoped-ai-edit.js';
@@ -625,16 +625,11 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   resultPaging.append(previousResults, nextResults, returnFromSearch);
   const replacementReview = element('section', 'replacement-review');
   replacementReview.hidden = true;
-  searchSection.append(
-    findRow,
-    replaceRow,
-    searchActions,
-    searchSummary,
-    exclusionSummary,
-    searchResults,
-    resultPaging,
-    replacementReview,
-  );
+  // Everything about the results scrolls together under the fields and their buttons, so a short window never squeezes the
+  // matches out (Issue #1958).
+  const searchOutcome = element('div', 'search-outcome');
+  searchOutcome.append(searchSummary, exclusionSummary, searchResults, resultPaging, replacementReview);
+  searchSection.append(findRow, replaceRow, searchActions, searchOutcome);
 
   // 保存为里程碑版本 (V2-UX-MILE-003; Issue #1410 item 21): 标签, the purpose cards — the four frozen purposes and
   // 自行输入, which asks for the editor's own words — and an optional 说明. 阶段留档 is chosen to begin with and an empty
@@ -2178,11 +2173,12 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
       row.dataset['matchId'] = match.matchId;
       const open = button('', 'quiet', () => void activateMatch(index));
       const context = element('span', 'search-result-context');
-      // Each occurrence of the query in the context is marked (Issue #1409).
-      for (const part of searchContextParts(match.context, page.query)) {
+      // Each occurrence of the query in the words shown is marked (Issue #1409).
+      const excerpt = searchResultExcerpt(match.context, page.query, match.fromGrapheme);
+      for (const part of searchContextParts(excerpt, page.query)) {
         context.append(part.match ? element('mark', 'search-match-highlight', part.text) : document.createTextNode(part.text));
       }
-      open.append(element('span', 'search-result-heading', match.headingLabel), ' · ', context);
+      open.append(element('span', 'search-result-heading', match.headingLabel), context);
       open.setAttribute('aria-label', `${match.headingLabel}：${match.context}`);
       const includeLabel = element('label', 'match-inclusion');
       includeLabel.hidden = navigationMode !== 'replace';
@@ -2210,8 +2206,10 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
         updateExclusionSummary();
         updateServiceControls();
       });
-      includeLabel.append(include, document.createTextNode(' 纳入替换'));
-      row.append(open, includeLabel);
+      include.setAttribute('aria-label', `纳入替换：${match.headingLabel}：${excerpt}`);
+      includeLabel.title = '纳入替换';
+      includeLabel.append(include);
+      row.append(includeLabel, open);
       searchResults.append(row);
     }
     previousResults.hidden = page.previousCursor === null;
@@ -2435,6 +2433,10 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
       editorialMarks?.refreshComments();
       manuscriptRail?.refresh();
       setStatus(written.completionLabel, 'success');
+      // The button that was pressed went inert while the manuscript was written. Give the keyboard to the text, where Ctrl+Z
+      // takes the whole replacement back, unless the editor has gone elsewhere meanwhile (Issue #1958).
+      const focused = document.activeElement;
+      if (!destroyed && (focused === null || focused === document.body || navigator.contains(focused))) editor?.focus();
     } catch (error) {
       if (previewId !== undefined && !committed) {
         try {
