@@ -654,6 +654,7 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .review-sheet .review-sheet-actions { display: grid; grid-template-columns: minmax(min(16rem, 40%), 1fr) auto; align-items: center; gap: .5rem 1rem; }
 .review-sheet .review-sheet-procedure { padding: 0; margin: 0; border: 0; background: none; }
 .review-sheet .review-sheet-procedure label { font-size: .85rem; }
+.review-sheet-actions > .review-sheet-problem { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; }
 .review-management-note { grid-column: 1 / -1; color: var(--text-subdued); }
 .task-reference-chips { display: flex; flex-wrap: wrap; gap: .4rem; }
 .task-reference-chips > button { border-radius: 999px; }

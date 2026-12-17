@@ -28,7 +28,7 @@ it('keeps a review remembered-choice fallback notice visible after the launch su
       preparation: {}, launch: { categoryIds: ['typos-and-usage'], scope: { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null } } }),
     rememberActionDefaults: async () => undefined, rememberEvidenceAssuranceLevel: async () => undefined, sheetUpdate: vi.fn(), api: { launchReviewRun },
     options: { setStatus, recorded: vi.fn() }, crypto, REVIEW_STATUS_LINES: { launching: '正在启动审阅', started: '已开始审阅' },
-    NO_FILTERS: {}, query: {}, ui: {}, sheet: { open: false }, generation: 0, clearFactual: vi.fn(), stableKey: '', host: { isConnected: false },
+    NO_FILTERS: {}, query: {}, ui: {}, sheet: { open: false }, document: { activeElement: null, body: null }, generation: 0, clearFactual: vi.fn(), stableKey: '', host: { isConnected: false },
   });
   runInContext(implementation, context);
   await runInContext("startOrEstimateRun(state, 'start')", context);
@@ -43,7 +43,7 @@ it('starts under the plan it showed only while the sheet still asks for the same
   const state: Record<string, unknown> = { executionConfig: {}, requests: { loading: false }, scope: 'whole' };
   const context = createContext({ state, sheetState: state, destroyed: false, estimateGeneration: 0, projection: { categories: [] }, procedurePreparationPin: () => ({ refusal: null, pin: null }), sheetPreparationReason: () => null,
     reviewSheetRequest: () => ({ categoryIds: ['typos-and-usage'], scope: { kind: 'whole' }, launch: { categoryIds: ['typos-and-usage'] } }), rememberActionDefaults: async () => undefined, sheetUpdate: vi.fn(),
-    announceReasonOnce: vi.fn(), api: { launchReviewRun, previewTaskLaunch }, options: { setStatus: vi.fn(), errorMessage: (error: Error) => error.message, errorCode: (error: { code?: string }) => error.code ?? null }, crypto, REVIEW_STATUS_LINES: {} });
+    announceReasonOnce: vi.fn(), document: { activeElement: null, body: null }, sheet: { querySelector: () => null }, api: { launchReviewRun, previewTaskLaunch }, options: { setStatus: vi.fn(), errorMessage: (error: Error) => error.message, errorCode: (error: { code?: string }) => error.code ?? null }, crypto, REVIEW_STATUS_LINES: {} });
   runInContext(implementation, context);
   const run = (mode: string) => runInContext(`startOrEstimateRun(state, '${mode}')`, context) as Promise<void>;
   const sent = () => launchReviewRun.mock.calls.map((call) => { const { previewed, clientCommandId } = call[0] as { previewed?: string; clientCommandId: string }; return { previewed, clientCommandId }; });
