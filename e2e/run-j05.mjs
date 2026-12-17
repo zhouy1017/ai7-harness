@@ -1708,6 +1708,8 @@ async function main() {
         await focusTesterEdit();
         await waitFor(renderer, `document.activeElement?.matches('article.review-finding[data-status="pending"]')===true`, 'review-return-next-pending-focused');
         const kept=await renderer.evaluate(`document.activeElement.dataset.findingId`);
+        const keptMark=await renderer.evaluate(`document.activeElement.dataset.markId??null`);
+        requireJourney(keptMark!==null, 'review-return-finding-marked', {kept});
         const PLACE = `(() => { const groups={}; for (const group of document.querySelectorAll('section.review-group[data-review-category]')) groups[group.dataset.reviewCategory]=group.querySelector('details.review-category-fold')?.open===true; return {groups, history:document.querySelector('.review-history-fold')?.open===true, findings:document.querySelectorAll('article.review-finding').length, more:document.querySelector('[data-review-action="more-findings"]')?.textContent??null, scroll:document.scrollingElement.scrollTop, maxScroll:document.scrollingElement.scrollHeight-innerHeight, card:document.activeElement?.closest('article.review-finding')?.getBoundingClientRect().top??null, layout:(() => { const kept=document.querySelector('article.review-finding[data-finding-id="'+(document.activeElement?.closest('article.review-finding')?.dataset.findingId??'')+'"]'); const stop=document.querySelector('.review-workspace-card'); if(!kept||!stop)return null; const name=(node)=>node.tagName.toLowerCase()+(node.className?'.'+String(node.className).trim().split(/ +/).join('.'):'')+Object.keys(node.dataset).slice(0,2).map((key)=>'['+key+']').join(''); const rows=[]; for (let node=kept; node&&node!==stop; node=node.parentElement) for (let before=node.previousElementSibling; before; before=before.previousElementSibling) { const r=before.getBoundingClientRect(); rows.push([name(before), Math.round(r.top+scrollY), Math.round(r.height)]); } return {kept:Math.round(kept.getBoundingClientRect().top), card:Math.round(stop.getBoundingClientRect().top+scrollY), above:rows}; })()}; })()`;
         const placed=await renderer.evaluate(PLACE);
         requireJourney(placed.findings>0 && placed.history===true && placed.card!==null, 'review-return-place-set', placed);
@@ -1726,6 +1728,9 @@ async function main() {
         }
         await press(renderer,'Enter');
         await waitFor(renderer, `document.querySelector('[data-screen="editor"]')!==null`, 'review-triage-back-on-text');
+        // Enter asked for this finding's mark too, and its card is read after the text is on screen: when it lands it scrolls itself
+        // into view and takes the focus. Landing late, it moved the text between two readings of the place in the stage below (#1967).
+        await waitFor(renderer, `document.querySelector('[data-mark-card='+JSON.stringify(${JSON.stringify(keptMark)})+']')?.contains(document.activeElement)===true`, 'review-triage-mark-card-landed');
         // Beyond the first 400 marks (#1604): the sentence, 显示更多, and a filtered step that goes straight to the last mark.
         await commentsMarksPaging(renderer, requireJourney, waitFor, at, viewport.width===1280);
         // The Book as the stage found it: this Run's remaining 「…」 suggestions are accepted together with the product's own

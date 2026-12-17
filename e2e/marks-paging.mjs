@@ -262,6 +262,11 @@ export async function commentsMarksPaging(renderer, check, waitFor, at, wide) {
   await sampleCommentsHeaderSizes(renderer,check,waitFor,'marks-paging-header-before',{remember:true});
   await renderer.send('Emulation.setDeviceMetricsOverride',{...pagingViewport,deviceScaleFactor:1,mobile:false});
   await waitFor(renderer,`innerWidth===${pagingViewport.width}&&innerHeight===${pagingViewport.height}`,'marks-paging-viewport-restored');
+  // Restoring the window gives the sidebar its other form back, and the text wraps anew in every frame of that glide. Its last pixel
+  // can add lines above the place measured below, which 显示更多 has nothing to do with (#1967). So the shell must be at rest first:
+  // no transition of it is running, and the engine lays the sidebar and the text out at the same unrounded widths in two frames running.
+  const SHELL_WIDTHS=`JSON.stringify(['.app-sidebar','[data-testid="manuscript-editor"]'].map(selector=>document.querySelector(selector).getBoundingClientRect()).map(box=>[box.left,box.width]))`;
+  await waitFor(renderer,`new Promise(resolve=>requestAnimationFrame(()=>{const before=${SHELL_WIDTHS};requestAnimationFrame(()=>resolve(before===${SHELL_WIDTHS}&&[document.body,document.querySelector('.app-sidebar')].every(node=>node.getAnimations().length===0)));}))`,'marks-paging-shell-at-rest');
   await assertCommentsHeader(renderer,check,waitFor,'marks-paging-header-before',{remember:true});
   // The text on screen carries more marks than one answer: the first 400, and the sentence says so.
   // The Book's reads answer once the screen has settled after the way in (they are not registered while it changes).
