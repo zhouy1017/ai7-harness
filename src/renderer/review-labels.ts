@@ -551,7 +551,7 @@ export function reviewIgnoreReasonCount(reason: string): string {
 
 export const REVIEW_BATCH_ALL_OR_NONE = '确认后一次写入：全部写入，或一条也不写。';
 export const REVIEW_BATCH_NOTHING = '没有可以一起应用的修改建议：本类待处理、原文未变的修改建议已经都处理过了。';
-export const REVIEW_BATCH_SETTLED = '没有写入：其中有和作者谈定的地方。重新准备后会跳过它们，只应用其余的。';
+export const REVIEW_BATCH_SETTLED = '没有写入：其中有和作者谈定的地方。请另做一份预览：它们会跳过，只应用其余的。';
 export const REVIEW_BATCH_REFUSED = '稿件没有改动。请另做一份预览：原文已变的修改建议不会再列入。';
 
 /**
