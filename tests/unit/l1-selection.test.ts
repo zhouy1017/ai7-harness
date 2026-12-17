@@ -378,6 +378,15 @@ it('binds the deliverable comparison to its results, and stays wide while its ow
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
 
+it('keeps the shared files of the deliverable comparison wide without their exact reviewed delta', async () => {
+  const { selectAdjacentTests } = await import(new URL('../../tools/l1-selection.mjs', import.meta.url).href);
+  const paths = ['src/service/analysis/baseline-analysis-store.ts', 'src/service/review/review-ledger-facts.ts',
+    'src/shared/protocol/review-runs.ts', 'src/shared/review-basis.ts'];
+  for (const changes of [modified(...paths), ...paths.map(path => modified(path))]) {
+    expect(selectAdjacentTests(changes, process.cwd(), [unit('binding-exceptions')])).toMatchObject({ unbounded: true, excluded: { services: 0 } });
+  }
+});
+
 it('targets the nearest logic on edit, then adds adjacent contracts and direct service consumers', () => {
   const cwd = mkdtempSync(join(tmpdir(), 'ai7-l1-graph-'));
   const put = (path: string, value = '') => writeFileSync(join(cwd, path), value);

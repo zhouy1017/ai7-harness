@@ -110,6 +110,11 @@ const reviewedEdges = [
     'src/main/service-client.ts', 'src/renderer/navigation-generation.ts', 'e2e/credential-cleanup.mjs',
     'tools/human-test-preset.mjs', 'e2e/run-j01.mjs', 'e2e/run-j04.mjs', 'e2e/run-j07.mjs',
   ] },
+  // #1938: an optional projection field, its words, and two reads of one check's own records. No stored relation changes.
+  { name: 'comparison', digest: '5c8cffd9db9d625619100a18390144efb4dc69482a36767d5a2f22944cce4623', paths: [
+    'src/service/analysis/baseline-analysis-store.ts', 'src/service/review/review-ledger-facts.ts',
+    'src/shared/protocol/review-runs.ts', 'src/shared/review-basis.ts',
+  ] },
   { name: 'reimport', digest: 'd22f7ebf025eacecd7fd724e9ca24608f7197993a449518d2dda5ca7002b7a1f', paths: [
     'src/service/import-review-records.ts',
   ] },
@@ -132,6 +137,7 @@ const symbols = {
   repeat: /\b(?:BaselineAnalysisStore|reusePlan(?:Digest)?|review-again|procedureBinding|comprehensiveReviewLaunch|launchComprehensive|frozenPlanDerives|definitionForDigest|startReceipt|prepareReviewAgain)\b/u,
   continuation: /\b(?:BaselineAnalysisStore|ReviewLedger(?:Decision|Interval)|carriedFrom|reusedFrom|reusePlan(?:Digest)?|review-again|unreadChanges|inspectRevision|coverageManifestFor|rangePlan|prepareReviewAgain|previewContinuation|launchContinuation|carryContinuation|(?:reused|recomputed|unreviewed)UnitOrdinals|lineage[^\r\n]*(?:reused|recomputed|unitOrdinal))\b/u,
   assembly: /\b(?:LATEST_SCHEMA_VERSION|BASELINE_SCHEMA_REVISION|SCHEMA_REVISION_CLASSES|IPC_CHANNELS|SERVICE_PROTOCOL_VERSION|decodeRequest|returnedReview|[a-z]*Returned\w*|[a-z]+Agreement\w*|[a-z]+ReplyOutline\w*|[a-z]+Continuation|listSentOutlines)\b/u,
+  comparison: /\b(?:BaselineAnalysisStore|ReviewLedgers|updateControls|technicalReviewBasis|reviewBasisWords|basisStatement|deliverableCoverage|reviewDeliverables|review-sync|unreadChanges|standingBatchSuggestions)\b/u,
   // Acknowledging an initial import does not read a returned version.
   reimport: /\b(?:loadStored(?:Reimport|Commit)Result|manuscript-reimport|manuscript_reimport_records|\w*ManuscriptReimport\w*)\b/u,
 };
@@ -151,6 +157,14 @@ const impactChecks = {
     units: ['review-ledger-coverage', 'baseline-analysis-reuse-plan', 'request-frames', 'review-category-reducers'],
     services: ['review-runs', 'review-ledger', 'review-ledger-sources', 'read-through', 'baseline-analysis', 'baseline-ordinals',
       'run-continuation', 'comprehensive-start', 'task-authorization', 'whole-review', 'factual-verification'],
+    modules: ['continuation', 'identity', 'premises', 'agreement'],
+  },
+  comparison: {
+    units: ['baseline-analysis-reuse-plan', 'baseline-update-modes', 'baseline-analysis-wire', 'review-category-contract', 'review-ledger-coverage',
+      'review-scope', 'review-run-state', 'review-labels', 'review-workbench-facts', 'global-attention', 'request-frames'],
+    services: ['cross-deliverable-consistency', 'review-runs', 'review-ledger', 'review-ledger-sources', 'delivery-review-ledger', 'whole-review',
+      'baseline-analysis', 'read-through', 'comprehensive-start', 'task-authorization', 'run-continuation', 'global-attention', 'book-tasks',
+      'book-delivery-packages', 'review-workspace-paging', 'ordinary-production-review', 'live-review'],
     modules: ['continuation', 'identity', 'premises', 'agreement'],
   },
   assembly: {
