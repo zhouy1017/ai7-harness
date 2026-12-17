@@ -120,7 +120,7 @@ it('requires every reviewed case and the exact file and shard identities even on
   expect(await verify({ ...row(fixed[3]!), passed: 16, skipped: 1 })).toMatchObject({ outcome: 'required-skip' });
   expect(await contractResult(plan, [units, { ...serviceRun, exit: 1 }])).toMatchObject({ outcome: 'step-failed' });
   expect(await contractResult(plan, [units, serviceRun])).toEqual({
-    outcome: 'passed', reported: 4, missing: 0, skipped: 0, passed: 118, failed: 0,
+    outcome: 'passed', slowestSeconds: 0, elapsedSeconds: [0, 0], reported: 4, missing: 0, skipped: 0, passed: 118, failed: 0,
   });
 });
 
