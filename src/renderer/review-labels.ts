@@ -20,6 +20,7 @@ import {
   type ReviewWorkspaceProjection,
 } from '../shared/protocol.js';
 import { reviewCountsLine } from '../shared/report-wording.js';
+import { withoutLocalRuleCounts } from '../shared/review-basis.js';
 import { attemptStateLabel, elapsedLabel, runStepIsStale } from './plan-preview-labels.js';
 
 // The 审阅报告's words have one owner, shared with the service's report writer (Issue #500, S64b part 2).
@@ -781,3 +782,10 @@ export const REVIEW_VIEW_TASK_RESOLVING = '正在查找这条标记来自哪次�
 export const REVIEW_VIEW_TASK_ABSENT = '找不到产生这条标记的审阅记录。';
 
 export function reviewExcludedHeading(count: number): string { return `未列为发现的 ${count} 条`; }
+
+/** A recorded report's category line: the state, then its reason, each in the editor's words; developer mode reads it as recorded. */
+export function reviewReportStateWords(stateLine: string): string {
+  const words = withoutLocalRuleCounts(stateLine);
+  const colon = words.indexOf('：');
+  return technicalWords(stateLine, colon < 0 ? serviceWords(words) : `${serviceWords(words.slice(0, colon))}：${serviceWords(words.slice(colon + 1))}`);
+}

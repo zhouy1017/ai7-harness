@@ -202,6 +202,7 @@ import {
   reviewReportFindingLines,
   reviewReportGeneratedLine,
   reviewReportMustItemLine,
+  reviewReportStateWords,
   reviewReportOmittedLine,
   reviewReportTotalsLine,
   reviewReportVersionLine,
@@ -2598,7 +2599,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       const block = el('div', 'review-report-summary');
       block.dataset['reviewCategory'] = entry.categoryId;
       block.append(
-        el('p', 'review-report-summary-title', `${entry.label} · ${entry.stateLine}`),
+        el('p', 'review-report-summary-title', `${entry.label} · ${reviewReportStateWords(entry.stateLine)}`),
         el('p', undefined, `${reviewCountsLine(entry.counts)} · ${recordedReviewBasisWords(entry, categories)} · ${reviewReportExcludedLine(entry.excludedCount)}`),
       );
       summaries.append(block);

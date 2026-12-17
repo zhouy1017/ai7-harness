@@ -1,5 +1,6 @@
 import { preferenceDefaults } from '../../src/shared/preferences.js';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
 import { DEFAULT_QUICK_ACTIONS } from '../../src/shared/preferences.js';
 import { mountReviewWorkspace, type MountReviewWorkspaceOptions, type ReviewWorkspaceSurface } from '../../src/renderer/review-workspace.js';
 import { effectiveCategories, openingScope, reviewSheetRequest, sheetPreparationReason, type SheetState } from '../../src/renderer/review-sheet-choices.js';
@@ -217,10 +218,10 @@ function deferred<T>() { let resolve!: (value: T) => void; const promise = new P
 async function openSheet(launch: (input: unknown) => Promise<unknown> = async () => { throw new Error('synthetic refusal keeps the sheet'); },
   preview: RendererApi['previewTaskLaunch'] = async () => ({ steps: [], scope: '', units: 1, reference: [], send: '', usage: '', adaptations: [],
     estimate: { parts: 1, fewestRequests: 1, more: [], ceiling: false, durationMs: null, sentence: '预计读 1 个部分，至少 1 次模型调用；用时暂无可靠估计。' } }),
-  skillLibrary?: RendererApi['skillLibrary']) {
+  skillLibrary?: RendererApi['skillLibrary'], told: Readonly<Record<string, Partial<ReviewWorkspaceCategoryProjection>>> = {}) {
   const root = new MiniElement('main');
   miniDocument.body.append(root);
-  const ws = workspace({}, ['typos-and-usage', 'style-and-format', 'factual-review'].map((id) => category(id)));
+  const ws = workspace({}, ['typos-and-usage', 'style-and-format', 'factual-review'].map((id) => category(id, told[id])));
   const launchReviewRun = vi.fn(launch);
   const unexpected = vi.fn(async () => { throw new Error('unexpected API operation'); });
   const previewTaskLaunch = vi.fn(preview);
@@ -247,6 +248,19 @@ async function openSheet(launch: (input: unknown) => Promise<unknown> = async ()
 }
 
 describe('the mounted new-review form', () => {
+  it('says in the editor\'s words why a category cannot be chosen without a saved key (Issue #1958)', async () => {
+    const reason = '主编辑角色缺少固定的凭据引用元数据。';
+    setTechnicalLayerVisible(false);
+    onTestFinished(() => setTechnicalLayerVisible(true));
+    const view = await openSheet(undefined, undefined, undefined, { 'typos-and-usage': { available: false, unavailableReason: reason } });
+    await view.open();
+    const row = view.root.querySelector('[data-review-category-option="typos-and-usage"]')!;
+    expect(row.textContent).toContain('主编辑模型缺少已保存的密钥信息。');
+    expect(row.textContent).not.toContain('凭据');
+    const without = workspace({}, [category('typos-and-usage', { available: false, unavailableReason: reason })]);
+    expect(sheetPreparationReason(without, sheet([], { definition: definition(['typos-and-usage']) }))).toBe('typos-and-usage：主编辑模型缺少已保存的密钥信息。');
+  });
+
   it('keeps category selections through input and change and launches the displayed set', async () => {
     const view = await openSheet(); await view.open();
     await view.press('[data-review-action="prepare"]');
