@@ -1,8 +1,10 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+
+const { failedChecks } = await import(new URL('../../tools/ci/fast-contracts.mjs', import.meta.url).href);
 
 it('executes only the repair delta and stops before any automatic full fallback', () => {
   const cwd = mkdtempSync(join(tmpdir(), 'ai7-repair-'));
@@ -89,12 +91,17 @@ it('says in fixed words whether a case ran out of time, disagreed or threw, and 
       "it('hidden-marker 1', () => new Promise(() => {}), 1_200);",
       "it('hidden-marker 2', () => { expect('hidden-marker').toBe('other'); });",
       "it('hidden-marker 3', () => { throw Error('Test timed out in hidden-marker'); });",
-      "it('hidden-marker 4', ({ task }) => { expect(task.timeout).toBe(90_000); });"].join('\n'));
+      "it('hidden-marker 4', ({ task }) => { expect(task.timeout).toBe(90_000); });",
+      "it.for([1, 2])('hidden-marker 5', (n, { task }) => { task.meta.step = { index: 3, since: 7, name: 'hidden-marker' }; if (n === 2) throw Error('hidden-marker'); });",
+      "it('hidden-marker 6', ({ task }) => { task.meta.step = { index: 'hidden-marker', since: 7 }; throw Error('hidden-marker'); });"].join('\n'));
     const plan = focusedPlan('service', [file], cwd);
     const run = runStep(steps(plan)[0], cwd, process.cwd());
     expect(JSON.stringify(run)).not.toContain('hidden-marker');
-    expect(run.files[0].failures).toEqual([{ line: 2, kind: 'timeout', seconds: 1 }, { line: 3, kind: 'assertion', seconds: 0 }, { line: 4, kind: 'error', seconds: 0 }]);
-    expect(run.files[0]).toMatchObject({ failed: 3, passed: 1, slowestSeconds: 1 });
+    expect(run.files[0].failures).toEqual([{ line: 2, kind: 'timeout', seconds: 1 }, { line: 3, kind: 'assertion', seconds: 0 }, { line: 4, kind: 'error', seconds: 0 },
+      { line: 6, kind: 'error', seconds: 0, row: 2, step: 3, since: 7 }, { line: 7, kind: 'error', seconds: 0 }]);
+    expect(failedChecks([file], run.files, () => readFileSync(join(cwd, file), 'utf8')).failedSites[3])
+      .toEqual({ position: 1, line: 6, kind: 'error', seconds: 0, row: 2, step: 3, since: 7 });
+    expect(run.files[0]).toMatchObject({ failed: 5, passed: 2, slowestSeconds: 1 });
     expect(verifyResults(plan, [run])).toBe('step-failed');
   } finally { rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }); }
 });

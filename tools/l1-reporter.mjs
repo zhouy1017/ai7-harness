@@ -38,12 +38,19 @@ export function skipReason(file, line) {
   return !localOnlyAvailable(site.condition) ? 'local-input' : undefined;
 }
 
-/** Why one test failed, in fixed words and a number: never its title, message or values. */
-export function failureOf(test) {
+/**
+ * Why one test failed, in fixed words and numbers: never its title, message or values. Cases of one table share a line, so `row`
+ * counts which of them it was; `step` and `since` are the step a case said it had reached and the second it began (#1977).
+ */
+export function failureOf(test, tests = [test]) {
   const errors = test.result().errors ?? [];
   const kind = errors.some(error => /^(?:Test|Hook) timed out in \d+ms\./u.test(String(error?.message ?? ''))) ? 'timeout'
     : errors.some(error => error?.name === 'AssertionError') ? 'assertion' : 'error';
-  return { line: test.location?.line, kind, seconds: Math.round((test.diagnostic?.()?.duration ?? 0) / 1000) };
+  const rows = tests.filter(other => Number.isSafeInteger(test.location?.line) && other.location?.line === test.location.line);
+  const step = test.meta?.()?.step;
+  return { line: test.location?.line, kind, seconds: Math.round((test.diagnostic?.()?.duration ?? 0) / 1000),
+    ...(rows.length > 1 ? { row: rows.indexOf(test) + 1 } : {}),
+    ...(Number.isSafeInteger(step?.index) && Number.isSafeInteger(step.since) ? { step: step.index, since: step.since } : {}) };
 }
 
 export function reportFile(module, collected) {
@@ -63,7 +70,7 @@ export function reportFile(module, collected) {
   return { file, state: module.state(), total: collected ?? tests.length, passed: count('passed'), failed: count('failed'),
     skipped: skipped.length, skipSites, failedSites: [...module.children.allTests('failed')]
       .map(test => test.location?.line).filter(Number.isSafeInteger),
-    failures: [...module.children.allTests('failed')].map(failureOf).filter(({ line }) => Number.isSafeInteger(line)),
+    failures: [...module.children.allTests('failed')].map(test => failureOf(test, tests)).filter(({ line }) => Number.isSafeInteger(line)),
     slowestSeconds: Math.round(Math.max(0, ...tests.map(test => test.diagnostic?.()?.duration ?? 0)) / 1000) };
 }
 

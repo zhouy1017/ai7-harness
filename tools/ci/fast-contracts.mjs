@@ -286,7 +286,8 @@ export function failedChecks(members, rows, source) {
         if (Number.isSafeInteger(line) && line > 0 && line <= lines.length &&
             /^\s*(?:it|test)\s*[.(<]/u.test(lines[line - 1])) {
           const why = row.failures?.find(entry => entry.line === line);
-          failedSites.push({ position, line, ...(why ? { kind: why.kind, seconds: why.seconds } : {}) });
+          failedSites.push({ position, line, ...(why ? { kind: why.kind, seconds: why.seconds,
+            ...Object.fromEntries(['row', 'step', 'since'].filter(key => Number.isSafeInteger(why[key])).map(key => [key, why[key]])) } : {}) });
         }
         if (failedSites.length === 10) break;
       }

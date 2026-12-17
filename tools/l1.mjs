@@ -80,7 +80,8 @@ export function runStep({ id, files, verdict }, cwd = process.cwd(), control) {
       ...(failed && Array.isArray(failedSites) ? { failedSites: failedSites.filter(Number.isSafeInteger).slice(0, 10) } : {}),
       ...(failed && Array.isArray(failures) ? { failures: failures.filter(entry => Number.isSafeInteger(entry?.line) &&
         ['timeout', 'assertion', 'error'].includes(entry.kind) && Number.isSafeInteger(entry.seconds))
-        .slice(0, 10).map(({ line, kind, seconds }) => ({ line, kind, seconds })) } : {}),
+        .slice(0, 10).map(({ line, kind, seconds, row, step, since }) => ({ line, kind, seconds,
+          ...Object.fromEntries(Object.entries({ row, step, since }).filter(([, value]) => Number.isSafeInteger(value))) })) } : {}),
       ...(Number.isSafeInteger(slowestSeconds) ? { slowestSeconds } : {}),
       skipSites: Array.isArray(skipSites) && skipSites.every(line => skipReason(file, line)) ? skipSites : null,
     }));
