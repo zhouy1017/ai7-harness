@@ -328,7 +328,13 @@ describe('a change that only adds or edits reviewed prose', () => {
     expect(gate.routePullRequest(github({ change: prose }).io, wake)).toMatchObject({ decision: 'run', scope: 'documentation', identity });
     expect(gate.publishPullRequest(hub.io, { ...wake, decision: 'run' })).toBe(true);
     expect(merge(passed, 'documentation')).toBe(true);
-    expect(merge({ ...passed, jobs: passed.jobs.map(job => isJourney(job) ? { ...job, name: 'gate' } : job) }, 'documentation')).toBe(true);
+    // #2002, run 50247946198: GitHub skipped the job before interpolating its identity.
+    for (const name of ['gate', JOURNEY_JOB + ' ${{ needs.route.outputs.identity }}']) {
+      const skipped = { ...passed, jobs: passed.jobs.map(job => isJourney(job) ? { ...job, name } : job) };
+      expect(merge(skipped, 'documentation')).toBe(true);
+      expect(merge(skipped, 'product')).toBe(false);
+    }
+    expect(merge({ ...passed, jobs: passed.jobs.map(job => isJourney(job) ? { ...job, run_attempt: 2 } : job) }, 'documentation')).toBe(false);
     expect(merge({ ...passed, jobs: passed.jobs.map(job => isJourney(job) ? { ...job, conclusion: 'success' } : job) }, 'documentation')).toBe(false);
     expect(merge(occurrence(900, 'passed', { identity: identityOf({ base: MOVED }), scope: 'documentation' }), 'documentation')).toBe(false);
     expect(merge({ ...passed, jobs: passed.jobs.slice(0, 2) }, 'documentation')).toBe(false);

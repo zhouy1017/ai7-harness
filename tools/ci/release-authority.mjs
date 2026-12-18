@@ -282,9 +282,12 @@ export function automaticPrGatePassed({ run, jobs, repo, pr, head, target, base,
   const identity = prGateIdentity({ pr, head, target, base, mergeBase, scope });
   if (scope === 'documentation' && Array.isArray(jobs)) {
     const skipped = jobs.filter(job => job.conclusion === 'skipped');
-    if (skipped.length > 1 || skipped.some(job => job.run_attempt !== run.run_attempt ||
-        String(job.run_id) !== String(run.id) || job.head_sha !== controlSha ||
-        !['gate', `${PR_GATE_JOB} ${identity}`].includes(job.name))) return false;
+    // GitHub may publish the literal, unexpanded job name when the condition skips the job.
+    const names = ['gate', PR_GATE_JOB + ' ${{ needs.route.outputs.identity }}', `${PR_GATE_JOB} ${identity}`];
+    if (skipped.length > 1 || skipped.some(job => job.status !== 'completed' || job.steps?.length ||
+        job.run_attempt !== run.run_attempt || String(job.run_id) !== String(run.id) || job.head_sha !== controlSha ||
+        !IDENTITY.test(String(job.id)) || jobs.filter(other => String(other.id) === String(job.id)).length !== 1 ||
+        !names.includes(job.name))) return false;
     jobs = jobs.filter(job => job.conclusion !== 'skipped');
   }
   return phase !== null && occurrenceComplete({ run, jobs,
