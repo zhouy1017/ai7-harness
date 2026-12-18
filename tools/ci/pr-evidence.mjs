@@ -1,6 +1,6 @@
 import { utc } from './attempt-time.mjs';
 import {
-  PR_GATE_ACTIVE, PR_GATE_PATH, FULL_GATE_PATH, REQUIRED_STATUS, PR_PUBLISH_JOB, GATE_PUBLISH_JOB, hostedGatePassed,
+  PR_GATE_ACTIVE, PR_GATE_PATH, FULL_GATE_PATH, REQUIRED_STATUS, prPublisher, prGateIdentity, GATE_PUBLISH_JOB, hostedGatePassed,
 } from './release-authority.mjs';
 
 // A status is only a pointer. Re-read the publisher's check from GitHub, the exact
@@ -21,7 +21,7 @@ export function requiredPrPassed(io, bound, active = PR_GATE_ACTIVE) {
   if (run?.id !== id || run.path !== (active ? PR_GATE_PATH : FULL_GATE_PATH) ||
       run.head_branch !== branch || run.repository?.full_name !== repo || run.head_repository?.full_name !== repo ||
       !hostedGatePassed({ ...bound, candidate: head, active, run, jobs })) return false;
-  const publisher = jobs.find(job => job.name === (active ? PR_PUBLISH_JOB : GATE_PUBLISH_JOB));
+  const publisher = jobs.find(job => job.name === (active ? prPublisher({ scope: bound.scope, identity: prGateIdentity(bound) }) : GATE_PUBLISH_JOB));
   if (!publisher || !(utc(publisher.started_at) <= utc(status.created_at) && utc(status.created_at) <= utc(publisher.completed_at))) return false;
   const checkUrl = 'https://api.github.com/repos/' + repo + '/check-runs/';
   const checkId = publisher.check_run_url?.slice(checkUrl.length);

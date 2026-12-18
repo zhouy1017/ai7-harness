@@ -149,10 +149,11 @@ describe('trusted automatic PR Gate status publication without role comments', (
   // own cases are in pr-gate-control.test.ts.
   it.each([
     { result: 'success', passed: true },
-    { result: 'success', passed: true, prose: true },
+    { result: 'skipped', passed: true, prose: true },
+    { result: 'success', passed: false, prose: true },
     { result: 'failure', passed: false },
     { result: 'cancelled', passed: false },
-    // Even documentation has required steps. Skipping the entire job supplies no evidence.
+    // A missing product job cannot take the prose exemption.
     { result: 'skipped', passed: false },
     { result: 'success', passed: false, staleAttempt: true },
     { result: 'success', passed: false, noSmoke: true },
@@ -172,7 +173,7 @@ describe('trusted automatic PR Gate status publication without role comments', (
       const sample = ${JSON.stringify(sample)};
       const head = 'a'.repeat(40), base = 'b'.repeat(40), control = 'd'.repeat(40);
       const scope = sample.prose ? 'documentation' : 'product';
-      const identity = createHash('sha256').update(JSON.stringify({ policy: 'wave1-pr-v3', scope,
+      const identity = createHash('sha256').update(JSON.stringify({ policy: 'wave1-pr-v4', scope,
         checks: sample.prose ? null : ['static', 'wave1-contracts-v2', 'build', 'pr-smoke@1024x720'],
         pr: 1280, head, target: 'beta/owner-selected', base, mergeBase: base })).digest('hex');
       const { inAttemptOrder } = await import(${JSON.stringify(new URL('../support/gate-occurrence.ts', import.meta.url).href)});
@@ -189,9 +190,9 @@ describe('trusted automatic PR Gate status publication without role comments', (
           'Activate repository-pinned pnpm', 'Restore the control dependencies', 'Run the fixed counterexamples and affected fast contracts',
           'Check supported host and closed inputs', 'Restore exact declared inputs', 'Check types, scripts and versions',
           'Build the production-shaped subject', ...(sample.noSmoke ? [] : ['Run the one short desktop smoke'])]),
-        { ...job('Publish automatic PR Gate result', null, []), status: 'in_progress' }];
+        { ...job(sample.prose ? 'Docs exempt ' + identity : 'Publish automatic PR Gate result', null, []), status: 'in_progress' }];
       if (sample.staleAttempt) jobs[1].run_attempt = 2;
-      if (sample.prose) jobs[1].steps.slice(7, -1).forEach((step) => { step.conclusion = 'skipped'; });
+      if (sample.result === 'skipped') jobs[1].steps = [];
       const timed = inAttemptOrder({}, jobs);
       const statuses = [];
       childProcess.spawnSync = (command, args) => {
@@ -249,7 +250,7 @@ describe('trusted automatic PR Gate status publication without role comments', (
     expect(result.status).toBe(0);
     // The route's log keeps the readable original of the digest, for a candidate it bound and no other.
     const bound = sample.moved !== true && sample.event === undefined && sample.checkout === undefined && sample.superseded === undefined;
-    expect(result.stdout.includes('PR_GATE/record/{"policy":"wave1-pr-v3",')).toBe(bound);
+    expect(result.stdout.includes('PR_GATE/record/{"policy":"wave1-pr-v4",')).toBe(bound);
   });
 });
 
@@ -911,7 +912,7 @@ describe('the orchestrator grants every scope the workflows it calls ask for', (
     const gate = (await readFile(new URL('e2e.yml', WORKFLOWS), 'utf8')).replace(/\r\n/gu, '\n');
     const journey = gate.split('\n  gate:')[1]!.split('\n  result:')[0]!;
     // Routing refuses a fork head in trusted code (pr-gate-control.test.ts); only `run` reaches this job.
-    expect(journey).toContain("if: ${{ needs.route.outputs.decision == 'run' }}");
+    expect(journey).toContain("if: ${{ needs.route.outputs.decision == 'run' && needs.route.outputs.scope == 'product' }}");
     expect(journey).toContain('permissions:\n      contents: read\n    env:');
   });
 
@@ -936,7 +937,7 @@ describe('the orchestrator grants every scope the workflows it calls ask for', (
     }
     const candidate = (await readFile(new URL('e2e-candidate.yml', WORKFLOWS), 'utf8')).replace(/\r\n/gu, '\n');
     expect(candidate.split('\n  macos:')).toHaveLength(1);
-    expect(candidate).toContain("if: ${{ inputs.merge && needs.windows.result == 'success' && (needs.prepare.outputs.mode != 'full' || needs.journeys.result == 'success') }}");
+    expect(candidate).toContain("if: ${{ inputs.merge && ((needs.prepare.outputs.mode == 'documentation' && needs.windows.result == 'skipped') || (needs.prepare.outputs.mode != 'documentation' && needs.windows.result == 'success')) && (needs.prepare.outputs.mode != 'full' || needs.journeys.result == 'success') }}");
     expect(candidate).toContain('needs: [prepare, windows, journeys]');
     expect(candidate).toContain('needs: [prepare, windows]');
     const nightly = (await readFile(new URL('e2e-nightly.yml', WORKFLOWS), 'utf8')).replace(/\r\n/gu, '\n');

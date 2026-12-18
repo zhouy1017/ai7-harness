@@ -58,7 +58,7 @@ const PUBLISH_STEP = 'Publish the actual same-run result for the current candida
 
 type Bound = { pr: number; head: string; target: string; base: string; policy?: string; scope?: string; mergeBase?: string | null };
 // Written out here, not imported: the identity must be recomputable from the published record alone.
-const recordOf = ({ pr, head, target, base, policy = 'wave1-pr-v3', scope = 'product', mergeBase = base }: Bound) =>
+const recordOf = ({ pr, head, target, base, policy = 'wave1-pr-v4', scope = 'product', mergeBase = base }: Bound) =>
   `{"policy":"${policy}","scope":"${scope}","checks":${scope === 'product' ? '["static","wave1-contracts-v2","build","pr-smoke@1024x720"]' : 'null'},"pr":${pr},` +
   `"head":"${head}","target":${JSON.stringify(target)},"base":"${base}","mergeBase":${mergeBase === null ? 'null' : `"${mergeBase}"`}}`;
 const identityOf = (change: Partial<Bound> = {}) =>
@@ -93,11 +93,9 @@ function occurrence(id: number, outcome: Outcome, change: { identity?: string; n
   const routing = (conclusion: string | null) => job('Route E2E', [...CONTROL_STEPS, 'Bind the woken head to its one open pull request'], conclusion);
   if (outcome === 'routing') return inAttemptOrder(run, [routing(null)]);
   const [tested, published] = JOB_RESULTS[outcome];
-  const jobs = [routing('success'), job(name, GATE_STEPS, tested)];
-  if (change.scope === 'documentation') {
-    for (const step of jobs[1]!.steps) if (PRODUCT_STEPS.includes(step.name)) step.conclusion = 'skipped';
-  }
-  if (published !== undefined) jobs.push(job('Publish automatic PR Gate result', [...CONTROL_STEPS, PUBLISH_STEP], published));
+  const exempt = change.scope === 'documentation';
+  const jobs = [routing('success'), job(name, GATE_STEPS, exempt ? 'skipped' : tested)];
+  if (published !== undefined) jobs.push(job(exempt ? `Docs exempt ${identity}` : 'Publish automatic PR Gate result', [...CONTROL_STEPS, PUBLISH_STEP], published));
   return inAttemptOrder(run, jobs);
 }
 
@@ -324,17 +322,16 @@ describe('a change that only adds or edits reviewed prose', () => {
   const merge = (value: Occurrence, scope: string) => authority.hostedGatePassed({ ...value, repo: REPO, pr: 12, candidate: HEAD, head: HEAD, target: TARGET,
     base: BASE, mergeBase: BASE, scope, controlSha: CONTROL, active: true });
 
-  it('passes on its documentation checks with every product step left out, and on nothing less', () => {
+  it('exempts the exact diff without running a test job or accepting another publisher', () => {
     const passed = occurrence(900, 'passed', { identity, scope: 'documentation' });
     const hub = github({ change: prose, runs: [occurrence(900, 'publishing', { identity, scope: 'documentation' })] });
     expect(gate.routePullRequest(github({ change: prose }).io, wake)).toMatchObject({ decision: 'run', scope: 'documentation', identity });
     expect(gate.publishPullRequest(hub.io, { ...wake, decision: 'run' })).toBe(true);
     expect(merge(passed, 'documentation')).toBe(true);
-    const step = (name: string, conclusion: string) => ({ ...passed, jobs: passed.jobs.map((job) => (!isJourney(job) ? job
-      : { ...job, steps: job.steps.map((entry) => (entry.name === name ? { ...entry, conclusion } : entry)) })) });
-    for (const name of PROSE_STEPS) expect(merge(step(name, 'skipped'), 'documentation'), name).toBe(false);
-    // A product step that ran is not the occurrence this scope describes.
-    expect(merge(step('Build the production-shaped subject', 'success'), 'documentation')).toBe(false);
+    expect(merge({ ...passed, jobs: passed.jobs.map(job => isJourney(job) ? { ...job, name: 'gate' } : job) }, 'documentation')).toBe(true);
+    expect(merge({ ...passed, jobs: passed.jobs.map(job => isJourney(job) ? { ...job, conclusion: 'success' } : job) }, 'documentation')).toBe(false);
+    expect(merge(occurrence(900, 'passed', { identity: identityOf({ base: MOVED }), scope: 'documentation' }), 'documentation')).toBe(false);
+    expect(merge({ ...passed, jobs: passed.jobs.slice(0, 2) }, 'documentation')).toBe(false);
     expect(merge(passed, 'unknown')).toBe(false);
   });
 

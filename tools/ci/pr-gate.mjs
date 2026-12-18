@@ -1,6 +1,6 @@
 import {
   BUILD_STEP, CONTRACT_TOOL, FINAL_CONFIRM_STEPS, DOCUMENTATION_STEPS, journeyManifest, FULL_GATE_PATH, HOSTED_WINDOW, PR_GATE_ACTIVE, PR_GATE_JOB, PR_GATE_PATH,
-  PR_PUBLISH_JOB, PR_ROUTE_JOB, SCENE_TOOL, TEST_STEPS,
+  PR_PUBLISH_JOB, prPublisher, PR_ROUTE_JOB, SCENE_TOOL, TEST_STEPS,
   GATE_PUBLISH_JOB, FULL_GATE_RESOLVE_JOB, REQUIRED_STATUS, TRIAL_STATUS, automaticPrGatePassed, manualFullGatePassed,
   prGateIdentity, prGateManifest, prGateRecord, prGateRunTitle, queueTarget,
 } from './release-authority.mjs';
@@ -108,7 +108,7 @@ export function resolveCandidate(io, repo, head) {
 
 // Finds the job only; what it proves is decided by its whole name.
 const journeyJob = (jobs) => jobs.find((job) => (/^J-\d/u.test(job.name) || job.name.startsWith(`${PR_GATE_JOB} `)) && job.conclusion !== 'skipped');
-const publisherJob = (jobs) => jobs.find((job) => [PR_PUBLISH_JOB, GATE_PUBLISH_JOB].includes(job.name) && job.conclusion !== 'skipped');
+const publisherJob = (jobs) => jobs.find((job) => ([PR_PUBLISH_JOB, GATE_PUBLISH_JOB].includes(job.name) || /^Docs exempt [a-f0-9]{64}$/u.test(job.name)) && job.conclusion !== 'skipped');
 
 /**
  * Whether the latest other occurrence that acted on this head already took this exact candidate:
@@ -133,8 +133,9 @@ export function candidateCovered(io, { repo, current, controlSha, runId }) {
     const latest = occurrences.find(({ jobs }) => journeyJob(jobs) !== undefined || publisherJob(jobs) !== undefined);
     if (latest === undefined) return false;
     const { run, jobs } = latest;
-    const tested = journeyJob(jobs);
-    if (tested === undefined || tested.name !== `${PR_GATE_JOB} ${current.identity}`) return false;
+    const exempt = current.scope === 'documentation';
+    const tested = exempt ? publisherJob(jobs) : journeyJob(jobs);
+    if (tested === undefined || tested.name !== (exempt ? prPublisher(current) : `${PR_GATE_JOB} ${current.identity}`)) return false;
     if (run.status !== 'completed') {
       return io.sameControl(run.head_sha, controlSha) && (tested.status !== 'completed' || ['success', 'failure'].includes(tested.conclusion));
     }
@@ -193,14 +194,15 @@ export function publishPullRequest(io, { repo, head, decision, controlSha, runId
     if (current.decision !== 'ignore') io.publish(head, context, false);
     return false;
   }
+  let exempt = false;
   return publishSettled(() => {
     const current = resolveCandidate(io, repo, head);
     if (current.decision !== 'run') return false;
-    // The Journey job's name carries the identity the route took; this compares it with the one read now.
+    exempt = current.scope === 'documentation';
     if (!io.currentControl(controlSha)) return false;
     const { run, jobs } = io.settledOccurrence(runId);
     return automaticPrGatePassed({ run, jobs, repo, ...current, currentRun: runId, currentAttempt: attempt, controlSha });
-  }, (passed) => io.publish(head, context, passed));
+  }, (passed) => io.publish(head, context, passed, exempt));
 }
 
 // ---- Outside the workflows: why a pull request has no Gate result ----------------------------
@@ -406,7 +408,9 @@ export function workflowFaults({ wake, gate, full, queue }) {
     else if (outline.events.length === 0) faults.push('gate-unverified');
     else if (outline.events.join() !== 'workflow_run') faults.push('gate-event');
     else faults.push(...new Set([...gateTriggerFaults(meaningfulLines(gate)), ...gateStepFaults(meaningfulLines(gate))]));
-    if (manifestDrift(outline, prGateManifest({ identity: '${{ needs.route.outputs.identity }}', scope: 'product' }))) faults.push('gate-manifest');
+    const manifest = prGateManifest({ identity: '${{ needs.route.outputs.identity }}', scope: 'product' });
+    manifest.at(-1).name = "${{ needs.route.outputs.scope == 'documentation' && format('Docs exempt {0}', needs.route.outputs.identity) || 'Publish automatic PR Gate result' }}";
+    if (manifestDrift(outline, manifest) || !gate.includes("    if: ${{ needs.route.outputs.decision == 'run' && needs.route.outputs.scope == 'product' }}")) faults.push('gate-manifest');
   }
   if (full === null) faults.push('full-gate-absent');
   else {
@@ -466,7 +470,8 @@ export function diagnoseOccurrence({ run, jobs, statuses, repo, current, active 
   if (tested !== undefined && !isCurrent) return 'candidate-moved';
   if (run.conclusion === 'success') {
     if (tested === undefined && publisher === undefined) return 'nothing-to-test';
-    if (run.path !== FULL_GATE_PATH) return automaticPrGatePassed({ run, jobs, repo, ...current, controlSha: run.head_sha }) ? 'passed' : 'evidence-incomplete';
+    if (run.path !== FULL_GATE_PATH) return automaticPrGatePassed({ run, jobs, repo, ...current, controlSha: run.head_sha })
+      ? (current.scope === 'documentation' ? 'documentation-exempt' : 'passed') : 'evidence-incomplete';
     // A manual run, with the publisher it once had or without, is a diagnosis once the automatic path is in force.
     const complete = [true, false].some((publisher) => manualFullGatePassed({ run, jobs, ...bound, controlSha: run.head_sha, publisher }));
     return !complete ? 'evidence-incomplete' : active ? 'manual-diagnosis-passed' : 'passed';

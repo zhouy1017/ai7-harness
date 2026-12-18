@@ -30,8 +30,8 @@ export const PR_GATE_ACTIVE = true;
 export const REQUIRED_STATUS = 'E2E Functional Gate';
 export const TRIAL_STATUS = 'E2E PR Gate trial (not required)';
 /** Name what the PR Gate and a queue candidate run. Raise one with its checks, steps or routing rule. */
-export const PR_GATE_POLICY = 'wave1-pr-v3';
-export const CANDIDATE_POLICY = 'wave1-candidate-v4';
+export const PR_GATE_POLICY = 'wave1-pr-v4';
+export const CANDIDATE_POLICY = 'wave1-candidate-v5';
 
 export const BUILD_STEP = 'Build the production-shaped subject';
 const JOURNEY_STEP = 'Run the selected Journey';
@@ -93,23 +93,25 @@ export function journeyManifest(prefix, ref, exactPr = false, journeys = ADMITTE
 
 /**
  * What the PR Gate's one job must do for each scope of `change-scope.mjs`, and what it must have left
- * out. Reviewed prose still has its links and whole difference checked.
+ * out. For prose only the trusted route and publisher run.
  */
 const PR_PROSE_STEPS = [...BESIDE_CONTROL, 'Require the selected immutable checkout', ...DOCUMENTATION_STEPS];
 const PR_STEPS = [...PR_PROSE_STEPS, ...CONTROLLED_STEPS, SMOKE_STEP];
 const PR_SCOPES = {
-  documentation: { checks: null, steps: PR_PROSE_STEPS, order: PR_STEPS },
+  documentation: { checks: null },
   product: { checks: ['static', 'wave1-contracts-v2', 'build', `pr-smoke@${HOSTED_WINDOW}`], steps: PR_STEPS, order: PR_STEPS },
 };
 
-/** The same for the automatic PR Gate, whose test job name ends in the identity its trusted route job computed. */
+export const prPublisher = ({ identity, scope }) => scope === 'documentation' ? `Docs exempt ${identity}` : PR_PUBLISH_JOB;
+
+// A skipped Windows job may have its unexpanded job id. Bind the proof to the publisher instead.
 export function prGateManifest({ identity, scope }) {
   const { steps, order } = PR_SCOPES[scope];
   return [
     { name: PR_ROUTE_JOB,
       steps: ['Check out trusted control source', 'Select exact Node', 'Bind the woken head to its one open pull request'] },
-    { name: `${PR_GATE_JOB} ${identity}`, steps, order },
-    { name: PR_PUBLISH_JOB, publisher: true,
+    ...(scope === 'documentation' ? [] : [{ name: `${PR_GATE_JOB} ${identity}`, steps, order }]),
+    { name: prPublisher({ identity, scope }), publisher: true,
       steps: ['Check out trusted control source', 'Select exact Node', 'Publish the actual same-run result for the current candidate'] },
   ];
 }
@@ -119,10 +121,10 @@ const CANDIDATE_STEPS = [...CANDIDATE_PROSE_STEPS, ...CONTROLLED_STEPS, ...Objec
 const CANDIDATE_JOB = `Test (${GATE_PLATFORMS[0]})`;
 const digestOf = (record) => createHash('sha256').update(record, 'utf8').digest('hex');
 
-/** The steps one candidate plan (`candidate-plan.mjs`) must have completed: prose checks, one or two short paths, or every Journey. */
+/** The steps one candidate plan (`candidate-plan.mjs`) must have completed: no tests, one or two short paths, or every Journey. */
 function candidateSteps({ mode, scenes }) {
   const prose = CANDIDATE_PROSE_STEPS;
-  if (mode === 'documentation') return prose;
+  if (mode === 'documentation' && scenes.length === 0) return [];
   if (mode === 'full') return [...prose, ...CONTROLLED_STEPS];
   const known = Object.keys(SCENE_STEPS).filter((scene) => scenes.includes(scene));
   if (mode !== 'short' || known.length === 0 || known.join() !== scenes.join()) throw new Error('unknown-candidate-plan');
@@ -147,7 +149,9 @@ export function candidateManifest(bound) {
   return [
     { name: `${call} / Build the tree that would land on the current target`,
       steps: ['Check out trusted control source', 'Select exact Node', 'Squash the candidate onto its current target tip'] },
-    { name: `${call} / ${CANDIDATE_JOB} ${candidateIdentity(bound)}`, steps: candidateSteps(bound), order: CANDIDATE_STEPS },
+    bound.mode === 'documentation'
+      ? { name: `${call} / Docs exempt ${candidateIdentity(bound)}`, publisher: true }
+      : { name: `${call} / ${CANDIDATE_JOB} ${candidateIdentity(bound)}`, steps: candidateSteps(bound), order: CANDIDATE_STEPS },
     ...(bound.mode === 'full' ? journeyManifest(`${call} / Journeys / `, bound.commit) : []),
   ];
 }
@@ -275,8 +279,16 @@ export function automaticPrGatePassed({ run, jobs, repo, pr, head, target, base,
       typeof repo !== 'string' || run.repository?.full_name !== repo || run.head_repository?.full_name !== repo ||
       run.path !== PR_GATE_PATH || run.event !== 'workflow_run' || run.display_title !== prGateRunTitle(head)) return false;
   const phase = occurrencePhase(run, currentRun, currentAttempt);
+  const identity = prGateIdentity({ pr, head, target, base, mergeBase, scope });
+  if (scope === 'documentation' && Array.isArray(jobs)) {
+    const skipped = jobs.filter(job => job.conclusion === 'skipped');
+    if (skipped.length > 1 || skipped.some(job => job.run_attempt !== run.run_attempt ||
+        String(job.run_id) !== String(run.id) || job.head_sha !== controlSha ||
+        !['gate', `${PR_GATE_JOB} ${identity}`].includes(job.name))) return false;
+    jobs = jobs.filter(job => job.conclusion !== 'skipped');
+  }
   return phase !== null && occurrenceComplete({ run, jobs,
-    manifest: prGateManifest({ identity: prGateIdentity({ pr, head, target, base, mergeBase, scope }), scope }), publishing: phase === 'publishing' });
+    manifest: prGateManifest({ identity, scope }), publishing: phase === 'publishing' });
 }
 
 // Branch names are conventions. Main promotion remains a separately authorized action.

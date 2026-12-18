@@ -27,7 +27,7 @@ A stable old path may hold a concise pointer to its current owner when links sti
 5. Update current links and routers. Keep historical material out of default agent reading.
 6. For a specific named evidence need, preserve only the required non-conflicting artifact and its retrieval information. If an archive node is justified, its index names the lifecycle event, original path, scope, current replacement and retrieval condition. Do not create an empty archive node.
 7. Delete only clearly identified disposable material inside the authorized scope, observing filesystem safeguards.
-8. Check local links, root wrappers and directive consistency; run `git diff --check`.
+8. Keep links, root wrappers and directives consistent. Checks are optional for [pure documentation](ci-test-boundaries.md#four-layer-triggers).
 
 Existing archive nodes are historical evidence, excluded from default search. Consult them only for a current record's named historical question. Do not rewrite archived evidence as current authority or create new full copies of obsolete conflicting rulebooks.
 

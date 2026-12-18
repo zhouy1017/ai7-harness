@@ -51,6 +51,11 @@ describe('what a complete difference needs, over real Git objects', () => {
     expect(edited.fingerprint).toMatch(/^[a-f0-9]{64}$/u);
   });
 
+  it('exempts progress and planning prose but refuses an executable dressed as prose', () => {
+    expect(after(() => { write('PROGRESS.md', 'observed'); write('docs/development/development-plan.md', 'order'); }).scope).toBe('documentation');
+    expect(after(() => git('update-index', '--chmod=+x', PROSE)).scope).toBe('product');
+  });
+
   it.each<[string, () => void, string]>([
     ['a built-in skill', () => write('resources/builtin/SKILL.md', 'x\n'), 'product-or-unreviewed-path'],
     ['a fixture skill', () => write('tests/fixtures/skills/plain-v2-text/SKILL.md', 'x\n'), 'product-or-unreviewed-path'],
@@ -86,7 +91,7 @@ describe('the reviewed prose stays prose', () => {
       .map((path) => path.replaceAll('\\', '/'))
       // The classification itself, the link checker, the queue's reservation of proposed ADRs, and the tests
       // that pass such paths to them as data.
-      .filter((path) => !['tools/ci/change-scope.mjs', 'tools/check-docs.mjs', 'tools/ci/queue.mjs', 'tests/unit/change-scope.test.ts',
+      .filter((path) => !['tools/ci/change-scope.mjs', 'tools/check-docs.mjs', 'tools/check-version.mjs', 'tools/ci/queue.mjs', 'tests/unit/change-scope.test.ts',
         'tests/unit/candidate-plan.test.ts', 'tests/service/wave-verification.test.ts', 'tests/unit/check-docs.test.ts', 'tests/unit/l1-selection.test.ts', 'tests/unit/nightly-queue.test.ts'].includes(path));
     expect(readers.length).toBeGreaterThan(100);
     const named = [...scope.DOCUMENTATION_DIRECTORIES, ...scope.DOCUMENTATION_FILES.filter((path) => path !== 'README.md')];

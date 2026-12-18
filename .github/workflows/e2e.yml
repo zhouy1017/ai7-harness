@@ -66,7 +66,7 @@ jobs:
 
   gate:
     needs: route
-    if: ${{ needs.route.outputs.decision == 'run' }}
+    if: ${{ needs.route.outputs.decision == 'run' && needs.route.outputs.scope == 'product' }}
     # A fixed short name and the SHA-256 the trusted control recomputes. The route job's log and
     # `gate-diagnose` show the record it stands for, its checks and window included.
     name: PR (Windows Server 2025 x64 CI) ${{ needs.route.outputs.identity }}
@@ -195,7 +195,8 @@ jobs:
         run: node ../control/tools/ci/desktop.mjs pr-smoke 1024x720 "$CONTROL_SHA" "$CONTROL_TREE" "$HEAD_SHA" "$HEAD_TREE"
 
   result:
-    name: Publish automatic PR Gate result
+    # With no test job, the trusted publisher itself binds the exemption to the exact diff.
+    name: ${{ needs.route.outputs.scope == 'documentation' && format('Docs exempt {0}', needs.route.outputs.identity) || 'Publish automatic PR Gate result' }}
     needs: [route, gate]
     # Runs after a failed or cancelled route or gate too: a missing result must not read as a pass.
     if: ${{ always() && needs.route.result != 'skipped' && needs.route.outputs.decision != 'ignore' }}

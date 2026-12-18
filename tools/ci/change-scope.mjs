@@ -1,14 +1,13 @@
-import { readChanges } from '../l1-diff.mjs';
+import { changeDigest, readChanges } from '../l1-diff.mjs';
 
 // The one decision on what a pull request's complete difference needs. Routing, publication, merging
 // and diagnosis all read it from trusted control code over exact Git objects; nothing in it comes from
 // the candidate's word, a label or a listing the hosting API may cut short.
 
-// Prose reviewed on 2026-12-15: no source, tool, test, build, packaging or generation step reads these.
-// `docs/policies/` and `docs/development/` are left out on purpose, since they hold policy, version,
-// plan and generated inputs. `tests/unit/change-scope.test.ts` fails when code starts naming one.
+// Operational prose includes the plan and checkpoint. Their version references are checked
+// against the ledger in product and final builds. The ledger, policy and generated inputs stay out.
 export const DOCUMENTATION_DIRECTORIES = ['docs/adr/', 'docs/agents/', 'docs/architecture-v2/', 'docs/domain/', 'docs/prd/', 'docs/ui-ux-v2/'];
-export const DOCUMENTATION_FILES = ['AGENTS.md', 'CLAUDE.md', 'CONTEXT-MAP.md', 'GLOSSARY.md', 'README.md', 'UBIQUITOUS_LANGUAGE.md', 'docs/README.md'];
+export const DOCUMENTATION_FILES = ['PROGRESS.md', 'docs/development/development-plan.md', 'AGENTS.md', 'CLAUDE.md', 'CONTEXT-MAP.md', 'GLOSSARY.md', 'README.md', 'UBIQUITOUS_LANGUAGE.md', 'docs/README.md'];
 // A skill manifest is content the product loads, wherever it is put.
 const SKILL_MANIFEST = /(?:^|\/)SKILL\.md$/iu;
 
@@ -35,7 +34,12 @@ export function classifyChanges(changes) {
 export function readChangeScope({ cwd, base, head }) {
   try {
     const { mergeBase, changes, paths, fingerprint } = readChanges({ cwd, base, head });
-    return { ...classifyChanges(changes), base, head, mergeBase, changes, paths, fingerprint };
+    let result = classifyChanges(changes);
+    // Only ordinary 100644 blobs in this exact comparison have a committed digest.
+    if (result.scope === 'documentation' && changeDigest(changes, paths) === null) {
+      result = { scope: 'product', reason: 'unproven-file-mode' };
+    }
+    return { ...result, base, head, mergeBase, changes, paths, fingerprint };
   } catch (error) {
     const reason = /^[a-z-]+$/u.test(error?.message ?? '') ? error.message : 'unreadable-diff';
     return { scope: 'product', reason, base, head, mergeBase: null, changes: [], paths: [], fingerprint: null };

@@ -49,7 +49,7 @@ Escalate only a real unresolved outcome/dependency or action beyond current auth
 
 ## 6. Verify the outcome
 
-Recompute the brief’s [verification selection](ci-test-boundaries.md#four-layer-triggers) from the complete diff before each commit and PR. Add or widen checks for unmapped behavior. Record missing capabilities and actual results at their own checkpoints. Keep prior failures on record without reopening legacy tests or UI timing investigations. [Orca dispatch](orca-dispatch.md) owns the slice and cumulative candidate decisions. Documentation-only work uses documentation checks. Product checks stay provider-free.
+Recompute the brief’s [verification selection](ci-test-boundaries.md#four-layer-triggers) from the complete diff before each commit and PR. Add or widen checks for unmapped behavior. Record missing capabilities and actual results at their own checkpoints. Keep prior failures on record without reopening legacy tests or UI timing investigations. [Orca dispatch](orca-dispatch.md) owns the slice and cumulative candidate decisions. Pure documentation follows the trusted merge exemption. Product checks stay provider-free.
 
 Research answers one named blocking question; a spike is allowed only when the current seams cannot answer it and has a stated exit and deletion disposition. Issue-specific probes are deleted before integration; full-fidelity debug output stays under ignored `test-results/` and, for a guest run, in the runner's results directories outside every repository.
 

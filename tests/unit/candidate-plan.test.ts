@@ -55,7 +55,7 @@ describe('what a candidate must pass, from the exact tree that would land (#1873
     expect(planOf({ [REVIEW]: '2\n', [INPUT]: '2\n' })).toMatchObject({ mode: 'short', scenes: ['short-review', 'short-edit'] });
   });
 
-  it('asks only the documentation checks of proven prose', () => {
+  it('requires no test paths for proven prose', () => {
     expect(planOf({ 'docs/adr/0001-x.md': '2\n' })).toMatchObject({ mode: 'documentation', scenes: [] });
   });
 
@@ -85,9 +85,9 @@ const HEAD = 'a'.repeat(40);
 const PLAN: Plan = { base: 'b'.repeat(40), commit: 'c'.repeat(40), tree: 'e'.repeat(40), fingerprint: 'f'.repeat(64), mode: 'short', scenes: ['short-edit'], reasons: [] };
 // Written out here, not imported: the identity must be recomputable from the logged record alone.
 const recordOf = (plan: Plan, { pr = 806, head = HEAD, target = 'dev', control = CONTROL } = {}) =>
-  `{"policy":"wave1-candidate-v4","pr":${pr},"head":"${head}","target":"${target}","base":"${plan.base}","commit":"${plan.commit}","tree":"${plan.tree}",` +
+  `{"policy":"wave1-candidate-v5","pr":${pr},"head":"${head}","target":"${target}","base":"${plan.base}","commit":"${plan.commit}","tree":"${plan.tree}",` +
   `"fingerprint":"${plan.fingerprint}","mode":"${plan.mode}","checks":${plan.mode === 'full' ? JSON.stringify(ADMITTED_JOURNEYS) : JSON.stringify(plan.scenes.map((scene) => `${scene}@1024x720`))},"control":"${control}"}`;
-const nameOf = (plan: Plan, change = {}) => `Candidate 806 / Test (Windows Server 2025 x64 CI) ${createHash('sha256').update(recordOf(plan, change), 'utf8').digest('hex')}`;
+const nameOf = (plan: Plan, change = {}) => `Candidate 806 / ${plan.mode === 'documentation' ? 'Docs exempt' : 'Test (Windows Server 2025 x64 CI)'} ${createHash('sha256').update(recordOf(plan, change), 'utf8').digest('hex')}`;
 const PROSE = ['Check out exact source', 'Check out the reviewed control', 'Select exact Node', 'Require the prepared commit, tree and parent', 'Check documentation links', 'Check the complete difference for conflict and whitespace errors'];
 const PRODUCT = ['Activate repository-pinned pnpm', 'Restore the control dependencies', 'Run the fixed counterexamples and affected fast contracts',
   'Check supported host and closed inputs', 'Restore exact declared inputs', 'Check types, scripts and versions', 'Build the production-shaped subject'];
@@ -102,7 +102,7 @@ function occurrence(plan: Plan, name = nameOf(plan)) {
     path: '.github/workflows/e2e-nightly-queue.yml', event: 'schedule', status: 'in_progress', conclusion: null as string | null }, [
     own(1, 'List open slice and integration pull requests', []),
     own(2, 'Candidate 806 / Build the tree that would land on the current target', ['Check out trusted control source', 'Select exact Node', 'Squash the candidate onto its current target tip']),
-    own(3, name, [...PROSE, ...PRODUCT, TESTS['short-review'], TESTS['short-edit']]),
+    plan.mode === 'documentation' ? { ...own(3, name, []), status: 'in_progress', conclusion: null } : own(3, name, [...PROSE, ...PRODUCT, TESTS['short-review'], TESTS['short-edit']]),
     ...plan.mode === 'full' ? authority.journeyManifest('Candidate 806 / Journeys / ', plan.commit).map((entry, index) => ({
       ...own(index + 10, entry.name, []), parallel: !!entry.parallel,
       steps: entry.order.map(name => ({ name, status: 'completed', conclusion: entry.steps.includes(name) ? 'success' : 'skipped' })),
@@ -120,7 +120,7 @@ const stepOf = (name: string, change: object) => tested((job) => ({ steps: job.s
 describe('what the queue accepts for a candidate it prepared', () => {
   const plans: Plan[] = [PLAN, { ...PLAN, scenes: ['short-review', 'short-edit'] }, { ...PLAN, mode: 'full', scenes: [] }, { ...PLAN, mode: 'documentation', scenes: [] }];
 
-  it('is the one test job whose whole name and steps are its own plan, before and after the cutover', () => {
+  it('binds each test job or documentation exemption to its own plan', () => {
     for (const plan of plans) {
       expect(authority.candidateRecord({ ...plan, pr: 806, head: HEAD, target: 'dev', controlSha: CONTROL })).toBe(recordOf(plan));
       expect(nameOf(plan).split(' / ')[1]!.length).toBeLessThanOrEqual(100);
@@ -201,6 +201,8 @@ describe('the candidate workflow does what its plan and evidence say', () => {
   const steps = job.split('\n      - name: ').slice(1).map((step) => ({ name: step.split('\n')[0]!, body: step }));
 
   it('names the test job by the identity and lists exactly the required steps in order', () => {
+    expect(job).toContain("    if: ${{ needs.prepare.outputs.mode != 'documentation' }}");
+    expect(candidate).toContain("format('Docs exempt {0}', needs.prepare.outputs.identity)");
     expect(job).toContain('    name: Test (Windows Server 2025 x64 CI) ${{ needs.prepare.outputs.identity }}\n');
     // Unquoted, ` #` starts a YAML comment; GitHub then named each call by its matrix entry.
     expect(text('e2e-nightly-queue.yml')).toContain('\n    name: Candidate ${{ matrix.number }}\n');
