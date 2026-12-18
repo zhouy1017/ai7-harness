@@ -1,10 +1,27 @@
-# AI7 development plan — Wave 3 of the redesign
+# AI7 development plan — 0.8.x repairs and 0.9 platform transition
 
 This is the delivery-order owner under [ADR 0089](../adr/0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md). The integrated Wave 1 source is `dev@37eb5b80eeb62e79626d1cfd1ee5633cbe1f6bfc` ([PR #1889](https://github.com/zhouy1017/ai7-harness/pull/1889)). The Owner chose **0.7.11 Alpha** for Wave 1 on 2026-12-15. [PROGRESS](../../PROGRESS.md) records implementation and evidence. The [version ledger](versioning.md) records the scope of the version decision. Wave 2 integrated as **0.8.0 Alpha** through [PR #1929](https://github.com/zhouy1017/ai7-harness/pull/1929). The Owner started Wave 3 on 2026-12-17 ([#1932](https://github.com/zhouy1017/ai7-harness/issues/1932)). It closes as 0.8.1 Alpha: on 2026-12-17 the Owner directed the project to stay on 0.8.x.
 
 The Owner approved the redesign with its ten decisions on 2026-12-14 and set the present order on 2026-12-15. [Orca dispatch](../agents/orca-dispatch.md#from-gate-0-to-wave-1) owns when work may be dispatched. The design index is [BC redesign](../prd/bc-redesign.md), written in [#1868](https://github.com/zhouy1017/ai7-harness/issues/1868).
 
 ## Current order
+
+### 0.8.x repairs and 0.9 entry
+
+The Owner set this order on 2026-12-18. [#1985](https://github.com/zhouy1017/ai7-harness/issues/1985) maps all 48 audit candidates. Work starts from 0.8.1 Alpha at `3cca32be5ab30a8cdb95d649ac7bd158cf772cfe`. Each item is a proposed outcome. Keep shared writers serial and record deferral or prior delivery against the original ID.
+
+| Order | Work and dependency | Result required |
+| --- | --- | --- |
+| 0 | [#1984](https://github.com/zhouy1017/ai7-harness/issues/1984) trusted prose exemption and [#1987](https://github.com/zhouy1017/ai7-harness/issues/1987) planning | Keep the control change separate. Reuse merged work and keep unmerged development recoverable. Open G01/G02 only for a demonstrated missing historical input or selection gap. |
+| 1 | [#1988](https://github.com/zhouy1017/ai7-harness/issues/1988) H01–H02, then [#1993](https://github.com/zhouy1017/ai7-harness/issues/1993) H03–H04 and [#1995](https://github.com/zhouy1017/ai7-harness/issues/1995) E01–E03 | A verified old report opens without a send. One damaged record cannot hide other Books. Resume requires current authority. Recovery explains what the editor can do next. |
+| 2 | [#1989](https://github.com/zhouy1017/ai7-harness/issues/1989) D01 and [#1990](https://github.com/zhouy1017/ai7-harness/issues/1990) D02, then [#1994](https://github.com/zhouy1017/ai7-harness/issues/1994) D03 | Recoverable upgrade, Book preferences transferred exactly once and a preview that distinguishes read failure from empty data. |
+| 3 | [#1991](https://github.com/zhouy1017/ai7-harness/issues/1991) N01–N02, [#1992](https://github.com/zhouy1017/ai7-harness/issues/1992) B01, [#1996](https://github.com/zhouy1017/ai7-harness/issues/1996) U01–U04 and [#1977](https://github.com/zhouy1017/ai7-harness/issues/1977) I01 | Keep navigation reachable while reviewing, include all return styles and verify the existing [cancellation patch](https://github.com/zhouy1017/ai7-harness/pull/1978). U04 follows U02 and B01. Start independent P0 work as soon as its inputs are ready. |
+| 4 | [#1963](https://github.com/zhouy1017/ai7-harness/issues/1963) Q01–Q02 after D03 and H04 | Fix ordinary use. Sending directly or showing a plan first remains an Owner decision. Never send on stale approval or an unresolved earlier outcome. |
+| 5 | [#1997](https://github.com/zhouy1017/ai7-harness/issues/1997) H05–H07, [#1998](https://github.com/zhouy1017/ai7-harness/issues/1998) U06/U08/U09, [#1973](https://github.com/zhouy1017/ai7-harness/issues/1973) U05/U07, [#1974](https://github.com/zhouy1017/ai7-harness/issues/1974) I03 and [#1979](https://github.com/zhouy1017/ai7-harness/issues/1979) I02 | Extend historical coverage, protect reading position and undo, make usage visible and stop repeated searches without progress. |
+| 6 | [#1999](https://github.com/zhouy1017/ai7-harness/issues/1999) C01, A01–A03, F01–F10, then [#2000](https://github.com/zhouy1017/ai7-harness/issues/2000) V01–V02 | Remove proven dead paths, prioritize behavior and editor stability. Avoid churn in the retiring back end. Close visual decisions separately. |
+| 7 | [#1986](https://github.com/zhouy1017/ai7-harness/issues/1986) opens with R0 after the static 0.8 handover | Follow [ADR 0117](../adr/0117-repair-08-and-validate-tauri-for-09.md). Both platforms must pass the Tauri trial before general desktop migration. |
+
+### Integrated redesign waves
 
 | Order | Work | Opens when |
 | --- | --- | --- |
@@ -400,6 +417,6 @@ Feature Issues retain predecessor links and closure evidence; [#1065](https://gi
 
 Use provider-free protocol fixtures and existing admitted development evidence first. [Orca dispatch](../agents/orca-dispatch.md) owns assignment, repair, review and integration; [incremental development](../agents/incremental-development.md) owns code and test proportion; [CI and test boundaries](../agents/ci-test-boundaries.md) owns which checks a change runs, where Journeys run and what the Gate decides. This plan repeats none of their rules. Their present text applies until #1831 records the switch. Live-test reuse follows ADR 0089/0067; new business tasks perform their real model steps, while product continuation and reuse keep their own semantics.
 
-Documentation-only slices use `pnpm run docs:check` and `git diff --check` with a review of links and conflicting directives; no unrelated build, model call or hosted Gate is added.
+Pure documentation merges without tests or Gate under the [trusted classification rule](../agents/ci-test-boundaries.md#four-layer-triggers).
 
 **Windows is the only delivery platform.** Under [ADR 0097](../adr/0097-defer-the-macos-platform-indefinitely-and-deliver-windows-only.md) every macOS gate and target — the macOS job of the full Gate and of each nightly candidate, the nightly macOS inspection package, macOS releases and the consolidated Windows/macOS re-entry — is deferred indefinitely with no scheduled date; only a new explicit Owner request recorded as an ADR resumes any of it. The full Gate, the nightly queue and native packaging run on Windows Server 2025 only, and the macOS code paths stay in the tree unverified. Signing, publication, version tags and `main` promotion retain their distinct authorizations. A slice merged into a wave is not integrated into dev; the Commander accepts cumulative behavior and updates PROGRESS at final integration.
