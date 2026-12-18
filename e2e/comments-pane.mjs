@@ -1,5 +1,5 @@
 import { replyDraftKept } from './mark-drafts.mjs';
-import { pointerClick, pointerElementDescription, pointerFailureDetail } from './dispatch-chooser.mjs';
+import { controlCentre, pointerClick, pointerElementDescription, pointerFailureDetail, settledPoint } from './dispatch-chooser.mjs';
 import { SIDEBAR, journeyCheckLabel, manuscriptRailJump, sidebarNavigate } from './controller.mjs';
 import { loadEveryMark, assertCardActionReachable, assertCommentsHeader } from './marks-paging.mjs';
 
@@ -443,7 +443,7 @@ export async function commentsSelectMark(renderer, check, waitFor, markId, requi
 }
 
 async function commentsFilterMouse(renderer, check, waitFor) {
-  const point=async(selector)=>renderer.evaluate(`(() => {const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);
+  const point=(selector)=>settledPoint(renderer,waitFor,controlCentre(selector),'comments-filter-point-settled');
   const toggle='[data-mark-filter-toggle]',isOpen=`document.querySelector('.editorial-mark-filter-popover').matches(':popover-open')`;
   check((await commentsNativeClick(renderer,await point(toggle))).real,'comments-filter-real-open');
   await waitFor(renderer,isOpen,'comments-filter-open');
@@ -478,10 +478,17 @@ const commentsUnmarkedPoint = `(() => {
   return null;
 })()`;
 
+// The pane at rest: every card it lists is read and stands in its place in two consecutive frames. A card read late re-stacks the pane,
+// and a comparison begun before that compares two layouts.
+const commentsCardsPlaced = `(() => {const pane=document.querySelector('.manuscript-comments-scroll'),canvas=document.querySelector('.manuscript-comments-canvas');
+  if(!pane||canvas?.dataset.loading!=='false'||canvas.querySelector('[data-comment-pending]:not([hidden]),[data-comment-card][data-revalidating="true"]:not([hidden])'))return null;
+  return JSON.stringify([pane.scrollHeight,...Array.from(canvas.querySelectorAll('[data-comment-card]:not([hidden])'),node=>{const r=node.getBoundingClientRect();return [node.dataset.commentCard,r.top,r.height];})]);})()`;
+const commentsSettled = (renderer, waitFor, name) => waitFor(renderer, `new Promise(resolve=>requestAnimationFrame(()=>{const before=${commentsCardsPlaced};requestAnimationFrame(()=>resolve(before!==null&&before===${commentsCardsPlaced}));}))`, name);
+
 export async function commentsGeometryAndScroll(renderer, check, waitFor) {
   await renderer.send('Page.bringToFront');
   await renderer.send('Emulation.setFocusEmulationEnabled', { enabled: true });
-  const readCoordinates = () => renderer.evaluate(`(async () => {
+  await renderer.evaluate(`(async () => {
     const pane=document.querySelector('.manuscript-comments-scroll'), scroll=document.querySelector('.editor-window');
     const search=document.querySelector('[data-mark-search-input]'); document.querySelector('[data-mark-filter-toggle]').focus({preventScroll:true}); getSelection().removeAllRanges();
     search.value='公开合成不匹配筛选'; search.dispatchEvent(new Event('input',{bubbles:true}));
@@ -490,7 +497,12 @@ export async function commentsGeometryAndScroll(renderer, check, waitFor) {
     await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
     const words=document.querySelector('.editor-window [data-mark-id="'+__comments.ids[0]+'"]');
     words.scrollIntoView({block:'center',behavior:'instant'}); scroll.scrollTop+=words.getBoundingClientRect().top-pane.getBoundingClientRect().top-40;
-    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+    return true;
+  })()`);
+  // The text just moved, so the pane lists other cards and reads them.
+  await commentsSettled(renderer, waitFor, 'comments-scrolled-canvas-settled');
+  const readCoordinates = () => renderer.evaluate(`(async () => {
+    const pane=document.querySelector('.manuscript-comments-scroll'), scroll=document.querySelector('.editor-window');
     const cards=Array.from(document.querySelectorAll('[data-comment-card]')).filter(node=>!node.hidden).sort((a,b)=>parseFloat(a.style.top)-parseFloat(b.style.top));
     const first=cards[0],last=cards[cards.length-1], before=first.getBoundingClientRect().top, oldScroll=pane.scrollTop, height=pane.scrollHeight;
     pane.scrollTop=pane.scrollHeight;
@@ -544,16 +556,19 @@ export async function commentsGeometryAndScroll(renderer, check, waitFor) {
     words.scrollIntoView({block:'center',behavior:'instant'}); document.querySelector('.editor-window').scrollTop+=words.getBoundingClientRect().top-pane.getBoundingClientRect().top-24;
     await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))); return true;
   })()`), 'comments-overflow-position');
-  const elsewhere = await commentsNativeClick(renderer, await renderer.evaluate(commentsUnmarkedPoint));
+  const elsewhere = await commentsNativeClick(renderer, await settledPoint(renderer, waitFor, commentsUnmarkedPoint, 'comments-unmarked-point-settled'));
   check(elsewhere.real, 'comments-real-unmarked-caret', elsewhere);
   await commentsRangeElsewhere(renderer, check, waitFor, '.editor-window [data-mark-id="'+await renderer.evaluate('__comments.ids[11]')+'"]');
-  const wordPoint = await renderer.evaluate(`(async () => {
+  await renderer.evaluate(`(async () => {
     const id=__comments.ids[11],words=document.querySelector('.editor-window [data-mark-id="'+id+'"]'),pane=document.querySelector('.manuscript-comments-scroll');
     words.scrollIntoView({block:'center',behavior:'instant'}); document.querySelector('.editor-window').scrollTop+=words.getBoundingClientRect().top-pane.getBoundingClientRect().top-24;
     await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))); await Promise.all(document.body.getAnimations().map(a=>a.finished));
+    pane.scrollTop=0; return true;
+  })()`);
+  await commentsSettled(renderer, waitFor, 'comments-overflow-settled');
+  const wordPoint = await renderer.evaluate(`(() => {
+    const id=__comments.ids[11],pane=document.querySelector('.manuscript-comments-scroll');
     const fresh=document.querySelector('.editor-window [data-mark-id="'+id+'"]'), r=fresh.getClientRects()[0],x=r.left+r.width/2,y=r.top+r.height/2;
-    pane.scrollTop=0;
-    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
     const c=document.querySelector('[data-comment-card="'+id+'"]')?.getBoundingClientRect(),p=pane.getBoundingClientRect();
     return {cardTop:c?.top,cardBottom:c?.bottom,paneTop:p.top,paneBottom:p.bottom,paneScroll:pane.scrollTop,x,y,outside:!!c && (c.top>=p.bottom || c.bottom<=p.top),hit:fresh.contains(document.elementFromPoint(x,y)),elsewhere:!fresh.contains(getSelection()?.anchorNode)};
   })()`);
@@ -576,7 +591,7 @@ export async function commentsGeometryAndScroll(renderer, check, waitFor) {
   }
   await commentsConnectorExposure(renderer, check, waitFor);
   check(await renderer.evaluate(`(() => { for(const id of __comments.ids.slice(2,4)){ const node=document.querySelector('[data-comment-card="'+id+'"]'); node.dispatchEvent(new PointerEvent('pointerenter')); node.dispatchEvent(new PointerEvent('pointerleave')); } return document.querySelector('[data-comment-card="'+__comments.ids[11]+'"]').dataset.selected==='true'; })()`), 'comments-hover-keeps-selection');
-  const unmarkedClick = await commentsNativeClick(renderer, await renderer.evaluate(commentsUnmarkedPoint));
+  const unmarkedClick = await commentsNativeClick(renderer, await settledPoint(renderer, waitFor, commentsUnmarkedPoint, 'comments-unmarked-point-settled'));
   check(unmarkedClick.real, 'comments-real-unmarked-clear', unmarkedClick);
   await waitFor(renderer, `!document.querySelector('[data-comment-card][data-selected="true"]') && !document.querySelector('[data-comment-leader]')`, 'comments-cleared-pair');
 
@@ -588,7 +603,7 @@ export async function commentsGeometryAndScroll(renderer, check, waitFor) {
   const controlClick = await commentsNativeClick(renderer, controlPoint);
   check(controlClick.real, 'comments-expanded-reply-real-click', controlClick);
   await waitFor(renderer, `document.querySelector('[data-comment-card="'+__comments.ids[2]+'"]').dataset.selected==='true' && document.querySelector('[data-comment-reply="'+__comments.ids[2]+'"]')`, 'comments-pushed-control-first-click');
-  await renderer.evaluate(`new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))`);
+  await commentsSettled(renderer, waitFor, 'comments-five-measured-settled');
 
   check(await renderer.evaluate(`(() => {
     const cards=__comments.ids.map(id=>document.querySelector('[data-comment-card="'+id+'"]'));
@@ -810,7 +825,7 @@ export async function commentsTriageForms(renderer, check, waitFor, at) {
   }
 }
 
-const triageCentre = (renderer, selector) => renderer.evaluate(`(() => { const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return {x:r.left+r.width/2,y:r.top+r.height/2}; })()`);
+const triageCentre = (renderer, waitFor, selector) => settledPoint(renderer, waitFor, controlCentre(selector), 'comments-triage-point-settled');
 
 async function triageKey(renderer, key, code, windowsVirtualKeyCode, modifiers = 0) {
   const text = key.length === 1 && modifiers === 0 ? { text: key } : {};
@@ -881,7 +896,7 @@ async function commentsTriage(renderer, check, waitFor, form, keyword) {
   await sidebarNavigate(renderer, SIDEBAR.section('manuscript'), 'comments-triage-reload-manuscript');
   await waitFor(renderer, `document.querySelector('[data-testid="manuscript-editor"] [data-block-id]') && ${TRIAGE_FIRST}===__triage.start`, 'comments-triage-editor-ready');
   if (!(await renderer.evaluate(`document.querySelector('[data-edge-entry="comments"]').getAttribute('aria-expanded')==='true'`))) {
-    check((await commentsNativeClick(renderer, await triageCentre(renderer, '[data-edge-entry="comments"]'))).real, 'comments-triage-open-pane');
+    check((await commentsNativeClick(renderer, await triageCentre(renderer, waitFor, '[data-edge-entry="comments"]'))).real, 'comments-triage-open-pane');
   }
   await waitFor(renderer, `document.querySelector('.manuscript-comments-pane')?.hidden===false && getComputedStyle(document.querySelector('.manuscript-comments-pane')).position===(${commentsCanDock}?'static':'absolute')`, 'comments-triage-pane-' + form);
   // The header and the 批注 badge count the Book's pending marks: the service's own list of them, cut off at 2000.
@@ -897,18 +912,18 @@ async function commentsTriage(renderer, check, waitFor, form, keyword) {
   check(await bookCount(5), 'comments-triage-book-count');
   // The filter: the seeds' category and their reason, with real clicks and typing.
   const isOpen = `document.querySelector('.editorial-mark-filter-popover').matches(':popover-open')`;
-  check((await commentsNativeClick(renderer, await triageCentre(renderer, '[data-mark-filter-toggle]'))).real, 'comments-triage-filter-open');
+  check((await commentsNativeClick(renderer, await triageCentre(renderer, waitFor, '[data-mark-filter-toggle]'))).real, 'comments-triage-filter-open');
   await waitFor(renderer, isOpen, 'comments-triage-filter-opened');
-  check((await commentsNativeClick(renderer, await triageCentre(renderer, '[data-mark-category-filter="editor"]'))).real, 'comments-triage-category-click');
+  check((await commentsNativeClick(renderer, await triageCentre(renderer, waitFor, '[data-mark-category-filter="editor"]'))).real, 'comments-triage-category-click');
   await waitFor(renderer, `document.querySelector('[data-mark-category-filter="editor"]').getAttribute('aria-pressed')==='true'`, 'comments-triage-category-on');
-  check((await commentsNativeClick(renderer, await triageCentre(renderer, '[data-mark-search-input]'))).real, 'comments-triage-search-click');
+  check((await commentsNativeClick(renderer, await triageCentre(renderer, waitFor, '[data-mark-search-input]'))).real, 'comments-triage-search-click');
   await waitFor(renderer, `document.activeElement===document.querySelector('[data-mark-search-input]')`, 'comments-triage-search-focused');
   await renderer.send('Input.insertText', { text: keyword });
   await waitFor(renderer, `document.querySelector('[data-mark-search-input]').value===${JSON.stringify(keyword)}`, 'comments-triage-keyword');
   // Escape in a search field that holds text clears it first (the platform's search field); 筛选 closes the filter and keeps it.
-  check((await commentsNativeClick(renderer, await triageCentre(renderer, '[data-mark-filter-toggle]'))).real, 'comments-triage-filter-close-click');
+  check((await commentsNativeClick(renderer, await triageCentre(renderer, waitFor, '[data-mark-filter-toggle]'))).real, 'comments-triage-filter-close-click');
   await waitFor(renderer, `!(${isOpen}) && document.querySelector('[data-mark-search-input]').value===${JSON.stringify(keyword)}`, 'comments-triage-filter-closed');
-  const nextClick = async (name) => check((await commentsNativeClick(renderer, await triageCentre(renderer, '[data-pending-step="next"]'))).real, name);
+  const nextClick = async (name) => check((await commentsNativeClick(renderer, await triageCentre(renderer, waitFor, '[data-pending-step="next"]'))).real, name);
   // 下一条待处理 on the page, then across it; the card there stays selected once read.
   await nextClick('comments-triage-next-click');
   await waitFor(renderer, `${triageReady(0)} && ${TRIAGE_FIRST}===__triage.start`, 'comments-triage-next-on-page', 60_000);
@@ -945,7 +960,7 @@ async function commentsTriage(renderer, check, waitFor, form, keyword) {
     const apart=(a,b)=>a.right<=b.left||b.right<=a.left||a.bottom<=b.top||b.bottom<=a.top;
     return buttons.length===2 && buttons.every(({button,r})=>r.width>0&&r.height>0&&apart(r,preview)&&button.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))) && preview.width>0 && node.dataset.expanded==='false';
   })()`, 'comments-triage-quick-beside-text');
-  check((await commentsNativeClick(renderer, await triageCentre(renderer, '[data-comment-card="' + await renderer.evaluate('__triage.ids[4]') + '"] [data-mark-quick="accept"]'))).real, 'comments-triage-quick-accept-click');
+  check((await commentsNativeClick(renderer, await triageCentre(renderer, waitFor, '[data-comment-card="' + await renderer.evaluate('__triage.ids[4]') + '"] [data-mark-quick="accept"]'))).real, 'comments-triage-quick-accept-click');
   check(await triageRecord(renderer, 4, 'applied'), 'comments-triage-quick-accept-applied');
   // A pointer decision at the Book's end: the card stays, nothing moves, and that there is nothing further is said.
   try {
@@ -955,10 +970,10 @@ async function commentsTriage(renderer, check, waitFor, form, keyword) {
   }
   check(await bookCount(0), 'comments-triage-book-count-after');
   // Back to all marks, with real input: 全部, then the search field emptied.
-  check((await commentsNativeClick(renderer, await triageCentre(renderer, '[data-mark-filter-toggle]'))).real, 'comments-triage-reset-open');
+  check((await commentsNativeClick(renderer, await triageCentre(renderer, waitFor, '[data-mark-filter-toggle]'))).real, 'comments-triage-reset-open');
   await waitFor(renderer, isOpen, 'comments-triage-reset-opened');
-  check((await commentsNativeClick(renderer, await triageCentre(renderer, '[data-mark-category-filter="all"]'))).real, 'comments-triage-reset-category');
-  check((await commentsNativeClick(renderer, await triageCentre(renderer, '[data-mark-search-input]'))).real, 'comments-triage-reset-search-click');
+  check((await commentsNativeClick(renderer, await triageCentre(renderer, waitFor, '[data-mark-category-filter="all"]'))).real, 'comments-triage-reset-category');
+  check((await commentsNativeClick(renderer, await triageCentre(renderer, waitFor, '[data-mark-search-input]'))).real, 'comments-triage-reset-search-click');
   await waitFor(renderer, `document.activeElement===document.querySelector('[data-mark-search-input]')`, 'comments-triage-reset-search-focused');
   await triageKey(renderer, 'a', 'KeyA', 65, 2);
   await triageKey(renderer, 'Backspace', 'Backspace', 8);

@@ -357,10 +357,22 @@ describe('serial service request execution deadlines', () => {
     expect(peer.kill).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the sixteen-request admission bound', async () => {
-    const admitted = Array.from({ length: 16 }, () => outcome(client.call('getStartup', {})));
+  it('admits everything an opening manuscript asks for while the service has answered none of it (#1982)', async () => {
+    // The reads seen waiting together as a slow computer opened a manuscript, then its cards (four at a time) and the editor's own step.
+    const opening = ['getModelServiceStoredState', 'inspectProductionDocuments', 'inspectWritingTask', 'inspectGlobalAttention', 'inspectTaskOverview',
+      'getManuscriptRail', 'inspectBookTasks', 'inspectBookSeries', 'getOutline', 'inspectAiEditLocks', 'recordManuscriptEntryPosition',
+      'inspectReturnedReview', 'inspectReviewWorkspace', 'listAgreedPlaces', 'inspectProposalWorkspace',
+      ...Array.from({ length: 4 }, () => 'getEditorialMarkCard'), 'getManuscriptWindowAt'];
+    const asked = opening.map((operation) => outcome(client.call(operation as 'getStartup', {})));
+    expect(peer.requests).toHaveLength(opening.length);
+    peer.emit('exit', 1, null);
+    expect(await Promise.all(asked)).toEqual(opening.map(() => 'SERVICE_STOPPED'));
+  });
+
+  it('keeps the thirty-two-request admission bound', async () => {
+    const admitted = Array.from({ length: 32 }, () => outcome(client.call('getStartup', {})));
     await expect(outcome(client.call('getStartup', {}))).resolves.toBe('SERVICE_UNAVAILABLE');
-    expect(peer.requests).toHaveLength(16);
+    expect(peer.requests).toHaveLength(32);
     peer.emit('exit', 1, null);
     await Promise.all(admitted);
   });
@@ -446,14 +458,14 @@ describe('serial service request execution deadlines', () => {
     expect(peer.kill).toHaveBeenCalledTimes(1);
   });
 
-  it('includes a pending probe in the existing sixteen-request memory bound and rejects all on exit', async () => {
+  it('includes a pending probe in the existing thirty-two-request memory bound and rejects all on exit', async () => {
     const probe = outcome(client.call('testModelServiceConnection', { route: 'opencode-go', modelId: 'deepseek-v4.1-flash' }));
-    const ordinary = Array.from({ length: 15 }, () => outcome(client.call('getStartup', {})));
+    const ordinary = Array.from({ length: 31 }, () => outcome(client.call('getStartup', {})));
     await expect(outcome(client.call('getStartup', {}))).resolves.toBe('SERVICE_UNAVAILABLE');
-    expect(peer.requests).toHaveLength(16);
+    expect(peer.requests).toHaveLength(32);
     peer.emit('exit', 1, null);
     await expect(probe).resolves.toBe('SERVICE_STOPPED');
-    expect(await Promise.all(ordinary)).toEqual(Array(15).fill('SERVICE_STOPPED'));
+    expect(await Promise.all(ordinary)).toEqual(Array(31).fill('SERVICE_STOPPED'));
     await vi.advanceTimersByTimeAsync(600_000);
     expect(peer.kill).not.toHaveBeenCalled();
   });

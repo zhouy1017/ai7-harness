@@ -65,6 +65,17 @@ function pressedPointHit(selector, x, y) {
   return false;
 }
 
+/** A point that `expression` gives unchanged in two consecutive frames: read once, it can belong to a page still in motion (#1982). */
+export async function settledPoint(renderer, waitFor, expression, name) {
+  await waitFor(renderer, `new Promise(resolve=>requestAnimationFrame(()=>{const before=${expression};requestAnimationFrame(()=>{const after=${expression};
+    globalThis.__settledPoint=after;resolve(before!==null&&after!==null&&before.x===after.x&&before.y===after.y);});}))`, name);
+  return renderer.evaluate('globalThis.__settledPoint');
+}
+
+/** The centre of the control `selector` names, or `null` while it does not stand there topmost inside the window. */
+export const controlCentre = (selector) => `(() => {const node=document.querySelector(${JSON.stringify(selector)}),r=node?.getBoundingClientRect();if(!r||r.width<=0||r.height<=0)return null;
+  const x=r.left+r.width/2,y=r.top+r.height/2;return node.contains(document.elementFromPoint(x,y))?{x,y}:null;})()`;
+
 /** Real pointer interaction: wait for layout motion, then require a visible, topmost target. */
 export async function pointerClick(renderer, waitFor, selector, name, { rest = false, scroll = true, onFailure } = {}) {
   let stage = 'unknown';

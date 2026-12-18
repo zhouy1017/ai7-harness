@@ -1,5 +1,5 @@
 import { failureStateDetail, pointerFailureDetail } from './dispatch-chooser.mjs';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, createWriteStream, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -2092,6 +2092,24 @@ export function journeyElapsedSegment(milliseconds) {
  * `:<failed,…>` when a multi-check wait names the members still false), and the check's label rides on the error for
  * `reportJourneyFailure` to name.
  */
+/**
+ * Waits until no process names `root` on its command line (#1982). Closing the product returns once its main process has gone, while
+ * the helper processes it started can still hold files in their profile under `root`; on a busy computer removing the run folder
+ * then failed with EBUSY. Windows only: elsewhere the files can be removed while they are open.
+ */
+export async function awaitRunRootReleased(journey, root, timeout = 60_000) {
+  if (process.platform !== 'win32') return;
+  if (/['\r\n]/u.test(root)) throw journeyCheckFailure(journey, 'run-root-name');
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const counted = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `@(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains('${root}') }).Count`],
+    { encoding: 'utf8', windowsHide: true, timeout: 30_000 });
+    if (counted.status === 0 && counted.stdout.trim() === '0') return;
+    if (Date.now() >= deadline) throw journeyCheckFailure(journey, 'run-root-still-held');
+  }
+}
+
 export function journeyCheckFailure(journey, check, options = {}) {
   const label = String(check);
   const failed = Array.isArray(options.failed) ? `:${options.failed.join(',')}` : '';
@@ -2124,12 +2142,17 @@ export function formatJourneyCheckLine(journey, location, error) {
 }
 
 // For a dynamic assertion, the label alone cannot identify the call site.
-// Keep only line numbers in this Journey and its reviewed input helpers.
+// Keep only line numbers in this Journey and its reviewed helpers: a check in a shared step names that step's own line (#1982).
 export function journeySources(journey) {
   return {
     runner: journeyModuleUrl(journey),
     pointer: new URL('./dispatch-chooser.mjs', import.meta.url),
     navigation: new URL('./short-navigation.mjs', import.meta.url),
+    comments: new URL('./comments-pane.mjs', import.meta.url),
+    paging: new URL('./marks-paging.mjs', import.meta.url),
+    drafts: new URL('./mark-drafts.mjs', import.meta.url),
+    launch: new URL('./launch-task-bar.mjs', import.meta.url),
+    review: new URL('./launch-review-sheet.mjs', import.meta.url),
     ...(journey === 'J-13' ? { install: new URL('./j13-skill-install.mjs', import.meta.url) } : {}),
   };
 }

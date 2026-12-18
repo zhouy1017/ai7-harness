@@ -28,7 +28,9 @@ import {
   type TrustedLaunchForm,
 } from '../shared/protocol.js';
 
-const MAX_PENDING_REQUESTS = 16;
+// A memory bound, not a pace: the service answers ordinary requests one at a time however many wait. Opening a manuscript asks for about
+// fifteen different things at once and then for its cards, so at sixteen a slow computer refused reads of its own page (#1982).
+const MAX_PENDING_REQUESTS = 32;
 const REQUEST_TIMEOUT_MS = 30_000;
 const LONG_REQUEST_TIMEOUT_MS = 10 * 60_000;
 // The startup readiness call waits for the service to open a store whose schema work grows with the

@@ -365,7 +365,7 @@ export class EditorialCardCache {
     this.#startReads();
   }
   #startReads(): void {
-    // The service admits 16 pending requests shared by the whole window. Leave room for editing and navigation.
+    // The service admits 32 pending requests shared by the whole window. Leave room for editing and navigation.
     while (this.#activeReads < 4 && this.#queuedReads.length > 0) {
       this.#activeReads++;
       this.#queuedReads.shift()!.start();

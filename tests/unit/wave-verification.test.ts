@@ -89,6 +89,20 @@ it('resolves dynamic checks to reviewed frames without exposing a stack or accep
   expect(journeySites('J-03', { stack })).toBeNull();
 });
 
+it('names a check of a shared step and its own lines, but never a label the reviewed sources do not spell out (#1982)', async () => {
+  const { journeySites } = await load('e2e/controller.mjs');
+  const url = (file: string) => new URL('../../e2e/' + file, import.meta.url).href;
+  const stage = 'J-05/comments-inline-apply-overlay';
+  const sites = journeySites('J-05', { stack: ['Error: private', '    at requireJourney (' + url('run-j05.mjs') + ':69:17)',
+    '    at commentsApplyAndReject (' + url('comments-pane.mjs') + ':655:3)', '    at async commentsPaneForms (' + url('comments-pane.mjs') + ':171:31)',
+    '    at async main (' + url('run-j05.mjs') + ':1773:5)'].join('\n') });
+  expect(sites).toBe('runner-69,comments-655,comments-171');
+  const report = (label: string) => journeyDiagnostics('J-05', { status: 1, stdout: '',
+    stderr: [stage, stage + '/check/' + label, stage + '/site/' + sites].join('\n') });
+  expect(report('comments-apply-anchor-translation')).toEqual(['DESKTOP/failed-at/' + stage, 'DESKTOP/site/J-05/' + sites, 'DESKTOP/check/J-05/comments-apply-anchor-translation']);
+  expect(report('sensitive-text')).toEqual(['DESKTOP/failed-at/' + stage, 'DESKTOP/site/J-05/' + sites]);
+});
+
 it('allows one diagnostic only at its exact dev control, never for a candidate or final run', () => {
   const inputs = { event: 'workflow_dispatch', branch: 'refs/heads/dev', ref: 'a'.repeat(40), control: 'a'.repeat(40), requested: 'J-12' };
   expect(journeySelection(inputs)).toEqual(['J-12']);
