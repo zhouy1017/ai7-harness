@@ -8,7 +8,7 @@ import type { ReusePlanPredecessor } from './reuse-plan.js';
 import type { ResendPlan, SqlRow, UnconfirmedOutcomeRecord, UnconfirmedStage } from './baseline-analysis-types.js';
 import { asString, unconfirmedOutcomeKey } from './run-state.js';
 import { predecessorFacts, type RevisionHistoryHost } from './revision-history.js';
-import { envelopeDigestOfRun, planVersionByEnvelopeDigest, planRecords, type PlanRecordsHost } from './plan-records.js';
+import { envelopeDigestOfRun, planVersionByEnvelopeDigest, inspectPlanRecords, type PlanRecordsHost } from './plan-records.js';
 
 export interface UnconfirmedOutcomesHost extends RevisionHistoryHost, PlanRecordsHost {
   resendUnitsByContent(bookId: string, kind: string, manifest: CoverageManifestProjection, plan: ResendPlan | null): number[];
@@ -64,7 +64,7 @@ export function unconfirmedOutcomesOf(host: UnconfirmedOutcomesHost, bookId: str
     const envelopeDigest = envelopeDigestOfRun(host, runRecordId);
     const version = envelopeDigest === undefined ? undefined : planVersionByEnvelopeDigest(host, envelopeDigest);
     requireAnalysis(version !== undefined, 'ANALYSIS_RECORD_INVALID', '失败运行的计划版本缺失。');
-    const manifest = planRecords(host, asString(row.task_intent_id), 'any', version.ordinal)['coverage-manifest'] as CoverageManifestProjection;
+    const manifest = inspectPlanRecords(host, asString(row.task_intent_id), 'any', version.ordinal)['coverage-manifest'] as CoverageManifestProjection;
     requireAnalysis(manifestDigestIsExact(manifest), 'ANALYSIS_RECORD_INVALID', '失败运行的覆盖清单记录无效。');
     const keys = unitContentKeys(manifest);
     const recordedAt = asString(row.recorded_at);
