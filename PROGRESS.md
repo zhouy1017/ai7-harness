@@ -2,6 +2,12 @@
 
 The project integrated **0.8.1** Alpha through [PR #1971](https://github.com/zhouy1017/ai7-harness/pull/1971). Wave 3 ([#1932](https://github.com/zhouy1017/ai7-harness/issues/1932)) carries what an editor has settled about people, rules and corrections from one Book to the next. It uses service protocol **213**, database revision **125** and Data Version **2**. The [version ledger](docs/development/versioning.md) records the development version. There is no release or version tag.
 
+## Current repair line
+
+The 0.8.1 audit baseline is `3cca32be5ab30a8cdb95d649ac7bd158cf772cfe`. [#1985](https://github.com/zhouy1017/ai7-harness/issues/1985) tracks 0.8.x repairs. Start with [#1988](https://github.com/zhouy1017/ai7-harness/issues/1988). An inherited completed report can fail to open after a successful database upgrade. Opening it must preserve the original findings and must never authorize a new run. The [development plan](docs/development/development-plan.md#current-order) maps the remaining work.
+
+The [0.9 decision](docs/adr/0117-repair-08-and-validate-tauri-for-09.md) sets a Rust-only back end and a Windows/macOS Tauri trial. Neither the port nor the trial has been delivered. The 0.8.x release path remains Windows-only.
+
 ## Across Books
 
 1. In 工作概览 an editor confirms that two signatures are the same person, says that they are not, or leaves them. An equal name links nobody. A withdrawn confirmation stops at once, and joining two records changes no Book's permissions.
@@ -351,7 +357,7 @@ The [0.7.9 record](#what-079-still-lacks) retains the evidence gaps and follow-u
 
 ## Resume
 
-1. Read this checkpoint, the [development plan](docs/development/development-plan.md), [#1767](https://github.com/zhouy1017/ai7-harness/issues/1767), your assigned Issue and [Orca dispatch](docs/agents/orca-dispatch.md). Check the current `dev` tip and the base assigned to your slice.
-2. Follow the [development plan](docs/development/development-plan.md#current-order) and the assigned Issue. Wave 3 is in progress under [#1932](https://github.com/zhouy1017/ai7-harness/issues/1932).
+1. Read this checkpoint, the [development plan](docs/development/development-plan.md), [#1985](https://github.com/zhouy1017/ai7-harness/issues/1985), your assigned Issue and [Orca dispatch](docs/agents/orca-dispatch.md). Check the current `dev` tip and the base assigned to your slice.
+2. Follow the [development plan](docs/development/development-plan.md#current-order) and the assigned Issue. Wave 3 is integrated. Continue the 0.8.x repairs.
 3. Use the [smallest affected scope](docs/agents/ci-test-boundaries.md#four-layer-triggers) and report failures, skips and omissions. Retain the original failure when recording a repair.
 4. Follow the standing [circular verification rule](docs/agents/ci-test-boundaries.md#circular-verification-changes) for its exact scope. Other protection changes, tags, releases, promotion of `main`, recordings and live-model runs require separate Owner authorization.
