@@ -3,16 +3,18 @@
 import { withEditorialMemoryDefinition, type EditorialMemorySnapshot } from '../learning/editorial-memory.js';
 import { withBookBrief, type BookBriefEnvelope } from '../book-brief-contract.js';
 import { resolveProcedureDefinition } from '../procedures/definition-store.js';
-import { reviewCategoryKindDefinition } from '../review/review-category-kind.js';
+import { historicalStockToolDefinitions, reviewCategoryKindDefinition } from '../review/review-category-kind.js';
 import { reviewCategoryEntry, reviewCategoryContractInput } from '../review/category-configuration.js';
 import {
   type CompositionOptions,
   describeComposition,
   STOCK_TYPOS_FANOUT, STOCK_TYPOS_LEAF,
 } from '../harness/primary-agent-harness.js';
+import { manifestDigestIsExact } from './coverage-manifest.js';
 import type { AnalysisKindDefinition } from './kind-definition.js';
 import type {
   AnalysisTaskMode,
+  CoverageManifestProjection,
   BaselineAnalysisPlanRevisionProjection,
   MaterialPlanInputsProjection,
   PlanRevisionDiffEntryProjection,
@@ -132,35 +134,61 @@ export function planVersionEdits(host: PlanRecordsHost, taskIntentId: string, or
 
 /** The frozen plan components of one plan version of a Task; an update Task must also carry its `reuse-plan`. */
 export function planRecords(host: PlanRecordsHost, taskIntentId: string, mode: AnalysisTaskMode | 'any', planVersion: number): Record<string, unknown> {
-  const rows = host.db.prepare('SELECT component, canonical_json FROM analysis_plan_records WHERE task_intent_id = ? AND plan_version = ?').all(taskIntentId, planVersion) as SqlRow[];
+  return readPlan(host, taskIntentId, mode, planVersion, 'execution');
+}
+
+/** Projections may reconstruct a known older grammar only for the exact Run that already ended.
+ * Admission, revision, drift and dispatch use planRecords even when they pass mode 'any'. */
+export function inspectPlanRecords(host: PlanRecordsHost, taskIntentId: string, mode: AnalysisTaskMode | 'any', planVersion: number): Record<string, unknown> {
+  return readPlan(host, taskIntentId, mode, planVersion, 'inspect');
+}
+
+function readPlan(host: PlanRecordsHost, taskIntentId: string, mode: AnalysisTaskMode | 'any', planVersion: number,
+  purpose: 'execution' | 'inspect'): Record<string, unknown> {
+  const rows = host.db.prepare('SELECT component, canonical_json, sha256 FROM analysis_plan_records WHERE task_intent_id = ? AND plan_version = ?').all(taskIntentId, planVersion) as SqlRow[];
   const records: Record<string, unknown> = {};
   for (const row of rows) records[asString(row.component)] = parseCanonicalJson(asString(row.canonical_json));
   const required = ['manuscript-pin', 'artifact-pin', 'run-source-scope', 'coverage-manifest', 'provider-resolution-plan', 'execution-plan', 'plan-envelope'];
   if (mode !== 'any' && host.carriesPlan(mode)) required.push('reuse-plan');
   for (const component of required) {
-    requireAnalysis(records[component] !== undefined, 'ANALYSIS_RECORD_INVALID', '任务计划记录图不完整。');
+    requireAnalysis(records[component] !== undefined, purpose === 'inspect' ? 'ANALYSIS_HISTORY_INCOMPLETE' : 'ANALYSIS_RECORD_INVALID',
+      '这轮任务缺少部分记录。请核对备份后再试。');
   }
   requireAnalysis(isRecord(records['provider-resolution-plan']), 'ANALYSIS_RECORD_INVALID', '处理策略计划记录无效。');
   providerPlanPolicyMetadata(records['provider-resolution-plan']);
-  const envelope = records['plan-envelope'] as Record<string, unknown>;
+  const envelope = records['plan-envelope'];
+  requireAnalysis(isRecord(envelope), 'ANALYSIS_RECORD_INVALID', '无法读取这轮任务的原计划。请核对备份后再试。');
   const route = (records['provider-resolution-plan'] as { executionRoute?: { kind: string; model: string; fixtureIdentity?: string; fixtureSha256?: string } }).executionRoute;
   if ((host.definition.structuredOnly !== true && route?.fixtureIdentity === STOCK_TYPOS_LEAF_FIXTURE) || envelope.compositionVersion === 3 || envelope.compositionVersion === 4) {
     const stock = reviewCategoryEntry('typos-and-usage')!;
-    const definition = withEditorialMemoryDefinition(withBookBrief(withModelClarification(reviewCategoryKindDefinition(reviewCategoryContractInput(stock), 2, STOCK_TYPOS_LEAF_LOCAL_TOOLS)),
+    const input = reviewCategoryContractInput(stock);
+    const wrap = (base: AnalysisKindDefinition) => withEditorialMemoryDefinition(withBookBrief(withModelClarification(base),
       envelope.bookBrief as BookBriefEnvelope | undefined ?? null), envelope.editorialMemory as EditorialMemorySnapshot | undefined ?? null);
+    const current = wrap(reviewCategoryKindDefinition(input, 2, STOCK_TYPOS_LEAF_LOCAL_TOOLS));
     const options = envelope.compositionOptions as CompositionOptions | undefined;
     const procedure = resolveProcedureDefinition(host.db, 'ai7-procedure/review-typos-and-usage', 2);
-    requireAnalysis((envelope.compositionVersion === 3 || envelope.compositionVersion === 4) && route !== undefined && options?.version === envelope.compositionVersion &&
-      (mode === 'any' || mode === 'review-first') && envelope.promptContractDigest === definition.promptContractDigest &&
+    requireAnalysis((envelope.compositionVersion === 3 || envelope.compositionVersion === 4) && isRecord(route) && options?.version === envelope.compositionVersion &&
+      (mode === 'any' || mode === 'review-first') && options.subagents !== undefined && options.localTools !== undefined &&
+      options.sources !== undefined && options.procedure !== undefined && options.stages !== undefined &&
       canonicalJson(options.subagents) === canonicalJson(options.version === 4 ? STOCK_TYPOS_FANOUT : STOCK_TYPOS_LEAF) &&
       canonicalJson(options.localTools) === canonicalJson(STOCK_TYPOS_LEAF_LOCAL_TOOLS) &&
       canonicalJson(options.sources) === canonicalJson({ baseline: null, guidelines: stock.guidelineDocuments.map(({ documentId, version, clauses }) => ({ documentId, version, clauses })), terms: [] }) &&
       procedure !== null && canonicalJson(options.procedure) === canonicalJson(procedure.pin) &&
       canonicalJson(options.stages) === canonicalJson(procedure.document.stages.map((stage, index) => ({ ordinal: index + 1, stageType: stage.stageType, digest: sha256Hex(canonicalJson(stage)) }))) &&
       (route.kind !== LOCAL_DETERMINISTIC_ROUTE || route.fixtureIdentity === STOCK_TYPOS_LEAF_FIXTURE),
-    'ANALYSIS_CHILD_PROFILE_REFUSED', '冻结的单元子代理配置不属于固定标准审阅。');
-    requireAnalysis(describeComposition(route.kind as ExecutionRouteId, route.model, definition.promptContractDigest, options).digest === envelope.behaviorCompositionDigest,
-      'ANALYSIS_CHILD_PROFILE_REFUSED', '冻结的单元子代理组合摘要不一致。');
+    'ANALYSIS_CHILD_PROFILE_REFUSED', '无法核实这轮审阅使用的检查步骤。请核对原来的备份。');
+    const prompt = envelope.promptContractDigest;
+    if (prompt !== current.promptContractDigest) {
+      requireAnalysis(purpose === 'inspect', 'ANALYSIS_CHILD_PROFILE_REFUSED', '这轮审阅使用了以前的规则，不能按原计划继续。');
+      const matched = historicalStockToolDefinitions(input).map(wrap).find(definition => definition.promptContractDigest === prompt);
+      requireAnalysis(matched !== undefined && isRecord(envelope.contractIdentity) &&
+        canonicalJson(envelope.contractIdentity) === canonicalJson({ ...matched.contractIdentity, digest: prompt }),
+      'ANALYSIS_HISTORY_CONTRACT_UNKNOWN', '无法核实这轮审阅使用的规则版本。');
+      verifyHistoricalBinding(host.db, taskIntentId, planVersion, matched.kind, rows, records, envelope);
+    }
+    requireAnalysis(typeof prompt === 'string' &&
+      describeComposition(route.kind as ExecutionRouteId, route.model, prompt, options).digest === envelope.behaviorCompositionDigest,
+      'ANALYSIS_CHILD_PROFILE_REFUSED', '审阅步骤与原计划不一致。');
   }
   if (envelope.webToolsBackendDigest !== undefined) {
     const backend = records['web-tools-backend'];
@@ -169,6 +197,34 @@ export function planRecords(host: PlanRecordsHost, taskIntentId: string, mode: A
       'ANALYSIS_RECORD_INVALID', '联网检索冻结记录与计划信封不一致。');
   }
   return records;
+}
+
+function verifyHistoricalBinding(db: DatabaseSync, task: string, version: number, kind: string, rows: SqlRow[],
+  records: Record<string, unknown>, envelope: Record<string, unknown>): void {
+  const digest = canonicalRecord(envelope).digest;
+  const bound = db.prepare(
+    `SELECT s.state, o.classification FROM analysis_task_intents t
+       JOIN analysis_plan_versions v ON v.task_intent_id = t.task_intent_id
+       JOIN analysis_run_authorizations a ON a.task_intent_id = t.task_intent_id AND a.plan_envelope_sha256 = v.plan_envelope_sha256
+       JOIN analysis_run_records r ON r.authorization_id = a.authorization_id AND r.task_intent_id = t.task_intent_id
+       JOIN analysis_run_states s ON s.run_record_id = r.run_record_id
+       JOIN analysis_task_outcomes o ON o.run_record_id = r.run_record_id AND o.task_intent_id = t.task_intent_id
+      WHERE t.task_intent_id = ? AND t.kind = ? AND t.mode = 'review-first' AND v.ordinal = ? AND v.plan_envelope_sha256 = ?
+      ORDER BY s.sequence DESC LIMIT 1`,
+  ).get(task, kind, version, digest);
+  requireAnalysis(bound !== undefined && bound.state === bound.classification &&
+    (bound.state === 'completed' || bound.state === 'completed-with-gaps' || bound.state === 'failed'),
+  'ANALYSIS_HISTORY_NOT_SETTLED', '无法确认这轮审阅是否已经结束。请先核对运行状态。');
+  const manifest = records['coverage-manifest'] as CoverageManifestProjection;
+  requireAnalysis(envelope.taskIntentId === task && envelope.planVersion === version &&
+    rows.every(row => sha256Hex(asString(row.canonical_json)) === row.sha256) &&
+    canonicalRecord(records['provider-resolution-plan']).digest === envelope.providerResolutionPlanDigest &&
+    canonicalRecord(records['execution-plan']).digest === envelope.executionPlanDigest &&
+    canonicalRecord(records['run-source-scope']).digest === envelope.runSourceScopeDigest &&
+    canonicalRecord(records['manuscript-pin']).digest === envelope.manuscriptPinDigest &&
+    canonicalRecord(records['artifact-pin']).digest === envelope.artifactPinDigest &&
+    isRecord(manifest) && manifest.digest === envelope.coverageManifestDigest && manifestDigestIsExact(manifest),
+  'ANALYSIS_HISTORY_BINDING_INVALID', '这轮审阅的记录与原稿或计划不一致。');
 }
 
 export function planDigests(host: PlanRecordsHost, taskIntentId: string, planVersion: number): Record<string, string> {

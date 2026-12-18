@@ -809,7 +809,7 @@ export class BaselineAnalysisStore {
     const versions = planRecords.planVersionFacts(this.#ledgerHost, intent.taskIntentId);
     const currentVersion = versions.at(-1);
     requireAnalysis(currentVersion !== undefined, 'ANALYSIS_RECORD_INVALID', '任务计划缺少计划版本。');
-    const plan = planRecords.planRecords(this.#ledgerHost, intent.taskIntentId, intent.mode, currentVersion.ordinal);
+    const plan = planRecords.inspectPlanRecords(this.#ledgerHost, intent.taskIntentId, intent.mode, currentVersion.ordinal);
     const manifest = plan['coverage-manifest'] as CoverageManifestProjection;
     requireAnalysis(manifestDigestIsExact(manifest) && manifestCoversEveryBlock(manifest), 'ANALYSIS_RECORD_INVALID', '覆盖清单记录无效。');
     const digests = planRecords.planDigests(this.#ledgerHost, intent.taskIntentId, currentVersion.ordinal);
@@ -1063,7 +1063,7 @@ export class BaselineAnalysisStore {
     requireAnalysis(version !== undefined && version.taskIntentId === taskIntentId, 'ANALYSIS_RECORD_INVALID', '任务计划版本缺失。');
     const checkpoint = this.#db.prepare('SELECT * FROM analysis_task_input_checkpoints WHERE task_intent_id = ?').get(taskIntentId) as SqlRow | undefined;
     requireAnalysis(checkpoint !== undefined, 'ANALYSIS_RECORD_INVALID', '任务输入固定点缺失。');
-    const components = planRecords.planRecords(this.#ledgerHost, taskIntentId, 'any', version.ordinal);
+    const components = planRecords.inspectPlanRecords(this.#ledgerHost, taskIntentId, 'any', version.ordinal);
     requireAnalysis(planRecords.planDigests(this.#ledgerHost, taskIntentId, version.ordinal)['plan-envelope'] === planEnvelopeDigest, 'ANALYSIS_RECORD_INVALID', '计划版本与其计划信封不一致。');
     return {
       checkpoint: {

@@ -38,7 +38,7 @@ import {
   asString,
   revisionLineage,
 } from './run-state.js';
-import { envelopeDigestOfRun, planVersionByEnvelopeDigest, planVersionFacts, planRecords, type PlanRecordsHost } from './plan-records.js';
+import { envelopeDigestOfRun, planVersionByEnvelopeDigest, planVersionFacts, inspectPlanRecords, type PlanRecordsHost } from './plan-records.js';
 
 /**
  * The unread-changes walk of each latest revision, and each revision as the walk reads it (Issue #709; #711 review P2-2).
@@ -259,7 +259,7 @@ export function predecessorFacts(host: RevisionHistoryHost, row: SqlRow): ReuseP
   const envelopeDigest = envelopeDigestOfRun(host, asString(row.run_record_id));
   const version = (envelopeDigest === undefined ? undefined : planVersionByEnvelopeDigest(host, envelopeDigest)) ?? planVersionFacts(host, taskIntentId).at(-1);
   requireAnalysis(version !== undefined, 'ANALYSIS_RECORD_INVALID', '前一修订版的计划版本缺失。');
-  const manifest = planRecords(host, taskIntentId, 'any', version.ordinal)['coverage-manifest'] as CoverageManifestProjection;
+  const manifest = inspectPlanRecords(host, taskIntentId, 'any', version.ordinal)['coverage-manifest'] as CoverageManifestProjection;
   requireAnalysis(manifestDigestIsExact(manifest) && manifest.digest === asString(row.coverage_manifest_sha256),
     'ANALYSIS_RECORD_INVALID', '前一修订版的覆盖清单记录无效。');
   const unitStates = (host.db.prepare('SELECT unit_ordinal, state FROM analysis_unit_results WHERE revision_id = ? ORDER BY unit_ordinal').all(revisionId) as SqlRow[])

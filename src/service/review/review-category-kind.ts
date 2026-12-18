@@ -127,11 +127,17 @@ const HISTORICAL_REVIEW_TOOL_NAMES = Object.freeze([
   'baseline_facts', 'exact_fetch', 'guideline_clause', 'read_blocks', 'retrieve', 'search_manuscript', 'term_table',
 ].sort((name, other) => name.localeCompare(other, 'en')));
 
+/** Only the two tool-bearing grammars ever used for stock child plans. */
+export function historicalStockToolDefinitions(input: ReviewCategoryContractInput): readonly [AnalysisKindDefinition, AnalysisKindDefinition] {
+  return [compileReviewCategory(input, 2, HISTORICAL_REVIEW_TOOL_NAMES), compileReviewCategory(input, 2, HISTORICAL_REVIEW_TOOL_NAMES, false)];
+}
+
 /** Reconstruct known prompt bytes only; none of these objects grants tool or transmission authority. */
 export function historicalReviewCategoryDefinitions(input: ReviewCategoryContractInput, version: 1 | 2): readonly AnalysisKindDefinition[] {
   if (version === 1) return [compileReviewCategory(input, 1, [])];
   if (version !== 2) throw new Error('REVIEW_CONTRACT_VERSION_UNSUPPORTED');
-  return [compileReviewCategory(input, 2, []), compileReviewCategory(input, 2, HISTORICAL_REVIEW_TOOL_NAMES), compileReviewCategory(input, 2, [], false), compileReviewCategory(input, 2, HISTORICAL_REVIEW_TOOL_NAMES, false)];
+  const [tools, earlierTools] = historicalStockToolDefinitions(input);
+  return [compileReviewCategory(input, 2, []), tools, compileReviewCategory(input, 2, [], false), earlierTools];
 }
 
 /**

@@ -4,7 +4,7 @@ The project integrated **0.8.1** Alpha through [PR #1971](https://github.com/zho
 
 ## Current repair line
 
-The 0.8.1 audit baseline is `3cca32be5ab30a8cdb95d649ac7bd158cf772cfe`. [#1985](https://github.com/zhouy1017/ai7-harness/issues/1985) tracks 0.8.x repairs. Start with [#1988](https://github.com/zhouy1017/ai7-harness/issues/1988). An inherited completed report can fail to open after a successful database upgrade. Opening it must preserve the original findings and must never authorize a new run. The [development plan](docs/development/development-plan.md#current-order) maps the remaining work.
+The 0.8.1 audit baseline is `3cca32be5ab30a8cdb95d649ac7bd158cf772cfe`. [#1985](https://github.com/zhouy1017/ai7-harness/issues/1985) tracks 0.8.x repairs. In [#1988](https://github.com/zhouy1017/ai7-harness/issues/1988) the inspection path recognizes the earlier tool-bearing review prompt for a terminal Run bound to its original plan. Dispatch and drift checks still require the current profile. Two disposable 0.7.9 stores opened at revision 125 with 8 and 9 findings respectively. The inherited report and original plan records were unchanged. No private user database was tested. Isolation of damaged records and safe resumption remain in [#1993](https://github.com/zhouy1017/ai7-harness/issues/1993). The [development plan](docs/development/development-plan.md#current-order) maps the remaining work.
 
 The [0.9 decision](docs/adr/0117-repair-08-and-validate-tauri-for-09.md) sets a Rust-only back end and a Windows/macOS Tauri trial. Neither the port nor the trial has been delivered. The 0.8.x release path remains Windows-only.
 

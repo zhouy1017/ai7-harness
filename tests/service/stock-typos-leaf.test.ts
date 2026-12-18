@@ -1,4 +1,8 @@
 import { resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { canonicalRecord } from '../../src/service/analysis/canonical.js';
+import { inspectPlanRecords, planRecords } from '../../src/service/analysis/plan-records.js';
+import { describeComposition, STOCK_TYPOS_FANOUT, STOCK_TYPOS_LEAF, type CompositionOptions } from '../../src/service/harness/primary-agent-harness.js';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
 import { BaselineAnalysisExecutionOwner, ModelRequestGovernor, type UnitHold } from '../../src/service/analysis/execution.js';
@@ -8,7 +12,7 @@ import { loadModelFixture, STOCK_TYPOS_LEAF_FIXTURE, type ModelFixtureEntry, typ
 import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import { TYPOS_AND_USAGE, STYLE_AND_FORMAT } from '../support/review-categories.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
-import type { LaunchPolicyProjection, ReviewCategoryProjection, ReviewCategoryTaskRequest } from '../../src/shared/protocol.js';
+import type { ExecutionRouteId, LaunchPolicyProjection, ReviewCategoryProjection, ReviewCategoryTaskRequest } from '../../src/shared/protocol.js';
 import type { AnalysisKindDefinition } from '../../src/service/analysis/kind-definition.js';
 
 const plain = reviewCategoryKindDefinition(TYPOS_AND_USAGE, 2);
@@ -16,7 +20,7 @@ let governor: ModelRequestGovernor;
 beforeEach(() => { governor = new ModelRequestGovernor(); });
 afterEach(async () => { governor.close(); await governor.whenIdle(); });
 
-interface Application { store: EditorialStore; owner: BaselineAnalysisExecutionOwner; bookId: string; launchPolicy: LaunchPolicyProjection }
+interface Application { dataRoot: string; store: EditorialStore; owner: BaselineAnalysisExecutionOwner; bookId: string; launchPolicy: LaunchPolicyProjection }
 interface Options { readonly unitHold?: UnitHold; readonly response?: (entry: ModelFixtureEntry) => ModelFixtureResponse }
 async function withBook(body: (application: Application) => Promise<void>, options: Options = {}): Promise<void> {
   const roots = await createSeededServiceTestRoots('ai7-stock-leaf-');
@@ -36,7 +40,7 @@ async function withBook(body: (application: Application) => Promise<void>, optio
     const { bookId } = await importSample1Book(store, roots.codeRoot, '原始 sample1 叶单元审阅');
     await pinEditorialWorkspaceProfileRevision2(store, bookId);
     recordMissingCredentialConnection(store, '本机夹具连接');
-    await body({ store, owner, bookId, launchPolicy });
+    await body({ store, owner, bookId, launchPolicy, dataRoot: roots.dataRoot });
   } finally { await owner.dispose(); store.close(); await roots.dispose(); }
 }
 
@@ -111,6 +115,62 @@ async function runStock(application: Application): Promise<ReviewCategoryProject
   await owner.whenIdle();
   return store.inspectReviewCategory(bookId, plain);
 }
+
+// Exercise the real stock plan using a detached in-memory copy. Only this copy represents
+// old prompt bytes. The application database and its append-only triggers stay untouched.
+it('reads the earlier stock grammar only on a settled, fully bound plan, never for dispatch', async () => {
+  await withBook(async application => {
+    const settled = await runStock(application);
+    expect(settled.state).toBe('settled');
+    const task = settled.taskIntent!.taskIntentId;
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.prepare('ATTACH DATABASE ? AS original').run(resolve(application.dataRoot, 'store', 'ai7.sqlite'));
+      for (const table of ['analysis_task_intents', 'analysis_plan_versions', 'analysis_plan_records', 'analysis_run_authorizations',
+        'analysis_run_records', 'analysis_run_states', 'analysis_task_outcomes', 'procedure_definition_versions']) {
+        db.exec(`CREATE TABLE ${table} AS SELECT * FROM original.${table}`);
+      }
+      db.exec('DETACH DATABASE original');
+      const host = { db, definition: plain, carriesPlan: () => false };
+      const read = () => inspectPlanRecords(host, task, 'review-first', 1);
+      const records = planRecords(host, task, 'any', 1);
+      const original = records['plan-envelope'] as { compositionOptions: CompositionOptions; contractIdentity: object };
+      const { executionRoute } = records['provider-resolution-plan'] as { executionRoute: { kind: ExecutionRouteId; model: string } };
+      const earlier = '297d3902f8a2a7f4d3b6de1617cb31bd3b103454ba5c88f006f4a9ac8a187982';
+      const pin = (version: 3 | 4, prompt = earlier, override: Record<string, unknown> = {}) => {
+        const options = { ...original.compositionOptions, version, subagents: version === 3 ? STOCK_TYPOS_LEAF : STOCK_TYPOS_FANOUT };
+        const envelope = canonicalRecord({ ...original, compositionVersion: version, compositionOptions: options,
+          promptContractDigest: prompt, contractIdentity: { ...original.contractIdentity, digest: prompt },
+          behaviorCompositionDigest: describeComposition(executionRoute.kind, executionRoute.model, prompt, options).digest, ...override });
+        db.prepare("UPDATE analysis_plan_records SET canonical_json = ?, sha256 = ? WHERE task_intent_id = ? AND component = 'plan-envelope'")
+          .run(envelope.json, envelope.digest, task);
+        for (const table of ['analysis_plan_versions', 'analysis_run_authorizations']) {
+          db.prepare(`UPDATE ${table} SET plan_envelope_sha256 = ? WHERE task_intent_id = ?`).run(envelope.digest, task);
+        }
+      };
+      for (const version of [3, 4] as const) {
+        pin(version);
+        expect(read()['plan-envelope']).toMatchObject({ compositionVersion: version, promptContractDigest: earlier });
+        expect(() => planRecords(host, task, 'any', 1)).toThrow(expect.objectContaining({ code: 'ANALYSIS_CHILD_PROFILE_REFUSED' }));
+      }
+      pin(4, '0'.repeat(64));
+      expect(read).toThrow(expect.objectContaining({ code: 'ANALYSIS_HISTORY_CONTRACT_UNKNOWN' }));
+      pin(4, earlier, { behaviorCompositionDigest: '0'.repeat(64) });
+      expect(read).toThrow(expect.objectContaining({ code: 'ANALYSIS_CHILD_PROFILE_REFUSED' }));
+      pin(4, earlier, { providerResolutionPlanDigest: '0'.repeat(64) });
+      expect(read).toThrow(expect.objectContaining({ code: 'ANALYSIS_HISTORY_BINDING_INVALID' }));
+      pin(4, earlier, { compositionOptions: { ...original.compositionOptions, localTools: {} } });
+      expect(read).toThrow(expect.objectContaining({ code: 'ANALYSIS_CHILD_PROFILE_REFUSED' }));
+      pin(4);
+      db.exec("SAVEPOINT missing; DELETE FROM analysis_plan_records WHERE component = 'run-source-scope'");
+      expect(read).toThrow(expect.objectContaining({ code: 'ANALYSIS_HISTORY_INCOMPLETE' }));
+      db.exec('ROLLBACK TO missing; RELEASE missing');
+      expect(read()['plan-envelope']).toMatchObject({ promptContractDigest: earlier });
+      db.exec("UPDATE analysis_run_states SET state = 'resumable' WHERE state = 'completed'");
+      expect(read).toThrow(expect.objectContaining({ code: 'ANALYSIS_HISTORY_NOT_SETTLED' }));
+    } finally { db.close(); }
+  });
+});
 
 it.each([[4, 3], [2, 2], [1, 1]])('fans units out to at most the governor-capped width (capacity %i → %i children)', async (capacity, width) => {
   governor.close();

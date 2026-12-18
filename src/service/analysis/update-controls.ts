@@ -24,7 +24,7 @@ import type { ReusePlanPredecessor, ScopePlanPredecessor } from './reuse-plan.js
 import type { AnalysisPlanRecord, IntentFacts, LiveReading, ProgressReader, SqlRow } from './baseline-analysis-types.js';
 import { SUCCESSOR_BEHAVIOR, activeRunReason, asNumber, asString, changedModeUnavailableReason, providerConsequence } from './run-state.js';
 import { revisionRowById, revisionBody, planPredecessor, type RevisionHistoryHost } from './revision-history.js';
-import { planVersionFacts, planRecords, type PlanRecordsHost } from './plan-records.js';
+import { planVersionFacts, inspectPlanRecords, type PlanRecordsHost } from './plan-records.js';
 
 export interface UpdateControlsHost extends RevisionHistoryHost, PlanRecordsHost {
   derivePlan(mode: AnalysisTaskMode, selectedRange: BaselineAnalysisSelectedRange | null, manifest: CoverageManifestProjection, predecessor: ReusePlanPredecessor | ScopePlanPredecessor | null, definition?: AnalysisKindDefinition, continuation?: FrozenContinuation): AnalysisPlanRecord;
@@ -194,7 +194,7 @@ export function coverageManifestFor(host: UpdateControlsHost, bookId: string, ta
   requireAnalysis(row !== undefined, 'ANALYSIS_TASK_NOT_FOUND', '没有找到这项分析任务。');
   const version = planVersionFacts(host, taskIntentId).at(-1);
   requireAnalysis(version !== undefined, 'ANALYSIS_PLAN_MISSING', '分析计划尚未准备。');
-  return planRecords(host, taskIntentId, 'any', version.ordinal)['coverage-manifest'] as CoverageManifestProjection;
+  return inspectPlanRecords(host, taskIntentId, 'any', version.ordinal)['coverage-manifest'] as CoverageManifestProjection;
 }
 
 export function rangePlan(host: UpdateControlsHost, bookId: string, unitOrdinal: number): { selectedRange: BaselineAnalysisSelectedRange; expected: AnalysisReusePlanCounts } {
