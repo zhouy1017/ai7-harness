@@ -75,7 +75,7 @@ Each step has its own condition. Passing one does not grant the next:
 | --- | --- | --- | --- |
 | Issue work-ready | Complete brief and landed dependencies; for Wave 1 product work, the governance merge into `dev` | Predecessor records; #1831 for that merge | Commander, or the Owner in manual dispatch |
 | PR Ready | Checks selected before hosted verification completed at the committed head, with the closure filled in | The writer's local runs; guest runs through the host runner | Assigned writer, unless the dispatch reserves it; governance and tool slices under #1831 stay Draft until the Commander accepts them |
-| Merge | Required hosted results for the current head/base and, where the table asks for it, the actual merged tree | Trusted hosted control, never a candidate's own claim | Session merge owner, serially |
+| Merge | Current trusted documentation exemption or required hosted results for the current head/base and, where required, the actual merged tree | Trusted hosted control, never a candidate's own claim | Session merge owner, serially |
 | Nightly package | The final `dev` tip passed the Full Gate; the packages are built from that same source in the same run ([ADR 0093](../adr/0093-automate-nightly-packages-and-windows-version-tag-releases.md)) | Trusted nightly workflow | Automatic under ADR 0093's standing scope; no request per night, and no authority to tag, release or promote |
 | Protection change, tag, release, `main` promotion | [Releasing](../development/releasing.md) and [development lines](development-lines.md) conditions for that action | The verification those owners name | A separate exact Owner authorization for each action; one never covers another |
 
@@ -87,7 +87,7 @@ The Review Gate is strictly test-driven:
 
 - **Pass path:** When every check selected under [CI and test boundaries](ci-test-boundaries.md) passes at the candidate, the slice is ready to merge. No separate Reviewer agent, cross-provider audit, or multi-round handoff ceremony is required.
 - **Failure path:** Repair or follow-up review is triggered **only when E2E tests or CI tests fail** (or when a merge conflict needs repair). The coding agent (or a newly dispatched repair agent) reproduces the failing check/Journey, applies the minimal fix on the slice branch, and re-verifies the affected contracts and scenarios. A local repair must not restart the entire ladder.
-- **Documentation-only changes:** Use `pnpm run docs:check` and `git diff --check`; they do not trigger model inference or an unrelated product build. Markdown that the product ships or reads at run time is product content, not documentation.
+- **Documentation-only changes:** Merge without tests or Gate under the [trusted prose exemption](ci-test-boundaries.md#four-layer-triggers). The existing required status identifies exempt commits. Mixed or runtime changes follow normal verification.
 
 ## 5. Integrate into wave and dev
 

@@ -15,7 +15,7 @@ function git(cwd, args) {
 }
 
 /**
- * The plan for `commit`, whose only parent must be `base`. Proven prose needs its documentation checks.
+ * The plan for `commit`, whose only parent must be `base`. Proven prose is exempt from candidate tests.
  * Otherwise #1848's reviewed map of the complete difference picks one or two short paths, and the whole
  * admitted set for every high-risk, unmapped or unclear change.
  */

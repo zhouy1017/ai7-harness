@@ -75,6 +75,7 @@ jobs:
     # the planned checks; the prepare job's log shows the record. The whole name is under 100 characters.
     name: Test (Windows Server 2025 x64 CI) ${{ needs.prepare.outputs.identity }}
     needs: prepare
+    if: ${{ needs.prepare.outputs.mode != 'documentation' }}
     runs-on: windows-2025
     timeout-minutes: 75
     # The only job that executes candidate code: read only, no persisted credential, no cache.
@@ -222,7 +223,7 @@ jobs:
       final: false
 
   merge:
-    name: Merge if the Windows job passed
+    name: ${{ needs.prepare.outputs.mode == 'documentation' && format('Docs exempt {0}', needs.prepare.outputs.identity) || 'Merge if the Windows job passed' }}
     needs: [prepare, windows, journeys]
     # Runs whenever the candidate was prepared, whatever the Windows job did: a failed job is
     # reported from here, and only the merge step itself requires it to have passed.
@@ -255,7 +256,7 @@ jobs:
           package-manager-cache: false
 
       - name: Report what Windows found
-        if: ${{ needs.windows.result != 'success' || (needs.prepare.outputs.mode == 'full' && needs.journeys.result != 'success') }}
+        if: ${{ needs.prepare.outputs.mode != 'documentation' && (needs.windows.result != 'success' || (needs.prepare.outputs.mode == 'full' && needs.journeys.result != 'success')) }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
@@ -265,7 +266,7 @@ jobs:
 
       # The command derives the plan again, reads this run's own jobs and judges the freeze before it merges.
       - name: Squash-merge the candidate
-        if: ${{ inputs.merge && needs.windows.result == 'success' && (needs.prepare.outputs.mode != 'full' || needs.journeys.result == 'success') }}
+        if: ${{ inputs.merge && ((needs.prepare.outputs.mode == 'documentation' && needs.windows.result == 'skipped') || (needs.prepare.outputs.mode != 'documentation' && needs.windows.result == 'success')) && (needs.prepare.outputs.mode != 'full' || needs.journeys.result == 'success') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
@@ -278,7 +279,7 @@ jobs:
           --control-sha "${{ github.workflow_sha }}"
 
       - name: Leave an Owner-reserved candidate open
-        if: ${{ !inputs.merge && needs.windows.result == 'success' && (needs.prepare.outputs.mode != 'full' || needs.journeys.result == 'success') }}
+        if: ${{ !inputs.merge && ((needs.prepare.outputs.mode == 'documentation' && needs.windows.result == 'skipped') || (needs.prepare.outputs.mode != 'documentation' && needs.windows.result == 'success')) && (needs.prepare.outputs.mode != 'full' || needs.journeys.result == 'success') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-

@@ -899,7 +899,7 @@ function prGateIo(repo) {
     occurrence: (id) => gateOccurrence(repo, id),
     settledOccurrence: (id) => settledOccurrence(repo, id),
     sameControl: (left, right) => left === right || run('git', ['diff', '--quiet', left, right, '--', ...PR_CONTROL_PATHS]).status === 0,
-    publish: (head, context, passed) => publishGateStatus(repo, head, context, passed),
+    publish: (head, context, passed, exempt) => publishGateStatus(repo, head, context, passed, exempt),
     pause,
   };
 }
@@ -942,9 +942,9 @@ function prStatusCommand(options) {
 }
 
 /** `allowed` is the settled result, or `null` while the candidate is being tested. */
-function publishGateStatus(repo, head, context, allowed) {
+function publishGateStatus(repo, head, context, allowed, exempt = false) {
   const [state, description] = allowed === null ? ['pending', 'Testing the current candidate']
-    : allowed ? ['success', 'Current candidate build and tests passed'] : ['failure', 'Build/tests failed or candidate changed'];
+    : allowed ? ['success', exempt ? 'Documentation only: exempt from tests and Gate' : 'Current candidate build and tests passed'] : ['failure', 'Build/tests failed or candidate changed'];
   ghOrThrow(['api', '--method', 'POST', `repos/${repo}/statuses/${head}`,
     '-f', `state=${state}`, '-f', `context=${context}`, '-f', `target_url=${runUrl()}`, '-f', `description=${description}`]);
 }

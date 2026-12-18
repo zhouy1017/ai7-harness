@@ -58,7 +58,7 @@ Give the Issue URL, brief revision and the exact assigned workspace/base. Under 
 - Planned versus actual change; owners touched; new owner and reason
 - Stage, risk and any change from the brief's verification selection
 - Exact tested head and base, and the merged tree when one was tested; control version that judged it
-- Checks selected versus actually run: who or what produced each result, guest/host, result and disclosed skips; documentation checks for documentation-only work
+- Checks selected versus actually run: who or what produced each result, guest/host, result and disclosed skips; trusted exemption for pure documentation
 - Positive, counterexample and recovery results; replaced assertions
 - Limits: what was not verified, and no-result runs (not started, cancelled, stale) listed as such
 - For defects: framework rejection of the bad sample and the product repair, reported separately
