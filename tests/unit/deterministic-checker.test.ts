@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { checkLocalPlan, candidateHasExactAnchor, exactLocalCandidateIds, houseCandidateNote, validateLocalResultV2, validateLocalStageArtifactV2,
   type HouseCandidate, type LocalStageArtifactV2 } from '../../src/service/review/deterministic/checker.js';
 import { LOCAL_RULE_IDS, LOCAL_RULE_IDS_V2, TABLE_RULE_IDS } from '../../src/service/review/deterministic/rules.js';
-import { freezeLocalPlan, freezeLocalPlanV2, freezeLocalPlanV3, freezeLocalPlanV4, freezeLocalPlanV5, validateAnyLocalPlan, validateLocalPlan, validateLocalPlanV2 } from '../../src/service/review/deterministic/plan.js';
+import { freezeLocalPlan, freezeLocalPlanV2, freezeLocalPlanV3, freezeLocalPlanV4, freezeLocalPlanV5, freezeLocalPlanV6, validateAnyLocalPlan, validateLocalPlan, validateLocalPlanV2 } from '../../src/service/review/deterministic/plan.js';
 import { localCheckProcedureDefinition, localCheckProcedureDefinitionV2, localCheckProcedureDefinitionV3 } from '../../src/service/procedures/preinstalled.js';
 import { mechanicalReplacement, validateLocalResultV3, versionedLocalCounts } from '../../src/service/review/deterministic/checker.js';
 import { parseBookTerms } from '../../src/shared/protocol/deterministic.js';
@@ -55,6 +55,31 @@ describe('offline standard and Book tables', () => {
     expect(result.counts.T01.skipped).toBe(2); expect(result.counts.H01.disabled).toBe(1);
     expect(() => parseBookTerms('person\t甲名\t甲名')).toThrow();
     expect(canonicalJson(await checkLocalPlan(frozen))).toBe(canonicalJson(result));
+  });
+  it('keeps the old sound-alike evidence but leaves word choice and partial matches out of new checks (#2011)', async () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      createBaselineSchema(db);
+      db.exec('BEGIN');
+      installPreinstalledStandardTables(db, ['gf-1001-2001', 'cycb-2']);
+      db.exec('COMMIT');
+      const { schema, rules, digest, standardTableVersion, ...base } = tablePlan(
+        ['一位。这里有一位读者。苹裹。理程。帐本。按纳税额。', '🟦按纳。句末…'], { punctuation: 'chinese-prose' });
+      const input = { ...base, standardTables: selectedStandardTables(db, base.options.tables!), procedureDefinition: localCheckProcedureDefinitionV3() };
+      const old = freezeLocalPlanV5(input);
+      const current = freezeLocalPlanV6(input);
+      const oldResult = await checkLocalPlan(old, { libraryCheck: loadLibraryCheck(db, old.standardTables, []) });
+      expect(oldResult.candidates.find(c => c.quote === '一位')).toMatchObject({ replacement: null, observation: expect.stringContaining('一味') });
+      expect(oldResult.candidates.some(c => c.quote === '苹裹')).toBe(true);
+      expect(current.standardTables.some(pin => pin.kind === 'common-words')).toBe(false);
+      const result = await checkLocalPlan(current, { libraryCheck: loadLibraryCheck(db, current.standardTables, []) });
+      expect(result.candidates.map(c => [c.blockId, c.from, c.quote, mechanicalReplacement(c)])).toEqual([
+        [id(2), 1, '按纳', '按捺'], [id(2), 6, '…', '……'],
+      ]);
+      validateLocalResultV3(result, current);
+      validateLocalResultV3(oldResult, old);
+      expect(() => validateLocalResultV3({ ...oldResult, planDigest: current.digest }, current)).toThrow();
+    } finally { db.close(); }
   });
   it('retains a later national suggestion when earlier common-word notes fill the result limit (#1717)', async () => {
     const db = new DatabaseSync(':memory:');

@@ -27,9 +27,9 @@ import { compositeMembers, readProcedurePlanView, resolveProcedureForKind } from
 import type { ProcedureDefinitionPin } from '../../shared/protocol/procedures.js';
 import { enabledStandardTables, findingStrengths, loadLibraryCheck, missingStandardTableIds, selectedStandardTables, type LibraryPin } from './deterministic/library-check.js';
 import { preinstalledTableId, preinstalledVersionId, preinstalledDigest } from '../standard-tables.js';
-import { LocalCheckError, freezeLocalPlan, freezeLocalPlanV5, isLocalTablePlan, numeralBasis, validLocalOptions, validateAnyLocalPlan, type AnyLocalCheckPlan, type LocalCheckBlock } from './deterministic/plan.js';
+import { LocalCheckError, freezeLocalPlan, freezeLocalPlanV6, isLocalTablePlan, numeralBasis, validLocalOptions, validateAnyLocalPlan, type AnyLocalCheckPlan, type LocalCheckBlock } from './deterministic/plan.js';
 import { exactLocalCandidateIds, checkLocalPlan, anyLocalCandidateNote, mechanicalReplacement, validateLocalResultV3, validateLocalStageArtifactV2, type LocalStageArtifactV2, versionedLocalCounts, type AnyLocalCheckResult } from './deterministic/checker.js';
-import { LOCAL_CHECK_CATEGORY, LOCAL_CHECK_PROCEDURE, LOCAL_CHECK_LIMITATION, LOCAL_TABLE_LIMITATION } from './deterministic/rules.js';
+import { LOCAL_CHECK_CATEGORY, LOCAL_CHECK_PROCEDURE, LOCAL_CHECK_LIMITATION, LOCAL_TABLE_LIMITATION, LOCAL_LITERAL_LIMITATION } from './deterministic/rules.js';
 import { HouseWordLists } from './house-word-list.js';
 import { HouseWordListError } from '../../shared/protocol/house-word-list.js';
 import { LOCAL_REVIEW_CATEGORY, LOCAL_REVIEW_CATEGORY_V3, REVIEW_CATEGORY_CONFIGURATION_SCHEMA } from './category-configuration.js';
@@ -1277,7 +1277,7 @@ export class ReviewRunStore {
       bookImportId: this.#localBookImport(input.bookId), scope: scope.kind, options: input.localCheck, blocks: this.#localBlocks(head.branchId, scope) };
     const pin = input.localCheck.tables?.houseWordList ?? null;
     const procedure = selected ?? frozen.procedure;
-    const localPlan = localRefusal(() => version === 1 ? freezeLocalPlan(frozen) : freezeLocalPlanV5({
+    const localPlan = localRefusal(() => version === 1 ? freezeLocalPlan(frozen) : freezeLocalPlanV6({
       ...frozen, procedure, procedureDefinition: resolveProcedurePin(this.#db, procedure),
       standardTables: selectedStandardTables(this.#db, input.localCheck!.tables!),
       houseWordList: pin === null ? null : { pin, document: new HouseWordLists(this.#db).selectCurrent(pin) },
@@ -1318,7 +1318,7 @@ export class ReviewRunStore {
     const options = input.localCheck!;
     const pin = options.tables?.houseWordList ?? null;
     const procedure = resolveProcedureDefinition(this.#db, LOCAL_CHECK_PROCEDURE, 3).pin;
-    const localPlan = localRefusal(() => freezeLocalPlanV5({ procedure, procedureDefinition: resolveProcedurePin(this.#db, procedure),
+    const localPlan = localRefusal(() => freezeLocalPlanV6({ procedure, procedureDefinition: resolveProcedurePin(this.#db, procedure),
       standardTables: selectedStandardTables(this.#db, options.tables!), source: localSource(head),
       bookImportId: this.#localBookImport(input.bookId), scope: kind, options, blocks: this.#localBlocks(head.branchId, scope),
       houseWordList: pin === null ? null : { pin, document: new HouseWordLists(this.#db).selectCurrent(pin) } }));
@@ -1331,7 +1331,7 @@ export class ReviewRunStore {
     requireReview(plan !== undefined, 'LOCAL_PLAN_INVALID', '本地检查计划缺失。');
     localRefusal(() => validateAnyLocalPlan(plan));
     requireReview(plan.schema !== 'ai7.review.local-plan/2', 'LOCAL_PLAN_INVALID', '这份旧检查只供查看。请重新准备本地检查。');
-    if (plan.schema === 'ai7.review.local-plan/5') requireReview(missingStandardTableIds(this.#db, plan.standardTables).size === 0,
+    if ('standardTables' in plan) requireReview(missingStandardTableIds(this.#db, plan.standardTables).size === 0,
       'LOCAL_TABLE_MISSING', '依据的字表已删除，请重新准备本地检查。');
     requireReview(plan.bookImportId === this.#localBookImport(snapshot.bookId), 'LOCAL_IMPORTED_AUTHORITY', '导入的审阅记录只供查看；请在本机新建本地文字检查。');
     const head = this.#head(snapshot.bookId);
@@ -1387,7 +1387,7 @@ export class ReviewRunStore {
       if (last?.state !== 'completed') {
         this.#recordLocal(snapshot, attemptId, 'started', null, '正在本机检查冻结正文。');
         const plan = snapshot.localPlan;
-        const result = await checkLocalPlan(plan, { ...(plan.schema === 'ai7.review.local-plan/5'
+        const result = await checkLocalPlan(plan, { ...('standardTables' in plan
           ? { libraryCheck: loadLibraryCheck(this.#db, plan.standardTables, plan.options.tables!.bookTerms) } : {}), cancelled: () => stopping() || this.#db.prepare('SELECT state FROM review_local_stage_artifacts WHERE review_run_id = ? ORDER BY sequence DESC LIMIT 1').get(reviewRunId)?.state === 'cancelled' });
         this.#requireLocalSource(snapshot);
         this.#recordLocal(snapshot, attemptId, 'completed', result, `已检查 ${result.paragraphs} 个段落，待生成批注。`);
@@ -1407,7 +1407,7 @@ export class ReviewRunStore {
           output: replacement === null ? 'annotation' : 'change-suggestion', severity: 'note', blockId: candidate.blockId, fromGrapheme: candidate.from, toGrapheme: candidate.to,
           pinnedText: candidate.quote, quote: candidate.quote, quotation: { level: 'verbatim' }, note, replacement, clauseId: null,
           ...('entries' in candidate && candidate.entries ? { standardTableIds: [...new Set(candidate.entries.map(entry => entry.tableId))],
-            standardStrengths: findingStrengths(snapshot.localPlan!.schema === 'ai7.review.local-plan/5' ? snapshot.localPlan!.standardTables : [], { ...candidate, entries: candidate.entries }) } : {}),
+            standardStrengths: findingStrengths('standardTables' in snapshot.localPlan! ? snapshot.localPlan!.standardTables : [], { ...candidate, entries: candidate.entries }) } : {}),
           stateLine: `${candidate.ruleId}/v${candidate.version} · ${replacement === null ? '请编辑复核' : '机械修正'}`, body: note,
           basis: [{ label: note, blockId: null, fromGrapheme: null, toGrapheme: null, quote: null }] };
       });
@@ -2356,7 +2356,7 @@ export class ReviewRunStore {
     return {
       ...(snapshot.composite === undefined ? {} : { composite: { procedure: snapshot.composite.procedure, title: snapshot.composite.document.title } }),
       ...(snapshot.localPlan === undefined ? {} : { localPlan: { schema: snapshot.localPlan.schema,
-        ...(snapshot.localPlan.schema === 'ai7.review.local-plan/5' ? { standardTables: snapshot.localPlan.standardTables } : {}), digest: snapshot.localPlan.digest, options: snapshot.localPlan.options, paragraphs: snapshot.localPlan.blocks.length, blocks: snapshot.localPlan.blocks } }),
+        ...('standardTables' in snapshot.localPlan ? { standardTables: snapshot.localPlan.standardTables } : {}), digest: snapshot.localPlan.digest, options: snapshot.localPlan.options, paragraphs: snapshot.localPlan.blocks.length, blocks: snapshot.localPlan.blocks } }),
       ...(this.#materialsRefusedLive(snapshot) ? { materialsRefusedLive: true } : {}),
       ...(snapshot.materialReferences === undefined ? {} : { materials: this.#materialReadings(snapshot).map((reading) => view.authorization === null ? reading : taskMaterialSettled(reading)) }),
       ...(snapshot.housePreferences === undefined ? {} : { housePreferences: snapshot.categories.filter(category => category.entry.synthesisKey === undefined).flatMap((category) => {
@@ -2576,7 +2576,7 @@ export class ReviewRunStore {
     if (record.localPlan !== undefined) {
       validateAnyLocalPlan(record.localPlan);
       requireReview((record.composite !== undefined || record.categories.length === 1) && record.categories[0]?.executor === 'local-text-check' && record.categories[0].task === null &&
-        (record.localPlan.schema === 'ai7.review.local-plan/4' || record.localPlan.schema === 'ai7.review.local-plan/5' || canonicalJson(record.localPlan.procedure) === canonicalJson(resolveProcedureDefinition(this.#db, LOCAL_CHECK_PROCEDURE, record.localPlan.procedure.version).pin)), 'REVIEW_RECORD_INVALID', '本地检查工序绑定无效。');
+        ('procedureDefinition' in record.localPlan || canonicalJson(record.localPlan.procedure) === canonicalJson(resolveProcedureDefinition(this.#db, LOCAL_CHECK_PROCEDURE, record.localPlan.procedure.version).pin)), 'REVIEW_RECORD_INVALID', '本地检查工序绑定无效。');
     }
     if (record.composite !== undefined) {
       const { procedure, document } = record.composite;
@@ -4179,7 +4179,7 @@ export class ReviewRunStore {
             output: category.entry.output,
             state: categoryView.state,
             stateLabel,
-            stateLine: (categoryView.detail === null ? stateLabel : `${stateLabel}：${categoryView.detail}`) + (snapshot.localPlan === undefined || category.executor !== 'local-text-check' ? '' : ` ${isLocalTablePlan(snapshot.localPlan) ? LOCAL_TABLE_LIMITATION : LOCAL_CHECK_LIMITATION} ` + (() => {
+            stateLine: (categoryView.detail === null ? stateLabel : `${stateLabel}：${categoryView.detail}`) + (snapshot.localPlan === undefined || category.executor !== 'local-text-check' ? '' : ` ${snapshot.localPlan.schema === 'ai7.review.local-plan/6' ? LOCAL_LITERAL_LIMITATION : isLocalTablePlan(snapshot.localPlan) ? LOCAL_TABLE_LIMITATION : LOCAL_CHECK_LIMITATION} ` + (() => {
               const result = readLocalStageArtifacts(this.#db, reviewRunId).at(-1)?.record.result;
               return Object.entries(versionedLocalCounts(snapshot.localPlan!, result) ?? {}).map(([id, count]) => `${id}/v${count.version}：检查${count.checked}，排除${count.exempt}，跳过${count.skipped}，未识别${count.notRecognized}，无发现${count.noFinding}，发现${count.findings}，错误${count.error}，未启用${count.disabled}，不适用${count.outOfApplicability}`).join('；');
             })()),
@@ -4409,7 +4409,7 @@ export class ReviewRunStore {
     const driving = this.#bookIsDriving(bookId);
     const workspace: ReviewWorkspaceProjection = {
       bookId,
-      standardTables: enabledStandardTables(this.#db).map(({ tableId, kind, name, label }) => ({ tableId, kind, name, label })),
+      standardTables: enabledStandardTables(this.#db).filter(pin => pin.kind !== 'common-words').map(({ tableId, kind, name, label }) => ({ tableId, kind, name, label })),
       localBookTerms: (() => {
         const row = this.#db.prepare("SELECT * FROM review_runs WHERE book_id = ? AND json_valid(canonical_json) AND json_type(canonical_json, '$.localPlan.options.tables') = 'object' ORDER BY ordinal DESC LIMIT 1").get(bookId) as SqlRow | undefined;
         return row === undefined || historyIssues.some(issue => issue.reviewRunId === row.review_run_id) ? [] : this.#snapshotOf(row).localPlan?.options.tables?.bookTerms ?? [];
@@ -5708,7 +5708,7 @@ export class ReviewRunStore {
     const held = marksHeldByRevision(this.#db, views.flatMap(({ row, mark }) => row.output === 'change-suggestion' && mark.markStatus === 'open' ? [mark.markId!] : []));
     const localPlan = snapshot.localPlan;
     const legacyTables = { 'C01/v1': 'tgh-2013', 'C02/v1': 'tgh-2013-annex-1', 'V01/v1': 'gf-1001-2001' } as const;
-    const pins = !localPlan || !isLocalTablePlan(localPlan) ? [] : localPlan.schema === 'ai7.review.local-plan/5'
+    const pins = !localPlan || !isLocalTablePlan(localPlan) ? [] : 'standardTables' in localPlan
       ? localPlan.standardTables
       : Object.values(legacyTables).map(key => ({ tableId: preinstalledTableId(key), versionId: preinstalledVersionId(key), digest: preinstalledDigest(key) }));
     // One reading of each category's rules for this projection alone; the next one asks again.

@@ -20,7 +20,7 @@ export interface HouseCandidate extends Omit<LocalCandidate, 'ruleId' | 'basis'>
 }
 export type LocalCandidateV2 = LocalCandidate | HouseCandidate;
 export interface TableCandidate extends Omit<LocalCandidate, 'ruleId' | 'basis' | 'version'> {
-  readonly version: 1 | 2; readonly entries?: EntryEvidence[];
+  readonly version: 1 | 2 | 3; readonly entries?: EntryEvidence[];
   readonly ruleId: TableRuleId; readonly basis: 'standard-table' | 'book-term-table';
   readonly replacement: string | null;
 }
@@ -74,11 +74,16 @@ function indexFirstEdition() {
 let firstEdition: ReturnType<typeof indexFirstEdition>;
 function legacyTables() { return firstEdition ??= indexFirstEdition(); }
 
+function isolatedWord(parts: readonly string[], from: number, to: number): boolean {
+  return !/[\p{L}\p{N}\p{M}_]/u.test((parts[from - 1] ?? '') + (parts[to] ?? ''));
+}
+
 function tableCandidateId(plan: LocalCheckTablePlan, rule: TableRuleId, blockId: string, from: number, to: number): string {
   return sha256Hex(canonicalJson({ source: plan.source, planDigest: plan.digest, rule, version: tableVersion(plan, rule), blockId, from, to }));
 }
 function tableVersion(plan: LocalCheckTablePlan, rule: unknown) {
-  return plan.schema === 'ai7.review.local-plan/5' && rule !== 'T01' ? 2 : 1;
+  if (plan.schema === 'ai7.review.local-plan/6' && (rule === 'V01' || rule === 'C02')) return 3;
+  return 'standardTables' in plan && rule !== 'T01' ? 2 : 1;
 }
 function tableMatch(plan: LocalCheckTablePlan, rule: TableRuleId, quote: string, entries?: EntryEvidence[], earlier = false): Pick<TableCandidate, 'basis' | 'observation' | 'replacement'> | null {
   const tables = plan.options.tables!;
@@ -86,7 +91,15 @@ function tableMatch(plan: LocalCheckTablePlan, rule: TableRuleId, quote: string,
     const entry = tables.bookTerms.find((entry) => entry.variants.includes(quote));
     return entry === undefined ? null : { basis: 'book-term-table', observation: `本书${entry.kind === 'person' ? '人名' : entry.kind === 'place' ? '地名' : '术语'}表指定“${entry.preferred}”；核对所列异写。`, replacement: entry.preferred };
   }
-  if (plan.schema === 'ai7.review.local-plan/5') return libraryDetail(plan.standardTables, rule, quote, entries, earlier);
+  if ('standardTables' in plan) {
+    const match = libraryDetail(plan.standardTables, rule, quote, entries, earlier);
+    if (plan.schema === 'ai7.review.local-plan/6' && match !== null) {
+      // A conflict, an exception or a contextual distinction is not a deterministic correction.
+      if (rule === 'V01' && match.replacement === null) return null;
+      if (rule === 'C02' && (entries!.some(entry => entry.condition) || new Set(entries!.map(entry => entry.recommended)).size !== 1)) return null;
+    }
+    return match;
+  }
   if (rule === 'V01' && tables.variantWords) {
     const entry = legacyTables().words.get(quote);
     if (entry === undefined) return null;
@@ -118,7 +131,7 @@ export function mechanicalReplacement(candidate: AnyLocalCandidate): string | nu
   return null;
 }
 export function anyLocalCandidateNote(plan: AnyLocalCheckPlan, candidate: AnyLocalCandidate): string {
-  if ('replacement' in candidate) return candidate.version === 2 ? candidate.observation : `${candidate.ruleId}/v1 · ${candidate.observation}`;
+  if ('replacement' in candidate) return candidate.version !== 1 ? candidate.observation : `${candidate.ruleId}/v1 · ${candidate.observation}`;
   if (candidate.ruleId === 'H01') {
     if (plan.schema === 'ai7.review.local-plan/1' || plan.houseWordList === null) throw new LocalCheckError('LOCAL_PLAN_INVALID', '本社词表快照缺失。');
     const entry = plan.houseWordList.document.entries.find((entry) => entry.entryId === candidate.entryId)!;
@@ -136,7 +149,7 @@ export function validateLocalResultV3(value: unknown, plan: LocalCheckTablePlan)
   const ids = new Set<string>();
   for (const candidate of value.candidates) {
     requireV2(isRecord(candidate) && hasExactKeys(candidate, ['id', 'ruleId', 'version', 'blockId', 'from', 'to', 'quote', 'observation', 'basis',
-      ...(candidate.ruleId === 'H01' ? ['houseWordList', 'entryId'] : ['C01', 'C02', 'V01', 'T01'].some(id => id === candidate.ruleId) ? ['replacement', ...(candidate.version === 2 ? ['entries'] : [])] : [])]) &&
+      ...(candidate.ruleId === 'H01' ? ['houseWordList', 'entryId'] : ['C01', 'C02', 'V01', 'T01'].some(id => id === candidate.ruleId) ? ['replacement', ...(candidate.version !== 1 ? ['entries'] : [])] : [])]) &&
       typeof candidate.id === 'string' && DIGEST_PATTERN.test(candidate.id) && !ids.has(candidate.id) &&
       plan.rules.some(rule => rule.id === candidate.ruleId && rule.version === candidate.version) &&
       typeof candidate.blockId === 'string' && BLOCK_ID_PATTERN.test(candidate.blockId) && Number.isSafeInteger(candidate.from) && Number.isSafeInteger(candidate.to) && Number(candidate.from) >= 0 && Number(candidate.to) > Number(candidate.from) &&
@@ -177,6 +190,8 @@ function candidateHasFrozenAnchor(plan: AnyLocalCheckPlan, candidate: AnyLocalCa
   }
   if ('replacement' in candidate) {
     if (!isLocalTablePlan(plan)) return false;
+    if (plan.schema === 'ai7.review.local-plan/6' && candidate.ruleId === 'V01' &&
+        (!block || !isolatedWord(graphemes ?? Array.from(SEGMENTER.segment(block.text), part => part.segment), candidate.from, candidate.to))) return false;
     return tableCandidateStands(plan, candidate) && candidate.version === tableVersion(plan, candidate.ruleId) && candidate.id === tableCandidateId(plan, candidate.ruleId, candidate.blockId, candidate.from, candidate.to) &&
       block !== undefined && Number.isSafeInteger(candidate.from) && Number.isSafeInteger(candidate.to) && candidate.from >= 0 && candidate.to > candidate.from &&
       (graphemes === undefined ? sliceGraphemes(block.text, candidate.from, candidate.to) : graphemes.slice(candidate.from, candidate.to).join('')) === candidate.quote;
@@ -215,7 +230,7 @@ export function checkLocalPlan(plan: LocalCheckTablePlan, options?: LocalCheckEx
 export function checkLocalPlan(plan: AnyLocalCheckPlan, options?: LocalCheckExecutionOptions): Promise<AnyLocalCheckResult>;
 export async function checkLocalPlan(plan: AnyLocalCheckPlan, options: LocalCheckExecutionOptions = {}): Promise<AnyLocalCheckResult> {
   validateAnyLocalPlan(plan);
-  const library = plan.schema === 'ai7.review.local-plan/5';
+  const library = 'standardTables' in plan;
   if (library && !options.libraryCheck) throw new LocalCheckError('LOCAL_TABLE_MISSING', '缺少计划固定的字表与词表。');
   const house = plan.schema !== 'ai7.review.local-plan/1' && plan.houseWordList !== null ? plan : null;
   const checkpoint = async (phase: 'scan' | 'matches' = 'scan'): Promise<void> => {
@@ -437,6 +452,9 @@ export async function checkLocalPlan(plan: AnyLocalCheckPlan, options: LocalChec
       if (house === null) counts.H01.disabled++;
       const emitTable = (id: TableRuleId, from: number, to: number, entries?: EntryEvidence[]): void => {
         if (!exact(from, to)) { counts[id].skipped++; return; }
+        // A substring such as 按纳 in 按纳税额 cannot be treated as a standalone spelling.
+        if (plan.schema === 'ai7.review.local-plan/6' && id === 'V01' &&
+            !isolatedWord(graphemes, from, to)) { counts[id].skipped++; return; }
         const quote = graphemes.slice(from, to).join(''); const match = tableMatch(plan, id, quote, entries);
         if (match === null) return;
         const candidate: TableCandidate = { id: tableCandidateId(plan, id, block.blockId, from, to), ruleId: id, version: tableVersion(plan, id), blockId: block.blockId, from, to, quote, ...match, ...(entries ? { entries } : {}) };

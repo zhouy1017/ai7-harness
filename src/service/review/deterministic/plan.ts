@@ -49,13 +49,16 @@ export interface LocalCheckPlanV5 extends Omit<LocalCheckPlanV4, 'schema' | 'sta
   readonly schema: 'ai7.review.local-plan/5';
   readonly standardTables: readonly LibraryPin[];
 }
-export type LocalCheckTablePlan = LocalCheckPlanV3 | LocalCheckPlanV4 | LocalCheckPlanV5;
+export interface LocalCheckPlanV6 extends Omit<LocalCheckPlanV5, 'schema'> {
+  readonly schema: 'ai7.review.local-plan/6';
+}
+export type LocalCheckTablePlan = LocalCheckPlanV3 | LocalCheckPlanV4 | LocalCheckPlanV5 | LocalCheckPlanV6;
 function ruleVersion(schema: unknown, id: string) {
   return schema === 'ai7.review.local-plan/5' && ['C01', 'C02', 'V01'].includes(id) ? 2 : 1;
 }
 export type AnyLocalCheckPlan = LocalCheckPlan | LocalCheckPlanV2 | LocalCheckTablePlan;
 export function isLocalTablePlan(plan: AnyLocalCheckPlan): plan is LocalCheckTablePlan {
-  return plan.schema === 'ai7.review.local-plan/3' || plan.schema === 'ai7.review.local-plan/4' || plan.schema === 'ai7.review.local-plan/5';
+  return plan.schema === 'ai7.review.local-plan/3' || plan.schema === 'ai7.review.local-plan/4' || 'standardTables' in plan;
 }
 export class LocalCheckError extends Error {
   constructor(readonly code: string, message: string) { super(message); this.name = 'LocalCheckError'; }
@@ -92,7 +95,7 @@ export function validateLocalPlan(value: unknown): asserts value is LocalCheckPl
 function validateLocalFields(value: Record<string, unknown>, version: 1 | 2 | 3): void {
   requireLocal(value.bookImportId === null || typeof value.bookImportId === 'string' && /^[0-9a-f-]{36}$/i.test(value.bookImportId));
   requireLocal(isRecord(value.procedure) && hasExactKeys(value.procedure, ['procedureId', 'version', 'digest']) &&
-    (value.schema === 'ai7.review.local-plan/4' || value.schema === 'ai7.review.local-plan/5' || value.procedure.procedureId === LOCAL_CHECK_PROCEDURE && value.procedure.version === version) &&
+    (value.schema === 'ai7.review.local-plan/4' || value.schema === 'ai7.review.local-plan/5' || value.schema === 'ai7.review.local-plan/6' || value.procedure.procedureId === LOCAL_CHECK_PROCEDURE && value.procedure.version === version) &&
     typeof value.procedure.digest === 'string' && /^[0-9a-f]{64}$/.test(value.procedure.digest));
   requireLocal(canonicalJson(value.rules) === canonicalJson(localRuleHistory(value.schema as AnyLocalCheckPlan['schema'])));
   requireLocal(['whole', 'chapters', 'selection'].includes(String(value.scope)) && validLocalOptions(value.options));
@@ -158,12 +161,23 @@ export function freezeLocalPlanV5(input: Omit<LocalCheckPlanV5, 'schema' | 'rule
   validateLocalTablePlan(plan);
   return plan;
 }
+/** Current runs pin only explicit tables. A common-word list cannot establish that another word is wrong. */
+export function freezeLocalPlanV6(input: Omit<LocalCheckPlanV6, 'schema' | 'rules' | 'digest' | 'grammarVersion' | 'exclusionVersion'>): LocalCheckPlanV6 {
+  const schema = 'ai7.review.local-plan/6' as const;
+  const body = { ...structuredClone(input), schema, grammarVersion: 1 as const, exclusionVersion: 1 as const,
+    standardTables: input.standardTables.filter(pin => pin.kind !== 'common-words').map(pin => ({ ...pin })),
+    rules: localRuleHistory(schema) };
+  const plan = { ...body, digest: sha256Hex(canonicalJson(body)) };
+  validateLocalTablePlan(plan);
+  return plan;
+}
 function validateLocalTablePlan(value: Record<string, unknown>): void {
-  const library = value.schema === 'ai7.review.local-plan/5';
+  const library = value.schema === 'ai7.review.local-plan/5' || value.schema === 'ai7.review.local-plan/6';
   const editable = library || value.schema === 'ai7.review.local-plan/4';
   requireLocal(hasExactKeys(value, ['schema', 'procedure', 'rules', 'source', 'bookImportId', 'scope', 'options', 'blocks', 'digest', 'grammarVersion', 'exclusionVersion', 'houseWordList', library ? 'standardTables' : 'standardTableVersion', ...(editable ? ['procedureDefinition'] : [])]));
   const { digest, ...body } = value;
   requireLocal((editable || value.schema === 'ai7.review.local-plan/3') && digest === sha256Hex(canonicalJson(body)) && value.grammarVersion === 1 && value.exclusionVersion === 1 && (library ? validLibraryPins(value.standardTables) : value.standardTableVersion === 1));
+  if (value.schema === 'ai7.review.local-plan/6') requireLocal(validLibraryPins(value.standardTables) && value.standardTables.every(pin => pin.kind !== 'common-words'));
   validateLocalFields(value, 3);
   requireLocal(isRecord(value.procedure) && isRecord(value.options) && validLocalTables(value.options.tables));
   if (!library) requireLocal(value.options.tables.tableIds === undefined);
@@ -184,7 +198,7 @@ function validateLocalTablePlan(value: Record<string, unknown>): void {
   }
 }
 export function validateAnyLocalPlan(value: unknown): asserts value is AnyLocalCheckPlan {
-  if (isRecord(value) && (value.schema === 'ai7.review.local-plan/4' || value.schema === 'ai7.review.local-plan/5')) validateLocalTablePlan(value);
+  if (isRecord(value) && (value.schema === 'ai7.review.local-plan/4' || value.schema === 'ai7.review.local-plan/5' || value.schema === 'ai7.review.local-plan/6')) validateLocalTablePlan(value);
   else if (isRecord(value) && value.schema === 'ai7.review.local-plan/3') validateLocalPlanV3(value);
   else if (isRecord(value) && value.schema === 'ai7.review.local-plan/2') validateLocalPlanV2(value);
   else validateLocalPlan(value);

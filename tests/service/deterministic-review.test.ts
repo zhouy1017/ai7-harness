@@ -12,6 +12,7 @@ import { readLocalStageArtifacts } from '../../src/service/review/review-runs.js
 import { graphemeCount } from '../../src/service/analysis/factual-review-contract.js';
 import { canonicalRecord } from '../../src/service/analysis/canonical.js';
 import { TABLE_RULE_IDS } from '../../src/service/review/deterministic/rules.js';
+import * as plans from '../../src/service/review/deterministic/plan.js';
 import * as checker from '../../src/service/review/deterministic/checker.js';
 import * as adapter from '../../src/service/provider/deepseek-adapter.js';
 import * as broker from '../../src/service/provider/credential-broker.js';
@@ -119,6 +120,9 @@ describe('provider-free local ReviewRun', () => {
       db.prepare("INSERT INTO standard_table_entries VALUES (?, 1, '苹果', '[]', 1, NULL, NULL, 'dictionary', 'applied', NULL, NULL)").run(edition);
       db.prepare('UPDATE standard_tables SET current_version_id = ? WHERE table_id = ?').run(edition, tableId);
       db.exec('COMMIT');
+      // Recreate the previously shipped /5 writer. The reader must keep its pinned table and advisory notes.
+      const oldWriter = vi.spyOn(plans, 'freezeLocalPlanV6').mockImplementation(input =>
+        plans.freezeLocalPlanV5(input) as unknown as plans.LocalCheckPlanV6);
       const prepared = prepare(book,policy,options,scope);
       store.standardTables.setStandardTableEnabled({ tableId, enabled: false });
       authorize(book,prepared);
@@ -136,6 +140,7 @@ describe('provider-free local ReviewRun', () => {
       expect(store.inspectReviewWorkspace(book.bookId,disabled.run.reviewRunId).run!.findings.some(f => f.quote === '苹裹')).toBe(false);
       store.standardTables.setStandardTableEnabled({ tableId, enabled: true });
       const deleted = prepare(book,policy,options,scope);
+      oldWriter.mockRestore();
       expect(store.standardTables.inspectStandardTables().tables.find(t => t.tableId === tableId)?.recentChecksCount).toBe(2);
       await store.standardTables.deleteStandardTable({ tableId });
       expect(() => authorize(book,deleted)).toThrow(/字表已删除/);
@@ -148,7 +153,7 @@ describe('provider-free local ReviewRun', () => {
   it('reports the frozen rule versions in the export and technical results (#1717)', async () => {
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     const book = await importSample1Book(store, roots.codeRoot, '公开样书版本核查');
-    const block = replaceFirst(book, '按纳。');
+    const block = replaceFirst(book, '一位。这里有一位读者。理程。按纳税额。按纳。句末…');
     const scope = { kind: 'selection', fromChapterBlockId: block, toChapterBlockId: block } as const;
     const options = { ...OPTIONS, tables: { characters: true, variantWords: true, houseWordList: null, bookTerms: [] } };
     const prepared = prepare(book, await resolveSourceCheckoutLaunchPolicy(roots.codeRoot), options, scope);
@@ -156,7 +161,10 @@ describe('provider-free local ReviewRun', () => {
     const driver = new ReviewRunDriver(store.reviewRunDriveSteps, noModel());
     await driver.drive(prepared.run.reviewRunId); await driver.dispose();
     const run = store.inspectReviewWorkspace(book.bookId, prepared.run.reviewRunId).run!;
+    expect(run.findings.map(f => f.quote)).toEqual(['按纳', '…']);
+    expect(store.inspectReviewWorkspace(book.bookId, null).standardTables?.some(pin => pin.kind === 'common-words')).toBe(false);
     const line = run.report!.record.categorySummaries.entries[0]!.stateLine;
+    expect(line).toContain('不按同音猜词');
     store.markCleanShutdown(); store.close();
     const current = TABLE_RULE_IDS as unknown as string[];
     try {
@@ -166,12 +174,12 @@ describe('provider-free local ReviewRun', () => {
       expect(reopened.localCheck).toEqual(run.localCheck);
       expect(reopened.findings).toEqual(run.findings);
     } finally { current.pop(); }
-    for (const [id, version] of [['C01',2], ['C02',2], ['V01',2], ['T01',1], ['P02',1]] as const) {
+    for (const [id, version] of [['C01',2], ['C02',3], ['V01',3], ['T01',1], ['P02',1]] as const) {
       expect(line).toContain(`${id}/v${version}：`);
       expect(run.localCheck!.counts![id]).toMatchObject({ version });
     }
   });
-  it('counts advisory notes on the unedited admitted sample1 (#1717)', async () => {
+  it('never infers words by pronunciation on the admitted sample1 (#2011)', async () => {
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     const book = await importSample1Book(store, roots.codeRoot, '公开样书词表核查');
     const prepared = prepare(book, await resolveSourceCheckoutLaunchPolicy(roots.codeRoot), {
@@ -183,7 +191,7 @@ describe('provider-free local ReviewRun', () => {
     const db = database();
     try {
       const count = db.prepare("SELECT count(*) n FROM review_findings WHERE review_run_id = ? AND output = 'annotation' AND note LIKE '%可能是不常用的写法，请核对%'").get(prepared.run.reviewRunId);
-      expect(count?.n).toBe(47);
+      expect(count?.n).toBe(0);
     } finally { db.close(); }
   });
   it('names every Run whose findings cover the whole batch, newest first by Run ordinal, whichever finished first (#1654)', async () => {
