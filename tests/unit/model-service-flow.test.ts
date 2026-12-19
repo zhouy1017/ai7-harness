@@ -817,6 +817,13 @@ it('uses the offline baseline only for a development-ci default with no configur
   chooser.render(offline);
   expect(chooser.problem()).toBeNull();
   expect(chooser.shownDefault()).toEqual({});
+  const removed = { ...saved, launchPolicy: offline.launchPolicy, routeChoice: { ...saved.routeChoice,
+    routes: saved.routeChoice.routes.map(row => ({ ...row, connection: row.connection && { ...row.connection, credentialOperationState: 'missing' as const } })) } };
+  chooser.render(removed);
+  expect(chooser.problem()).toBeNull();
+  expect(chooser.shownDefault()).toEqual({});
+  chooser.render({ ...removed, launchPolicy: { ...saved.launchPolicy, operationalScope: 'ordinary-production' } });
+  expect(chooser.problem()).toContain('现在不能使用');
   chooser.render(offline, {}, { modelConnectionId: 'missing', modelId: 'missing' });
   expect(chooser.problem()).toContain('现在不能使用');
   chooser.render({ ...base, launchPolicy: { ...base.launchPolicy, operationalScope: 'ordinary-production' } });

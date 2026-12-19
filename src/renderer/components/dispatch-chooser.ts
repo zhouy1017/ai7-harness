@@ -232,7 +232,9 @@ export function createDispatchChooser(options: { role: DispatchRole; tierLabel?:
       const roleDefault = roleChoice(settings, options.role);
       // Without a saved connection the settings page still suggests a model. It is not a recipient
       // of the local deterministic runner. Explicit choices continue to require a usable connection.
-      const localDefault = next.launchPolicy?.operationalScope === 'development-ci' && roleDefault.modelConnectionId === undefined;
+      const localDefault = next.launchPolicy?.operationalScope === 'development-ci' && options.role === 'main-editorial' &&
+        (roleDefault.modelConnectionId === undefined || settings.routeChoice.routes.some(route =>
+          route.connection?.connectionId === roleDefault.modelConnectionId && route.connection?.credentialOperationState === 'missing'));
       defaultChoice = options.tierLabel || localDefault ? {} : roleDefault;
       for (const channel of settings.channels) {
         const connection = settings.routeChoice.routes.find(route => route.route === channel.route)?.connection;
