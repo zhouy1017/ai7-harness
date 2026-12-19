@@ -1202,6 +1202,19 @@ describe('the review workbench beside the manuscript (#1886)', () => {
     expect(app.screen.querySelector('[data-workbench-lead]')).toBeNull();
   });
 
+  it('opens the returned records for the mounted Book from the overview even before a delivery exists', async () => {
+    const app = shell(), commands = commandsFor('book-one');
+    const inspectReturnedReview = vi.fn(async () => ({ bookId: 'book-one', deliveries: [], returns: [], confirmations: [] }));
+    app.open(windowOf('book-one'), { workbench: { commands, returned: { inspectReturnedReview } as unknown as RendererApi } });
+    app.showing!.openReturns();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(inspectReturnedReview).toHaveBeenLastCalledWith({ bookId: 'book-one' });
+    expect(app.screen.querySelector<HTMLElement>('[data-workbench-surface="returned"]')?.hidden).toBe(false);
+    expect(app.screen.textContent).toContain('本书还没有送达记录');
+    expect(commands.start).not.toHaveBeenCalled();
+    app.showing!.destroy();
+  });
+
   it('never offers a whole review on a derivative document', async () => {
     const app = shell(), commands = commandsFor('book-one');
     app.open(windowOf('book-one'), { workbench: { commands }, productionDocument: { typeId: 'news-release', typeLabel: '新闻稿', document: { documentId: 'book-one-manuscript', title: '通稿', versions: [], deliveries: [], changedSinceVersion: false, changedSinceDelivery: false, origin: { sourceVersionId: 'source', displayName: '通稿.docx', marksNotCarried: 0, drafted: false, blank: true },

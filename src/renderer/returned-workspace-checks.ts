@@ -92,19 +92,25 @@ export function rechecks() {
     outline = outlineChanges();
     if (!await pane.settle()) throw new Error('请先保存稿件和手改，再复核决定。');
     const request = { ...key, ...(round ? { reviewRunId: round.reviewRunId } : {}) };
-    let current: ContinuationInspection;
-    try {
-      current = await api.inspectContinuation(request);
-    } catch (error) {
-      if (pane.store.host.errorCode(error) !== 'RETURNED_UNPROVEN' || !pane.current()) throw error;
+    const origin = pane.store.get().returns?.returns.find(record => record.reimportRecordId === key.reimportRecordId);
+    let current: ContinuationInspection | undefined;
+    if (origin?.lineageConfirmed) {
+      try {
+        current = await api.inspectContinuation(request);
+      } catch (error) {
+        if (pane.store.host.errorCode(error) !== 'RETURNED_UNPROVEN' || !pane.current()) throw error;
+      }
+    }
+    if (!current) {
       // The editor's confirmation can support comparison and the outline without authorizing a recheck.
+      const mismatch = new Error('对照结果与本书返稿不符，请重新读取记录。');
       const text = await api.compareReturned(request);
       if (text.status === 'refused') throw new Error(text.reason + text.recovery);
       if (!pane.current() || text.bookId !== key.bookId || text.delivered.exportId !== key.exportId ||
-          text.returned.reimportRecordId !== key.reimportRecordId || text.returned.revisionId !== key.revisionId) throw error;
+          text.returned.reimportRecordId !== key.reimportRecordId || text.returned.revisionId !== key.revisionId) throw mismatch;
       const { ledgerId, revision } = text.delivered.ledger;
       const evidence = await api.readReturnedPremises({ bookId: key.bookId, ledgerId, revision, targetRevisionId: key.revisionId });
-      if (evidence.key.ledgerId !== ledgerId || evidence.revision !== revision || evidence.targetRevisionId !== key.revisionId) throw error;
+      if (evidence.key.bookId !== key.bookId || evidence.key.ledgerId !== ledgerId || evidence.revision !== revision || evidence.targetRevisionId !== key.revisionId) throw mismatch;
       comparison = { text, basis: evidence };
       return;
     }

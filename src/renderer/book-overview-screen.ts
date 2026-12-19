@@ -49,6 +49,7 @@ interface Options {
   recordPresentation: (record: BookRecordPresentation) => HTMLElement;
   renderTargetChoice: (staged: StagedImportProjection, selectedChoiceId: StagedImportProjection["targetChoices"][number]["id"] | null, recoveryNotice?: string, recoveryReturn?: RecoveryReturnContext, relationshipSelection?: ("first-manuscript" | "source-only" | "reimport") | null, reuseSourceVersionId?: string | null | undefined, reimportLineageChoice?: string | undefined) => void;
   renderResolvedBookWorkbenchRoute: (route: ResolvedBookWorkbenchRoute, recoveryReturn?: RecoveryReturnContext, navigationRoute?: NavigationCheckpoint) => Promise<void>;
+  openReturns(bookId: string, bookTitle: string, recoveryReturn?: RecoveryReturnContext): Promise<void>;
   editorialRecordLabel: (record: BookRecordPresentation) => string;
   appendRecoveryReturnAction: (content: HTMLElement, context: RecoveryReturnContext | undefined) => void;
   replaceScreen: (state: string, content: HTMLElement, place?: ShellPlace | null) => void;
@@ -425,11 +426,16 @@ function renderBookOverview(
     // 导入新版本… (Issue #1682): a new file for this Book, offered as an update of the manuscript.
     const newVersion = button(IMPORT_ENTRY_WORDS.newVersion, 'secondary', () => void startNewVersionImport(overview.book.bookId, recoveryReturn));
     newVersion.dataset['importNewVersion'] = 'overview';
-    actions.append(primaryActionButton, newVersion);
+    const returns = button('返稿对照', 'secondary', async () => {
+      try { await state.openReturns(overview.book.bookId, overview.book.title, recoveryReturn); }
+      catch (error) { setStatus(rendererErrorMessage(error, '无法打开本书返稿记录，请重试。'), 'error'); }
+    });
+    actions.append(primaryActionButton, newVersion, returns);
     if (completion) {
       primaryActionButton.disabled = true;
       newVersion.disabled = true;
-      completionActionButtons.push(primaryActionButton, newVersion);
+      returns.disabled = true;
+      completionActionButtons.push(primaryActionButton, newVersion, returns);
     }
   }
 

@@ -147,8 +147,15 @@ export class WorkbenchStore {
 
   lead(): Lead | null {
     const { workspace, full, ledger, plan, returns } = this.#state;
+    const revision = workspace?.manuscript?.revisionId;
+    const hasReturn = !!returns?.deliveries.length && returns.returns.some(record => {
+      const link = returns.confirmations.find(c => c.reimportRecordId === record.reimportRecordId);
+      if (!link) return record.revisionId === revision;
+      return link.state === 'standing' && !link.problem && link.latestRevisionId === revision &&
+        !link.reviews.some(review => review.revisionId === revision);
+    });
     return leadOf({ workspace, full, ledger, plan, canDeliver: this.host.mountDelivery !== undefined,
-      hasReturn: !!returns?.deliveries.length && !!returns.returns.length });
+      hasReturn });
   }
 
   #returnRead = 0;
@@ -159,13 +166,15 @@ export class WorkbenchStore {
     const { bookId } = this.options.scope;
     try {
       const records = await returned.inspectReturnedReview({ bookId });
-      if (read === this.#returnRead && records.bookId === bookId) this.useReturns(records);
+      if (read === this.#returnRead) this.useReturns(records);
     } catch {
-      if (!this.#destroyed && read === this.#returnRead) this.host.setStatus('返稿记录暂时没有读到，原记录仍在。请重新打开本书。', 'error');
+      if (!this.#destroyed && read === this.#returnRead) this.host.setStatus('返稿记录暂时没有读到。请打开返稿对照重新核对。', 'error');
     }
   }
   useReturns(returns: ReturnedReviewView): void {
-    if (returns.bookId !== this.options.scope.bookId) throw new Error('记录与本书不符，请重新打开。');
+    if (returns.bookId !== this.options.scope.bookId || returns.confirmations.some(c => c.bookId !== returns.bookId)) {
+      throw new Error('返稿记录与本书不符。请回到书库打开对应图书，再核对送达和返稿。');
+    }
     this.#returnRead++;
     this.#set(state => ({ ...state, returns }), true);
   }

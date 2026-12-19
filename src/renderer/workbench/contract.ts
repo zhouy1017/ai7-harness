@@ -108,7 +108,7 @@ export interface WorkbenchHost {
   openOutline(): void;
   openRun(reviewRunId: string): void;
   openSettings(): void;
-  reimport(): void;
+  reimport(purpose?: 'return'): void;
   started(reviewRunId: string): void;
   setStatus(message: string, tone?: 'busy' | 'success' | 'error'): void;
   errorMessage(error: unknown, fallback: string): string;

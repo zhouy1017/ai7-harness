@@ -2748,6 +2748,13 @@ const { renderBookOverview } = createBookOverviewScreen({
   recordPresentation,
   renderTargetChoice: (...args) => renderTargetChoice(...args),
   renderResolvedBookWorkbenchRoute: (...args) => renderResolvedBookWorkbenchRoute(...args),
+  async openReturns(bookId, bookTitle, recoveryReturn) {
+    const route = navigation.begin();
+    const shown = await guardNavigationRead(route, () => renderResolvedBookWorkbenchRouteNow({ kind: 'book', bookId, bookTitle }, recoveryReturn, route));
+    if (!shown?.isCurrent()) return;
+    if (manuscriptOnScreen?.bookId === bookId) manuscriptOnScreen.openReturns();
+    else setStatus('请先核对本书的稿件，再打开返稿对照。', 'error');
+  },
   editorialRecordLabel,
   appendRecoveryReturnAction: (...args) => appendRecoveryReturnAction(...args),
   replaceScreen: (...args) => replaceScreen(...args),

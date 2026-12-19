@@ -167,7 +167,7 @@ export function coverageOf(run: ReviewRunProjection, ledger: ReviewLedgerProject
 }
 
 export type LeadAction = 'full-review' | 'complete-review' | 'check-import' | 'view-gaps' | 'view-progress' | 'prepare-delivery' | 'compare-return';
-export interface Lead { readonly action: LeadAction; readonly label: string; readonly line: string }
+export interface Lead { readonly action: LeadAction; readonly label: string; readonly line: string; readonly runId?: string }
 
 export const LEAD_LABELS = {
   'full-review': '全面审阅', 'complete-review': '开始全面审阅…', 'check-import': '检查导入',
@@ -187,13 +187,15 @@ export function leadOf(input: {
   const { workspace, full, ledger, plan } = input;
   if (workspace === null || workspace.manuscript === null) return null;
   const lead = (action: LeadAction, line: string): Lead => ({ action, label: LEAD_LABELS[action], line });
-  if (input.hasReturn) return lead('compare-return', '本书有重新导入的稿件，请核对送达记录和作者回复');
   if (full !== null && isUnderWay(full)) {
     if (full.state === 'waiting') return lead('view-progress', '全面审阅已经保存，联网后开始');
     const view = coverageOf(full, null);
     const done = view.scans.filter((row) => row.state.startsWith('done')).length;
     return lead('view-progress', `正在审阅${revisionWords(full.manuscript.revisionLabel)}，已完成 ${done}/${view.scans.length} 项检查`);
   }
+  const active = workspace.run && isUnderWay(workspace.run) ? workspace.run : workspace.runs.find(isUnderWay);
+  if (active) return { ...lead('view-progress', active.state === 'waiting' ? '审阅正在等待开始' : '审阅进行中'), runId: active.reviewRunId };
+  if (input.hasReturn) return lead('compare-return', '本书有重新导入的稿件，请核对送达记录和作者回复');
   if (full !== null && readsCurrentText(full, workspace)) {
     const view = coverageOf(full, ledger, plan);
     if (view.complete && ledger?.delivery.deliverable) {

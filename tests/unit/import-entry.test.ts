@@ -63,6 +63,19 @@ describe('the 导入新版本… entry', () => {
     expect(renderTargetChoice).toHaveBeenCalledWith(expect.anything(), 'existing-book:book', undefined, undefined, 'source-only');
   });
 
+  it('offers a return only as an update of the original Book and releases unusable drafts', async () => {
+    const current = setup();
+    await startNewVersionImport('book', undefined, 'return');
+    expect(current.renderTargetChoice).toHaveBeenCalledWith(expect.anything(), 'existing-book:book', undefined, undefined, 'reimport');
+    for (const input of [staged(['book'], false), staged(['other'])]) {
+      const { api, renderTargetChoice } = setup(input);
+      api.getReimportLineageSourceVersionPage.mockResolvedValueOnce({ bookId: 'other', items: [] } as never);
+      await startNewVersionImport('book', undefined, 'return');
+      expect(renderTargetChoice).not.toHaveBeenCalled();
+      expect(api.abandonImportDraft).toHaveBeenCalledExactlyOnceWith({ draftId: 'draft', expectedDraftVersion: 1, preserveBookRoute: true });
+    }
+  });
+
   it('adds the Book as a populated choice with its lineage page when the staged Books do not list it', async () => {
     const { api, renderTargetChoice } = setup(staged(['other']));
     await startNewVersionImport('book');

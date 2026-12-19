@@ -22,11 +22,11 @@ const records: ReturnedReviewView = {
 const key = { bookId, exportId: 'sent', reimportRecordId: 'back', revisionId: 'revision-1' };
 const saved = { ...key, revisionId: 'imported', latestRevisionId: 'revision-1', confirmationId: 'confirmed', confirmedAt: '2026-11-01',
   state: 'standing' as const, doubts: [], problem: null, withdrawn: null, reviews: [] };
-const standing: ReturnedReviewView = { ...records, confirmations: [saved] };
-async function open(api: Partial<RendererApi & ReturnedReviewRendererApi>, view: 'preact' | 'native' = 'preact') {
+const standing: ReturnedReviewView = { ...records, returns: [{ ...records.returns[0]!, lineageConfirmed: true }], confirmations: [saved] };
+async function open(api: Partial<RendererApi & ReturnedReviewRendererApi>, view: 'preact' | 'native' = 'preact', run = runOf()) {
   const bindings = manuscriptWorkbench({ inspectReturnedReview: async () => records, ...api } as RendererApi);
   made = bench({ view, host: { returned: bindings.returned, mountDelivery: (root, scope) => bindings.mountDelivery(root, scope, undefined) },
-    review: () => workspaceOf({ run: runOf() }), commands: { ledger: { read: async () => ledgerOf([]), decide: vi.fn() } } });
+    review: () => workspaceOf({ run }), commands: { ledger: { read: async () => ledgerOf([]), decide: vi.fn() } } });
   made.surface.start();
   await settled();
 }
@@ -48,6 +48,62 @@ it.each(['native', 'preact'] as const)('opens the return instead of a second del
   expect(confirmReturnedLink).not.toHaveBeenCalled();
   await press('[data-returned="confirm-link"]');
   expect(confirmReturnedLink).toHaveBeenCalledExactlyOnceWith({ ...key, doubts: ['lineage-unconfirmed'], clientCommandId: expect.any(String) });
+});
+
+it.each(['native', 'preact'] as const)('can import a missing return from the secondary entry in %s without sending or confirming', async view => {
+  const confirmReturnedLink = vi.fn();
+  await open({ inspectReturnedReview: async () => ({ ...records, returns: [] }), confirmReturnedLink }, view);
+  expect(made.find('[data-lead-action]').textContent).toBe('整理交付');
+  const entry = made.find('[data-returned="open"]');
+  expect([entry.textContent, entry.hidden]).toEqual(['返稿对照', false]);
+  entry.click(); await settled();
+  expect(made.text()).toContain('提纲已送达，尚未导入返稿');
+  expect(made.host.reimport).not.toHaveBeenCalled();
+  await press('[data-returned="import"]');
+  expect(made.host.reimport).toHaveBeenCalledExactlyOnceWith('return');
+  expect(confirmReturnedLink).not.toHaveBeenCalled();
+  expect(made.has('[data-returned="preview-link"]')).toBe(false);
+});
+
+it('explains a missing delivery and gives the editor a route to prepare it without recording a delivery', async () => {
+  const previewReturnedLink = vi.fn();
+  await open({ inspectReturnedReview: async () => ({ ...records, deliveries: [] }), previewReturnedLink });
+  await press('[data-returned="open"]');
+  expect(made.text()).toContain('已有返稿，未找到本书送达记录');
+  expect(made.text()).toContain('实际送达作者后');
+  expect(made.has('[data-returned="drafts"]')).toBe(true);
+  expect(made.has('[data-returned="confirm-link"]')).toBe(false);
+  expect(made.has('[data-returned="inspect"]')).toBe(false);
+  expect(previewReturnedLink).not.toHaveBeenCalled();
+});
+
+it('drops the previous controls on a wrong Book and retries only for the mounted Book', async () => {
+  let result = standing;
+  const inspectReturnedReview = vi.fn(async () => result);
+  await open({ inspectReturnedReview });
+  await press('[data-returned="open"]');
+  expect(made.has('[data-returned="inspect"]')).toBe(true);
+  for (result of [{ ...standing, bookId: 'other' }, { ...standing, confirmations: [{ ...saved, bookId: 'other' }] }]) {
+    await press(made.has('[data-returned="retry"]') ? '[data-returned="retry"]' : '[data-returned="read"]');
+    expect(made.text()).toContain('与本书不符');
+    expect(made.has('[data-returned="inspect"]')).toBe(false);
+    expect(made.has('[data-returned="receive"]')).toBe(false);
+  }
+  result = records;
+  await press('[data-returned="retry"]');
+  expect(inspectReturnedReview).toHaveBeenLastCalledWith({ bookId });
+  expect(made.has('[data-returned="delivery"]')).toBe(true);
+});
+
+it.each(['whole', 'single'])('keeps an active %s review ahead of a pair while the return remains reachable', async kind => {
+  const run = runOf({ state: 'running', ...(kind === 'single' ? { categories: runOf().categories.slice(0, 1) } : {}) });
+  await open({ inspectReturnedReview: async () => standing }, 'preact', run);
+  expect(made.find('[data-lead-action]').textContent).toBe('查看进度');
+  await press('[data-lead-action]');
+  if (kind === 'single') expect(made.host.openRun).toHaveBeenCalledExactlyOnceWith(run.reviewRunId);
+  else expect(made.surface.store.get().surface).toBe('progress');
+  await press('[data-returned="open"]');
+  expect(made.has('[data-returned="inspect"]')).toBe(true);
 });
 
 it('offers a reply file before the first delivery and keeps cancellation separate from delivery', async () => {
@@ -108,7 +164,7 @@ it('keeps a questionable or withdrawn confirmation visible without offering any 
     { ...saved, state: 'doubtful', problem: { code: 'changed', detail: '稿次不符。', recovery: '选择新稿。' } },
     { ...saved, confirmationId: 'past', state: 'withdrawn', withdrawn: { at: '2026-11-10', reason: '选错文件' } },
   ] }), inspectContinuation });
-  await press('[data-lead-action]');
+  await press('[data-returned="open"]');
   await press('[data-returned="history"]');
   expect(made.text()).toContain('稿次不符。选择新稿。');
   expect(made.has('[data-returned="inspect"]')).toBe(false);
@@ -118,6 +174,9 @@ it('keeps a questionable or withdrawn confirmation visible without offering any 
   expect(made.has('[data-returned="withdraw"]')).toBe(false);
   expect(made.has('[data-returned="receive"]')).toBe(false);
   expect(inspectContinuation).not.toHaveBeenCalled();
+  await press('[data-returned="pair"]');
+  expect(made.has('[data-returned="delivery"]')).toBe(true);
+  expect(made.has('[data-returned="confirm-link"]')).toBe(false);
 });
 
 it('keeps the input method in charge of Escape and holds the Book until the picker settles', async () => {
@@ -170,25 +229,31 @@ it('uses the selected import at confirmation and the newest saved revision only 
   const previewReturnedLink = vi.fn(async () => ({ key: imported, standing: null, problems: [], doubts: [] }));
   await open({ inspectReturnedReview: async () => ({ ...records, returns: [{ ...records.returns[0]!, revisionId: imported.revisionId }] }),
     previewReturnedLink, confirmReturnedLink, inspectContinuation });
-  await press('[data-lead-action]');
+  expect(made.find('[data-lead-action]').textContent).toBe('整理交付');
+  await press('[data-returned="open"]');
   for (const name of ['delivery', 'return', 'preview-link', 'confirm-link', 'inspect']) await press('[data-returned="' + name + '"]');
   expect(previewReturnedLink).toHaveBeenCalledExactlyOnceWith(imported);
   expect(confirmReturnedLink).toHaveBeenCalledExactlyOnceWith({ ...imported, doubts: [], clientCommandId: expect.any(String) });
   expect(inspectContinuation).toHaveBeenCalledExactlyOnceWith(key);
 });
 
-it('keeps the text comparison and the new outline reachable on an unproven origin without offering a recheck or a carry', async () => {
+it.each([false, true])('keeps comparison and the new outline on unproven origin without a recheck or a carry (import verified: %s)', async verified => {
   const ledger = { reviewRunId: 'second', revision: 2, ledgerId: 'new' };
   const round = { ...ledger, revisionId: key.revisionId, revisionLabel: '新稿' };
   const inspectContinuation = vi.fn().mockRejectedValue({ code: 'RETURNED_UNPROVEN', message: '来源不确定' });
   const readReturnedPremises = vi.fn(async () => ({ key: { ...ledgerOf([]).key, ledgerId: 'old' }, revision: 3,
     targetRevisionId: key.revisionId, items: [], affected: [], unrecorded: [] }));
-  await open({ inspectReturnedReview: async () => ({ ...records, confirmations: [{ ...saved, reviews: [round] }] }),
+  await open({ inspectReturnedReview: async () => ({ ...verified ? standing : records, confirmations: [{ ...saved, reviews: [round] }] }),
     inspectContinuation, readReturnedPremises, compareReturned: async () => ({ status: 'compared', bookId, manuscriptId: 'manuscript-a',
       branchId: 'branch-a', items: [], delivered: initial.delivered, returned: { ...initial.returned, ledger },
       trace: { state: 'unproven', gaps: [{ code: 'lineage-unconfirmed', detail: '来源不确定' }] } }) });
-  await press('[data-lead-action]');
+  expect(made.find('[data-lead-action]').textContent).toBe('整理交付');
+  await press('[data-returned="open"]');
+  await press('[data-returned="review"]');
+  expect(made.host.openRun).toHaveBeenCalledExactlyOnceWith('second');
+  expect(made.host.started).not.toHaveBeenCalled();
   await press('[data-returned="inspect"]');
+  expect(inspectContinuation).toHaveBeenCalledTimes(verified ? 1 : 0);
   expect(readReturnedPremises).toHaveBeenCalledExactlyOnceWith({ bookId, ledgerId: 'old', revision: 3, targetRevisionId: key.revisionId });
   expect(made.has('[data-returned="plan"]')).toBe(false);
   expect(made.has('[data-returned="carry"]')).toBe(false);
@@ -212,9 +277,9 @@ it('keeps a changed premise, an unrecorded one and a gap apart even when the loc
     coverage: { complete: false, deliverable: false, gaps: [{ checkId: 'scan', checkLabel: '核查', startPosition: 1, endPosition: 3,
       chapterTitles: ['第一章'], state: 'unfinished', reason: '尚未读完', resume: 'supplement-run', resumeLabel: '补读' }] },
   }));
-  await open({ inspectReturnedReview: async () => ({ ...records, confirmations: [{ ...saved, reviews: [
+  await open({ inspectReturnedReview: async () => ({ ...standing, confirmations: [{ ...saved, reviews: [
     { ...ledger, revisionId: key.revisionId, revisionLabel: '新稿' }, { ...ledger, reviewRunId: 'older', revisionId: 'previous', revisionLabel: '其他稿' }] }] }), inspectContinuation });
-  await press('[data-lead-action]');
+  await press('[data-returned="open"]');
   await press('[data-returned="inspect"]');
   expect(inspectContinuation).toHaveBeenCalledExactlyOnceWith({ ...key, reviewRunId: 'second' });
   expect(made.text()).toContain('未记录依据');
@@ -258,7 +323,7 @@ it('takes only a review of the latest revision as this round and stops when the 
     ({ ...initial, returned: { ...initial.returned, ledger: { reviewRunId, ledgerId, revision: 1 } } });
   let reviews = [earlier];
   const inspectContinuation = vi.fn(async () => initial).mockImplementationOnce(async () => answer('second', 'new'));
-  await open({ inspectReturnedReview: async () => ({ ...records, confirmations: [{ ...saved, reviews }] }), inspectContinuation });
+  await open({ inspectReturnedReview: async () => ({ ...standing, confirmations: [{ ...saved, reviews }] }), inspectContinuation });
   await press('[data-lead-action]');
   await press('[data-returned="inspect"]');
   expect(made.text()).toContain('这轮审阅已有变化');

@@ -97,6 +97,7 @@ export interface ManuscriptScreen {
    * when the editor is busy, typing or has something open over the text, so the caller asks again later.
    */
   refreshMarks(): Promise<boolean>;
+  openReturns(): void;
   /** 再选一段加入 (Issue #423, slice 7a): the words selected now as an exact span, or why there are none. */
   selectionSpan(): Promise<SelectionSpanReading | string>;
   /** 按现成工序准备…: the house's 工序 on those words, in the composer beside their paragraph. */
@@ -964,7 +965,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
         jump: (blockId) => surface.jump({ blockId, markId: null }).catch((error: unknown) => { setStatus(rendererErrorMessage(error, '无法移动到该稿件位置。'), 'error'); return false; }),
         openRun: (reviewRunId) => taskDrawer.open({ bookId: initialWindow.bookId, kind: 'review-run', ref: reviewRunId }, () => tasksEntry, undefined, { view: 'run' }),
         openSettings: () => document.querySelector<HTMLElement>('#app-sidebar [data-nav-settings]')?.click(),
-        reimport: () => void startNewVersionImport(initialWindow.bookId),
+        reimport: purpose => void startNewVersionImport(initialWindow.bookId, undefined, purpose),
         returned: options.workbench?.returned,
         started: (reviewRunId) => { followReviewMarks(initialWindow.bookId, reviewRunId); void readTaskBadge(); },
         setStatus, errorMessage: rendererErrorMessage, errorCode: rendererErrorCode,
@@ -1076,6 +1077,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
     readingPlace: () => (editor === undefined ? null : readingPlace()),
     jump,
     refreshMarks,
+    openReturns: () => workbench?.openReturns(),
     selectionSpan: async () => editorialMarks === undefined ? SELECTION_TASK_PICK_RANGE : editorialMarks.selectionSpan(),
     composeProcedures: (span) => editorialMarks?.composeProcedures(span),
     settle: async () => (await workbench?.settle()) !== false && (editor === undefined ? !destroyed : settle()),
