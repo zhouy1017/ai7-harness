@@ -3637,7 +3637,7 @@ async function main() {
       await waitFor(renderer, `document.querySelector('.review-synthesis-generate .task-bar-refusal')?.textContent.includes('现在不能使用')`, 'synthesis-only-refused');
       requireJourney(synthesisOnlyRequests().task === null, 'synthesis-only-lost-no-task');
       await pointerClick(renderer, waitFor, generator + ' details.dispatch-chooser > summary', 'synthesis-only-choose-again');
-      const reset = generator + ' .dispatch-chooser-panel button:not([data-dispatch-reread])';
+      const reset = generator + ' .dispatch-chooser-panel > button:not([data-dispatch-reread])';
       await waitFor(renderer, `document.querySelector(${JSON.stringify(reset)})?.textContent==='恢复默认'`, 'synthesis-only-reset-visible');
       await pointerClick(renderer, waitFor, reset, 'synthesis-only-reset');
       await waitFor(renderer, `document.querySelector('.review-synthesis-generate .task-bar-refusal')?.textContent===''`, 'synthesis-only-reset-ready');
