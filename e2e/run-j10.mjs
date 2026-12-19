@@ -487,6 +487,7 @@ const READ_DRAWER = `(() => {
     impact: impact === null ? null : {
       heading: impact.querySelector('h4')?.firstChild?.textContent ?? null,
       lines: Array.from(impact.querySelectorAll('li')).map((line) => line.textContent),
+      discard: text(impact.querySelector('[data-task-drawer-control="discard-cancel-run"]')),
       confirm: text(impact.querySelector('[data-task-drawer-control="confirm-cancel-run"]')),
       keep: text(impact.querySelector('[data-task-drawer-control="keep-running"]')),
     },
@@ -915,7 +916,9 @@ async function main() {
       globalThis.b2Elapsed={node:elapsed, text:elapsed.textContent};
       return drawer.querySelector('.state-term[data-busy="true"]') !== null &&
         drawer.querySelector('[data-stage="units"][aria-current="step"]') !== null &&
-        progress?.getAttribute('aria-valuenow')==='2' && progress.getAttribute('aria-valuemax')==='8' &&
+        progress?.getAttribute('aria-valuenow')==='2' && progress.getAttribute('aria-valuemax')==='9' &&
+        drawer.querySelector('.task-plan-activity')?.dataset.taskPlanActivityProgress==='2/8' &&
+        progress.getAttribute('aria-valuetext').includes('分段调用预计还需 6 次') &&
         getComputedStyle(elapsed).fontVariantNumeric.includes('tabular-nums');
     })()`, 'drawer-live-motion-state');
     await waitFor(renderer, `(() => { const cell=document.querySelector('#task-drawer [data-task-plan-activity-row="用时"]'); return cell===globalThis.b2Elapsed.node && cell.textContent!==globalThis.b2Elapsed.text; })()`, 'drawer-elapsed-stable', 10_000);
@@ -1005,7 +1008,7 @@ async function main() {
     const summary = await renderer.evaluate(READ_DRAWER);
     const planned = await renderer.evaluate(`window.ai7.inspectTaskPlan({ kind: 'baseline-analysis', ref: ${JSON.stringify(taskIntentId)} })`);
     requireJourney(summary?.impact?.heading === '取消影响摘要' && JSON.stringify(summary.impact.lines) === JSON.stringify(IMPACT) &&
-      JSON.stringify(planned?.runControl?.cancel?.impact) === JSON.stringify(IMPACT) && summary.impact.confirm === '确认取消任务' && summary.impact.keep === '不取消',
+      JSON.stringify(planned?.runControl?.cancel?.impact) === JSON.stringify(IMPACT) && summary.impact.confirm === '取消并保留部分结果' && summary.impact.discard === '取消并丢弃部分结果' && summary.impact.keep === '不取消',
     'impact-summary', summary?.impact);
     const unrecorded = await renderer.evaluate(`window.ai7.inspectBaselineAnalysis()`);
     requireJourney(unrecorded?.run?.state === 'executing' && unrecorded.run.transitions.length === resumed.run.transitions.length, 'summary-records-nothing');

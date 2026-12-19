@@ -294,7 +294,8 @@ describe('the status card of a started Task in ordinary mode', () => {
     const plan = runningPlan({ kind }, running({ cancel: { reason: null, impact: ['已读完 2 个范围'], recordedTokens: 37 } }));
     const controlTaskRun = vi.fn(async () => plan);
     const { root } = await openDrawer(plan, { how: { cancel: true }, api: { controlTaskRun } });
-    expect(text(root, '.task-bar-cancel-lines')).toMatch(/37 tokens.*仍计费.*不会自动重发.*已采纳.*已读完 2/u);
+    expect(text(root, '.task-bar-cancel-impact')).toMatch(/37 个计费单位.*仍计费.*不会自动重发.*已采纳.*已读完 2/u);
+    expect(root.querySelector('.task-bar-cancel-lines')!.querySelectorAll('li').length).toBe(1);
     root.querySelector('[data-task-drawer-control="keep-running"]')!.click();
     expect(controlTaskRun).not.toHaveBeenCalled();
     root.querySelector('[data-task-drawer-control="cancel-run"]')!.click();
