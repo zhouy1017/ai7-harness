@@ -1024,7 +1024,10 @@ describe('本书例外与指导 across database merge (#1990)', () => {
     });
   });
 
-  it('repairs only missing directions from the exact archive after a real 0.8.1 merge, once (#1994)', async () => {
+  it.each([
+    '3cca32be5ab30a8cdb95d649ac7bd158cf772cfe', // 0.8.1 Alpha trial
+    'c13a5881cdd6f4140694a4a211596cddc0b0b8b8', // also includes the history-reader repair
+  ])('repairs only missing directions from the exact archive after a real 0.8.1 merge, once (#1994, %s)', async revision => {
     const { bookId, original, changed } = await withStore(roots.dataRoot, async source => {
       const bookId = emptyBook(source, TITLE);
       create(source, bookId, '原包本书例外');
@@ -1034,7 +1037,7 @@ describe('本书例外与指导 across database merge (#1990)', () => {
       return { bookId, original, changed: await exportedFrom(source, 'changed.ai7db') };
     });
     const digest = sha256Hex(await readFile(original));
-    const openPrevious = await legacySampleService(otherRoot, roots.codeRoot, 'c13a5881cdd6f4140694a4a211596cddc0b0b8b8');
+    const openPrevious = await legacySampleService(otherRoot, roots.codeRoot, revision);
     const previous = await openPrevious(otherRoot);
     try { await previous.prepareDatabaseMerge((await previous.inspectDatabaseImport(original)).previewId, T); }
     finally { previous.close(); }
