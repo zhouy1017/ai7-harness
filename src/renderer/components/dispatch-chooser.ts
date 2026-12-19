@@ -229,7 +229,11 @@ export function createDispatchChooser(options: { role: DispatchRole; tierLabel?:
         providerLabel.hidden = modelLabel.hidden = effortLabel.hidden = reset.hidden = effortNote.hidden = true;
         summary.textContent = '模型 开发者指定连接'; return;
       }
-      defaultChoice = options.tierLabel ? {} : roleChoice(settings, options.role);
+      const roleDefault = roleChoice(settings, options.role);
+      // Without a saved connection the settings page still suggests a model. It is not a recipient
+      // of the local deterministic runner. Explicit choices continue to require a usable connection.
+      const localDefault = next.launchPolicy?.operationalScope === 'development-ci' && roleDefault.modelConnectionId === undefined;
+      defaultChoice = options.tierLabel || localDefault ? {} : roleDefault;
       for (const channel of settings.channels) {
         const connection = settings.routeChoice.routes.find(route => route.route === channel.route)?.connection;
         if (connection?.credentialOperationState !== 'ready' || channel.route === null) continue;

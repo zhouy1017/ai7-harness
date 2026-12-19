@@ -808,6 +808,21 @@ it.each(['review-run', 'initial-evaluation'] as const)('distinguishes the same m
   expect(chooser.shownDefault()).toEqual({});
 });
 
+it('uses the offline baseline only for a development-ci default with no configured recipient (#2013)', () => {
+  const saved = settings(['opencode-go']);
+  const chooser = createDispatchChooser({ role: 'main-editorial', changed: vi.fn() });
+  const base = { ...saved, roles: saved.roles.map(role => role.roleId === 'main-editorial'
+    ? { ...role, connection: null, binding: MODEL_SERVICE_ROUTE_BINDINGS['opencode-go'] } : role) };
+  const offline = { ...base, launchPolicy: { ...base.launchPolicy, operationalScope: 'development-ci' as const } };
+  chooser.render(offline);
+  expect(chooser.problem()).toBeNull();
+  expect(chooser.shownDefault()).toEqual({});
+  chooser.render(offline, {}, { modelConnectionId: 'missing', modelId: 'missing' });
+  expect(chooser.problem()).toContain('现在不能使用');
+  chooser.render({ ...base, launchPolicy: { ...base.launchPolicy, operationalScope: 'ordinary-production' } });
+  expect(chooser.problem()).toContain('现在不能使用');
+});
+
 it('offers ready channels, favourites first, and resets the task choice without saving role defaults (#1455)', () => {
   const changed = vi.fn();
   const projection = withEfforts(settings(['opencode-go', 'openai-platform']), 'opencode-go', ['low', 'high', 'max']);

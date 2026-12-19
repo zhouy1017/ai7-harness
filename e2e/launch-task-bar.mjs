@@ -96,19 +96,9 @@ export async function launchTaskFromBar(renderer, waitFor, name, viewport, previ
       // The plan's range and the adaptation lines in the words of the mode on show (#1616, stage-4/5 rework R6): an ordinary editor
       // reads 「N 个部分」 and never 阅读范围; development mode reads the service's own sentence.
       const ordinary = await renderer.evaluate(`document.documentElement.dataset.technicalLayerVisible==='false'`);
-      try { await waitFor(renderer, `(() => { const plan=document.querySelector(${JSON.stringify(estimate)}); if(!(plan?.querySelector('ol')?.children.length>0))return false;
+      await waitFor(renderer, `(() => { const plan=document.querySelector(${JSON.stringify(estimate)}); if(!(plan?.querySelector('ol')?.children.length>0))return false;
         const text=plan.textContent, scope=plan.querySelector('.task-launch-scope')?.textContent??'';
-        return ${ordinary} ? /^处理范围：.+ 个部分/u.test(scope) && !text.includes('阅读范围') : text.includes('阅读范围'); })()`, `${name}-preview-current-${width}`); } catch (error) {
-        const stage = await renderer.evaluate(`(() => { const plan=document.querySelector(${JSON.stringify(estimate)});
-          if(!plan?.open)return 'closed'; if(plan.querySelector('.task-launch-preview-stale'))return 'stale';
-          if(!plan.querySelector('ol')?.children.length){
-            const reasons=['现在不能使用','没有读到模型设置','请为本次任务选择模型','思考强度','重新读取','授权','计划暂时','没有开始','用量','模型服务','选定','计划','连接','模型'];
-            return 'missing-'+(reasons.findIndex(reason=>plan.textContent.includes(reason))+1);
-          }
-          return !plan.querySelector('.task-launch-scope')?'scope':plan.textContent.includes('阅读范围')?'technical':'ordinary'; })()`);
-        await failCheck(renderer, waitFor, `${name}-preview-${stage}-${width}`);
-        throw error;
-      }
+        return ${ordinary} ? /^处理范围：.+ 个部分/u.test(scope) && !text.includes('阅读范围') : text.includes('阅读范围'); })()`, `${name}-preview-current-${width}`);
       for (const text of previewContains) {
         await waitFor(renderer, `document.querySelector(${JSON.stringify(estimate)})?.textContent.includes(${JSON.stringify(text)})===true`, `${name}-preview-missing-disclosure-${width}`, 5_000);
       }
