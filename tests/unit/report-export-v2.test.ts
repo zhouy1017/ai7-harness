@@ -38,6 +38,19 @@ describe('the /2 审阅报告 as a file', () => {
     expect(record.run.modelLabel).toBe('kimi-k3、kimi-k3-custom');
   });
 
+  it('keeps a legacy chapter label with its absolute position when no relative number was recorded', () => {
+    const { chapterTitle: _title, paragraphOrdinal: _ordinal, ...legacy } = RECORD.findings!.entries[0]!;
+    const record = { ...RECORD, run: { ...RECORD.run, scopeLabel: '选章 · 内容块 1–4' },
+      findings: { ...RECORD.findings!, entries: [legacy] } };
+    for (const format of ['markdown', 'pdf', 'docx'] as const) {
+      const bytes = renderReportExport(input(record), format, { emit: true }).bytes!;
+      const file = format === 'docx' ? strFromU8(unzipSync(bytes)['word/document.xml']!) : text(bytes);
+      expect(file).toContain('章节 1（段落 1–4） · 段落 2');
+      expect(file).toContain('选章 · 段落 1–4');
+      expect(file).not.toContain('内容块');
+    }
+  });
+
   it('uses the same chapter-relative places and draft number without rewriting historical positions', () => {
     const markdown = text(renderReportExport(input(), 'markdown', { emit: true }).bytes);
     const page = text(renderReportExport(input(), 'pdf', { emit: true }).bytes);

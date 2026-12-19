@@ -90,7 +90,7 @@ function layoutOf(input: ReportExportInput): ReportLayout {
   return {
     title: `${input.bookTitle} · ${REVIEW_REPORT_HEADING}`,
     synthesis: record.synthesis === undefined ? [] : ['全书审阅统合总结', ...reviewSynthesisLines(record.synthesis)],
-    meta: `${record.run.label}审阅 · ${record.run.scopeLabel} · ${reviewDraftLabel(record.run.manuscript.revisionLabel)} · 报告${reviewReportVersionLine(input.version, localInstantLabel(input.generatedAt))}${record.run.modelLabel ? ` · ${recordedModelName(record.run.modelLabel)}` : ''}`,
+    meta: `${record.run.label}审阅 · ${record.run.scopeLabel.replaceAll('内容块', '段落')} · ${reviewDraftLabel(record.run.manuscript.revisionLabel)} · 报告${reviewReportVersionLine(input.version, localInstantLabel(input.generatedAt))}${record.run.modelLabel ? ` · ${recordedModelName(record.run.modelLabel)}` : ''}`,
     overview: {
       title: record.overview.title,
       columns: REVIEW_REPORT_OVERVIEW_COLUMNS,
@@ -402,7 +402,7 @@ function publishedReportDocx(input: ReportExportInput): Uint8Array {
       ...((record.synthesis.modelLabel ?? record.run.modelLabel) === undefined ? [] : [publishedParagraph(recordedModelName((record.synthesis.modelLabel ?? record.run.modelLabel)!))]),
       ...reviewSynthesisLines(record.synthesis).map((line) => publishedParagraph(line))]),
     styled('一、审阅说明', 'Heading1'),
-    publishedParagraph(`本次审阅对象为《${input.bookTitle}》${extentLabel === null ? '' : `（${extentLabel}）`}，${reviewDraftLabel(record.run.manuscript.revisionLabel)}，审阅范围：${record.run.scopeLabel}。` +
+    publishedParagraph(`本次审阅对象为《${input.bookTitle}》${extentLabel === null ? '' : `（${extentLabel}）`}，${reviewDraftLabel(record.run.manuscript.revisionLabel)}，审阅范围：${record.run.scopeLabel.replaceAll('内容块', '段落')}。` +
       (record.compilation === undefined ? '' : `本报告汇总本书 ${record.compilation.runCount} 次审阅的发现，同一问题只列一次。`)),
     ...(record.run.modelLabel ? [publishedParagraph(`审阅模型：${recordedModelName(record.run.modelLabel)}`)] : []),
     publishedParagraph(`审阅维度：${reviewed.join('、')}。各维度的依据如下：`),

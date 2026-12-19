@@ -257,7 +257,10 @@ describe('the words of the 审阅 destination', () => {
   });
 
   it('reads a finding: where it is, what it proposes, what it rests on, and never a verdict', () => {
-    expect(reviewFindingLocation({ chapterTitle: '第二章 老街', blockPosition: 7 }, 5)).toBe('第二章 老街｜段落 2');
+    const chapters = [{ blockId: 'chapter', title: '第二章 老街', position: 5, endPosition: 9, level: 1 }];
+    expect(reviewFindingLocation({ chapterBlockId: 'chapter', chapterTitle: '第二章 老街', blockPosition: 7 }, chapters)).toBe('第二章 老街｜段落 2');
+    expect(reviewFindingLocation({ chapterBlockId: null, chapterTitle: null, blockPosition: 2 }, chapters)).toBe('章节之外｜段落 2');
+    expect(reviewFindingLocation({ chapterBlockId: null, chapterTitle: null, blockPosition: 2 }, [])).toBe('全书｜段落 2');
     expect(reviewFindingLocation({ chapterTitle: '第二章 老街', blockPosition: 7 })).toBe('段落 7');
     expect(reviewFindingLocation({ chapterTitle: null, blockPosition: 12 })).toBe('段落 12');
     expect(reviewFindingLocation({ chapterTitle: null, blockPosition: null })).toBe('所在的段落已不在当前稿件中');

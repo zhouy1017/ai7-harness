@@ -2030,8 +2030,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       pillElement(finding.statusLabel, REVIEW_STATUS_PILLS[finding.status]),
     );
     if (finding.riskPoint) heading.append(el('span', 'review-risk-point', REVIEW_RISK_POINT));
-    const chapterHeading = projection?.scopeOptions.chapters.chapters.find(chapter => chapter.blockId === finding.chapterBlockId);
-    const location = el('span', 'review-finding-location', reviewFindingLocation(finding, chapterHeading?.position));
+    const location = el('span', 'review-finding-location', reviewFindingLocation(finding, projection?.scopeOptions.chapters.chapters));
     location.id = locationId;
     heading.append(location);
     // A compact two-column card (Issue #1413 cluster 6): the words, the suggestion, why and where it stands on the left; the

@@ -533,10 +533,17 @@ export function reviewGroupCountLine(shown: number, total: number): string {
 }
 
 /** Where a finding stands in the manuscript now: its chapter and block, or that its block is gone. */
-export function reviewFindingLocation(finding: Pick<ReviewFindingProjection, 'chapterTitle' | 'blockPosition'>, heading?: number): string {
+export function reviewFindingLocation(
+  finding: Pick<ReviewFindingProjection, 'chapterTitle' | 'blockPosition'> & { chapterBlockId?: string | null },
+  chapters?: readonly ReviewChapterOptionProjection[],
+): string {
   if (finding.blockPosition === null) return '所在的段落已不在当前稿件中';
+  if (finding.chapterBlockId === null && chapters !== undefined) {
+    return chapterParagraph(chapters.length === 0 ? '全书' : '章节之外', finding.blockPosition);
+  }
+  const heading = chapters?.find(chapter => chapter.blockId === finding.chapterBlockId);
   return finding.chapterTitle && heading !== undefined
-    ? chapterParagraph(finding.chapterTitle, Math.max(1, finding.blockPosition - heading)) : `段落 ${finding.blockPosition}`;
+    ? chapterParagraph(finding.chapterTitle, Math.max(1, finding.blockPosition - heading.position)) : `段落 ${finding.blockPosition}`;
 }
 
 export function reviewQuote(quote: string): string {

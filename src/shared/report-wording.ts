@@ -77,9 +77,10 @@ export function chapterParagraph(title: string, ordinal: number): string {
   return `${title}｜段落 ${ordinal}`;
 }
 
-export function reportLocation(entry: Pick<ReviewReportFindingEntry, 'chapterTitle' | 'paragraphOrdinal' | 'locationLabel'>): string {
+export function reportLocation(entry: Pick<ReviewReportFindingEntry, 'chapterTitle' | 'paragraphOrdinal' | 'locationLabel'> & { chapterLabel?: string }): string {
   if (entry.chapterTitle && entry.paragraphOrdinal != null) return chapterParagraph(entry.chapterTitle, entry.paragraphOrdinal);
-  return entry.locationLabel.replaceAll('内容块', '段落');
+  const chapter = entry.paragraphOrdinal === undefined && entry.chapterLabel ? `${entry.chapterLabel} · ` : '';
+  return (chapter + entry.locationLabel).replaceAll('内容块', '段落');
 }
 
 /** A merged finding can cover several must-items. Older or paged reports may only have an absolute place. */
