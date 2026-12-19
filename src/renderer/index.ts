@@ -10,6 +10,7 @@ import { navigation, reconcileBookWorkbenchApi, bindRendererApi, bookOwnershipFa
 
 
 import { mountMenuControls, mountSelectControls } from './components/controls.js';
+import { showServiceRecovery } from './service-recovery.js';
 import { createStatusSurface, followBottomControls, reportResult } from './notifications.js';
 import { technicalWords, identityWords, technicalLayerVisible, collectTechnicalDisclosures, initializeTechnicalLayer, resetTechnicalLayer, technicalDisclosure } from './technical-layer.js';
 import { BOOK_SCREEN_SECTIONS, ScreenReturnHistory } from './screen-return.js';
@@ -936,15 +937,13 @@ function setCloseRisk(risk: boolean): void {
 function applyAuthorityInterruption(): void {
   if (authorityInterrupted) return;
   authorityInterrupted = true;
-  for (const control of screen.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input')) {
-    control.disabled = true;
-  }
   globalAttentionReader.interrupt();
   globalAttentionEntry.disabled = true;
   shell.interrupt();
   taskDrawer.interrupt();
   if (manuscriptOnScreen) manuscriptOnScreen.interrupt();
   else setStatus('本地业务服务已中断；当前业务操作已停止。', 'error');
+  showServiceRecovery(screen);
 }
 
 const screenReturns = new ScreenReturnHistory();
@@ -968,6 +967,7 @@ function restoreCurrentScreen(): () => void | Promise<void> {
 }
 
 function replaceScreen(state: string, content: HTMLElement, place: ShellPlace | null = null): void {
+  if (authorityInterrupted && screen.firstElementChild) return;
   const bookId = content.dataset['bookId'] ?? place?.bookId ?? null;
   const tab = content.dataset['knowledgeTab'] ?? content.dataset['qualityTab'] ?? place?.section ?? null;
   const object = content.dataset['documentId'] ?? content.dataset['manuscriptId'] ?? content.dataset['revisionId'] ?? content.dataset['seriesId'] ?? null;
@@ -1010,11 +1010,6 @@ function replaceScreen(state: string, content: HTMLElement, place: ShellPlace | 
   taskSurfaceRefresh = {};
   screen.dataset['screen'] = state;
   screen.replaceChildren(settingsLayout(state, content));
-  if (authorityInterrupted) {
-    for (const control of screen.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input')) {
-      control.disabled = true;
-    }
-  }
   // The drawer stays beside another central destination of the Book whose plan it shows (S72 D3).
   taskDrawer.followScreen(state, content.dataset['bookId'] ?? null);
   // 待我处理's number follows the screens the editor moves through (Issue #424).

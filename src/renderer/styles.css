@@ -2211,6 +2211,14 @@ html[data-editing-protection="active"] .editor-save-menu > summary, html[data-ed
 .status-bar { position: fixed; z-index: 40; bottom: calc(var(--bottom-controls, 0px) + .45rem); left: calc(var(--sidebar-width) + .75rem); right: calc(var(--status-area-right, 0px) + .75rem); display: flex; align-items: flex-start; gap: .4rem; width: fit-content; margin: 0 auto; padding: .3rem .85rem; box-shadow: 0 4px 20px var(--shadow); border: 1px solid var(--boundary); border-radius: 1rem; background: var(--surface); color: var(--text-subdued); font-size: .86rem; line-height: 1.45; overflow-wrap: anywhere; }
 /* A long message wraps to at most four lines and scrolls inside the bar beyond that; × stays in view beside it. */
 .status-line { min-width: 0; max-height: calc(4 * 1.45em); overflow-y: auto; scrollbar-width: thin; }
+#service-recovery {
+  position: fixed; inset: .75rem auto auto 50%; transform: translateX(-50%); z-index: 120;
+  max-height: calc(100vh - 1.5rem); max-width: calc(100vw - 1.5rem); overflow: auto;
+  border-radius: .65rem; border: 2px solid var(--status-blocked);
+  background: var(--surface); color: var(--text); box-shadow: 0 4px 20px var(--shadow);
+}
+#service-recovery-steps { width: min(32rem, 85vw); padding: 0 1rem 1rem; line-height: 1.65; overflow-wrap: anywhere; }
+#service-recovery > button { color: var(--status-blocked); width: 100%; }
 .status-bar > .status-dismiss { flex: none; }
 .status-bar[data-tone="busy"] { color: var(--status-attention); }
 .status-bar[data-tone="success"] { color: var(--status-good); }
