@@ -1,4 +1,5 @@
 import { reviewReturnButton } from './review-return.js';
+import { chapterStyleInput, mountChapterReview, STALE_CHAPTERS } from './review-chapters.js';
 import { rendererErrorCode } from './error-words.js';
 import { AGREEMENT_SETTLED } from '../shared/protocol/rule-note.js';
 import { AGREED_PLACES_WORDS, mountAgreedPlaces } from './agreed-places.js';
@@ -567,6 +568,24 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   outlineList.setAttribute('aria-label', '章节');
   const outlineEmpty = element('p', 'field-note outline-empty', OUTLINE_EMPTY_LINE);
   outlineEmpty.hidden = true;
+  const chapterReview = isDocument ? undefined : mountChapterReview(outlineSection,
+    blockId => void navigate({ kind: 'block', blockId }), async (review, change, level) => {
+      if (!editor || editor.protection()?.readOnly != null || options.interrupted() || !(await settleLocalEdit()) || !editor) return;
+      const input = chapterStyleInput(review, change, level, editor.currentWindow());
+      if (!input) { setStatus(STALE_CHAPTERS, 'error'); return; }
+      const saved = await runAuthoritativeMutation(async () => {
+        const receipt = await sendJournalEdit(api, input, input);
+        return { revisionId: receipt.baseRevisionId, journalSequence: receipt.sequence, workingDigest: receipt.resultingWorkingDigest,
+          completionLabel: '已调整标题层级，正文和标记位置保持不变。' };
+      }, async result => {
+        chapterReview?.applied(review, change, result);
+        await loadOutline(true);
+        await refreshSectionLocks();
+        editorialMarks?.refreshComments();
+        manuscriptRail?.refresh();
+      });
+      if (saved) setStatus(saved.completionLabel, 'success');
+    });
   outlineSection.append(outlineFilter, outlineList, outlineEmpty);
 
   // 查找 and 替换 (Issue #1409): the find field with its count and ↑/↓, the replacement right below it, and two one-click actions.
@@ -1926,14 +1945,17 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
     try {
       const binding = editor?.currentWindow() ?? currentWindow;
       const entries: OutlineProjection['entries'][number][] = [];
+      let first: OutlineProjection | undefined;
       let cursor: string | null = null;
       for (let page = 0; page < MAX_OUTLINE_PAGES; page += 1) {
         const read: OutlineProjection = await api.getOutline({ manuscriptId: binding.manuscriptId, branchId: binding.branchId, cursor });
         if (destroyed || request !== outlineRead) return;
+        first ??= read;
         entries.push(...read.entries);
         cursor = read.nextCursor;
         if (cursor === null) break;
       }
+      if (first) chapterReview?.load(first.chapterReview, first.workingDigest);
       outlineEntries = entries;
       outlineTruncated = cursor !== null;
       paintOutline();

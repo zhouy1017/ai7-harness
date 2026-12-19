@@ -471,6 +471,36 @@ describe('the Manuscript screen lifecycle', () => {
       }
     } finally { stopObservation(); app.showing?.destroy(); db.onversionchange(); }
   });
+  it('shows a review chapter diff and submits only a confirmed style against the exact revision (#2012)', async () => {
+    const initial = windowOf('book-one');
+    const next = { ...initial, journalSequence: 5, workingDigest: 'c'.repeat(64) };
+    const changes = [3, 4].map(position => ({ blockId: 'blk_' + position, digest: 'b'.repeat(64), position, excerpt: '第' + position + '章',
+      fromLevel: position === 3 ? null : 3, toLevel: 1 }));
+    const write = vi.fn(async () => ({ baseRevisionId: initial.revisionId, sequence: 5, resultingWorkingDigest: next.workingDigest }));
+    const methods = {
+      flushJournalEdit: write, getManuscriptWindowAt: async () => next,
+      getOutline: async () => ({ entries: [], nextCursor: null, workingDigest: write.mock.calls.length ? next.workingDigest : initial.workingDigest,
+        chapterReview: write.mock.calls.length ? { kind: 'stale' } : { ...initial, kind: 'ready', changes, ordinal: 1, truncated: false } }),
+    };
+    const app = shell(new Proxy(api, { get: (target, key) => key in methods ? methods[key as keyof typeof methods] : Reflect.get(target, key) }));
+    app.open(initial);
+    await vi.advanceTimersByTimeAsync(0);
+    const panel = app.screen.querySelector<HTMLElement>('.chapter-review')!;
+    expect(panel.textContent).toContain('正文 →');
+    expect(panel.textContent).toContain('3 级标题 →');
+    const select = panel.querySelector('select')!;
+    select.value = '2';
+    expect(write).not.toHaveBeenCalled();
+    const save = [...panel.querySelectorAll('button')].find(button => button.textContent === '确认调整')!;
+    save.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({ blockId: 'blk_3', expectedJournalSequence: 4, insertText: '',
+      structure: { kind: 'style', blockKind: 'heading', level: 2 } }));
+    expect(panel.textContent).not.toContain('第3章');
+    expect(panel.textContent).toContain('第4章');
+    app.showing?.destroy();
+  });
   it('keeps the full long outline heading available to assistive tools and its title', async () => {
     const style = Object.getOwnPropertyDescriptor(MiniElement.prototype, 'style')!;
     Object.defineProperty(MiniElement.prototype, 'style', { configurable: true, value: { setProperty: vi.fn() } });

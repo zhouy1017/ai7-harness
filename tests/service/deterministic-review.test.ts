@@ -9,6 +9,8 @@ import { EditorialStore, StoreError } from '../../src/service/store.js';
 import { ORDINARY_PRODUCTION_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
 import { ReviewRunDriver, type ReviewRunExecutionOwner } from '../../src/service/review/review-run-driver.js';
 import { readLocalStageArtifacts } from '../../src/service/review/review-runs.js';
+import * as positions from '../../src/service/manuscript/working-positions.js';
+import { chapterStyleInput } from '../../src/renderer/review-chapters.js';
 import { graphemeCount } from '../../src/service/analysis/factual-review-contract.js';
 import { canonicalRecord } from '../../src/service/analysis/canonical.js';
 import { TABLE_RULE_IDS } from '../../src/service/review/deterministic/rules.js';
@@ -66,6 +68,46 @@ function blockText(book: Book, blockId: string): string {
   return store.getManuscriptWindowAt(book.manuscriptId, book.branchId, { kind: 'block', blockId }).blocks.find((block) => block.blockId === blockId)!.text;
 }
 describe('provider-free local ReviewRun', () => {
+  it('only proposes authorized chapter lines and changes style without moving a settled mark (#2012)', async () => {
+    store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+    const book = await importSample1Book(store, roots.codeRoot, '章节调整公开样书');
+    const target = replaceFirst(book, '第一章　甲…');
+    replaceFirst(book, '第二章　乙', 1);
+    const policy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
+    const prepared = prepare(book, policy, OPTIONS, { kind: 'selection', fromChapterBlockId: target, toChapterBlockId: target });
+    const outline = () => store.getOutline(book.manuscriptId, book.branchId, null);
+    const page = () => store.getManuscriptWindow(book.manuscriptId, book.branchId, null);
+    const findings = () => store.inspectReviewWorkspace(book.bookId, prepared.run.reviewRunId).run!.findings;
+    expect(outline().chapterReview).toBeUndefined();
+    authorize(book, prepared);
+    expect(outline().chapterReview).toBeUndefined();
+    const driver = new ReviewRunDriver(store.reviewRunDriveSteps, noModel());
+    await driver.drive(prepared.run.reviewRunId);
+    await driver.dispose();
+    const before = findings().find(f => f.blockId === target)!;
+    const anchor = () => store.getEditorialMarkCard(book.manuscriptId, book.branchId, before.markId!);
+    const { blockId, fromGrapheme, toGrapheme } = anchor();
+    const lookup = vi.spyOn(positions, 'workingBlock').mockReturnValueOnce(undefined);
+    expect(outline().chapterReview).toEqual({ kind: 'unmapped' });
+    lookup.mockRestore();
+    const preview = outline().chapterReview;
+    expect(preview).toMatchObject({ kind: 'ready', changes: [{ blockId: target, fromLevel: null, toLevel: 1 }] });
+    if (preview?.kind !== 'ready') throw new Error('Expected a chapter preview');
+    expect(outline().entries.some(entry => entry.blockId === target)).toBe(false);
+    const input = chapterStyleInput(preview, preview.changes[0]!, 2, page())!;
+    expect(() => store.flushJournalEdit({ ...input, baseBlockDigest: 'f'.repeat(64) })).toThrow();
+    expect(outline().entries.some(entry => entry.blockId === target)).toBe(false);
+    store.flushJournalEdit(input);
+    expect(outline().entries.find(entry => entry.blockId === target)?.level).toBe(2);
+    expect(outline().chapterReview?.kind).toBe('stale');
+    expect(chapterStyleInput(preview, preview.changes[0]!, 1, page())).toBeNull();
+    expect(() => store.flushJournalEdit({ ...input, clientEditId: randomUUID() })).toThrow(expect.objectContaining({ code: 'EDIT_SEQUENCE_CHANGED' }));
+    store.markCleanShutdown(); store.close();
+    store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+    expect(blockText(book, target)).toBe('第一章　甲…');
+    expect(anchor()).toMatchObject({ blockId, fromGrapheme, toGrapheme });
+    expect(findings().find(f => f.findingId === before.findingId)).toMatchObject({ blockId, fromGrapheme, toGrapheme });
+  });
   it('checks House and Book tables offline and batch-applies once with undo lineage after reopen', async () => {
     store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     const policy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot); const book = await importSample1Book(store, roots.codeRoot, '确定性词表公开样书');
