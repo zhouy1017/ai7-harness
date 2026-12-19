@@ -1772,7 +1772,9 @@ async function runJourney(
   );
   await assertRenderer(renderer, `document.querySelector('[data-screen="review"] [data-fidelity-category]') === null && !document.querySelector('#accept-import-degradation')`, 'review-without-repeated-tables-or-consent');
   await assertRenderer(renderer, `document.querySelector('[data-screen="review"] [data-import-structure="offered"]') === null`, 'review-no-second-offer');
-  await assertRenderer(renderer, `document.querySelector('[data-screen="review"] [data-import-structure] :is(input,select,button):enabled') === null`, 'review-structure-locked');
+  // The enhanced level picker has a hidden filter inside its closed popover, even when disabled.
+  await assertRenderer(renderer, `Array.from(document.querySelectorAll('[data-screen="review"] [data-import-structure] :is(input,select,button):enabled'))
+    .every(control => control.matches('.ui-select-popover[hidden] > input.ui-select-filter[type="search"][hidden]'))`, 'review-structure-locked');
   await assertRenderer(renderer, `document.querySelector('.commit-bar button')?.disabled === false`, 'review-commit-ready');
   if (structure !== null) {
     await assertRenderer(renderer, `(() => { const sections = document.querySelectorAll('[data-screen="review"] [data-import-structure="stated"]');

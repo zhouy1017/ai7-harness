@@ -840,6 +840,8 @@ async function waitFor(renderer, expression, name, timeout = 60_000) {
 }
 
 async function importSample1(renderer, cancellation, distinct = false) {
+  // The source identity is included when the title screen is built in technical mode.
+  await waitFor(renderer, `document.documentElement.dataset.technicalLayerVisible === 'true'`, 'import-source-identity-mode');
   await click(renderer, '导入稿件', 'import-open');
   try { await waitFor(renderer, `document.querySelector('[data-import-target-choices]')`, 'import-target'); }
   catch (error) {
