@@ -2494,7 +2494,8 @@ export class ReviewRunStore {
       // an interruption without the driver's shutdown receipt still needs the editor's explicit continuation.
       if (state === 'interrupted' && this.#events(reviewRunId, task.categoryId).at(-1)?.record.stopReason !== 'shutdown') return null;
       if (state === 'resumable') {
-        if (!task.ledger.wasInterruptedByRestart(runId)) return null;
+        if (!task.ledger.wasInterruptedByRestart(runId) || task.ledger.outcomeUnknownOf(runId) !== null ||
+            task.ledger.continuationBlockers(runId).length > 0) return null;
         resume = true;
       }
     }
@@ -3249,6 +3250,15 @@ export class ReviewRunStore {
         : stop === 'plan-moved' ? '这次审阅等待联网时计划已经变化，没有开始；请新建一次审阅。'
           : this.#scopeStopOf(reviewRunId) === 'house-review-preference' ? INFLUENCE_STOPPED_REASON
             : `这次审阅显示「${SERIES_RETRIEVAL_SCOPE_CHANGED_LABEL}」；只能修改计划并重新授权，或取消任务。`);
+    // Refuse before the driver can turn a rejected continuation into a failed category and start the next one.
+    for (const category of snapshot.categories) {
+      if (!category.task) continue;
+      const id = this.#runRecordOf(category.task.taskIntentId);
+      if (id === null) continue;
+      const ledger = this.#categoryLedger(category, snapshot);
+      const state = ledger.currentRunState(id);
+      if (state === 'paused' || state === 'resumable') ledger.continuableRun(snapshot.bookId, category.task.taskIntentId);
+    }
     this.#driving.set(reviewRunId, snapshot.bookId);
     // A composite's members marked 空闲时处理 (Issue #1200) take their turn after every other member, in their own order.
     const deferred = this.#deferredMembers(snapshot);
@@ -5462,7 +5472,15 @@ export class ReviewRunStore {
       driving,
       categories,
       state,
-      canContinue,
+      canContinue: canContinue && !categories.some(({ category, pending }) => {
+        if (!pending || !category.task) return false;
+        const id = this.#runRecordOf(category.task.taskIntentId);
+        if (id === null) return false;
+        const ledger = this.#categoryLedger(category, snapshot);
+        const current = ledger.currentRunState(id);
+        return (current === 'paused' || current === 'resumable') &&
+          (ledger.outcomeUnknownOf(id) !== null || ledger.continuationBlockers(id).length > 0);
+      }),
       scopeStop: state === 'scope-changed' ? this.#scopeStopOf(snapshot.reviewRunId) : null,
     };
   }

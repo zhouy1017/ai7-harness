@@ -1160,7 +1160,8 @@ export class BaselineAnalysisStore {
             accountLimited: state === 'resumable' && this.accountLimitOf(runRecordId) !== null,
             // 结果待确认 (Issue #51, S16c): a resumable Run stopped on a sent request whose result cannot be known.
             // It holds them while paused, account-limited, waiting for an answer or left 可续行 too, and is listed so (P2-1).
-            outcomeUnknown: (state === 'paused' || state === 'resumable' || state === 'awaiting-clarification') && this.unconfirmedRangesOf(runRecordId).length > 0,
+            outcomeUnknown: (state === 'paused' || state === 'resumable' || state === 'awaiting-clarification') &&
+              (this.outcomeUnknownOf(runRecordId) !== null || this.unconfirmedRangesOf(runRecordId).length > 0),
             ...(row.last_state_json === null ? {} : (() => {
               const detail = parseCanonicalJson(asString(row.last_state_json)) as { resumeFailure?: string };
               return typeof detail.resumeFailure === 'string' ? { resumeFailure: detail.resumeFailure } : {};
@@ -2523,6 +2524,8 @@ export class BaselineAnalysisStore {
     // 结果待确认 (Issue #51, S16c; ADR 0034, CONT-011, CONT-016): the Run does not go on; nothing the old authorization covers
     // may send again under it.
     requireAnalysis(this.outcomeUnknownOf(run.runRecordId) === null, 'ANALYSIS_RESUME_OUTCOME_UNKNOWN', OUTCOME_UNKNOWN_NO_RESUME);
+    const blockers = this.continuationBlockers(run.runRecordId);
+    requireAnalysis(blockers.length === 0, 'ANALYSIS_RESUME_BLOCKED', blockers.join(''));
     return run.runRecordId;
   }
 
@@ -2752,8 +2755,8 @@ export class BaselineAnalysisStore {
     if (row === undefined || row.state !== 'resumable') return null;
     const record = parseCanonicalJson(asString(row.canonical_json));
     if (!isRecord(record) || record.stopReason !== 'outcome-unknown') return null;
-    const units = this.unconfirmedRangesOf(runRecordId);
-    return units.length === 0 ? null : { units };
+    // The old stop is evidence of a possible send even if the individual range receipts are gone.
+    return { units: this.unconfirmedRangesOf(runRecordId) };
   }
 
   /** Whether the plan a Task holds was frozen under developer-live, where the launch sets the Run Budget Ceiling (Issue #541). */

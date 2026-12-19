@@ -257,6 +257,25 @@ describe('暂停 and 续行 over the real store', () => {
     }
   }, 300_000);
 
+  it('keeps an explicit unknown-send stop closed even when its old checkpoint list is missing', async () => {
+    const store = await openWithRoute();
+    const execution = owner(store);
+    try {
+      const { bookId, taskIntentId, digest } = await preparedBook(store, '结果待核实');
+      const id = store.authorizeBaselineAnalysis(bookId, taskIntentId, digest).dispatchRunRecordId!;
+      const ledger = store.baselineAnalysisLedger;
+      ledger.recordRunState(id, 'admitted', { detail: '已接收' });
+      ledger.recordRunState(id, 'executing', { detail: '开始处理' });
+      ledger.recordRunState(id, 'resumable', { detail: '结果不明', stopReason: 'outcome-unknown' });
+      const plan = store.inspectTaskPlan({ bookId, kind: 'baseline-analysis', ref: taskIntentId });
+      expect(plan.runControl?.resume).toBeNull();
+      expect(plan.relaunch).toBeNull();
+      expect(() => store.continuableBaselineAnalysisRun(bookId, taskIntentId)).toThrow(expect.objectContaining({ code: 'ANALYSIS_RESUME_OUTCOME_UNKNOWN' }));
+      expect(() => execution.admitAndDispatch(id, ledger, { resume: true })).toThrow(expect.objectContaining({ code: 'EXECUTION_OUTCOME_UNKNOWN' }));
+      expect(store.inspectBaselineAnalysis(bookId).run?.attempt).toBeNull();
+    } finally { await execution.dispose(); store.close(); }
+  });
+
   it('reconciles the Runs a stopped service left under way: executing becomes 可续行, pausing 已暂停, cancelling is named', async () => {
     const store = await openWithRoute();
     try {
@@ -442,6 +461,7 @@ describe('暂停 and 续行 over the real store', () => {
       });
       const moved = await store.inspectTaskPlanWithConnection(input, async () => null, ONLINE, () => null);
       expect(moved.runControl?.resume?.reason).toContain('计划的关键内容已经变化');
+      expect(await refusal(() => store.continuableBaselineAnalysisRun(bookId, taskIntentId))).toBe('ANALYSIS_RESUME_BLOCKED');
       // CONT-016: the way on is a newly authorized Redo Run (Issue #422, S76c).
       expect(moved.runControl?.resume?.reason).toContain('这次运行不能照原计划续行；请改计划重做。');
       expect(() => execution.admitAndDispatch(runRecordId, store.baselineAnalysisLedger, { resume: true })).toThrow();

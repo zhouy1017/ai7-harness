@@ -2308,7 +2308,10 @@ export class EditorialStore {
       prepareTaskMaterials: this.#prepareTaskMaterials.bind(this),
       resultBinding: this.#resultBinding.bind(this),
       launchChoice: this.#launchChoice.bind(this),
-      requireRelaunchSource: (bookId, source, preview) => requireTaskRelaunchSource(this.#taskRelaunchHost(), bookId, source, 'review-run', preview),
+      requireRelaunchSource: (bookId, source, preview) => {
+        requireTaskRelaunchSource(this.#taskRelaunchHost(), bookId, source, 'review-run', preview);
+        if (source) this.#requireReviewOutcomeCheck(bookId, source.ref);
+      },
       executionLedgerForRun: (runRecordId) => this.executionLedgerForRun(runRecordId),
       materializeFactualVerification: (reviewRunId) => this.materializeFactualVerification(reviewRunId),
       inspectTaskPlanWithConnection: (input, credentialReadiness, connectivity, progress) => this.inspectTaskPlanWithConnection(input, credentialReadiness, connectivity, progress),
@@ -2925,7 +2928,11 @@ export class EditorialStore {
       plan = { ...plan, goal: { ...plan.goal, draft: { draftId: promoted.draftId, sentence: promoted.latest.goal } } };
       if (promoted.latest.target === 'ranges') plan = draftRangesPlan(plan, promoted.latest.ranges);
     }
-    return { ...found, plan: withTaskRelaunch(this.#taskRelaunchHost(), { ...plan, unconfirmed: this.#unconfirmedProjection(input.bookId, input.kind) }) };
+    const unconfirmed = this.#unconfirmedProjection(input.bookId, input.kind);
+    if (input.kind === 'review-run' && unconfirmed && this.#reviewOutcomePending(input.bookId, plan.ref)) {
+      return { ...found, plan: { ...plan, unconfirmed, relaunch: null, redo: null } };
+    }
+    return { ...found, plan: withTaskRelaunch(this.#taskRelaunchHost(), { ...plan, unconfirmed }) };
   }
 
   #taskPlanOfKind(
@@ -3316,7 +3323,22 @@ export class EditorialStore {
       latestWriting: bookId => this.#latestWriting(bookId), taskPlan: input => this.inspectTaskPlan(input), reviewFacts: (bookId, ref) => this.#reviewCall(() => this.#reviewRuns.planFacts(bookId, ref)) };
   }
 
+  #reviewOutcomePending(bookId: string, reviewRunId: string): boolean {
+    const listed = this.#unconfirmedListed(bookId, 'review-run');
+    const tasks = new Set(this.#reviewCall(() => this.#reviewRuns.workTaskIntents(reviewRunId)).map(task => task.taskIntentId));
+    return [...listed.ranges, ...listed.steps].some(entry => tasks.has(entry.taskIntentId));
+  }
+
+  #requireReviewOutcomeCheck(bookId: string, reviewRunId: string): void {
+    const tasks = this.#reviewCall(() => this.#reviewRuns.controlTasks(bookId, reviewRunId));
+    requireStore(!this.#reviewOutcomePending(bookId, reviewRunId) && !tasks.some(({ ledger, taskIntentId }) => {
+      const run = this.#authority.prepare('SELECT run_record_id FROM analysis_run_records WHERE task_intent_id = ?').get(taskIntentId);
+      return run && this.#analysisCall(() => ledger.outcomeUnknownOf(asString(run.run_record_id))) !== null;
+    }), 'REVIEW_OUTCOME_UNCONFIRMED', '上次发送后没有收到确定结果。请先核对未确认的部分，以免重复发送。');
+  }
+
   repeatTaskRequest(bookId: string, source: NonNullable<import('../shared/protocol.js').StartQuickTasksInput['tasks'][number]['repeat']>) {
+    if (source.kind === 'review-run') this.#requireReviewOutcomeCheck(bookId, source.ref);
     return this.#analysisCall(() => repeatTaskRequest(this.#taskRelaunchHost(), bookId, source));
   }
 
@@ -3335,6 +3357,7 @@ export class EditorialStore {
   }
 
   redoTaskRequest(input: Pick<ControlTaskRunInput, 'bookId' | 'kind' | 'ref'>) {
+    if (input.kind === 'review-run') this.#requireReviewOutcomeCheck(input.bookId, input.ref);
     return this.#analysisCall(() => redoTaskRequest(this.#taskRelaunchHost(), input));
   }
 
@@ -3583,8 +3606,8 @@ export class EditorialStore {
       // 结果待确认 (Issue #51, S16c): the ranges whose sent requests' results cannot be known — held by any stopped Run, and
       // whether the Run stopped there itself, which it never goes on from.
       const unconfirmed = stopped ? ledger.unconfirmedRangesOf(run.runRecordId) : [];
-      const outcomeUnknown = unconfirmed.length === 0 ? null
-        : { units: unconfirmed, stopped: run.state === 'resumable' && ledger.outcomeUnknownOf(run.runRecordId) !== null };
+      const unknownStop = run.state === 'resumable' && ledger.outcomeUnknownOf(run.runRecordId) !== null;
+      const outcomeUnknown = unconfirmed.length === 0 && !unknownStop ? null : { units: unconfirmed, stopped: unknownStop };
       return {
         unitsSettled, unitsClosed, unitsTotal, blockers, bindingHolds, waiting, accountLimit, outcomeUnknown,
         ...(run.stopReason === undefined ? {} : { stopReason: run.stopReason }),
