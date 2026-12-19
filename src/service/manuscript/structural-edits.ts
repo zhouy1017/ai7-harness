@@ -6,7 +6,7 @@ import {
 } from './bounded-kernel.js';
 import { blockDigest, blockShapeFromDigest, memberPresenceColumns, recoveryCommandEvidenceDigest, recoveryWorkingDigest } from './command-history.js';
 import { schemaHas } from '../statement-cache.js';
-import { recordGroupPart, recordStepAnchors } from './editor-steps.js';
+import { recordGroupPart, recordStepAnchors } from './step-recording.js';
 import { insertBlockAfter, neighbours, paragraphCount, removeBlock, rewriteBlock, workingBlock, type WorkingRow } from './working-positions.js';
 
 /**
