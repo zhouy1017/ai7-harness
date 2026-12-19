@@ -408,6 +408,9 @@ export * from './protocol/scoped-edit.js';
  * Schema 116 (PR #1503's in-place 115 -> 116 migration) and Data Version 1
  * remain separate compatibility identities; closure adds no migration.
  *
+ * Protocol 214 (#1985, #2005): database import recovery, independently readable historical
+ * reports and partial task progress. Reading an old result grants no new execution rights.
+ *
  * Protocol 213 (#1935, Wave 3): six layers of rules — a rule's scope may be a confirmed person (protocol/global-agent.ts), `people` and `reach`
  * on the assistant's projection, `rules` on a person's profile, listAgreedPlaces, and the optional `ruleNote` on findings and 轻改 rows as
  * protocol/rule-note.ts names it. Where a settled place holds a change, `basis` on that place, the optional `withheldReplacement` on a finding and
@@ -446,7 +449,7 @@ export * from './protocol/scoped-edit.js';
  * Protocol 202 (#1459 R1 closure, 0.7.0): PR #1462 (#1435) adds `guessed-anchor` to
  * ProposalDraftBatchProjection.excluded.reason. No other R1 change alters IPC.
  */
-export const SERVICE_PROTOCOL_VERSION = 213 as const;
+export const SERVICE_PROTOCOL_VERSION = 214 as const;
 
 export { BOOK_FINDINGS_PAGE_SIZE } from './protocol/review.js';
 export type { BookFindingProjection, BookFindingsProjection, BookFindingsReadProjection, InspectBookFindingsInput, InspectBookFindingsServiceInput, BookFindingsFilters, BookFindingPlace, BookFindingDecision } from './protocol/review.js';
