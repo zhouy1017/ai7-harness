@@ -70,7 +70,7 @@ export interface WorkbenchCommands {
     save(fields: BookBriefFields, expectedVersion: number): Promise<BriefView>;
   };
   readonly ledger?: {
-    read(input: { readonly revisionId: string; readonly reviewRunId: string }): Promise<ReviewLedgerProjection | null>;
+    read(input: { readonly revisionId: string; readonly reviewRunId: string }): Promise<(ReviewLedgerProjection & { readonly syncPending?: boolean }) | null>;
     decide(input: {
       readonly ledgerId: string; readonly expectedRevision: number; readonly clientCommandId: string;
       readonly subject: ReviewLedgerSubject; readonly choice: ReviewLedgerDecisionChoice; readonly note: string | null;

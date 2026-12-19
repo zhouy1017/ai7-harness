@@ -28,6 +28,42 @@ const judged = (read: () => ReviewLedgerProjection, decide: NonNullable<Workbenc
   ({ review: () => workspaceOf({ run: runOf() }), commands: { ledger: { read: vi.fn(async () => read()), decide, ...more } } });
 
 describe.each(['preact', 'native'] as const)('the commission in the %s view', (view) => {
+  it('shows a safe retry after sync loss and never writes or starts from stale data', async () => {
+    let failed = true;
+    const decide = vi.fn();
+    const made = await open({ view, ...judged(() => ({ ...ledgerOf([judgmentOf('one')]), syncPending: failed }), decide) });
+    made.surface.openTab('comments');
+    await settled();
+    expect(made.find('[data-workbench-close]').textContent).toBe('关闭面板');
+    await made.surface.store.decide('one', 'keep-here');
+    expect(decide).not.toHaveBeenCalled();
+    failed = false;
+    await press(made, '[data-ledger-refresh]');
+    expect(made.surface.store.canDecide()).toBe(true);
+    expect(made.commands.start).not.toHaveBeenCalled();
+    expect(made.commands.continueRun).not.toHaveBeenCalled();
+    made.surface.destroy();
+    made.surface.destroy();
+  });
+  it('refuses to resume an unsettled send and rejects an answer for a different run', async () => {
+    const run = runOf({ state: 'partial', canContinue: true });
+    const resume = vi.fn(async () => workspaceOf({ run: runOf({ reviewRunId: 'foreign' }) }));
+    let blocked = true;
+    const made = await open({ view, review: () => workspaceOf({ run }), commands: { continueRun: resume,
+      ledger: { read: async () => ledgerOf([], { gaps: blocked ? [{ checkId: 'read-through', checkLabel: '通读', startPosition: 1, endPosition: 2, state: 'needs-verification', resume: 'reconcile-first', resumeLabel: '核实', reason: '请先核实', chapterTitles: [] }] : [] }), decide: vi.fn() } } });
+    const store = made.surface.store;
+    await store.continueRun();
+    expect(resume).not.toHaveBeenCalled();
+    blocked = false;
+    await store.refresh();
+    await store.continueRun();
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(store.get().full?.reviewRunId).toBe('run-1');
+    expect(store.get().continuing).toBe(false);
+    expect(store.get().readProblem).toContain('核实');
+    await store.continueRun();
+    expect(resume).toHaveBeenCalledTimes(1);
+  });
   it('keeps a whole-book single check distinct from a full review in the lead, commission and progress', async () => {
     const run = runOf({ categories: runOf().categories.slice(1, 2), findingCounts: { ...runOf().findingCounts, pending: 8 } });
     const made = await open({ view, review: () => workspaceOf({ run }) });
@@ -411,6 +447,10 @@ describe('the workbench on its own container', () => {
     await press(first, '[data-judgment-id="j2"] [data-judgment-action="toggle"]');
     first.type('feedback:j2', '别把悬念解释掉');
     first.surface.store.setBudget(50_000);
+    first.surface.store.setDraft('note', '大'.repeat(200_001));
+    expect(first.surface.store.draft('note')).toHaveLength(200_001);
+    expect(first.surface.store.host.setStatus).toHaveBeenCalledWith(expect.stringContaining('仅在当前窗口'), 'error');
+    first.surface.store.setDraft('note', '');
     first.surface.destroy();
     miniDocument.body.replaceChildren();
     const second = await open({ ...input, memory: localMemory(storage) });

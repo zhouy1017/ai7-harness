@@ -152,7 +152,7 @@ function Gap({ store, state, gap }: Drawn & { gap: GapRow }): VNode {
     else store.show('tasks', 'commission');
   };
   return h('li', { 'data-workbench-gap': gap.key, 'data-gap-resume': gap.resume }, h('strong', null, gap.chapters.length > 0 ? `${gap.label}：${gap.chapters.join('、')}` : gap.label), h('span', null, gap.detail), h('small', null, gap.resumeLabel),
-    label === null ? null : h(Button, { action: `gap-action:${gap.resume}`, label: continues && state.continuing ? '正在继续…' : label, tone: 'quiet', disabled: continues && (state.continuing || !state.full!.canContinue), press }));
+    label === null ? null : h(Button, { action: `gap-action:${gap.resume}`, label: continues && state.continuing ? '正在继续…' : label, tone: 'quiet', disabled: continues && !store.canContinue(), press }));
 }
 
 function Progress({ store, state }: Drawn): VNode {

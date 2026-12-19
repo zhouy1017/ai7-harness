@@ -111,7 +111,7 @@ export const mountNativeView: MountWorkbenchView = ({ store, root, chooser }) =>
         const label = RESUME_ACTIONS[gap.resume], node = el('div', null, { 'workbench-gap': gap.key, 'gap-resume': gap.resume });
         node.append(el('p', `${gap.label}：${gap.detail}。${gap.resumeLabel}`));
         if (label !== null) node.append(button('gap-action', gap.resume, label, () => { if (gap.resume === 'continue-run') void store.continueRun(); else if (gap.resume === 'reconcile-first') store.host.openRun(full.reviewRunId); else store.show('tasks', 'commission'); },
-          gap.resume === 'continue-run' && (state.continuing || !full.canContinue)));
+          gap.resume === 'continue-run' && !store.canContinue()));
         return node;
       }),
       el('p', `已处理 ${view.handled.done}/${view.handled.total} 条`, { 'editor-progress': '' }), row(button('progress-action', 'open-run', '看这次任务', () => store.host.openRun(full.reviewRunId), false, 'quiet'), again())];

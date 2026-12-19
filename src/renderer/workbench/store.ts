@@ -4,7 +4,7 @@ import type { ReviewLedgerDecisionChoice, ReviewLedgerJudgmentProjection, Review
 import type { RuntimeExecutionConfig, TaskLaunchPreviewProjection } from '../../shared/runtime-execution-config.js';
 import type { BookBriefFields } from '../../shared/protocol/book-brief.js';
 import type { BriefView, ReworkOffer, StartPlan, StartReady, StartRequest, WorkbenchCommands, WorkbenchHost, WorkbenchPartPlace, WorkbenchPartScope, WorkbenchScope } from './contract.js';
-import { briefOverride, explainFeedback, fullReviewCandidates, isFullReview, isUnderWay, judgmentOrder, leadOf, rebasedBrief, recordedBrief, type FeedbackAnswer, type Lead } from './facts.js';
+import { briefOverride, explainFeedback, fullReviewCandidates, isFullReview, isUnderWay, judgmentOrder, leadOf, readsCurrentText, sendBlock, rebasedBrief, recordedBrief, type FeedbackAnswer, type Lead } from './facts.js';
 
 /**
  * The workbench's one state, with no framework and no DOM (Issue #1886): the Preact view and the native view draw the same value and
@@ -42,7 +42,7 @@ export interface FeedbackState { readonly answer: FeedbackAnswer | null; readonl
 export interface WorkbenchState {
   readonly workspace: ReviewWorkspaceProjection | null;
   readonly full: ReviewRunProjection | null;
-  readonly ledger: ReviewLedgerProjection | null;
+  readonly ledger: (ReviewLedgerProjection & { readonly syncPending?: boolean }) | null;
   readonly plan: StartPlan | null;
   readonly readProblem: string | null;
   readonly panel: WorkbenchPanel;
@@ -78,7 +78,7 @@ export interface WorkbenchMemory {
   /** Each part's own place, for the revision and review it was left on. */
   readonly parts: Readonly<Record<string, { readonly scope: WorkbenchPartScope; readonly place: WorkbenchPartPlace }>>;
 }
-export interface WorkbenchMemoryStore { read(bookId: string): WorkbenchMemory | null; write(bookId: string, memory: WorkbenchMemory): void }
+export interface WorkbenchMemoryStore { read(bookId: string): WorkbenchMemory | null; write(bookId: string, memory: WorkbenchMemory): void | 'session-only' }
 
 export const FIRST_JUDGMENTS = 12;
 const POLL_FIRST_MS = 1_000, POLL_LAST_MS = 5_000;
@@ -129,6 +129,7 @@ export class WorkbenchStore {
 
   /** What a part of another owner is bound to: one ledger's Book, revision and review. */
   partScope(): WorkbenchPartScope | null {
+    if (this.#state.ledger?.syncPending || this.#state.readProblem) return null;
     const key = this.#state.ledger?.key;
     return key === undefined ? null : { bookId: key.bookId, revisionId: key.manuscriptRevisionId, runId: key.primaryReviewRunId };
   }
@@ -217,12 +218,16 @@ export class WorkbenchStore {
     this.#remember();
     for (const listener of [...this.#listeners]) listener();
   }
+  #warnedLocal = false;
   #remember(): void {
     const { panel, surface, expandedId, showAll, commission, brief } = this.#state;
     const briefEdit = brief === null ? this.#briefEdit : brief.edited === null ? null : { version: brief.view.version, from: brief.view.fields, fields: brief.edited };
     this.#briefEdit = briefEdit;
-    this.options.memory.write(this.options.scope.bookId, { panel, surface, expandedId, showAll, maxTotalTokens: commission.maxTotalTokens,
+    const retention = this.options.memory.write(this.options.scope.bookId, { panel, surface, expandedId, showAll, maxTotalTokens: commission.maxTotalTokens,
       drafts: Object.fromEntries(this.#drafts), reworks: Object.fromEntries(this.#reworks), briefEdit, parts: { ...this.#parts } });
+    const unsaved = retention === 'session-only' && (this.#drafts.size > 0 || briefEdit !== null);
+    if (unsaved && !this.#warnedLocal) this.host.setStatus('草稿过大或本机暂时无法保存，仅在当前窗口保留。关闭前请复制未保存的文字。', 'error');
+    this.#warnedLocal = unsaved;
   }
   #commission(change: Partial<CommissionState>): void { this.#set((state) => ({ ...state, commission: { ...state.commission, ...change } })); }
 
@@ -267,6 +272,7 @@ export class WorkbenchStore {
 
   #withLedger(state: WorkbenchState, ledger: ReviewLedgerProjection | null): WorkbenchState {
     if (ledger === null) return { ...state, ledger, order: [], arrived: 0 };
+    if (state.ledger?.key.ledgerId === ledger.key.ledgerId && state.ledger.revision > ledger.revision) return state;
     const ids = judgmentOrder(ledger.judgments);
     const known = new Set(state.order);
     const same = state.ledger?.key.ledgerId === ledger.key.ledgerId;
@@ -324,6 +330,8 @@ export class WorkbenchStore {
   async continuationRequest(confirm?: string): Promise<StartRequest | null> {
     const { commands } = this.options;
     const { workspace, full, commission } = this.#state;
+    const refusal = sendBlock(this.#state);
+    if (refusal) throw new Error(refusal);
     if (!workspace?.manuscript || full && isUnderWay(full) || commission.launching) throw new Error('请先核对正在进行的审阅。');
     if (!workspace.newReview.available) throw new Error(workspace.newReview.unavailableReason ?? '暂时不能新建审阅。');
     if (!commission.modelRead) throw new Error(commission.modelProblem ?? '还没有读到模型设置，请稍后重试。');
@@ -418,10 +426,12 @@ export class WorkbenchStore {
   async start(): Promise<boolean> {
     const { plan, commission } = this.#state;
     const previewed = commission.preview.state === 'ready' ? commission.preview.value?.startReceipt : undefined;
-    if (plan?.state !== 'ready' || commission.launching || !commission.modelRead || previewed === undefined || plan.checks.some((check) => check.unavailable !== null)) return false;
+    if (sendBlock(this.#state) || plan?.state !== 'ready' || commission.launching || !commission.modelRead || previewed === undefined || plan.checks.some((check) => check.unavailable !== null)) return false;
     this.#commission({ launching: true, problem: null });
     try {
       if (!(await this.host.settle())) { this.#commission({ launching: false, problem: '稿件里还有没保存的改动，请先处理再开始。' }); return false; }
+      const refusal = sendBlock(this.#state);
+      if (this.#destroyed || refusal || this.#state.plan !== plan) { this.#commission({ launching: false, problem: refusal ?? '请重新核对计划。' }); return false; }
       const request = { ...this.#request(plan), previewed };
       const key = JSON.stringify(request);
       if (this.#start?.key !== key) this.#start = { key, id: crypto.randomUUID() };
@@ -484,15 +494,24 @@ export class WorkbenchStore {
     } catch (error) { this.#commission({ launching: false, problem: this.host.errorMessage(error, '本地检查没有开始') }); }
   }
 
+  canContinue(): boolean {
+    const { full, workspace, continuing, ledger } = this.#state;
+    return !this.#destroyed && !continuing && !!full?.canContinue && !!workspace && readsCurrentText(full, workspace) &&
+      !sendBlock(this.#state) && (!ledger || ledger.freshness.state === 'current');
+  }
+
   async continueRun(): Promise<void> {
-    const { full, continuing } = this.#state;
-    if (full === null || continuing || !full.canContinue) return;
+    const { full } = this.#state;
+    if (!full || !this.canContinue()) return;
     this.#set((state) => ({ ...state, continuing: true, readProblem: null }));
     try {
       const continued = await this.options.commands.continueRun(full.reviewRunId);
-      if (!this.#mine(continued) || continued.run === null) return;
+      if (!this.#mine(continued) || continued.run?.reviewRunId !== full.reviewRunId || this.#state.full?.reviewRunId !== full.reviewRunId || !isFullReview(continued.run)) {
+        this.#set(state => ({ ...state, continuing: false, readProblem: '还不能核实本轮是否已经继续。请重新读取审阅记录，避免重复发送。' }));
+        return;
+      }
       this.#reading += 1;
-      this.#set((state) => ({ ...state, continuing: false, workspace: continued, full: isFullReview(continued.run!) ? continued.run : state.full }));
+      this.#set((state) => ({ ...state, continuing: false, workspace: continued, full: continued.run, ledger: null }));
       this.host.started(full.reviewRunId);
       this.#follow(continued.run);
     } catch (error) { this.#set((state) => ({ ...state, continuing: false, readProblem: this.host.errorMessage(error, '没有继续') })); }
@@ -504,13 +523,14 @@ export class WorkbenchStore {
   /** Revision 0 is a reading of a review with no ledger yet, and a changed manuscript's ledger speaks for its own text only. */
   canDecide(): boolean {
     const { ledger } = this.#state;
-    return ledger !== null && ledger.revision > 0 && ledger.revision === ledger.latestRevision && ledger.freshness.state === 'current';
+    return !this.#state.readProblem && ledger !== null && !ledger.syncPending && ledger.revision > 0 && ledger.revision === ledger.latestRevision && ledger.freshness.state === 'current';
   }
 
   async decide(id: string, choice: ReviewLedgerDecisionChoice): Promise<void> {
     const { ledger, deciding } = this.#state;
     const commands = this.options.commands.ledger;
     if (ledger === null || commands === undefined || !this.canDecide() || deciding !== null && deciding.problem === null) return;
+    this.#reading++;
     this.#set((state) => ({ ...state, deciding: { id, choice, problem: null } }));
     let problem: string | null = null;
     const key = { revisionId: ledger.key.manuscriptRevisionId, reviewRunId: ledger.key.primaryReviewRunId };
@@ -519,6 +539,7 @@ export class WorkbenchStore {
     } catch (error) { problem = this.host.errorMessage(error, '这次选择没有记录'); }
     try {
       const next = await commands.read(key);
+      if (this.#destroyed || this.#state.ledger?.key.ledgerId !== ledger.key.ledgerId) return;
       const recorded = next?.judgments.find((entry) => entry.judgmentId === id)?.decision ?? null;
       // The answer was lost but the choice stands in the ledger: the record decides, not the lost answer.
       if (problem !== null && recorded?.choice === choice && recorded.revision > ledger.revision) problem = null;
@@ -549,7 +570,7 @@ export class WorkbenchStore {
     const rework = this.options.commands.ledger?.rework;
     const feedback = this.#state.feedback[id];
     const text = this.draft(`feedback:${id}`).trim();
-    if (rework === undefined || feedback?.offer?.permitted !== true || feedback.sending || text === '') return;
+    if (!this.canDecide() || rework === undefined || feedback?.offer?.permitted !== true || feedback.sending || text === '') return;
     this.#feedback(id, { sending: true, problem: null });
     try {
       await rework.send(id, text, crypto.randomUUID());

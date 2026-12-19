@@ -64,6 +64,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, te
 
 export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface {
   const { column } = options;
+  let started = false;
   let destroyed = false, shown: WorkbenchTab | 'workbench' | null = null, opener: HTMLElement | null = null;
   const store = new WorkbenchStore({
     scope: options.scope, commands: options.commands, memory: options.memory, visible: () => document.visibilityState !== 'hidden',
@@ -96,7 +97,17 @@ export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface
   const returnHost = el('section', 'workbench-part returned-workspace');
   returnHost.dataset['workbenchSurface'] = 'returned';
   returnHost.setAttribute('aria-label', '对照上稿'); returnHost.tabIndex = -1; returnHost.hidden = true;
-  panel.append(body, deliveryHost, lightEditHost, returnHost);
+  const recovery = el('div', 'attention-note');
+  const why = el('span', 'workbench-read-problem');
+  const retry = el('button', 'btn quiet', '重新读取');
+  retry.type = 'button'; retry.dataset['ledgerRefresh'] = '';
+  retry.addEventListener('click', async () => {
+    retry.disabled = true;
+    try { await store.refresh(); } finally { retry.disabled = false; }
+  });
+  recovery.append(why, retry);
+  recovery.hidden = true;
+  panel.append(recovery, body, deliveryHost, lightEditHost, returnHost);
   let returned: ReturnType<typeof mountReturnedWorkspace> | undefined;
 
   const tabs = el('div', 'workbench-tabs');
@@ -122,7 +133,7 @@ export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface
     button.focus();
     openTab(button.dataset['workbenchTab'] as WorkbenchTab);
   });
-  const close = el('button', 'btn quiet workbench-close', '×');
+  const close = el('button', 'btn quiet workbench-close', '关闭面板');
   close.type = 'button'; close.dataset['workbenchClose'] = ''; close.setAttribute('aria-label', '关闭工作台'); close.title = '关闭工作台';
   close.addEventListener('click', () => closeWorkbench());
   tabs.append(list, close);
@@ -175,13 +186,18 @@ export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface
   };
   const paintParts = (): void => {
     const scope = store.partScope();
+    const state = store.get();
+    const problem = state.ledger?.syncPending ? '本轮意见未同步，只能回看。请重新读取后再作决定。' : state.readProblem;
+    recovery.hidden = !problem;
+    why.textContent = problem ?? '';
     for (const { name, host, mount, wanted } of parts) {
       const show = shown === 'workbench' && wanted(), held = standing.get(name);
       if (show && mount !== undefined && scope !== null && (held === undefined || !same(held.scope, scope))) void mountPart(name, host, mount, scope);
-      host.hidden = !(show && standing.has(name));
+      const owned = standing.get(name);
+      host.hidden = !(show && owned && scope !== null && same(owned.scope, scope));
     }
     returnHost.hidden = !(shown === 'workbench' && store.get().comparing);
-    body.hidden = !returnHost.hidden || store.get().delivering && standing.has('delivery');
+    body.hidden = !returnHost.hidden || store.get().delivering && !deliveryHost.hidden;
   };
   let ledgerSeen = '';
   /** A part reads the same ledger; a newer revision of it is the part's to take up, with its own words kept. */
@@ -202,6 +218,9 @@ export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface
         keepPlace(name);
         // Unsaved words of another revision are never thrown away for a newer one.
         if ((await held.part.flush?.()) === false || destroyed) return;
+        const current = store.partScope();
+        if (current === null || !same(current, scope)) { queueMicrotask(() => { if (!destroyed) paintParts(); }); return; }
+        if (shown !== 'workbench' || !parts.some(part => part.name === name && part.wanted())) return;
         held.part.destroy();
         standing.delete(name);
         host.replaceChildren();
@@ -321,7 +340,7 @@ export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface
 
   return {
     store, lead, tabs, panel,
-    start: () => { void store.readReturns(); void store.refresh(); },
+    start: () => { if (started || destroyed) return; started = true; void store.readReturns(); void store.refresh(); },
     openReturns: () => void openReturned(returnButton.hidden ? leadButton : returnButton),
     openTab,
     columnShows(tab) {
@@ -341,6 +360,7 @@ export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface
     },
     settle: async () => (returned?.flush() ?? true) && await settleParts(),
     destroy() {
+      if (destroyed) return;
       destroyed = true;
       returned?.destroy();
       for (const [name, held] of standing) { keepPlace(name); held.part.destroy(); }

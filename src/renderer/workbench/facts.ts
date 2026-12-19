@@ -53,6 +53,11 @@ export function fullReviewCandidates(workspace: ReviewWorkspaceProjection): stri
   return workspace.runs.filter((run) => run.state !== 'prepared' && labels.every((label) => run.categoryLabels.includes(label))).map((run) => run.reviewRunId);
 }
 
+export function sendBlock({ ledger, readProblem }: { ledger: (ReviewLedgerProjection & { syncPending?: boolean }) | null; readProblem: string | null }): string | null {
+  if (readProblem || ledger?.syncPending || (ledger && ledger.revision !== ledger.latestRevision)) return '请重新读取审阅记录，核实后再开始。';
+  return ledger?.gaps.some(gap => gap.resume === 'reconcile-first') ? '上次发送的结果还不确定。请先查看发送记录，避免重复计费。' : null;
+}
+
 export function readsCurrentText(run: Pick<ReviewRunProjection, 'manuscript'>, workspace: ReviewWorkspaceProjection): boolean {
   const head = workspace.manuscript;
   return head !== null && run.manuscript.manuscriptId === head.manuscriptId && run.manuscript.branchId === head.branchId &&

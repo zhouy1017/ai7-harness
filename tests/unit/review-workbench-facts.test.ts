@@ -123,7 +123,8 @@ describe('the workbench over the window’s one API', () => {
   it('still reads a ledger that cannot be written, and never one of another revision', async () => {
     const api = whole(), commands = workbenchCommands(api, 'book-a');
     api.syncReviewLedger.mockRejectedValue(new Error('稿件已改动'));
-    expect((await commands.ledger!.read({ revisionId: 'revision-1', reviewRunId: 'run-1' }))?.key.ledgerId).toBe('ledger-1');
+    expect(await commands.ledger!.read({ revisionId: 'revision-1', reviewRunId: 'run-1' })).toMatchObject({ key: { ledgerId: 'ledger-1' }, syncPending: true });
+    expect(await commands.ledger!.read({ revisionId: 'revision-1', reviewRunId: 'other' })).toBeNull();
     expect(api.inspectReviewLedger).toHaveBeenCalledWith({ bookId: 'book-a', reviewRunId: 'run-1', revision: null });
     expect(await commands.ledger!.read({ revisionId: 'revision-2', reviewRunId: 'run-1' })).toBeNull();
     const input = { ledgerId: 'ledger-1', expectedRevision: 1, clientCommandId: 'c', subject: { kind: 'judgment' as const, id: 'j' }, choice: 'keep-here' as const, note: null };
