@@ -6,6 +6,7 @@ import type { BookBriefOperationMap } from './protocol/book-brief.js';
 import type { PersonIdentityOperationMap, PersonIdentityRendererApi } from './protocol/person-identity.js';
 export type * from './protocol/person-identity.js';
 import type { ReturnedReviewOperationMap, ReturnedReviewRendererApi } from './protocol/returned-review.js';
+import type { ReviewOperationMap, ReviewRendererApi } from './protocol/review-operations.js';
 import type { WholeReviewOperationMap, WholeReviewRendererApi } from './protocol/whole-review.js';
 export type * from './protocol/book-brief.js';
 import type { ImportReviewServiceOperations, ReturnImportToEditingProjection } from './protocol/import-intake.js';
@@ -18,7 +19,7 @@ import { type ManuscriptExportOptions, DEFAULT_MANUSCRIPT_EXPORT_OPTIONS, type M
 export { type ManuscriptExportOptions, DEFAULT_MANUSCRIPT_EXPORT_OPTIONS, type ManuscriptExportFormat, type ManuscriptExportTargetInput, type ExportFidelityKey, type ExportFidelityStatus, EXPORT_FIDELITY_STATUS_LABELS, type ExportFidelityStatusLabel, MAX_EXPORT_FIDELITY_POSITIONS, type ExportFidelityRowProjection, type ExportRetentionProjection, type ExportRetentionDisclosure, type ManuscriptExportTargetProjection, type ManuscriptExportFormatProjection, type ManuscriptExportReviewProjection, type ManuscriptExportDisposition, type ManuscriptExportPreparationProjection, type ManuscriptExportReceiptProjection, MAX_EXPORT_RECORDS_LISTED, MAX_EXPORT_DESTINATION_CODE_UNITS, type ReviewManuscriptExportInput, type PrepareManuscriptExportInput, type StageManuscriptExportInput, type ManuscriptExportStageProjection, type ApproveManuscriptExportInput, type InspectManuscriptExportReceiptInput, type ChooseManuscriptExportDestinationInput, type ManuscriptExportDestinationResult } from './protocol/manuscript-export.js';
 import type { BookFindingsReadProjection, InspectBookFindingsInput, InspectBookFindingsServiceInput } from './protocol/review.js';
 import type { TransportSettings } from './protocol/transport-settings.js'; export type { TransportSettings } from './protocol/transport-settings.js';
-import type { RuntimeExecutionConfig, TaskExecutionLaunchInput, LedgerTaskExecutionLaunchInput, TaskExecutionLaunchResult, TaskLaunchPreviewProjection, TaskLaunchPreviewInput, ReviewExecutionLaunchInput } from './runtime-execution-config.js';
+import type { RuntimeExecutionConfig, LedgerTaskExecutionLaunchInput, TaskExecutionLaunchResult, TaskLaunchPreviewProjection, TaskLaunchPreviewInput } from './runtime-execution-config.js';
 export type { RuntimeExecutionConfig, TaskExecutionLaunchInput, LedgerTaskExecutionLaunchInput, TaskExecutionLaunchResult } from './runtime-execution-config.js';
 import type { EditorialMarkCategoryKey } from './editorial-mark-category.js';
 import type { GlobalAgentOperations, GlobalAgentRendererApi } from './protocol/global-agent.js';
@@ -221,19 +222,9 @@ import type {
   VerificationReviewDecisionRecordedProjection,
 } from './protocol/factual-verification.js';
 import type {
-  AuthorizeReviewRunInput,
-  CancelReviewRunInput,
-  ContinueReviewRunInput,
   EditQualitySignalsProjection,
   FrozenSeriesScope,
-  GenerateReviewReportInput,
   HouseReviewPreferenceProjection,
-  InspectReviewFindingOfMarkInput,
-  InspectReviewFindingOfMarkRendererInput,
-  InspectReviewWorkspaceInput,
-  PrepareReviewRunInput,
-  RecordReviewFindingDispositionInput,
-  ReviewFindingOfMarkProjection,
   ReviewRunCategoryState,
   ReviewWorkspaceProjection,
 } from './protocol/review-runs.js';
@@ -378,6 +369,7 @@ export * from './protocol/baseline-synopsis.js';
 export * from './protocol/factual-verification.js';
 export * from './protocol/review-quotation.js';
 export * from './protocol/review-runs.js';
+export type * from './protocol/review-operations.js';
 export * from './protocol/review-synthesis.js';
 export * from './protocol/evaluation.js';
 export * from './protocol/writing.js';
@@ -3881,7 +3873,7 @@ export interface UsageProjection {
 /** The result of 导出为 CSV…: a file of numbers and ids, written where the editor chose. */
 export type UsageCsvExportResult = { outcome: 'cancelled' } | { outcome: 'written'; rows: number };
 
-export interface ServiceOperationMap extends StandardTableOperations, GlobalAgentOperations, HouseWordListOperations, ReviewPreferenceLifecycleOperations, ImportReviewServiceOperations, BackgroundLearningOperations, FindingDialogueOperations, ModelComparisonOperations, NativeWebSwitchOperations, SearchSuggestionsOperations, SkillLibraryServiceOperations, BookBriefOperationMap, WholeReviewOperationMap, ReturnedReviewOperationMap, PersonIdentityOperationMap {
+export interface ServiceOperationMap extends StandardTableOperations, GlobalAgentOperations, HouseWordListOperations, ReviewPreferenceLifecycleOperations, ImportReviewServiceOperations, BackgroundLearningOperations, FindingDialogueOperations, ModelComparisonOperations, NativeWebSwitchOperations, SearchSuggestionsOperations, SkillLibraryServiceOperations, BookBriefOperationMap, ReviewOperationMap, WholeReviewOperationMap, ReturnedReviewOperationMap, PersonIdentityOperationMap {
   getSearchBackendSettings: { input: Record<string, never>; output: SearchBackendSettingsProjection };
   selectSearchBackend: { input: SearchBackendSelectionInput; output: SearchBackendSettingsProjection };
   probeSearchBackend: { input: { backendId: string; candidateId?: SearchCandidateId }; output: SearchBackendProbeProjection };
@@ -4079,10 +4071,6 @@ export interface ServiceOperationMap extends StandardTableOperations, GlobalAgen
   controlTaskRun: { input: ControlTaskRunInput; output: TaskPlanProjection };
   editTaskPlan: { input: EditTaskPlanInput; output: TaskPlanProjection };
   redoTaskPlan: { input: Pick<ControlTaskRunInput, 'bookId' | 'kind' | 'ref'>; output: ServiceJobProjection };
-  quickStartReviewRun: {
-    input: { bookId: string; reviewRunId: string; planEnvelopeDigest: string; ruleVersionId: string };
-    output: { outcome: 'started' | 'fell-back'; reasons: ReadonlyArray<string>; projection: ReviewWorkspaceProjection };
-  };
   /**
    * 续行 (CONT-015, CONT-016): after lightweight revalidation, the same Run goes on in a new Harness Execution Span from
    * its continuation point, under its own authorization; material drift refuses it, and nothing is recorded.
@@ -4519,22 +4507,6 @@ export interface ServiceOperationMap extends StandardTableOperations, GlobalAgen
     input: RecordAnalysisFeedbackInput & { bookId: string };
     output: AnalysisFeedbackProjection;
   };
-  /**
-   * 审阅 (Issue #417, plan slice S69). The workspace is one read; preparing a Review Run is a
-   * cooperative job; the one approval records the Run's authorization and starts its drive loop at once,
-   * so the answer already reads the Run `running`; 继续审阅 drives a stopped Run again. A finding's
-   * decisions other than 忽略并说明 go through the mark and Apply operations with the finding's `markId`.
-   */
-  inspectReviewWorkspace: { input: InspectReviewWorkspaceInput; output: ReviewWorkspaceProjection };
-  launchReviewRun: { input: ReviewExecutionLaunchInput; output: ReviewWorkspaceProjection };
-  prepareReviewRun: { input: PrepareReviewRunInput; output: ServiceJobProjection };
-  authorizeReviewRun: { input: AuthorizeReviewRunInput; output: ReviewWorkspaceProjection };
-  continueReviewRun: { input: ContinueReviewRunInput; output: ReviewWorkspaceProjection };
-  recordReviewFindingDisposition: { input: RecordReviewFindingDispositionInput; output: ReviewWorkspaceProjection };
-  generateReviewReport: { input: GenerateReviewReportInput; output: ReviewWorkspaceProjection };
-  /** 生成统合总结 (Issue #1506): the summary alone for a settled Run, under the dispatch choice made now; then driven like the Run. */
-  generateReviewSynthesis: { input: GenerateReviewReportInput & TaskExecutionLaunchInput; output: ReviewWorkspaceProjection };
-  inspectReviewFindingOfMark: { input: InspectReviewFindingOfMarkInput; output: ReviewFindingOfMarkProjection | null };
   listBooks: {
     /** `filter` narrows the list to the Books whose 书名, 作者 or 责编 hold the words (Issue #431, S83). */
     input: { after: BookSummaryCursor | null; filter?: BookSummaryFilter };
@@ -4644,7 +4616,6 @@ export interface ServiceOperationMap extends StandardTableOperations, GlobalAgen
   inspectSeriesExclusionHistory: { input: InspectSeriesExclusionHistoryInput; output: SeriesExclusionHistoryPageProjection };
   previewSeriesExclusion: { input: PreviewSeriesExclusionInput; output: SeriesExclusionPreviewProjection };
   recordSeriesExclusion: { input: RecordSeriesExclusionInput; output: SeriesExclusionResultProjection };
-  cancelReviewRun: { input: CancelReviewRunInput; output: ReviewWorkspaceProjection };
   inspectDataVersion: { input: Record<string, never>; output: DataVersionProjection };
   /**
    * 导出数据库 (Issue #434, S86a): the destination the Save dialog answered becomes one preparation of the package, packed off
@@ -4956,7 +4927,7 @@ export type PickerReselectResult =
   | { status: 'cancelled' }
   | { status: 'reselected'; continuation: ContinueImportProjection };
 
-export interface RendererApi extends StandardTableRendererApi, GlobalAgentRendererApi, HouseWordListApi, ReviewPreferenceLifecycleRendererApi, BackgroundLearningRendererApi, FindingDialogueRendererApi, ModelComparisonRendererApi, NativeWebSwitchApi, SearchSuggestionsApi, SkillLibraryRendererApi, WholeReviewRendererApi, ReturnedReviewRendererApi, PersonIdentityRendererApi {
+export interface RendererApi extends StandardTableRendererApi, GlobalAgentRendererApi, HouseWordListApi, ReviewPreferenceLifecycleRendererApi, BackgroundLearningRendererApi, FindingDialogueRendererApi, ModelComparisonRendererApi, NativeWebSwitchApi, SearchSuggestionsApi, SkillLibraryRendererApi, ReviewRendererApi, WholeReviewRendererApi, ReturnedReviewRendererApi, PersonIdentityRendererApi {
   selectSearchBackend(input: SearchBackendSelectionInput): Promise<ModelServiceSettingsProjection>;
   probeSearchBackend(input: { backendId: string; candidateId?: SearchCandidateId }): Promise<SearchBackendProbeProjection>;
   saveSearchBackendCredential(input: { backendId: string; secret: string } | { backendId: string; reuseModelCredential: true }): Promise<ModelServiceSettingsProjection>;
@@ -5028,7 +4999,6 @@ export interface RendererApi extends StandardTableRendererApi, GlobalAgentRender
   controlTaskRun(input: Omit<ControlTaskRunInput, 'bookId'>): Promise<TaskPlanProjection>;
   editTaskPlan(input: Omit<EditTaskPlanInput, 'bookId'>): Promise<TaskPlanProjection>;
   redoTaskPlan(input: Pick<ControlTaskRunInput, 'kind' | 'ref'>): Promise<ServiceWireOutput<ServiceJobProjection>>;
-  quickStartReviewRun(input: Omit<ServiceOperationMap['quickStartReviewRun']['input'], 'bookId'>): Promise<ServiceOperationMap['quickStartReviewRun']['output']>;
   resumeBaselineAnalysisRun(input: { taskIntentId: string }): Promise<BaselineAnalysisWireProjection>;
   /** 更新计划 (Issue #419): the next plan version of the Book's baseline analysis Task, as the editor left it. */
   editBaselineAnalysisPlan(input: {
@@ -5186,27 +5156,6 @@ export interface RendererApi extends StandardTableRendererApi, GlobalAgentRender
   /** ②A 分析反馈 of the Book the window is showing (Issue #94, S38); the renderer never names the Book. */
   inspectAnalysisFeedback(input: { revisionId: string }): Promise<AnalysisFeedbackProjection>;
   recordAnalysisFeedback(input: RecordAnalysisFeedbackInput): Promise<AnalysisFeedbackProjection>;
-  /**
-   * 审阅 of the Book the window is showing (Issue #417). Inspecting without a Run opens the latest; a
-   * running Run is followed by inspecting it again, and its executing category carries its progress.
-   */
-  inspectReviewWorkspace(input?: Omit<InspectReviewWorkspaceInput, 'bookId'>): Promise<ReviewWorkspaceProjection>;
-  /** 先看计划: a `review-run-preparation` job, followed with `pollServiceJob` and stopped with `cancelServiceJob`. */
-  launchReviewRun(input: Omit<ServiceOperationMap['launchReviewRun']['input'], 'bookId'>): Promise<ServiceWireOutput<ReviewWorkspaceProjection>>;
-  prepareReviewRun(input: Omit<PrepareReviewRunInput, 'bookId'>): Promise<ServiceWireOutput<ServiceJobProjection>>;
-  /**
-   * The one approval — the Task Drawer bar's 开始任务 since Issue #420 (S74a); the Run is already being driven
-   * when the answer arrives. Refused with `EXECUTION_BUSY`, before anything is written, while other Runs hold
-   * every place of the governor (Issue #49, S14).
-   */
-  authorizeReviewRun(input: Omit<AuthorizeReviewRunInput, 'bookId'>): Promise<ReviewWorkspaceProjection>;
-  continueReviewRun(input: Omit<ContinueReviewRunInput, 'bookId'>): Promise<ReviewWorkspaceProjection>;
-  /** 忽略并说明; every other decision on a finding is the mark and Apply operations' with its `markId`. */
-  recordReviewFindingDisposition(input: Omit<RecordReviewFindingDispositionInput, 'bookId'>): Promise<ReviewWorkspaceProjection>;
-  generateReviewReport(input: Omit<GenerateReviewReportInput, 'bookId'>): Promise<ReviewWorkspaceProjection>;
-  generateReviewSynthesis(input: Omit<ServiceOperationMap['generateReviewSynthesis']['input'], 'bookId'>): Promise<ServiceWireOutput<ReviewWorkspaceProjection>>;
-  /** 查看任务 on a Mark Card: the Run a `review-category` mark came from, `null` for any other mark. */
-  inspectReviewFindingOfMark(input: InspectReviewFindingOfMarkRendererInput): Promise<ReviewFindingOfMarkProjection | null>;
   listBooks(input: ServiceOperationMap['listBooks']['input']): Promise<BookSummaryPageProjection>;
   /** `保存人员` on a Book's 工作概览 (Issue #431, S83): the Book the window shows or is about to. */
   updateBookPeople(input: UpdateBookPeopleInput): Promise<BookPeopleResultProjection>;
@@ -5273,8 +5222,6 @@ export interface RendererApi extends StandardTableRendererApi, GlobalAgentRender
   inspectSeriesExclusionHistory(input: InspectSeriesExclusionHistoryInput): Promise<SeriesExclusionHistoryPageProjection>;
   previewSeriesExclusion(input: PreviewSeriesExclusionInput): Promise<SeriesExclusionPreviewProjection>;
   recordSeriesExclusion(input: RecordSeriesExclusionInput): Promise<SeriesExclusionResultProjection>;
-  /** 取消任务 of the current Book's Review Run a Series Retrieval Exclusion stopped (Issue #64, S29b). */
-  cancelReviewRun(input: Omit<CancelReviewRunInput, 'bookId'>): Promise<ReviewWorkspaceProjection>;
   inspectDataVersion(): Promise<DataVersionProjection>;
   /**
    * 导出数据库… (Issue #434, S86a): the platform's Save dialog, then the preparation of the package for the chosen file — begun,

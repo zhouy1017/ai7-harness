@@ -23,7 +23,7 @@ import {
   MAX_REVIEW_FINDING_REASON_CHARACTERS,
   MAX_REVIEW_RUN_CATEGORIES,
 } from '../../src/shared/protocol.js';
-import type { ServiceOperation, ServiceOperationMap, ServiceRequest } from '../../src/shared/protocol.js';
+import type { ReviewOperation, ServiceOperation, ServiceOperationMap, ServiceRequest } from '../../src/shared/protocol.js';
 
 const encoder = new TextEncoder();
 
@@ -612,10 +612,14 @@ describe('decodeRequest accepts well-formed frames', () => {
     }
   });
 
-  it('accepts the eight 审阅 operations with their exact inputs', () => {
+  it('accepts each 审阅 operation only with its own fields, including inside previews', () => {
     const bookId = randomUUID();
     const reviewRunId = randomUUID();
-    const inputs: ReadonlyArray<AcceptedInput> = [
+    const launch = { categoryIds: ['typos-and-usage'], scope: WHOLE_SCOPE, clientCommandId: randomUUID() };
+    const inputs: ReadonlyArray<Extract<AcceptedInput, { op: ReviewOperation }>> = [
+      { op: 'launchReviewRun', input: { bookId, ...launch } },
+      { op: 'quickStartReviewRun', input: { bookId, reviewRunId, planEnvelopeDigest: 'a'.repeat(64), ruleVersionId: randomUUID() } },
+      { op: 'cancelReviewRun', input: { bookId, reviewRunId } },
       { op: 'inspectReviewWorkspace', input: { bookId, reviewRunId: null } },
       { op: 'inspectReviewWorkspace', input: { bookId, reviewRunId } },
       // The page cursor and the four filters of the results are each optional, and `null` is none.
@@ -647,7 +651,17 @@ describe('decodeRequest accepts well-formed frames', () => {
       { op: 'inspectReviewFindingOfMark', input: { bookId, markId: randomUUID() } },
     ];
     expectAcceptedInputs(inputs);
-    expect(new Set(inputs.map((entry) => entry.op)).size).toBe(8);
+    expect(new Set(inputs.map((entry) => entry.op)).size).toBe(11);
+    for (const { op, input } of inputs) {
+      const { bookId: _book, ...missingBook } = input;
+      expectRejectedInputs([[op, { ...input, extra: false }], [op, missingBook], [op, { ...input, constructor: true }]]);
+    }
+    expectRejectedInputs([
+      ['previewTaskLaunch', { bookId, launch: { operation: 'launchReviewRun', input: { ...launch, extra: true } } }],
+      ['generateReviewSynthesis', { bookId, reviewRunId, clientCommandId: randomUUID(), relaunchOf: {
+        kind: 'review-run', ref: reviewRunId, runRecordId: randomUUID(), revision: '1:1:1:' + 'a'.repeat(64), cancelsFirst: false,
+      } }],
+    ]);
   });
 
   it('accepts a milestone save with a frozen purpose and no words, and with 自行输入 and the editor\'s words', () => {
