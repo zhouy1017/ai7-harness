@@ -188,6 +188,43 @@ it('requires confirmation before a first ordinary review and rechecks the actual
   expect(capture.requests).toHaveLength(count);
 });
 
+it('does not resend a captured ambiguous ordinary review through a new command or a quick rule (#1963)', async () => {
+  await close(); await open(() => ({ kind: 'outcome-unknown', message: 'synthetic interrupted response' }));
+  store.selectMainRoleModel('opencode-go', store.baselineAnalysisLedger.launch.live!.model);
+  const { bookId } = await importReadThroughBook(store, roots.inputRoot);
+  const scope = { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null } as const;
+  const categoryIds = ['style-and-format'];
+  const prepare = () => {
+    let next = store.createReviewRunPreparationWork(bookId, categoryIds, scope, capture.policy);
+    while (!next.done) next = store.advanceReviewRunPreparationWork(next.workId!);
+    const reviewRunId = next.projection!.run!.reviewRunId;
+    const plan = store.inspectTaskPlan({ bookId, kind: 'review-run', ref: reviewRunId });
+    return { bookId, reviewRunId, planEnvelopeDigest: plan.edit.planEnvelopeDigest! };
+  };
+  const first = prepare();
+  const rule = store.setDefaultExecutionRule(bookId, first.reviewRunId, first.planEnvelopeDigest);
+  const runtime = { credentialReadiness: async () => 'present' as const, connectivity: ALWAYS_ONLINE };
+  expect(await store.quickStartReviewRun({ ...first, ruleVersionId: rule.ruleVersionId }, runtime)).toMatchObject({ dispatch: true });
+  await driver.drive(first.reviewRunId);
+  const count = capture.requests.length;
+  expect(count).toBeGreaterThan(0);
+  const request = { bookId, categoryIds, scope, clientCommandId: randomUUID() };
+  const preview = store.previewTaskLaunch({ bookId, launch: { operation: 'launchReviewRun', input: request } }, capture.policy);
+  const before = written();
+  expect(code(() => start({ ...request, previewed: preview.startReceipt! }))).toBe('REVIEW_OUTCOME_UNCONFIRMED');
+  expect(written()).toEqual(before);
+  const second = prepare();
+  expect(await store.quickStartReviewRun({ ...second, ruleVersionId: rule.ruleVersionId }, runtime)).toMatchObject({ outcome: 'fell-back', dispatch: false });
+  const plan = store.inspectTaskPlan({ bookId, kind: 'review-run', ref: second.reviewRunId });
+  const approve = () => store.authorizeReviewRun(bookId, second.reviewRunId, plan.start.categoryDigests);
+  expect(code(approve)).toBe('REVIEW_OUTCOME_UNCONFIRMED');
+  expect(store.inspectReviewWorkspace(bookId, second.reviewRunId).run?.authorization).toBeNull();
+  expect(store.resolveUnconfirmedOutcomes(bookId, 'review-run', plan.unconfirmed!.digest).resolved).toBeGreaterThan(0);
+  expect(await store.quickStartReviewRun({ ...second, ruleVersionId: rule.ruleVersionId }, runtime)).toMatchObject({ dispatch: false });
+  expect(code(approve)).toBe('started');
+  expect(capture.requests).toHaveLength(count);
+});
+
 describe('the recipients of the plan the editor read', () => {
   it('dispatches each check to its reviewed tier and never substitutes a missing or changed match (#2014)', async () => {
     await close(); await open(wholeAnswer);

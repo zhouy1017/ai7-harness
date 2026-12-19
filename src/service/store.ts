@@ -1733,6 +1733,7 @@ export class EditorialStore {
     this.#capturedProcedures = new CapturedProcedures(authority);
     this.#customAnalysisDimensions = new CustomAnalysisDimensions(authority);
     this.#reviewRuns = new ReviewRunStore(authority, this.#editorialMarks, {
+      resolvedOutcomes: bookId => this.#outcomeResolutions.resolvedKeys(bookId),
       executionFor: binding => this.#baselineAnalysis.withExecutionChoice(binding,
         resolveSourceCheckoutLaunchPolicySync(this.#codeRoot, 'ordinary-production', binding)).launch,
       memoryFacade: () => this.#memoryFacade(),
@@ -4002,8 +4003,8 @@ export class EditorialStore {
     const rule = this.#ruleCall(() => this.#rules.activeFor(bookId, mode));
     if (rule === null) return { available: false, reason: quickStartNoRuleReason(mode), rule: null };
     const reference = defaultExecutionRuleReference(rule, rule.version);
-    if (this.#baselineAnalysis.launch.live !== null) return { available: false, reason:
-      this.#baselineAnalysis.launch.operationalScope === 'ordinary-production' ? SET_RULE_ORDINARY_PRODUCTION : QUICK_START_DEVELOPER_LIVE, rule: reference };
+    if (this.#baselineAnalysis.launch.operationalScope === 'ordinary-production') return { available: false, reason: SET_RULE_ORDINARY_PRODUCTION, rule: reference };
+    if (this.#baselineAnalysis.launch.operationalScope === 'developer-live') return { available: false, reason: QUICK_START_DEVELOPER_LIVE, rule: reference };
     if (!action.available) return { available: false, reason: action.unavailableReason ?? QUICK_START_MODE_UNAVAILABLE, rule: reference };
     let drift: ReadonlyArray<string>;
     try {
@@ -4199,8 +4200,8 @@ export class EditorialStore {
     const fellBack = (reason: string) => ({ outcome: 'fell-back' as const, reasons: [reason], dispatchRunRecordId: null });
     const rule = this.#ruleCall(() => this.#rules.activeFor(bookId, intent.mode as DefaultExecutionRulePattern));
     if (rule === null || rule.version.ruleVersionId !== ruleVersionId) return fellBack(QUICK_START_RULE_CHANGED);
-    if (this.#baselineAnalysis.launch.live !== null) return fellBack(
-      this.#baselineAnalysis.launch.operationalScope === 'ordinary-production' ? SET_RULE_ORDINARY_PRODUCTION : QUICK_START_DEVELOPER_LIVE);
+    if (this.#baselineAnalysis.launch.operationalScope === 'ordinary-production') return fellBack(SET_RULE_ORDINARY_PRODUCTION);
+    if (this.#baselineAnalysis.launch.operationalScope === 'developer-live') return fellBack(QUICK_START_DEVELOPER_LIVE);
     if (projection.planRevision !== null) return fellBack(QUICK_START_PLAN_CHANGED);
     const drift = defaultExecutionRuleDrift(rule.version.binding, version.materialInputs);
     if (drift.length > 0) return fellBack(ruleDriftReason(defaultExecutionRuleReference(rule, rule.version).name, drift));

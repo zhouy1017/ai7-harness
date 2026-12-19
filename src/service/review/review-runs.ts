@@ -5,6 +5,7 @@ export { readLocalStageArtifacts, validateLocalStageArtifacts } from './local-st
 import { appendOnly } from '../append-only.js';
 import { paragraphCount, placesOfKeys, positionsOfBlocks, rowsFrom, workingBlock } from '../manuscript/working-positions.js';
 import { launchPreviewProjection } from '../task-launch-preview.js';
+import { repeatsPendingOutcome } from '../analysis/unconfirmed-outcomes.js';
 import { reviewRunPlan } from '../task-plan.js';
 import { reviewLaunchEdits, type ReviewLaunchOptions } from './review-launch-options.js';
 import { previewLaunchSkills, type PlannedSkillTask } from '../analysis/task-skills.js';
@@ -620,6 +621,7 @@ function boundedTitle(title: string): string {
  * kind's, and the leads read the baseline's.
  */
 export interface ReviewRunLedgers {
+  resolvedOutcomes?(bookId: string): ReadonlySet<string>;
   executionFor?(binding: import('../launch-policy.js').ConfiguredProviderBinding): LaunchBinding;
   memoryFacade: () => EditorialMemoryFacade;
   ledgerOf(entry: ReviewCategoryConfigurationEntry, materials?: TaskMaterialBoundary, frozenPromptDigest?: string, latestForBook?: string, preference?: HouseReviewPreferenceUse | null, contractVersion?: 1 | 2): BaselineAnalysisStore;
@@ -1350,6 +1352,14 @@ export class ReviewRunStore {
       entry.executor !== 'baseline-leads' && entry.executor !== 'local-text-check' && entry.executor !== 'unavailable');
   }
 
+  #requireConfirmedOutcome(ledger: BaselineAnalysisStore, projection: AnalysisProjection, execution: LaunchBinding): void {
+    if (execution.operationalScope !== 'ordinary-production') return;
+    const pending = ledger.unconfirmedOutcomesOf(projection.bookId, ledger.definition.kind, true);
+    if (!pending.ranges.length && !pending.steps.length) return;
+    requireReview(!repeatsPendingOutcome(projection, pending, this.#ledgers.resolvedOutcomes?.(projection.bookId) ?? new Set()),
+      'REVIEW_OUTCOME_UNCONFIRMED', '上次发送后没有收到确定结果。请先核对未确认的部分，以免重复发送。');
+  }
+
   /** Direct launch freezes all category plans; the driver starts each from that choice at its turn. */
   launch(input: Extract<ReviewRunPrepareInput, { phase: 'start' }>, snapshotId: string,
     binding: import('../launch-policy.js').ConfiguredProviderBinding | null,
@@ -1377,6 +1387,7 @@ export class ReviewRunStore {
           planned.entry.synthesisSource?.budgetCeiling, ledger.definition.assurance !== null);
         const projection = ledger.launchTask({ ...request, launchPolicy: member.policy ?? request.launchPolicy, reconfirm: false,
           ...(work.factualDecision === undefined ? {} : { factualDecision: work.factualDecision }) }, snapshotId, member, true, edits);
+        this.#requireConfirmedOutcome(ledger, projection, member);
         work.prepared.push(this.#snapshotCategory(planned, projection));
         skillTasks.push(...reviewSkillTask(this.#db, ledger, planned.entry.categoryId, projection, false, options.skills));
       }
@@ -1920,6 +1931,7 @@ export class ReviewRunStore {
       requireReview(projection.taskIntent?.taskIntentId === category.task!.taskIntentId && projection.state === 'prepared' &&
         projection.actions.canAuthorize && projection.planEnvelope?.digest === category.task!.planEnvelopeDigest,
       'REVIEW_PLAN_CHANGED', `「${category.entry.label}」的计划已经变化；请重新准备这次审阅。`);
+      this.#requireConfirmedOutcome(ledger, projection, ledger.launch);
       // An exclusion in force now, or one recorded since the plan was prepared even if ended since, refuses the approval in its
       // own words before any other move is named (Issue #64, S29b; SER-023, SER-027).
       const excluded = this.#excludedTargets(category, snapshot.createdAt);
@@ -2936,6 +2948,7 @@ export class ReviewRunStore {
       }
       const projection = ledger.launchTask({ phase: 'start', bookId, goal: ledger.definition.mode(mode).goal as AnalysisGoal,
         update: mode === ledger.definition.initialMode ? null : { mode, selectedRange: null }, launchPolicy, reconfirm: false }, snapshotId, execution, true);
+      this.#requireConfirmedOutcome(ledger, projection, execution);
       requireReview(projection.state === 'prepared' && projection.taskIntent !== null && projection.planEnvelope !== null,
         'REVIEW_PLAN_UNAVAILABLE', '统合总结的计划没有准备好。');
       const category = this.#snapshotCategory({ position: previous?.position ?? snapshot.categories.length + 1, entry, plan: { kind: 'task', mode, selectedRange: null } }, projection);

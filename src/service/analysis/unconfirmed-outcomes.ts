@@ -192,7 +192,20 @@ export function resendUnitsByContentOf(host: UnconfirmedOutcomesHost, projection
 }
 
 export function resendUnitsByContent(host: UnconfirmedOutcomesHost, bookId: string, kind: string, manifest: CoverageManifestProjection, plan: ResendPlan | null): number[] {
-  const unconfirmed = new Set(host.unconfirmedOutcomesOf(bookId, kind, true).ranges.map((range) => range.contentKey));
+  return matchingUnits(host.unconfirmedOutcomesOf(bookId, kind, true).ranges, manifest, plan);
+}
+
+/** A new authorization may not repeat an unresolved transmission. Explicitly kept gaps still appear in disclosures. */
+export function repeatsPendingOutcome(projection: AnalysisProjection, pending: { ranges: UnconfirmedOutcomeRecord[]; steps: UnconfirmedOutcomeRecord[] },
+  resolved: ReadonlySet<string>): boolean {
+  if (pending.steps.some(step => !resolved.has(step.key))) return true;
+  const ranges = pending.ranges.filter(range => !resolved.has(range.key));
+  const update = projection.update as { reusePlan?: ResendPlan | null } | null;
+  return ranges.length > 0 && (!projection.coverageManifest || matchingUnits(ranges, projection.coverageManifest, update?.reusePlan ?? null).length > 0);
+}
+
+function matchingUnits(ranges: UnconfirmedOutcomeRecord[], manifest: CoverageManifestProjection, plan: ResendPlan | null): number[] {
+  const unconfirmed = new Set(ranges.map(range => range.contentKey));
   if (unconfirmed.size === 0) return [];
   const keys = unitContentKeys(manifest);
   const sent = plan !== null
