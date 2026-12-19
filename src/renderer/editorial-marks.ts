@@ -420,7 +420,8 @@ export class EditorialCardCache {
 /** Last exposed point on one words fragment, in viewport coordinates. */
 export function editorialCommentStart(words: Pick<DOMRectReadOnly, 'left' | 'right' | 'top' | 'height'>, pane?: Pick<DOMRectReadOnly, 'left' | 'right' | 'top' | 'bottom'>): { x: number; y: number } | undefined {
   if (words.right <= words.left || words.height <= 0) return undefined;
-  const y = words.top + Math.min(words.height, 20) / 2;
+  // The connector leaves the bottom edge of the words and crosses the interline space, below other glyphs.
+  const y = words.top + words.height - Math.min(0.5, words.height / 2);
   if (!pane || y < pane.top || y >= pane.bottom || words.right <= pane.left || words.left >= pane.right) return { x: words.right, y };
   if (words.right > pane.right) return { x: words.right, y };
   // Keep the centre strictly inside the exposed fragment, even for a sliver.
@@ -429,7 +430,7 @@ export function editorialCommentStart(words: Pick<DOMRectReadOnly, 'left' | 'rig
 }
 
 /** Keep the first-line endpoint; if covered, continue through later fragments in reading order. */
-export function editorialCommentStartFromFragments(words: readonly Pick<DOMRectReadOnly, 'left' | 'right' | 'top' | 'height'>[], pane: Pick<DOMRectReadOnly, 'left' | 'right' | 'top' | 'bottom'>): { x: number; y: number } | undefined {
+export function editorialCommentStartFromFragments(words: readonly Pick<DOMRectReadOnly, 'left' | 'right' | 'top' | 'height'>[], pane?: Pick<DOMRectReadOnly, 'left' | 'right' | 'top' | 'bottom'>): { x: number; y: number } | undefined {
   const top = words[0]?.top;
   const ordered = [...words.filter(rect => rect.top === top).sort((a, b) => b.right - a.right), ...words.filter(rect => rect.top !== top)];
   for (const rect of ordered) {
@@ -1188,8 +1189,6 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
           if ((event.target as Element).closest('button, input, textarea, summary, a')) { scheduleCommentsLayout(); return; }
           const current = commentNodes.get(mark.markId)?.card;
           if (!current) return;
-          commentAnchor({ ...mark, blockId: current.blockId })?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
-          activateComment(mark.markId);
           if (cardCache.cards.get(mark.markId) !== current) return;
           closeFloating();
           inlinePreviewId = current.markId;
@@ -1370,24 +1369,23 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
       if (target.bottom >= base.top && target.top <= base.bottom) {
         const line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         const rects = Array.from(options.host.querySelectorAll<HTMLElement>(`[data-mark-id="${CSS.escape(active.mark.markId)}"]`)).flatMap(node => Array.from(node.getClientRects()));
-        const firstLine = rects[0] || active.anchor;
         const pane = options.comments!.host;
         const overlay = getComputedStyle(pane).position === 'absolute';
-        const start = overlay
-          ? editorialCommentStartFromFragments(rects.map(rect => ({ left: rect.left, right: Math.min(rect.right, viewport.right), top: rect.top, height: rect.height })), pane.getBoundingClientRect())
-          : editorialCommentStart({ left: firstLine.left, right: Math.min(firstLine.right, viewport.right), top: firstLine.top, height: firstLine.height });
+        const visibleLines = rects.filter(rect => rect.bottom > viewport.top && rect.bottom <= viewport.bottom)
+          .map(rect => ({ left: Math.max(rect.left, viewport.left), right: Math.min(rect.right, viewport.right), top: rect.top, height: rect.height }));
+        const start = editorialCommentStartFromFragments(visibleLines, overlay ? pane.getBoundingClientRect() : undefined);
         if (start) {
           const x = start.x - origin.left;
           const y = start.y - origin.top;
           const endX = target.left - origin.left;
-          const endY = Math.max(base.top, target.top) + 12 - origin.top;
+          const endY = Math.min(base.bottom, target.bottom, Math.max(base.top, target.top) + 12) - origin.top;
           line.dataset['commentLeader'] = active.mark.markId;
           line.dataset['markCategory'] = active.mark.categoryKey;
           const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
           dot.dataset['markCategory'] = active.mark.categoryKey;
-          dot.setAttribute('cx', String(x)); dot.setAttribute('cy', String(y)); dot.setAttribute('r', '3');
+          dot.setAttribute('cx', String(x)); dot.setAttribute('cy', String(y)); dot.setAttribute('r', '1.75');
           leaders.append(dot);
-          line.setAttribute('d', `M ${x} ${y} L ${endX - 8} ${y} L ${endX - 8} ${endY} L ${endX} ${endY}`);
+          line.setAttribute('d', `M ${x} ${y} v 2 H ${endX - 8} V ${endY} H ${endX}`);
           leaders.append(line);
         }
       }

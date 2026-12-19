@@ -176,7 +176,7 @@ describe('comments command parity and refresh continuity', () => {
     vi.spyOn(miniDocument, 'createElement').mockImplementation((tag) => {
       const node = create(tag);
       Object.assign(node, { moveBefore: (child: MiniElement, before: MiniElement | null) => node.insertBefore(child, before) });
-      Object.assign(node, { style: {}, clientHeight: 600, getClientRects: () => [{}], getBoundingClientRect: () => ({ top: 50, bottom: 230, left: 600, right: 920, width: 320, height: 180 }) });
+      Object.assign(node, { style: {}, clientHeight: 600, getClientRects: () => [node.getBoundingClientRect()], getBoundingClientRect: () => ({ top: 50, bottom: 230, left: 600, right: 920, width: 320, height: 180 }) });
       let hidden = false;
       Object.defineProperty(node, 'hidden', { get: () => hidden, set: (value: boolean) => { hidden = value; if (value && node.contains(miniDocument.activeElement)) miniDocument.activeElement = null; } });
       Object.defineProperty(node, 'firstElementChild', { get: () => node.children[0] ?? null });
@@ -1480,6 +1480,21 @@ describe('comments command parity and refresh continuity', () => {
     expect(full.textContent).not.toContain(application.receiptDigest);
   });
 
+  it('connects below the visible line and leaves the reading position alone when a card expands', async () => {
+    const ui = mount();
+    const word = document.createElement('span');
+    word.dataset['markId'] = card.markId;
+    const rect = { top: 90, bottom: 110, left: 601, right: 635, height: 20 };
+    Object.assign(word, { getBoundingClientRect: () => rect, getClientRects: () => [{ ...rect, top: 0, bottom: 20 }, rect] });
+    const scroll = vi.spyOn(word, 'scrollIntoView');
+    ui.block.append(word); await paint();
+    const row = ui.pane.querySelector<HTMLElement>('[data-comment-card]')!;
+    row.click(); await paint();
+    expect(row.dataset['expanded']).toBe('true');
+    expect(scroll).not.toHaveBeenCalled();
+    expect(miniDocument.body.querySelector('[data-comment-leader]')?.getAttribute('d')).toMatch(/^M 635 109\.5 v 2 H /u);
+  });
+
   it('keeps the real focused-card activation when a retained editor selection emits selectionchange', async () => {
     const ui = mount(); await paint();
     const decorator = document.createElement('span'); decorator.className = 'editorial-mark'; decorator.dataset['markId'] = card.markId; ui.block.append(decorator);
@@ -2083,12 +2098,12 @@ describe('comments command parity and refresh continuity', () => {
 it('clips the connector to exposed words and omits wholly covered words (#1470)', () => {
   const words = { left: 540, right: 574, top: 100, height: 24 };
   const pane = { left: 566, right: 900, top: 0, bottom: 681 };
-  expect(editorialCommentStart(words)).toEqual({ x: 574, y: 110 });
-  expect(editorialCommentStart(words, pane)).toEqual({ x: 565, y: 110 });
+  expect(editorialCommentStart(words)).toEqual({ x: 574, y: 123.5 });
+  expect(editorialCommentStart(words, pane)).toEqual({ x: 565, y: 123.5 });
   expect(editorialCommentStart({ ...words, left: 566 }, pane)).toBeUndefined();
-  expect(editorialCommentStart(words, { ...pane, left: 574 })).toEqual({ x: 574, y: 110 });
-  expect(editorialCommentStart(words, { ...pane, bottom: 100 })).toEqual({ x: 574, y: 110 });
-  expect(editorialCommentStart(words, { ...pane, left: 539, right: 560 })).toEqual({ x: 574, y: 110 });
+  expect(editorialCommentStart(words, { ...pane, left: 574 })).toEqual({ x: 574, y: 123.5 });
+  expect(editorialCommentStart(words, { ...pane, bottom: 100 })).toEqual({ x: 574, y: 123.5 });
+  expect(editorialCommentStart(words, { ...pane, left: 539, right: 560 })).toEqual({ x: 574, y: 123.5 });
   expect(editorialCommentStart({ ...words, left: 565.5 }, pane)?.x).toBe(565.75);
 });
 
@@ -2097,11 +2112,11 @@ it('continues into later exposed fragments and ignores zero-width words (#1470)'
   const pane = { left: 566, right: 900, top: 0, bottom: 681 };
   const covered = { left: 600, right: 700, top: 100, height: 24 };
   const exposed = { left: 300, right: 450, top: 128, height: 24 };
-  expect(editorialCommentStartFromFragments([covered, exposed], pane)).toEqual({ x: 450, y: 138 });
-  expect(editorialCommentStartFromFragments([covered, exposed, { ...exposed, top: 156 }], pane)).toEqual({ x: 450, y: 138 });
+  expect(editorialCommentStartFromFragments([covered, exposed], pane)).toEqual({ x: 450, y: 151.5 });
+  expect(editorialCommentStartFromFragments([covered, exposed, { ...exposed, top: 156 }], pane)).toEqual({ x: 450, y: 151.5 });
   expect(editorialCommentStartFromFragments([covered, { ...covered, top: 128 }], pane)).toBeUndefined();
   expect(editorialCommentStartFromFragments([], pane)).toBeUndefined();
   expect(editorialCommentStart({ ...exposed, right: exposed.left }, pane)).toBeUndefined();
   expect(editorialCommentStart({ ...exposed, height: 0 }, pane)).toBeUndefined();
-  expect(editorialCommentStartFromFragments([{ ...exposed, right: exposed.left }, exposed], pane)).toEqual({ x: 450, y: 138 });
+  expect(editorialCommentStartFromFragments([{ ...exposed, right: exposed.left }, exposed], pane)).toEqual({ x: 450, y: 151.5 });
 });
