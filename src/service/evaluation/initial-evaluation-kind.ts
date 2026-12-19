@@ -172,6 +172,7 @@ export function initialEvaluationKindDefinition(profile: InitialEvaluationProfil
         assurance: reduction.assurance,
         gaps: reduction.gaps,
         components: { evaluation: reduction.evaluation },
+        hasIndependentNotes: reduction.evaluation.items.some(item => item.observations.length > 0),
         conflictCount: 0,
       };
     },

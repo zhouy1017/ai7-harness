@@ -150,6 +150,8 @@ export type OutOfScopePolicy = 'recompute' | 'leave-unreviewed';
 
 /** The reduction every kind produces: the shared axes, the gaps, and the kind's own components. */
 export interface AnalysisReductionResult {
+  /** Checked notes the editor can read independently of a failed summary. Never grants execution. */
+  readonly hasIndependentNotes?: boolean;
   readonly coverage: AnalysisCoverageAxis;
   readonly reducerClosure: AnalysisReducerClosureAxis;
   readonly assurance: AnalysisAssuranceAxis;

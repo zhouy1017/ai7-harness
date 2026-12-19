@@ -679,6 +679,9 @@ export function mountEvaluation(options: MountEvaluationOptions): { load(): Prom
     heading.tabIndex = -1;
     node.append(heading, el('p', 'evaluation-report-line', evaluationAi7LatestLine(profile, latest)));
     if (latest.modelLabel) node.append(el('p', 'evaluation-report-model', `模型 ${modelEffortWords(latest.modelLabel)}`));
+    if (!latest.complete) {
+      node.append(el('p', 'attention-note', '这里只保留已读部分的意见。全书综合未完成，暂时不能评分或据此建立评估版本。请先在任务中核对未完成的步骤。'));
+    }
     const unread = evaluationAi7UnreadLine(latest);
     if (unread !== null) node.append(el('p', 'field-note evaluation-initial-unread', unread));
     node.append(el('p', 'evaluation-report-conclusion', evaluationAi7ConclusionLine(profile, latest.suggestedConclusion)));

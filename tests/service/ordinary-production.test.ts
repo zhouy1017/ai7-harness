@@ -1371,6 +1371,25 @@ describe('ordinary production over exact sample1 with a stub transport (Issue #8
     expect(calls.every((call) => call.url === OFFICIAL.endpoint)).toBe(true);
   });
 
+  it.each([1, 3])('stops all further sends on an invalid credential, keeping good results at width %i', async (width) => {
+    const { store, production } = await openProductionStore(undefined, true);
+    await configure(store, production, 'deepseek-open-platform');
+    const bookId = await sample1Book(store, '凭据被拒');
+    const initial = prepare(store, bookId, production.policy);
+    const prepared = width === 3 ? initial : store.editBaselineAnalysisPlan({
+      bookId, taskIntentId: initial.taskIntent!.taskIntentId, planEnvelopeDigest: initial.planEnvelope!.digest,
+      removedSteps: [], disallowedAdaptations: [], runBudgetCeiling: { kind: 'tokens', maxTotalTokens: 500_000 },
+    });
+    const calls: StubCall[] = [];
+    const execution = owner(store, production, stubTransport(calls, await chainAnswers(prepared),
+      (ordinal) => ordinal >= 2 ? { status: 401, body: { error: { message: 'invalid key' } } } : null));
+    const stopped = await run(store, execution, bookId, prepared);
+    expect(store.baselineAnalysisLedger.requestAdmissionOf(stopped.run!.runRecordId)!.width).toBe(width);
+    expect(calls).toHaveLength(width === 3 ? 3 : 2);
+    expect(stopped.run?.state).toBe('interrupted');
+    expect(stopped.resultSetRevision?.coverage.unitsClosed).toBe(1);
+  });
+
   it('stops on the account limit as 模型服务账户限额 with 续行: no retry, no fallback, the same route again', async () => {
     const { store, production } = await openProductionStore(undefined, true);
     const frozenReference = await configure(store, production, 'deepseek-open-platform');

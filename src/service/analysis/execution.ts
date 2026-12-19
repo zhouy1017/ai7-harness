@@ -3029,6 +3029,12 @@ export class BaselineAnalysisExecutionOwner {
           gap('adapter-failure', s.firstFailure !== null
             ? `第 1 次尝试：${s.firstFailure.reason}（${s.firstFailure.code}）；安全重试后第 2 次尝试：${reason}`
             : s.withheld !== null ? `${reason}；${s.withheld}` : reason);
+          // Every remaining send would use the same refused credential. A malformed answer,
+          // a missing source and an unknown outcome do not establish that fact.
+          if (failure?.kind === 'failed' && failure.failure.failureClass === 'invalid-credential') {
+            connectionStopped({ code: 'MODEL_CONNECTION_NEEDS_ATTENTION', message: '模型服务拒绝了本次连接。请在设置中检查授权。' });
+            return 'end';
+          }
           // A Provider Account Limit ends a Run that keeps no progress outright: no retry, no fallback, no second model.
           if (failure?.kind === 'failed' && failure.failure.failureClass === 'provider-account-limit') {
             liveInterruption = 'provider-account-limit';
@@ -3966,9 +3972,14 @@ export class BaselineAnalysisExecutionOwner {
       if (terminalClassification === 'completed' && reduced.gaps.some((gapEntry) => gapEntry.code !== 'out-of-scope')) {
         terminalClassification = reduced.coverage.unitsClosed === 0 ? 'failed' : 'completed-with-gaps';
       }
+      // A failed answer can leave independently checked observations. Keep them read-only,
+      // without inventing scores, retrying, or changing a refusal or an unknown send into a result.
+      const notesOnly = synthesisUnavailable !== null && reduced.hasIndependentNotes === true &&
+        crossUnit.state === 'gap' && (crossUnit.code === 'adapter-failure' || crossUnit.code === 'contract-invalid') &&
+        (terminalClassification === 'completed' || terminalClassification === 'completed-with-gaps');
       // A kind whose book-level step is its result (Issue #432 review): no closed step, no complete Run.
       if ((terminalClassification === 'completed' || terminalClassification === 'completed-with-gaps') && synthesisUnavailable !== null) {
-        terminalClassification = 'failed';
+        terminalClassification = notesOnly ? 'completed-with-gaps' : 'failed';
       } else if (terminalClassification === 'completed' && definition.crossUnit?.step?.requiredForCompletion === true && crossUnit.state !== 'closed') {
         terminalClassification = 'completed-with-gaps';
       }
@@ -3990,7 +4001,7 @@ export class BaselineAnalysisExecutionOwner {
         acceptedOutputDigests, liveAdapter, countTurn, clock, ceilingState: () => ceilingState('assurance-sampling'), live, policy,
         beginTurn: context.beginTurn, checkpoint: () => checkpointStage('assurance-sampling'),
         validationStep: (step) => { context.validationStep = step; },
-        stopped: terminalClassification === 'failed' || terminalClassification === 'interrupted' || terminalClassification === 'cancelled',
+        stopped: notesOnly || terminalClassification === 'failed' || terminalClassification === 'interrupted' || terminalClassification === 'cancelled',
         stoppedReason: liveInterruption === 'run-budget-ceiling-reached' ? ASSURANCE_SAMPLING_BUDGET_REACHED : null,
         removedByEditor: !assuranceSamplingKept(facts.editorEdits),
         onCeilingReached: () => {
@@ -4110,7 +4121,7 @@ export class BaselineAnalysisExecutionOwner {
         crossUnit: { state: crossUnit.state, reason: crossUnit.state === 'closed' ? null : crossUnit.reason },
         sample,
         findingCounts: definition.findingCounts(reduction),
-        terminalFailure: noClosedReason === null ? null : { code: synthesisUnavailable !== null && reduction.coverage.unitsClosed > 0 ? 'SYNTHESIS_UNAVAILABLE' : 'NO_CLOSED_UNITS', reason: noClosedReason },
+        terminalFailure: notesOnly ? { code: 'SYNTHESIS_UNAVAILABLE', reason: synthesisUnavailable } : noClosedReason === null ? null : { code: synthesisUnavailable !== null && reduction.coverage.unitsClosed > 0 ? 'SYNTHESIS_UNAVAILABLE' : 'NO_CLOSED_UNITS', reason: noClosedReason },
       };
       ledger.recordOutcome({
         taskIntentId: facts.taskIntentId,
@@ -4143,7 +4154,7 @@ export class BaselineAnalysisExecutionOwner {
           beginTurn: context.beginTurn,
           validationStep: (step) => { context.validationStep = step; },
           // An exclusion recorded since the revision was persisted keeps the reflection back too (Issue #64, S29b).
-          stopped: definition.structuredOnly === true || terminalClassification === 'failed' || definition.factualClaims !== undefined || terminalClassification === 'interrupted' || terminalClassification === 'cancelled' ||
+          stopped: notesOnly || definition.structuredOnly === true || terminalClassification === 'failed' || definition.factualClaims !== undefined || terminalClassification === 'interrupted' || terminalClassification === 'cancelled' ||
             (!active.cancelRequested && (this.#deps.seriesScopeGuard?.(facts.runRecordId) != null || this.#deps.influenceGuard?.(facts.runRecordId) != null)),
         })), ...(factualAssurance === null ? {} : { factualAssurance }) },
       });

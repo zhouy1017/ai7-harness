@@ -319,7 +319,7 @@ describe('AI7 初评 over the real store on exact sample1', () => {
     });
   }, 300_000);
 
-  it('scores nothing when the synthesis does not close, says so, and begins no version from it', async () => {
+  it('keeps verified notes readable when synthesis fails, without scoring or beginning an editor version', async () => {
     await withBook(async (book) => {
       // Only the first range is answered, and the synthesis over it is not: one closed range is enough to ask for it.
       const trimmed: ResolvedModelFixture = {
@@ -333,11 +333,16 @@ describe('AI7 初评 over the real store on exact sample1', () => {
         await owner.dispose();
       }
       const settled = book.store.inspectInitialEvaluation(book.bookId);
-      expect(settled.taskOutcome?.classification).toBe('failed');
+      expect(settled.taskOutcome?.classification).toBe('completed-with-gaps');
       expect(settled.taskOutcome?.report?.failures.find((failure) => failure.code === 'SYNTHESIS_UNAVAILABLE')?.reason).not.toContain('AI7_FIXTURE_MISMATCH');
       expect(settled.taskOutcome?.report?.failures).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'SYNTHESIS_UNAVAILABLE' })]));
-      expect(settled.resultSetRevision).toBeNull();
-      expect(book.store.inspectEvaluation(book.bookId, null).initial.latest).toBeNull();
+      expect(settled.resultSetRevision?.coverage.unitsClosed).toBe(1);
+      const latest = book.store.inspectEvaluation(book.bookId, null).initial.latest;
+      expect(latest?.complete).toBe(false);
+      expect(latest?.items.every(item => item.score === null)).toBe(true);
+      expect(latest?.items.some(item => item.evidence.some(entry => entry.unitOrdinal === 1))).toBe(true);
+      expect(latest?.market).toBeNull();
+      expect(await refusal(() => book.store.startEvaluation(book.bookId, true))).toMatch(/^EVALUATION_INITIAL_UNAVAILABLE:/u);
 
     });
   }, 300_000);
