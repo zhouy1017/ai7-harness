@@ -3637,6 +3637,12 @@ html[data-reduced-motion="true"] :is(.ui-select-popover, .ui-menu-panel, .view-m
 .review-run-leading .review-history-fold { flex: 0 0 auto; order: 0; position: relative; }
 .review-run-leading .review-history-fold[open] { flex-basis: 100%; order: 2; }
 .review-run-leading .review-new-actions { margin-left: auto; }
+.review-run-leading > .review-scope-line { margin: .12rem 0 0; line-height: 1.4; }
+@media (max-height: 740px) {
+  .review-workspace-card:has(.review-run-leading) { margin-top: 0; padding-block: .25rem; }
+  .review-run-leading .review-filters .btn { min-height: 28px; padding-block: .12rem; }
+  .review-run-leading .review-filter select { min-height: 30px; padding-block: .12rem; }
+}
 /* Category frames already separate findings; no second padded divider above them. The .3rem gap keeps the header row apart from the filters and collapses into the synthesis box's margin. */
 .review-run-leading > .review-results { margin-top: .3rem; padding-top: 0; border-top: 0; }
 .review-run-leading .review-filters { margin-top: 0; gap: .3rem .5rem; align-items: center; }
