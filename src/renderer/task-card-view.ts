@@ -1,4 +1,5 @@
 import type { GlobalAttentionStateKey, TaskOverviewItemProjection } from '../shared/protocol.js';
+import { historyRecovery } from './history-recovery.js';
 import { globalAttentionNextStepLine, globalAttentionReason, globalAttentionStateLabel } from './global-attention-labels.js';
 import { serviceWords } from './service-wording.js';
 import { technicalWords, technicalLayerVisible } from './technical-layer.js';
@@ -130,6 +131,10 @@ function actions(item: TaskOverviewItemProjection, relaunch: boolean): TaskCardA
 }
 
 export function taskCardView(item: TaskOverviewItemProjection, relaunch = false): TaskCardView {
+  if (item.attention.historyIssue) {
+    const { pill, line, action } = historyRecovery(item.attention.historyIssue);
+    return { pageGroup: 'pending', panelGroup: 'pending', pill, line, actions: [{ action: 'open', label: action }], cancelInOnePress: false };
+  }
   const group = pageGroup(item);
   const state = item.attention.state;
   return {

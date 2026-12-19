@@ -45,7 +45,9 @@ export function taskOverviewCard(item: TaskOverviewItemProjection, act: (item: T
   const menu = menuPanel(); more.append(menu);
   // The Book panel is already the Book: 打开所在图书 is the 任务 page's alone (Issue #1680).
   for (const [label, action] of [['查看计划', 'plan'], ['查看运行', 'run'], ...(item.selection && !view.actions.some(entry => entry.action === 'jump') ? [['跳到所选文字', 'jump']] as const : []), ...(inBook ? [] : [['打开所在图书', 'book']] as const)] as const) { const button = el('button', 'quiet', label); button.dataset['taskAction'] = action; button.addEventListener('click', (event) => { event.stopPropagation(); act(item, action); more.open = false; }); menu.append(button); }
-  more.addEventListener('click', (event) => event.stopPropagation()); actions.append(more); node.append(body, actions);
+  more.addEventListener('click', (event) => event.stopPropagation());
+  if (!item.attention.historyIssue) actions.append(more);
+  node.append(body, actions);
   if (typeof relaunch !== 'boolean') void relaunch.then(available => {
     if (!available) return;
     const offered = taskCardView(item, true).actions;
@@ -149,6 +151,7 @@ export function mountTaskOverview(options: TaskOverviewOptions): TaskOverviewSur
     if (destroyed) return;
     actionGeneration += 1;
     selectedId = item.itemId;
+    if (item.attention.historyIssue && options.openRecord) { options.openRecord(item); return; }
     if (action === 'answer' && item.nextAction === 'answer-clarification' && item.plan) { void answerOnCard(item); return; }
     if (action === 'open' || action === 'answer' || action === 'plan' || action === 'run' || action === 'next' || action === 'unconfirmed') { options.openTarget(item, action === 'plan' || action === 'unconfirmed' ? action : 'run'); return; }
     if (action === 'jump') { options.jumpToSelection?.(item); return; }

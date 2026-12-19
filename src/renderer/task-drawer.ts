@@ -788,6 +788,15 @@ export function mountTaskDrawer(options: MountTaskDrawerOptions): TaskDrawerSurf
         pill.textContent = '';
         pill.hidden = true;
         body.replaceChildren(el('p', 'attention-note task-drawer-unavailable', options.errorMessage(error, TASK_DRAWER_UNAVAILABLE)));
+        const retry = control('重新读取', 'quiet', 'retry-read');
+        retry.addEventListener('click', read);
+        body.append(retry);
+        if (asked.kind === 'review-run' && asked.ref !== null) {
+          const reviewRunId = asked.ref;
+          const history = control('查看审阅记录', 'secondary', 'open-review');
+          history.addEventListener('click', () => options.openTaskTarget({ kind: 'review', bookId: asked.bookId, reviewRunId }));
+          body.append(history);
+        }
         bar.hidden = true;
         bar.replaceChildren();
         if (focusTitle) {

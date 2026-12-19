@@ -1,4 +1,5 @@
 import { completedWithGapsLabel } from '../shared/analysis-run-summary.js';
+import { historyRecovery } from './history-recovery.js';
 import type { TaskOverviewItemProjection } from '../shared/protocol.js';
 import { technicalLayerVisible, technicalWords } from './technical-layer.js';
 import { completionReasonWords, serviceWords } from './service-wording.js';
@@ -616,15 +617,16 @@ export function globalAttentionView(projection: GlobalAttentionProjection): Read
     items: group.items.map((entry): GlobalAttentionItemView => {
       const book = globalAttentionItemBookLabel(entry);
       const object = globalAttentionObjectLabel(entry.object);
+      const recovery = entry.historyIssue && historyRecovery(entry.historyIssue);
       return {
         itemId: entry.itemId,
         state: entry.state,
         book,
         object,
-        stateLabel: globalAttentionStateLabel(entry),
+        stateLabel: recovery?.pill ?? globalAttentionStateLabel(entry),
         pill: GLOBAL_ATTENTION_STATE_PILLS[entry.state],
-        reason: globalAttentionReason(entry),
-        nextStep: globalAttentionNextStepLine(entry.nextStep),
+        reason: recovery?.line ?? globalAttentionReason(entry),
+        nextStep: recovery?.action ?? globalAttentionNextStepLine(entry.nextStep),
         time: globalAttentionTimeLine(group.key, entry.at, entry.state),
         openName: `${book} · ${object}`,
       };

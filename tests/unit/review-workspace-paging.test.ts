@@ -114,7 +114,7 @@ function mount(state: Stub, status: StatusSetter = Object.assign(vi.fn(), { sett
     const full = state.full;
     const gate = state.gate;
     if (gate) await gate;
-    if (input.kind !== 'review-run' || input.ref !== full.run?.reviewRunId) throw refusal('TASK_PLAN_PAGE_INVALID', '审阅读取范围无效。');
+    if (input.kind !== 'review-run' || input.ref !== (full.run?.reviewRunId ?? full.historical?.issue.reviewRunId)) throw refusal('TASK_PLAN_PAGE_INVALID', '审阅读取范围无效。');
     try { return reviewWorkspacePage(full, input.path, input.afterOrdinal, input.digest); } catch (error) {
       const cause = error as { code?: string; data?: { code?: string }; message: string };
       throw refusal(cause.code ?? cause.data?.code ?? 'UNKNOWN', cause.message);
@@ -149,6 +149,35 @@ function gate(state: Stub): () => void {
   state.gate = new Promise<void>((resolve) => { open = resolve; });
   return () => { state.gate = null; open(); };
 }
+
+it('reads even a paged original without rebuilding the failed plan, and offers no repeat or report generation', async () => {
+  const state = PAGED();
+  const issue = { reviewRunId: RUN, ordinal: 1, reason: 'contract', reportAvailable: true } as const;
+  state.full = { ...state.full, runs: [], run: null, historyIssues: [issue],
+    historical: { issue, report: state.full.run!.report }, newReview: { available: true, unavailableReason: null } };
+  const view = mount(state); await flush();
+  expect(card(view.root).textContent).toContain('原报告（只读）');
+  expect(card(view.root).textContent).toContain('另开一轮');
+  expect(card(view.root).querySelector('[data-review-repeat]')).toBeNull();
+  const path = 'historical.report.record.findings.entries';
+  const before = listed(view.root, path, 'li').length;
+  more(view.root, path).click(); await flush();
+  expect(listed(view.root, path, 'li').length).toBeGreaterThan(before);
+  expect(view.status).not.toHaveBeenCalledWith(expect.anything(), 'error');
+  expect(view.unexpected).not.toHaveBeenCalled();
+});
+
+it('keeps an unconfirmed review read-only even when new review is available', async () => {
+  const issue = { reviewRunId: RUN, ordinal: 1, reason: 'unconfirmed', reportAvailable: false } as const;
+  const view = mount({ ...PAGED(), full: { ...workspace(1), runs: [], run: null, historyIssues: [issue],
+    historical: { issue, report: null }, newReview: { available: true, unavailableReason: null } } });
+  await flush();
+  expect(card(view.root).textContent).toContain('核对任务状态');
+  expect(card(view.root).querySelector('[data-review-action="new-review"]')).toBeNull();
+  card(view.root).querySelector('[data-review-action="open-run"]')!.click(); await flush();
+  expect(view.inspectReviewWorkspace).toHaveBeenCalledTimes(2);
+  expect(view.unexpected).not.toHaveBeenCalled();
+});
 
 it('shows what a comparison did not read under its own check, and never as finished (#1938)', async () => {
   const full = workspace(0);

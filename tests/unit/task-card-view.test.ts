@@ -113,6 +113,18 @@ describe('the card\'s actions (Issue #1680)', () => {
   }
   const press = (root: MiniElement, action: string) => root.querySelector(`[data-task-action="${action}"]`)!.click();
 
+  it('opens a verified historical report directly, without probing a plan or offering execution', async () => {
+    const item = { ...attention('review-stopped', 'exceptions'), object: { kind: 'review', ordinal: 3 },
+      target: { kind: 'review', bookId: 'book', reviewRunId: 'old' },
+      historyIssue: { reviewRunId: 'old', ordinal: 3, reason: 'incomplete', reportAvailable: true } } as const;
+    const { root, options, call } = await mount([item]);
+    expect(root.querySelectorAll('[data-task-action]').map(button => button.textContent)).toEqual(['查看原报告']);
+    press(root, 'open');
+    expect(options.openRecord).toHaveBeenCalledWith(expect.objectContaining({ target: item.target }));
+    expect(options.openTarget).not.toHaveBeenCalled();
+    expect(call).not.toHaveBeenCalled();
+  });
+
   it('sends each action\'s one request and nothing more for a second press while it is in flight', async () => {
     let release!: () => void;
     const call = vi.fn(() => new Promise((resolve) => { release = () => resolve({}); })) as unknown as RendererApi['taskOverviewCall'];

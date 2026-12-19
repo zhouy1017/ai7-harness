@@ -1,4 +1,5 @@
 import { hydrateAnalysisRevision } from './analysis-paging.js';
+import { historyRecovery } from './history-recovery.js';
 import { technicalLayerVisible, technicalWords } from './technical-layer.js';
 import { stateTerm } from './components/controls.js';
 import { analysisMoreRanges } from './analysis-paging-labels.js';
@@ -330,9 +331,23 @@ export function openTaskResultWindow(options: TaskResultWindowOptions): TaskResu
       } else {
         const workspace = await options.api.inspectReviewWorkspace({ reviewRunId: result.reviewRunId });
         if (closed) return;
-        if (workspace.run === null || workspace.run.reviewRunId !== result.reviewRunId) throw new Error(TASK_RESULT_UNAVAILABLE);
-        manuscriptId = workspace.manuscript?.manuscriptId ?? null;
-        showReview(workspace.run);
+        if (workspace.bookId !== entry.item.book.bookId) throw new Error(TASK_RESULT_UNAVAILABLE);
+        if (workspace.historical?.issue.reviewRunId === result.reviewRunId) {
+          const { issue, report } = workspace.historical;
+          const recovery = historyRecovery(issue);
+          pill.textContent = recovery.pill;
+          if (report) {
+            surface.close(false);
+            options.openSurface({ kind: 'review', bookId: workspace.bookId, reviewRunId: result.reviewRunId });
+            return;
+          }
+          body.replaceChildren(el('p', 'attention-note', recovery.line));
+          open.textContent = recovery.action;
+        } else {
+          if (workspace.run === null || workspace.run.reviewRunId !== result.reviewRunId) throw new Error(TASK_RESULT_UNAVAILABLE);
+          manuscriptId = workspace.manuscript?.manuscriptId ?? null;
+          showReview(workspace.run);
+        }
       }
       loading.remove();
       section.dataset['taskResult'] = 'ready';
@@ -341,6 +356,10 @@ export function openTaskResultWindow(options: TaskResultWindowOptions): TaskResu
       loading.remove();
       section.dataset['taskResult'] = 'unavailable';
       body.replaceChildren(el('p', 'attention-note', options.errorMessage(error, TASK_RESULT_UNAVAILABLE)));
+      if (isReview) {
+        body.append(el('p', 'field-note', '可在审阅记录中查看其他轮次，或核对原来的备份。'));
+        open.textContent = '查看审阅记录';
+      }
     }
     place();
   }

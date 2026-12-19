@@ -1,4 +1,5 @@
 import { triageKeyAction } from './triage-keys.js';
+import { historyRecovery } from './history-recovery.js';
 import { houseAnnotationWords } from './editorial-mark-labels.js';
 import { serviceWords } from './service-wording.js';
 import { reviewScopeLine } from './workbench/facts.js';
@@ -425,6 +426,10 @@ function pillElement(text: string, pill: ReviewPill): HTMLElement {
 }
 
 /** What a projection is apart from the running category's measured progress, which changes with every poll. */
+function openedRunId(projection?: ReviewWorkspaceProjection | null): string | null {
+  return projection?.run?.reviewRunId ?? projection?.historical?.issue.reviewRunId ?? null;
+}
+
 function stableKeyOf(projection: ReviewWorkspaceProjection): string {
   const run = projection.run;
   return JSON.stringify(run === null ? projection : { ...projection, run: { ...run, categories: run.categories.map((category) => ({ ...category, progress: null })) } });
@@ -865,7 +870,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
   async function readWorkspacePage(workspace: ReviewWorkspaceProjection, path: string): Promise<ReviewWorkspaceProjection> {
     const meta = workspace.listPages?.[path];
     if (meta === undefined || meta.nextOrdinal === null) throw new Error(TASK_PAGE_FAILED);
-    const page = await api.getTaskPlanPage({ kind: 'review-run', ref: workspace.run?.reviewRunId ?? null, path,
+    const page = await api.getTaskPlanPage({ kind: 'review-run', ref: openedRunId(workspace), path,
       afterOrdinal: meta.nextOrdinal, digest: meta.digest });
     if (page.path !== path) throw new Error(TASK_PAGE_FAILED);
     return appendTaskPlanPage(workspace, page);
@@ -892,7 +897,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const asked = projection;
     const meta = asked?.listPages?.[path];
     if (asked === null || meta === undefined || meta.nextOrdinal === null || working) return;
-    const runId = asked.run?.reviewRunId ?? null;
+    const runId = openedRunId(asked);
     pagesReading.add(path);
     const earlierFailure = pageFailures.get(path);
     pageFailures.delete(path);
@@ -911,7 +916,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       if (earlierFailure !== undefined) options.setStatus.settle(earlierFailure);
       const current = projection;
       const now = current?.listPages?.[path];
-      if (destroyed || current === null || page.path !== path || (current.run?.reviewRunId ?? null) !== runId || now === undefined ||
+      if (destroyed || current === null || page.path !== path || openedRunId(current) !== runId || now === undefined ||
           now.digest !== meta.digest || now.nextOrdinal !== meta.nextOrdinal) return;
       const held = document.activeElement;
       const onControl = held === null || held === document.body || (held instanceof HTMLElement && held.closest(`[data-review-page="${path}"]`) !== null);
@@ -925,7 +930,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       }
     }, (error: unknown) => {
       release();
-      if (destroyed || (projection?.run?.reviewRunId ?? null) !== runId) return;
+      if (destroyed || openedRunId(projection) !== runId) return;
       if (options.errorCode(error) === 'TASK_PLAN_PAGE_CHANGED') {
         rereadPending = true;
         refresh(true);
@@ -1000,7 +1005,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     projection = next;
     if (next.run !== null) followBatchStep(next.run);
     // A failed page of another Run's list is not this Run's to say.
-    if ((previous?.run?.reviewRunId ?? null) !== (next.run?.reviewRunId ?? null)) pageFailures.clear();
+    if (openedRunId(previous) !== openedRunId(next)) pageFailures.clear();
     // A read that succeeds after refused ones ends the error they raised, silently, unless another has replaced it.
     if (readFailure !== null) options.setStatus.settle(readFailure);
     readFailure = null;
@@ -1013,7 +1018,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     // The drawer beside 审阅 states where the Run stands; it reads the plan again when that changes.
     if (previous?.run !== null && previous?.run !== undefined && previous.run.reviewRunId === next.run?.reviewRunId &&
         previous.run.state !== next.run.state) options.planChanged();
-    if (query.reviewRunId === null && next.run !== null) query.reviewRunId = next.run.reviewRunId;
+    query.reviewRunId ??= openedRunId(next);
     paintRead(previous, next);
     updateLive(previous, next);
     if (sheet.open) sheetUpdate();
@@ -1171,6 +1176,10 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     reread.dataset['reviewAction'] = 'reread';
     reread.addEventListener('click', () => { reread.disabled = true; rereadPressed = true; refresh(true); });
     unavailable.append(reread);
+    if (query.reviewRunId !== null) {
+      unavailable.append(actionButton('open-run', 'quiet', () => openRun(null), '查看其他轮次'));
+    }
+    unavailable.append(el('p', 'field-note', '这次读取没有停止正在运行的任务。可先在「任务」查看进度，或核对原来的备份。'));
     const refocus = document.activeElement instanceof HTMLElement && document.activeElement.dataset['reviewAction'] === 'reread';
     swapCard(unavailable);
     if (refocus) reread.focus();
@@ -1271,10 +1280,26 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       node.dataset['reviewRunOrdinal'] = String(run.ordinal);
     }
     node.setAttribute('aria-busy', run?.state === 'running' ? 'true' : 'false');
-    const hasReviews = next.runs.length > 0 || next.coverage.some((row) => row.lastRunOrdinal !== null);
+    const hasReviews = next.runs.length > 0 || !!next.historyIssues?.length || next.coverage.some((row) => row.lastRunOrdinal !== null);
     const hasFindings = next.runs.some((summary) => summary.findingCounts.must + summary.findingCounts.should + summary.findingCounts.note > 0);
     const newReviewReasonId = uid('new-review-reason');
-    if (!hasReviews) {
+    if (next.historical) {
+      const { issue, report } = next.historical;
+      const recovery = historyRecovery(issue);
+      node.dataset['reviewState'] = 'historical';
+      node.dataset['reviewRunId'] = issue.reviewRunId;
+      const heading = el('div', 'review-workspace-heading');
+      heading.append(el('h2', undefined, `第 ${issue.ordinal} 次审阅 · ${report ? '原报告（只读）' : recovery.pill}`));
+      if (recovery.restart && next.newReview.available) {
+        const start = actionButton('new-review', 'secondary', () => void openSheet(null, start), '另开一轮');
+        holdForWork(start);
+        heading.append(start);
+      }
+      if (recovery.verify) heading.append(actionButton('open-run', 'quiet', () => refresh(true), '核对任务状态'));
+      node.append(heading, el('p', 'attention-note', recovery.line));
+      if (report) node.append(renderReportRecord(next, report, []));
+      node.append(renderRuns(next));
+    } else if (!hasReviews) {
       const heading = el('div', 'review-workspace-heading');
       heading.append(el('h2', undefined, REVIEW_CARD_HEADING), pillElement('尚未审阅', { tone: 'neutral', shape: 'circle' }));
       node.classList.add('surface-empty');
@@ -1391,11 +1416,21 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const section = el('section', 'review-runs-section');
     const heading = el('h4', undefined, `${REVIEW_RUNS_HEADING}${next.runsTruncated ? ` · ${reviewRunsTruncatedLine(next.runs.length)}` : ''}`);
     section.append(heading);
-    if (next.runs.length === 0) {
+    if (next.runs.length === 0 && !next.historyIssues?.length) {
       heading.append(` · ${REVIEW_NO_RUNS}`);
       return section;
     }
     const list = el('ol', 'review-runs');
+    for (const issue of next.historyIssues ?? []) {
+      const item = el('li');
+      item.dataset['reviewRunId'] = issue.reviewRunId;
+      const recovery = historyRecovery(issue);
+      const opened = next.historical?.issue.reviewRunId === issue.reviewRunId;
+      item.append(el('p', 'review-run-line', `第 ${issue.ordinal} 次审阅 · ${opened ? recovery.pill : recovery.line}`));
+      if (opened) item.setAttribute('aria-current', 'true');
+      else item.append(actionButton('open-run', 'quiet', () => openRun(issue.reviewRunId), recovery.action));
+      list.append(item);
+    }
     for (const summary of next.runs) {
       const item = el('li');
       item.dataset['reviewRun'] = String(summary.ordinal);
@@ -1449,7 +1484,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     return row;
   }
 
-  function openRun(reviewRunId: string): void {
+  function openRun(reviewRunId: string | null): void {
     if (exportRunId !== null && exportRunId !== reviewRunId) {
       exporter.close();
       exportRunId = null;
@@ -2605,6 +2640,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     };
     // A list carried in part says so and reads on (Issue #1592); its part takes focus once the list is whole.
     const paged = (node: HTMLElement, path: string, title: string, note?: string): HTMLElement => {
+      if (next.historical) path = path.replace(/^run\./, 'historical.');
       node.dataset['reviewPartPath'] = path;
       node.tabIndex = -1;
       const paging = partPaging(next, path, title, note);
