@@ -83,6 +83,9 @@ function layoutOf(input: ReportExportInput): ReportLayout {
   // A category's state in the file is the decision layer's (reading 4): the overview's own label, never the technical
   // line a refused or stopped category carries — its policy, its model binding, its failure code.
   const places = reportLocationIndex(record.findings?.entries);
+  const referencedRules = (record.appendix.referencedRules ?? []).map(finding => ({
+    ...finding, locationLabel: places.get(finding.findingId) ?? reportLocation(finding),
+  }));
   const stateLabels = new Map(record.overview.rows.map((row) => [row.categoryId, row.stateLabel] as const));
   return {
     title: `${input.bookTitle} · ${REVIEW_REPORT_HEADING}`,
@@ -116,8 +119,8 @@ function layoutOf(input: ReportExportInput): ReportLayout {
     appendix: {
       title: record.appendix.title,
       lines: [reviewReportConfigurationLine(record.appendix.configuration.version), ...record.appendix.categories.map(reviewReportAppendixLine),
-        ...(record.appendix.referencedRules ?? []).flatMap((finding) => finding.rules.map((rule) =>
-          `${finding.categoryLabel} · ${places.get(finding.findingId) ?? reportLocation(finding)} · 已参考规则：${rule.text}（本社审阅偏好 v${rule.ordinal} · ${rule.versionId} · 行 ${rule.lineIndex + 1}）`))],
+        ...referencedRules.flatMap((finding) => finding.rules.map((rule) =>
+          `${finding.categoryLabel} · ${finding.locationLabel} · 已参考规则：${rule.text}（本社审阅偏好 v${rule.ordinal} · ${rule.versionId} · 行 ${rule.lineIndex + 1}）`))],
     },
   };
 }
