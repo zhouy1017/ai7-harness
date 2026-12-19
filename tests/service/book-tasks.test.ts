@@ -5,7 +5,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BaselineAnalysisStore } from '../../src/service/analysis/baseline-analysis-store.js';
-import { AnalysisError } from '../../src/service/analysis/canonical.js';
 import { EditorialStore } from '../../src/service/store.js';
 import { resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
 import { BaselineAnalysisExecutionOwner } from '../../src/service/analysis/execution.js';
@@ -182,11 +181,19 @@ describe('the 任务 panel over the real store on exact sample1', () => {
       const newer = round(bookId, STYLE_AND_FORMAT.categoryId);
       const second = round((await importBook(store, '审阅乙', false)).bookId);
       const third = round((await importBook(store, '审阅丙', false)).bookId);
-      const original = BaselineAnalysisStore.prototype.frozenPlan;
-      const fault = vi.spyOn(BaselineAnalysisStore.prototype, 'frozenPlan').mockImplementation(function (this: BaselineAnalysisStore, id, digest) {
-        if (id === old.categories[0]!.taskIntentId) throw new AnalysisError('ANALYSIS_HISTORY_INCOMPLETE', 'internal');
-        return original.call(this, id, digest);
-      });
+      // Damage only the old synthetic test row. Restore the ledger trigger in the same transaction.
+      const damage = (trigger: 'analysis_plan_records_no_delete' | 'review_reports_no_update', sql: string, id: string) => {
+        const db = new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'));
+        try {
+          const guard = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = ?").get(trigger)!;
+          db.exec(`BEGIN; DROP TRIGGER ${trigger}`);
+          expect(db.prepare(sql).run(id).changes).toBe(1);
+          db.exec(String(guard.sql));
+          db.exec('COMMIT');
+        } finally { db.close(); }
+      };
+      damage('analysis_plan_records_no_delete',
+        "DELETE FROM analysis_plan_records WHERE task_intent_id = ? AND component = 'run-source-scope'", old.categories[0]!.taskIntentId!);
       const taskList = () => store.inspectTaskOverview(() => null, 2, () => null, false).groups.flatMap(g => g.items);
       const overview = taskList();
       const attention = store.inspectGlobalAttention(() => null, false).groups.flatMap(g => g.items);
@@ -197,7 +204,12 @@ describe('the 任务 panel over the real store on exact sample1', () => {
       expect(store.inspectReviewWorkspace(bookId, null).run?.reviewRunId).toBe(newer.reviewRunId);
       expect(store.inspectReviewWorkspace(bookId, old.reviewRunId)).toMatchObject({ run: null, historical: { issue, report: { digest: report.digest } } });
       expect(() => store.inspectReviewWorkspace(bookId, second.reviewRunId)).toThrow(expect.objectContaining({ code: 'REVIEW_RUN_NOT_FOUND' }));
-      fault.mockImplementation(() => { throw new Error('database unavailable'); });
+      damage('review_reports_no_update', "UPDATE review_reports SET sha256 = printf('%064d', 0) WHERE review_run_id = ?", old.reviewRunId);
+      expect(store.inspectReviewWorkspace(bookId, old.reviewRunId).historical).toMatchObject({
+        issue: { reason: 'report', reportAvailable: false }, report: null,
+      });
+      expect(taskList().find(row => row.attention.historyIssue)).toMatchObject({ result: null, plan: null });
+      vi.spyOn(BaselineAnalysisStore.prototype, 'frozenPlan').mockImplementation(() => { throw new Error('database unavailable'); });
       expect(taskList).toThrow('database unavailable');
     } finally {
       vi.restoreAllMocks();
