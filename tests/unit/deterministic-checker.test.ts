@@ -7,7 +7,8 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { checkLocalPlan, candidateHasExactAnchor, exactLocalCandidateIds, houseCandidateNote, validateLocalResultV2, validateLocalStageArtifactV2,
   type HouseCandidate, type LocalStageArtifactV2 } from '../../src/service/review/deterministic/checker.js';
-import { freezeLocalPlan, freezeLocalPlanV2, freezeLocalPlanV3, freezeLocalPlanV5, validateLocalPlan, validateLocalPlanV2 } from '../../src/service/review/deterministic/plan.js';
+import { LOCAL_RULE_IDS, LOCAL_RULE_IDS_V2, TABLE_RULE_IDS } from '../../src/service/review/deterministic/rules.js';
+import { freezeLocalPlan, freezeLocalPlanV2, freezeLocalPlanV3, freezeLocalPlanV4, freezeLocalPlanV5, validateAnyLocalPlan, validateLocalPlan, validateLocalPlanV2 } from '../../src/service/review/deterministic/plan.js';
 import { localCheckProcedureDefinition, localCheckProcedureDefinitionV2, localCheckProcedureDefinitionV3 } from '../../src/service/procedures/preinstalled.js';
 import { mechanicalReplacement, validateLocalResultV3, versionedLocalCounts } from '../../src/service/review/deterministic/checker.js';
 import { parseBookTerms } from '../../src/shared/protocol/deterministic.js';
@@ -168,6 +169,35 @@ function housePlan(texts: string[], entries: readonly { literal: string; enabled
       houseWordList: { pin: saved.pin, document: owner.selectCurrent(saved.pin) } });
   } finally { db.close(); }
 }
+it('reads plans 1–5 with their own rule lists and rejects rehashed unknown versions (#1997)', async () => {
+  const one = plan(['句末…']);
+  const two = housePlan(['甲'], [{ literal: '甲' }]);
+  const three = tablePlan(['按纳']);
+  const { schema, rules, digest, standardTableVersion, ...base } = three;
+  const input = { ...base, procedureDefinition: localCheckProcedureDefinitionV3() };
+  const four = freezeLocalPlanV4(input);
+  const five = freezeLocalPlanV5({ ...input, standardTables: [] });
+  const house = await checkLocalPlan(two);
+  const tables = await checkLocalPlan(four);
+  const lists = [LOCAL_RULE_IDS, LOCAL_RULE_IDS_V2, TABLE_RULE_IDS];
+  try {
+    for (const list of lists) (list as unknown as string[]).reverse();
+    for (const frozen of [one, two, three, four, five]) {
+      validateAnyLocalPlan(frozen);
+      const { digest, ...body } = frozen;
+      for (const changed of [
+        { ...body, schema: 'ai7.review.local-plan/999' },
+        { ...body, rules: body.rules.map((rule, i) => i ? rule : { ...rule, version: 99 }) },
+      ]) expect(() => validateAnyLocalPlan({ ...changed, digest: sha256Hex(canonicalJson(changed)) })).toThrow();
+    }
+    validateLocalResultV2(house, two);
+    validateLocalResultV3(tables, four);
+    expect(() => validateLocalResultV3({ ...tables, candidates: tables.candidates.map(c => ({ ...c, version: 2 })) }, four)).toThrow();
+  } finally {
+    for (const list of lists) (list as unknown as string[]).reverse();
+  }
+});
+
 describe('unselected local v2 House literal contract', () => {
   it('retains exact overlapping matches that cross or start on the 16384 UTF16 search boundary', async () => {
     const frozen = housePlan([`${'甲'.repeat(16383)}ababa`], [{ literal: 'aba' }, { literal: 'ba' }]);

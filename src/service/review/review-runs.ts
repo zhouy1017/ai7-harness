@@ -28,8 +28,8 @@ import type { ProcedureDefinitionPin } from '../../shared/protocol/procedures.js
 import { enabledStandardTables, findingStrengths, loadLibraryCheck, missingStandardTableIds, selectedStandardTables, type LibraryPin } from './deterministic/library-check.js';
 import { preinstalledTableId, preinstalledVersionId, preinstalledDigest } from '../standard-tables.js';
 import { LocalCheckError, freezeLocalPlan, freezeLocalPlanV5, isLocalTablePlan, numeralBasis, validLocalOptions, validateAnyLocalPlan, type AnyLocalCheckPlan, type LocalCheckBlock } from './deterministic/plan.js';
-import { exactLocalCandidateIds, checkLocalPlan, anyLocalCandidateNote, mechanicalReplacement, validateLocalResultV3, versionedLocalCounts, type AnyLocalCheckResult } from './deterministic/checker.js';
-import { LOCAL_CHECK_CATEGORY, LOCAL_CHECK_PROCEDURE, LOCAL_CHECK_LIMITATION, LOCAL_TABLE_LIMITATION, LOCAL_RULE_IDS } from './deterministic/rules.js';
+import { exactLocalCandidateIds, checkLocalPlan, anyLocalCandidateNote, mechanicalReplacement, validateLocalResultV3, validateLocalStageArtifactV2, type LocalStageArtifactV2, versionedLocalCounts, type AnyLocalCheckResult } from './deterministic/checker.js';
+import { LOCAL_CHECK_CATEGORY, LOCAL_CHECK_PROCEDURE, LOCAL_CHECK_LIMITATION, LOCAL_TABLE_LIMITATION } from './deterministic/rules.js';
 import { HouseWordLists } from './house-word-list.js';
 import { HouseWordListError } from '../../shared/protocol/house-word-list.js';
 import { LOCAL_REVIEW_CATEGORY, LOCAL_REVIEW_CATEGORY_V3, REVIEW_CATEGORY_CONFIGURATION_SCHEMA } from './category-configuration.js';
@@ -266,7 +266,7 @@ export const LOCAL_STAGE_TRIGGER_SQL: Readonly<Record<string, string>> = appendO
 
 type LocalStageState = 'started' | 'completed' | 'materialized' | 'interrupted' | 'cancelled' | 'failed' | 'refused';
 interface LocalStageArtifact {
-  schema: 'ai7.review.local-stage-artifact/1' | 'ai7.review.local-stage-artifact/3'; reviewRunId: string; categoryId: typeof LOCAL_CHECK_CATEGORY;
+  schema: 'ai7.review.local-stage-artifact/1' | 'ai7.review.local-stage-artifact/2' | 'ai7.review.local-stage-artifact/3'; reviewRunId: string; categoryId: typeof LOCAL_CHECK_CATEGORY;
   sequence: number; attemptId: string; state: LocalStageState; planDigest: string;
   procedure: ProcedureDefinitionPin; source: AnyLocalCheckPlan['source']; previousDigest: string | null;
   recordedAt: string; result: AnyLocalCheckResult | null; detail: string;
@@ -296,6 +296,14 @@ export function readLocalStageArtifacts(db: DatabaseSync, runId: string): Array<
     }
     const record = recordOf(text(row.canonical_json), text(row.sha256)) as unknown as LocalStageArtifact;
     const previous = artifacts.at(-1);
+    if (plan.schema === 'ai7.review.local-plan/2') {
+      validateLocalStageArtifactV2(record, plan, previous as { record: LocalStageArtifactV2; digest: string } | undefined);
+      requireReview(record.reviewRunId === runId && record.sequence === row.sequence && record.attemptId === row.attempt_id &&
+        record.state === row.state && record.planDigest === row.plan_digest && record.recordedAt === row.recorded_at,
+      'REVIEW_RECORD_INVALID', '本地工序记录的摘要链或计划绑定无效。');
+      artifacts.push({ record, digest: text(row.sha256) });
+      continue;
+    }
     requireReview(hasExactKeys(record as unknown as Record<string, unknown>, ['schema', 'reviewRunId', 'categoryId', 'sequence', 'attemptId', 'state', 'planDigest', 'procedure', 'source', 'previousDigest', 'recordedAt', 'result', 'detail']) &&
       record.schema === (isLocalTablePlan(plan) ? 'ai7.review.local-stage-artifact/3' : 'ai7.review.local-stage-artifact/1') && record.reviewRunId === runId && record.categoryId === LOCAL_CHECK_CATEGORY &&
       record.sequence === artifacts.length + 1 && record.sequence === row.sequence && record.attemptId === row.attempt_id && UUID_PATTERN.test(record.attemptId) &&
@@ -316,12 +324,12 @@ export function readLocalStageArtifacts(db: DatabaseSync, runId: string): Array<
       else {
       requireReview(result !== null && isRecord(result) && hasExactKeys(result, ['schema', 'planDigest', 'paragraphs', 'candidates', 'excluded', 'counts']) &&
         result.schema === 'ai7.review.local-result/1' && result.planDigest === plan.digest && result.paragraphs === plan.blocks.length &&
-        Array.isArray(result.candidates) && result.candidates.length <= 10000 && Array.isArray(result.excluded) && result.excluded.length <= 256 && isRecord(result.counts) && hasExactKeys(result.counts, [...LOCAL_RULE_IDS]),
+        Array.isArray(result.candidates) && result.candidates.length <= 10000 && Array.isArray(result.excluded) && result.excluded.length <= 256 && isRecord(result.counts) && hasExactKeys(result.counts, plan.rules.map(rule => rule.id)),
       'REVIEW_RECORD_INVALID', '本地工序结果无效或超出界限。');
       const ids = new Set<string>();
       for (const candidate of result.candidates) {
         requireReview(isRecord(candidate) && hasExactKeys(candidate, ['id', 'ruleId', 'version', 'blockId', 'from', 'to', 'quote', 'observation', 'basis']) &&
-          typeof candidate.id === 'string' && DIGEST_PATTERN.test(candidate.id) && !ids.has(candidate.id) && LOCAL_RULE_IDS.some((id) => id === candidate.ruleId) && candidate.version === 1 &&
+          typeof candidate.id === 'string' && DIGEST_PATTERN.test(candidate.id) && !ids.has(candidate.id) && plan.rules.some(rule => rule.id === candidate.ruleId && rule.version === candidate.version) &&
           typeof candidate.blockId === 'string' && BLOCK_ID_PATTERN.test(candidate.blockId) && Number.isSafeInteger(candidate.from) && Number.isSafeInteger(candidate.to) && Number(candidate.from) >= 0 && Number(candidate.to) > Number(candidate.from) &&
           typeof candidate.quote === 'string' && candidate.quote.length <= 65536 && typeof candidate.observation === 'string' && candidate.observation.length <= 500 &&
           (candidate.basis === 'national-standard' || candidate.basis === 'editor-convention'), 'REVIEW_RECORD_INVALID', '本地发现记录无效。');
@@ -1322,6 +1330,7 @@ export class ReviewRunStore {
     const plan = snapshot.localPlan;
     requireReview(plan !== undefined, 'LOCAL_PLAN_INVALID', '本地检查计划缺失。');
     localRefusal(() => validateAnyLocalPlan(plan));
+    requireReview(plan.schema !== 'ai7.review.local-plan/2', 'LOCAL_PLAN_INVALID', '这份旧检查只供查看。请重新准备本地检查。');
     if (plan.schema === 'ai7.review.local-plan/5') requireReview(missingStandardTableIds(this.#db, plan.standardTables).size === 0,
       'LOCAL_TABLE_MISSING', '依据的字表已删除，请重新准备本地检查。');
     requireReview(plan.bookImportId === this.#localBookImport(snapshot.bookId), 'LOCAL_IMPORTED_AUTHORITY', '导入的审阅记录只供查看；请在本机新建本地文字检查。');

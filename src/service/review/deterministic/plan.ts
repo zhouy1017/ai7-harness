@@ -5,7 +5,8 @@ import { graphemeCount } from '../../analysis/factual-review-contract.js';
 import { LOCAL_CHECK_PROCEDURE, LOCAL_RULE_IDS, LOCAL_RULE_IDS_V2, TABLE_RULE_IDS } from './rules.js';
 import type { HouseWordListDocument, HouseWordListPin } from '../../../shared/protocol/house-word-list.js';
 import { validateHouseWordListSnapshot } from '../house-word-list.js';
-import { localCheckProcedureDefinitionV2, localCheckProcedureDefinitionV3 } from '../../procedures/preinstalled.js';
+import { localRuleHistory } from './local-rule-history.js';
+import { localCheckProcedureDefinition, localCheckProcedureDefinitionV2, localCheckProcedureDefinitionV3 } from '../../procedures/preinstalled.js';
 import { validLocalTables } from '../../../shared/protocol/deterministic.js';
 
 import { validLibraryPins, type LibraryPin } from './library-check.js';
@@ -84,15 +85,16 @@ export function validateLocalPlan(value: unknown): asserts value is LocalCheckPl
   requireLocal(isRecord(value) && hasExactKeys(value, ['schema', 'procedure', 'rules', 'source', 'bookImportId', 'scope', 'options', 'blocks', 'digest']));
   const { digest, ...body } = value;
   requireLocal(value.schema === LOCAL_PLAN_SCHEMA && typeof digest === 'string' && digest === sha256Hex(canonicalJson(body)));
-  validateLocalFields(value, 1, LOCAL_RULE_IDS);
+  validateLocalFields(value, 1);
+  requireLocal(isRecord(value.procedure) && value.procedure.digest === sha256Hex(canonicalJson(localCheckProcedureDefinition())));
 }
 /** Same source/options validation, with genuine versioned owner data rather than a projected v1 record. */
-function validateLocalFields(value: Record<string, unknown>, version: 1 | 2 | 3, ruleIds: readonly string[]): void {
+function validateLocalFields(value: Record<string, unknown>, version: 1 | 2 | 3): void {
   requireLocal(value.bookImportId === null || typeof value.bookImportId === 'string' && /^[0-9a-f-]{36}$/i.test(value.bookImportId));
   requireLocal(isRecord(value.procedure) && hasExactKeys(value.procedure, ['procedureId', 'version', 'digest']) &&
     (value.schema === 'ai7.review.local-plan/4' || value.schema === 'ai7.review.local-plan/5' || value.procedure.procedureId === LOCAL_CHECK_PROCEDURE && value.procedure.version === version) &&
     typeof value.procedure.digest === 'string' && /^[0-9a-f]{64}$/.test(value.procedure.digest));
-  requireLocal(canonicalJson(value.rules) === canonicalJson(ruleIds.map((id) => ({ id, version: ruleVersion(value.schema, id) }))));
+  requireLocal(canonicalJson(value.rules) === canonicalJson(localRuleHistory(value.schema as AnyLocalCheckPlan['schema'])));
   requireLocal(['whole', 'chapters', 'selection'].includes(String(value.scope)) && validLocalOptions(value.options));
   requireLocal(version === 3 ? value.options.tables !== undefined : value.options.tables === undefined);
   const source = value.source;
@@ -125,7 +127,7 @@ export function validateLocalPlanV2(value: unknown): asserts value is LocalCheck
   requireLocal(isRecord(value) && hasExactKeys(value, ['schema', 'procedure', 'rules', 'source', 'bookImportId', 'scope', 'options', 'blocks', 'digest', 'grammarVersion', 'exclusionVersion', 'houseWordList']));
   const { digest, ...body } = value;
   requireLocal(value.schema === LOCAL_PLAN_SCHEMA_V2 && typeof digest === 'string' && digest === sha256Hex(canonicalJson(body)) && value.grammarVersion === 1 && value.exclusionVersion === 1);
-  validateLocalFields(value, 2, LOCAL_RULE_IDS_V2);
+  validateLocalFields(value, 2);
   requireLocal(isRecord(value.procedure) && value.procedure.digest === sha256Hex(canonicalJson(localCheckProcedureDefinitionV2())));
   requireLocal(isRecord(value.houseWordList) && hasExactKeys(value.houseWordList, ['pin', 'document']));
   validateHouseWordListSnapshot(value.houseWordList.document, value.houseWordList.pin);
@@ -162,11 +164,12 @@ function validateLocalTablePlan(value: Record<string, unknown>): void {
   requireLocal(hasExactKeys(value, ['schema', 'procedure', 'rules', 'source', 'bookImportId', 'scope', 'options', 'blocks', 'digest', 'grammarVersion', 'exclusionVersion', 'houseWordList', library ? 'standardTables' : 'standardTableVersion', ...(editable ? ['procedureDefinition'] : [])]));
   const { digest, ...body } = value;
   requireLocal((editable || value.schema === 'ai7.review.local-plan/3') && digest === sha256Hex(canonicalJson(body)) && value.grammarVersion === 1 && value.exclusionVersion === 1 && (library ? validLibraryPins(value.standardTables) : value.standardTableVersion === 1));
-  validateLocalFields(value, 3, [...LOCAL_RULE_IDS_V2, ...TABLE_RULE_IDS]);
+  validateLocalFields(value, 3);
   requireLocal(isRecord(value.procedure) && isRecord(value.options) && validLocalTables(value.options.tables));
   if (!library) requireLocal(value.options.tables.tableIds === undefined);
   if (editable) {
-    requireLocal(isRecord(value.procedureDefinition) && value.procedureDefinition.id === value.procedure.procedureId &&
+    requireLocal(typeof value.procedure.procedureId === 'string' && Number.isSafeInteger(value.procedure.version) && Number(value.procedure.version) > 0 &&
+      isRecord(value.procedureDefinition) && value.procedureDefinition.id === value.procedure.procedureId &&
       value.procedureDefinition.version === value.procedure.version && sha256Hex(canonicalJson(value.procedureDefinition)) === value.procedure.digest);
     const document = value.procedureDefinition as unknown as ProcedureDefinitionDocument;
     validateProcedureEdit(localCheckProcedureDefinitionV3(), { procedureId: document.id, basedOn: value.procedure as unknown as ProcedureDefinitionPin,

@@ -11,6 +11,7 @@ import { ReviewRunDriver, type ReviewRunExecutionOwner } from '../../src/service
 import { readLocalStageArtifacts } from '../../src/service/review/review-runs.js';
 import { graphemeCount } from '../../src/service/analysis/factual-review-contract.js';
 import { canonicalRecord } from '../../src/service/analysis/canonical.js';
+import { TABLE_RULE_IDS } from '../../src/service/review/deterministic/rules.js';
 import * as checker from '../../src/service/review/deterministic/checker.js';
 import * as adapter from '../../src/service/provider/deepseek-adapter.js';
 import * as broker from '../../src/service/provider/credential-broker.js';
@@ -156,6 +157,15 @@ describe('provider-free local ReviewRun', () => {
     await driver.drive(prepared.run.reviewRunId); await driver.dispose();
     const run = store.inspectReviewWorkspace(book.bookId, prepared.run.reviewRunId).run!;
     const line = run.report!.record.categorySummaries.entries[0]!.stateLine;
+    store.markCleanShutdown(); store.close();
+    const current = TABLE_RULE_IDS as unknown as string[];
+    try {
+      current.push('NEW01');
+      store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+      const reopened = store.inspectReviewWorkspace(book.bookId, prepared.run.reviewRunId).run!;
+      expect(reopened.localCheck).toEqual(run.localCheck);
+      expect(reopened.findings).toEqual(run.findings);
+    } finally { current.pop(); }
     for (const [id, version] of [['C01',2], ['C02',2], ['V01',2], ['T01',1], ['P02',1]] as const) {
       expect(line).toContain(`${id}/v${version}：`);
       expect(run.localCheck!.counts![id]).toMatchObject({ version });
