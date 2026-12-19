@@ -453,6 +453,20 @@ describe('comments command parity and refresh continuity', () => {
     miniDocument.activeElement = miniDocument.body;
     expect(mounted!.holdsFloating()).toBe(false); expect(mounted!.ownsScroll()).toBe(false);
   });
+  it.each([false, true])('undoes only the floating card’s own fit when closing it before opening the pane (manual scroll %s)', async manual => {
+    const ui = mount(); await paint();
+    ui.scroll.scrollTop = 540;
+    vi.spyOn(MiniElement.prototype, 'scrollIntoView').mockImplementation(function (this: MiniElement) {
+      if (this.dataset['markCard']) ui.scroll.scrollTop += 230;
+    });
+    ui.setEnabled(false); await ui.open(); await paint();
+    expect(ui.scroll.scrollTop).toBe(770);
+    if (manual) ui.scroll.scrollTop += 25;
+    ui.scroll.querySelector<HTMLButtonElement>('[data-mark-action="close"]')!.click();
+    ui.setEnabled(true); await paint();
+    expect(ui.scroll.scrollTop).toBe(manual ? 795 : 540);
+    expect(ui.focus).toHaveBeenCalled();
+  });
   it('includes the restored reply form before fitting the opened floating card to the window (#1689)', async () => {
     const ui = mount(); await paint(); markDrafts.write(windowOf(), { kind: 'reply', markId: card.markId }, '公开合成待回复');
     const present: boolean[] = []; vi.spyOn(MiniElement.prototype, 'scrollIntoView').mockImplementation(function (this: MiniElement) {

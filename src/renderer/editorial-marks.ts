@@ -2435,9 +2435,20 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     const focusMore = active?.tagName === 'SUMMARY' && active.parentElement?.classList.contains('editorial-mark-more');
     const priorMore = previous?.querySelector<HTMLDetailsElement>('.editorial-mark-more');
     if (priorMore) moreOpen.set(card.markId, priorMore.open);
+    let fitted: { before: number; after: number; page: ManuscriptWindowProjection } | undefined;
     const dismiss = cardAction(inline ? 'expand' : 'close', inline ? '展开' : '关闭', 'quiet', () => {
       if (inline) showCard(card);
-      else { closeFloating(); editor.focus(); }
+      else {
+        // A tall card can push the marked line completely out of sight. Undo just the
+        // scroll used to fit it, while leaving a later scroll or navigation alone.
+        const restore = fitted && options.scroll.scrollTop === fitted.after && editor.currentWindow() === fitted.page;
+        closeFloating();
+        if (fitted && restore) {
+          options.scroll.scrollTop = fitted.before;
+          guardClosedScroll();
+        }
+        editor.focus();
+      }
     });
     const { panel, more, actions } = renderEditorialMarkCard(card, { technical: technicalLayerVisible, moreOpen, dismiss, pane: inline });
     panel.setAttribute('role', inline ? 'listitem' : 'dialog');
@@ -2746,7 +2757,10 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
       }));
     }
     // Fit the final card, including a retained reply: fitting before appending it leaves the field below the window.
+    const before = options.scroll.scrollTop;
     panel.scrollIntoView({ block: 'nearest' });
+    const after = options.scroll.scrollTop;
+    if (after !== before) fitted = { before, after, page: editor.currentWindow() };
     if (!form) {
       const restore = focusMore ? more.querySelector<HTMLElement>('summary') : focusAction ? panel.querySelector<HTMLElement>(`[data-mark-action="${CSS.escape(focusAction)}"]`) : null;
       (restore ?? dismiss).focus({ preventScroll: true });
