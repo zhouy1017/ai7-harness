@@ -113,6 +113,7 @@ import { writingTaskStateLabel, noDefaultRule } from './task-plan.js';
 import {
   DefaultExecutionRuleLedger,
   QUICK_START_DEVELOPER_LIVE,
+  SET_RULE_ORDINARY_PRODUCTION,
   QUICK_START_NEEDS_CONNECTION,
   QUICK_START_NOT_READY,
   QUICK_START_OFFLINE,
@@ -781,6 +782,7 @@ export function internalWritingQuickStart(host: WritingTaskOperationsHost, bookI
   }
   if (rule === null) return { available: false, reason: quickStartNoRuleReason(pattern), rule: null };
   const reference = defaultExecutionRuleReference(rule, rule.version);
+  if (host.baselineAnalysis.launch.operationalScope === 'ordinary-production') return { available: false, reason: SET_RULE_ORDINARY_PRODUCTION, rule: reference };
   if (internalWritingLiveUnavailable(host)) return { available: false, reason: QUICK_START_DEVELOPER_LIVE, rule: reference };
   // The page's own terms first — no manuscript, a document of the type, 本书不做, a Run under way — as 先看计划 is held to them.
   if (!prepare.allowed) return { available: false, reason: prepare.reason, rule: reference };
@@ -818,6 +820,7 @@ export async function quickStartWritingTask(host: WritingTaskOperationsHost, boo
   }
   const rule = host.ruleCall(() => host.rules.activeFor(bookId, pattern));
   if (rule === null || rule.version.ruleVersionId !== ruleVersionId) return fellBack(QUICK_START_RULE_CHANGED);
+  if (host.baselineAnalysis.launch.operationalScope === 'ordinary-production') return fellBack(SET_RULE_ORDINARY_PRODUCTION);
   if (internalWritingLiveUnavailable(host)) return fellBack(QUICK_START_DEVELOPER_LIVE);
   if (!latest.task.exemplarsReadable) return fellBack(WRITING_EXEMPLAR_MOVED);
   // A rule binds no 资料库 item, so a plan that lists one never starts under it (Issue #428; TASK-026: no widened source).

@@ -23,7 +23,7 @@ export async function enqueueQuickTasks(service: Pick<ServiceClient, 'call'>, in
       if (prepared.ruleVersionId) {
         const ruled = { ...common, ruleVersionId: prepared.ruleVersionId };
         const result = prepared.kind === 'review-run'
-          ? await service.call('quickStartReviewRun', { bookId: task.bookId, reviewRunId: plan.ref, planEnvelopeDigest: plan.defaultRule!.planEnvelopeDigest!, ruleVersionId: prepared.ruleVersionId })
+          ? await service.call('quickStartReviewRun', { bookId: task.bookId, reviewRunId: plan.ref, planEnvelopeDigest: plan.edit.planEnvelopeDigest!, ruleVersionId: prepared.ruleVersionId })
           : prepared.kind === 'writing' ? await service.call('quickStartWritingTask', ruled) : await service.call('quickStartBaselineAnalysis', ruled);
         if (result.outcome !== 'started') throw new ServiceCallError('QUICK_TASK_NOT_READY', result.reasons.join('；'));
       } else {

@@ -676,6 +676,14 @@ export function admitWaitingReviewRun(host: ReviewOperationsHost, reviewRunId: s
   host.reviewCall(() => host.reviewRuns.admitWaiting(reviewRunId, drive));
 }
 
+function ordinaryReviewRecipient(host: ReviewOperationsHost): LaunchChoice | null {
+  try { return host.launchChoice('main-editorial', {}); }
+  catch (error) {
+    if (error instanceof StoreError && error.code.startsWith('MODEL_')) return null;
+    throw error;
+  }
+}
+
 export function reviewRuleFacts(host: ReviewOperationsHost, bookId: string, reviewRunId: string) {
   const review = host.reviewCall(() => host.reviewRuns.planFacts(bookId, reviewRunId));
   const tasks = host.reviewCall(() => host.reviewRuns.controlTasks(bookId, reviewRunId));
@@ -683,15 +691,33 @@ export function reviewRuleFacts(host: ReviewOperationsHost, bookId: string, revi
   const pattern = reviewRulePattern(review.categories.map((category) => category.categoryId));
   const digest = canonicalRecord(tasks.map((task) => ({ categoryId: task.categoryId, digest: task.planEnvelopeDigest }))).digest;
   const bindings = projections.map((projection) => projection.planVersion === null ? null : defaultExecutionRuleBindingOf(projection.planVersion.materialInputs));
+  const production = host.baselineAnalysis.launch.operationalScope === 'ordinary-production';
+  const selected = production ? ordinaryReviewRecipient(host) : null;
+  const recipient = selected?.binding;
+  // The existing category-set pin covers the actual connection generation, effort and scope in ordinary use.
+  const pinned = production ? { bindings, choice: selected && chosenConnection(host.authority, selected),
+    scope: review.scope, materials: review.materials, manuscript: review.manuscript.workingDigest,
+    plans: projections.map(p => [p.planEnvelope?.promptContractDigest ?? null, p.planEnvelope?.behaviorCompositionDigest ?? null,
+      p.providerResolutionPlan?.executionRoute ?? null, p.planVersion?.materialInputs.selectedPolicyIdentity ?? null]) } : bindings;
   const first = bindings[0];
   const binding: DefaultExecutionRuleBinding | null = first == null || bindings.some((value) => value === null) ? null : {
     ...first,
-    artifactPin: { ...first.artifactPin, identity: pattern, nativeCarrierSha256: canonicalRecord(bindings).digest,
+    artifactPin: { ...first.artifactPin, identity: pattern, nativeCarrierSha256: canonicalRecord(pinned).digest,
       sidecarSha256: canonicalRecord(review.categories.map((category) => ({ categoryId: category.categoryId, procedure: category.procedure, basis: category.basisStatement }))).digest },
     expectedOutcome: `审阅类别：${review.categories.map((category) => category.categoryId).sort().join('、')}`,
   };
-  const allowed = tasks.every((task) => task.ledger.launch.live === null ||
-    liveKindRule(task.ledger.launch.policy, task.ledger.definition.kind)?.matchingActiveDefaultExecutionRuleAllowed === true);
+  const allowed = tasks.every((task, index) => {
+    const launch = task.ledger.launch;
+    if (production) {
+      const frozen = bindings[index]?.providerBinding;
+      const version = projections[index]?.planEnvelope?.compositionVersion;
+      // A child profile requires standard direct authorization at execution, even when its parent kind admits a rule.
+      if (!recipient || !frozen || !launch.live || launch.operationalScope !== 'ordinary-production' ||
+        version === 3 || version === 4 || frozen.providerId !== recipient.route || frozen.modelId !== recipient.model ||
+        frozen.credentialReference !== recipient.credentialReference || (launch.live.reasoningEffort ?? 'off') !== (recipient.reasoningEffort ?? 'off')) return false;
+    }
+    return launch.live === null || liveKindRule(launch.policy, task.ledger.definition.kind)?.matchingActiveDefaultExecutionRuleAllowed === true;
+  });
   return { tasks, projections, pattern, digest, binding, allowed, review };
 }
 
@@ -736,11 +762,15 @@ export async function quickStartReviewRun(host: ReviewOperationsHost, input: { b
     projection.planVersion.edits.runBudgetCeiling !== undefined)) return fallBack(SET_RULE_EDITED);
   const plan = await host.inspectTaskPlanWithConnection({ bookId: input.bookId, kind: 'review-run', ref: input.reviewRunId },
     runtime.credentialReadiness, runtime.connectivity, progress);
+  if (plan.resend != null || plan.unconfirmed != null) return fallBack('上次发送的结果还未确认。请先在计划中核对，避免重复发送。');
   if (plan.start.readiness !== 'ready') return fallBack(plan.start.readiness === 'offline' ? QUICK_START_OFFLINE : QUICK_START_NOT_READY);
   // Re-read every match after asynchronous credential readiness, before recording the one approval.
   const now = reviewRuleFacts(host, input.bookId, input.reviewRunId);
   const active = host.ruleCall(() => host.rules.activeFor(input.bookId, now.pattern));
-  if (active?.version.ruleVersionId !== input.ruleVersionId || now.digest !== facts.digest || !now.allowed) return fallBack(QUICK_START_RULE_CHANGED);
+  if (active?.version.ruleVersionId !== input.ruleVersionId || now.digest !== facts.digest || !now.allowed ||
+    now.binding === null || canonicalRecord(now.binding).digest !== canonicalRecord(active.version.binding).digest ||
+    now.projections.some((projection, index) => projection.planRevision !== null ||
+      projection.taskIntent?.taskIntentId !== now.tasks[index]!.taskIntentId || !projection.actions.canAuthorize)) return fallBack(QUICK_START_RULE_CHANGED);
   host.reviewCall(() => host.reviewRuns.recordAuthorization(input.bookId, input.reviewRunId, plan.start.categoryDigests, 'now', input.ruleVersionId));
   return { outcome: 'started', reasons: [], dispatch: true };
 }

@@ -221,7 +221,7 @@ export function defaultExecutionRuleDrift(binding: DefaultExecutionRuleBinding, 
 }
 
 /** Whether a stored value is exactly a binding a rule — or a Background Analysis Enrollment (Issue #95, S39) — holds. */
-export function isDefaultExecutionRuleBinding(value: unknown): value is DefaultExecutionRuleBinding {
+export function isDefaultExecutionRuleBinding(value: unknown, kind?: DefaultExecutionRuleKind): value is DefaultExecutionRuleBinding {
   if (!isRecord(value) || !isRecord(value.providerBinding) || !isRecord(value.artifactPin)) return false;
   const provider = value.providerBinding;
   const pin = value.artifactPin;
@@ -232,7 +232,8 @@ export function isDefaultExecutionRuleBinding(value: unknown): value is DefaultE
     typeof pin.identity === 'string' && typeof pin.version === 'string' && typeof pin.nativeCarrierSha256 === 'string' &&
     Number.isSafeInteger(pin.sidecarRevision) && typeof pin.sidecarSha256 === 'string' && Object.keys(pin).length === 5 &&
     (ceiling === 'unset' || (isRecord(ceiling) && ceiling.kind === 'tokens' && Number.isSafeInteger(ceiling.maxTotalTokens) && Object.keys(ceiling).length === 2)) &&
-    value.outboundDataCategory === 'public-or-synthetic' && typeof value.expectedOutcome === 'string' && Object.keys(value).length === 5;
+    (value.outboundDataCategory === 'public-or-synthetic' || kind === 'review-run' && value.outboundDataCategory === 'unpublished-excerpts') &&
+    typeof value.expectedOutcome === 'string' && Object.keys(value).length === 5;
 }
 
 type SqlRow = Record<string, SQLOutputValue>;
@@ -297,7 +298,8 @@ export class DefaultExecutionRuleLedger {
     binding: DefaultExecutionRuleBinding;
   }): DefaultExecutionRuleRecord {
     requireRule(UUID_PATTERN.test(input.bookId) && UUID_PATTERN.test(input.sourceTaskIntentId) &&
-      DIGEST_PATTERN.test(input.sourcePlanEnvelopeDigest) && isDefaultExecutionRulePattern(input.pattern) && isDefaultExecutionRuleBinding(input.binding),
+      DIGEST_PATTERN.test(input.sourcePlanEnvelopeDigest) && isDefaultExecutionRulePattern(input.pattern) &&
+      isDefaultExecutionRuleBinding(input.binding, defaultExecutionRuleKind(input.pattern)),
     'DEFAULT_EXECUTION_RULE_INVALID', '默认执行规则的参数无效。');
     return transact(this.#db, () => {
       const now = new Date().toISOString();
@@ -362,7 +364,7 @@ export class DefaultExecutionRuleLedger {
     if (row === undefined) return null;
     const rule = this.#read(text(row.rule_id));
     requireRule(rule !== null, 'DEFAULT_EXECUTION_RULE_RECORD_INVALID', '默认执行规则版本指向的规则不存在。');
-    return { rule, version: this.#versionOf(row) };
+    return { rule, version: this.#versionOf(row, rule.taskKind) };
   }
 
   /** Every rule, each Book's together in the order they were set. */
@@ -387,7 +389,7 @@ export class DefaultExecutionRuleLedger {
     ).run(ruleId, sequence, state, ruleVersionId, ACTOR, recordedAt, record.json, record.digest);
   }
 
-  #versionOf(row: SqlRow): DefaultExecutionRuleVersionRecord {
+  #versionOf(row: SqlRow, kind: DefaultExecutionRuleKind): DefaultExecutionRuleVersionRecord {
     const ruleVersionId = text(row.rule_version_id);
     const ordinal = integer(row.ordinal);
     const sourceTaskIntentId = text(row.source_task_intent_id);
@@ -398,7 +400,7 @@ export class DefaultExecutionRuleLedger {
       actor: text(row.actor), createdAt,
     });
     const binding = record.binding;
-    requireRule(isDefaultExecutionRuleBinding(binding), 'DEFAULT_EXECUTION_RULE_RECORD_INVALID', '默认执行规则记录的绑定无效。');
+    requireRule(isDefaultExecutionRuleBinding(binding, kind), 'DEFAULT_EXECUTION_RULE_RECORD_INVALID', '默认执行规则记录的绑定无效。');
     return { ruleVersionId, ordinal, sourceTaskIntentId, sourcePlanEnvelopeDigest, binding, createdAt };
   }
 
@@ -429,7 +431,7 @@ export class DefaultExecutionRuleLedger {
     requireRule(versionRow !== undefined, 'DEFAULT_EXECUTION_RULE_RECORD_INVALID', '默认执行规则状态指向的版本不存在。');
     return {
       ruleId, bookId, taskKind, pattern, createdAt,
-      state, stateRecordedAt, version: this.#versionOf(versionRow),
+      state, stateRecordedAt, version: this.#versionOf(versionRow, taskKind),
     };
   }
 }

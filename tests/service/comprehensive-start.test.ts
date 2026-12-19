@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ModelRequestGovernor } from '../../src/service/analysis/execution.js';
+import { ALWAYS_ONLINE } from '../../src/service/connectivity.js';
 import { resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
 import { parseReviewCategoryUnitMessageHeader } from '../../src/service/review/review-category-contract.js';
 import { ReviewRunDriver } from '../../src/service/review/review-run-driver.js';
@@ -138,6 +139,49 @@ it.each(['unchanged after reopening', 'edited', 'reimported'])('settles a second
     expect(restored.reviewRunId).not.toBe(first.reviewRunId);
   }
 }, 90_000);
+
+it('requires confirmation before a first ordinary review and rechecks the actual rule on the captured transport (#1963)', async () => {
+  await close(); await open(wholeAnswer);
+  store.selectMainRoleModel('opencode-go', store.baselineAnalysisLedger.launch.live!.model);
+  const { bookId } = await importReadThroughBook(store, roots.inputRoot);
+  const prepare = () => {
+    let next = store.createReviewRunPreparationWork(bookId, ['style-and-format'], { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null }, capture.policy);
+    while (!next.done) next = store.advanceReviewRunPreparationWork(next.workId!);
+    const reviewRunId = next.projection!.run!.reviewRunId;
+    const plan = store.inspectTaskPlan({ bookId, kind: 'review-run', ref: reviewRunId });
+    return { bookId, reviewRunId, planEnvelopeDigest: plan.edit.planEnvelopeDigest! };
+  };
+  const first = prepare();
+  const runtime = { credentialReadiness: async () => 'present' as const, connectivity: ALWAYS_ONLINE };
+  expect(await store.quickStartReviewRun({ ...first, ruleVersionId: randomUUID() }, runtime)).toMatchObject({ outcome: 'fell-back', dispatch: false });
+  const rule = store.setDefaultExecutionRule(bookId, first.reviewRunId, first.planEnvelopeDigest);
+  const input = { ...first, ruleVersionId: rule.ruleVersionId };
+  expect(await store.quickStartReviewRun(input, { ...runtime, connectivity: { ...ALWAYS_ONLINE, reading: () => 'offline', reachesNetwork: () => true } }))
+    .toMatchObject({ outcome: 'fell-back', dispatch: false });
+  expect(await store.quickStartReviewRun(input, { ...runtime, credentialReadiness: async () => 'missing' }))
+    .toMatchObject({ outcome: 'fell-back', dispatch: false });
+  expect(capture.requests).toHaveLength(0);
+  expect(await store.quickStartReviewRun(input, runtime)).toMatchObject({ outcome: 'started', dispatch: true });
+  await driver.drive(first.reviewRunId);
+  const ended = store.inspectReviewWorkspace(bookId, first.reviewRunId).run!;
+  expect(ended.state, ended.categories[0]?.detail ?? '').toBe('settled');
+  expect(capture.requests.length).toBeGreaterThan(0);
+  expect(await store.quickStartReviewRun(input, runtime)).toMatchObject({ dispatch: false });
+  const second = prepare();
+  expect(await store.quickStartReviewRun({ ...second, ruleVersionId: rule.ruleVersionId }, runtime)).toMatchObject({ outcome: 'started', dispatch: true });
+  await driver.drive(second.reviewRunId);
+  const count = capture.requests.length;
+  const third = prepare();
+  let checked = false;
+  expect(await store.quickStartReviewRun({ ...third, ruleVersionId: rule.ruleVersionId }, { ...runtime, credentialReadiness: async () => {
+    checked = true;
+    store.selectMainRoleModel('openai-platform', 'gpt-5.6-luna');
+    return 'present';
+  } })).toMatchObject({ outcome: 'fell-back', dispatch: false });
+  expect(checked).toBe(true);
+  expect(store.inspectReviewWorkspace(bookId, third.reviewRunId).run?.authorization).toBeNull();
+  expect(capture.requests).toHaveLength(count);
+});
 
 describe('the recipients of the plan the editor read', () => {
   it.each([
