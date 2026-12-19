@@ -483,7 +483,7 @@ import {
   type UnconfirmedOutcomeRecord,
 } from './analysis/baseline-analysis-store.js';
 import { LATEST_SCHEMA_VERSION, TaskAuthorizationError, TaskAuthorizationStore, type TaskPreparationResult } from './task-authorization.js';
-import { ReviewRunError, ReviewRunStore } from './review/review-runs.js';
+import { ReviewRunError, type ReviewRunStore } from './review/review-runs.js';
 import { sha256Hex, canonicalRecord, hasExactKeys, isRecord } from './analysis/canonical.js';
 import { graphemeCount, FACTUAL_VERIFICATION_POLICY_VERSION } from './analysis/factual-review-contract.js';
 import { executionBackgroundShare } from './analysis/execution.js';
@@ -516,7 +516,6 @@ import {
 } from './analysis/baseline-analysis-wire.js';
 import { SkillAcquisitions } from './imported-skills.js';
 import {
-  HOUSE_REVIEW_PREFERENCE_CATEGORY,
   allowedProductionBindingOf,
   resolveSourceCheckoutLaunchPolicySync,
   readRetainedBoundAnalysisPolicySync,
@@ -535,8 +534,7 @@ import {
   RetrievalError,
   type RetrievalSource,
 } from './retrieval/index.js';
-import { ModelComparisons } from './review/model-comparison.js';
-import { modelServiceChannelOf } from '../shared/protocol/model-service.js';
+import { createModelComparison, createReviewRuns } from './review/service-host.js';
 import { materialRetrievalSources } from './retrieval/source-readers.js';
 import { searchReferableMaterials, type RetrievalAssist } from './retrieval/flash-assist.js';
 import {
@@ -745,7 +743,6 @@ import { DecisionFeedbackError, DecisionFeedbackLedger } from './decision-feedba
 import { LOCAL_LEARNING_POLICY_BASIS, LearningEligibilityError, LearningEligibilityLedger, analysisFeedbackCandidate, learningMaterialDigest, wordTrackedEditCandidate, proposalDecisionCandidate, reviewDispositionCandidate, type LearningMaterialCandidate } from './learning-eligibility.js';
 import {
   BUILTIN_REVIEW_CATEGORY_CONFIGURATION,
-  HISTORICAL_REVIEW_CATEGORY_CONFIGURATION,
   reviewCategoryEntry,
 } from './review/category-configuration.js';
 import { EvaluationCalibrationError, EvaluationCalibrationLedger } from './evaluation-calibration.js';
@@ -1732,28 +1729,13 @@ export class EditorialStore {
     this.#outcomeResolutions = new OutcomeResolutionLedger(authority);
     this.#capturedProcedures = new CapturedProcedures(authority);
     this.#customAnalysisDimensions = new CustomAnalysisDimensions(authority);
-    this.#reviewRuns = new ReviewRunStore(authority, this.#editorialMarks, {
+    this.#reviewRuns = createReviewRuns(this.#reviewOperationsHost, this.#editorialMarks, {
       resolvedOutcomes: bookId => this.#outcomeResolutions.resolvedKeys(bookId),
-      executionFor: binding => this.#baselineAnalysis.withExecutionChoice(binding,
-        resolveSourceCheckoutLaunchPolicySync(this.#codeRoot, 'ordinary-production', binding)).launch,
-      memoryFacade: () => this.#memoryFacade(),
-      ledgerOf: (entry, materials, digest, bookId, preference, version) => reviewOperations.reviewLedgerOf(this.#reviewOperationsHost, entry, materials, digest, bookId, preference, version),
-      housePreference: (bookId, categoryId, ledger, policy) => {
-        const { definition: { kind }, launch } = ledger;
-        // The room left for rules is measured beside every word the request carries: the procedure's and the brief's too (#1863, #1872).
-        const systemPrompt = ledger instanceof BaselineAnalysisStore ? ledger.newPlanSystemPrompt(bookId) : ledger.definition.systemPrompt;
-        const use = learningSupervision.reviewPreference(this.#editorialLearningHost, bookId, categoryId, launch.live, systemPrompt);
-        if (use === null) return null;
-        // The kind's one foreground rule must name the category; the live admission asks the same again before any dispatch.
-        const rules = policy.providerProcessing.admittedRules.filter((rule) => rule.backgroundOrigin !== true && rule.taskKinds.includes(kind));
-        return rules.length === 1 && rules[0]!.outboundDataCategories.includes(HOUSE_REVIEW_PREFERENCE_CATEGORY) ? use : 'closed';
-      },
-      materialReadings: (boundary) => this.#taskMaterialReadings(boundary),
-      materialOffers: (bookId) => this.#taskMaterialOffers(bookId),
-      connectionOf: (reference) => this.getModelServiceConnections().find((connection) => connection.credentialReference === reference)?.connectionId ?? null,
-      baseline: () => this.#baselineAnalysis,
-    }, () => this.#control.baselineAnalysisRoute?.reviewContractVersion === 1
-      ? HISTORICAL_REVIEW_CATEGORY_CONFIGURATION : this.#reviewGuidelines.configuration());
+      materialOffers: bookId => this.#taskMaterialOffers(bookId),
+      connections: () => this.getModelServiceConnections(),
+      learning: () => this.#editorialLearningHost,
+      configuration: () => this.#reviewGuidelines.configuration(),
+    });
     this.#manuscriptExport = new ManuscriptExportStore(authority, {
       readObject: (objectDigest) => this.#readContentObject(objectDigest),
       dataRoot,
@@ -2770,30 +2752,7 @@ export class EditorialStore {
 
   /** 换模型试读 (#1937): reads the first reading's frozen records and writes nothing but its own two relations. */
   get modelComparison() {
-    const connections = () => this.getModelServiceConnections();
-    return new ModelComparisons({
-      db: this.#authority, codeRoot: this.#codeRoot, operationalScope: this.#baselineAnalysis.launch.operationalScope,
-      read: (operation) => this.#reviewCall(() => this.#analysisCall(operation)),
-      ledgerForRun: (runRecordId) => this.executionLedgerForRun(runRecordId),
-      categoryEntry: (reviewRunId, categoryId) => this.#reviewRuns.frozenCategory(reviewRunId, categoryId).entry,
-      definitionWithout: (reviewRunId, categoryId, dropMaterials) => {
-        const { entry, materials } = this.#reviewRuns.frozenCategory(reviewRunId, categoryId);
-        return reviewOperations.reviewLedgerOf(this.#reviewOperationsHost, entry, dropMaterials ? undefined : materials, undefined, undefined, null).definition;
-      },
-      guards: { material: (runRecordId, ledger) => this.materialGuard(runRecordId, ledger)?.code ?? null, influence: (runRecordId) => this.learningInfluenceGuard(runRecordId),
-        series: (runRecordId) => this.seriesScopeGuard(runRecordId) },
-      retrieval: ({ bookId, manuscriptId, revisionId, blockIds, definition, sources }) => {
-        // The tools of the first reading over the same pinned records, and of the manuscript only the passages this reading names.
-        const manuscript = this.manuscriptRetrievalSource(bookId, manuscriptId, revisionId);
-        return new RetrievalIndex([{ ...manuscript, read: () => { const reading = manuscript.read(); return { ...reading, segments: reading.segments.filter((segment) => segment.blockId !== undefined && blockIds.has(segment.blockId)) }; } },
-          ...materialRetrievalSources({ bookId, references: definition.materialReferences?.sources ?? [] }, (scope, id, from) => this.readMaterialIndexForTask(scope, id, from))], sources);
-      },
-      preferenceLines: (taskIntentId) => this.#memoryFacade().pinned(taskIntentId)?.lines.length ?? 0,
-      launchChoice: (config) => this.#launchChoice('main-editorial', config),
-      connectionGeneration: (binding) => this.replacementFrozen() || modelSearchSettings.frozenConnectionRefusal(connections(), binding) !== null ? null
-        : connections().find((entry) => entry.credentialReference === binding.credentialReference)?.credentialUpdatedAt ?? null,
-      modelLabel: (route, modelId) => { const channel = modelServiceChannelOf(route); return channel === null ? modelId : this.getModelServiceModels(channel).find((model) => model.modelId === modelId)?.modelLabel ?? modelId; },
-    });
+    return createModelComparison(this.#reviewOperationsHost, this);
   }
   reviewFindingOfMark(markId: string) { return reviewOperations.reviewFindingOfMark(this.#reviewOperationsHost, markId); }
 
