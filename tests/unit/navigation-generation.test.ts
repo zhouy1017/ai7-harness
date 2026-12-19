@@ -223,6 +223,22 @@ it('routes 评估 to the owned book and leaves its manuscript scope intact', asy
   expect(openBookWorkbench).not.toHaveBeenCalled();
 });
 
+it('keeps the last review or evaluation tab when the previous route answers late, without reloading the manuscript', async () => {
+  const pending = Promise.withResolvers<{ kind: 'book'; bookId: string; bookTitle: string }>();
+  const route = { kind: 'book' as const, bookId: 'a', bookTitle: '甲' };
+  const getManuscriptWindowAt = vi.fn(), getBookOverview = vi.fn();
+  const page = harness({ getManuscriptWindowAt, getBookOverview, getBookWorkbenchRoute: vi.fn(async () => route)
+    .mockImplementationOnce(() => pending.promise) });
+  const earlier = page.run("openBookSection({bookId:'a', title:'甲'}, 'review')");
+  await page.run("openBookSection({bookId:'a', title:'甲'}, 'evaluation')");
+  pending.resolve(route); await earlier;
+  expect(page.screen.dataset['screen']).toBe('book-evaluation');
+  await page.run("openBookSection({bookId:'a', title:'甲'}, 'review')");
+  expect(page.screen.dataset['screen']).toBe('book-review');
+  expect(getBookOverview).not.toHaveBeenCalled();
+  expect(getManuscriptWindowAt).not.toHaveBeenCalled();
+});
+
 it('can retry a refused ledger read and never mounts a late answer on a departed page', async () => {
   const slow = Promise.withResolvers<{ ledger: typeof ledger }>();
   const inspectReviewLedger = vi.fn(() => slow.promise).mockRejectedValueOnce({ code: 'DENIED', message: '无权查看本书。' });

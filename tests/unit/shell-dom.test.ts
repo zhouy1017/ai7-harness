@@ -89,12 +89,24 @@ describe('primary navigation', () => {
     expect(available()).toHaveLength(0);
   });
 
+  it.each([['editor', 'manuscript'], ['book-review', 'review'], ['book-evaluation', 'evaluation']] as const)(
+    'does not leave and mount an already open %s tab again', (state, section) => {
+      const app = mounted();
+      app.surface.follow(state, { ...book, section });
+      const row = (key: string) => app.sidebar.querySelector<HTMLElement>(`[data-nav-book-section="${key}"]`)!;
+      row(section).click();
+      expect(app.openSection).not.toHaveBeenCalled();
+      const next = section === 'review' ? 'evaluation' : 'review';
+      row(next).click();
+      expect(app.openSection).toHaveBeenCalledExactlyOnceWith(book, next);
+    });
+
   it('reaches the 18 distinct destinations and returns keyboard focus to each group', async () => {
     const app = mounted();
     const groups = () => [...app.sidebar.querySelectorAll<HTMLElement>('[data-nav-group]')].filter((node) => !node.closest<HTMLElement>('.sidebar-book')?.hidden);
     const names = () => groups().map((node) => node.querySelector('.nav-label')?.textContent);
     expect(names()).toEqual(routes.slice(4).map(([name]) => name));
-    app.surface.follow('editor', { ...book, section: 'manuscript' });
+    app.surface.follow('book-overview', { ...book, section: 'overview' });
     await app.preferences.setCollapsed(true);
     expect(names()).toEqual(routes.map(([name]) => name));
     const captions = [...app.sidebar.querySelectorAll<HTMLElement>('.sidebar-link .nav-short')];

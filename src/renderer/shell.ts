@@ -456,6 +456,12 @@ export function mountShell(options: MountShellOptions): ShellSurface {
     for (const section of group.sections) {
       const key = section.key;
       const link = navLink(section, () => {
+        // Re-selecting the open tab must not tear down the editor, selection, review or evaluation form.
+        if (active.kind === 'section' && active.section === key &&
+          (state === 'editor' || state === 'book-review' || state === 'book-evaluation')) {
+          dismissOverlay(true);
+          return;
+        }
         if (book !== null) options.openSection(book, key);
       });
       link.dataset['navBookSection'] = key;
