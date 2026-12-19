@@ -1,3 +1,4 @@
+import { taskCallDetails } from './task-call-details.js';
 import { withTaskSkillUsage } from './task-skill-usage.js';
 import { resolve as resolvePath } from 'node:path';
 import type { DatabaseSync, SQLOutputValue, StatementSync } from 'node:sqlite';
@@ -307,7 +308,10 @@ export class TaskWorkReader {
 
   /** The plan as every read gives it: its working time, and its estimate with a duration once one is measured. */
   planRead(plan: TaskPlanProjection, now = Date.now()): TaskPlanProjection {
-    return withMeasuredDuration({ ...plan, work: withTaskSkillUsage(this.#db, plan, this.ofPlan(plan.kind, plan.ref)) }, this.perPartMs(this.#kindOf(plan.kind, plan.ref), now));
+    const work = withTaskSkillUsage(this.#db, plan, this.ofPlan(plan.kind, plan.ref));
+    const tasks = work?.finished && plan.ref ? plan.kind === 'review-run' ? this.#reviewSet(plan.ref).taskIntentIds : [plan.ref] : [];
+    return withMeasuredDuration({ ...plan, work, ...(tasks.length ? { callDetails: taskCallDetails(this.#db, tasks) } : {}) },
+      this.perPartMs(this.#kindOf(plan.kind, plan.ref), now));
   }
 
   /** A launch preview's estimate, measured on the ledger kind it would launch, or on reviews. */

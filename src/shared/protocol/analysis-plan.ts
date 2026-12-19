@@ -758,6 +758,8 @@ export interface BaselineAnalysisProjection {
       inFlightUnits?: ReadonlyArray<AnalysisInFlightUnitProjection>;
       /** Model turns this Run has completed, live, replayed, or deterministic alike. */
       completedAttempts: number;
+      /** Includes tool follow-ups counted in settled turns. */
+      completedRequests?: number;
       /** The longest step this Run has actually settled, which the stale case is measured against. */
       longestSettledUnitMs: number | null;
       /**

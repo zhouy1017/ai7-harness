@@ -1,3 +1,4 @@
+import { runningWork } from './running-work.js';
 import { rendererErrorMessage } from './error-words.js';
 import { retainPollInteraction, pollControlEngaged } from './poll-interaction.js';
 import type { RendererApi, TaskOverviewItemProjection, TaskOverviewProjection, TaskOverviewCall } from '../shared/protocol.js';
@@ -32,7 +33,15 @@ export function taskOverviewCard(item: TaskOverviewItemProjection, act: (item: T
   if (work !== null) facts.append(' · ', el('span', 'task-overview-usage', work));
   const modelLabel = item.work?.finished ? item.work.finished.modelLabel : item.attention.modelLabel;
   if (modelLabel) facts.append(' · 模型 ', el('span', 'task-overview-model', modelEffortWords(modelLabel)));
-  if (view.pageGroup === 'running' && item.progress !== null) { const bar = el('progress', 'task-overview-progress'); bar.max = Math.max(1, item.progress.total); bar.value = Math.min(item.progress.done, item.progress.total); body.append(bar); }
+  if (view.pageGroup === 'running' && item.progress !== null) {
+    const bar = el('progress', 'task-overview-progress');
+    const live = item.attention.facts.progress;
+    const measured = live?.completedRequests === undefined ? null : runningWork(live);
+    bar.max = Math.max(1, measured?.total ?? item.progress.total);
+    bar.value = Math.min(measured?.settled ?? item.progress.done, bar.max);
+    bar.setAttribute('aria-label', view.line);
+    body.append(bar);
+  }
   const actions = el('div', 'task-overview-card-actions');
   function actionButton(entry: (typeof view.actions)[number]): HTMLButtonElement {
     const button = el('button', 'quiet', entry.label);

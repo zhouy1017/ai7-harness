@@ -1266,6 +1266,11 @@ describe('ordinary production over exact sample1 with a stub transport (Issue #8
     expect(settled.run?.state).toBe('completed');
     expect(settled.resultSetRevision?.coverage).toMatchObject({ unitsTotal: SAMPLE1_UNITS, unitsClosed: SAMPLE1_UNITS });
     expect(calls).toHaveLength(FULL_CHAIN_TURNS);
+    const details = store.inspectTaskPlan({ bookId, kind: 'baseline-analysis', ref: prepared.taskIntent!.taskIntentId }).callDetails;
+    expect(details).toMatchObject([{ model: 'deepseek-flash', route: 'deepseek-open-platform',
+      calls: FULL_CHAIN_TURNS, retries: 0, repeatedInputs: 0, cacheReadTokens: null }]);
+    expect(details?.[0]?.inputTokens).toBeGreaterThan(0);
+    expect(details?.[0]?.outputTokens).toBeGreaterThan(0);
     expect(calls.every((call) => call.url === OFFICIAL.endpoint && (JSON.parse(call.body) as { model: string }).model === 'deepseek-flash')).toBe(true);
     // The editor's own reference, and never a development one.
     expect(new Set(reads)).toEqual(new Set([reference]));

@@ -23,6 +23,7 @@ import {
 import { reviewCountsLine, reviewWordingSource } from '../shared/report-wording.js';
 import type { ReviewFindingWritten } from '../shared/protocol/review-runs.js';
 import { withoutLocalRuleCounts } from '../shared/review-basis.js';
+import { runningWork } from './running-work.js';
 import { attemptStateLabel, elapsedLabel, runStepIsStale } from './plan-preview-labels.js';
 
 // The 审阅报告's words have one owner, shared with the service's report writer (Issue #500, S64b part 2).
@@ -448,7 +449,7 @@ function reviewCategoryProgressWords(category: Pick<ReviewRunCategoryProjection,
     // Ordinary mode: the overall progress, not the ranges, attempts and model turns (Issue #1431 item 51).
     const reading = !technicalLayerVisible ? [
       REVIEW_STAGE_LABELS[facts.stage],
-      `已完成约 ${facts.unitsTotal === 0 ? 0 : Math.floor((facts.unitsSettled / facts.unitsTotal) * 100)}%`,
+      facts.completedRequests === undefined ? `已完成约 ${facts.unitsTotal === 0 ? 0 : Math.floor((facts.unitsSettled / facts.unitsTotal) * 100)}%` : runningWork(facts).text,
       ...(elapsedMs === null ? [] : [`本步已用时 ${elapsedLabel(elapsedMs)}`]),
     ].join(' · ') : [
       REVIEW_STAGE_LABELS[facts.stage],

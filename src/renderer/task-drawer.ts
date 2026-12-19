@@ -8,6 +8,8 @@ import { createButton } from './components/controls.js';
 import { createTaskStatusCard, type TaskStatusCard } from './components/task-status-card.js';
 import { technicalWords, identityWords, technicalLayerVisible } from './technical-layer.js';
 import { taskPlanWording } from './task-drawer-labels.js';
+import { runningWork } from './running-work.js';
+import { taskCallPanel } from './task-call-details.js';
 import { modelEffortWords } from './model-effort-labels.js';
 import type {
   EvidenceAssuranceLevel,
@@ -892,6 +894,8 @@ export function mountTaskDrawer(options: MountTaskDrawerOptions): TaskDrawerSurf
       ...(next.runOutcome?.reason ? [el('p', 'attention-note', next.runOutcome.reason)] : []),
       ...(card ? [statusCard!.element] : next.runControl === null ? [] : [activityBlock(next.runControl)]),
       ...(next.clarifications.some((card) => card.state !== 'open') ? [clarificationRecord(next)] : []),
+      ...(technicalLayerVisible && next.callDetails?.length
+        ? [taskCallPanel(next.callDetails, async () => (await api.getPreferences()).values['usage.unitPrices'])] : []),
       ...(card ? [] : [goalBlock(next)]),
       // 结果待确认 (Issue #51, S16c; CONT-011): a Task that sends again a range whose earlier result could not be known says so
       // in its Plan Preview, in both modes, before it is started.
@@ -2543,9 +2547,11 @@ export function mountTaskDrawer(options: MountTaskDrawerOptions): TaskDrawerSurf
       progress.append(el('span', 'task-plan-progress-fill'));
       section.append(...(technicalLayerVisible ? [chain] : []), progress);
     }
-    progress.setAttribute('aria-valuemax', String(activity.unitsTotal));
-    progress.setAttribute('aria-valuenow', String(activity.unitsSettled));
-    (progress.firstElementChild as HTMLElement).style.width = `${activity.unitsTotal === 0 ? 0 : activity.unitsSettled / activity.unitsTotal * 100}%`;
+    const measured = runningWork(activity);
+    progress.setAttribute('aria-valuemax', String(measured.total));
+    progress.setAttribute('aria-valuenow', String(measured.settled));
+    progress.setAttribute('aria-valuetext', measured.text);
+    (progress.firstElementChild as HTMLElement).style.width = `${measured.settled / measured.total * 100}%`;
     for (const node of section.querySelectorAll<HTMLElement>('[data-stage]')) {
       if (node.dataset['stage'] === activity.stage) node.setAttribute('aria-current', 'step');
       else node.removeAttribute('aria-current');

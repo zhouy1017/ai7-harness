@@ -1,3 +1,4 @@
+import { runningWork } from './running-work.js';
 import { technicalWords, technicalLayerVisible } from './technical-layer.js';
 import { serviceGoalWords, serviceWords, stateWords } from './service-wording.js';
 import type {
@@ -1159,6 +1160,13 @@ export function taskBarView(plan: TaskPlanProjection, pendingEdits = 0): TaskBar
 
 // ---- the activity card (Issue #422, AUTH-011) -----------------------------------------------------------------
 
+type Activity = NonNullable<TaskPlanRunControlProjection['activity']>;
+
+function activityTimes(activity: Activity, since: string | null, now: number) {
+  const step = activity.currentUnitStartedAt;
+  return [step && `本步 ${elapsedLabel(now - Date.parse(step))}`, since && `总经过 ${elapsedLabel(now - Date.parse(since))}`].filter(Boolean);
+}
+
 export const TASK_PLAN_ACTIVITY_TITLE = '运行动态';
 /** A Run no execution of this service holds: AI7 closed while it ran, so nothing reports where it is. */
 export const TASK_PLAN_ACTIVITY_UNREPORTED = '任务在上次关闭时未结束，目前没有运行；可以取消后另做一份计划。';
@@ -1181,14 +1189,13 @@ export function taskPlanActivityRows(
     ...(stepMs === null ? [] : [`本步 ${elapsedLabel(stepMs)}`]),
     ...(executingSince === null ? [] : [`运行 ${elapsedLabel(nowMs - Date.parse(executingSince))}`]),
   ].join(' · ') || '—';
-  // Ordinary mode reads the overall progress and what is under way; ranges, attempts, model rounds and request places are the
-  // developer layer's execution metrics (Issue #1431 item 46).
   if (!technicalLayerVisible) {
-    const share = activity.unitsTotal === 0 ? 0 : Math.floor((activity.unitsSettled / activity.unitsTotal) * 100);
-    // 用时 is the status card's figure, said one way; the activity card's own is how long this step has run (Issue #1527).
     return [
       ['阶段', RUN_LIVENESS_STAGE_LABELS[activity.stage]],
-      ['进度', activity.stage === 'units' ? `已完成约 ${share}%` : '正在整理结果'],
+      ['进度', `${runningWork(activity).text} · 追加调用次数随结果变化`],
+      ...(executingSince === null ? [] : [['总经过', elapsedLabel(nowMs - Date.parse(executingSince))] as const]),
+      ...(activity.inFlightUnits ?? []).map((unit): readonly [string, string] => [`第 ${unit.unitOrdinal} 部分`,
+        unit.requestState === 'waiting-for-capacity' ? '等待空位' : unit.requestState === 'admitted' ? attemptStateLabel(unit.attemptState) : '本机处理中']),
       ...(stepMs === null ? [] : [['本步用时', elapsedLabel(stepMs)] as const]),
       ['上次更新', localInstantLabel(activity.lastTransitionAt)],
     ];
@@ -1247,7 +1254,7 @@ export function taskStatusDuration(elapsedMs: number): string {
 export function taskWorkLine(work: TaskWorkProjection | null | undefined, nowMs: number): string | null {
   if (work == null) return null;
   const elapsed = work.workedMs + (work.workingSince === null ? 0 : Math.max(0, nowMs - Date.parse(work.workingSince)));
-  const requests = work.finished?.requests;
+  const requests = technicalLayerVisible ? work.finished?.requests : null;
   return `用时 ${taskStatusDuration(elapsed)}${requests == null ? '' : ` · ${groupedCount(requests)} 次模型调用`}`;
 }
 
@@ -1337,9 +1344,9 @@ export function taskStatusLines(plan: TaskPlanProjection, facts: TaskStatusFacts
   const share = (settled: number, total: number): string => `已完成约 ${total === 0 ? 0 : Math.floor((settled / total) * 100)}%`;
   if (activity !== null) {
     return {
-      progress: { settled: activity.unitsSettled, total: activity.unitsTotal, text: activity.stage === 'units' ? share(activity.unitsSettled, activity.unitsTotal) : '正在整理结果' },
+      progress: runningWork(activity),
       sentence: null, stale: taskPlanActivityIsStale(activity, nowMs) ? TASK_PLAN_ACTIVITY_STALE : null,
-      line: [RUN_LIVENESS_STAGE_LABELS[activity.stage], work].filter(Boolean).join(' · '), ceiling, model, resultReady: false,
+      line: [RUN_LIVENESS_STAGE_LABELS[activity.stage], ...activityTimes(activity, control?.executingSince ?? null, nowMs), runningWork(activity).text, work].filter(Boolean).join(' · '), ceiling, model, resultReady: false,
     };
   }
   const kept = control?.continuation ?? plan.budgetStop;

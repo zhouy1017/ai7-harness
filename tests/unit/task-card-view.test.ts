@@ -243,7 +243,8 @@ describe('the card\'s actions (Issue #1680)', () => {
     const work = { workedMs: 120000, workingSince: null, finished: { requests: 3, modelLabel: 'model@high' } };
     const done = taskOverviewCard({ ...original, work, usage: { elapsed: 999000, calls: 30 } }, vi.fn());
     expect(done.querySelector('.task-overview-card-line')?.textContent).toBe('读到一处尚待确认。');
-    expect(done.querySelector('.task-overview-usage')?.textContent).toBe('用时 2 分 0 秒 · 3 次模型调用');
+    expect(done.querySelector('.task-overview-usage')?.textContent).toBe('用时 2 分 0 秒');
+    setTechnicalLayerVisible(true);
     const stopped = taskOverviewCard({ ...card(attention('dialogue-failed', 'recent')), work }, vi.fn());
     expect(stopped.querySelector('.task-overview-usage')?.textContent).toBe('用时 2 分 0 秒 · 3 次模型调用');
     const selection = { ...card(attention('analysis-cancelling', 'active')), selection: { manuscriptId: 'revision', fromBlockId: 'start', toBlockId: 'end' } };

@@ -456,7 +456,9 @@ function item(
 }
 
 function progressFact(progress: RunProgress | null): GlobalAttentionFactsProjection['progress'] {
-  return progress === null ? null : { stage: progress.stage, unitsSettled: progress.unitsSettled, unitsTotal: progress.unitsTotal };
+  return progress === null ? null : { stage: progress.stage, unitsSettled: progress.unitsSettled, unitsTotal: progress.unitsTotal,
+    ...(progress.completedRequests === undefined ? {} : { completedRequests: progress.completedRequests,
+      parallel: progress.inFlightUnits?.length ?? 0, stepStartedAt: progress.currentUnitStartedAt }) };
 }
 
 function importItem(reading: ImportAttentionReading): GlobalAttentionItemProjection {

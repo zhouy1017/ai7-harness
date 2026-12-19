@@ -8,6 +8,7 @@ import { leaveSeries, makeJ13Series } from '../support/series-consistency.js';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mountTaskDrawer, type MountTaskDrawerOptions, type TaskPlanRequest } from '../../src/renderer/task-drawer.js';
 import { taskStatusDuration, taskStatusName, TASK_DRAWER_TITLE } from '../../src/renderer/task-drawer-labels.js';
+import { taskCallLines } from '../../src/renderer/task-call-details.js';
 import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
 import type { TaskPlanProjection, TaskPlanRunControlProjection } from '../../src/shared/protocol.js';
 import { composeGlobalAttention } from '../../src/service/global-attention.js';
@@ -293,8 +294,10 @@ describe('the status card of a started Task in ordinary mode', () => {
     expect(text(root, '.task-drawer-title')).toBe('基线分析');
     expect(text(root, '.task-drawer-pill')).toBe('运行中');
     expect(Array.from(root.querySelectorAll('.task-drawer-mode'), (node) => node.textContent)).toEqual(['运行', '计划']);
-    expect(root.querySelector('.task-status-progress')?.getAttribute('aria-valuetext')).toBe('已完成约 25%');
-    expect(text(root, '.task-status-line')).toBe('正在分析');
+    expect(root.querySelector('.task-status-progress')?.getAttribute('aria-valuetext')).toContain('已完成 2 轮');
+    expect(text(root, '.task-status-line')).toContain('正在分析 · 本步 00:12');
+    expect(text(root, '.task-status-line')).toContain('总经过 05:12');
+    expect(root.querySelector('.task-status-progress')?.getAttribute('aria-valuemax')).toBe('9');
     expect(lines(root).length).toBeLessThanOrEqual(8);
     expect(controls(root)).toEqual(expect.arrayContaining(['full-link', 'pause', 'cancel-run', 'run-link']));
   });
@@ -322,16 +325,30 @@ describe('the status card of a started Task in ordinary mode', () => {
     const { root } = await openDrawer(runningPlan());
     root.querySelector('[data-task-drawer-control="full-link"]')!.click();
     const rows = Object.fromEntries(root.querySelectorAll('.task-plan-activity-facts dt').map((term, index) => [term.textContent, root.querySelectorAll('.task-plan-activity-facts dd')[index]!.textContent]));
-    expect(Object.keys(rows)).toEqual(['阶段', '进度', '本步用时', '上次更新']);
+    expect(Object.keys(rows)).toEqual(['阶段', '进度', '总经过', '本步用时', '上次更新']);
     expect(rows['本步用时']).toBe('00:12');
     expect(root.querySelector('.task-plan-stage-chain')).toBeNull();
   });
 
-  it('shows a finished task as what it came to, its working time and call count, its model and 查看结果, which opens the result', async () => {
+  it('keeps detailed metering in developer mode and never prices a missing receipt as zero', async () => {
+    const receipt = { model: 'office-model', route: 'office', calls: 1, elapsedMs: 10, inputTokens: 1000, outputTokens: 10,
+      retries: 0, repeatedInputs: 0, cacheReadTokens: null, split: { valid: { inputTokens: 1000, outputTokens: 10 }, failed: { inputTokens: 0, outputTokens: 0 } } };
+    const prices = { office: { inputPerMillion: 1, outputPerMillion: 2, currency: 'USD', enteredAt: '2026-12-19' } };
+    expect(taskCallLines([receipt], prices).join(' ')).toContain('有效调用 USD 0.001020');
+    expect(taskCallLines([receipt, null], prices).join(' ')).toContain('估算费用 不可用');
+    expect(taskCallLines([{ ...receipt, split: null }], prices).join(' ')).toContain('失败调用 不可用');
+    const plan = finishedPlan({ work: { workedMs: 9000, workingSince: null,
+      finished: { requests: 1, modelLabel: receipt.model } }, callDetails: [receipt] });
+    expect((await openDrawer(plan)).root.querySelector('.task-plan-usage')).toBeNull();
+    setTechnicalLayerVisible(true);
+    expect((await openDrawer(plan)).root.querySelector('.task-plan-usage')).not.toBeNull();
+  });
+
+  it('shows a finished task as what it came to, its working time without a call count, its model and 查看结果, which opens the result', async () => {
     const { root, openTaskResult } = await openDrawer(finishedPlan());
     await model(root);
     expect(text(root, '.task-status-sentence')).toBe('已完成，得到一份基线分析。');
-    expect(text(root, '.task-status-line')).toBe('用时 3 分 12 秒 · 9 次模型调用');
+    expect(text(root, '.task-status-line')).toBe('用时 3 分 12 秒');
     expect(lines(root).length).toBeLessThanOrEqual(8);
     root.querySelector('[data-task-drawer-control="view-result"]')!.click();
     expect(openTaskResult).toHaveBeenCalledOnce();
@@ -439,7 +456,7 @@ describe('the running card and the times of a Task', () => {
     const { root } = await openDrawer(finishedPlan({ state: { key, label: '已结束' },
       work: { workedMs: 45000, workingSince: null, finished: { requests: 0, modelLabel: 'recorded-model@high' } } }),
     { overview: async () => overviewOf(row('completed', { usage: { elapsed: 999999, calls: 500 }, attention: { modelLabel: 'other-model' } })) });
-    expect(text(root, '.task-status-line')).toBe('用时 45 秒 · 0 次模型调用');
+    expect(text(root, '.task-status-line')).toBe('用时 45 秒');
     expect(text(root, '.task-status-model')).toBe('模型 recorded-model@高');
     expect(lines(root).join(' ')).not.toMatch(/tokens|处理用时|约 .*次调用|500/u);
   });
@@ -463,7 +480,7 @@ describe('the running card and the times of a Task', () => {
     const real = composedRunningRow();
     expect(real.at).toBe('2026-11-17T07:00:00.000Z');
     const { root, inspectTaskOverview } = await openDrawer(runningPlan(), { how: { view: 'run', row: real as never } });
-    expect(line(root)).toBe('正在分析');
+    expect(line(root)).toContain('正在分析 · 本步 00:12 · 总经过 05:12');
     expect(root.textContent).not.toMatch(/已运行|小时/u);
     expect(inspectTaskOverview).not.toHaveBeenCalled();
   });
@@ -477,7 +494,7 @@ describe('the running card and the times of a Task', () => {
       await vi.waitFor(() => expect(opened.root.querySelector('.task-status-card')).not.toBeNull());
     }
     expect(opened.inspectTaskOverview).toHaveBeenCalledTimes(1);
-    expect(line(opened.root)).toBe('正在分析');
+    expect(line(opened.root)).toContain('正在分析 · 本步 00:12 · 总经过 05:12');
   });
 
   it('shows no running figure for a review run, which carries no activity at all', async () => {
@@ -492,7 +509,7 @@ describe('the running card and the times of a Task', () => {
     opened.inspectTaskOverview.mockImplementation(async () => overviewOf(row('completed')));
     opened.inspectTaskPlan.mockImplementation(async () => finishedPlan());
     opened.drawer.refresh('baseline-analysis');
-    await vi.waitFor(() => expect(line(opened.root)).toBe('用时 3 分 12 秒 · 9 次模型调用'));
+    await vi.waitFor(() => expect(line(opened.root)).toBe('用时 3 分 12 秒'));
     const bare = await openDrawer(finishedPlan({ work: null }), { overview: async () => overviewOf(row('completed')) });
     await vi.waitFor(() => expect(text(bare.root, '.task-status-sentence')).toBe('已完成，得到一份基线分析。'));
     expect(line(bare.root)).toBeUndefined();
@@ -503,7 +520,7 @@ describe('where the card gets the Task\'s model, duration and result', () => {
   it('uses the row its opener handed in and asks for no other', async () => {
     const { root, inspectTaskOverview } = await openDrawer(finishedPlan(), { how: { view: 'run', row: row('completed') as never } });
     await model(root);
-    expect(text(root, '.task-status-line')).toBe('用时 3 分 12 秒 · 9 次模型调用');
+    expect(text(root, '.task-status-line')).toBe('用时 3 分 12 秒');
     expect(controls(root)).toContain('view-result');
     expect(inspectTaskOverview).not.toHaveBeenCalled();
   });
@@ -525,7 +542,7 @@ describe('where the card gets the Task\'s model, duration and result', () => {
     drawer.refresh('baseline-analysis');
     await vi.waitFor(() => expect(root.dataset['taskPlanState']).toBe('settled'));
     expect(text(root, '.task-status-model')).toBe('模型 synthetic-model@高');
-    await vi.waitFor(() => expect(text(root, '.task-status-line')).toBe('用时 3 分 12 秒 · 9 次模型调用'));
+    await vi.waitFor(() => expect(text(root, '.task-status-line')).toBe('用时 3 分 12 秒'));
     expect(inspectTaskOverview).toHaveBeenCalledTimes(2);
   });
 
@@ -538,7 +555,7 @@ describe('where the card gets the Task\'s model, duration and result', () => {
     drawer.close(false);
     await open();
     await model(root);
-    expect(text(root, '.task-status-line')).toBe('用时 3 分 12 秒 · 9 次模型调用');
+    expect(text(root, '.task-status-line')).toBe('用时 3 分 12 秒');
     expect(controls(root)).toContain('view-result');
     expect(inspectTaskOverview).toHaveBeenCalledTimes(2);
   });
@@ -552,7 +569,7 @@ describe('where the card gets the Task\'s model, duration and result', () => {
     drawer.close(false);
     await open();
     await model(root);
-    expect(text(root, '.task-status-line')).toBe('用时 3 分 12 秒 · 9 次模型调用');
+    expect(text(root, '.task-status-line')).toBe('用时 3 分 12 秒');
     expect(controls(root)).toContain('view-result');
     expect(overview).toHaveBeenCalledTimes(2);
   });

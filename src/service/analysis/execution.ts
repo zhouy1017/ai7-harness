@@ -293,6 +293,7 @@ interface ActiveRun {
     currentUnitStartedAt: string | null;
     attemptState: RunAttemptState | null;
     completedAttempts: number;
+    completedRequests?: number;
     longestSettledUnitMs: number | null;
     stage: RunProgressStage;
   };
@@ -1486,6 +1487,7 @@ export class BaselineAnalysisExecutionOwner {
         currentUnitStartedAt: null,
         attemptState: null,
         completedAttempts: 0,
+        completedRequests: 0,
         longestSettledUnitMs: null,
         stage: 'units',
       },
@@ -2619,6 +2621,7 @@ export class BaselineAnalysisExecutionOwner {
       const outcomes: Array<ClosedUnitOutcome<unknown> | GapUnitOutcome> = [];
       const unitRecords: UnitResultRecord[] = [];
       const usage = { inputTokens: 0, outputTokens: 0, requests: 0 };
+      let reportedUnitCacheReads = 0;
       // The same turns, counted a second time by the stage they belong to (ADR 0066 §Run Report).
       // Both counters move at the same three call sites, so the report's three revision-facing stages
       // sum to the revision's own usage by construction rather than by subtracting one from another.
@@ -2627,6 +2630,7 @@ export class BaselineAnalysisExecutionOwner {
       const countTurn = (stage: RunReportRevisionUsageStageId, turnUsage: { inputTokens: number; outputTokens: number } | null, signals: ReadonlyArray<HarnessSignal> = [], extraRequests = 0): void => {
         const requests = 1 + extraRequests + signals.filter((signal) => signal.kind === 'progress' && signal.label === PLATFORM_TOOL_CALL_PROGRESS).length;
         usage.requests += requests;
+        active.progress.completedRequests = usage.requests;
         stageUsage[stage].requests += requests;
         if (turnUsage === null) return;
         usage.inputTokens += turnUsage.inputTokens;
@@ -2719,6 +2723,7 @@ export class BaselineAnalysisExecutionOwner {
         if (observation === null) continue;
         unitObservations.set(kept.unitOrdinal, observation);
         usage.requests += observation.attempts;
+        active.progress.completedRequests = usage.requests;
         stageUsage.units.requests += observation.attempts;
         active.progress.completedAttempts += observation.attempts;
         if (observation.usage !== null) {
@@ -2743,6 +2748,7 @@ export class BaselineAnalysisExecutionOwner {
         stageUsage[stage].inputTokens += kept.inputTokens;
         stageUsage[stage].outputTokens += kept.outputTokens;
         usage.requests += kept.requests;
+        active.progress.completedRequests = usage.requests;
         usage.inputTokens += kept.inputTokens;
         usage.outputTokens += kept.outputTokens;
         unattributed.inputTokens -= kept.inputTokens;
@@ -2762,6 +2768,7 @@ export class BaselineAnalysisExecutionOwner {
         : null;
       if (refused !== null) {
         usage.requests += refused.attempts;
+        active.progress.completedRequests = usage.requests;
         stageUsage.units.requests += refused.attempts;
         active.progress.completedAttempts += refused.attempts;
         if (refused.usage !== null) {
@@ -2803,6 +2810,7 @@ export class BaselineAnalysisExecutionOwner {
           firstUnitMessageDigest: request.firstUnitMessageDigest, attempts: request.firstAttempts ?? 1, usage: request.firstUsage, wallMs: request.firstWallMs,
         });
         usage.requests += request.firstAttempts ?? 1;
+        active.progress.completedRequests = usage.requests;
         stageUsage.units.requests += request.firstAttempts ?? 1;
         active.progress.completedAttempts += request.firstAttempts ?? 1;
         if (request.firstUsage !== null) {
@@ -2884,6 +2892,7 @@ export class BaselineAnalysisExecutionOwner {
         const usageSignal = turn.signals.find((signal) => signal.kind === 'usage');
         const turnUsage = native !== undefined ? native.usage : usageSignal?.kind === 'usage' ? usageSignal.usage : null;
         const unitUsage = turnUsage === null ? null : context.platformSession === null ? { inputTokens: turnUsage.inputTokens, outputTokens: turnUsage.outputTokens } : { ...turnUsage };
+        if (turnUsage && 'cacheReadTokens' in turnUsage && typeof turnUsage.cacheReadTokens === 'number') reportedUnitCacheReads += turnUsage.cacheReadTokens;
         countTurn('units', unitUsage, turn.signals, native?.extraRequests);
         settleReservation(turn, unitUsage);
         // One model turn came back. It counts whether it transmitted, replayed from the Provider Result
@@ -4039,6 +4048,7 @@ export class BaselineAnalysisExecutionOwner {
       unitRecords.sort((left, right) => left.unitOrdinal - right.unitOrdinal);
       if (context.platformSession !== null) {
         usage.requests += context.platformSession.usage.requests;
+        active.progress.completedRequests = usage.requests;
         usage.inputTokens += context.platformSession.usage.inputTokens;
         usage.outputTokens += context.platformSession.usage.outputTokens;
       }
@@ -4098,7 +4108,7 @@ export class BaselineAnalysisExecutionOwner {
         classification: terminalClassification,
         recordedAt: new Date().toISOString(),
         spans: clock.spans(),
-        usage: stageUsage,
+        usage: reportedUnitCacheReads > 0 ? { ...stageUsage, units: { ...stageUsage.units, reportedCacheReadTokens: reportedUnitCacheReads } } : stageUsage,
         ...(context.platformSession === null && facts.webToolsBackend === undefined ? {} : {
           platformTools: foldClaimToolCounters(context.platformSession?.usage ?? null, claimTools),
           ...(facts.webToolsBackend === undefined ? {} : { webToolsBackend: facts.webToolsBackend }) }),

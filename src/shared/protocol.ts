@@ -3295,7 +3295,8 @@ export interface GlobalAttentionFactsProjection {
   clarificationOrigin?: 'model';
   stopReason?: ResumableStopReason;
   /** The Run in flight: its declared step and its Measured Run Progress (V2-UX-ATTN-004). */
-  progress: null | { stage: RunReportUsageStageId; unitsSettled: number; unitsTotal: number };
+  progress: null | { stage: RunReportUsageStageId; unitsSettled: number; unitsTotal: number;
+    completedRequests?: number; parallel?: number; stepStartedAt?: string | null };
   /**
    * The Review Run's categories the reason names — the ones that did not reach the manuscript, the one under
    * way, the first one left, or the ones completed — each with its state in 审阅's own words and, while the
