@@ -4,6 +4,7 @@ import { retainPollInteraction, pollControlEngaged } from './poll-interaction.js
 import { technicalDisclosure, technicalLayerVisible, technicalWords, modelLabelWords } from './technical-layer.js';
 import type { ModelServiceSettingsProjection, ModelServiceChannelId } from '../shared/protocol.js';
 import { modelServiceFlow } from './model-service-flow.js';
+import { reviewTierSettings } from './review-model-tiers.js';
 import { effortValueLabel } from './model-effort-labels.js';
 import { renderSearchBackendSettings } from './search-backend-settings.js';
 import { launchPolicyIntegritySentence } from './plan-preview-labels.js';
@@ -113,6 +114,7 @@ export function createModelServiceSettings(options: ModelServiceSettingsOptions)
   const effortDrafts = new Map<string, { modelId: string; effort: string }>();
   const modelFilters = new Map<ModelServiceChannelId, string>();
   let favourites: ModelFavourites = {};
+  let reviewTiers: import('../shared/runtime-execution-config.js').ReviewModelTiers = {};
   let stopFollow: (() => void) | undefined;
 
   function focusSearchSettings(): void {
@@ -187,6 +189,11 @@ export function createModelServiceSettings(options: ModelServiceSettingsOptions)
         favourites = (await rendererApi.savePreference({ key: 'model.favourites', value })).values['model.favourites'];
         return favourites;
       } }));
+    if (projection.launchPolicy.operationalScope === 'ordinary-production') {
+      content.append(reviewTierSettings(projection, favourites, reviewTiers, async value => {
+        reviewTiers = (await rendererApi.savePreference({ key: 'model.reviewTiers', value })).values['model.reviewTiers'];
+      }));
+    }
     const currentRoles = element('section', 'model-service-current-roles');
     currentRoles.setAttribute('aria-label', '当前使用的模型');
     const main = projection.modelRoles.find(role => role.roleId === 'foreground-pro');
@@ -322,6 +329,7 @@ export function createModelServiceSettings(options: ModelServiceSettingsOptions)
       const [projection, preferences] = read;
       if (!route.isCurrent()) return;
       favourites = preferences.values['model.favourites'];
+      reviewTiers = preferences.values['model.reviewTiers'];
       paintModelServiceSettings(projection, false, true);
       setStatus('模型服务设置已打开');
       if (focus === 'search') focusSearchSettings();

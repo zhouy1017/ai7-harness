@@ -1,5 +1,6 @@
 import { MODEL_SERVICE_CONNECTION_IDS } from '../../src/shared/protocol/model-service.js';
 import { createDispatchChooser, lostDispatchChoice, rememberedDispatchChoice } from '../../src/renderer/components/dispatch-chooser.js';
+import { reviewTierSettings } from '../../src/renderer/review-model-tiers.js';
 import { collectTechnicalDisclosures, setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
 import { expectNoTechnicalText } from '../support/technical-layer-scan.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -761,6 +762,23 @@ it('shows a lost choice as itself with its reason, never as the role default, un
   root.querySelector('button')!.click();
   expect(changed).toHaveBeenLastCalledWith({});
   expect(summary()).toContain(role);
+});
+
+it('saves only deliberately configured tiers and never borrows an unconfigured role (#2014)', async () => {
+  const base = settings(['opencode-go', 'openai-platform']);
+  const save = vi.fn(async () => undefined);
+  const root = reviewTierSettings(base, {}, {}, save) as unknown as MiniElement;
+  expect(root.querySelectorAll('summary').map(item => item.textContent)).toEqual(['模型 待设置 ▾', '模型 待设置 ▾', '模型 待设置 ▾']);
+  const provider = root.querySelector('[aria-label="低档服务商"]')!;
+  provider.value = MODEL_SERVICE_CONNECTION_IDS['opencode-go']; provider.dispatchEvent({ type: 'change' });
+  const submit = root.querySelectorAll('button').find(button => button.textContent === '保存审阅档位')!;
+  submit.click();
+  expect(save).not.toHaveBeenCalled();
+  const models = root.querySelector('[aria-label="低档模型"]')!;
+  Object.assign(models, { selectedIndex: 0 }); models.dispatchEvent({ type: 'change' });
+  expect(save).not.toHaveBeenCalled();
+  submit.click(); await Promise.resolve();
+  expect(save).toHaveBeenCalledWith({ low: { modelConnectionId: provider.value, modelId: expect.any(String), reasoningEffort: 'off' } });
 });
 
 it.each(['review-run', 'initial-evaluation'] as const)('distinguishes the same model on two connections and starts the next %s from settings (#2013)', async kind => {

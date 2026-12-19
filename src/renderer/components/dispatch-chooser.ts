@@ -48,7 +48,7 @@ export const DISPATCH_CHOICE_UNREAD = {
 } as const;
 
 /** A local choice over settings already read from the instance; it never tests or saves a model binding. */
-export function createDispatchChooser(options: { role: DispatchRole; changed(config: RuntimeExecutionConfig): void; /** A reading ended without a recipient. */ unread?(problem: string): void }) {
+export function createDispatchChooser(options: { role: DispatchRole; tierLabel?: string; changed(config: RuntimeExecutionConfig): void; /** A reading ended without a recipient. */ unread?(problem: string): void }) {
   const element = document.createElement('details'); element.className = 'dispatch-chooser';
   const summary = document.createElement('summary'); summary.textContent = '模型 读取中 ▾';
   const panel = document.createElement('div'); panel.className = 'dispatch-chooser-panel'; panel.tabIndex = -1;
@@ -64,6 +64,12 @@ export function createDispatchChooser(options: { role: DispatchRole; changed(con
   const efforts = document.createElement('select'); efforts.setAttribute('aria-label', '本次任务的思考强度');
   const effortNote = document.createElement('p'); effortNote.className = 'field-note dispatch-chooser-effort-note';
   const reset = document.createElement('button'); reset.type = 'button'; reset.textContent = '恢复默认';
+  if (options.tierLabel) {
+    providers.setAttribute('aria-label', `${options.tierLabel}档服务商`);
+    models.setAttribute('aria-label', `${options.tierLabel}档模型`);
+    efforts.setAttribute('aria-label', `${options.tierLabel}档思考强度`);
+    reset.textContent = '清除这一档';
+  }
   const again = document.createElement('button'); again.type = 'button'; again.textContent = '重新读取'; again.dataset['dispatchReread'] = 'true'; again.hidden = true;
   modelLabel.append(models); effortLabel.append(efforts); panel.append(modelLabel, effortLabel, effortNote, reset, again); element.append(summary, panel);
   const placePanel = (): void => {
@@ -131,7 +137,7 @@ export function createDispatchChooser(options: { role: DispatchRole; changed(con
     pendingModel = false;
     chooseProvider(config.modelConnectionId);
     const index = choices.findIndex(choice => choice.config.modelConnectionId === config.modelConnectionId && choice.config.modelId === config.modelId);
-    lost = index < 0 && settings !== null ? lostDispatchChoice(settings, options.role, selection) : null;
+    lost = index < 0 && settings !== null && config.modelId !== undefined ? lostDispatchChoice(settings, options.role, selection) : null;
     if (lost !== null) {
       const option = document.createElement('option'); option.dataset['lostChoice'] = 'true'; option.disabled = true; option.value = ''; option.textContent = `${lost.label} · 现在不能使用`;
       models.append(option);
@@ -222,7 +228,7 @@ export function createDispatchChooser(options: { role: DispatchRole; changed(con
         providerLabel.hidden = modelLabel.hidden = effortLabel.hidden = reset.hidden = effortNote.hidden = true;
         summary.textContent = '模型 开发者指定连接'; return;
       }
-      defaultChoice = roleChoice(settings, options.role);
+      defaultChoice = options.tierLabel ? {} : roleChoice(settings, options.role);
       for (const channel of settings.channels) {
         const connection = settings.routeChoice.routes.find(route => route.route === channel.route)?.connection;
         if (connection?.credentialOperationState !== 'ready' || channel.route === null) continue;

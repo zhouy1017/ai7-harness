@@ -29,6 +29,8 @@ export interface SheetState {
   /** The 核查力度 on show: the remembered one when the sheet opened, then the editor's own choice. */
   evidenceAssuranceLevel: EvidenceAssuranceLevel;
   estimate?: string;
+  smartAllocation?: boolean;
+  readingTiers?: boolean;
   /** The request the plan on show was read for, with what that plan named as its recipients. */
   previewed?: { readonly input: string; readonly receipt: string | undefined; readonly summary: string };
   launchInput?: string;

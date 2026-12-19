@@ -558,7 +558,7 @@ async function selectionSheet(composite = false, ordinary = false) {
     batchApply: false, searchEngine: false, modelFree: false, changedUnits: 1, available: true, unavailableReason: null,
     basis: { categoryId, executor: 'review-category-contract', searchEngine: false, guidelineDocuments: [], procedure: { title: '审阅', version: '1' } },
     guidelineDocuments: [], procedure: { title: '审阅', version: '1' }, scopes: { whole: available, chapters: available, changed: categoryId === 'style-and-format' ? unavailable : available, selection: unavailable } }));
-  const prepare = vi.fn(async () => { throw new Error('synthetic preparation refusal retains the sheet'); });
+  const prepare = vi.fn(async (_input: unknown) => { throw new Error('synthetic preparation refusal retains the sheet'); });
   Object.assign(view.api, { launchReviewRun: prepare });
   view.inspectReviewWorkspace.mockResolvedValue(next); view.surface.refresh(); await flush();
   view.root.querySelector('[data-review-action="new-review"]')!.click(); await flush();
@@ -586,6 +586,30 @@ describe('configuration selection memory (#1374)', () => {
     expect(view.prepare).not.toHaveBeenCalled();
     start().click(); await flush();
     expect(view.prepare).toHaveBeenCalledWith(expect.objectContaining({ previewed: 'a'.repeat(64) }));
+  });
+  it('shows per-check recipients and rereads changed tiers before consent, while unified dispatch leaves them alone (#2014)', async () => {
+    const view = await selectionSheet(false, true);
+    const mode = view.root.querySelector('[aria-label="审阅模型分配"]')!;
+    const tiers = { low: { modelConnectionId: 'a', modelId: 'one', reasoningEffort: 'off' } };
+    const savePreference = vi.fn();
+    Object.assign(window, { ai7: { getPreferences: async () => ({ values: { ...preferenceDefaults(), 'model.reviewTiers': structuredClone(tiers) } }), savePreference } });
+    const preview = vi.fn(async () => ({ reviewAssignments: [`文字 · ${tiers.low.modelId} · 外发全书 · 预计阅读 2 个范围`], startReceipt: tiers.low.modelId }));
+    Object.assign(view.api, { previewTaskLaunch: preview });
+    view.change(mode, 'smart');
+    const press = async () => { view.root.querySelector('[data-review-action="start"]')!.click(); await flush(); };
+    await press();
+    expect(view.root.textContent).toContain('文字 · one · 外发全书 · 预计阅读 2 个范围');
+    tiers.low.modelId = 'two';
+    await press();
+    expect(view.prepare).not.toHaveBeenCalled();
+    expect(view.root.textContent).toContain('文字 · two');
+    await press();
+    expect(view.prepare).toHaveBeenCalledWith(expect.objectContaining({ reviewModelTiers: tiers, previewed: 'two', executionConfig: {} }));
+    view.change(mode, 'single');
+    await press(); await press();
+    expect(view.prepare).toHaveBeenCalledTimes(2);
+    expect(view.prepare.mock.lastCall?.[0]).not.toHaveProperty('reviewModelTiers');
+    expect(savePreference).not.toHaveBeenCalledWith(expect.objectContaining({ key: 'model.reviewTiers' }));
   });
   it('expands a category basis without dismissing the sheet or losing its choices (#1526)', async () => {
     const view = await selectionSheet();

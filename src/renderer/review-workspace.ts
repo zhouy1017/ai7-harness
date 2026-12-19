@@ -10,7 +10,7 @@ import { createBookBrief, createRunBrief } from './book-brief.js';
 import { createTaskSkillChoices } from './components/task-skill-choices.js';
 import { taskSkillPreviewLines } from './skill-library-labels.js';
 import { createDispatchChooser, rememberedDispatchChoice } from './components/dispatch-chooser.js';
-import type { RuntimeExecutionConfig } from '../shared/runtime-execution-config.js';
+import { reviewTier, REVIEW_TIER_LABELS, type ReviewModelTiers, type RuntimeExecutionConfig } from '../shared/runtime-execution-config.js';
 import { standingBatchSuggestions, withoutAnchorMarkers } from '../shared/review-basis.js';
 import { QUOTATION_CHECK_LABEL, QUOTATION_CONTEXT_LABEL, quotationLine, reviewConstraintLine } from '../shared/quotation-wording.js';
 import { reviewReportExportButton } from './review-report-export.js';
@@ -3764,6 +3764,17 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const planContent = el('div'); planContent.append(consequences, skillPlan, prepare);
     prepare.textContent = '更新计划';
     const primaryActions = createLaunchBarPresentation(chooser.element, start, { title: '选项', content: sheetOptions }, planContent);
+    const allocation = el('select'); allocation.setAttribute('aria-label', '审阅模型分配');
+    for (const [value, title] of [['single', '统一指定'], ['smart', '智能分配']] as const) {
+      const option = el('option', undefined, title); option.value = value; allocation.append(option);
+    }
+    allocation.value = state.smartAllocation ? 'smart' : 'single';
+    allocation.addEventListener('change', () => {
+      state.smartAllocation = allocation.value === 'smart';
+      state.problem = null; delete state.previewed; delete state.estimate; delete state.clientCommandId;
+      updateSheet();
+    });
+    if (workspace.confirmModelStart) primaryActions.prepend(allocation);
     syncLaunchModelSettings(primaryActions);
     const estimatePanel = primaryActions.querySelector<HTMLDetailsElement>('.task-launch-estimate')!;
     estimatePanel.addEventListener('toggle', () => { if (estimatePanel.open) void startOrEstimateRun(state); });
@@ -3792,8 +3803,15 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       const estimate = reviewConsequenceEstimate(selected, state.scope, workspace, { from, to });
       readValue.textContent = estimate.read; sendValue.textContent = estimate.send;
       const confirm = workspace.confirmModelStart && !localOnly(state);
+      const smart = confirm && state.smartAllocation;
+      allocation.hidden = !confirm; allocation.disabled = state.launchPending === true;
+      chooser.element.hidden = !!smart;
       confirmation.hidden = !confirm;
-      confirmation.textContent = confirm ? state.previewed?.summary ?? [estimate.read, estimate.cost].join(' · ') : '';
+      const needs = smart ? selected.filter(item => !item.modelFree).map(item => {
+        const tier = reviewTier(item.categoryId);
+        return `${item.label} · ${tier ? REVIEW_TIER_LABELS[tier] + '档' : '请统一指定'}`;
+      }).join('、') : '';
+      confirmation.textContent = confirm ? state.previewed?.summary ?? [needs, estimate.read, estimate.cost].filter(Boolean).join(' · ') : '';
       start.textContent = confirm && !state.previewed?.receipt ? '查看计划'
         : workspace.connectivity === 'offline' && !localOnly(state) ? '联网后开始任务' : confirm ? '确认开始审阅' : '开始审阅';
       notDoValue.textContent = estimate.notDo; costValue.textContent = state.estimate ?? estimate.cost;
@@ -3841,7 +3859,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         else control.removeAttribute('aria-describedby');
       }
       if (local && (invalidTerms || (state.localOptions.punctuation === 'off' && state.localOptions.numerals === 'off' && (state.localOptions.tables?.tableIds?.length === 0 || !state.localOptions.tables?.characters && !state.localOptions.tables?.variantWords) && state.localOptions.tables?.bookTerms.length === 0 && state.localOptions.tables?.houseWordList === null) || (state.localOptions.numerals !== 'off' && !state.localOptions.numeralsConfirmed))) prepare.disabled = true;
-      start.disabled = prepare.disabled || state.launchPending === true;
+      start.disabled = prepare.disabled || state.launchPending === true || state.readingTiers === true;
       close.disabled = state.launchPending === true;
 
     }
@@ -3887,7 +3905,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
   }
 
   async function startOrEstimateRun(state: SheetState, mode: 'preview' | 'start' = 'preview'): Promise<void> {
-    if (destroyed || state.launchPending || state.choicePending || projection === null) return;
+    if (destroyed || state.launchPending || state.choicePending || state.readingTiers || projection === null) return;
     const pressedFrom = document.activeElement;
     // Every refusal is drawn on the one line under the bar (Issue #1958). A refused 开始审阅 rests the focus there, since the button
     // went off while the start was on its way; an editor who has moved on since, or who asked only for the plan, stays put.
@@ -3926,20 +3944,41 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     }
     const { categoryIds, scope } = request;
     // 本地文字检查 alone asks no model, so it goes on whatever could not be read; every other review waits for who would receive it.
-    const unread = categoryIds.every((categoryId) => categoryId === 'local-text-check') ? null : state.chooser?.problem() ?? null;
+    const smart = projection.confirmModelStart && state.smartAllocation && !localOnly(state);
+    const unread = smart || categoryIds.every((categoryId) => categoryId === 'local-text-check') ? null : state.chooser?.problem() ?? null;
     if (unread !== null) {
       state.problem = unread;
       refused();
       return;
     }
+    let reviewModelTiers: ReviewModelTiers | undefined;
+    if (smart) {
+      const ticket = estimateGeneration;
+      state.readingTiers = true;
+      sheetUpdate();
+      try {
+        reviewModelTiers = (await rendererApi.getPreferences()).values['model.reviewTiers'] ?? {};
+      } catch {
+        state.problem = '无法读取审阅档位，请重试或统一指定模型。';
+        delete state.previewed;
+        return;
+      } finally {
+        state.readingTiers = false;
+        if (!destroyed && !state.dismissed && sheetState === state) sheetUpdate();
+      }
+      if (destroyed || state.dismissed || sheetState !== state || ticket !== estimateGeneration) return;
+    }
+    const executionConfig = smart ? {} : state.executionConfig;
+    const rememberedChoice = !smart && (state.rememberedChoice ?? false);
     const skills = state.skills?.read();
     const brief = state.brief?.launchChoice();
-    const launchRequest = { ...request.launch, ...(skills === undefined ? {} : { skills }), ...(brief === undefined ? {} : { brief }) };
+    const launchRequest = { ...request.launch, ...(reviewModelTiers === undefined ? {} : { reviewModelTiers }),
+      ...(skills === undefined ? {} : { skills }), ...(brief === undefined ? {} : { brief }) };
     void rememberActionDefaults({ reviewCategories: categoryIds, reviewScope: scope.kind,
       reviewFrom: state.from, reviewTo: state.to }).catch(() => options.setStatus('未能记住本次审阅设置。', 'error'));
     // The 核查力度 in use is kept only when 事实核查 runs, and only by 先看计划 or 开始审阅 (取消 keeps nothing).
     if (categoryIds.includes('factual-review')) void rememberEvidenceAssuranceLevel(state.evidenceAssuranceLevel).catch(() => options.setStatus('未能记住本次审阅设置。', 'error'));
-    const asked = JSON.stringify({ taskInput: launchRequest, executionConfig: state.executionConfig ?? {} });
+    const asked = JSON.stringify({ taskInput: launchRequest, executionConfig: executionConfig ?? {} });
     const previewed = state.previewed?.input === asked ? state.previewed.receipt : undefined;
     const confirm = projection.confirmModelStart && !localOnly(state);
     if (confirm && !previewed) mode = 'preview';
@@ -3949,12 +3988,12 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         delete state.previewed;
         sheetUpdate();
         const preview = await api.previewTaskLaunch({ launch: { operation: 'launchReviewRun', input: {
-          ...launchRequest, clientCommandId: crypto.randomUUID(), executionConfig: state.executionConfig ?? {}, rememberedChoice: state.rememberedChoice ?? false,
+          ...launchRequest, clientCommandId: crypto.randomUUID(), executionConfig: executionConfig ?? {}, rememberedChoice,
         } } });
         if (destroyed || state.dismissed || sheetState !== state || previewGeneration !== estimateGeneration) return;
         state.estimate = preview.estimate?.sentence ?? '用时暂无可靠估计。';
         state.previewed = { input: asked, receipt: preview.startReceipt,
-          summary: [preview.send, preview.scope, preview.usage, state.estimate].filter(Boolean).join(' · ') };
+          summary: [preview.reviewAssignments?.join('；') ?? preview.send, preview.scope, preview.usage, state.estimate].filter(Boolean).join(' · ') };
         state.brief?.showUse(preview.bookBrief);
         // What the Skill choices come to under this plan; a choice the plan cannot take is said as a problem and never as a start.
         const categoryLabel = (categoryId: string): string | null => projection?.categories.find((entry) => entry.categoryId === categoryId)?.label ?? null;
@@ -3970,13 +4009,13 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       state.launchPending = true;
       // The plan on show answers for this start only while the sheet still asks for the same: the service then holds it to its recipients.
       const taskInput = { ...launchRequest, ...(previewed === undefined ? {} : { previewed }) };
-      const launchInput = JSON.stringify({ taskInput, executionConfig: state.executionConfig ?? {} });
+      const launchInput = JSON.stringify({ taskInput, executionConfig: executionConfig ?? {} });
       if (state.launchInput !== launchInput) delete state.clientCommandId;
       state.launchInput = launchInput;
       state.clientCommandId ??= crypto.randomUUID();
       sheetUpdate();
       const result = await api.launchReviewRun({ ...taskInput, clientCommandId: state.clientCommandId,
-        ...(state.executionConfig === undefined ? {} : { executionConfig: state.executionConfig }), rememberedChoice: state.rememberedChoice ?? false });
+        ...(executionConfig === undefined ? {} : { executionConfig }), rememberedChoice });
       state.launchPending = false;
       if (result.run !== null) options.recorded?.(result.run.reviewRunId);
       if (result.run === null) throw new Error(REVIEW_STATUS_LINES.launchFailed);
