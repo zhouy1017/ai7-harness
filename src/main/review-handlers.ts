@@ -80,6 +80,20 @@ export function registerReviewHandlers(context: {
       }),
   );
 
+  ipcMain.handle(IPC_CHANNELS.quickStartReviewRun, (event, input: Omit<ServiceOperationMap['quickStartReviewRun']['input'], 'bookId'>) =>
+    envelope(async () => {
+      const owned = requireSender(event);
+      return serializeEffect(async () => {
+        requireAuthority();
+        const route = requireCurrentBookRoute(owned);
+        const routeGeneration = owned.routeGeneration;
+        const result = await service.call('quickStartReviewRun', { ...input, bookId: route.bookId });
+        requireCurrentRouteGeneration(owned, routeGeneration);
+        requireReviewWorkspaceOfRoute(route, result.projection, input.reviewRunId);
+        return result;
+      });
+    }));
+
   ipcMain.handle(IPC_CHANNELS.launchReviewRun, (event, input: Omit<ServiceOperationMap['launchReviewRun']['input'], 'bookId'>) =>
     envelope(async () => {
       const owned = requireSender(event);

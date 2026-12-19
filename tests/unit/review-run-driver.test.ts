@@ -45,6 +45,23 @@ describe('the drive loop\'s wait for a place', () => {
     expect(calls).toEqual([]);
   });
 
+  it('drains an admitted loop on disposal without taking a free place or opening another loop', async () => {
+    const { driver, calls, free } = harness();
+    const pending = driver.drive('review-run');
+    let stopped = false;
+    const barrier = driver.dispose().then(() => { stopped = true; });
+    await Promise.resolve();
+    expect(stopped).toBe(false);
+    expect(driver.isDriving('review-run')).toBe(true);
+    const late = driver.driveLaunch('another-review');
+    expect(driver.isDriving('another-review')).toBe(false);
+    free();
+    await barrier;
+    expect(driver.driving).toBe(false);
+    await Promise.all([pending, late]);
+    expect(calls).toEqual([]);
+  });
+
   it('dispatches the start it waited for when nothing moved', async () => {
     const { driver, calls, free } = harness();
     const driven = driver.drive('review-run');

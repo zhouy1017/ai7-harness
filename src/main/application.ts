@@ -2596,19 +2596,6 @@ export function registerRendererHandlers(
     );
   }
   // Shared controls are bound to the sender's current Book and serialized with its other effects.
-  ipcMain.handle(IPC_CHANNELS.quickStartReviewRun, (event, input: Omit<ServiceOperationMap['quickStartReviewRun']['input'], 'bookId'>) =>
-    envelope(async () => {
-      const owned = requireSender(event);
-      return serializeEffect(async () => {
-        requireAuthority();
-        const route = requireCurrentBookRoute(owned);
-        const routeGeneration = owned.routeGeneration;
-        const result = await service.call('quickStartReviewRun', { ...input, bookId: route.bookId });
-        requireCurrentRouteGeneration(owned, routeGeneration);
-        if (result.projection.bookId !== route.bookId) throw new ServiceCallError('AI7_SERVICE_ROUTE_INVALID', '审阅结果不属于当前图书工作台。');
-        return result;
-      });
-    }));
   for (const operation of ['controlTaskRun', 'editTaskPlan'] as const) {
     ipcMain.handle(IPC_CHANNELS[operation], (event, input: Omit<ServiceOperationMap['controlTaskRun']['input'], 'bookId'> | Omit<ServiceOperationMap['editTaskPlan']['input'], 'bookId'>) =>
       envelope(async () => {
