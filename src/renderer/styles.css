@@ -3325,7 +3325,8 @@ body[data-task-drawer="open"] .technical-layer-control { right: calc(min(var(--t
 .knowledge-category-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 1rem; margin: 1rem 0 1.5rem; }
 .knowledge-category.btn { display: grid; grid-template-columns: 1fr auto; gap: .5rem; min-width: 0; white-space: normal; text-align: start; padding: 1rem; border: 1px solid var(--boundary); border-radius: 12px; background: var(--surface); }
 .knowledge-category > span:not(.knowledge-category-count) { grid-column: 1 / -1; }
-.knowledge-category-latest { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-subdued); }
+/* Keep the next row under the pointer while each category's recent activity loads (J-15). */
+.knowledge-category-latest { min-block-size: 1lh; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-subdued); }
 .knowledge-recent ul { list-style: none; padding: 0; }
 .knowledge-recent .btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .knowledge-file-more > summary { cursor: pointer; width: fit-content; padding: .3rem .65rem; border: 1px solid var(--boundary); border-radius: 999px; }
