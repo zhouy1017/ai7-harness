@@ -101,7 +101,10 @@ export async function launchTaskFromBar(renderer, waitFor, name, viewport, previ
         return ${ordinary} ? /^处理范围：.+ 个部分/u.test(scope) && !text.includes('阅读范围') : text.includes('阅读范围'); })()`, `${name}-preview-current-${width}`); } catch (error) {
         const stage = await renderer.evaluate(`(() => { const plan=document.querySelector(${JSON.stringify(estimate)});
           if(!plan?.open)return 'closed'; if(plan.querySelector('.task-launch-preview-stale'))return 'stale';
-          if(!plan.querySelector('ol')?.children.length)return plan.textContent.includes('模型')?'recipient':plan.textContent.includes('计划暂时')?'read':'empty';
+          if(!plan.querySelector('ol')?.children.length){
+            const reasons=['现在不能使用','没有读到模型设置','请为本次任务选择模型','思考强度','重新读取','授权','计划暂时','没有开始','用量','模型服务','选定','计划','连接','模型'];
+            return 'missing-'+(reasons.findIndex(reason=>plan.textContent.includes(reason))+1);
+          }
           return !plan.querySelector('.task-launch-scope')?'scope':plan.textContent.includes('阅读范围')?'technical':'ordinary'; })()`);
         await failCheck(renderer, waitFor, `${name}-preview-${stage}-${width}`);
         throw error;
