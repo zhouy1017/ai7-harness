@@ -573,9 +573,16 @@ describe('a book without chapter titles', () => {
   });
 
   it('is offered again with the confirmation it was started under while the text is the same, and without it once the text moved', async () => {
+    await close(); await open(wholeAnswer);
     const book = await plain(), { bookId } = book, { reviewRunId } = start(await plan(bookId)).projection.run!;
     await driver.drive(reviewRunId);
     const again = () => { const relaunch = store.inspectTaskPlan({ bookId, kind: 'review-run', ref: reviewRunId }).relaunch!; if (relaunch.operation !== 'launchReviewRun') throw new Error(relaunch.operation); return relaunch; };
+    // This transport left the final cross-chapter response unconfirmed even though the individual scans settled.
+    const pending = store.inspectTaskPlan({ bookId, kind: 'review-run', ref: reviewRunId });
+    expect(pending.unconfirmed?.steps.map(step => step.stage)).toEqual(['cross-unit-reduction']);
+    expect(pending.relaunch).toBeNull();
+    expect(store.resolveUnconfirmedOutcomes(bookId, 'review-run', pending.unconfirmed!.digest).resolved).toBe(1);
+    expect(store.inspectReviewWorkspace(bookId, reviewRunId).run!.categories.every(category => category.state === 'settled')).toBe(true);
     const { bookId: _book, ...input } = again().input;
     expect(input.confirmedWithoutChapters).toMatch(/^[0-9a-f]{64}$/u);
     const preview = store.previewTaskLaunch({ bookId, launch: { operation: 'launchReviewRun', input: { ...input, clientCommandId: randomUUID() } } }, capture.policy);
