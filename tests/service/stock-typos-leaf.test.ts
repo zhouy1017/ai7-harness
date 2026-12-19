@@ -156,7 +156,7 @@ it('reads the earlier stock grammar only on a settled, fully bound plan, never f
       pin(4, '0'.repeat(64));
       expect(read).toThrow(expect.objectContaining({ code: 'ANALYSIS_HISTORY_CONTRACT_UNKNOWN' }));
       pin(4, earlier, { behaviorCompositionDigest: '0'.repeat(64) });
-      expect(read).toThrow(expect.objectContaining({ code: 'ANALYSIS_CHILD_PROFILE_REFUSED' }));
+      expect(read).toThrow(expect.objectContaining({ code: 'ANALYSIS_HISTORY_BEHAVIOR_INVALID' }));
       pin(4, earlier, { providerResolutionPlanDigest: '0'.repeat(64) });
       expect(read).toThrow(expect.objectContaining({ code: 'ANALYSIS_HISTORY_BINDING_INVALID' }));
       pin(4, earlier, { compositionOptions: { ...original.compositionOptions, localTools: {} } });

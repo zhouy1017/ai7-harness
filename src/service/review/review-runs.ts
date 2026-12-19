@@ -125,7 +125,8 @@ import { deriveCoverageManifest } from '../analysis/coverage-manifest.js';
 import { graphemeCount, sliceGraphemes } from '../analysis/factual-review-contract.js';
 import type { PackageReviewRunReading } from '../book-delivery-packages.js';
 import type { EditorialMarkStore, ProducedEditorialMarkInput } from '../editorial-marks.js';
-import type { ReviewRunAttentionReading } from '../global-attention.js';
+import type { ReviewRunAttentionReading, HistoricalReviewReading } from '../global-attention.js';
+import type { HistoricalReviewIssue, HistoryReason } from '../../shared/protocol/historical-reading.js';
 import {
   PROCEDURE_STEP_NOT_CHOSEN,
   capturedVersionStopped,
@@ -501,6 +502,25 @@ export class ReviewRunError extends Error {
 
 export function requireReview(condition: unknown, code: string, message: string): asserts condition {
   if (!condition) throw new ReviewRunError(code, message);
+}
+
+/** Only local record validation failures belong to a row. Permission and database failures must still escape. */
+function historyReason(error: unknown): HistoryReason {
+  if (error instanceof ReviewRunError || error instanceof AnalysisError) {
+    switch (error.code) {
+      case 'ANALYSIS_CHILD_PROFILE_REFUSED': return 'profile';
+      case 'ANALYSIS_HISTORY_BEHAVIOR_INVALID': return 'behavior';
+      case 'ANALYSIS_HISTORY_CONTRACT_UNKNOWN': return 'contract';
+      case 'ANALYSIS_HISTORY_INCOMPLETE': return 'incomplete';
+      case 'ANALYSIS_HISTORY_BINDING_INVALID': return 'binding';
+      case 'ANALYSIS_HISTORY_NOT_SETTLED': return 'unconfirmed';
+      case 'REVIEW_HISTORY_REPORT_INVALID': return 'report';
+      case 'REVIEW_RECORD_INVALID':
+      case 'ANALYSIS_RECORD_INVALID':
+      case 'ANALYSIS_CANONICAL_INVALID': return 'record';
+    }
+  }
+  throw error;
 }
 
 /** A 当前选区 Run's paragraphs by identity; `null` for every other scope, and for a Run recorded before they were kept. */
@@ -2542,7 +2562,9 @@ export class ReviewRunStore {
     requireReview(sha256Hex(json) === digest, 'REVIEW_RECORD_INVALID', '审阅记录与其摘要不一致。');
     const record = this.#snapshotRecords.obtain(digest, () => deepFreeze(recordOf(json, digest)) as unknown as RunSnapshot);
     requireReview(record.schema === RUN_SCHEMA && record.reviewRunId === text(row.review_run_id) && record.bookId === text(row.book_id) &&
-      record.ordinal === integer(row.ordinal) && Array.isArray(record.categories), 'REVIEW_RECORD_INVALID', '审阅记录无效。');
+      record.ordinal === integer(row.ordinal) && Array.isArray(record.categories) && record.categories.length > 0 && isRecord(record.scope) &&
+      record.categories.every(category => isRecord(category) && isRecord(category.entry) && (category.task === null || isRecord(category.task))),
+    'REVIEW_RECORD_INVALID', '审阅记录无效。');
     // Absence is legacy, never inferred or backfilled. Unknown/malformed versions fail closed, including local snapshots.
     for (const category of record.categories) {
       if (!Object.hasOwn(category, 'partialFactualRetentionVersion')) continue;
@@ -3240,7 +3262,7 @@ export class ReviewRunStore {
     this.#placeWaits.delete(reviewRunId);
     const snapshot = this.#run(reviewRunId);
     if (this.#runEnded(snapshot)) this.#launchLedgers.delete(reviewRunId);
-    if (localOnly(snapshot) && readLocalStageArtifacts(this.#db, reviewRunId).at(-1)?.record.state === 'materialized' && this.#reports(reviewRunId).length === 0) this.generateReport(snapshot.bookId, reviewRunId);
+    if (localOnly(snapshot) && readLocalStageArtifacts(this.#db, reviewRunId).at(-1)?.record.state === 'materialized' && this.#reports(snapshot).length === 0) this.generateReport(snapshot.bookId, reviewRunId);
   }
 
   /**
@@ -4233,10 +4255,20 @@ export class ReviewRunStore {
     this.#pendingReports.delete(held.bookId);
   }
 
-  #reports(reviewRunId: string): ReviewReportProjection[] {
-    return (this.#db.prepare('SELECT * FROM review_reports WHERE review_run_id = ? ORDER BY version').all(reviewRunId) as SqlRow[]).map((row) => {
-      const recorded = recordOf(text(row.canonical_json), text(row.sha256)) as unknown as ReviewReportRecord;
-      requireReview(REVIEW_REPORT_SCHEMAS.includes(recorded.schema) && recorded.version === integer(row.version), 'REVIEW_RECORD_INVALID', '审阅报告记录无效。');
+  #reportRecord(snapshot: RunSnapshot, row: SqlRow): ReviewReportRecord {
+    const recorded = recordOf(text(row.canonical_json), text(row.sha256)) as unknown as ReviewReportRecord;
+    requireReview(REVIEW_REPORT_SCHEMAS.includes(recorded.schema) && recorded.version === integer(row.version) &&
+      recorded.generatedAt === row.generated_at && recorded.reviewRunId === snapshot.reviewRunId &&
+      recorded.run?.ordinal === snapshot.ordinal && recorded.run.manuscript?.revisionId === snapshot.manuscript.revisionId &&
+      recorded.run.manuscript.journalSequence === snapshot.manuscript.journalSequence &&
+      Array.isArray(recorded.mustItems?.items) && Array.isArray(recorded.overview?.rows) && Array.isArray(recorded.categorySummaries?.entries),
+    'REVIEW_HISTORY_REPORT_INVALID', '这份报告与原审阅记录不符。');
+    return recorded;
+  }
+
+  #reports(snapshot: RunSnapshot): ReviewReportProjection[] {
+    return (this.#db.prepare('SELECT * FROM review_reports WHERE review_run_id = ? ORDER BY version').all(snapshot.reviewRunId) as SqlRow[]).map((row) => {
+      const recorded = this.#reportRecord(snapshot, row);
       const record = this.#quotations.report(recorded);
       // A Book report (Issue #1430) is recorded whole for its file; what crosses to 审阅 keeps the 发现详单's byte bound.
       if (record.findings !== undefined) {
@@ -4246,6 +4278,38 @@ export class ReviewRunStore {
       }
       return { reportId: text(row.report_id), version: integer(row.version), generatedAt: text(row.generated_at), digest: text(row.sha256), record };
     });
+  }
+
+  /** Keep an unreadable plan out of executable projections. A report has its own integrity and quotation checks. */
+  #readHistory<T>(row: SqlRow, read: (snapshot: RunSnapshot) => T):
+    { value: T } | { issue: HistoricalReviewIssue; report: ReviewReportProjection | null } {
+    let snapshot: RunSnapshot | undefined;
+    try {
+      const original = this.#snapshotOf(row);
+      requireReview(original.manuscript?.manuscriptId === row.manuscript_id && original.manuscript.revisionId === row.manuscript_revision_id &&
+        original.manuscript.branchId === row.branch_id && original.manuscript.journalSequence === row.journal_sequence &&
+        this.#db.prepare('SELECT 1 FROM manuscripts WHERE manuscript_id = ? AND book_id = ?').get(original.manuscript.manuscriptId, original.bookId),
+      'ANALYSIS_HISTORY_BINDING_INVALID', '无法核实本次审阅的原稿。');
+      snapshot = original;
+      const current = this.#run(original.reviewRunId);
+      for (const category of current.categories) {
+        if (category.task === null) continue;
+        const frozen = this.#categoryDefinitionLedger(category).frozenPlan(category.task.taskIntentId, category.task.planEnvelopeDigest);
+        requireReview(frozen.checkpoint.manuscriptId === original.manuscript.manuscriptId && frozen.checkpoint.branchId === original.manuscript.branchId,
+          'ANALYSIS_HISTORY_BINDING_INVALID', '这轮任务与原稿不符。');
+      }
+      const last = this.#db.prepare('SELECT * FROM review_reports WHERE review_run_id = ? ORDER BY version DESC LIMIT 1').get(original.reviewRunId);
+      if (last) this.#reportRecord(original, last);
+      return { value: read(current) };
+    } catch (error) {
+      let reason = historyReason(error);
+      let report: ReviewReportProjection | null = null;
+      if (snapshot !== undefined) {
+        try { report = this.#reports(snapshot).at(-1) ?? null; }
+        catch (failure) { historyReason(failure); reason = 'report'; }
+      }
+      return { issue: { reviewRunId: text(row.review_run_id), ordinal: integer(row.ordinal), reason, reportAvailable: report !== null }, report };
+    }
   }
 
   /** The Review Run and finding a produced mark belongs to, for the Mark Card's `查看任务`; the latest Run naming it. */
@@ -4300,25 +4364,42 @@ export class ReviewRunStore {
     // The 审阅记录 lists the newest Runs only; a Run beyond them is still opened when it is named.
     const rows = this.#db.prepare('SELECT * FROM review_runs WHERE book_id = ? ORDER BY ordinal DESC LIMIT ?')
       .all(bookId, MAX_REVIEW_RUN_SUMMARIES + 1) as SqlRow[];
-    const listed = rows.slice(0, MAX_REVIEW_RUN_SUMMARIES).map((row) => this.#snapshotOf(row));
-    let opened = reviewRunId === null ? listed[0] ?? null : listed.find((snapshot) => snapshot.reviewRunId === reviewRunId) ?? null;
-    if (opened === null && reviewRunId !== null) {
-      const row = this.#db.prepare('SELECT * FROM review_runs WHERE book_id = ? AND review_run_id = ?').get(bookId, reviewRunId) as SqlRow | undefined;
-      opened = row === undefined ? null : this.#snapshotOf(row);
+    const listed = rows.slice(0, MAX_REVIEW_RUN_SUMMARIES);
+    const selected = reviewRunId ?? listed[0]?.review_run_id ?? null;
+    const entries = [...listed];
+    if (reviewRunId !== null && !listed.some(row => row.review_run_id === reviewRunId)) {
+      const row = this.#db.prepare('SELECT * FROM review_runs WHERE book_id = ? AND review_run_id = ?').get(bookId, reviewRunId);
+      requireReview(row !== undefined, 'REVIEW_RUN_NOT_FOUND', '这次审阅不属于当前图书。');
+      entries.push(row);
     }
-    requireReview(reviewRunId === null || opened !== null, 'REVIEW_RUN_NOT_FOUND', '这次审阅不属于当前图书。');
-    // Each Series' exclusions are read once for every Run listed (Issue #64, S29b).
     const chains = new Map<string, StoredExclusion[]>();
-    const views = new Map(listed.map((snapshot) => [snapshot.reviewRunId, this.#runView(snapshot, chains)] as const));
-    if (opened !== null && !views.has(opened.reviewRunId)) views.set(opened.reviewRunId, this.#runView(opened, chains));
+    const runs: ReviewRunSummaryProjection[] = [];
+    const historyIssues: HistoricalReviewIssue[] = [];
+    let historical: ReviewWorkspaceProjection['historical'];
+    let run: ReviewRunProjection | null = null;
+    for (const row of entries) {
+      const result = this.#readHistory(row, snapshot => {
+        const view = this.#runView(snapshot, chains);
+        const summary = this.#summary(view);
+        if (selected === snapshot.reviewRunId) {
+          const { projection, candidates } = this.#runProjection(this.#withEarlierFindings(view), readings, chapters, page);
+          run = findingPage({ ...projection, ...(head !== null && projection.state === 'prepared' && projection.authorization === null
+            ? { referenceInput: this.repeatRequest(bookId, projection.reviewRunId) } : {}) }, candidates);
+        }
+        return summary;
+      });
+      if ('issue' in result) {
+        historyIssues.push(result.issue);
+        if (selected === row.review_run_id) historical = result;
+      } else if (listed.includes(row)) runs.push(result.value);
+    }
     const driving = this.#bookIsDriving(bookId);
-    const run = opened === null ? null : this.#runProjection(this.#withEarlierFindings(views.get(opened.reviewRunId)!), readings, chapters, page);
     const workspace: ReviewWorkspaceProjection = {
       bookId,
       standardTables: enabledStandardTables(this.#db).map(({ tableId, kind, name, label }) => ({ tableId, kind, name, label })),
       localBookTerms: (() => {
-        const row = this.#db.prepare("SELECT * FROM review_runs WHERE book_id = ? AND json_type(canonical_json, '$.localPlan.options.tables') = 'object' ORDER BY ordinal DESC LIMIT 1").get(bookId) as SqlRow | undefined;
-        return row === undefined ? [] : this.#snapshotOf(row).localPlan?.options.tables?.bookTerms ?? [];
+        const row = this.#db.prepare("SELECT * FROM review_runs WHERE book_id = ? AND json_valid(canonical_json) AND json_type(canonical_json, '$.localPlan.options.tables') = 'object' ORDER BY ordinal DESC LIMIT 1").get(bookId) as SqlRow | undefined;
+        return row === undefined || historyIssues.some(issue => issue.reviewRunId === row.review_run_id) ? [] : this.#snapshotOf(row).localPlan?.options.tables?.bookTerms ?? [];
       })(),
       ...(this.#ledgers.materialOffers === undefined ? {} : { materials: this.#ledgers.materialOffers(bookId) }),
       manuscript: head,
@@ -4340,13 +4421,13 @@ export class ReviewRunStore {
         ? { available: false, unavailableReason: NO_MANUSCRIPT_REASON }
         : driving ? { available: false, unavailableReason: RUN_ACTIVE_REASON }
           : this.#bookWaits(bookId) ? { available: false, unavailableReason: RUN_WAITING_REASON } : { available: true, unavailableReason: null },
-      runs: listed.map((snapshot) => this.#summary(views.get(snapshot.reviewRunId)!)),
+      runs,
       runsTruncated: rows.length > MAX_REVIEW_RUN_SUMMARIES,
-      run: run === null ? null : { ...run.projection,
-        ...(head !== null && run.projection.state === 'prepared' && run.projection.authorization === null
-          ? { referenceInput: this.repeatRequest(bookId, run.projection.reviewRunId) } : {}) },
+      ...(historyIssues.length ? { historyIssues } : {}),
+      ...(historical ? { historical } : {}),
+      run,
     };
-    return run === null ? workspace : { ...workspace, run: findingPage(workspace.run!, run.candidates) };
+    return workspace;
   }
 
   #head(bookId: string): ManuscriptHead | null {
@@ -5435,9 +5516,17 @@ export class ReviewRunStore {
   ): {
     latest: ReviewRunAttentionReading[];
     completed: ReviewRunAttentionReading[];
+    issues: HistoricalReviewReading[];
   } {
-    const read = (row: SqlRow): ReviewRunAttentionReading => {
-      const view = this.#runStateView(this.#snapshotOf(row));
+    const issues = new Map<string, HistoricalReviewReading>();
+    const read = (row: SqlRow): ReviewRunAttentionReading[] => {
+      const result = this.#readHistory(row, snapshot => project(row, snapshot));
+      if ('value' in result) return [result.value];
+      issues.set(result.issue.reviewRunId, { issue: result.issue, bookId: text(row.book_id), bookTitle: text(row.book_title), createdAt: text(row.created_at) });
+      return [];
+    };
+    const project = (row: SqlRow, snapshot: RunSnapshot): ReviewRunAttentionReading => {
+      const view = this.#runStateView(snapshot);
       const last = this.#db.prepare('SELECT max(recorded_at) last FROM review_run_category_events WHERE review_run_id = ?')
         .get(view.snapshot.reviewRunId) as SqlRow;
       const blockIds = view.snapshot.scope.kind === 'selection' ? view.snapshot.scope.blockIds ?? [] : [];
@@ -5481,14 +5570,15 @@ export class ReviewRunStore {
     // A Run reached the manuscript in every category exactly when each of its categories has a
     // `materialized` event; a terminal optional summary counts as finished even when absent.
     // Counted in SQL so neither list reads a Run it would drop.
+    const source = `CASE WHEN json_valid(r.canonical_json) THEN r.canonical_json ELSE '{}' END`;
     const materialized = `(SELECT count(DISTINCT e.category_id) FROM review_run_category_events e
                             WHERE e.review_run_id = r.review_run_id AND (e.state = 'materialized' OR
                               e.category_id = 'run-synthesis' AND e.state IN ('failed', 'refused', 'interrupted') AND
                               COALESCE(json_extract(e.canonical_json, '$.code'), '') <> '${REVIEW_RUN_CANCELLED}' AND
                               COALESCE((SELECT s.state FROM analysis_run_states s WHERE s.run_record_id = e.run_record_id ORDER BY s.sequence DESC LIMIT 1), '') NOT IN ('cancelled', 'cancelling') AND
-                              EXISTS (SELECT 1 FROM json_each(r.canonical_json, '$.categories') member
+                              EXISTS (SELECT 1 FROM json_each(${source}, '$.categories') member
                                 WHERE json_extract(member.value, '$.entry.synthesisKey') IS NOT NULL)))`;
-    const categories = `json_array_length(r.canonical_json, '$.categories')`;
+    const categories = `coalesce(json_array_length(${source}, '$.categories'), 0)`;
     const lastEvent = `(SELECT max(e.recorded_at) FROM review_run_category_events e WHERE e.review_run_id = r.review_run_id)`;
     // Each Book's latest Run, approved and not yet on the manuscript in every category. One that compared deliverables may be
     // there and still not have compared them all: only its own reading tells, so it is read and dropped when it is done.
@@ -5496,20 +5586,20 @@ export class ReviewRunStore {
       `SELECT r.*, b.title book_title, ${materialized} reached, ${categories} members FROM review_runs r JOIN books b ON b.book_id = r.book_id
        WHERE r.ordinal = (SELECT max(r2.ordinal) FROM review_runs r2 WHERE r2.book_id = r.book_id)
          AND (? = 1 OR EXISTS (SELECT 1 FROM review_run_authorizations a WHERE a.review_run_id = r.review_run_id))
-         AND (${materialized} < ${categories} OR EXISTS (SELECT 1 FROM json_each(r.canonical_json, '$.categories') member
+         AND (${categories} = 0 OR ${materialized} < ${categories} OR EXISTS (SELECT 1 FROM json_each(${source}, '$.categories') member
            WHERE json_type(member.value, '$.entry.deliverables') = 'object'))
          AND (? IS NULL OR r.book_id = ?)
        ORDER BY r.created_at, r.review_run_id LIMIT ?`,
     ).all(scope?.prepared === true ? 1 : 0, scope?.bookId ?? null, scope?.bookId ?? null, limit) as SqlRow[])
-      .map((row) => ({ row, reading: read(row) })).filter(({ row, reading }) => reading.state !== 'settled' || integer(row.reached) < integer(row.members)).map(({ reading }) => reading);
+      .flatMap(row => read(row).filter(reading => reading.state !== 'settled' || integer(row.reached) < integer(row.members)));
     // Every Run on the manuscript in every category whose last category finished within the window.
     const completed = (this.#db.prepare(
       `SELECT r.*, b.title book_title FROM review_runs r JOIN books b ON b.book_id = r.book_id
        WHERE ${materialized} = ${categories} AND ${lastEvent} >= ?
          AND (? IS NULL OR r.book_id = ?)
        ORDER BY ${lastEvent} DESC, r.review_run_id LIMIT ?`,
-    ).all(since, scope?.bookId ?? null, scope?.bookId ?? null, limit) as SqlRow[]).map(read).filter((reading) => reading.state === 'settled');
-    return { latest, completed };
+    ).all(since, scope?.bookId ?? null, scope?.bookId ?? null, limit) as SqlRow[]).flatMap(read).filter((reading) => reading.state === 'settled');
+    return { latest, completed, issues: [...issues.values()] };
   }
 
   /** A Book's pending suggestions, once each as the report reads them, without composing N paged workspaces. */
@@ -5760,7 +5850,7 @@ export class ReviewRunStore {
     page: ReviewFindingPageRequest,
   ): { projection: ReviewRunProjection; candidates: ReviewFindingProjection[] } {
     const { snapshot } = view;
-    const reports = this.#reports(snapshot.reviewRunId);
+    const reports = this.#reports(snapshot);
     const labels = new Map(snapshot.categories.map((category) => [category.categoryId, category.entry.label] as const));
     const findingsOf = (categoryId: string): number => view.findings.filter((finding) => finding.categoryId === categoryId).length;
     const categories = view.categories.filter((categoryView) => categoryView.category.entry.synthesisKey === undefined).map((categoryView): ReviewRunCategoryProjection => {

@@ -984,6 +984,9 @@ export interface TaskMaterialOffersProjection {
  * basis, the coverage matrix, the scope options, the 审阅记录, and the opened Run.
  */
 export interface ReviewWorkspaceProjection {
+  historyIssues?: readonly import('./historical-reading.js').HistoricalReviewIssue[];
+  /** When a failed run is selected, the verified original is separate from the interactive run. */
+  historical?: { issue: import('./historical-reading.js').HistoricalReviewIssue; report: ReviewReportProjection | null };
   launchNotice?: string;
   /** Device-local reading; never a connection probe. */
   connectivity?: 'online' | 'offline';

@@ -1,5 +1,6 @@
 import type { EvaluationWorkspaceProjection, EvaluationMarketProjection } from './evaluation.js';
-import type { GlobalAttentionItemProjection, GlobalAttentionNextStep, GlobalAttentionTarget, ServiceOperationMap } from '../protocol.js';
+import type { GlobalAttentionNextStep, GlobalAttentionTarget, ServiceOperationMap } from '../protocol.js';
+import type { TaskAttentionItem } from './historical-reading.js';
 import type { TaskPlanKind, TaskPlanProjection, TaskWorkProjection } from './task-plan.js';
 
 // ---- ① 任务面 (Issue #423, plan slice S77a; editor-surfaces §1 任务面, V2-UX-TASK-044, TASK-045) --------------------
@@ -24,7 +25,7 @@ export type BookTaskResultRef =
 
 /** One Task of the Book as the panel shows it: 待我处理's item for it, and the result `查看结果` opens. */
 export interface BookTaskItemProjection {
-  item: GlobalAttentionItemProjection;
+  item: TaskAttentionItem;
   /** `null` for a Task that formed no result — a Run that stopped before it read anything. */
   result: BookTaskResultRef | null;
   /**
@@ -79,7 +80,7 @@ export interface TaskOverviewItemProjection {
   readonly label: string;
   readonly at: string;
   readonly detail: string | null;
-  readonly attention: GlobalAttentionItemProjection;
+  readonly attention: TaskAttentionItem;
   readonly selection: BookTaskItemProjection['selection'] | null;
   readonly plan: { readonly kind: TaskPlanKind; readonly ref: string | null } | null;
   readonly result: BookTaskResultRef | null;

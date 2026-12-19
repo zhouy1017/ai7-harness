@@ -9042,19 +9042,28 @@ export class EditorialStore {
    * 待我处理's readings of 结果待确认 completed Runs left (Issue #757; ATTN-002, NOTIF-004): one per Book and Task kind, read only
    * where a revision holds an `outcome-unknown` gap or a completed Run's report names a step so — every list bounded.
    */
-  #unconfirmedAttention(limit: number, bookId: string | null = null): UnconfirmedAttentionReading[] {
+  #unconfirmedAttention(limit: number, unavailable: Array<{ bookId: string; title: string }>): UnconfirmedAttentionReading[] {
     this.#refreshUnconfirmedIndex();
     const pairs = this.#unconfirmedPairs ?? this.#unconfirmedPairRows();
     if (this.#unconfirmedPairs === null && this.#unconfirmedMayKeep()) this.#unconfirmedPairs = pairs;
     const surfaces = new Map<string, { bookId: string; surface: TaskPlanKind }>();
     for (const pair of pairs) {
-      if (bookId !== null && asString(pair.book_id) !== bookId) continue;
       const surface = unconfirmedSurfaceOf(asString(pair.kind));
       if (surface !== null) surfaces.set(`${asString(pair.book_id)}\n${surface}`, { bookId: asString(pair.book_id), surface });
     }
     const readings: UnconfirmedAttentionReading[] = [];
     for (const { bookId: book, surface } of surfaces.values()) {
-      const listed = this.#unconfirmedListed(book, surface);
+      let listed;
+      try {
+        listed = this.#unconfirmedListed(book, surface);
+      } catch (error) {
+        if (!(error instanceof StoreError) || surface !== 'review-run' ||
+            !(error.code.startsWith('ANALYSIS_HISTORY_') || ['ANALYSIS_RECORD_INVALID', 'ANALYSIS_CHILD_PROFILE_REFUSED'].includes(error.code))) throw error;
+        const row = this.#authority.prepare('SELECT title FROM books WHERE book_id = ?').get(book);
+        if (row === undefined) throw error;
+        unavailable.push({ bookId: book, title: asString(row.title) });
+        continue;
+      }
       const entries = [...listed.ranges, ...listed.steps];
       if (entries.length === 0) continue;
       const title = this.#authority.prepare('SELECT title FROM books WHERE book_id = ?').get(book) as SqlRow | undefined;
@@ -9105,7 +9114,8 @@ export class EditorialStore {
         const baseline = this.#baselineAnalysis.attentionReadings(progress, since, limit);
         const custom = this.#customAnalysisAttention(progress, since, limit, null);
         const review = this.#reviewRuns.attentionReadings(progress, since, limit);
-        return composeGlobalAttention({
+        const unavailable: Array<{ bookId: string; title: string }> = [];
+        const attention = composeGlobalAttention({
           bookTasks: (this.#authority.prepare('SELECT book_id FROM books').all() as SqlRow[]).flatMap((book) =>
             this.inspectBookTasks(asString(book.book_id), progress, waitingFor, () => null, limit, false).groups.flatMap((group) => group.items)
               .map((entry) => entry.item).filter((item) => item.target.kind === 'dialogue' || item.group === 'recent' && item.target.kind === 'task-plan')),
@@ -9118,17 +9128,19 @@ export class EditorialStore {
           analysisOutcomes: [...baseline.outcomes, ...custom.outcomes],
           waitingTasks: this.#waitingTaskAttention(null, limit, progress),
           reviewRuns: review.latest,
+          reviewIssues: review.issues,
           reviewCompletions: review.completed,
           maintenance: this.#maintenanceCases.attentionReadings(limit),
           libraryMaterials: this.#libraryMaterials.attentionReadings(limit),
           learningMaterials: learningSupervision.learningAttention(this.#learningSupervisionHost, limit),
           materialIndexes: this.#materialIndexAttention(since, limit),
-          unconfirmed: this.#unconfirmedAttention(limit),
+          unconfirmed: this.#unconfirmedAttention(limit, unavailable),
           // Every Book's unfinished Task Intent Drafts (Issue #423, slice 7a): in 待我处理 only as their own card.
           drafts: this.#draftCall(() => this.#draftAttention(null)),
           busy,
           waitingFor,
         }, now);
+        return unavailable.length === 0 ? attention : { ...attention, unconfirmedUnavailable: unavailable };
       } catch (error) {
         if (error instanceof GlobalAttentionError || error instanceof MaintenanceCaseError || error instanceof LibraryMaterialError ||
             error instanceof LearningEligibilityError || error instanceof DecisionFeedbackError || error instanceof AnalysisFeedbackError ||
@@ -9169,7 +9181,7 @@ export class EditorialStore {
         const baseline = this.#baselineAnalysis.attentionReadings(progress, '', limit, { bookId, cancelled: true });
         const custom = this.#customAnalysisAttention(progress, '', limit, { bookId, cancelled: true });
         // 待我处理 asks each Book for its dialogues and finished drafts alone and reads the reviews of all Books itself (Issue #1958).
-        const review = work ? this.#reviewRuns.attentionReadings(progress, '', limit, { bookId, prepared: true }) : { latest: [], completed: [] };
+        const review = work ? this.#reviewRuns.attentionReadings(progress, '', limit, { bookId, prepared: true }) : { latest: [], completed: [], issues: [] };
         const otherOutcomes = (['initial-evaluation', 'readers-report', 'evaluation-rewrite', 'writing'] as const).flatMap((kind) => {
           const ledger = kind === 'initial-evaluation' ? this.#initialEvaluation : this.#anyLedgerOfKind(kind);
           return ledger === null ? [] : ledger.attentionReadings(progress, '', limit, { bookId, cancelled: true }).outcomes.map((outcome) => ({ kind, outcome }));
@@ -9180,6 +9192,7 @@ export class EditorialStore {
           analysisOutcomes: [...baseline.outcomes, ...custom.outcomes],
           waitingTasks: this.#waitingTaskAttention(bookId, limit, progress),
           reviewRuns: review.latest,
+          reviewIssues: review.issues,
           reviewCompletions: review.completed,
           waitingFor,
           // Its dialogue Tasks (Issue #52, S17a; TASK-044), each read through the Harness Session Ledger.

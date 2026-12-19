@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BaselineAnalysisStore } from '../../src/service/analysis/baseline-analysis-store.js';
+import { AnalysisError } from '../../src/service/analysis/canonical.js';
 import { EditorialStore } from '../../src/service/store.js';
 import { resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
 import { BaselineAnalysisExecutionOwner } from '../../src/service/analysis/execution.js';
@@ -21,7 +23,7 @@ import {
   type ReviewRunProjection,
   type ReviewRunScopeRequest,
 } from '../../src/shared/protocol.js';
-import { TYPOS_AND_USAGE } from '../support/review-categories.js';
+import { TYPOS_AND_USAGE, STYLE_AND_FORMAT } from '../support/review-categories.js';
 import { type ServiceTestRoots } from '../support/temp-data-root.js';
 import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 import {
@@ -127,6 +129,49 @@ function states(projection: BookTasksProjection, key: BookTaskGroupKey): string[
 }
 
 describe('the 任务 panel over the real store on exact sample1', () => {
+  it('isolates one unreadable plan across three Books, preserving a later round and only the original verified report', async () => {
+    const fixture = await loadModelFixture(FIXTURES_ROOT, 'sample1-review-cross-chapter-authored');
+    const store = await open(fixture), owner = ownerOf(store, fixture);
+    const driver = new ReviewRunDriver(store.reviewRunDriveSteps, owner);
+    const round = (bookId: string, category = TYPOS_AND_USAGE.categoryId) => {
+      let work = store.createReviewRunPreparationWork(bookId, [category], WHOLE, launchPolicy);
+      while (!work.done) work = store.advanceReviewRunPreparationWork(work.workId!);
+      const run = work.projection!.run!;
+      store.authorizeReviewRun(bookId, run.reviewRunId, run.categories.filter(c => c.planEnvelopeDigest !== null)
+        .map(c => ({ categoryId: c.categoryId, planEnvelopeDigest: c.planEnvelopeDigest! })));
+      return run;
+    };
+    try {
+      const { bookId } = await importBook(store, '审阅甲', true);
+      const old = round(bookId);
+      await driver.drive(old.reviewRunId);
+      const report = store.generateReviewReport(bookId, old.reviewRunId).run!.report!;
+      const newer = round(bookId, STYLE_AND_FORMAT.categoryId);
+      const second = round((await importBook(store, '审阅乙', false)).bookId);
+      const third = round((await importBook(store, '审阅丙', false)).bookId);
+      const original = BaselineAnalysisStore.prototype.frozenPlan;
+      const fault = vi.spyOn(BaselineAnalysisStore.prototype, 'frozenPlan').mockImplementation(function (this: BaselineAnalysisStore, id, digest) {
+        if (id === old.categories[0]!.taskIntentId) throw new AnalysisError('ANALYSIS_HISTORY_INCOMPLETE', 'internal');
+        return original.call(this, id, digest);
+      });
+      const taskList = () => store.inspectTaskOverview(() => null, 2, () => null, false).groups.flatMap(g => g.items);
+      const overview = taskList();
+      const attention = store.inspectGlobalAttention(() => null, false).groups.flatMap(g => g.items);
+      const issue = { reason: 'incomplete', reviewRunId: old.reviewRunId, ordinal: 1, reportAvailable: true };
+      expect(overview.find(row => row.attention.historyIssue)).toMatchObject({ state: 'waiting', plan: null, attention: { historyIssue: issue } });
+      expect(attention.find(row => row.historyIssue)?.historyIssue).toEqual(issue);
+      for (const run of [newer, second, third]) for (const rows of [overview, attention]) expect(rows.some(row => row.itemId === `review:${run.reviewRunId}`)).toBe(true);
+      expect(store.inspectReviewWorkspace(bookId, null).run?.reviewRunId).toBe(newer.reviewRunId);
+      expect(store.inspectReviewWorkspace(bookId, old.reviewRunId)).toMatchObject({ run: null, historical: { issue, report: { digest: report.digest } } });
+      expect(() => store.inspectReviewWorkspace(bookId, second.reviewRunId)).toThrow(expect.objectContaining({ code: 'REVIEW_RUN_NOT_FOUND' }));
+      fault.mockImplementation(() => { throw new Error('database unavailable'); });
+      expect(taskList).toThrow('database unavailable');
+    } finally {
+      vi.restoreAllMocks();
+      await driver.dispose(); await owner.dispose(); store.close();
+    }
+  }, 300_000);
+
   it('follows one Book\'s baseline Tasks from a plan nobody started to a completion and a cancellation, lists no other Book\'s, and writes nothing', async () => {
     const fixture = await loadModelFixture(FIXTURES_ROOT, 'sample1-baseline-happy');
     const store = await open(fixture);
