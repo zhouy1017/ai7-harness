@@ -237,6 +237,21 @@ describe('Proposal workspace commands (#902)', () => {
     expect(() => decodeRequest(encoder.encode(JSON.stringify({ ...frames[4], input: { ...frames[4]!.input, recovery: 'retry' } })))).toThrow(ProtocolError);
   });
 
+  it('admits editor revision creation IDs only on a matching Apply shape', () => {
+    const common = { manuscriptId: randomUUID(), branchId: randomUUID(), windowStartBlockId: `blk_${'1'.repeat(24)}`, clientEffectId: randomUUID() };
+    const editorRevision = { kind: 'replace-current', clientMarkIds: [randomUUID()] } as const;
+    const single = { ...common, markId: randomUUID(), interaction: 'accept-and-apply', editedText: null, reason: null, editorRevision } as const;
+    const batch = { ...common, markIds: [randomUUID(), randomUUID()], editorRevision: { kind: 'revise', clientMarkIds: [randomUUID(), randomUUID()] } } as const;
+    expectAcceptedInputs([{ op: 'applyChangeSuggestion', input: single }, { op: 'applyChangeSuggestionBatch', input: batch }]);
+    expectRejectedInputs([
+      ['applyChangeSuggestion', { ...single, interaction: 'apply-recorded-decision' }],
+      ['applyChangeSuggestion', { ...single, editorRevision: { ...editorRevision, extra: true } }],
+      ['applyChangeSuggestion', { ...single, editorRevision: { ...editorRevision, kind: 'other' } }],
+      ['applyChangeSuggestionBatch', { ...batch, editorRevision }],
+      ['applyChangeSuggestionBatch', { ...batch, editorRevision: { ...batch.editorRevision, clientMarkIds: ['x', 'y'] } }],
+    ]);
+  });
+
   it('preserves the existing batch Apply request bytes', () => {
     const frame: ServiceRequest = { id: '00000000-0000-4000-8000-000000000001', op: 'applyChangeSuggestionBatch', input: {
       manuscriptId: '00000000-0000-4000-8000-000000000002', branchId: '00000000-0000-4000-8000-000000000003', windowStartBlockId: `blk_${'1'.repeat(24)}`,

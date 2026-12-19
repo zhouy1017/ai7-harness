@@ -2061,16 +2061,19 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
   };
 
   /** The editor's revision of each part of their selection, applied at once: one Effect, so one 撤销本次修改 takes it all back. */
-  async function recordAndApplySegments(segments: ReadonlyArray<RevisionSegment>, rationale: string | null): Promise<string | null> {
+  async function recordAndApplySegments(segments: ReadonlyArray<RevisionSegment>, rationale: string | null, kind: 'revise' | 'replace-current' = 'revise'): Promise<string | null> {
     if (destroyed || refuseWhileBusy() || segments.length === 0) return null;
     const markIds: string[] = [];
+    const editorRevision = { kind, clientMarkIds: [] as string[] };
     const recorded = await command(async () => {
       await editor.flush();
       const current = editor.currentWindow();
       for (const segment of segments) {
+        const clientMarkId = crypto.randomUUID();
+        editorRevision.clientMarkIds.push(clientMarkId);
         const result = await api.createEditorialMark({
           ...binding(),
-          clientMarkId: crypto.randomUUID(),
+          clientMarkId,
           baseRevisionId: current.revisionId,
           expectedJournalSequence: current.journalSequence,
           blockId: segment.blockId,
@@ -2091,13 +2094,13 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     if (!recorded || markIds.length !== segments.length) return null;
     const first = markIds[0]!;
     await writeManuscript(first, (clientEffectId) => markIds.length === 1
-      ? api.applyChangeSuggestion({ ...binding(), markId: first, clientEffectId, interaction: 'accept-and-apply', editedText: null, reason: null })
-      : api.applyChangeSuggestionBatch({ ...binding(), markIds, clientEffectId }), QUICK_REVISE_APPLIED, undefined, false, markIds);
+      ? api.applyChangeSuggestion({ ...binding(), markId: first, clientEffectId, editorRevision, interaction: 'accept-and-apply', editedText: null, reason: null })
+      : api.applyChangeSuggestionBatch({ ...binding(), markIds, clientEffectId, editorRevision }), QUICK_REVISE_APPLIED, undefined, false, markIds);
     return editor.currentWindow().marks.find((mark) => mark.markId === first)?.status === 'applied' ? first : null;
   }
 
   const recordAndApplyEditorRevision: EditorialMarksSurface['recordAndApplyEditorRevision'] = (range, proposedText, rationale) =>
-    recordAndApplySegments([{ ...range, proposedText }], rationale ?? null);
+    recordAndApplySegments([{ ...range, proposedText }], rationale ?? null, 'replace-current');
 
   /** 修改此处 (Issue #1411): the composer below the selection, prefilled with its words; 应用修改 records and applies the revision. */
   const composeQuickRevision = async (): Promise<void> => {

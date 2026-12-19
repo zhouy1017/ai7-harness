@@ -64,11 +64,11 @@ function journal(blockId: string, at: number, insertText = '', to = at, structur
   });
 }
 
-function suggestion(blockId: string, from: number, to: number, proposedText = '〔建议〕'): string {
+function suggestion(blockId: string, from: number, to: number, proposedText = '〔建议〕', clientMarkId: string = randomUUID()): string {
   const now = window();
   const block = now.blocks.find((candidate) => candidate.blockId === blockId)!;
   return store.createEditorialMark({
-    ...book, windowStartBlockId: now.blocks[0]!.blockId, clientMarkId: randomUUID(), baseRevisionId: now.revisionId,
+    ...book, windowStartBlockId: now.blocks[0]!.blockId, clientMarkId, baseRevisionId: now.revisionId,
     expectedJournalSequence: now.journalSequence, blockId, baseBlockDigest: block.digest, fromGrapheme: from, toGrapheme: to,
     selectedText: graphemesOf(block.text).slice(from, to).join(''), kind: 'change-suggestion', highlightColor: null,
     body: '', proposedText, rationale: null,
@@ -388,6 +388,49 @@ describe('undo by editor step (ADR 0105 §1)', () => {
     const at = (blockId: string): number => window().blocks.findIndex((block) => block.blockId === blockId);
     expect(textOf(a.blockId)).toBe(original[at(a.blockId)]);
     expect(textOf(b.blockId)).toBe(bothApplied[at(b.blockId)]);
+  });
+
+  it.each(['replace-current', 'revise', 'span'] as const)('takes back only the fresh editor cards for %s and restores them on redo', async kind => {
+    const original = texts();
+    const [a, b] = paragraphs();
+    const prior = suggestion(a!.blockId, 4, 8);
+    const blocks = kind === 'span' ? [a!, b!] : [a!];
+    const clientMarkIds = blocks.map(() => randomUUID());
+    const markIds = blocks.map((block, i) => suggestion(block.blockId, 4, 8, '〔建议〕', clientMarkIds[i]));
+    const common = { ...binding(), clientEffectId: randomUUID(), editorRevision: {
+      kind: kind === 'span' ? 'revise' as const : kind, clientMarkIds,
+    } };
+    const apply = () => markIds.length === 1
+      ? store.applyChangeSuggestion({ ...common, markId: markIds[0]!, interaction: 'accept-and-apply', editedText: null, reason: null })
+      : store.applyChangeSuggestionBatch({ ...common, markIds });
+    const receipt = apply().application;
+    expect(apply().application.effectId).toBe(receipt.effectId);
+    const written = texts();
+    expect(written).not.toEqual(original);
+    store.markCleanShutdown();
+    store.close();
+    store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+    for (let i = 0; i < 3; i++) {
+      undo();
+      expect(texts()).toEqual(original);
+      expect(window().marks.filter(mark => markIds.includes(mark.markId))).toHaveLength(0);
+      expect(markAt(prior).status).toBe('open');
+      redo();
+      expect(texts()).toEqual(written);
+      for (const id of markIds) expect(markAt(id).status).toBe('applied');
+    }
+  });
+
+  it('refuses a mismatched creation receipt and leaves ordinary accept undo pending', () => {
+    const markId = suggestion(paragraphs()[0]!.blockId, 4, 8);
+    const apply = () => store.applyChangeSuggestion({ ...binding(), markId, clientEffectId: randomUUID(),
+      interaction: 'accept-and-apply', editedText: null, reason: null,
+      editorRevision: { kind: 'revise', clientMarkIds: [randomUUID()] } });
+    expect(code(apply)).toBe('APPLY_INVALID');
+    expect(steps()).toHaveLength(0);
+    accept(markId);
+    undo();
+    expect(markAt(markId).status).toBe('open');
   });
 
   it('undoes a 全部替换 as one step, each occurrence still reversible on its card first', () => {

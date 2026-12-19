@@ -324,6 +324,13 @@ function validModelComparisonInput(op: string, input: unknown): boolean {
     typeof input.receipt === 'string' && /^[0-9a-f]{64}$/u.test(input.receipt);
 }
 
+function validEditorRevision(value: unknown, count: number, batch: boolean): boolean {
+  return isRecord(value) && hasExactKeys(value, ['kind', 'clientMarkIds']) &&
+    (value.kind === 'revise' || !batch && value.kind === 'replace-current') &&
+    Array.isArray(value.clientMarkIds) && value.clientMarkIds.length === count &&
+    value.clientMarkIds.every(validUuid) && new Set(value.clientMarkIds).size === count;
+}
+
 function validUuid(value: unknown): value is string {
   return isBoundedString(value, 36) && UUID_PATTERN.test(value);
 }
@@ -2377,15 +2384,16 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
       break;
     }
     case 'applyChangeSuggestion': {
-      const input = requireInput(
+      const input = requireInputWithOptional(
         value.input,
         ['manuscriptId', 'branchId', 'windowStartBlockId', 'markId', 'clientEffectId', 'interaction', 'editedText', 'reason'],
-        tentativeId,
+        ['editorRevision'], tentativeId,
       );
       if (
         !validMarkBinding(input) ||
         !isBoundedString(input.markId, 36) || !UUID_PATTERN.test(input.markId) ||
         !isBoundedString(input.clientEffectId, 36) || !UUID_PATTERN.test(input.clientEffectId) ||
+        (input.editorRevision !== undefined && (input.interaction !== 'accept-and-apply' || !validEditorRevision(input.editorRevision, 1, false))) ||
         !(input.interaction === 'accept-and-apply' || input.interaction === 'accept-edited-and-apply' || input.interaction === 'apply-recorded-decision') ||
         !(input.editedText === null || isBoundedString(input.editedText, MAX_MARK_BODY_CODE_UNITS, true)) ||
         !(input.reason === null || isBoundedString(input.reason, MAX_MARK_BODY_CODE_UNITS))
@@ -2395,11 +2403,12 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
       break;
     }
     case 'applyChangeSuggestionBatch': {
-      const input = requireInput(value.input, ['manuscriptId', 'branchId', 'windowStartBlockId', 'markIds', 'clientEffectId'], tentativeId);
+      const input = requireInputWithOptional(value.input, ['manuscriptId', 'branchId', 'windowStartBlockId', 'markIds', 'clientEffectId'], ['editorRevision'], tentativeId);
       if (
         !validMarkBinding(input) ||
         !isBoundedString(input.clientEffectId, 36) || !UUID_PATTERN.test(input.clientEffectId) ||
         !Array.isArray(input.markIds) || input.markIds.length === 0 || input.markIds.length > 500 ||
+        (input.editorRevision !== undefined && !validEditorRevision(input.editorRevision, input.markIds.length, true)) ||
         !input.markIds.every((markId) => isBoundedString(markId, 36) && UUID_PATTERN.test(markId))
       ) {
         throw new ProtocolError(tentativeId);
