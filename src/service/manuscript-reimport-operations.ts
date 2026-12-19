@@ -53,7 +53,7 @@ import {
   stagedImportSourcesMatch,
   type WordReadingKind
 } from './import-retention.js';
-import { requireUncommittedImportDraft } from './import-editing-operations.js';
+import { requireUncommittedImportDraft } from './import-draft-state.js';
 import { replaceWorkingState } from './manuscript/working-positions.js';
 import { supersedeAllSteps } from './manuscript/editor-steps.js';
 import type { ManuscriptBlockKind } from '../shared/protocol.js';
