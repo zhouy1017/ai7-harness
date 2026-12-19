@@ -110,7 +110,7 @@ function renderGlobalAttention(bookId?: string | null): void {
   content.classList.add('global-attention');
   // A notice for several events of one Book opens the list of that Book alone (NOTIF-008), its own count beside it.
   const surface = mountGlobalAttention({
-    openTasks: () => renderTaskOverview(),
+    openTasks: () => renderTaskOverview(undefined, true),
     startTask: () => { renderTaskOverview(); state.taskOverviewSurface?.showStart(); },
     root: content,
     ...(bookId === undefined ? {} : { bookId }),
@@ -180,10 +180,11 @@ function configureBookTask(bookId: string, kind: 'review' | 'writing', returnToO
     if (returnToOverview) screen.firstElementChild?.append(button('返回任务总览', 'quiet', () => renderTaskOverview()));
   });
 }
-function renderTaskOverview(focusItemId?: string): void {
+function renderTaskOverview(focusItemId?: string, showAll = false): void {
   taskDrawer.close(false);
   const content = panel(); content.classList.add('task-overview');
   const surface = mountTaskOverview({ root: content, api: api, setStatus, beforeStart: settleScreen,
+    showAll: showAll || focusItemId !== undefined,
     onChanged: () => globalAttentionReader.refresh(),
     onProjection: (projection) => paintTaskNavigationBadge(taskNavigationBadge, projection),
     openTarget: openOverviewTask, openRecord: (item) => void openGlobalAttentionTarget(item.target), openNetworkProxySettings: () => void renderModelServiceSettings(),

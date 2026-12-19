@@ -60,6 +60,8 @@ export function taskOverviewCard(item: TaskOverviewItemProjection, act: (item: T
   node.addEventListener('click', () => act(item, 'open')); return node;
 }
 export interface TaskOverviewOptions {
+  /** A progress link promises all Books even if this page last had a filter. */
+  readonly showAll?: boolean;
   readonly beforeStart?: () => Promise<boolean>;
   readonly onChanged?: () => void; readonly onProjection?: (projection: TaskOverviewProjection) => void;
   readonly root: HTMLElement; readonly api: Pick<RendererApi, 'inspectTaskOverview' | 'controlAllTasks' | 'startQuickTasks' | 'reorderQueuedRun' | 'taskOverviewCall' | 'pollServiceJob'>; readonly bookId?: string;
@@ -77,12 +79,16 @@ export interface TaskOverviewOptions {
 export interface TaskOverviewSurface { refresh(): void; showStart(): void; focus(itemId: string): void; destroy(): void; }
 export function mountTaskOverview(options: TaskOverviewOptions): TaskOverviewSurface {
   let actionGeneration = 0;
+  let refreshPending = false;
+  let lastFailure: string | null = null;
   let destroyed = false, busy = false, inFlight = false; let projection: TaskOverviewProjection | null = null; let painted = ''; let selectedId: string | null = null; let pendingFocus: string | null = null;
   const recipes = new Map<string, Promise<boolean>>();
   let recipeSources = '';
   const key = `ai7.task-overview.filters.${options.bookId ?? 'all'}`;
   let selectedBook = options.bookId ?? 'all', selectedType = 'all', selectedTime = 'today';
-  try { const saved = JSON.parse(localStorage.getItem(key) ?? '{}') as Record<string, string>; selectedBook = options.bookId ?? saved['book'] ?? 'all'; selectedType = saved['type'] ?? 'all'; selectedTime = saved['time'] ?? 'today'; } catch { /* A missing view preference uses its default. */ }
+  if (!options.showAll) {
+    try { const saved = JSON.parse(localStorage.getItem(key) ?? '{}') as Record<string, string>; selectedBook = options.bookId ?? saved['book'] ?? 'all'; selectedType = saved['type'] ?? 'all'; selectedTime = saved['time'] ?? 'today'; } catch { /* A missing view preference uses its default. */ }
+  }
   const save = (): void => localStorage.setItem(key, JSON.stringify({ book: selectedBook, type: selectedType, time: selectedTime }));
   const remember = (): void => { save(); painted = ''; paint(); };
   // The page's name is said once, by the context header; the heading stays for the page's label (#1522).
@@ -94,7 +100,8 @@ export function mountTaskOverview(options: TaskOverviewOptions): TaskOverviewSur
   if (options.bookId) { heading.hidden = true; context.hidden = true; selectedType = 'all'; selectedTime = 'all'; }
   // The page's one sentence while it holds tasks; with none, the sentence in its place is the empty page's.
   const note = el('p', 'field-note', '队列顺序保存在本次使用中；重新启动后按发起顺序排列。'); note.hidden = true;
-  const sheet = createSheet('task-overview-sheet'); options.root.append(headingRow, filters, host, note, sheet);
+  const failure = el('p', 'attention-note'); failure.hidden = true;
+  const sheet = createSheet('task-overview-sheet'); options.root.append(headingRow, failure, filters, host, note, sheet);
   // The sheet is painted before it is shown, so its focus and its ticked Book are there when it opens; the sheet itself takes focus in and returns it.
   let sheetOpening = false;
   const openSheet = (): Promise<void> => paintSheet().then(() => { if (!destroyed) { start.focus(); sheet.show(); } }, (error: unknown) => options.setStatus(rendererErrorMessage(error, '暂时无法打开发起任务。'), 'error'));
@@ -105,14 +112,14 @@ export function mountTaskOverview(options: TaskOverviewOptions): TaskOverviewSur
   });
   async function paintSheet(): Promise<void> {
     const defaults = await readActionDefaults(); if (destroyed) return;
-    projection ??= await options.api.inspectTaskOverview(); if (destroyed) return;
-    const books = (projection?.books ?? []).filter((book) => !options.bookId || options.bookId === book.bookId); const list = el('div', 'task-overview-sheet-books');
+    const sheetData = projection ?? await options.api.inspectTaskOverview(); if (destroyed) return;
+    const books = (sheetData.books ?? []).filter((book) => !options.bookId || options.bookId === book.bookId); const list = el('div', 'task-overview-sheet-books');
     // It opens with one Book: the one this page is about, else the Book last used, else none; a task is never started for a Book the editor did not tick.
     const opened = options.bookId ?? (selectedBook !== 'all' ? selectedBook : books.find((book) => defaults.taskBooks.includes(book.bookId))?.bookId) ?? null;
     for (const book of books) { const label = el('label', 'task-overview-sheet-book'); const input = el('input'); input.type = 'checkbox'; input.value = book.bookId; input.checked = book.bookId === opened; label.append(input, document.createTextNode(book.title)); list.append(label); }
     const type = el('select'); type.setAttribute('aria-label', '工序');
     const procedures = new Map<string, string>(PROCEDURES);
-    for (const rule of projection?.quickStarts ?? []) if (!options.bookId || rule.bookId === options.bookId) procedures.set(rule.procedureId, rule.label);
+    for (const rule of sheetData.quickStarts ?? []) if (!options.bookId || rule.bookId === options.bookId) procedures.set(rule.procedureId, rule.label);
     for (const [id, label] of procedures) type.add(new Option(label, id));
     type.value = procedures.has(defaults.taskProcedure) ? defaults.taskProcedure : PROCEDURES[0][0];
     const added = el('span'); added.dataset['taskOverviewAdded'] = ''; let count = 0;
@@ -274,11 +281,13 @@ export function mountTaskOverview(options: TaskOverviewOptions): TaskOverviewSur
     return node;
   }
   async function refresh(): Promise<void> {
-    if (destroyed || inFlight) return;
+    if (destroyed) return;
+    if (inFlight) { refreshPending = true; return; }
     inFlight = true;
     try {
       const next = await options.api.inspectTaskOverview();
-      if (destroyed) return;
+      if (destroyed || refreshPending) return;
+      if (lastFailure !== null) { lastFailure = null; failure.hidden = true; failure.replaceChildren(); }
       // A newer source of the same kind can supersede a completed plan without changing the older row.
       const sources = JSON.stringify(next.groups.flatMap(group => group.items).filter(item => item.plan)
         .map(item => [item.bookId, item.plan, item.at, item.attention.state, item.runRecordId, item.attention.facts.stopReason]));
@@ -287,8 +296,20 @@ export function mountTaskOverview(options: TaskOverviewOptions): TaskOverviewSur
       options.onProjection?.(next);
       if (!pollControlEngaged(options.root, false)) paint();
     } catch (error) {
-      if (!destroyed) options.setStatus(rendererErrorMessage(error, '任务总览暂时无法读取。'), 'error');
-    } finally { inFlight = false; }
+      if (destroyed || refreshPending) return;
+      const message = rendererErrorMessage(error, '任务总览暂时无法读取。');
+      if (message === lastFailure) return;
+      lastFailure = message;
+      options.setStatus(message, 'error');
+      const retry = el('button', 'quiet', '重新读取');
+      retry.addEventListener('click', () => void refresh());
+      failure.hidden = false;
+      failure.replaceChildren(projection ? '任务进度未能更新，以下是上次读取的状态。' : '暂时无法列出任务。',
+        '这次读取不会中断正在运行的任务，页面会自动重试。', retry);
+    } finally {
+      inFlight = false;
+      if (refreshPending) { refreshPending = false; void refresh(); }
+    }
   }
   function keydown(event: KeyboardEvent): void {
     if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
@@ -311,6 +332,6 @@ export function mountTaskOverview(options: TaskOverviewOptions): TaskOverviewSur
     }
   }, 1000);
   document.addEventListener('visibilitychange', visible);
-  options.root.addEventListener('keydown', keydown); const timer = window.setInterval(refresh, 2000); refresh();
+  options.root.addEventListener('keydown', keydown); const timer = window.setInterval(() => { if (!inFlight) void refresh(); }, 2000); refresh();
   return { refresh, showStart() { void openSheet(); }, focus(itemId) { selectedId = itemId; pendingFocus = itemId; const node = [...host.querySelectorAll<HTMLElement>('[data-task-item]')].find((row) => row.dataset['taskItem'] === itemId); node?.focus(); node?.scrollIntoView({ block: 'nearest' }); }, destroy() { destroyed = true; window.clearInterval(timer); window.clearInterval(workClock); document.removeEventListener('visibilitychange', visible); options.root.removeEventListener('keydown', keydown); if (sheet.open) sheet.close(); options.root.replaceChildren(); } };
 }

@@ -249,9 +249,12 @@ export function mountTaskPanel(options: TaskPanelOptions): TaskPanelSurface {
         tasks = null;
         painted = '';
         element.dataset['taskPanel'] = 'unavailable';
-        scope.textContent = '';
-        compose.replaceChildren();
-        groups.replaceChildren(el('p', 'attention-note task-panel-unavailable', options.errorMessage(error, TASK_PANEL_STATUS_LINES.unavailable)));
+        delete element.dataset['taskPanelRunning'];
+        scope.textContent = options.errorMessage(error, TASK_PANEL_STATUS_LINES.unavailable);
+        // The cards have an independent reader. A failed total must never detach that reader's host.
+        const retry = el('button', 'quiet', '重新读取');
+        retry.addEventListener('click', () => read(true));
+        compose.replaceChildren(el('p', 'attention-note task-panel-unavailable', '本书统计和发起入口暂不可用。任务进度仍会单独刷新。'), retry);
       },
     );
   }
@@ -268,7 +271,6 @@ export function mountTaskPanel(options: TaskPanelOptions): TaskPanelSurface {
     scope.textContent = taskPanelScopeLine(total);
     paintParked();
     paintCompose();
-    overview?.refresh();
     restoreInteraction();
     // Every group's order and every control's state follow a read; so does whether the whole panel is disabled.
     if (working) for (const control of element.querySelectorAll<HTMLButtonElement>('button')) control.disabled = true;
@@ -336,7 +338,7 @@ export function mountTaskPanel(options: TaskPanelOptions): TaskPanelSurface {
     try { await action(); }
     catch (error) { options.setStatus(options.errorMessage(error, '任务未能开始。'), 'error'); }
     finally {
-      if (bookId === book) { working = false; read(true); }
+      if (bookId === book) { working = false; overview?.refresh(); read(true); }
     }
   }
 
@@ -353,6 +355,7 @@ export function mountTaskPanel(options: TaskPanelOptions): TaskPanelSurface {
       working = false;
       element.dataset['taskPanel'] = 'loading';
       scope.textContent = TASK_PANEL_STATUS_LINES.loading;
+      parkedHost.replaceChildren();
       compose.replaceChildren();
       groups.replaceChildren();
       overview?.destroy();
@@ -371,7 +374,9 @@ export function mountTaskPanel(options: TaskPanelOptions): TaskPanelSurface {
     },
     refresh() {
       if (bookId === null) return;
+      if (paused) { this.show(bookId); return; }
       paused = false;
+      overview?.refresh();
       read(true);
     },
     stop() {
