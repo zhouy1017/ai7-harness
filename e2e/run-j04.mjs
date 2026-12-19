@@ -3849,14 +3849,15 @@ async function main() {
       const box=(node)=>node.getBoundingClientRect(),style=getComputedStyle(card),px=(value)=>parseFloat(value)||0,line=(node)=>{const s=getComputedStyle(node);return px(s.lineHeight)||px(s.fontSize)*1.5;};
       const quote=card.querySelector(':scope > .review-finding-quote'),q=getComputedStyle(quote),sentence=card.querySelector('.fact-card-sentence');
       const parts=['.fact-card-head .fact-card-badge',':scope > .review-finding-quote','.fact-card-sentence','[data-fact-action="fact-workspace"]',
-        '.fact-card-actions [data-review-action="go-to-text"]','.fact-card-actions [data-review-action="ignore-now"]'].map(selector=>(${measureControl})(card.querySelector(selector))?.inside);
+        '.fact-card-actions [data-review-action="go-to-text"]','.fact-card-actions [data-review-action="ignore-now"]',
+        '.fact-card-actions [data-review-action="keep-usage"]'].map(selector=>(${measureControl})(card.querySelector(selector))?.inside);
       const vertical=(s)=>px(s.paddingTop)+px(s.paddingBottom)+px(s.borderTopWidth)+px(s.borderBottomWidth);
       const bound=vertical(style)+box(card.querySelector('.fact-card-head')).height+2*line(quote)+vertical(q)+px(q.marginTop)+px(q.marginBottom)+line(sentence)+box(card.querySelector('.fact-card-actions')).height+3*px(style.rowGap)+2;
       resolve({width:innerWidth,height:innerHeight,parts,card:box(card).height,bound,quote:box(quote).height,quoteBound:2*line(quote)+vertical(q)+1,
         address:card.textContent.includes(${JSON.stringify(sourced.quote)}) && !card.textContent.includes('http://') && !card.textContent.includes('https://'),badges:card.querySelectorAll('[data-state-term]').length,
         buttons:Array.from(card.querySelectorAll('button'),(button)=>button.textContent)});})))`);
     requireJourney(collapsed.parts.every(Boolean) && collapsed.card <= collapsed.bound && collapsed.quote <= collapsed.quoteBound && collapsed.address && collapsed.badges === 1 &&
-      JSON.stringify(collapsed.buttons) === JSON.stringify(['展开', '回到原文', '忽略']), 'factual-card-ordinary-collapsed', collapsed);
+      JSON.stringify(collapsed.buttons) === JSON.stringify(['展开', '回到原文', '忽略', '保留用法']), 'factual-card-ordinary-collapsed', collapsed);
     // The Task Drawer beside or over the card: docked, 展开 stays topmost; overlaid, closing it by pointer gives the card its place back.
     await pressInWindow(renderer, '.review-run-heading > [data-review-action="view-plan"]', 'factual-card-ordinary-open-drawer');
     await waitFor(renderer, `(async () => {const drawer=document.querySelector('#task-drawer');if(drawer?.dataset.taskDrawer!=='open')return false;const before=drawer.getBoundingClientRect().left;await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
