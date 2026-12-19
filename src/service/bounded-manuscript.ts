@@ -6,13 +6,13 @@ import { BoundedStoreError, BoundedStoreFatalError, requireBounded, one, asStrin
 import { openRestoreStep, recordStepAnchors, recordGroupPart, RestoreConflict, stepQuote, supersedeAllSteps, type EditorStepHost } from './manuscript/editor-steps.js';
 import type { BookVersionScope, BookVersionRow, ServiceOperationMap } from '../shared/protocol.js';
 import {
-  assignKeysAndPages, blockAtCharacter, keyAtParagraph, offsetBefore, paragraphAtKey, paragraphCount, placesOfKeys, positionsOfBlocks,
-  replaceWorkingState, rewriteBlock, rowsFrom, validateBranchPositions, workingBlock as workingRow,
+  assignKeysAndPages, keyAtParagraph, offsetBefore, paragraphAtKey, paragraphCount, placesOfKeys, positionsOfBlocks,
+  replaceWorkingState, rewriteBlock, rowsFrom, validateBranchPositions,
 } from './manuscript/working-positions.js';
-import { withNoteReferences } from './manuscript/note-blocks.js';
+import { readWindow, WINDOW_STRIDE } from './manuscript/window-reader.js';
+import { readOutline } from './manuscript/outline-reader.js';
 import type { ManuscriptSourceObjects } from './manuscript/source-objects.js';
 import { inlineRevisionBaseline, recordInlineEditorRevision, syncInlineEditorRevision } from './inline-editor-revisions.js';
-import { aiLocksOfWindow } from './ai-edit-locks.js';
 import { blockReachesThroughLineage, historyStale, inverseTargetsTouchInOrder, type InverseTarget, isStructuralGroup, replayStructuralGroup, restoreRevisionMergeLineage, writeStructuralEdit } from './manuscript/structural-edits.js';
 import { blockDigest, blockShapeFromDigest, CommandEvidenceReader, recoveryCommandEvidenceDigest, recoveryWorkingDigest, validateCommandHistoryGroup, type CommandEvidenceHeader, type CommandEvidenceMember } from './manuscript/command-history.js';
 import { validateRecoveryTruth, verifyRecoveryJournalReconstruction } from './manuscript/recovery-reconstruction.js';
@@ -28,7 +28,6 @@ import {
   MAX_EDIT_GRAPHEMES,
   MAX_FRAME_BYTES,
   MAX_OUTLINE_DISPLAY_UTF8_BYTES,
-  MAX_OUTLINE_RESULTS,
   MAX_REPLACEMENT_EXCLUSIONS,
   MAX_REPLACEMENT_GRAPHEMES,
   MAX_SEARCH_QUERY_GRAPHEMES,
@@ -75,14 +74,12 @@ import { DOCX_PARSER_IDENTITY_V1, deriveImportFidelityPlan, type FidelityConvers
 import type { BuiltInWorkflowProfile } from './native-workflow-profile.js';
 import {
   followBlockTextChangeForMarks,
-  marksOfWindow,
   openMarkPlaces,
   resolveBranchMarksAfterRewrite,
   workingBlockDigests,
 } from './editorial-marks.js';
 
 const SEARCH_BATCH = 128;
-const WINDOW_STRIDE = Math.floor(MAX_WINDOW_BLOCKS / 2);
 const MAX_RETAINED_TRANSIENT_SEARCHES = 32;
 const MAX_RETAINED_REPLACEMENT_PREVIEWS = 8;
 const MAX_RETAINED_TERMINAL_REPLACEMENTS = 4;
@@ -531,10 +528,6 @@ function boundedProtocolDisplay(text: string): { text: string; truncated: boolea
   const display = `${parts.join('')}${suffix}`;
   requireBounded(encodedJsonStringBytes(display) <= MAX_OUTLINE_DISPLAY_UTF8_BYTES, 'OUTLINE_FRAME_INVALID', '显示文字超出协议范围。');
   return { text: display, truncated: true };
-}
-
-function boundedOutlineDisplay(text: string): { text: string; truncated: boolean } {
-  return boundedProtocolDisplay(text);
 }
 
 function boundedSearchContext(text: ReadonlyArray<string>, from: number, to: number): string {
@@ -3030,105 +3023,18 @@ export class BoundedManuscriptStore {
     return result;
   }
 
-  getWindow(manuscriptId: string, branchId: string, target: ManuscriptWindowTarget, marks?: { afterOrdinal: number; digest: string }): ManuscriptWindowProjection {
+  /** The readers share the validated branch and only receive cursor operations for their own view. */
+  #readPage(kind: 'window' | 'outline', manuscriptId: string, branchId: string) {
     const binding = this.#binding(manuscriptId, branchId);
-    let targetPosition = 1;
-    let targetKey: number | null = null;
-    let focusBlockId: string | null = null;
-    let focusGrapheme: number | null = null;
-    let focusCharacter: number | null = null;
-    const atCharacter = (character: number, refusal: string): void => {
-      const resolved = blockAtCharacter(this.#db, branchId, character);
-      const row = one(this.#db.prepare('SELECT block_id, grapheme_length FROM working_blocks WHERE branch_id = ? AND order_key = ?')
-        .all(branchId, resolved.key) as SqlRow[], 'WINDOW_NOT_FOUND', '全稿位置不存在。');
-      targetPosition = resolved.position;
-      targetKey = resolved.key;
-      focusBlockId = asString(row.block_id);
-      focusGrapheme = character - resolved.startCharacter;
-      requireBounded(focusGrapheme >= 0 && focusGrapheme < asNumber(row.grapheme_length), 'WINDOW_INVALID', refusal);
-      focusCharacter = character;
+    return {
+      ...binding,
+      positionOf: (cursor: string) => this.#decodeCursor(cursor, kind, binding).position,
+      cursorAt: (position: number) => this.#encodeCursor(kind, binding, { position }),
     };
-    if (target.kind === 'cursor') {
-      targetPosition = this.#decodeCursor(target.cursor, 'window', binding).position;
-    } else if (target.kind === 'block' || target.kind === 'window-start') {
-      requireBounded(BLOCK_PATTERN.test(target.blockId), 'WINDOW_INVALID', '稿件位置无效。');
-      const row = workingRow(this.#db, branchId, target.blockId);
-      requireBounded(row !== undefined, 'WINDOW_NOT_FOUND', '稿件位置不存在。');
-      targetPosition = row.position;
-      targetKey = row.key;
-      if (target.kind === 'block') {
-        focusBlockId = target.blockId;
-        focusGrapheme = 0;
-      }
-    } else if (target.kind === 'character') {
-      requireBounded(
-        Number.isSafeInteger(target.character) && target.character >= 0 && target.character < binding.totalCharacters,
-        'WINDOW_INVALID',
-        '全稿位置超出稿件范围。',
-      );
-      atCharacter(target.character, '全稿位置无法精确解析到内容块。');
-    } else if (target.kind === 'proportion') {
-      requireBounded(Number.isFinite(target.proportion) && target.proportion >= 0 && target.proportion <= 1, 'WINDOW_INVALID', '全稿比例无效。');
-      if (binding.totalCharacters > 0) {
-        atCharacter(Math.min(binding.totalCharacters - 1, Math.floor(binding.totalCharacters * target.proportion)), '全稿比例无法精确解析到内容块。');
-      }
-    }
-    const totalBlocks = paragraphCount(this.#db, branchId);
-    requireBounded(totalBlocks > 0, 'WINDOW_NOT_FOUND', '稿件窗口为空。');
-    const startPosition = Math.min(Math.max(1, targetPosition - (focusBlockId ? Math.floor(MAX_WINDOW_BLOCKS / 2) : 0)), Math.max(1, totalBlocks - MAX_WINDOW_BLOCKS + 1));
-    const rows = rowsFrom(this.#db, branchId, startPosition, MAX_WINDOW_BLOCKS + 1);
-    const visible = rows.slice(0, MAX_WINDOW_BLOCKS);
-    let blocks = withNoteReferences(this.#db, branchId, binding.revisionId, visible.map((row) => ({
-      blockId: row.blockId, position: row.position, kind: row.kind, level: row.level, text: row.text, digest: row.digest,
-    })));
-    blocks = this.sourceObjects?.project(binding.revisionId, blocks, branchId) ?? blocks;
-    requireBounded(blocks.length > 0 && blocks.length <= MAX_WINDOW_BLOCKS, 'WINDOW_NOT_FOUND', '稿件窗口为空。');
-    const first = visible[0]!;
-    const last = visible.at(-1)!;
-    const startCharacter = offsetBefore(this.#db, branchId, first.key);
-    const endCharacter = offsetBefore(this.#db, branchId, last.key) + last.graphemeLength;
-    const resolvedKey = focusBlockId === null ? first.key : targetKey!;
-    const resolvedCharacter = focusCharacter ?? (focusBlockId === null
-      ? startCharacter
-      : offsetBefore(this.#db, branchId, resolvedKey));
-    const structure = this.#db.prepare(
-      'SELECT text FROM manuscript_outline WHERE branch_id = ? AND order_key <= ? ORDER BY order_key DESC LIMIT 1',
-    ).get(branchId, resolvedKey) as SqlRow | undefined;
-    const proportion = binding.totalCharacters === 0 ? 0 : resolvedCharacter / binding.totalCharacters;
-    const cursorBinding = { ...binding };
-    const projection: ManuscriptWindowProjection = {
-      bookId: binding.bookId,
-      manuscriptId,
-      branchId,
-      revisionId: binding.revisionId,
-      revisionLabel: binding.revisionLabel,
-      journalSequence: binding.journalSequence,
-      workingDigest: binding.workingDigest,
-      recoveredStateReview: this.#recoveredStateReview(branchId),
-      focusBlockId,
-      focusGrapheme,
-      previousCursor: startPosition > 1 ? this.#encodeCursor('window', cursorBinding, { position: Math.max(1, startPosition - WINDOW_STRIDE) }) : null,
-      nextCursor: rows.length > MAX_WINDOW_BLOCKS ? this.#encodeCursor('window', cursorBinding, { position: startPosition + WINDOW_STRIDE }) : null,
-      position: {
-        startBlock: first.position,
-        endBlock: last.position,
-        totalBlocks,
-        startCharacter,
-        endCharacter,
-        totalCharacters: binding.totalCharacters,
-        proportion,
-        structureLabel: structure ? asString(structure.text) : null,
-        label: `${structure ? `${asString(structure.text)} · ` : ''}全稿 ${(proportion * 100).toFixed(3)}%`,
-      },
-      blocks,
-      ...marksOfWindow(this.#db, branchId, first.position, marks),
-      ...aiLocksOfWindow(this.#db, branchId, first.position),
-      // A Production Document says so on every window of it, whichever way it was reached (Issue #415, S66).
-      ...((this.#db.prepare('SELECT role FROM manuscripts WHERE manuscript_id = ?').get(manuscriptId) as SqlRow | undefined)?.role === 'production-document'
-        ? { deliverable: 'production-document' as const }
-        : {}),
-    };
-    return projection;
+  }
+
+  getWindow(manuscriptId: string, branchId: string, target: ManuscriptWindowTarget, marks?: { afterOrdinal: number; digest: string }): ManuscriptWindowProjection {
+    return readWindow(this.#db, this.#readPage('window', manuscriptId, branchId), target, marks, this.sourceObjects);
   }
 
   /**
@@ -3292,51 +3198,7 @@ export class BoundedManuscriptStore {
   }
 
   getOutline(manuscriptId: string, branchId: string, cursor: string | null): OutlineProjection {
-    const binding = this.#binding(manuscriptId, branchId);
-    // The cursor carries the paragraph number of the last heading shown; its key is read back under the same working digest.
-    const position = cursor === null ? 0 : this.#decodeCursor(cursor, 'outline', binding).position;
-    const afterKey = position === 0 ? 0 : keyAtParagraph(this.#db, branchId, position);
-    const rows = this.#db.prepare(
-      `SELECT block_id, order_key, kind, level, text FROM manuscript_outline
-       WHERE branch_id = ? AND order_key > ? ORDER BY order_key LIMIT ?`,
-    ).all(branchId, afterKey, MAX_OUTLINE_RESULTS + 1) as SqlRow[];
-    const visible = rows.slice(0, MAX_OUTLINE_RESULTS);
-    const earlier = position === 0 ? undefined : this.#db.prepare(
-      `SELECT order_key FROM manuscript_outline WHERE branch_id = ? AND order_key <= ? ORDER BY order_key DESC LIMIT 1 OFFSET ?`,
-    ).get(branchId, afterKey, MAX_OUTLINE_RESULTS) as SqlRow | undefined;
-    const places = placesOfKeys(this.#db, branchId, [...visible.map((row) => asNumber(row.order_key)), ...(earlier === undefined ? [] : [asNumber(earlier.order_key)])]);
-    const projection: OutlineProjection = {
-      manuscriptId,
-      branchId,
-      revisionId: binding.revisionId,
-      workingDigest: binding.workingDigest,
-      entries: visible.map((row) => {
-        const display = boundedOutlineDisplay(asString(row.text));
-        const character = places.get(asNumber(row.order_key))!.offset;
-        return {
-          outlineId: `${branchId}:${asString(row.block_id)}`,
-          blockId: asString(row.block_id),
-          kind: asString(row.kind) as 'title' | 'heading',
-          level: asNumber(row.level),
-          text: display.text,
-          displayTextTruncated: display.truncated,
-          character,
-          proportion: binding.totalCharacters === 0 ? 0 : character / binding.totalCharacters,
-        };
-      }),
-      previousCursor: position === 0
-        ? null
-        : this.#encodeCursor('outline', binding, { position: earlier === undefined ? 0 : places.get(asNumber(earlier.order_key))!.position }),
-      nextCursor: rows.length > MAX_OUTLINE_RESULTS
-        ? this.#encodeCursor('outline', binding, { position: places.get(asNumber(visible.at(-1)!.order_key))!.position })
-        : null,
-    };
-    requireBounded(
-      Buffer.byteLength(JSON.stringify(projection), 'utf8') < MAX_FRAME_BYTES - 4_096,
-      'OUTLINE_FRAME_INVALID',
-      '结构导航响应超出协议范围。',
-    );
-    return projection;
+    return readOutline(this.#db, this.#readPage('outline', manuscriptId, branchId), cursor, boundedProtocolDisplay);
   }
 
   flushJournalEdit(input: JournalEditInput, serviceLifetimeId: string, capture?: (source: ManualCommandSource) => void): JournalAcknowledgement {
@@ -4629,18 +4491,6 @@ export class BoundedManuscriptStore {
       historySequence: asNumber(row.history_sequence),
       historyBoundarySequence: asNumber(row.history_boundary_sequence),
       lastCheckpointSequence: asNumber(row.last_checkpoint_sequence),
-    };
-  }
-
-  #recoveredStateReview(branchId: string): ManuscriptWindowProjection['recoveredStateReview'] {
-    const row = this.#db.prepare(
-      `SELECT restoration_id, recovered_revision_id FROM manuscript_recovery_review_status
-       WHERE branch_id = ? AND state = 'awaiting-milestone-review'`,
-    ).get(branchId) as SqlRow | undefined;
-    return row === undefined ? null : {
-      restorationId: asString(row.restoration_id),
-      recoveredRevisionId: asString(row.recovered_revision_id),
-      label: '当前为恢复的工作状态',
     };
   }
 

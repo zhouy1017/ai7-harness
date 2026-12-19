@@ -127,6 +127,13 @@ export class EditorialContentState {
     const own = events.filter((event) => event.groupId === id);
     const basis = latest(own, (event) => event.action === 'adopt') ?? latest(own, (event) => event.action !== 'withdraw');
     const held = usable.find((group) => group.version === basis?.version);
+    // A missing edition cannot establish that the replacement preserves the editor's choices.
+    const original = versions.find(group => group.version === basis?.version);
+    if (original?.gaps.length) return { group: original, update: null };
+    if (basis && !original) {
+      const gap = contentGap('FILE_MISSING', id, `原先选用的第${basis.version}版已经不在，请先核对第${newest.version}版再选用。`);
+      return { group: { ...newest, gaps: [gap] }, update: null };
+    }
     if (held === undefined || held.version >= newest.version) return { group: held ?? newest, update: null };
     const conflicts = held.rules.filter((rule) => own.some((event) => event.ruleId === rule.id) &&
       contentDigest(rule) !== contentDigest(newest.rules.find((next) => next.id === rule.id) ?? null)).map((rule) => rule.id);
@@ -170,14 +177,29 @@ export class EditorialContentState {
     return EDITORIAL_CONTENT_GROUP_IDS.flatMap((id) => build(id) ?? []);
   }
 
+  /** Like decide(), count an explicit choice even when its value matches the default or the version changed.
+   * A rule and its group have separate switches. Dependencies still govern whether a check runs. */
+  #houseImpact() {
+    const total = Number(this.#db.prepare('SELECT count(*) AS n FROM books').get()!.n);
+    const overrides = this.#present() ? this.#db.prepare(`SELECT group_id, rule_id, count(DISTINCT book_id) AS n
+      FROM editorial_content_events JOIN books USING(book_id)
+      WHERE action IN ('enable', 'disable') GROUP BY group_id, rule_id`).all() : [];
+    return (group: EditorialContentGroupId, rule: string | null) => ({
+      inheritingBookCount: total - Number(overrides.find(row => row.group_id === group && row.rule_id === rule)?.n ?? 0),
+    });
+  }
+
   inspect(bookId: string | null): EditorialContentView {
+    const impact = bookId === null ? this.#houseImpact() : () => ({});
     return {
       language: 'zh-CN', sources: this.#catalogue.sources, sequence: this.sequence(),
       distribution: { cleared: false, gaps: ['签名格式尚未确定。', '安装版与便携版的原包还没有逐项核对。', ...this.#catalogue.sources.filter((source) => !source.cleared).map((source) => `${source.title}：${source.gaps.join('；')}。`)] },
       groups: this.effective(bookId).map(({ group, state, gaps, update, rules }) => ({
+        ...impact(group.groupId, null),
         groupId: group.groupId, version: group.version, title: group.title, state, digest: group.digest, files: group.files, requires: group.requires,
         applicability: group.applicability, exceptions: group.exceptions, gaps, update,
-        rules: rules.map(({ rule, enabled, decidedBy }) => ({ ruleId: rule.id, version: rule.version, title: rule.title, limit: rule.limit, enabled, decidedBy, applies: rule.applies, exclusions: rule.exclusions })),
+        rules: rules.map(({ rule, enabled, decidedBy }) => ({ ...impact(group.groupId, rule.id),
+          ruleId: rule.id, version: rule.version, title: rule.title, limit: rule.limit, enabled, decidedBy, applies: rule.applies, exclusions: rule.exclusions })),
       })),
     };
   }
@@ -190,7 +212,9 @@ export class EditorialContentState {
       schema: 'ai7.editorial-content.pin/1' as const, language: 'zh-CN' as const,
       groups: ready.map(({ group }) => ({ groupId: group.groupId, version: group.version, digest: group.digest })),
       rulesOff: ready.flatMap((entry) => entry.rules.filter((rule) => !rule.enabled).map((rule) => rule.rule.id)),
-      gaps: groups.filter((entry) => entry.state !== 'ready').flatMap((entry) => entry.gaps),
+      gaps: [...groups.filter((entry) => entry.state !== 'ready').flatMap((entry) => entry.gaps),
+        ...EDITORIAL_CONTENT_GROUP_IDS.filter(id => !groups.some(entry => entry.group.groupId === id))
+          .map(id => contentGap('FILE_MISSING', id, `${id}的内置内容已经不在，这部分没有检查。`))],
     };
     return { ...body, digest: sha256Hex(canonicalJson(body)) };
   }
@@ -230,7 +254,7 @@ export class EditorialContentState {
       const old = this.#catalogue.groups.find((item) => item.groupId === entry.groupId && item.version === entry.version);
       const recheckable = usable.has(entry.groupId);
       if (old !== undefined && this.#withdrawn(withdrawn, old)) changes.push({ groupId: entry.groupId, code: 'WITHDRAWN', recheckable, message: `${entry.groupId}第${entry.version}版已经撤回，据它得出的结论回到待核。` });
-      else if (old === undefined || old.digest !== entry.digest) changes.push({ groupId: entry.groupId, code: 'VERSION_UNAVAILABLE', recheckable, message: `${entry.groupId}第${entry.version}版已经不在，原结果不能重新检查。` });
+      else if (old === undefined || old.gaps.length > 0 || old.digest !== entry.digest) changes.push({ groupId: entry.groupId, code: 'VERSION_UNAVAILABLE', recheckable, message: `${entry.groupId}第${entry.version}版已经不在，原结果不能重新检查。` });
       else if (current !== undefined && current.version !== entry.version) changes.push({ groupId: entry.groupId, code: 'VERSION_CHANGED', recheckable, message: `${entry.groupId}现用第${current.version}版，这项结果出自第${entry.version}版。` });
       else if (current === undefined) changes.push({ groupId: entry.groupId, code: 'CHOICES_CHANGED', recheckable, message: `${entry.groupId}现在没有启用。` });
     }

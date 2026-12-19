@@ -166,6 +166,23 @@ export async function verifyElectronNodeMode(executable, environment) {
   return evidence;
 }
 
+// A still-open child file can briefly block the Windows directory rename after a successful probe.
+// Keep the validated staging tree. Never retry the probe or replace a destination created during the wait.
+async function promoteRuntime(runtimeParent, stagingRoot, finalRoot) {
+  const waits = [100, 200, 400, 800];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(stagingRoot, finalRoot);
+      return;
+    } catch (error) {
+      if (process.platform !== 'win32' || error?.code !== 'EPERM' || attempt >= waits.length || existsSync(finalRoot)) throw error;
+      await delay(waits[attempt]);
+      await requireExactRuntimeChild(runtimeParent, stagingRoot);
+      if (existsSync(finalRoot)) throw error;
+    }
+  }
+}
+
 export async function materializeElectronRuntime({ archive, artifact, environment }) {
   const { runtimeParent } = await canonicalRuntimeParent();
   const finalRoot = electronRuntimeRoot();
@@ -199,7 +216,7 @@ export async function materializeElectronRuntime({ archive, artifact, environmen
     }
     try {
       phase = 'promote';
-      await rename(stagingRoot, finalRoot);
+      await promoteRuntime(runtimeParent, stagingRoot, finalRoot);
     } catch (error) {
       if (backupRoot && existsSync(backupRoot) && !existsSync(finalRoot)) {
         try { await rename(backupRoot, finalRoot); }

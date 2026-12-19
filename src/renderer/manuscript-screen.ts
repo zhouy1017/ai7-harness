@@ -1,4 +1,5 @@
 import { reviewReturnButton } from './review-return.js';
+import { chapterStyleInput, mountChapterReview, STALE_CHAPTERS } from './review-chapters.js';
 import { rendererErrorCode } from './error-words.js';
 import { AGREEMENT_SETTLED } from '../shared/protocol/rule-note.js';
 import { AGREED_PLACES_WORDS, mountAgreedPlaces } from './agreed-places.js';
@@ -97,6 +98,7 @@ export interface ManuscriptScreen {
    * when the editor is busy, typing or has something open over the text, so the caller asks again later.
    */
   refreshMarks(): Promise<boolean>;
+  openReturns(): void;
   /** 再选一段加入 (Issue #423, slice 7a): the words selected now as an exact span, or why there are none. */
   selectionSpan(): Promise<SelectionSpanReading | string>;
   /** 按现成工序准备…: the house's 工序 on those words, in the composer beside their paragraph. */
@@ -405,6 +407,8 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
     control.title = `${label}（${shortcut}）`;
     control.classList.add('editor-history-icon');
   }
+  undo.append('撤销上一步');
+  undo.setAttribute('aria-label', '撤销上一步');
   undo.classList.add('editor-history-undo');
   const paragraphStyle = element('select');
   paragraphStyle.setAttribute('aria-label', '段落样式');
@@ -566,6 +570,24 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   outlineList.setAttribute('aria-label', '章节');
   const outlineEmpty = element('p', 'field-note outline-empty', OUTLINE_EMPTY_LINE);
   outlineEmpty.hidden = true;
+  const chapterReview = isDocument ? undefined : mountChapterReview(outlineSection,
+    blockId => void navigate({ kind: 'block', blockId }), async (review, change, level) => {
+      if (!editor || editor.protection()?.readOnly != null || options.interrupted() || !(await settleLocalEdit()) || !editor) return;
+      const input = chapterStyleInput(review, change, level, editor.currentWindow());
+      if (!input) { setStatus(STALE_CHAPTERS, 'error'); return; }
+      const saved = await runAuthoritativeMutation(async () => {
+        const receipt = await sendJournalEdit(api, input, input);
+        return { revisionId: receipt.baseRevisionId, journalSequence: receipt.sequence, workingDigest: receipt.resultingWorkingDigest,
+          completionLabel: '已调整标题层级，正文和标记位置保持不变。' };
+      }, async result => {
+        chapterReview?.applied(review, change, result);
+        await loadOutline(true);
+        await refreshSectionLocks();
+        editorialMarks?.refreshComments();
+        manuscriptRail?.refresh();
+      });
+      if (saved) setStatus(saved.completionLabel, 'success');
+    });
   outlineSection.append(outlineFilter, outlineList, outlineEmpty);
 
   // 查找 and 替换 (Issue #1409): the find field with its count and ↑/↓, the replacement right below it, and two one-click actions.
@@ -850,13 +872,13 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   // while it scrolls, so two scrollbars never stand side by side (V2-UX-ED-059).
   const edge = element('aside', 'editor-edge');
   edge.setAttribute('aria-label', '稿件导航');
-  const navigationEntry = button('导航', 'quiet', () => setNavigationOpen(navigator.hidden === true));
+  const navigationEntry = button('目录', 'quiet', () => setNavigationOpen(navigator.hidden === true));
   navigationEntry.dataset['edgeEntry'] = 'navigation';
   navigationEntry.setAttribute('aria-controls', navigator.id);
   navigationEntry.setAttribute('aria-expanded', 'false');
   navigationEntry.dataset['shortcutCommand'] = 'search.find';
-  navigationEntry.dataset['shortcutBase'] = '大纲与全稿查找';
-  navigationEntry.title = `大纲与全稿查找（${shortcutHint('search.find') ?? ''}）`;
+  navigationEntry.dataset['shortcutBase'] = '正文目录与全稿查找';
+  navigationEntry.title = `正文目录与全稿查找（${shortcutHint('search.find') ?? ''}）`;
   let localParagraphPanel: ReturnType<typeof mountParagraphAnalysis> | undefined;
   let analysisPositionSource: 'caret' | 'scroll' = 'caret';
   const analysisEntry = button('分析', 'quiet', () => localParagraphPanel?.toggle());
@@ -884,6 +906,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   const rightColumn = createRightColumn(globalThis.localStorage?.getItem(commentsKey) === 'true');
   const applyCommentsState = (): void => {
     const open = rightColumn.commentsVisible();
+    if (commentsPane.hidden === open) columnMeasure?.beforeColumnChange();
     commentsPane.hidden = !open;
     const active = rightColumn.state().commentsReplacedBy;
     navigator.hidden = active !== 'navigation';
@@ -946,13 +969,40 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   // derivative document keeps its own toolbar action and its 批注栏.
   if (!isDocument) {
     workbenchMemory ??= localMemory(globalThis.localStorage);
-    const chooser = createDispatchChooser({ role: 'main-editorial', changed: (config) => workbench?.store.setExecution(config, false),
+    const allocation = element('select'); allocation.setAttribute('aria-label', '全面审阅模型分配'); allocation.hidden = true;
+    for (const [value, label] of [['single', '统一指定'], ['smart', '智能分配']] as const) {
+      const option = element('option', undefined, label); option.value = value; allocation.append(option);
+    }
+    let choice: import('../shared/runtime-execution-config.js').RuntimeExecutionConfig = {};
+    const chooser = createDispatchChooser({ role: 'main-editorial', changed: (config) => { choice = config; applyAllocation(); },
       unread: (problem) => { if (!destroyed) workbench?.store.setModelProblem(problem); } });
+    const recipients = element('div'); recipients.append(allocation, chooser.element);
+    function applyAllocation(): void {
+      if (destroyed || !workbench) return;
+      const smart = !allocation.hidden && allocation.value === 'smart';
+      chooser.element.hidden = smart;
+      const problem = chooser.problem();
+      if (smart) workbench.store.setExecution({}, false, async () => {
+        await preferences.load();
+        return preferences.current['model.reviewTiers'] ?? {};
+      });
+      else if (problem) workbench.store.setModelProblem(problem);
+      else workbench.store.setExecution(choice, false);
+    }
+    allocation.addEventListener('change', applyAllocation);
+    const readDefaults = (): void => {
+      allocation.hidden = true; allocation.value = 'single'; chooser.element.hidden = false;
+      workbench?.store.setModelProblem('正在读取模型设置。');
+      void chooser.read(() => rememberedDispatchChoice('review-run', () => api.getModelServiceSettings(),
+        async () => { const notice = await preferences.load(); return { values: preferences.current, notice }; }).then(read => {
+          allocation.hidden = read.settings.launchPolicy?.operationalScope !== 'ordinary-production'; return read;
+        }), config => { choice = config; applyAllocation(); });
+    };
     workbench = mountWorkbench({
       scope: { bookId: initialWindow.bookId, manuscriptId: initialWindow.manuscriptId, branchId: initialWindow.branchId },
       commands: options.workbench?.commands ?? workbenchCommands(api, initialWindow.bookId),
       memory: workbenchMemory,
-      chooser: chooser.element,
+      chooser: recipients,
       column: {
         showWorkbench: () => { focusMode.leave(); taskDrawer.close(false); localParagraphPanel?.close(); setNavigationOpen(false); replaceComments('workbench'); },
         hideWorkbench: () => restoreComments('workbench'),
@@ -964,18 +1014,14 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
         jump: (blockId) => surface.jump({ blockId, markId: null }).catch((error: unknown) => { setStatus(rendererErrorMessage(error, '无法移动到该稿件位置。'), 'error'); return false; }),
         openRun: (reviewRunId) => taskDrawer.open({ bookId: initialWindow.bookId, kind: 'review-run', ref: reviewRunId }, () => tasksEntry, undefined, { view: 'run' }),
         openSettings: () => document.querySelector<HTMLElement>('#app-sidebar [data-nav-settings]')?.click(),
-        reimport: () => void startNewVersionImport(initialWindow.bookId),
+        reimport: purpose => void startNewVersionImport(initialWindow.bookId, undefined, purpose),
         returned: options.workbench?.returned,
-        started: (reviewRunId) => { followReviewMarks(initialWindow.bookId, reviewRunId); void readTaskBadge(); },
+        started: (reviewRunId) => { readDefaults(); followReviewMarks(initialWindow.bookId, reviewRunId); void readTaskBadge(); },
         setStatus, errorMessage: rendererErrorMessage, errorCode: rendererErrorCode,
         ...workbenchParts(),
       },
     });
-    // The chooser states what a start would bind. What cannot be read leaves the start without a recipient, and it says so (#1887).
-    const mounted = workbench;
-    void chooser.read(() => rememberedDispatchChoice('review-run', () => api.getModelServiceSettings(),
-      async () => { const notice = await preferences.load(); return { values: preferences.current, notice }; }),
-      (config, remembered) => { if (!destroyed) mounted.store.setExecution(config, remembered); });
+    readDefaults();
   }
   // A derivative document has its 批注栏 too (Issue #1405); 分析 and 任务 stay the manuscript's.
   edgeEntries.append(navigationEntry, ...(isDocument ? [commentsEntry] : [analysisEntry, tasksEntry, commentsEntry]));
@@ -1076,6 +1122,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
     readingPlace: () => (editor === undefined ? null : readingPlace()),
     jump,
     refreshMarks,
+    openReturns: () => workbench?.openReturns(),
     selectionSpan: async () => editorialMarks === undefined ? SELECTION_TASK_PICK_RANGE : editorialMarks.selectionSpan(),
     composeProcedures: (span) => editorialMarks?.composeProcedures(span),
     settle: async () => (await workbench?.settle()) !== false && (editor === undefined ? !destroyed : settle()),
@@ -1924,14 +1971,17 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
     try {
       const binding = editor?.currentWindow() ?? currentWindow;
       const entries: OutlineProjection['entries'][number][] = [];
+      let first: OutlineProjection | undefined;
       let cursor: string | null = null;
       for (let page = 0; page < MAX_OUTLINE_PAGES; page += 1) {
         const read: OutlineProjection = await api.getOutline({ manuscriptId: binding.manuscriptId, branchId: binding.branchId, cursor });
         if (destroyed || request !== outlineRead) return;
+        first ??= read;
         entries.push(...read.entries);
         cursor = read.nextCursor;
         if (cursor === null) break;
       }
+      if (first) chapterReview?.load(first.chapterReview, first.workingDigest);
       outlineEntries = entries;
       outlineTruncated = cursor !== null;
       paintOutline();
@@ -2550,17 +2600,21 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
       // runAuthoritativeMutation below marks them busy again in the same turn, before anything else can run.
       publishAuthoritativeMutationStarting(false);
     }
-    const step = next === null ? undefined : action === 'undo' ? next.undo : next.redo;
+    if (!next) {
+      setStatus('未能核对上一步，稿件没有改动。请重新读取后再试。', 'error');
+      return;
+    }
+    const step = action === 'undo' ? next.undo : next.redo;
     if (step === null) {
       setStatus(`没有可${verb}的修改。`, 'success');
       return;
     }
-    if (step !== undefined && step.changeCount >= LARGE_STEP_CHANGES) setStatus(`正在${verb} ${step.changeCount.toLocaleString('zh-CN')} 处修改…`, 'busy');
+    if (step.changeCount >= LARGE_STEP_CHANGES) setStatus(`正在${verb} ${step.changeCount.toLocaleString('zh-CN')} 处修改…`, 'busy');
     try {
       const result = await runAuthoritativeMutation(() => {
         const current = editor!.currentWindow();
         const input = { manuscriptId: current.manuscriptId, branchId: current.branchId, expectedWorkingDigest: current.workingDigest };
-        return action === 'undo' ? api.undoManuscript(input) : api.redoManuscript(input);
+        return action === 'undo' ? api.undoManuscript({ ...input, expectedStepId: step.stepId }) : api.redoManuscript(input);
       }, async () => {
         await invalidateSearchIfStale('稿件历史状态已变化；先前搜索结果和返回位置已失效。');
         await loadOutline(true);
@@ -2817,6 +2871,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
     // A window loaded keeps an open composer below its paragraph while it is still there (Issue #423 review, P2-3), and says what
     // loaded it — an authoritative refresh, or a navigation by its target — in the editor's `data-window-loads` (the last 12).
     onWindowLoaded: () => {
+      columnMeasure?.resetReadingLine();
       analysisPositionSource = 'caret';
       localParagraphPanel?.refresh();
       editorialMarks?.reanchor();
@@ -3033,6 +3088,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
       go: (blockId) => navigate({ kind: 'block', blockId }),
     },
     // ✎ 已改 (Issue #1411): the 批注栏 opens on the revision's card, unless 专注模式 keeps it closed.
+    onAnchorReveal: () => columnMeasure?.resetReadingLine(),
     revealComments: () => {
       if (focusMode.active) return false;
       if (!rightColumn.commentsVisible()) setCommentsOpen(true, false);
@@ -3052,7 +3108,10 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   // 审阅's 回到原文 arrives at a finding's mark: its card opens as a click on it would.
   if (openMarkId !== undefined) void editorialMarks.openMark(openMarkId);
 
-  columnMeasure = mountColumnMeasure(workspace, editorWindow);
+  // A just-closed floating card owns two frames for paging only. The reader can open
+  // the pane in those same frames. Actual scroll changes already supersede the line.
+  columnMeasure = mountColumnMeasure(workspace, editorWindow, () =>
+    !!(edgeNavigation || editor?.isComposing() || editor?.isOwnScroll('reflow') || editorialMarks?.holdsFloating()));
   if (workbench !== undefined) {
     let ledger = workbench.store.get().ledger;
     workbench.store.subscribe(() => { const next = workbench?.store.get().ledger ?? null; if (next !== ledger) { ledger = next; editorialMarks?.refreshComments(); } });

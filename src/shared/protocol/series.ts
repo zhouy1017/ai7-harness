@@ -707,6 +707,8 @@ export interface OutlineEntryProjection {
 }
 
 export interface OutlineProjection {
+  /** First page only, when a completed review already read the text. */
+  chapterReview?: import('./manuscript-structure.js').ChapterReview;
   manuscriptId: string;
   branchId: string;
   revisionId: string;

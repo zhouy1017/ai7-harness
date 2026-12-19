@@ -4,7 +4,7 @@ import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import type { EvaluationProfileProjection, SaveEvaluationProfileInput } from '../shared/protocol.js';
 import { canonicalJson, canonicalRecord, DIGEST_PATTERN, hasExactKeys, isRecord, parseStoredJson, sha256Hex, UUID_PATTERN } from './analysis/canonical.js';
 import { graphemeCount } from './analysis/factual-review-contract.js';
-import { BUILTIN_EVALUATION_PROFILE, evaluationProfileDigest, EvaluationError } from './evaluation-records.js';
+import { BUILTIN_EVALUATION_PROFILE, EVALUATION_PROFILE_V1, evaluationProfileDigest, EvaluationError } from './evaluation-records.js';
 import { withinEvaluationBytes } from './evaluation/initial-evaluation-contract.js';
 
 /** House versions stay behind in a Book-only merge; Tasks carry their exact profile by value (KB-002). */
@@ -56,7 +56,7 @@ export function builtinEvaluationProfile(): EvaluationProfileProjection {
 }
 
 /** Immutable profile values are read independently of the house ledger, including after a Book-only merge. */
-export function checkedEvaluationProfile(value: unknown): EvaluationProfileProjection {
+export function checkedEvaluationProfile(value: unknown, snapshot = false): EvaluationProfileProjection {
   requireProfile(isRecord(value) && typeof value.sha256 === 'string' && DIGEST_PATTERN.test(value.sha256), '评估方案快照无效。');
   const { sha256, ...profile } = value;
   requireProfile(evaluationProfileDigest(profile as unknown as Profile) === sha256 && typeof profile.profileId === 'string' &&
@@ -70,9 +70,10 @@ export function checkedEvaluationProfile(value: unknown): EvaluationProfileProje
     line(item.label, 40, '名称');
     if (item.description !== undefined) line(item.description, 500, '说明', true);
   }
-  requireProfile(canonicalJson(profile.risks) === canonicalJson(BUILTIN_EVALUATION_PROFILE.risks) &&
-    canonicalJson(profile.bands) === canonicalJson(BUILTIN_EVALUATION_PROFILE.bands) &&
-    canonicalJson(profile.conclusions) === canonicalJson(BUILTIN_EVALUATION_PROFILE.conclusions), '风险项、档位和结论不能修改。');
+  const vocabulary = snapshot ? [BUILTIN_EVALUATION_PROFILE, EVALUATION_PROFILE_V1] : [BUILTIN_EVALUATION_PROFILE];
+  requireProfile(vocabulary.some(source => canonicalJson(profile.risks) === canonicalJson(source.risks) &&
+    canonicalJson(profile.bands) === canonicalJson(source.bands) &&
+    canonicalJson(profile.conclusions) === canonicalJson(source.conclusions)), '风险项、档位和结论不能修改。');
   if (profile.readiness !== undefined) {
     requireProfile(Array.isArray(profile.readiness) && profile.readiness.length <= 20, '就绪清单最多 20 项。');
     for (const entry of profile.readiness) line(entry, 200, '就绪清单');
@@ -153,7 +154,7 @@ export class EvaluationProfiles {
     if (row === undefined) return null;
     const value = read(row);
     requireProfile(value.schema === 'ai7.initial-evaluation-task/1' && value.taskIntentId === row.task_intent_id && value.promptContractSha256 === row.prompt_contract_sha256, '初评方案快照已损坏。');
-    const profile = checkedEvaluationProfile(value.profile);
+    const profile = checkedEvaluationProfile(value.profile, true);
     requireProfile(profile.sha256 === row.profile_sha256, '初评方案快照已损坏。');
     return profile;
   }

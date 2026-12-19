@@ -12,6 +12,26 @@ export interface RuntimeExecutionConfig {
   readonly reasoningEffort?: string;
 }
 
+export const REVIEW_TIERS = ['low', 'medium', 'high'] as const;
+export type ReviewTier = typeof REVIEW_TIERS[number];
+export const REVIEW_TIER_LABELS = { low: '低', medium: '中', high: '高' } as const;
+export type ReviewModelTiers = Readonly<Partial<Record<ReviewTier, Required<RuntimeExecutionConfig>>>>;
+export function validReviewModelTiers(value: unknown): value is ReviewModelTiers {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    Object.entries(value).every(([tier, config]) => REVIEW_TIERS.includes(tier as ReviewTier) && validRuntimeExecutionConfig(config) &&
+      config.modelConnectionId !== undefined && config.modelId !== undefined && config.reasoningEffort !== undefined);
+}
+
+/** Only the explicitly assigned checks participate. Custom checks need a deliberate choice. */
+export function reviewTier(categoryId: string): ReviewTier | null {
+  switch (categoryId) {
+    case 'typos-and-usage': case 'style-and-format': return 'low';
+    case 'series-consistency': case 'cross-deliverable-consistency': case 'academic-integrity': case 'factual-review': return 'medium';
+    case 'literary-expression': case 'publication-risk': case 'read-through': case 'plot-consistency': return 'high';
+    default: return null;
+  }
+}
+
 export const DISPATCH_TASK_KINDS = ['review-run', 'baseline-analysis', 'custom-analysis', 'writing', 'initial-evaluation', 'readers-report', 'evaluation-rewrite', 'scoped-ai-edit'] as const;
 export type DispatchTaskKind = (typeof DISPATCH_TASK_KINDS)[number];
 
@@ -64,6 +84,8 @@ export interface TaskExecutionLaunchResult {
 }
 
 export type ReviewExecutionLaunchInput = PrepareReviewRunInput & TaskExecutionLaunchInput & {
+  /** Omitted for a single choice. Presence requires an exact match for every model-backed check. */
+  readonly reviewModelTiers?: ReviewModelTiers;
   readonly evidenceAssuranceLevel?: EvidenceAssuranceLevel;
   readonly planEdits?: Omit<PlanEditsProjection, 'evidenceAssuranceLevel'>;
   readonly startWhen?: 'now' | 'idle' | 'when-online';
@@ -85,6 +107,7 @@ export type TaskLaunchPreviewInput = { bookId: string; launch: { [K in TaskLaunc
 } }[TaskLaunchPreviewOperation] };
 
 export interface TaskLaunchPreviewProjection {
+  readonly reviewAssignments?: readonly string[];
   readonly steps: ReadonlyArray<string>;
   readonly scope: string;
   readonly units: number;

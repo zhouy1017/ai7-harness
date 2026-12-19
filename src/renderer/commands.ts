@@ -284,12 +284,10 @@ export function validatedBindings(bindings: KeyboardBindings, platform: CommandP
 /** The label state every chord shown in the window is read from. */
 let activePlatform: CommandPlatform = 'win32';
 let activeBindings: KeyboardBindings = {};
-const labelListeners = new Set<() => void>();
 
 export function configureCommandLabels(platform: CommandPlatform, bindings: KeyboardBindings): void {
   activePlatform = platform;
   activeBindings = validatedBindings(bindings, platform);
-  for (const listener of labelListeners) listener();
 }
 
 export function activeCommandBindings(): KeyboardBindings {
@@ -298,11 +296,6 @@ export function activeCommandBindings(): KeyboardBindings {
 
 export function commandPlatform(): CommandPlatform {
   return activePlatform;
-}
-
-export function onShortcutLabelsChanged(listener: () => void): () => void {
-  labelListeners.add(listener);
-  return () => labelListeners.delete(listener);
 }
 
 /** The chord a command is shown with right now, or `null` for a command that has none. */

@@ -12,7 +12,7 @@ let restore: () => void;
 beforeEach(() => { restore = installMiniDom(); setTechnicalLayerVisible(false); refreshPackage.mockClear(); });
 afterEach(() => restore());
 const settle = async () => { for (let n = 0; n < 20; n++) await Promise.resolve(); };
-async function setup(refuse = false, press = true) {
+async function setup(refuse = false, press = true, firstReadError?: unknown) {
   const root = miniDocument.createElement('section'); miniDocument.body.append(root);
   const projection: DeliverablesProjection = { bookId: 'book', bookTitle: '图书',
     manuscript: { manuscriptId: 'manuscript', branchId: 'branch', revisionId: 'revision', revisionLabel: 'r1', journalSequence: 1, workingDigest: 'a'.repeat(64) },
@@ -31,6 +31,7 @@ async function setup(refuse = false, press = true) {
       return { milestoneId: 'milestone', completionLabel: '已保存' };
     }),
   };
+  if (firstReadError) api.inspectDeliverables.mockRejectedValueOnce(firstReadError);
   const setStatus = vi.fn();
   const surface = mountDeliverables({ root: root as unknown as HTMLElement, bookId: 'book', bookTitle: '图书', api: api as never,
     technicalDetails: () => miniDocument.createElement('details') as unknown as HTMLElement,
@@ -39,6 +40,17 @@ async function setup(refuse = false, press = true) {
   if (press) { root.querySelector('[data-publication-action="designate"]')!.click(); await settle(); }
   return { root, api, calls, setStatus, surface };
 }
+it('re-reads just the unavailable publication section without making a milestone or designation', async () => {
+  const { root, api, calls } = await setup(false, false, { code: 'PUBLICATION_RECORD_INVALID', message: '发稿记录无效。' });
+  expect(root.querySelector('[data-publication-state="unavailable"]')).not.toBeNull();
+  const read = root.querySelector('[data-publication-action="refresh"]')!;
+  read.click(); read.click(); await settle();
+  expect(calls).toEqual(['inspect']);
+  expect(root.querySelector('[data-publication-action="designate"]')).not.toBeNull();
+  expect(api.designatePublicationVersion).not.toHaveBeenCalled();
+  expect(refreshPackage).toHaveBeenCalledOnce();
+});
+
 it('saves with menu defaults and opens the selected designation at its confirm', async () => {
   const { root, api, calls, setStatus } = await setup();
   expect(calls).toEqual(['save', 'inspect']);

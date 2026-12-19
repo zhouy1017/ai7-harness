@@ -10,6 +10,7 @@ import type { mountBoundedEditor } from '../../src/renderer/editor.js';
 import { readReturnPlace, preserveReturnPlace } from '../../src/renderer/reading-return.js';
 import { createStatusSurface, showTransientNotice } from '../../src/renderer/notifications.js';
 import { readFileSync } from 'node:fs';
+import { performance as wallClock } from 'node:perf_hooks';
 import { mountTaskDrawer, type MountTaskDrawerOptions } from '../../src/renderer/task-drawer.js';
 import { BASELINE_ANALYSIS_TASK_GOAL } from '../../src/shared/protocol.js';
 import { ICON_IDS } from '../../src/renderer/components/icon-sprite.js';
@@ -89,7 +90,7 @@ vi.mock('../../src/renderer/editorial-marks.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/renderer/editorial-marks.js')>(),
   mountEditorialMarks: () => {
     const surface = {
-      selectionSpan: vi.fn(), composeProcedures: vi.fn(), openMark: vi.fn(async () => undefined), holdsFloating: () => false,
+      selectionSpan: vi.fn(), composeProcedures: vi.fn(), openMark: vi.fn(async () => undefined), holdsFloating: () => columnScroll.floating,
       ownsScroll: () => false, refreshComments: vi.fn(), reanchor: vi.fn(), destroy: () => children.destroyed.push('marks'),
       quickRevise: vi.fn(() => false), revealRevision: vi.fn(async () => undefined), recordAndApplyEditorRevision: vi.fn(async () => 'mark-applied'),
       stepPending: vi.fn(async () => undefined), bookPendingChanged: vi.fn(),
@@ -137,7 +138,7 @@ vi.mock('../../src/renderer/editor.js', async (importOriginal) => ({
       currentBlockStyle: () => ({ kind: 'paragraph', level: null }),
       setBlockStyle: vi.fn(),
       isComposing: () => false,
-      isOwnScroll: () => false,
+      isOwnScroll: (purpose = 'paging') => columnScroll.focused && purpose === 'paging',
       protection: () => null,
       destroy: () => children.destroyed.push('editor'),
     };
@@ -471,6 +472,36 @@ describe('the Manuscript screen lifecycle', () => {
       }
     } finally { stopObservation(); app.showing?.destroy(); db.onversionchange(); }
   });
+  it('shows a review chapter diff and submits only a confirmed style against the exact revision (#2012)', async () => {
+    const initial = windowOf('book-one');
+    const next = { ...initial, journalSequence: 5, workingDigest: 'c'.repeat(64) };
+    const changes = [3, 4].map(position => ({ blockId: 'blk_' + position, digest: 'b'.repeat(64), position, excerpt: '第' + position + '章',
+      fromLevel: position === 3 ? null : 3, toLevel: 1 }));
+    const write = vi.fn(async () => ({ baseRevisionId: initial.revisionId, sequence: 5, resultingWorkingDigest: next.workingDigest }));
+    const methods = {
+      flushJournalEdit: write, getManuscriptWindowAt: async () => next,
+      getOutline: async () => ({ entries: [], nextCursor: null, workingDigest: write.mock.calls.length ? next.workingDigest : initial.workingDigest,
+        chapterReview: write.mock.calls.length ? { kind: 'stale' } : { ...initial, kind: 'ready', changes, ordinal: 1, truncated: false } }),
+    };
+    const app = shell(new Proxy(api, { get: (target, key) => key in methods ? methods[key as keyof typeof methods] : Reflect.get(target, key) }));
+    app.open(initial);
+    await vi.advanceTimersByTimeAsync(0);
+    const panel = app.screen.querySelector<HTMLElement>('.chapter-review')!;
+    expect(panel.textContent).toContain('正文 →');
+    expect(panel.textContent).toContain('3 级标题 →');
+    const select = panel.querySelector('select')!;
+    select.value = '2';
+    expect(write).not.toHaveBeenCalled();
+    const save = [...panel.querySelectorAll('button')].find(button => button.textContent === '确认调整')!;
+    save.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({ blockId: 'blk_3', expectedJournalSequence: 4, insertText: '',
+      structure: { kind: 'style', blockKind: 'heading', level: 2 } }));
+    expect(panel.textContent).not.toContain('第3章');
+    expect(panel.textContent).toContain('第4章');
+    app.showing?.destroy();
+  });
   it('keeps the full long outline heading available to assistive tools and its title', async () => {
     const style = Object.getOwnPropertyDescriptor(MiniElement.prototype, 'style')!;
     Object.defineProperty(MiniElement.prototype, 'style', { configurable: true, value: { setProperty: vi.fn() } });
@@ -591,6 +622,17 @@ describe('the Manuscript screen lifecycle', () => {
     await Promise.resolve();
     expect(load).not.toHaveBeenCalled();
     columnScroll.owned = false;
+    // A card just returned focus to the editor without scrolling. Opening a pane
+    // may keep the line now, but a scroll at the edge must still not page away.
+    columnScroll.floating = true;
+    expect(columnScroll.busy()).toBe(true);
+    columnScroll.floating = false;
+    columnScroll.focused = true;
+    expect(columnScroll.busy()).toBe(false);
+    pane.dispatchEvent({ type: 'scroll' });
+    await Promise.resolve();
+    expect(load).not.toHaveBeenCalled();
+    columnScroll.focused = false;
     pane.dispatchEvent({ type: 'scroll' });
     await Promise.resolve();
     await Promise.resolve();
@@ -618,7 +660,7 @@ describe('the Manuscript screen lifecycle', () => {
     expect(toolbar.textContent).not.toMatch(/分支|%|查看技术详情|保存当前编辑/u);
     expect(toolbar.querySelector('nav') === null).toBe(true);
     expect([...toolbar.querySelectorAll('button')].map((button) => button.textContent))
-      .toEqual(['修订 · 自动应用改动留痕，停笔后自动写入稿件，可逐条撤销。', '修订 · 待我确认改动留痕为待处理的修订卡，由你逐条应用。', '直接改稿 · 不留痕直接改动正文，不生成修订卡。', '让 AI 修改…', '', '', '重试权威刷新', '新建 / 导入衍生稿件…', '管理全部衍生稿件（0）']);
+      .toEqual(['修订 · 自动应用改动留痕，停笔后自动写入稿件，可逐条撤销。', '修订 · 待我确认改动留痕为待处理的修订卡，由你逐条应用。', '直接改稿 · 不留痕直接改动正文，不生成修订卡。', '让 AI 修改…', '撤销上一步', '', '重试权威刷新', '新建 / 导入衍生稿件…', '管理全部衍生稿件（0）']);
     app.showing?.destroy();
   });
 
@@ -632,7 +674,8 @@ describe('the Manuscript screen lifecycle', () => {
     const history = new Proxy({
       platform: 'win32', recordManuscriptEntryPosition: async () => undefined,
       inspectEditorHistory: async () => { calls.push('inspect'); await read; return { branchId: 'branch-main', undo: flushed ? typing : null, redo: null }; },
-      undoManuscript: async () => {
+      undoManuscript: async (input: { expectedStepId?: string }) => {
+        expect(input.expectedStepId).toBe(typing.stepId);
         calls.push('undo');
         return { action: 'undo', branchId: 'branch-main', revisionId: 'rev-2', revisionLabel: 'r2', journalSequence: 6, workingDigest: 'c'.repeat(64), commandGroupId: null,
           canUndo: true, canRedo: true, stepLabel: '编辑文字', anchorBlockId: null, paragraph: 3, ...answers.shift()! };
@@ -650,6 +693,7 @@ describe('the Manuscript screen lifecycle', () => {
     surface.flush.mockImplementation(async () => { calls.push('flush'); flushed = true; editor.onStateChange(state({ journalSequence: 5 })); });
     const undoButton = app.screen.querySelector<HTMLButtonElement>('.editor-history-undo')!;
     const settle = async (): Promise<void> => { for (let index = 0; index < 50; index += 1) await Promise.resolve(); };
+    expect(undoButton.textContent).toContain('撤销上一步');
     undoButton.click();
     await settle();
     // From the press on the controls stand busy, while the edit is saved and the step is read too: no second press starts.
@@ -681,10 +725,12 @@ describe('the Manuscript screen lifecycle', () => {
     } as Record<string | symbol, unknown>, { get: (known, key) => key in known ? known[key] : () => new Promise<never>(() => undefined) }) as unknown as RendererApi);
     const status = vi.fn();
     app.open(initial, { setStatus: status });
-    const control = app.screen.querySelector<HTMLButtonElement>(action === 'undo' ? '[aria-label="撤销"]' : '[aria-label="重做"]')!;
+    const control = app.screen.querySelector<HTMLButtonElement>(action === 'undo' ? '.editor-history-undo' : '[aria-label="重做"]')!;
     control.click();
     for (let tick = 0; tick < 60; tick += 1) await Promise.resolve();
     expect(history).toHaveBeenCalledTimes(1);
+    expect(history).toHaveBeenCalledWith({ manuscriptId: initial.manuscriptId, branchId: initial.branchId,
+      expectedWorkingDigest: initial.workingDigest, ...(action === 'undo' ? { expectedStepId: step.stepId } : {}) });
     expect(load.mock.calls.map(([input]) => input.target.kind)).toEqual(['window-start', 'start']);
     expect(status).toHaveBeenLastCalledWith('稿件已刷新。', 'success');
     expect(control.disabled).toBe(false);
@@ -1009,10 +1055,13 @@ describe('a derivative document on 稿件 (Issues #1403–#1405)', () => {
 
 vi.mock('../../src/renderer/right-column.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/renderer/right-column.js')>(),
-  mountColumnMeasure: () => ({ destroy: vi.fn(), ownsScroll: () => columnScroll.owned }),
+  mountColumnMeasure: (_workspace: HTMLElement, _editor: HTMLElement, busy: () => boolean) => {
+    columnScroll.busy = busy;
+    return { destroy: vi.fn(), resetReadingLine: vi.fn(), beforeColumnChange: vi.fn(), ownsScroll: () => columnScroll.owned };
+  },
 }));
 /** Whether the column measure says the pane's offset is the one it just put the reading block back at. */
-const columnScroll = vi.hoisted(() => ({ owned: false }));
+const columnScroll = vi.hoisted(() => ({ owned: false, focused: false, floating: false, busy: (): boolean => false }));
 
 /** The shell around the screen with the real drawer, wired as `index.ts` wires them, and in `replaceScreen`'s order. */
 function columnShell() {
@@ -1181,6 +1230,39 @@ describe('the review workbench beside the manuscript (#1886)', () => {
   });
   beforeEach(() => installPreactDom());
 
+  it('flushes a dirty window before recording the position and avoids a second save on a clean departure (#2008)', async () => {
+    const calls: string[] = [];
+    const record = async () => { calls.push('record'); };
+    const app = shell(new Proxy(api, { get: (target, key) => key === 'recordManuscriptEntryPosition' ? record : Reflect.get(target, key) }));
+    const commands = commandsFor('book-one');
+    for (const pass of ['cold', 'warm']) {
+      const start = wallClock.now();
+      app.open(windowOf('book-one'), { workbench: { commands } });
+      const mounted = wallClock.now();
+      await vi.advanceTimersByTimeAsync(0);
+      const ready = wallClock.now();
+      const editor = children.editors.at(-1) as EditorOptions;
+      const surface = children.editorSurfaces.at(-1)!;
+      expect(surface.focus).toHaveBeenCalled();
+      calls.length = 0;
+      editor.onStateChange(state({ dirty: true }));
+      surface.flush.mockImplementation(async () => {
+        calls.push('flush');
+        editor.onStateChange(state({ journalSequence: 5 }));
+      });
+      const dirty = wallClock.now();
+      const allowed = await app.showing!.settle();
+      const clean = wallClock.now();
+      const again = await app.showing!.settle();
+      const end = wallClock.now();
+      expect([allowed, again]).toEqual([true, true]);
+      expect(calls).toEqual(['flush', 'record', 'record']);
+      app.leave('审阅');
+      console.info('[#2008 manuscript ms]', pass, { mount: (mounted - start).toFixed(2), ready: (ready - start).toFixed(2),
+        dirty: (clean - dirty).toFixed(3), clean: (end - clean).toFixed(3) });
+    }
+  });
+
   it('puts one action under the toolbar, opens in the right column over the 批注栏 and gives it back without remounting the text', async () => {
     const app = shell(), commands = commandsFor('book-one');
     const notice = document.createElement('div'), slot = document.createElement('div');
@@ -1200,6 +1282,19 @@ describe('the review workbench beside the manuscript (#1886)', () => {
     expect([children.editors.length, app.screen.querySelector('.editor-window')!.children[0] === host, children.editorSurfaces[0]!.loadWindow.mock.calls.length, commands.start.mock.calls.length]).toEqual([1, true, 0, 0]);
     app.showing!.destroy();
     expect(app.screen.querySelector('[data-workbench-lead]')).toBeNull();
+  });
+
+  it('opens the returned records for the mounted Book from the overview even before a delivery exists', async () => {
+    const app = shell(), commands = commandsFor('book-one');
+    const inspectReturnedReview = vi.fn(async () => ({ bookId: 'book-one', deliveries: [], returns: [], confirmations: [] }));
+    app.open(windowOf('book-one'), { workbench: { commands, returned: { inspectReturnedReview } as unknown as RendererApi } });
+    app.showing!.openReturns();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(inspectReturnedReview).toHaveBeenLastCalledWith({ bookId: 'book-one' });
+    expect(app.screen.querySelector<HTMLElement>('[data-workbench-surface="returned"]')?.hidden).toBe(false);
+    expect(app.screen.textContent).toContain('本书还没有送达记录');
+    expect(commands.start).not.toHaveBeenCalled();
+    app.showing!.destroy();
   });
 
   it('never offers a whole review on a derivative document', async () => {

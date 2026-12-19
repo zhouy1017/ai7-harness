@@ -6,7 +6,7 @@ import type { JournalEditInput, UpdateEditorialMarkInput, EditorialMarkCommandPr
 import type { BoundedManuscriptStore } from './bounded-manuscript.js';
 import { EditorialMarkStore } from './editorial-marks.js';
 import { requireStore } from './store-records.js';
-import { recordInlineDecisionPart, withEditorStep } from './manuscript/editor-steps.js';
+import { recordInlineDecisionPart, withEditorStep } from './manuscript/step-recording.js';
 
 /** Links the existing journal history to editor cards, without creating another text/history store. */
 export const INLINE_EDITOR_REVISION_SCHEMA_SQL = {

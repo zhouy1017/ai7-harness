@@ -1,7 +1,7 @@
 import { appendOnly } from './append-only.js';
 import { procedureBasePromptDigest } from './procedures/execution.js';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
-import { clarificationPromptContractDigest } from './provider/clarification-contract.js';
+import { matchesTaskDigest, settledTaskResult } from './historical-task-contracts.js';
 import { ImportedExemplarError, readImportedExemplar } from './imported-exemplars.js';
 import { WRITING_KIND, type WritingDraftWordsProjection } from '../shared/protocol.js';
 import { UUID_PATTERN, canonicalJson, canonicalRecord, isRecord, sha256Hex } from './analysis/canonical.js';
@@ -14,7 +14,7 @@ import {
   MAX_WRITING_MATERIALS,
   MAX_WRITING_MATERIALS_TOTAL_GRAPHEMES,
   MAX_WRITING_MATERIAL_GRAPHEMES,
-  writingContract,
+  writingContract, writingContract081,
   writingContractDigest,
   type WritingCopyRules,
   type WritingContractInput,
@@ -209,6 +209,7 @@ export const WRITING_QUICK_START_MATERIALS =
 
 /** One writing Task as its row holds it, verified. */
 export interface StoredWritingTask {
+  readonly historicalOnly?: true;
   readonly taskIntentId: string;
   readonly promptContractSha256: string;
   readonly bookId: string;
@@ -449,15 +450,15 @@ export class WritingTasks {
     const input: WritingContractInput = materials === undefined ? base : { ...base, materials };
     // The frozen input is the contract: its digest must be the one the row names — checked whenever the exemplars' text and the
     // items' paragraphs are here to check it with. Without them the row's own digest above still holds it.
-    let digest: string;
-    try {
-      digest = writingContractDigest(writingContract(input, copyRules));
-    } catch {
-      throw new WritingTaskError('WRITING_RECORD_INVALID', CORRUPT);
+    const pin = text(row.prompt_contract_sha256);
+    const historicalOnly = exemplarsReadable && materialsReadable && !matchesTaskDigest(pin, () => writingContractDigest(writingContract(input, copyRules)));
+    if (historicalOnly) {
+      requireWriting(matchesTaskDigest(pin, () => writingContractDigest(writingContract081(input, copyRules))) &&
+        settledTaskResult(this.#db, text(row.task_intent_id), WRITING_KIND, text(row.book_id), pin) !== null,
+      'WRITING_RECORD_INVALID', CORRUPT);
     }
-    requireWriting(!exemplarsReadable || !materialsReadable || digest === row.prompt_contract_sha256 ||
-      clarificationPromptContractDigest(digest) === row.prompt_contract_sha256, 'WRITING_RECORD_INVALID', CORRUPT);
     return {
+      ...(historicalOnly ? { historicalOnly: true } : {}),
       taskIntentId: text(row.task_intent_id),
       promptContractSha256: text(row.prompt_contract_sha256),
       bookId: text(row.book_id),

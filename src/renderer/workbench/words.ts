@@ -5,7 +5,7 @@ import { modelEffortWords } from '../model-effort-labels.js';
 import { serviceWords } from '../service-wording.js';
 import { technicalWords } from '../technical-layer.js';
 import { BOOK_BRIEF_UNDECIDED, MAX_BOOK_BRIEF_GENRE_CHARACTERS, MAX_BOOK_BRIEF_PERIOD_CHARACTERS, MAX_BOOK_BRIEF_STYLE_CHARACTERS, bookBriefPersonText, type BookBriefFields, type BookBriefPerson } from '../../shared/protocol/book-brief.js';
-import { briefNeedsSaving, briefOverride, chapterCount, LEAD_LABELS, revisionWords } from './facts.js';
+import { briefNeedsSaving, briefOverride, chapterCount, isUnderWay, LEAD_LABELS, readsCurrentText, sendBlock, reviewScopeLine, revisionWords, type CoverageView } from './facts.js';
 import { REWORK_RECOMMENDATION_LIMIT, type FeedbackStep } from './facts.js';
 import type { WorkbenchState } from './store.js';
 
@@ -32,6 +32,7 @@ export const BUDGET_TIERS = LAUNCH_BUDGET_TIERS;
 export interface CommissionWords {
   readonly manuscript: string;
   readonly structure: string;
+  readonly previous: string | null;
   readonly reads: ReadonlyArray<string>;
   readonly sends: string;
   readonly usage: ReadonlyArray<string>;
@@ -54,19 +55,21 @@ export function commissionWords(state: WorkbenchState): CommissionWords | null {
   const value = commission.preview.value;
   const unavailable = plan?.state === 'ready' ? plan.checks.filter((check) => check.unavailable !== null) : [];
   const running = full !== null && (full.state === 'running' || full.state === 'waiting');
-  const refusal = commission.launching ? null : running ? '这本书的全面审阅正在进行。'
+  const refusal = commission.launching ? null : sendBlock(state) ?? (running ? '这本书的全面审阅正在进行。'
     : plan === null ? '正在核对这份稿件…' : plan.state === 'blocked' ? '稿件结构核对清楚之后才能开始，原文件和现在的正文都会保留。'
       : plan.state === 'needs-confirmation' ? '先确认这本书没有章名。'
         : unavailable.length > 0 ? unavailable.map((check) => `${check.label}：${serviceWords(check.unavailable)}`).join('；')
           : !workspace.newReview.available ? serviceWords(workspace.newReview.unavailableReason) ?? '现在不能新建审阅。'
             : !commission.modelRead ? commission.modelProblem ?? '正在读取模型设置…'
-              : commission.preview.state === 'ready' ? null : commission.preview.state === 'reading' ? '正在读取这次的计划…' : '请重新看计划，看过之后再开始。';
+              : commission.preview.state === 'ready' ? null : commission.preview.state === 'reading' ? '正在读取这次的计划…' : '请重新看计划，看过之后再开始。');
   return {
     manuscript: revisionWords(workspace.manuscript.revisionLabel),
+    previous: full === null ? reviewScopeLine(workspace) : null,
     structure: chapters.basis === 'outline' ? `全书 ${chapterCount(chapters.chapters)} 章，${workspace.manuscript.totalBlocks} 段` : `${workspace.manuscript.totalBlocks} 段，没有章名`,
     reads: value === null ? [] : [serviceWords(value.scope), ...value.reference.map((line) => `允许参考：${serviceWords(line)}`)],
     sends: value === null ? commission.preview.problem ?? commission.modelProblem ?? '正在读取这次会读什么、发往哪里…' : modelEffortWords(serviceWords(value.send)),
-    usage: value === null ? [] : [value.estimate?.sentence ?? '用时暂无可靠估计。'],
+    usage: value === null ? [] : [...(value.reviewAssignments ?? []).map(line => modelEffortWords(serviceWords(line))),
+      value.estimate?.sentence ?? '用时暂无可靠估计。'],
     brief: value?.bookBrief?.notices.map((notice) => notice.text) ?? [],
     start: commission.launching ? '正在开始…' : offline ? '保存，联网后开始' : '开始全面审阅',
     planAgain: plan?.state === 'ready' && commission.preview.state === 'failed' && !commission.launching,
@@ -75,8 +78,16 @@ export function commissionWords(state: WorkbenchState): CommissionWords | null {
   };
 }
 
+export function progressWords({ workspace, full }: WorkbenchState, view?: CoverageView): string {
+  if (!workspace) return '正在读取审阅记录…';
+  if (!full || !view) return reviewScopeLine(workspace) ?? '尚未确认全面审阅结果。';
+  const status = !readsCurrentText(full, workspace) ? '这是旧稿，当前稿需重新核对'
+    : full.state === 'waiting' ? '已保存，等待开始。无需重复提交' : isUnderWay(full) ? full.stateLabel : view.complete ? '已完成全面审阅' : '尚未完成全面审阅';
+  return `读的是${revisionWords(view.revisionLabel)}。${status}。`;
+}
+
 export const RESUME_ACTIONS = {
-  'continue-run': '续审', 'supplement-run': '补齐这一项', 'new-review': '对当前稿审阅', 'reconcile-first': '查看发送记录', wait: null, unavailable: null,
+  'continue-run': '续审', 'supplement-run': '重新开始全面审阅…', 'new-review': '对当前稿审阅', 'reconcile-first': '查看发送记录', wait: null, unavailable: null,
 } as const satisfies Record<ReviewLedgerResume, string | null>;
 
 export function judgmentPlace(judgment: ReviewLedgerJudgmentProjection, ledger: ReviewLedgerProjection): string {

@@ -107,7 +107,8 @@ export const REVIEW_CATEGORY_PLACE_WAIT_LABEL = '等待运行名额' as const;
 export const REVIEW_CATEGORY_PLACE_WAIT_DETAIL = '运行名额已满：等待运行名额的任务先开始，有名额空出时这一类接着审；在此之前这一类什么都没有发送。' as const;
 
 /** A category's state in words: its state's, unless it is the category waiting for a place now. */
-export function reviewRunCategoryStateLabel(state: ReviewRunCategoryState, waitingForPlace: boolean): string {
+export function reviewRunCategoryStateLabel(state: ReviewRunCategoryState, waitingForPlace: boolean, noFindings = false): string {
+  if (state === 'settled' && noFindings) return '已完成 · 本次无新发现';
   return state === 'waiting' && waitingForPlace ? REVIEW_CATEGORY_PLACE_WAIT_LABEL : REVIEW_RUN_CATEGORY_STATE_LABELS[state];
 }
 

@@ -1,6 +1,9 @@
 import type { GlobalAttentionStateKey, TaskOverviewItemProjection } from '../shared/protocol.js';
+import { historyRecovery } from './history-recovery.js';
 import { globalAttentionNextStepLine, globalAttentionReason, globalAttentionStateLabel } from './global-attention-labels.js';
 import { serviceWords } from './service-wording.js';
+import { RUN_LIVENESS_STAGE_LABELS, elapsedLabel } from './plan-preview-labels.js';
+import { runningWork } from './running-work.js';
 import { technicalWords, technicalLayerVisible } from './technical-layer.js';
 import { DIALOGUE_ACTIONS } from './dialogue-labels.js';
 import { TASK_BAR_CANCEL_RUN, TASK_BAR_PROXY_SETTINGS, TASK_BAR_REDO, TASK_BAR_RESUME, TASK_BAR_VIEW_UNCONFIRMED } from './task-drawer-labels.js';
@@ -66,8 +69,16 @@ function clock(at: string): string {
 
 function line(item: TaskOverviewItemProjection, group: TaskPageGroup): string {
   const state = item.attention.state;
+  if ((group === 'running' || group === 'queued') && item.progress === null && item.detail && item.target.kind !== 'dialogue') {
+    return serviceWords(item.detail);
+  }
   if (state === 'analysis-running' || state === 'review-running') {
-    // Ordinary mode reads a share of the work, never the reading ranges counted (Issue #1431 item 106).
+    const live = item.attention.facts.progress;
+    if (live?.completedRequests !== undefined) {
+      return [item.attention.facts.categories[0]?.label, RUN_LIVENESS_STAGE_LABELS[live.stage], runningWork(live).text,
+        live.stepStartedAt && `本步 ${elapsedLabel(Date.now() - Date.parse(live.stepStartedAt))}`,
+        item.progress?.modelWaiting && '等待模型回答'].filter(Boolean).join(' · ');
+    }
     return item.progress === null ? '正在处理稿件。' : `${technicalWords(`已完成 ${item.progress.done} / ${item.progress.total} 个阅读范围`, `已完成约 ${item.progress.total === 0 ? 0 : Math.floor((item.progress.done / item.progress.total) * 100)}%`)}${!technicalLayerVisible || item.progress.elapsedMs === null ? '' : `，已用时 ${Math.floor(item.progress.elapsedMs / 60000)} 分钟`}${item.progress.modelWaiting ? '，等待模型回答' : ''}。`;
   }
   if (group === 'queued' && item.queuePosition !== null) return `第 ${item.queuePosition} 位 · 前面 ${item.queuePosition - 1} 项${item.eta === null ? '' : ` · 预计 ≈ ${Math.ceil(item.eta / 60000)} 分钟后开始`}`;
@@ -130,6 +141,10 @@ function actions(item: TaskOverviewItemProjection, relaunch: boolean): TaskCardA
 }
 
 export function taskCardView(item: TaskOverviewItemProjection, relaunch = false): TaskCardView {
+  if (item.attention.historyIssue) {
+    const { pill, line, action } = historyRecovery(item.attention.historyIssue);
+    return { pageGroup: 'pending', panelGroup: 'pending', pill, line, actions: [{ action: 'open', label: action }], cancelInOnePress: false };
+  }
   const group = pageGroup(item);
   const state = item.attention.state;
   return {

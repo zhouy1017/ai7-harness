@@ -377,6 +377,15 @@ export function mountDeliverables(options: MountDeliverablesOptions): Deliverabl
     const unavailable = el('section', 'deliverables-publication attention-note');
     unavailable.dataset['publicationState'] = 'unavailable';
     unavailable.append(el('h3', undefined, DELIVERABLES_PUBLICATION_HEADING), el('p', undefined, options.errorMessage(error, DELIVERABLES_UNAVAILABLE)));
+    const read = el('button', 'secondary', PUBLICATION_ACTION_LABELS.refresh);
+    read.type = 'button';
+    read.dataset['publicationAction'] = 'refresh';
+    read.addEventListener('click', () => {
+      if (destroyed || read.disabled || !read.isConnected) return;
+      read.disabled = true;
+      refresh();
+    });
+    unavailable.append(read);
     swap(unavailable);
   }
 

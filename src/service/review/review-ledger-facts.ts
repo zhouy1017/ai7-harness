@@ -17,7 +17,7 @@ import { judgeQuotation, type JudgedQuotation, type QuotationSource, type Review
 import type { ReviewFindingWritten } from '../../shared/protocol/review-runs.js';
 import { decidedWording } from './decided-wording.js';
 import { newestSuggestionVersion, reviewFindingStatus, type ReviewMarkStatus } from './review-run-state.js';
-import { readLocalStageArtifacts } from './review-runs.js';
+import { readLocalStageArtifacts } from './local-stage-reader.js';
 
 /**
  * What the existing records say of a whole-manuscript review (Issue #1880; ADR 0113 §6): the Review Runs, their results, findings

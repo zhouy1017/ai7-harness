@@ -208,10 +208,11 @@ button:focus-visible, input:focus-visible {
 
 /* The shell (Issue #934, wave 11 slice 11a; editor-surfaces §0.3): a two-level sidebar fixed on the left, the context
    header above the screen. The page makes room for the sidebar as it does for the Task Drawer on the right; below 760 px,
-   or when the editor collapses it, the sidebar shows SVG icons and Book initials, and
+   or when the editor collapses it, the sidebar shows SVG icons and brief labels, and
    the name stays the row's accessible name. */
 :root { --sidebar-full-width: 14rem; --sidebar-width: var(--sidebar-full-width); --sidebar-icons-width: 56px; }
-:root[data-sidebar="icons"] { --sidebar-width: var(--sidebar-icons-width); }
+:root[data-sidebar="icons"], :root[data-sidebar-overlay] { --sidebar-width: var(--sidebar-icons-width); }
+:root[data-sidebar-overlay] .app-sidebar { top: 48px; width: min(var(--sidebar-full-width), 95vw); z-index: 55; box-shadow: 8px 12px 24px var(--shadow); }
 body { padding-left: var(--sidebar-width); }
 .app-sidebar { position: fixed; z-index: 25; top: 0; bottom: 0; left: 0; display: flex; flex-direction: column; gap: .4rem; width: var(--sidebar-width); padding: .5rem .55rem; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; border-right: 1px solid var(--boundary); background: var(--shell); color: var(--text); }
 .app-sidebar ul { margin: 0; padding: 0; list-style: none; }
@@ -248,7 +249,8 @@ body { padding-left: var(--sidebar-width); }
 .sidebar-book-row:hover .sidebar-pin, .sidebar-book-row:focus-within .sidebar-pin { opacity: 1; pointer-events: auto; }
 .sidebar-book-row:hover .sidebar-link, .sidebar-book-row:focus-within .sidebar-link { padding-right: var(--pin-space); }
 .sidebar-current-book { margin-bottom: .1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: "Noto Serif SC", serif; letter-spacing: 0; }
-.nav-book-initial { position: absolute; width: 18px; opacity: 0; overflow: hidden; font-family: "Noto Serif SC", serif; text-align: center; }
+.nav-short { display: none; }
+.app-sidebar { scroll-padding-block: 8px 66px; }
 .sidebar-book-menu { position: fixed; inset: auto; margin: 0; padding: .25rem; border: 1px solid var(--boundary); border-radius: 8px; background: var(--surface); color: var(--text); box-shadow: 0 4px 16px var(--shadow); }
 .sidebar-book-menu:not(:popover-open) { display: none; }
 .sidebar-pin:hover:not(:disabled) { background: var(--surface-subdued); }
@@ -268,20 +270,23 @@ body { padding-left: var(--sidebar-width); }
 :root[data-sidebar="icons"] .app-sidebar .sidebar-children { padding-inline: 0; border-block: 1px solid var(--boundary); background: var(--surface); }
 :root[data-sidebar="icons"] .app-sidebar .sidebar-group-toggle::after { position: absolute; right: 4px; width: 4px; height: 4px; margin: 0; }
 :root[data-sidebar="icons"] .app-sidebar .sidebar-group-toggle .global-attention-badge { position: absolute; top: 0; left: 0; font-size: .7rem; }
-:root[data-sidebar="icons"] .app-sidebar .sidebar-group-toggle .task-navigation-badge { top: auto; bottom: 0; font-size: .7rem; }
+:root[data-sidebar="icons"] .app-sidebar .sidebar-group-toggle .task-navigation-badge { font-size: .7rem; }
 /* 设置 is pinned by layout, not by a second scroller (#1521): the foot sticks to the bottom edge of the sidebar's own scroll, so it
    is in view at any window height, in the full and in the icon form alike; the rows above it scroll under its background. */
 .sidebar-foot { position: sticky; bottom: 0; z-index: 1; display: grid; flex: 0 0 auto; gap: .1rem; margin-top: auto; padding: .35rem 0 .5rem; border-top: 1px solid var(--boundary); background: var(--shell); }
-/* Icons only: the names leave the row's box but not the accessibility tree. */
+/* The caption underneath each icon is visual only. Keep the full name in the accessibility tree. */
 /* A thin scrollbar and a narrow inset keep the icon column inside the rail when the Book's groups make it scroll. */
 :root[data-sidebar="icons"] .app-sidebar { padding-inline: .15rem; }
-:root[data-sidebar="icons"] .sidebar-link { justify-content: center; padding-inline: 0; }
+:root[data-sidebar="icons"] .app-sidebar .sidebar-link { flex-direction: column; justify-content: center; gap: 2px; min-height: 44px; padding-inline: 0; }
+:root[data-sidebar="icons"] .app-sidebar .nav-short { display: block; font-size: 12px; line-height: 16px; text-align: center; white-space: nowrap; }
+:root[data-sidebar="icons"] .sidebar-book-row .sidebar-link { min-height: 32px; }
+:root[data-sidebar="icons"] .sidebar-book-row .nav-short { font-family: var(--font-serif); font-weight: 700; }
+:root[data-sidebar="icons"] .app-sidebar .sidebar-books > div { overflow: visible; max-height: none; }
 :root[data-sidebar="icons"] .nav-label, :root[data-sidebar="icons"] .nav-state, :root[data-sidebar="icons"] .sidebar-group-label,
 :root[data-sidebar="icons"] .app-sidebar .global-attention-entry-label, :root[data-sidebar="icons"] .sidebar-empty {
   position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
 }
 :root[data-sidebar="icons"] .sidebar-pin { display: none; }
-:root[data-sidebar="icons"] .nav-book-initial { position: static; flex: 0 0 18px; opacity: 1; }
 :root[data-sidebar="icons"] .nav-label, :root[data-sidebar="icons"] .nav-state, :root[data-sidebar="icons"] .global-attention-entry-label { opacity: 0; }
 :root[data-sidebar="icons"] .nav-label, :root[data-sidebar="icons"] .global-attention-entry-label { left: 34px; width: 180px; max-width: 0; height: auto; margin: 0; clip-path: none; pointer-events: none; }
 :root[data-sidebar="icons"] .app-sidebar .global-attention-entry { gap: 0; }
@@ -291,6 +296,7 @@ body { padding-left: var(--sidebar-width); }
 .context-header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.2rem; padding: .75rem clamp(1rem, 3vw, 2.5rem); border-bottom: 1px solid var(--boundary); background: var(--shell); }
 .sidebar-toggle { flex: 0 0 auto; min-width: 40px; min-height: 40px; border: 1px solid var(--boundary-strong); border-radius: 8px; background: var(--action-secondary); color: var(--action-text); font-size: 1.05rem; cursor: pointer; }
 .sidebar-toggle:disabled { cursor: default; opacity: .55; }
+.context-header .sidebar-toggle { white-space: nowrap; font-size: .875rem; }
 .context-identity { flex: 1 1 14rem; min-width: 0; }
 .context-position { margin: 0; color: var(--text-subdued); font-size: .78rem; font-weight: 700; letter-spacing: .08em; }
 .context-title { margin: .05rem 0 0; font-size: 1.3rem; font-weight: 700; overflow-wrap: anywhere; }
@@ -331,7 +337,6 @@ body { padding-left: var(--sidebar-width); }
 .page-content { min-width: 0; }
 .hero { display: grid; grid-template-columns: 1.3fr .7fr; gap: 3rem; align-items: center; min-height: 420px; }
 .hero h2, .page-content h2 { margin: 0 0 .7rem; font-family: var(--font-serif); font-size: 2rem; }
-.hero-steps { margin: 1.5rem 0; padding-left: 1.25rem; color: var(--text-subdued); line-height: 1.9; }
 .hero-note { border-left: 3px solid var(--boundary); padding: .9rem 1rem; background: var(--surface-subdued); color: var(--text-subdued); }
 .recent-work { grid-column: 1 / -1; border-top: 1px solid var(--boundary); padding-top: 1.25rem; }
 .recent-work h3 { margin: 0; }
@@ -532,6 +537,7 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .review-scope-stop { display: grid; gap: .4rem; margin-top: .6rem; }
 .review-scope-stop .attention-note, .review-scope-cancel-note { margin: 0; }
 .review-historical-marker { display: grid; gap: .2rem; margin-top: .6rem; padding: .5rem .8rem; border-left: 3px solid var(--status-attention); }
+.review-historical-marker[hidden] { display: none; }
 .review-historical-marker p { margin: 0; overflow-wrap: anywhere; }
 .review-historical-marker-label { font-weight: 700; color: var(--status-attention); }
 /* 为什么会影响这个结果 (Issue #912): closed until asked, one group per category's 本社审阅偏好 version. */
@@ -585,8 +591,7 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .agreed-place .rule-ask { flex: 0 1 auto; margin: 0; }
 .agreed-place .rule-ask:has(textarea) { flex: 1 1 100%; }
 /* A right column laid over the text covers no part of the line: it ends where that column begins. */
-:root[data-right-column="overlay"] .editor-workspace:has(> :is(.manuscript-comments-pane, .manuscript-navigator):not([hidden])) .agreed-places { margin-right: clamp(300px, 26vw, 340px); }
-:root[data-right-column="overlay"] .editor-workspace:has(> .manuscript-workbench:not([hidden])) .agreed-places { margin-right: clamp(300px, 34vw, 360px); }
+:root[data-right-column="overlay"] .editor-workspace:has(> :is(.manuscript-comments-pane, .manuscript-navigator, .manuscript-workbench):not([hidden])) .agreed-places { margin-right: var(--review-panel-width); }
 /* While the reason is written, its own 取消 is the way back. */
 .agreed-places:has(textarea) > .button-row { display: none; }
 .review-finding-actions { margin-top: .6rem; }
@@ -637,7 +642,7 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .review-category-options { display: grid; gap: 0; min-width: 0; border: 0; padding: 0; }
 .review-category-options[hidden], .review-local-only-line[hidden] { display: none; }
 .review-scope-options { display: flex; flex-wrap: wrap; gap: .4rem; min-width: 0; border: 0; padding: 0; }
-.review-category-option, .review-local-switch { display: grid; grid-template-columns: 18px minmax(0, 1.35fr) minmax(0, 1fr) max-content; align-items: center; gap: .65rem; padding: .22rem 0; border-bottom: 1px solid var(--boundary); cursor: pointer; }
+.review-category-option, .review-local-switch { display: grid; grid-template-columns: max-content minmax(0, 1.35fr) minmax(0, 1fr) max-content; align-items: center; gap: .65rem; padding: .22rem 0; border-bottom: 1px solid var(--boundary); cursor: pointer; }
 .review-category-option[data-unavailable-reason], .review-local-switch[data-unavailable-reason] { opacity: .55; }
 /* A category takes one line: what is too long for it ends in an ellipsis, and the whole text is on hover and in the page for assistive technology. */
 .review-category-name, .review-category-reason, .review-category-basis { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -660,7 +665,7 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .task-reference-chips > button { border-radius: 999px; }
 .task-reference-chips details { flex-basis: 100%; }
 .task-reference-chips details > label { display: flex; gap: .5rem; margin: .4rem 0; }
-@media (max-width: 620px) { .review-category-option, .review-local-switch { grid-template-columns: 18px minmax(0, 1fr) max-content; } .review-category-basis { grid-column: 2; } .review-category-calls { grid-column: 3; grid-row: 1; } }
+@media (max-width: 620px) { .review-category-option, .review-local-switch { grid-template-columns: max-content minmax(0, 1fr) max-content; } .review-category-basis { grid-column: 2; } .review-category-calls { grid-column: 3; grid-row: 1; } }
 .review-category-option:has(input:checked), .review-scope-option:has(input:checked) { border-color: var(--selection-boundary); box-shadow: inset 0 0 0 1px var(--selection-boundary); background: var(--surface-subdued); }
 .review-category-option:has(input:disabled), .review-local-switch:has(input:disabled), .review-scope-option:has(input:disabled) { background: var(--surface-subdued); cursor: not-allowed; }
 .review-category-option input { flex: none; width: 18px; height: 18px; }
@@ -861,7 +866,15 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
    beside the central destination. Below 1120 px it lies over the page (§0.3: 所有面都要在 1120 px 以下把右侧辅助面
    改为覆盖抽屉); at 1120 px and wider the page makes room for it, so the manuscript stays visible beside the plan.
    It never scrolls sideways, its header and footer stay in view, and its content wraps at 200% zoom. */
-:root { --task-drawer-width: 500px; --manuscript-min-measure: 28; }
+/* A computed length gives the column measure its docked width before a panel is laid out,
+   including while it is overlaid. The tabs and the panel always share this width. */
+@property --review-panel-width { syntax: "<length>"; inherits: true; initial-value: 300px; }
+:root {
+  --task-drawer-width: 500px;
+  --manuscript-min-measure: 28;
+  --manuscript-column-gutter: 1.25rem;
+  --review-panel-width: clamp(300px, 26vw, 340px);
+}
 .task-drawer { position: fixed; z-index: 30; top: 0; right: 0; bottom: 0; display: flex; flex-direction: column; width: min(var(--task-drawer-width), calc(100vw - 1rem)); min-width: 0; border-left: 1px solid var(--boundary); background: var(--surface); color: var(--text); box-shadow: -18px 0 40px var(--shadow); overflow-wrap: anywhere; }
 .task-drawer[hidden] { display: none; }
 :root:is([data-right-column="wide"], [data-right-column="icons"]) {
@@ -1066,8 +1079,11 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .custom-dimension-card > .button-row > .task-launch-bar { flex: 1 1 min(24rem, 100%); }
 .custom-dimension-card > .button-row > button,
 .custom-dimension-card .task-launch-bar > button,
+.custom-dimension-card .task-launch-model > button,
 .custom-dimension-card .task-launch-estimate > summary > button { padding-block: .3rem; }
-.custom-dimension-card .task-launch-bar > .dispatch-chooser { flex-basis: 100%; }
+/* Reserve the chooser's own line here. 去设置 belongs with Start, Plan and Stop on the action line. */
+.custom-dimension-card .task-launch-bar > .task-launch-model { display: contents; }
+.custom-dimension-card .task-launch-model > .dispatch-chooser { flex-basis: 100%; block-size: 3.5rem; }
 .custom-dimension-card .task-launch-bar > .task-launch-estimate > summary { padding-block: 0; }
 .custom-dimension-card > .button-row > .task-bar-refusal { order: 1; flex-basis: 100%; }
 .custom-empty { display: grid; gap: .7rem; }
@@ -1866,8 +1882,8 @@ body:has(#screen[data-screen="editor"]) .context-header { flex: none; }
 .editor-workspace { position: relative; display: grid; flex: 1 1 0; grid-template-columns: minmax(0, 1fr) 4.75rem; grid-template-rows: minmax(0, 1fr); min-height: 0; overflow: hidden; }
 .manuscript-comments-pane { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--surface-subdued); border-left: 1px solid var(--boundary); }
 .manuscript-comments-pane[hidden] { display: none; }
-.manuscript-comments-heading { height: 34px; min-height: 34px; box-sizing: border-box; flex-shrink: 0; display: flex; align-items: center; gap: .1rem; padding: .15rem .4rem; border-bottom: 1px solid var(--boundary); }
-.manuscript-comments-heading button.btn { flex: none; height: 28px; box-sizing: border-box; line-height: 20px; min-height: 28px; padding: .15rem .1rem; white-space: nowrap; font-size: .7rem; }
+.manuscript-comments-heading { min-height: 34px; box-sizing: border-box; flex-shrink: 0; display: flex; align-items: center; gap: .1rem; padding: .15rem .4rem; border-bottom: 1px solid var(--boundary); }
+.manuscript-comments-heading button.btn { flex: none; box-sizing: border-box; line-height: max(20px, 1.4em); min-height: 28px; padding: .15rem .1rem; white-space: nowrap; font-size: .7rem; }
 .manuscript-comments-heading > strong { flex: none; font-size: .8rem; white-space: nowrap; }
 /* The Book's pending count and 上一条 / 下一条待处理 (Issue #1523). */
 .manuscript-comments-book-pending { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .7rem; color: var(--text-subdued); font-variant-numeric: tabular-nums; }
@@ -1878,13 +1894,30 @@ body:has(#screen[data-screen="editor"]) .context-header { flex: none; }
 .editorial-mark-card[data-expanded="true"] > .editorial-mark-compact-line { display: none; }
 .editorial-mark-quick-actions { display: none; flex: none; gap: .25rem; }
 .manuscript-comments-card[data-expanded="false"]:is(:hover, :focus-within) .editorial-mark-quick-actions { display: flex; }
-.editorial-mark-quick-actions .btn { min-height: 20px; height: 20px; padding: 0 .4rem; font-size: .7rem; line-height: 18px; }
+.editorial-mark-quick-actions .btn { min-height: max(20px, 1.25rem); padding: 0 .4rem; font-size: .7rem; line-height: max(18px, 1.4em); }
 /* 下一条待处理 offered once a pointer decision reached the page's end (Issue #1523). */
 .manuscript-comments-heading .manuscript-comments-step[data-offered="true"] { color: var(--action-primary-text); background: var(--action-primary); }
 .manuscript-comments-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .manuscript-comments-canvas { position: relative; min-height: 100%; margin-inline: 8px; }
 .manuscript-comments-card { position: absolute; left: 0; right: 0; overflow-wrap: anywhere; border-radius: 10px; }
-.manuscript-comments-card > .editorial-mark-card { position: static; width: 100%; box-sizing: border-box; padding: .6rem .7rem; box-shadow: 0 2px 8px var(--shadow); }
+.manuscript-comments-card > .editorial-mark-card { position: static; width: 100%; box-sizing: border-box; padding: .45rem .55rem; box-shadow: 0 2px 8px var(--shadow); }
+/* Pane cards retain their cached controls; only the selected/in-progress card reveals them. */
+.editorial-mark-card[data-pane-card] .editorial-mark-card-header { gap: .15rem .3rem; min-width: 0; min-height: 20px; }
+.editorial-mark-card[data-pane-card] .editorial-mark-category-badge { padding: 0 .25rem; font-size: .68rem; line-height: max(18px, 1.4em); white-space: nowrap; }
+.editorial-mark-card[data-pane-card] .editorial-mark-kind { font-size: .68rem; font-weight: 500; white-space: nowrap; }
+.editorial-mark-card[data-pane-card] .editorial-mark-source { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .7rem; }
+.editorial-mark-card[data-pane-card] .status-pill { display: block; line-height: max(18px, 1.4em); flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .65rem; padding: 0 .2rem; font-weight: 400; }
+:where(.editorial-mark-card[data-pane-card]) .editorial-mark-compact-preview { margin: .2rem 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .8rem; line-height: max(20px, 1.25rem); }
+.editorial-mark-card[data-pane-card][data-expanded="false"][data-handled="true"] { color: var(--text-subdued); font-weight: 400; background: var(--surface-subdued); box-shadow: none; }
+.editorial-mark-card[data-pane-card][data-expanded="false"][data-handled="true"] .editorial-mark-category-badge { color: inherit; background: transparent; font-weight: 400; }
+.editorial-mark-card .editorial-mark-footer { overflow-wrap: anywhere; margin: .5rem 0 0; font-size: .7rem; line-height: 1.4; color: var(--text-subdued); }
+.editorial-mark-card .editorial-mark-note-tags { display: flex; gap: .3rem; margin-top: .4rem; flex-wrap: wrap; }
+.editorial-mark-card .editorial-mark-note-tag { border: 1px solid var(--boundary); border-radius: 4px; padding: .1rem .3rem; font-size: .7rem; color: var(--text-subdued); }
+
+.manuscript-comments-read { padding: .6rem; box-sizing: border-box; background: var(--surface); border: 1px solid var(--boundary); }
+.manuscript-comments-heading button[aria-label="关闭批注栏"] { min-width: 24px; width: 24px; padding: 0; }
+.editorial-mark-card[data-pane-card][data-expanded="false"]:has(> .manuscript-comments-refresh) .editorial-mark-compact-preview { display: none; }
+.editorial-mark-card[data-pane-card][data-expanded="false"] > .manuscript-comments-refresh { margin: .2rem 0 0; font-size: .8rem; line-height: max(20px, 1.25rem); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .manuscript-comments-card[data-selected="true"] { outline: 2px solid var(--category-accent, var(--focus)); outline-offset: -2px; }
 .manuscript-comments-card[data-hovered="true"]:not([data-selected="true"]) { outline: 1px solid var(--category-accent, var(--focus)); }
 .manuscript-comments-reply { padding: .6rem; background: var(--surface); border: 1px solid var(--boundary); }
@@ -1902,13 +1935,14 @@ body:has(#screen[data-screen="editor"]) .context-header { flex: none; }
   .manuscript-comments-leaders path { stroke: Highlight; }
   .manuscript-comments-leaders circle { fill: Highlight; }
 }
-.editor-workspace:has(> .manuscript-comments-pane:not([hidden])) { grid-template-columns: minmax(0, 1fr) clamp(300px, 26vw, 340px) 4.75rem; }
+.editor-workspace:has(> .manuscript-comments-pane:not([hidden])) { grid-template-columns: minmax(0, 1fr) var(--review-panel-width) 4.75rem; }
 :root[data-right-column="overlay"] .manuscript-comments-leaders { z-index: 9; }
 /* Only the supporting columns overlay; the permanent rail (also an aside) keeps its grid place. A document keeps its lens
    beside the text at the lens's narrowest width while the 批注栏 overlays it; with 导航 open the lens lies below the text. */
 :root[data-right-column="overlay"] .editor-workspace.document-workspace:has(> .manuscript-comments-pane:not([hidden])) { grid-template-columns: minmax(0, 1fr) 14rem 4.75rem; }
 :root[data-right-column="overlay"] .editor-workspace:has(> :is(.manuscript-comments-pane, .manuscript-navigator):not([hidden])) { grid-template-columns: minmax(0, 1fr) 4.75rem; }
-:root[data-right-column="overlay"] .editor-workspace > :is(.manuscript-comments-pane, .manuscript-navigator):not([hidden]) { position: absolute; grid-area: auto; z-index: 8; inset: 0 4.75rem 0 auto; width: clamp(300px, 26vw, 340px); }
+:root[data-right-column="overlay"] .editor-workspace > :is(.manuscript-comments-pane, .manuscript-navigator):not([hidden]) { position: absolute; grid-area: auto; z-index: 8; inset: 0 4.75rem 0 auto; width: var(--review-panel-width); max-width: calc(100% - 4.75rem); }
+:root[data-right-column="overlay"] .editor-workspace > .region-separator { display: none; }
 :root[data-focus-mode="on"] .manuscript-comments-pane, :root[data-focus-mode="on"] .manuscript-comments-leaders { display: none !important; }
 .editor-workspace:has(> .manuscript-navigator:not([hidden])) { grid-template-columns: minmax(0, 1fr) var(--supporting-effective-width) 4.75rem; }
 .manuscript-surface { position: relative; grid-column: 1; grid-row: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
@@ -2043,7 +2077,7 @@ html[data-editing-protection="active"] .editor-save-menu > summary, html[data-ed
 /* ADR 0092: the former min(70vh, 760px) is a floor, so the pane is never shorter than before; it grows into the viewport height left after a 15rem header allowance, up to 960px. A context header taller than 15rem can still leave a small page scroll. */
 /* The text keeps the editor's own column (VIEW-004, about 72ch by default), centred with breathing room on both sides. */
 .editor-window { position: relative; flex: 1 1 0; min-height: 0; overflow: auto; padding: clamp(1.5rem, 3vw, 2.5rem) clamp(1.5rem, 4vw, 3.5rem); background: var(--manuscript); }
-:root:is([data-right-column="wide"], [data-right-column="icons"], [data-right-column="overlay"]) .editor-window { padding-inline: 1.25rem; }
+:root:is([data-right-column="wide"], [data-right-column="icons"], [data-right-column="overlay"]) .editor-window { padding-inline: var(--manuscript-column-gutter); }
 /* Manuscript reading typography (Issue #951; VIEW-004/005): the face, size, leading, column and alignment come from the local
    reading preferences as custom properties, with the former values as the fallback. The column counts fullwidth characters. */
 .ProseMirror {
@@ -2211,6 +2245,14 @@ html[data-editing-protection="active"] .editor-save-menu > summary, html[data-ed
 .status-bar { position: fixed; z-index: 40; bottom: calc(var(--bottom-controls, 0px) + .45rem); left: calc(var(--sidebar-width) + .75rem); right: calc(var(--status-area-right, 0px) + .75rem); display: flex; align-items: flex-start; gap: .4rem; width: fit-content; margin: 0 auto; padding: .3rem .85rem; box-shadow: 0 4px 20px var(--shadow); border: 1px solid var(--boundary); border-radius: 1rem; background: var(--surface); color: var(--text-subdued); font-size: .86rem; line-height: 1.45; overflow-wrap: anywhere; }
 /* A long message wraps to at most four lines and scrolls inside the bar beyond that; × stays in view beside it. */
 .status-line { min-width: 0; max-height: calc(4 * 1.45em); overflow-y: auto; scrollbar-width: thin; }
+#service-recovery {
+  position: fixed; inset: .75rem auto auto 50%; transform: translateX(-50%); z-index: 120;
+  max-height: calc(100vh - 1.5rem); max-width: calc(100vw - 1.5rem); overflow: auto;
+  border-radius: .65rem; border: 2px solid var(--status-blocked);
+  background: var(--surface); color: var(--text); box-shadow: 0 4px 20px var(--shadow);
+}
+#service-recovery-steps { width: min(32rem, 85vw); padding: 0 1rem 1rem; line-height: 1.65; overflow-wrap: anywhere; }
+#service-recovery > button { color: var(--status-blocked); width: 100%; }
 .status-bar > .status-dismiss { flex: none; }
 .status-bar[data-tone="busy"] { color: var(--status-attention); }
 .status-bar[data-tone="success"] { color: var(--status-good); }
@@ -2222,6 +2264,11 @@ html[data-editing-protection="active"] .editor-save-menu > summary, html[data-ed
    scrolled clear of it; the manuscript keeps its height and its text pane gets that padding instead. */
 body[data-task-drawer="open"] .status-bar { right: max(calc(min(var(--task-drawer-width), 100vw - 1rem) + .75rem), calc(var(--status-area-right, 0px) + .75rem)); }
 :root[data-focus-mode="on"] .status-bar { left: .75rem; }
+/* The overlaid comments pane takes no grid space, so the measured text column
+   includes it. Keep long messages inside the part still available for reading. */
+:root[data-right-column="overlay"]:not([data-focus-mode="on"]) body:has(.editor-workspace > .manuscript-comments-pane:not([hidden])) .status-bar {
+  right: min(calc(var(--status-area-right, 0px) + var(--review-panel-width) + .75rem), calc(100vw - var(--sidebar-width) - 10rem));
+}
 /* Until it has been placed above the page's bottom controls the bar takes no pointer and shows nothing (it stays in the
    accessibility tree, so its words are still said): a press in that instant reaches the control under it, never the ×. Its
    position, the scroll padding and the space above a sticky bar then take effect together. */
@@ -2839,8 +2886,7 @@ input, select, textarea { color: var(--text); background-color: var(--surface); 
 
 /* 专注模式 (ED-004, ED-058): the sidebar, the supporting surfaces and the task entries go; the manuscript, the context header
    with its persistence status and any danger, and the restore control stay. Hiding changes nothing a surface holds. */
-:root[data-focus-mode="on"] .app-sidebar,
-:root[data-focus-mode="on"] #sidebar-toggle,
+:root[data-focus-mode="on"]:not([data-sidebar-overlay]) .app-sidebar,
 :root[data-focus-mode="on"] .manuscript-navigator,
 :root[data-focus-mode="on"] .editor-workspace > .region-separator,
 :root[data-focus-mode="on"] .edge-entries,
@@ -3170,12 +3216,12 @@ body[data-task-drawer="open"] .technical-layer-control { right: calc(min(var(--t
 
 @media (max-width: 1119.98px) {
   .editor-workspace:has(> .manuscript-navigator:not([hidden])),
-  .editor-workspace.document-workspace:has(> .manuscript-navigator:not([hidden])) { grid-template-columns: minmax(0, 1fr) 3.4rem; grid-template-rows: minmax(0, 1fr); }
+  .editor-workspace.document-workspace:has(> .manuscript-navigator:not([hidden])) { grid-template-columns: minmax(0, 1fr) 4.75rem; grid-template-rows: minmax(0, 1fr); }
   /* Below 1120 the navigator overlays even when the measured column fits beside the text.
      Keep the tabs over that same panel and outside the edge controls. */
   .editor-workspace > .manuscript-navigator,
   .editor-workspace:has(> .manuscript-navigator:not([hidden])) > .workbench-tabs {
-    position: absolute; grid-area: auto; z-index: 8; inset: 0 3.4rem 0 auto; width: min(21rem, calc(100% - 3.4rem));
+    position: absolute; grid-area: auto; z-index: 8; inset: 0 4.75rem 0 auto; width: min(var(--review-panel-width), calc(100% - 4.75rem));
   }
   .editor-workspace > .manuscript-navigator { border: 1px solid var(--boundary); }
   .editor-workspace:has(> .manuscript-navigator:not([hidden])) > .workbench-tabs { bottom: auto; height: 40px; }
@@ -3279,7 +3325,8 @@ body[data-task-drawer="open"] .technical-layer-control { right: calc(min(var(--t
 .knowledge-category-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 1rem; margin: 1rem 0 1.5rem; }
 .knowledge-category.btn { display: grid; grid-template-columns: 1fr auto; gap: .5rem; min-width: 0; white-space: normal; text-align: start; padding: 1rem; border: 1px solid var(--boundary); border-radius: 12px; background: var(--surface); }
 .knowledge-category > span:not(.knowledge-category-count) { grid-column: 1 / -1; }
-.knowledge-category-latest { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-subdued); }
+/* Keep the next row under the pointer while each category's recent activity loads (J-15). */
+.knowledge-category-latest { min-block-size: 1lh; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-subdued); }
 .knowledge-recent ul { list-style: none; padding: 0; }
 .knowledge-recent .btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .knowledge-file-more > summary { cursor: pointer; width: fit-content; padding: .3rem .65rem; border: 1px solid var(--boundary); border-radius: 999px; }
@@ -3486,6 +3533,7 @@ html[data-reduced-motion="true"] :is(.ui-select-popover, .ui-menu-panel, .view-m
 .editorial-mark-filter-summary { margin: 0; color: var(--text-subdued); font-size: .76rem; }
 @media (forced-colors: active) {
   .editorial-mark-card[data-mark-category] { border-color: CanvasText; background: Canvas; }
+  .manuscript-comments-card:is([data-selected="true"], :focus-within) { outline: 2px solid Highlight; outline-offset: -2px; }
   .editorial-mark-category-badge { background: Canvas; color: CanvasText; border: 1px solid CanvasText; }
   .editorial-mark-filter-chips button[aria-pressed="true"] { color: HighlightText; background: Highlight; border-color: Highlight; }
   .ProseMirror .editorial-mark[data-mark-category]:not(.editorial-mark-personal-highlight) { background: Canvas; border-bottom-color: CanvasText; }
@@ -3531,7 +3579,7 @@ html[data-reduced-motion="true"] :is(.ui-select-popover, .ui-menu-panel, .view-m
 .derivative-menu .ui-menu-panel { min-width: 15rem; }
 .editor-toolbar .editor-history-icon { padding: .1rem .3rem; flex: 0 0 28px; }
 .editor-toolbar .editor-edit-actions { flex: 1 0 auto; }
-.editor-history-undo { margin-left: auto; }
+.editor-toolbar .editor-history-undo { margin-left: auto; flex: 0 0 auto; white-space: nowrap; }
 /* Keep the derivative menu reachable beside the editing controls when the toolbar narrows. */
 @container (max-width: 800px) {
   .editor-toolbar { flex-wrap: wrap; }
@@ -3539,26 +3587,6 @@ html[data-reduced-motion="true"] :is(.ui-select-popover, .ui-menu-panel, .view-m
   .editor-toolbar .editor-edit-actions > * { max-width: 100%; }
   .editor-toolbar .btn { white-space: normal; }
 }
-
-/* Pane cards retain their cached controls; only the selected/in-progress card reveals them. */
-.manuscript-comments-card > .editorial-mark-card { padding: .45rem .55rem; }
-.editorial-mark-card[data-pane-card] .editorial-mark-card-header { flex-wrap: nowrap; gap: .3rem; min-width: 0; height: 20px; }
-.editorial-mark-card[data-pane-card] .editorial-mark-category-badge { padding: 0 .25rem; font-size: .68rem; line-height: 18px; white-space: nowrap; }
-.editorial-mark-card[data-pane-card] .editorial-mark-kind { font-size: .68rem; font-weight: 500; white-space: nowrap; }
-.editorial-mark-card[data-pane-card] .editorial-mark-source { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .7rem; }
-.editorial-mark-card[data-pane-card] .status-pill { display: block; line-height: 18px; flex: none; max-width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .65rem; padding: 0 .2rem; font-weight: 400; }
-.editorial-mark-compact-preview { margin: .2rem 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .8rem; line-height: 20px; }
-.editorial-mark-card[data-pane-card][data-expanded="false"][data-handled="true"] { color: var(--text-subdued); font-weight: 400; background: var(--surface-subdued); box-shadow: none; }
-.editorial-mark-card[data-pane-card][data-expanded="false"][data-handled="true"] .editorial-mark-category-badge { color: inherit; background: transparent; font-weight: 400; }
-.editorial-mark-footer { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: .5rem 0 0; font-size: .7rem; line-height: 1.4; color: var(--text-subdued); }
-.editorial-mark-note-tags { display: flex; gap: .3rem; margin-top: .4rem; flex-wrap: wrap; }
-.editorial-mark-note-tag { border: 1px solid var(--boundary); border-radius: 4px; padding: .1rem .3rem; font-size: .7rem; color: var(--text-subdued); }
-
-.manuscript-comments-read { padding: .6rem; box-sizing: border-box; background: var(--surface); border: 1px solid var(--boundary); }
-
-.manuscript-comments-heading button[aria-label="关闭批注栏"] { min-width: 24px; width: 24px; padding: 0; }
-.editorial-mark-card[data-expanded="false"]:has(> .manuscript-comments-refresh) .editorial-mark-compact-preview { display: none; }
-.editorial-mark-card[data-expanded="false"] > .manuscript-comments-refresh { margin: .2rem 0 0; font-size: .8rem; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* The dispatch choice stays reachable in the compact start bar. */
 .dispatch-chooser { position: relative; max-width: 100%; min-width: 0; }
@@ -3585,6 +3613,16 @@ html[data-reduced-motion="true"] :is(.ui-select-popover, .ui-menu-panel, .view-m
 
 /* One compact launch bar in page sections and sheet feet (#1526). */
 .task-launch-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; min-width: 0; position: relative; }
+/* Reserve two lines before the model settings arrive. A long provider name can scroll without pushing actions onto a new row. */
+.task-launch-model {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  flex: none; inline-size: 19rem; max-inline-size: 100%; block-size: 3.5rem;
+}
+.task-launch-model > .dispatch-chooser > summary {
+  padding: .3rem .5rem; line-height: 1.35; max-block-size: 3.5rem; overflow: auto; scrollbar-width: thin; border-radius: .3rem;
+}
+.task-launch-model > button { white-space: nowrap; }
+.task-launch-model:has(> .dispatch-chooser[hidden]) { display: contents; }
 /* Keep the relaunch options anchor on its row when its label gains the edited indicator. */
 #task-drawer[data-task-relaunch] .task-launch-options { min-inline-size: min(13em, 100%); }
 .task-launch-bar > details { min-width: 0; }
@@ -3608,6 +3646,12 @@ html[data-reduced-motion="true"] :is(.ui-select-popover, .ui-menu-panel, .view-m
 .review-run-leading .review-history-fold { flex: 0 0 auto; order: 0; position: relative; }
 .review-run-leading .review-history-fold[open] { flex-basis: 100%; order: 2; }
 .review-run-leading .review-new-actions { margin-left: auto; }
+.review-run-leading > .review-scope-line { margin: .12rem 0 0; line-height: 1.4; }
+@media (max-height: 740px) {
+  .review-workspace-card:has(.review-run-leading) { margin-top: 0; padding-block: .25rem; }
+  .review-run-leading .review-filters .btn { min-height: 28px; padding-block: .12rem; }
+  .review-run-leading .review-filter select { min-height: 30px; padding-block: .12rem; }
+}
 /* Category frames already separate findings; no second padded divider above them. The .3rem gap keeps the header row apart from the filters and collapses into the synthesis box's margin. */
 .review-run-leading > .review-results { margin-top: .3rem; padding-top: 0; border-top: 0; }
 .review-run-leading .review-filters { margin-top: 0; gap: .3rem .5rem; align-items: center; }
@@ -3672,6 +3716,8 @@ button.danger:hover { box-shadow: inset 0 0 0 1px var(--status-blocked); }
 .standard-table-field :is(input, select) { width: 100%; min-width: 0; box-sizing: border-box; }
 .standard-table-field select { min-height: 36px; padding: .35rem .6rem; border: 1px solid var(--boundary); border-radius: 8px; font: inherit; }
 .standard-table-fields > button { justify-self: start; align-self: end; }
+.standard-table-actions { position: sticky; top: 0; z-index: 1; margin: 0; padding: .5rem 0; background: var(--surface); border-bottom: 1px solid var(--boundary); }
+.standard-table-entries :is(input, select, button) { scroll-margin-top: 4rem; }
 .standard-table-entry { border-block-start: 1px solid var(--boundary); padding-block: .65rem; overflow-wrap: anywhere; }
 .standard-table-source-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 28rem; overflow: auto; }
 [data-standard-table-preview], [data-standard-table-create] { padding-block: 1rem; }

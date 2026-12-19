@@ -188,7 +188,7 @@ function readPlan(host: PlanRecordsHost, taskIntentId: string, mode: AnalysisTas
     }
     requireAnalysis(typeof prompt === 'string' &&
       describeComposition(route.kind as ExecutionRouteId, route.model, prompt, options).digest === envelope.behaviorCompositionDigest,
-      'ANALYSIS_CHILD_PROFILE_REFUSED', '审阅步骤与原计划不一致。');
+      purpose === 'inspect' ? 'ANALYSIS_HISTORY_BEHAVIOR_INVALID' : 'ANALYSIS_CHILD_PROFILE_REFUSED', '审阅步骤与原计划不一致。');
   }
   if (envelope.webToolsBackendDigest !== undefined) {
     const backend = records['web-tools-backend'];

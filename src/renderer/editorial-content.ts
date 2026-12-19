@@ -98,14 +98,16 @@ export function editorialContentPanel(api: ContentApi, book: Book | null): HTMLD
   const root = el('details', '', 'editorial-content');
   const summary = el('summary', `${scope}内置内容 · 规则、方法与模板`);
   const impact = book === null ? '这里修改本社默认设置，影响沿用该设置的图书。每本书单独做出的选择优先。'
-    : `这里的选择只用于《${book.title}》，优先于本社设置，不影响其他图书。`;
+    : `这里的选择只用于《${book.title}》，仅影响 1 本书，优先于本社设置。`;
   const status = el('span');
   status.setAttribute('role', 'status');
   const refresh = button('重新读取', () => void request());
   const bar = el('div', '', 'button-row');
   bar.append(refresh, status);
   const list = el('div');
-  root.append(summary, el('p', impact), el('p', '这里只显示当前设置。已有审阅以启动时保存的版本和选择为准。启用不会发起审阅或改稿。', 'field-note'), bar, list);
+  root.append(summary, el('p', impact), el('p', '修改用于新准备的任务。已有审阅以启动时保存的版本和选择为准。启用不会发起审阅或改稿。', 'field-note'));
+  if (book === null) root.append(el('p', '整组与单条规则分别统计沿用本社设置的图书。规则生效还需要启用所在组和所需内容。', 'field-note'));
+  root.append(bar, list);
 
   let generation = 0;
   function paint(view: EditorialContentView) {
@@ -120,6 +122,9 @@ export function editorialContentPanel(api: ContentApi, book: Book | null): HTMLD
       section.dataset['contentGroup'] = group.groupId;
       section.open = expanded.has(group.groupId);
       describeGroup(section, group, view);
+      if (book === null && group.inheritingBookCount !== undefined) {
+        section.append(el('p', `${group.inheritingBookCount} 本书沿用整组默认设置。`, 'content-impact'));
+      }
       const toggle = (rule: ContentRuleView | null) => {
         const enabled = rule?.enabled ?? group.state === 'ready';
         const verb = enabled ? '停用' : '启用';
@@ -141,6 +146,9 @@ export function editorialContentPanel(api: ContentApi, book: Book | null): HTMLD
           el('p', rule.applies));
         if (rule.exclusions.length) row.append(el('p', `例外与限制　${rule.exclusions.join('、')}`, 'field-note'));
         if (rule.ruleId === 'FORM-01') row.append(el('p', '没有来源、版本和使用权明确的适用字表时，这项检查不会执行。可在下方核对字表来源。', 'field-note'));
+        if (book === null && rule.inheritingBookCount !== undefined) {
+          row.append(el('p', `${rule.inheritingBookCount} 本书沿用这条规则的默认设置。`, 'content-impact'));
+        }
         if (group.state === 'ready') row.append(toggle(rule));
         section.append(row);
       }

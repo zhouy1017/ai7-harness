@@ -47,7 +47,8 @@ export function reviewChoices(request: StartRequest) {
 
 function launchInput(request: StartRequest): Omit<Parameters<WorkbenchApi['launchReviewRun']>[0], 'clientCommandId'> {
   const { plan } = request;
-  return { categoryIds: plan.categoryIds, scope: plan.scope, procedureDefinition: plan.procedure, ...reviewChoices(request) };
+  return { categoryIds: plan.categoryIds, scope: plan.scope, procedureDefinition: plan.procedure, ...reviewChoices(request),
+    ...(request.reviewModelTiers === undefined ? {} : { reviewModelTiers: request.reviewModelTiers }) };
 }
 
 const viewed = ({ version, fields, offeredPeople }: BookBriefProjection): BriefView => ({ version, fields, offeredPeople });
@@ -70,9 +71,13 @@ export function workbenchCommands(api: WorkbenchApi, bookId: string): WorkbenchC
     ledger: {
       async read({ revisionId, reviewRunId }) {
         // What cannot be written is still read: an older manuscript's ledger, or a review that has none yet (revision 0).
-        await api.syncReviewLedger({ bookId, reviewRunId }).catch(() => undefined);
+        let pending = false;
+        try { await api.syncReviewLedger({ bookId, reviewRunId }); } catch { pending = true; }
         const ledger = (await api.inspectReviewLedger({ bookId, reviewRunId, revision: null }))?.ledger ?? null;
-        return ledger !== null && ledger.key.bookId === bookId && ledger.key.manuscriptRevisionId === revisionId ? ledger : null;
+        if (!ledger && pending) throw new Error('本轮意见尚未同步，请重新读取。');
+        if (!ledger || ledger.key.bookId !== bookId || ledger.key.manuscriptRevisionId !== revisionId ||
+            ledger.key.primaryReviewRunId !== reviewRunId && !ledger.contributors.some(item => item.reviewRunId === reviewRunId)) return null;
+        return pending && ledger.freshness.state === 'current' ? { ...ledger, syncPending: true } : ledger;
       },
       decide: (input) => api.decideReviewLedger({ ...input, bookId }),
     },

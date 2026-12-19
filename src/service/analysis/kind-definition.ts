@@ -150,6 +150,8 @@ export type OutOfScopePolicy = 'recompute' | 'leave-unreviewed';
 
 /** The reduction every kind produces: the shared axes, the gaps, and the kind's own components. */
 export interface AnalysisReductionResult {
+  /** Checked notes the editor can read independently of a failed summary. Never grants execution. */
+  readonly hasIndependentNotes?: boolean;
   readonly coverage: AnalysisCoverageAxis;
   readonly reducerClosure: AnalysisReducerClosureAxis;
   readonly assurance: AnalysisAssuranceAxis;
@@ -276,6 +278,8 @@ export interface AnalysisKindDefinition {
   /** A changed-only update also takes up what the last Run left unfinished, though nothing changed since (Issue #1938). */
   readonly retriesUnfinished?: true;
   readonly editorialMemorySourceKind?: string;
+  /** A verified old result may be projected, never prepared or dispatched. */
+  readonly historicalOnly?: true;
   /** The owning review ledger reconstructs a previous run's frozen material and preference wrappers. */
   readonly historicalDefinitionForDigest?: (digest: string) => AnalysisKindDefinition | null;
   /** A structured final member inherits its parent Run's frozen ceiling. */

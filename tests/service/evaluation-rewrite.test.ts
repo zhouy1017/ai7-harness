@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as templates from '../../src/service/evaluation/evaluation-rewrite-contract.js';
 import { RECONCILED_INTERRUPTED_DETAIL, RECONCILED_QUEUED_DETAIL } from '../../src/service/analysis/baseline-analysis-store.js';
 import { runReportUsageReconciles } from '../../src/service/analysis/run-report.js';
 import { canonicalRecord, sha256Hex } from '../../src/service/analysis/canonical.js';
@@ -290,6 +291,19 @@ async function withPartialRewrite(body: (book: Book, record: EvaluationRecordPro
 }
 
 describe('the market section and 按我的评分重写评语 over the real store on exact sample1', () => {
+  it('reads a completed 081 contract when rewrite instructions change and refuses adoption', async () => {
+    await withProposal(async ({ store, bookId }, _record, ref) => {
+      const original = store.inspectEvaluationRewrite(bookId)!.resultSetRevision!;
+      const current = vi.spyOn(templates, 'evaluationRewriteContract').mockImplementation(input =>
+        ({ ...templates.evaluationRewriteContract081(input), systemPrompt: 'synthetic next edition' }));
+      try {
+        expect(store.inspectEvaluationRewrite(bookId)!.resultSetRevision).toEqual(original);
+        expect(store.inspectTaskPlan({ bookId, kind: 'evaluation-rewrite', ref }).relaunch).toBeNull();
+        expect(() => store.decideEvaluationRewrite(bookId, original.revisionId, 'accept')).toThrow(/仅供查阅/u);
+      } finally { current.mockRestore(); }
+    });
+  });
+
   it('snapshots AI7’s market words in a version begun from its 初评 without choosing a conclusion', async () => {
     await withBook(async (book) => {
       await runInitialEvaluationToEnd(book.store, book.owner, book.bookId, launchPolicy);

@@ -17,7 +17,7 @@ export function appendFirstRunSteps(
   actions: { model: (() => void) | null; import: (() => void) | null; review: (() => void) | null; bookTitle?: string },
 ): void {
   for (const [title, note, label, action] of [
-    [actions.model ? labels.modelStep : `${labels.modelStep} · 已连接`, labels.modelNote, labels.modelOpen, actions.model],
+    [actions.model ? labels.modelStep : `${labels.modelStep} · 已连接`, actions.model ? labels.modelNote : '已连接主编模型服务。', labels.modelOpen, actions.model],
     [actions.import ? labels.importStep : `${labels.importStep} · 已导入`, actions.import ? '选择本机 DOCX 稿件。' : '稿件已导入，可以开始审阅。', '导入稿件', actions.import],
     [labels.startStep, actions.bookTitle ? `审阅《${actions.bookTitle}》。` : labels.startNote, '新建审阅', actions.review],
   ] as const) {

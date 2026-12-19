@@ -16,6 +16,55 @@ function task(group: GlobalAttentionItemProjection['group'], state: GlobalAttent
     target: { kind: 'analysis', bookId: 'book', taskIntentId: id }, technical: [{ key: 'run-record', label: '运行', value: id }] };
 }
 describe('task overview', () => {
+  it('keeps a new Book’s tasks when its totals fail and the previous Book replies late', async () => {
+    const uninstall = installMiniDom(); vi.useFakeTimers();
+    vi.stubGlobal('window', { setInterval, clearInterval, setTimeout, clearTimeout });
+    const current = task('active', 'analysis-running', 'current');
+    const projection = composeTaskOverview({ groups: [{ key: 'active', items: [current], total: 1 }], actionableCount: 0, running: true, processing: { state: 'local' } }, 2, () => null);
+    const old = Promise.withResolvers<typeof projection>();
+    const api = { inspectTaskOverview: vi.fn(async () => projection).mockReturnValueOnce(old.promise),
+      inspectBookTasks: async () => { throw new Error('totals'); }, inspectBaselineAnalysis: async () => null };
+    const panel = mountTaskPanel({ api, setStatus: vi.fn(), errorMessage: () => '无法读取本书统计。', parked: () => null } as unknown as Parameters<typeof mountTaskPanel>[0]);
+    miniDocument.body.append(panel.element as never);
+    try {
+      panel.show('old'); panel.show('book'); await vi.advanceTimersByTimeAsync(0);
+      old.resolve({ ...projection, groups: [] }); await vi.advanceTimersByTimeAsync(0);
+      expect(panel.element.querySelector('[data-task-item="current"]')).not.toBeNull();
+      expect(panel.element.textContent).toContain('无法读取本书统计');
+      panel.pause(); panel.refresh(); await vi.advanceTimersByTimeAsync(0);
+      expect(panel.element.querySelector('[data-task-item="current"]')).not.toBeNull();
+    } finally { panel.stop(); vi.useRealTimers(); vi.unstubAllGlobals(); uninstall(); }
+  });
+
+  it('coalesces refresh during a read, ignores stale data and reports a repeated outage once', async () => {
+    const uninstall = installMiniDom(); vi.useFakeTimers();
+    vi.stubGlobal('window', { setInterval, clearInterval });
+    vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ book: 'other', type: '审阅' }) });
+    const first = task('active', 'analysis-running', 'one');
+    const other = { ...first, itemId: 'two', book: { bookId: 'other', title: '另一本书' } };
+    const projection = composeTaskOverview({ groups: [{ key: 'active', items: [first, other], total: 2 }], actionableCount: 0, running: true, processing: { state: 'local' } }, 2, () => null);
+    const late = Promise.withResolvers<typeof projection>();
+    const inspectTaskOverview = vi.fn(async () => projection).mockReturnValueOnce(late.promise);
+    const root = document.createElement('section'); miniDocument.body.append(root as never);
+    const setStatus = vi.fn(), onProjection = vi.fn();
+    const surface = mountTaskOverview({ root, api: { inspectTaskOverview } as unknown as RendererApi, setStatus, onProjection,
+      showAll: true, openTarget: vi.fn(), openBook: vi.fn(), openResult: vi.fn() });
+    try {
+      surface.refresh(); surface.refresh(); late.resolve({ ...projection, groups: [] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(inspectTaskOverview).toHaveBeenCalledTimes(2);
+      expect(onProjection).toHaveBeenCalledExactlyOnceWith(projection);
+      expect(root.querySelectorAll('[data-task-item]')).toHaveLength(2);
+      inspectTaskOverview.mockRejectedValueOnce(new Error('failed')).mockRejectedValueOnce(new Error('failed'));
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(setStatus).toHaveBeenCalledTimes(1);
+      expect(root.querySelectorAll('[data-task-item]')).toHaveLength(2);
+      expect(root.textContent).toContain('上次读取');
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(root.textContent).not.toContain('上次读取');
+    } finally { surface.destroy(); vi.useRealTimers(); vi.unstubAllGlobals(); uninstall(); }
+  });
+
   it('ticks the same work on the global page and Book panel, retaining the nodes through pauses and resumes', async () => {
     const uninstall = installMiniDom(); vi.useFakeTimers(); setTechnicalLayerVisible(false);
     vi.stubGlobal('window', { setInterval, clearInterval, setTimeout, clearTimeout });
@@ -52,14 +101,14 @@ describe('task overview', () => {
       work: { workedMs: 45000, workingSince: null, finished: { requests: 12, modelLabel: 'recorded-model@high' } } };
     try {
       const card = taskOverviewCard(item, vi.fn(), inBook);
-      expect(card.querySelector('.task-overview-usage')?.textContent).toBe('用时 45 秒 · 12 次模型调用');
+      expect(card.querySelector('.task-overview-usage')?.textContent).toBe('用时 45 秒');
       // The record keeps the service's level name; the card says it in the editor's word, and developer mode shows the record.
       expect(card.querySelector('.task-overview-model')?.textContent).toBe('recorded-model@高');
       // One line of facts: the time, the working time and the model apart, 模型 before its name (stage-4/5 R3).
       const time = card.querySelector('.task-overview-card-time')!.textContent!;
       expect(time).not.toBe('');
-      expect(card.querySelector('.task-overview-card-facts')?.textContent).toBe(`${time} · 用时 45 秒 · 12 次模型调用 · 模型 recorded-model@高`);
-      expect(card.textContent).not.toMatch(/tokens|约 .*次调用|999/u);
+      expect(card.querySelector('.task-overview-card-facts')?.textContent).toBe(`${time} · 用时 45 秒 · 模型 recorded-model@高`);
+      expect(card.textContent).not.toMatch(/tokens|次模型调用|999/u);
       const { work: _work, ...withoutWork } = item;
       for (const bare of [withoutWork, { ...withoutWork, work: null }]) {
         const bareCard = taskOverviewCard(bare, vi.fn(), inBook);

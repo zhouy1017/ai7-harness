@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { sanitizeCrashRecord } from '../../src/main/diagnostics.js';
 import { ServiceRequestLoop } from '../../src/service/service-request-loop.js';
 import { ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import type { ServiceResponse } from '../../src/shared/protocol.js';
@@ -66,6 +67,42 @@ describe('serial service request execution deadlines', () => {
     peer.requests.length = 0;
   });
   afterEach(() => { peer.kill(); vi.useRealTimers(); vi.clearAllMocks(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+
+  it.each(['review', 'evaluation', 'marks'] as const)('keeps the first %s timeout distinct from the process kill, even with queued reads', async (first) => {
+    const notice = vi.fn();
+    client.onUnexpectedExit(notice);
+    const requests = {
+      review: () => client.call('inspectReviewWorkspace', { bookId: 'private', reviewRunId: 'old' }),
+      evaluation: () => client.call('inspectEvaluation', { bookId: 'private', recordId: null }),
+      marks: () => client.call('getEditorialMarkCard', { manuscriptId: 'private', branchId: 'other', markId: 'private' }),
+    };
+    const pending = [outcome(requests[first]()), ...Object.values(requests).map(send => outcome(send()))];
+    await vi.runAllTimersAsync();
+    expect(await Promise.all(pending)).toEqual(['SERVICE_TIMEOUT', ...Array<string>(3).fill('SERVICE_PROTOCOL_FAILED')]);
+    expect(notice).toHaveBeenCalledTimes(1);
+    const detail = notice.mock.calls[0]![0];
+    expect(detail).toEqual({ reason: 'service-timeout-' + first, exitCode: null });
+    expect(sanitizeCrashRecord({ kind: 'service-exit', ...detail }).reason).toBe(detail.reason);
+    expect(sanitizeCrashRecord({ kind: 'service-exit', reason: 'service-timeout-private' }).reason).toBe('<redacted>');
+  });
+
+  it('keeps the exit code for a real process exit even before the listener attaches', () => {
+    peer.emit('exit', 17, null);
+    const notice = vi.fn();
+    client.onUnexpectedExit(notice);
+    expect(notice).toHaveBeenCalledWith({ reason: 'service-process-exit', exitCode: 17 });
+  });
+
+  it.each(['pipe', 'frame', 'order'] as const)('identifies a %s failure without recording the payload', (source) => {
+    const notice = vi.fn();
+    client.onUnexpectedExit(notice);
+    if (source === 'pipe') peer.stdout.emit('error', new Error('private'));
+    if (source === 'frame') peer.stdout.write(Buffer.alloc(4));
+    if (source === 'order') peer.send({ id: 'private', ok: true, op: 'listBooks', result: {} });
+    peer.emit('exit', 7, null);
+    expect(notice).toHaveBeenCalledTimes(1);
+    expect(notice).toHaveBeenCalledWith({ reason: 'service-' + source, exitCode: null });
+  });
 
   it('keeps the service available through a confirmed formatting request and bounds a stalled one', async () => {
     const input = { documentId: 'synthetic', path: 'synthetic', formatConfirmed: true as const };

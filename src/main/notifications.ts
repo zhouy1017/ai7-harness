@@ -1,6 +1,6 @@
 import type { GlobalAttentionItemProjection } from '../shared/protocol.js';
 import type { NotificationNavigation, PreferenceValues } from '../shared/preferences.js';
-import { notificationClass, systemNoticeSuffix, systemNoticeText } from '../renderer/notification-labels.js';
+import { notificationClass, systemNoticeSuffix, systemNoticeText } from '../shared/notification-labels.js';
 
 export const NOTIFICATION_CHANNELS = Object.freeze({ notify: 'ai7:notify', navigate: 'ai7:notification-navigate' });
 

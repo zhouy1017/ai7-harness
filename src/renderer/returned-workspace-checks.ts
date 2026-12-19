@@ -4,6 +4,7 @@ import type { ReturnedPremiseItem, ReturnedPremises } from '../shared/protocol/r
 import { reviewChoices } from './workbench/adapters.js';
 import { DECISION_LABELS } from './workbench/words.js';
 import { serviceWords } from './service-wording.js';
+import { operationUnconfirmed } from './operation-errors.js';
 import { button, locate, node, note, problem, row, section, type ReturnPane } from './returned-workspace-controls.js';
 import { outlineChanges } from './returned-workspace-outline.js';
 
@@ -75,6 +76,12 @@ function planCard(pane: ReturnPane, preview: ContinuationPreview, start: () => v
 /** `reviews` runs newest first through every revision of this return. Only a review of the latest one is this round; the rest are history. */
 const roundOf = ({ link, key }: ReturnPane) => link.reviews.find(review => review.revisionId === key.revisionId);
 
+export class ContinuationUnconfirmed extends Error {
+  constructor(cause: unknown) {
+    super('补检结果尚未核实。请先查看审阅任务，未确认前不会自动重发。', { cause });
+  }
+}
+
 /** Eligibility and coverage belong to the continuation. Local similarity or a reply never enables a write. */
 export function rechecks() {
   let inspection: ContinuationInspection | undefined;
@@ -92,19 +99,25 @@ export function rechecks() {
     outline = outlineChanges();
     if (!await pane.settle()) throw new Error('请先保存稿件和手改，再复核决定。');
     const request = { ...key, ...(round ? { reviewRunId: round.reviewRunId } : {}) };
-    let current: ContinuationInspection;
-    try {
-      current = await api.inspectContinuation(request);
-    } catch (error) {
-      if (pane.store.host.errorCode(error) !== 'RETURNED_UNPROVEN' || !pane.current()) throw error;
+    const origin = pane.store.get().returns?.returns.find(record => record.reimportRecordId === key.reimportRecordId);
+    let current: ContinuationInspection | undefined;
+    if (origin?.lineageConfirmed) {
+      try {
+        current = await api.inspectContinuation(request);
+      } catch (error) {
+        if (pane.store.host.errorCode(error) !== 'RETURNED_UNPROVEN' || !pane.current()) throw error;
+      }
+    }
+    if (!current) {
       // The editor's confirmation can support comparison and the outline without authorizing a recheck.
+      const mismatch = new Error('对照结果与本书返稿不符，请重新读取记录。');
       const text = await api.compareReturned(request);
       if (text.status === 'refused') throw new Error(text.reason + text.recovery);
       if (!pane.current() || text.bookId !== key.bookId || text.delivered.exportId !== key.exportId ||
-          text.returned.reimportRecordId !== key.reimportRecordId || text.returned.revisionId !== key.revisionId) throw error;
+          text.returned.reimportRecordId !== key.reimportRecordId || text.returned.revisionId !== key.revisionId) throw mismatch;
       const { ledgerId, revision } = text.delivered.ledger;
       const evidence = await api.readReturnedPremises({ bookId: key.bookId, ledgerId, revision, targetRevisionId: key.revisionId });
-      if (evidence.key.ledgerId !== ledgerId || evidence.revision !== revision || evidence.targetRevisionId !== key.revisionId) throw error;
+      if (evidence.key.bookId !== key.bookId || evidence.key.ledgerId !== ledgerId || evidence.revision !== revision || evidence.targetRevisionId !== key.revisionId) throw mismatch;
       comparison = { text, basis: evidence };
       return;
     }
@@ -142,8 +155,8 @@ export function rechecks() {
     preview = undefined;
     const launched = await api.launchContinuation({ ...shown.input, previewed, clientCommandId }).catch((error: unknown) => {
       const code = store.host.errorCode(error);
-      if (code && !['SERVICE_INTERRUPTED', 'SERVICE_UNAVAILABLE', 'SERVICE_TIMEOUT'].includes(code)) throw error;
-      throw new Error('补检结果尚未核实。请先查看审阅任务，未确认前不会自动重发。');
+      if (code && !operationUnconfirmed(code)) throw error;
+      throw new ContinuationUnconfirmed(error);
     });
     if (!pane.current()) return;
     store.acceptContinuation(launched);

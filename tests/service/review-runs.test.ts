@@ -1676,6 +1676,7 @@ describe('a Review Run over the real store on exact sample1', () => {
       const recomputed = revision.resultSetRevision!.lineage.filter((unit) => unit.kind === 'recomputed').map((unit) => revision.coverageManifest!.units[unit.unitOrdinal - 1]!);
       expect(recomputed.map((unit) => [unit.startPosition, unit.endPosition])).toEqual([[16, 25], [26, 43]]);
       expect(empty.findings).toEqual([]);
+      expect(empty.categories[0]?.stateLabel).toBe('已完成 · 本次无新发现');
       expect(empty.categories[0]!.detail).toBe('已形成 0 条发现：0 条在稿件上；所选范围外另有 5 处，未标记。');
       expect(selectionExcludedLine(2, ['检索引用未精确取文', '检索引用未精确取文'])).toBe('所读范围内另有 2 条发现未采用，列在排除附录中：检索引用未精确取文');
       expect(workspace(session, book).coverage.find((row) => row.categoryId === TYPOS)).toMatchObject({ state: 'never', lastRunOrdinal: null });
@@ -1683,6 +1684,7 @@ describe('a Review Run over the real store on exact sample1', () => {
       expect(reviewCard(session, book, first.reviewRunId)!.item.object).toEqual({ kind: 'review', ordinal: 1, onSelection: true });
       expect(reviewMarkCount(session, book)).toBe(0);
       const second = await authorizeAndDrive(session, book, prepare(session, book, [TYPOS], on(twentyOne.blockId, twentyOne.blockId)));
+      expect(second.categories[0]?.stateLabel).toBe('已完成 · 发现可处理');
       expect(second.findings.map((finding) => [finding.blockId, finding.blockPosition, finding.markId !== null])).toEqual([[twentyOne.blockId, 21, true]]);
       expect(second.categories[0]!.detail).toBe('已形成 1 条发现：1 条在稿件上；所选范围外另有 4 处，未标记。');
       expect(reviewMarkCount(session, book)).toBe(1);
@@ -3437,7 +3439,12 @@ describe.each(['development-ci', 'ordinary-production'] as const)('%s launched r
       session.store.cancelReviewRun(book.bookId, first.reviewRunId);
       expect(workspace(session, book, first.reviewRunId).run).toMatchObject({ state: 'cancelled', canContinue: false });
       const next = session.store.launchReviewRun(request, launchPolicy).projection.run!;
-      expect({ ...preview, bookBrief: undefined, startReceipt: undefined }).toEqual(launchPreviewProjection(session.store.inspectTaskPlan({ bookId: book.bookId, kind: 'review-run', ref: next.reviewRunId }), frozenReviewUnits(roots.dataRoot, next.reviewRunId)));
+      const { reviewAssignments, ...planPreview } = preview;
+      if (scope === 'ordinary-production') {
+        expect(reviewAssignments?.map(line => line.split(' · ')[0])).toEqual(['错别字与规范用语', '体例与格式', '全书审阅统合总结']);
+        expect(reviewAssignments?.every(line => line.includes('opencode-go / deepseek-v4.1-flash'))).toBe(true);
+      } else expect(reviewAssignments).toBeUndefined();
+      expect({ ...planPreview, bookBrief: undefined, startReceipt: undefined }).toEqual(launchPreviewProjection(session.store.inspectTaskPlan({ bookId: book.bookId, kind: 'review-run', ref: next.reviewRunId }), frozenReviewUnits(roots.dataRoot, next.reviewRunId)));
       await session.driver.drive(next.reviewRunId);
     } finally { await close(session); }
   });
@@ -3467,7 +3474,12 @@ describe.each(['development-ci', 'ordinary-production'] as const)('%s launched r
         .toThrowError(expect.objectContaining({ code: 'TASK_RELAUNCH_STALE' }));
       const next = session.store.launchReviewRun(request, launchPolicy).projection.run!;
       expect(next.reviewRunId).not.toBe(first.reviewRunId);
-      expect({ ...preview, bookBrief: undefined, startReceipt: undefined }).toEqual(launchPreviewProjection(session.store.inspectTaskPlan({ bookId: book.bookId, kind: 'review-run', ref: next.reviewRunId }), frozenReviewUnits(roots.dataRoot, next.reviewRunId)));
+      const { reviewAssignments, ...planPreview } = preview;
+      if (scope === 'ordinary-production') {
+        expect(reviewAssignments?.map(line => line.split(' · ')[0])).toEqual(['错别字与规范用语', '体例与格式', '全书审阅统合总结']);
+        expect(reviewAssignments?.every(line => line.includes('opencode-go / deepseek-v4.1-flash'))).toBe(true);
+      } else expect(reviewAssignments).toBeUndefined();
+      expect({ ...planPreview, bookBrief: undefined, startReceipt: undefined }).toEqual(launchPreviewProjection(session.store.inspectTaskPlan({ bookId: book.bookId, kind: 'review-run', ref: next.reviewRunId }), frozenReviewUnits(roots.dataRoot, next.reviewRunId)));
       await session.driver.drive(next.reviewRunId);
     } finally { (gated as GatedOwner | null)?.release(); await close(session); }
   });

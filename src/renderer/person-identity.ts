@@ -159,6 +159,10 @@ export function mountPersonIdentity(options: PersonIdentityOptions): { refresh()
     if (chapters !== null) chapters.scrollTop = scrolled;
     const target = typeof focus === 'function' ? focus() : focus === undefined ? null : root.querySelector<HTMLElement>(focus);
     target?.focus({ preventScroll });
+    // A heading near the lower edge can already be visible while every candidate is below it.
+    if (!preventScroll && panel?.kind === 'choose' && target?.hasAttribute('data-person-head') && root.querySelector('[data-person-candidate]')) {
+      target.scrollIntoView({ block: 'start', inline: 'nearest' });
+    }
   }
 
   function drawPanel(signature: BookSignatureProjection): HTMLElement {

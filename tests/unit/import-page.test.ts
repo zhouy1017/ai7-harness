@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { beforeEach, afterEach, it, expect, vi } from 'vitest';
 import { EditorialStore } from '../../src/service/store.js';
+import { renderStructureReview } from '../../src/renderer/import-structure.js';
 import { createImportReview } from '../../src/renderer/import-review.js';
 import { configureImportEntry, installImportDrop } from '../../src/renderer/import-entry.js';
 import { DEFAULT_QUICK_ACTIONS } from '../../src/shared/preferences.js';
@@ -56,6 +57,25 @@ beforeEach(async () => {
     renderError: vi.fn(), renderImported: vi.fn(), setStatus: status, sourceCard: () => document.createElement('div') });
 });
 afterEach(async () => { store.close(); await roots.dispose(); setTechnicalLayerVisible(true); restore(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it('previews the following text, adjusts heading levels and clears every choice on skip (#2012)', () => {
+  const structure = { headings: [{ position: 1, suggestedLevel: 1, rule: 'named' as const, excerpt: '序言', followingText: '合成正文。' },
+    { position: 3, suggestedLevel: 2, rule: 'numbered' as const, excerpt: '第一章' }], headingsTruncated: false, softBreakSplits: [], longParagraphs: [] };
+  const preview = renderStructureReview(structure);
+  root.append(...preview.elements);
+  expect(root.textContent).toContain('合成正文。');
+  expect(preview.choice()?.headings).toEqual([]);
+  const buttons = [...root.querySelectorAll('button')];
+  buttons.find(button => button.textContent === '选用这些标题')!.click();
+  control('[data-structure-level="3"]').value = '3';
+  change('[data-structure-level="3"]');
+  expect(preview.choice()?.headings).toEqual([{ position: 1, level: 1 }, { position: 3, level: 3 }]);
+  const confirmed = renderStructureReview(structure, preview.choice());
+  expect(confirmed.elements[0]!.querySelector('select')!.disabled).toBe(true);
+  buttons.find(button => button.textContent === '跳过分章')!.click();
+  expect(preview.choice()?.headings).toEqual([]);
+  expect(record).not.toHaveBeenCalled();
+});
 
 it('keeps the distinct-work label first, selected target and changing target notes', () => {
   draw();

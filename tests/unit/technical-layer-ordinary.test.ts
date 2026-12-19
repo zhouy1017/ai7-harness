@@ -38,7 +38,7 @@ const LINES: ReadonlyArray<readonly [string, () => string, string]> = [
   ['task result', () => `${analysisResultReadLine({ units: new Array(8).fill(null), manuscriptPin: { revisionLabel: 'r2' } } as never)}|${taskResultRangeTitle(3, null)}`, '8 个阅读范围'],
   ['continuation and waiting', () => `${taskBarContinuationNote(2, 8)}|${taskBarAwaitingAnswerNote(2, 8, 1)}|${unconfirmedLine({ unitOrdinal: 2, category: null })}`, '2 / 8 个阅读范围'],
   ['review lines', () => [reviewCoverageLastReview({ lastRunOrdinal: 2, lastReviewedRevisionLabel: 'r3' }), reviewPlanCategoriesLine(3),
-    reviewRunMetaLine('全书', 'r3'), reviewAuthorizedLine('T')].join('|'), '读的是修订版 r3'],
+    reviewRunMetaLine('全书', 'r3'), reviewAuthorizedLine('T')].join('|'), '第 2 次 · 读的是 r3'],
   ['evaluation lines', () => `${evaluationAi7UnreadLine({ unitsTotal: 8, unreadUnits: [2, 3] })}|${readersReportBasisLine({ ordinal: 2, revisionLabel: 'r3' } as never)}`, '评估的是修订版 r3'],
   ['background and custom analysis', () => [backgroundStartedLine({ taskIntentId: 't', modeLabel: '同步到当前稿件', enrollmentOrdinal: 1, authorizedAt: 'A' }, (value) => value),
     customTabCountsLine({ units: 3, rows: 4, located: 4, unlocated: 0 }), customTabGapLine({ unitOrdinal: 2, reason: '没有读成' })].join('|'), '按第 1 版登记'],

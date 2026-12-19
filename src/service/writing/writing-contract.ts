@@ -545,7 +545,9 @@ export type WritingPromptContract = WritingPromptContractV1 | WritingPromptContr
  * The frozen prompt contract of one request, under the copy rules `rules`: `/2` for every Task prepared now; `/1` only to read
  * again, byte for byte, a Task recorded under it (the Commander's ruling on #704 P2-2).
  */
-export function writingContract(input: WritingContractInput, rules: WritingCopyRules = WRITING_COPY_RULES): WritingPromptContract {
+// Keep this grammar fixed for 0.8.1 records. New templates replace only the current export.
+export const writingContract = writingContract081;
+export function writingContract081(input: WritingContractInput, rules: WritingCopyRules = WRITING_COPY_RULES): WritingPromptContract {
   const frozen = frozenInput(input);
   const common: WritingPromptContractCommon = {
     contractVersion: WRITING_CONTRACT_VERSION,

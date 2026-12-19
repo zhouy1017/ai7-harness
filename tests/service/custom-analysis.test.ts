@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as templates from '../../src/service/analysis/custom-analysis-contract.js';
 import { EditorialStore, StoreError } from '../../src/service/store.js';
 import { resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
 import { BaselineAnalysisExecutionOwner } from '../../src/service/analysis/execution.js';
@@ -55,9 +56,8 @@ interface Book {
   readonly revisionId: string;
 }
 
-async function withBook(body: (book: Book) => Promise<void>): Promise<void> {
-  await requireExactSample1(roots.codeRoot);
-  const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot, {
+function openStore() {
+  return EditorialStore.open(roots.dataRoot, roots.codeRoot, {
     induceUnprovableReconciliation: false,
     persistLegacyReviewedDraft: false,
     induceReimportProofTamper: false,
@@ -65,6 +65,11 @@ async function withBook(body: (book: Book) => Promise<void>): Promise<void> {
     interruptAfterAbandonObjectRemoval: false,
     baselineAnalysisRoute: { fixtureIdentity: fixture.identity, fixtureSha256: fixture.sha256, fixtureLineage: fixture.lineage },
   });
+}
+
+async function withBook(body: (book: Book) => Promise<void>): Promise<void> {
+  await requireExactSample1(roots.codeRoot);
+  const store = await openStore();
   const owner = new BaselineAnalysisExecutionOwner({ requestGovernor, ledger: store.baselineAnalysisLedger, launchPolicy, fixture, secretResolver: { resolve: async () => null } });
   try {
     const imported = await importSample1Book(store, roots.codeRoot, 'L2 sample1 自定义分析');
@@ -177,6 +182,25 @@ describe('the dimension ledger (schema revision 82)', () => {
 });
 
 describe('a custom analysis Run over the real store on exact sample1', () => {
+  it('reads a completed 081 contract from the exact custom version after a template change', async () => {
+    let bookId = '', ref = '', digest = '';
+    await withBook(async book => {
+      const { dimensionId } = defineDimension(book);
+      bookId = book.bookId;
+      ref = await run(book, dimensionId);
+      digest = book.store.inspectAnalysisTask(bookId, ref).resultSetRevision!.digest;
+    });
+    const current = vi.spyOn(templates, 'customAnalysisContract').mockImplementation(input =>
+      ({ ...templates.customAnalysisContract081(input), systemPrompt: 'synthetic next edition' }));
+    try {
+      const store = await openStore();
+      try {
+        expect(store.inspectAnalysisTask(bookId, ref).resultSetRevision!.digest).toBe(digest);
+        expect(store.inspectTaskPlan({ bookId, kind: 'baseline-analysis', ref }).relaunch).toBeNull();
+      } finally { store.close(); }
+    } finally { current.mockRestore(); }
+  });
+
   it('repeats a completed custom dimension on its own ledger (#1328)', async () => {
     await withBook(async (book) => {
       const { dimensionId, versionId } = defineDimension(book);

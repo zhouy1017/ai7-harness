@@ -326,6 +326,8 @@ export interface ManuscriptApplyProjection {
  * the receipt it already has.
  */
 export interface ApplyChangeSuggestionInput extends EditorialMarkBindingInput {
+  /** Only the renderer command which just created these cards knows their creation IDs. */
+  editorRevision?: { kind: 'replace-current' | 'revise'; clientMarkIds: readonly string[] };
   markId: string;
   clientEffectId: string;
   interaction: 'accept-and-apply' | 'accept-edited-and-apply' | 'apply-recorded-decision';
@@ -335,6 +337,7 @@ export interface ApplyChangeSuggestionInput extends EditorialMarkBindingInput {
 
 /** 确认应用 on the batch confirmation strip: one Effect over the exact suggestions the strip named, all or none. */
 export interface ApplyChangeSuggestionBatchInput extends EditorialMarkBindingInput {
+  editorRevision?: ApplyChangeSuggestionInput['editorRevision'];
   markIds: ReadonlyArray<string>;
   clientEffectId: string;
 }

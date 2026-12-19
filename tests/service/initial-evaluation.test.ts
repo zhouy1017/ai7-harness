@@ -1,9 +1,11 @@
+import { denseReportReads } from '../support/dense-report-reads.js';
 import { ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as templates from '../../src/service/evaluation/initial-evaluation-contract.js';
 import { RECONCILED_INTERRUPTED_DETAIL, RECONCILED_QUEUED_DETAIL } from '../../src/service/analysis/baseline-analysis-store.js';
 import { BaselineAnalysisExecutionOwner } from '../../src/service/analysis/execution.js';
 import { INITIAL_EVALUATION_LIVE_UNAVAILABLE } from '../../src/service/evaluation/initial-evaluation-kind.js';
@@ -101,7 +103,7 @@ async function withBook(body: (book: Book) => Promise<void>): Promise<void> {
 }
 
 /** 准备 AI7 初评 to its frozen plan, then 开始任务 through the governor, and the Run to its end. */
-async function runInitialEvaluation(book: Book): Promise<string> {
+async function runInitialEvaluation(book: Book, admitted?: () => void): Promise<string> {
   let progress = book.store.createInitialEvaluationPreparationWork(book.bookId, launchPolicy);
   while (!progress.done) progress = book.store.advanceInitialEvaluationPreparationWork(progress.workId!);
   const prepared = progress.projection!;
@@ -109,15 +111,49 @@ async function runInitialEvaluation(book: Book): Promise<string> {
   const authorized = book.store.authorizeInitialEvaluation(book.bookId, prepared.taskIntent!.taskIntentId, prepared.planEnvelope!.digest);
   expect(authorized.dispatchRunRecordId).not.toBeNull();
   expect(book.owner.admitOrQueue(authorized.dispatchRunRecordId!, book.store.initialEvaluationLedger)).toBe('admitted');
+  admitted?.();
   await book.owner.whenIdle();
   return prepared.taskIntent!.taskIntentId;
 }
+
+it('keeps a report from another book and dense annotations readable while evaluation is admitted (#2017)', async () => {
+  await withBook(async book => {
+    const other = await importSample1Book(book.store, roots.codeRoot, '批注与报告');
+    const { readReport, readMarks } = await denseReportReads(book.store, other, launchPolicy, book.owner, 320);
+    readReport(); readMarks();
+    await runInitialEvaluation(book, () => { readMarks(); readReport(); });
+    expect(book.store.inspectInitialEvaluation(book.bookId)?.taskOutcome).toBeTruthy();
+    readReport(); readMarks();
+  });
+});
 
 function adjust(content: EvaluationContent, index: number, score: number, adjustment: EvaluationAdjustment | null): EvaluationContent {
   return { ...content, items: content.items.map((item, at) => (at === index ? { ...item, score, adjustment } : item)) };
 }
 
 describe('AI7 初评 over the real store on exact sample1', () => {
+  it('reads a completed 081 contract after reopening with a new initial template, with new authorization required', async () => {
+    let bookId = '', ref = '', digest = '';
+    await withBook(async book => {
+      bookId = book.bookId;
+      ref = await runInitialEvaluation(book);
+      digest = book.store.inspectInitialEvaluation(bookId).resultSetRevision!.digest;
+    });
+    const current = vi.spyOn(templates, 'initialEvaluationContract').mockImplementation(input =>
+      ({ ...templates.initialEvaluationContract081(input), systemPrompt: 'synthetic next edition' }));
+    try {
+      const store = await openStore();
+      try {
+        expect(store.inspectInitialEvaluation(bookId).resultSetRevision?.digest).toBe(digest);
+        expect(store.inspectTaskPlan({ bookId, kind: 'initial-evaluation', ref }).relaunch).toBeNull();
+        expect(store.inspectEvaluation(bookId, null).start).toMatchObject({ fromInitial: null });
+        expect(() => store.startEvaluation(bookId, true)).toThrow(/仅供查阅/u);
+        const history = store.initialEvaluationLedgerForBook(bookId);
+        expect(() => history.loadExecutionPlan(store.inspectInitialEvaluation(bookId).run!.runRecordId)).toThrow(/仅供查阅/u);
+      } finally { store.close(); }
+    } finally { current.mockRestore(); }
+  });
+
   it('keeps settled prediction and item scores under their own profile after house edits and refuses stale 初评 starts', async () => {
     await withBook(async (book) => {
       await runInitialEvaluation(book);
@@ -319,7 +355,7 @@ describe('AI7 初评 over the real store on exact sample1', () => {
     });
   }, 300_000);
 
-  it('scores nothing when the synthesis does not close, says so, and begins no version from it', async () => {
+  it('keeps verified notes readable when synthesis fails, without scoring or beginning an editor version', async () => {
     await withBook(async (book) => {
       // Only the first range is answered, and the synthesis over it is not: one closed range is enough to ask for it.
       const trimmed: ResolvedModelFixture = {
@@ -333,11 +369,16 @@ describe('AI7 初评 over the real store on exact sample1', () => {
         await owner.dispose();
       }
       const settled = book.store.inspectInitialEvaluation(book.bookId);
-      expect(settled.taskOutcome?.classification).toBe('failed');
+      expect(settled.taskOutcome?.classification).toBe('completed-with-gaps');
       expect(settled.taskOutcome?.report?.failures.find((failure) => failure.code === 'SYNTHESIS_UNAVAILABLE')?.reason).not.toContain('AI7_FIXTURE_MISMATCH');
       expect(settled.taskOutcome?.report?.failures).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'SYNTHESIS_UNAVAILABLE' })]));
-      expect(settled.resultSetRevision).toBeNull();
-      expect(book.store.inspectEvaluation(book.bookId, null).initial.latest).toBeNull();
+      expect(settled.resultSetRevision?.coverage.unitsClosed).toBe(1);
+      const latest = book.store.inspectEvaluation(book.bookId, null).initial.latest;
+      expect(latest?.complete).toBe(false);
+      expect(latest?.items.every(item => item.score === null)).toBe(true);
+      expect(latest?.items.some(item => item.evidence.some(entry => entry.unitOrdinal === 1))).toBe(true);
+      expect(latest?.market).toBeNull();
+      expect(await refusal(() => book.store.startEvaluation(book.bookId, true))).toMatch(/^EVALUATION_INITIAL_UNAVAILABLE:/u);
 
     });
   }, 300_000);

@@ -74,10 +74,10 @@ import {
 import { CrashRecords, crashHook, installCrashHooks } from './crash-records.js';
 import { DIAGNOSTICS_CHANNELS, writeDiagnosticsBundle } from './diagnostics.js';
 import { journeyClose, journeyStartupRelay, ServiceCallError, ServiceClient } from './service-client.js';
+import { serviceStartupMessage } from './service-startup-message.js';
 import {
   DATA_VERSION_STARTUP_CLOSE,
-  DATA_VERSION_STARTUP_TITLE,
-  dataVersionStartupRefusal,
+  storageStartupAction,
 } from '../shared/data-version-labels.js';
 import { readApplicationBuildIdentity } from '../shared/read-build-identity.js';
 import { openProtectedSecretStore, type ProtectedSecretStore } from './protected-secret-store.js';
@@ -94,8 +94,8 @@ import {
   type PackagedDataLocation,
 } from './channel.js';
 import { createNotifier, NOTIFICATION_CHANNELS } from './notifications.js';
-import { isOrdinaryOutcome } from '../renderer/notification-labels.js';
-import { STARTUP_LOCATION_LABELS } from '../renderer/onboarding-labels.js';
+import { isOrdinaryOutcome } from '../shared/notification-labels.js';
+import { STARTUP_LOCATION_LABELS } from '../shared/desktop-messages.js';
 import { PREFERENCE_IPC_CHANNELS } from '../shared/preferences.js';
 import { APPEARANCE_IPC_CHANNEL } from '../shared/appearance.js';
 import { firstPaintAppearance, readAppearance } from './appearance.js';
@@ -1868,6 +1868,7 @@ export function registerRendererHandlers(
     }
   };
   const rememberDispatchChoice = (kind: DispatchTaskKind, choice: RuntimeExecutionConfig | undefined, notice?: string): void => {
+    if (kind !== 'scoped-ai-edit') return;
     preferences.save({ key: 'model.dispatchChoices', value: { ...preferences.read().values['model.dispatchChoices'], [kind]: notice === undefined ? choice ?? {} : {} } });
   };
   ipcMain.handle(PREFERENCE_IPC_CHANNELS.getPreferences, (event) =>
@@ -2596,19 +2597,6 @@ export function registerRendererHandlers(
     );
   }
   // Shared controls are bound to the sender's current Book and serialized with its other effects.
-  ipcMain.handle(IPC_CHANNELS.quickStartReviewRun, (event, input: Omit<ServiceOperationMap['quickStartReviewRun']['input'], 'bookId'>) =>
-    envelope(async () => {
-      const owned = requireSender(event);
-      return serializeEffect(async () => {
-        requireAuthority();
-        const route = requireCurrentBookRoute(owned);
-        const routeGeneration = owned.routeGeneration;
-        const result = await service.call('quickStartReviewRun', { ...input, bookId: route.bookId });
-        requireCurrentRouteGeneration(owned, routeGeneration);
-        if (result.projection.bookId !== route.bookId) throw new ServiceCallError('AI7_SERVICE_ROUTE_INVALID', '审阅结果不属于当前图书工作台。');
-        return result;
-      });
-    }));
   for (const operation of ['controlTaskRun', 'editTaskPlan'] as const) {
     ipcMain.handle(IPC_CHANNELS[operation], (event, input: Omit<ServiceOperationMap['controlTaskRun']['input'], 'bookId'> | Omit<ServiceOperationMap['editTaskPlan']['input'], 'bookId'>) =>
       envelope(async () => {
@@ -3405,12 +3393,12 @@ export async function runApplication(): Promise<void> {
     }
     try { service = await startService(); }
     catch (error) {
-      if (!(error instanceof ServiceCallError && error.code === 'DATA_VERSION_OLDER')) throw error;
+      if (!(error instanceof ServiceCallError && storageStartupAction(error.code, error.message)?.kind === 'upgrade')) throw error;
       if (!(await offerStorageUpgrade(serviceEntry, dataRoot))) { app.quit(); return; }
       service = await startService();
     }
-    service.onUnexpectedExit(() => {
-      crashHook(crashes, 'service-exit', () => undefined)({ reason: 'abnormal-exit' });
+    service.onUnexpectedExit((failure) => {
+      crashHook(crashes, 'service-exit', () => undefined)(failure);
       serviceInterrupted = true;
       if (!productReady) {
         terminate();
@@ -3964,9 +3952,13 @@ export async function runApplication(): Promise<void> {
     } catch {
       // The product process exits nonzero after best-effort exact-child teardown.
     }
-    const refusal = error instanceof ServiceCallError ? dataVersionStartupRefusal(error.code, error.message) : null;
-    if (refusal !== null) await dialog.showMessageBox({
-      type: 'error', title: DATA_VERSION_STARTUP_TITLE, message: refusal.message, buttons: [DATA_VERSION_STARTUP_CLOSE],
+    const refusal = error instanceof ServiceCallError
+      ? storageStartupAction(error.code, error.message) ?? serviceStartupMessage(startupLocation, error.code, {
+        isPackaged: app.isPackaged, journey: process.env.AI7_E2E_JOURNEY,
+      })
+      : null;
+    if (refusal?.kind === 'close') await dialog.showMessageBox({
+      type: 'error', title: refusal.title, message: refusal.message, buttons: [DATA_VERSION_STARTUP_CLOSE],
     }).catch(() => undefined);
     app.exit(1);
   }

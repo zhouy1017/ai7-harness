@@ -1416,6 +1416,7 @@ export function createImportReview(options: ImportReviewOptions) {
       element('h2', undefined, '导入前复核'),
       element('p', 'lede', '确认书名与目标后即可导入。'),
     );
+    if (review.structure) content.append(...renderStructureReview(review.structure.projection, review.structure.choice).elements);
     if (recoveryNotice) content.append(element('p', 'recovery-notice', recoveryNotice));
     if (review.trackedChanges !== undefined) {
       const choice = review.trackedChanges;

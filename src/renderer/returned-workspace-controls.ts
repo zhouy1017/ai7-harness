@@ -1,6 +1,12 @@
 import type { ReturnedConfirmation, ReturnedLinkKey } from '../shared/protocol/returned-review.js';
 import type { WorkbenchStore } from './workbench/store.js';
 
+import { localInstantLabel } from './plan-preview-labels.js';
+
+/** Preserve a date without a timezone as written by the author. */
+export const returnTime = (value: string | null | undefined): string =>
+  value && /T.*(?:Z|[+-]\d\d:\d\d)$/iu.test(value) ? localInstantLabel(value) : value ?? '';
+
 export type Action = () => Promise<string | void> | void;
 export interface ReturnPane {
   api: NonNullable<WorkbenchStore['host']['returned']>;

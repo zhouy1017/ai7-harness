@@ -14,6 +14,7 @@ import { BASELINE_ANALYSIS_TASK_GOAL, type RendererApi, type TaskLaunchPreviewIn
 import { decodeRequest } from '../../src/service/request-frames.js';
 import { LEDGER_TASK_LAUNCH_KINDS, type LedgerTaskLaunchOperation } from '../../src/shared/runtime-execution-config.js';
 import { preferenceDefaults } from '../../src/shared/preferences.js';
+import { caseSteps } from '../support/case-steps.js';
 import { capturedOrdinaryExecution } from '../support/captured-ordinary-transport.js';
 import { createServiceTestRoots } from '../support/temp-data-root.js';
 import { importSample1Book, pinEditorialWorkspaceProfileRevision2, recordMissingCredentialConnection } from '../support/sample1-baseline.js';
@@ -254,21 +255,28 @@ it('offers the Skills this Book has enabled now on an ordinary baseline 重新�
   } finally { await view.close(); }
 }, 60_000);
 
-it.each(Object.keys(LEDGER_TASK_LAUNCH_KINDS) as LedgerTaskLaunchOperation[])('%s exposes its actual ordinary redo budget capability', async operation => {
+it.for(Object.keys(LEDGER_TASK_LAUNCH_KINDS) as LedgerTaskLaunchOperation[])('%s exposes its actual ordinary redo budget capability', { timeout: 60_000 }, async (operation, context) => {
+  const step = caseSteps(context);
+  step('seed');
   const state = await seed(operation), { roots, bookId, input } = state;
+  step('open');
   const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot), governor = new ModelRequestGovernor(), jobs = new CooperativeJobOwner(store);
   const search = store.saveSearchBackendCredential('search-tinyfish', null, 'needs-attention');
   store.saveSearchBackendCredential('search-tinyfish', search.credentialReference, 'ready'); store.selectSearchBackend('search-tinyfish');
   const capture = capturedOrdinaryExecution(store, roots.codeRoot, roots.dataRoot, governor, () => undefined,
     { transportHold: async (_request, _message, signal) => { if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true })); } });
   try {
+    step('send');
     const launch = { operation, input: { ...input, clientCommandId: randomUUID(), planEdits: { removedSteps: [], disallowedAdaptations: [], runBudgetCeiling: { kind: 'tokens', maxTotalTokens: 50000 } } } } as TaskLaunchPreviewInput['launch'];
     const started = commit(store, launch, bookId, capture.policy); driveLaunchedLedgerRun(capture.owner, started);
     await vi.waitFor(() => expect(capture.wireRequests.length).toBeGreaterThan(0));
+    step('cancel');
     const kind = operation === 'launchCustomAnalysis' ? 'baseline-analysis' : LEDGER_TASK_LAUNCH_KINDS[operation];
     const target = { bookId, kind, ref: started.taskIntentId };
     const cancel = kind === 'baseline-analysis' ? { runRecordId: store.requestBaselineAnalysisCancel(bookId, started.taskIntentId), ledger: started.ledger } : store.requestTaskRunControl({ ...target, kind, action: 'cancel' });
-    capture.owner.cancelRun(cancel.runRecordId!, cancel.ledger); await capture.owner.whenIdle();
+    capture.owner.cancelRun(cancel.runRecordId!, cancel.ledger);
+    step('stop'); await capture.owner.whenIdle();
+    step('redo');
     const plan = store.inspectTaskPlan(target); expect(plan.redo).not.toBeNull();
     let ref: string;
     if (operation === 'launchCustomAnalysis') {
@@ -284,8 +292,9 @@ it.each(Object.keys(LEDGER_TASK_LAUNCH_KINDS) as LedgerTaskLaunchOperation[])('%
       await vi.waitFor(() => { if (!['completed', 'failed', 'cancelled'].includes(job.state)) job = jobs.poll(job.jobId); expect(job.state).toBe('completed'); });
       ref = store.inspectTaskPlan({ ...target, ref: null }).ref;
     }
+    step('inspect');
     const redo = store.inspectTaskPlan({ ...target, ref });
     // #1573 joined: every ordinary redo plan takes a budget edit (developer-live alone still locks it, see launch-redo.test.ts).
     expect(redo.edit.budget).toMatchObject({ settable: true, reason: null });
-  } finally { await jobs.dispose(); await capture.owner.dispose(); governor.close(); await governor.whenIdle(); capture.assertMatched(); store.close(); await roots.dispose(); }
-}, 60_000);
+  } finally { step('close'); await jobs.dispose(); await capture.owner.dispose(); governor.close(); await governor.whenIdle(); capture.assertMatched(); store.close(); await roots.dispose(); }
+});

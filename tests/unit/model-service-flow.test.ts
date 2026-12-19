@@ -1,5 +1,6 @@
 import { MODEL_SERVICE_CONNECTION_IDS } from '../../src/shared/protocol/model-service.js';
-import { createDispatchChooser, lostDispatchChoice } from '../../src/renderer/components/dispatch-chooser.js';
+import { createDispatchChooser, lostDispatchChoice, rememberedDispatchChoice } from '../../src/renderer/components/dispatch-chooser.js';
+import { reviewTierSettings } from '../../src/renderer/review-model-tiers.js';
 import { collectTechnicalDisclosures, setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
 import { expectNoTechnicalText } from '../support/technical-layer-scan.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -750,6 +751,10 @@ it('shows a lost choice as itself with its reason, never as the role default, un
   expect(note()).toBe('上次为这类任务选的模型现在不能使用：它的渠道已经没有保存的连接。开始不会发送，也不会改用其他模型。请重新选择，或点「恢复默认」。');
   expect(changed).not.toHaveBeenCalled();
   const models = root.querySelector('select[aria-label="本次任务的模型"]')!;
+  expect(chooser.problem()).toBe(note());
+  const provider = root.querySelector('select[aria-label="本次任务的服务商"]')!;
+  provider.value = go.modelConnectionId; provider.dispatchEvent({ type: 'change' });
+  expect(chooser.problem()).toContain('选择模型');
   Object.assign(models, { selectedIndex: 0 }); models.dispatchEvent({ type: 'change' });
   expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ modelConnectionId: go.modelConnectionId }));
   expect(summary()).not.toContain('现在不能使用');
@@ -757,6 +762,72 @@ it('shows a lost choice as itself with its reason, never as the role default, un
   root.querySelector('button')!.click();
   expect(changed).toHaveBeenLastCalledWith({});
   expect(summary()).toContain(role);
+});
+
+it('saves only deliberately configured tiers and never borrows an unconfigured role (#2014)', async () => {
+  const base = settings(['opencode-go', 'openai-platform']);
+  const save = vi.fn(async () => undefined);
+  const root = reviewTierSettings(base, {}, {}, save) as unknown as MiniElement;
+  expect(root.querySelectorAll('summary').map(item => item.textContent)).toEqual(['模型 待设置 ▾', '模型 待设置 ▾', '模型 待设置 ▾']);
+  const provider = root.querySelector('[aria-label="低档服务商"]')!;
+  provider.value = MODEL_SERVICE_CONNECTION_IDS['opencode-go']; provider.dispatchEvent({ type: 'change' });
+  const submit = root.querySelectorAll('button').find(button => button.textContent === '保存审阅档位')!;
+  submit.click();
+  expect(save).not.toHaveBeenCalled();
+  const models = root.querySelector('[aria-label="低档模型"]')!;
+  Object.assign(models, { selectedIndex: 0 }); models.dispatchEvent({ type: 'change' });
+  expect(save).not.toHaveBeenCalled();
+  submit.click(); await Promise.resolve();
+  expect(save).toHaveBeenCalledWith({ low: { modelConnectionId: provider.value, modelId: expect.any(String), reasoningEffort: 'off' } });
+});
+
+it.each(['review-run', 'initial-evaluation'] as const)('distinguishes the same model on two connections and starts the next %s from settings (#2013)', async kind => {
+  const base = settings(['opencode-go', 'openai-platform']);
+  const go = base.roles.find(role => role.roleId === 'main-editorial')!;
+  const model = base.channels.find(channel => channel.route === 'opencode-go')!.models.find(model => model.modelId === go.binding!.modelId)!;
+  const next = { ...base, channels: base.channels.map(channel => ({ ...channel, models: [model] })) };
+  const other = MODEL_SERVICE_CONNECTION_IDS['openai-platform'];
+  const legacy = { [kind]: { modelConnectionId: other, modelId: model.modelId } };
+  const read = () => rememberedDispatchChoice(kind, async () => next, async () => ({ values: { 'model.favourites': {}, 'model.dispatchChoices': legacy }, notice: null }));
+  const changed = vi.fn(), chooser = createDispatchChooser({ role: 'main-editorial', changed });
+  const root = chooser.element as unknown as MiniElement;
+  await chooser.read(read, vi.fn());
+  const provider = root.querySelector('[aria-label="本次任务的服务商"]')!;
+  expect(provider.value).toBe(go.connection!.connectionId);
+  provider.value = other; provider.dispatchEvent({ type: 'change' });
+  expect(chooser.problem()).toContain('选择模型');
+  const models = root.querySelector('[aria-label="本次任务的模型"]')!;
+  Object.assign(models, { selectedIndex: 0 }); models.dispatchEvent({ type: 'change' });
+  expect(changed).toHaveBeenCalledWith(expect.objectContaining(legacy[kind]!));
+  const applied = vi.fn();
+  await chooser.read(read, applied);
+  expect(applied).toHaveBeenCalledWith({}, false);
+  expect(provider.value).toBe(go.connection!.connectionId);
+  chooser.render({ ...base, launchPolicy: { ...base.launchPolicy, operationalScope: 'developer-live' } });
+  expect(root.querySelector('summary')!.textContent).toContain('开发者指定连接');
+  expect(chooser.shownDefault()).toEqual({});
+});
+
+it('uses the offline baseline only for a development-ci default with no configured recipient (#2013)', () => {
+  const saved = settings(['opencode-go']);
+  const chooser = createDispatchChooser({ role: 'main-editorial', changed: vi.fn() });
+  const base = { ...saved, roles: saved.roles.map(role => role.roleId === 'main-editorial'
+    ? { ...role, connection: null, binding: MODEL_SERVICE_ROUTE_BINDINGS['opencode-go'] } : role) };
+  const offline = { ...base, launchPolicy: { ...base.launchPolicy, operationalScope: 'development-ci' as const } };
+  chooser.render(offline);
+  expect(chooser.problem()).toBeNull();
+  expect(chooser.shownDefault()).toEqual({});
+  const removed = { ...saved, launchPolicy: offline.launchPolicy, routeChoice: { ...saved.routeChoice,
+    routes: saved.routeChoice.routes.map(row => ({ ...row, connection: row.connection && { ...row.connection, credentialOperationState: 'missing' as const } })) } };
+  chooser.render(removed);
+  expect(chooser.problem()).toBeNull();
+  expect(chooser.shownDefault()).toEqual({});
+  chooser.render({ ...removed, launchPolicy: { ...saved.launchPolicy, operationalScope: 'ordinary-production' } });
+  expect(chooser.problem()).toContain('现在不能使用');
+  chooser.render(offline, {}, { modelConnectionId: 'missing', modelId: 'missing' });
+  expect(chooser.problem()).toContain('现在不能使用');
+  chooser.render({ ...base, launchPolicy: { ...base.launchPolicy, operationalScope: 'ordinary-production' } });
+  expect(chooser.problem()).toContain('现在不能使用');
 });
 
 it('offers ready channels, favourites first, and resets the task choice without saving role defaults (#1455)', () => {
@@ -772,7 +843,9 @@ it('offers ready channels, favourites first, and resets the task choice without 
   const root = chooser.element as unknown as MiniElement;
   const model = root.querySelector('select[aria-label="本次任务的模型"]')!;
   expect(model.querySelectorAll('option').some(option => option.textContent.includes(unserved.modelLabel))).toBe(false);
-  expect(root.querySelectorAll('optgroup').map(group => (group as unknown as { label: string }).label)).toEqual(['OpenCode Go', 'OpenAI 官方']);
+  const provider = root.querySelector('select[aria-label="本次任务的服务商"]')!;
+  expect(provider.querySelectorAll('option').map(option => option.textContent)).toEqual(['OpenCode Go', 'OpenAI 官方']);
+  expect(root.querySelectorAll('optgroup')).toHaveLength(1);
   expect(root.querySelectorAll('optgroup')[0]!.children[0]!.textContent).toBe(`★ ${favourite.modelLabel}`);
   const inheritedLabel = root.querySelector('summary')!.textContent;
   expect(model.querySelectorAll('option').some(option => option.textContent.includes('★'))).toBe(true);
@@ -787,11 +860,13 @@ it('offers ready channels, favourites first, and resets the task choice without 
   chooser.render(projection, {}, changed.mock.lastCall![0]);
   expect(root.querySelector('summary')!.textContent).toBe(selectedLabel);
   // Another model starts at 模型默认, and a model nothing is known about offers only that: the level is not carried over.
-  Object.assign(model, { selectedIndex: root.querySelectorAll('optgroup')[0]!.children.length });
+  provider.value = MODEL_SERVICE_CONNECTION_IDS['openai-platform']; provider.dispatchEvent({ type: 'change' });
+  expect(chooser.problem()).toContain('选择模型');
+  Object.assign(model, { selectedIndex: 0 });
   model.dispatchEvent({ type: 'change' });
   expect(effort.querySelectorAll('option').map(option => option.textContent)).toEqual(['模型默认']);
   expect(root.querySelector('.dispatch-chooser-effort-note')!.textContent).toContain('还没有查到这个模型的可选强度。');
-  expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ reasoningEffort: 'off' }));
+  expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ modelConnectionId: MODEL_SERVICE_CONNECTION_IDS['openai-platform'], reasoningEffort: 'off' }));
   expect(root.querySelector('summary')!.textContent).not.toContain('@');
   root.querySelector('button')!.click();
   expect(changed).toHaveBeenLastCalledWith({});

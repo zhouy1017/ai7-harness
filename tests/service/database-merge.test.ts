@@ -42,6 +42,7 @@ import { loadModelFixture } from '../../src/service/provider/model-fixture.js';
 import { FACTUAL_REVIEW_TASK_GOAL } from '../../src/shared/protocol.js';
 import { LATEST_SCHEMA_VERSION } from '../../src/service/task-authorization.js';
 import { writeDatabasePackage } from '../../src/service/database-exports.js';
+import { legacySampleService } from '../support/upgrade-sample1.js';
 
 // Service-integration suite (L2) for merging a Book (Issue #434, plan slice S86d; V2-UX-DSTO-017; ADR 0079 §1.5) over two real
 // stores: a Book with a manuscript and its history, an edit, a mark, a milestone, a 发稿版本, a Production Document delivered
@@ -961,6 +962,135 @@ describe('confirmed authors and editors across a merge (#1934; ADR 0116 §5)', (
       expect(() => store.personIdentity('inspectBookPersons', { bookId: local })).toThrow('图书不存在');
     });
   }, 120_000);
+});
+
+describe('本书例外与指导 across database merge (#1990)', () => {
+  const create = (store: EditorialStore, bookId: string | null, text: string, actionId = randomUUID()) =>
+    store.recordLearningSupervision({ operation: 'create', actionId, text, targets: [], categoryId: 'typos-and-usage',
+      scope: bookId === null ? { kind: 'house' } : { kind: 'book', bookId }, effect: 'guide' });
+
+  it('takes one Book rule of two directives, preserving local house rules and the source archive on a repeat', async () => {
+    const { path, bookId, rule } = await withStore(roots.dataRoot, async source => {
+      const bookId = emptyBook(source, TITLE);
+      create(source, null, '来源全社用语');
+      const rule = create(source, bookId, '本书保留方言').directives.find(entry => entry.scope.kind === 'book')!;
+      return { path: await exportedFrom(source, 'preferences.ai7db'), bookId, rule };
+    });
+    const bytes = sha256Hex(await readFile(path));
+    const local = await withStore(otherRoot, target => create(target, null, '本机全社用语'));
+    await prepareMerge(path);
+    await withStore(otherRoot, async target => {
+      const { directives } = target.inspectGlobalAgent();
+      expect(directives).toHaveLength(2);
+      expect(directives).toContainEqual(local.directives[0]);
+      expect(directives).toContainEqual(expect.objectContaining({ directiveId: rule.directiveId, actionId: rule.actionId }));
+      expect(target.inspectHouseReviewPreference().current?.lines.map(line => [line.bookId, line.text]))
+        .toEqual([[null, '本机全社用语'], [bookId, '本书保留方言']]);
+      const preview = await target.inspectDatabaseImport(path);
+      await expect(target.prepareDatabaseMerge(preview.previewId, T)).rejects.toMatchObject({ code: 'DATABASE_MERGE_NOTHING' });
+      expect(target.inspectGlobalAgent().directives).toEqual(directives);
+    });
+    expect(sha256Hex(await readFile(path))).toBe(bytes);
+  });
+
+  it('replays corrections and guidance only for the selected Book', async () => {
+    const bookId = await withStore(roots.dataRoot, source => {
+      const bookId = emptyBook(source, TITLE);
+      create(source, emptyBook(source, '他书'), '他书专属');
+      const { itemId, revisionId, categoryId } = create(source, bookId, '旧说法').items.find(item => item.bookId === bookId)!;
+      const scope = { kind: 'book' as const, bookId };
+      source.recordLearningSupervision({ operation: 'correct', categoryId, scope, effect: 'guide', text: '修订说法', targets: [{ itemId, revisionId }] });
+      source.recordLearningSupervision({ operation: 'supervise', categoryId, scope, effect: 'guide', text: '留意口语', targets: [] });
+      return bookId;
+    });
+    await withStore(otherRoot, target => create(target, null, '本机全社用语'));
+    withAttached(otherRoot, roots.dataRoot, db => mergeBooks(db, [bookId], { source: roots.dataRoot, target: otherRoot }));
+    await withStore(otherRoot, target => {
+      const global = target.inspectGlobalAgent();
+      expect(global.items.map(item => item.text).sort()).toEqual(['本机全社用语', '修订说法'].sort());
+      expect(global.directives).toHaveLength(4);
+      expect(global.directives).toContainEqual(expect.objectContaining({ scope: { kind: 'book', bookId }, text: '留意口语' }));
+    });
+  });
+
+  it('leaves the target intact if the new backup goes missing before restart (#1994)', async () => {
+    const path = await emptyBookPackage([TITLE]);
+    await withStore(otherRoot, target => emptyBook(target, '本地原书'));
+    await prepareMerge(path);
+    await rm(join(`${otherRoot}-backups`, preMergeBackupFileName(T)));
+    await withStore(otherRoot, async target => {
+      expect(titles(target)).toEqual(['本地原书']);
+      expect((await target.inspectDatabaseReplacements()).replacements[0]).toMatchObject({ outcome: 'failed', backupPresent: false });
+    });
+  });
+
+  it.each([
+    '3cca32be5ab30a8cdb95d649ac7bd158cf772cfe', // 0.8.1 Alpha trial
+    'c13a5881cdd6f4140694a4a211596cddc0b0b8b8', // also includes the history-reader repair
+  ])('repairs only missing directions from the exact archive after a real 0.8.1 merge, once (#1994, %s)', async revision => {
+    const { bookId, original, changed } = await withStore(roots.dataRoot, async source => {
+      const bookId = emptyBook(source, TITLE);
+      create(source, bookId, '原包本书例外');
+      create(source, null, '原包全社设置');
+      const original = await exportedFrom(source, 'original.ai7db');
+      create(source, bookId, '另一份导出的例外');
+      return { bookId, original, changed: await exportedFrom(source, 'changed.ai7db') };
+    });
+    const digest = sha256Hex(await readFile(original));
+    const openPrevious = await legacySampleService(otherRoot, roots.codeRoot, revision);
+    const previous = await openPrevious(otherRoot);
+    try { await previous.prepareDatabaseMerge((await previous.inspectDatabaseImport(original)).previewId, T); }
+    finally { previous.close(); }
+    const merged = await openPrevious(otherRoot);
+    try {
+      expect(merged.inspectGlobalAgent().directives).toEqual([]);
+      create(merged, bookId, '合并后新写的例外');
+    } finally { merged.close(); }
+    await withStore(otherRoot, async target => {
+      const other = await target.inspectDatabaseImport(changed);
+      expect(other.bookPreferences).toEqual({ total: 2, missing: 0, unmatched: 2, repairBooks: 0 });
+      await expect(target.prepareDatabaseMerge(other.previewId, LATER)).rejects.toMatchObject({ code: 'DATABASE_MERGE_NOTHING' });
+      const preview = await target.inspectDatabaseImport(original);
+      expect(preview.bookPreferences).toEqual({ total: 1, missing: 1, unmatched: 0, repairBooks: 1 });
+      expect(preview.books).toMatchObject([{ bookId, status: 'present', missingPreferences: 1 }]);
+      const prepared = await target.prepareDatabaseMerge(preview.previewId, LATER);
+      expect(prepared.pending).toMatchObject({ repairOnly: true, backupFileName: preMergeBackupFileName(LATER) });
+      create(target, null, '准备后新写的全社设置');
+    });
+    await withStore(otherRoot, async target => {
+      expect(target.listBooks(null).items.map(book => book.bookId)).toEqual([bookId]);
+      expect(target.inspectHouseReviewPreference().current!.lines.map(line => line.text).sort())
+        .toEqual(['合并后新写的例外', '准备后新写的全社设置', '原包本书例外'].sort());
+      const again = await target.inspectDatabaseImport(original);
+      expect(again.bookPreferences).toMatchObject({ missing: 0, repairBooks: 0 });
+      await expect(target.prepareDatabaseMerge(again.previewId, LATER)).rejects.toMatchObject({ code: 'DATABASE_MERGE_NOTHING' });
+      expect(target.inspectGlobalAgent().directives).toHaveLength(3);
+    });
+    expect(sha256Hex(await readFile(original))).toBe(digest);
+  }, 120_000);
+
+  it.each(['same title', 'action conflict', 'outside reference'])('refuses %s before any Book or instruction commits', async cause => {
+    const action = randomUUID();
+    const path = await withStore(roots.dataRoot, async source => {
+      const bookId = emptyBook(source, TITLE);
+      create(source, bookId, '本书专属', action);
+      if (cause === 'outside reference') {
+        const { itemId, revisionId, categoryId } = create(source, null, '全社用语').items.find(item => item.bookId === null)!;
+        source.recordLearningSupervision({ operation: 'supervise', categoryId, scope: { kind: 'book', bookId },
+          effect: 'guide', text: '指导引用全社用语', targets: [{ itemId, revisionId }] });
+      }
+      return exportedFrom(source, 'conflicts.ai7db');
+    });
+    await withStore(otherRoot, async target => {
+      if (cause === 'same title') emptyBook(target, TITLE);
+      const before = create(target, null, '本机全社用语', cause === 'action conflict' ? action : randomUUID());
+      const preview = await target.inspectDatabaseImport(path);
+      expect(preview.mergeRefusal).toContain('本书例外');
+      await expect(target.prepareDatabaseMerge(preview.previewId, T)).rejects.toMatchObject({ code: 'DATABASE_MERGE_PREFERENCE_CONFLICT' });
+      expect(target.inspectGlobalAgent()).toMatchObject({ books: before.books, directives: before.directives });
+      expect((await target.inspectDatabaseReplacements()).pending).toBeNull();
+    });
+  });
 });
 
 describe('只导入其中的图书 over the store', () => {

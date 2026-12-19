@@ -37,6 +37,11 @@ Wave 23 integrated **0.5.0 Beta** under [#1279](https://github.com/zhouy1017/ai7
 | 0.7.11 | integrated | Alpha. Wave 1 of the redesign ([#1767](https://github.com/zhouy1017/ai7-harness/issues/1767)), including the two review corrections, the book brief, comprehensive review, a shared ledger and three delivery views. Service protocol 209, database revision 122, Data Version 2 | `dev@37eb5b80eeb62e79626d1cfd1ee5633cbe1f6bfc` ([PR #1889](https://github.com/zhouy1017/ai7-harness/pull/1889)) | none |
 | 0.8.0 | integrated | Alpha. Wave 2 ([#1902](https://github.com/zhouy1017/ai7-harness/issues/1902)) brings a returned manuscript, its Word replies and the previous editorial decisions into the same workspace. Protocol 210, database revision 123, Data Version 2 | `dev@b387c1405ebd7733a51ade0183be8e5aee4387ff` ([PR #1929](https://github.com/zhouy1017/ai7-harness/pull/1929)) | none |
 | 0.8.1 | integrated | Alpha. Wave 3 ([#1932](https://github.com/zhouy1017/ai7-harness/issues/1932)): confirmed author and editor identity, six-layer rule arbitration, learning from rework, reading again with another model, comparison over whole deliverables and faster long manuscripts. Protocol 213, database revision 125, Data Version 2 | the dev squash commit recorded in [PR #1971](https://github.com/zhouy1017/ai7-harness/pull/1971); this row is raised by that integration candidate under orca-dispatch §5 | none |
+| 0.8.2 | integrated | Alpha. [Audit repairs](https://github.com/zhouy1017/ai7-harness/issues/1985) and [editor trials](https://github.com/zhouy1017/ai7-harness/issues/2005). Protocol 214, database revision 125, Data Version 2 | the dev squash commit of the repair integration candidate under orca-dispatch §5 | none |
+
+### 0.8.2 Alpha
+
+The 0.8.x repair line stays on Windows and Electron. Protocol 214 carries import and recovery information, task progress, cancellation choices and model selection for a single task. Historical reports retain their original identity. New local checks omit context-dependent homophone guesses. The [static handover](08-repair-handover.md) records the distinction between settled history and fresh permission. No package promotion, tag or release accompanies this version change.
 
 ### 0.8.1 Alpha
 
@@ -82,14 +87,14 @@ Wave 24b → 0.6.1 Beta (the Owner's explicit #1373 target) is delivered on `dev
 
 ## Canonical inputs
 
-Root [`package.json`](../../package.json) owns software version `0.8.1` and `ai7.dataVersion` **2**. [The Data Version implementation](../../src/service/data-version.ts) keeps the compatibility freeze and classifies revision 117 as the breaking fold and 118–125 as additive. The [database revision](../../src/service/baseline-schema.ts) is **125** and [service protocol](../../src/shared/protocol.ts) is **213**. An ordinary rebuild does not create a software upgrade. Build identity is independent of store-version records, backup manifests and migration decisions.
+Root [`package.json`](../../package.json) owns software version `0.8.2` and `ai7.dataVersion` **2**. [The Data Version implementation](../../src/service/data-version.ts) keeps the compatibility freeze and classifies revision 117 as the breaking fold and 118–125 as additive. The [database revision](../../src/service/baseline-schema.ts) is **125** and [service protocol](../../src/shared/protocol.ts) is **214**. An ordinary rebuild does not create a software upgrade. Build identity is independent of store-version records, backup manifests and migration decisions.
 
 `pnpm run version:identity` prints this closed shape:
 
 ```json
 {
   "schema": 1,
-  "softwareVersion": "0.8.1",
+  "softwareVersion": "0.8.2",
   "dataVersion": 2,
   "buildNumber": 1234,
   "sourceCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

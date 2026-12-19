@@ -108,6 +108,7 @@ export function stagedStructure(db: DatabaseSync, draftId: string, offerHeadings
   choice?: ImportStructureChoice): ImportStructureProjection | null {
   const groups = splitGroups(db, draftId);
   let headings: ImportStructureProjection['headings'] = [];
+  let opening: ImportStructureProjection['opening'];
   if (offerHeadings) {
     const blocks = (db.prepare(`SELECT position, kind, grapheme_length, CASE WHEN grapheme_length <= 60 THEN text ELSE '' END text
       FROM staged_import_blocks WHERE draft_id = ? ORDER BY position`).all(draftId) as SqlRow[]).map((row): CandidateSourceBlock => ({
@@ -117,8 +118,32 @@ export function stagedStructure(db: DatabaseSync, draftId: string, offerHeadings
     // A piece of a split paragraph is never a candidate: its paragraph's lineage, not a heading, explains it.
     const pieces = new Set(groups.flatMap((group) => group.pieces.map((piece) => piece.position)));
     headings = headingCandidates(blocks.filter((block) => !pieces.has(block.position)));
+    // Keep the same bounded draft channel. Never load a whole long paragraph just to show its start.
+    const following = db.prepare(`SELECT substr(text, 1, 97) excerpt FROM staged_import_blocks
+      WHERE draft_id = ? AND position = ? AND kind = 'paragraph'`);
+    const excerpt = (position: number) => {
+      const text = following.get(draftId, position)?.excerpt;
+      if (typeof text !== 'string') return undefined;
+      const points = Array.from(text);
+      return points.length <= 96 ? text : points.slice(0, 96).join('') + '…';
+    };
+    if (!headings.length && !blocks.some(block => block.kind === 'heading')) {
+      opening = blocks.filter(block => block.kind === 'paragraph').slice(0, 3)
+        .map(block => ({ position: block.position, excerpt: excerpt(block.position) ?? '' }));
+    } else {
+      const positions = new Set(headings.map(heading => heading.position));
+      let remaining = 64 * 1024;
+      for (const heading of headings.slice(0, MAX_HEADING_CANDIDATES)) {
+        if (positions.has(heading.position + 1)) continue;
+        const text = excerpt(heading.position + 1);
+        if (!text) continue;
+        remaining -= Buffer.byteLength(JSON.stringify({ followingText: text }));
+        if (remaining < 0) break;
+        heading.followingText = text;
+      }
+    }
   }
-  if (headings.length === 0 && groups.length === 0) return null;
+  if (headings.length === 0 && groups.length === 0 && !opening?.length) return null;
   const softBreakSplits: ImportSplitParagraphProjection[] = [];
   const longParagraphs: ImportSplitParagraphProjection[] = [];
   let shift = 0;
@@ -134,6 +159,7 @@ export function stagedStructure(db: DatabaseSync, draftId: string, offerHeadings
     longParagraphs.push({ ...splitProjection(group, firstPosition, pieceCount), choice: { sentences, blocks: group.pieces.length } });
   }
   return {
+    ...(opening?.length ? { opening } : {}),
     headings: headings.slice(0, MAX_HEADING_CANDIDATES),
     headingsTruncated: headings.length > MAX_HEADING_CANDIDATES,
     softBreakSplits,
@@ -152,7 +178,9 @@ export function stagedStructureField(db: DatabaseSync, draftId: string, offerHea
 export function reviewStructureField(db: DatabaseSync, draftId: string, offerHeadings: boolean,
   choice: ImportStructureChoice | null | undefined): { structure?: { projection: ImportStructureProjection; choice: ImportStructureChoice } } {
   const projection = stagedStructure(db, draftId, offerHeadings, choice ?? undefined);
-  return projection === null ? {} : { structure: { projection, choice: choice ?? { headings: [], longParagraphs: null } } };
+  // A reading sample alone is not a saved editing choice.
+  if (!projection || (!projection.headings.length && !projection.longParagraphs.length && !projection.softBreakSplits.length)) return {};
+  return { structure: { projection, choice: choice ?? { headings: [], longParagraphs: null } } };
 }
 
 /** The choice a review of the draft is formed with, from the editor's input (Issue #1205). */

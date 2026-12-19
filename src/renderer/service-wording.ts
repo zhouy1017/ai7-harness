@@ -69,6 +69,11 @@ function materialLineWords(line: string): string {
 const SAFE_RETRY = exact('analysis/plan-edits.ts', '模型服务暂时出错时，同一个阅读范围安全地再试一次', '模型服务暂时出错时，同一部分安全地再试一次');
 
 const EXACT: ReadonlyArray<ExactRule> = [
+  exact('historical-task-contracts.ts', '这份成品使用了以前的模板，仅供查阅。请按当前模板重新准备并核对计划。', '这份成品使用以前的模板，只能查看。如需重做，请按当前模板另做一份计划并核对。'),
+  exact('review/review-runs.ts', '这份旧检查只供查看。请重新准备本地检查。', '这次检查的结果只能查看。如需再查，请用当前规则另做一份本地检查计划。'),
+  exact('bounded-manuscript.ts', '该稿件已有固定点任务。', '这份稿件正在保存当前版本。请等保存完成后再操作。'),
+  exact('analysis/baseline-analysis-store.ts', '运行记录标识无效。', '无法确认要查看哪次任务。请重新打开任务列表，核对图书和任务。'),
+  exact('analysis/baseline-analysis-store.ts', '运行记录不存在。', '找不到这次任务的记录。请核对图书和原来的备份。'),
   // #1616: display-only wording for service errors, outcomes and disclosures; stored text is untouched.
   exact('analysis/baseline-analysis-store.ts', '开发者实时绑定缺少必需的运行预算上限或凭据引用。', '开发者实时绑定缺少必需的用量上限或密钥引用。'),
   exact('analysis/baseline-analysis-store.ts', '主编辑角色缺少固定的凭据引用元数据。', '主编辑模型缺少已保存的密钥信息。'),
@@ -228,8 +233,8 @@ const EXACT: ReadonlyArray<ExactRule> = [
   exact('model-search-settings.ts', '联网检索凭据引用不属于该连接。', '联网检索密钥引用不属于该连接。'),
   exact('model-search-settings.ts', '联网检索凭据状态无效。', '联网检索密钥状态无效。'),
   exact('model-search-settings.ts', '模型服务凭据状态无效。', '模型服务密钥状态无效。'),
-  exact('model-search-settings.ts', '模型服务凭据引用无效。', '模型服务密钥引用无效。'),
-  exact('model-search-settings.ts', '凭据引用无效。', '密钥引用无效。'),
+  exact('model-search-settings.ts', '模型服务凭据引用无效。', '无法确认模型服务使用的密钥。请到模型服务设置核对当前连接。'),
+  exact('model-search-settings.ts', '凭据引用无效。', '无法确认这条连接使用的密钥。请重新打开模型服务，核对当前连接。'),
   exact('model-search-settings.ts', '已存连接的凭据引用不可替换。', '已存连接的密钥引用不可替换。'),
   exact('model-search-settings.ts', '这条路线还没有连接；请先保存它的连接名称与凭据。', '这条路线还没有连接；请先保存它的连接名称与密钥。'),
   exact('model-search-settings.ts', '请先保护并保存凭据。', '请先保护并保存密钥。'),
@@ -296,7 +301,7 @@ const EXACT: ReadonlyArray<ExactRule> = [
   // The fallback when a part failed with no classified reason (stage re-check).
   exact('analysis/execution.ts', '适配器失败。', '模型服务没有给出可用的回答。'),
   exact('light-edit.ts', '这次确认已失效，请查看应用凭据或重新预览。', '这次确认已失效，请查看修改记录或重新预览。'),
-  exact('manuscript/editor-steps.ts', '整批修改需要同一份应用凭据。', '整批修改必须记在同一份修改记录里。'),
+  exact('manuscript/step-recording.ts', '整批修改需要同一份应用凭据。', '整批修改必须记在同一份修改记录里。'),
   exact('review/review-runs.ts', '本地检查未能完成；请重新准备。', '本地检查未能完成；请另做一份计划。'),
   exact('review/review-runs.ts', 'AI7 上次关闭时这项任务还在等待空闲，没有开始；请重新准备并开始。', 'AI7 上次关闭时这项任务还在等待空闲，没有开始；请另做一份计划再开始。'),
   exact('review/review-runs.ts', '无法读取的本社审阅偏好记录', '无法读取的审阅偏好记录'),

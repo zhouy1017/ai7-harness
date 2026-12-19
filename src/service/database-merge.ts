@@ -9,6 +9,8 @@ import { HARNESS_SESSION_LOG_DIRECTORY, harnessSessionLogBytes, harnessSessionLo
 import { importBookContentChoices } from './editorial-content/state.js';
 import { importBookLearningControls } from './learning/ledger.js';
 import { carryPersonEvents } from './people/person-records.js';
+import { appendBookPreferences, planBookPreferences, repairDigest } from './book-preference-merge.js';
+import type { DatabaseImportPreviewProjection } from '../shared/protocol.js';
 
 /**
  * 只导入其中的图书，与本机合并（重名的另存） (Issue #434, plan slice S86d; V2-UX-DSTO-017; ADR 0079 §1.5). A Book merges with
@@ -414,7 +416,7 @@ export const MERGE_TABLE_POLICY: Readonly<Record<string, MergeTablePolicy>> = {
   global_editorial_memory_items: 'house',
   global_editorial_memory_item_versions: 'house',
   house_review_preference_versions: 'house',
-  learning_supervision_directives: 'house',
+  learning_supervision_directives: 'house', // Book directives are verified and re-chained separately (#1990).
   review_run_preference_pins: 'owned',
   review_finding_dialogue_turns: 'owned',
   review_finding_revisions: 'owned',
@@ -591,8 +593,10 @@ function taskMaterialLeftBehind(db: DatabaseSync): boolean {
 export const MAX_MERGE_BOOKS_LISTED = 50;
 
 export interface MergePlan {
+  readonly bookPreferences: DatabaseImportPreviewProjection['bookPreferences'];
+  readonly repairDigest: string | null;
   /** The package's first Books, in the order they were made, as merging would take them: what a preview lists. */
-  readonly books: ReadonlyArray<MergeBookPlan>;
+  readonly books: DatabaseImportPreviewProjection['books'];
   /** How many of the package's Books merging would take as new, leave as already here, or take beside one of the same title. */
   readonly counts: { readonly new: number; readonly present: number; readonly sameTitle: number };
   readonly notices: ReadonlyArray<MergeNotice>;
@@ -608,10 +612,9 @@ const MERGING_BOOK = 'NOT EXISTS (SELECT 1 FROM main.books m WHERE m.book_id = b
  * already here — and what would stay behind. A read of both, as a stream (Issue #434 review): it keeps the page listed and
  * the counts, and hands each Book merging would take, in order, to `merging`, never holding them all.
  */
-export function planMerge(db: DatabaseSync, listed = MAX_MERGE_BOOKS_LISTED, merging?: (book: MergeBookPlan) => void): MergePlan {
+export function planMerge(db: DatabaseSync, listed = MAX_MERGE_BOOKS_LISTED, merging?: (book: MergeBookPlan) => void, packageSha256?: string): MergePlan {
   const counts = { new: 0, present: 0, sameTitle: 0 };
-  // A store with no Books offers none to merge.
-  if (!tableExists(db, 'src', 'books')) return { books: [], counts, notices: [], refusal: null };
+  requireMerge(tableExists(db, 'src', 'books'), 'DATABASE_IMPORT_UNREADABLE', '无法读取书目，不能导入。请重新导出或选择其他备份。');
   const internal = columnsOf(db, 'src', 'books').includes('internal_number');
   // Read as a stream (Issue #434 review): the page listed and the Books merging would take, never every Book whole.
   const rows = db.prepare(
@@ -652,8 +655,18 @@ export function planMerge(db: DatabaseSync, listed = MAX_MERGE_BOOKS_LISTED, mer
   if (numberCleared) notices.add('internal-number');
   if (counts.new + counts.sameTitle > 0 && writingExemplarLeftBehind(db)) notices.add('writing-exemplar');
   if (counts.new + counts.sameTitle > 0 && taskMaterialLeftBehind(db)) notices.add('writing-material');
-  const refusal = counts.new + counts.sameTitle === 0 ? null : libraryRefusal(db, `SELECT b.book_id FROM src.books b WHERE ${MERGING_BOOK}`);
-  return { books, counts, notices: [...notices].sort(), refusal };
+  const preferences = planBookPreferences(db, undefined, packageSha256);
+  const repairs = preferences.repairs;
+  const bookPreferences = { total: preferences.total, unmatched: preferences.unmatched, repairBooks: repairs.size,
+    missing: repairs.size ? preferences.additions.length : 0 };
+  for (const repair of repairs.values()) merging?.(repair);
+  const refusal: MergeRefusal | null = preferences.refusal !== null ? { code: 'DATABASE_MERGE_PREFERENCE_CONFLICT', message: preferences.refusal }
+    : repairs.size && counts.new + counts.sameTitle > 0 ? { code: 'DATABASE_MERGE_PREFERENCE_CONFLICT', message: '原来合并的图书已变化，请先核对书目和备份。' }
+    : counts.new + counts.sameTitle === 0 ? null : libraryRefusal(db, `SELECT b.book_id FROM src.books b WHERE ${MERGING_BOOK}`);
+  const listedBooks = repairs.size ? books.map(book => repairs.has(book.bookId)
+    ? { ...book, missingPreferences: preferences.additions.filter(entry => entry.scope.kind === 'book' && entry.scope.bookId === book.bookId).length }
+    : book) : books;
+  return { books: listedBooks, counts, notices: [...notices].sort(), refusal, bookPreferences, repairDigest: repairDigest(preferences) };
 }
 
 // ---- 资料库 items ----------------------------------------------------------------------------------------
@@ -663,7 +676,7 @@ const LIBRARY_OBJECT_KEY = /^sha256\/([0-9a-f]{2})\/([0-9a-f]{64})\.[a-z]+$/u;
 
 /** Why a merge would be refused over a 资料库 item its Books bring, said of that item. */
 export interface MergeRefusal {
-  readonly code: 'DATABASE_MERGE_LIBRARY_DUPLICATE' | 'DATABASE_MERGE_LIBRARY_CONFLICT' | 'DATABASE_MERGE_CROSS_BOOK';
+  readonly code: 'DATABASE_MERGE_LIBRARY_DUPLICATE' | 'DATABASE_MERGE_LIBRARY_CONFLICT' | 'DATABASE_MERGE_CROSS_BOOK' | 'DATABASE_MERGE_PREFERENCE_CONFLICT';
   readonly message: string;
 }
 
@@ -721,6 +734,7 @@ export const MERGING_BOOKS_FILE = 'merging.jsonl';
 export interface MergingBooks {
   readonly sha256: string;
   readonly count: number;
+  readonly repairDigest?: string;
 }
 
 const LIST_CHUNK_BYTES = 64 * 1024;
@@ -773,7 +787,8 @@ function isMergingBook(value: unknown): value is MergeBookPlan {
 
 /** Whether `value` is what an intent names of its list. */
 export function isMergingBooks(value: unknown): value is MergingBooks {
-  return isRecord(value) && Object.keys(value).length === 2 && typeof value.sha256 === 'string' && DIGEST_PATTERN.test(value.sha256) &&
+  return isRecord(value) && (Object.keys(value).length === 2 || (Object.keys(value).length === 3 &&
+    typeof value.repairDigest === 'string' && DIGEST_PATTERN.test(value.repairDigest))) && typeof value.sha256 === 'string' && DIGEST_PATTERN.test(value.sha256) &&
     typeof value.count === 'number' && Number.isSafeInteger(value.count) && value.count >= 1;
 }
 
@@ -1082,6 +1097,9 @@ function mergeListedBooks(
          AND stable_identity NOT IN (SELECT stable_identity FROM main.books)`,
     ).run().changes;
     requireMerge(Number(seeded) === count, 'DATABASE_MERGE_BOOK_PRESENT', '要合并的图书已在本机，或不在数据库文件里。');
+    const selectedBook = db.prepare('SELECT 1 FROM temp.merge_books WHERE book_id = ?');
+    const preferences = planBookPreferences(db, bookId => selectedBook.get(bookId) !== undefined);
+    if (preferences.refusal) throw new DatabaseMergeError('DATABASE_MERGE_PREFERENCE_CONFLICT', preferences.refusal);
     const pull = (into: string, where: string): number =>
       Number(db.prepare(
         `INSERT OR IGNORE INTO temp.merge_rows (tbl, r) SELECT ?, x.rowid FROM src.${quoted(into)} x WHERE ${where}`,
@@ -1202,9 +1220,9 @@ function mergeListedBooks(
          SELECT ${selected.join(', ')} FROM src.${quoted(table)} x ${owned(table, 'x')} WHERE 1 = 1${absent} ORDER BY x.rowid`,
       ).run().changes);
     }
-    const selectedBook = db.prepare('SELECT 1 FROM temp.merge_books WHERE book_id = ?');
     rows += importBookLearningControls(db, (bookId) => selectedBook.get(bookId) !== undefined);
     rows += appendPersonEvents();
+    rows += appendBookPreferences(db, preferences.additions);
     rows += importBookContentChoices(db, (bookId) => selectedBook.get(bookId) !== undefined);
     // The search index over the working text the Book brought, each row under its block's rowid here (Issue #1654).
     db.prepare(
@@ -1290,6 +1308,7 @@ export function mergeIntoStoreFile(
   packageRoot: string,
   books: MergingBooks & { readonly path: string },
   receipt?: (db: DatabaseSync) => void,
+  origin?: { mergeId: string; packageSha256: string },
 ): 'merged' | 'already' {
   for (const suffix of STORE_JOURNALS) rmSync(join(packageRoot, 'store', `ai7.sqlite${suffix}`), { force: true });
   const db = new DatabaseSync(join(dataRoot, 'store', 'ai7.sqlite'));
@@ -1298,11 +1317,28 @@ export function mergeIntoStoreFile(
     db.exec('PRAGMA wal_autocheckpoint = 0; PRAGMA synchronous = FULL');
     const count = listBooks(db, readMergingBooks(books.path, books));
     const present = Number((db.prepare('SELECT count(*) AS n FROM main.books WHERE book_id IN (SELECT book_id FROM temp.merge_books)').get() as SqlRow).n);
-    if (present === count) return 'already';
-    requireMerge(present === 0, 'DATABASE_MERGE_BOOK_PRESENT', '要合并的图书已有一部分在本机。');
+    if (books.repairDigest && origin && db.prepare("SELECT 1 FROM database_merges WHERE merge_id = ? AND outcome = 'applied' AND package_sha256 = ?")
+      .get(origin.mergeId, origin.packageSha256)) return 'already';
+    if (present === count && !books.repairDigest) return 'already';
+    requireMerge(present === (books.repairDigest ? count : 0), 'DATABASE_MERGE_BOOK_PRESENT', '待合并的图书已变化，请重新核对。');
     db.prepare('ATTACH DATABASE ? AS src').run(join(packageRoot, 'store', 'ai7.sqlite'));
     try {
-      mergeListedBooks(db, count, { source: packageRoot, target: dataRoot, copying: join(dirname(packageRoot), 'copying') }, receipt);
+      if (books.repairDigest) {
+        requireMerge(origin && receipt, 'DATABASE_MERGE_BOOKS_CHANGED', '无法核对原来的合并记录。');
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          const selected = db.prepare('SELECT 1 FROM temp.merge_books WHERE book_id = ?');
+          const plan = planBookPreferences(db, id => !!selected.get(id), origin.packageSha256);
+          requireMerge(!plan.refusal && plan.repairs.size === count && repairDigest(plan) === books.repairDigest,
+            'DATABASE_MERGE_PREFERENCE_CONFLICT', '缺少的例外或指导已经变化，请重新核对。');
+          appendBookPreferences(db, plan.additions);
+          receipt(db);
+          db.exec('COMMIT');
+        } catch (error) {
+          if (db.isTransaction) db.exec('ROLLBACK');
+          throw error;
+        }
+      } else mergeListedBooks(db, count, { source: packageRoot, target: dataRoot, copying: join(dirname(packageRoot), 'copying') }, receipt);
     } finally {
       db.exec('DETACH DATABASE src');
     }

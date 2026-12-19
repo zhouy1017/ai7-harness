@@ -332,7 +332,9 @@ export interface ReadersReportPromptContract {
   readonly synthesisNoPassage: typeof SYNTHESIS_NO_PASSAGE;
 }
 
-export function readersReportContract(input: ReadersReportContractInput): ReadersReportPromptContract {
+// Keep this grammar fixed for 0.8.1 records. New templates replace only the current export.
+export const readersReportContract = readersReportContract081;
+export function readersReportContract081(input: ReadersReportContractInput): ReadersReportPromptContract {
   const frozen = frozenInput(input);
   return {
     schema: READERS_REPORT_PROMPT_CONTRACT_SCHEMA,

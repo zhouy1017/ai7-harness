@@ -128,7 +128,7 @@ async function carryAfterReopening(seat: Seat, reviewRunId: string) {
   const { bookId } = seat, api = book.api(bookId);
   const { desk, press, type, find } = await openDesk(api, seat);
   try {
-    for (const step of ['对照上稿', 'exchanges', 'agreement', 'inspect']) await press(step);
+    for (const step of ['返稿对照', 'exchanges', 'agreement', 'inspect']) await press(step);
     expect(find('carry')).toBeNull();
     type('reason', '与作者重新讨论');
     await press('reopen');
@@ -156,7 +156,8 @@ it('takes a delivered reply file through reimport, a sourced agreement, a real r
   const page = await openDesk(reopened, seat);
   const { desk, press, root, find } = page;
   try {
-    await press('对照上稿');
+    await press('返稿对照');
+    expect(find('review')?.textContent).toBe('查看本轮审阅');
     await press('exchanges');
     await press('agreement');
     expect(root.textContent).toContain('已锁定');
@@ -204,7 +205,7 @@ it('plans the newly saved manuscript on its own after an earlier recheck, and le
   book.edit(seat, '门被重新锁好。', '后来，');
   const page = await openDesk(api, seat);
   try {
-    await page.press('对照上稿');
+    await page.press('返稿对照');
     await page.press('inspect');
     expect(page.root.textContent).toContain('当前稿与确认的返稿稿次不同');
     expect(page.find('plan')).toBeNull();
@@ -234,7 +235,7 @@ it('plans the newly saved manuscript on its own after an earlier recheck, and le
     { reviewRunId: later, revisionId: key.revisionId }, { reviewRunId: earlier, revisionId: before.latestRevisionId }]);
   const { desk, press, find } = await openDesk(reopened, seat);
   try {
-    for (const step of ['对照上稿', 'inspect']) await press(step);
+    for (const step of ['返稿对照', 'inspect']) await press(step);
     expect(find('plan')).toBeNull();
     for (const step of ['outline', 'refresh']) await press(step);
   } finally { desk.destroy(); }

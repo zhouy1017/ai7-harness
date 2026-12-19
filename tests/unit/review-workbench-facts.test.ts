@@ -32,6 +32,15 @@ describe('what the workbench concludes from its records (#1886)', () => {
     expect([view.complete, view.gaps.map((gap) => [gap.key, gap.resume])]).toEqual([false, [['read-through', 'unavailable']]]);
   });
 
+  it('distinguishes selected passages, old text and unfinished checks even when a run has ended', () => {
+    const one = runOf().categories.slice(0, 1);
+    const line = (run: ReturnType<typeof runOf>) => leadOf({ workspace: workspaceOf({ run }), full: null, ledger: null, plan: READY, canDeliver: true })!.line;
+    expect(line(runOf({ categories: one, scope: { ...runOf().scope, kind: 'chapters' } }))).toContain('已查局部');
+    expect(line(runOf({ categories: one, manuscript: manuscript(2) }))).toContain('旧稿');
+    expect(line(runOf({ categories: [{ ...one[0]!, state: 'interrupted' }] }))).toContain('未查完');
+    expect(lead({ full: runOf(), ledger: ledgerOf([], { complete: false }) })).toBe('view-gaps');
+  });
+
   it('explains the unfinished check before and after the ledger arrives without rewriting the chapter or the remedy', () => {
     const previous = technicalLayerVisible;
     const reason = '按你的回答，这个阅读范围不重试，记为缺口';
@@ -109,12 +118,18 @@ describe('the workbench over the window’s one API', () => {
     expect(api.procedureLibrary).not.toHaveBeenCalled();
     expect(api.launchReviewRun).toHaveBeenCalledExactlyOnceWith({ procedureDefinition: READY.procedure, categoryIds: READY.categoryIds, scope: READY.scope, localCheck: READY.localCheck, confirmedWithoutChapters: 'c'.repeat(64), previewed: RECEIPT, brief: request.brief, startWhen: 'when-online',
       planEdits: { removedSteps: [], disallowedAdaptations: [], runBudgetCeiling: { kind: 'tokens', maxTotalTokens: 50_000 } }, executionConfig: {}, rememberedChoice: false, clientCommandId: 'command-1' });
+    const reviewModelTiers = { high: { modelConnectionId: 'one', modelId: 'model', reasoningEffort: 'off' } };
+    await commands.previewStart({ ...request, reviewModelTiers });
+    await commands.start({ ...request, reviewModelTiers, previewed: RECEIPT }, 'command-2');
+    expect(api.previewTaskLaunch).toHaveBeenLastCalledWith({ launch: { operation: 'launchReviewRun', input: expect.objectContaining({ reviewModelTiers }) } });
+    expect(api.launchReviewRun).toHaveBeenLastCalledWith(expect.objectContaining({ reviewModelTiers, previewed: RECEIPT }));
   });
 
   it('still reads a ledger that cannot be written, and never one of another revision', async () => {
     const api = whole(), commands = workbenchCommands(api, 'book-a');
     api.syncReviewLedger.mockRejectedValue(new Error('稿件已改动'));
-    expect((await commands.ledger!.read({ revisionId: 'revision-1', reviewRunId: 'run-1' }))?.key.ledgerId).toBe('ledger-1');
+    expect(await commands.ledger!.read({ revisionId: 'revision-1', reviewRunId: 'run-1' })).toMatchObject({ key: { ledgerId: 'ledger-1' }, syncPending: true });
+    expect(await commands.ledger!.read({ revisionId: 'revision-1', reviewRunId: 'other' })).toBeNull();
     expect(api.inspectReviewLedger).toHaveBeenCalledWith({ bookId: 'book-a', reviewRunId: 'run-1', revision: null });
     expect(await commands.ledger!.read({ revisionId: 'revision-2', reviewRunId: 'run-1' })).toBeNull();
     const input = { ledgerId: 'ledger-1', expectedRevision: 1, clientCommandId: 'c', subject: { kind: 'judgment' as const, id: 'j' }, choice: 'keep-here' as const, note: null };

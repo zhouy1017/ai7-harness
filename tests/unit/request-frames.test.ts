@@ -23,7 +23,7 @@ import {
   MAX_REVIEW_FINDING_REASON_CHARACTERS,
   MAX_REVIEW_RUN_CATEGORIES,
 } from '../../src/shared/protocol.js';
-import type { ServiceOperation, ServiceOperationMap, ServiceRequest } from '../../src/shared/protocol.js';
+import type { ReviewOperation, ServiceOperation, ServiceOperationMap, ServiceRequest } from '../../src/shared/protocol.js';
 
 const encoder = new TextEncoder();
 
@@ -42,6 +42,12 @@ describe('one-step drawer launch frames (#1455)', () => {
       planEdits: { removedSteps: ['assurance-sampling'], disallowedAdaptations: [], askFirstAdaptations: ['safe-retry'], runBudgetCeiling: { kind: 'tokens', maxTotalTokens: 1000 } } };
     const decode = (op: string, input: unknown) => decodeRequest(encoder.encode(JSON.stringify({ id: bookId, op, input })));
     expect(decode('launchReviewRun', input).input).toEqual(input);
+    const low = { modelConnectionId: bookId, modelId: 'model', reasoningEffort: 'off' };
+    const matched = { ...input, reviewModelTiers: { low } };
+    expect(decode('launchReviewRun', matched).input).toEqual(matched);
+    for (const reviewModelTiers of [{ low: { modelId: 'model' } }, { low: { ...low, route: 'extra' } }, { other: low }, []]) {
+      expect(() => decode('launchReviewRun', { ...input, reviewModelTiers })).toThrow(ProtocolError);
+    }
     for (const bad of [{ ...input, startWhen: 'later' }, { ...input, planEdits: { ...input.planEdits, extra: true } },
       { ...input, planEdits: { ...input.planEdits, evidenceAssuranceLevel: 'quick' } }]) expect(() => decode('launchReviewRun', bad)).toThrow(ProtocolError);
     const { bookId: _book, ...review } = input;
@@ -231,6 +237,21 @@ describe('Proposal workspace commands (#902)', () => {
     expect(() => decodeRequest(encoder.encode(JSON.stringify({ ...frames[4], input: { ...frames[4]!.input, recovery: 'retry' } })))).toThrow(ProtocolError);
   });
 
+  it('admits editor revision creation IDs only on a matching Apply shape', () => {
+    const common = { manuscriptId: randomUUID(), branchId: randomUUID(), windowStartBlockId: `blk_${'1'.repeat(24)}`, clientEffectId: randomUUID() };
+    const editorRevision = { kind: 'replace-current', clientMarkIds: [randomUUID()] } as const;
+    const single = { ...common, markId: randomUUID(), interaction: 'accept-and-apply', editedText: null, reason: null, editorRevision } as const;
+    const batch = { ...common, markIds: [randomUUID(), randomUUID()], editorRevision: { kind: 'revise', clientMarkIds: [randomUUID(), randomUUID()] } } as const;
+    expectAcceptedInputs([{ op: 'applyChangeSuggestion', input: single }, { op: 'applyChangeSuggestionBatch', input: batch }]);
+    expectRejectedInputs([
+      ['applyChangeSuggestion', { ...single, interaction: 'apply-recorded-decision' }],
+      ['applyChangeSuggestion', { ...single, editorRevision: { ...editorRevision, extra: true } }],
+      ['applyChangeSuggestion', { ...single, editorRevision: { ...editorRevision, kind: 'other' } }],
+      ['applyChangeSuggestionBatch', { ...batch, editorRevision }],
+      ['applyChangeSuggestionBatch', { ...batch, editorRevision: { ...batch.editorRevision, clientMarkIds: ['x', 'y'] } }],
+    ]);
+  });
+
   it('preserves the existing batch Apply request bytes', () => {
     const frame: ServiceRequest = { id: '00000000-0000-4000-8000-000000000001', op: 'applyChangeSuggestionBatch', input: {
       manuscriptId: '00000000-0000-4000-8000-000000000002', branchId: '00000000-0000-4000-8000-000000000003', windowStartBlockId: `blk_${'1'.repeat(24)}`,
@@ -311,6 +332,17 @@ function flushJournalEditInput(insertText: string): InputOf<'flushJournalEdit'> 
 }
 
 describe('decodeRequest accepts well-formed frames', () => {
+  it('binds the partial result choice exclusively to cancellation of a named run', () => {
+    const cancellation = { runRecordId: randomUUID(), partial: 'discard' } as const;
+    const input = { bookId: randomUUID(), ref: randomUUID(), kind: 'baseline-analysis', action: 'cancel', cancellation } as const;
+    const request = { id: randomUUID(), op: 'controlTaskRun', input } satisfies ServiceRequest;
+    expect(decodeRequest(acceptedFrameOf(request))).toEqual(request);
+    for (const change of [{ action: 'resume' }, { cancellation: { ...cancellation, partial: 'delete' } },
+      { cancellation: { ...cancellation, extra: true } }, { cancellation: { partial: 'keep' } }]) {
+      expect(() => decodeRequest(frameOf({ ...request, input: { ...input, ...change } }))).toThrow(ProtocolError);
+    }
+  });
+
   it('routes controls, edits and redo for every planned kind with bounded identities', () => {
     for (const kind of ['review-run', 'writing', 'initial-evaluation', 'readers-report', 'evaluation-rewrite'] as const) {
       const target = { bookId: randomUUID(), kind, ref: randomUUID() };
@@ -595,10 +627,14 @@ describe('decodeRequest accepts well-formed frames', () => {
     }
   });
 
-  it('accepts the eight 审阅 operations with their exact inputs', () => {
+  it('accepts each 审阅 operation only with its own fields, including inside previews', () => {
     const bookId = randomUUID();
     const reviewRunId = randomUUID();
-    const inputs: ReadonlyArray<AcceptedInput> = [
+    const launch = { categoryIds: ['typos-and-usage'], scope: WHOLE_SCOPE, clientCommandId: randomUUID() };
+    const inputs: ReadonlyArray<Extract<AcceptedInput, { op: ReviewOperation }>> = [
+      { op: 'launchReviewRun', input: { bookId, ...launch } },
+      { op: 'quickStartReviewRun', input: { bookId, reviewRunId, planEnvelopeDigest: 'a'.repeat(64), ruleVersionId: randomUUID() } },
+      { op: 'cancelReviewRun', input: { bookId, reviewRunId } },
       { op: 'inspectReviewWorkspace', input: { bookId, reviewRunId: null } },
       { op: 'inspectReviewWorkspace', input: { bookId, reviewRunId } },
       // The page cursor and the four filters of the results are each optional, and `null` is none.
@@ -630,7 +666,17 @@ describe('decodeRequest accepts well-formed frames', () => {
       { op: 'inspectReviewFindingOfMark', input: { bookId, markId: randomUUID() } },
     ];
     expectAcceptedInputs(inputs);
-    expect(new Set(inputs.map((entry) => entry.op)).size).toBe(8);
+    expect(new Set(inputs.map((entry) => entry.op)).size).toBe(11);
+    for (const { op, input } of inputs) {
+      const { bookId: _book, ...missingBook } = input;
+      expectRejectedInputs([[op, { ...input, extra: false }], [op, missingBook], [op, { ...input, constructor: true }]]);
+    }
+    expectRejectedInputs([
+      ['previewTaskLaunch', { bookId, launch: { operation: 'launchReviewRun', input: { ...launch, extra: true } } }],
+      ['generateReviewSynthesis', { bookId, reviewRunId, clientCommandId: randomUUID(), relaunchOf: {
+        kind: 'review-run', ref: reviewRunId, runRecordId: randomUUID(), revision: '1:1:1:' + 'a'.repeat(64), cancelsFirst: false,
+      } }],
+    ]);
   });
 
   it('accepts a milestone save with a frozen purpose and no words, and with 自行输入 and the editor\'s words', () => {

@@ -10,7 +10,7 @@ import { createDraft } from '../delivery-draft-edit.js';
 import { appendDraft, loadDraft, type SavedDraft } from '../delivery-draft-store.js';
 import { DeliveryDrafts, type DeliveryEnvironment } from '../delivery-drafts.js';
 import { deliveryCandidates } from '../delivery-source.js';
-import { EditorialContentService } from '../editorial-content/service.js';
+import { EditorialContentError, EditorialContentService } from '../editorial-content/service.js';
 import { transact } from '../manuscript/bounded-kernel.js';
 import { pinnedEditorialContent } from '../review/read-through-content.js';
 import { ReviewLedgers } from '../review/review-ledger.js';
@@ -101,7 +101,17 @@ export class ReturnedOutlines {
   /** This round's own draft and ledger. Their owner checks the Book, the permission, the manuscript, the gaps and the template. */
   private current(scope: DeliveryScope) {
     const key: DeliveryKey = { ...scopeOf(scope), view: 'outline', audience: 'author' };
-    const draft = this.drafts.readDeliveryDraft(key), { status } = draft, saved = loadDraft(this.db, key);
+    // No current draft may be started from an unavailable template. Still show the delivered original
+    // and the two ledgers after the draft owner has checked the book, scope and author permission.
+    let draft: Pick<DeliveryDraft, 'status' | 'version' | 'ledgerRevision'>;
+    try { draft = this.drafts.readDeliveryDraft(key); }
+    catch (error) {
+      if (!(error instanceof EditorialContentError) || error.code !== 'EDITORIAL_CONTENT_UNAVAILABLE') throw error;
+      const status = this.drafts.inspectDelivery(scope);
+      if (!status.contentGaps?.length) throw error;
+      draft = { status, version: 0, ledgerRevision: status.ledgerRevision };
+    }
+    const { status } = draft, saved = loadDraft(this.db, key);
     const after = this.env.readLedger(scopeOf(scope));
     requireStore(after && after.revision === status.ledgerRevision, 'DELIVERY_LEDGER_STALE', '底账已变，请重新打开。');
     const items = deliveryCandidates(key, after);
@@ -127,11 +137,11 @@ export class ReturnedOutlines {
     const locks = this.lockState(scope, lastKey, problems), premises = this.premisesOf(before, scope);
 
     const relations = relate({ claims, runId: lastKey.runId, last: last.content, now, items, before, after, compared: compared.status === 'compared' ? compared : null,
-      premises, compatible: sameMethod(this.db, before, after), lockLast: locks.last, lockNow: locks.now });
+      premises, compatible: !status.contentGaps?.length && sameMethod(this.db, before, after), lockLast: locks.last, lockNow: locks.now });
     const quotations = new Map(items.map(({ id, verifiedExcerpt }) => [id, verifiedExcerpt && sha256(verifiedExcerpt)]));
     const plan: OutlinePlanInput = { runId: lastKey.runId, last: last.content, sent: sent.content, now, saved: saved !== null, settled: relations.settled,
       quoted: (id, digest) => quotations.get(id) === digest,
-      lockedLast: (id) => relations.locksOnLast(id).length > 0, locked: (member) => locks.now(member).length > 0, sendable: this.sendable(ref.key, before, after) };
+      lockedLast: (id) => relations.locksOnLast(id).length > 0, locked: (member) => locks.now(member).length > 0, sendable: status.contentGaps?.length ? () => false : this.sendable(ref.key, before, after) };
     const { next, rows } = planOutline(plan);
     const members = new Map(next.members.map((member) => [member.id, member])), locations = new Map(items.map((item) => [item.id, item.location]));
     const points = rows.map((row): ReturnedOutlinePoint => {

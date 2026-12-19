@@ -91,7 +91,7 @@ export function databaseImportVersionLine(preview: Pick<DatabaseImportPreviewPro
   const fit = {
     compatible: preview.dataVersion < preview.localDataVersion ? '可在导入时升级' : '与本机相同',
     'newer-data-version': `比本机的数据版本 ${preview.localDataVersion} 新，请先更新 AI7`,
-    'older-data-version': `比本机的数据版本 ${preview.localDataVersion} 旧，请先用 0.7.3 导入并重新导出`,
+    'older-data-version': '需要过渡，请先用 AI7 0.7.3 导入并重新导出',
     'newer-schema': '由更新的 AI7 做成，请先更新 AI7',
   }[preview.compatibility];
   return `${technicalWords(`数据版本 ${preview.dataVersion} · `)}${fit}${technicalWords(` · 软件 ${preview.softwareVersion}`)}`;
@@ -102,18 +102,42 @@ export function databaseImportPreviewRows(
   preview: DatabaseImportPreviewProjection,
   instant: (iso: string) => string,
 ): ReadonlyArray<readonly [string, string]> {
+  const { total, missing, repairBooks, unmatched } = preview.bookPreferences;
+  const repair = missing > 0 ? `已合并的 ${repairBooks} 本书缺 ${missing} 条，可从原文件补回。` : '已合并的图书没有可补回的记录。';
   return [
     ['文件', `「${preview.fileName}」 · ${exportBytesLabel(preview.byteLength)}`],
     ['来源', `${DATABASE_PACKAGE_ORIGIN_LABELS[preview.origin]} · ${instant(preview.createdAt)}`],
     ['版本', databaseImportVersionLine(preview)],
     ['内容', databaseExportContentsLine(preview.contents)],
+    ['本书例外与指导', `文件中共 ${total} 条。合并时保留本机的本社设置。`],
+    ['缺项', repair + (unmatched ? `另有 ${unmatched} 条无法核对来源，请选择上次合并用的原文件。` : '')],
+    ['本机备份', '操作前会新建并核对备份。备份失败时，本机数据保持原样。'],
     ['完整性', `已逐项核对 ${preview.members} 个文件，完整`],
   ];
 }
 
 /** Why a file that does not fit this AI7 offers no choice. */
 export function databaseImportRefusalLine(preview: Pick<DatabaseImportPreviewProjection, 'compatibility'>): string | null {
-  return preview.compatibility === 'compatible' ? null : '这个文件的数据版本与本机 AI7 不兼容，不能导入。';
+  switch (preview.compatibility) {
+    case 'compatible': return null;
+    case 'older-data-version': return '请保留原文件，先用 AI7 0.7.3 在空书库中导入并重新导出，再选择新导出的文件。';
+    case 'newer-data-version':
+    case 'newer-schema': return '这个文件由更新的 AI7 保存。请先更新 AI7，再重新选择文件。本机数据没有改变。';
+  }
+}
+
+/** Storage failures can originate in SQLite or the file system. Keep their details out of the import panel. */
+export function databaseImportErrorLine(code: string | null): string | null {
+  switch (code) {
+    case 'DATABASE_PACKAGE_INVALID': return '请选择 AI7 导出的数据库文件或备份文件。';
+    case 'DATABASE_PACKAGE_DAMAGED': return '文件内容不完整或已损坏。请重新导出，或选择另一份备份。';
+    case 'DATABASE_PACKAGE_UNREADABLE': return '无法读取所选文件。请确认文件已复制完整且可以打开，再重新选择。';
+    case 'DATABASE_IMPORT_UNREADABLE': return '无法核对这个文件里的书目和记录，不能合并或替换。请重新导出，或选择其他备份。本机数据没有改变。';
+    case 'DATABASE_MERGE_FAILED': return '合并未完成。请保留原文件，核对书目和本机备份后重新预览。';
+    case 'DATABASE_REPLACEMENT_BACKUP_UNSUPPORTED':
+    case 'BACKUP_LOCATION_INVALID': return '无法在备份位置新建文件。请检查磁盘空间和写入权限，再重新导入。';
+    default: return null;
+  }
 }
 
 /** What a preview lists past its first Books: `…以及另外 N 本`. */
@@ -123,17 +147,19 @@ export function databaseImportMoreBooksLine(listed: number, total: number): stri
 
 /** One Book of the file, as a merge would take it. */
 export function databaseImportBookLine(book: DatabaseImportBookProjection): string {
+  if (book.missingPreferences) return `《${book.title}》 · 仅补回 ${book.missingPreferences} 条例外与指导`;
   const how = { new: '将导入', 'same-title': '与本机的一本同名，另存为另一本', present: '本机已有，不导入' }[book.status];
   return `《${book.title}》 · ${how}${book.internalNumberCleared ? ' · 导入后不带内部编号' : ''}`;
 }
 
 /** The replacement or merge waiting for AI7's next start, in three lines: what changes, the backup made, and when it completes. */
 export function databasePendingLines(
-  pending: Pick<DatabasePendingReplacementProjection, 'kind' | 'packageFileName' | 'backupFileName' | 'mergeBooksTotal'>,
+  pending: Pick<DatabasePendingReplacementProjection, 'kind' | 'packageFileName' | 'backupFileName' | 'mergeBooksTotal' | 'repairOnly'>,
 ): readonly [string, string, string] {
   if (pending.kind === 'merge') {
     return [
-      `已准备好把「${pending.packageFileName}」里的 ${pending.mergeBooksTotal ?? 0} 本图书合并到本机。`,
+      pending.repairOnly ? `已准备好从「${pending.packageFileName}」补回 ${pending.mergeBooksTotal} 本书缺少的例外与指导。`
+        : `已准备好把「${pending.packageFileName}」里的 ${pending.mergeBooksTotal ?? 0} 本图书合并到本机。`,
       `本机现在的数据已备份为「${pending.backupFileName}」，放在备份位置。`,
       'AI7 下次启动时完成合并；在此之前做的修改都会保留。',
     ];

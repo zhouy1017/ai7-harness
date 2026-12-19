@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { BoundedManuscriptStore } from '../../src/service/bounded-manuscript.js';
 import { EditorialStore } from '../../src/service/store.js';
-import { MAX_WINDOW_BLOCKS } from '../../src/shared/protocol.js';
+import { MAX_OUTLINE_DISPLAY_UTF8_BYTES, MAX_OUTLINE_RESULTS, MAX_WINDOW_BLOCKS } from '../../src/shared/protocol.js';
 import { ADMITTED_BASELINE_DOCX, composeManuscriptDocx } from '../support/composed-fixture.js';
+import { importReadThroughBook } from '../support/read-through-book.js';
 import { type ServiceTestRoots } from '../support/temp-data-root.js';
 import { createSeededServiceTestRoots } from '../support/seeded-roots.js';
 
@@ -77,6 +80,67 @@ describe('EditorialStore public editing behavior', () => {
     expect(next.blocks.map(block => block.position)).toEqual(next.blocks.map((_, index) => next.position.startBlock + index));
     expect(next.position.endBlock).toBe(book.detectedBlockCount);
     expect(next.previousCursor).not.toBeNull();
+  });
+  it('pages the outline and locates graphemes on a query-only connection, refusing crossed and stale cursors', async () => {
+    const title = '序章' + '字"👩‍💻'.repeat(230);
+    const chapters = Array.from({ length: MAX_OUTLINE_RESULTS + 1 }, (_, index) =>
+      ({ title: index === 0 ? title : `第${index}章`, paragraphs: ['甲👩‍💻乙'] }));
+    const { manuscriptId, branchId } = await importReadThroughBook(store, roots.inputRoot, '合成分页', chapters);
+    const db = new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'));
+    try {
+      const reader = new BoundedManuscriptStore(db);
+      db.exec('PRAGMA query_only = ON');
+      const changes = db.prepare('SELECT total_changes() AS n');
+      const before = changes.get();
+      const outline = (cursor: string | null) => reader.getOutline(manuscriptId, branchId, cursor);
+      const window = (cursor: string) => reader.getWindow(manuscriptId, branchId, { kind: 'cursor', cursor });
+      const first = outline(null);
+      expect(first.entries).toHaveLength(MAX_OUTLINE_RESULTS);
+      expect(first.entries[0]!.displayTextTruncated).toBe(true);
+      expect(Buffer.byteLength(JSON.stringify(first.entries[0]!.text))).toBeLessThanOrEqual(MAX_OUTLINE_DISPLAY_UTF8_BYTES);
+      const last = outline(first.nextCursor);
+      expect(last.entries.map(entry => entry.text)).toEqual([chapters.at(-1)!.title]);
+      expect(last.nextCursor).toBeNull();
+      expect(outline(last.previousCursor)).toEqual(first);
+
+      const start = reader.getWindow(manuscriptId, branchId, { kind: 'start' });
+      expect(start.blocks[0]!.text).toBe(title);
+      expect(start.position.structureLabel).toBe(title);
+      expect(window(window(start.nextCursor!).previousCursor!)).toEqual(start);
+      const anchor = start.blocks.at(-1)!;
+      const page = reader.getWindow(manuscriptId, branchId, { kind: 'window-start', blockId: anchor.blockId });
+      expect(page.position.startBlock).toBe(anchor.position);
+      expect(page.focusBlockId).toBeNull();
+      const centred = reader.getWindow(manuscriptId, branchId, { kind: 'block', blockId: anchor.blockId });
+      expect(centred.position.startBlock).toBeLessThan(anchor.position);
+      expect(centred.focusBlockId).toBe(anchor.blockId);
+      const heading = last.entries[0]!;
+      const at = reader.getWindow(manuscriptId, branchId, { kind: 'character', character: heading.character });
+      expect(at).toMatchObject({ focusBlockId: heading.blockId, focusGrapheme: 0, position: { structureLabel: heading.text } });
+      expect(reader.getWindow(manuscriptId, branchId, { kind: 'proportion', proportion: 1 }))
+        .toMatchObject({ focusBlockId: at.blocks.at(-1)!.blockId, focusGrapheme: 2 });
+      const invalid = expect.objectContaining({ code: 'CURSOR_INVALID' });
+      expect(() => outline(start.nextCursor)).toThrow(invalid);
+      expect(() => window(first.nextCursor!)).toThrow(invalid);
+      expect(() => reader.getWindow(manuscriptId, branchId, { kind: 'character', character: start.position.totalCharacters }))
+        .toThrow(expect.objectContaining({ code: 'WINDOW_INVALID' }));
+      expect(() => reader.getWindow(manuscriptId, branchId, { kind: 'proportion', proportion: -0.1 }))
+        .toThrow(expect.objectContaining({ code: 'WINDOW_INVALID' }));
+      expect(() => reader.getWindow(manuscriptId, branchId, { kind: 'block', blockId: 'blk_' + '0'.repeat(24) }))
+        .toThrow(expect.objectContaining({ code: 'WINDOW_NOT_FOUND' }));
+      expect(changes.get()).toEqual(before);
+
+      // Another connection edits the body. Both old cursor kinds must expire together.
+      const paragraph = start.blocks[1]!;
+      store.flushJournalEdit({ clientEditId: randomUUID(), manuscriptId, branchId, baseRevisionId: start.revisionId,
+        blockId: paragraph.blockId, windowStartBlockId: start.blocks[0]!.blockId, baseBlockDigest: paragraph.digest,
+        expectedJournalSequence: start.journalSequence, fromGrapheme: 0, toGrapheme: 0, insertText: '新' });
+      expect(() => outline(first.nextCursor)).toThrow(invalid);
+      expect(() => window(start.nextCursor!)).toThrow(invalid);
+      expect(outline(outline(null).nextCursor).entries[0]!.character).toBe(heading.character + 1);
+      expect(reader.getWindow(manuscriptId, branchId, { kind: 'block', blockId: paragraph.blockId }).focusBlockId).toBe(paragraph.blockId);
+      expect(changes.get()).toEqual(before);
+    } finally { db.close(); }
   });
   it('replaces every frozen match through the public search workflow', async () => {
     const book = await importBook(), result = replace(book), view = windowOf(book);

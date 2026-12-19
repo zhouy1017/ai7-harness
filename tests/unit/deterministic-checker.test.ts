@@ -7,7 +7,8 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { checkLocalPlan, candidateHasExactAnchor, exactLocalCandidateIds, houseCandidateNote, validateLocalResultV2, validateLocalStageArtifactV2,
   type HouseCandidate, type LocalStageArtifactV2 } from '../../src/service/review/deterministic/checker.js';
-import { freezeLocalPlan, freezeLocalPlanV2, freezeLocalPlanV3, freezeLocalPlanV5, validateLocalPlan, validateLocalPlanV2 } from '../../src/service/review/deterministic/plan.js';
+import { LOCAL_RULE_IDS, LOCAL_RULE_IDS_V2, TABLE_RULE_IDS } from '../../src/service/review/deterministic/rules.js';
+import { freezeLocalPlan, freezeLocalPlanV2, freezeLocalPlanV3, freezeLocalPlanV4, freezeLocalPlanV5, freezeLocalPlanV6, validateAnyLocalPlan, validateLocalPlan, validateLocalPlanV2 } from '../../src/service/review/deterministic/plan.js';
 import { localCheckProcedureDefinition, localCheckProcedureDefinitionV2, localCheckProcedureDefinitionV3 } from '../../src/service/procedures/preinstalled.js';
 import { mechanicalReplacement, validateLocalResultV3, versionedLocalCounts } from '../../src/service/review/deterministic/checker.js';
 import { parseBookTerms } from '../../src/shared/protocol/deterministic.js';
@@ -54,6 +55,31 @@ describe('offline standard and Book tables', () => {
     expect(result.counts.T01.skipped).toBe(2); expect(result.counts.H01.disabled).toBe(1);
     expect(() => parseBookTerms('person\t甲名\t甲名')).toThrow();
     expect(canonicalJson(await checkLocalPlan(frozen))).toBe(canonicalJson(result));
+  });
+  it('keeps the old sound-alike evidence but leaves word choice and partial matches out of new checks (#2011)', async () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      createBaselineSchema(db);
+      db.exec('BEGIN');
+      installPreinstalledStandardTables(db, ['gf-1001-2001', 'cycb-2']);
+      db.exec('COMMIT');
+      const { schema, rules, digest, standardTableVersion, ...base } = tablePlan(
+        ['一位。这里有一位读者。苹裹。理程。帐本。按纳税额。', '🟦按纳。句末…'], { punctuation: 'chinese-prose' });
+      const input = { ...base, standardTables: selectedStandardTables(db, base.options.tables!), procedureDefinition: localCheckProcedureDefinitionV3() };
+      const old = freezeLocalPlanV5(input);
+      const current = freezeLocalPlanV6(input);
+      const oldResult = await checkLocalPlan(old, { libraryCheck: loadLibraryCheck(db, old.standardTables, []) });
+      expect(oldResult.candidates.find(c => c.quote === '一位')).toMatchObject({ replacement: null, observation: expect.stringContaining('一味') });
+      expect(oldResult.candidates.some(c => c.quote === '苹裹')).toBe(true);
+      expect(current.standardTables.some(pin => pin.kind === 'common-words')).toBe(false);
+      const result = await checkLocalPlan(current, { libraryCheck: loadLibraryCheck(db, current.standardTables, []) });
+      expect(result.candidates.map(c => [c.blockId, c.from, c.quote, mechanicalReplacement(c)])).toEqual([
+        [id(2), 1, '按纳', '按捺'], [id(2), 6, '…', '……'],
+      ]);
+      validateLocalResultV3(result, current);
+      validateLocalResultV3(oldResult, old);
+      expect(() => validateLocalResultV3({ ...oldResult, planDigest: current.digest }, current)).toThrow();
+    } finally { db.close(); }
   });
   it('retains a later national suggestion when earlier common-word notes fill the result limit (#1717)', async () => {
     const db = new DatabaseSync(':memory:');
@@ -168,6 +194,35 @@ function housePlan(texts: string[], entries: readonly { literal: string; enabled
       houseWordList: { pin: saved.pin, document: owner.selectCurrent(saved.pin) } });
   } finally { db.close(); }
 }
+it('reads plans 1–5 with their own rule lists and rejects rehashed unknown versions (#1997)', async () => {
+  const one = plan(['句末…']);
+  const two = housePlan(['甲'], [{ literal: '甲' }]);
+  const three = tablePlan(['按纳']);
+  const { schema, rules, digest, standardTableVersion, ...base } = three;
+  const input = { ...base, procedureDefinition: localCheckProcedureDefinitionV3() };
+  const four = freezeLocalPlanV4(input);
+  const five = freezeLocalPlanV5({ ...input, standardTables: [] });
+  const house = await checkLocalPlan(two);
+  const tables = await checkLocalPlan(four);
+  const lists = [LOCAL_RULE_IDS, LOCAL_RULE_IDS_V2, TABLE_RULE_IDS];
+  try {
+    for (const list of lists) (list as unknown as string[]).reverse();
+    for (const frozen of [one, two, three, four, five]) {
+      validateAnyLocalPlan(frozen);
+      const { digest, ...body } = frozen;
+      for (const changed of [
+        { ...body, schema: 'ai7.review.local-plan/999' },
+        { ...body, rules: body.rules.map((rule, i) => i ? rule : { ...rule, version: 99 }) },
+      ]) expect(() => validateAnyLocalPlan({ ...changed, digest: sha256Hex(canonicalJson(changed)) })).toThrow();
+    }
+    validateLocalResultV2(house, two);
+    validateLocalResultV3(tables, four);
+    expect(() => validateLocalResultV3({ ...tables, candidates: tables.candidates.map(c => ({ ...c, version: 2 })) }, four)).toThrow();
+  } finally {
+    for (const list of lists) (list as unknown as string[]).reverse();
+  }
+});
+
 describe('unselected local v2 House literal contract', () => {
   it('retains exact overlapping matches that cross or start on the 16384 UTF16 search boundary', async () => {
     const frozen = housePlan([`${'甲'.repeat(16383)}ababa`], [{ literal: 'aba' }, { literal: 'ba' }]);

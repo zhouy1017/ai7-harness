@@ -125,14 +125,14 @@ describe('the 审阅报告 as a file', () => {
     const result = renderReportExport(input(), 'markdown', { emit: true });
     expect(decode(result.bytes)).toBe([
       '# 示例书名 · 审阅报告',
-      `第 1 次审阅 · 全书 · 稿件修订版 r2 · 报告第 2 版 · 生成于 ${generated}`,
+      `第 1 次审阅 · 全书 · 第 2 稿 · 报告第 2 版 · 生成于 ${generated}`,
       '## 概览表',
       '| 类别 | 状态 | 发现 |\n| --- | --- | --- |\n' +
         '| 错别字与规范用语 | 已完成 | 必须处理 1 · 建议处理 2 · 提示 0 · 待处理 2 · 已处理 1 · 已忽略 0 |\n' +
         '| 体例与格式 | 已完成 | 必须处理 0 · 建议处理 0 · 提示 0 · 待处理 0 · 已处理 0 · 已忽略 0 |',
       '## 必须处理的事项',
       // A line break in a note stays a hard break, and the line after it cannot open a list inside the item.
-      '1. 错别字与规范用语 · 内容块 3 · 「示例\\*引文」 · 请核对。\\\n   \\- 另见第二处 · 待处理',
+      '1. 错别字与规范用语 · 段落 3 · 「示例\\*引文」 · 请核对。\\\n   \\- 另见第二处 · 待处理',
       '## 各类别摘要',
       '### 错别字与规范用语 · 已完成',
       '必须处理 1 · 建议处理 2 · 提示 0 · 待处理 2 · 已处理 1 · 已忽略 0',
@@ -156,7 +156,7 @@ describe('the 审阅报告 as a file', () => {
     expect(page).toContain('<h1 class="book-title">示例书名 · 审阅报告</h1>');
     expect(page).toContain('<thead><tr><th scope="col">类别</th><th scope="col">状态</th><th scope="col">发现</th></tr></thead>');
     expect(page).toContain('<tr><th scope="row">错别字与规范用语</th><td>已完成</td><td>必须处理 1 · 建议处理 2 · 提示 0 · 待处理 2 · 已处理 1 · 已忽略 0</td></tr>');
-    expect(page).toContain('<ol><li>错别字与规范用语 · 内容块 3 · 「示例*引文」 · 请核对。<br>- 另见第二处 · 待处理</li></ol>');
+    expect(page).toContain('<ol><li>错别字与规范用语 · 段落 3 · 「示例*引文」 · 请核对。<br>- 另见第二处 · 待处理</li></ol>');
     expect(page).toContain('<p>依据：示例体例 &lt;第二版&gt;。</p>');
     expect([...page.matchAll(/<h2>([^<]+)<\/h2>/gu)].map((match) => match[1])).toEqual(['概览表', '必须处理的事项', '各类别摘要', '附录']);
     expect(page.match(/<h3>/gu)?.length).toBe(2);
@@ -181,7 +181,7 @@ describe('the 审阅报告 as a file', () => {
     expect(shaped[0]).toBe('title:1:示例书名 · 审阅报告');
     expect(shaped.filter((line) => line.startsWith('heading:1:'))).toEqual(['heading:1:概览表', 'heading:1:必须处理的事项', 'heading:1:各类别摘要', 'heading:1:附录']);
     expect(shaped.filter((line) => line.startsWith('heading:2:'))).toEqual(['heading:2:错别字与规范用语 · 已完成', 'heading:2:体例与格式 · 已完成']);
-    expect(blocks.map((block) => block.text)).toContain('1. 错别字与规范用语 · 内容块 3 · 「示例*引文」 · 请核对。\n- 另见第二处 · 待处理');
+    expect(blocks.map((block) => block.text)).toContain('1. 错别字与规范用语 · 段落 3 · 「示例*引文」 · 请核对。\n- 另见第二处 · 待处理');
     expect(blocks.map((block) => block.text)).toContain('体例与格式：没有规范文件；工序：体例工序（第 2 版）');
   });
 

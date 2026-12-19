@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import type { ServiceFailure } from './diagnostics.js';
 import { once } from 'node:events';
 import { delimiter, dirname, isAbsolute, resolve } from 'node:path';
 import { GUIDELINE_FORMAT_TIMEOUT_MS } from '../shared/protocol/transport-settings.js';
@@ -236,8 +237,8 @@ export class ServiceClient {
   #expectedExit = false;
   #stopped = false;
   #faulted = false;
-  #terminalUnexpected = false;
-  #unexpectedExit: (() => void) | undefined;
+  #terminalUnexpected: ServiceFailure | undefined;
+  #unexpectedExit: ((failure: ServiceFailure) => void) | undefined;
   #endStartupTrace: (() => void) | undefined;
   #startupFailure: ServiceCallError | undefined;
 
@@ -245,10 +246,10 @@ export class ServiceClient {
     this.#child = child;
     this.#traceStartup(onStartupStep);
     child.stdout.on('data', (chunk: Buffer) => this.#acceptStdout(chunk));
-    child.stdout.on('error', () => this.#fault());
-    child.stdin.on('error', () => this.#fault());
-    child.on('error', () => this.#fault());
-    child.on('exit', () => {
+    child.stdout.on('error', () => this.#fault('service-pipe'));
+    child.stdin.on('error', () => this.#fault('service-pipe'));
+    child.on('error', () => this.#fault('service-process-error'));
+    child.on('exit', (code) => {
       const unexpected = !this.#expectedExit;
       this.#stopped = true;
       const finish = (): void => {
@@ -256,7 +257,7 @@ export class ServiceClient {
         child.stderr.off('close', finish);
         this.#rejectPending(this.#startupFailure ?? new ServiceCallError('SERVICE_STOPPED', '本地业务服务已停止。'));
         this.#endStartupTrace?.();
-        if (unexpected) this.#reportUnexpectedExit();
+        if (unexpected) this.#reportUnexpectedExit({ reason: 'service-process-exit', exitCode: code });
       };
       // Process exit may precede the last stderr bytes. Drain the startup refusal before settling ready; once ready,
       // unexpected exits retain their immediate behavior. The existing ready deadline still bounds startup.
@@ -387,9 +388,9 @@ export class ServiceClient {
     };
   }
 
-  onUnexpectedExit(callback: () => void): void {
+  onUnexpectedExit(callback: (failure: ServiceFailure) => void): void {
     this.#unexpectedExit = callback;
-    if (this.#terminalUnexpected) callback();
+    if (this.#terminalUnexpected) callback(this.#terminalUnexpected);
   }
 
   call<Operation extends ServiceOperation>(
@@ -424,7 +425,7 @@ export class ServiceClient {
         clearTimeout(pending.timeout);
         this.#pending.delete(id);
         pending.reject(new ServiceCallError('SERVICE_WRITE_FAILED', '无法写入本地业务服务。'));
-        this.#fault();
+        this.#fault('service-write');
       });
     });
   }
@@ -454,7 +455,10 @@ export class ServiceClient {
       }
       this.#pending.delete(id);
       pending.reject(new ServiceCallError('SERVICE_TIMEOUT', '本地业务服务响应超时。'));
-      this.#fault();
+      this.#fault(pending.operation === 'inspectReviewWorkspace' || pending.operation === 'inspectReviewLedger' ? 'service-timeout-review'
+        : pending.operation === 'inspectEvaluation' ? 'service-timeout-evaluation'
+        : pending.operation === 'getEditorialMarkCard' || pending.operation === 'inspectReviewFindingOfMark' ? 'service-timeout-marks'
+        : 'service-timeout-other');
     }, blocker ? REQUEST_TIMEOUT_MS : pending.timeoutMs);
     pending.timeout.unref();
   }
@@ -506,7 +510,7 @@ export class ServiceClient {
     while (this.#stdoutBuffer.length >= 4) {
       const length = this.#stdoutBuffer.readUInt32BE(0);
       if (length === 0 || length > MAX_FRAME_BYTES) {
-        this.#fault();
+        this.#fault('service-frame');
         return;
       }
       if (this.#stdoutBuffer.length < 4 + length) return;
@@ -518,14 +522,14 @@ export class ServiceClient {
         if (whole === null) continue;
         response = whole;
       } catch {
-        this.#fault();
+        this.#fault('service-response');
         return;
       }
       const pending = this.#pending.get(response.id);
       // Failure frames carry no trusted operation tag: only the pending entry selects this exception.
       const firstOrdinary = [...this.#pending.entries()].find(([, entry]) => !detached(entry.operation));
       if (!pending || !detached(pending.operation) && firstOrdinary?.[0] !== response.id) {
-        this.#fault();
+        this.#fault('service-order');
         return;
       }
       clearTimeout(pending.timeout);
@@ -534,7 +538,7 @@ export class ServiceClient {
         pending.reject(new ServiceCallError(response.error.code, response.error.message));
       } else if (response.op !== pending.operation) {
         pending.reject(new ServiceCallError('SERVICE_RESPONSE_INVALID', '本地业务服务响应不匹配。'));
-        this.#fault();
+        this.#fault('service-operation');
         return;
       } else {
         pending.resolve(response.result);
@@ -556,7 +560,7 @@ export class ServiceClient {
     return response;
   }
 
-  #fault(): void {
+  #fault(reason: ServiceFailure['reason']): void {
     if (this.#faulted) return;
     const unexpected = !this.#expectedExit;
     this.#faulted = true;
@@ -564,13 +568,13 @@ export class ServiceClient {
     this.#rejectPending(new ServiceCallError('SERVICE_PROTOCOL_FAILED', '本地业务服务边界失效。'));
     this.#child.stdin.destroy();
     this.#child.kill();
-    if (unexpected) this.#reportUnexpectedExit();
+    if (unexpected) this.#reportUnexpectedExit({ reason, exitCode: null });
   }
 
-  #reportUnexpectedExit(): void {
+  #reportUnexpectedExit(failure: ServiceFailure): void {
     if (this.#terminalUnexpected) return;
-    this.#terminalUnexpected = true;
-    this.#unexpectedExit?.();
+    this.#terminalUnexpected = failure;
+    this.#unexpectedExit?.(failure);
   }
 
   #rejectPending(error: Error): void {

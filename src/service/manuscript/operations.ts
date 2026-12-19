@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { reviewChapters } from './review-chapters.js';
 import {
   resolveMilestonePurpose,
   type DurableHistoryProjection,
@@ -160,7 +161,9 @@ export function flushJournalEdit(host: ManuscriptOperationsHost, input: JournalE
 }
 
 export function getOutline(host: ManuscriptOperationsHost, manuscriptId: string, branchId: string, cursor: string | null): OutlineProjection {
-  return host.boundedCall(() => host.bounded.getOutline(manuscriptId, branchId, cursor));
+  const outline = host.boundedCall(() => host.bounded.getOutline(manuscriptId, branchId, cursor));
+  const review = cursor === null ? reviewChapters(host.authority, outline) : undefined;
+  return review ? { ...outline, chapterReview: review } : outline;
 }
 
 export function createSearch(host: ManuscriptOperationsHost, manuscriptId: string, branchId: string, query: string): SearchSummaryProjection & {

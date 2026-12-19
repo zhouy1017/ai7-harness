@@ -69,7 +69,7 @@ it('reads a Run from before the six layers in the order it was prepared under', 
 });
 
 it('asks the editor where 《通用规范汉字表》 meets a decision at this place, and leaves every recommended form to that decision', async () => {
-  session.type(book, targets[0]!, NARRATION.length, '合成案语這样写込。');
+  session.type(book, targets[0]!, NARRATION.length, '合成。案语，這样写込。');
   await session.milestone(book, '合成字形');
   const check = async () => {
     const run = session.store.launchReviewRun({ bookId: book.bookId, clientCommandId: randomUUID(), categoryIds: ['local-text-check'], scope: { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null },

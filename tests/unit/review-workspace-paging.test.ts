@@ -114,7 +114,7 @@ function mount(state: Stub, status: StatusSetter = Object.assign(vi.fn(), { sett
     const full = state.full;
     const gate = state.gate;
     if (gate) await gate;
-    if (input.kind !== 'review-run' || input.ref !== full.run?.reviewRunId) throw refusal('TASK_PLAN_PAGE_INVALID', '审阅读取范围无效。');
+    if (input.kind !== 'review-run' || input.ref !== (full.run?.reviewRunId ?? full.historical?.issue.reviewRunId)) throw refusal('TASK_PLAN_PAGE_INVALID', '审阅读取范围无效。');
     try { return reviewWorkspacePage(full, input.path, input.afterOrdinal, input.digest); } catch (error) {
       const cause = error as { code?: string; data?: { code?: string }; message: string };
       throw refusal(cause.code ?? cause.data?.code ?? 'UNKNOWN', cause.message);
@@ -149,6 +149,35 @@ function gate(state: Stub): () => void {
   state.gate = new Promise<void>((resolve) => { open = resolve; });
   return () => { state.gate = null; open(); };
 }
+
+it('reads even a paged original without rebuilding the failed plan, and offers no repeat or report generation', async () => {
+  const state = PAGED();
+  const issue = { reviewRunId: RUN, ordinal: 1, reason: 'contract', reportAvailable: true } as const;
+  state.full = { ...state.full, runs: [], run: null, historyIssues: [issue],
+    historical: { issue, report: state.full.run!.report }, newReview: { available: true, unavailableReason: null } };
+  const view = mount(state); await flush();
+  expect(card(view.root).textContent).toContain('原报告（只读）');
+  expect(card(view.root).textContent).toContain('另开一轮');
+  expect(card(view.root).querySelector('[data-review-repeat]')).toBeNull();
+  const path = 'historical.report.record.findings.entries';
+  const before = listed(view.root, path, 'li').length;
+  more(view.root, path).click(); await flush();
+  expect(listed(view.root, path, 'li').length).toBeGreaterThan(before);
+  expect(view.status).not.toHaveBeenCalledWith(expect.anything(), 'error');
+  expect(view.unexpected).not.toHaveBeenCalled();
+});
+
+it('keeps an unconfirmed review read-only even when new review is available', async () => {
+  const issue = { reviewRunId: RUN, ordinal: 1, reason: 'unconfirmed', reportAvailable: false } as const;
+  const view = mount({ ...PAGED(), full: { ...workspace(1), runs: [], run: null, historyIssues: [issue],
+    historical: { issue, report: null }, newReview: { available: true, unavailableReason: null } } });
+  await flush();
+  expect(card(view.root).textContent).toContain('核对任务状态');
+  expect(card(view.root).querySelector('[data-review-action="new-review"]')).toBeNull();
+  card(view.root).querySelector('[data-review-action="open-run"]')!.click(); await flush();
+  expect(view.inspectReviewWorkspace).toHaveBeenCalledTimes(2);
+  expect(view.unexpected).not.toHaveBeenCalled();
+});
 
 it('shows what a comparison did not read under its own check, and never as finished (#1938)', async () => {
   const full = workspace(0);
@@ -814,6 +843,61 @@ describe('the control under a resting pointer stays where it stands when the car
   const rest = (node: MiniElement): void => { node.dispatchEvent(Object.assign({ type: 'pointermove', bubbles: true }, { clientX: 300, clientY: 400 })); };
   const poll = async (): Promise<void> => { await new Promise((resolve) => setTimeout(resolve, 300)); await flush(); };
 
+  it('shows the whole-book check and its pending count outside the history disclosure', async () => {
+    const full = reading(Array.from({ length: 8 }, (_, i) => `f-${i}`), 7);
+    full.run!.state = 'settled';
+    const view = mount({ full, budget: 4 * 1024 * 1024 });
+    await flush();
+    expect(view.root.querySelector('.review-run > .review-scope-line')?.textContent).toBe('已查全书 1 类、8 待看、尚未全面审阅');
+  });
+
+  it('saves only an editor-written reminder for this Book and lets the editor keep the original separately', async () => {
+    const view = mount({ full: reading(['a']), budget: 4 * 1024 * 1024 });
+    const save = vi.fn(), disposition = vi.fn(async () => ({ card: { status: 'rejected' } }));
+    Object.assign(view.api, { getBookWorkbenchRoute: async () => ({ bookId: BOOK }),
+      recordLearningSupervision: save, recordChangeSuggestionDecision: disposition });
+    await flush();
+    const open = view.root.querySelector('[data-review-action="keep-usage"]')!;
+    expect(open.closest('.review-card-more')).toBeNull();
+    open.click(); await flush();
+    const panel = view.root.querySelector('.keep-usage-sheet')!;
+    expect(panel.textContent).toContain('不会锁定原文或强制禁改');
+    const text = panel.querySelector('textarea')!;
+    expect(text.value).toBe('');
+    const submit = panel.querySelector('[data-rule-action="save-book-note"]')!;
+    submit.click(); await flush();
+    expect(save).not.toHaveBeenCalled();
+    text.value = '对话里保留方言';
+    submit.click(); submit.click(); await flush();
+    expect(save).toHaveBeenCalledExactlyOnceWith({ operation: 'create', actionId: expect.any(String), targets: [],
+      categoryId: 'typos-and-usage', scope: { kind: 'book', bookId: BOOK }, effect: 'guide', text: text.value });
+    expect(disposition).not.toHaveBeenCalled();
+    panel.querySelector('[data-rule-action="keep-here"]')!.click(); await flush();
+    expect(disposition).toHaveBeenCalledWith(expect.objectContaining({ markId: 'm-a', disposition: 'rejected' }));
+    expect(save).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a stale or switched Book while resolving the reminder without falling back to house scope', async () => {
+    const view = mount({ full: reading(['a']), budget: 4 * 1024 * 1024 });
+    const save = vi.fn(), route = Promise.withResolvers<{ bookId: string }>();
+    const get = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ bookId: 'other' }).mockReturnValue(route.promise);
+    Object.assign(view.api, { getBookWorkbenchRoute: get, recordLearningSupervision: save });
+    await flush();
+    view.root.querySelector('[data-review-action="keep-usage"]')!.click();
+    const panel = view.root.querySelector('.keep-usage-sheet')!;
+    panel.querySelector('textarea')!.value = '合成用法';
+    const submit = panel.querySelector('[data-rule-action="save-book-note"]')!;
+    submit.click(); await flush();
+    expect(panel.textContent).toContain('未保存');
+    submit.click(); await flush();
+    submit.click();
+    view.surface.destroy();
+    route.resolve({ bookId: BOOK });
+    await flush();
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it.each(['running', 'settled'] as const)('keeps the same plan position when first findings arrive between hover and press (%s, #1852)', async stateAfter => {
     const state: Stub = { full: reading([]), budget: 4 * 1024 * 1024, opened: [] };
     const view = mount(state); await flush();
@@ -1125,6 +1209,12 @@ describe('原建议 locked by an adopted 修正 that was undone (#1770)', () => 
     ordinal, severity: 'must', severityLabel: '必须处理', output: 'change-suggestion', riskPoint: false, status: 'pending', statusLabel: '待处理', statusDetail: '公开合成状态',
     blockId: `blk_${String(ordinal).repeat(24)}`, fromGrapheme: 0, toGrapheme: 6, blockPosition: ordinal, chapterBlockId: null, chapterTitle: null, quote: '公开合成文字', note: '公开合成问题',
     replacement: '公开合成替换', clauseRefs: [], stateLine: null, markId: `m-${name}`, markStatus: 'open', anchorState: 'exact', ignoreReason: null, historicalMarker: null, ...extra });
+  it('puts a same-passage trial directly beside a model finding', async () => {
+    const { article } = await open([free()]);
+    const trial = article('free').querySelector('[data-model-comparison="entry"]')!;
+    expect(trial.textContent).toBe('换模型试读…');
+    expect(trial.closest('.review-card-more')).toBeNull();
+  });
   const free = () => suggestion('free', 1);
   const locked = (name = 'locked', ordinal = 2) => suggestion(name, ordinal, { originalApplyBlockedByRevision: true });
   // Its words changed: left for the editor one by one, as before.

@@ -1,3 +1,5 @@
+import { editorialCommentStartFromFragments, menuPlacement, stackEditorialComments } from './mark-layout.js';
+export { editorialCommentStart, editorialCommentStartFromFragments, menuPlacement, stackEditorialComments } from './mark-layout.js';
 import type { AgreedRefusal } from './agreed-places.js';
 import { createDraftComposers } from './mark-draft-composers.js';
 import { markDrafts, type DraftScope, type DraftPlace } from './mark-drafts.js';
@@ -265,6 +267,8 @@ interface MountOptions {
   inputMode?(): EditorInputMode;
   /** Open the 批注栏 for a card it should show; `false` where it cannot show now (专注模式), and the card floats instead. */
   revealComments?(): boolean;
+  /** A deliberate jump to the text supersedes the reading line saved before the pane opened. */
+  onAnchorReveal?(): void;
   /**
    * 就选中部分让 AI 修改… and 🔒 锁定 (Issue #1412), on the Book's manuscript and on a derivative document alike: the request, the
    * lock calls and the reload after them are the scoped edit's own; `sectionOf` names the heading whose section holds a block.
@@ -336,6 +340,9 @@ export class EditorialCardCache {
     for (const read of this.#queuedReads.splice(0)) read.cancel();
   }
   failed(markId: string): boolean { return this.#failed.has(markId); }
+  needsRead(markId: string, retryFailed: boolean): boolean {
+    return this.#due.has(markId) || (retryFailed && this.failed(markId)) || (!this.cards.has(markId) && !this.#reads.has(markId));
+  }
   invalidate(markId: string): void {
     this.cards.delete(markId); this.#reads.delete(markId); this.#failed.delete(markId); this.#due.delete(markId); this.#checks.delete(markId);
     this.#queuedReads = this.#queuedReads.filter(read => { if (read.markId !== markId) return true; read.cancel(); return false; });
@@ -412,47 +419,6 @@ export class EditorialCardCache {
     this.#startReads();
     return read;
   }
-}
-
-/** Last exposed point on one words fragment, in viewport coordinates. */
-export function editorialCommentStart(words: Pick<DOMRectReadOnly, 'left' | 'right' | 'top' | 'height'>, pane?: Pick<DOMRectReadOnly, 'left' | 'right' | 'top' | 'bottom'>): { x: number; y: number } | undefined {
-  if (words.right <= words.left || words.height <= 0) return undefined;
-  const y = words.top + Math.min(words.height, 20) / 2;
-  if (!pane || y < pane.top || y >= pane.bottom || words.right <= pane.left || words.left >= pane.right) return { x: words.right, y };
-  if (words.right > pane.right) return { x: words.right, y };
-  // Keep the centre strictly inside the exposed fragment, even for a sliver.
-  if (words.left < pane.left) return { x: pane.left - Math.min(1, (pane.left - words.left) / 2), y };
-  return undefined;
-}
-
-/** Keep the first-line endpoint; if covered, continue through later fragments in reading order. */
-export function editorialCommentStartFromFragments(words: readonly Pick<DOMRectReadOnly, 'left' | 'right' | 'top' | 'height'>[], pane: Pick<DOMRectReadOnly, 'left' | 'right' | 'top' | 'bottom'>): { x: number; y: number } | undefined {
-  const top = words[0]?.top;
-  const ordered = [...words.filter(rect => rect.top === top).sort((a, b) => b.right - a.right), ...words.filter(rect => rect.top !== top)];
-  for (const rect of ordered) {
-    const point = editorialCommentStart(rect, pane);
-    if (point) return point;
-  }
-  return undefined;
-}
-
-/** Measured cards stay in anchor order and remain reachable in the pane's own scroll area. */
-export function stackEditorialComments<T extends { desiredTop: number; measuredHeight: number }>(items: readonly T[], selectedIndex = -1, viewport?: { top: number; height: number }): Array<T & { top: number }> {
-  let bottom = 8;
-  const ordered = [...items].sort((a, b) => a.desiredTop - b.desiredTop);
-  const placed = ordered.map((item) => {
-    const top = Math.max(item.desiredTop, bottom);
-    bottom = top + item.measuredHeight + 10;
-    return { ...item, top };
-  });
-  const selected = items[selectedIndex];
-  const pivot = selected === undefined ? -1 : ordered.indexOf(selected);
-  if (pivot < 0) return placed;
-  const chosen = placed[pivot]!;
-  chosen.top = viewport ? Math.max(viewport.top, Math.min(chosen.desiredTop, viewport.top + Math.max(0, viewport.height - chosen.measuredHeight))) : chosen.desiredTop;
-  for (let i = pivot - 1; i >= 0; i--) placed[i]!.top = Math.min(placed[i]!.desiredTop, placed[i + 1]!.top - placed[i]!.measuredHeight - 10);
-  for (let i = pivot + 1; i < placed.length; i++) placed[i]!.top = Math.max(placed[i]!.desiredTop, placed[i - 1]!.top + placed[i - 1]!.measuredHeight + 10);
-  return placed;
 }
 
 /** A place in reading order: the paragraph's position in the manuscript, the first grapheme, then the mark's identity. */
@@ -555,23 +521,6 @@ const CONVERT_LABELS: Readonly<Record<EditorialMarkKind, string>> = {
   'editor-note': '转为备注',
   'personal-highlight': '加高亮',
 };
-
-/**
- * Where a menu asked for at a point goes so that it stays inside the window on every side. The point
- * can lie outside the window: the context-menu key speaks for a caret that may have been scrolled out
- * of view, above the window as easily as below it. A menu larger than the window starts at the margin.
- */
-export function menuPlacement(
-  at: { x: number; y: number },
-  size: { width: number; height: number },
-  viewport: { width: number; height: number },
-  margin = 8,
-): { left: number; top: number } {
-  return {
-    left: Math.max(margin, Math.min(at.x, viewport.width - margin - size.width)),
-    top: Math.max(margin, Math.min(at.y, viewport.height - margin - size.height)),
-  };
-}
 
 type SeriesChoice = { readonly seriesId: string; readonly title: string };
 /** Words the AI7 actions take: one block's range, or the exact span across paragraphs (Issue #1176). */
@@ -785,7 +734,10 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     filterPopover.style.left = `${Math.max(8, Math.min(rect.right - 280, innerWidth - 288))}px`;
     filterPopover.style.top = `${rect.bottom + 4}px`;
   });
-  filterPopover.addEventListener('toggle', () => filterButton.setAttribute('aria-expanded', String(filterPopover.matches(':popover-open'))));
+  filterPopover.addEventListener('toggle', () => {
+    filterButton.setAttribute('aria-expanded', String(filterPopover.matches(':popover-open')));
+    scheduleCommentsLayout();
+  });
   const disclosureLine = el('p', 'editorial-mark-disclosure', '以下 AI 建议未联网核查');
   disclosureLine.hidden = true;
   disclosureLine.title = disclosureLine.textContent ?? '';
@@ -872,6 +824,7 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
   /** The pane position a reveal scrolled the text to: this surface's own movement, which never pages the window. */
   let revealScroll: { top: number } | undefined;
   let commentsReading = 0;
+  let retryCards = false;
   let commentCardReads = 0;
   let commentsIdentity = '';
   const commentAnchor = (mark: EditorialMarkAnchorProjection): HTMLElement | null =>
@@ -884,8 +837,12 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
   const activateComment = (markId: string | undefined): void => {
     if (markId !== activeComment) offerNextStep(false);
     if (inlinePreviewId !== undefined && inlinePreviewId !== markId) clearInlinePreview();
+    const previous = activeComment;
     activeComment = markId;
-    for (const [id, entry] of commentNodes) entry.node.dataset['active'] = entry.node.dataset['selected'] = String(id === markId);
+    for (const id of [previous, markId]) {
+      const node = id !== undefined && commentNodes.get(id)?.node;
+      if (node) node.dataset['active'] = node.dataset['selected'] = String(id === markId);
+    }
     editor.setLinkedMark(activeComment ?? null);
     scheduleCommentsLayout();
   };
@@ -1009,11 +966,19 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     const sequence = pressSequence;
     setTimeout(() => { if (pressSequence === sequence) releaseCommentPress(); }, 100);
   };
+  function centerCommentAnchor(mark: EditorialMarkAnchorProjection): boolean {
+    const anchor = commentAnchor(mark);
+    if (!anchor?.scrollIntoView) return false;
+    anchor.scrollIntoView({ block: 'center', behavior: 'instant' });
+    revealScroll = { top: options.scroll.scrollTop };
+    options.onAnchorReveal?.();
+    return true;
+  }
   function focusComment(mark: EditorialMarkAnchorProjection): void {
     if (pressedComment !== undefined) return;
     const rect = commentAnchor(mark)?.getBoundingClientRect();
     const viewport = options.scroll.getBoundingClientRect();
-    if (rect && (rect.bottom < viewport.top || rect.top > viewport.bottom)) commentAnchor(mark)?.scrollIntoView({ block: 'center', behavior: 'instant' });
+    if (rect && (rect.bottom < viewport.top || rect.top > viewport.bottom)) centerCommentAnchor(mark);
     activateComment(mark.markId);
   }
   /** The header counts the Book's pending marks, as the rail last read them; nothing is shown before that first read. */
@@ -1033,7 +998,8 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     const visible = options.comments?.enabled() === true && options.comments.host.getClientRects().length > 0;
     leaders.replaceChildren();
     if (!visible) { hoverComment(undefined); editor.setVisibleMarkIds(null); return; }
-    const marks = editor.currentWindow().marks;
+    const currentWindow = editor.currentWindow();
+    const marks = currentWindow.marks;
     const comments = marks.filter((mark) => mark.kind !== 'personal-highlight' && options.judged?.holds(mark.markId) !== true);
     const matching = new Set(comments.filter((mark) => matchesEditorialMarkFilter(mark, cardCache.cards.get(mark.markId) ?? commentNodes.get(mark.markId)?.card, markFilter)).map((mark) => mark.markId));
     if (inlinePreviewId !== undefined && !matching.has(inlinePreviewId)) clearInlinePreview();
@@ -1085,18 +1051,46 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     if (filterSummary.textContent !== summary) filterSummary.textContent = summary;
     filterSummary.title = summary;
     const viewport = options.scroll.getBoundingClientRect();
-    const listed = comments.flatMap(mark => {
-      if (!matching.has(mark.markId)) return [];
-      const anchor = commentAnchor(mark);
-      if (!anchor) return [];
-      const rect = anchor.getBoundingClientRect();
-      return rect.bottom < viewport.top - 200 || rect.top > viewport.bottom + 200 ? [] : [{ mark, rect }];
-    });
+    // Decorations can move after any edit. Index this frame's DOM once, keeping the first fragment in document order.
+    const anchors = new Map<string, HTMLElement>(), blocks = new Map<string, HTMLElement>();
+    for (const node of options.host.querySelectorAll<HTMLElement>('[data-mark-id]')) {
+      const id = node.dataset['markId']!;
+      if (!anchors.has(id)) anchors.set(id, node);
+    }
+    for (const node of options.host.querySelectorAll<HTMLElement>('[data-block-id]')) blocks.set(node.dataset['blockId']!, node);
+    const bounds = new Map<HTMLElement, DOMRect>();
+    const nearby = (node: HTMLElement): DOMRect | undefined => {
+      const rect = bounds.get(node) ?? node.getBoundingClientRect();
+      bounds.set(node, rect);
+      if (rect.bottom >= viewport.top - 200 && rect.top <= viewport.bottom + 200) return rect;
+      return undefined;
+    };
+    const listed = [];
+    for (const mark of comments) {
+      if (!matching.has(mark.markId)) continue;
+      const block = blocks.get(mark.blockId), anchor = anchors.get(mark.markId);
+      // One distant paragraph may contain hundreds of fragments. A retargeted
+      // decoration outside that paragraph still gets its own measurement.
+      const paragraph = block && nearby(block);
+      if (block && !paragraph && (!anchor || block.contains(anchor))) continue;
+      const rect = anchor ? nearby(anchor) : paragraph;
+      if (rect) listed.push({ mark, rect });
+    }
+    // Only the model list and full-text filter need cards outside the neighbourhood of the visible text.
+    if (activeComment !== undefined && matching.has(activeComment)) readComment(currentWindow, activeComment);
+    for (const { mark } of listed) readComment(currentWindow, mark.markId);
+    if (filterButton.getAttribute('aria-expanded') === 'true' || markFilter.selectedModels.size || markFilter.keyword.trim()) {
+      for (const mark of comments) readComment(currentWindow, mark.markId);
+    }
+    retryCards = false;
     disclosureLine.hidden = !listed.some(({ mark }) => {
       const card = cardCache.cards.get(mark.markId) ?? commentNodes.get(mark.markId)?.card;
       return card !== undefined && markDisplayNote(card.suggestion?.rationale ?? card.body).unchecked;
     });
     const base = commentsScroll.getBoundingClientRect();
+    const frameScroll = activeComment === undefined ? commentsFrameScroll : commentsScroll.scrollTop || 0;
+    const pendingNodes = new Map(Array.from(commentsCanvas.querySelectorAll<HTMLElement>('[data-comment-pending]'),
+      node => [node.dataset['commentPending']!, node] as const));
     const items = [];
     const present = new Set<string>();
     for (const { mark, rect } of listed) {
@@ -1105,7 +1099,7 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
       const card = freshCard ?? entry?.card;
       if (!card) {
         present.add(mark.markId);
-        let pending = commentsCanvas.querySelector<HTMLElement>(`[data-comment-pending="${CSS.escape(mark.markId)}"]`);
+        let pending = pendingNodes.get(mark.markId);
         if (!pending) {
           pending = el('article', 'manuscript-comments-card manuscript-comments-read');
           pending.tabIndex = 0; pending.dataset['commentPending'] = pending.dataset['commentCard'] = mark.markId;
@@ -1126,10 +1120,10 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
             retry.addEventListener('click', () => refreshComments(true)); pending.append(retry);
           }
         }
-        items.push({ mark, anchor: rect, node: pending, desiredTop: rect.top - base.top + commentsFrameScroll, measuredHeight: pending.getBoundingClientRect().height });
+        items.push({ mark, anchor: rect, node: pending, desiredTop: rect.top - base.top + commentsFrameScroll, measuredHeight: 0 });
         continue;
       }
-      const pending = commentsCanvas.querySelector<HTMLElement>(`[data-comment-pending="${CSS.escape(mark.markId)}"]`);
+      const pending = pendingNodes.get(mark.markId);
       const restoreFocus = pending?.contains(document.activeElement) === true;
       pending?.remove();
       const readState = freshCard ? 'ready' : cardCache.failed(mark.markId) ? 'failed' : 'pending';
@@ -1156,8 +1150,6 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
           if ((event.target as Element).closest('button, input, textarea, summary, a')) { scheduleCommentsLayout(); return; }
           const current = commentNodes.get(mark.markId)?.card;
           if (!current) return;
-          commentAnchor({ ...mark, blockId: current.blockId })?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
-          activateComment(mark.markId);
           if (cardCache.cards.get(mark.markId) !== current) return;
           closeFloating();
           inlinePreviewId = current.markId;
@@ -1228,25 +1220,34 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
       const replyOpen = replyForm !== null && (Boolean(replyInput?.value.length) || replyForm.contains(document.activeElement) || replyForm.dataset['sending'] === 'true' || replyForm.dataset['composing'] === 'true');
       if (replyForm && !replyOpen) replyForm.remove();
       const expanded = mark.markId === activeComment || recoveryCards.has(mark.markId) || workingMarks.has(mark.markId) || replyOpen;
-      setEditorialMarkCardExpanded(entry.node.querySelector<HTMLElement>('.editorial-mark-card')!, expanded);
-      entry.node.dataset['expanded'] = String(expanded);
-      entry.node.dataset['revalidating'] = String(stale);
-      entry.node.setAttribute('aria-busy', String(readState === 'pending'));
+      const panel = entry.node.querySelector<HTMLElement>('.editorial-mark-card')!;
+      if (panel.dataset['expanded'] !== String(expanded)) setEditorialMarkCardExpanded(panel, expanded);
+      if (entry.node.dataset['expanded'] !== String(expanded)) entry.node.dataset['expanded'] = String(expanded);
+      if (entry.node.dataset['revalidating'] !== String(stale)) entry.node.dataset['revalidating'] = String(stale);
+      const loading = String(readState === 'pending');
+      if (entry.node.getAttribute('aria-busy') !== loading) entry.node.setAttribute('aria-busy', loading);
       if (restoreFocus) entry.node.focus({ preventScroll: true });
       const replySend = replyForm?.querySelector<HTMLButtonElement>('[data-mark-action="send-reply"]');
       if (replySend) replySend.disabled = stale || replyForm?.dataset['sending'] === 'true';
-      entry.node.hidden = false;
-      entry.node.dataset['markCategory'] = mark.categoryKey;
-      items.push({ mark, anchor: rect, node: entry.node, desiredTop: rect.top - base.top + (activeComment === undefined ? commentsFrameScroll : commentsScroll.scrollTop || 0), measuredHeight: entry.node.getBoundingClientRect().height });
+      if (entry.node.hidden) entry.node.hidden = false;
+      if (entry.node.dataset['markCategory'] !== mark.categoryKey) entry.node.dataset['markCategory'] = mark.categoryKey;
+      items.push({ mark, anchor: rect, node: entry.node, desiredTop: rect.top - base.top + frameScroll, measuredHeight: 0 });
     }
+    const retained = new Set(marks.map(mark => mark.markId));
     for (const [id, entry] of commentNodes) {
       if (!present.has(id)) {
         // Offscreen drafts stay in memory only while their mark still belongs to this window.
-        if (editor.currentWindow().marks.some((mark) => mark.markId === id)) entry.node.hidden = true;
+        if (retained.has(id)) { if (!entry.node.hidden) entry.node.hidden = true; }
         else { if (inlinePreviewId === id) clearInlinePreview(); commentsResize.unobserve(entry.node); entry.node.remove(); commentNodes.delete(id); }
       }
     }
-    for (const pending of commentsCanvas.querySelectorAll<HTMLElement>('[data-comment-pending]')) if (!present.has(pending.dataset['commentPending']!)) pending.remove();
+    for (const [id, pending] of pendingNodes) if (!present.has(id)) pending.remove();
+    // Measure the complete stack together after expanding and replacing rows, before positioning any of them.
+    for (const item of items) {
+      const box = item.node.getBoundingClientRect();
+      item.measuredHeight = box.height;
+      measuredCards.set(item.node, box);
+    }
     const selectedIndex = items.findIndex(item => item.mark.markId === activeComment && item.anchor.bottom >= viewport.top && item.anchor.top <= viewport.bottom);
     const paneTop = commentsScroll.scrollTop || 0;
     const selectedNode = activeComment === undefined ? undefined : commentNodes.get(activeComment)?.node;
@@ -1263,7 +1264,8 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
         bottom = top + item.measuredHeight + 10;
         return { ...item, top };
       });
-      for (const item of items) if (!existing.includes(item)) {
+      const positioned = new Set(existing);
+      for (const item of items) if (!positioned.has(item)) {
         held.push({ ...item, top: bottom }); bottom += item.measuredHeight + 10;
       }
       if (holdingControl) {
@@ -1287,12 +1289,13 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     if (forward && revealed) { revealed = { markId: revealed.markId, pending: false }; forward.node.focus({ preventScroll: true }); }
     else if (revealed?.pending && !revealScroll) {
       const mark = marks.find(item => item.markId === revealed!.markId);
-      if (mark) { commentAnchor(mark)?.scrollIntoView?.({ block: 'center' }); revealScroll = { top: options.scroll.scrollTop }; scheduleCommentsLayout(); }
+      if (mark && centerCommentAnchor(mark)) scheduleCommentsLayout();
     }
     for (const [index, item] of placed.entries()) {
       item.node.style.top = `${item.top}px`;
-      item.node.dataset['active'] = item.node.dataset['selected'] = String(item.mark.markId === activeComment);
-      item.node.dataset['hovered'] = String(item.mark.markId === hoveredComment);
+      const selected = String(item.mark.markId === activeComment), hovered = String(item.mark.markId === hoveredComment);
+      if (item.node.dataset['active'] !== selected) item.node.dataset['active'] = item.node.dataset['selected'] = selected;
+      if (item.node.dataset['hovered'] !== hovered) item.node.dataset['hovered'] = hovered;
       if (item.mark.markId === activeComment) item.node.classList.add('editorial-mark-card-active');
       else item.node.classList.remove('editorial-mark-card-active');
       // A live reply must keep focus, selection and IME when preceding cards leave the buffer.
@@ -1334,24 +1337,23 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
       if (target.bottom >= base.top && target.top <= base.bottom) {
         const line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         const rects = Array.from(options.host.querySelectorAll<HTMLElement>(`[data-mark-id="${CSS.escape(active.mark.markId)}"]`)).flatMap(node => Array.from(node.getClientRects()));
-        const firstLine = rects[0] || active.anchor;
         const pane = options.comments!.host;
         const overlay = getComputedStyle(pane).position === 'absolute';
-        const start = overlay
-          ? editorialCommentStartFromFragments(rects.map(rect => ({ left: rect.left, right: Math.min(rect.right, viewport.right), top: rect.top, height: rect.height })), pane.getBoundingClientRect())
-          : editorialCommentStart({ left: firstLine.left, right: Math.min(firstLine.right, viewport.right), top: firstLine.top, height: firstLine.height });
+        const visibleLines = rects.filter(rect => rect.bottom > viewport.top && rect.bottom <= viewport.bottom)
+          .map(rect => ({ left: Math.max(rect.left, viewport.left), right: Math.min(rect.right, viewport.right), top: rect.top, height: rect.height }));
+        const start = editorialCommentStartFromFragments(visibleLines, overlay ? pane.getBoundingClientRect() : undefined);
         if (start) {
           const x = start.x - origin.left;
           const y = start.y - origin.top;
           const endX = target.left - origin.left;
-          const endY = Math.max(base.top, target.top) + 12 - origin.top;
+          const endY = Math.min(base.bottom, target.bottom, Math.max(base.top, target.top) + 12) - origin.top;
           line.dataset['commentLeader'] = active.mark.markId;
           line.dataset['markCategory'] = active.mark.categoryKey;
           const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
           dot.dataset['markCategory'] = active.mark.categoryKey;
-          dot.setAttribute('cx', String(x)); dot.setAttribute('cy', String(y)); dot.setAttribute('r', '3');
+          dot.setAttribute('cx', String(x)); dot.setAttribute('cy', String(y)); dot.setAttribute('r', '1.75');
           leaders.append(dot);
-          line.setAttribute('d', `M ${x} ${y} L ${endX - 8} ${y} L ${endX - 8} ${endY} L ${endX} ${endY}`);
+          line.setAttribute('d', `M ${x} ${y} v 2 H ${endX - 8} V ${endY} H ${endX}`);
           leaders.append(line);
         }
       }
@@ -1376,16 +1378,17 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     if (!paging.restoring()) cardCache.sync(current, !working);
     scheduleCommentsLayout();
     if (!options.comments?.enabled()) { activateComment(undefined); return; }
-    for (const mark of current.marks) {
-      if (mark.kind === 'personal-highlight') continue;
-      commentsReading++;
-      void cardCache.read(mark.markId, () => {
-        commentsCanvas.dataset['cardReads'] = String(++commentCardReads);
-        return api.getEditorialMarkCard({ manuscriptId: current.manuscriptId, branchId: current.branchId, markId: mark.markId });
-      }, retryFailed)
-        .catch((error) => { if (!destroyed && current === editor.currentWindow()) options.setStatus(options.errorMessage(error, '批注内容未能读取。'), 'error'); })
-        .finally(() => { commentsReading--; scheduleCommentsLayout(); });
-    }
+    retryCards ||= retryFailed;
+  }
+  function readComment(current: ManuscriptWindowProjection, markId: string): void {
+    if (!cardCache.needsRead(markId, retryCards)) return;
+    commentsReading++;
+    void cardCache.read(markId, () => {
+      commentsCanvas.dataset['cardReads'] = String(++commentCardReads);
+      return api.getEditorialMarkCard({ manuscriptId: current.manuscriptId, branchId: current.branchId, markId });
+    }, retryCards)
+      .catch((error) => { if (!destroyed && current === editor.currentWindow()) options.setStatus(options.errorMessage(error, '批注内容未能读取。'), 'error'); })
+      .finally(() => { commentsReading--; scheduleCommentsLayout(); });
   }
   const filtering = (): boolean => markFilter.selectedCategories.size > 0 || markFilter.selectedModels.size > 0 || markFilter.status !== 'all' || markFilter.keyword.trim() !== '';
   const passesFilter = (mark: EditorialMarkAnchorProjection, card = cardCache.cards.get(mark.markId) ?? commentNodes.get(mark.markId)?.card): boolean =>
@@ -1593,7 +1596,17 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     if (beyond === true) { offerNextStep(true); options.setStatus(COMMENTS_TRIAGE_WORDS.pageEnd, 'success'); }
     else options.setStatus(noFurtherPendingLine('next', filtering()), 'success');
   }
-  const commentsResize = new ResizeObserver(scheduleCommentsLayout);
+  // Expansion has already been measured in the same layout. A notification for
+  // exactly that box need not stack every card again. Fonts, async content and
+  // viewport changes still request layout when they change the measured box.
+  const measuredCards = new WeakMap<Element, DOMRectReadOnly>();
+  const commentsResize = new ResizeObserver(entries => {
+    const changed = entries.some(entry => {
+      const before = measuredCards.get(entry.target), after = entry.borderBoxSize[0];
+      return !before || !after || before.width !== after.inlineSize || before.height !== after.blockSize;
+    });
+    if (changed) scheduleCommentsLayout();
+  });
   commentsResize.observe(options.scroll);
   commentsResize.observe(options.host);
   if (options.comments) commentsResize.observe(commentsScroll);
@@ -2058,16 +2071,19 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
   };
 
   /** The editor's revision of each part of their selection, applied at once: one Effect, so one 撤销本次修改 takes it all back. */
-  async function recordAndApplySegments(segments: ReadonlyArray<RevisionSegment>, rationale: string | null): Promise<string | null> {
+  async function recordAndApplySegments(segments: ReadonlyArray<RevisionSegment>, rationale: string | null, kind: 'revise' | 'replace-current' = 'revise'): Promise<string | null> {
     if (destroyed || refuseWhileBusy() || segments.length === 0) return null;
     const markIds: string[] = [];
+    const editorRevision = { kind, clientMarkIds: [] as string[] };
     const recorded = await command(async () => {
       await editor.flush();
       const current = editor.currentWindow();
       for (const segment of segments) {
+        const clientMarkId = crypto.randomUUID();
+        editorRevision.clientMarkIds.push(clientMarkId);
         const result = await api.createEditorialMark({
           ...binding(),
-          clientMarkId: crypto.randomUUID(),
+          clientMarkId,
           baseRevisionId: current.revisionId,
           expectedJournalSequence: current.journalSequence,
           blockId: segment.blockId,
@@ -2088,13 +2104,13 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     if (!recorded || markIds.length !== segments.length) return null;
     const first = markIds[0]!;
     await writeManuscript(first, (clientEffectId) => markIds.length === 1
-      ? api.applyChangeSuggestion({ ...binding(), markId: first, clientEffectId, interaction: 'accept-and-apply', editedText: null, reason: null })
-      : api.applyChangeSuggestionBatch({ ...binding(), markIds, clientEffectId }), QUICK_REVISE_APPLIED, undefined, false, markIds);
+      ? api.applyChangeSuggestion({ ...binding(), markId: first, clientEffectId, editorRevision, interaction: 'accept-and-apply', editedText: null, reason: null })
+      : api.applyChangeSuggestionBatch({ ...binding(), markIds, clientEffectId, editorRevision }), QUICK_REVISE_APPLIED, undefined, false, markIds);
     return editor.currentWindow().marks.find((mark) => mark.markId === first)?.status === 'applied' ? first : null;
   }
 
   const recordAndApplyEditorRevision: EditorialMarksSurface['recordAndApplyEditorRevision'] = (range, proposedText, rationale) =>
-    recordAndApplySegments([{ ...range, proposedText }], rationale ?? null);
+    recordAndApplySegments([{ ...range, proposedText }], rationale ?? null, 'replace-current');
 
   /** 修改此处 (Issue #1411): the composer below the selection, prefilled with its words; 应用修改 records and applies the revision. */
   const composeQuickRevision = async (): Promise<void> => {
@@ -2400,9 +2416,20 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     const focusMore = active?.tagName === 'SUMMARY' && active.parentElement?.classList.contains('editorial-mark-more');
     const priorMore = previous?.querySelector<HTMLDetailsElement>('.editorial-mark-more');
     if (priorMore) moreOpen.set(card.markId, priorMore.open);
+    let fitted: { before: number; after: number; page: ManuscriptWindowProjection } | undefined;
     const dismiss = cardAction(inline ? 'expand' : 'close', inline ? '展开' : '关闭', 'quiet', () => {
       if (inline) showCard(card);
-      else { closeFloating(); editor.focus(); }
+      else {
+        // A tall card can push the marked line completely out of sight. Undo just the
+        // scroll used to fit it, while leaving a later scroll or navigation alone.
+        const restore = fitted && options.scroll.scrollTop === fitted.after && editor.currentWindow() === fitted.page;
+        closeFloating();
+        if (fitted && restore) {
+          options.scroll.scrollTop = fitted.before;
+          guardClosedScroll();
+        }
+        editor.focus();
+      }
     });
     const { panel, more, actions } = renderEditorialMarkCard(card, { technical: technicalLayerVisible, moreOpen, dismiss, pane: inline });
     panel.setAttribute('role', inline ? 'listitem' : 'dialog');
@@ -2711,7 +2738,10 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
       }));
     }
     // Fit the final card, including a retained reply: fitting before appending it leaves the field below the window.
+    const before = options.scroll.scrollTop;
     panel.scrollIntoView({ block: 'nearest' });
+    const after = options.scroll.scrollTop;
+    if (after !== before) fitted = { before, after, page: editor.currentWindow() };
     if (!form) {
       const restore = focusMore ? more.querySelector<HTMLElement>('summary') : focusAction ? panel.querySelector<HTMLElement>(`[data-mark-action="${CSS.escape(focusAction)}"]`) : null;
       (restore ?? dismiss).focus({ preventScroll: true });
@@ -2947,7 +2977,13 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
       const current = editor.currentWindow();
       cardCache.sync(current);
       const card = await cardCache.current(markId, () => api.getEditorialMarkCard({ manuscriptId: current.manuscriptId, branchId: current.branchId, markId }));
-      if (destroyed || !card || editor.currentWindow() !== current || !stillRequested()) return;
+      if (destroyed || !stillRequested()) return;
+      const now = editor.currentWindow();
+      if (now.bookId !== current.bookId || now.manuscriptId !== current.manuscriptId || now.branchId !== current.branchId) return;
+      if (!card || now !== current) {
+        options.setStatus('批注列表已更新，请重新打开这条批注。', 'error');
+        return;
+      }
       scheduleCommentsLayout();
       showCard(card, form ? (cancel) => form(card, cancel) : undefined);
     } catch (error) {

@@ -3,8 +3,10 @@ import { resolve } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { journeyStartupRelay, ServiceClient, type ServiceStartupStep } from '../../src/main/service-client.js';
+import { serviceStartupMessage } from '../../src/main/service-startup-message.js';
 import { SERVICE_PROTOCOL_VERSION, type ServiceReadiness } from '../../src/shared/protocol.js';
 import { DATA_VERSION_MARKER_UNREADABLE, DATA_VERSION_MARKER_UNWRITABLE, FOREIGN_DATABASE, UPGRADE_BACKUP_EXISTS, UPGRADE_BACKUP_FAILED, UPGRADE_BACKUP_UNSUPPORTED, newerDataVersionMessage, olderDataVersionMessage } from '../../src/shared/data-version-labels.js';
+import { DATA_VERSION_TRANSITION_REQUIRED, NEWER_LIBRARY, UNREADABLE_LIBRARY } from '../../src/shared/data-version-labels.js';
 
 const childProcess = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock('node:child_process', () => ({ spawn: childProcess.spawn }));
@@ -93,6 +95,26 @@ describe('the service startup trace (Issue #675)', () => {
     expect(steps).toEqual(['store', 'stopped']);
   });
 
+  it('offers fixed exit guidance only for recognized readiness failures, never a storage action', () => {
+    for (const [code, next] of [['SERVICE_READINESS_INVALID', '安装'], ['SERVICE_TIMEOUT', '完全退出'], ['SERVICE_STOPPED', '保留原书库']] as const) {
+      const refusal = serviceStartupMessage('service-ready', code);
+      expect(refusal).toMatchObject({ kind: 'close', message: expect.stringContaining(next) });
+      expect(refusal?.message).not.toMatch(/就绪|校验|业务服务|升级|重发|损坏|[\\/_]/u);
+      expect(serviceStartupMessage('arguments', code)).toBeNull();
+    }
+    for (const code of ['DATA_VERSION_OLDER', 'SCHEMA_INVALID', 'C:/synthetic/detail', 'SERVICE_UNKNOWN']) {
+      expect(serviceStartupMessage('service-ready', code)).toBeNull();
+    }
+  });
+
+  it('does not wait for an operator on an unattended source journey after refusing startup', () => {
+    const message = serviceStartupMessage('service-ready', 'SERVICE_STOPPED');
+    expect(message?.kind).toBe('close');
+    expect(serviceStartupMessage('service-ready', 'SERVICE_STOPPED', { isPackaged: false, journey: 'J-01' })).toBeNull();
+    expect(serviceStartupMessage('service-ready', 'SERVICE_STOPPED', { isPackaged: false, journey: undefined })).toEqual(message);
+    expect(serviceStartupMessage('service-ready', 'SERVICE_STOPPED', { isPackaged: true, journey: 'J-01' })).toEqual(message);
+  });
+
   it('is relayed by main only under an E2E Journey, one fixed line per step', () => {
     const written: string[] = [];
     expect(journeyStartupRelay({}, (line) => written.push(line))).toBeUndefined();
@@ -119,6 +141,9 @@ describe('the service startup trace (Issue #675)', () => {
   it.each([
     ['DATA_VERSION_NEWER', newerDataVersionMessage(2, 90)],
     ['DATA_VERSION_OLDER', olderDataVersionMessage(1)],
+    ['DATA_VERSION_TRANSITION_REQUIRED', DATA_VERSION_TRANSITION_REQUIRED],
+    ['SCHEMA_UNSUPPORTED', NEWER_LIBRARY],
+    ['SCHEMA_INVALID', UNREADABLE_LIBRARY],
     ['DATA_STORE_FOREIGN', FOREIGN_DATABASE],
     ['DATA_VERSION_MARKER_UNREADABLE', DATA_VERSION_MARKER_UNREADABLE],
     ['DATA_VERSION_MARKER_UNWRITABLE', DATA_VERSION_MARKER_UNWRITABLE],
@@ -138,6 +163,7 @@ describe('the service startup trace (Issue #675)', () => {
 
   it.each([
     'AI7_SERVICE_STOPPED/DATA_VERSION_NEWER/"C:/private/data"',
+    'AI7_SERVICE_STOPPED/DATA_VERSION_TRANSITION_REQUIRED/"C:/private/data"',
     'AI7_SERVICE_STOPPED/DATA_VERSION_NEWER/{"message":"private"}',
     `AI7_SERVICE_STOPPED/DATA_VERSION_NEWER/${JSON.stringify(newerDataVersionMessage(9007199254740992, 90))}`,
     `AI7_SERVICE_STOPPED/UNEXPECTED/${JSON.stringify(DATA_VERSION_MARKER_UNREADABLE)}`,

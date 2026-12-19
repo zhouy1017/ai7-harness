@@ -24,7 +24,7 @@ import {
   parseReadersReportSynthesis,
   parseReadersReportUnitMessageHeader,
   parseReadersReportUnitResult,
-  readersReportContract,
+  readersReportContract, readersReportContract081,
   readersReportContractDigest,
   readersReportExemplarLine,
   readersReportMessageBlockIds,
@@ -97,8 +97,8 @@ function closedUnits(closed: ReadonlyArray<ClosedUnitOutcome<unknown>>): ClosedR
   return closed.map((outcome) => ({ unitOrdinal: outcome.unitOrdinal, result: outcome.result as ReadersReportUnitResult }));
 }
 
-export function readersReportKindDefinition(input: ReadersReportContractInput): AnalysisKindDefinition {
-  const contract = readersReportContract(input);
+export function readersReportKindDefinition(input: ReadersReportContractInput, historical = false): AnalysisKindDefinition {
+  const contract = (historical ? readersReportContract081 : readersReportContract)(input);
   const promptContractDigest = readersReportContractDigest(contract);
   const exemplars = { count: contract.input.exemplars.length, statement: readersReportExemplarLine(contract.input.exemplars) };
   return {

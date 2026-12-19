@@ -1,4 +1,5 @@
 import { REVIEW_SYNTHESIS_PLAN_LINE } from '../../src/shared/review-synthesis-wording.js';
+import { runOf, workspaceOf } from '../support/review-workbench.js';
 import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
 import { describe, expect, it } from 'vitest';
 import {
@@ -130,6 +131,7 @@ describe('the words of the 审阅 destination', () => {
       'trial-apply': '接受并应用',
       'trial-cancel': '取消',
       'ignore-now': '忽略',
+      'keep-usage': '保留用法',
       ignore: '忽略并备注…',
       'ignore-confirm': '确认忽略',
       'ignore-cancel': '取消',
@@ -238,6 +240,7 @@ describe('the words of the 审阅 destination', () => {
     expect(reviewCategoryProgressLine(running, Date.parse(startedAt) + 125_000).startsWith('本步骤用时已超过通常水平。正在逐个阅读范围审阅')).toBe(true);
     expect(reviewCategoryProgressLine(category({ state: 'settled', stateLabel: '已完成 · 发现可处理', findingsCount: 12, excludedCount: 2 }), now))
       .toBe('12 条发现，已标在稿件上；另有 2 条无法在稿件上定位，没有列为发现');
+    expect(reviewCategoryProgressLine(category({ state: 'settled', findingsCount: 0, detail: null, excludedCount: 0 }), now)).toBe('本次没有新发现');
     expect(reviewCategoryProgressLine(category({ state: 'settled', stateLabel: '已完成 · 发现可处理', findingsCount: 4 }), now)).toBe('4 条发现，已标在稿件上');
     expect(reviewCategoryProgressLine(category({ state: 'waiting' }), now)).toBe('排在前面的类别完成后开始');
     expect(reviewCategoryProgressLine(category({ state: 'refused', stateLabel: '未能开始', detail: '先完成基线分析，才有前后不一致的线索。' }), now))
@@ -254,7 +257,11 @@ describe('the words of the 审阅 destination', () => {
   });
 
   it('reads a finding: where it is, what it proposes, what it rests on, and never a verdict', () => {
-    expect(reviewFindingLocation({ chapterTitle: '第一章', blockPosition: 12 })).toBe('「第一章」 · 段落 12');
+    const chapters = [{ blockId: 'chapter', title: '第二章 老街', position: 5, endPosition: 9, level: 1 }];
+    expect(reviewFindingLocation({ chapterBlockId: 'chapter', chapterTitle: '第二章 老街', blockPosition: 7 }, chapters)).toBe('第二章 老街｜段落 2');
+    expect(reviewFindingLocation({ chapterBlockId: null, chapterTitle: null, blockPosition: 2 }, chapters)).toBe('章节之外｜段落 2');
+    expect(reviewFindingLocation({ chapterBlockId: null, chapterTitle: null, blockPosition: 2 }, [])).toBe('全书｜段落 2');
+    expect(reviewFindingLocation({ chapterTitle: '第二章 老街', blockPosition: 7 })).toBe('段落 7');
     expect(reviewFindingLocation({ chapterTitle: null, blockPosition: 12 })).toBe('段落 12');
     expect(reviewFindingLocation({ chapterTitle: null, blockPosition: null })).toBe('所在的段落已不在当前稿件中');
     expect(reviewReplacementLine('他们')).toBe('改为「他们」');
@@ -312,7 +319,7 @@ describe('the words of the 审阅 destination', () => {
 
   it('names the opened Run and says what each action came to', () => {
     expect(reviewRunHeading('第 3 次')).toBe('第 3 次审阅');
-    expect(reviewRunMetaLine('全书', 'r2')).toBe('全书 · 读的是修订版 r2');
+    expect(reviewRunMetaLine('全书', 'r2')).toBe('全书 · 第 2 稿');
     expect(reviewCreatedLine('2026/09/21 18:00:00')).toBe('创建于 2026/09/21 18:00:00');
     expect(reviewAuthorizedLine('2026/09/21 18:01:00')).toBe('授权于 2026/09/21 18:01:00');
     expect(reviewBatchReadyLine(3)).toBe('将把 3 条修改建议写入稿件；请核对后确认应用。');
@@ -327,9 +334,11 @@ describe('the words of the 审阅 destination', () => {
   it('reads 审阅 in one line on 工作概览', () => {
     const summary = { reviewRunId: 'run', ordinal: 2, label: '第 2 次', createdAt: '', scopeLabel: '全书', categoryLabels: ['错别字与规范用语'], state: 'settled' as const, stateLabel: '已完成', findingCounts: counts, reportVersion: null, historicalMarker: null };
     const row = (state: 'current' | 'needs-review') => ({ categoryId: 'x', label: 'x', state, stateLabel: '', lastRunOrdinal: 2, lastReviewedRevisionLabel: 'r1', changedBlocks: 0, unavailableReason: null });
-    expect(reviewOverviewLine({ runs: [], coverage: [] })).toBe('审阅 · 还没有审阅记录');
-    expect(reviewOverviewLine({ runs: [summary], coverage: [row('current')] })).toBe('审阅 · 最近一次是第 2 次（已完成），待处理 6 条');
-    expect(reviewOverviewLine({ runs: [summary], coverage: [row('needs-review'), row('needs-review')] })).toBe('审阅 · 最近一次是第 2 次（已完成），待处理 6 条；2 类需复审');
+    expect(reviewOverviewLine(workspaceOf())).toBe('审阅 · 还没有审阅记录');
+    expect(reviewOverviewLine(workspaceOf({ runs: [summary], coverage: [row('current')] }))).toBe('审阅 · 最近一次是第 2 次（已完成），待处理 6 条');
+    expect(reviewOverviewLine(workspaceOf({ runs: [summary], coverage: [row('needs-review'), row('needs-review')] }))).toBe('审阅 · 最近一次是第 2 次（已完成），待处理 6 条；2 类需复审');
+    const run = runOf({ reviewRunId: 'run', categories: runOf().categories.slice(1, 2), findingCounts: { ...counts, pending: 8 } });
+    expect(reviewOverviewLine(workspaceOf({ runs: [summary], run }))).toContain('已查全书 1 类、8 待看、尚未全面审阅');
   });
 });
 

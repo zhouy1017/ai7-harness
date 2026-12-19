@@ -2,7 +2,8 @@ import { navigation, type NavigationCheckpoint } from './navigation-generation.j
 
 import { technicalLayerVisible, technicalDisclosure, technicalWords } from './technical-layer.js';
 
-import type { BookTaskItemProjection, BookWorkbenchRoute, BookWorkOverviewProjection, GlobalAttentionItemProjection, GlobalAttentionTarget, ImportCommitProjection, ManuscriptReimportCommitProjection, ImportStartupProjection, ManuscriptWindowProjection, ResolvedBookWorkbenchRoute, TaskPlanKind } from '../shared/protocol.js';
+import type { BookTaskItemProjection, BookWorkbenchRoute, BookWorkOverviewProjection, GlobalAttentionTarget, ImportCommitProjection, ManuscriptReimportCommitProjection, ImportStartupProjection, ManuscriptWindowProjection, ResolvedBookWorkbenchRoute, TaskPlanKind } from '../shared/protocol.js';
+import type { TaskAttentionItem } from '../shared/protocol/historical-reading.js';
 
 import { NOTIFICATION_BOOK_LIST_LINE } from './notification-labels.js';
 
@@ -109,7 +110,7 @@ function renderGlobalAttention(bookId?: string | null): void {
   content.classList.add('global-attention');
   // A notice for several events of one Book opens the list of that Book alone (NOTIF-008), its own count beside it.
   const surface = mountGlobalAttention({
-    openTasks: () => renderTaskOverview(),
+    openTasks: () => renderTaskOverview(undefined, true),
     startTask: () => { renderTaskOverview(); state.taskOverviewSurface?.showStart(); },
     root: content,
     ...(bookId === undefined ? {} : { bookId }),
@@ -128,6 +129,7 @@ function renderGlobalAttention(bookId?: string | null): void {
 
 /** Global cross-Book task queue (Issue #1328): the page is a projection; records remain Book-owned. */
 function openOverviewTask(item: TaskOverviewItemProjection, view: 'plan' | 'run' | 'redo' | 'cancel' | 'unconfirmed' = 'run'): void {
+  if (item.attention.historyIssue) { void openGlobalAttentionTarget(item.target); return; }
   state.overviewDrawerBookId = item.bookId;
   const finder = () => [...screen.querySelectorAll<HTMLElement>('[data-task-item]')].find((node) => node.dataset['taskItem'] === item.itemId) ?? null;
   if (item.target.kind === 'task-intent-draft') taskDrawer.openDraft(item.target.bookId, item.target.draftId, finder);
@@ -178,10 +180,11 @@ function configureBookTask(bookId: string, kind: 'review' | 'writing', returnToO
     if (returnToOverview) screen.firstElementChild?.append(button('返回任务总览', 'quiet', () => renderTaskOverview()));
   });
 }
-function renderTaskOverview(focusItemId?: string): void {
+function renderTaskOverview(focusItemId?: string, showAll = false): void {
   taskDrawer.close(false);
   const content = panel(); content.classList.add('task-overview');
   const surface = mountTaskOverview({ root: content, api: api, setStatus, beforeStart: settleScreen,
+    showAll: showAll || focusItemId !== undefined,
     onChanged: () => globalAttentionReader.refresh(),
     onProjection: (projection) => paintTaskNavigationBadge(taskNavigationBadge, projection),
     openTarget: openOverviewTask, openRecord: (item) => void openGlobalAttentionTarget(item.target), openNetworkProxySettings: () => void renderModelServiceSettings(),
@@ -200,16 +203,18 @@ function renderTaskOverview(focusItemId?: string): void {
  * the Review Run open. A Book another window already shows is shown there, as 书库 does. Opening decides
  * nothing; a Recovery Attention State is claimed for this window only while no other window holds it.
  */
-async function openGlobalAttentionItem(item: GlobalAttentionItemProjection): Promise<void> {
+async function openGlobalAttentionItem(item: TaskAttentionItem): Promise<void> {
   const navigationRoute = navigation.begin();
+  if (item.historyIssue) return openGlobalAttentionTarget(item.target);
   if (item.nextStep === 'open-network-proxy') {
     await renderModelServiceSettings();
     return;
   }
   if (['analysis', 'analysis-plan', 'review', 'review-plan', 'task-plan', 'dialogue', 'task-intent-draft'].includes(item.target.kind)) {
-    const tasks = await api.inspectTaskOverview();
+    // The waiting item already carries its own destination if the separate overview fails.
+    const tasks = await api.inspectTaskOverview().catch(() => null);
     if (!navigationRoute.isCurrent()) return;
-    const task = tasks.groups.flatMap((group) => group.items).find((entry) => entry.itemId === item.itemId);
+    const task = tasks?.groups.flatMap((group) => group.items).find((entry) => entry.itemId === item.itemId);
     if (task) { if (task.state === 'completed') await openResult(task, 'attention'); else openOverviewTask(task); return; }
   }
   await openGlobalAttentionTarget(item.target);

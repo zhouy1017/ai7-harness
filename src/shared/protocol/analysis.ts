@@ -300,6 +300,8 @@ export const RUN_REPORT_USAGE_STAGES = ['units', 'cross-unit-reduction', 'assura
 export type RunReportUsageStageId = (typeof RUN_REPORT_USAGE_STAGES)[number];
 
 export interface RunReportUsageProjection {
+  /** Explicitly reported cache hits only. Absent for historical and unmetered calls. */
+  reportedCacheReadTokens?: number;
   localToolCalls?: Readonly<Record<string, number>>;
   retrievalCalls?: number;
   exactFetchCalls?: number;

@@ -1,3 +1,4 @@
+import { unmountScreen } from '../../src/renderer/screen-lifecycle.js';
 import { styleInput } from '../../src/renderer/components/controls.js';
 import { localDayTimeLabel } from '../../src/shared/report-wording.js';
 import { visibleGlobalAttention } from '../../src/renderer/global-attention.js';
@@ -100,7 +101,7 @@ function harness(api: object = {}) {
   const renderBookOverview = vi.fn((overview: { book: { bookId: string } }) => replaceScreen(overview.book.bookId, undefined));
   const renderBaselineAnalysis = vi.fn((host: HTMLElement) => host.append(element('p', '', '已读取分析')));
  const guardedApi = reconcileBookWorkbenchApi({acknowledgeImportCompletion:async()=>undefined,inspectGlobalAttention:async()=>({groups:[]}),inspectTaskOverview:async()=>({groups:[]}),getPreferences:async()=>({values:{'onboarding.state':'skipped'}}),getProductDataLocation:async()=>({}),getModelServiceSettings:async()=>({roles:[]}),...api} as never, {bookOnScreen:()=>navigation.bookId,editorOnScreen:()=>{const editor=context?.['manuscriptOnScreen'] as {manuscriptId:string;branchId:string}|null;return editor&&editor.manuscriptId?{manuscriptId:editor.manuscriptId,branchId:editor.branchId}:null;},left:()=>shell.leaveBook(),failed:(error,retry)=>(context['reportReacquisitionFailure'] as (error:unknown,retry:()=>Promise<void>)=>void)(error,retry),recovered:()=>{(context['clearBookReacquisitionNotice'] as ()=>void)();}},navigation);
-  context = createContext({ localDayTimeLabel, visibleGlobalAttention, technicalLayerVisible: false, showOnboardingCard, styleInput, navigation, BookHeldElsewhereError, BookOwnershipFailure, bookOwnershipFailureLine, sendJournalEdit, focusAfterLoad, Error, shellNavigation:navigation, rememberActionDefaults:async()=>undefined, hasErrorCode:()=>false, renderImported:vi.fn(), queueMicrotask, api: guardedApi, rendererApi: guardedApi, window: { ai7: guardedApi }, document, screen, shell, setStatus,
+  context = createContext({ unmountScreen, localDayTimeLabel, visibleGlobalAttention, technicalLayerVisible: false, showOnboardingCard, styleInput, navigation, BookHeldElsewhereError, BookOwnershipFailure, bookOwnershipFailureLine, sendJournalEdit, focusAfterLoad, Error, shellNavigation:navigation, rememberActionDefaults:async()=>undefined, hasErrorCode:()=>false, renderImported:vi.fn(), queueMicrotask, api: guardedApi, rendererApi: guardedApi, window: { ai7: guardedApi }, document, screen, shell, setStatus,
     localStorage: { getItem: () => 'on' }, showQuietNotice: vi.fn(), openCurrentBookCompletion, AUTO_RESULT_KEY: 'ai7.task-overview.auto-result',
     notice: { raise: vi.fn(), settle: vi.fn(), summarize: vi.fn() }, finished: [], needing: [], standing: new Set(), returning: false,
     options: { get api() { return guardedApi; }, drawerView: () => (context['taskDrawer'] as { view(): unknown }).view(), openWindow: (entry: unknown) => (context['openOverviewResult'] as (entry: unknown) => void)(entry) },
@@ -145,6 +146,24 @@ function harness(api: object = {}) {
   return { screen, setStatus, focus, shell, context, actions, renderBookOverview, renderBaselineAnalysis, replaceScreen,
     run: (expression: string) => runInContext(expression, context) as Promise<void> };
 }
+
+it('detaches every shortcut when replacing the screen even if a panel throws during teardown', () => {
+  const page = harness(), pressed = vi.fn(), handlers = new Set<() => void>();
+  for (let visit = 0; visit < 20; visit++) {
+    page.replaceScreen('keyboard-settings');
+    const handler = () => pressed();
+    handlers.add(handler);
+    page.context['keyboardSettingsOff'] = () => handlers.delete(handler);
+  }
+  for (const handler of handlers) handler();
+  expect(pressed).toHaveBeenCalledTimes(1);
+  const broken = vi.fn(() => { throw new Error('panel failure'); });
+  page.context['reviewWorkspace'] = { destroy: broken };
+  expect(() => page.replaceScreen('help')).toThrow('panel failure');
+  expect(handlers.size).toBe(0);
+  page.replaceScreen('help');
+  expect(broken).toHaveBeenCalledTimes(1);
+});
 
 it.each(['help', 'global-agent'])('keeps the latest destination when a global entry answers after %s opens', async (destination) => {
   const answer = Promise.withResolvers<void>();
@@ -202,6 +221,52 @@ it('routes 评估 to the owned book and leaves its manuscript scope intact', asy
   expect(page.screen.dataset['screen']).toBe('book-evaluation');
   expect(page.context['evaluationOptions']).toMatchObject({ bookId: 'a' });
   expect(openBookWorkbench).not.toHaveBeenCalled();
+});
+
+it('settles before each tab switch and returns to the saved block of the same open book (#2008)', async () => {
+  const route = { kind: 'book', bookId: 'a', bookTitle: '甲' };
+  const saved = { ...anchor, entry: { blockId: 'p23000', state: 'exact' } };
+  const read = vi.fn(async () => ({ bookId: 'a' }));
+  const page = harness({ getBookWorkbenchRoute: async () => route,
+    getBookOverview: async () => ({ book: { bookId: 'a', title: '甲' }, manuscriptAnchor: saved }), getManuscriptWindowAt: read });
+  const go = (section: string) => page.run(`leaveThen(() => openBookSection({bookId:'a',title:'甲'}, '${section}'))`);
+  await go('manuscript');
+  const hold = Promise.withResolvers<boolean>();
+  vi.mocked(page.context['settleScreen'] as () => Promise<boolean>).mockReturnValueOnce(hold.promise);
+  const refused = go('review');
+  expect(page.screen.dataset['screen']).toBe('editor');
+  hold.resolve(false); await refused;
+  expect(page.screen.dataset['screen']).toBe('editor');
+  for (const pass of ['cold', 'warm']) {
+    for (const section of ['review', 'evaluation']) {
+      const start = performance.now();
+      await go(section);
+      const shown = performance.now();
+      expect(page.screen.dataset['screen']).toBe('book-' + section);
+      const returning = performance.now();
+      await go('manuscript');
+      console.info('[#2008 route ms]', pass, section, (shown - start).toFixed(2), (performance.now() - returning).toFixed(2));
+      expect(page.screen.dataset['screen']).toBe('editor');
+      expect(read).toHaveBeenLastCalledWith({ manuscriptId: 'primary', branchId: 'branch', target: { kind: 'block', blockId: 'p23000' } });
+    }
+  }
+  expect(read).toHaveBeenCalledTimes(5);
+});
+
+it('keeps the last review or evaluation tab when the previous route answers late, without reloading the manuscript', async () => {
+  const pending = Promise.withResolvers<{ kind: 'book'; bookId: string; bookTitle: string }>();
+  const route = { kind: 'book' as const, bookId: 'a', bookTitle: '甲' };
+  const getManuscriptWindowAt = vi.fn(), getBookOverview = vi.fn();
+  const page = harness({ getManuscriptWindowAt, getBookOverview, getBookWorkbenchRoute: vi.fn(async () => route)
+    .mockImplementationOnce(() => pending.promise) });
+  const earlier = page.run("openBookSection({bookId:'a', title:'甲'}, 'review')");
+  await page.run("openBookSection({bookId:'a', title:'甲'}, 'evaluation')");
+  pending.resolve(route); await earlier;
+  expect(page.screen.dataset['screen']).toBe('book-evaluation');
+  await page.run("openBookSection({bookId:'a', title:'甲'}, 'review')");
+  expect(page.screen.dataset['screen']).toBe('book-review');
+  expect(getBookOverview).not.toHaveBeenCalled();
+  expect(getManuscriptWindowAt).not.toHaveBeenCalled();
 });
 
 it('can retry a refused ledger read and never mounts a late answer on a departed page', async () => {

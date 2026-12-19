@@ -1,7 +1,7 @@
 import { AUTHOR_CHANNEL_LABELS as channels } from '../shared/protocol/returned-agreement.js';
 import type { AgreementAction, AgreementRef, AgreementSource, AgreementView, AuthorCommunication, RecordAgreementInput } from '../shared/protocol/returned-agreement.js';
 import type { ReplySource, ReturnedFile, ReturnedReply, SentOutline } from '../shared/protocol/returned-threads.js';
-import { button, choice, field, node, note, problem, row, section, type ReturnPane } from './returned-workspace-controls.js';
+import { returnTime, button, choice, field, node, note, problem, row, section, type ReturnPane } from './returned-workspace-controls.js';
 
 const actions: Record<AgreementAction, string> = {
   propose: '登记提议', object: '记录异议', agree: '确认双方共识', retain: '尊重作者保留', escalate: '升级终审', reopen: '重开协商',
@@ -41,7 +41,7 @@ export function exchanges() {
       }), outline?.threads === null)));
     if (!outline) return area;
     if (!outline.threads) area.append(note('这份提纲没有可回复批注，不能据此认领。请核对原送达。'));
-    if (received) area.append(note(received.receivedAt + ' · 这次读到 ' + received.replies.length + ' 条回复'));
+    if (received) area.append(note(returnTime(received.receivedAt) + ' · 这次读到 ' + received.replies.length + ' 条回复'));
     if (replies.length === 0) area.append(note('尚未读到回复。'));
     const shown = new Set<string>();
     for (const thread of outline.threads ?? []) {
@@ -69,7 +69,7 @@ export function exchanges() {
     const { replyId, revision, source } = reply;
     const by = source?.kind === 'author' ? '作者' : source?.label;
     card.append(node('strong', reply.state === 'held' ? '未对上 · 待认领' : by ? '已认领 · ' + by : '待认领'),
-      note(['Word 署名 ' + (reply.authorLabel || '未署名'), reply.writtenAt].filter(Boolean).join(' · ')), node('blockquote', reply.body));
+      note(['Word 署名 ' + (reply.authorLabel || '未署名'), returnTime(reply.writtenAt)].filter(Boolean).join(' · ')), node('blockquote', reply.body));
     for (const issue of reply.problems) card.append(problem(issue.message + issue.next));
     if (reply.incomplete) card.append(problem('回复含有未能显示的内容，请核对原文件。'));
     const other = field(store, 'writer:' + replyId, '其他回复人', source?.kind === 'other' ? source.label : '');
@@ -105,9 +105,9 @@ export function exchanges() {
     for (const event of item.history) {
       const source = event.source;
       const origin = source.kind === 'delivery' ? '已送达提纲' : source.kind === 'editor' ? '重开原因 · ' + source.reason
-        : source.kind === 'reply' ? ['作者回复', source.writtenAt, source.body].filter(Boolean).join(' · ')
+        : source.kind === 'reply' ? ['作者回复', returnTime(source.writtenAt), source.body].filter(Boolean).join(' · ')
         : [channels[source.channel], source.date, source.reference, source.words].join(' · ');
-      card.append(node('strong', actions[event.action] + ' · ' + event.recordedAt), note(event.appliesTo + ' · 例外 ' + (event.exceptions || '无')), note(origin));
+      card.append(node('strong', actions[event.action] + ' · ' + returnTime(event.recordedAt)), note(event.appliesTo + ' · 例外 ' + (event.exceptions || '无')), note(origin));
       if (event.sourceProblem) card.append(problem(event.sourceProblem));
     }
     if (item.lockedBy) card.append(problem('另一份提纲已谈定此项。请回到原送达的协商记录重开。' + item.lockedBy.appliesTo));
@@ -127,7 +127,7 @@ export function exchanges() {
     const except = field(store, id + 'exceptions', '例外（没有可留空）', last?.exceptions);
     const author = answers.filter(r => r.state === 'claimed' && r.source?.kind === 'author' && !r.incomplete);
     const options = Object.keys(channels) as AuthorCommunication['channel'][];
-    const source = choice('依据哪次沟通', [...author.map(r => '作者回复 · ' + (r.writtenAt ?? '') + ' ' + r.body), ...Object.values(channels)]);
+    const source = choice('依据哪次沟通', [...author.map(r => '作者回复 · ' + returnTime(r.writtenAt) + ' ' + r.body), ...Object.values(channels)]);
     const date = field(store, id + 'date', '沟通日期（年-月-日）');
     const reference = field(store, id + 'reference', '可核对的出处');
     const words = field(store, id + 'words', '作者原话');

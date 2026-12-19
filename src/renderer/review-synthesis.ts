@@ -14,7 +14,7 @@ import { REVIEW_ACTION_LABELS } from './review-labels.js';
 export function reviewSynthesisGenerateRow(runChoice: RuntimeExecutionConfig | undefined,
   load: () => Promise<{ settings: ModelServiceSettingsProjection; favourites: ModelFavourites }>, generate: (config: RuntimeExecutionConfig) => void): HTMLElement {
   let config: RuntimeExecutionConfig = runChoice ?? {};
-  const chooser = createDispatchChooser({ role: 'main-editorial', changed: (next) => { config = next; } });
+  const chooser = createDispatchChooser({ role: 'main-editorial', changed: (next) => { config = next; problem.textContent = chooser.problem() ?? ''; } });
   const button = document.createElement('button');
   button.type = 'button'; button.className = 'secondary'; button.dataset['reviewAction'] = 'generate-synthesis'; button.textContent = REVIEW_ACTION_LABELS['generate-synthesis'];
   const problem = document.createElement('p'); problem.className = 'task-bar-refusal'; problem.setAttribute('role', 'status');

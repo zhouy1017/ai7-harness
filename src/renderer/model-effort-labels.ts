@@ -1,3 +1,4 @@
+import { recordedModelName } from '../shared/report-wording.js';
 import { technicalLayerVisible, technicalWords } from './technical-layer.js';
 
 /** 思考强度's words, shared by 设置 › 模型服务 and the per-task chooser. */
@@ -33,7 +34,7 @@ const RECORDED_LEVEL = new RegExp(`@(${Object.keys(LEVEL_WORDS).join('|')})(?![\
  */
 export function modelEffortWords(text: string, technical = technicalLayerVisible): string {
   if (technical) return text;
-  return text.replace(RECORDED_LEVEL, (_match, level: string) => `@${LEVEL_WORDS[level]}`).replace(/@(\d+)$/u, '@思考上限 $1');
+  return recordedModelName(text).replace(RECORDED_LEVEL, (_match, level: string) => `@${LEVEL_WORDS[level]}`).replace(/@(\d+)$/u, '@思考上限 $1');
 }
 
 /** What a role or a record uses, in the same words as the list. */

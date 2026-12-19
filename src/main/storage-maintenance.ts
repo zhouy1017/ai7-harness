@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { dialog } from 'electron';
+import { storageFailureMessage } from '../shared/data-version-labels.js';
 
 type Action = 'preflight' | 'upgrade' | 'resume' | 'rollback' | 'check-rollback';
 type MaintenanceResult = {
@@ -35,11 +36,7 @@ export async function storageMaintenance(
   } catch {
     result = { ok: false, message: '' };
   }
-  const message = result.ok ? result.message : [
-    '书库操作未能完成。升级前的书库会安全保留。',
-    `如果备份已完成，可在此文件夹找到备份：${root}-backups`,
-    result.message,
-  ].filter(Boolean).join('\n');
+  const message = result.ok ? result.message : storageFailureMessage(result.message);
   if (message) await dialog.showMessageBox({ type: result.ok ? 'info' : 'error', title: '书库升级', message, buttons: ['关闭'] });
   return result.ok && !result.restored ? result : undefined;
 }

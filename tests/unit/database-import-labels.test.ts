@@ -13,6 +13,7 @@ import {
   DATABASE_REPLACE_CONSEQUENCE,
   DATABASE_REPLACEMENT_NO_RECORDS,
   databaseImportBookLine,
+  databaseImportErrorLine,
   databaseImportMoreBooksLine,
   databaseImportPreviewRows,
   databaseImportRefusalLine,
@@ -46,6 +47,7 @@ const preview: DatabaseImportPreviewProjection = {
   members: 12,
   books: [],
   bookCounts: { new: 0, present: 0, sameTitle: 0 },
+  bookPreferences: { total: 4, missing: 2, repairBooks: 1, unmatched: 1 },
   mergeNotices: [],
   mergeRefusal: null,
 };
@@ -100,6 +102,9 @@ describe('导入数据库\'s words', () => {
       ['来源', '导出数据库 · 〔09-25T02:00〕'],
       ['版本', '数据版本 1 · 与本机相同 · 软件 0.1.0'],
       ['内容', '3 本图书 · 5 个来源版本 · 资料库 2 项 · 书系 1 个'],
+      ['本书例外与指导', '文件中共 4 条。合并时保留本机的本社设置。'],
+      ['缺项', '已合并的 1 本书缺 2 条，可从原文件补回。另有 1 条无法核对来源，请选择上次合并用的原文件。'],
+      ['本机备份', '操作前会新建并核对备份。备份失败时，本机数据保持原样。'],
       ['完整性', '已逐项核对 12 个文件，完整'],
     ]);
     expect(DATABASE_PACKAGE_ORIGIN_LABELS).toEqual({
@@ -107,6 +112,8 @@ describe('导入数据库\'s words', () => {
       'pre-upgrade-backup': '升级前备份',
     });
     expect(databaseImportRefusalLine(preview)).toBeNull();
+    expect(databaseImportBookLine({ bookId: 'one', title: '甲书', status: 'present', internalNumberCleared: false, missingPreferences: 2 }))
+      .toBe('《甲书》 · 仅补回 2 条例外与指导');
   });
 
   it('says why a file that does not fit this AI7 offers no choice', () => {
@@ -116,10 +123,15 @@ describe('导入数据库\'s words', () => {
       databaseImportVersionLine({ ...preview, compatibility: 'newer-schema', softwareVersion: '0.2.0' }),
     ]).toEqual([
       '数据版本 2 · 比本机的数据版本 1 新，请先更新 AI7 · 软件 0.1.0',
-      '数据版本 1 · 比本机的数据版本 2 旧，请先用 0.7.3 导入并重新导出 · 软件 0.1.0',
+      '数据版本 1 · 需要过渡，请先用 AI7 0.7.3 导入并重新导出 · 软件 0.1.0',
       '数据版本 1 · 由更新的 AI7 做成，请先更新 AI7 · 软件 0.2.0',
     ]);
-    expect(databaseImportRefusalLine({ compatibility: 'newer-schema' })).toBe('这个文件的数据版本与本机 AI7 不兼容，不能导入。');
+    expect(databaseImportRefusalLine({ compatibility: 'newer-schema' })).toContain('请先更新 AI7');
+    expect(databaseImportRefusalLine({ compatibility: 'older-data-version' })).toContain('0.7.3');
+    expect(databaseImportVersionLine({ ...preview, localDataVersion: 2 })).toContain('可在导入时升级');
+    expect(databaseImportErrorLine('DATABASE_IMPORT_UNREADABLE')).toContain('不能合并或替换');
+    expect(databaseImportErrorLine('DATABASE_PACKAGE_DAMAGED')).toContain('损坏');
+    expect(databaseImportErrorLine('DATABASE_MERGE_FAILED')).toContain('重新预览');
   });
 
   it('states the replacement waiting, each replacement recorded, and the roll-back', () => {

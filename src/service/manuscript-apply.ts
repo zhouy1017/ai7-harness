@@ -11,7 +11,7 @@ import { graphemesOf } from '../shared/mark-anchor.js';
 import { inverseTargetsTouchInOrder, type InverseTarget } from './manuscript/structural-edits.js';
 import { workingBlock } from './manuscript/working-positions.js';
 import { transact } from './manuscript/bounded-kernel.js';
-import { recordEffectPart } from './manuscript/editor-steps.js';
+import { recordEffectPart, withEditorStep } from './manuscript/editor-steps.js';
 import {
   MAX_MARK_BODY_CODE_UNITS,
   type ApplyChangeSuggestionBatchInput,
@@ -208,7 +208,7 @@ export class ManuscriptApplyStore {
     return this.#commit(input, 'apply', input.interaction, input.clientEffectId, null, [{
       markId: input.markId, itemId: target.itemId, blockId: target.blockId, fromGrapheme: target.fromGrapheme,
       toGrapheme: target.toGrapheme, expectedText: target.currentText, insertText, decision, standsAs: 'applied',
-    }], project ? input.markId : null, revision);
+    }], project ? input.markId : null, revision, input.editorRevision);
   }
 
   /**
@@ -232,7 +232,7 @@ export class ManuscriptApplyStore {
       };
     });
     this.#requireAtomicScope(input.branchId, planned.map((item) => item.itemId));
-    return this.#commit(input, 'apply', 'confirm-batch-apply', input.clientEffectId, null, planned, input.markIds[0]!);
+    return this.#commit(input, 'apply', 'confirm-batch-apply', input.clientEffectId, null, planned, input.markIds[0]!, undefined, input.editorRevision);
   }
 
   /**
@@ -462,6 +462,7 @@ export class ManuscriptApplyStore {
     planned: ReadonlyArray<PlannedTarget>,
     projectedMarkId: string | null,
     revision?: ReviewFindingRevision,
+    editorRevision?: ApplyChangeSuggestionInput['editorRevision'],
   ): ManuscriptApplyCommandProjection {
     // EREC-005: while an Effect identity of this branch stands 结果待确认, no other Apply could be told apart from it.
     requireApply(this.#db.prepare(`SELECT 1 FROM manuscript_outcome_recovery o WHERE o.manuscript_id = ? AND o.branch_id = ? AND o.state = 'unresolved'
@@ -480,6 +481,20 @@ export class ManuscriptApplyStore {
       target.itemId, target.blockId, target.fromGrapheme, target.toGrapheme, sha256(target.expectedText), sha256(target.insertText),
     ])));
     const record = (commit: ExactReplacementCommit) => {
+      if (editorRevision !== undefined) {
+        // Only the new, undecided editor cards of this exact revision may follow the text on undo.
+        // Match creation IDs in order, never a shared rationale, timestamp or identical proposal.
+        const fresh = this.#db.prepare(`SELECT 1 FROM editorial_marks m JOIN proposal_change_items i USING (mark_id)
+          WHERE m.mark_id = ? AND m.client_mark_id = ? AND m.source_kind = 'editor' AND m.converted_from_mark_id IS NULL
+            AND m.branch_id = ? AND m.status = 'open' AND m.pinned_revision_id = ? AND m.pinned_journal_sequence = ?
+            AND NOT EXISTS (SELECT 1 FROM proposal_item_decisions d WHERE d.item_id = i.item_id)`);
+        const ids = editorRevision.clientMarkIds;
+        requireApply((interaction === 'accept-and-apply' || interaction === 'confirm-batch-apply') &&
+          (editorRevision.kind === 'revise' || (editorRevision.kind === 'replace-current' && interaction === 'accept-and-apply')) &&
+          Array.isArray(ids) && ids.length === planned.length && planned.every((target, index) =>
+            typeof ids[index] === 'string' && fresh.get(target.markId, ids[index]!, binding.branchId, commit.before.revisionId, commit.before.journalSequence)),
+          'APPLY_INVALID', '本次修订的修改建议已变化，请重新核对。');
+      }
       const effectId = randomUUID();
       const approvalId = randomUUID();
       const dispatchId = randomUUID();
@@ -553,7 +568,12 @@ export class ManuscriptApplyStore {
     };
     transact(this.#db, () => {
       if (kind === 'apply') requireReviewConstraints(this.#db, binding.branchId, planned, revision);
-      this.#manuscript.commitExactReplacements(binding.manuscriptId, binding.branchId, targets, this.#lifetimeId, record);
+      const write = () => this.#manuscript.commitExactReplacements(binding.manuscriptId, binding.branchId, targets, this.#lifetimeId, record);
+      // The existing replacement step owns exactly the cards created for its edit (#1966).
+      if (editorRevision === undefined) write();
+      else withEditorStep(this.#db, binding.branchId, {
+        kind: 'replace-all', label: () => editorRevision.kind === 'replace-current' ? '替换当前处' : '修改此处',
+      }, write);
     });
     // An editor step's dispatch (Issue #1654) and 全部替换's per-occurrence Apply ask for no answer: the caller answers once.
     if (projectedMarkId === null) return {} as ManuscriptApplyCommandProjection;

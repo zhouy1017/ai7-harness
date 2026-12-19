@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sha256Hex } from '../../src/service/analysis/canonical.js';
 import { graphemeCount } from '../../src/service/analysis/factual-review-contract.js';
 import type { RetainedEvidence } from '../../src/service/analysis/factual-review-evidence.js';
+import * as definitions from '../../src/service/editorial-content/catalogue.js';
 import { contentDigest, embeddedCarrier, embeddedCatalogue, readContentCatalogue, type ContentCatalogue } from '../../src/service/editorial-content/catalogue.js';
 import { EditorialContentError, EditorialContentService, type MechanicalContext } from '../../src/service/editorial-content/service.js';
 import { resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
@@ -97,6 +98,9 @@ describe('K02 on the working text of a Book', () => {
     const table = await store!.standardTables.saveStandardTable({ name: '本社合成词表', kind: 'word-forms', versionLabel: '2026年合成版', sourceDescription: '测试编写', entries: [row] });
     expect(await form()).toMatchObject({ rule: { state: 'checked' }, items: [{ anchor: { blockId: target, quote: '合成词型' }, proposed: null, handling: 'advisory', existingFindingId: null, alternatives: [{ form: '合成词形', table: '本社合成词表', edition: '2026年合成版' }] }] });
 
+    // Only the isolated form qualifies for V01. The embedded mention stays advisory.
+    const isolatedText = '合成词型。';
+    const isolated = write(book, 1, isolatedText);
     const policy = await resolveSourceCheckoutLaunchPolicy(roots.codeRoot);
     let work = store!.createReviewRunPreparationWork(book.bookId, ['local-text-check'], { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null }, policy, null, [], null, null, null,
       { punctuation: 'chinese-prose', numerals: 'off', publication: 'unknown', numeralRules: [], numeralsConfirmed: false, excludedRanges: [], doubledEllipsisBlockIds: [], tables: { characters: false, variantWords: true, houseWordList: null, bookTerms: [], tableIds: [table.table.tableId] } });
@@ -105,10 +109,15 @@ describe('K02 on the working text of a Book', () => {
     store!.authorizeReviewRun(book.bookId, reviewRunId, store!.inspectTaskPlan({ bookId: book.bookId, kind: 'review-run', ref: reviewRunId }).start.categoryDigests);
     const noModel: ReviewRunExecutionOwner = { get busy(): boolean { throw new Error('model'); }, admitAndDispatch() { throw new Error('model'); }, whenPlaceFree() { throw new Error('model'); }, whenDone() { throw new Error('model'); } };
     const driver = new ReviewRunDriver(store!.reviewRunDriveSteps, noModel); await driver.drive(reviewRunId); await driver.dispose();
-    const shown = store!.inspectReviewWorkspace(book.bookId, reviewRunId).run!.findings.filter((finding) => finding.blockId === target);
+    const findings = store!.inspectReviewWorkspace(book.bookId, reviewRunId).run!.findings;
+    expect(findings.filter((finding) => finding.blockId === target)).toEqual([]);
+    const shown = findings.filter((finding) => finding.blockId === isolated);
     expect(shown.map((finding) => finding.quote)).toEqual(['合成词型']);
     const existingFindings = shown.map((finding) => ({ findingId: finding.findingId, ruleId: 'V01', blockId: finding.blockId, fromGrapheme: finding.fromGrapheme, toGrapheme: finding.toGrapheme }));
-    expect((await form({ ...CONTEXT, existingFindings })).items).toMatchObject([{ existingFindingId: shown[0]!.findingId, anchor: anchor(target, text, '合成词型') }]);
+    expect((await form({ ...CONTEXT, existingFindings })).items).toMatchObject([
+      { existingFindingId: null, anchor: anchor(target, text, '合成词型') },
+      { existingFindingId: shown[0]!.findingId, anchor: anchor(isolated, isolatedText, '合成词型') }
+    ]);
     store!.standardTables.setStandardTableEnabled({ tableId: table.table.tableId, enabled: false });
     expect((await form()).rule).toMatchObject({ state: 'not-run', gaps: [{ code: 'TABLE_RIGHTS_MISSING' }, { code: 'TABLE_RIGHTS_MISSING' }] });
     for (const entry of store!.standardTables.inspectStandardTables().tables) store!.standardTables.setStandardTableEnabled({ tableId: entry.tableId, enabled: false });
@@ -181,6 +190,7 @@ describe('the editor’s choices over the content', () => {
     const { book, content } = await openBook();
     store!.close(); store = undefined;
     expect(asEarlierRevision(db!, 121)).toContain('editorial_content_events');
+    expect(group(content.inspect(null), 'K02')).toMatchObject({ inheritingBookCount: 1 });
     expect(content.inspect(book.bookId).groups.map((entry) => entry.state)).toEqual(['ready', 'ready', 'ready', 'ready', 'ready']);
     expect(refusal(() => content.choose(choice({}))).code).toBe('EDITORIAL_CONTENT_STATE_UNAVAILABLE');
   });
@@ -213,6 +223,39 @@ describe('the editor’s choices over the content', () => {
     const scan = await content.scanMechanical(content.freeze(book.bookId), book.branchId, CONTEXT);
     expect(scan.rules.map((rule) => [rule.ruleId, rule.state])).toEqual([['PUNC-01', 'not-run'], ['SPACE-01', 'not-run'], ['FORM-01', 'not-run'], ['NUM-01', 'checked']]);
     expect(content.freeze(book.other).rulesOff).toEqual([]);
+  });
+
+  it('isolates a missing edition until an editor explicitly adopts its replacement (#1997)', async () => {
+    const book = await installed();
+    const catalogue = withSecondVersion();
+    const content = new EditorialContentService(db!, catalogue);
+    content.choose(choice({ bookId: book.bookId, ruleId: 'NUM-01', action: 'disable' }));
+    const old = content.freeze(book.bookId);
+    reopen();
+    const removed = { ...catalogue, groups: catalogue.groups.filter(g => g.groupId !== 'K02') };
+    const missing = vi.spyOn(definitions, 'embeddedCatalogue').mockReturnValue(removed);
+    try {
+      store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
+      expect(store.getManuscriptWindow(book.manuscriptId, book.branchId, null).revisionId).toBe(book.revisionId);
+      expect(new EditorialContentService(db!).checkPin(old, book.bookId).changes).toContainEqual(
+        expect.objectContaining({ groupId: 'K02', code: 'VERSION_UNAVAILABLE', recheckable: false }));
+    } finally {
+      store?.close(); store = undefined;
+      missing.mockRestore();
+    }
+    const absent = new EditorialContentService(db!, removed);
+    expect(absent.freeze(book.bookId).gaps).toContainEqual(expect.objectContaining({ groupId: 'K02', code: 'FILE_MISSING' }));
+    const incomplete = new EditorialContentService(db!, { ...catalogue, groups: catalogue.groups.map(g =>
+      g.groupId === 'K02' && g.version === 1 ? { ...g, gaps: [definitions.contentGap('FILE_MISSING', 'K02')] } : g) });
+    expect(incomplete.freeze(book.bookId).groups.some(g => g.groupId === 'K02')).toBe(false);
+    const next = new EditorialContentService(db!, { ...catalogue, groups: catalogue.groups.filter(g => g.groupId !== 'K02' || g.version !== 1) });
+    expect(next.checkPin(old, book.bookId).changes).toContainEqual(expect.objectContaining({ groupId: 'K02', code: 'VERSION_UNAVAILABLE', recheckable: false }));
+    expect(next.freeze(book.bookId).groups.some(g => g.groupId === 'K02')).toBe(false);
+    expect(next.freeze(book.bookId).gaps).toContainEqual(expect.objectContaining({ groupId: 'K02', code: 'FILE_MISSING' }));
+    expect(group(next.inspect(book.other), 'K02')).toMatchObject({ version: 2, state: 'ready' });
+    next.choose(choice({ version: 2, action: 'adopt', expectedSequence: 1 }));
+    expect(group(next.inspect(book.bookId), 'K02')).toMatchObject({ version: 2, state: 'ready' });
+    expect(next.checkPin(old, book.bookId).changes[0]!.recheckable).toBe(false);
   });
 
   it('takes a new version, unless it would disturb a local choice; then both stand until the editor decides', async () => {

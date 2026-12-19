@@ -49,7 +49,7 @@ export type ShellActive =
   | { readonly kind: 'section'; readonly section: ShellBookSection }
   | { readonly kind: 'none' };
 
-/** Below this width the sidebar shows icons only, whatever its remembered state (editor-surfaces §0.3). */
+/** Below this width the sidebar uses its compact rail, whatever its remembered state. */
 export const SIDEBAR_ICONS_ONLY_BELOW_PX = 760;
 
 export type SidebarMode = 'full' | 'icons';
@@ -158,6 +158,22 @@ export function sidebarBookRows(
 /** The first character a collapsed row shows for a Book: its title's, as the editor reads it. */
 export function bookIcon(title: string): string {
   return title.match(/[\p{L}\p{N}]/u)?.[0] ?? SHELL_LABELS.bookIcon;
+}
+
+/** Keep a readable prefix and one distinguishing character, numbering otherwise identical abbreviations. */
+function briefBookNames(rows: readonly SidebarBookRow[]): Map<string, string> {
+  const titles = rows.map(row => row.title.match(/[\p{L}\p{N}]/gu) ?? [SHELL_LABELS.bookIcon]);
+  const prefixes = titles.map(chars => chars.slice(0, 3).join(''));
+  const names = titles.map((chars, index) => {
+    const peers = titles.filter((_, i) => i !== index && prefixes[i] === prefixes[index]);
+    if (!peers.length) return prefixes[index]!;
+    const distinct = chars.find((char, i) => peers.every(other => other[i] !== char));
+    return chars.slice(0, 2).join('') + (distinct ?? '');
+  });
+  return new Map(rows.map(({ bookId }, i) => {
+    const name = names[i]!;
+    return [bookId, names.indexOf(name) === names.lastIndexOf(name) ? name : `${titles[i]![0]}·${i + 1}`];
+  }));
 }
 
 /**
@@ -287,13 +303,16 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, t
   return node;
 }
 
-/** A sidebar row with a fixed SVG symbol, accessible text and a hover name. */
-function navLink(label: string, icon: string, activate: () => void): HTMLAnchorElement {
+function shortLabel(text: string): HTMLElement {
+  const caption = el('span', 'nav-short', text);
+  caption.setAttribute('aria-hidden', 'true');
+  return caption;
+}
+
+function sidebarLink(label: string, activate: () => void): HTMLAnchorElement {
   const link = el('a', 'sidebar-link');
   link.href = '#';
-  link.dataset['navIcon'] = icon;
   link.title = label;
-  link.append(navigationIcon(icon), el('span', 'nav-label', label));
   link.addEventListener('click', (event) => {
     event.preventDefault();
     if (link.getAttribute('aria-disabled') === 'true') return;
@@ -302,17 +321,32 @@ function navLink(label: string, icon: string, activate: () => void): HTMLAnchorE
   return link;
 }
 
+function navLink({ label, icon, short }: { label: string; icon: string; short: string }, activate: () => void): HTMLAnchorElement {
+  const link = sidebarLink(label, activate);
+  link.dataset['navIcon'] = icon;
+  link.append(navigationIcon(icon), el('span', 'nav-label', label), shortLabel(short));
+  return link;
+}
+
 /** Books shown in the sidebar before 更多图书 (Issue #1413 cluster 5). */
 const SIDEBAR_SHOWN_BOOKS = 3;
 
 export function mountShell(options: MountShellOptions): ShellSurface {
   const { sidebar, preferences } = options;
-  options.toggle.replaceChildren(svgIcon('i-menu'));
+  const toggleText = el('span');
+  options.toggle.replaceChildren(svgIcon('i-menu'), toggleText);
   let book: ShellBookEntry | null = null;
   let active: ShellActive = { kind: 'none' };
   let state = '';
   let interrupted = false;
+  let overlayOpener: HTMLElement | null = null;
+  const root = document.documentElement;
   const narrowQuery = window.matchMedia(`(max-width: ${SIDEBAR_ICONS_ONLY_BELOW_PX - 0.02}px)`);
+  // A 500 px dock beside review results would otherwise force their header and filters onto extra rows.
+  const compactReview = window.matchMedia('(min-width: 1120px) and (max-width: 1399.98px)');
+  const temporary = (): boolean => (state === 'book-review' && compactReview.matches && document.body.dataset['taskDrawer'] === 'open')
+    || narrowQuery.matches || root.dataset['focusMode'] === 'on'
+    || root.dataset['rightColumn'] === 'icons' || root.dataset['rightColumn'] === 'overlay';
 
   sidebar.setAttribute('aria-label', SHELL_LABELS.navigation);
   // Keep every child mounted so commands, badge subscriptions and focus keep the same destination.
@@ -323,13 +357,13 @@ export function mountShell(options: MountShellOptions): ShellSurface {
       toggle.setAttribute('aria-expanded', String(!list.hidden));
     }
   };
-  const addGroup = (parent: HTMLElement, group: { key: string; label: string; icon: string }): HTMLUListElement => {
+  const addGroup = (parent: HTMLElement, group: { key: string; label: string; icon: string; short: string }): HTMLUListElement => {
     const holder = el('div', 'sidebar-group');
     const toggle = el('button', 'sidebar-link sidebar-group-toggle');
     toggle.type = 'button';
     toggle.dataset['navGroup'] = group.key;
     toggle.dataset['navIcon'] = group.icon;
-    toggle.append(navigationIcon(group.icon), el('span', 'nav-label', group.label));
+    toggle.append(navigationIcon(group.icon), el('span', 'nav-label', group.label), shortLabel(group.short));
     const list = el('ul', 'sidebar-children');
     list.id = `nav-${group.key}`;
     list.setAttribute('aria-label', group.label);
@@ -382,12 +416,12 @@ export function mountShell(options: MountShellOptions): ShellSurface {
     for (const entry of group.destinations) {
       const item = el('li');
       const key = entry.key;
-      const link = key === 'attention' ? options.attentionEntry : navLink(entry.label, entry.icon, () => options.openDestination(key));
+      const link = key === 'attention' ? options.attentionEntry : navLink(entry, () => options.openDestination(key));
       if (key === 'attention') {
         link.dataset['navIcon'] = entry.icon;
         link.classList.add('sidebar-link');
         if (link.children.length === 0) link.append(el('span', 'nav-label', entry.label));
-        link.append(navigationIcon(entry.icon));
+        link.append(navigationIcon(entry.icon), shortLabel(entry.short));
       }
       link.dataset['navDestination'] = key;
       if (key === 'series') link.dataset['settingsRoute'] = 'series';
@@ -424,7 +458,13 @@ export function mountShell(options: MountShellOptions): ShellSurface {
     list.dataset['navBookGroup'] = group.key;
     for (const section of group.sections) {
       const key = section.key;
-      const link = navLink(section.label, section.icon, () => {
+      const link = navLink(section, () => {
+        // Re-selecting the open tab must not tear down the editor, selection, review or evaluation form.
+        if (active.kind === 'section' && active.section === key &&
+          (state === 'editor' || state === 'book-review' || state === 'book-evaluation')) {
+          dismissOverlay(true);
+          return;
+        }
         if (book !== null) options.openSection(book, key);
       });
       link.dataset['navBookSection'] = key;
@@ -435,7 +475,7 @@ export function mountShell(options: MountShellOptions): ShellSurface {
       list.append(item);
     }
     if (group.key === SHELL_AGENT_WORKSPACE_ROW.group) {
-      const link = navLink(SHELL_AGENT_WORKSPACE_ROW.label, SHELL_AGENT_WORKSPACE_ROW.icon, () => {
+      const link = navLink(SHELL_AGENT_WORKSPACE_ROW, () => {
         if (book !== null) options.openAgentWorkspace(book);
       });
       link.dataset['navAgentWorkspace'] = 'row';
@@ -447,7 +487,7 @@ export function mountShell(options: MountShellOptions): ShellSurface {
   }
 
   const foot = el('div', 'sidebar-foot');
-  const settings = navLink(SHELL_SETTINGS.label, SHELL_SETTINGS.icon, () => options.openSettings());
+  const settings = navLink(SHELL_SETTINGS, () => options.openSettings());
   settings.dataset['navSettings'] = 'hub';
   settings.dataset['navGroup'] = 'settings';
   foot.append(settings);
@@ -513,6 +553,7 @@ export function mountShell(options: MountShellOptions): ShellSurface {
     currentPin.setAttribute('aria-label', pinName);
     currentPin.title = pinName;
     const rows = sidebarBookRows(values['shell.pinnedBooks'], values['shell.recentBooks'], book?.bookId ?? null);
+    const names = briefBookNames([...rows.pinned, ...rows.recent]);
     const list = (heading: string, entries: ReadonlyArray<SidebarBookRow>, kind: 'pinned' | 'recent'): HTMLElement | null => {
       if (entries.length === 0) return null;
       const block = el('div', 'sidebar-book-list');
@@ -522,10 +563,12 @@ export function mountShell(options: MountShellOptions): ShellSurface {
       for (const row of entries) {
         const item = el('li', 'sidebar-book-row');
         item.dataset['navBookRow'] = row.bookId;
-        const link = navLink(row.title, bookIcon(row.title), () => options.openBook(row.bookId));
+        const name = names.get(row.bookId)!;
+        const link = sidebarLink(row.title, () => options.openBook(row.bookId));
         const initial = el('span', 'nav-book-initial', bookIcon(row.title));
-        initial.setAttribute('aria-hidden', 'true');
-        link.replaceChildren(initial, el('span', 'nav-label', row.title));
+        const caption = shortLabel('');
+        caption.append(initial, document.createTextNode([...name].slice(1).join('')));
+        link.append(caption, el('span', 'nav-label', row.title));
         link.dataset['navBook'] = row.bookId;
         link.setAttribute('aria-label', SHELL_LABELS.bookRowName(row.title, row.state));
         const pin = el('button', 'sidebar-pin', row.pinned ? '★' : '☆');
@@ -553,7 +596,7 @@ export function mountShell(options: MountShellOptions): ShellSurface {
       more.open = moreBooksOpen;
       more.addEventListener('toggle', () => { moreBooksOpen = more.open; });
       const summary = el('summary', 'sidebar-link sidebar-more-books-summary');
-      summary.append(svgIcon(SHELL_MORE_BOOKS_ICON), el('span', 'nav-label', SHELL_LABELS.moreBooks(restPinned.length + restRecent.length)));
+      summary.append(svgIcon(SHELL_MORE_BOOKS_ICON), el('span', 'nav-label', SHELL_LABELS.moreBooks(restPinned.length + restRecent.length)), shortLabel('更多'));
       summary.title = SHELL_LABELS.moreBooksHint(shortcutHint('book.switch'));
       more.append(summary, ...[list(SHELL_LABELS.pinnedHeading, restPinned, 'pinned'), list(SHELL_LABELS.recentHeading, restRecent, 'recent')].filter((node): node is HTMLElement => node !== null));
       blocks.push(more);
@@ -571,20 +614,23 @@ export function mountShell(options: MountShellOptions): ShellSurface {
   };
 
   const applyMode = (): void => {
-    const narrow = narrowQuery.matches;
-    // The manuscript screen's measure observer states the automatic icon form on `:root` (never a preference):
-    // a right-hand column is open and needs the full width, so the sidebar shows icons for as long as it stays open.
-    const column = document.documentElement.dataset['rightColumn'];
-    const autoIcons = column === 'icons' || column === 'overlay';
-    const mode = sidebarMode(preferences.current['shell.sidebarCollapsed'], narrow, autoIcons);
-    const root = document.documentElement;
+    // An overlay borrows the existing navigation DOM without changing the manuscript's measure or the stored choice.
+    const automatic = temporary();
+    if (!automatic) overlayOpener = null;
+    const mode = overlayOpener ? 'full' : sidebarMode(preferences.current['shell.sidebarCollapsed'], automatic);
+    if (overlayOpener) root.dataset['sidebarOverlay'] = 'open';
+    else delete root.dataset['sidebarOverlay'];
     root.dataset['sidebar'] = mode;
     root.dataset['sidebarCollapsed'] = String(preferences.current['shell.sidebarCollapsed']);
-    // Under the automatic icon form a click could change nothing visible, so the toggle says why it waits; the preference stays as it was.
-    options.toggle.disabled = narrow || autoIcons;
+    options.toggle.disabled = interrupted;
     options.toggle.setAttribute('aria-expanded', String(mode === 'full'));
-    options.toggle.setAttribute('aria-label', narrow ? SHELL_LABELS.narrow : autoIcons ? SHELL_LABELS.column : mode === 'full' ? SHELL_LABELS.collapse : SHELL_LABELS.expand);
-    options.toggle.title = options.toggle.getAttribute('aria-label') ?? '';
+    toggleText.hidden = !automatic;
+    toggleText.textContent = overlayOpener ? SHELL_LABELS.closeNavigation : SHELL_LABELS.openNavigation;
+    const action = automatic ? toggleText.textContent : mode === 'full' ? SHELL_LABELS.collapse : SHELL_LABELS.expand;
+    options.toggle.setAttribute('aria-label', action);
+    options.toggle.dataset['shortcutBase'] = action;
+    const hint = shortcutHint('view.toggleSidebar');
+    options.toggle.title = hint ? `${action}（${hint}）` : action;
     // A collapsed row says its name on hover too; a full row shows it already.
     for (const link of sidebar.querySelectorAll<HTMLElement>('.sidebar-link')) {
       const name = link.getAttribute('aria-label') ?? link.querySelector('.nav-label, .global-attention-entry-label')?.textContent ?? '';
@@ -637,16 +683,60 @@ export function mountShell(options: MountShellOptions): ShellSurface {
     options.position.hidden = heading.position === '';
   };
 
+  const dismissOverlay = (restoreFocus: boolean): void => {
+    if (!overlayOpener) return;
+    const opener = overlayOpener;
+    overlayOpener = null;
+    applyMode();
+    if (restoreFocus) (opener.isConnected ? opener : options.toggle).focus({ preventScroll: true });
+  };
   options.toggle.addEventListener('click', () => {
+    if (interrupted || options.composing() || options.toggle.closest('[inert]') || document.querySelector('dialog[open]:modal')) return;
+    if (overlayOpener) return dismissOverlay(true);
+    if (temporary()) {
+      const focused = document.activeElement;
+      overlayOpener = focused instanceof HTMLElement && focused !== document.body && !sidebar.contains(focused) ? focused : options.toggle;
+      applyMode();
+      (sidebar.querySelector<HTMLElement>('[data-nav-group][aria-current="true"]') ??
+        (book ? bookGroup : destinations).querySelector<HTMLElement>('[data-nav-group]'))?.focus();
+      return;
+    }
     void preferences.setCollapsed(!preferences.current['shell.sidebarCollapsed']).catch((error: unknown) => {
       options.setStatus(options.errorMessage(error, SHELL_LABELS.preferenceWriteFailed), 'error');
     });
   });
+  sidebar.addEventListener('keydown', (event) => {
+    if (interrupted || bookMenuOpen || event.defaultPrevented || event.isComposing ||
+        event.keyCode === 229 || options.composing() || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+    if (overlayOpener && event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      dismissOverlay(true);
+    } else if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
+      const visible = [...sidebar.querySelectorAll<HTMLElement>('.sidebar-link')].filter(link =>
+        !(bookGroup.hidden && bookGroup.contains(link)) && !link.closest('ul')?.hidden &&
+        (link.tagName === 'SUMMARY' || (link.closest('details')?.open ?? true)));
+      const index = visible.findIndex(link => link === event.target);
+      if (index === -1) return;
+      event.preventDefault();
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? visible.length - 1 : index + (event.key === 'ArrowDown' ? 1 : -1);
+      visible[next]?.focus();
+    }
+  });
+  const dismissOutside = (event: Event): void => {
+    if (overlayOpener && event.target instanceof Node && !sidebar.contains(event.target) && !options.toggle.contains(event.target)) {
+      dismissOverlay(false);
+    }
+  };
+  document.addEventListener('pointerdown', dismissOutside);
+  document.addEventListener('focusin', dismissOutside);
   narrowQuery.addEventListener('change', applyMode);
+  compactReview.addEventListener('change', applyMode);
   // The automatic icon form changes with the manuscript screen's measure state, never with a preference write.
   const rightColumnObserver = typeof MutationObserver === 'undefined' ? undefined
     : new MutationObserver(() => applyMode());
-  rightColumnObserver?.observe(document.documentElement, { attributes: true, attributeFilter: ['data-right-column'] });
+  rightColumnObserver?.observe(document.body, { attributes: true, attributeFilter: ['data-task-drawer'] });
+  rightColumnObserver?.observe(root, { attributes: true, attributeFilter: ['data-right-column', 'data-focus-mode'] });
   preferences.subscribe((values) => paintBooks(values));
   paintBooks(preferences.current);
   paintActive();
@@ -659,6 +749,7 @@ export function mountShell(options: MountShellOptions): ShellSurface {
 
   return {
     follow: (nextState, place) => {
+      if (state !== nextState || (place && place.bookId !== book?.bookId)) dismissOverlay(false);
       state = nextState;
       if (place !== null && place.bookId !== book?.bookId) expand(null);
       if (place !== null) book = { bookId: place.bookId, title: place.title };
@@ -677,6 +768,8 @@ export function mountShell(options: MountShellOptions): ShellSurface {
     currentBook: () => book,
     interrupt: () => {
       interrupted = true;
+      dismissOverlay(false);
+      options.toggle.disabled = true;
       for (const link of allLinks()) disable(link);
     },
     setContextActions: (...nodes) => options.actions.replaceChildren(...nodes),

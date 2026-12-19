@@ -175,8 +175,9 @@ describe('comments command parity and refresh continuity', () => {
     const create = miniDocument.createElement;
     vi.spyOn(miniDocument, 'createElement').mockImplementation((tag) => {
       const node = create(tag);
+      if (tag === 'textarea') Object.assign(node, { select: () => node.setSelectionRange(0, node.value.length) });
       Object.assign(node, { moveBefore: (child: MiniElement, before: MiniElement | null) => node.insertBefore(child, before) });
-      Object.assign(node, { style: {}, clientHeight: 600, getClientRects: () => [{}], getBoundingClientRect: () => ({ top: 50, bottom: 230, left: 600, right: 920, width: 320, height: 180 }) });
+      Object.assign(node, { style: {}, clientHeight: 600, getClientRects: () => [node.getBoundingClientRect()], getBoundingClientRect: () => ({ top: 50, bottom: 230, left: 600, right: 920, width: 320, height: 180 }) });
       let hidden = false;
       Object.defineProperty(node, 'hidden', { get: () => hidden, set: (value: boolean) => { hidden = value; if (value && node.contains(miniDocument.activeElement)) miniDocument.activeElement = null; } });
       Object.defineProperty(node, 'firstElementChild', { get: () => node.children[0] ?? null });
@@ -259,6 +260,94 @@ describe('comments command parity and refresh continuity', () => {
   function metadataOf(node: MiniElement): unknown[] {
     return [node.title, Object.fromEntries(node.attributes), { ...node.dataset }, ...node.children.flatMap(metadataOf)];
   }
+  it.each([0, 2_000])('keeps a dense loaded window bounded over 46,000 paragraphs with %i comments (#2008)', async (count) => {
+    const paragraphs = Array.from({ length: 46_000 }, (_, index) => ({ ...windowOf().blocks[0]!, blockId: 'p' + index, position: index + 1 }));
+    const blocks = paragraphs.slice(22_950, 23_050);
+    const cards = Array.from({ length: count }, (_, index) => ({ ...card, markId: 'dense-' + index, blockId: blocks[index % blocks.length]!.blockId }));
+    const ui = mount();
+    const byId = new Map(cards.map(item => [item.markId, item]));
+    ui.get.mockImplementation(async ({ markId }) => byId.get(markId)!);
+    let start = 0;
+    for (const [index, item] of blocks.entries()) {
+      const node = document.createElement('p');
+      node.dataset['blockId'] = item.blockId;
+      node.getBoundingClientRect = () => ({ top: (index - start) * 500 + 50, bottom: (index - start) * 500 + 180 } as DOMRect);
+      ui.host.append(node);
+    }
+    const scan = vi.spyOn(ui.host, 'querySelector');
+    const draw = async () => { await new Promise<void>(done => setImmediate(done)); frames.splice(0).forEach(fn => fn()); };
+    const t0 = performance.now();
+    ui.setPage({ blocks, marks: cards.map(anchor) });
+    const blocking = performance.now() - t0;
+    await draw(); await draw();
+    const open = performance.now() - t0, first = ui.get.mock.calls.length;
+    const expanded = performance.now();
+    if (count) { await mounted!.openMark('dense-0'); await draw(); }
+    const expand = performance.now() - expanded;
+    const times: number[] = [];
+    for (start = 1; start <= 5; start++) {
+      const t = performance.now();
+      (ui.scroll as unknown as MiniElement).dispatchEvent({ type: 'scroll' });
+      await draw(); await draw();
+      times.push(Math.round(performance.now() - t));
+    }
+    const t = performance.now();
+    start = 5;
+    ui.setEnabled(false); await draw(); ui.setEnabled(true); await draw();
+    console.info('[#2008 benchmark]', JSON.stringify({ count, open: Math.round(open), blocking: Math.round(blocking), first,
+      expand: count ? Math.round(expand) : null, scans: scan.mock.calls.length, times, reads: ui.get.mock.calls.length, reopen: Math.round(performance.now() - t) }));
+    expect(ui.held()).toEqual(cards.map(item => item.markId));
+    if (!count) {
+      expect(ui.get).not.toHaveBeenCalled();
+      expect(ui.pane.querySelector('[data-comment-card]')).toBeNull();
+      return;
+    }
+    expect(first).toBe(20);
+    expect(ui.get).toHaveBeenCalledTimes(120);
+    expect(scan.mock.calls.length).toBeLessThan(10);
+    expect(ui.pane.querySelector('[data-mark-card="dense-5"]')).not.toBeNull();
+  });
+  it('ignores the just-measured card resize but restacks when its content grows', async () => {
+    const callbacks = new Map<Element, ResizeObserverCallback>();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(node: Element) { callbacks.set(node, this.callback); }
+      unobserve(node: Element) { callbacks.delete(node); }
+      disconnect() {}
+    });
+    const ui = mount(); await paint();
+    const node = ui.pane.querySelector<HTMLElement>('[data-comment-card]')!;
+    const { width, height } = node.getBoundingClientRect();
+    const notify = (next: number) => callbacks.get(node)!([{ target: node, borderBoxSize: [{ inlineSize: width, blockSize: next }] } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+    const read = vi.spyOn(node, 'getBoundingClientRect');
+    notify(height); await paint();
+    expect(read).not.toHaveBeenCalled();
+    notify(height + 30); await paint();
+    expect(read).toHaveBeenCalled();
+  });
+  it('includes distant loaded comments when a keyword needs their bodies, without drawing them offscreen', async () => {
+    const far = { ...card, markId: 'distant', blockId: 'far', body: '唯一的合成关键词' };
+    const ui = mount(card, [far]);
+    const block = document.createElement('p');
+    block.dataset['blockId'] = 'far';
+    block.getBoundingClientRect = () => ({ top: 900, bottom: 970 } as DOMRect);
+    const words = document.createElement('span');
+    words.dataset['markId'] = far.markId;
+    const measure = vi.fn(block.getBoundingClientRect);
+    words.getBoundingClientRect = measure;
+    block.append(words);
+    ui.host.append(block);
+    await paint();
+    expect(ui.get).toHaveBeenCalledTimes(1);
+    const search = ui.pane.querySelector<HTMLInputElement>('[data-mark-search-input]')!;
+    search.value = '合成关键词';
+    (search as unknown as MiniElement).dispatchEvent({ type: 'input' });
+    await paint();
+    expect(ui.get).toHaveBeenCalledTimes(2);
+    expect(ui.pane.querySelector('.editorial-mark-filter-summary')?.textContent).toContain('筛选出 1 条');
+    expect(ui.pane.querySelector('[data-mark-card="distant"]')).toBeNull();
+    expect(measure).not.toHaveBeenCalled();
+  });
   it('leaves a judgement’s own card to the review workbench, and opens it from its words on the text (#1886)', async () => {
     vi.stubGlobal('Node', MiniElement); vi.stubGlobal('Element', MiniElement);
     const other = { ...card, markId: 'other' }, open = vi.fn();
@@ -388,6 +477,20 @@ describe('comments command parity and refresh continuity', () => {
     input.focus(); expect(mounted!.holdsFloating()).toBe(true); expect(mounted!.ownsScroll()).toBe(true);
     miniDocument.activeElement = miniDocument.body;
     expect(mounted!.holdsFloating()).toBe(false); expect(mounted!.ownsScroll()).toBe(false);
+  });
+  it.each([false, true])('undoes only the floating card’s own fit when closing it before opening the pane (manual scroll %s)', async manual => {
+    const ui = mount(); await paint();
+    ui.scroll.scrollTop = 540;
+    vi.spyOn(MiniElement.prototype, 'scrollIntoView').mockImplementation(function (this: MiniElement) {
+      if (this.dataset['markCard']) ui.scroll.scrollTop += 230;
+    });
+    ui.setEnabled(false); await ui.open(); await paint();
+    expect(ui.scroll.scrollTop).toBe(770);
+    if (manual) ui.scroll.scrollTop += 25;
+    ui.scroll.querySelector<HTMLButtonElement>('[data-mark-action="close"]')!.click();
+    ui.setEnabled(true); await paint();
+    expect(ui.scroll.scrollTop).toBe(manual ? 795 : 540);
+    expect(ui.focus).toHaveBeenCalled();
   });
   it('includes the restored reply form before fitting the opened floating card to the window (#1689)', async () => {
     const ui = mount(); await paint(); markDrafts.write(windowOf(), { kind: 'reply', markId: card.markId }, '公开合成待回复');
@@ -947,6 +1050,20 @@ describe('comments command parity and refresh continuity', () => {
       expect(Number.parseFloat(upper.style.top) + height + 10).toBeLessThanOrEqual(Number.parseFloat(node.style.top));
     }
   });
+  it('replaces the old reading line when opening the pane brings a distant revision forward (#1974)', async () => {
+    const reset = vi.fn();
+    const ui = mount(suggestion, [], { onAnchorReveal: reset });
+    let top = -236;
+    ui.block.getBoundingClientRect = () => ({ top, bottom: top + 20, height: 20 } as DOMRect);
+    ui.block.scrollIntoView = () => { top = 30; ui.scroll.scrollTop = 700; };
+    await paint();
+    expect(reset).not.toHaveBeenCalled();
+    await mounted!.revealRevision(suggestion.markId); await paint(); await paint();
+    expect(reset).toHaveBeenCalledOnce();
+    expect(ui.pane.querySelector<HTMLElement>('[data-comment-card="comment"]')?.dataset['active']).toBe('true');
+    await mounted!.revealRevision(suggestion.markId); await paint();
+    expect(reset).toHaveBeenCalledOnce();
+  });
   it('reveals offscreen words when navigation focuses the already selected card (#1661 B1)', async () => {
     const ui = mount(suggestion); await paint();
     Object.assign(ui.block, { getBoundingClientRect: () => ({ top: 300, bottom: 320, height: 20 }) });
@@ -1424,6 +1541,21 @@ describe('comments command parity and refresh continuity', () => {
     expect(full.textContent).not.toContain(application.receiptDigest);
   });
 
+  it('connects below the visible line and leaves the reading position alone when a card expands', async () => {
+    const ui = mount();
+    const word = document.createElement('span');
+    word.dataset['markId'] = card.markId;
+    const rect = { top: 90, bottom: 110, left: 601, right: 635, height: 20 };
+    Object.assign(word, { getBoundingClientRect: () => rect, getClientRects: () => [{ ...rect, top: 0, bottom: 20 }, rect] });
+    const scroll = vi.spyOn(word, 'scrollIntoView');
+    ui.block.append(word); await paint();
+    const row = ui.pane.querySelector<HTMLElement>('[data-comment-card]')!;
+    row.click(); await paint();
+    expect(row.dataset['expanded']).toBe('true');
+    expect(scroll).not.toHaveBeenCalled();
+    expect(miniDocument.body.querySelector('[data-comment-leader]')?.getAttribute('d')).toMatch(/^M 635 109\.5 v 2 H /u);
+  });
+
   it('keeps the real focused-card activation when a retained editor selection emits selectionchange', async () => {
     const ui = mount(); await paint();
     const decorator = document.createElement('span'); decorator.className = 'editorial-mark'; decorator.dataset['markId'] = card.markId; ui.block.append(decorator);
@@ -1668,6 +1800,24 @@ describe('comments command parity and refresh continuity', () => {
       expect(rowOf(ui).hidden).toBe(false); expect(rowOf(ui).querySelector('span')?.textContent).toBe('已显示 3 · 本段共 5 条');
       expect(ui.pane.querySelector('[data-marks-more]')?.textContent).toBe('显示更多');
       expect(cardIds(ui)).toEqual(['m0', 'm1', 'm2']);
+    });
+
+    it('explains an open superseded by 显示更多 and keeps the page and focus where the editor left them', async () => {
+      const ui = await dense();
+      const answer = deferred<EditorialMarkCardProjection>();
+      ui.get.mockImplementationOnce(() => answer.promise);
+      ui.setPage(pageOf([0, 1, 2], 3, 3));
+      await paint();
+      const row = ui.pane.querySelector<HTMLElement>('[data-comment-card="m0"]')!;
+      (row as unknown as MiniElement).dispatchEvent({ type: 'keydown', key: 'Enter' });
+      ui.pageAt.mockResolvedValueOnce(pageOf([3, 4], 2, null));
+      press(ui); await paint();
+      const focus = document.activeElement, scroll = ui.scroll.scrollTop;
+      answer.resolve(cards[0]!); await paint();
+      expect(ui.held()).toHaveLength(5);
+      expect(ui.status).toHaveBeenCalledWith(expect.stringContaining('重新打开这条批注'), 'error');
+      expect(document.activeElement).toBe(focus);
+      expect(ui.scroll.scrollTop).toBe(scroll);
     });
 
     it.each([0, 73])('keeps the first visible paragraph fixed when earlier applied badges add %i pixels', async shift => {
@@ -1966,6 +2116,26 @@ describe('comments command parity and refresh continuity', () => {
       expect(ui.update.mock.calls.at(-1)?.[0]).toMatchObject({ markId: 'm4', action: 'set-status', status: 'resolved' });
     });
   });
+  it.each(['replace-current', 'revise'] as const)('sends only the creation ID of the new %s card for undo (#1973)', async kind => {
+    const ui = mount(suggestion);
+    if (kind === 'replace-current') {
+      await mounted!.recordAndApplyEditorRevision({ blockId: 'block', blockDigest: 'digest', fromGrapheme: 0, toGrapheme: 2, text: '合成' }, '新词');
+    } else {
+      ui.setRange('range');
+      expect(mounted!.quickRevise()).toBe(true);
+      await paint();
+      const form = ui.scroll.querySelector<HTMLFormElement>('[data-mark-composer] form')!;
+      form.querySelector<HTMLTextAreaElement>('[data-mark-field="proposedText"]')!.value = '新词';
+      (form as unknown as MiniElement).dispatchEvent({ type: 'submit' });
+      await paint();
+    }
+    expect(ui.create).toHaveBeenCalledOnce();
+    const clientMarkId = ui.create.mock.calls[0]![0]['clientMarkId'];
+    expect(clientMarkId).toEqual(expect.any(String));
+    expect(ui.apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      markId: 'new', editorRevision: { kind, clientMarkIds: [clientMarkId] },
+    }));
+  });
   it('decides a focused card with A and R through its own buttons, never from a field or while composing, then focuses the next (#1523)', async () => {
     const second = { ...suggestion, markId: 'second', fromGrapheme: 3, toGrapheme: 5 }, third = { ...suggestion, markId: 'third', fromGrapheme: 6, toGrapheme: 8 };
     const ui = mount(suggestion, [second, third]); await paint();
@@ -1987,6 +2157,7 @@ describe('comments command parity and refresh continuity', () => {
     expect(ui.apply).not.toHaveBeenCalled();
     press(first, 'a'); await paint();
     expect(ui.apply).toHaveBeenCalledTimes(1); expect(ui.apply.mock.calls[0]?.[0]).toMatchObject({ markId: 'comment', interaction: 'accept-and-apply' });
+    expect(ui.apply.mock.calls[0]?.[0]).not.toHaveProperty('editorRevision');
     expect(selectedCard(ui.pane)).toBe('second'); expect(document.activeElement).toBe(row(ui.pane, 'second'));
     press(row(ui.pane, 'second'), 'a', { repeat: true }); press(row(ui.pane, 'second'), 'r', { repeat: true }); await paint();
     expect(ui.apply).toHaveBeenCalledTimes(1); expect(ui.decide).not.toHaveBeenCalled();
@@ -2027,12 +2198,12 @@ describe('comments command parity and refresh continuity', () => {
 it('clips the connector to exposed words and omits wholly covered words (#1470)', () => {
   const words = { left: 540, right: 574, top: 100, height: 24 };
   const pane = { left: 566, right: 900, top: 0, bottom: 681 };
-  expect(editorialCommentStart(words)).toEqual({ x: 574, y: 110 });
-  expect(editorialCommentStart(words, pane)).toEqual({ x: 565, y: 110 });
+  expect(editorialCommentStart(words)).toEqual({ x: 574, y: 123.5 });
+  expect(editorialCommentStart(words, pane)).toEqual({ x: 565, y: 123.5 });
   expect(editorialCommentStart({ ...words, left: 566 }, pane)).toBeUndefined();
-  expect(editorialCommentStart(words, { ...pane, left: 574 })).toEqual({ x: 574, y: 110 });
-  expect(editorialCommentStart(words, { ...pane, bottom: 100 })).toEqual({ x: 574, y: 110 });
-  expect(editorialCommentStart(words, { ...pane, left: 539, right: 560 })).toEqual({ x: 574, y: 110 });
+  expect(editorialCommentStart(words, { ...pane, left: 574 })).toEqual({ x: 574, y: 123.5 });
+  expect(editorialCommentStart(words, { ...pane, bottom: 100 })).toEqual({ x: 574, y: 123.5 });
+  expect(editorialCommentStart(words, { ...pane, left: 539, right: 560 })).toEqual({ x: 574, y: 123.5 });
   expect(editorialCommentStart({ ...words, left: 565.5 }, pane)?.x).toBe(565.75);
 });
 
@@ -2041,11 +2212,11 @@ it('continues into later exposed fragments and ignores zero-width words (#1470)'
   const pane = { left: 566, right: 900, top: 0, bottom: 681 };
   const covered = { left: 600, right: 700, top: 100, height: 24 };
   const exposed = { left: 300, right: 450, top: 128, height: 24 };
-  expect(editorialCommentStartFromFragments([covered, exposed], pane)).toEqual({ x: 450, y: 138 });
-  expect(editorialCommentStartFromFragments([covered, exposed, { ...exposed, top: 156 }], pane)).toEqual({ x: 450, y: 138 });
+  expect(editorialCommentStartFromFragments([covered, exposed], pane)).toEqual({ x: 450, y: 151.5 });
+  expect(editorialCommentStartFromFragments([covered, exposed, { ...exposed, top: 156 }], pane)).toEqual({ x: 450, y: 151.5 });
   expect(editorialCommentStartFromFragments([covered, { ...covered, top: 128 }], pane)).toBeUndefined();
   expect(editorialCommentStartFromFragments([], pane)).toBeUndefined();
   expect(editorialCommentStart({ ...exposed, right: exposed.left }, pane)).toBeUndefined();
   expect(editorialCommentStart({ ...exposed, height: 0 }, pane)).toBeUndefined();
-  expect(editorialCommentStartFromFragments([{ ...exposed, right: exposed.left }, exposed], pane)).toEqual({ x: 450, y: 138 });
+  expect(editorialCommentStartFromFragments([{ ...exposed, right: exposed.left }, exposed], pane)).toEqual({ x: 450, y: 151.5 });
 });

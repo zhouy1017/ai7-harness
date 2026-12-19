@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createGlobalAttentionReader } from '../../src/renderer/global-attention.js';
 import { createNotifier } from '../../src/main/notifications.js';
-import { createNotificationObserver, createStatusSurface, mountAttentionNotice, mountQuietNotice, openCurrentBookCompletion, reportResult } from '../../src/renderer/notifications.js';
+import { createNotificationObserver, createStatusSurface, followBottomControls, inlineControlLift, mountAttentionNotice, mountQuietNotice, openCurrentBookCompletion, reportResult } from '../../src/renderer/notifications.js';
 import { mountAttentionPill } from '../../src/renderer/global-attention.js';
 import { mountTaskNotices } from '../../src/renderer/task-notices.js';
 import { composeTaskOverview } from '../../src/service/task-overview.js';
@@ -43,6 +43,46 @@ function setup() {
   return { notifier, notices, navigate, prefs: (change: Partial<typeof prefs>) => { prefs = { ...prefs, ...change }; }, focus: (value: boolean) => { focused = value; } };
 }
 afterEach(() => vi.restoreAllMocks());
+
+it('keeps a long notice above successive inline controls without moving outside the text pane (#1974)', () => {
+  const notice = { left: 80, top: 540, right: 850, bottom: 630 };
+  const first = { left: 120, top: 590, right: 145, bottom: 610 };
+  const second = { ...first, top: 510, bottom: 530 };
+  expect(inlineControlLift(notice, 100, [second, first])).toBe(124);
+  expect(inlineControlLift(notice, 100, [second, { ...first, left: 850, right: 900 }])).toBe(0);
+  expect(inlineControlLift(notice, 460, [first, second])).toBe(0);
+  expect(inlineControlLift(notice, 100, [{ ...first, right: first.left }])).toBe(0);
+});
+
+it('requests a new placement when the bottom paging button appears after drawer reflow (#1974)', () => {
+  const restore = installMiniDom();
+  try {
+    const nextFrame = vi.fn();
+    const mutations: Array<(target: HTMLElement) => void> = [];
+    vi.stubGlobal('window', { requestAnimationFrame: nextFrame });
+    vi.stubGlobal('addEventListener', vi.fn());
+    vi.stubGlobal('ResizeObserver', class { observe() {} });
+    vi.stubGlobal('MutationObserver', class {
+      constructor(private notify: (records: Partial<MutationRecord>[]) => void) {}
+      observe(node: Node, options: MutationObserverInit) {
+        if (node === document.body && options.subtree && options.attributeFilter?.includes('hidden')) {
+          mutations.push(target => this.notify([{ attributeName: 'hidden', target }]));
+        }
+      }
+    });
+    const nav = document.createElement('nav'), next = document.createElement('button');
+    nav.className = 'window-actions'; next.className = 'btn';
+    document.body.append(nav); nav.append(next);
+    const bar = document.createElement('div');
+    followBottomControls(bar);
+    const toggle = (hidden: boolean) => { next.hidden = hidden; mutations.forEach(notify => notify(next)); };
+    bar.hidden = true; toggle(false);
+    bar.hidden = false; toggle(true);
+    expect(nextFrame).not.toHaveBeenCalled();
+    toggle(false);
+    expect(nextFrame).toHaveBeenCalledTimes(1);
+  } finally { vi.unstubAllGlobals(); restore(); }
+});
 
 it('keeps a delayed completion on its Book and opens only while that Book is still current', async () => {
   const restore = installMiniDom();

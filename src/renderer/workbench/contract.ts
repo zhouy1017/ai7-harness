@@ -41,6 +41,7 @@ export type StartPlan =
   | { readonly state: 'blocked'; readonly problems: ReadonlyArray<ImportProblem> };
 
 export interface StartRequest {
+  readonly reviewModelTiers?: import('../../shared/runtime-execution-config.js').ReviewModelTiers;
   readonly plan: StartReady;
   /** The version the editor read, and what holds for this review alone. */
   readonly brief: BookBriefLaunchChoice | null;
@@ -70,7 +71,7 @@ export interface WorkbenchCommands {
     save(fields: BookBriefFields, expectedVersion: number): Promise<BriefView>;
   };
   readonly ledger?: {
-    read(input: { readonly revisionId: string; readonly reviewRunId: string }): Promise<ReviewLedgerProjection | null>;
+    read(input: { readonly revisionId: string; readonly reviewRunId: string }): Promise<(ReviewLedgerProjection & { readonly syncPending?: boolean }) | null>;
     decide(input: {
       readonly ledgerId: string; readonly expectedRevision: number; readonly clientCommandId: string;
       readonly subject: ReviewLedgerSubject; readonly choice: ReviewLedgerDecisionChoice; readonly note: string | null;
@@ -108,7 +109,7 @@ export interface WorkbenchHost {
   openOutline(): void;
   openRun(reviewRunId: string): void;
   openSettings(): void;
-  reimport(): void;
+  reimport(purpose?: 'return'): void;
   started(reviewRunId: string): void;
   setStatus(message: string, tone?: 'busy' | 'success' | 'error'): void;
   errorMessage(error: unknown, fallback: string): string;

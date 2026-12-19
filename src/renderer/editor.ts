@@ -77,9 +77,10 @@ export interface BoundedEditor {
    * Whether the scroll container is where this editor itself last put it and the `scroll` event for
    * that has not been seen yet. The surface pages at the pane's edges, and a restored position is not
    * the editor reaching an edge: read as one, it pages away from the window just restored (#474). The
-   * browser revealing the caret when focus enters the text is the same kind of scroll (#485).
+   * browser revealing the caret when focus enters the text is the same kind of scroll for paging
+   * (#485). Focus alone does not move the text when a card returns focus with preventScroll.
    */
-  isOwnScroll(): boolean;
+  isOwnScroll(forAction?: 'paging' | 'reflow'): boolean;
   /**
    * The Editorial Marks this window draws (Issue #407). A window brings its own; a mark command
    * answers with the window's marks and they are set here. They are decorations: the document the
@@ -412,27 +413,27 @@ function spanBetween(
   return reading.kind === 'range' ? { kind: 'range', ...range } : { kind: 'span', ...range, span: reading.pins };
 }
 
-function pointAtPosition(document: ProseMirrorNode, position: number): EditorPoint {
-  let fallback: EditorPoint | undefined;
-  let found: EditorPoint | undefined;
-  document.forEach((node, offset) => {
-    const blockId = String(node.attrs['blockId']);
-    const segments = graphemes(node.textContent);
-    const contentStart = offset + 1;
-    const contentEnd = contentStart + node.textContent.length;
-    fallback = { blockId, grapheme: segments.length };
-    if (found || position < contentStart || position > contentEnd) return;
-    const codeUnits = Math.max(0, Math.min(node.textContent.length, position - contentStart));
+/** Resolve the caret on each edit without segmenting the other paragraphs in the window. */
+export function pointAtPosition(document: ProseMirrorNode, position: number): EditorPoint {
+  let start = 1;
+  for (let index = 0; index < document.childCount; index++) {
+    const node = document.child(index);
+    const local = position - start;
+    start += node.nodeSize;
+    if (local < 0 || local > node.textContent.length) continue;
     let consumed = 0;
     let grapheme = 0;
-    while (grapheme < segments.length && consumed + segments[grapheme]!.length <= codeUnits) {
-      consumed += segments[grapheme]!.length;
-      grapheme += 1;
+    for (const part of segmenter.segment(node.textContent)) {
+      consumed += part.segment.length;
+      if (consumed > local) break;
+      grapheme++;
     }
-    found = { blockId, grapheme };
-  });
-  requireEditor(found ?? fallback, '稿件选择位置无法解析。');
-  return found ?? fallback!;
+    return { blockId: String(node.attrs['blockId']), grapheme };
+  }
+  // A position between blocks still falls back to the last block's end.
+  const last = document.lastChild;
+  requireEditor(last, '稿件选择位置无法解析。');
+  return { blockId: String(last.attrs['blockId']), grapheme: graphemes(last.textContent).length };
 }
 
 function positionAtPoint(document: ProseMirrorNode, point: EditorPoint): number | undefined {
@@ -1365,8 +1366,8 @@ export function mountBoundedEditor(options: MountOptions): BoundedEditor {
       if (!destroyed) view.dispatch(view.state.tr.setMeta(EDITOR_MOTION_META, { blockId, range: { fromGrapheme, toGrapheme } }));
     },
     isComposing: () => composing,
-    isOwnScroll: () =>
-      smoothJump || focusReveal !== undefined || (ownScroll !== undefined && options.scrollContainer.scrollTop === ownScroll.top),
+    isOwnScroll: (forAction = 'paging') =>
+      smoothJump || (forAction === 'paging' && focusReveal !== undefined) || (ownScroll !== undefined && options.scrollContainer.scrollTop === ownScroll.top),
     setMarks: (marks, truncated, page) => {
       if (destroyed) return;
       const { marksPage: _held, ...rest } = windowProjection;

@@ -1,6 +1,10 @@
+import { CHAPTER_PAGE_PATH, findingList, type Filters } from './review-finding-list.js';
+import { focusKeyOf, trackReviewPlace } from './review-focus.js';
 import { triageKeyAction } from './triage-keys.js';
+import { historyRecovery } from './history-recovery.js';
 import { houseAnnotationWords } from './editorial-mark-labels.js';
 import { serviceWords } from './service-wording.js';
+import { reviewScopeLine } from './workbench/facts.js';
 import { clearReviewReturn } from './review-return.js';
 import { navigation, rendererApi } from './navigation-generation.js';
 import { createLaunchBarPresentation, syncLaunchModelSettings } from './components/launch-bar.js';
@@ -8,7 +12,7 @@ import { createBookBrief, createRunBrief } from './book-brief.js';
 import { createTaskSkillChoices } from './components/task-skill-choices.js';
 import { taskSkillPreviewLines } from './skill-library-labels.js';
 import { createDispatchChooser, rememberedDispatchChoice } from './components/dispatch-chooser.js';
-import type { RuntimeExecutionConfig } from '../shared/runtime-execution-config.js';
+import { reviewTier, REVIEW_TIER_LABELS, type ReviewModelTiers, type RuntimeExecutionConfig } from '../shared/runtime-execution-config.js';
 import { standingBatchSuggestions, withoutAnchorMarkers } from '../shared/review-basis.js';
 import { QUOTATION_CHECK_LABEL, QUOTATION_CONTEXT_LABEL, quotationLine, reviewConstraintLine } from '../shared/quotation-wording.js';
 import { reviewReportExportButton } from './review-report-export.js';
@@ -23,9 +27,9 @@ import {
 } from './review-sheet-choices.js';
 import { hideToast, showToast } from './components/toast.js';
 import { reportResult, type StatusSetter } from './notifications.js';
-import { filterChoices, menuPanel, enhanceSelect } from './components/controls.js';
+import { menuPanel } from './components/controls.js';
 import { recordedReviewBasisWords, reviewBasisWords } from './review-basis.js';
-import { reviewExcludedHeading, reviewConsequenceEstimate, reviewReadFailedLine, reviewPartMoreName,
+import { reviewConsequenceEstimate, reviewReadFailedLine, reviewPartMoreName,
   REVIEW_STATISTICS_TOTALS_WHOLE, REVIEW_PART_MORE, REVIEW_PART_REREAD, REVIEW_PAGE_FAILED, REVIEW_REREAD } from './review-labels.js';
 import { learningReasonAskCard } from './analysis-feedback.js';
 import { COMPARISON_CARD_CONCEALED, COMPARISON_APPLY_HINT, COMPARISON_APPLY_LABEL, COMPARISON_REDO_OPENED } from './model-comparison-labels.js';
@@ -36,14 +40,10 @@ import { TASK_PAGE_FAILED, TASK_SELECTED_CHAPTER_NOT_LOADED, taskPageMore } from
 import { LEARNING_AUDIT_KIND_LABELS } from './learning-audit-labels.js';
 import {
   MAX_BATCH_APPLY_SUGGESTIONS,
-  REVIEW_FINDING_SEVERITIES,
-  REVIEW_FINDING_SEVERITY_LABELS,
-  REVIEW_FINDING_STATUSES,
   REVIEW_FINDING_STATUS_LABELS,
   REVIEW_SCOPE_KINDS,
   REVIEW_SCOPE_LABELS,
   type ReviewChapterOptionProjection,
-  type ReviewFindingPageRequest,
   type ReviewFindingProjection,
   type ReviewReportProjection,
   type ReviewRunCategoryProjection,
@@ -69,9 +69,9 @@ import {
   type FactualVerificationLensProjection,
   type FactualVerificationResultProjection,
 } from '../shared/protocol.js';
-import { reportExportLabel } from '../shared/report-wording.js';
+import { reportExportLabel, reportLocationIndex } from '../shared/report-wording.js';
 import { applyOnce } from './manuscript-apply.js';
-import { RULE_NOTE_WORDS, ruleNoteParts } from './rule-note.js';
+import { openKeepUsage, RULE_NOTE_WORDS, ruleNoteParts } from './rule-note.js';
 import { AGREED_PLACES_WORDS } from './agreed-places.js';
 import { AGREEMENT_SETTLED, RULE_NOTE_SENTENCES } from '../shared/protocol/rule-note.js';
 import { mountHouseWordList } from './house-word-list.js';
@@ -140,13 +140,9 @@ import {
   REVIEW_COVERAGE_PILLS,
   REVIEW_EXPORT_NEEDS_REPORT,
   REVIEW_FILTER_ALL,
-  REVIEW_FILTER_LABELS,
   REVIEW_IGNORE_LABEL,
   REVIEW_LEDE,
   REVIEW_NOT_DO,
-  REVIEW_NO_FILTERED_FINDINGS,
-  reviewNoFindingsLine,
-  earlierFindings,
   REVIEW_BATCH_DONE,
   REVIEW_SETTLED_DETAILS,
   REVIEW_UNDO,
@@ -159,7 +155,6 @@ import {
   REVIEW_REPORT_STATISTICS_CHAPTER,
   REVIEW_REPORT_TOTAL,
   REVIEW_REPORT_WAIT_RUNNING,
-  REVIEW_RESULTS_HEADING,
   REVIEW_RISK_POINT,
   REVIEW_RUNS_HEADING,
   REVIEW_RUN_STATE_PILLS,
@@ -187,7 +182,6 @@ import {
   reviewCoverageChanges,
   reviewCoverageLastReview,
   reviewCreatedLine,
-  reviewFilteredLine,
   reviewFindingLocation,
   reviewGenerateReportLabel,
   reviewGroupCountLine,
@@ -219,7 +213,6 @@ import {
   reviewRunReportLine,
   reviewRunsTruncatedLine,
   reviewShownLine,
-  reviewTotalLine,
   type ReviewAction,
   type ReviewPill,
 } from './review-labels.js';
@@ -255,6 +248,7 @@ type ReviewApi = Partial<Pick<RendererApi, 'inspectBookSeries' | 'inspectHouseWo
   RendererApi,
   'getModelServiceSettings' | 'previewTaskLaunch' | 'launchReviewRun' | 'inspectReviewWorkspace' | 'prepareReviewRun' | 'continueReviewRun' | 'cancelReviewRun' | 'recordReviewFindingDisposition' | 'recordLearningReasonAsk' |
   'getTaskPlanPage' | 'searchReferableMaterials' | 'readAgreement' | 'recordAgreement' |
+  'getBookWorkbenchRoute' | 'recordLearningSupervision' |
   // 模型自带的联网搜索与读取网页：一次运行的记录，以及编辑按下的改用 (Issue #1771).
   'inspectNativeWebSwitch' | 'switchFailedNativeWeb' |
   'generateReviewReport' | 'generateReviewSynthesis' | 'applyChangeSuggestion' | 'applyChangeSuggestionBatch' | 'getManuscriptApplyOutcome' | 'inspectApplyReceipt' |
@@ -313,8 +307,6 @@ export interface MountReviewWorkspaceOptions {
   openLearningLineage?(bookId: string, materialKey: string, reviewRunId: string): void;
 }
 
-type Filters = Omit<ReviewFindingPageRequest, 'findingsAfterOrdinal' | 'excludedAfterOrdinal'>;
-type FilterName = 'category' | 'severity' | 'status' | 'chapter';
 
 interface IgnoreForm {
   readonly findingId: string;
@@ -362,14 +354,7 @@ const PROCEDURE_DEFINITION_KEY = /^ai7-procedure\/[^@]+@[1-9][0-9]*$/u;
 /** A step identity no step has: 撤销本批应用 when its batch is no longer the newest step, which the service refuses by name. */
 const BATCH_STEP_GONE = '00000000-0000-4000-8000-000000000000';
 const NO_FILTERS: Filters = { categoryId: null, severity: null, status: null, chapterBlockId: null };
-const FILTER_KEYS: Readonly<Record<FilterName, keyof Filters>> = {
-  category: 'categoryId',
-  severity: 'severity',
-  status: 'status',
-  chapter: 'chapterBlockId',
-};
 /** The 章节 choices a long Book's workspace carries in part (Issue #996), read on by the sheet's range and the findings filter. */
-const CHAPTER_PAGE_PATH = 'scopeOptions.chapters.chapters';
 /**
  * The report's lists and the local check's 未生成批注 a workspace too large for one reply carries in part (Issue #1592),
  * read on in order with the opened Run's identity. (The report's referenced rules page too; this page does not show them.)
@@ -423,25 +408,13 @@ function pillElement(text: string, pill: ReviewPill): HTMLElement {
 }
 
 /** What a projection is apart from the running category's measured progress, which changes with every poll. */
+function openedRunId(projection?: ReviewWorkspaceProjection | null): string | null {
+  return projection?.run?.reviewRunId ?? projection?.historical?.issue.reviewRunId ?? null;
+}
+
 function stableKeyOf(projection: ReviewWorkspaceProjection): string {
   const run = projection.run;
   return JSON.stringify(run === null ? projection : { ...projection, run: { ...run, categories: run.categories.map((category) => ({ ...category, progress: null })) } });
-}
-
-/** A control's identity across a re-render: what it does, and the finding, category, Run or field it belongs to. */
-function focusKeyOf(node: HTMLElement): string {
-  return [
-    node.tagName,
-    node.dataset['reviewAction'] ?? '',
-    node.dataset['evidenceFocus'] ?? '',
-    node.closest<HTMLElement>('[data-review-filter]')?.dataset['reviewFilter'] ?? '',
-    node.dataset['filterValue'] ?? '',
-    node.dataset['reviewField'] ?? '',
-    node.closest<HTMLElement>('[data-finding-id]')?.dataset['findingId'] ?? '',
-    node.closest<HTMLElement>('[data-review-category]')?.dataset['reviewCategory'] ?? '',
-    node.closest<HTMLElement>('[data-review-run-id]')?.dataset['reviewRunId'] ?? '',
-    node.closest<HTMLElement>('[data-review-page]')?.dataset['reviewPage'] ?? '',
-  ].join('|');
 }
 
 // Session navigation hints, scoped by Book; never persisted as editorial authority.
@@ -529,7 +502,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
   /** Whether 历史 is open: as the fold on screen shows it, or as last kept while none is drawn. */
   const historyShown = (): boolean => card?.querySelector<HTMLDetailsElement>('details.review-history-fold')?.open ?? historyOpen;
   const ui: { ignore: IgnoreForm | null; convert: ConvertForm | null; trial?: TrialForm | null; batch: BatchStrip | null; capabilityFindingId: string | null;
-    applied?: { categoryId: string; count: number; skipped: number; locked?: number } | null; } = {
+    applied?: { stepId: string; categoryId: string; count: number; skipped: number; locked?: number } | null; } = {
     ignore: null,
     convert: null,
     batch: null,
@@ -557,6 +530,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
   live.setAttribute('role', 'status');
   live.setAttribute('aria-live', 'polite');
   const sheet = createSheet('review-sheet');
+  let usage: HTMLDialogElement | undefined;
   const sheetTitleId = uid('sheet-title');
   sheet.setAttribute('aria-labelledby', sheetTitleId);
   host.append(live, sheet);
@@ -862,7 +836,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
   async function readWorkspacePage(workspace: ReviewWorkspaceProjection, path: string): Promise<ReviewWorkspaceProjection> {
     const meta = workspace.listPages?.[path];
     if (meta === undefined || meta.nextOrdinal === null) throw new Error(TASK_PAGE_FAILED);
-    const page = await api.getTaskPlanPage({ kind: 'review-run', ref: workspace.run?.reviewRunId ?? null, path,
+    const page = await api.getTaskPlanPage({ kind: 'review-run', ref: openedRunId(workspace), path,
       afterOrdinal: meta.nextOrdinal, digest: meta.digest });
     if (page.path !== path) throw new Error(TASK_PAGE_FAILED);
     return appendTaskPlanPage(workspace, page);
@@ -889,7 +863,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const asked = projection;
     const meta = asked?.listPages?.[path];
     if (asked === null || meta === undefined || meta.nextOrdinal === null || working) return;
-    const runId = asked.run?.reviewRunId ?? null;
+    const runId = openedRunId(asked);
     pagesReading.add(path);
     const earlierFailure = pageFailures.get(path);
     pageFailures.delete(path);
@@ -908,7 +882,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       if (earlierFailure !== undefined) options.setStatus.settle(earlierFailure);
       const current = projection;
       const now = current?.listPages?.[path];
-      if (destroyed || current === null || page.path !== path || (current.run?.reviewRunId ?? null) !== runId || now === undefined ||
+      if (destroyed || current === null || page.path !== path || openedRunId(current) !== runId || now === undefined ||
           now.digest !== meta.digest || now.nextOrdinal !== meta.nextOrdinal) return;
       const held = document.activeElement;
       const onControl = held === null || held === document.body || (held instanceof HTMLElement && held.closest(`[data-review-page="${path}"]`) !== null);
@@ -922,7 +896,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       }
     }, (error: unknown) => {
       release();
-      if (destroyed || (projection?.run?.reviewRunId ?? null) !== runId) return;
+      if (destroyed || openedRunId(projection) !== runId) return;
       if (options.errorCode(error) === 'TASK_PLAN_PAGE_CHANGED') {
         rereadPending = true;
         refresh(true);
@@ -997,7 +971,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     projection = next;
     if (next.run !== null) followBatchStep(next.run);
     // A failed page of another Run's list is not this Run's to say.
-    if ((previous?.run?.reviewRunId ?? null) !== (next.run?.reviewRunId ?? null)) pageFailures.clear();
+    if (openedRunId(previous) !== openedRunId(next)) pageFailures.clear();
     // A read that succeeds after refused ones ends the error they raised, silently, unless another has replaced it.
     if (readFailure !== null) options.setStatus.settle(readFailure);
     readFailure = null;
@@ -1010,7 +984,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     // The drawer beside 审阅 states where the Run stands; it reads the plan again when that changes.
     if (previous?.run !== null && previous?.run !== undefined && previous.run.reviewRunId === next.run?.reviewRunId &&
         previous.run.state !== next.run.state) options.planChanged();
-    if (query.reviewRunId === null && next.run !== null) query.reviewRunId = next.run.reviewRunId;
+    query.reviewRunId ??= openedRunId(next);
     paintRead(previous, next);
     updateLive(previous, next);
     if (sheet.open) sheetUpdate();
@@ -1102,41 +1076,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
   document.addEventListener('keyup', keyRelease, true);
   window.addEventListener('blur', releaseCard);
 
-  /**
-   * What stays where it stands on screen when the card is drawn again (Issues #1525, #1526): the control under the editor's
-   * resting pointer inside the card — findings arriving above it must not walk it out from under the pointer — otherwise
-   * the caller's own anchor (the focused card). Measured before the draw, put back once after it by one relative scroll; nothing
-   * when it is off screen, gone, hidden or not the only control of its kind. The last input wins: a pointer move over the card
-   * arms the pointer's place, and leaving the card, the window losing focus, a key or the wheel disarm it until the next move
-   * (not `pointerover`, which a still pointer receives whenever what lies under it changes).
-   */
-  let pointerAt: { x: number; y: number } | null = null;
-  const trackPointer = (event: PointerEvent): void => { pointerAt = { x: event.clientX, y: event.clientY }; };
-  const leavePointer = (): void => { pointerAt = null; };
-  host.addEventListener('pointermove', trackPointer, true);
-  host.addEventListener('pointerleave', leavePointer);
-  document.addEventListener('keydown', leavePointer, true);
-  document.addEventListener('wheel', leavePointer, true);
-  window.addEventListener('blur', leavePointer);
-  const PLACE_CONTROLS = 'button, select, textarea, input, summary, a';
-  const sameControls = (key: string): HTMLElement[] =>
-    Array.from(card?.querySelectorAll<HTMLElement>(PLACE_CONTROLS) ?? []).filter((candidate) => focusKeyOf(candidate) === key);
-  function screenPlace(fallback: HTMLElement | null = null): () => void {
-    const hit = pointerAt === null ? null : document.elementFromPoint(pointerAt.x, pointerAt.y);
-    const under = hit instanceof HTMLElement && card?.contains(hit) === true ? hit.closest<HTMLElement>(PLACE_CONTROLS) : null;
-    const key = under === null ? null : focusKeyOf(under);
-    const control = key !== null && sameControls(key).length === 1 ? under : null;
-    const held = control ?? fallback;
-    const box = held?.getBoundingClientRect();
-    if (held === null || box === undefined || box.bottom <= 0 || box.top >= window.innerHeight) return () => undefined;
-    return () => {
-      const matches = control === null ? (held.isConnected ? [held] : []) : sameControls(key!);
-      const page = scroller();
-      if (matches.length !== 1 || !matches[0]!.checkVisibility() || page === null) return;
-      const drift = matches[0]!.getBoundingClientRect().top - box.top;
-      if (Math.abs(drift) >= 1) page.scrollTop += drift;
-    };
-  }
+  const { screenPlace, destroy: stopTrackingPlace } = trackReviewPlace(host, () => card, scroller);
 
   /**
    * While a Run is running, its progress never gets shorter under the editor (#1526): at the page's end a shorter list would pull
@@ -1168,6 +1108,10 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     reread.dataset['reviewAction'] = 'reread';
     reread.addEventListener('click', () => { reread.disabled = true; rereadPressed = true; refresh(true); });
     unavailable.append(reread);
+    if (query.reviewRunId !== null) {
+      unavailable.append(actionButton('open-run', 'quiet', () => openRun(null), '查看其他轮次'));
+    }
+    unavailable.append(el('p', 'field-note', '这次读取没有停止正在运行的任务。可先在「任务」查看进度，或核对原来的备份。'));
     const refocus = document.activeElement instanceof HTMLElement && document.activeElement.dataset['reviewAction'] === 'reread';
     swapCard(unavailable);
     if (refocus) reread.focus();
@@ -1268,10 +1212,26 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       node.dataset['reviewRunOrdinal'] = String(run.ordinal);
     }
     node.setAttribute('aria-busy', run?.state === 'running' ? 'true' : 'false');
-    const hasReviews = next.runs.length > 0 || next.coverage.some((row) => row.lastRunOrdinal !== null);
+    const hasReviews = next.runs.length > 0 || !!next.historyIssues?.length || next.coverage.some((row) => row.lastRunOrdinal !== null);
     const hasFindings = next.runs.some((summary) => summary.findingCounts.must + summary.findingCounts.should + summary.findingCounts.note > 0);
     const newReviewReasonId = uid('new-review-reason');
-    if (!hasReviews) {
+    if (next.historical) {
+      const { issue, report } = next.historical;
+      const recovery = historyRecovery(issue);
+      node.dataset['reviewState'] = 'historical';
+      node.dataset['reviewRunId'] = issue.reviewRunId;
+      const heading = el('div', 'review-workspace-heading');
+      heading.append(el('h2', undefined, `第 ${issue.ordinal} 次审阅 · ${report ? '原报告（只读）' : recovery.pill}`));
+      if (recovery.restart && next.newReview.available) {
+        const start = actionButton('new-review', 'secondary', () => void openSheet(null, start), '另开一轮');
+        holdForWork(start);
+        heading.append(start);
+      }
+      if (recovery.verify) heading.append(actionButton('open-run', 'quiet', () => refresh(true), '核对任务状态'));
+      node.append(heading, el('p', 'attention-note', recovery.line));
+      if (report) node.append(renderReportRecord(next, report, []));
+      node.append(renderRuns(next));
+    } else if (!hasReviews) {
       const heading = el('div', 'review-workspace-heading');
       heading.append(el('h2', undefined, REVIEW_CARD_HEADING), pillElement('尚未审阅', { tone: 'neutral', shape: 'circle' }));
       node.classList.add('surface-empty');
@@ -1388,11 +1348,21 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const section = el('section', 'review-runs-section');
     const heading = el('h4', undefined, `${REVIEW_RUNS_HEADING}${next.runsTruncated ? ` · ${reviewRunsTruncatedLine(next.runs.length)}` : ''}`);
     section.append(heading);
-    if (next.runs.length === 0) {
+    if (next.runs.length === 0 && !next.historyIssues?.length) {
       heading.append(` · ${REVIEW_NO_RUNS}`);
       return section;
     }
     const list = el('ol', 'review-runs');
+    for (const issue of next.historyIssues ?? []) {
+      const item = el('li');
+      item.dataset['reviewRunId'] = issue.reviewRunId;
+      const recovery = historyRecovery(issue);
+      const opened = next.historical?.issue.reviewRunId === issue.reviewRunId;
+      item.append(el('p', 'review-run-line', `第 ${issue.ordinal} 次审阅 · ${opened ? recovery.pill : recovery.line}`));
+      if (opened) item.setAttribute('aria-current', 'true');
+      else item.append(actionButton('open-run', 'quiet', () => openRun(issue.reviewRunId), recovery.action));
+      list.append(item);
+    }
     for (const summary of next.runs) {
       const item = el('li');
       item.dataset['reviewRun'] = String(summary.ordinal);
@@ -1446,7 +1416,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     return row;
   }
 
-  function openRun(reviewRunId: string): void {
+  function openRun(reviewRunId: string | null): void {
     if (exportRunId !== null && exportRunId !== reviewRunId) {
       exporter.close();
       exportRunId = null;
@@ -1511,7 +1481,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       const fold = el('details', 'review-history-fold');
       fold.open = historyOpen;
       fold.addEventListener('toggle', () => { historyOpen = fold.open; });
-      fold.append(el('summary', undefined, '历史 ▾'), el('p', 'review-history-categories', `已审 ${run.categories.length} 类`), meta);
+      fold.append(el('summary', undefined, '历史 ▾'), el('p', 'review-history-categories', `本次选择 ${run.categories.length} 类`), meta);
       if (leading) fold.append(runBriefOf(run.reviewRunId));
       fold.append(...history);
       heading.append(fold);
@@ -1524,6 +1494,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     followOffer(run);
     section.append(heading);
     if (run.state !== 'prepared') {
+      const scope = reviewScopeLine(next);
+      if (scope) section.append(el('p', 'field-note review-scope-line', scope));
       const changed = next.coverage.filter((row) => row.state === 'needs-review').length;
       if (changed > 0) section.append(el('p', 'attention-note review-coverage-warning', `稿件有改动，${changed} 类审阅需要复审。`));
     }
@@ -1883,129 +1855,11 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
   // ---- results ----------------------------------------------------------------------------------------
 
   function renderResults(next: ReviewWorkspaceProjection, run: ReviewRunProjection): HTMLElement {
-    const section = el('section', 'review-results review-findings-first');
-    const headingId = uid('results');
-    const heading = el('h5', undefined, `${REVIEW_RESULTS_HEADING} · ${reviewTotalLine(run.findingCounts)}`);
-    heading.id = headingId;
-    section.setAttribute('aria-labelledby', headingId);
-    heading.classList.add('visually-hidden');
-    section.append(heading);
-    const filters = el('div', 'review-filters');
-    filters.setAttribute('role', 'group');
-    filters.setAttribute('aria-label', '筛选发现');
-    const filterSelect = (name: FilterName, choices: ReadonlyArray<readonly [string, string]>): HTMLElement => {
-      const label = el('div', 'review-filter');
-      label.append(el('span', undefined, REVIEW_FILTER_LABELS[name]));
-      if (name === 'chapter') {
-        const native = document.createElement('select');
-        native.setAttribute('aria-label', REVIEW_FILTER_LABELS[name]);
-        for (const [value, text] of [['', REVIEW_FILTER_ALL], ...choices]) native.append(new Option(text, value));
-        native.value = query.filters.chapterBlockId ?? '';
-        holdForWork(native);
-        native.dataset['reviewFilter'] = name;
-        native.addEventListener('change', () => { query.filters = { ...query.filters, chapterBlockId: native.value || null }; query.pages = 1; refresh(true); });
-        label.append(native);
-        enhanceSelect(native);
-      } else {
-        const choicesWithCounts = choices.map(([value, label]) => [value, `${label} ${name === 'severity' ? run.findingCounts[value as 'must' | 'should' | 'note'] : name === 'status' ? run.findingCounts[value as 'pending' | 'handled' | 'ignored'] : ''}`.trim()] as const);
-        const select = filterChoices({ label: REVIEW_FILTER_LABELS[name], choices: [['', `${REVIEW_FILTER_ALL} ${run.findingCounts.pending + run.findingCounts.handled + run.findingCounts.ignored}`], ...choicesWithCounts],
-          value: query.filters[FILTER_KEYS[name]] ?? '', disabled: false,
-          change: (value) => {
-            query.filters = { ...query.filters, [FILTER_KEYS[name]]: value === '' ? null : value } as Filters;
-            query.pages = 1;
-            refresh(true);
-          },
-        });
-        select.dataset['reviewFilter'] = name;
-        holdForWork(...select.querySelectorAll('button'));
-        label.append(select);
-      }
-      return label;
-    };
-    const chapterPage = next.listPages?.[CHAPTER_PAGE_PATH];
-    const chapterChoices: Array<readonly [string, string]> = next.scopeOptions.chapters.chapters.map((chapter) => [chapter.blockId, chapter.title] as const);
-    // A chapter chosen from a later page stays chosen while the choices here are read only in part (Issue #996).
-    const chosenChapter = query.filters.chapterBlockId;
-    if (chapterPage?.nextOrdinal != null && chosenChapter !== null && !chapterChoices.some(([blockId]) => blockId === chosenChapter)) {
-      chapterChoices.push([chosenChapter, TASK_SELECTED_CHAPTER_NOT_LOADED]);
-    }
-    filters.append(
-      filterSelect('severity', REVIEW_FINDING_SEVERITIES.map((severity) => [severity, REVIEW_FINDING_SEVERITY_LABELS[severity]] as const)),
-      filterSelect('status', REVIEW_FINDING_STATUSES.map((status) => [status, REVIEW_FINDING_STATUS_LABELS[status]] as const)),
-      filterSelect('chapter', chapterChoices),
-    );
-    if (chapterPage !== undefined && chapterPage.nextOrdinal !== null) {
-      const more = el('button', 'secondary', taskPageMore('章节', chapterPage.shown, chapterPage.total));
-      more.type = 'button';
-      more.dataset['reviewFilter'] = 'chapter-page';
-      more.disabled = pagesReading.has(CHAPTER_PAGE_PATH);
-      holdForWork(more);
-      more.addEventListener('click', () => readPartPage(CHAPTER_PAGE_PATH, '[data-review-filter="chapter"]'));
-      // The control is found by its list, as every list's 显示更多 is.
-      const holder = el('span', 'review-chapter-page');
-      holder.dataset['reviewPage'] = CHAPTER_PAGE_PATH;
-      holder.append(more);
-      const failure = pageFailures.get(CHAPTER_PAGE_PATH);
-      if (failure !== undefined) holder.append(pageFailedNode(failure));
-      filters.append(holder);
-    }
-    if (query.filters.categoryId !== null) {
-      const all = actionButton('all-categories', 'quiet', () => { query.filters.categoryId = null; query.pages = 1; refresh(true); }, '全部类别');
-      filters.prepend(all);
-    }
-    section.append(filters);
-    if ((run.excludedTotal ?? 0) > 0) {
-      const details = el('details', 'review-excluded');
-      details.open = excludedOpen;
-      details.addEventListener('toggle', () => { excludedOpen = details.open; });
-      details.append(el('summary', '', reviewExcludedHeading(run.excludedTotal ?? 0)));
-      for (const finding of run.excluded ?? []) {
-        const item = el('div', 'review-excluded-entry');
-        item.style.overflowWrap = 'anywhere';
-        item.append(el('strong', undefined, `${finding.categoryLabel} · ${finding.reasonLabel}${technicalWords(` · 单元 ${finding.unitOrdinal}${finding.textPart === undefined ? '' : ` · 原文 ${finding.textPart.index}/${finding.textPart.total}`} · ${finding.reasonCode}`)}`),
-          el('blockquote', undefined, finding.text));
-        details.append(item);
-      }
-      if (run.excludedTruncated) {
-        const more = el('button', 'secondary', '显示更多未列为发现的条目');
-        more.type = 'button';
-        more.addEventListener('click', () => { excludedPages += 1; refresh(true); });
-        details.append(more);
-      }
-      section.append(details);
-    }
-    const filtered = Object.values(query.filters).some((value) => value !== null);
-    if (filtered || run.findings.length === 0) {
-      const empty = run.findings.length === 0 ? (filtered ? REVIEW_NO_FILTERED_FINDINGS : reviewNoFindingsLine(run)) : null;
-      const filter = filtered ? reviewFilteredLine(run.findingsTotal) : null;
-      const status = [filter, empty].filter((line): line is string => line !== null).map((line) => line.replace(/。$/u, '')).join('；');
-      // Unfiltered, an empty Run says only that it has no findings: 「已显示 0 / 0 条」 would say nothing more.
-      filters.append(el('span', `${filtered ? 'review-filtered' : ''}${empty === null ? '' : ' review-no-findings'}`.trim(), `${filtered ? `${reviewShownLine(run.findings.length, run.findingsTotal)} ` : ''}${status}。`));
-    }
-    for (const entry of earlierFindings(run)) {
-      const earlier = el('p', 'attention-note review-earlier-findings', entry.line);
-      earlier.append(' ', actionButton('open-earlier', 'quiet', () => openRun(entry.reviewRunId), entry.open));
-      section.append(earlier);
-    }
-    for (const category of run.categories) {
-      const findings = run.findings.filter((finding) => finding.categoryId === category.categoryId);
-      // A category with nothing on show draws no heading: none found, or none matching the filters with every page read.
-      const nothingShown = category.findingsCount === 0 || findings.length === 0 && !run.findingsTruncated;
-      if (nothingShown && ui.batch?.categoryId !== category.categoryId && ui.applied?.categoryId !== category.categoryId) continue;
-      section.append(renderGroup(run, category, findings));
-    }
-    if (run.findingsTruncated) {
-      const more = el('div', 'button-row review-more');
-      const button = actionButton('more-findings', 'secondary', () => {
-        query.pages += 1;
-        refresh(true);
-      });
-      holdForWork(button);
-      button.append(` · ${reviewShownLine(run.findings.length, run.findingsTotal)}`);
-      more.append(button);
-      section.append(more);
-    }
-    return section;
+    return findingList(next, run, {
+      el, headingId: uid('results'), query, holdForWork, actionButton, refresh, readPartPage, pageFailedNode, pagesReading, pageFailures,
+      excludedOpen, setExcludedOpen: open => { excludedOpen = open; }, moreExcluded: () => { excludedPages += 1; refresh(true); },
+      openRun, renderGroup, batch: ui.batch?.categoryId, applied: ui.applied?.categoryId,
+    });
   }
 
   // ---- the Fact-check Lens (Issue #901; V2-UX-FACT-004, FACT-005, FACT-007, FACT-008; Issue #1683 item 12.2) --------------
@@ -2176,7 +2030,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       pillElement(finding.statusLabel, REVIEW_STATUS_PILLS[finding.status]),
     );
     if (finding.riskPoint) heading.append(el('span', 'review-risk-point', REVIEW_RISK_POINT));
-    const location = el('span', 'review-finding-location', reviewFindingLocation(finding));
+    const location = el('span', 'review-finding-location', reviewFindingLocation(finding, projection?.scopeOptions.chapters.chapters));
     location.id = locationId;
     heading.append(location);
     // A compact two-column card (Issue #1413 cluster 6): the words, the suggestion, why and where it stands on the left; the
@@ -2236,9 +2090,10 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     if (primary !== undefined) actions.insertBefore(primary, controls[1] ?? null);
     // A 修改建议 keeps 拒绝 direct; one whose words changed (nothing left to accept) keeps 忽略 direct beside its disabled 接受并应用.
     const direct = finding.output !== 'change-suggestion' ? null : finding.markId === null ? 'ignore-now' : 'reject';
-    const extras = controls.filter((control) => control !== controls[0] && control !== primary && !(direct !== null && control.dataset['reviewAction'] === direct));
+    const extras = controls.filter((control) => control !== controls[0] && control !== primary && control.dataset['reviewAction'] !== 'keep-usage'
+      && !(direct !== null && control.dataset['reviewAction'] === direct));
     // Only what a model read under a review contract can be read again by another; 事实核查 is checked on the web, claim by claim.
-    if (category.taskIntentId !== null && category.categoryId !== 'factual-review') extras.push(modelComparison.entry(run.reviewRunId, finding));
+    if (category.taskIntentId !== null && category.categoryId !== 'factual-review') actions.append(modelComparison.entry(run.reviewRunId, finding));
     if (extras.length > 0) {
       const more = el('details', 'review-more review-card-more');
       const summary = el('summary', undefined, '⋯');
@@ -2306,6 +2161,19 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         const ignore = actionButton('ignore', 'quiet', () => openIgnore(finding));
         ignore.setAttribute('aria-expanded', ui.ignore?.findingId === finding.findingId ? 'true' : 'false');
         add(ignore);
+      }
+      if (standing && finding.anchorState === 'exact') {
+        add(actionButton('keep-usage', 'quiet', () => {
+          if (usage?.open) { usage.focus(); return; }
+          const origin = navigation.route();
+          usage = openKeepUsage(host, { bookId, bookTitle: options.bookTitle, api, errorMessage: options.errorMessage,
+            categoryId: finding.categoryId, categoryLabel: finding.categoryLabel, keep: () => keepSettled(run, finding),
+            current: () => !destroyed && !working && origin.isCurrent() && projection?.bookId === bookId &&
+              projection.run?.reviewRunId === run.reviewRunId && projection.run.findings.some(entry =>
+                entry.findingId === finding.findingId && entry.markId === finding.markId && entry.status === 'pending' &&
+                entry.anchorState === 'exact' && entry.markStatus === 'open'),
+          });
+        }));
       }
     }
     return actions;
@@ -2586,6 +2454,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     };
     // A list carried in part says so and reads on (Issue #1592); its part takes focus once the list is whole.
     const paged = (node: HTMLElement, path: string, title: string, note?: string): HTMLElement => {
+      if (next.historical) path = path.replace(/^run\./, 'historical.');
       node.dataset['reviewPartPath'] = path;
       node.tabIndex = -1;
       const paging = partPaging(next, path, title, note);
@@ -2615,10 +2484,11 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       tbody.append(tr);
     }
     table.append(thead, tbody);
+    const places = reportLocationIndex(record.findings?.entries);
     const must = el('ol', 'review-report-list');
     if (record.mustItems.items.length === 0) must.append(el('li', undefined, REVIEW_REPORT_NO_MUST_ITEMS));
     for (const item of record.mustItems.items) {
-      const line = el('li', undefined, reviewReportMustItemLine({ ...item, locationLabel: item.locationLabel.replaceAll('内容块', '段落') }));
+      const line = el('li', undefined, reviewReportMustItemLine(item, places.get(item.findingId)));
       line.dataset['findingId'] = item.findingId;
       must.append(line);
     }
@@ -2660,7 +2530,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       for (const [index, entry] of record.findings.entries.entries()) {
         const item = el('li');
         item.dataset['findingIds'] = entry.findingIds.join(' ');
-        item.append(el('p', 'review-report-summary-title', reviewReportFindingHeading(index + 1, entry)), ...reviewReportFindingLines({ ...entry, chapterLabel: entry.chapterLabel.replaceAll('内容块', '段落'), locationLabel: entry.locationLabel.replaceAll('内容块', '段落') }).map((line) => el('p', undefined, line)));
+        item.append(el('p', 'review-report-summary-title', reviewReportFindingHeading(index + 1, entry)), ...reviewReportFindingLines(entry).map((line) => el('p', undefined, line)));
         if (entry.sources.length > 0) item.append(findingEvidenceList(entry.sources, options.openSource === undefined ? undefined : (evidenceId) => options.openSource?.(evidenceId), bookId));
         list.append(item);
       }
@@ -2802,6 +2672,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     if (before !== current.status) {
       run.findingCounts[before] -= 1;
       run.findingCounts[current.status] += 1;
+      const scope = card?.querySelector('.review-scope-line');
+      if (scope && projection) scope.textContent = reviewScopeLine(projection);
       for (const control of card?.querySelectorAll<HTMLButtonElement>('[data-review-filter="status"] [data-filter-value]') ?? []) {
         const value = control.dataset['filterValue'] as 'pending' | 'handled' | 'ignored' | '';
         control.textContent = value === '' ? `${REVIEW_FILTER_ALL} ${run.findingCounts.pending + run.findingCounts.handled + run.findingCounts.ignored}`
@@ -3114,10 +2986,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     if (!last) return;
     await act(REVIEW_STATUS_LINES.applying, REVIEW_BATCH_UNDO_FAILED, async () => {
       const scope = { manuscriptId: run.manuscript.manuscriptId, branchId: run.manuscript.branchId };
-      const history = await api.inspectEditorHistory(scope);
-      const step = history.undo !== null && history.undo.batch?.reviewRunIds.includes(run.reviewRunId) === true && history.undo.batch.categoryId === last.categoryId ? history.undo : null;
       const window = await api.getManuscriptWindowAt({ ...scope, target: { kind: 'start' } });
-      const undone = await api.undoManuscript({ ...scope, expectedWorkingDigest: window.workingDigest, ...(step === null ? { expectedStepId: BATCH_STEP_GONE } : { expectedStepId: step.stepId }) });
+      const undone = await api.undoManuscript({ ...scope, expectedWorkingDigest: window.workingDigest, expectedStepId: last.stepId });
       ui.applied = null;
       options.setStatus(undone.blocked ? undone.completionLabel : reviewBatchUndoneLine(last.count), undone.blocked ? 'error' : 'success');
     });
@@ -3138,7 +3008,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       if (destroyed || ui.batch !== null || ui.applied != null || projection?.run?.reviewRunId !== run.reviewRunId) return;
       const step = history.undo;
       if (step === null || step.kind !== 'accept-batch' || step.batch?.reviewRunIds.includes(run.reviewRunId) !== true) return;
-      ui.applied = { categoryId: step.batch.categoryId, count: step.changeCount, skipped: 0 };
+      ui.applied = { stepId: step.stepId, categoryId: step.batch.categoryId, count: step.changeCount, skipped: 0 };
       if (projection !== null) renderCard(projection);
     }).catch(() => {});
   }
@@ -3156,7 +3026,14 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       );
       if (applied.acknowledged || applied.outcome?.state === 'committed') {
         ui.batch = null;
-        ui.applied = { categoryId: strip.categoryId, count: strip.items.length, skipped: strip.excluded, locked: strip.locked };
+        // Bind this notice now. Never look up a replacement batch when its undo control is pressed.
+        const history = await Promise.resolve().then(() => api.inspectEditorHistory({
+          manuscriptId: run.manuscript.manuscriptId, branchId: run.manuscript.branchId,
+        })).catch(() => null);
+        const top = history?.undo;
+        const stepId = top?.kind === 'accept-batch' && top.batch?.reviewRunIds.includes(run.reviewRunId) === true &&
+          top.batch.categoryId === strip.categoryId && top.changeCount === strip.items.length ? top.stepId : BATCH_STEP_GONE;
+        ui.applied = { stepId, categoryId: strip.categoryId, count: strip.items.length, skipped: strip.excluded, locked: strip.locked };
         options.setStatus(`${reviewBatchAppliedLine(strip.items.length, !applied.acknowledged)}${strip.excluded > 0 ? reviewBatchExcludedLine(strip.excluded) : ''}${feedbackBatchLockedLine(strip.locked)}`, 'success');
         // The Apply is finished. Read its decisions in bounded pages; optional asks never hold the batch or its next action.
         void (async () => {
@@ -3707,19 +3584,31 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const planContent = el('div'); planContent.append(consequences, skillPlan, prepare);
     prepare.textContent = '更新计划';
     const primaryActions = createLaunchBarPresentation(chooser.element, start, { title: '选项', content: sheetOptions }, planContent);
+    const allocation = el('select'); allocation.setAttribute('aria-label', '审阅模型分配');
+    for (const [value, title] of [['single', '统一指定'], ['smart', '智能分配']] as const) {
+      const option = el('option', undefined, title); option.value = value; allocation.append(option);
+    }
+    allocation.value = state.smartAllocation ? 'smart' : 'single';
+    allocation.addEventListener('change', () => {
+      state.smartAllocation = allocation.value === 'smart';
+      state.problem = null; delete state.previewed; delete state.estimate; delete state.clientCommandId;
+      updateSheet();
+    });
+    if (workspace.confirmModelStart) primaryActions.prepend(allocation);
     syncLaunchModelSettings(primaryActions);
     const estimatePanel = primaryActions.querySelector<HTMLDetailsElement>('.task-launch-estimate')!;
     estimatePanel.addEventListener('toggle', () => { if (estimatePanel.open) void startOrEstimateRun(state); });
     // Directly under the bar and outside the part that scrolls, so a refusal is in view at any window height (Issue #1958).
-    actions.append(procedureField, primaryActions, problem, el('small', 'review-management-note', technicalWords('规范文件与工序在知识库里管理；这里只选用', '规范文件在知识库里管理；这里只选用')));
+    const confirmation = el('small'); confirmation.setAttribute('aria-live', 'polite');
+    actions.append(procedureField, confirmation, primaryActions, problem, el('small', 'review-management-note', technicalWords('规范文件与工序在知识库里管理；这里只选用', '规范文件在知识库里管理；这里只选用')));
     const bar = el('div', 'review-sheet-bar'); bar.append(title, close);
     state.brief ??= createBookBrief({ bookId: options.bookId, mode: 'launch', api, setStatus: options.setStatus, errorMessage: options.errorMessage,
-      changed: () => { estimateGeneration += 1; delete state.clientCommandId; delete state.estimate; state.problem = null; if (sheetState === state) sheetUpdate(); } });
+      changed: () => { estimateGeneration += 1; delete state.clientCommandId; delete state.estimate; delete state.previewed; state.problem = null; if (sheetState === state) sheetUpdate(); } });
     form.append(choices.element, localOptions, scopes, state.brief.element, networkNotice, networkSettings, progress, actions);
     form.addEventListener('submit', (event) => event.preventDefault());
     // Input precedes a checkbox's change handler: invalidate the estimate without repainting its not-yet-stored tick.
     for (const event of ['input', 'change']) form.addEventListener(event, (changed) => {
-      estimateGeneration += 1; delete state.clientCommandId; delete state.estimate; delete state.skillLines;
+      estimateGeneration += 1; delete state.clientCommandId; delete state.estimate; delete state.skillLines; delete state.previewed;
       state.brief?.showUse(undefined);
       // The Skill choices clear their own preview when they change; any other change makes the plan they were read under stale.
       if (state.skills !== undefined && !(changed.target instanceof HTMLElement && state.skills.element.contains(changed.target))) state.skills.showPreview(undefined);
@@ -3733,6 +3622,18 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       const selected = offeredCategories.filter((entry) => effective.includes(entry.categoryId));
       const estimate = reviewConsequenceEstimate(selected, state.scope, workspace, { from, to });
       readValue.textContent = estimate.read; sendValue.textContent = estimate.send;
+      const confirm = workspace.confirmModelStart && !localOnly(state);
+      const smart = confirm && state.smartAllocation;
+      allocation.hidden = !confirm; allocation.disabled = state.launchPending === true;
+      chooser.element.hidden = !!smart;
+      confirmation.hidden = !confirm;
+      const needs = smart ? selected.filter(item => !item.modelFree).map(item => {
+        const tier = reviewTier(item.categoryId);
+        return `${item.label} · ${tier ? REVIEW_TIER_LABELS[tier] + '档' : '请统一指定'}`;
+      }).join('、') : '';
+      confirmation.textContent = confirm ? state.previewed?.summary ?? [needs, estimate.read, estimate.cost].filter(Boolean).join(' · ') : '';
+      start.textContent = confirm && !state.previewed?.receipt ? '查看计划'
+        : workspace.connectivity === 'offline' && !localOnly(state) ? '联网后开始任务' : confirm ? '确认开始审阅' : '开始审阅';
       notDoValue.textContent = estimate.notDo; costValue.textContent = state.estimate ?? estimate.cost;
       skillPlan.replaceChildren(...(state.skillLines?.lines ?? []).map((line) => el('p', state.skillLines!.problem ? 'attention-note' : 'field-note', line)));
       return selected;
@@ -3778,8 +3679,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         else control.removeAttribute('aria-describedby');
       }
       if (local && (invalidTerms || (state.localOptions.punctuation === 'off' && state.localOptions.numerals === 'off' && (state.localOptions.tables?.tableIds?.length === 0 || !state.localOptions.tables?.characters && !state.localOptions.tables?.variantWords) && state.localOptions.tables?.bookTerms.length === 0 && state.localOptions.tables?.houseWordList === null) || (state.localOptions.numerals !== 'off' && !state.localOptions.numeralsConfirmed))) prepare.disabled = true;
-      start.disabled = prepare.disabled || state.launchPending === true;
-      start.textContent = workspace.connectivity === 'offline' && !localOnly(state) ? '联网后开始任务' : '开始审阅';
+      start.disabled = prepare.disabled || state.launchPending === true || state.readingTiers === true;
       close.disabled = state.launchPending === true;
 
     }
@@ -3799,7 +3699,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
 
   async function updateExecutionChoice(state: SheetState, config: RuntimeExecutionConfig): Promise<void> {
     state.executionConfig = config; state.rememberedChoice = false;
-    estimateGeneration += 1; delete state.estimate;
+    estimateGeneration += 1; delete state.estimate; delete state.previewed;
     delete state.clientCommandId;
     const ticket = state.choiceTicket = (state.choiceTicket ?? 0) + 1;
     state.choicePending = true;
@@ -3825,7 +3725,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
   }
 
   async function startOrEstimateRun(state: SheetState, mode: 'preview' | 'start' = 'preview'): Promise<void> {
-    if (destroyed || state.launchPending || state.choicePending || projection === null) return;
+    if (destroyed || state.launchPending || state.choicePending || state.readingTiers || projection === null) return;
     const pressedFrom = document.activeElement;
     // Every refusal is drawn on the one line under the bar (Issue #1958). A refused 开始审阅 rests the focus there, since the button
     // went off while the start was on its way; an editor who has moved on since, or who asked only for the plan, stays put.
@@ -3864,35 +3764,63 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     }
     const { categoryIds, scope } = request;
     // 本地文字检查 alone asks no model, so it goes on whatever could not be read; every other review waits for who would receive it.
-    const unread = categoryIds.every((categoryId) => categoryId === 'local-text-check') ? null : state.chooser?.problem() ?? null;
+    const smart = projection.confirmModelStart && state.smartAllocation && !localOnly(state);
+    const unread = smart || categoryIds.every((categoryId) => categoryId === 'local-text-check') ? null : state.chooser?.problem() ?? null;
     if (unread !== null) {
       state.problem = unread;
       refused();
       return;
     }
+    let reviewModelTiers: ReviewModelTiers | undefined;
+    if (smart) {
+      const ticket = estimateGeneration;
+      state.readingTiers = true;
+      sheetUpdate();
+      try {
+        reviewModelTiers = (await rendererApi.getPreferences()).values['model.reviewTiers'] ?? {};
+      } catch {
+        state.problem = '无法读取审阅档位，请重试或统一指定模型。';
+        delete state.previewed;
+        return;
+      } finally {
+        state.readingTiers = false;
+        if (!destroyed && !state.dismissed && sheetState === state) sheetUpdate();
+      }
+      if (destroyed || state.dismissed || sheetState !== state || ticket !== estimateGeneration) return;
+    }
+    const executionConfig = smart ? {} : state.executionConfig;
+    const rememberedChoice = !smart && (state.rememberedChoice ?? false);
     const skills = state.skills?.read();
     const brief = state.brief?.launchChoice();
-    const launchRequest = { ...request.launch, ...(skills === undefined ? {} : { skills }), ...(brief === undefined ? {} : { brief }) };
+    const launchRequest = { ...request.launch, ...(reviewModelTiers === undefined ? {} : { reviewModelTiers }),
+      ...(skills === undefined ? {} : { skills }), ...(brief === undefined ? {} : { brief }) };
     void rememberActionDefaults({ reviewCategories: categoryIds, reviewScope: scope.kind,
       reviewFrom: state.from, reviewTo: state.to }).catch(() => options.setStatus('未能记住本次审阅设置。', 'error'));
     // The 核查力度 in use is kept only when 事实核查 runs, and only by 先看计划 or 开始审阅 (取消 keeps nothing).
     if (categoryIds.includes('factual-review')) void rememberEvidenceAssuranceLevel(state.evidenceAssuranceLevel).catch(() => options.setStatus('未能记住本次审阅设置。', 'error'));
+    const asked = JSON.stringify({ taskInput: launchRequest, executionConfig: executionConfig ?? {} });
+    const previewed = state.previewed?.input === asked ? state.previewed.receipt : undefined;
+    const confirm = projection.confirmModelStart && !localOnly(state);
+    if (confirm && !previewed) mode = 'preview';
     const previewGeneration = mode === 'preview' ? ++estimateGeneration : null;
     try {
       if (mode === 'preview') {
+        delete state.previewed;
+        sheetUpdate();
         const preview = await api.previewTaskLaunch({ launch: { operation: 'launchReviewRun', input: {
-          ...launchRequest, clientCommandId: crypto.randomUUID(), executionConfig: state.executionConfig ?? {}, rememberedChoice: state.rememberedChoice ?? false,
+          ...launchRequest, clientCommandId: crypto.randomUUID(), executionConfig: executionConfig ?? {}, rememberedChoice,
         } } });
         if (destroyed || state.dismissed || sheetState !== state || previewGeneration !== estimateGeneration) return;
         state.estimate = preview.estimate?.sentence ?? '用时暂无可靠估计。';
-        state.previewed = { input: JSON.stringify({ taskInput: launchRequest, executionConfig: state.executionConfig ?? {} }), receipt: preview.startReceipt };
+        state.previewed = { input: asked, receipt: preview.startReceipt,
+          summary: [preview.reviewAssignments?.join('；') ?? preview.send, preview.scope, preview.usage, state.estimate].filter(Boolean).join(' · ') };
         state.brief?.showUse(preview.bookBrief);
         // What the Skill choices come to under this plan; a choice the plan cannot take is said as a problem and never as a start.
         const categoryLabel = (categoryId: string): string | null => projection?.categories.find((entry) => entry.categoryId === categoryId)?.label ?? null;
         state.skills?.showPreview(preview.skills, categoryLabel);
         if (preview.skills === undefined) delete state.skillLines;
         else state.skillLines = { lines: taskSkillPreviewLines(preview.skills, categoryLabel), problem: preview.skills.problem !== null };
-        state.problem = preview.skills?.problem?.message ?? null;
+        state.problem = preview.skills?.problem?.message ?? (confirm && !preview.startReceipt ? '无法核对这次审阅的接收方，请重新查看计划。' : null);
         sheetUpdate();
         options.setStatus('已显示审阅估计。', 'success');
         return;
@@ -3900,16 +3828,14 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       options.setStatus(REVIEW_STATUS_LINES.launching, 'busy');
       state.launchPending = true;
       // The plan on show answers for this start only while the sheet still asks for the same: the service then holds it to its recipients.
-      const asked = JSON.stringify({ taskInput: launchRequest, executionConfig: state.executionConfig ?? {} });
-      const previewed = state.previewed?.input === asked ? state.previewed.receipt : undefined;
       const taskInput = { ...launchRequest, ...(previewed === undefined ? {} : { previewed }) };
-      const launchInput = JSON.stringify({ taskInput, executionConfig: state.executionConfig ?? {} });
+      const launchInput = JSON.stringify({ taskInput, executionConfig: executionConfig ?? {} });
       if (state.launchInput !== launchInput) delete state.clientCommandId;
       state.launchInput = launchInput;
       state.clientCommandId ??= crypto.randomUUID();
       sheetUpdate();
       const result = await api.launchReviewRun({ ...taskInput, clientCommandId: state.clientCommandId,
-        ...(state.executionConfig === undefined ? {} : { executionConfig: state.executionConfig }), rememberedChoice: state.rememberedChoice ?? false });
+        ...(executionConfig === undefined ? {} : { executionConfig }), rememberedChoice });
       state.launchPending = false;
       if (result.run !== null) options.recorded?.(result.run.reviewRunId);
       if (result.run === null) throw new Error(REVIEW_STATUS_LINES.launchFailed);
@@ -3939,7 +3865,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       // A newer version is on file: it is read and shown, and the next press starts under what is then on screen.
       if (options.errorCode(error) === 'BOOK_BRIEF_CHANGED') void state.brief?.refresh();
       // What the sheet showed is no longer who would receive it: only another 先看计划 says so now.
-      if (options.errorCode(error) === 'REVIEW_PREVIEW_CHANGED') { delete state.estimate; }
+      if (options.errorCode(error) === 'REVIEW_PREVIEW_CHANGED') { delete state.estimate; if (confirm) delete state.previewed; }
       announceReasonOnce(state, options.errorMessage(error, REVIEW_STATUS_LINES.launchFailed), options.setStatus);
       refused();
     }
@@ -3980,17 +3906,14 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         scroll: leaveScroll ?? pageScroll(), findingId: focusFindingId, anchor: leaveAnchor });
       releaseAnchor();
       destroyed = true;
+      if (usage?.open) usage.close();
       findingFeedback.destroy();
       modelComparison.destroy();
       if (toastShown) hideToast();
       unregisterCommands?.();
       document.removeEventListener('keydown', escapeFromPage);
       host.removeEventListener('pointerdown', pressCard, true);
-      host.removeEventListener('pointermove', trackPointer, true);
-      host.removeEventListener('pointerleave', leavePointer);
-      document.removeEventListener('keydown', leavePointer, true);
-      document.removeEventListener('wheel', leavePointer, true);
-      window.removeEventListener('blur', leavePointer);
+      stopTrackingPlace();
       host.removeEventListener('keydown', keyCard, true);
       document.removeEventListener('pointerup', releaseCard, true);
       document.removeEventListener('pointercancel', releaseCard, true);

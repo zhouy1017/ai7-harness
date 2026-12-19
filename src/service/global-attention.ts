@@ -222,6 +222,13 @@ export interface AnalysisOutcomeAttentionReading {
 }
 
 /** One Review Run as the Review Run ledger reads it: the Book's latest, or one that completed recently. */
+export interface HistoricalReviewReading {
+  readonly bookId: string;
+  readonly bookTitle: string;
+  readonly createdAt: string;
+  readonly issue: import('../shared/protocol/historical-reading.js').HistoricalReviewIssue;
+}
+
 export interface ReviewRunAttentionReading {
   readonly modelLabel?: string;
   readonly control?: AnalysisTaskAttentionReading;
@@ -304,6 +311,7 @@ export interface MaterialIndexAttentionReading {
 }
 
 export interface GlobalAttentionReadings {
+  readonly reviewIssues?: readonly HistoricalReviewReading[];
   readonly globalDialogues?: ReadonlyArray<GlobalAgentDialogueProjection>;
   readonly applyOutcomes?: ReadonlyArray<GlobalAttentionItemProjection>;
   readonly imports: ReadonlyArray<ImportAttentionReading>;
@@ -448,7 +456,9 @@ function item(
 }
 
 function progressFact(progress: RunProgress | null): GlobalAttentionFactsProjection['progress'] {
-  return progress === null ? null : { stage: progress.stage, unitsSettled: progress.unitsSettled, unitsTotal: progress.unitsTotal };
+  return progress === null ? null : { stage: progress.stage, unitsSettled: progress.unitsSettled, unitsTotal: progress.unitsTotal,
+    ...(progress.completedRequests === undefined ? {} : { completedRequests: progress.completedRequests,
+      parallel: progress.inFlightUnits?.length ?? 0, stepStartedAt: progress.currentUnitStartedAt }) };
 }
 
 function importItem(reading: ImportAttentionReading): GlobalAttentionItemProjection {
@@ -714,6 +724,15 @@ function reviewObject(reading: ReviewRunAttentionReading): GlobalAttentionObject
 }
 
 /** The Book's latest Review Run's item, if its state asks for one; a Run that reached the manuscript is 最近完成's. */
+function unreadableReview({ bookId, bookTitle, createdAt, issue }: HistoricalReviewReading): BookTaskItemProjection {
+  const { reviewRunId, ordinal } = issue;
+  const entry = item('exceptions', 'review-stopped', {
+    itemId: `review:${reviewRunId}`, blocked: true, at: createdAt, book: { bookId, title: bookTitle },
+    object: { kind: 'review', ordinal }, nextStep: 'view-review', target: { kind: 'review', bookId, reviewRunId }, technical: [],
+  });
+  return { item: { ...entry, historyIssue: issue }, result: issue.reportAvailable ? { kind: 'review-run', reviewRunId } : null };
+}
+
 function reviewRunItem(reading: ReviewRunAttentionReading, waitingFor: WaitingFor = 'admitting'): GlobalAttentionItemProjection | null {
   const result = reviewRunItemWithoutAttribution(reading, waitingFor);
   return result === null || reading.modelLabel === undefined ? result : { ...result, modelLabel: reading.modelLabel };
@@ -1003,6 +1022,7 @@ export function composeGlobalAttention(readings: GlobalAttentionReadings, now: D
     ...readings.analysisTasks.flatMap((reading) => analysisTaskItem(reading, readings.waitingFor) ?? []),
     ...readings.analysisOutcomes.filter((reading) => reading.recordedAt >= since && reading.classification !== 'cancelled').map(analysisOutcomeItem),
     ...(readings.waitingTasks ?? []).map((reading) => waitingTaskItem(reading, readings.waitingFor)),
+    ...(readings.reviewIssues ?? []).map(reading => unreadableReview(reading).item),
     ...readings.reviewRuns.flatMap((reading) => reviewRunItem(reading, readings.waitingFor) ?? []),
     ...readings.reviewCompletions
       .filter((reading) => reading.state === 'settled' && (reading.lastEventAt ?? '') >= since)
@@ -1041,6 +1061,7 @@ export function composeGlobalAttention(readings: GlobalAttentionReadings, now: D
  * cancelled — and 最近完成 without an age limit.
  */
 export interface BookTaskReadings {
+  readonly reviewIssues?: readonly HistoricalReviewReading[];
   readonly otherOutcomes?: ReadonlyArray<{ kind: 'initial-evaluation' | 'readers-report' | 'evaluation-rewrite' | 'writing'; outcome: AnalysisOutcomeAttentionReading }>;
   readonly bookId: string;
   readonly recentLimit?: number;
@@ -1241,6 +1262,7 @@ export function composeBookTasks(readings: BookTaskReadings): BookTasksProjectio
   const onSelection = (reading: ReviewRunAttentionReading): Pick<BookTaskItemProjection, 'selection'> =>
     reading.selection === undefined ? {} : { selection: { manuscriptId: reading.selection.manuscriptId, fromBlockId: reading.selection.fromBlockId, toBlockId: reading.selection.toBlockId } };
   for (const reading of own(readings.waitingTasks ?? [])) entries.push({ item: waitingTaskItem(reading, readings.waitingFor), result: null });
+  entries.push(...own(readings.reviewIssues ?? []).map(unreadableReview));
   for (const reading of own(readings.reviewRuns)) {
     const built = reading.state === 'prepared' && reading.authorizedAt === null ? preparedReviewItem(reading) : reviewRunItem(reading, readings.waitingFor);
     if (built !== null) entries.push({ item: built, result: null, ...onSelection(reading) });

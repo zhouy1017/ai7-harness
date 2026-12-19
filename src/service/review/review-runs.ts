@@ -1,6 +1,11 @@
+import { requireReview, ReviewRunError, text, recordOf } from './review-errors.js';
+import { localSource, readLocalStageArtifacts, validateLocalStageArtifacts, type LocalStageArtifact, type LocalStageState } from './local-stage-reader.js';
+export { requireReview, ReviewRunError } from './review-errors.js';
+export { readLocalStageArtifacts, validateLocalStageArtifacts } from './local-stage-reader.js';
 import { appendOnly } from '../append-only.js';
 import { paragraphCount, placesOfKeys, positionsOfBlocks, rowsFrom, workingBlock } from '../manuscript/working-positions.js';
 import { launchPreviewProjection } from '../task-launch-preview.js';
+import { repeatsPendingOutcome } from '../analysis/unconfirmed-outcomes.js';
 import { reviewRunPlan } from '../task-plan.js';
 import { reviewLaunchEdits, type ReviewLaunchOptions } from './review-launch-options.js';
 import { previewLaunchSkills, type PlannedSkillTask } from '../analysis/task-skills.js';
@@ -27,9 +32,9 @@ import { compositeMembers, readProcedurePlanView, resolveProcedureForKind } from
 import type { ProcedureDefinitionPin } from '../../shared/protocol/procedures.js';
 import { enabledStandardTables, findingStrengths, loadLibraryCheck, missingStandardTableIds, selectedStandardTables, type LibraryPin } from './deterministic/library-check.js';
 import { preinstalledTableId, preinstalledVersionId, preinstalledDigest } from '../standard-tables.js';
-import { LocalCheckError, freezeLocalPlan, freezeLocalPlanV5, isLocalTablePlan, numeralBasis, validLocalOptions, validateAnyLocalPlan, type AnyLocalCheckPlan, type LocalCheckBlock } from './deterministic/plan.js';
-import { exactLocalCandidateIds, checkLocalPlan, anyLocalCandidateNote, mechanicalReplacement, validateLocalResultV3, versionedLocalCounts, type AnyLocalCheckResult } from './deterministic/checker.js';
-import { LOCAL_CHECK_CATEGORY, LOCAL_CHECK_PROCEDURE, LOCAL_CHECK_LIMITATION, LOCAL_TABLE_LIMITATION, LOCAL_RULE_IDS } from './deterministic/rules.js';
+import { LocalCheckError, freezeLocalPlan, freezeLocalPlanV6, isLocalTablePlan, numeralBasis, validLocalOptions, validateAnyLocalPlan, type AnyLocalCheckPlan, type LocalCheckBlock } from './deterministic/plan.js';
+import { exactLocalCandidateIds, checkLocalPlan, anyLocalCandidateNote, mechanicalReplacement, versionedLocalCounts, type AnyLocalCheckResult } from './deterministic/checker.js';
+import { LOCAL_CHECK_CATEGORY, LOCAL_CHECK_PROCEDURE, LOCAL_CHECK_LIMITATION, LOCAL_TABLE_LIMITATION, LOCAL_LITERAL_LIMITATION } from './deterministic/rules.js';
 import { HouseWordLists } from './house-word-list.js';
 import { HouseWordListError } from '../../shared/protocol/house-word-list.js';
 import { LOCAL_REVIEW_CATEGORY, LOCAL_REVIEW_CATEGORY_V3, REVIEW_CATEGORY_CONFIGURATION_SCHEMA } from './category-configuration.js';
@@ -125,7 +130,8 @@ import { deriveCoverageManifest } from '../analysis/coverage-manifest.js';
 import { graphemeCount, sliceGraphemes } from '../analysis/factual-review-contract.js';
 import type { PackageReviewRunReading } from '../book-delivery-packages.js';
 import type { EditorialMarkStore, ProducedEditorialMarkInput } from '../editorial-marks.js';
-import type { ReviewRunAttentionReading } from '../global-attention.js';
+import type { ReviewRunAttentionReading, HistoricalReviewReading } from '../global-attention.js';
+import { historyReasonForCode, type HistoricalReviewIssue, type HistoryReason } from '../../shared/protocol/historical-reading.js';
 import {
   PROCEDURE_STEP_NOT_CHOSEN,
   capturedVersionStopped,
@@ -263,84 +269,6 @@ export const LOCAL_STAGE_TRIGGER_SQL: Readonly<Record<string, string>> = appendO
   review_local_stage_artifacts: 'REVIEW_LOCAL_STAGE_IMMUTABLE',
 });
 
-type LocalStageState = 'started' | 'completed' | 'materialized' | 'interrupted' | 'cancelled' | 'failed' | 'refused';
-interface LocalStageArtifact {
-  schema: 'ai7.review.local-stage-artifact/1' | 'ai7.review.local-stage-artifact/3'; reviewRunId: string; categoryId: typeof LOCAL_CHECK_CATEGORY;
-  sequence: number; attemptId: string; state: LocalStageState; planDigest: string;
-  procedure: ProcedureDefinitionPin; source: AnyLocalCheckPlan['source']; previousDigest: string | null;
-  recordedAt: string; result: AnyLocalCheckResult | null; detail: string;
-}
-
-/** Shared by store startup and database export/merge validation; never consults current prose or runs work. */
-export function readLocalStageArtifacts(db: DatabaseSync, runId: string): Array<{ record: LocalStageArtifact; digest: string }> {
-  const row = db.prepare('SELECT canonical_json, sha256 FROM review_runs WHERE review_run_id = ?').get(runId) as SqlRow | undefined;
-  requireReview(row !== undefined, 'REVIEW_RECORD_INVALID', '本地检查所属审阅记录缺失。');
-  const snapshot = recordOf(text(row.canonical_json), text(row.sha256)) as unknown as RunSnapshot;
-  const plan = snapshot.localPlan;
-  requireReview(plan !== undefined, 'REVIEW_RECORD_INVALID', '本地检查计划缺失。');
-  validateAnyLocalPlan(plan);
-  requireReview(canonicalJson(plan.source) === canonicalJson(localSource(snapshot.manuscript)), 'REVIEW_RECORD_INVALID', '本地检查来源与审阅记录不一致。');
-  const artifacts: Array<{ record: LocalStageArtifact; digest: string }> = [];
-  for (const row of db.prepare('SELECT * FROM review_local_stage_artifacts WHERE review_run_id = ? ORDER BY sequence').all(runId) as SqlRow[]) {
-    if (artifacts.length === 0) {
-      const authorizationRow = db.prepare('SELECT canonical_json, sha256 FROM review_run_authorizations WHERE review_run_id = ?').get(runId) as SqlRow | undefined;
-      requireReview(authorizationRow !== undefined, 'REVIEW_RECORD_INVALID', '本地工序缺少授权。');
-      const authorization = recordOf(text(authorizationRow.canonical_json), text(authorizationRow.sha256));
-      // A composite's one approval names its other members' plans beside the local one (Issue #1173).
-      const approvals: unknown[] = Array.isArray(authorization.approvals) ? authorization.approvals : [];
-      const local = snapshot.composite === undefined ? approvals.length === 1 ? approvals[0] : undefined
-        : approvals.find((approval) => isRecord(approval) && approval.categoryId === LOCAL_CHECK_CATEGORY);
-      requireReview(isRecord(local) && local.categoryId === LOCAL_CHECK_CATEGORY && local.planEnvelopeDigest === plan.digest && local.taskIntentId === null,
-      'REVIEW_RECORD_INVALID', '本地工序授权与冻结计划不一致。');
-    }
-    const record = recordOf(text(row.canonical_json), text(row.sha256)) as unknown as LocalStageArtifact;
-    const previous = artifacts.at(-1);
-    requireReview(hasExactKeys(record as unknown as Record<string, unknown>, ['schema', 'reviewRunId', 'categoryId', 'sequence', 'attemptId', 'state', 'planDigest', 'procedure', 'source', 'previousDigest', 'recordedAt', 'result', 'detail']) &&
-      record.schema === (isLocalTablePlan(plan) ? 'ai7.review.local-stage-artifact/3' : 'ai7.review.local-stage-artifact/1') && record.reviewRunId === runId && record.categoryId === LOCAL_CHECK_CATEGORY &&
-      record.sequence === artifacts.length + 1 && record.sequence === row.sequence && record.attemptId === row.attempt_id && UUID_PATTERN.test(record.attemptId) &&
-      record.state === row.state && record.planDigest === row.plan_digest && record.planDigest === plan.digest && record.recordedAt === row.recorded_at &&
-      record.previousDigest === (previous?.digest ?? null) && canonicalJson(record.procedure) === canonicalJson(plan.procedure) && canonicalJson(record.source) === canonicalJson(plan.source) &&
-      typeof record.detail === 'string' && record.detail.length <= 2000,
-    'REVIEW_RECORD_INVALID', '本地工序记录的摘要链或计划绑定无效。');
-    const previousState = previous?.record.state;
-    const follows = record.state === 'started' ? previous === undefined || previousState === 'interrupted'
-      : record.state === 'materialized' ? previousState === 'completed'
-        : record.state === 'completed' || record.state === 'interrupted' ? previousState === 'started'
-          : previous === undefined || previousState === 'started' || previousState === 'interrupted' || previousState === 'completed';
-    requireReview(follows && (record.state === 'started' || previous === undefined || record.attemptId === previous.record.attemptId),
-      'REVIEW_RECORD_INVALID', '本地工序状态次序无效。');
-    if (record.state === 'completed' || record.state === 'materialized') {
-      const result = record.result;
-      if (isLocalTablePlan(plan)) validateLocalResultV3(result, plan);
-      else {
-      requireReview(result !== null && isRecord(result) && hasExactKeys(result, ['schema', 'planDigest', 'paragraphs', 'candidates', 'excluded', 'counts']) &&
-        result.schema === 'ai7.review.local-result/1' && result.planDigest === plan.digest && result.paragraphs === plan.blocks.length &&
-        Array.isArray(result.candidates) && result.candidates.length <= 10000 && Array.isArray(result.excluded) && result.excluded.length <= 256 && isRecord(result.counts) && hasExactKeys(result.counts, [...LOCAL_RULE_IDS]),
-      'REVIEW_RECORD_INVALID', '本地工序结果无效或超出界限。');
-      const ids = new Set<string>();
-      for (const candidate of result.candidates) {
-        requireReview(isRecord(candidate) && hasExactKeys(candidate, ['id', 'ruleId', 'version', 'blockId', 'from', 'to', 'quote', 'observation', 'basis']) &&
-          typeof candidate.id === 'string' && DIGEST_PATTERN.test(candidate.id) && !ids.has(candidate.id) && LOCAL_RULE_IDS.some((id) => id === candidate.ruleId) && candidate.version === 1 &&
-          typeof candidate.blockId === 'string' && BLOCK_ID_PATTERN.test(candidate.blockId) && Number.isSafeInteger(candidate.from) && Number.isSafeInteger(candidate.to) && Number(candidate.from) >= 0 && Number(candidate.to) > Number(candidate.from) &&
-          typeof candidate.quote === 'string' && candidate.quote.length <= 65536 && typeof candidate.observation === 'string' && candidate.observation.length <= 500 &&
-          (candidate.basis === 'national-standard' || candidate.basis === 'editor-convention'), 'REVIEW_RECORD_INVALID', '本地发现记录无效。');
-        ids.add(candidate.id);
-      }
-      for (const count of Object.values(result.counts)) requireReview(isRecord(count) && hasExactKeys(count, ['checked', 'exempt', 'skipped', 'error', 'findings', 'disabled', 'outOfApplicability', 'notRecognized', 'noFinding']) &&
-        Object.values(count).every((value) => Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) <= 100000000), 'REVIEW_RECORD_INVALID', '本地检查计数无效。');
-      for (const exclusion of result.excluded) requireReview(isRecord(exclusion) && hasExactKeys(exclusion, ['candidateId', 'reason']) && typeof exclusion.candidateId === 'string' &&
-        exclusion.candidateId.length <= 64 && typeof exclusion.reason === 'string' && exclusion.reason.length <= 100, 'REVIEW_RECORD_INVALID', '本地排除记录无效。');
-      }
-      if (record.state === 'materialized') requireReview(canonicalJson(result) === canonicalJson(previous!.record.result), 'REVIEW_RECORD_INVALID', '本地物化结果与完成记录不一致。');
-    } else requireReview(record.result === null, 'REVIEW_RECORD_INVALID', '未完成的本地工序不能携带结果。');
-    artifacts.push({ record, digest: text(row.sha256) });
-  }
-  return artifacts;
-}
-export function validateLocalStageArtifacts(db: DatabaseSync): void {
-  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'review_local_stage_artifacts' AND type = 'table'").get() === undefined) return;
-  for (const row of db.prepare("SELECT review_run_id FROM review_runs WHERE json_type(canonical_json, '$.localPlan') IS NOT NULL OR review_run_id IN (SELECT review_run_id FROM review_local_stage_artifacts)").all()) readLocalStageArtifacts(db, String(row.review_run_id));
-}
 /** A Run of 确定性检查 alone; in a composite (Issue #1173) it is the first of several categories. */
 function localOnly(snapshot: RunSnapshot): boolean {
   return snapshot.localPlan !== undefined && snapshot.composite === undefined;
@@ -358,10 +286,6 @@ function localRefusal<T>(operation: () => T): T {
     throw error;
   }
 }
-function localSource(source: AnyLocalCheckPlan['source']): AnyLocalCheckPlan['source'] {
-  return { manuscriptId: source.manuscriptId, branchId: source.branchId, revisionId: source.revisionId, journalSequence: source.journalSequence, workingDigest: source.workingDigest };
-}
-
 export const REVIEW_RUN_SCHEMA_SQL = {
   review_runs: `CREATE TABLE review_runs (
   review_run_id TEXT PRIMARY KEY,
@@ -492,15 +416,13 @@ export const REVIEW_RUN_TRIGGER_SQL: Readonly<Record<string, string>> = appendOn
   review_reports: 'REVIEW_LEDGER_IMMUTABLE',
 });
 
-export class ReviewRunError extends Error {
-  constructor(readonly code: string, message: string) {
-    super(message);
-    this.name = 'ReviewRunError';
+/** Only local record validation failures belong to a row. Permission and database failures must still escape. */
+function historyReason(error: unknown): HistoryReason {
+  if (error instanceof ReviewRunError || error instanceof AnalysisError) {
+    const reason = historyReasonForCode(error.code);
+    if (reason !== null) return reason;
   }
-}
-
-export function requireReview(condition: unknown, code: string, message: string): asserts condition {
-  if (!condition) throw new ReviewRunError(code, message);
+  throw error;
 }
 
 /** A 当前选区 Run's paragraphs by identity; `null` for every other scope, and for a Run recorded before they were kept. */
@@ -634,11 +556,6 @@ const PROVIDER_STATUS_LABELS: Readonly<Record<string, string>> = {
   'remote-eligible-ordinary-production': 'ordinary-production：经你配置的模型服务实时传输，受运行边界约束',
 };
 
-function text(value: SQLOutputValue | undefined): string {
-  requireReview(typeof value === 'string', 'REVIEW_RECORD_INVALID', '审阅记录无效。');
-  return value;
-}
-
 function integer(value: SQLOutputValue | undefined): number {
   requireReview(typeof value === 'number' && Number.isSafeInteger(value), 'REVIEW_RECORD_INVALID', '审阅记录无效。');
   return value;
@@ -662,13 +579,6 @@ function transact<T>(db: DatabaseSync, operation: () => T): T {
     }
     throw error;
   }
-}
-
-function recordOf(json: string, sha256: string): Readonly<Record<string, unknown>> {
-  requireReview(sha256Hex(json) === sha256, 'REVIEW_RECORD_INVALID', '审阅记录与其摘要不一致。');
-  const record = parseCanonicalJson(json);
-  requireReview(isRecord(record), 'REVIEW_RECORD_INVALID', '审阅记录无效。');
-  return record;
 }
 
 /**
@@ -711,6 +621,7 @@ function boundedTitle(title: string): string {
  * kind's, and the leads read the baseline's.
  */
 export interface ReviewRunLedgers {
+  resolvedOutcomes?(bookId: string): ReadonlySet<string>;
   executionFor?(binding: import('../launch-policy.js').ConfiguredProviderBinding): LaunchBinding;
   memoryFacade: () => EditorialMemoryFacade;
   ledgerOf(entry: ReviewCategoryConfigurationEntry, materials?: TaskMaterialBoundary, frozenPromptDigest?: string, latestForBook?: string, preference?: HouseReviewPreferenceUse | null, contractVersion?: 1 | 2): BaselineAnalysisStore;
@@ -1259,7 +1170,7 @@ export class ReviewRunStore {
       bookImportId: this.#localBookImport(input.bookId), scope: scope.kind, options: input.localCheck, blocks: this.#localBlocks(head.branchId, scope) };
     const pin = input.localCheck.tables?.houseWordList ?? null;
     const procedure = selected ?? frozen.procedure;
-    const localPlan = localRefusal(() => version === 1 ? freezeLocalPlan(frozen) : freezeLocalPlanV5({
+    const localPlan = localRefusal(() => version === 1 ? freezeLocalPlan(frozen) : freezeLocalPlanV6({
       ...frozen, procedure, procedureDefinition: resolveProcedurePin(this.#db, procedure),
       standardTables: selectedStandardTables(this.#db, input.localCheck!.tables!),
       houseWordList: pin === null ? null : { pin, document: new HouseWordLists(this.#db).selectCurrent(pin) },
@@ -1300,7 +1211,7 @@ export class ReviewRunStore {
     const options = input.localCheck!;
     const pin = options.tables?.houseWordList ?? null;
     const procedure = resolveProcedureDefinition(this.#db, LOCAL_CHECK_PROCEDURE, 3).pin;
-    const localPlan = localRefusal(() => freezeLocalPlanV5({ procedure, procedureDefinition: resolveProcedurePin(this.#db, procedure),
+    const localPlan = localRefusal(() => freezeLocalPlanV6({ procedure, procedureDefinition: resolveProcedurePin(this.#db, procedure),
       standardTables: selectedStandardTables(this.#db, options.tables!), source: localSource(head),
       bookImportId: this.#localBookImport(input.bookId), scope: kind, options, blocks: this.#localBlocks(head.branchId, scope),
       houseWordList: pin === null ? null : { pin, document: new HouseWordLists(this.#db).selectCurrent(pin) } }));
@@ -1312,7 +1223,8 @@ export class ReviewRunStore {
     const plan = snapshot.localPlan;
     requireReview(plan !== undefined, 'LOCAL_PLAN_INVALID', '本地检查计划缺失。');
     localRefusal(() => validateAnyLocalPlan(plan));
-    if (plan.schema === 'ai7.review.local-plan/5') requireReview(missingStandardTableIds(this.#db, plan.standardTables).size === 0,
+    requireReview(plan.schema !== 'ai7.review.local-plan/2', 'LOCAL_PLAN_INVALID', '这份旧检查只供查看。请重新准备本地检查。');
+    if ('standardTables' in plan) requireReview(missingStandardTableIds(this.#db, plan.standardTables).size === 0,
       'LOCAL_TABLE_MISSING', '依据的字表已删除，请重新准备本地检查。');
     requireReview(plan.bookImportId === this.#localBookImport(snapshot.bookId), 'LOCAL_IMPORTED_AUTHORITY', '导入的审阅记录只供查看；请在本机新建本地文字检查。');
     const head = this.#head(snapshot.bookId);
@@ -1368,7 +1280,7 @@ export class ReviewRunStore {
       if (last?.state !== 'completed') {
         this.#recordLocal(snapshot, attemptId, 'started', null, '正在本机检查冻结正文。');
         const plan = snapshot.localPlan;
-        const result = await checkLocalPlan(plan, { ...(plan.schema === 'ai7.review.local-plan/5'
+        const result = await checkLocalPlan(plan, { ...('standardTables' in plan
           ? { libraryCheck: loadLibraryCheck(this.#db, plan.standardTables, plan.options.tables!.bookTerms) } : {}), cancelled: () => stopping() || this.#db.prepare('SELECT state FROM review_local_stage_artifacts WHERE review_run_id = ? ORDER BY sequence DESC LIMIT 1').get(reviewRunId)?.state === 'cancelled' });
         this.#requireLocalSource(snapshot);
         this.#recordLocal(snapshot, attemptId, 'completed', result, `已检查 ${result.paragraphs} 个段落，待生成批注。`);
@@ -1388,7 +1300,7 @@ export class ReviewRunStore {
           output: replacement === null ? 'annotation' : 'change-suggestion', severity: 'note', blockId: candidate.blockId, fromGrapheme: candidate.from, toGrapheme: candidate.to,
           pinnedText: candidate.quote, quote: candidate.quote, quotation: { level: 'verbatim' }, note, replacement, clauseId: null,
           ...('entries' in candidate && candidate.entries ? { standardTableIds: [...new Set(candidate.entries.map(entry => entry.tableId))],
-            standardStrengths: findingStrengths(snapshot.localPlan!.schema === 'ai7.review.local-plan/5' ? snapshot.localPlan!.standardTables : [], { ...candidate, entries: candidate.entries }) } : {}),
+            standardStrengths: findingStrengths('standardTables' in snapshot.localPlan! ? snapshot.localPlan!.standardTables : [], { ...candidate, entries: candidate.entries }) } : {}),
           stateLine: `${candidate.ruleId}/v${candidate.version} · ${replacement === null ? '请编辑复核' : '机械修正'}`, body: note,
           basis: [{ label: note, blockId: null, fromGrapheme: null, toGrapheme: null, quote: null }] };
       });
@@ -1440,6 +1352,14 @@ export class ReviewRunStore {
       entry.executor !== 'baseline-leads' && entry.executor !== 'local-text-check' && entry.executor !== 'unavailable');
   }
 
+  #requireConfirmedOutcome(ledger: BaselineAnalysisStore, projection: AnalysisProjection, execution: LaunchBinding): void {
+    if (execution.operationalScope !== 'ordinary-production') return;
+    const pending = ledger.unconfirmedOutcomesOf(projection.bookId, ledger.definition.kind, true);
+    if (!pending.ranges.length && !pending.steps.length) return;
+    requireReview(!repeatsPendingOutcome(projection, pending, this.#ledgers.resolvedOutcomes?.(projection.bookId) ?? new Set()),
+      'REVIEW_OUTCOME_UNCONFIRMED', '上次发送后没有收到确定结果。请先核对未确认的部分，以免重复发送。');
+  }
+
   /** Direct launch freezes all category plans; the driver starts each from that choice at its turn. */
   launch(input: Extract<ReviewRunPrepareInput, { phase: 'start' }>, snapshotId: string,
     binding: import('../launch-policy.js').ConfiguredProviderBinding | null,
@@ -1450,7 +1370,7 @@ export class ReviewRunStore {
     const modelBacked = this.requiresModel(input.bookId, input.categoryIds);
     const waitingForNetwork = options.startWhen === 'when-online' && modelBacked;
     if (modelBacked) this.#ledgers.baseline().forkForLaunch(execution).checkpointAtLaunch(input.bookId);
-    const work = this.#buildWork(input, execution);
+    const work = this.#buildWork(input, execution, false, options.members);
     let reviewRunId: string;
     const skillTasks: PlannedSkillTask[] = [];
     if ('done' in work) {
@@ -1459,13 +1379,15 @@ export class ReviewRunStore {
     } else {
       for (const planned of work.planned) {
         if (planned.plan.kind === 'leads') { work.prepared.push(this.#snapshotCategory(planned, null)); continue; }
+        const member = options.members?.get(planned.entry.categoryId) ?? execution;
         const ledger = this.#preparationLedger(work, planned);
         const request = this.#ledgerRequest(work, planned.plan.mode, planned.plan.selectedRange, ledger);
         const edits = reviewLaunchEdits(options, planned.entry.categoryId,
           work.composite === undefined ? work.planned.filter(category => category.plan.kind !== 'leads' && category.entry.categoryId !== 'run-synthesis').length : 1,
           planned.entry.synthesisSource?.budgetCeiling, ledger.definition.assurance !== null);
-        const projection = ledger.launchTask({ ...request, reconfirm: false,
-          ...(work.factualDecision === undefined ? {} : { factualDecision: work.factualDecision }) }, snapshotId, execution, true, edits);
+        const projection = ledger.launchTask({ ...request, launchPolicy: member.policy ?? request.launchPolicy, reconfirm: false,
+          ...(work.factualDecision === undefined ? {} : { factualDecision: work.factualDecision }) }, snapshotId, member, true, edits);
+        this.#requireConfirmedOutcome(ledger, projection, member);
         work.prepared.push(this.#snapshotCategory(planned, projection));
         skillTasks.push(...reviewSkillTask(this.#db, ledger, planned.entry.categoryId, projection, false, options.skills));
       }
@@ -1493,7 +1415,7 @@ export class ReviewRunStore {
     requireReview(options.evidenceAssuranceLevel === undefined || input.categoryIds.includes('factual-review'),
       'REVIEW_ASSURANCE_INVALID', '只有事实核查任务可以选择证据保证级别。');
     const execution = this.#ledgers.baseline().withExecutionChoice(binding, input.launchPolicy, options.nativeWebSwitch).launch;
-    const work = this.#buildWork(input, execution, true);
+    const work = this.#buildWork(input, execution, true, options.members);
     requireReview(!('done' in work), 'REVIEW_PLAN_UNAVAILABLE', '审阅未能启动。');
     const projections = new Map<string, { projection: AnalysisProjection; components: Readonly<Record<string, unknown>> }>();
     const budgetMembers = work.composite === undefined ? work.planned.filter(category => category.plan.kind !== 'leads' && category.entry.categoryId !== 'run-synthesis').length : 1;
@@ -1507,10 +1429,11 @@ export class ReviewRunStore {
             ? ceilings.reduce((sum, ceiling) => sum + (ceiling === 'unset' ? 0 : ceiling.maxTotalTokens), 0)
             : Math.max(...ceilings.map(ceiling => ceiling === 'unset' ? 0 : ceiling.maxTotalTokens)) };
       }
-      const ledger = this.#preparationLedger(work, planned).forkForLaunch(execution);
+      const member = options.members?.get(planned.entry.categoryId) ?? execution;
+      const ledger = this.#preparationLedger(work, planned).forkForLaunch(member);
       const captured = {};
       try {
-        ledger.previewLaunch({ ...this.#ledgerRequest(work, planned.plan.mode, planned.plan.selectedRange, ledger), reconfirm: false },
+        ledger.previewLaunch({ ...this.#ledgerRequest(work, planned.plan.mode, planned.plan.selectedRange, ledger), launchPolicy: member.policy ?? work.launchPolicy, reconfirm: false },
           reviewLaunchEdits(options, planned.entry.categoryId, budgetMembers, source?.budgetCeiling, ledger.definition.assurance !== null), (projection, _blocks, components) => {
             projections.set(planned.entry.categoryId, { projection, components });
             work.prepared.push(this.#snapshotCategory(planned, projection));
@@ -1550,10 +1473,20 @@ export class ReviewRunStore {
     const later = new Set(work.composite === undefined ? [] : compositeMembers(work.composite.document).filter((entry) => entry.deferred).map((entry) => entry.member.categoryId));
     const skills = previewLaunchSkills(this.#db, input.bookId, [...projections].map(([categoryId, { projection, components }]) => ({ categoryId, kind: projection.kind, procedure: projection.planEnvelope!.procedure,
       goal: projection.taskIntent!.goal, envelope: components['plan-envelope'], provider: components['provider-resolution-plan'], background: options.startWhen === 'idle' || later.has(categoryId) })), execution, options.skills);
-    return skills === undefined ? shown : { ...shown, skills };
+    const reviewAssignments = execution.operationalScope !== 'ordinary-production' ? undefined : categories.map(category => {
+      const part = projections.get(category.categoryId)?.projection;
+      if (!part) return `${category.label} · 本地处理，不外发，不产生模型用量`;
+      const route = part.providerResolutionPlan!.executionRoute;
+      const target = 'model' in route ? `${route.kind} / ${route.model}` : route.kind;
+      const manifest = part.coverageManifest!;
+      const range = category.categoryId === RUN_SYNTHESIS_CATEGORY ? '符合条件时汇总审阅结果'
+        : `${facts.scope.label}正文和规范条款${facts.materials?.length ? '及所选资料' : ''}`;
+      return `${category.label} · ${target} · 外发${range} · 预计阅读 ${manifest.units.length} 个范围（${manifest.totalGraphemes} 字）`;
+    });
+    return { ...shown, ...(skills === undefined ? {} : { skills }), ...(reviewAssignments === undefined ? {} : { reviewAssignments }) };
   }
 
-  #buildWork(input: Extract<ReviewRunPrepareInput, { phase: 'start' }>, execution?: LaunchBinding, preview = false): PreparationWork | ReviewRunPreparationProgress {
+  #buildWork(input: Extract<ReviewRunPrepareInput, { phase: 'start' }>, execution?: LaunchBinding, preview = false, members?: ReviewLaunchOptions['members']): PreparationWork | ReviewRunPreparationProgress {
     const bookId = input.bookId;
     this.#requireBook(bookId);
     const head = this.#head(bookId);
@@ -1582,7 +1515,7 @@ export class ReviewRunStore {
       }
       if (selected === undefined) return entry;
       requireReview(entry.executor === 'review-category-contract', 'SERIES_SCOPE_UNAVAILABLE', '这个审阅类别本次不能参考书系知识。');
-      requireReview(seriesKnowledgeAllowed(input.launchPolicy, reviewCategoryKindId(entry.categoryId)),
+      requireReview(seriesKnowledgeAllowed(members?.get(entry.categoryId)?.policy ?? input.launchPolicy, reviewCategoryKindId(entry.categoryId)),
         'SERIES_SCOPE_UNAVAILABLE', SERIES_POLICY_CLOSED);
       return { ...entry, seriesScopes: selected };
     }) };
@@ -1604,10 +1537,13 @@ export class ReviewRunStore {
     const planned = configuration.categories
       .filter((entry) => categoryIds.includes(entry.categoryId))
       .map((entry, position): PlannedCategory => {
-        const reading = this.#readCategory(bookId, head, entry, baseline, undefined, execution);
+        const member = members?.get(entry.categoryId) ?? execution;
+        const policy = member?.policy ?? input.launchPolicy;
+        requireReview(!members || members.has(entry.categoryId) || entry.executor === 'baseline-leads', 'REVIEW_MATCH_UNAVAILABLE', '有审阅项目尚未选择模型。');
+        const reading = this.#readCategory(bookId, head, entry, baseline, undefined, member);
         requireReview(reading.unavailableReason === null, 'REVIEW_CATEGORY_UNAVAILABLE', `「${entry.label}」：${reading.unavailableReason ?? ''}`);
-        if ((execution ?? this.#ledgers.baseline().launch).live !== null && entry.executor !== 'baseline-leads') {
-          requireReview(liveReviewRule(input.launchPolicy, entry) !== null, 'REVIEW_CATEGORY_UNAVAILABLE', `「${entry.label}」：${liveReviewUnavailableReason(entry, input.launchPolicy)}`);
+        if ((member ?? this.#ledgers.baseline().launch).live !== null && entry.executor !== 'baseline-leads') {
+          requireReview(liveReviewRule(policy, entry) !== null, 'REVIEW_CATEGORY_UNAVAILABLE', `「${entry.label}」：${liveReviewUnavailableReason(entry, policy)}`);
         }
         const plan = reviewCategoryScopePlan(entry.executor, entry.unavailableReason, scope, reading.facts);
         requireReview(plan.kind !== 'refused', 'REVIEW_SCOPE_UNAVAILABLE', `「${entry.label}」：${plan.kind === 'refused' ? plan.reason : ''}`);
@@ -1630,7 +1566,7 @@ export class ReviewRunStore {
     const offeredPreferences = planned.filter((category) => category.entry.executor === 'review-category-contract' &&
       (category.entry.synthesisSource === undefined || category.entry.synthesisSource.kind.startsWith('editorial-review/'))).map((category) => {
       const ledger = this.#ledgers.ledgerOf(category.entry);
-      return [ledger.definition.kind, this.#ledgers.housePreference?.(bookId, category.entry.synthesisSource?.categoryId ?? category.entry.categoryId, ledger, input.launchPolicy) ?? null] as const;
+      return [ledger.definition.kind, this.#ledgers.housePreference?.(bookId, category.entry.synthesisSource?.categoryId ?? category.entry.categoryId, ledger, members?.get(category.entry.categoryId)?.policy ?? input.launchPolicy) ?? null] as const;
     });
     const usedPreferences = offeredPreferences.flatMap(([kind, offer]) => offer === null || offer === 'closed' ? [] : [[kind, offer] as const]);
     const housePreferences = usedPreferences.length > 0 ? Object.fromEntries(usedPreferences)
@@ -1995,6 +1931,7 @@ export class ReviewRunStore {
       requireReview(projection.taskIntent?.taskIntentId === category.task!.taskIntentId && projection.state === 'prepared' &&
         projection.actions.canAuthorize && projection.planEnvelope?.digest === category.task!.planEnvelopeDigest,
       'REVIEW_PLAN_CHANGED', `「${category.entry.label}」的计划已经变化；请重新准备这次审阅。`);
+      this.#requireConfirmedOutcome(ledger, projection, ledger.launch);
       // An exclusion in force now, or one recorded since the plan was prepared even if ended since, refuses the approval in its
       // own words before any other move is named (Issue #64, S29b; SER-023, SER-027).
       const excluded = this.#excludedTargets(category, snapshot.createdAt);
@@ -2337,7 +2274,7 @@ export class ReviewRunStore {
     return {
       ...(snapshot.composite === undefined ? {} : { composite: { procedure: snapshot.composite.procedure, title: snapshot.composite.document.title } }),
       ...(snapshot.localPlan === undefined ? {} : { localPlan: { schema: snapshot.localPlan.schema,
-        ...(snapshot.localPlan.schema === 'ai7.review.local-plan/5' ? { standardTables: snapshot.localPlan.standardTables } : {}), digest: snapshot.localPlan.digest, options: snapshot.localPlan.options, paragraphs: snapshot.localPlan.blocks.length, blocks: snapshot.localPlan.blocks } }),
+        ...('standardTables' in snapshot.localPlan ? { standardTables: snapshot.localPlan.standardTables } : {}), digest: snapshot.localPlan.digest, options: snapshot.localPlan.options, paragraphs: snapshot.localPlan.blocks.length, blocks: snapshot.localPlan.blocks } }),
       ...(this.#materialsRefusedLive(snapshot) ? { materialsRefusedLive: true } : {}),
       ...(snapshot.materialReferences === undefined ? {} : { materials: this.#materialReadings(snapshot).map((reading) => view.authorization === null ? reading : taskMaterialSettled(reading)) }),
       ...(snapshot.housePreferences === undefined ? {} : { housePreferences: snapshot.categories.filter(category => category.entry.synthesisKey === undefined).flatMap((category) => {
@@ -2474,7 +2411,8 @@ export class ReviewRunStore {
       // an interruption without the driver's shutdown receipt still needs the editor's explicit continuation.
       if (state === 'interrupted' && this.#events(reviewRunId, task.categoryId).at(-1)?.record.stopReason !== 'shutdown') return null;
       if (state === 'resumable') {
-        if (!task.ledger.wasInterruptedByRestart(runId)) return null;
+        if (!task.ledger.wasInterruptedByRestart(runId) || task.ledger.outcomeUnknownOf(runId) !== null ||
+            task.ledger.continuationBlockers(runId).length > 0) return null;
         resume = true;
       }
     }
@@ -2542,7 +2480,9 @@ export class ReviewRunStore {
     requireReview(sha256Hex(json) === digest, 'REVIEW_RECORD_INVALID', '审阅记录与其摘要不一致。');
     const record = this.#snapshotRecords.obtain(digest, () => deepFreeze(recordOf(json, digest)) as unknown as RunSnapshot);
     requireReview(record.schema === RUN_SCHEMA && record.reviewRunId === text(row.review_run_id) && record.bookId === text(row.book_id) &&
-      record.ordinal === integer(row.ordinal) && Array.isArray(record.categories), 'REVIEW_RECORD_INVALID', '审阅记录无效。');
+      record.ordinal === integer(row.ordinal) && Array.isArray(record.categories) && record.categories.length > 0 && isRecord(record.scope) &&
+      record.categories.every(category => isRecord(category) && isRecord(category.entry) && (category.task === null || isRecord(category.task))),
+    'REVIEW_RECORD_INVALID', '审阅记录无效。');
     // Absence is legacy, never inferred or backfilled. Unknown/malformed versions fail closed, including local snapshots.
     for (const category of record.categories) {
       if (!Object.hasOwn(category, 'partialFactualRetentionVersion')) continue;
@@ -2554,7 +2494,7 @@ export class ReviewRunStore {
     if (record.localPlan !== undefined) {
       validateAnyLocalPlan(record.localPlan);
       requireReview((record.composite !== undefined || record.categories.length === 1) && record.categories[0]?.executor === 'local-text-check' && record.categories[0].task === null &&
-        (record.localPlan.schema === 'ai7.review.local-plan/4' || record.localPlan.schema === 'ai7.review.local-plan/5' || canonicalJson(record.localPlan.procedure) === canonicalJson(resolveProcedureDefinition(this.#db, LOCAL_CHECK_PROCEDURE, record.localPlan.procedure.version).pin)), 'REVIEW_RECORD_INVALID', '本地检查工序绑定无效。');
+        ('procedureDefinition' in record.localPlan || canonicalJson(record.localPlan.procedure) === canonicalJson(resolveProcedureDefinition(this.#db, LOCAL_CHECK_PROCEDURE, record.localPlan.procedure.version).pin)), 'REVIEW_RECORD_INVALID', '本地检查工序绑定无效。');
     }
     if (record.composite !== undefined) {
       const { procedure, document } = record.composite;
@@ -3008,6 +2948,7 @@ export class ReviewRunStore {
       }
       const projection = ledger.launchTask({ phase: 'start', bookId, goal: ledger.definition.mode(mode).goal as AnalysisGoal,
         update: mode === ledger.definition.initialMode ? null : { mode, selectedRange: null }, launchPolicy, reconfirm: false }, snapshotId, execution, true);
+      this.#requireConfirmedOutcome(ledger, projection, execution);
       requireReview(projection.state === 'prepared' && projection.taskIntent !== null && projection.planEnvelope !== null,
         'REVIEW_PLAN_UNAVAILABLE', '统合总结的计划没有准备好。');
       const category = this.#snapshotCategory({ position: previous?.position ?? snapshot.categories.length + 1, entry, plan: { kind: 'task', mode, selectedRange: null } }, projection);
@@ -3227,6 +3168,15 @@ export class ReviewRunStore {
         : stop === 'plan-moved' ? '这次审阅等待联网时计划已经变化，没有开始；请新建一次审阅。'
           : this.#scopeStopOf(reviewRunId) === 'house-review-preference' ? INFLUENCE_STOPPED_REASON
             : `这次审阅显示「${SERIES_RETRIEVAL_SCOPE_CHANGED_LABEL}」；只能修改计划并重新授权，或取消任务。`);
+    // Refuse before the driver can turn a rejected continuation into a failed category and start the next one.
+    for (const category of snapshot.categories) {
+      if (!category.task) continue;
+      const id = this.#runRecordOf(category.task.taskIntentId);
+      if (id === null) continue;
+      const ledger = this.#categoryLedger(category, snapshot);
+      const state = ledger.currentRunState(id);
+      if (state === 'paused' || state === 'resumable') ledger.continuableRun(snapshot.bookId, category.task.taskIntentId);
+    }
     this.#driving.set(reviewRunId, snapshot.bookId);
     // A composite's members marked 空闲时处理 (Issue #1200) take their turn after every other member, in their own order.
     const deferred = this.#deferredMembers(snapshot);
@@ -3240,7 +3190,7 @@ export class ReviewRunStore {
     this.#placeWaits.delete(reviewRunId);
     const snapshot = this.#run(reviewRunId);
     if (this.#runEnded(snapshot)) this.#launchLedgers.delete(reviewRunId);
-    if (localOnly(snapshot) && readLocalStageArtifacts(this.#db, reviewRunId).at(-1)?.record.state === 'materialized' && this.#reports(reviewRunId).length === 0) this.generateReport(snapshot.bookId, reviewRunId);
+    if (localOnly(snapshot) && readLocalStageArtifacts(this.#db, reviewRunId).at(-1)?.record.state === 'materialized' && this.#reports(snapshot).length === 0) this.generateReport(snapshot.bookId, reviewRunId);
   }
 
   /**
@@ -4148,7 +4098,7 @@ export class ReviewRunStore {
             output: category.entry.output,
             state: categoryView.state,
             stateLabel,
-            stateLine: (categoryView.detail === null ? stateLabel : `${stateLabel}：${categoryView.detail}`) + (snapshot.localPlan === undefined || category.executor !== 'local-text-check' ? '' : ` ${isLocalTablePlan(snapshot.localPlan) ? LOCAL_TABLE_LIMITATION : LOCAL_CHECK_LIMITATION} ` + (() => {
+            stateLine: (categoryView.detail === null ? stateLabel : `${stateLabel}：${categoryView.detail}`) + (snapshot.localPlan === undefined || category.executor !== 'local-text-check' ? '' : ` ${snapshot.localPlan.schema === 'ai7.review.local-plan/6' ? LOCAL_LITERAL_LIMITATION : isLocalTablePlan(snapshot.localPlan) ? LOCAL_TABLE_LIMITATION : LOCAL_CHECK_LIMITATION} ` + (() => {
               const result = readLocalStageArtifacts(this.#db, reviewRunId).at(-1)?.record.result;
               return Object.entries(versionedLocalCounts(snapshot.localPlan!, result) ?? {}).map(([id, count]) => `${id}/v${count.version}：检查${count.checked}，排除${count.exempt}，跳过${count.skipped}，未识别${count.notRecognized}，无发现${count.noFinding}，发现${count.findings}，错误${count.error}，未启用${count.disabled}，不适用${count.outOfApplicability}`).join('；');
             })()),
@@ -4233,10 +4183,20 @@ export class ReviewRunStore {
     this.#pendingReports.delete(held.bookId);
   }
 
-  #reports(reviewRunId: string): ReviewReportProjection[] {
-    return (this.#db.prepare('SELECT * FROM review_reports WHERE review_run_id = ? ORDER BY version').all(reviewRunId) as SqlRow[]).map((row) => {
-      const recorded = recordOf(text(row.canonical_json), text(row.sha256)) as unknown as ReviewReportRecord;
-      requireReview(REVIEW_REPORT_SCHEMAS.includes(recorded.schema) && recorded.version === integer(row.version), 'REVIEW_RECORD_INVALID', '审阅报告记录无效。');
+  #reportRecord(snapshot: RunSnapshot, row: SqlRow): ReviewReportRecord {
+    const recorded = recordOf(text(row.canonical_json), text(row.sha256)) as unknown as ReviewReportRecord;
+    requireReview(REVIEW_REPORT_SCHEMAS.includes(recorded.schema) && recorded.version === integer(row.version) &&
+      recorded.generatedAt === row.generated_at && recorded.reviewRunId === snapshot.reviewRunId &&
+      recorded.run?.ordinal === snapshot.ordinal && recorded.run.manuscript?.revisionId === snapshot.manuscript.revisionId &&
+      recorded.run.manuscript.journalSequence === snapshot.manuscript.journalSequence &&
+      Array.isArray(recorded.mustItems?.items) && Array.isArray(recorded.overview?.rows) && Array.isArray(recorded.categorySummaries?.entries),
+    'REVIEW_HISTORY_REPORT_INVALID', '这份报告与原审阅记录不符。');
+    return recorded;
+  }
+
+  #reports(snapshot: RunSnapshot): ReviewReportProjection[] {
+    return (this.#db.prepare('SELECT * FROM review_reports WHERE review_run_id = ? ORDER BY version').all(snapshot.reviewRunId) as SqlRow[]).map((row) => {
+      const recorded = this.#reportRecord(snapshot, row);
       const record = this.#quotations.report(recorded);
       // A Book report (Issue #1430) is recorded whole for its file; what crosses to 审阅 keeps the 发现详单's byte bound.
       if (record.findings !== undefined) {
@@ -4246,6 +4206,42 @@ export class ReviewRunStore {
       }
       return { reportId: text(row.report_id), version: integer(row.version), generatedAt: text(row.generated_at), digest: text(row.sha256), record };
     });
+  }
+
+  /** Keep an unreadable plan out of executable projections. A report has its own integrity and quotation checks. */
+  #readHistory<T>(row: SqlRow, read: (snapshot: RunSnapshot) => T):
+    { value: T } | { issue: HistoricalReviewIssue; report: ReviewReportProjection | null } {
+    let snapshot: RunSnapshot | undefined;
+    try {
+      const original = this.#snapshotOf(row);
+      requireReview(original.manuscript?.manuscriptId === row.manuscript_id && original.manuscript.revisionId === row.manuscript_revision_id &&
+        original.manuscript.branchId === row.branch_id && original.manuscript.journalSequence === row.journal_sequence &&
+        this.#db.prepare('SELECT 1 FROM manuscripts WHERE manuscript_id = ? AND book_id = ?').get(original.manuscript.manuscriptId, original.bookId),
+      'ANALYSIS_HISTORY_BINDING_INVALID', '无法核实本次审阅的原稿。');
+      snapshot = original;
+      const current = this.#run(original.reviewRunId);
+      for (const category of current.categories) {
+        if (category.task === null) continue;
+        const frozen = this.#categoryDefinitionLedger(category).frozenPlan(category.task.taskIntentId, category.task.planEnvelopeDigest);
+        requireReview(frozen.checkpoint.manuscriptId === original.manuscript.manuscriptId && frozen.checkpoint.branchId === original.manuscript.branchId,
+          'ANALYSIS_HISTORY_BINDING_INVALID', '这轮任务与原稿不符。');
+      }
+      const last = this.#db.prepare('SELECT * FROM review_reports WHERE review_run_id = ? ORDER BY version DESC LIMIT 1').get(original.reviewRunId);
+      if (last) this.#reportRecord(original, last);
+      return { value: read(current) };
+    } catch (error) {
+      let reason = historyReason(error);
+      let report: ReviewReportProjection | null = null;
+      if (snapshot !== undefined) {
+        try { report = this.#reports(snapshot).at(-1) ?? null; }
+        catch (failure) {
+          historyReason(failure);
+          // Losing the report cannot turn an unresolved send or a different manuscript into a restart offer.
+          if (reason !== 'unconfirmed' && reason !== 'binding') reason = 'report';
+        }
+      }
+      return { issue: { reviewRunId: text(row.review_run_id), ordinal: integer(row.ordinal), reason, reportAvailable: report !== null }, report };
+    }
   }
 
   /** The Review Run and finding a produced mark belongs to, for the Mark Card's `查看任务`; the latest Run naming it. */
@@ -4300,25 +4296,43 @@ export class ReviewRunStore {
     // The 审阅记录 lists the newest Runs only; a Run beyond them is still opened when it is named.
     const rows = this.#db.prepare('SELECT * FROM review_runs WHERE book_id = ? ORDER BY ordinal DESC LIMIT ?')
       .all(bookId, MAX_REVIEW_RUN_SUMMARIES + 1) as SqlRow[];
-    const listed = rows.slice(0, MAX_REVIEW_RUN_SUMMARIES).map((row) => this.#snapshotOf(row));
-    let opened = reviewRunId === null ? listed[0] ?? null : listed.find((snapshot) => snapshot.reviewRunId === reviewRunId) ?? null;
-    if (opened === null && reviewRunId !== null) {
-      const row = this.#db.prepare('SELECT * FROM review_runs WHERE book_id = ? AND review_run_id = ?').get(bookId, reviewRunId) as SqlRow | undefined;
-      opened = row === undefined ? null : this.#snapshotOf(row);
+    const listed = rows.slice(0, MAX_REVIEW_RUN_SUMMARIES);
+    const selected = reviewRunId ?? listed[0]?.review_run_id ?? null;
+    const entries = [...listed];
+    if (reviewRunId !== null && !listed.some(row => row.review_run_id === reviewRunId)) {
+      const row = this.#db.prepare('SELECT * FROM review_runs WHERE book_id = ? AND review_run_id = ?').get(bookId, reviewRunId);
+      requireReview(row !== undefined, 'REVIEW_RUN_NOT_FOUND', '这次审阅不属于当前图书。');
+      entries.push(row);
     }
-    requireReview(reviewRunId === null || opened !== null, 'REVIEW_RUN_NOT_FOUND', '这次审阅不属于当前图书。');
-    // Each Series' exclusions are read once for every Run listed (Issue #64, S29b).
     const chains = new Map<string, StoredExclusion[]>();
-    const views = new Map(listed.map((snapshot) => [snapshot.reviewRunId, this.#runView(snapshot, chains)] as const));
-    if (opened !== null && !views.has(opened.reviewRunId)) views.set(opened.reviewRunId, this.#runView(opened, chains));
+    const runs: ReviewRunSummaryProjection[] = [];
+    const historyIssues: HistoricalReviewIssue[] = [];
+    let historical: ReviewWorkspaceProjection['historical'];
+    let run: ReviewRunProjection | null = null;
+    for (const row of entries) {
+      const result = this.#readHistory(row, snapshot => {
+        const view = this.#runView(snapshot, chains);
+        const summary = this.#summary(view);
+        if (selected === snapshot.reviewRunId) {
+          const { projection, candidates } = this.#runProjection(this.#withEarlierFindings(view), readings, chapters, page);
+          run = findingPage({ ...projection, ...(head !== null && projection.state === 'prepared' && projection.authorization === null
+            ? { referenceInput: this.repeatRequest(bookId, projection.reviewRunId) } : {}) }, candidates);
+        }
+        return summary;
+      });
+      if ('issue' in result) {
+        historyIssues.push(result.issue);
+        if (selected === row.review_run_id) historical = result;
+      } else if (listed.includes(row)) runs.push(result.value);
+    }
     const driving = this.#bookIsDriving(bookId);
-    const run = opened === null ? null : this.#runProjection(this.#withEarlierFindings(views.get(opened.reviewRunId)!), readings, chapters, page);
     const workspace: ReviewWorkspaceProjection = {
       bookId,
-      standardTables: enabledStandardTables(this.#db).map(({ tableId, kind, name, label }) => ({ tableId, kind, name, label })),
+      ...(this.#ledgers.baseline().launch.operationalScope === 'ordinary-production' ? { confirmModelStart: true } : {}),
+      standardTables: enabledStandardTables(this.#db).filter(pin => pin.kind !== 'common-words').map(({ tableId, kind, name, label }) => ({ tableId, kind, name, label })),
       localBookTerms: (() => {
-        const row = this.#db.prepare("SELECT * FROM review_runs WHERE book_id = ? AND json_type(canonical_json, '$.localPlan.options.tables') = 'object' ORDER BY ordinal DESC LIMIT 1").get(bookId) as SqlRow | undefined;
-        return row === undefined ? [] : this.#snapshotOf(row).localPlan?.options.tables?.bookTerms ?? [];
+        const row = this.#db.prepare("SELECT * FROM review_runs WHERE book_id = ? AND json_valid(canonical_json) AND json_type(canonical_json, '$.localPlan.options.tables') = 'object' ORDER BY ordinal DESC LIMIT 1").get(bookId) as SqlRow | undefined;
+        return row === undefined || historyIssues.some(issue => issue.reviewRunId === row.review_run_id) ? [] : this.#snapshotOf(row).localPlan?.options.tables?.bookTerms ?? [];
       })(),
       ...(this.#ledgers.materialOffers === undefined ? {} : { materials: this.#ledgers.materialOffers(bookId) }),
       manuscript: head,
@@ -4340,13 +4354,13 @@ export class ReviewRunStore {
         ? { available: false, unavailableReason: NO_MANUSCRIPT_REASON }
         : driving ? { available: false, unavailableReason: RUN_ACTIVE_REASON }
           : this.#bookWaits(bookId) ? { available: false, unavailableReason: RUN_WAITING_REASON } : { available: true, unavailableReason: null },
-      runs: listed.map((snapshot) => this.#summary(views.get(snapshot.reviewRunId)!)),
+      runs,
       runsTruncated: rows.length > MAX_REVIEW_RUN_SUMMARIES,
-      run: run === null ? null : { ...run.projection,
-        ...(head !== null && run.projection.state === 'prepared' && run.projection.authorization === null
-          ? { referenceInput: this.repeatRequest(bookId, run.projection.reviewRunId) } : {}) },
+      ...(historyIssues.length ? { historyIssues } : {}),
+      ...(historical ? { historical } : {}),
+      run,
     };
-    return run === null ? workspace : { ...workspace, run: findingPage(workspace.run!, run.candidates) };
+    return workspace;
   }
 
   #head(bookId: string): ManuscriptHead | null {
@@ -5291,10 +5305,12 @@ export class ReviewRunStore {
           : last?.state === 'refused' ? 'refused' : last?.state === 'cancelled' ? 'interrupted'
             : driving ? 'running' : authorization === null ? 'prepared' : last?.state === 'interrupted' ? 'interrupted' : 'waiting';
         // This is a view of the local artifact, never a model-event row or an analysis-result identity.
+        const localCount = last?.state === 'materialized' && last.result !== null
+          ? exactLocalCandidateIds(snapshot.localPlan!, last.result.candidates).size : undefined;
         const materialized: CategoryEvent | null = last?.state !== 'materialized' ? null : { sequence: last.sequence, state: 'materialized', detail: last.detail,
           runRecordId: null, resultSetRevisionId: null, record: { localPlanDigest: last.planDigest,
-            excludedCount: last.result === null ? 0 : last.result.excluded.length + last.result.candidates.length - exactLocalCandidateIds(snapshot.localPlan!, last.result.candidates).size } };
-        return { category, events: [], state, stateLabel: last?.state === 'cancelled' ? REVIEW_RUN_CANCELLED_LABEL : reviewRunCategoryStateLabel(state, false),
+            excludedCount: last.result === null ? 0 : last.result.excluded.length + last.result.candidates.length - (localCount ?? 0) } };
+        return { category, events: [], state, stateLabel: last?.state === 'cancelled' ? REVIEW_RUN_CANCELLED_LABEL : reviewRunCategoryStateLabel(state, false, localCount === 0),
           detail: last?.detail ?? null, pending: last === undefined || ['started', 'completed', 'interrupted'].includes(last.state), materialized };
       }
       const events = this.#events(snapshot.reviewRunId, category.categoryId);
@@ -5357,7 +5373,7 @@ export class ReviewRunStore {
         state,
         ...(deliverables === undefined ? {} : { deliverables }),
         // A category the exclusion stopped, or the editor then cancelled, reads the stop's own words (SER-024).
-        stateLabel: reviewRunCategoryStopLabel(last?.record.code) ?? idle ?? (open ? REVIEW_DELIVERABLES_OPEN_LABEL : reviewRunCategoryStateLabel(state, waitingForPlace)),
+        stateLabel: reviewRunCategoryStopLabel(last?.record.code) ?? idle ?? (open ? REVIEW_DELIVERABLES_OPEN_LABEL : reviewRunCategoryStateLabel(state, waitingForPlace, materialized?.record.findingCount === 0)),
         ...(idle === RUN_WAITING_IDLE_LABEL ? { idleQueued: true as const } : {}),
         detail: completionDetail ?? (waitingForPlace ? REVIEW_CATEGORY_PLACE_WAIT_DETAIL : derived ?? (last === null || last.state === 'dispatched' ? null : `${last.detail}${found}`)),
         ...(unplaced === 0 ? {} : { unplaced }),
@@ -5381,7 +5397,15 @@ export class ReviewRunStore {
       driving,
       categories,
       state,
-      canContinue,
+      canContinue: canContinue && !categories.some(({ category, pending }) => {
+        if (!pending || !category.task) return false;
+        const id = this.#runRecordOf(category.task.taskIntentId);
+        if (id === null) return false;
+        const ledger = this.#categoryLedger(category, snapshot);
+        const current = ledger.currentRunState(id);
+        return (current === 'paused' || current === 'resumable') &&
+          (ledger.outcomeUnknownOf(id) !== null || ledger.continuationBlockers(id).length > 0);
+      }),
       scopeStop: state === 'scope-changed' ? this.#scopeStopOf(snapshot.reviewRunId) : null,
     };
   }
@@ -5419,8 +5443,8 @@ export class ReviewRunStore {
   // ---- 待我处理 (Issue #424, plan slice S78) ------------------------------------------------------------
 
   /**
-   * What 待我处理 reads of the Review Runs (V2-UX-ATTN-002 to 005): each Book's latest Run — a newer Run
-   * settles an older one's item — and the Runs that put a category on the manuscript since `since`, newest
+   * What 待我处理 reads of the Review Runs (V2-UX-ATTN-002 to 005): each Book's latest Run, earlier
+   * Runs still in flight, and the Runs that put a category on the manuscript since `since`, newest
    * first, of which the reader keeps those that reached it in every category. Each is read as `#runView`
    * reads it, without its findings: a Book's findings belong to its own 发现 (V2-UX-IA-013). A read: a
    * category a stopped service left dispatched is reported as `#runView` derives it, never recorded.
@@ -5435,18 +5459,26 @@ export class ReviewRunStore {
   ): {
     latest: ReviewRunAttentionReading[];
     completed: ReviewRunAttentionReading[];
+    issues: HistoricalReviewReading[];
   } {
-    const read = (row: SqlRow): ReviewRunAttentionReading => {
-      const view = this.#runStateView(this.#snapshotOf(row));
+    const issues = new Map<string, HistoricalReviewReading>();
+    const read = (row: SqlRow): ReviewRunAttentionReading[] => {
+      const result = this.#readHistory(row, snapshot => project(row, snapshot));
+      if ('value' in result) return [result.value];
+      issues.set(result.issue.reviewRunId, { issue: result.issue, bookId: text(row.book_id), bookTitle: text(row.book_title), createdAt: text(row.created_at) });
+      return [];
+    };
+    const project = (row: SqlRow, snapshot: RunSnapshot): ReviewRunAttentionReading => {
+      const view = this.#runStateView(snapshot);
       const last = this.#db.prepare('SELECT max(recorded_at) last FROM review_run_category_events WHERE review_run_id = ?')
         .get(view.snapshot.reviewRunId) as SqlRow;
       const blockIds = view.snapshot.scope.kind === 'selection' ? view.snapshot.scope.blockIds ?? [] : [];
       const selection = blockIds.length === 0 ? null : { manuscriptId: view.snapshot.manuscript.manuscriptId, fromBlockId: blockIds[0]!, toBlockId: blockIds[blockIds.length - 1]! };
       // Every category of a settled Run is written: none of its Tasks is left to pause, continue or answer.
       const control = (view.state === 'settled' ? [] : this.controlTasks(view.snapshot.bookId, view.snapshot.reviewRunId)).flatMap((task) =>
-        task.ledger.attentionReadings(progress, since, limit, { bookId: view.snapshot.bookId, cancelled: false }).tasks
+        task.ledger.attentionReadings(progress, since, limit, { bookId: view.snapshot.bookId, cancelled: false, taskIntentId: task.taskIntentId }).tasks
           .filter((reading) => reading.taskIntentId === task.taskIntentId && reading.run !== null &&
-            (['pausing', 'paused', 'resumable', 'awaiting-clarification', 'cancelling'].includes(reading.run.state) || reading.run.progress !== null)))[0];
+            (['authorized', 'pausing', 'paused', 'resumable', 'awaiting-clarification', 'cancelling'].includes(reading.run.state) || reading.run.progress !== null)))[0];
       return {
         ...(control === undefined ? {} : { control }),
         ...this.#modelAttribution(view.snapshot),
@@ -5481,35 +5513,39 @@ export class ReviewRunStore {
     // A Run reached the manuscript in every category exactly when each of its categories has a
     // `materialized` event; a terminal optional summary counts as finished even when absent.
     // Counted in SQL so neither list reads a Run it would drop.
+    const source = `CASE WHEN json_valid(r.canonical_json) THEN r.canonical_json ELSE '{}' END`;
     const materialized = `(SELECT count(DISTINCT e.category_id) FROM review_run_category_events e
                             WHERE e.review_run_id = r.review_run_id AND (e.state = 'materialized' OR
                               e.category_id = 'run-synthesis' AND e.state IN ('failed', 'refused', 'interrupted') AND
                               COALESCE(json_extract(e.canonical_json, '$.code'), '') <> '${REVIEW_RUN_CANCELLED}' AND
                               COALESCE((SELECT s.state FROM analysis_run_states s WHERE s.run_record_id = e.run_record_id ORDER BY s.sequence DESC LIMIT 1), '') NOT IN ('cancelled', 'cancelling') AND
-                              EXISTS (SELECT 1 FROM json_each(r.canonical_json, '$.categories') member
+                              EXISTS (SELECT 1 FROM json_each(${source}, '$.categories') member
                                 WHERE json_extract(member.value, '$.entry.synthesisKey') IS NOT NULL)))`;
-    const categories = `json_array_length(r.canonical_json, '$.categories')`;
+    const categories = `coalesce(json_array_length(${source}, '$.categories'), 0)`;
     const lastEvent = `(SELECT max(e.recorded_at) FROM review_run_category_events e WHERE e.review_run_id = r.review_run_id)`;
-    // Each Book's latest Run, approved and not yet on the manuscript in every category. One that compared deliverables may be
-    // there and still not have compared them all: only its own reading tells, so it is read and dropped when it is done.
+    // A later round of another category supersedes the old card only after its own work stops.
+    const active = `r.review_run_id IN (SELECT value FROM json_each(?)) OR EXISTS (
+      SELECT 1 FROM review_run_category_events e WHERE e.review_run_id = r.review_run_id AND e.state = 'dispatched'
+        AND (SELECT state FROM analysis_run_states s WHERE s.run_record_id = e.run_record_id ORDER BY sequence DESC LIMIT 1)
+          IN ('authorized','awaiting-connectivity','admitted','executing','pausing','paused','resumable','awaiting-clarification','cancelling'))`;
     const latest = (this.#db.prepare(
       `SELECT r.*, b.title book_title, ${materialized} reached, ${categories} members FROM review_runs r JOIN books b ON b.book_id = r.book_id
-       WHERE r.ordinal = (SELECT max(r2.ordinal) FROM review_runs r2 WHERE r2.book_id = r.book_id)
+       WHERE (r.ordinal = (SELECT max(r2.ordinal) FROM review_runs r2 WHERE r2.book_id = r.book_id) OR ${active})
          AND (? = 1 OR EXISTS (SELECT 1 FROM review_run_authorizations a WHERE a.review_run_id = r.review_run_id))
-         AND (${materialized} < ${categories} OR EXISTS (SELECT 1 FROM json_each(r.canonical_json, '$.categories') member
+         AND (${categories} = 0 OR ${materialized} < ${categories} OR EXISTS (SELECT 1 FROM json_each(${source}, '$.categories') member
            WHERE json_type(member.value, '$.entry.deliverables') = 'object'))
          AND (? IS NULL OR r.book_id = ?)
        ORDER BY r.created_at, r.review_run_id LIMIT ?`,
-    ).all(scope?.prepared === true ? 1 : 0, scope?.bookId ?? null, scope?.bookId ?? null, limit) as SqlRow[])
-      .map((row) => ({ row, reading: read(row) })).filter(({ row, reading }) => reading.state !== 'settled' || integer(row.reached) < integer(row.members)).map(({ reading }) => reading);
+    ).all(JSON.stringify([...this.#driving.keys()]), scope?.prepared === true ? 1 : 0, scope?.bookId ?? null, scope?.bookId ?? null, limit) as SqlRow[])
+      .flatMap(row => read(row).filter(reading => reading.state !== 'settled' || integer(row.reached) < integer(row.members)));
     // Every Run on the manuscript in every category whose last category finished within the window.
     const completed = (this.#db.prepare(
       `SELECT r.*, b.title book_title FROM review_runs r JOIN books b ON b.book_id = r.book_id
        WHERE ${materialized} = ${categories} AND ${lastEvent} >= ?
          AND (? IS NULL OR r.book_id = ?)
        ORDER BY ${lastEvent} DESC, r.review_run_id LIMIT ?`,
-    ).all(since, scope?.bookId ?? null, scope?.bookId ?? null, limit) as SqlRow[]).map(read).filter((reading) => reading.state === 'settled');
-    return { latest, completed };
+    ).all(since, scope?.bookId ?? null, scope?.bookId ?? null, limit) as SqlRow[]).flatMap(read).filter((reading) => reading.state === 'settled');
+    return { latest, completed, issues: [...issues.values()] };
   }
 
   /** A Book's pending suggestions, once each as the report reads them, without composing N paged workspaces. */
@@ -5594,7 +5630,7 @@ export class ReviewRunStore {
     const held = marksHeldByRevision(this.#db, views.flatMap(({ row, mark }) => row.output === 'change-suggestion' && mark.markStatus === 'open' ? [mark.markId!] : []));
     const localPlan = snapshot.localPlan;
     const legacyTables = { 'C01/v1': 'tgh-2013', 'C02/v1': 'tgh-2013-annex-1', 'V01/v1': 'gf-1001-2001' } as const;
-    const pins = !localPlan || !isLocalTablePlan(localPlan) ? [] : localPlan.schema === 'ai7.review.local-plan/5'
+    const pins = !localPlan || !isLocalTablePlan(localPlan) ? [] : 'standardTables' in localPlan
       ? localPlan.standardTables
       : Object.values(legacyTables).map(key => ({ tableId: preinstalledTableId(key), versionId: preinstalledVersionId(key), digest: preinstalledDigest(key) }));
     // One reading of each category's rules for this projection alone; the next one asks again.
@@ -5760,7 +5796,7 @@ export class ReviewRunStore {
     page: ReviewFindingPageRequest,
   ): { projection: ReviewRunProjection; candidates: ReviewFindingProjection[] } {
     const { snapshot } = view;
-    const reports = this.#reports(snapshot.reviewRunId);
+    const reports = this.#reports(snapshot);
     const labels = new Map(snapshot.categories.map((category) => [category.categoryId, category.entry.label] as const));
     const findingsOf = (categoryId: string): number => view.findings.filter((finding) => finding.categoryId === categoryId).length;
     const categories = view.categories.filter((categoryView) => categoryView.category.entry.synthesisKey === undefined).map((categoryView): ReviewRunCategoryProjection => {

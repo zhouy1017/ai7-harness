@@ -8,7 +8,7 @@ import type { EditorialMarkKind, FidelityCategoryProjection, ImportDegradationDe
  * the whole file — split those paragraphs at sentence ends, or keep them as several blocks. Every split names its source
  * paragraph: 「第N段 来自原文第K段（共M段）」.
  */
-export type ImportHeadingRule = 'numbered' | 'contents' | 'short-line';
+export type ImportHeadingRule = 'numbered' | 'contents' | 'short-line' | 'named';
 
 export interface ImportHeadingCandidateProjection {
   /** The staged block's position, which is also its position in the imported manuscript. */
@@ -18,6 +18,8 @@ export interface ImportHeadingCandidateProjection {
   rule: ImportHeadingRule;
   /** 1 to 6. */
   suggestedLevel: number;
+  /** Bounded excerpt of the following body paragraph, when available. */
+  followingText?: string;
 }
 
 /** How the paragraphs cut at the bound enter the manuscript: split at sentence ends, or as the cuts stand. */
@@ -39,6 +41,8 @@ export interface ImportStructureProjection {
   headings: ReadonlyArray<ImportHeadingCandidateProjection>;
   /** True when the rules found more candidates than the review lists. */
   headingsTruncated: boolean;
+  /** Opening body lines for a reading without any recognizable headings. */
+  opening?: ReadonlyArray<{ position: number; excerpt: string }>;
   /** Paragraphs split at their soft line breaks, which needs no choice. */
   softBreakSplits: ReadonlyArray<ImportSplitParagraphProjection>;
   /** Paragraphs cut at the bound: the review cannot be formed until `longParagraphs` is chosen. */

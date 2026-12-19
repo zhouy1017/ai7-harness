@@ -4,7 +4,7 @@ import { taskCardView, TASK_PAGE_GROUP_LABELS, TASK_PANEL_GROUP_LABELS } from '.
 import { mountTaskOverview, taskOverviewCard } from '../../src/renderer/tasks-overview.js';
 import { globalAttentionStateLabel } from '../../src/renderer/global-attention-labels.js';
 import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
-import { composeTaskOverview } from '../../src/service/task-overview.js';
+import { composeTaskOverview, withRunningProgress } from '../../src/service/task-overview.js';
 import type { GlobalAttentionGroupKey, GlobalAttentionItemProjection, GlobalAttentionStateKey, RendererApi, ResumableStopReason, TaskOverviewItemProjection } from '../../src/shared/protocol.js';
 
 /** Every state a task card can carry, with the 待我处理 group the service files it under. */
@@ -42,6 +42,17 @@ beforeEach(() => setTechnicalLayerVisible(false));
 afterEach(() => setTechnicalLayerVisible(true));
 
 describe('the task card view (Issue #1680)', () => {
+  it('keeps the running card and explains an unreadable range until progress recovers', () => {
+    const item = attention('analysis-running', 'active');
+    const projection = composeTaskOverview({ groups: [{ key: 'active', items: [item], total: 1 }],
+      actionableCount: 0, running: true, processing: { state: 'local' } }, 2, () => null);
+    const unavailable = withRunningProgress(projection, () => null, () => null);
+    expect(taskCardView(unavailable.groups.flatMap(group => group.items)[0]!)).toMatchObject({
+      pageGroup: 'running', line: '暂时无法核实任务范围。请稍后刷新进度。',
+    });
+    const recovered = withRunningProgress(projection, () => null, () => ({ units: [{ ordinal: 1, headingText: null }] }));
+    expect(taskCardView(recovered.groups.flatMap(group => group.items)[0]!).line).toContain('已完成约 0%');
+  });
   it('says every state in 待我处理\'s words, places it, and leaves no state without a way on', () => {
     const rows: Array<[string, string, string, string, string]> = [];
     for (const [state, group] of [...CARD_STATES, ...DIALOGUE_STATES]) {
@@ -112,6 +123,18 @@ describe('the card\'s actions (Issue #1680)', () => {
     return { root: root as unknown as MiniElement, options, call: call as ReturnType<typeof vi.fn> };
   }
   const press = (root: MiniElement, action: string) => root.querySelector(`[data-task-action="${action}"]`)!.click();
+
+  it('opens a verified historical report directly, without probing a plan or offering execution', async () => {
+    const item = { ...attention('review-stopped', 'exceptions'), object: { kind: 'review', ordinal: 3 },
+      target: { kind: 'review', bookId: 'book', reviewRunId: 'old' },
+      historyIssue: { reviewRunId: 'old', ordinal: 3, reason: 'incomplete', reportAvailable: true } } as const;
+    const { root, options, call } = await mount([item]);
+    expect(root.querySelectorAll('[data-task-action]').map(button => button.textContent)).toEqual(['查看原报告']);
+    press(root, 'open');
+    expect(options.openRecord).toHaveBeenCalledWith(expect.objectContaining({ target: item.target }));
+    expect(options.openTarget).not.toHaveBeenCalled();
+    expect(call).not.toHaveBeenCalled();
+  });
 
   it('sends each action\'s one request and nothing more for a second press while it is in flight', async () => {
     let release!: () => void;
@@ -220,7 +243,8 @@ describe('the card\'s actions (Issue #1680)', () => {
     const work = { workedMs: 120000, workingSince: null, finished: { requests: 3, modelLabel: 'model@high' } };
     const done = taskOverviewCard({ ...original, work, usage: { elapsed: 999000, calls: 30 } }, vi.fn());
     expect(done.querySelector('.task-overview-card-line')?.textContent).toBe('读到一处尚待确认。');
-    expect(done.querySelector('.task-overview-usage')?.textContent).toBe('用时 2 分 0 秒 · 3 次模型调用');
+    expect(done.querySelector('.task-overview-usage')?.textContent).toBe('用时 2 分 0 秒');
+    setTechnicalLayerVisible(true);
     const stopped = taskOverviewCard({ ...card(attention('dialogue-failed', 'recent')), work }, vi.fn());
     expect(stopped.querySelector('.task-overview-usage')?.textContent).toBe('用时 2 分 0 秒 · 3 次模型调用');
     const selection = { ...card(attention('analysis-cancelling', 'active')), selection: { manuscriptId: 'revision', fromBlockId: 'start', toBlockId: 'end' } };

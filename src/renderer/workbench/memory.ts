@@ -17,8 +17,9 @@ export function localMemory(storage: Pick<Storage, 'getItem' | 'setItem'> | unde
       session.set(bookId, memory);
       try {
         const text = JSON.stringify(memory);
-        if (text.length <= MOST_CHARACTERS) storage?.setItem(KEY(bookId), text);
-      } catch { /* The words stay in this session. */ }
+        if (!storage || text.length > MOST_CHARACTERS) return 'session-only';
+        storage.setItem(KEY(bookId), text);
+      } catch { return 'session-only'; }
     },
   };
 }

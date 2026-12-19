@@ -10,7 +10,7 @@ import { editorialMemoryDefinition, withEditorialMemoryDefinition, type Editoria
 import { frozenContinuation, type FrozenContinuation } from '../returned/continuation-plan.js';
 import { bookBriefDefinition, carriesBookBrief, composeBookBrief, withBookBrief, type BookBriefEnvelope } from '../book-brief-contract.js';
 import { briefForNewPlan } from '../book-brief.js';
-import { analysisRunSummary, completedWithGapsLabel } from '../../shared/analysis-run-summary.js';
+import { completedWithGapsLabel } from '../../shared/analysis-run-summary.js';
 import * as requestAdmissionOperations from './request-admission-operations.js';
 import * as clarificationOperations from './clarification-operations.js';
 import * as runCheckpointOperations from './run-checkpoint-operations.js';
@@ -72,7 +72,6 @@ import {
   type PlanBoundarySplitProjection,
   type CredentialSlotId,
   type ReviewScopePlanCounts,
-  type SafeRetryRepetition,
   MODEL_SERVICE_SETUP_REQUIRED_REASON,
 } from '../../shared/protocol.js';
 
@@ -86,9 +85,7 @@ import {
   PLAN_REVISION_REQUIRED_REASON,
   diffMaterialPlanInputs,
   materialPlanInputsOfComponents,
-  planAdaptationLabel,
   planRevisionLabel,
-  type PlanAdaptationRecord,
 } from './plan-boundary.js';
 import { randomUUID } from 'node:crypto';
 import { withModelClarification } from '../provider/clarification-contract.js';
@@ -125,7 +122,8 @@ import {
   type ReusePlanPredecessor,
   type ScopePlanPredecessor,
 } from './reuse-plan.js';
-import { PRE_RUN_REPORT_REASON, runReportDigest, runReportProjection, type RunReportRecord } from './run-report.js';
+import type { RunReportRecord } from './run-report.js';
+import { readRunAdaptations, readOutcomeAttention, readOutcomeProjection } from './execution-readers.js';
 import type { AnalysisOutcomeAttentionReading, AnalysisTaskAttentionReading } from '../global-attention.js';
 import { PLAN_MOVED_LABEL, type WaitingRunBlockCause } from '../reconnect-preflight.js';
 import { isPublicSampleBookSourceDigest } from '../../shared/public-samplebooks.js';
@@ -174,7 +172,6 @@ import type {
 import {
   ACCOUNT_LIMIT_RUN_LABEL,
   BACKGROUND_AUTHORIZED_DETAIL,
-  BUDGET_REACHED_OUTCOME_LABEL,
   BUDGET_REACHED_RUN_LABEL,
   CHAIN_REVISION_CACHE_ENTRIES,
   CHAIN_REVISION_CACHE_WEIGHT,
@@ -339,7 +336,7 @@ export class BaselineAnalysisStore {
       isInitial: this.#isInitial.bind(this),
       latestIntentRow: this.#latestIntentRow.bind(this),
       liveReading: this.#liveReading.bind(this),
-      outcomeProjection: this.#outcomeProjection.bind(this),
+      outcomeProjection: row => readOutcomeProjection(this.#db, row),
       planDefinition: this.#planDefinition.bind(this),
       get readRevisionBlocks() { return store.readRevisionBlocks.bind(store); },
       get readWorkingBlocks() { return store.readWorkingBlocks.bind(store); },
@@ -898,6 +895,7 @@ export class BaselineAnalysisStore {
       kind: this.#definition.kind,
       contractVersion: this.#definition.contractVersion,
       state,
+      ...(this.#originalDefinition.historicalOnly ? { historicalMarker: '旧版成品仅供查阅，请按当前模板重新核对计划。' } : {}),
       // A Run in Connectivity Wait, or cancelled while it waited, never ran: it reads as its Run state does, never as
       // 已中断, which OFF-012 keeps for a Run that can resume (Issue #502). One cancelled after it began reads 已取消,
       // and one stopping at the editor's word 正在取消 (Issue #422).
@@ -964,7 +962,7 @@ export class BaselineAnalysisStore {
       },
       run,
       resultSetRevision: revision,
-      taskOutcome: outcome === undefined ? null : this.#outcomeProjection(outcome),
+      taskOutcome: outcome === undefined ? null : readOutcomeProjection(this.#db, outcome),
       update,
       updateControls: updateControls.updateControlsFor(this.#ledgerHost, bookId, revision, runIsActive(run?.state ?? null) ? run! : null),
       history,
@@ -982,66 +980,8 @@ export class BaselineAnalysisStore {
     });
   }
 
-  /**
-   * The durable `safe-retry` Plan Adaptations of one Run, in record order. Both the Run's timeline
-   * and its Run Report read them from here, so neither restates what the other saw. Each follows the
-   * span that names it to the retry's own turn, and reads whether that turn repeated the first
-   * attempt's unit message byte for byte (Issue #286).
-   */
   adaptationsOf(runRecordId: string): BaselineAnalysisPlanAdaptationProjection[] {
-    return (this.#db.prepare(
-      `SELECT adaptation.* FROM analysis_plan_adaptations adaptation
-       JOIN analysis_execution_attempts attempt ON attempt.attempt_id = adaptation.attempt_id
-       WHERE attempt.run_record_id = ? ORDER BY adaptation.ordinal`,
-    ).all(runRecordId) as SqlRow[]).map((row): BaselineAnalysisPlanAdaptationProjection => {
-      // An adaptation recorded before Issue #286 names no unit-message digest, and reads as one that kept none.
-      const record = parseCanonicalJson(asString(row.canonical_json)) as Omit<PlanAdaptationRecord, 'firstUnitMessageDigest'> & { firstUnitMessageDigest?: string | null };
-      const first = record.firstUnitMessageDigest ?? null;
-      requireAnalysis(record.adaptationId === row.adaptation_id && (record.adaptationClass === 'safe-retry' || record.adaptationClass === 'contract-retry'), 'ANALYSIS_RECORD_INVALID', '计划内调整记录无效。');
-      const retry = this.#retryTurnOf(asString(row.attempt_id), asNumber(row.unit_ordinal), record.adaptationId, record.firstUnitMessageDigest === undefined);
-      const repetition: SafeRetryRepetition = first === null || retry === null || retry.unitMessageDigest === null ? 'unrecorded'
-        : retry.unitMessageDigest === first ? 'byte-identical' : 'differs';
-      return { ...record, firstUnitMessageDigest: first, retry, repetition, label: planAdaptationLabel(record.unitOrdinal, record.classifiedReason, repetition, record.adaptationClass) };
-    });
-  }
-
-  /**
-   * A safe retry's own turn (Issue #286): the span of its attempt and unit that names the adaptation it carried out, found by
-   * the store rather than by reading every span of the unit (Issue #286 review). An adaptation recorded before Issue #286 has
-   * spans that name no adaptation; its retry's turn is then the one second attempt of its unit in its attempt recorded before
-   * the digests were kept, when there is exactly one, and only when it is the one adaptation of that unit in that attempt
-   * recorded before them (Issue #286 review). An explicit Resume could have added more of either, and then none is taken. Such
-   * a turn keeps its payload digest and no unit-message digest.
-   */
-  #retryTurnOf(attemptId: string, unitOrdinal: number, adaptationId: string, recordedBefore286: boolean): BaselineAnalysisPlanAdaptationProjection['retry'] {
-    const turn = (row: SqlRow): NonNullable<BaselineAnalysisPlanAdaptationProjection['retry']> => {
-      const span = parseCanonicalJson(asString(row.canonical_json)) as Record<string, unknown>;
-      return {
-        spanOrdinal: asNumber(row.ordinal),
-        unitMessageDigest: typeof span.unitMessageDigest === 'string' ? span.unitMessageDigest : null,
-        payloadDigest: typeof span.payloadDigest === 'string' ? span.payloadDigest : null,
-      };
-    };
-    const named = this.#db.prepare(
-      `SELECT ordinal, canonical_json FROM analysis_harness_spans
-       WHERE attempt_id = ? AND unit_ordinal = ? AND json_extract(canonical_json, '$.adaptationId') = ?
-       ORDER BY ordinal LIMIT 1`,
-    ).get(attemptId, unitOrdinal, adaptationId) as SqlRow | undefined;
-    if (named !== undefined) return turn(named);
-    if (!recordedBefore286) return null;
-    // Both sides are one: a second adaptation of the unit recorded before the digests could claim the same turn.
-    const adaptations = this.#db.prepare(
-      `SELECT count(*) AS total FROM (SELECT 1 FROM analysis_plan_adaptations
-       WHERE attempt_id = ? AND unit_ordinal = ? AND json_type(canonical_json, '$.firstUnitMessageDigest') IS NULL LIMIT 2)`,
-    ).get(attemptId, unitOrdinal) as SqlRow;
-    if (asNumber(adaptations.total) !== 1) return null;
-    const earlier = this.#db.prepare(
-      `SELECT ordinal, canonical_json FROM analysis_harness_spans
-       WHERE attempt_id = ? AND unit_ordinal = ? AND json_type(canonical_json, '$.unitMessageDigest') IS NULL
-         AND json_type(canonical_json, '$.adaptationId') IS NULL AND json_extract(canonical_json, '$.attemptIndex') = 2
-       ORDER BY ordinal LIMIT 2`,
-    ).all(attemptId, unitOrdinal) as SqlRow[];
-    return earlier.length === 1 ? turn(earlier[0]!) : null;
+    return readRunAdaptations(this.#db, runRecordId);
   }
 
   /**
@@ -1099,7 +1039,7 @@ export class BaselineAnalysisStore {
     since: string,
     limit: number,
     // A Book's 任务 panel (Issue #423, S77a): that Book alone, and its cancelled Tasks among the outcomes.
-    scope: { bookId: string; cancelled: boolean } | null = null,
+    scope: { bookId: string; cancelled: boolean; taskIntentId?: string } | null = null,
   ): {
     tasks: AnalysisTaskAttentionReading[];
     outcomes: AnalysisOutcomeAttentionReading[];
@@ -1115,18 +1055,18 @@ export class BaselineAnalysisStore {
               ${lastState} last_state,
               (SELECT s.recorded_at FROM analysis_run_states s WHERE s.run_record_id = r.run_record_id ORDER BY s.sequence DESC LIMIT 1) last_state_at,
               (SELECT s.canonical_json FROM analysis_run_states s WHERE s.run_record_id = r.run_record_id ORDER BY s.sequence DESC LIMIT 1) last_state_json,
-              (SELECT 1 FROM analysis_run_authorizations a WHERE a.task_intent_id = t.task_intent_id) has_authorization
+              (SELECT a.start_when FROM analysis_run_authorizations a WHERE a.task_intent_id = t.task_intent_id) start_when
        FROM analysis_task_intents t
        JOIN books b ON b.book_id = t.book_id
        LEFT JOIN analysis_run_records r ON r.task_intent_id = t.task_intent_id
-       WHERE t.kind = ? AND t.rowid = (
+       WHERE t.kind = ? AND ${scope?.taskIntentId ? 't.task_intent_id = ?' : `t.rowid = (
            SELECT t2.rowid FROM analysis_task_intents t2 WHERE t2.book_id = t.book_id AND t2.kind = t.kind
-           ORDER BY t2.created_at DESC, t2.rowid DESC LIMIT 1)
+           ORDER BY t2.created_at DESC, t2.rowid DESC LIMIT 1)`}
          AND EXISTS (SELECT 1 FROM analysis_task_input_checkpoints c WHERE c.task_intent_id = t.task_intent_id)
          AND (r.run_record_id IS NULL OR ${lastState} NOT IN ('completed', 'completed-with-gaps'))
          AND (? IS NULL OR t.book_id = ?)
        ORDER BY t.created_at, t.task_intent_id LIMIT ?`,
-    ).all(kind, scope?.bookId ?? null, scope?.bookId ?? null, limit) as SqlRow[];
+    ).all(kind, ...(scope?.taskIntentId ? [scope.taskIntentId] : []), scope?.bookId ?? null, scope?.bookId ?? null, limit) as SqlRow[];
     const tasks: AnalysisTaskAttentionReading[] = [];
     for (const row of rows) {
       const base = {
@@ -1146,7 +1086,7 @@ export class BaselineAnalysisStore {
           run: {
             runRecordId,
             state,
-            waitingIdle: state === 'authorized' && this.loadExecutionPlan(runRecordId).startWhen === 'idle',
+            waitingIdle: state === 'authorized' && row.start_when === 'idle',
             idleYield: (state === 'paused' || state === 'pausing') && this.#idleYielded(runRecordId),
             stateAt: asString(row.last_state_at),
             recordedAt: asString(row.run_recorded_at),
@@ -1160,7 +1100,8 @@ export class BaselineAnalysisStore {
             accountLimited: state === 'resumable' && this.accountLimitOf(runRecordId) !== null,
             // 结果待确认 (Issue #51, S16c): a resumable Run stopped on a sent request whose result cannot be known.
             // It holds them while paused, account-limited, waiting for an answer or left 可续行 too, and is listed so (P2-1).
-            outcomeUnknown: (state === 'paused' || state === 'resumable' || state === 'awaiting-clarification') && this.unconfirmedRangesOf(runRecordId).length > 0,
+            outcomeUnknown: (state === 'paused' || state === 'resumable' || state === 'awaiting-clarification') &&
+              (this.outcomeUnknownOf(runRecordId) !== null || this.unconfirmedRangesOf(runRecordId).length > 0),
             ...(row.last_state_json === null ? {} : (() => {
               const detail = parseCanonicalJson(asString(row.last_state_json)) as { resumeFailure?: string };
               return typeof detail.resumeFailure === 'string' ? { resumeFailure: detail.resumeFailure } : {};
@@ -1174,71 +1115,13 @@ export class BaselineAnalysisStore {
         });
         continue;
       }
-      if (row.has_authorization !== null) continue;
+      if (row.start_when !== null) continue;
       tasks.push({ ...base, run: null, planRevision: planRevisions.pendingPlanRevision(this.#ledgerHost, row) });
     }
-    const outcomes = (this.#db.prepare(
-      `SELECT o.outcome_id, o.task_intent_id, o.run_record_id, o.classification, o.recorded_at, o.result_set_revision_id,
-              o.canonical_json, t.book_id, t.mode, b.title book_title, r.ordinal revision_ordinal
-       FROM analysis_task_outcomes o
-       JOIN analysis_task_intents t ON t.task_intent_id = o.task_intent_id
-       JOIN books b ON b.book_id = t.book_id
-       LEFT JOIN analysis_result_set_revisions r ON r.revision_id = o.result_set_revision_id
-       WHERE t.kind = ? AND o.classification IN ('completed', 'completed-with-gaps'${scope?.cancelled === true ? ", 'cancelled'" : ''}) AND o.recorded_at >= ?
-         AND (? IS NULL OR t.book_id = ?)
-       ORDER BY o.recorded_at DESC, o.outcome_id LIMIT ?`,
-    ).all(kind, since, scope?.bookId ?? null, scope?.bookId ?? null, limit) as SqlRow[]).map((row): AnalysisOutcomeAttentionReading => {
-      const report = this.#outcomeProjection(row).report;
-      return {
-        bookId: asString(row.book_id),
-        bookTitle: asString(row.book_title),
-        taskIntentId: asString(row.task_intent_id),
-        mode: asString(row.mode) as BaselineAnalysisTaskMode,
-        ...launchedRunModelLabels(this.#db, asString(row.run_record_id)),
-        outcomeId: asString(row.outcome_id),
-        runRecordId: asString(row.run_record_id),
-        classification: asString(row.classification) as 'completed' | 'completed-with-gaps' | 'cancelled',
-        recordedAt: asString(row.recorded_at),
-        revisionId: row.result_set_revision_id === null ? null : asString(row.result_set_revision_id),
-        revisionOrdinal: row.revision_ordinal === null ? null : asNumber(row.revision_ordinal),
-        ...(report === null ? {} : { completion: analysisRunSummary(report) }),
-      };
-    });
+    // A review control only needs its own in-flight Task, never every earlier outcome of its kind.
+    if (scope?.taskIntentId) return { tasks, outcomes: [] };
+    const outcomes = readOutcomeAttention(this.#db, kind, since, limit, scope);
     return { tasks, outcomes };
-  }
-
-  /**
-   * One Task Outcome as a reader receives it, its Run Report included.
-   *
-   * A Task Outcome recorded before Issue #276 carries no report. It is immutable history and is read
-   * as exactly what it is: `report` is `null`, the absence is disclosed in the reader's own language,
-   * and nothing here rewrites the row to invent one. A report that is present is projected with the
-   * digest of its own stored canonical JSON, checked against the digest the Run recorded beside it —
-   * so a reader never receives a report whose bytes and whose digest disagree.
-   */
-  #outcomeProjection(row: SqlRow): NonNullable<BaselineAnalysisProjection['taskOutcome']> {
-    const record = parseCanonicalJson(asString(row.canonical_json)) as Record<string, unknown>;
-    const classification = asString(row.classification) as keyof typeof OUTCOME_LABELS;
-    const report = isRecord(record.report) ? record.report as unknown as RunReportRecord : null;
-    if (report !== null) {
-      requireAnalysis(runReportDigest(report) === record.reportDigest, 'ANALYSIS_RECORD_INVALID', '运行报告与其记录的摘要不一致。');
-    }
-    // A stop is named only on an interrupted outcome recorded since S16a (Issue #51); every earlier one reads as it was.
-    const stop = classification === 'interrupted' ? runStopOf(record.stop) : null;
-    const completion = report === null ? null : analysisRunSummary(runReportProjection(report));
-    return {
-      outcomeId: asString(row.outcome_id),
-      classification,
-      label: classification === 'completed-with-gaps' && completion !== null
-        ? completedWithGapsLabel(completion.gaps, completion.total)
-        : stop === null ? OUTCOME_LABELS[classification] : BUDGET_REACHED_OUTCOME_LABEL,
-      recordedAt: asString(row.recorded_at),
-      resultSetRevisionId: row.result_set_revision_id === null ? null : asString(row.result_set_revision_id),
-      safeNextAction: asString(record.safeNextAction),
-      stop,
-      report: report === null ? null : { ...runReportProjection(report), ...launchedRunModelLabels(this.#db, report.runRecordId, true) },
-      reportAbsentReason: report === null ? PRE_RUN_REPORT_REASON : null,
-    };
   }
 
   /**
@@ -2022,6 +1905,7 @@ export class BaselineAnalysisStore {
   }
 
   prepare(input: BaselineAnalysisPrepareInput): BaselineAnalysisPreparationResult {
+    if (input.phase === 'start') this.#requireExecutable();
     if (input.phase === 'cancel-all') {
       for (const workId of Array.from(this.#work.keys())) this.prepare({ phase: 'cancel', workId });
       return { done: true, workId: null, completed: 0, total: 0, projection: null };
@@ -2344,6 +2228,7 @@ export class BaselineAnalysisStore {
     origin: AnalysisAuthorizationOrigin = STANDARD_DIRECT,
     launchSnapshotId?: string, skillChoices?: EditorSkillChoices,
   ): { projection: AnalysisProjection; dispatchRunRecordId: string | null } {
+    this.#requireExecutable();
     requireAnalysis(launchSnapshotId === undefined || UUID_PATTERN.test(launchSnapshotId), 'ANALYSIS_RECORD_INVALID', '任务启动快照引用无效。');
     if (this.#definition.structuredOnly !== true && this.#route?.fixtureIdentity === STOCK_TYPOS_LEAF_FIXTURE) requireAnalysis(start === 'now' && origin.kind === 'standard-direct',
       'ANALYSIS_CHILD_PROFILE_REFUSED', '单元子代理只适用于直接授权的前台审阅。');
@@ -2468,11 +2353,18 @@ export class BaselineAnalysisStore {
    * nothing of it ran. A Run already cancelling is named again — the owner that holds it stops it once, and one AI7
    * left behind when it last closed is settled there — and one already cancelled answers as it did.
    */
-  requestCancel(bookId: string, taskIntentId: string): { projection: AnalysisProjection; runRecordId: string | null } {
+  requestCancel(bookId: string, taskIntentId: string, choice?: { runRecordId: string; partial: 'keep' | 'discard' }): { projection: AnalysisProjection; runRecordId: string | null } {
     requireAnalysis(UUID_PATTERN.test(bookId) && UUID_PATTERN.test(taskIntentId), 'ANALYSIS_CANCEL_INVALID', '取消任务的参数无效。');
     const current = this.inspect(bookId);
     const run = current.run;
     requireAnalysis(current.taskIntent?.taskIntentId === taskIntentId && run !== null, 'ANALYSIS_CANCEL_STALE', '这项任务已经变化；无法取消。');
+    if (choice !== undefined) {
+      requireAnalysis(choice.runRecordId === run.runRecordId && (choice.partial === 'keep' || choice.partial === 'discard'),
+        'ANALYSIS_CANCEL_STALE', '这次运行已经变化，请重新查看取消后果。');
+      if (run.state === 'cancelling' || run.state === 'cancelled') {
+        requireAnalysis(choice.partial === this.cancellationDisposition(run.runRecordId), 'ANALYSIS_CANCEL_STALE', '已经确认过取消，不能变更选择。');
+      }
+    }
     if (run.state === 'cancelled') return { projection: current, runRecordId: null };
     if (run.state === 'cancelling') return { projection: current, runRecordId: run.runRecordId };
     requireAnalysis(run.state !== 'awaiting-connectivity' && run.state !== 'authorized', 'ANALYSIS_CANCEL_WAITING', '这项任务还在等待开始；请用等待中的「取消」。');
@@ -2481,8 +2373,22 @@ export class BaselineAnalysisStore {
     requireAnalysis(run.state === 'admitted' || run.state === 'executing' || run.state === 'pausing' || run.state === 'paused' || run.state === 'resumable' ||
       run.state === 'awaiting-clarification',
       'ANALYSIS_CANCEL_NOT_RUNNING', '只有正在运行或暂停中的任务可以取消；它尚未开始或已经结束。');
-    this.recordRunState(run.runRecordId, 'cancelling', { detail: RUN_CANCELLING_DETAIL });
+    this.recordRunState(run.runRecordId, 'cancelling', { detail: RUN_CANCELLING_DETAIL,
+      ...(choice === undefined ? {} : { partialResults: choice.partial }) });
     return { projection: this.inspect(bookId), runRecordId: run.runRecordId };
+  }
+
+  /** Recovery must honour the same decision. Runs predating this choice always kept their results. */
+  cancellationDisposition(runRecordId: string): 'keep' | 'discard' {
+    const row = this.#db.prepare(`SELECT canonical_json, sha256 FROM analysis_run_states WHERE run_record_id = ?
+      AND state = 'cancelling' ORDER BY sequence DESC LIMIT 1`).get(runRecordId) as SqlRow | undefined;
+    if (row === undefined) return 'keep';
+    const json = asString(row.canonical_json);
+    const record = parseCanonicalJson(json);
+    requireAnalysis(sha256Hex(json) === row.sha256 && isRecord(record) && record.runRecordId === runRecordId &&
+      record.state === 'cancelling' && (record.partialResults === undefined || record.partialResults === 'keep' || record.partialResults === 'discard'),
+      'ANALYSIS_RECORD_INVALID', '取消选择无法核对。');
+    return record.partialResults === 'discard' ? 'discard' : 'keep';
   }
 
   /** What settling a cancellation needs of a Run it did not reach through its plan: its Task Intent and its attempt. */
@@ -2523,6 +2429,8 @@ export class BaselineAnalysisStore {
     // 结果待确认 (Issue #51, S16c; ADR 0034, CONT-011, CONT-016): the Run does not go on; nothing the old authorization covers
     // may send again under it.
     requireAnalysis(this.outcomeUnknownOf(run.runRecordId) === null, 'ANALYSIS_RESUME_OUTCOME_UNKNOWN', OUTCOME_UNKNOWN_NO_RESUME);
+    const blockers = this.continuationBlockers(run.runRecordId);
+    requireAnalysis(blockers.length === 0, 'ANALYSIS_RESUME_BLOCKED', blockers.join(''));
     return run.runRecordId;
   }
 
@@ -2752,8 +2660,8 @@ export class BaselineAnalysisStore {
     if (row === undefined || row.state !== 'resumable') return null;
     const record = parseCanonicalJson(asString(row.canonical_json));
     if (!isRecord(record) || record.stopReason !== 'outcome-unknown') return null;
-    const units = this.unconfirmedRangesOf(runRecordId);
-    return units.length === 0 ? null : { units };
+    // The old stop is evidence of a possible send even if the individual range receipts are gone.
+    return { units: this.unconfirmedRangesOf(runRecordId) };
   }
 
   /** Whether the plan a Task holds was frozen under developer-live, where the launch sets the Run Budget Ceiling (Issue #541). */
@@ -3083,11 +2991,38 @@ export class BaselineAnalysisStore {
     return asString(row.state) as BaselineAnalysisRunState;
   }
 
+  /** A progress refresh reads only the manifest pinned by this Run, never current admission or model settings. */
+  progressManifest(runRecordId: string): CoverageManifestProjection | null {
+    const row = this.#db.prepare(`SELECT p.canonical_json, p.sha256, e.canonical_json envelope, e.sha256 digest
+      FROM analysis_run_records r JOIN analysis_run_authorizations a USING(authorization_id, task_intent_id)
+      JOIN analysis_plan_versions v USING(task_intent_id, plan_envelope_sha256)
+      JOIN analysis_plan_records e ON e.task_intent_id = r.task_intent_id AND e.plan_version = v.ordinal
+        AND e.component = 'plan-envelope' AND e.sha256 = a.plan_envelope_sha256
+      JOIN analysis_plan_records p ON p.task_intent_id = r.task_intent_id AND p.plan_version = v.ordinal AND p.component = 'coverage-manifest'
+      WHERE r.run_record_id = ?`).get(runRecordId);
+    if (!row || sha256Hex(asString(row.canonical_json)) !== row.sha256 || sha256Hex(asString(row.envelope)) !== row.digest) return null;
+    try {
+      const manifest = parseCanonicalJson(asString(row.canonical_json)) as CoverageManifestProjection;
+      const envelope = parseCanonicalJson(asString(row.envelope));
+      return isRecord(envelope) && Array.isArray(manifest?.units) && manifest.units.every(unit => isRecord(unit) && Number.isSafeInteger(unit.ordinal)) &&
+        envelope.coverageManifestDigest === manifest.digest && manifestDigestIsExact(manifest) ? manifest : null;
+    } catch (error) {
+      if (error instanceof AnalysisError && (error.code === 'ANALYSIS_RECORD_INVALID' || error.code === 'ANALYSIS_CANONICAL_INVALID')) return null;
+      throw error;
+    }
+  }
+
+  #requireExecutable(): void {
+    requireAnalysis(!this.#originalDefinition.historicalOnly, 'ANALYSIS_HISTORY_READ_ONLY', '旧版成品仅供查阅，请按当前模板重新核对计划。');
+  }
+
   /**
    * The frozen plan of one Run. For an update Task the reuse plan is re-derived from the same inputs
    * and must digest to the recorded plan component; any drift refuses execution before a model call.
    */
+
   loadExecutionPlan(runRecordId: string): ExecutionPlanFacts {
+    this.#requireExecutable();
     return executionPlan.loadExecutionPlan(this.#ledgerHost, runRecordId);
   }
 

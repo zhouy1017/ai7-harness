@@ -4,6 +4,7 @@ import { modelEffortWords } from './model-effort-labels.js';
 import { showToast } from './components/toast.js';
 import { attentionPillLabel } from './notification-labels.js';
 import { taskNavigationCount } from './task-navigation-badge.js';
+import { taskInProgress } from './task-card-view.js';
 import { GLOBAL_ATTENTION_COUNTED_GROUPS, type GlobalAttentionItemProjection, type GlobalAttentionProjection, type RendererApi, type TaskOverviewProjection } from '../shared/protocol.js';
 import {
   GLOBAL_ATTENTION_ENTRY_LABEL,
@@ -48,23 +49,30 @@ const NEEDS_THE_EDITOR: ReadonlySet<GlobalAttentionItemProjection['state']> = ne
  * editor among the exceptions — and how many tasks are in progress, which the 任务 page lists. Its count is the count of what it
  * lists, in ordinary and developer mode; ordinary mode also leaves out what it cannot reach (学习材料, a developer page).
  */
-export function visibleGlobalAttention(projection: GlobalAttentionProjection, tasks: Pick<TaskOverviewProjection, 'groups'>, developerMode: boolean, bookId?: string | null): GlobalAttentionProjection & { inProgress: number } {
+export function visibleGlobalAttention(projection: GlobalAttentionProjection | null, tasks: Pick<TaskOverviewProjection, 'groups'> | null, developerMode: boolean, bookId?: string | null) {
   const reachable = (item: GlobalAttentionItemProjection): boolean => (bookId === undefined || item.book.bookId === bookId) && (developerMode || item.target.kind !== 'learning-materials');
-  const counted = projection.groups.filter(group => GLOBAL_ATTENTION_COUNTED_GROUPS.some(key => key === group.key));
-  const listed = new Set(counted.flatMap(group => group.items.map(item => item.itemId)));
-  const moved = tasks.groups.flatMap(group => group.items.map(row => row.attention))
+  const taskItems = tasks?.groups.flatMap(group => group.items.map(row => row.attention));
+  const counted = projection ? projection.groups.filter(group => GLOBAL_ATTENTION_COUNTED_GROUPS.includes(group.key)).flatMap(group => group.items)
+    : (taskItems ?? []).filter(item => GLOBAL_ATTENTION_COUNTED_GROUPS.includes(item.group));
+  const active = taskItems ?? projection?.groups.find(group => group.key === 'active')?.items ?? [];
+  const listed = new Set(counted.map(item => item.itemId));
+  const moved = active
     .filter(item => item.group === 'active' && NEEDS_THE_EDITOR.has(item.state) && !listed.has(item.itemId));
   const groups = GLOBAL_ATTENTION_COUNTED_GROUPS.map(key => {
-    const base = counted.find(group => group.key === key)?.items ?? [];
+    const base = counted.filter(item => item.group === key);
     const items = (key === 'exceptions' ? [...base, ...moved] : base).filter(reachable);
     return { key, items, total: items.length };
   });
-  return { ...projection, groups, actionableCount: groups.reduce((count, group) => count + group.total, 0),
-    inProgress: taskNavigationCount(tasks, bookId) };
+  const inProgress = tasks ? taskNavigationCount(tasks, bookId) : active.filter(item => reachable(item) && taskInProgress(item.state)).length;
+  return { groups, actionableCount: groups.reduce((count, group) => count + group.total, 0),
+    inProgress, running: projection?.running ?? inProgress > 0,
+    unconfirmedUnavailable: projection?.unconfirmedUnavailable?.filter(book => bookId === undefined || bookId === book.bookId) ?? [] };
 }
 
 export type GlobalAttentionReading =
   | { readonly kind: 'projection'; readonly projection: GlobalAttentionProjection; readonly tasks: Pick<TaskOverviewProjection, 'groups'> }
+  | { readonly kind: 'partial'; readonly projection: GlobalAttentionProjection; readonly tasks: null }
+  | { readonly kind: 'partial'; readonly projection: null; readonly tasks: Pick<TaskOverviewProjection, 'groups'> }
   | { readonly kind: 'error'; readonly error: unknown };
 
 export interface GlobalAttentionReader {
@@ -109,10 +117,14 @@ export function createGlobalAttentionReader(api: AttentionApi): GlobalAttentionR
       return;
     }
     inFlight = true;
-    void Promise.all([api.inspectGlobalAttention(), api.inspectTaskOverview()]).then(
-      ([projection, tasks]) => publish({ kind: 'projection', projection, tasks }),
-      (error: unknown) => publish({ kind: 'error', error }),
-    ).finally(() => {
+    void Promise.allSettled([api.inspectGlobalAttention(), api.inspectTaskOverview()]).then(([attention, tasks]) => {
+      if (interrupted || again) return;
+      if (attention.status === 'fulfilled') {
+        if (tasks.status === 'fulfilled') publish({ kind: 'projection', projection: attention.value, tasks: tasks.value });
+        else publish({ kind: 'partial', projection: attention.value, tasks: null });
+      } else if (tasks.status === 'fulfilled') publish({ kind: 'partial', projection: null, tasks: tasks.value });
+      else publish({ kind: 'error', error: attention.reason });
+    }).finally(() => {
       inFlight = false;
       if (again) {
         again = false;
@@ -176,7 +188,7 @@ export function mountGlobalAttentionEntry(options: { button: HTMLButtonElement; 
   };
   paint(null);
   options.reader.subscribe((reading) => {
-    if (reading.kind === 'projection') paint(visibleGlobalAttention(reading.projection, reading.tasks, technicalLayerVisible).actionableCount);
+    if (reading.kind !== 'error') paint(visibleGlobalAttention(reading.projection, reading.tasks, technicalLayerVisible).actionableCount);
   });
   button.addEventListener('click', () => options.open());
 }
@@ -189,7 +201,7 @@ export function mountAttentionPill(options: { button: HTMLElement; reader: Globa
   const { button } = options;
   button.dataset['attentionPill'] = 'true';
   options.reader.subscribe((reading) => {
-    if (reading.kind !== 'projection') return;
+    if (reading.kind === 'error') return;
     const count = visibleGlobalAttention(reading.projection, reading.tasks, technicalLayerVisible).actionableCount;
     if (button.textContent !== attentionPillLabel(count)) button.textContent = attentionPillLabel(count);
     button.setAttribute('aria-label', `${attentionPillLabel(count)}，打开${GLOBAL_ATTENTION_ENTRY_LABEL}`);
@@ -322,7 +334,7 @@ export function mountGlobalAttention(options: MountGlobalAttentionOptions): Glob
     return line;
   }
 
-  function groupNode(view: GlobalAttentionGroupView, projection: GlobalAttentionProjection): HTMLElement {
+  function groupNode(view: GlobalAttentionGroupView, projection: Pick<GlobalAttentionProjection, 'groups'>): HTMLElement {
     const section = el('section', 'global-attention-group');
     section.dataset['attentionGroup'] = view.key;
     section.dataset['attentionCounted'] = view.counted ? 'true' : 'false';
@@ -345,10 +357,27 @@ export function mountGlobalAttention(options: MountGlobalAttentionOptions): Glob
     return section;
   }
 
-  function paint(reading: Extract<GlobalAttentionReading, { kind: 'projection' }>): void {
+  function recoveryNote(message: string, offerTasks: boolean): HTMLElement {
+    const note = el('p', 'attention-note global-attention-unavailable', message);
+    const retry = el('button', 'quiet', '重新读取');
+    retry.addEventListener('click', () => options.reader.refresh());
+    note.append(retry);
+    if (offerTasks && options.openTasks) {
+      const open = el('button', 'quiet', GLOBAL_ATTENTION_VIEW_TASKS);
+      open.dataset['attentionViewTasks'] = '';
+      open.addEventListener('click', () => options.openTasks?.());
+      note.append(open);
+    }
+    return note;
+  }
+
+  let failure: HTMLElement | null = null;
+  function paint(reading: Exclude<GlobalAttentionReading, { kind: 'error' }>): void {
     if (pollControlEngaged(host, false)) return;
     const projection = visibleGlobalAttention(reading.projection, reading.tasks, technicalLayerVisible, options.bookId);
-    const key = JSON.stringify(projection);
+    const key = JSON.stringify([projection, reading.projection === null, reading.tasks === null]);
+    failure?.remove();
+    failure = null;
     if (key === painted) return;
     painted = key;
     const restoreInteraction = retainPollInteraction(host);
@@ -360,20 +389,37 @@ export function mountGlobalAttention(options: MountGlobalAttentionOptions): Glob
     loading.remove();
     // A group is drawn only while it holds an item; with none at all the page is one sentence and the way to start a task.
     const shown = globalAttentionView(projection).filter((view) => view.empty === null);
-    host.replaceChildren(...(shown.length > 0 ? [...shown.map((view) => groupNode(view, projection)), ...(projection.inProgress > 0 ? [inProgressLine(projection.inProgress)] : [])] : [nothingWaiting(projection.inProgress)]));
+    const notices: string[] = [];
+    if (!reading.tasks) notices.push('任务进度未能完整读取。已列出的待办仍可打开，正在运行的任务不受影响。');
+    if (!reading.projection) notices.push('待办未能完整读取。这里只列出任务中需要你处理的事项，任务进度仍可查看。');
+    if (projection.unconfirmedUnavailable.length) {
+      const titles = projection.unconfirmedUnavailable.map(book => `《${book.title}》`).join('、');
+      notices.push(`${titles}上次发送的结果暂时无法核对。请先查看任务记录，避免重复发送。`);
+    }
+    const rows = shown.map(view => groupNode(view, projection));
+    if (notices.length) rows.unshift(recoveryNote(notices.join(''), projection.inProgress === 0));
+    if (rows.length === 0) rows.push(nothingWaiting(projection.inProgress));
+    else if (projection.inProgress > 0) rows.push(inProgressLine(projection.inProgress));
+    host.replaceChildren(...rows);
     lede.hidden = readAll.hidden = shown.length === 0;
     if (opening) for (const button of host.querySelectorAll<HTMLButtonElement>('button.global-attention-open')) button.disabled = true;
     restoreInteraction();
   }
 
   function paintUnavailable(error: unknown): void {
-    if (painted !== '') {
-      options.setStatus(options.errorMessage(error, GLOBAL_ATTENTION_STATUS_LINES.refreshFailed), 'error');
-      return;
-    }
+    if (failure) return;
     host.removeAttribute('aria-busy');
     loading.remove();
-    host.replaceChildren(el('p', 'attention-note global-attention-unavailable', options.errorMessage(error, GLOBAL_ATTENTION_STATUS_LINES.unavailable)));
+    // Replace the partial notice, and never leave an empty-state claim visible through a failed refresh.
+    host.querySelector('.global-attention-unavailable')?.remove();
+    host.querySelector('.global-attention-none')?.remove();
+    const message = options.errorMessage(error, painted ? GLOBAL_ATTENTION_STATUS_LINES.refreshFailed : GLOBAL_ATTENTION_STATUS_LINES.unavailable);
+    const retained = byItem.size > 0 || host.querySelector('[data-attention-in-progress]') !== null;
+    failure = recoveryNote(message + (retained ? '以下是上次读取的状态。' : '') + '这次读取不会停止正在运行的任务。',
+      host.querySelector('[data-attention-view-tasks]') === null);
+    host.prepend(failure);
+    painted = '';
+    if (!retained) lede.hidden = readAll.hidden = true;
   }
 
   async function openItem(itemId: string, button: HTMLButtonElement): Promise<void> {
@@ -401,7 +447,7 @@ export function mountGlobalAttention(options: MountGlobalAttentionOptions): Glob
       if (destroyed || unsubscribe !== null) return;
       unsubscribe = options.reader.subscribe((reading) => {
         if (destroyed) return;
-        if (reading.kind === 'projection') paint(reading);
+        if (reading.kind !== 'error') paint(reading);
         else paintUnavailable(reading.error);
         if (focusHeading && painted !== '') {
           focusHeading = false;

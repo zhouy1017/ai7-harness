@@ -2,6 +2,7 @@ import type { ModelServiceSettingsProjection, ModelServiceSupportedEfforts, Revi
 import type { ModelComparisonCondition, ModelComparisonItem, ModelComparisonPassage, ModelComparisonPreviewProjection, ModelComparisonProjection,
   ModelComparisonRendererApi } from '../shared/protocol/model-comparison.js';
 import { modelServiceRuntimeBinding } from '../shared/protocol/model-service.js';
+import { technicalLayerVisible } from './technical-layer.js';
 import { graphemesOf } from '../shared/mark-anchor.js';
 import type { RuntimeExecutionConfig } from '../shared/runtime-execution-config.js';
 import { createSheet, sheetContent } from './components/sheet.js';
@@ -12,7 +13,7 @@ import * as words from './model-comparison-labels.js';
 import type { StatusSetter } from './notifications.js';
 
 /**
- * 换模型试读 (#1937; editor-surfaces §13.9, §14.2): a deliberate action inside a review card's 「⋯」. It opens one side panel that
+ * 换模型试读 (#1937; editor-surfaces §13.9, §14.2): a deliberate action beside a model finding. It opens one side panel that
  * says what would be read, by whom and under which conditions, sends only on 开始试读, and then shows both results beside each other.
  * Nothing here writes: 用这一条 hands the words to the card's own writing step, 对所选章节重做… opens the review sheet, and the chosen
  * model is this one reading's alone, never kept as a default or as the last choice.
@@ -328,7 +329,7 @@ export function createModelComparison(options: ModelComparisonOptions): ModelCom
     if (comparison.outcome === 'running') { running(reviewRunId, finding, Date.parse(comparison.startedAt), [readPassages]); return; }
     if (comparison.outcome !== 'completed') {
       const said = { 'outcome-unknown': words.COMPARISON_UNKNOWN, unreadable: words.COMPARISON_UNREADABLE, failed: words.comparisonFailed(comparison.failure) }[comparison.outcome];
-      paint([note(said, comparison.outcome, true), readPassages], [again, end]);
+      paint([note(said, comparison.outcome, true), readPassages], comparison.outcome === 'outcome-unknown' ? [end] : [again, end]);
       return;
     }
     const hidden = hideNames, sameName = comparison.first.recipient.modelLabel === comparison.second.recipient.modelLabel;
@@ -386,7 +387,8 @@ export function createModelComparison(options: ModelComparisonOptions): ModelCom
     }
     paint([note(words.COMPARISON_SCOPE, 'scope'), ...(comparison.stale ? [note(words.COMPARISON_STALE, 'stale', true)] : []),
       // The conditions and what is left to do speak of 第一次 and 这次, so they wait for the names too.
-      ...(hidden ? [] : [conditions(comparison)]), ...(rows.length === 0 ? [note(words.COMPARISON_NOTHING_FOUND, 'nothing')] : rows),
+      ...(hidden ? [] : [conditions(comparison)]),
+      ...(!hidden && technicalLayerVisible ? [note(comparison.usage == null ? '本次实际用量未提供' : `本次实际用量 ${(comparison.usage.inputTokens + comparison.usage.outputTokens).toLocaleString('zh-CN')} Token（读入 ${comparison.usage.inputTokens}，回答 ${comparison.usage.outputTokens}）`, 'actual')] : []), ...(rows.length === 0 ? [note(words.COMPARISON_NOTHING_FOUND, 'nothing')] : rows),
       ...(all.some((item) => item.replacement !== null) && all.every((item) => item.touchesKept === null) ? [note(words.COMPARISON_KEPT_ALONE, 'kept')] : []), ...(hidden ? [] : [manual]), readPassages],
     [...(hidden ? [button('secondary', words.COMPARISON_SHOW_NAMES, 'show-names', () => { hideNames = false; result(reviewRunId, finding, comparison); })] : []),
       ...(finding.chapterBlockId === null ? [] : [button('secondary', words.COMPARISON_REDO, 'redo', () => { close(true); options.redo(finding); })]), again, end]);

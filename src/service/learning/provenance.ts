@@ -27,7 +27,9 @@ export function sourceGone(error: unknown): boolean {
 }
 
 function unavailableReason(host: Host, memory: Memory, ref: LearningMemoryEvidence): LearningMemorySourceUnavailable {
-  const { event, version } = readLearningMaterialEvent(host.authority, ref.eventKey)!;
+  const latest = readLearningMaterialEvent(host.authority, ref.eventKey);
+  if (!latest) return 'unproven';
+  const { event, version } = latest;
   const admission = admissionOf(host.authority, event.bookId, version.materials);
   if ('reason' in admission) return admission.reason === 'disabled' ? 'learning-off' : admission.reason === 'material-deferred' ? 'deferred' : 'excluded';
   if (isAuthorReturn(host.authority, event)) return 'author-return';
@@ -77,10 +79,16 @@ export function provenanceReader(host: Host, bookId: string | null) {
   /** `groups`: the counted evidence, the entries of one independent observation together. The offset is stable within one version. */
   return (memory: Memory, groups: readonly (readonly CountedEvidence[])[], offset: number, limit: number): LearningMemoryProvenance => {
     const counted = new Map(groups.flatMap((entries, index) => entries.map((entry) => [entry.ref.eventKey, { ...entry, group: index + 1 }] as const)));
-    const recorded = memory.evidence.map((ref) => ({ ref, event: readLearningMaterialEvent(host.authority, ref.eventKey, ref.version)!.event }))
-      .sort((a, b) => a.ref.weight.localeCompare(b.ref.weight) || b.event.recordedAt.localeCompare(a.event.recordedAt) || a.ref.eventKey.localeCompare(b.ref.eventKey));
-    const sources = recorded.slice(offset, offset + limit).map(({ ref, event }): LearningMemorySource => {
-      const base = { origin: ORIGINS[event.identity.kind], weight: ref.weight };
+    const recorded = memory.evidence.flatMap(ref => {
+      const event = readLearningMaterialEvent(host.authority, ref.eventKey, ref.version)?.event;
+      // The header still identifies the source when the exact version is gone. It grants no entrance or evidence.
+      const header = event ? null : host.authority.prepare('SELECT kind FROM learning_material_events WHERE event_key = ?').get(ref.eventKey);
+      const origin = ORIGINS[event?.identity.kind ?? (header?.kind as LearningEventKind)];
+      return origin ? [{ ref, event, origin }] : [];
+    }).sort((a, b) => a.ref.weight.localeCompare(b.ref.weight) || (b.event?.recordedAt ?? '').localeCompare(a.event?.recordedAt ?? '') || a.ref.eventKey.localeCompare(b.ref.eventKey));
+    const sources = recorded.slice(offset, offset + limit).map(({ ref, event, origin }): LearningMemorySource => {
+      const base = { origin, weight: ref.weight };
+      if (!event) return { ...base, standing: 'unavailable', reason: 'unproven' };
       const found = counted.get(ref.eventKey);
       const book = bookId !== null && bookId !== event.bookId ? null : { bookId: event.bookId, title: once(titles, event.bookId, () =>
         String(host.authority.prepare('SELECT title FROM books WHERE book_id = ?').get(event.bookId)!.title)) };

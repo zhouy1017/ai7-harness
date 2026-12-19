@@ -1,6 +1,7 @@
 import { localDayTimeLabel } from '../shared/report-wording.js';
 import { technicalLayerVisible, technicalWords } from './technical-layer.js';
 import { serviceWords } from './service-wording.js';
+import { reviewScopeLine } from './workbench/facts.js';
 import { REVIEW_SYNTHESIS_PLAN_LINE } from '../shared/review-synthesis-wording.js';
 import {
   MAX_REVIEW_FINDING_REASON_CHARACTERS,
@@ -19,9 +20,10 @@ import {
   type ReviewScopeKind,
   type ReviewWorkspaceProjection,
 } from '../shared/protocol.js';
-import { reviewCountsLine, reviewWordingSource } from '../shared/report-wording.js';
+import { chapterParagraph, reviewCountsLine, reviewDraftLabel, reviewWordingSource } from '../shared/report-wording.js';
 import type { ReviewFindingWritten } from '../shared/protocol/review-runs.js';
 import { withoutLocalRuleCounts } from '../shared/review-basis.js';
+import { runningWork } from './running-work.js';
 import { attemptStateLabel, elapsedLabel, runStepIsStale } from './plan-preview-labels.js';
 
 // The 审阅报告's words have one owner, shared with the service's report writer (Issue #500, S64b part 2).
@@ -107,6 +109,7 @@ export const REVIEW_ACTION_LABELS = {
   'convert-confirm': '转为修改建议',
   'convert-cancel': '取消',
   'ignore-now': '忽略',
+  'keep-usage': '保留用法',
   ignore: '忽略并备注…',
   'ignore-confirm': '确认忽略',
   'ignore-cancel': '取消',
@@ -446,7 +449,7 @@ function reviewCategoryProgressWords(category: Pick<ReviewRunCategoryProjection,
     // Ordinary mode: the overall progress, not the ranges, attempts and model turns (Issue #1431 item 51).
     const reading = !technicalLayerVisible ? [
       REVIEW_STAGE_LABELS[facts.stage],
-      `已完成约 ${facts.unitsTotal === 0 ? 0 : Math.floor((facts.unitsSettled / facts.unitsTotal) * 100)}%`,
+      facts.completedRequests === undefined ? `已完成约 ${facts.unitsTotal === 0 ? 0 : Math.floor((facts.unitsSettled / facts.unitsTotal) * 100)}%` : runningWork(facts).text,
       ...(elapsedMs === null ? [] : [`本步已用时 ${elapsedLabel(elapsedMs)}`]),
     ].join(' · ') : [
       REVIEW_STAGE_LABELS[facts.stage],
@@ -462,6 +465,8 @@ function reviewCategoryProgressWords(category: Pick<ReviewRunCategoryProjection,
     case 'running':
       return '正在审阅这一类';
     case 'settled': {
+      if (category.findingsCount === 0 && category.detail === null) return category.excludedCount === 0
+        ? '本次没有新发现' : `本次没有新发现；另有 ${category.excludedCount} 条无法在稿件上定位`;
       const findings = category.excludedCount === 0
         ? `${category.findingsCount} 条发现，已标在稿件上`
         : `${category.findingsCount} 条发现，已标在稿件上；另有 ${category.excludedCount} 条无法在稿件上定位，没有列为发现`;
@@ -528,9 +533,17 @@ export function reviewGroupCountLine(shown: number, total: number): string {
 }
 
 /** Where a finding stands in the manuscript now: its chapter and block, or that its block is gone. */
-export function reviewFindingLocation(finding: Pick<ReviewFindingProjection, 'chapterTitle' | 'blockPosition'>): string {
+export function reviewFindingLocation(
+  finding: Pick<ReviewFindingProjection, 'chapterTitle' | 'blockPosition'> & { chapterBlockId?: string | null },
+  chapters?: readonly ReviewChapterOptionProjection[],
+): string {
   if (finding.blockPosition === null) return '所在的段落已不在当前稿件中';
-  return finding.chapterTitle === null ? `段落 ${finding.blockPosition}` : `「${finding.chapterTitle}」 · 段落 ${finding.blockPosition}`;
+  if (finding.chapterBlockId === null && chapters !== undefined) {
+    return chapterParagraph(chapters.length === 0 ? '全书' : '章节之外', finding.blockPosition);
+  }
+  const heading = chapters?.find(chapter => chapter.blockId === finding.chapterBlockId);
+  return finding.chapterTitle && heading !== undefined
+    ? chapterParagraph(finding.chapterTitle, Math.max(1, finding.blockPosition - heading.position)) : `段落 ${finding.blockPosition}`;
 }
 
 export function reviewQuote(quote: string): string {
@@ -645,7 +658,7 @@ export function reviewRunHeading(label: string): string {
 }
 
 export function reviewRunMetaLine(scopeLabel: string, revisionLabel: string): string {
-  return `${scopeLabel.replaceAll('内容块', '段落')}${technicalWords(` · 读的是修订版 ${revisionLabel}`)}`;
+  return `${scopeLabel.replaceAll('内容块', '段落')} · ${reviewDraftLabel(revisionLabel)}`;
 }
 
 /** 审阅页首的时间到分 (Issue #1524 6.4): the header dates read to the minute, never to the second. */
@@ -787,11 +800,13 @@ export function reviewReportGeneratedLine(version: number): string {
 // ---- entry points ----------------------------------------------------------------------------------
 
 /** 工作概览's one line for 审阅 (editor-surfaces §2): the latest Review Run, and what waits for the editor. */
-export function reviewOverviewLine(workspace: Pick<ReviewWorkspaceProjection, 'runs' | 'coverage'>): string {
+export function reviewOverviewLine(workspace: ReviewWorkspaceProjection): string {
   const latest = workspace.runs[0];
   const stale = workspace.coverage.filter((row) => row.state === 'needs-review').length;
   const staleClause = stale === 0 ? '' : `；${stale} 类需复审`;
   if (latest === undefined) return `审阅 · 还没有审阅记录${staleClause}`;
+  const scope = workspace.run?.reviewRunId === latest.reviewRunId ? reviewScopeLine(workspace) : null;
+  if (scope) return `审阅 · ${latest.label} · ${scope}${staleClause}`;
   return `审阅 · 最近一次是${latest.label}（${serviceWords(latest.stateLabel)}），待处理 ${latest.findingCounts.pending} 条${staleClause}`;
 }
 

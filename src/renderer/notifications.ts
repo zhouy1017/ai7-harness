@@ -107,11 +107,26 @@ const STATUS_AREA = '#screen .manuscript-surface';
 const TEXT_PANE = '#screen .editor-window';
 const FLOATING = '.editorial-mark-layer > *';
 
+type Bounds = Pick<DOMRectReadOnly, 'left' | 'right' | 'top' | 'bottom'>;
+
+// The text can reflow under a fixed notice. Leave the reader's scroll position alone and use the nearest clear row.
+export function inlineControlLift(bar: Bounds, paneTop: number, controls: readonly Bounds[]): number {
+  let lift = 0;
+  const inColumn = controls.filter(box => box.right > box.left && box.bottom > box.top &&
+    box.right > bar.left && box.left < bar.right && box.top < bar.bottom && box.bottom > paneTop);
+  for (const box of inColumn.sort((a, b) => b.top - a.top)) {
+    if (box.bottom <= bar.top - lift || box.top >= bar.bottom - lift) continue;
+    lift = Math.ceil(bar.bottom - box.top + 4);
+    if (bar.top - lift < paneTop) return 0;
+  }
+  return lift;
+}
+
 export function followBottomControls(bar: HTMLElement): void {
   const root = document.documentElement;
   let queued = false;
   /** The cover last published, and whether the last placement was the first: the placement after it is final. */
-  let covered = 0, settling = false;
+  let covered = 0, settling = false, lastClearance = 0;
   // The bar's own frame source, taken as it mounts: placing it is not one of the frames a page's paint waits for (J-01 holds
   // those and counts the completion's alone).
   const nextFrame = window.requestAnimationFrame.bind(window);
@@ -120,7 +135,7 @@ export function followBottomControls(bar: HTMLElement): void {
     if (bar.hidden) {
       delete root.dataset['statusBar'];
       for (const name of ['--bottom-controls', '--status-area-right', '--status-bar-height', '--status-bar-cover']) root.style.removeProperty(name);
-      covered = 0; settling = false;
+      covered = 0; settling = false; lastClearance = 0;
       return;
     }
     const area = document.querySelector(STATUS_AREA)?.getBoundingClientRect();
@@ -129,8 +144,20 @@ export function followBottomControls(bar: HTMLElement): void {
       const box = control.getBoundingClientRect();
       if (box.width > 0 && box.height > 0 && box.bottom > innerHeight / 2 && box.top < innerHeight) clearance = Math.max(clearance, innerHeight - box.top);
     }
-    root.style.setProperty('--bottom-controls', `${Math.max(0, Math.ceil(clearance))}px`);
     root.style.setProperty('--status-area-right', `${area === undefined ? 0 : Math.max(0, Math.ceil(innerWidth - area.right))}px`);
+    clearance = Math.max(0, Math.ceil(clearance));
+    if (area) {
+      const buttons = document.querySelectorAll<HTMLElement>('#screen .editor-window .ProseMirror button');
+      if (buttons.length) {
+        const { left, top, right, bottom } = bar.getBoundingClientRect();
+        // Undo the previous clearance before measuring. Otherwise successive frames alternate between two positions.
+        const shift = lastClearance - clearance;
+        clearance += inlineControlLift({ left, top: top + shift, right, bottom: bottom + shift },
+          Math.max(0, area.top), Array.from(buttons, button => button.getBoundingClientRect()));
+      }
+    }
+    lastClearance = clearance;
+    root.style.setProperty('--bottom-controls', `${clearance}px`);
     root.style.setProperty('--status-bar-height', `${Math.ceil(bar.getBoundingClientRect().height)}px`);
     // The first placement adds the scroll padding and the space above a sticky bar, which moves the controls once more.
     const first = root.dataset['statusBar'] !== 'shown';
@@ -167,7 +194,13 @@ export function followBottomControls(bar: HTMLElement): void {
   // A page change, the sidebar folding, the right column changing form (#1542) or the Task Drawer opening moves the controls
   // without a scroll or a resize.
   new MutationObserver(schedule).observe(root, { attributes: true, attributeFilter: ['data-sidebar', 'data-focus-mode', 'data-right-column'] });
-  new MutationObserver(schedule).observe(document.body, { attributes: true, attributeFilter: ['data-task-drawer'], childList: true, subtree: true });
+  // A resize can reveal 向后浏览 after the last placement, without another scroll or child insertion.
+  // Only newly visible controls need space. Shrinking it on hide can make the scroll threshold oscillate.
+  new MutationObserver(records => {
+    if (bar.hidden) return;
+    if (records.some(record => record.attributeName !== 'hidden' ||
+      (record.target instanceof HTMLElement && !record.target.hidden && record.target.matches('.window-actions .btn')))) schedule();
+  }).observe(document.body, { attributes: true, attributeFilter: ['data-task-drawer', 'hidden'], childList: true, subtree: true });
 }
 
 /**

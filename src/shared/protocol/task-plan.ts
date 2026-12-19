@@ -92,7 +92,9 @@ export interface InspectTaskPlanInput {
 /** Controls use the same ledger Run and authorization for every planned task kind. */
 export interface ControlTaskRunInput {
   bookId: string;
-  kind: StartWhenOnlineTaskKind;
+  kind: StartWhenOnlineTaskKind | 'baseline-analysis';
+  /** The exact run whose partial result the editor saw. Legacy callers retain their results. */
+  cancellation?: { runRecordId: string; partial: 'keep' | 'discard' };
   ref: string;
   action: 'pause' | 'resume' | 'cancel';
 }
@@ -151,7 +153,7 @@ export interface TaskPlanRunControlProjection {
   /** 正在暂停: the editor's pause is recorded and the Run stops at the next unit boundary; nothing more is offered. */
   pausing: boolean;
   /** `reason` is `null` while 取消任务 is offered; `impact` is the Cancellation Impact Summary, one line each. */
-  cancel: { reason: string | null; impact: ReadonlyArray<string> };
+  cancel: { reason: string | null; impact: ReadonlyArray<string>; recordedTokens?: number };
   /** `reason` is `null` while 暂停 is offered: a Run executing its units. */
   pause: { reason: string | null };
   /**
@@ -349,6 +351,22 @@ export interface TaskWorkProjection {
   readonly finished: null | { readonly skillUsage?: import('./task-skill-usage.js').TaskSkillUsage; readonly requests: number | null; readonly modelLabel: string | null };
 }
 
+export interface TaskCallDetail {
+  readonly model: string | null;
+  readonly route: string | null;
+  readonly calls: number;
+  readonly elapsedMs: number | null;
+  readonly inputTokens: number | null;
+  readonly outputTokens: number | null;
+  readonly retries: number;
+  readonly repeatedInputs: number | null;
+  readonly cacheReadTokens: number | null;
+  /** Only independently attributable charges, never pro-rated. */
+  readonly split: { valid: TaskTokenPair; failed: TaskTokenPair } | null;
+}
+
+export interface TaskTokenPair { inputTokens: number; outputTokens: number }
+
 /** Why a Task may make more requests than `fewestRequests`, in a fixed order. */
 export type TaskEstimateMore = 'retry' | 'sampling' | 'synthesis' | 'tool-turns' | 'web-search' | 'reflection';
 export const TASK_ESTIMATE_MORE: readonly TaskEstimateMore[] = ['retry', 'sampling', 'synthesis', 'tool-turns', 'web-search', 'reflection'];
@@ -368,6 +386,7 @@ export interface TaskEstimateProjection {
 }
 
 export interface TaskPlanProjection {
+  readonly callDetails?: ReadonlyArray<TaskCallDetail | null>;
   /** Reuses the existing launch operation with a new command and the editor's execution choices. */
   relaunch?: TaskPlanRelaunchProjection | null;
   /** 用时 of this Task's Runs (Issue #1670); `null` when it has no Run. */

@@ -1,3 +1,4 @@
+import * as catalogue from '../../src/service/editorial-content/catalogue.js';
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DeliveryChange } from '../../src/shared/protocol/delivery-drafts.js';
@@ -293,6 +294,27 @@ it('keeps an agreement on a passage the author rewrote, whatever the new review 
   world.change(round, { kind: 'undo' });
   expect(world.draft(round).points.every((point) => !point.selected)).toBe(true);
   expect(words(first, key)).toEqual(['钥匙的交代', KEY.wording, '']);
+});
+
+it.each(['K05', 'K04'])('reads both rounds without %s but carries no previous selection or authorization (#1997)', async groupId => {
+  const { first, key } = await prepared();
+  const exportId = await world.deliver(first);
+  const { request } = await world.back(exportId, [...FIRST, LAST], [KEY, TOWN, DEBT]);
+  const original = open(request);
+  expect(pointOf(original, key).selected).toBe(true);
+  const before = history();
+  const full = catalogue.embeddedCatalogue();
+  const missing = vi.spyOn(catalogue, 'embeddedCatalogue').mockReturnValue({ ...full, groups: full.groups.filter(g => g.groupId !== groupId) });
+  const view = open(request);
+  expect(pointOf(view, key)).toMatchObject({ identity: 'unsettled', selected: false });
+  expect(() => confirm(original)).toThrow(code('RETURN_OUTLINE_STALE'));
+  if (groupId === 'K05') {
+    expect(view.problems.map(p => p.code)).toContain('delivery-gap');
+    expect(() => confirm(view)).toThrow(code('RETURN_OUTLINE_UNVERIFIED'));
+  }
+  expect(history()).toEqual(before);
+  missing.mockRestore();
+  expect(open(request).digest).toBe(original.digest);
 });
 
 it('says what was not checked and confirms nothing without it', async () => {

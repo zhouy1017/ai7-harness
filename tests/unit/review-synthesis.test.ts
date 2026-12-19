@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { reviewSynthesisGenerateRow, reviewSynthesisNode } from '../../src/renderer/review-synthesis.js';
+import { modelServiceChannels } from '../../src/service/launch-policy.js';
+import { MODEL_SERVICE_ROUTE_BINDINGS } from '../../src/shared/protocol.js';
 import { installMiniDom } from '../support/mini-dom.js';
 import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
 import { SAMPLE1_SYNTHESIS } from '../support/review-synthesis-projection.js';
@@ -41,9 +43,15 @@ it('shows the missing or budget reason before expanding the summary', () => {
 });
 
 it('asks for no summary while the model settings cannot be read, and asks with the review\'s own choice once they are (#1887)', async () => {
-  const choice = { modelConnectionId: 'c', modelId: 'm', reasoningEffort: 'high' }, generate = vi.fn();
+  const route = 'opencode-go';
+  const choice = { modelConnectionId: 'c', modelId: MODEL_SERVICE_ROUTE_BINDINGS[route].modelId, reasoningEffort: 'off' }, generate = vi.fn();
   let broken = true;
-  const row = reviewSynthesisGenerateRow(choice, async () => { if (broken) throw new Error('unreadable'); return { settings: { channels: [], roles: [], routeChoice: { routes: [] } } as never, favourites: {} }; }, generate);
+  const row = reviewSynthesisGenerateRow(choice, async () => {
+    if (broken) throw new Error('unreadable');
+    return { settings: { channels: modelServiceChannels(), roles: [], routeChoice: {
+      routes: [{ route, connection: { connectionId: choice.modelConnectionId, credentialOperationState: 'ready' } }],
+    } } as never, favourites: {} };
+  }, generate);
   const press = (selector: string): void => row.querySelector<HTMLElement>(selector)!.click();
   await vi.waitFor(() => expect(row.querySelector('.dispatch-chooser summary')!.textContent).toBe('模型 没有读到 ▾'));
   press('[data-review-action="generate-synthesis"]');
@@ -53,4 +61,18 @@ it('asks for no summary while the model settings cannot be read, and asks with t
   await vi.waitFor(() => expect(row.querySelector('.task-bar-refusal')!.textContent).toBe(''));
   press('[data-review-action="generate-synthesis"]');
   expect(generate).toHaveBeenCalledExactlyOnceWith(choice);
+});
+
+it('refuses a recorded but no longer configured recipient without falling back to another model', async () => {
+  const generate = vi.fn();
+  const row = reviewSynthesisGenerateRow({ modelConnectionId: 'c', modelId: 'm', reasoningEffort: 'high' },
+    async () => ({ settings: { channels: [], roles: [], routeChoice: { routes: [] } } as never, favourites: {} }), generate);
+  await vi.waitFor(() => expect(row.querySelector('.dispatch-chooser summary')!.textContent).toContain('现在不能使用'));
+  row.querySelector<HTMLElement>('[data-review-action="generate-synthesis"]')!.click();
+  expect(generate).not.toHaveBeenCalled();
+  expect(row.querySelector('.task-bar-refusal')!.textContent).toContain('不会改用其他模型');
+  const reset = Array.from(row.querySelectorAll('button')).find(button => button.textContent === '恢复默认')!;
+  reset.click();
+  expect(row.querySelector('.task-bar-refusal')!.textContent).toBe('');
+  expect(generate).not.toHaveBeenCalled();
 });

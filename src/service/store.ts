@@ -483,7 +483,7 @@ import {
   type UnconfirmedOutcomeRecord,
 } from './analysis/baseline-analysis-store.js';
 import { LATEST_SCHEMA_VERSION, TaskAuthorizationError, TaskAuthorizationStore, type TaskPreparationResult } from './task-authorization.js';
-import { ReviewRunError, ReviewRunStore } from './review/review-runs.js';
+import { ReviewRunError, type ReviewRunStore } from './review/review-runs.js';
 import { sha256Hex, canonicalRecord, hasExactKeys, isRecord } from './analysis/canonical.js';
 import { graphemeCount, FACTUAL_VERIFICATION_POLICY_VERSION } from './analysis/factual-review-contract.js';
 import { executionBackgroundShare } from './analysis/execution.js';
@@ -516,7 +516,6 @@ import {
 } from './analysis/baseline-analysis-wire.js';
 import { SkillAcquisitions } from './imported-skills.js';
 import {
-  HOUSE_REVIEW_PREFERENCE_CATEGORY,
   allowedProductionBindingOf,
   resolveSourceCheckoutLaunchPolicySync,
   readRetainedBoundAnalysisPolicySync,
@@ -535,8 +534,7 @@ import {
   RetrievalError,
   type RetrievalSource,
 } from './retrieval/index.js';
-import { ModelComparisons } from './review/model-comparison.js';
-import { modelServiceChannelOf } from '../shared/protocol/model-service.js';
+import { createModelComparison, createReviewRuns } from './review/service-host.js';
 import { materialRetrievalSources } from './retrieval/source-readers.js';
 import { searchReferableMaterials, type RetrievalAssist } from './retrieval/flash-assist.js';
 import {
@@ -745,7 +743,6 @@ import { DecisionFeedbackError, DecisionFeedbackLedger } from './decision-feedba
 import { LOCAL_LEARNING_POLICY_BASIS, LearningEligibilityError, LearningEligibilityLedger, analysisFeedbackCandidate, learningMaterialDigest, wordTrackedEditCandidate, proposalDecisionCandidate, reviewDispositionCandidate, type LearningMaterialCandidate } from './learning-eligibility.js';
 import {
   BUILTIN_REVIEW_CATEGORY_CONFIGURATION,
-  HISTORICAL_REVIEW_CATEGORY_CONFIGURATION,
   reviewCategoryEntry,
 } from './review/category-configuration.js';
 import { EvaluationCalibrationError, EvaluationCalibrationLedger } from './evaluation-calibration.js';
@@ -757,9 +754,10 @@ import {
 } from '../shared/evaluation-calibration.js';
 import { DATA_VERSION, DATA_VERSION_FROZEN, dataVersionAt, DataVersionError, DataVersionLedger, inspectDataVersionMarker, MAX_STORE_VERSIONS_LISTED, readDataVersionMarker, readSoftwareVersion, refuseNewerDataVersion, refuseOlderDataVersion, SCHEMA_REVISION_CLASSES, storeRevisionOnDisk, writeDataVersionMarker, type DataVersionMarker } from './data-version.js';
 import { DatabaseExportError, DatabaseExports } from './database-exports.js';
-import { DATA_VERSION_MARKER_UNWRITABLE } from '../shared/data-version-labels.js';
+import { DATA_VERSION_MARKER_UNWRITABLE, NEWER_LIBRARY, UNREADABLE_LIBRARY } from '../shared/data-version-labels.js';
 import { ScheduledBackupError, ScheduledBackups, backupLocationFor } from './scheduled-backups.js';
-import { createStoreAtBaseline, isBaselineRevision, upgradeBaselineSchema } from './baseline-schema.js';
+import { createStoreAtBaseline, isBaselineRevision, requireBaselineSchema } from './baseline-schema.js';
+import { upgradeAdditiveStore } from './additive-upgrade.js';
 import { validateBoundedStore } from './bounded-manuscript.js';
 import { validateConnectionRecords } from './store-schema.js';
 import { installAddedPreinstalledProcedures, validateProcedureDefinitions } from './procedures/definition-store.js';
@@ -1731,27 +1729,13 @@ export class EditorialStore {
     this.#outcomeResolutions = new OutcomeResolutionLedger(authority);
     this.#capturedProcedures = new CapturedProcedures(authority);
     this.#customAnalysisDimensions = new CustomAnalysisDimensions(authority);
-    this.#reviewRuns = new ReviewRunStore(authority, this.#editorialMarks, {
-      executionFor: binding => this.#baselineAnalysis.withExecutionChoice(binding,
-        resolveSourceCheckoutLaunchPolicySync(this.#codeRoot, 'ordinary-production', binding)).launch,
-      memoryFacade: () => this.#memoryFacade(),
-      ledgerOf: (entry, materials, digest, bookId, preference, version) => reviewOperations.reviewLedgerOf(this.#reviewOperationsHost, entry, materials, digest, bookId, preference, version),
-      housePreference: (bookId, categoryId, ledger, policy) => {
-        const { definition: { kind }, launch } = ledger;
-        // The room left for rules is measured beside every word the request carries: the procedure's and the brief's too (#1863, #1872).
-        const systemPrompt = ledger instanceof BaselineAnalysisStore ? ledger.newPlanSystemPrompt(bookId) : ledger.definition.systemPrompt;
-        const use = learningSupervision.reviewPreference(this.#editorialLearningHost, bookId, categoryId, launch.live, systemPrompt);
-        if (use === null) return null;
-        // The kind's one foreground rule must name the category; the live admission asks the same again before any dispatch.
-        const rules = policy.providerProcessing.admittedRules.filter((rule) => rule.backgroundOrigin !== true && rule.taskKinds.includes(kind));
-        return rules.length === 1 && rules[0]!.outboundDataCategories.includes(HOUSE_REVIEW_PREFERENCE_CATEGORY) ? use : 'closed';
-      },
-      materialReadings: (boundary) => this.#taskMaterialReadings(boundary),
-      materialOffers: (bookId) => this.#taskMaterialOffers(bookId),
-      connectionOf: (reference) => this.getModelServiceConnections().find((connection) => connection.credentialReference === reference)?.connectionId ?? null,
-      baseline: () => this.#baselineAnalysis,
-    }, () => this.#control.baselineAnalysisRoute?.reviewContractVersion === 1
-      ? HISTORICAL_REVIEW_CATEGORY_CONFIGURATION : this.#reviewGuidelines.configuration());
+    this.#reviewRuns = createReviewRuns(this.#reviewOperationsHost, this.#editorialMarks, {
+      resolvedOutcomes: bookId => this.#outcomeResolutions.resolvedKeys(bookId),
+      materialOffers: bookId => this.#taskMaterialOffers(bookId),
+      connections: () => this.getModelServiceConnections(),
+      learning: () => this.#editorialLearningHost,
+      configuration: () => this.#reviewGuidelines.configuration(),
+    });
     this.#manuscriptExport = new ManuscriptExportStore(authority, {
       readObject: (objectDigest) => this.#readContentObject(objectDigest),
       dataRoot,
@@ -1898,7 +1882,10 @@ export class EditorialStore {
         schemaRevision: LATEST_SCHEMA_VERSION,
       });
       // Data an earlier AI7 wrote is refused as it lies, read from its marker and its files without opening SQLite (#1634).
-      EditorialStore.#refuseOlder(marker, storeRevisionOnDisk(join(dataRoot, 'store', 'ai7.sqlite')));
+      const revision = storeRevisionOnDisk(join(dataRoot, 'store', 'ai7.sqlite'));
+      requireStore(revision !== null && !(revision === 0 && marker), 'SCHEMA_INVALID', UNREADABLE_LIBRARY);
+      requireStore(revision <= LATEST_SCHEMA_VERSION, 'SCHEMA_UNSUPPORTED', NEWER_LIBRARY);
+      EditorialStore.#refuseOlder(marker, revision);
     } catch (error) {
       if (error instanceof DataVersionError) throw new StoreError(error.code, error.message);
       throw error;
@@ -1944,9 +1931,16 @@ export class EditorialStore {
       const revision = Number(authority.prepare('PRAGMA user_version').get()?.user_version);
       EditorialStore.#refuseOlder(null, revision);
       requireStore(revision === 0 || isBaselineRevision(revision), 'SCHEMA_UNSUPPORTED', '数据库版本不受支持。');
+      try {
+        if (revision !== 0 && revision < LATEST_SCHEMA_VERSION) {
+          await upgradeAdditiveStore(authority, dataRoot, softwareVersion);
+        } else if (revision !== 0) requireBaselineSchema(authority);
+      } catch (error) {
+        if (error instanceof StoreError && error.code === 'SCHEMA_INVALID') throw new StoreError(error.code, UNREADABLE_LIBRARY);
+        throw error;
+      }
       configureDatabase(authority, 'FILE');
       if (revision === 0) createStoreAtBaseline(authority, softwareVersion, dataVersionAt(LATEST_SCHEMA_VERSION, classes));
-      else upgradeBaselineSchema(authority, revision);
       validateRequestAdmissionRecords(authority, true);
       try {
         validateWordImportRetentionVersion(authority, true);
@@ -2297,7 +2291,11 @@ export class EditorialStore {
       prepareTaskMaterials: this.#prepareTaskMaterials.bind(this),
       resultBinding: this.#resultBinding.bind(this),
       launchChoice: this.#launchChoice.bind(this),
-      requireRelaunchSource: (bookId, source, preview) => requireTaskRelaunchSource(this.#taskRelaunchHost(), bookId, source, 'review-run', preview),
+      modelCatalogue: route => this.getModelServiceModels(route),
+      requireRelaunchSource: (bookId, source, preview) => {
+        requireTaskRelaunchSource(this.#taskRelaunchHost(), bookId, source, 'review-run', preview);
+        if (source) this.#requireReviewOutcomeCheck(bookId, source.ref);
+      },
       executionLedgerForRun: (runRecordId) => this.executionLedgerForRun(runRecordId),
       materializeFactualVerification: (reviewRunId) => this.materializeFactualVerification(reviewRunId),
       inspectTaskPlanWithConnection: (input, credentialReadiness, connectivity, progress) => this.inspectTaskPlanWithConnection(input, credentialReadiness, connectivity, progress),
@@ -2754,30 +2752,7 @@ export class EditorialStore {
 
   /** 换模型试读 (#1937): reads the first reading's frozen records and writes nothing but its own two relations. */
   get modelComparison() {
-    const connections = () => this.getModelServiceConnections();
-    return new ModelComparisons({
-      db: this.#authority, codeRoot: this.#codeRoot, operationalScope: this.#baselineAnalysis.launch.operationalScope,
-      read: (operation) => this.#reviewCall(() => this.#analysisCall(operation)),
-      ledgerForRun: (runRecordId) => this.executionLedgerForRun(runRecordId),
-      categoryEntry: (reviewRunId, categoryId) => this.#reviewRuns.frozenCategory(reviewRunId, categoryId).entry,
-      definitionWithout: (reviewRunId, categoryId, dropMaterials) => {
-        const { entry, materials } = this.#reviewRuns.frozenCategory(reviewRunId, categoryId);
-        return reviewOperations.reviewLedgerOf(this.#reviewOperationsHost, entry, dropMaterials ? undefined : materials, undefined, undefined, null).definition;
-      },
-      guards: { material: (runRecordId, ledger) => this.materialGuard(runRecordId, ledger)?.code ?? null, influence: (runRecordId) => this.learningInfluenceGuard(runRecordId),
-        series: (runRecordId) => this.seriesScopeGuard(runRecordId) },
-      retrieval: ({ bookId, manuscriptId, revisionId, blockIds, definition, sources }) => {
-        // The tools of the first reading over the same pinned records, and of the manuscript only the passages this reading names.
-        const manuscript = this.manuscriptRetrievalSource(bookId, manuscriptId, revisionId);
-        return new RetrievalIndex([{ ...manuscript, read: () => { const reading = manuscript.read(); return { ...reading, segments: reading.segments.filter((segment) => segment.blockId !== undefined && blockIds.has(segment.blockId)) }; } },
-          ...materialRetrievalSources({ bookId, references: definition.materialReferences?.sources ?? [] }, (scope, id, from) => this.readMaterialIndexForTask(scope, id, from))], sources);
-      },
-      preferenceLines: (taskIntentId) => this.#memoryFacade().pinned(taskIntentId)?.lines.length ?? 0,
-      launchChoice: (config) => this.#launchChoice('main-editorial', config),
-      connectionGeneration: (binding) => this.replacementFrozen() || modelSearchSettings.frozenConnectionRefusal(connections(), binding) !== null ? null
-        : connections().find((entry) => entry.credentialReference === binding.credentialReference)?.credentialUpdatedAt ?? null,
-      modelLabel: (route, modelId) => { const channel = modelServiceChannelOf(route); return channel === null ? modelId : this.getModelServiceModels(channel).find((model) => model.modelId === modelId)?.modelLabel ?? modelId; },
-    });
+    return createModelComparison(this.#reviewOperationsHost, this);
   }
   reviewFindingOfMark(markId: string) { return reviewOperations.reviewFindingOfMark(this.#reviewOperationsHost, markId); }
 
@@ -2914,7 +2889,11 @@ export class EditorialStore {
       plan = { ...plan, goal: { ...plan.goal, draft: { draftId: promoted.draftId, sentence: promoted.latest.goal } } };
       if (promoted.latest.target === 'ranges') plan = draftRangesPlan(plan, promoted.latest.ranges);
     }
-    return { ...found, plan: withTaskRelaunch(this.#taskRelaunchHost(), { ...plan, unconfirmed: this.#unconfirmedProjection(input.bookId, input.kind) }) };
+    const unconfirmed = this.#unconfirmedProjection(input.bookId, input.kind);
+    if (input.kind === 'review-run' && unconfirmed && this.#reviewOutcomePending(input.bookId, plan.ref)) {
+      return { ...found, plan: { ...plan, unconfirmed, relaunch: null, redo: null } };
+    }
+    return { ...found, plan: withTaskRelaunch(this.#taskRelaunchHost(), { ...plan, unconfirmed }) };
   }
 
   #taskPlanOfKind(
@@ -3242,6 +3221,7 @@ export class EditorialStore {
 
   /** The existing execution owner receives the actual kind ledger, including frozen contract variants. */
   taskRunLedger(input: Pick<ControlTaskRunInput, 'bookId' | 'kind' | 'ref'>): BaselineAnalysisStore {
+    if (input.kind === 'baseline-analysis') return this.#analysisLedgerOfTask(input.bookId, input.ref);
     if (input.kind === 'review-run') {
       const tasks = this.#reviewCall(() => this.#reviewRuns.controlTasks(input.bookId, input.ref));
       const active = tasks.find((task) => {
@@ -3297,6 +3277,7 @@ export class EditorialStore {
       reviewRepeat: (bookId, ref) => this.#reviewCall(() => this.#reviewRuns.repeatRequest(bookId, ref)),
       reviewRedo: (bookId, ref) => this.#reviewCall(() => this.#reviewRuns.redoRequest(bookId, ref)),
       materialIds: ref => this.#evaluationMaterialPlan(ref)?.boundary.references.map(entry => entry.materialId) ?? [],
+      initialTask: ref => initialEvaluationOperations.internalInitialLedgerForTask(this.#initialEvaluationOperationsHost, ref),
       readersTask: ref => this.#readersReportCall(() => this.#readersReports.task(ref)),
       rewriteTask: ref => this.#evaluationRewriteCall(() => this.#evaluationRewrites.task(ref)),
       writingTask: ref => this.#writingCall(() => this.#writingTasks.task(ref)),
@@ -3305,12 +3286,29 @@ export class EditorialStore {
       latestWriting: bookId => this.#latestWriting(bookId), taskPlan: input => this.inspectTaskPlan(input), reviewFacts: (bookId, ref) => this.#reviewCall(() => this.#reviewRuns.planFacts(bookId, ref)) };
   }
 
+  #reviewOutcomePending(bookId: string, reviewRunId: string): boolean {
+    const listed = this.#unconfirmedListed(bookId, 'review-run');
+    const tasks = new Set(this.#reviewCall(() => this.#reviewRuns.workTaskIntents(reviewRunId)).map(task => task.taskIntentId));
+    return [...listed.ranges, ...listed.steps].some(entry => tasks.has(entry.taskIntentId));
+  }
+
+  #requireReviewOutcomeCheck(bookId: string, reviewRunId: string): void {
+    const tasks = this.#reviewCall(() => this.#reviewRuns.controlTasks(bookId, reviewRunId));
+    requireStore(!this.#reviewOutcomePending(bookId, reviewRunId) && !tasks.some(({ ledger, taskIntentId }) => {
+      const run = this.#authority.prepare('SELECT run_record_id FROM analysis_run_records WHERE task_intent_id = ?').get(taskIntentId);
+      return run && this.#analysisCall(() => ledger.outcomeUnknownOf(asString(run.run_record_id))) !== null;
+    }), 'REVIEW_OUTCOME_UNCONFIRMED', '上次发送后没有收到确定结果。请先核对未确认的部分，以免重复发送。');
+  }
+
   repeatTaskRequest(bookId: string, source: NonNullable<import('../shared/protocol.js').StartQuickTasksInput['tasks'][number]['repeat']>) {
+    if (source.kind === 'review-run') this.#requireReviewOutcomeCheck(bookId, source.ref);
     return this.#analysisCall(() => repeatTaskRequest(this.#taskRelaunchHost(), bookId, source));
   }
 
   quickTaskRule(bookId: string, ruleId: string) {
-    const rule = this.#ruleCall(() => this.#rules.list().find((rule) => (rule.ruleId === ruleId || rule.pattern === ruleId) && rule.bookId === bookId && rule.state === 'active'));
+    const rule = this.#ruleCall(() => this.#rules.list().find((rule) => rule.bookId === bookId && rule.state === 'active' &&
+      (rule.taskKind === 'review-run' && this.#baselineAnalysis.launch.operationalScope === 'ordinary-production'
+        ? rule.version.ruleVersionId === ruleId : rule.ruleId === ruleId || rule.pattern === ruleId)));
     requireStore(rule !== undefined, 'QUICK_TASK_RULE_UNAVAILABLE', '这条快速开始规则已停用或不属于本书。');
     return rule;
   }
@@ -3324,6 +3322,7 @@ export class EditorialStore {
   }
 
   redoTaskRequest(input: Pick<ControlTaskRunInput, 'bookId' | 'kind' | 'ref'>) {
+    if (input.kind === 'review-run') this.#requireReviewOutcomeCheck(input.bookId, input.ref);
     return this.#analysisCall(() => redoTaskRequest(this.#taskRelaunchHost(), input));
   }
 
@@ -3332,7 +3331,7 @@ export class EditorialStore {
     const ref = input.kind === 'review-run' ? this.#analysisCall(() => ledger.inspect(input.bookId)).taskIntent!.taskIntentId : input.ref;
     const runRecordId = this.#analysisCall(() => input.action === 'pause'
       ? ledger.requestPause(input.bookId, ref).runRecordId
-      : input.action === 'cancel' ? ledger.requestCancel(input.bookId, ref).runRecordId
+      : input.action === 'cancel' ? ledger.requestCancel(input.bookId, ref, input.cancellation).runRecordId
         : ledger.continuableRun(input.bookId, ref));
     if (input.kind === 'review-run' && input.action === 'cancel') this.#reviewCall(() => this.#reviewRuns.cancelRemaining(input.bookId, input.ref));
     return { runRecordId, ledger };
@@ -3551,10 +3550,13 @@ export class EditorialStore {
     return this.#analysisCall(() => {
       let unitsSettled: number | null;
       let unitsClosed: number | null;
+      let recordedTokens: number | undefined;
       let waiting: Array<{ unitOrdinal: number; answered: boolean }> = [];
       try {
         const checkpoints = ledger.unitCheckpoints(run.runRecordId);
         unitsSettled = checkpoints.length;
+        const recorded = checkpoints.flatMap(({ observation }) => observation?.usage ?? []);
+        if (recorded.length > 0) recordedTokens = recorded.reduce((sum, usage) => sum + usage.inputTokens + usage.outputTokens, 0);
         unitsClosed = checkpoints.filter((checkpoint) => checkpoint.unit.closed.state === 'closed').length;
         // The units that asked the editor and have not settled since (Issue #422, S76d).
         const settled = new Set(checkpoints.map((checkpoint) => checkpoint.unit.unitOrdinal));
@@ -3572,10 +3574,11 @@ export class EditorialStore {
       // 结果待确认 (Issue #51, S16c): the ranges whose sent requests' results cannot be known — held by any stopped Run, and
       // whether the Run stopped there itself, which it never goes on from.
       const unconfirmed = stopped ? ledger.unconfirmedRangesOf(run.runRecordId) : [];
-      const outcomeUnknown = unconfirmed.length === 0 ? null
-        : { units: unconfirmed, stopped: run.state === 'resumable' && ledger.outcomeUnknownOf(run.runRecordId) !== null };
+      const unknownStop = run.state === 'resumable' && ledger.outcomeUnknownOf(run.runRecordId) !== null;
+      const outcomeUnknown = unconfirmed.length === 0 && !unknownStop ? null : { units: unconfirmed, stopped: unknownStop };
       return {
         unitsSettled, unitsClosed, unitsTotal, blockers, bindingHolds, waiting, accountLimit, outcomeUnknown,
+        ...(recordedTokens === undefined ? {} : { recordedTokens }),
         ...(run.stopReason === undefined ? {} : { stopReason: run.stopReason }),
         ...(run.stopReason === undefined || run.resumedAt === undefined ? {} : { stopAt: run.resumedAt }),
       };
@@ -3965,7 +3968,8 @@ export class EditorialStore {
     const rule = this.#ruleCall(() => this.#rules.activeFor(bookId, mode));
     if (rule === null) return { available: false, reason: quickStartNoRuleReason(mode), rule: null };
     const reference = defaultExecutionRuleReference(rule, rule.version);
-    if (this.#baselineAnalysis.launch.live !== null) return { available: false, reason: QUICK_START_DEVELOPER_LIVE, rule: reference };
+    if (this.#baselineAnalysis.launch.operationalScope === 'ordinary-production') return { available: false, reason: SET_RULE_ORDINARY_PRODUCTION, rule: reference };
+    if (this.#baselineAnalysis.launch.operationalScope === 'developer-live') return { available: false, reason: QUICK_START_DEVELOPER_LIVE, rule: reference };
     if (!action.available) return { available: false, reason: action.unavailableReason ?? QUICK_START_MODE_UNAVAILABLE, rule: reference };
     let drift: ReadonlyArray<string>;
     try {
@@ -4161,7 +4165,8 @@ export class EditorialStore {
     const fellBack = (reason: string) => ({ outcome: 'fell-back' as const, reasons: [reason], dispatchRunRecordId: null });
     const rule = this.#ruleCall(() => this.#rules.activeFor(bookId, intent.mode as DefaultExecutionRulePattern));
     if (rule === null || rule.version.ruleVersionId !== ruleVersionId) return fellBack(QUICK_START_RULE_CHANGED);
-    if (this.#baselineAnalysis.launch.live !== null) return fellBack(QUICK_START_DEVELOPER_LIVE);
+    if (this.#baselineAnalysis.launch.operationalScope === 'ordinary-production') return fellBack(SET_RULE_ORDINARY_PRODUCTION);
+    if (this.#baselineAnalysis.launch.operationalScope === 'developer-live') return fellBack(QUICK_START_DEVELOPER_LIVE);
     if (projection.planRevision !== null) return fellBack(QUICK_START_PLAN_CHANGED);
     const drift = defaultExecutionRuleDrift(rule.version.binding, version.materialInputs);
     if (drift.length > 0) return fellBack(ruleDriftReason(defaultExecutionRuleReference(rule, rule.version).name, drift));
@@ -8935,7 +8940,7 @@ export class EditorialStore {
          UNION
          SELECT t.book_id, t.kind FROM analysis_task_outcomes o JOIN analysis_task_intents t ON t.task_intent_id = o.task_intent_id
          WHERE (o.classification IN ('completed', 'completed-with-gaps') AND instr(o.canonical_json, ?) > 0)
-            OR (o.classification = 'failed' AND o.result_set_revision_id IS NULL AND instr(o.canonical_json, '"outcome-unknown"') > 0)
+            OR (o.classification IN ('failed', 'cancelled') AND o.result_set_revision_id IS NULL AND instr(o.canonical_json, '"outcome-unknown"') > 0)
        ) ORDER BY book_id, kind`,
     ).all(OUTCOME_UNKNOWN_NOT_RESENT) as SqlRow[];
   }
@@ -8960,7 +8965,7 @@ export class EditorialStore {
     const kinds = (this.#authority.prepare(
       `SELECT kind FROM analysis_result_sets WHERE book_id = ?
        UNION SELECT t.kind FROM analysis_task_intents t JOIN analysis_task_outcomes o ON o.task_intent_id = t.task_intent_id
-       WHERE t.book_id = ? AND o.classification = 'failed' AND o.result_set_revision_id IS NULL ORDER BY kind`,
+       WHERE t.book_id = ? AND o.classification IN ('failed', 'cancelled') AND o.result_set_revision_id IS NULL ORDER BY kind`,
     ).all(bookId, bookId) as SqlRow[])
       .map((row) => asString(row.kind)).filter((kind) => unconfirmedSurfaceOf(kind) === surface);
     const ranges: UnconfirmedOutcomeRecord[] = [];
@@ -9031,19 +9036,28 @@ export class EditorialStore {
    * 待我处理's readings of 结果待确认 completed Runs left (Issue #757; ATTN-002, NOTIF-004): one per Book and Task kind, read only
    * where a revision holds an `outcome-unknown` gap or a completed Run's report names a step so — every list bounded.
    */
-  #unconfirmedAttention(limit: number, bookId: string | null = null): UnconfirmedAttentionReading[] {
+  #unconfirmedAttention(limit: number, unavailable: Array<{ bookId: string; title: string }>): UnconfirmedAttentionReading[] {
     this.#refreshUnconfirmedIndex();
     const pairs = this.#unconfirmedPairs ?? this.#unconfirmedPairRows();
     if (this.#unconfirmedPairs === null && this.#unconfirmedMayKeep()) this.#unconfirmedPairs = pairs;
     const surfaces = new Map<string, { bookId: string; surface: TaskPlanKind }>();
     for (const pair of pairs) {
-      if (bookId !== null && asString(pair.book_id) !== bookId) continue;
       const surface = unconfirmedSurfaceOf(asString(pair.kind));
       if (surface !== null) surfaces.set(`${asString(pair.book_id)}\n${surface}`, { bookId: asString(pair.book_id), surface });
     }
     const readings: UnconfirmedAttentionReading[] = [];
     for (const { bookId: book, surface } of surfaces.values()) {
-      const listed = this.#unconfirmedListed(book, surface);
+      let listed;
+      try {
+        listed = this.#unconfirmedListed(book, surface);
+      } catch (error) {
+        if (!(error instanceof StoreError) || surface !== 'review-run' ||
+            !(error.code.startsWith('ANALYSIS_HISTORY_') || ['ANALYSIS_RECORD_INVALID', 'ANALYSIS_CHILD_PROFILE_REFUSED'].includes(error.code))) throw error;
+        const row = this.#authority.prepare('SELECT title FROM books WHERE book_id = ?').get(book);
+        if (row === undefined) throw error;
+        unavailable.push({ bookId: book, title: asString(row.title) });
+        continue;
+      }
       const entries = [...listed.ranges, ...listed.steps];
       if (entries.length === 0) continue;
       const title = this.#authority.prepare('SELECT title FROM books WHERE book_id = ?').get(book) as SqlRow | undefined;
@@ -9094,7 +9108,8 @@ export class EditorialStore {
         const baseline = this.#baselineAnalysis.attentionReadings(progress, since, limit);
         const custom = this.#customAnalysisAttention(progress, since, limit, null);
         const review = this.#reviewRuns.attentionReadings(progress, since, limit);
-        return composeGlobalAttention({
+        const unavailable: Array<{ bookId: string; title: string }> = [];
+        const attention = composeGlobalAttention({
           bookTasks: (this.#authority.prepare('SELECT book_id FROM books').all() as SqlRow[]).flatMap((book) =>
             this.inspectBookTasks(asString(book.book_id), progress, waitingFor, () => null, limit, false).groups.flatMap((group) => group.items)
               .map((entry) => entry.item).filter((item) => item.target.kind === 'dialogue' || item.group === 'recent' && item.target.kind === 'task-plan')),
@@ -9107,17 +9122,19 @@ export class EditorialStore {
           analysisOutcomes: [...baseline.outcomes, ...custom.outcomes],
           waitingTasks: this.#waitingTaskAttention(null, limit, progress),
           reviewRuns: review.latest,
+          reviewIssues: review.issues,
           reviewCompletions: review.completed,
           maintenance: this.#maintenanceCases.attentionReadings(limit),
           libraryMaterials: this.#libraryMaterials.attentionReadings(limit),
           learningMaterials: learningSupervision.learningAttention(this.#learningSupervisionHost, limit),
           materialIndexes: this.#materialIndexAttention(since, limit),
-          unconfirmed: this.#unconfirmedAttention(limit),
+          unconfirmed: this.#unconfirmedAttention(limit, unavailable),
           // Every Book's unfinished Task Intent Drafts (Issue #423, slice 7a): in 待我处理 only as their own card.
           drafts: this.#draftCall(() => this.#draftAttention(null)),
           busy,
           waitingFor,
         }, now);
+        return unavailable.length === 0 ? attention : { ...attention, unconfirmedUnavailable: unavailable };
       } catch (error) {
         if (error instanceof GlobalAttentionError || error instanceof MaintenanceCaseError || error instanceof LibraryMaterialError ||
             error instanceof LearningEligibilityError || error instanceof DecisionFeedbackError || error instanceof AnalysisFeedbackError ||
@@ -9138,8 +9155,19 @@ export class EditorialStore {
     const overview = composeTaskOverview(attention, capacity, queuePosition, entries, books, queueFrozen, overviewUsage({ taskSummary: (target) => this.#usage.taskSummary(target),
       reviewTaskIntentIds: (bookId, reviewRunId) => this.#reviewRuns.controlTasks(bookId, reviewRunId).map((task) => task.taskIntentId),
       dialogueAttempts: (bookId, dialogueId) => this.inspectDialogue(bookId, dialogueId, 0, () => null).attempts }));
-    const quickStarts = this.inspectDefaultExecutionRules().rules.filter((rule) => rule.state === 'active').map((rule) => ({ bookId: rule.bookId, procedureId: `rule:${rule.pattern}`, label: rule.name }));
-    return estimateTaskStarts(withRunningProgress({ ...overview, quickStarts }, progress, (runRecordId) => this.executionLedgerForRun(runRecordId).loadExecutionPlan(runRecordId)));
+    const quickStarts = this.inspectDefaultExecutionRules().rules.filter((rule) => rule.state === 'active').map((rule) => {
+      const entry = { bookId: rule.bookId, procedureId: `rule:${rule.pattern}`, label: rule.name };
+      if (rule.taskKind !== 'review-run' || this.#baselineAnalysis.launch.operationalScope !== 'ordinary-production') return entry;
+      const { providerId, modelId } = rule.binding.providerBinding;
+      // The quick preparation always reads the whole book. Derive the estimate from the approved reading ranges.
+      const row = this.#authority.prepare(`SELECT canonical_json, sha256 FROM analysis_plan_records
+        WHERE task_intent_id = ? AND component = 'coverage-manifest' AND json_valid(canonical_json) ORDER BY plan_version DESC LIMIT 1`).get(rule.sourceTaskIntentId);
+      const json = row && asString(row.canonical_json);
+      const ranges = json && sha256Hex(json) === row?.sha256 ? (JSON.parse(json) as { units?: unknown[] } | null)?.units : null;
+      const usage = Array.isArray(ranges) ? `预计阅读 ${ranges.length} 个范围 × ${rule.pattern.slice(7).split('+').length} 项` : '预计用量待核对';
+      return { ...entry, ruleVersionId: rule.ruleVersionId, summary: `${providerId} · ${modelId} · 全书 · ${usage}` };
+    });
+    return estimateTaskStarts(withRunningProgress({ ...overview, quickStarts }, progress, id => this.#baselineAnalysis.progressManifest(id)));
   }
 
   /**
@@ -9158,7 +9186,7 @@ export class EditorialStore {
         const baseline = this.#baselineAnalysis.attentionReadings(progress, '', limit, { bookId, cancelled: true });
         const custom = this.#customAnalysisAttention(progress, '', limit, { bookId, cancelled: true });
         // 待我处理 asks each Book for its dialogues and finished drafts alone and reads the reviews of all Books itself (Issue #1958).
-        const review = work ? this.#reviewRuns.attentionReadings(progress, '', limit, { bookId, prepared: true }) : { latest: [], completed: [] };
+        const review = work ? this.#reviewRuns.attentionReadings(progress, '', limit, { bookId, prepared: true }) : { latest: [], completed: [], issues: [] };
         const otherOutcomes = (['initial-evaluation', 'readers-report', 'evaluation-rewrite', 'writing'] as const).flatMap((kind) => {
           const ledger = kind === 'initial-evaluation' ? this.#initialEvaluation : this.#anyLedgerOfKind(kind);
           return ledger === null ? [] : ledger.attentionReadings(progress, '', limit, { bookId, cancelled: true }).outcomes.map((outcome) => ({ kind, outcome }));
@@ -9169,6 +9197,7 @@ export class EditorialStore {
           analysisOutcomes: [...baseline.outcomes, ...custom.outcomes],
           waitingTasks: this.#waitingTaskAttention(bookId, limit, progress),
           reviewRuns: review.latest,
+          reviewIssues: review.issues,
           reviewCompletions: review.completed,
           waitingFor,
           // Its dialogue Tasks (Issue #52, S17a; TASK-044), each read through the Harness Session Ledger.

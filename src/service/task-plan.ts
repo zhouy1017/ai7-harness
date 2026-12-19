@@ -126,7 +126,9 @@ export const REVIEW_CHAPTER_PAGE_PATH = 'scopeOptions.chapters.chapters';
  * read back through `getTaskPlanPage` with the opened Run's identity. The findings themselves page by their own cursor.
  */
 export const REVIEW_WORKSPACE_PAGE_PATHS: readonly string[] = [REVIEW_CHAPTER_PAGE_PATH, 'run.report.record.findings.entries',
-  'run.report.record.mustItems.items', 'run.report.record.appendix.referencedRules', 'run.report.record.statistics.rows', 'run.localCheck.excluded'];
+  'run.report.record.mustItems.items', 'run.report.record.appendix.referencedRules', 'run.report.record.statistics.rows', 'run.localCheck.excluded',
+  'historical.report.record.findings.entries', 'historical.report.record.mustItems.items', 'historical.report.record.appendix.referencedRules',
+  'historical.report.record.statistics.rows'];
 export function reviewWorkspacePage(workspace: ReviewWorkspaceProjection, path: string, afterOrdinal: number, digest: string) {
   requireAnalysis(REVIEW_WORKSPACE_PAGE_PATHS.includes(path), 'TASK_PLAN_PAGE_INVALID', '审阅读取范围无效。');
   const chapters = path === REVIEW_CHAPTER_PAGE_PATH;
@@ -2307,6 +2309,7 @@ function baselineRunControl(projection: BaselineAnalysisProjection, stopped?: Ba
   } : null;
   const counts = projection.update?.reusePlan?.counts ?? null;
   const update = counts === null ? null : { manuscriptUnits: projection.coverageManifest?.units.length ?? counts.recomputed + counts.reused, reusedUnits: counts.reused };
+  const recordedTokens = run.progress?.recordedTokens ?? stopped?.recordedTokens;
   return {
     runRecordId: run.runRecordId,
     executionSpanCount: run.attempt?.spans.length ?? 0,
@@ -2314,6 +2317,7 @@ function baselineRunControl(projection: BaselineAnalysisProjection, stopped?: Ba
     cancelling,
     pausing,
     cancel: {
+      ...(recordedTokens === undefined ? {} : { recordedTokens }),
       reason: cancelling ? RUN_CONTROL_CANCELLING_REASON : pausing ? RUN_CONTROL_PAUSING_REASON : null,
       impact: cancelling || pausing ? [] : baselineCancellationImpact(run, update, run.progress !== null && liveCancellation !== null
         ? { unitsSettled: run.progress.unitsSettled, unitsTotal: run.progress.unitsTotal, ...liveCancellation } : kept),
@@ -2452,6 +2456,7 @@ export interface BaselineStoppedRunFacts {
   readonly unitsSettled: number | null;
   /** Of those, the units it read to a result, which a redo carries; its gaps it reads again. */
   readonly unitsClosed: number | null;
+  readonly recordedTokens?: number;
   readonly unitsTotal: number;
   readonly blockers: ReadonlyArray<string>;
   /**

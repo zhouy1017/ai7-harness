@@ -16,6 +16,45 @@ const rootNode = () => { const root = miniDocument.createElement('section'); min
 const details = (className: string | undefined, ...rows: HTMLElement[]) => { const node = document.createElement('details'); node.className = className ?? 'technical-details'; node.append(document.createElement('summary'), ...rows); return node; };
 vi.mock('../../src/renderer/action-defaults.js', () => ({ readActionDefaults: async () => ({}), rememberActionDefaults: async () => undefined }));
 
+it('shows each available side, keeping the Book and recovery target intact through an outage', async () => {
+  const root = rootNode(), open = vi.fn(), openTasks = vi.fn(), setStatus = vi.fn();
+  const row = { itemId: 'review', group: 'exceptions', state: 'review-stopped', blocked: false, at: new Date().toISOString(),
+    book: { bookId: 'book', title: '公开合成书' }, object: { kind: 'review', ordinal: 2 },
+    facts: { progress: null, categories: [], revisionOrdinal: null }, nextStep: 'view-review', technical: [],
+    target: { kind: 'review', bookId: 'book', reviewRunId: 'old' },
+    historyIssue: { reviewRunId: 'old', ordinal: 2, reason: 'contract', reportAvailable: true } } as const;
+  const data: GlobalAttentionProjection = { groups: [{ key: 'exceptions', items: [row], total: 1 }],
+    processing: { state: 'local' }, running: false, actionableCount: 1 };
+  let down = 'tasks';
+  const reader = createGlobalAttentionReader({
+    inspectGlobalAttention: async () => { if (down === 'attention' || down === 'both') throw new Error('invalid'); return data; },
+    inspectTaskOverview: async () => { if (down === 'tasks' || down === 'both') throw new Error('invalid'); return composeTaskOverview(data, 2, () => null); },
+  });
+  const surface = mountGlobalAttention({ root: root as unknown as HTMLElement, reader, technicalDetails: details, setStatus,
+    errorMessage: (_error, fallback) => fallback, open, openTasks, openNetworkProxySettings: vi.fn() });
+  surface.start(); await vi.advanceTimersByTimeAsync(0);
+  expect(root.textContent).toContain('查看原报告');
+  expect(root.textContent).toContain('任务进度');
+  root.querySelector('[data-attention-open]')!.click(); await vi.advanceTimersByTimeAsync(0);
+  expect(open).toHaveBeenCalledWith(row);
+  down = 'attention'; await vi.advanceTimersByTimeAsync(2000);
+  expect(root.textContent).toContain('查看原报告');
+  expect(root.textContent).toContain('待办');
+  down = 'both'; await vi.advanceTimersByTimeAsync(4000);
+  expect(root.textContent).toContain('上次读取');
+  expect(root.querySelectorAll('.global-attention-unavailable')).toHaveLength(1);
+  root.querySelector('[data-attention-view-tasks]')!.click();
+  expect(openTasks).toHaveBeenCalledTimes(1);
+  expect(setStatus.mock.calls.filter(([, tone]) => tone === 'error').length).toBeLessThanOrEqual(1);
+  down = ''; await vi.advanceTimersByTimeAsync(2000);
+  expect(root.textContent).not.toContain('上次读取');
+  expect(root.querySelectorAll('[data-attention-open]')).toHaveLength(1);
+  data.unconfirmedUnavailable = [{ bookId: 'book', title: '公开合成书' }];
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(root.textContent).toContain('《公开合成书》上次发送的结果暂时无法核对');
+  surface.destroy(); reader.interrupt();
+});
+
 it.each([false, true])('retains attention action or disclosure focus across two changed polls (developer=%s, #1375)', async (developer) => {
   setTechnicalLayerVisible(developer); const root = rootNode(); let tick = 0;
   const attention = (): GlobalAttentionProjection => ({

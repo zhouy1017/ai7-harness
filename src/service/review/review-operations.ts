@@ -5,12 +5,13 @@ import type { EditorialMemoryFacade } from '../learning/memory-facade.js';
 import { withModelClarification } from '../provider/clarification-contract.js';
 import { runSynthesisKind } from './run-synthesis-kind.js';
 import { launchFromSnapshot, TaskLaunchError, type SwitchedLaunch } from '../task-launch-snapshots.js';
-import type { RuntimeExecutionConfig } from '../../shared/runtime-execution-config.js';
+import { REVIEW_TIER_LABELS, REVIEW_TIERS, reviewTier, validReviewModelTiers, type RuntimeExecutionConfig } from '../../shared/runtime-execution-config.js';
+import { MODEL_SERVICE_CONNECTION_IDS } from '../../shared/protocol/model-service.js';
 import { type HouseReviewPreferenceUse, isReviewCategoryKindId, reviewCategoryKindId, type CoverageManifestProjection, type InspectTaskPlanInput, type TaskPlanProjection, type ManuscriptExportReviewProjection, type ReviewManuscriptExportInput, type LaunchPolicyProjection, type DefaultExecutionRuleBinding, type TaskPlanDefaultRuleProjection, type ReviewCategoryGoal, type ReviewCategoryProjection, type ReviewCategoryTaskRequest, type ReviewFindingPageRequest, type ReviewRunScopeRequest, type ReviewWorkspaceProjection, MAX_WRITING_MATERIALS } from '../../shared/protocol.js';
 import { AnalysisError, BaselineAnalysisStore, type AnalysisPreparationResult, type ProgressReader, type ResendPlan } from '../analysis/baseline-analysis-store.js';
 import { reviewRunConclusions, reviewRunEvidence, ReviewRunStore, type ReviewRunPlanFacts, type ReviewRunPreparationProgress } from './review-runs.js';
 import { canonicalRecord } from '../analysis/canonical.js';
-import { resolveSourceCheckoutLaunchPolicySync, type ConfiguredProviderBinding } from '../launch-policy.js';
+import { modelServiceChannels, resolveSourceCheckoutLaunchPolicySync, type ConfiguredProviderBinding } from '../launch-policy.js';
 import { houseReviewPreferenceKindDefinition } from '../house-review-preference.js';
 import { TASK_MATERIAL_LIVE_UNAVAILABLE, REVIEW_MATERIAL_CATEGORY_REQUIRED, taskMaterialKindDefinition, taskMaterialSources, type TaskMaterialBoundary, type TaskMaterialReading, type TaskMaterialSource } from '../task-material-references.js';
 import type { DatabaseSync } from 'node:sqlite';
@@ -69,6 +70,7 @@ export interface ReviewOperationsHost extends ReviewEvidenceReader {
   prepareTaskMaterials(bookId: string, materialIds: ReadonlyArray<string>): ReadonlyArray<TaskMaterialSource>;
   resultBinding(bookId: string, resultId: string): { reader: ManuscriptReader };
   launchChoice(role: 'main-editorial' | 'fast-interaction', override: RuntimeExecutionConfig, remembered?: boolean): LaunchChoice;
+  modelCatalogue?(route: import('../../shared/protocol.js').ModelServiceRouteId): import('../../shared/protocol.js').DiscoveredModel[];
   requireRelaunchSource(bookId: string, source: import('../../shared/runtime-execution-config.js').TaskRelaunchSource | undefined, preview?: boolean): void;
   executionLedgerForRun(runRecordId: string): BaselineAnalysisStore;
   materializeFactualVerification(reviewRunId: string): void;
@@ -398,6 +400,49 @@ function underComprehensiveOffer<Value>(host: ReviewOperationsHost, input: Revie
 /** What a review without a model resolves to, for its plan and its start alike: whatever choice came with it is not used. */
 const NO_MODEL: LaunchChoice = { executionConfig: {}, binding: null };
 
+/** Resolve each selected check under the same policy and connection checks as an explicit single choice. */
+function reviewDispatch(host: ReviewOperationsHost, input: ReviewLaunchInput & SwitchedLaunch, model: boolean) {
+  const tiers = input.reviewModelTiers;
+  if (tiers === undefined) {
+    const choice = model ? host.launchChoice('main-editorial', input.executionConfig ?? {}, input.rememberedChoice) : NO_MODEL;
+    return { choice, proof: chosenConnection(host.authority, choice), options: {} };
+  }
+  requireStore(model && host.modelCatalogue && host.baselineAnalysis.launch.operationalScope === 'ordinary-production' &&
+    validReviewModelTiers(tiers) && !input.rememberedChoice && !Object.keys(input.executionConfig ?? {}).length && !input.nativeWebSwitch,
+    'REVIEW_MATCH_UNAVAILABLE', '本次不能智能分配，请统一指定模型并重新查看计划。');
+  const catalogue = modelServiceChannels(host.modelCatalogue);
+  const members = new Map<string, BaselineAnalysisStore['launch']>();
+  const proof = [];
+  let choice: LaunchChoice | undefined;
+  let highest = -1;
+  for (const id of input.categoryIds) {
+    if (!host.reviewRuns.requiresModel(input.bookId, [id])) continue;
+    const tier = reviewTier(id);
+    requireStore(tier !== null, 'REVIEW_MATCH_UNAVAILABLE', '这项审阅没有能力档，请统一指定模型。');
+    const config = tiers[tier];
+    const label = REVIEW_TIER_LABELS[tier];
+    requireStore(config !== undefined, 'REVIEW_MATCH_UNCONFIGURED', `请在模型服务设置中选择${label}档模型，或统一指定本次模型。`);
+    const selected = host.launchChoice('main-editorial', config, true);
+    const channel = catalogue.find(item => item.route !== null && MODEL_SERVICE_CONNECTION_IDS[item.route] === config.modelConnectionId);
+    const entry = channel?.models.find(item => item.modelId === config.modelId);
+    const caps = entry?.capabilities;
+    requireStore(selected.binding && entry?.main === 'eligible' && caps?.text === 'supported' && caps.stream === 'supported' &&
+      caps.functionTools !== 'untested' && entry.supportedEfforts !== undefined &&
+      (tier === 'low' || caps.functionTools === 'supported') && (tier !== 'high' || entry.supportedEfforts.status === 'supported'),
+      'REVIEW_MATCH_CAPABILITY', `${label}档模型的能力资料缺失或不符合这项审阅，请重新选择模型。`);
+    const policy = resolveSourceCheckoutLaunchPolicySync(host.codeRoot, 'ordinary-production', selected.binding);
+    const execution = host.baselineAnalysis.withExecutionChoice(selected.binding, policy).launch;
+    requireStore(execution.live !== null && execution.live.model === selected.binding.model && execution.live.route === selected.binding.route &&
+      execution.live.credentialReference === selected.binding.credentialReference, 'REVIEW_MATCH_UNAVAILABLE', '不能使用选定的模型，请重新选择。');
+    members.set(id, execution);
+    proof.push({ id, tier, selected: chosenConnection(host.authority, selected), caps, efforts: entry.supportedEfforts.levels });
+    if (REVIEW_TIERS.indexOf(tier) > highest) { highest = REVIEW_TIERS.indexOf(tier); choice = selected; }
+  }
+  requireStore(choice !== undefined, 'REVIEW_MATCH_UNAVAILABLE', '没有可分配的审阅项目。');
+  // The optional synthesis uses the highest tier already selected for this plan.
+  return { choice, proof: { assignments: proof, scope: input.scope, materials: input.materialIds ?? [] }, options: { members } };
+}
+
 export function previewReviewRun(host: ReviewOperationsHost, input: import('../../shared/runtime-execution-config.js').ReviewExecutionLaunchInput & SwitchedLaunch,
   launchPolicy: LaunchPolicyProjection, bookTitle: string): import('../../shared/runtime-execution-config.js').TaskLaunchPreviewProjection {
   return host.reviewCall(() => {
@@ -406,14 +451,14 @@ export function previewReviewRun(host: ReviewOperationsHost, input: import('../.
     requireStore(model || (input.planEdits === undefined && input.startWhen !== 'idle'),
       'REVIEW_LAUNCH_OPTIONS_UNAVAILABLE', '这次审阅不使用模型，无需选择运行选项。');
     requireReviewRetryChoice(input.planEdits);
-    const choice = model ? host.launchChoice('main-editorial', input.executionConfig ?? {}, input.rememberedChoice) : NO_MODEL;
+    const { choice, proof, options } = reviewDispatch(host, input, model);
     const policy = choice.binding !== null && host.baselineAnalysis.launch.operationalScope === 'ordinary-production'
       ? resolveSourceCheckoutLaunchPolicySync(host.codeRoot, 'ordinary-production', choice.binding) : launchPolicy;
     const planned = reviewRunRequest(host, input.bookId, input.categoryIds, input.scope, policy,
       input.capturedProcedure ?? null, input.materialIds ?? [], null, null, input.seriesId ?? null, input.localCheck, input.decisionId, input.procedureDefinition ?? null);
     const brief = new BookBriefs(host.authority).pin(input.bookId, input.brief);
-    const { value, receipt } = withStartReceipt(host.authority, chosenConnection(host.authority, choice), () => launchingWithBrief(host.authority, brief,
-      () => underComprehensiveOffer(host, input, () => host.reviewRuns.preview(planned, choice.binding, input, bookTitle, input.relaunchOf?.cancelsFirst === true))));
+    const { value, receipt } = withStartReceipt(host.authority, proof, () => launchingWithBrief(host.authority, brief,
+      () => underComprehensiveOffer(host, input, () => host.reviewRuns.preview(planned, choice.binding, { ...input, ...options }, bookTitle, input.relaunchOf?.cancelsFirst === true))));
     return { ...value, startReceipt: receipt, bookBrief: launchBriefUse(host, brief, input.categoryIds, input.scope, policy) };
   });
 }
@@ -423,9 +468,12 @@ export function launchReviewRun(host: ReviewOperationsHost, input: import('../..
   try {
     const { clientCommandId, executionConfig = {}, ...request } = input;
     let modelBacked = false;
+    let dispatch: ReturnType<typeof reviewDispatch>;
     const launched = launchFromSnapshot(host.authority, { clientCommandId, bookId: input.bookId, kind: 'review-run', input: { ...request, executionConfig } },
       () => { modelBacked = host.reviewRuns.requiresModel(input.bookId, input.categoryIds);
-        return !modelBacked ? NO_MODEL : host.launchChoice('main-editorial', executionConfig, input.rememberedChoice); }, (choice, snapshotId) => {
+        dispatch = reviewDispatch(host, input, modelBacked);
+        return dispatch.choice; }, (choice, snapshotId) => {
+        requireStore(input.reviewModelTiers === undefined || input.previewed !== undefined, 'REVIEW_PREVIEW_REQUIRED', '请先查看每项的模型、用量和外发范围。');
         requireStore(input.previewed !== undefined || !isComprehensive(input.procedureDefinition), 'REVIEW_PREVIEW_REQUIRED', '请先看过这次全面审阅的计划，再开始。');
         host.requireRelaunchSource(input.bookId, input.relaunchOf);
         requireStore(modelBacked || (input.planEdits === undefined && input.startWhen !== 'idle'),
@@ -436,7 +484,8 @@ export function launchReviewRun(host: ReviewOperationsHost, input: import('../..
         const planned = reviewRunRequest(host, input.bookId, input.categoryIds, input.scope, policy,
           input.capturedProcedure ?? null, input.materialIds ?? [], null, null, input.seriesId ?? null, input.localCheck, input.decisionId, input.procedureDefinition ?? null);
         const bookBrief = new BookBriefs(host.authority).pin(input.bookId, input.brief);
-        const { value: run, receipt } = withStartReceipt(host.authority, chosenConnection(host.authority, choice), () => launchingWithBrief(host.authority, bookBrief, () => underComprehensiveOffer(host, input, () => host.reviewRuns.launch(planned, snapshotId, choice.binding, {
+        const { value: run, receipt } = withStartReceipt(host.authority, dispatch.proof, () => launchingWithBrief(host.authority, bookBrief, () => underComprehensiveOffer(host, input, () => host.reviewRuns.launch(planned, snapshotId, choice.binding, {
+          ...dispatch.options,
           ...(input.evidenceAssuranceLevel === undefined ? {} : { evidenceAssuranceLevel: input.evidenceAssuranceLevel }),
           ...(input.planEdits === undefined ? {} : { planEdits: input.planEdits }), ...(input.nativeWebSwitch === undefined ? {} : { nativeWebSwitch: input.nativeWebSwitch }),
           // Check every category before a switch starts, even when only the previous Run named Skills.
@@ -676,6 +725,14 @@ export function admitWaitingReviewRun(host: ReviewOperationsHost, reviewRunId: s
   host.reviewCall(() => host.reviewRuns.admitWaiting(reviewRunId, drive));
 }
 
+function ordinaryReviewRecipient(host: ReviewOperationsHost): LaunchChoice | null {
+  try { return host.launchChoice('main-editorial', {}); }
+  catch (error) {
+    if (error instanceof StoreError && error.code.startsWith('MODEL_')) return null;
+    throw error;
+  }
+}
+
 export function reviewRuleFacts(host: ReviewOperationsHost, bookId: string, reviewRunId: string) {
   const review = host.reviewCall(() => host.reviewRuns.planFacts(bookId, reviewRunId));
   const tasks = host.reviewCall(() => host.reviewRuns.controlTasks(bookId, reviewRunId));
@@ -683,15 +740,33 @@ export function reviewRuleFacts(host: ReviewOperationsHost, bookId: string, revi
   const pattern = reviewRulePattern(review.categories.map((category) => category.categoryId));
   const digest = canonicalRecord(tasks.map((task) => ({ categoryId: task.categoryId, digest: task.planEnvelopeDigest }))).digest;
   const bindings = projections.map((projection) => projection.planVersion === null ? null : defaultExecutionRuleBindingOf(projection.planVersion.materialInputs));
+  const production = host.baselineAnalysis.launch.operationalScope === 'ordinary-production';
+  const selected = production ? ordinaryReviewRecipient(host) : null;
+  const recipient = selected?.binding;
+  // The existing category-set pin covers the actual connection generation, effort and scope in ordinary use.
+  const pinned = production ? { bindings, choice: selected && chosenConnection(host.authority, selected),
+    scope: review.scope, materials: review.materials, manuscript: review.manuscript.workingDigest,
+    plans: projections.map(p => [p.planEnvelope?.promptContractDigest ?? null, p.planEnvelope?.behaviorCompositionDigest ?? null,
+      p.providerResolutionPlan?.executionRoute ?? null, p.planVersion?.materialInputs.selectedPolicyIdentity ?? null]) } : bindings;
   const first = bindings[0];
   const binding: DefaultExecutionRuleBinding | null = first == null || bindings.some((value) => value === null) ? null : {
     ...first,
-    artifactPin: { ...first.artifactPin, identity: pattern, nativeCarrierSha256: canonicalRecord(bindings).digest,
+    artifactPin: { ...first.artifactPin, identity: pattern, nativeCarrierSha256: canonicalRecord(pinned).digest,
       sidecarSha256: canonicalRecord(review.categories.map((category) => ({ categoryId: category.categoryId, procedure: category.procedure, basis: category.basisStatement }))).digest },
     expectedOutcome: `审阅类别：${review.categories.map((category) => category.categoryId).sort().join('、')}`,
   };
-  const allowed = tasks.every((task) => task.ledger.launch.live === null ||
-    liveKindRule(task.ledger.launch.policy, task.ledger.definition.kind)?.matchingActiveDefaultExecutionRuleAllowed === true);
+  const allowed = tasks.every((task, index) => {
+    const launch = task.ledger.launch;
+    if (production) {
+      const frozen = bindings[index]?.providerBinding;
+      const version = projections[index]?.planEnvelope?.compositionVersion;
+      // A child profile requires standard direct authorization at execution, even when its parent kind admits a rule.
+      if (review.scope.kind !== 'whole' || !recipient || !frozen || !launch.live || launch.operationalScope !== 'ordinary-production' ||
+        version === 3 || version === 4 || frozen.providerId !== recipient.route || frozen.modelId !== recipient.model ||
+        frozen.credentialReference !== recipient.credentialReference || (launch.live.reasoningEffort ?? 'off') !== (recipient.reasoningEffort ?? 'off')) return false;
+    }
+    return launch.live === null || liveKindRule(launch.policy, task.ledger.definition.kind)?.matchingActiveDefaultExecutionRuleAllowed === true;
+  });
   return { tasks, projections, pattern, digest, binding, allowed, review };
 }
 
@@ -736,11 +811,15 @@ export async function quickStartReviewRun(host: ReviewOperationsHost, input: { b
     projection.planVersion.edits.runBudgetCeiling !== undefined)) return fallBack(SET_RULE_EDITED);
   const plan = await host.inspectTaskPlanWithConnection({ bookId: input.bookId, kind: 'review-run', ref: input.reviewRunId },
     runtime.credentialReadiness, runtime.connectivity, progress);
+  if (plan.resend != null || plan.unconfirmed != null) return fallBack('上次发送的结果还未确认。请先在计划中核对，避免重复发送。');
   if (plan.start.readiness !== 'ready') return fallBack(plan.start.readiness === 'offline' ? QUICK_START_OFFLINE : QUICK_START_NOT_READY);
   // Re-read every match after asynchronous credential readiness, before recording the one approval.
   const now = reviewRuleFacts(host, input.bookId, input.reviewRunId);
   const active = host.ruleCall(() => host.rules.activeFor(input.bookId, now.pattern));
-  if (active?.version.ruleVersionId !== input.ruleVersionId || now.digest !== facts.digest || !now.allowed) return fallBack(QUICK_START_RULE_CHANGED);
+  if (active?.version.ruleVersionId !== input.ruleVersionId || now.digest !== facts.digest || !now.allowed ||
+    now.binding === null || canonicalRecord(now.binding).digest !== canonicalRecord(active.version.binding).digest ||
+    now.projections.some((projection, index) => projection.planRevision !== null ||
+      projection.taskIntent?.taskIntentId !== now.tasks[index]!.taskIntentId || !projection.actions.canAuthorize)) return fallBack(QUICK_START_RULE_CHANGED);
   host.reviewCall(() => host.reviewRuns.recordAuthorization(input.bookId, input.reviewRunId, plan.start.categoryDigests, 'now', input.ruleVersionId));
   return { outcome: 'started', reasons: [], dispatch: true };
 }

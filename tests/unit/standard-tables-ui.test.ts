@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { setImmediate } from 'node:timers/promises';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mountStandardTables, tableDeleteQuestion, tableSourceLabel } from '../../src/renderer/standard-tables.js';
@@ -86,6 +87,12 @@ it('says the recommended table’s strength on its rows, in their choices and in
 it('confirms held rows and preserves their absolute positions across search pages when saving', async () => {
   const { root, api } = await setup(); await click(root, 'inspect'); await click(root, 'confirm-row');
   field(root, 'condition', '本社标题');
+  const detail = root.querySelector('[data-standard-table-detail]')!;
+  const actions = detail.querySelector('.standard-table-actions')!;
+  expect(actions?.querySelector('[data-standard-table-action="save-version"]')).toBeTruthy();
+  expect([...detail.children].indexOf(actions)).toBeLessThan([...detail.children].indexOf(detail.querySelector('[data-standard-table-entries]')!));
+  const styles = readFileSync('src/renderer/styles.css', 'utf8');
+  expect(styles.match(/\.standard-table-actions\s*\{[^}]*\}/u)?.[0]).toMatch(/position:\s*sticky;[^}]*top:\s*0;/u);
   api.inspectStandardTable.mockResolvedValueOnce({ ...inspection, entries: [{ ...row, position: 201 }], total: 401, offset: 200 });
   await click(root, 'search'); await click(root, 'remove-row');
   await click(root, 'next'); expect(api.inspectStandardTable).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 400 }));

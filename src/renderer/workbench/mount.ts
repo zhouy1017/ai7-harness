@@ -41,6 +41,7 @@ export interface WorkbenchSurface {
   /** The container the view draws in; a direct child of the editor's workspace. */
   readonly panel: HTMLElement;
   start(): void;
+  openReturns(): void;
   openTab(tab: WorkbenchTab, returnFocus?: HTMLElement | null): void;
   /** What the right column shows now: which tab is selected, or `null` when none of the three stands there. */
   columnShows(tab: WorkbenchTab | 'workbench' | null): void;
@@ -63,6 +64,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, te
 
 export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface {
   const { column } = options;
+  let started = false;
   let destroyed = false, shown: WorkbenchTab | 'workbench' | null = null, opener: HTMLElement | null = null;
   const store = new WorkbenchStore({
     scope: options.scope, commands: options.commands, memory: options.memory, visible: () => document.visibilityState !== 'hidden',
@@ -76,7 +78,12 @@ export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface
   leadLine.setAttribute('role', 'status');
   leadButton.type = 'button'; leadButton.hidden = true;
   leadButton.setAttribute('aria-controls', 'manuscript-workbench');
-  lead.append(leadLine, leadButton);
+  const returnButton = el('button', 'btn quiet', '返稿对照');
+  returnButton.type = 'button';
+  returnButton.setAttribute('aria-controls', 'manuscript-workbench');
+  lead.append(leadLine);
+  if (store.host.returned) lead.append(returnButton);
+  lead.append(leadButton);
 
   const panel = el('aside', 'manuscript-workbench');
   panel.id = 'manuscript-workbench'; panel.hidden = true;
@@ -90,7 +97,17 @@ export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface
   const returnHost = el('section', 'workbench-part returned-workspace');
   returnHost.dataset['workbenchSurface'] = 'returned';
   returnHost.setAttribute('aria-label', '对照上稿'); returnHost.tabIndex = -1; returnHost.hidden = true;
-  panel.append(body, deliveryHost, lightEditHost, returnHost);
+  const recovery = el('div', 'attention-note');
+  const why = el('span', 'workbench-read-problem');
+  const retry = el('button', 'btn quiet', '重新读取');
+  retry.type = 'button'; retry.dataset['ledgerRefresh'] = '';
+  retry.addEventListener('click', async () => {
+    retry.disabled = true;
+    try { await store.refresh(); } finally { retry.disabled = false; }
+  });
+  recovery.append(why, retry);
+  recovery.hidden = true;
+  panel.append(recovery, body, deliveryHost, lightEditHost, returnHost);
   let returned: ReturnType<typeof mountReturnedWorkspace> | undefined;
 
   const tabs = el('div', 'workbench-tabs');
@@ -116,7 +133,7 @@ export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface
     button.focus();
     openTab(button.dataset['workbenchTab'] as WorkbenchTab);
   });
-  const close = el('button', 'btn quiet workbench-close', '×');
+  const close = el('button', 'btn quiet workbench-close', '关闭面板');
   close.type = 'button'; close.dataset['workbenchClose'] = ''; close.setAttribute('aria-label', '关闭工作台'); close.title = '关闭工作台';
   close.addEventListener('click', () => closeWorkbench());
   tabs.append(list, close);
@@ -169,13 +186,18 @@ export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface
   };
   const paintParts = (): void => {
     const scope = store.partScope();
+    const state = store.get();
+    const problem = state.ledger?.syncPending ? '本轮意见未同步，只能回看。请重新读取后再作决定。' : state.readProblem;
+    recovery.hidden = !problem;
+    why.textContent = problem ?? '';
     for (const { name, host, mount, wanted } of parts) {
       const show = shown === 'workbench' && wanted(), held = standing.get(name);
       if (show && mount !== undefined && scope !== null && (held === undefined || !same(held.scope, scope))) void mountPart(name, host, mount, scope);
-      host.hidden = !(show && standing.has(name));
+      const owned = standing.get(name);
+      host.hidden = !(show && owned && scope !== null && same(owned.scope, scope));
     }
     returnHost.hidden = !(shown === 'workbench' && store.get().comparing);
-    body.hidden = !returnHost.hidden || store.get().delivering && standing.has('delivery');
+    body.hidden = !returnHost.hidden || store.get().delivering && !deliveryHost.hidden;
   };
   let ledgerSeen = '';
   /** A part reads the same ledger; a newer revision of it is the part's to take up, with its own words kept. */
@@ -196,6 +218,9 @@ export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface
         keepPlace(name);
         // Unsaved words of another revision are never thrown away for a newer one.
         if ((await held.part.flush?.()) === false || destroyed) return;
+        const current = store.partScope();
+        if (current === null || !same(current, scope)) { queueMicrotask(() => { if (!destroyed) paintParts(); }); return; }
+        if (shown !== 'workbench' || !parts.some(part => part.name === name && part.wanted())) return;
         held.part.destroy();
         standing.delete(name);
         host.replaceChildren();
@@ -239,20 +264,26 @@ export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface
     (back?.isConnected === true && !back.hidden ? back : leadButton.hidden ? null : leadButton)?.focus();
   }
 
-  leadButton.addEventListener('click', async () => {
+  async function openReturned(from: HTMLButtonElement) {
+    if (!store.host.returned || returned?.flush() === false || !(await settleParts()) || destroyed) return;
+    opener = from;
+    column.showWorkbench();
+    draw();
+    store.compareReturn();
+    returned ??= mountReturnedWorkspace(returnHost, store, store.host.returned, {
+      settleParts, focusTitle, draftChanged: () => standing.get('delivery')?.part.refresh?.(),
+    });
+    returned.open();
+    focusTitle();
+  }
+  returnButton.addEventListener('click', () => void openReturned(returnButton));
+  leadButton.addEventListener('click', () => {
     const now = store.lead();
-    if (now === null) return;
+    if (now === null || returned?.flush() === false) return;
+    if (now.runId) { store.host.openRun(now.runId); return; }
+    if (now.action === 'compare-return') { void openReturned(leadButton); return; }
     opener = leadButton;
-    if (now.action === 'compare-return' && store.host.returned) {
-      if (!(await settleParts()) || destroyed) return;
-      column.showWorkbench();
-      draw();
-      store.compareReturn();
-      returned ??= mountReturnedWorkspace(returnHost, store, store.host.returned, {
-        settleParts, focusTitle, draftChanged: () => standing.get('delivery')?.part.refresh?.(),
-      });
-      returned.open();
-    } else if (now.action === 'prepare-delivery') { column.showWorkbench(); draw(); store.deliver(); }
+    if (now.action === 'prepare-delivery') { column.showWorkbench(); draw(); store.deliver(); }
     else openPanel('tasks', now.action === 'view-gaps' || now.action === 'view-progress' ? 'progress' : 'commission');
     focusTitle();
   });
@@ -278,6 +309,13 @@ export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface
     const line = now?.line ?? readProblem ?? '';
     if (leadLine.textContent !== line) leadLine.textContent = line;
     leadButton.hidden = now === null;
+    returnButton.hidden = now?.action === 'compare-return';
+    returnButton.setAttribute('aria-expanded', String(shown === 'workbench' && store.get().comparing));
+    if (store.host.returned) {
+      const [entry, other] = returnButton.hidden ? [leadButton, returnButton] : [returnButton, leadButton];
+      entry.dataset['returned'] = 'open';
+      delete other.dataset['returned'];
+    }
     if (now !== null) {
       if (leadButton.textContent !== now.label) leadButton.textContent = now.label;
       leadButton.dataset['leadAction'] = now.action;
@@ -302,7 +340,8 @@ export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface
 
   return {
     store, lead, tabs, panel,
-    start: () => { void store.readReturns(); void store.refresh(); },
+    start: () => { if (started || destroyed) return; started = true; void store.readReturns(); void store.refresh(); },
+    openReturns: () => void openReturned(returnButton.hidden ? leadButton : returnButton),
     openTab,
     columnShows(tab) {
       shown = tab;
@@ -321,6 +360,7 @@ export function mountWorkbench(options: MountWorkbenchOptions): WorkbenchSurface
     },
     settle: async () => (returned?.flush() ?? true) && await settleParts(),
     destroy() {
+      if (destroyed) return;
       destroyed = true;
       returned?.destroy();
       for (const [name, held] of standing) { keepPlace(name); held.part.destroy(); }

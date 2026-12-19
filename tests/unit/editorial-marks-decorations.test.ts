@@ -4,7 +4,7 @@ import { EditorState, TextSelection, type Transaction } from 'prosemirror-state'
 import type { Decoration, DecorationSet, DecorationSource } from 'prosemirror-view';
 import { describe, expect, it, vi } from 'vitest';
 import type { EditorialMarkAnchorProjection } from '../../src/shared/protocol.js';
-import { buildMarkDecorations, markDecorationPlugin, MARK_DECORATIONS_META, type ActiveMark } from '../../src/renderer/mark-decorations.js';
+import { changedMarkBlocks, buildMarkDecorations, markDecorationPlugin, MARK_DECORATIONS_META, type ActiveMark } from '../../src/renderer/mark-decorations.js';
 import { installMiniDom } from '../support/mini-dom.js';
 import { editorMotionPlugin, EDITOR_MOTION_META } from '../../src/renderer/editor-motion.js';
 
@@ -53,6 +53,21 @@ function marks(): EditorialMarkAnchorProjection[] {
     } as EditorialMarkAnchorProjection;
   });
 }
+
+it('does not serialize the entire mark list for a same-order refresh and detects order, movement and removed fields (#2008)', () => {
+  const a = marks().slice(0, 8), b = structuredClone(a);
+  const serialize = vi.spyOn(JSON, 'stringify');
+  let calls: number, same: Set<string>;
+  try { same = changedMarkBlocks(a, b, undefined, undefined); calls = serialize.mock.calls.length; }
+  finally { serialize.mockRestore(); }
+  expect(same.size).toBe(0);
+  expect(calls).toBe(0);
+  const { deletedText: _removed, ...rest } = a[0]!;
+  const altered = [rest as EditorialMarkAnchorProjection, ...b.slice(1)];
+  expect(changedMarkBlocks(a, altered, undefined, undefined)).toEqual(new Set([a[0]!.blockId]));
+  expect(changedMarkBlocks(a, [b[1]!, b[0]!, ...b.slice(2)], undefined, undefined)).toEqual(new Set([a[0]!.blockId]));
+  expect(changedMarkBlocks(a, [{ ...b[0]!, blockId: b[5]!.blockId }, ...b.slice(1)], undefined, undefined)).toEqual(new Set([a[0]!.blockId, a[5]!.blockId]));
+});
 
 function setup() {
   const doc = schema.node('doc', null, Array.from({ length: BLOCKS }, (_, index) => schema.node('paragraph', { blockId: blockId(index) }, schema.text(TEXT))));

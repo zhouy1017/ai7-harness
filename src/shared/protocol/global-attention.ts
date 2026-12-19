@@ -1,4 +1,5 @@
 import type { GlobalAttentionGroupProjection, ModelServiceRouteId } from '../protocol.js';
+import type { TaskAttentionItem } from './historical-reading.js';
 
 /**
  * The context header's live processing indicator (ADR 0096 §3; Issue #1177), derived from the execution state and nothing it
@@ -17,8 +18,10 @@ export type ProcessingIndicatorProjection =
  * moves on — a newer Task of the same kind for its Book, a decision made, a completion aging out.
  */
 export interface GlobalAttentionProjection {
+  /** A failed outcome check is unknown, even if no individual ranges could be identified. */
+  unconfirmedUnavailable?: readonly { bookId: string; title: string }[];
   /** Always the four groups, in the fixed order. */
-  groups: ReadonlyArray<GlobalAttentionGroupProjection>;
+  groups: ReadonlyArray<Omit<GlobalAttentionGroupProjection, 'items'> & { items: ReadonlyArray<TaskAttentionItem> }>;
   /** The Actionable Attention Count: the items of the first two groups, and no others (V2-UX-ATTN-006). */
   actionableCount: number;
   /** A Run is in flight now, or a Review Run is being driven: a reader follows it slowly until it ends. */

@@ -61,6 +61,13 @@ describe('the preferences registry', () => {
       expect(PREFERENCE_KEYS['model.dispatchChoices'].validate(invalid)).toBe(false);
     }
   });
+  it('keeps only complete connection-bound review tiers across restart (#2014)', () => {
+    const low = { modelConnectionId: 'connection-a', modelId: 'model', reasoningEffort: 'off' };
+    const tiers = { low, medium: { ...low, modelId: 'medium' }, high: { ...low, modelConnectionId: 'connection-b' } };
+    createPreferenceStore(sandbox).save({ key: 'model.reviewTiers', value: tiers });
+    expect(createPreferenceStore(sandbox).read().values['model.reviewTiers']).toEqual(tiers);
+    expect(PREFERENCE_KEYS['model.reviewTiers'].validate({ low: { modelId: 'x' } })).toBe(false);
+  });
   it('persists channel-scoped model favourites across restart in preferences.json', async () => {
     const favourites = { 'openai-platform': ['account/model-149', 'gpt-5.6-sol'], 'opencode-zen': ['account/model-149'] };
     createPreferenceStore(sandbox).save({ key: 'model.favourites', value: favourites });
@@ -95,8 +102,8 @@ describe('the preferences registry', () => {
   });
   it('declares the shell keys with their defaults, and each default passes its own validator', () => {
     expect(Object.keys(PREFERENCE_KEYS)).toEqual(['actions.defaults', 'usage.unitPrices', 'keyboard.bindings', 'shell.sidebarCollapsed', 'shell.pinnedBooks', 'shell.recentBooks', 'appearance.theme', 'appearance.palette',
-      'notifications.enabled', 'notifications.completions', 'notifications.sound', 'notifications.bookName', 'editor.density', 'editor.typography', 'layout.regions', 'analysis.lastViewedRevision', 'onboarding.state', 'learning.askFrequency', 'model.favourites', 'model.dispatchChoices', 'review.evidenceAssuranceLevel']);
-    expect(preferenceDefaults()).toEqual({ 'model.dispatchChoices': {}, 'model.favourites': {}, 'actions.defaults': DEFAULT_QUICK_ACTIONS, 'usage.unitPrices': {}, 'keyboard.bindings': {}, 'shell.sidebarCollapsed': false, 'shell.pinnedBooks': [], 'shell.recentBooks': [], 'appearance.theme': 'system', 'appearance.palette': 'default',
+      'notifications.enabled', 'notifications.completions', 'notifications.sound', 'notifications.bookName', 'editor.density', 'editor.typography', 'layout.regions', 'analysis.lastViewedRevision', 'onboarding.state', 'learning.askFrequency', 'model.favourites', 'model.dispatchChoices', 'review.evidenceAssuranceLevel', 'model.reviewTiers']);
+    expect(preferenceDefaults()).toEqual({ 'model.reviewTiers': {}, 'model.dispatchChoices': {}, 'model.favourites': {}, 'actions.defaults': DEFAULT_QUICK_ACTIONS, 'usage.unitPrices': {}, 'keyboard.bindings': {}, 'shell.sidebarCollapsed': false, 'shell.pinnedBooks': [], 'shell.recentBooks': [], 'appearance.theme': 'system', 'appearance.palette': 'default',
       'notifications.enabled': false, 'notifications.completions': false, 'notifications.sound': false, 'notifications.bookName': false,
       'editor.density': 'standard',
       'editor.typography': { preset: 'editing', fontFamily: 'serif', fontSize: 17, lineHeight: 1.95, columnWidth: 36, alignment: 'justify' },

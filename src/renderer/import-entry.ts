@@ -58,13 +58,14 @@ export function registerDerivativeImportForm(open: (file: File) => boolean): () 
 }
 
 /** The import page with this Book chosen, adding the Book's choice when the staged first page of Books does not list it. */
-async function openImportPage(staged: StagedImportProjection, bookId: string, wanted: Relationship, origin: NavigationCheckpoint, recoveryReturn?: RecoveryReturnContext): Promise<boolean> {
+async function openImportPage(staged: StagedImportProjection, bookId: string, wanted: Relationship | 'return', origin: NavigationCheckpoint, recoveryReturn?: RecoveryReturnContext): Promise<boolean> {
   const { api, renderTargetChoice } = hosted();
   let choice = staged.targetChoices.find((item): item is Extract<Choice, { kind: 'existing-book' }> => item.kind === 'existing-book' && item.bookId === bookId);
   if (choice === undefined) {
     const book = hosted().bookFor(bookId);
-    if (!book || staged.nextBookCursor === null) throw new Error(IMPORT_ENTRY_WORDS.bookUnavailable);
+    if (book?.bookId !== bookId || staged.nextBookCursor === null) throw new Error(IMPORT_ENTRY_WORDS.bookUnavailable);
     const lineage = await api.getReimportLineageSourceVersionPage({ bookId, after: null });
+    if (lineage.bookId !== bookId) throw new Error(IMPORT_ENTRY_WORDS.bookUnavailable);
     const { title, internalNumber, manuscriptState } = book;
     choice = {
       kind: 'existing-book',
@@ -83,13 +84,15 @@ async function openImportPage(staged: StagedImportProjection, bookId: string, wa
   }
   // A file that cannot become an editable manuscript is offered as source material, with the page's own reason.
   if (!origin.isCurrent()) return false;
-  renderTargetChoice(staged, choice.id, undefined, recoveryReturn, wanted === 'reimport' && choice.manuscriptState === 'populated' && staged.editableImport.available ? 'reimport' : 'source-only');
+  const editable = choice.manuscriptState === 'populated' && staged.editableImport.available;
+  if (wanted === 'return' && !editable) throw new Error('这份文件无法更新本书稿件。请核对图书和返稿文件后再导入。');
+  renderTargetChoice(staged, choice.id, undefined, recoveryReturn, wanted !== 'source-only' && editable ? 'reimport' : 'source-only');
   return true;
 }
 
 /** 导入新版本…: settle the typing, ask the system for a file, then the import page with this Book and 更新稿件. */
-export async function startNewVersionImport(bookId: string, recoveryReturn?: RecoveryReturnContext): Promise<void> {
-  await stageFile(null, (staged, origin) => openImportPage(staged, bookId, 'reimport', origin, recoveryReturn));
+export async function startNewVersionImport(bookId: string, recoveryReturn?: RecoveryReturnContext, purpose?: 'return'): Promise<void> {
+  await stageFile(null, (staged, origin) => openImportPage(staged, bookId, purpose ?? 'reimport', origin, recoveryReturn));
 }
 
 const DROP_SCREENS = ['landing', 'editor', 'book-overview', 'book-derivatives'];

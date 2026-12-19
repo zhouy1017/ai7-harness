@@ -26,15 +26,15 @@ export function taskPlanTarget(item: GlobalAttentionItemProjection): { kind: Tas
   return null;
 }
 const KIND_LABELS: Record<string, string> = { 'baseline-analysis': '分析', 'review-run': '审阅', 'initial-evaluation': '评估', 'readers-report': '评估', 'evaluation-rewrite': '评估', writing: '写作', 'fixed-task': '工序' };
-export function taskOverviewItem(item: GlobalAttentionItemProjection, queuePosition: (id: string) => number | null, result: BookTaskItemProjection['result'] = null): TaskOverviewItemProjection {
+export function taskOverviewItem(item: BookTaskItemProjection['item'], queuePosition: (id: string) => number | null, result: BookTaskItemProjection['result'] = null): TaskOverviewItemProjection {
   const runRecordId = item.technical.find((row) => row.key === 'run-record' || row.key === 'run-records')?.value.split(' · ')[0] ?? null;
   const position = runRecordId === null ? null : queuePosition(runRecordId);
   let group: TaskOverviewGroupKey = item.group === 'recent' ? 'recent' : item.group === 'exceptions' || item.group === 'decisions' ? 'waiting'
     : position !== null || item.state === 'analysis-queued' && item.facts.progress === null || ['analysis-waiting-capacity', 'analysis-waiting-idle', 'analysis-waiting-network', 'analysis-waiting-connection', 'analysis-waiting-admission', 'analysis-waiting-slot', 'review-waiting'].includes(item.state) ? 'queued'
     : ['analysis-paused', 'analysis-pausing', 'analysis-resumable', 'analysis-yielded', 'dialogue-stopped'].includes(item.state) ? 'paused' : 'running';
   if (item.state === 'dialogue-stopped' && !item.facts.dialogueCancelled) group = 'paused';
-  const plan = taskPlanTarget(item);
-  const taskKind = item.object.kind === 'dialogue' ? '对话' : KIND_LABELS[plan?.kind ?? ''] ?? '工序';
+  const plan = item.historyIssue ? null : taskPlanTarget(item);
+  const taskKind = item.object.kind === 'dialogue' ? '对话' : item.object.kind === 'review' ? '审阅' : KIND_LABELS[plan?.kind ?? ''] ?? '工序';
   const modes: Record<string, string> = { 'first-baseline': '全书', 'reanalyze-book': '重新分析全书', 'reanalyze-range': '重新分析所选范围', 'sync-current': '同步到当前稿件' };
   const label = item.object.kind === 'analysis' ? `基线分析 · ${modes[item.object.mode] ?? '全书'}`
     : item.object.kind === 'dialogue' ? `对话${item.object.question ? ` · ${item.object.question}` : ''}`
@@ -99,7 +99,7 @@ export function estimateTaskStarts(projection: TaskOverviewProjection, now = Dat
 /** 用时 of the rows of the Book's 任务 panel (Issue #1670), read for the whole Book at once: the reading the plan of each Task gives. */
 export function withBookTaskWork(work: TaskWorkReader | null, live: (attemptId: string) => unknown, projection: BookTasksProjection): BookTasksProjection {
   if (work === null) return projection;
-  const entries = projection.groups.flatMap((group) => group.items);
+  const entries = projection.groups.flatMap((group) => group.items).filter(entry => !entry.item.historyIssue);
   const read = work.ofItems(entries.map((entry) => entry.item), (attemptId) => live(attemptId) !== null);
   const of = new Map(entries.map((entry, index) => [entry, read[index]!]));
   return { ...projection, groups: projection.groups.map((group) => ({ ...group, items: group.items.map((entry) => ({ ...entry, work: of.get(entry) ?? null })) })) };
@@ -125,13 +125,14 @@ export function overviewUsage(owners: {
 
 /** A running or queued row's progress: its Run's parts, the one under way, and 已用时 counted from the Run's record, as before. */
 export function withRunningProgress(projection: TaskOverviewProjection, progress: ProgressReader,
-  executionPlan: (runRecordId: string) => { manifest: { units: ReadonlyArray<{ ordinal: number; headingText: string | null }> } }): TaskOverviewProjection {
+  manifestFor: (runRecordId: string) => { units: ReadonlyArray<{ ordinal: number; headingText: string | null }> } | null): TaskOverviewProjection {
   return { ...projection, groups: projection.groups.map((group) => ({ ...group, items: group.items.map((item) => {
     if (item.runRecordId === null || !['running', 'queued'].includes(item.state)) return item;
-    const facts = executionPlan(item.runRecordId);
     const current = progress(item.runRecordId);
-    const unit = facts.manifest.units.find((unit) => unit.ordinal === current?.currentUnitOrdinal);
-    return { ...item, progress: { done: current?.unitsSettled ?? 0, total: facts.manifest.units.length,
+    const manifest = manifestFor(item.runRecordId);
+    if (!manifest && !current) return { ...item, detail: '暂时无法核实任务范围。请稍后刷新进度。' };
+    const unit = manifest?.units.find((unit) => unit.ordinal === current?.currentUnitOrdinal);
+    return { ...item, progress: { done: current?.unitsSettled ?? 0, total: current?.unitsTotal ?? manifest!.units.length,
       currentUnitLabel: unit?.headingText ?? null, elapsedMs: current === null ? null : Math.max(0, Date.now() - Date.parse(item.at)),
       modelWaiting: current?.attemptState === 'awaiting-response' } };
   }) })) };

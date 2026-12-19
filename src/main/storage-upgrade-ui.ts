@@ -56,7 +56,7 @@ export async function offerStorageUpgrade(entry: string, root: string): Promise<
   if (!counts) return false;
   const answer = await dialog.showMessageBox({
     type: 'question', title: '升级书库',
-    message: 'AI7 将先备份，再整理为新格式。升级前的书库会保留，旧版 AI7 无法打开升级后的数据。升级前的修改不能逐步撤销，可以通过「版本」恢复整份稿件。',
+    message: '这份书库可以直接升级。AI7 会先新建并核对备份，再整理书库。升级前的书库会保留，旧版 AI7 无法打开升级后的数据。升级前的修改不能逐步撤销，可以通过「版本」恢复整份稿件。',
     detail: `待升级：${counts.books} 本书、${counts.manuscripts} 份稿件、${counts.marks} 条批注、${counts.reports} 份审阅报告、${counts.materials} 份资料。`,
     buttons: ['升级', '关闭'], defaultId: 0, cancelId: 1,
   });

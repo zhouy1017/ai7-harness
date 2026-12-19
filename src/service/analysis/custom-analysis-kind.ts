@@ -24,7 +24,7 @@ import {
   CUSTOM_ANALYSIS_RESULT_SET_REVISION_SCHEMA,
   CUSTOM_ANALYSIS_SUCCESSOR_REVISION_SCHEMA,
   CUSTOM_ANALYSIS_UNIT_RESULT_SCHEMA,
-  customAnalysisContract,
+  customAnalysisContract, customAnalysisContract081,
   customAnalysisContractDigest,
   parseCustomAnalysisUnitResult,
   type CustomAnalysisContractInput,
@@ -188,12 +188,12 @@ export interface CustomAnalysisVersionInput extends CustomAnalysisContractInput 
   readonly title: string;
 }
 
-export function customAnalysisKindDefinition(version: CustomAnalysisVersionInput): AnalysisKindDefinition {
+export function customAnalysisKindDefinition(version: CustomAnalysisVersionInput, historical = false): AnalysisKindDefinition {
   const contractInput: CustomAnalysisContractInput = {
     dimensionId: version.dimensionId, versionId: version.versionId, version: version.version, documentDigest: version.documentDigest,
     questionTemplate: version.questionTemplate,
   };
-  const contract = customAnalysisContract(contractInput);
+  const contract = (historical ? customAnalysisContract081 : customAnalysisContract)(contractInput);
   const promptContractDigest = customAnalysisContractDigest(contract);
   const dimension: CustomAnalysisDimensionPin = {
     dimensionId: version.dimensionId, versionId: version.versionId, version: version.version, documentDigest: version.documentDigest,

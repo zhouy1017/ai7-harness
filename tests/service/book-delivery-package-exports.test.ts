@@ -146,13 +146,13 @@ async function count(table: string): Promise<number> {
 }
 
 // This unique refusal has no public writer for an invalid finalized-entry pin.
-function plantInvalidEvaluationPin(bookId: string): string {
+function plantInvalidEvaluationPin(bookId: string, missing: boolean): string {
   const database = new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'));
   let plantedId: string;
   try {
     const row = database.prepare('SELECT * FROM book_delivery_package_versions WHERE book_id = ? AND version = 2').get(bookId) as Record<string, string | number>;
     const record = JSON.parse(String(row.canonical_json)) as { content: Record<string, unknown>; packageVersionId: string } & { version: number; priorVersionId: string | null; contentDigest: string; schema: string; bookId: string; actor: string };
-    const content = { ...record.content, evaluation: { ...(record.content.evaluation as Record<string, unknown>), entrySha256: 'f'.repeat(64) } };
+    const content = { ...record.content, evaluation: { ...(record.content.evaluation as Record<string, unknown>), ...(missing ? { recordId: randomUUID() } : { entrySha256: 'f'.repeat(64) }) } };
     const contentDigest = canonicalRecord(content).digest;
     plantedId = randomUUID();
     const planted = canonicalRecord({
@@ -738,7 +738,7 @@ describe('图书交付包 · 导出 (S67b)', () => {
 
   });
 
-  it('refuses an evaluation pinned to another finalized entry while its genuine version still reviews (Issue #429)', async () => {
+  it.each([true, false])('keeps package history but refuses an absent or mismatched evaluation (missing=%s, #1997)', async missing => {
     const store = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     const { bookId } = await preparedPackage(store);
     const packageVersionId = prepareEvaluatedPackage(store, bookId, '交出版社存档');
@@ -746,7 +746,7 @@ describe('图书交付包 · 导出 (S67b)', () => {
     expect((await store.reviewBookDeliveryPackageExport({ bookId, packageVersionId, options: ALL }, true)).files.map((file) => file.key))
       .toEqual(['publication', 'document:news-release', 'evaluation-record', 'manifest']);
     store.markCleanShutdown(); store.close();
-    const plantedId = plantInvalidEvaluationPin(bookId);
+    const plantedId = plantInvalidEvaluationPin(bookId, missing);
     const reopened = await EditorialStore.open(roots.dataRoot, roots.codeRoot);
     try {
       expect(reopened.inspectBookDeliveryPackage(bookId).versions[0]!.version).toBe(3);

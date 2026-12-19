@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { Schema } from 'prosemirror-model';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { pointAtPosition } from '../../src/renderer/editor.js';
 import { getAutoApplyEditorRevisions, setAutoApplyEditorRevisions } from '../../src/renderer/editor-input-mode.js';
 import { computeInlineRevisionDiff, QUICK_REVISE_TOO_MANY_LINES, QUICK_REVISE_UNCHANGED, spanRevisionSegments } from '../../src/renderer/editor-revisions.js';
 import { APPLIED_BADGE_TEXT, blockMarkDecorations } from '../../src/renderer/mark-decorations.js';
@@ -92,6 +93,22 @@ describe('修改此处 across paragraphs', () => {
 
 describe('✎ 已改 and 🔒 in the text', () => {
   const schema = new Schema({ nodes: { doc: { content: 'paragraph+' }, paragraph: { content: 'text*', attrs: { blockId: { default: '' } }, toDOM: () => ['p', 0] }, text: {} } });
+  it('segments just the selected paragraph, including a composed character and the trailing fallback (#1974)', () => {
+    const paragraph = (blockId: string, text: string) => schema.node('paragraph', { blockId }, text ? schema.text(text) : []);
+    const first = paragraph('first', '前文'), middle = paragraph('middle', '甲e\u0301😀乙');
+    const doc = schema.node('doc', null, [first, middle, paragraph('blank', ''), paragraph('last', '文末')]);
+    const start = first.nodeSize + 1;
+    const segment = vi.spyOn(Intl.Segmenter.prototype, 'segment');
+    try {
+      expect(pointAtPosition(doc, start + 2)).toEqual({ blockId: 'middle', grapheme: 1 });
+      expect(segment.mock.calls.map(([text]) => text)).toEqual([middle.textContent]);
+      expect(pointAtPosition(doc, start + 4)).toEqual({ blockId: 'middle', grapheme: 2 });
+      expect(pointAtPosition(doc, start + 6)).toEqual({ blockId: 'middle', grapheme: 4 });
+      expect(pointAtPosition(doc, start + middle.nodeSize)).toEqual({ blockId: 'blank', grapheme: 0 });
+      expect(pointAtPosition(doc, doc.content.size)).toEqual({ blockId: 'last', grapheme: 2 });
+    } finally { segment.mockRestore(); }
+  });
+
   const mark = (changes: Partial<EditorialMarkAnchorProjection>): EditorialMarkAnchorProjection => ({
     markId: 'm1', kind: 'change-suggestion', blockId: 'b1', fromGrapheme: 1, toGrapheme: 3, anchorState: 'exact', status: 'applied', highlightColor: null,
     sourceKind: 'ai7', sourceOrigin: 'task', sourceLabel: '校对', categoryKey: 'other', categoryLabel: '校对', disposition: 'accepted', deletedText: null, insertedText: null, conflict: null, ...changes,

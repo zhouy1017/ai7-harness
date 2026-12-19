@@ -10,6 +10,7 @@ import { verifyAuthorOutline } from '../../src/service/author-outline.js';
 import { DeliveryDrafts, type DeliveryEnvironment } from '../../src/service/delivery-drafts.js';
 import { freshBodyPackage } from '../../src/service/docx-export.js';
 import * as docx from '../../src/service/docx-export.js';
+import * as catalogue from '../../src/service/editorial-content/catalogue.js';
 import { EditorialContentService } from '../../src/service/editorial-content/service.js';
 import { ManuscriptExportStore } from '../../src/service/manuscript-export.js';
 import * as readThroughContent from '../../src/service/review/read-through-content.js';
@@ -495,6 +496,24 @@ it('rejects copied ledger analysis before writing and exports only the corrected
   const parts = unzipSync(bytes);
   expect(strFromU8(parts['word/document.xml']!)).toContain('原文：小径');
   expect(Object.values(parts).map(p => strFromU8(p)).join('')).not.toContain(privateText);
+});
+
+it('reads the frozen draft and receipt with K05 absent after restart but refuses another export (#1997)', async () => {
+  const draft = withTopic();
+  const preview = drafts.previewAuthorOutline(ref(draft));
+  const target = join(roots.inputRoot, '合成交付记录.docx');
+  const receipt = await drafts.exportAuthorOutline(preview, target);
+  const before = await readFile(target);
+  const full = catalogue.embeddedCatalogue();
+  vi.spyOn(catalogue, 'embeddedCatalogue').mockReturnValue({ ...full, groups: full.groups.filter(g => g.groupId !== 'K05') });
+  const stored = reopen();
+  expect(stored.points.map(p => [p.id, p.selected, p.paragraphs])).toEqual(draft.points.map(p => [p.id, p.selected, p.paragraphs]));
+  expect(stored.template).toBeUndefined();
+  expect(stored.exports).toEqual([receipt]);
+  expect(stored.status.contentGaps).toContainEqual(expect.objectContaining({ groupId: 'K05', code: 'FILE_MISSING' }));
+  await expect(drafts.exportAuthorOutline(preview, target)).rejects.toMatchObject({ code: 'EDITORIAL_CONTENT_UNAVAILABLE' });
+  expect((await readFile(target)).equals(before)).toBe(true);
+  expect(reopen().exports).toEqual([receipt]);
 });
 
 it('rechecks the saved pin after restart and holds the original file when the template is disabled or withdrawn', async () => {

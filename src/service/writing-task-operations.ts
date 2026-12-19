@@ -1,3 +1,4 @@
+import { HISTORY_ONLY } from './historical-task-contracts.js';
 import { writingPlan } from './task-plan.js';
 import { launchedTaskModelLabels, launchedRevisionModelLabels } from './editorial-mark-source.js';
 import { nativeWebRunOfRevision, nativeWebRunOfTask } from './analysis/native-web-record.js';
@@ -113,6 +114,7 @@ import { writingTaskStateLabel, noDefaultRule } from './task-plan.js';
 import {
   DefaultExecutionRuleLedger,
   QUICK_START_DEVELOPER_LIVE,
+  SET_RULE_ORDINARY_PRODUCTION,
   QUICK_START_NEEDS_CONNECTION,
   QUICK_START_NOT_READY,
   QUICK_START_OFFLINE,
@@ -212,6 +214,12 @@ export function internalWritingLedger(host: WritingTaskOperationsHost, input: Wr
 }
 
 export function internalWritingLedgerOf(host: WritingTaskOperationsHost, task: StoredWritingTask): BaselineAnalysisStore {
+  if (task.historicalOnly) {
+    const base = host.analysisCall(() => writingKindDefinition(task.input, task.copyRules, undefined, true));
+    const ledger = new BaselineAnalysisStore(host.authority, host.boundedAuthority, host.control.baselineAnalysisRoute, { ...base, historicalOnly: true });
+    ledger.bindLaunch(host.baselineAnalysis.launch);
+    return ledger;
+  }
   // A Task recorded under `/1` is run and judged under `/1` (#704 P2-2).
   const material = task.materials.find((entry) => entry.refusal !== null)?.refusal ?? null;
   if (task.exemplarsReadable && material === null) return internalWritingLedger(host, task.input, task.copyRules, task.materials.length === 0 ? undefined : task.materials.map((entry) => entry.source));
@@ -599,6 +607,7 @@ export function internalWritingDrafted(host: WritingTaskOperationsHost, bookId: 
     if (known === undefined) {
       const found = internalWritingTaskOf(host, revision.taskIntentId);
       if (found === null) continue;
+      if (found.task.historicalOnly) { latestTypes.add(found.task.typeId); continue; }
       const inspected = host.analysisCall(() => found.ledger.inspect(bookId, undefined, revision.revisionId)) as WritingProjection;
       const draft = inspected.inspectedRevision?.revision.writing.draft;
       known = { typeId: found.task.typeId, drafted: draft != null && draft.usable !== false };
@@ -781,6 +790,7 @@ export function internalWritingQuickStart(host: WritingTaskOperationsHost, bookI
   }
   if (rule === null) return { available: false, reason: quickStartNoRuleReason(pattern), rule: null };
   const reference = defaultExecutionRuleReference(rule, rule.version);
+  if (host.baselineAnalysis.launch.operationalScope === 'ordinary-production') return { available: false, reason: SET_RULE_ORDINARY_PRODUCTION, rule: reference };
   if (internalWritingLiveUnavailable(host)) return { available: false, reason: QUICK_START_DEVELOPER_LIVE, rule: reference };
   // The page's own terms first — no manuscript, a document of the type, 本书不做, a Run under way — as 先看计划 is held to them.
   if (!prepare.allowed) return { available: false, reason: prepare.reason, rule: reference };
@@ -818,6 +828,7 @@ export async function quickStartWritingTask(host: WritingTaskOperationsHost, boo
   }
   const rule = host.ruleCall(() => host.rules.activeFor(bookId, pattern));
   if (rule === null || rule.version.ruleVersionId !== ruleVersionId) return fellBack(QUICK_START_RULE_CHANGED);
+  if (host.baselineAnalysis.launch.operationalScope === 'ordinary-production') return fellBack(SET_RULE_ORDINARY_PRODUCTION);
   if (internalWritingLiveUnavailable(host)) return fellBack(QUICK_START_DEVELOPER_LIVE);
   if (!latest.task.exemplarsReadable) return fellBack(WRITING_EXEMPLAR_MOVED);
   // A rule binds no 资料库 item, so a plan that lists one never starts under it (Issue #428; TASK-026: no widened source).
@@ -854,6 +865,7 @@ export function createWritingDraft(host: WritingTaskOperationsHost, bookId: stri
   const found = internalWritingTaskOf(host, revision.taskIntentId);
   requireStore(found !== null, 'WRITING_RECORD_INVALID', '这一次起草没有记下它的类型与参考材料。');
   const inspected = host.analysisCall(() => found.ledger.inspect(bookId, undefined, revisionId)) as WritingProjection;
+  requireStore(!found.task.historicalOnly, 'ANALYSIS_HISTORY_READ_ONLY', HISTORY_ONLY);
   const draft = inspected.inspectedRevision?.revision.writing.draft ?? null;
   requireStore(draft !== null && draft.usable !== false, 'WRITING_NOT_DRAFTED', '这一次起草没有写出文档草稿，不能打开草稿。');
   const type = productionDocumentType(found.task.typeId, host.authority);

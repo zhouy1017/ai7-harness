@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountShell, ShellPreferences } from '../../src/renderer/shell.js';
 import type { GlobalAttentionReading } from '../../src/renderer/global-attention.js';
 import { commandUsable } from '../../src/renderer/command-usable.js';
-import { BOOK_SECTION_COMMANDS } from '../../src/renderer/commands.js';
+import { BOOK_SECTION_COMMANDS, createCommandDispatcher } from '../../src/renderer/commands.js';
 import { SHELL_LABELS } from '../../src/renderer/shell-labels.js';
 import { ICON_IDS } from '../../src/renderer/components/icon-sprite.js';
 import { preferenceDefaults, PREFERENCES_NOTICES, type PreferenceValues, type PreferencesRendererApi } from '../../src/shared/preferences.js';
@@ -12,6 +12,7 @@ import { installMiniDom, miniDocument, MiniElement } from '../support/mini-dom.j
 let restore: () => void;
 beforeEach(() => {
   restore = installMiniDom();
+  vi.stubGlobal('Node', MiniElement);
   vi.stubGlobal('document', {
     ...miniDocument,
     createElement: miniDocument.createElement,
@@ -22,6 +23,22 @@ beforeEach(() => {
   vi.stubGlobal('window', { matchMedia: () => ({ matches: false, addEventListener: () => undefined }) });
 });
 afterEach(() => { vi.unstubAllGlobals(); restore(); });
+
+it('lends the review page a labelled rail only while the task drawer needs the space', () => {
+  vi.stubGlobal('window', { matchMedia: (query: string) => ({ matches: query.includes('min-width: 1120px'), addEventListener: () => undefined }) });
+  const { surface, toggle, preferences } = mounted();
+  const root = document.documentElement;
+  document.body.dataset['taskDrawer'] = 'open';
+  surface.follow('book-review', { bookId: 'book-b', title: '乙书', section: 'review' });
+  expect(root.dataset['sidebar']).toBe('icons');
+  toggle.click();
+  expect(root.dataset['sidebarOverlay']).toBe('open');
+  expect(preferences.current['shell.sidebarCollapsed']).toBe(false);
+  document.body.dataset['taskDrawer'] = 'closed';
+  surface.follow('book-review', { bookId: 'book-b', title: '乙书', section: 'review' });
+  expect(root.dataset['sidebarOverlay']).toBeUndefined();
+  expect(root.dataset['sidebar']).toBe('full');
+});
 
 function mounted(notice: string | null = null) {
   let values: PreferenceValues = preferenceDefaults();
@@ -47,6 +64,7 @@ function mounted(notice: string | null = null) {
   const openDestination = vi.fn();
   miniDocument.body.append(sidebar as unknown as MiniElement);
   const toggle = document.createElement('button');
+  miniDocument.body.append(toggle as unknown as MiniElement);
   const surface = mountShell({
     sidebar, preferenceNotice, actions, preferences, title: document.createElement('h1'), position, pinLimit: 6,
     attentionEntry, toggle, composing, attentionReader: { subscribe(listener) { publish = listener; return () => {}; } },
@@ -87,14 +105,30 @@ describe('primary navigation', () => {
     expect(available()).toHaveLength(0);
   });
 
+  it.each([['editor', 'manuscript'], ['book-review', 'review'], ['book-evaluation', 'evaluation']] as const)(
+    'does not leave and mount an already open %s tab again', (state, section) => {
+      const app = mounted();
+      app.surface.follow(state, { ...book, section });
+      const row = (key: string) => app.sidebar.querySelector<HTMLElement>(`[data-nav-book-section="${key}"]`)!;
+      row(section).click();
+      expect(app.openSection).not.toHaveBeenCalled();
+      const next = section === 'review' ? 'evaluation' : 'review';
+      row(next).click();
+      expect(app.openSection).toHaveBeenCalledExactlyOnceWith(book, next);
+    });
+
   it('reaches the 18 distinct destinations and returns keyboard focus to each group', async () => {
     const app = mounted();
     const groups = () => [...app.sidebar.querySelectorAll<HTMLElement>('[data-nav-group]')].filter((node) => !node.closest<HTMLElement>('.sidebar-book')?.hidden);
     const names = () => groups().map((node) => node.querySelector('.nav-label')?.textContent);
     expect(names()).toEqual(routes.slice(4).map(([name]) => name));
-    app.surface.follow('editor', { ...book, section: 'manuscript' });
+    app.surface.follow('book-overview', { ...book, section: 'overview' });
     await app.preferences.setCollapsed(true);
     expect(names()).toEqual(routes.map(([name]) => name));
+    const captions = [...app.sidebar.querySelectorAll<HTMLElement>('.sidebar-link .nav-short')];
+    expect(captions).toHaveLength(25);
+    expect(new Set(captions.map(node => node.textContent)).size).toBe(25);
+    for (const caption of captions) expect(caption.textContent).toMatch(/^[\p{Script=Han}]{2,3}$/u);
     for (const [i, [name, destinations]] of routes.entries()) {
       const toggle = groups()[i]!;
       expect(toggle.title).toBe(name);
@@ -161,7 +195,7 @@ describe('primary navigation', () => {
   it('keeps actionable and running counts separate even with both links folded', () => {
     const { sidebar, publish } = mounted();
     const toggle = sidebar.querySelector<HTMLElement>('[data-nav-group="attention"]')!;
-    publish({ kind: 'projection', projection: { groups: [{ key: 'exceptions', items: [{ itemId: 'one' }] }] },
+    publish({ kind: 'projection', projection: { groups: [{ key: 'exceptions', items: [{ itemId: 'one', group: 'exceptions', target: { kind: 'analysis' } }] }] },
       tasks: { groups: [{ items: ['analysis-running', 'review-running'].map((state) => ({ attention: { state } })) }] } } as unknown as GlobalAttentionReading);
     expect(toggle.querySelector('.global-attention-badge')?.textContent).toBe('1');
     expect(toggle.querySelector('.task-navigation-badge')?.textContent).toBe('2');
@@ -213,7 +247,7 @@ describe('mounted shell preferences', () => {
     surface.follow('book-overview', { bookId: 'book-a', title: '甲书', section: 'overview' });
     await vi.waitFor(() => expect(preferences.current['shell.recentBooks'][0]?.section).toBe('overview'));
     const row = sidebar.querySelector<HTMLAnchorElement>('[data-nav-book-group="manuscripts"] [data-nav-agent-workspace="row"]')!;
-    expect(row.textContent).toBe('Agent 工作区');
+    expect(row.querySelector('.nav-label')?.textContent).toBe('Agent 工作区');
     expect(row.getAttribute('data-nav-book-section')).toBeNull();
     row.click();
     expect(openAgentWorkspace).toHaveBeenCalledWith({ bookId: 'book-a', title: '甲书' });
@@ -238,6 +272,37 @@ describe('mounted shell preferences', () => {
 
 // #1319: switching is a direct book row; the library contains the complete catalog.
 describe('sidebar book entries', () => {
+  it('distinguishes overlapping titles across pins and recent Books without changing which Book opens', async () => {
+    const { preferences, sidebar, openBook } = mounted();
+    const titles = ['春天的故事上', '春天的故事下', '春天的故事下'];
+    for (const [index, title] of titles.entries()) await preferences.visit({ bookId: `book-${index}`, title, section: 'review' });
+    await preferences.togglePin({ bookId: 'book-0', title: titles[0]! }, 6);
+    await preferences.setCollapsed(true);
+    const books = [...sidebar.querySelectorAll<HTMLElement>('[data-nav-book]')];
+    expect(new Set(books.map(link => link.querySelector('.nav-short')?.textContent)).size).toBe(3);
+    for (const link of books) {
+      expect(link.getAttribute('aria-label')).toContain('春天的故事');
+      link.click();
+      expect(openBook).toHaveBeenLastCalledWith(link.dataset['navBook']);
+    }
+  });
+
+  it('steps through visible destinations, skipping closed groups and the hidden Book', () => {
+    const { sidebar } = mounted();
+    const step = (key: string) => miniDocument.activeElement!.dispatchEvent({ type: 'keydown', key, bubbles: true });
+    const group = sidebar.querySelector<HTMLElement>('[data-nav-group="collection"]')!;
+    group.focus();
+    step('ArrowDown');
+    expect(document.activeElement).toBe(sidebar.querySelector('[data-nav-group="attention"]'));
+    step('ArrowUp');
+    step('ArrowRight');
+    step('ArrowDown');
+    expect(document.activeElement).toBe(sidebar.querySelector('[data-nav-destination="series"]'));
+    step('End');
+    expect(document.activeElement).toBe(sidebar.querySelector('[data-nav-settings]'));
+    step('Home');
+    expect(document.activeElement).toBe(group);
+  });
   it('reopens the Book from global attention through the library rather than hidden Book sections (#1394 J16)', async () => {
     const { sidebar, preferences, surface, openDestination, openBook } = mounted();
     await preferences.load();
@@ -337,7 +402,35 @@ describe('sidebar book entries', () => {
   });
 });
 
-it('automatically shows icons without saving collapse and holds the toggle, saying why, until the column closes', async () => {
+it.each(['icons', 'overlay'])('opens navigation over a %s column on first paint and restores keyboard focus and the preference', async (column) => {
+  const root = document.documentElement;
+  root.dataset['rightColumn'] = column;
+  const { toggle, sidebar, preferences, composing } = mounted();
+  await preferences.setCollapsed(true);
+  const caller = new MiniElement('input');
+  miniDocument.body.append(caller);
+  caller.focus();
+  const dispatcher = createCommandDispatcher({ platform: 'win32', bindings: () => ({}), composing, announce: vi.fn() });
+  dispatcher.register({ 'view.toggleSidebar': () => toggle.click() });
+  const chord = () => dispatcher.handle({ key: '\\', code: 'Backslash', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, preventDefault: vi.fn() });
+  expect(toggle.disabled).toBe(false);
+  expect(toggle.textContent).toContain('展开导航 ›');
+  chord();
+  expect(root.dataset['sidebarOverlay']).toBe('open');
+  expect(root.dataset['sidebar']).toBe('full');
+  expect(sidebar.contains(document.activeElement)).toBe(true);
+  const escape = (isComposing = false) => miniDocument.activeElement!.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true, isComposing });
+  expect(escape(true)).toBe(true);
+  expect(escape()).toBe(false);
+  expect(document.activeElement).toBe(caller);
+  expect(root.dataset['rightColumn']).toBe(column);
+  expect(root.dataset['sidebar']).toBe('icons');
+  expect(root.dataset['sidebarOverlay']).toBeUndefined();
+  await preferences.load();
+  expect(preferences.current['shell.sidebarCollapsed']).toBe(true);
+});
+
+it('borrows width after resize, dismisses on outside focus and restores persistent controls on widening', async () => {
   let notify = () => {};
   vi.stubGlobal('MutationObserver', class { constructor(callback: () => void) { notify = callback; } observe() {} });
   const { toggle, preferences } = mounted();
@@ -345,16 +438,43 @@ it('automatically shows icons without saving collapse and holds the toggle, sayi
   document.documentElement.dataset['rightColumn'] = 'icons'; notify();
   expect(document.documentElement.dataset['sidebar']).toBe('icons');
   expect(preferences.current['shell.sidebarCollapsed']).toBe(false);
-  expect([toggle.disabled, toggle.title]).toEqual([true, SHELL_LABELS.column]);
+  expect(toggle.disabled).toBe(false);
   toggle.click();
+  expect(document.documentElement.dataset['sidebarOverlay']).toBe('open');
   expect(preferences.current['shell.sidebarCollapsed']).toBe(false);
-  // The overlay form needs the width as much: the same automatic icons, the same held toggle.
   document.documentElement.dataset['rightColumn'] = 'overlay'; notify();
-  expect([document.documentElement.dataset['sidebar'], toggle.disabled, toggle.title]).toEqual(['icons', true, SHELL_LABELS.column]);
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  miniDocument.body.dispatchEvent({ type: 'focusin' });
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
   document.documentElement.dataset['rightColumn'] = 'none'; notify();
-  expect([document.documentElement.dataset['sidebar'], toggle.disabled, toggle.title]).toEqual(['full', false, SHELL_LABELS.collapse]);
+  expect([document.documentElement.dataset['sidebar'], toggle.disabled, toggle.getAttribute('aria-label')]).toEqual(['full', false, SHELL_LABELS.collapse]);
   toggle.click();
   await vi.waitFor(() => expect(preferences.current['shell.sidebarCollapsed']).toBe(true));
   expect(document.documentElement.dataset['sidebar']).toBe('icons');
   delete document.documentElement.dataset['rightColumn'];
+});
+
+it('keeps focus mode, composition, modal and interruption guards when toggling navigation', () => {
+  const root = document.documentElement;
+  root.dataset['focusMode'] = 'on';
+  const { toggle, surface, composing } = mounted();
+  composing.mockReturnValue(true);
+  toggle.click();
+  expect(root.dataset['sidebarOverlay']).toBeUndefined();
+  composing.mockReturnValue(false);
+  const modal = new MiniElement('dialog');
+  modal.setAttribute('open', '');
+  miniDocument.body.append(modal);
+  toggle.click();
+  expect(root.dataset['sidebarOverlay']).toBeUndefined();
+  modal.remove();
+  toggle.click();
+  expect(root.dataset['sidebarOverlay']).toBe('open');
+  toggle.click();
+  expect(root.dataset['focusMode']).toBe('on');
+  expect(document.activeElement).toBe(toggle);
+  surface.interrupt();
+  toggle.click();
+  expect(toggle.disabled).toBe(true);
+  expect(root.dataset['sidebarOverlay']).toBeUndefined();
 });

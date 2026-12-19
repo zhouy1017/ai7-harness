@@ -25,7 +25,7 @@ import {
   parseWritingSynthesis,
   parseWritingUnitMessageHeader,
   parseWritingUnitResult,
-  writingContract,
+  writingContract, writingContract081,
   writingContractDigest,
   writingExemplarLine,
   writingMessageBlockIds,
@@ -144,8 +144,8 @@ export function writingRecordedKindDefinition(
  * The writing kind of one frozen contract, under the copy rules it was recorded with: `/2` for every Task prepared now, `/1` for
  * a Task recorded under #688's contract, which its parse keeps judging under `/1`'s sizes (the Commander's ruling on #704 P2-2).
  */
-export function writingKindDefinition(input: WritingContractInput, rules: WritingCopyRules = WRITING_COPY_RULES, materialSources?: ReadonlyArray<TaskMaterialSource>): AnalysisKindDefinition {
-  const contract = writingContract(input, rules);
+export function writingKindDefinition(input: WritingContractInput, rules: WritingCopyRules = WRITING_COPY_RULES, materialSources?: ReadonlyArray<TaskMaterialSource>, historical = false): AnalysisKindDefinition {
+  const contract = (historical ? writingContract081 : writingContract)(input, rules);
   const promptContractDigest = writingContractDigest(contract);
   const frozen = contract.input;
   const exemplars = { count: frozen.exemplars.length, statement: writingExemplarLine(frozen.type.label, frozen.exemplars) };

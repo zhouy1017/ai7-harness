@@ -208,6 +208,9 @@ describe('review triage (#1525)', () => {
     Object.assign(view.api, { undoManuscript: undo, getManuscriptWindowAt: vi.fn(async () => ({ workingDigest: 'd'.repeat(64) })) });
     view.inspectReviewWorkspace.mockResolvedValue(next); view.surface.refresh(); await flush();
     expect(view.root.querySelector('section.review-batch-applied [data-review-action="batch-undo"]')).not.toBeNull();
+    // A newer batch in this same run and category is not the step whose button was shown.
+    view.inspectEditorHistory.mockResolvedValue({ branchId: 'branch-a', redo: null, undo: { stepId: newer, kind: 'accept-batch', label: '又一批',
+      changeCount: 3, paragraph: 1, batch: { reviewRunIds: [RUN], categoryId: 'typos-and-usage' } } });
     view.root.querySelector('[data-review-action="batch-undo"]')!.click(); await flush();
     expect(undo).toHaveBeenCalledWith(expect.objectContaining({ expectedStepId: STEP }));
     expect(view.status).toHaveBeenLastCalledWith('已撤销 3 条。', 'success');
@@ -224,9 +227,9 @@ describe('review triage (#1525)', () => {
     Object.assign(view.api, { applyChangeSuggestionBatch: vi.fn().mockResolvedValue({ card: null }), undoManuscript: undo,
       getManuscriptWindowAt: vi.fn(async () => ({ workingDigest: 'd'.repeat(64) })), getManuscriptApplyOutcome: vi.fn().mockResolvedValue({ state: 'not-committed' }) });
     view.inspectReviewWorkspace.mockResolvedValue(next); view.surface.refresh(); await flush();
-    view.root.querySelector('[data-review-action="batch-prepare"]')!.click(); await flush();
     view.inspectEditorHistory.mockResolvedValue({ branchId: 'branch-a', redo: null, undo: { stepId: STEP, kind: 'accept-batch', label: '接受本批修改建议（3 条）',
       changeCount: 3, paragraph: 1, batch: { reviewRunIds: [RUN], categoryId: 'typos-and-usage' } } });
+    view.root.querySelector('[data-review-action="batch-prepare"]')!.click(); await flush();
     view.root.querySelector('[data-review-action="batch-undo"]')!.click(); await flush();
     // 撤销本批应用 is Ctrl+Z on exactly the batch's step (Issue #1654).
     expect(undo).toHaveBeenCalledTimes(1);
@@ -362,7 +365,7 @@ describe('terminal factual results through the mounted review workspace (#1058 /
 
   });
 
-  it('shows each factual finding once, collapsed to one badge, its wording, one sentence and three controls, expanded 结论 → 来源 → 你的决定 (#1287, #1683)', async () => {
+  it('shows each factual finding once with direct usage guidance, expanded 结论 → 来源 → 你的决定 (#1287, #1683)', async () => {
     const view = mount('settled'); await flush();
     const card = () => view.root.querySelector('li.fact-lens-row article.fact-card')!;
     expect(view.root.querySelectorAll('.fact-lens-row .review-finding').length).toBe(1);
@@ -370,7 +373,7 @@ describe('terminal factual results through the mounted review workspace (#1058 /
     expect(card().querySelectorAll('[data-state-term]').map((node) => [node.dataset['stateTerm'], node.textContent])).toEqual([['事实核查', '证据支持']]);
     expect(card().querySelectorAll('.review-finding-quote').map((node) => node.textContent)).toEqual(['「公开合成核查文字」']);
     expect(card().querySelector('.fact-card-sentence')!.textContent).toBe('有已核对来源；待你决定。');
-    expect(card().querySelectorAll('button').map((node) => node.textContent)).toEqual(['展开', '回到原文', '忽略']);
+    expect(card().querySelectorAll('button').map((node) => node.textContent)).toEqual(['展开', '回到原文', '忽略', '保留用法']);
     expect(card().querySelector('[data-fact-action="fact-workspace"]')!.getAttribute('aria-expanded')).toBe('false');
     expect(view.root.textContent).not.toContain('未外部复核');
     expect(view.inspectEvidenceWorkspace).not.toHaveBeenCalled();
@@ -543,10 +546,11 @@ describe('terminal factual results through the mounted review workspace (#1058 /
   });
 });
 
-async function selectionSheet(composite = false) {
+async function selectionSheet(composite = false, ordinary = false) {
   setTechnicalLayerVisible(false);
   const procedureId = 'ai7-procedure/selection-memory';
   const view = mount('failed', 1, composite ? `${procedureId}@1` : null); const next = workspace(); const available = { available: true, unavailableReason: null };
+  if (ordinary) next.confirmModelStart = true;
   if (composite) view.api.procedureLibrary = vi.fn().mockResolvedValue({ procedures: [{ procedureId, executorKind: 'review',
     versions: [{ procedureId, version: 1, digest: 'a'.repeat(64) }], documents: [{ version: 1, title: '固定顺序工序',
       members: [{ categoryId: 'style-and-format' }, { categoryId: 'typos-and-usage' }] }] }] });
@@ -557,7 +561,7 @@ async function selectionSheet(composite = false) {
     batchApply: false, searchEngine: false, modelFree: false, changedUnits: 1, available: true, unavailableReason: null,
     basis: { categoryId, executor: 'review-category-contract', searchEngine: false, guidelineDocuments: [], procedure: { title: '审阅', version: '1' } },
     guidelineDocuments: [], procedure: { title: '审阅', version: '1' }, scopes: { whole: available, chapters: available, changed: categoryId === 'style-and-format' ? unavailable : available, selection: unavailable } }));
-  const prepare = vi.fn(async () => { throw new Error('synthetic preparation refusal retains the sheet'); });
+  const prepare = vi.fn(async (_input: unknown) => { throw new Error('synthetic preparation refusal retains the sheet'); });
   Object.assign(view.api, { launchReviewRun: prepare });
   view.inspectReviewWorkspace.mockResolvedValue(next); view.surface.refresh(); await flush();
   view.root.querySelector('[data-review-action="new-review"]')!.click(); await flush();
@@ -569,6 +573,47 @@ async function selectionSheet(composite = false) {
 
 describe('configuration selection memory (#1374)', () => {
   afterEach(() => setTechnicalLayerVisible(true));
+  it('previews a first ordinary review and invalidates consent after a change (#1963)', async () => {
+    const view = await selectionSheet(false, true);
+    const preview = vi.fn(async () => ({ send: '服务甲 · 模型一', scope: '全书', usage: '预计阅读两段', startReceipt: 'a'.repeat(64) }));
+    Object.assign(view.api, { previewTaskLaunch: preview });
+    const start = () => view.root.querySelector('[data-review-action="start"]')!;
+    expect(start().textContent).toBe('查看计划');
+    start().click(); await flush();
+    expect(view.prepare).not.toHaveBeenCalled();
+    expect(view.root.textContent).toContain('服务甲 · 模型一 · 全书 · 预计阅读两段');
+    expect(start().textContent).toBe('确认开始审阅');
+    view.change(view.box('style-and-format'), false);
+    start().click(); await flush();
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(view.prepare).not.toHaveBeenCalled();
+    start().click(); await flush();
+    expect(view.prepare).toHaveBeenCalledWith(expect.objectContaining({ previewed: 'a'.repeat(64) }));
+  });
+  it('shows per-check recipients and rereads changed tiers before consent, while unified dispatch leaves them alone (#2014)', async () => {
+    const view = await selectionSheet(false, true);
+    const mode = view.root.querySelector('[aria-label="审阅模型分配"]')!;
+    const tiers = { low: { modelConnectionId: 'a', modelId: 'one', reasoningEffort: 'off' } };
+    const savePreference = vi.fn();
+    Object.assign(window, { ai7: { getPreferences: async () => ({ values: { ...preferenceDefaults(), 'model.reviewTiers': structuredClone(tiers) } }), savePreference } });
+    const preview = vi.fn(async () => ({ reviewAssignments: [`文字 · ${tiers.low.modelId} · 外发全书 · 预计阅读 2 个范围`], startReceipt: tiers.low.modelId }));
+    Object.assign(view.api, { previewTaskLaunch: preview });
+    view.change(mode, 'smart');
+    const press = async () => { view.root.querySelector('[data-review-action="start"]')!.click(); await flush(); };
+    await press();
+    expect(view.root.textContent).toContain('文字 · one · 外发全书 · 预计阅读 2 个范围');
+    tiers.low.modelId = 'two';
+    await press();
+    expect(view.prepare).not.toHaveBeenCalled();
+    expect(view.root.textContent).toContain('文字 · two');
+    await press();
+    expect(view.prepare).toHaveBeenCalledWith(expect.objectContaining({ reviewModelTiers: tiers, previewed: 'two', executionConfig: {} }));
+    view.change(mode, 'single');
+    await press(); await press();
+    expect(view.prepare).toHaveBeenCalledTimes(2);
+    expect(view.prepare.mock.lastCall?.[0]).not.toHaveProperty('reviewModelTiers');
+    expect(savePreference).not.toHaveBeenCalledWith(expect.objectContaining({ key: 'model.reviewTiers' }));
+  });
   it('expands a category basis without dismissing the sheet or losing its choices (#1526)', async () => {
     const view = await selectionSheet();
     const basis = view.root.querySelector('[data-review-category-option="style-and-format"] .review-category-basis')!;
@@ -926,8 +971,9 @@ describe('review triage in place (#1525)', () => {
     expect(root.querySelector('[data-review-action="batch-prepare"]')!.disabled).toBe(false);
     expect(root.querySelectorAll('[data-review-filter] button').every((node) => !node.disabled)).toBe(true);
     expect((inCard(root, 'rvf_s2', 'reject') as MiniElement).disabled).toBe(false);
-    // Card 1 is decided, so it no longer offers 接受并应用 and 拒绝; nothing else stays disabled.
-    expect(enabled()).toBe(before - 2);
+    // Card 1 is decided, so it no longer offers 接受并应用, 拒绝 or 保留用法.
+    expect(root.querySelectorAll('[data-review-action="keep-usage"]')).toHaveLength(1);
+    expect(enabled()).toBe(before - 3);
   });
 
   it('reads the Run again when a decision fails', async () => {

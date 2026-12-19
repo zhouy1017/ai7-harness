@@ -30,12 +30,12 @@ beforeEach(() => {
 });
 afterEach(() => { surface?.destroy(); surface = null; delete miniSelect.add; vi.unstubAllGlobals(); uninstall(); });
 
-async function mount(items: GlobalAttentionItemProjection[], books = BOOKS, saved: Record<string, string> = {}) {
+async function mount(items: GlobalAttentionItemProjection[], books = BOOKS, saved: Record<string, string> = {}, quickStarts: import('../../src/shared/protocol.js').TaskOverviewProjection['quickStarts'] = []) {
   vi.stubGlobal('window', { setInterval: () => 0, clearInterval: () => undefined, setTimeout: () => 0, clearTimeout: () => undefined });
   vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ type: 'all', time: 'all', ...saved }), setItem: () => undefined });
   const projection = { ...composeTaskOverview({ groups: items.length === 0 ? [] : [{ key: 'active', items, total: items.length }], actionableCount: 0, running: items.length > 0, processing: { state: 'local' } }, 2, () => null), books };
   const root = document.createElement('section'); miniDocument.body.append(root as never);
-  surface = mountTaskOverview({ root, api: { inspectTaskOverview: async () => projection, startQuickTasks: vi.fn(async () => ({ results: [] })) } as unknown as RendererApi,
+  surface = mountTaskOverview({ root, api: { inspectTaskOverview: async () => ({ ...projection, quickStarts }), startQuickTasks: vi.fn(async () => ({ results: [] })) } as unknown as RendererApi,
     setStatus: vi.fn(), openTarget: vi.fn(), openBook: vi.fn(), openResult: vi.fn() });
   await new Promise((resolve) => setTimeout(resolve, 0));
   return root as unknown as MiniElement;
@@ -44,6 +44,19 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 const ticked = (root: MiniElement): string[] => root.querySelectorAll('.task-overview-sheet input').filter((input) => input.checked).map((input) => input.value);
 
 describe('发起任务 sheet', () => {
+  it('shows the selected book’s rule beside quick start and blocks a book without it (#1963)', async () => {
+    const summary = '模型甲 · 全书 · 预计阅读 2 个范围 × 1 项';
+    const root = await mount([], BOOKS, { book: 'book-1' }, [{ bookId: 'book-1', procedureId: 'rule:review:style', label: '格式', summary, ruleVersionId: 'v1' }]);
+    root.querySelector('[data-task-overview-start]')!.click(); await settled();
+    const type = root.querySelector('[aria-label="工序"]')!;
+    type.value = 'rule:review:style'; type.dispatchEvent({ type: 'change' });
+    const start = root.querySelector('[data-task-overview-enqueue]')!;
+    expect(start.textContent).toContain('快速开始');
+    expect(root.textContent).toContain(summary);
+    const other = root.querySelectorAll('.task-overview-sheet input')[0]!;
+    other.checked = true; other.dispatchEvent({ type: 'change', bubbles: true });
+    expect(start.disabled).toBe(true);
+  });
   it('opens with no Book ticked on a page that has none, and counts what is ticked', async () => {
     const root = await mount([]);
     root.querySelector('[data-task-overview-start]')!.click(); await settled();

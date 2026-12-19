@@ -20,7 +20,7 @@ import {
   INITIAL_EVALUATION_UNIT_RESULT_SCHEMA,
   buildInitialEvaluationSynthesisMessage,
   buildInitialEvaluationUnitMessage,
-  initialEvaluationContract,
+  initialEvaluationContract, initialEvaluationContract081,
   initialEvaluationContractDigest,
   initialEvaluationMessageBlockIds,
   initialEvaluationObservationSetDigest,
@@ -101,8 +101,8 @@ function closedUnits(closed: ReadonlyArray<ClosedUnitOutcome<unknown>>): ClosedI
   return closed.map((outcome) => ({ unitOrdinal: outcome.unitOrdinal, result: outcome.result as InitialEvaluationUnitResult }));
 }
 
-export function initialEvaluationKindDefinition(profile: InitialEvaluationProfileInput & { readonly sha256: string }): AnalysisKindDefinition {
-  const contract = initialEvaluationContract({ ...profile, ...(profile.readiness === undefined ? {} : { profileSha256: profile.sha256 }) });
+export function initialEvaluationKindDefinition(profile: InitialEvaluationProfileInput & { readonly sha256: string }, historical = false): AnalysisKindDefinition {
+  const contract = (historical ? initialEvaluationContract081 : initialEvaluationContract)({ ...profile, ...(profile.readiness === undefined ? {} : { profileSha256: profile.sha256 }) });
   const promptContractDigest = initialEvaluationContractDigest(contract);
   const itemIds = contract.profile.items.map((item) => item.itemId);
   return {
@@ -172,6 +172,7 @@ export function initialEvaluationKindDefinition(profile: InitialEvaluationProfil
         assurance: reduction.assurance,
         gaps: reduction.gaps,
         components: { evaluation: reduction.evaluation },
+        hasIndependentNotes: reduction.evaluation.items.some(item => item.observations.length > 0),
         conflictCount: 0,
       };
     },

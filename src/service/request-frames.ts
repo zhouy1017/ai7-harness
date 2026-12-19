@@ -5,8 +5,6 @@ import { validProcedureSkills } from './procedures/skill-references.js';
 import { isLearningFoundationOperation } from '../shared/protocol/learning.js';
 import { MODEL_COMPARISON_OPERATIONS } from '../shared/protocol/model-comparison.js';
 import { validBookFindingsFilters } from './book-findings.js';
-import { EVIDENCE_ASSURANCE_LEVELS } from '../shared/protocol/factual-verification.js';
-import { validLocalOptions } from './review/deterministic/plan.js';
 import { validReasoningEffort, validRuntimeExecutionConfig, validTaskRelaunchSource } from '../shared/runtime-execution-config.js';
 import { canonicalPlanEdits } from './analysis/plan-edits.js';
 import { validStructureChoice } from '../shared/protocol/import-structure.js';
@@ -77,15 +75,9 @@ import {
   type ProductionDocumentRecipientKind,
   MAX_PUBLICATION_SCOPE_CHARACTERS,
   MAX_REPLACEMENT_EXCLUSIONS,
-  MAX_REVIEW_FINDING_REASON_CHARACTERS,
-  MAX_REVIEW_RUN_CATEGORIES,
   J03_TASK_GOAL,
   MILESTONE_PURPOSE_KINDS,
   REVIEW_FINDING_ID_PATTERN,
-  REVIEW_FINDING_PAGE_KEYS,
-  REVIEW_FINDING_SEVERITIES,
-  REVIEW_FINDING_STATUSES,
-  REVIEW_SCOPE_KINDS,
   TASK_PLAN_KINDS,
   MAX_TASK_INTENT_GOAL_LENGTH,
   MAX_TASK_INTENT_DRAFT_RANGES,
@@ -96,9 +88,6 @@ import {
   SERIES_KNOWLEDGE_REUSE_SCOPES,
   type BaselineAnalysisUpdateMode,
   type MilestonePurposeKind,
-  type ReviewFindingSeverity,
-  type ReviewFindingStatus,
-  type ReviewScopeKind,
   type ServiceRequest,
   type TaskPlanKind,
 } from '../shared/protocol.js';
@@ -106,8 +95,9 @@ import { MAX_WRITING_MATERIALS, USAGE_GROUPINGS, USAGE_RANGES } from '../shared/
 import { SERIES_EXCLUSION_ACTIONS, SERIES_EXCLUSION_TARGET_KINDS, type SeriesExclusionAction, type SeriesExclusionTargetKind } from '../shared/protocol.js';
 import { BACKGROUND_ANALYSIS_CEILING_MAX, FACTUAL_VERIFICATION_OUTCOMES, VERIFICATION_REVIEW_DISPOSITIONS } from '../shared/protocol.js';
 import { CONFLICT_RESOLUTIONS, type ConflictResolution } from '../shared/conflict-units.js';
-import { readBookBriefFields, readBookBriefLaunchChoice } from '../shared/protocol/book-brief.js';
+import { readBookBriefFields } from '../shared/protocol/book-brief.js';
 import { isPersonIdentityOperation, validPersonIdentityInput } from './people/person-frames.js';
+import { isReviewOperation, procedureDefinitionPin, validReviewCategoryIds, validReviewExecution, validReviewInput } from './review/request-frames.js';
 import { isReturnedReviewOperation, validReturnedReviewInput } from './returned/review-frames.js';
 import { isWholeReviewOperation, validWholeReviewInput } from './whole-review-frames.js';
 
@@ -155,11 +145,6 @@ function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): 
 
 export function isSafeInteger(value: unknown, minimum = 0): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= minimum;
-}
-
-function procedureDefinitionPin(candidate: unknown): boolean {
-  return isRecord(candidate) && hasExactKeys(candidate, ['procedureId', 'version', 'digest']) &&
-    isBoundedString(candidate.procedureId, 160) && isSafeInteger(candidate.version, 1) && typeof candidate.digest === 'string' && /^[a-f0-9]{64}$/u.test(candidate.digest);
 }
 
 function isBoundedString(value: unknown, maximum: number, allowEmpty = false): value is string {
@@ -339,6 +324,13 @@ function validModelComparisonInput(op: string, input: unknown): boolean {
     typeof input.receipt === 'string' && /^[0-9a-f]{64}$/u.test(input.receipt);
 }
 
+function validEditorRevision(value: unknown, count: number, batch: boolean): boolean {
+  return isRecord(value) && hasExactKeys(value, ['kind', 'clientMarkIds']) &&
+    (value.kind === 'revise' || !batch && value.kind === 'replace-current') &&
+    Array.isArray(value.clientMarkIds) && value.clientMarkIds.length === count &&
+    value.clientMarkIds.every(validUuid) && new Set(value.clientMarkIds).size === count;
+}
+
 function validUuid(value: unknown): value is string {
   return isBoundedString(value, 36) && UUID_PATTERN.test(value);
 }
@@ -349,36 +341,6 @@ function validConflictUnitResolution(value: unknown): boolean {
   if (value.resolution === null) return value.text === null;
   if (!CONFLICT_RESOLUTIONS.includes(value.resolution as ConflictResolution)) return false;
   return value.resolution === 'edited' ? isBoundedString(value.text, MAX_MARK_BODY_CODE_UNITS, true) : value.text === null;
-}
-
-/** Distinct category identities, between `minimum` and the most one Review Run request names. */
-function validReviewCategoryIds(values: readonly unknown[], minimum: number): boolean {
-  return values.length >= minimum && values.length <= MAX_REVIEW_RUN_CATEGORIES &&
-    values.every((value) => isReviewCategoryId(value)) && new Set(values).size === values.length;
-}
-
-/**
- * 选章 names its first and last chapter by each chapter's first block, and 当前选区 its first and last block (Issue #423,
- * S77b); every other scope names neither.
- */
-function validReviewRunScope(value: unknown): boolean {
-  if (!isRecord(value) || !hasExactKeys(value, ['kind', 'fromChapterBlockId', 'toChapterBlockId']) ||
-      !REVIEW_SCOPE_KINDS.includes(value.kind as ReviewScopeKind)) return false;
-  return value.kind === 'chapters' || value.kind === 'selection'
-    ? isBoundedString(value.fromChapterBlockId, 28) && MARK_BLOCK_PATTERN.test(value.fromChapterBlockId) &&
-      isBoundedString(value.toChapterBlockId, 28) && MARK_BLOCK_PATTERN.test(value.toChapterBlockId)
-    : value.fromChapterBlockId === null && value.toChapterBlockId === null;
-}
-
-/**
- * 忽略并说明's reason: not blank, and at most the reason's characters once trimmed. The raw text may
- * carry the whitespace the store trims, so its own ceiling leaves room for that and for characters
- * outside the Basic Multilingual Plane.
- */
-function validReviewFindingReason(value: unknown): boolean {
-  if (!isBoundedString(value, MAX_REVIEW_FINDING_REASON_CHARACTERS * 4)) return false;
-  const reason = value.trim();
-  return reason.length > 0 && [...reason].length <= MAX_REVIEW_FINDING_REASON_CHARACTERS;
 }
 
 /**
@@ -463,20 +425,6 @@ function validLearningMaterialKey(value: unknown): boolean {
   return isBoundedString(value, 160) && LEARNING_MATERIAL_KEY_PATTERN.test(value);
 }
 
-/** What every start of a review may choose beside its scope, checked by the one rule wherever the start is named from. */
-function validReviewExecution(input: Record<string, unknown>): boolean {
-  return [input.previewed, input.confirmedWithoutChapters].every((value) => value === undefined || (isBoundedString(value, 64) && HEX_DIGEST_PATTERN.test(value))) &&
-    validTaskSkillChoices(input.skills) && (input.brief === undefined || readBookBriefLaunchChoice(input.brief) !== null) &&
-    (input.rememberedChoice === undefined || typeof input.rememberedChoice === 'boolean') &&
-    (input.executionConfig === undefined || validRuntimeExecutionConfig(input.executionConfig)) &&
-    (input.startWhen === undefined || input.startWhen === 'now' || input.startWhen === 'idle' || input.startWhen === 'when-online') &&
-    (input.evidenceAssuranceLevel === undefined || EVIDENCE_ASSURANCE_LEVELS.some(level => level === input.evidenceAssuranceLevel)) &&
-    (input.planEdits === undefined || (isRecord(input.planEdits) &&
-      Object.keys(input.planEdits).every(key => ['removedSteps', 'disallowedAdaptations', 'askFirstAdaptations', 'runBudgetCeiling'].includes(key)) &&
-      canonicalPlanEdits({ removedSteps: input.planEdits.removedSteps, disallowedAdaptations: input.planEdits.disallowedAdaptations,
-        askFirstAdaptations: input.planEdits.askFirstAdaptations, runBudgetCeiling: input.planEdits.runBudgetCeiling }) !== null));
-}
-
 export function decodeRequest(frame: Uint8Array): ServiceRequest {
   let value: unknown;
   try {
@@ -493,6 +441,10 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
   if (isLearningFoundationOperation(op) && isRecord(value.input)) return value as ServiceRequest;
   if ((MODEL_COMPARISON_OPERATIONS as readonly string[]).includes(op)) {
     if (!validModelComparisonInput(op, value.input)) throw new ProtocolError(tentativeId);
+    return value as unknown as ServiceRequest;
+  }
+  if (isReviewOperation(op)) {
+    if (!validReviewInput(op, value.input)) throw new ProtocolError(tentativeId);
     return value as unknown as ServiceRequest;
   }
   if (isWholeReviewOperation(op)) {
@@ -1063,20 +1015,19 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
       break;
     }
     case 'controlTaskRun': {
-      const input = requireInput(value.input, ['bookId', 'kind', 'ref', 'action'], tentativeId);
-      if (!validUuid(input.bookId) || !validUuid(input.ref) || !START_WHEN_ONLINE_TASK_KINDS.includes(input.kind as never) ||
+      const input = requireInputWithOptional(value.input, ['bookId', 'kind', 'ref', 'action'], ['cancellation'], tentativeId);
+      if (!validUuid(input.bookId) || !validUuid(input.ref) ||
+          !(START_WHEN_ONLINE_TASK_KINDS.includes(input.kind as never) || (input.kind === 'baseline-analysis' && input.cancellation !== undefined)) ||
           !['pause', 'resume', 'cancel'].includes(input.action as string)) throw new ProtocolError(tentativeId);
+      if (input.cancellation !== undefined) {
+        const choice = requireInput(input.cancellation, ['runRecordId', 'partial'], tentativeId);
+        if (input.action !== 'cancel' || !validUuid(choice.runRecordId) || (choice.partial !== 'keep' && choice.partial !== 'discard')) throw new ProtocolError(tentativeId);
+      }
       break;
     }
     case 'redoTaskPlan': {
       const input = requireInput(value.input, ['bookId', 'kind', 'ref'], tentativeId);
       if (!validUuid(input.bookId) || !validUuid(input.ref) || !START_WHEN_ONLINE_TASK_KINDS.includes(input.kind as never)) throw new ProtocolError(tentativeId);
-      break;
-    }
-    case 'quickStartReviewRun': {
-      const input = requireInput(value.input, ['bookId', 'reviewRunId', 'planEnvelopeDigest', 'ruleVersionId'], tentativeId);
-      if (!validUuid(input.bookId) || !validUuid(input.reviewRunId) || !validUuid(input.ruleVersionId) ||
-          !isBoundedString(input.planEnvelopeDigest, 64) || !HEX_DIGEST_PATTERN.test(input.planEnvelopeDigest)) throw new ProtocolError(tentativeId);
       break;
     }
     // 提交回答 (Issue #422, S76d): the question and the Task it belongs to, the one option chosen, and a note or none.
@@ -1928,55 +1879,12 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
       if (!validUuid(input.bookId) || !validUuid(input.taskIntentId)) throw new ProtocolError(tentativeId);
       break;
     }
-    // 审阅 (Issue #417). A Review Run is named by its identity within the route's Book; which categories
-    // exist, what a scope can read and whether a plan still stands are the store's to decide.
-    case 'inspectReviewWorkspace': {
-      // The Run to open, and — each optional, `null` or absent for none — the page cursor and the four
-      // filters of the results; a filter is a view and never names more than a Run already holds.
-      const input = requireInputWithOptional(value.input, ['bookId', 'reviewRunId'], [...REVIEW_FINDING_PAGE_KEYS, 'executionConfig'], tentativeId);
-      if (input.executionConfig !== undefined && !validRuntimeExecutionConfig(input.executionConfig)) throw new ProtocolError(tentativeId);
-      if (!validUuid(input.bookId) || !(input.reviewRunId === null || validUuid(input.reviewRunId)) ||
-          !optionalOrNull(input, 'findingsAfterOrdinal', (after) => isSafeInteger(after, 1)) ||
-          !optionalOrNull(input, 'excludedAfterOrdinal', (after) => isSafeInteger(after, 1)) ||
-          !optionalOrNull(input, 'categoryId', isReviewCategoryId) ||
-          !optionalOrNull(input, 'severity', (severity) => REVIEW_FINDING_SEVERITIES.includes(severity as ReviewFindingSeverity)) ||
-          !optionalOrNull(input, 'status', (status) => REVIEW_FINDING_STATUSES.includes(status as ReviewFindingStatus)) ||
-          !optionalOrNull(input, 'chapterBlockId', (blockId) => isBoundedString(blockId, 28) && MARK_BLOCK_PATTERN.test(blockId))) {
-        throw new ProtocolError(tentativeId);
-      }
-      break;
-    }
     case 'inspectHouseWordList':
     case 'saveHouseWordList': {
       try {
         if (value.op === 'inspectHouseWordList') validateInspectHouseWordListInput(value.input);
         else validateSaveHouseWordListInput(value.input);
       } catch { throw new ProtocolError(tentativeId); }
-      break;
-    }
-    case 'launchReviewRun':
-    case 'prepareReviewRun': {
-      // A sheet pre-filled from a Captured Procedure (Issue #65, S30) names the exact version and digest it was filled from.
-      const input = requireInputWithOptional(value.input, ['bookId', 'categoryIds', 'scope'], ['capturedProcedure', 'procedureDefinition', 'materialIds', 'seriesId', 'localCheck', 'decisionId', ...(value.op === 'launchReviewRun' ? ['clientCommandId', 'executionConfig', 'rememberedChoice', 'evidenceAssuranceLevel', 'startWhen', 'relaunchOf', 'planEdits', 'skills', 'brief', 'previewed', 'confirmedWithoutChapters'] : [])], tentativeId);
-      if (!validReviewExecution(input)) throw new ProtocolError(tentativeId);
-      if (input.relaunchOf !== undefined && !validTaskRelaunchSource(input.relaunchOf)) throw new ProtocolError(tentativeId);
-      if (input.decisionId !== undefined && (!validUuid(input.decisionId) || !Array.isArray(input.categoryIds) || input.categoryIds.length !== 1 || input.categoryIds[0] !== 'factual-review')) throw new ProtocolError(tentativeId);
-      if (value.op === 'launchReviewRun' && (!validUuid(input.clientCommandId) ||
-          (input.evidenceAssuranceLevel !== undefined && (!Array.isArray(input.categoryIds) || !input.categoryIds.includes('factual-review'))))) throw new ProtocolError(tentativeId);
-      // A composite version (Issue #1173) names the exact Procedure Definition; its members, 确定性检查 first, are the categories.
-      const composite = input.procedureDefinition != null;
-      if (!optionalOrNull(input, 'procedureDefinition', procedureDefinitionPin) || (composite && (input.capturedProcedure != null || input.decisionId !== undefined))) throw new ProtocolError(tentativeId);
-      if (input.localCheck !== undefined && (!validLocalOptions(input.localCheck) || !Array.isArray(input.categoryIds) || input.categoryIds[0] !== 'local-text-check' || (!composite && input.categoryIds.length !== 1))) throw new ProtocolError(tentativeId);
-      if (Array.isArray(input.categoryIds) && input.categoryIds.includes('local-text-check') &&
-        (!validLocalOptions(input.localCheck) || input.capturedProcedure != null || input.seriesId != null || (Array.isArray(input.materialIds) && input.materialIds.length > 0))) throw new ProtocolError(tentativeId);
-      if (!optionalOrNull(input, 'seriesId', validUuid)) throw new ProtocolError(tentativeId);
-      if (!validUuid(input.bookId) || !Array.isArray(input.categoryIds) || !validReviewCategoryIds(input.categoryIds, 1) ||
-          !validReviewRunScope(input.scope) ||
-          !(input.materialIds === undefined || (Array.isArray(input.materialIds) && input.materialIds.length <= MAX_WRITING_MATERIALS && input.materialIds.every(validUuid))) ||
-          !optionalOrNull(input, 'capturedProcedure', (pin) => isRecord(pin) && hasExactKeys(pin, ['versionId', 'documentSha256']) &&
-            validUuid(pin.versionId) && isBoundedString(pin.documentSha256, 64) && HEX_DIGEST_PATTERN.test(pin.documentSha256))) {
-        throw new ProtocolError(tentativeId);
-      }
       break;
     }
     // 可复用工序 (Issue #65, plan slice S30; ADR 0087): each names the route's Book where it reads one, and the version or
@@ -2198,24 +2106,6 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
       if (!validUuid(input.proposalVersionId) || !isBoundedString(input.destination, 4096)) throw new ProtocolError(tentativeId);
       break;
     }
-    case 'authorizeReviewRun': {
-      // One exact plan digest per Task-backed category; a Run of the leads alone approves none.
-      const input = requireInput(value.input, ['bookId', 'reviewRunId', 'planDigests'], tentativeId);
-      if (!validUuid(input.bookId) || !validUuid(input.reviewRunId) || !Array.isArray(input.planDigests) ||
-          !input.planDigests.every((entry) => isRecord(entry) && hasExactKeys(entry, ['categoryId', 'planEnvelopeDigest']) &&
-            isBoundedString(entry.planEnvelopeDigest, 64) && HEX_DIGEST_PATTERN.test(entry.planEnvelopeDigest)) ||
-          !validReviewCategoryIds(input.planDigests.map((entry: Record<string, unknown>) => entry.categoryId), 0)) {
-        throw new ProtocolError(tentativeId);
-      }
-      break;
-    }
-    case 'generateReviewSynthesis': {
-      const input = requireInputWithOptional(value.input, ['bookId', 'reviewRunId', 'clientCommandId'], ['executionConfig', 'rememberedChoice'], tentativeId);
-      if (!validUuid(input.bookId) || !validUuid(input.reviewRunId) || !validUuid(input.clientCommandId) ||
-          (input.executionConfig !== undefined && !validRuntimeExecutionConfig(input.executionConfig)) ||
-          (input.rememberedChoice !== undefined && typeof input.rememberedChoice !== 'boolean')) throw new ProtocolError(tentativeId);
-      break;
-    }
     case 'inspectNativeWebSwitch': {
       const input = requireInputWithOptional(value.input, ['bookId', 'runRecordId'], ['fromStep'], tentativeId);
       if (!validUuid(input.bookId) || !validUuid(input.runRecordId) ||
@@ -2226,27 +2116,6 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
       const input = requireInput(value.input, ['bookId', 'runRecordId', 'ability', 'digest', 'clientCommandId'], tentativeId);
       if (!validUuid(input.bookId) || !validUuid(input.runRecordId) || !validUuid(input.clientCommandId) || (input.ability !== 'search' && input.ability !== 'read') ||
           !isBoundedString(input.digest, 64) || !HEX_DIGEST_PATTERN.test(input.digest)) throw new ProtocolError(tentativeId);
-      break;
-    }
-    case 'continueReviewRun':
-    case 'cancelReviewRun':
-    case 'generateReviewReport': {
-      const input = requireInput(value.input, ['bookId', 'reviewRunId'], tentativeId);
-      if (!validUuid(input.bookId) || !validUuid(input.reviewRunId)) throw new ProtocolError(tentativeId);
-      break;
-    }
-    case 'recordReviewFindingDisposition': {
-      const input = requireInput(value.input, ['bookId', 'reviewRunId', 'findingId', 'disposition', 'reason'], tentativeId);
-      if (!validUuid(input.bookId) || !validUuid(input.reviewRunId) ||
-          !isBoundedString(input.findingId, 28) || !REVIEW_FINDING_ID_PATTERN.test(input.findingId) ||
-          input.disposition !== 'ignored' || !validReviewFindingReason(input.reason)) {
-        throw new ProtocolError(tentativeId);
-      }
-      break;
-    }
-    case 'inspectReviewFindingOfMark': {
-      const input = requireInput(value.input, ['bookId', 'markId'], tentativeId);
-      if (!validUuid(input.bookId) || !validUuid(input.markId)) throw new ProtocolError(tentativeId);
       break;
     }
     case 'prepareNewBookReview': {
@@ -2515,15 +2384,16 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
       break;
     }
     case 'applyChangeSuggestion': {
-      const input = requireInput(
+      const input = requireInputWithOptional(
         value.input,
         ['manuscriptId', 'branchId', 'windowStartBlockId', 'markId', 'clientEffectId', 'interaction', 'editedText', 'reason'],
-        tentativeId,
+        ['editorRevision'], tentativeId,
       );
       if (
         !validMarkBinding(input) ||
         !isBoundedString(input.markId, 36) || !UUID_PATTERN.test(input.markId) ||
         !isBoundedString(input.clientEffectId, 36) || !UUID_PATTERN.test(input.clientEffectId) ||
+        (input.editorRevision !== undefined && (input.interaction !== 'accept-and-apply' || !validEditorRevision(input.editorRevision, 1, false))) ||
         !(input.interaction === 'accept-and-apply' || input.interaction === 'accept-edited-and-apply' || input.interaction === 'apply-recorded-decision') ||
         !(input.editedText === null || isBoundedString(input.editedText, MAX_MARK_BODY_CODE_UNITS, true)) ||
         !(input.reason === null || isBoundedString(input.reason, MAX_MARK_BODY_CODE_UNITS))
@@ -2533,11 +2403,12 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
       break;
     }
     case 'applyChangeSuggestionBatch': {
-      const input = requireInput(value.input, ['manuscriptId', 'branchId', 'windowStartBlockId', 'markIds', 'clientEffectId'], tentativeId);
+      const input = requireInputWithOptional(value.input, ['manuscriptId', 'branchId', 'windowStartBlockId', 'markIds', 'clientEffectId'], ['editorRevision'], tentativeId);
       if (
         !validMarkBinding(input) ||
         !isBoundedString(input.clientEffectId, 36) || !UUID_PATTERN.test(input.clientEffectId) ||
         !Array.isArray(input.markIds) || input.markIds.length === 0 || input.markIds.length > 500 ||
+        (input.editorRevision !== undefined && !validEditorRevision(input.editorRevision, input.markIds.length, true)) ||
         !input.markIds.every((markId) => isBoundedString(markId, 36) && UUID_PATTERN.test(markId))
       ) {
         throw new ProtocolError(tentativeId);

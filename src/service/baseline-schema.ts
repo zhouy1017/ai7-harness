@@ -245,7 +245,9 @@ export function upgradeBaselineSchema(db: DatabaseSync, revision: number): void 
     requireBaselineSchema(db);
     return;
   }
-  db.exec('BEGIN IMMEDIATE');
+  // A first open already owns the writer lock from before the verified backup.
+  const ownsTransaction = !db.isTransaction;
+  if (ownsTransaction) db.exec('BEGIN IMMEDIATE');
   try {
     // Another opener may have upgraded the database before this connection obtained the write lock.
     const current = Number(db.prepare('PRAGMA user_version').get()?.user_version);
@@ -258,9 +260,9 @@ export function upgradeBaselineSchema(db: DatabaseSync, revision: number): void 
       db.exec(`PRAGMA user_version = ${BASELINE_SCHEMA_REVISION}`);
     }
     requireBaselineSchema(db);
-    db.exec('COMMIT');
+    if (ownsTransaction) db.exec('COMMIT');
   } catch (error) {
-    if (db.isTransaction) db.exec('ROLLBACK');
+    if (ownsTransaction && db.isTransaction) db.exec('ROLLBACK');
     throw error;
   }
 }

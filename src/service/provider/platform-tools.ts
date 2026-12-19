@@ -540,6 +540,8 @@ export type BreakerVerdict = 'admit' | 'duplicate' | 'tripped';
 export class PlatformToolBreaker {
   readonly #limit: number;
   #seen = new Set<string>();
+  #lastDuplicate: string | null = null;
+  #duplicates = 0;
   #roundTrips = 0;
   #tripped = false;
 
@@ -551,6 +553,8 @@ export class PlatformToolBreaker {
   /** Start a unit: every count and every seen call is the previous unit's. */
   startUnit(): void {
     this.#seen = new Set();
+    this.#lastDuplicate = null;
+    this.#duplicates = 0;
     this.#roundTrips = 0;
     this.#tripped = false;
   }
@@ -558,6 +562,9 @@ export class PlatformToolBreaker {
   get state(): 'intact' | 'tripped' {
     return this.#tripped ? 'tripped' : 'intact';
   }
+
+  /** Three consecutive requests for the same already answered or refused lookup make no progress. */
+  get stoppedForRepetition(): boolean { return this.#duplicates >= 3; }
 
   /** Count one call and say whether it may go on. */
   observe(argumentsDigest: string): BreakerVerdict {
@@ -567,7 +574,15 @@ export class PlatformToolBreaker {
       this.#tripped = true;
       return 'tripped';
     }
-    if (this.#seen.has(argumentsDigest)) return 'duplicate';
+    if (this.#seen.has(argumentsDigest)) {
+      this.#duplicates = this.#lastDuplicate === argumentsDigest ? this.#duplicates + 1 : 1;
+      this.#lastDuplicate = argumentsDigest;
+      if (!this.stoppedForRepetition) return 'duplicate';
+      this.#tripped = true;
+      return 'tripped';
+    }
+    this.#duplicates = 0;
+    this.#lastDuplicate = null;
     this.#seen.add(argumentsDigest);
     return 'admit';
   }

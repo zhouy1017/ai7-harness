@@ -10,7 +10,8 @@ import { randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as templates from '../../src/service/writing/writing-contract.js';
 import { BaselineAnalysisExecutionOwner } from '../../src/service/analysis/execution.js';
 import { ALWAYS_ONLINE } from '../../src/service/connectivity.js';
 import { resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
@@ -210,6 +211,24 @@ async function run(session: Session, bookId: string, prepared: WritingProjection
   await session.owner.whenIdle();
   return session.store.inspectWriting(bookId)!;
 }
+
+it('reads a completed 081 contract after the writing template moves, without creating a document or reusing the task', async () => {
+  const fixture = await loadModelFixture(FIXTURES_ROOT, WRITING_FIXTURE_IDENTITY);
+  await withSession(fixture, async (session) => {
+    const { store } = session;
+    const bookId = await sample1Book(store, WRITING_BOOK_TITLE);
+    const first = await run(session, bookId, prepare(store, bookId));
+    const revision = first.resultSetRevision!;
+    const current = vi.spyOn(templates, 'writingContract').mockImplementation(() => { throw new Error('template unavailable'); });
+    try {
+      expect(store.inspectWriting(bookId)?.resultSetRevision).toEqual(revision);
+      expect(store.inspectTaskPlan({ bookId, kind: 'writing', ref: first.taskIntent!.taskIntentId }).relaunch).toBeNull();
+      expect(() => store.createWritingDraft(bookId, revision.revisionId)).toThrow(/仅供查阅/u);
+      expect(() => prepare(store, bookId)).toThrow();
+    } finally { current.mockRestore(); }
+    expect(store.inspectWriting(bookId)?.resultSetRevision).toEqual(revision);
+  });
+});
 
 it('does not resurface a superseded draft after the newest result becomes a document', async () => {
   const fixture = await loadModelFixture(FIXTURES_ROOT, WRITING_FIXTURE_IDENTITY);

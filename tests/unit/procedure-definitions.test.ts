@@ -1,4 +1,4 @@
-import { withProcedureDefinition, procedureStageBudget } from '../../src/service/procedures/execution.js';
+import { withProcedureDefinition, procedureStageBudget, procedureBasePromptDigest } from '../../src/service/procedures/execution.js';
 import { describe, expect, it } from 'vitest';
 import { baselineAnalysisKindDefinition } from '../../src/service/analysis/kind-definition.js';
 import { canonicalJson, sha256Hex } from '../../src/service/analysis/canonical.js';
@@ -7,6 +7,15 @@ import { reviewCategoryKindDefinition } from '../../src/service/review/review-ca
 import { allPreinstalledProcedureDefinitions, baselineProcedureDefinition, localCheckProcedureDefinition, localCheckProcedureDefinitionV2, localCheckProcedureDefinitionV3, preinstalledProcedureDefinitions } from '../../src/service/procedures/preinstalled.js';
 import { PROCEDURE_STAGE_LABELS, resolveProcedureStage } from '../../src/service/procedures/stage-types.js';
 import { PROCEDURE_STAGE_TYPES } from '../../src/shared/protocol/procedures.js';
+
+it('reads the original prompt identity in procedure, memory and unwrapped historical plans', () => {
+  const plain = { promptContractDigest: 'recorded' };
+  const memory = { ...plain, editorialMemoryBasePromptContractDigest: 'before-memory' };
+  expect(procedureBasePromptDigest(plain)).toBe('recorded');
+  expect(procedureBasePromptDigest(memory)).toBe('before-memory');
+  expect(procedureBasePromptDigest({ ...memory, basePromptContractDigest: 'before-procedure' })).toBe('before-procedure');
+  expect(procedureBasePromptDigest({ ...plain, basePromptContractDigest: '' })).toBe('');
+});
 
 describe('pre-installed procedures v1', () => {
   it('preserves stock contracts and isolates edited instructions and exemptions across model stages', () => {

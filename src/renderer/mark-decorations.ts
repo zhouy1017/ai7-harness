@@ -283,6 +283,22 @@ function orderByBlock(marks: ReadonlyArray<EditorialMarkAnchorProjection>): Map<
   return order;
 }
 
+/** IPC returns plain records. Most refreshes clone the same flat fields. Only a changed nested value needs a deep comparison. */
+function sameMark(a: EditorialMarkAnchorProjection, b: EditorialMarkAnchorProjection): boolean {
+  if (a === b) return true;
+  const keys = Object.keys(a) as Array<keyof EditorialMarkAnchorProjection>;
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const key of keys) {
+    const left = a[key], right = b[key];
+    if (left === right) {
+      if (left === undefined && !Object.hasOwn(b, key)) return false;
+      continue;
+    }
+    if (!left || !right || typeof left !== 'object' || typeof right !== 'object' || JSON.stringify(left) !== JSON.stringify(right)) return false;
+  }
+  return true;
+}
+
 /** The paragraphs whose drawing a change of the marks or of the mark open in its card moves. */
 export function changedMarkBlocks(
   before: ReadonlyArray<EditorialMarkAnchorProjection>,
@@ -293,12 +309,17 @@ export function changedMarkBlocks(
   linkedAfter?: string,
 ): Set<string> {
   const blocks = new Set<string>();
-  if (before !== after) {
+  if (before !== after && before.length === after.length && before.every((mark, index) => mark.markId === after[index]!.markId)) {
+    for (let index = 0; index < before.length; index++) {
+      const was = before[index]!, mark = after[index]!;
+      if (!sameMark(was, mark)) { blocks.add(was.blockId); blocks.add(mark.blockId); }
+    }
+  } else if (before !== after) {
     const old = new Map(before.map((mark) => [mark.markId, mark] as const));
     for (const mark of after) {
       const was = old.get(mark.markId);
       old.delete(mark.markId);
-      if (was !== undefined && JSON.stringify(was) === JSON.stringify(mark)) continue;
+      if (was !== undefined && sameMark(was, mark)) continue;
       blocks.add(mark.blockId);
       if (was !== undefined) blocks.add(was.blockId);
     }

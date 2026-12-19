@@ -2,6 +2,7 @@ import { mountLaunchBar, type LaunchBar, type TaskLaunchRequest } from '../../sr
 import { preferenceDefaults } from '../../src/shared/preferences.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mountEvaluation, type MountEvaluationOptions } from '../../src/renderer/evaluation.js';
+import { rendererErrorMessage } from '../../src/renderer/error-words.js';
 import { mountTaskDrawer } from '../../src/renderer/task-drawer.js';
 import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
 import { BUILTIN_EVALUATION_PROFILE, emptyEvaluationContent } from '../../src/service/evaluation-records.js';
@@ -53,6 +54,26 @@ const page = {
   readersReport: { basis: null, task: null }, rewrite: { task: null, proposal: null, decided: null, prepare: unavailable },
   market: { series: [], comparables: [], comparableCount: 0, seriesUnreadable: false, pricing },
 } as unknown as EvaluationWorkspaceProjection;
+it('offers a fresh read after a failed evaluation entry without starting a new evaluation or adopting a different Book', async () => {
+  const root = miniDocument.createElement('section'); miniDocument.body.append(root);
+  const failure = { code: 'EVALUATION_RECORD_INVALID', message: '评估记录已损坏。' };
+  const inspectEvaluation = vi.fn().mockRejectedValueOnce(failure).mockResolvedValueOnce({ ...page, bookId: 'other' }).mockResolvedValue(page);
+  const startEvaluation = vi.fn();
+  const surface = mountEvaluation({ root, api: { inspectEvaluation, startEvaluation }, bookId: 'book',
+    openLaunch: mountLaunch, technicalDetails: details, setStatus: vi.fn(), errorMessage: rendererErrorMessage } as unknown as MountEvaluationOptions);
+  await expect(surface.load()).rejects.toBe(failure);
+  expect(root.textContent).toContain('核对');
+  const read = () => root.querySelector('[data-evaluation-action="read-latest"]')!;
+  const retry = read();
+  retry.click(); retry.click();
+  await vi.waitFor(() => expect(root.textContent).toContain('当前图书'));
+  expect(root.querySelector('.evaluation-report')).toBeNull();
+  read().click();
+  await vi.waitFor(() => expect(root.dataset['evaluationView']).toBe('report'));
+  expect(inspectEvaluation.mock.calls).toEqual(Array(3).fill([{ recordId: null }]));
+  expect(startEvaluation).not.toHaveBeenCalled();
+});
+
 const record = {
   ...blank, recordId: 'report', ordinal: 2, state: 'draft', revisionId: 'rev', uncheckpointed: false, profile, entries: 1, savedAt: 'x', finalized: null,
   recommendationBlocked: false, comparison: null, initial: latest, calibration: null, ai7WordsNotice: null, skippedRecords: [], seededFrom: 1,

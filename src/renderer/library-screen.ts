@@ -1,7 +1,7 @@
 import { reportResult } from './notifications.js';
 import { styleInput } from './components/controls.js';
 
-import { navigation, type NavigationCheckpoint } from './navigation-generation.js';
+import { focusAfterLoad, navigation, type NavigationCheckpoint } from './navigation-generation.js';
 import { technicalWords, technicalLayerVisible } from './technical-layer.js';
 import type { BookRecordPresentation, BookSummaryProjection, BookSummaryFilter, BookSummaryPageProjection, BookWorkbenchRoute, BookWorkOverviewProjection, ImportCommitProjection, ManuscriptReimportCommitProjection, ReimportUnfollowedMarkProjection, ManuscriptWindowProjection, PriorWorkItemProjection, ResolvedBookWorkbenchRoute, StagedImportProjection } from '../shared/protocol.js';
 import { MAX_BOOK_SUMMARY_FILTER_CHARACTERS } from '../shared/protocol.js';
@@ -148,7 +148,7 @@ async function renderLanding(
   const copy = element('div');
   copy.append(
     element('h2', undefined, SHELL_LABELS.libraryTitle),
-    element('p', 'lede', '新建一本空图书，或从本地 DOCX 导入稿件。也可将 DOCX 拖到这里。'),
+    element('p', 'lede', '新稿可以直接导入或拖入 DOCX。还没有稿件时，可以先新建图书。'),
   );
   const createBook = button('新建图书', 'secondary', renderBookCreationForm);
   const importButton = button('导入稿件', 'primary', async () => {
@@ -172,7 +172,21 @@ async function renderLanding(
   const landingActions = element('div', 'button-row');
   landingActions.append(importButton, createBook);
   copy.append(landingActions);
-  content.append(copy);
+  const previous = element('section', 'hero-note');
+  const restore = button('找回旧书', 'secondary', () => {
+    if (state.authorityInterrupted || !restore.isConnected) return;
+    return leaveThen(async () => {
+      await state.renderDataAndStorage();
+      const choose = screen.querySelector<HTMLButtonElement>('[data-database-import-action="choose"]');
+      if (!choose || state.authorityInterrupted) return;
+      const operation = choose.closest<HTMLDetailsElement>('details[data-storage-operation="import"]');
+      if (operation) operation.open = true;
+      choose.scrollIntoView({ block: 'center' });
+      focusAfterLoad(choose);
+    });
+  });
+  previous.append(element('p', 'field-note', '已有 AI7 旧书？选择从旧版导出的数据库文件，先预览，再决定是否导入。'), restore);
+  content.append(copy, previous);
   // Resolve the supporting card before the first paint so the Book list never jumps.
   const onboarding = element('section', 'onboarding-card');
   content.append(onboarding);
@@ -246,6 +260,7 @@ async function renderLanding(
     let activeFilter = filter;
     let pending: Map<string, Set<string>> | null = null;
     let pendingIncomplete = false;
+    const uncheckedBooks = new Set<string>();
     let pendingFailed = false;
     const library = element('section', 'recent-work');
     library.append(element('h3', undefined, '图书 · 最近工作在前'));
@@ -310,7 +325,8 @@ async function renderLanding(
         const time = summary.lastWorkedAt && Number.isFinite(Date.parse(summary.lastWorkedAt)) ? localDayTimeLabel(summary.lastWorkedAt) : '暂无记录';
         const count = pending?.get(summary.bookId)?.size ?? 0;
         const pendingLine = pending === null ? pendingFailed ? '待处理数暂不可用' : '正在读取待处理数…'
-          : pendingIncomplete ? `${count}+ 项待处理` : count > 0 ? `${count} 项待处理` : '暂无待处理';
+          : pendingIncomplete || uncheckedBooks.has(summary.bookId) ? count > 0 ? `${count}+ 项待处理` : '待处理数暂不可用'
+          : count > 0 ? `${count} 项待处理` : '暂无待处理';
         const words = `上次工作：${time} · ${pendingLine}`;
         if (facts.textContent !== words) facts.textContent = words;
         return row;
@@ -364,18 +380,22 @@ async function renderLanding(
     content.append(library);
     paint();
     // Reuse the same attention rules as 待我处理; reading a library card never acquires a Book route.
-    void Promise.all([api.inspectGlobalAttention(), api.inspectTaskOverview()]).then(([attention, tasks]) => {
+    void Promise.allSettled([api.inspectGlobalAttention(), api.inspectTaskOverview()]).then(([attentionRead, taskRead]) => {
       if (!form.isConnected) return;
+      const attention = attentionRead.status === 'fulfilled' ? attentionRead.value : null;
+      const tasks = taskRead.status === 'fulfilled' ? taskRead.value : null;
+      if (!attention && !tasks) { pendingFailed = true; paint(); return; }
       const visible = visibleGlobalAttention(attention, tasks, technicalLayerVisible);
       pending = new Map();
-      pendingIncomplete = attention.groups.some(group => (group.key === 'exceptions' || group.key === 'decisions') && group.total > group.items.length);
+      for (const book of visible.unconfirmedUnavailable) uncheckedBooks.add(book.bookId);
+      pendingIncomplete = !attention || !tasks || attention.groups.some(group => (group.key === 'exceptions' || group.key === 'decisions') && group.total > group.items.length);
       for (const group of visible.groups) for (const item of group.items) {
         const bookId = item.book.bookId;
         if (bookId === null) continue;
         const ids = pending.get(bookId) ?? new Set<string>(); ids.add(item.itemId); pending.set(bookId, ids);
       }
       paint();
-    }, () => { if (form.isConnected) { pendingFailed = true; paint(); } });
+    });
   }
   appendRecoveryReturnAction(content, activeRecoveryReturn);
   replaceScreen('landing', content);

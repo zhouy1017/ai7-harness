@@ -14,8 +14,10 @@ beforeAll(async () => {
   if (boundary < 0) throw new Error('SERVICE_STARTUP_BOUNDARY_NOT_FOUND');
   // The same adapter seam as wal-checkpoint.test.ts: execute the production dispatcher without booting Electron/service.
   await build({ stdin: { resolveDir: join(root, 'src/service'), sourcefile: 'index.ts', loader: 'ts', contents: source.slice(0, boundary) + `
+import { StoreError } from './store-records.js';
 export async function response(c) {
-  return dispatch(c.store, undefined, undefined, c.analysisExecution, c.reviewRuns, undefined, c.fastRole, undefined,
+  StoreErrorClass = StoreError;
+  return dispatch(c.store, undefined, c.jobs, c.analysisExecution, c.reviewRuns, undefined, c.fastRole, undefined,
     c.request, undefined, c.policy, c.connectivity, c.background);
 }` }, outfile: adapter, bundle: true, packages: 'external', platform: 'node', format: 'esm', target: 'node24.18', logLevel: 'silent' });
   response = (await import(pathToFileURL(adapter).href)).response;
@@ -40,6 +42,47 @@ it('refuses a new prepared plan with a stale effort before starting the job', as
   await expect(response({ store: { replacementWaiting: () => false, requireCurrentModelRoleEffort },
     policy: { operationalScope: 'ordinary-production' }, request: { id: 'request', op: 'prepareBaselineAnalysis', input: {} } })).rejects.toBe(stale);
   expect(requireCurrentModelRoleEffort).toHaveBeenCalledExactlyOnceWith('foreground-pro');
+});
+
+it('keeps review preparation behind both the replacement gate and current effort check', async () => {
+  const stale = new Error('stale effort');
+  const requireCurrentModelRoleEffort = vi.fn(() => { throw stale; });
+  const startReviewRunPreparation = vi.fn();
+  const prepare = (waiting: boolean) => response({
+    policy: { operationalScope: 'ordinary-production' }, jobs: { startReviewRunPreparation },
+    store: { replacementWaiting: () => waiting, requireCurrentModelRoleEffort },
+    request: { id: 'request', op: 'prepareReviewRun', input: {} },
+  });
+  await expect(prepare(true)).rejects.toMatchObject({ code: 'DATABASE_REPLACEMENT_WAITING' });
+  expect(requireCurrentModelRoleEffort).not.toHaveBeenCalled();
+  await expect(prepare(false)).rejects.toBe(stale);
+  expect(requireCurrentModelRoleEffort).toHaveBeenCalledExactlyOnceWith('foreground-pro');
+  expect(startReviewRunPreparation).not.toHaveBeenCalled();
+});
+
+it('drives quick start exactly once on admission, never on replay, fallback or refusal', async () => {
+  const input = { bookId: 'book', reviewRunId: 'review', planEnvelopeDigest: 'a'.repeat(64), ruleVersionId: 'rule' };
+  const drive = vi.fn(), projection = { bookId: input.bookId, run: { reviewRunId: input.reviewRunId } };
+  const inspectReviewWorkspace = vi.fn(() => projection);
+  const refusal = new Error('approval changed');
+  const quickStartReviewRun = vi.fn()
+    .mockResolvedValueOnce({ outcome: 'started', dispatch: true, reasons: [] })
+    .mockResolvedValueOnce({ outcome: 'started', dispatch: false, reasons: [] })
+    .mockResolvedValueOnce({ outcome: 'fell-back', dispatch: false, reasons: ['unconfirmed'] })
+    .mockRejectedValueOnce(refusal);
+  const start = () => response({
+    store: { replacementWaiting: () => false, quickStartReviewRun, inspectReviewWorkspace },
+    reviewRuns: { drive }, connectivity: { planConnectivity: {} },
+    request: { id: 'request', op: 'quickStartReviewRun', input },
+  });
+  expect(await start()).toMatchObject({ ok: true, result: { outcome: 'started', projection } });
+  expect(drive).toHaveBeenCalledExactlyOnceWith('review');
+  expect(drive).toHaveBeenCalledBefore(inspectReviewWorkspace);
+  expect(await start()).toMatchObject({ result: { outcome: 'started' } });
+  expect(await start()).toMatchObject({ result: { outcome: 'fell-back', reasons: ['unconfirmed'] } });
+  await expect(start()).rejects.toBe(refusal);
+  expect(drive).toHaveBeenCalledOnce();
+  expect(inspectReviewWorkspace).toHaveBeenCalledTimes(3);
 });
 
 it('holds an idle review launch until the service execution owner reports quiet (#1657 F6)', async () => {

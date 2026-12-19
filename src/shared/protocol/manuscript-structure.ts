@@ -26,3 +26,25 @@ export interface JournalEditInput {
   /** Editor-authored inline changes share the journal's transaction and history. */
   editorRevision?: { sessionId: string; autoApply: boolean };
 }
+
+/** A proposed change to one existing block. Its words and identity never change. */
+export interface ChapterAdjustment {
+  position: number;
+  blockId: string;
+  digest: string;
+  excerpt: string;
+  fromLevel: number | null;
+  toLevel: number;
+}
+
+export type ChapterReview = { kind: 'stale' | 'unmapped' } | {
+  kind: 'ready';
+  manuscriptId: string;
+  branchId: string;
+  revisionId: string;
+  journalSequence: number;
+  workingDigest: string;
+  ordinal: number;
+  changes: readonly ChapterAdjustment[];
+  truncated: boolean;
+};

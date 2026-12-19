@@ -2,6 +2,7 @@ import { appendOnly } from './append-only.js';
 import { baselineAnalysisPlan, isRemoteExecutionRoute } from './task-plan.js';
 import { customAnalysisPlan } from './analysis/custom-analysis-kind.js';
 import { launchedTaskPlan, type TaskLaunchContext, type TaskPlanCreator } from './task-plan-creation.js';
+import { HISTORY_ONLY, matchesTaskDigest, settledTaskResult } from './historical-task-contracts.js';
 import { procedureBasePromptDigest } from './procedures/execution.js';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
@@ -139,6 +140,7 @@ function verifiedRecord(row: SqlRow): Record<string, unknown> {
 
 /** One version as the ledger keeps it: its document, digest and lineage, and the state it reads now. */
 export interface CustomAnalysisDimensionVersionRecord {
+  readonly historicalOnly?: true;
   readonly dimensionId: string;
   readonly versionId: string;
   readonly version: number;
@@ -365,6 +367,7 @@ const CUSTOM_ANALYSIS_NOT_ENABLED_REASON = '这个维度没有已启用的版本
 
 /** One version's kind definition, built once per version: its frozen contract is a pure function of the version. */
 export function customAnalysisDefinition(host: CustomAnalysisStoreHost, version: CustomAnalysisDimensionVersionRecord): AnalysisKindDefinition {
+  if (version.historicalOnly) return { ...customAnalysisKindDefinition(customAnalysisVersionInput(version), true), historicalOnly: true };
   return host.customAnalysisDefinitions.obtain(version.versionId, () => host.customAnalysisCall(() => customAnalysisKindDefinition(customAnalysisVersionInput(version))));
 }
 
@@ -376,7 +379,7 @@ export function customAnalysisDefinition(host: CustomAnalysisStoreHost, version:
 export function customAnalysisLedger(host: CustomAnalysisStoreHost, definition: AnalysisKindDefinition): BaselineAnalysisStore {
   host.assertAvailable();
   requireStore(isCustomAnalysisKindId(definition.kind), 'CUSTOM_ANALYSIS_KIND_INVALID', '该分析种类不是自定义分析维度。');
-  return host.customAnalysisLedgers.obtain(`${definition.kind}\n${definition.promptContractDigest}`, () => {
+  return host.customAnalysisLedgers.obtain(`${definition.kind}\n${definition.promptContractDigest}${definition.historicalOnly ? ':history' : ''}`, () => {
     const ledger = new BaselineAnalysisStore(host.authority, host.boundedAuthority, host.control.baselineAnalysisRoute, definition);
     ledger.bindLaunch(host.baselineAnalysis.launch);
     return ledger;
@@ -389,7 +392,7 @@ export function customAnalysisLedger(host: CustomAnalysisStoreHost, definition: 
  * never froze, or one whose dimension this store does not hold.
  */
 export function customAnalysisVersionOfTask(host: CustomAnalysisStoreHost, taskIntentId: string): CustomAnalysisDimensionVersionRecord | null {
-  const row = host.authority.prepare('SELECT kind FROM analysis_task_intents WHERE task_intent_id = ?').get(taskIntentId) as StoreSqlRow | undefined;
+  const row = host.authority.prepare('SELECT kind, book_id FROM analysis_task_intents WHERE task_intent_id = ?').get(taskIntentId) as StoreSqlRow | undefined;
   const dimensionId = customAnalysisDimensionIdOfKind(row?.kind);
   if (dimensionId === null) return null;
   const envelope = host.authority.prepare(`SELECT canonical_json, sha256 FROM analysis_plan_records WHERE task_intent_id = ? AND component = 'plan-envelope'
@@ -399,10 +402,15 @@ export function customAnalysisVersionOfTask(host: CustomAnalysisStoreHost, taskI
   requireStore(sha256(json) === envelope.sha256, 'ANALYSIS_RECORD_INVALID', '任务计划记录与摘要不一致。');
   const frozen = procedureBasePromptDigest(JSON.parse(json) as Record<string, unknown>);
   const dimension = host.customAnalysisCall(() => host.customAnalysisDimensions.dimension(dimensionId));
-  return dimension?.versions.find((version) => {
-    const definition = customAnalysisDefinition(host, version);
-    return definition.promptContractDigest === frozen || withModelClarification(definition).promptContractDigest === frozen;
-  }) ?? null;
+  if (dimension === null || row === undefined) return null;
+  const current = dimension.versions.find(version => matchesTaskDigest(frozen, () => customAnalysisDefinition(host, version).promptContractDigest));
+  if (current !== undefined) return current;
+  const result = settledTaskResult(host.authority, taskIntentId, asString(row.kind), asString(row.book_id), frozen);
+  const pin = result?.dimension;
+  if (!isRecord(pin) || pin.dimensionId !== dimensionId) return null;
+  const version = dimension.versions.find(entry => entry.versionId === pin.versionId && entry.version === pin.version && entry.documentDigest === pin.documentDigest);
+  return version && matchesTaskDigest(frozen, () => customAnalysisKindDefinition(customAnalysisVersionInput(version), true).promptContractDigest)
+    ? { ...version, historicalOnly: true } : null;
 }
 
 /** The dimension version of a custom Task, for the plan the Task Drawer shows; `null` for any other Task. */
@@ -449,7 +457,7 @@ export function customAnalysisTaskCounts(host: CustomAnalysisStoreHost, dimensio
   }
   const tasks = new Map<string, Set<string>>();
   for (const row of rows) {
-    const versionId = byDigest.get(String(row.digest));
+    const versionId = byDigest.get(String(row.digest)) ?? customAnalysisVersionOfTask(host, asString(row.task_intent_id))?.versionId;
     if (versionId !== undefined) tasks.set(versionId, (tasks.get(versionId) ?? new Set()).add(asString(row.task_intent_id)));
   }
   return new Map([...tasks].map(([versionId, ids]) => [versionId, ids.size] as const));
@@ -589,6 +597,7 @@ function frozenVersionOf(host: CustomAnalysisStoreHost, input: PrepareCustomAnal
   requireStore(task !== undefined, 'TASK_PLAN_NOT_CURRENT', '这项任务不是这个维度在本书的任务；请从「分析 › 自定义」重新打开它的计划。');
   const version = customAnalysisVersionOfTask(host, taskIntentId);
   requireStore(version !== null, 'CUSTOM_ANALYSIS_DIMENSION_NOT_FOUND', '这项任务依据的维度版本不存在。');
+  requireStore(!version.historicalOnly, 'ANALYSIS_HISTORY_READ_ONLY', HISTORY_ONLY);
   requireStore(version.state === 'enabled', 'CUSTOM_ANALYSIS_DIMENSION_NOT_ENABLED',
     `这项任务依据的「${version.document.title}」第 ${version.version} 版${version.state === 'stopped' ? '已停用' : '尚未启用'}，不能再准备；请在「分析 › 自定义」用已启用的版本运行，再在计划中开始任务。`);
   return version;

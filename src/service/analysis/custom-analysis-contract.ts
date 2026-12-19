@@ -153,7 +153,9 @@ export interface CustomAnalysisPromptContract {
 }
 
 /** The frozen contract of one dimension version; a version that does not read as one is refused before any plan is frozen. */
-export function customAnalysisContract(input: CustomAnalysisContractInput): CustomAnalysisPromptContract {
+// Keep this grammar fixed for 0.8.1 records. New templates replace only the current export.
+export const customAnalysisContract = customAnalysisContract081;
+export function customAnalysisContract081(input: CustomAnalysisContractInput): CustomAnalysisPromptContract {
   requireDocument(isRecord(input) && hasExactKeys(input, ['dimensionId', 'versionId', 'version', 'documentDigest', 'questionTemplate']) &&
     isCustomAnalysisDimensionId(input.dimensionId) && isCustomAnalysisDimensionId(input.versionId) &&
     Number.isSafeInteger(input.version) && input.version >= 1 && DIGEST_PATTERN.test(input.documentDigest),

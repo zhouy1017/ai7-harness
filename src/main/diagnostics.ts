@@ -55,7 +55,15 @@ export function redactDiagnosticStack(value: unknown): string {
   }).join('\n');
 }
 
-const REASONS = new Set(['clean-exit', 'abnormal-exit', 'killed', 'crashed', 'oom', 'launch-failed', 'integrity-failure', 'memory-eviction', 'Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'URIError', 'EvalError']);
+// Closed causes only. No operation arguments, child stderr or exception messages.
+const SERVICE_FAILURES = [
+  'service-process-exit', 'service-process-error', 'service-write', 'service-pipe', 'service-frame',
+  'service-response', 'service-order', 'service-operation', 'service-timeout-review', 'service-timeout-marks',
+  'service-timeout-evaluation', 'service-timeout-other',
+] as const;
+export type ServiceFailure = { readonly reason: typeof SERVICE_FAILURES[number]; readonly exitCode: number | null };
+
+const REASONS = new Set<string>([...SERVICE_FAILURES, 'clean-exit', 'abnormal-exit', 'killed', 'crashed', 'oom', 'launch-failed', 'integrity-failure', 'memory-eviction', 'Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'URIError', 'EvalError']);
 export function sanitizeCrashRecord(input: Partial<CrashRecord>): CrashRecord {
   const instant = typeof input.instant === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(input.instant)
     ? input.instant : '1970-01-01T00:00:00.000Z';

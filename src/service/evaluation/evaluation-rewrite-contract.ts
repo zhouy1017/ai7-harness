@@ -405,7 +405,9 @@ export interface EvaluationRewritePromptContract {
   readonly synthesisNoObservation: typeof SYNTHESIS_NO_OBSERVATION;
 }
 
-export function evaluationRewriteContract(input: EvaluationRewriteContractInput): EvaluationRewritePromptContract {
+// Keep this grammar fixed for 0.8.1 records. New templates replace only the current export.
+export const evaluationRewriteContract = evaluationRewriteContract081;
+export function evaluationRewriteContract081(input: EvaluationRewriteContractInput): EvaluationRewritePromptContract {
   const frozen = frozenInput(input);
   const whole = frozen.report !== undefined;
   return {

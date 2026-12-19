@@ -20,7 +20,7 @@ import {
   EVALUATION_REWRITE_UNIT_RESULT_SCHEMA,
   buildEvaluationRewriteSynthesisMessage,
   buildEvaluationRewriteUnitMessage,
-  evaluationRewriteContract,
+  evaluationRewriteContract, evaluationRewriteContract081,
   evaluationRewriteContractDigest,
   evaluationRewriteMessageBlockIds,
   evaluationRewriteObservationSetDigest,
@@ -97,8 +97,8 @@ function closedUnits(closed: ReadonlyArray<ClosedUnitOutcome<unknown>>): ClosedE
   return closed.map((outcome) => ({ unitOrdinal: outcome.unitOrdinal, result: outcome.result as EvaluationRewriteUnitResult }));
 }
 
-export function evaluationRewriteKindDefinition(input: EvaluationRewriteContractInput): AnalysisKindDefinition {
-  const contract = evaluationRewriteContract(input);
+export function evaluationRewriteKindDefinition(input: EvaluationRewriteContractInput, historical = false): AnalysisKindDefinition {
+  const contract = (historical ? evaluationRewriteContract081 : evaluationRewriteContract)(input);
   const promptContractDigest = evaluationRewriteContractDigest(contract);
   const itemIds = evaluationRewriteScoredItems(contract.input).map((item) => item.itemId);
   const whole = contract.input.report !== undefined;
