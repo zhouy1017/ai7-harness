@@ -1,6 +1,7 @@
 import { triageKeyAction } from './triage-keys.js';
 import { houseAnnotationWords } from './editorial-mark-labels.js';
 import { serviceWords } from './service-wording.js';
+import { reviewScopeLine } from './workbench/facts.js';
 import { clearReviewReturn } from './review-return.js';
 import { navigation, rendererApi } from './navigation-generation.js';
 import { createLaunchBarPresentation, syncLaunchModelSettings } from './components/launch-bar.js';
@@ -1511,7 +1512,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       const fold = el('details', 'review-history-fold');
       fold.open = historyOpen;
       fold.addEventListener('toggle', () => { historyOpen = fold.open; });
-      fold.append(el('summary', undefined, '历史 ▾'), el('p', 'review-history-categories', `已审 ${run.categories.length} 类`), meta);
+      fold.append(el('summary', undefined, '历史 ▾'), el('p', 'review-history-categories', `本次选择 ${run.categories.length} 类`), meta);
       if (leading) fold.append(runBriefOf(run.reviewRunId));
       fold.append(...history);
       heading.append(fold);
@@ -1524,6 +1525,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     followOffer(run);
     section.append(heading);
     if (run.state !== 'prepared') {
+      const scope = reviewScopeLine(next);
+      if (scope) section.append(el('p', 'field-note review-scope-line', scope));
       const changed = next.coverage.filter((row) => row.state === 'needs-review').length;
       if (changed > 0) section.append(el('p', 'attention-note review-coverage-warning', `稿件有改动，${changed} 类审阅需要复审。`));
     }
@@ -2802,6 +2805,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     if (before !== current.status) {
       run.findingCounts[before] -= 1;
       run.findingCounts[current.status] += 1;
+      const scope = card?.querySelector('.review-scope-line');
+      if (scope && projection) scope.textContent = reviewScopeLine(projection);
       for (const control of card?.querySelectorAll<HTMLButtonElement>('[data-review-filter="status"] [data-filter-value]') ?? []) {
         const value = control.dataset['filterValue'] as 'pending' | 'handled' | 'ignored' | '';
         control.textContent = value === '' ? `${REVIEW_FILTER_ALL} ${run.findingCounts.pending + run.findingCounts.handled + run.findingCounts.ignored}`

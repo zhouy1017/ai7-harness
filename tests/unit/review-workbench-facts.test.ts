@@ -32,6 +32,15 @@ describe('what the workbench concludes from its records (#1886)', () => {
     expect([view.complete, view.gaps.map((gap) => [gap.key, gap.resume])]).toEqual([false, [['read-through', 'unavailable']]]);
   });
 
+  it('distinguishes selected passages, old text and unfinished checks even when a run has ended', () => {
+    const one = runOf().categories.slice(0, 1);
+    const line = (run: ReturnType<typeof runOf>) => leadOf({ workspace: workspaceOf({ run }), full: null, ledger: null, plan: READY, canDeliver: true })!.line;
+    expect(line(runOf({ categories: one, scope: { ...runOf().scope, kind: 'chapters' } }))).toContain('已查局部');
+    expect(line(runOf({ categories: one, manuscript: manuscript(2) }))).toContain('旧稿');
+    expect(line(runOf({ categories: [{ ...one[0]!, state: 'interrupted' }] }))).toContain('未查完');
+    expect(lead({ full: runOf(), ledger: ledgerOf([], { complete: false }) })).toBe('view-gaps');
+  });
+
   it('explains the unfinished check before and after the ledger arrives without rewriting the chapter or the remedy', () => {
     const previous = technicalLayerVisible;
     const reason = '按你的回答，这个阅读范围不重试，记为缺口';

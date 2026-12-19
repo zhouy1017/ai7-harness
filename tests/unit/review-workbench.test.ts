@@ -28,6 +28,19 @@ const judged = (read: () => ReviewLedgerProjection, decide: NonNullable<Workbenc
   ({ review: () => workspaceOf({ run: runOf() }), commands: { ledger: { read: vi.fn(async () => read()), decide, ...more } } });
 
 describe.each(['preact', 'native'] as const)('the commission in the %s view', (view) => {
+  it('keeps a whole-book single check distinct from a full review in the lead, commission and progress', async () => {
+    const run = runOf({ categories: runOf().categories.slice(1, 2), findingCounts: { ...runOf().findingCounts, pending: 8 } });
+    const made = await open({ view, review: () => workspaceOf({ run }) });
+    const scope = '已查全书 1 类、8 待看、尚未全面审阅';
+    expect(made.find('[data-lead-line]').textContent).toBe(scope);
+    await press(made, '[data-lead-action="complete-review"]');
+    expect(made.find('[data-workbench-surface="commission"]').textContent).toContain(scope);
+    made.surface.store.show('tasks', 'progress');
+    await settled();
+    expect(made.find('[data-workbench-surface="progress"]').textContent).toContain(scope);
+    expect(made.commands.start).not.toHaveBeenCalled();
+    expect(made.commands.continueRun).not.toHaveBeenCalled();
+  });
   it('opens from the one action beside the text, shows what will be read and sent, and starts exactly once', async () => {
     setTechnicalLayerVisible(false);
     const started = Promise.withResolvers<ReturnType<typeof workspaceOf>>();

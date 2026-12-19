@@ -1,4 +1,5 @@
 import { REVIEW_SYNTHESIS_PLAN_LINE } from '../../src/shared/review-synthesis-wording.js';
+import { runOf, workspaceOf } from '../support/review-workbench.js';
 import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
 import { describe, expect, it } from 'vitest';
 import {
@@ -327,9 +328,11 @@ describe('the words of the 审阅 destination', () => {
   it('reads 审阅 in one line on 工作概览', () => {
     const summary = { reviewRunId: 'run', ordinal: 2, label: '第 2 次', createdAt: '', scopeLabel: '全书', categoryLabels: ['错别字与规范用语'], state: 'settled' as const, stateLabel: '已完成', findingCounts: counts, reportVersion: null, historicalMarker: null };
     const row = (state: 'current' | 'needs-review') => ({ categoryId: 'x', label: 'x', state, stateLabel: '', lastRunOrdinal: 2, lastReviewedRevisionLabel: 'r1', changedBlocks: 0, unavailableReason: null });
-    expect(reviewOverviewLine({ runs: [], coverage: [] })).toBe('审阅 · 还没有审阅记录');
-    expect(reviewOverviewLine({ runs: [summary], coverage: [row('current')] })).toBe('审阅 · 最近一次是第 2 次（已完成），待处理 6 条');
-    expect(reviewOverviewLine({ runs: [summary], coverage: [row('needs-review'), row('needs-review')] })).toBe('审阅 · 最近一次是第 2 次（已完成），待处理 6 条；2 类需复审');
+    expect(reviewOverviewLine(workspaceOf())).toBe('审阅 · 还没有审阅记录');
+    expect(reviewOverviewLine(workspaceOf({ runs: [summary], coverage: [row('current')] }))).toBe('审阅 · 最近一次是第 2 次（已完成），待处理 6 条');
+    expect(reviewOverviewLine(workspaceOf({ runs: [summary], coverage: [row('needs-review'), row('needs-review')] }))).toBe('审阅 · 最近一次是第 2 次（已完成），待处理 6 条；2 类需复审');
+    const run = runOf({ reviewRunId: 'run', categories: runOf().categories.slice(1, 2), findingCounts: { ...counts, pending: 8 } });
+    expect(reviewOverviewLine(workspaceOf({ runs: [summary], run }))).toContain('已查全书 1 类、8 待看、尚未全面审阅');
   });
 });
 

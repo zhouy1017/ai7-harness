@@ -1,6 +1,7 @@
 import { localDayTimeLabel } from '../shared/report-wording.js';
 import { technicalLayerVisible, technicalWords } from './technical-layer.js';
 import { serviceWords } from './service-wording.js';
+import { reviewScopeLine } from './workbench/facts.js';
 import { REVIEW_SYNTHESIS_PLAN_LINE } from '../shared/review-synthesis-wording.js';
 import {
   MAX_REVIEW_FINDING_REASON_CHARACTERS,
@@ -787,11 +788,13 @@ export function reviewReportGeneratedLine(version: number): string {
 // ---- entry points ----------------------------------------------------------------------------------
 
 /** 工作概览's one line for 审阅 (editor-surfaces §2): the latest Review Run, and what waits for the editor. */
-export function reviewOverviewLine(workspace: Pick<ReviewWorkspaceProjection, 'runs' | 'coverage'>): string {
+export function reviewOverviewLine(workspace: ReviewWorkspaceProjection): string {
   const latest = workspace.runs[0];
   const stale = workspace.coverage.filter((row) => row.state === 'needs-review').length;
   const staleClause = stale === 0 ? '' : `；${stale} 类需复审`;
   if (latest === undefined) return `审阅 · 还没有审阅记录${staleClause}`;
+  const scope = workspace.run?.reviewRunId === latest.reviewRunId ? reviewScopeLine(workspace) : null;
+  if (scope) return `审阅 · ${latest.label} · ${scope}${staleClause}`;
   return `审阅 · 最近一次是${latest.label}（${serviceWords(latest.stateLabel)}），待处理 ${latest.findingCounts.pending} 条${staleClause}`;
 }
 

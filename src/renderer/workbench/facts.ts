@@ -54,7 +54,9 @@ export function fullReviewCandidates(workspace: ReviewWorkspaceProjection): stri
 }
 
 export function readsCurrentText(run: Pick<ReviewRunProjection, 'manuscript'>, workspace: ReviewWorkspaceProjection): boolean {
-  return workspace.manuscript !== null && run.manuscript.manuscriptId === workspace.manuscript.manuscriptId && run.manuscript.workingDigest === workspace.manuscript.workingDigest;
+  const head = workspace.manuscript;
+  return head !== null && run.manuscript.manuscriptId === head.manuscriptId && run.manuscript.branchId === head.branchId &&
+    run.manuscript.revisionId === head.revisionId && run.manuscript.workingDigest === head.workingDigest;
 }
 
 export const isUnderWay = (run: Pick<ReviewRunProjection, 'state'>): boolean => run.state === 'running' || run.state === 'waiting';
@@ -99,6 +101,20 @@ function categoryState(category: ReviewRunCategoryProjection): ReviewLedgerCover
   }
 }
 
+/** An individual check can finish the entire book. Only its own run supplies scope, completion and pending counts. */
+export function reviewScopeLine(workspace: ReviewWorkspaceProjection): string | null {
+  const { run } = workspace;
+  if (run === null || run.state === 'prepared' || isFullReview(run) || !run.categories.length) return null;
+  const current = readsCurrentText(run, workspace);
+  const done = run.state === 'settled' && run.categories.every(category => categoryState(category).startsWith('done'));
+  const extent = run.scope.kind === 'whole' ? '全书' : '局部';
+  const count = new Set(run.categories.map(category => category.categoryId)).size;
+  const checked = done ? `已查${extent} ${count} 类` : `${extent} ${count} 类${isUnderWay(run) ? '进行中' : '未查完'}`;
+  const conclusion = !current ? '当前稿需重新核对' : workspace.runsTruncated || fullReviewCandidates(workspace).length
+    ? '本次为单项审阅' : '尚未全面审阅';
+  return `${current ? '' : '旧稿'}${checked}、${run.findingCounts.pending} 待看、${conclusion}`;
+}
+
 function categoryDetail(category: ReviewRunCategoryProjection): string | null {
   if (category.state === 'running' && category.progress !== null) return `已完成 ${category.progress.unitsSettled}/${category.progress.unitsTotal} ${technicalWords('段', '个部分')}`;
   if (category.state === 'settled') {
@@ -129,7 +145,7 @@ export function coverageOf(run: ReviewRunProjection, ledger: ReviewLedgerProject
           detail: chapter.state === 'partly-read' ? `${chapter.readBlocks}/${chapter.blocks} 段` : null }))
         : ledger.checks.filter((check) => check.track === 'read-through').map(row),
       gaps: ledger.gaps.map((gap, index) => ({ key: `${gap.checkId}:${gap.startPosition}:${index}`, label: gap.checkLabel, detail: serviceWords(gap.reason), resume: gap.resume, resumeLabel: gap.resumeLabel, chapters: gap.chapterTitles })),
-      complete: ledger.complete,
+      complete: ledger.complete && ledger.gaps.length === 0 && ledger.freshness.state === 'current',
       handled: { done: decided, total: ledger.judgments.length + others.length },
     };
   }
@@ -154,7 +170,7 @@ export type LeadAction = 'full-review' | 'complete-review' | 'check-import' | 'v
 export interface Lead { readonly action: LeadAction; readonly label: string; readonly line: string }
 
 export const LEAD_LABELS = {
-  'full-review': '全面审阅', 'complete-review': '补齐全面审阅', 'check-import': '检查导入',
+  'full-review': '全面审阅', 'complete-review': '开始全面审阅…', 'check-import': '检查导入',
   get 'view-gaps'() { return technicalWords('查看缺口', '查看未完成的部分'); }, 'view-progress': '查看进度', 'prepare-delivery': '整理交付',
   'compare-return': '对照上稿',
 } as const satisfies Record<LeadAction, string>;
@@ -180,7 +196,7 @@ export function leadOf(input: {
   }
   if (full !== null && readsCurrentText(full, workspace)) {
     const view = coverageOf(full, ledger, plan);
-    if (ledger !== null && ledger.delivery.deliverable && ledger.freshness.state === 'current') {
+    if (view.complete && ledger?.delivery.deliverable) {
       return input.canDeliver ? lead('prepare-delivery', '这一稿的全面审阅已经完成') : lead('view-progress', '这一稿的全面审阅已经完成');
     }
     const chapters = new Set(view.gaps.flatMap((gap) => gap.chapters)).size;
@@ -189,8 +205,9 @@ export function leadOf(input: {
   if (plan === null) return null;
   if (plan.state === 'blocked') return lead('check-import', plan.problems[0]?.message ?? '稿件结构需要先核对');
   if (full !== null) return lead('complete-review', `上次全面审阅读的是${revisionWords(full.manuscript.revisionLabel)}，之后稿件又有改动`);
-  const partial = workspace.runs.filter((run) => run.state !== 'prepared').length;
-  if (partial > 0) return lead('complete-review', `做过 ${partial} 次局部审阅，还没有审过全书`);
+  const scope = reviewScopeLine(workspace);
+  if (scope) return lead('complete-review', scope);
+  if (workspace.runs.some(run => run.state !== 'prepared')) return lead('complete-review', '已有审阅记录，尚未确认全面审阅结果');
   const { basis, chapters } = workspace.scopeOptions.chapters;
   return lead('full-review', basis === 'outline' ? `全书 ${chapterCount(chapters)} 章，尚未开始` : '全书尚未审阅');
 }

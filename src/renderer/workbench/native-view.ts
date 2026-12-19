@@ -6,7 +6,7 @@ import { FIRST_JUDGMENTS, judgmentKeys } from './store.js';
 import type { MountWorkbenchView } from './view.js';
 import {
   BRIEF_FIELD_LIMITS, briefChangeWords, BUDGET_TIERS, commissionWords, DECISION_LABELS, DECISIONS, decisionWords, FEEDBACK_STEP_LABELS, judgmentPlace, ledgerNotice, LEFT_TO_YOU,
-  personKey, personWords, recommendsRework, restartReviewLabel, RESUME_ACTIONS, severityWords, signatureOf, UNDECIDED,
+  personKey, personWords, progressWords, recommendsRework, restartReviewLabel, RESUME_ACTIONS, severityWords, signatureOf, UNDECIDED,
 } from './words.js';
 
 /**
@@ -88,6 +88,7 @@ export const mountNativeView: MountWorkbenchView = ({ store, root, chooser }) =>
     budget.value = state.commission.maxTotalTokens === null ? '' : String(state.commission.maxTotalTokens);
     budget.addEventListener('change', () => store.setBudget(budget.value === '' ? null : Number(budget.value)));
     return [el('p', `${words.manuscript}，${words.structure}`),
+      ...(words.previous ? [note(words.previous)] : []),
       ...(plan?.state === 'needs-confirmation' ? [note(plan.message), row(button('commission-action', 'confirm-continuous', '确认没有章名', () => void store.confirmWithoutChapters()), reimport())] : []),
       ...(plan?.state === 'blocked' ? [...plan.problems.map((problem) => row(note(problem.message), problem.blockId === null ? null : button('commission-action', 'locate', '到这一处', () => void store.host.jump(problem.blockId!)))), row(reimport())] : []),
       el('h4', '本书编辑简报'), ...brief(), ...words.brief.map((line) => note(line)), field('note', '给自己留一句', store.draft('note'), (value) => store.setDraft('note', value)),
@@ -102,9 +103,9 @@ export const mountNativeView: MountWorkbenchView = ({ store, root, chooser }) =>
   const progress = (): HTMLElement[] => {
     const state = store.get(), { full, ledger } = state;
     const again = (): HTMLElement => button('progress-action', 'commission', full === null ? '全面审阅' : restartReviewLabel(), () => store.show('tasks', 'commission'), false, 'quiet');
-    if (full === null) return [note('这本书还没有做过全面审阅。'), row(again())];
+    if (full === null) return [note(progressWords(state)), row(again())];
     const view = coverageOf(full, ledger, state.plan);
-    return [el('p', view.complete ? '已完成全面审阅。' : full.stateLabel, { 'progress-state': full.state }), ...(state.readProblem === null ? [] : [note(state.readProblem, true)]),
+    return [el('p', progressWords(state, view), { 'progress-state': full.state }), ...(state.readProblem === null ? [] : [note(state.readProblem, true)]),
       ...[...view.scans, ...view.reading].map((entry) => el('p', `${entry.label}：${entry.stateLabel}${entry.detail === null ? '' : `，${entry.detail}`}`, { check: entry.checkId, 'check-state': entry.state })),
       ...view.gaps.map((gap) => {
         const label = RESUME_ACTIONS[gap.resume], node = el('div', null, { 'workbench-gap': gap.key, 'gap-resume': gap.resume });

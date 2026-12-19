@@ -814,6 +814,14 @@ describe('the control under a resting pointer stays where it stands when the car
   const rest = (node: MiniElement): void => { node.dispatchEvent(Object.assign({ type: 'pointermove', bubbles: true }, { clientX: 300, clientY: 400 })); };
   const poll = async (): Promise<void> => { await new Promise((resolve) => setTimeout(resolve, 300)); await flush(); };
 
+  it('shows the whole-book check and its pending count outside the history disclosure', async () => {
+    const full = reading(Array.from({ length: 8 }, (_, i) => `f-${i}`), 7);
+    full.run!.state = 'settled';
+    const view = mount({ full, budget: 4 * 1024 * 1024 });
+    await flush();
+    expect(view.root.querySelector('.review-run > .review-scope-line')?.textContent).toBe('已查全书 1 类、8 待看、尚未全面审阅');
+  });
+
   it.each(['running', 'settled'] as const)('keeps the same plan position when first findings arrive between hover and press (%s, #1852)', async stateAfter => {
     const state: Stub = { full: reading([]), budget: 4 * 1024 * 1024, opened: [] };
     const view = mount(state); await flush();

@@ -4,11 +4,11 @@ import { signal, type ReadonlySignal } from '@preact/signals';
 import { REVIEW_LEDGER_UNRECORDED_PREMISES, type ReviewLedgerAnchor, type ReviewLedgerJudgmentProjection } from '../../shared/protocol/review-ledger.js';
 import { BOOK_BRIEF_SCALES, BOOK_BRIEF_STAGES, type BookBriefFields, type BookBriefScale } from '../../shared/protocol/book-brief.js';
 import { serviceWords } from '../service-wording.js';
-import { anchorWords, coverageOf, isUnderWay, otherMembers, revisionWords, type CoverageRow, type GapRow } from './facts.js';
+import { anchorWords, coverageOf, isUnderWay, otherMembers, type CoverageRow, type GapRow } from './facts.js';
 import { FIRST_JUDGMENTS, judgmentKeys, type WorkbenchState, type WorkbenchStore } from './store.js';
 import {
   BRIEF_FIELD_LIMITS, briefChangeWords, BUDGET_TIERS, commissionWords, DECISION_LABELS, DECISIONS, decisionWords, FEEDBACK_STEP_LABELS, judgmentPlace, ledgerNotice,
-  LEFT_TO_YOU, personKey, personWords, recommendsRework, restartReviewLabel, RESUME_ACTIONS, severityWords, signatureOf, STANDING_LABELS, UNDECIDED, unfinishedHeading,
+  LEFT_TO_YOU, personKey, personWords, progressWords, recommendsRework, restartReviewLabel, RESUME_ACTIONS, severityWords, signatureOf, STANDING_LABELS, UNDECIDED, unfinishedHeading,
 } from './words.js';
 
 /**
@@ -108,6 +108,7 @@ function Commission({ store, state, chooser }: Drawn & { chooser: HTMLElement })
   return h('section', { class: 'workbench-surface', 'data-workbench-surface': 'commission', 'aria-busy': commission.launching ? 'true' : 'false' },
     h(Title, { text: '全面审阅' }),
     h(Section, { title: '稿件', name: 'manuscript' }, h('p', null, `${words.manuscript}，${words.structure}`),
+      words.previous ? h(Note, null, words.previous) : null,
       plan?.state !== 'needs-confirmation' ? null : h('div', null, h(Note, null, plan.message),
         h(Row, null, h(Button, { action: 'commission-action:confirm-continuous', label: '确认没有章名', press: () => void store.confirmWithoutChapters() }), reimport)),
       plan?.state !== 'blocked' ? null : h('div', null,
@@ -157,11 +158,11 @@ function Gap({ store, state, gap }: Drawn & { gap: GapRow }): VNode {
 function Progress({ store, state }: Drawn): VNode {
   const { full, ledger } = state;
   const again = (label: string): VNode => h(Button, { action: 'progress-action:commission', label, tone: 'quiet', press: () => store.show('tasks', 'commission') });
-  if (full === null) return h('section', { class: 'workbench-surface', 'data-workbench-surface': 'progress' }, h(Title, { text: '审阅进度' }), h(Note, null, '这本书还没有做过全面审阅。'), h(Row, null, again('全面审阅')));
+  if (full === null) return h('section', { class: 'workbench-surface', 'data-workbench-surface': 'progress' }, h(Title, { text: '审阅进度' }), h(Note, null, progressWords(state)), h(Row, null, again('全面审阅')));
   const view = coverageOf(full, ledger, state.plan), note = store.draft('note').trim();
   return h('section', { class: 'workbench-surface', 'data-workbench-surface': 'progress' },
     h(Title, { text: '审阅进度' }),
-    h('p', { 'data-progress-state': full.state }, `读的是${revisionWords(view.revisionLabel)}。${view.complete ? '已完成全面审阅' : full.stateLabel}。`),
+    h('p', { 'data-progress-state': full.state }, progressWords(state, view)),
     h(Problem, { text: state.readProblem }),
     note === '' ? null : h(Note, null, `提醒：${note}`),
     h('h4', null, '扫描'), h(Coverage, { rows: view.scans }),
