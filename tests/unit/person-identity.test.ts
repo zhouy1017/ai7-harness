@@ -53,6 +53,24 @@ async function mounted(first: BookSignatureProjection, profile: Partial<PersonPr
 }
 
 describe('the signatures on a Book’s 工作概览', () => {
+  it('brings the candidates into view with their heading without focusing a decision', async () => {
+    const scroll = vi.spyOn(MiniElement.prototype, 'scrollIntoView');
+    try {
+      const { root, press, changeBookPerson } = await mounted(signature());
+      expect(scroll).not.toHaveBeenCalled();
+      await press('choose');
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: 'start', inline: 'nearest' });
+      expect(scroll.mock.contexts[0]).toBe(root.querySelector('[data-person-head]'));
+      expect(miniDocument.activeElement).toBe(scroll.mock.contexts[0]);
+      expect(changeBookPerson).not.toHaveBeenCalled();
+      const empty = await mounted(signature({ candidates: [] }));
+      await empty.press('choose');
+      expect(scroll).toHaveBeenCalledOnce();
+    } finally {
+      scroll.mockRestore();
+    }
+  });
+
   it('offers an equal name without linking it, confirms on a press, and then lists the person’s Books with no identifier', async () => {
     const { root, changeBookPerson, press, openBook } = await mounted(signature());
     expect(root.textContent).toContain('未关联 · 别的书也有这个署名（1）');
