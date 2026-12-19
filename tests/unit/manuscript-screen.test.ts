@@ -10,6 +10,7 @@ import type { mountBoundedEditor } from '../../src/renderer/editor.js';
 import { readReturnPlace, preserveReturnPlace } from '../../src/renderer/reading-return.js';
 import { createStatusSurface, showTransientNotice } from '../../src/renderer/notifications.js';
 import { readFileSync } from 'node:fs';
+import { performance as wallClock } from 'node:perf_hooks';
 import { mountTaskDrawer, type MountTaskDrawerOptions } from '../../src/renderer/task-drawer.js';
 import { BASELINE_ANALYSIS_TASK_GOAL } from '../../src/shared/protocol.js';
 import { ICON_IDS } from '../../src/renderer/components/icon-sprite.js';
@@ -1210,6 +1211,39 @@ describe('the review workbench beside the manuscript (#1886)', () => {
     ...(run ? { ledger: { read: async () => ledgerOf([], { key: { ...ledgerOf([]).key, bookId, manuscriptRevisionId: 'rev-2' } }), decide: vi.fn() } } : {}),
   });
   beforeEach(() => installPreactDom());
+
+  it('flushes a dirty window before recording the position and avoids a second save on a clean departure (#2008)', async () => {
+    const calls: string[] = [];
+    const record = async () => { calls.push('record'); };
+    const app = shell(new Proxy(api, { get: (target, key) => key === 'recordManuscriptEntryPosition' ? record : Reflect.get(target, key) }));
+    const commands = commandsFor('book-one');
+    for (const pass of ['cold', 'warm']) {
+      const start = wallClock.now();
+      app.open(windowOf('book-one'), { workbench: { commands } });
+      const mounted = wallClock.now();
+      await vi.advanceTimersByTimeAsync(0);
+      const ready = wallClock.now();
+      const editor = children.editors.at(-1) as EditorOptions;
+      const surface = children.editorSurfaces.at(-1)!;
+      expect(surface.focus).toHaveBeenCalled();
+      calls.length = 0;
+      editor.onStateChange(state({ dirty: true }));
+      surface.flush.mockImplementation(async () => {
+        calls.push('flush');
+        editor.onStateChange(state({ journalSequence: 5 }));
+      });
+      const dirty = wallClock.now();
+      const allowed = await app.showing!.settle();
+      const clean = wallClock.now();
+      const again = await app.showing!.settle();
+      const end = wallClock.now();
+      expect([allowed, again]).toEqual([true, true]);
+      expect(calls).toEqual(['flush', 'record', 'record']);
+      app.leave('审阅');
+      console.info('[#2008 manuscript ms]', pass, { mount: (mounted - start).toFixed(2), ready: (ready - start).toFixed(2),
+        dirty: (clean - dirty).toFixed(3), clean: (end - clean).toFixed(3) });
+    }
+  });
 
   it('puts one action under the toolbar, opens in the right column over the 批注栏 and gives it back without remounting the text', async () => {
     const app = shell(), commands = commandsFor('book-one');

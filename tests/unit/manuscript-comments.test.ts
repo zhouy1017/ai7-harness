@@ -259,10 +259,10 @@ describe('comments command parity and refresh continuity', () => {
   function metadataOf(node: MiniElement): unknown[] {
     return [node.title, Object.fromEntries(node.attributes), { ...node.dataset }, ...node.children.flatMap(metadataOf)];
   }
-  it('keeps a dense loaded window bounded to nearby cards over 46,000 paragraphs (#2008)', async () => {
+  it.each([0, 2_000])('keeps a dense loaded window bounded over 46,000 paragraphs with %i comments (#2008)', async (count) => {
     const paragraphs = Array.from({ length: 46_000 }, (_, index) => ({ ...windowOf().blocks[0]!, blockId: 'p' + index, position: index + 1 }));
     const blocks = paragraphs.slice(22_950, 23_050);
-    const cards = Array.from({ length: 2_000 }, (_, index) => ({ ...card, markId: 'dense-' + index, blockId: blocks[index % blocks.length]!.blockId }));
+    const cards = Array.from({ length: count }, (_, index) => ({ ...card, markId: 'dense-' + index, blockId: blocks[index % blocks.length]!.blockId }));
     const ui = mount();
     const byId = new Map(cards.map(item => [item.markId, item]));
     ui.get.mockImplementation(async ({ markId }) => byId.get(markId)!);
@@ -277,10 +277,11 @@ describe('comments command parity and refresh continuity', () => {
     const draw = async () => { await new Promise<void>(done => setImmediate(done)); frames.splice(0).forEach(fn => fn()); };
     const t0 = performance.now();
     ui.setPage({ blocks, marks: cards.map(anchor) });
+    const blocking = performance.now() - t0;
     await draw(); await draw();
     const open = performance.now() - t0, first = ui.get.mock.calls.length;
     const expanded = performance.now();
-    await mounted!.openMark('dense-0'); await draw();
+    if (count) { await mounted!.openMark('dense-0'); await draw(); }
     const expand = performance.now() - expanded;
     const times: number[] = [];
     for (start = 1; start <= 5; start++) {
@@ -292,7 +293,14 @@ describe('comments command parity and refresh continuity', () => {
     const t = performance.now();
     start = 5;
     ui.setEnabled(false); await draw(); ui.setEnabled(true); await draw();
-    console.info('[#2008 benchmark]', JSON.stringify({ open: Math.round(open), first, expand: Math.round(expand), scans: scan.mock.calls.length, times, reads: ui.get.mock.calls.length, reopen: Math.round(performance.now() - t) }));
+    console.info('[#2008 benchmark]', JSON.stringify({ count, open: Math.round(open), blocking: Math.round(blocking), first,
+      expand: count ? Math.round(expand) : null, scans: scan.mock.calls.length, times, reads: ui.get.mock.calls.length, reopen: Math.round(performance.now() - t) }));
+    expect(ui.held()).toEqual(cards.map(item => item.markId));
+    if (!count) {
+      expect(ui.get).not.toHaveBeenCalled();
+      expect(ui.pane.querySelector('[data-comment-card]')).toBeNull();
+      return;
+    }
     expect(first).toBe(20);
     expect(ui.get).toHaveBeenCalledTimes(120);
     expect(scan.mock.calls.length).toBeLessThan(10);

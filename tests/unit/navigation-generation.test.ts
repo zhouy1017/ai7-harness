@@ -223,6 +223,36 @@ it('routes 评估 to the owned book and leaves its manuscript scope intact', asy
   expect(openBookWorkbench).not.toHaveBeenCalled();
 });
 
+it('settles before each tab switch and returns to the saved block of the same open book (#2008)', async () => {
+  const route = { kind: 'book', bookId: 'a', bookTitle: '甲' };
+  const saved = { ...anchor, entry: { blockId: 'p23000', state: 'exact' } };
+  const read = vi.fn(async () => ({ bookId: 'a' }));
+  const page = harness({ getBookWorkbenchRoute: async () => route,
+    getBookOverview: async () => ({ book: { bookId: 'a', title: '甲' }, manuscriptAnchor: saved }), getManuscriptWindowAt: read });
+  const go = (section: string) => page.run(`leaveThen(() => openBookSection({bookId:'a',title:'甲'}, '${section}'))`);
+  await go('manuscript');
+  const hold = Promise.withResolvers<boolean>();
+  vi.mocked(page.context['settleScreen'] as () => Promise<boolean>).mockReturnValueOnce(hold.promise);
+  const refused = go('review');
+  expect(page.screen.dataset['screen']).toBe('editor');
+  hold.resolve(false); await refused;
+  expect(page.screen.dataset['screen']).toBe('editor');
+  for (const pass of ['cold', 'warm']) {
+    for (const section of ['review', 'evaluation']) {
+      const start = performance.now();
+      await go(section);
+      const shown = performance.now();
+      expect(page.screen.dataset['screen']).toBe('book-' + section);
+      const returning = performance.now();
+      await go('manuscript');
+      console.info('[#2008 route ms]', pass, section, (shown - start).toFixed(2), (performance.now() - returning).toFixed(2));
+      expect(page.screen.dataset['screen']).toBe('editor');
+      expect(read).toHaveBeenLastCalledWith({ manuscriptId: 'primary', branchId: 'branch', target: { kind: 'block', blockId: 'p23000' } });
+    }
+  }
+  expect(read).toHaveBeenCalledTimes(5);
+});
+
 it('keeps the last review or evaluation tab when the previous route answers late, without reloading the manuscript', async () => {
   const pending = Promise.withResolvers<{ kind: 'book'; bookId: string; bookTitle: string }>();
   const route = { kind: 'book' as const, bookId: 'a', bookTitle: '甲' };
