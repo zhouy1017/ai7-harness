@@ -9,6 +9,7 @@ import type { ReviewRunStore } from './review/review-runs.js';
 import type { ReadersReports, latestReadersReport } from './readers-reports.js';
 import type { EvaluationRewrites, latestEvaluationRewrite } from './evaluation-rewrites.js';
 import type { WritingTasks } from './writing-tasks.js';
+import { HISTORY_ONLY } from './historical-task-contracts.js';
 import type { BaselineAnalysisStore } from './analysis/baseline-analysis-store.js';
 import { AnalysisError } from './analysis/canonical.js';
 import { resolveProcedureForKind, selectedProcedureForBook } from './procedures/editable.js';
@@ -23,6 +24,7 @@ export interface TaskRelaunchHost {
   analysisLedger(bookId: string, ref: string): BaselineAnalysisStore;
   ledger: EditorialStore['taskRunLedger'];
   materialIds(ref: string): ReadonlyArray<string>;
+  initialTask(ref: string): BaselineAnalysisStore;
   readersTask: ReadersReports['task'];
   rewriteTask: EvaluationRewrites['task'];
   writingTask: WritingTasks['task'];
@@ -190,6 +192,7 @@ export function repeatTaskRequest(host: TaskRelaunchHost, bookId: string, source
   requireStore(asString(row.kind) === expected || source.kind === 'baseline-analysis' && isCustomAnalysisKindId(row.kind), 'TASK_REPEAT_UNAVAILABLE', '原任务类型不一致。');
   if (source.kind === 'baseline-analysis') {
     const ledger = host.analysisLedger(bookId, source.ref);
+    requireStore(!ledger.definition.historicalOnly, 'TASK_REPEAT_UNAVAILABLE', HISTORY_ONLY);
     // A relaunch reading may choose another connection; reading its request is not an execution preflight.
     const facts = projectionOnly ? ledger.inspect(bookId) : ledger.loadExecutionPlan(asString(row.run_record_id));
     const mode = facts.update?.mode;
@@ -198,18 +201,24 @@ export function repeatTaskRequest(host: TaskRelaunchHost, bookId: string, source
     return { kind: source.kind, update, customRef: isCustomAnalysisKindId(row.kind) ? source.ref : null };
   }
   const materialIds = host.materialIds(source.ref);
-  if (source.kind === 'initial-evaluation') return { kind: source.kind, materialIds };
+  if (source.kind === 'initial-evaluation') {
+    requireStore(!host.initialTask(source.ref).definition.historicalOnly, 'TASK_REPEAT_UNAVAILABLE', HISTORY_ONLY);
+    return { kind: source.kind, materialIds };
+  }
   if (source.kind === 'readers-report') {
     const task = host.readersTask(source.ref);
+    requireStore(!task?.historicalOnly, 'TASK_REPEAT_UNAVAILABLE', HISTORY_ONLY);
     requireStore(task !== null && task.bookId === bookId, 'TASK_REPEAT_UNAVAILABLE', '原审稿意见任务不存在。');
     return { kind: source.kind, template: task.template, materialIds };
   }
   if (source.kind === 'evaluation-rewrite') {
     const task = host.rewriteTask(source.ref);
+    requireStore(!task?.historicalOnly, 'TASK_REPEAT_UNAVAILABLE', HISTORY_ONLY);
     requireStore(task !== null && task.bookId === bookId, 'TASK_REPEAT_UNAVAILABLE', '原评估重写任务不存在。');
     return { kind: source.kind, recordId: task.recordId };
   }
   const task = host.writingTask(source.ref);
+  requireStore(!task?.historicalOnly, 'TASK_REPEAT_UNAVAILABLE', HISTORY_ONLY);
   requireStore(task !== null && task.bookId === bookId, 'TASK_REPEAT_UNAVAILABLE', '原写作任务不存在。');
   return { kind: source.kind, request: { typeId: task.typeId, audience: task.input.audience, channel: task.input.channel,
     requirements: task.input.requirements, materialIds: task.materials.map((material) => material.source.materialId) } };

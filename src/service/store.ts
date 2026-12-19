@@ -3318,6 +3318,7 @@ export class EditorialStore {
       reviewRepeat: (bookId, ref) => this.#reviewCall(() => this.#reviewRuns.repeatRequest(bookId, ref)),
       reviewRedo: (bookId, ref) => this.#reviewCall(() => this.#reviewRuns.redoRequest(bookId, ref)),
       materialIds: ref => this.#evaluationMaterialPlan(ref)?.boundary.references.map(entry => entry.materialId) ?? [],
+      initialTask: ref => initialEvaluationOperations.internalInitialLedgerForTask(this.#initialEvaluationOperationsHost, ref),
       readersTask: ref => this.#readersReportCall(() => this.#readersReports.task(ref)),
       rewriteTask: ref => this.#evaluationRewriteCall(() => this.#evaluationRewrites.task(ref)),
       writingTask: ref => this.#writingCall(() => this.#writingTasks.task(ref)),

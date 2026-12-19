@@ -2,6 +2,7 @@ import { initialEvaluationPlan, evaluationMaterialPlan, seriesScopePlan } from '
 import { launchedTaskModelLabels, launchedRevisionModelLabels } from './editorial-mark-source.js';
 import { nativeWebRunOfRevision, nativeWebRunOfTask } from './analysis/native-web-record.js';
 import { launchedTaskPlan, type TaskLaunchContext, type TaskPlanCreator } from './task-plan-creation.js';
+import { HISTORY_ONLY, matchesTaskDigest, settledTaskResult } from './historical-task-contracts.js';
 import { procedureBasePromptDigest } from './procedures/execution.js';
 import {
   TASK_MATERIAL_LIVE_UNAVAILABLE,
@@ -58,7 +59,7 @@ import {
 import { RecentCache } from './recent-cache.js';
 import { analysisTaskStateLabel } from './task-plan.js';
 import {
-  BUILTIN_EVALUATION_PROFILE,
+  BUILTIN_EVALUATION_PROFILE, EVALUATION_PROFILE_V1,
   EvaluationRecords,
   evaluationProfileDigest,
   type InitialEvaluationFacts,
@@ -267,17 +268,34 @@ export function internalInitialProfileForTask(host: InitialEvaluationOperationsH
     asString(host.authority.prepare('SELECT prompt_contract_sha256 FROM initial_evaluation_tasks WHERE task_intent_id = ? ORDER BY rowid DESC LIMIT 1').get(taskIntentId)!.prompt_contract_sha256));
   const snapshot = host.evaluationProfiles.taskProfile(taskIntentId, baseDigest);
   if (snapshot !== null) return snapshot;
-  requireStore(baseDigest === host.initialEvaluation.definition.promptContractDigest, 'EVALUATION_PROFILE_DAMAGED', '初评任务方案快照缺失。');
-  return { ...BUILTIN_EVALUATION_PROFILE, sha256: evaluationProfileDigest(BUILTIN_EVALUATION_PROFILE) };
+  const original = { ...EVALUATION_PROFILE_V1, sha256: evaluationProfileDigest(EVALUATION_PROFILE_V1) };
+  requireStore(matchesTaskDigest(baseDigest, () => initialEvaluationKindDefinition(original, true).promptContractDigest),
+    'EVALUATION_PROFILE_DAMAGED', '初评任务方案快照缺失。');
+  return original;
 }
 
 export function internalInitialLedgerForTask(host: InitialEvaluationOperationsHost, taskIntentId: string): BaselineAnalysisStore {
   const profile = internalInitialProfileForTask(host, taskIntentId);
   const frozen = internalEvaluationMaterialPlan(host, taskIntentId);
-  if (frozen !== null) {
-    requireStore(frozen.baseDigest === internalInitialBaseDefinition(host, profile).promptContractDigest, 'ANALYSIS_RECORD_INVALID', '初评参考资料的基础契约与计划不一致。');
+  const scopes = frozenSeriesScopes(host.authority, taskIntentId);
+  const row = host.authority.prepare(`SELECT t.book_id, p.canonical_json FROM analysis_task_intents t JOIN analysis_plan_records p USING(task_intent_id)
+    WHERE t.task_intent_id = ? AND p.component = 'plan-envelope' ORDER BY p.plan_version DESC LIMIT 1`).get(taskIntentId);
+  if (row !== undefined && scopes === undefined) {
+    const pin = frozen?.baseDigest ?? procedureBasePromptDigest(JSON.parse(asString(row.canonical_json)) as Record<string, unknown>);
+    if (!matchesTaskDigest(pin, () => internalInitialBaseDefinition(host, profile).promptContractDigest)) {
+      const original = initialEvaluationKindDefinition(profile, true);
+      requireStore(matchesTaskDigest(pin, () => original.promptContractDigest) &&
+        settledTaskResult(host.authority, taskIntentId, INITIAL_EVALUATION_KIND, asString(row.book_id), pin) !== null,
+      'ANALYSIS_RECORD_INVALID', '初评任务的方案与原计划不一致。');
+      const ledger = new BaselineAnalysisStore(host.authority, host.boundedAuthority, host.control.baselineAnalysisRoute, {
+        ...original, historicalOnly: true,
+        ...(frozen === null ? {} : { materialReferences: { sources: frozen.boundary.references, basePromptContractDigest: pin } }),
+      });
+      ledger.bindLaunch(host.initialEvaluation.launch);
+      return ledger;
+    }
   }
-  return internalInitialLedger(host, profile, frozen?.boundary, frozen?.promptDigest, frozenSeriesScopes(host.authority, taskIntentId));
+  return internalInitialLedger(host, profile, frozen?.boundary, frozen?.promptDigest, scopes);
 }
 
 export function initialEvaluationLedgerForBook(host: InitialEvaluationOperationsHost, bookId: string, materials?: TaskMaterialBoundary): BaselineAnalysisStore {
@@ -407,6 +425,8 @@ export function internalInitialEvaluationFacts(host: InitialEvaluationOperations
   }
   const revision = projection.resultSetRevision;
   if (revision === null) return null;
+  const taskId = revision.provenance.taskIntentId;
+  const historical = internalInitialLedgerForTask(host, taskId).definition.historicalOnly;
   const evaluation = revision.evaluation;
   const items = evaluation.items.map((item) => ({
     itemId: item.itemId, score: item.score, comment: item.comment, sufficiency: item.sufficiency, citedBlocks: item.citedBlocks, unitsCited: item.unitsCited,
@@ -434,7 +454,8 @@ export function internalInitialEvaluationFacts(host: InitialEvaluationOperations
     manuscriptRevisionId: revision.manuscriptPin.revisionId,
     current: revision.freshness.state === 'current',
     profileSha256: evaluation.profile.sha256,
-    profile: internalInitialProfileForTask(host, asString(host.authority.prepare('SELECT task_intent_id FROM analysis_result_set_revisions WHERE revision_id = ?').get(revision.revisionId)!.task_intent_id)),
+    ...(historical ? { historyReason: HISTORY_ONLY } : {}),
+    profile: internalInitialProfileForTask(host, taskId),
   };
 }
 

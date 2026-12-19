@@ -19,7 +19,7 @@ import type {
   ExemplarBookProjection,
   ReadersReportExemplarProjection,
 } from '../shared/protocol/knowledge-base.js';
-import { clarificationPromptContractDigest } from './provider/clarification-contract.js';
+import { HISTORY_ONLY, matchesTaskDigest, settledTaskResult } from './historical-task-contracts.js';
 import {
   READERS_REPORT_KIND,
   READERS_REPORT_SECTION_LABELS,
@@ -40,7 +40,7 @@ import {
 import { UUID_PATTERN, canonicalJson, canonicalRecord, isRecord, sha256Hex } from './analysis/canonical.js';
 import { graphemeCount } from './analysis/factual-review-contract.js';
 import {
-  readersReportContract,
+  readersReportContract, readersReportContract081,
   readersReportContractDigest,
   type ReadersReportContractInput,
   type ReadersReportExemplarInput,
@@ -208,6 +208,7 @@ export interface ReadersReportSkippedExemplar {
 
 /** One 审稿意见 Task as its row holds it, verified. */
 export interface StoredReadersReportTask {
+  readonly historicalOnly?: true;
   readonly taskIntentId: string;
   readonly promptContractSha256: string;
   readonly bookId: string;
@@ -301,15 +302,15 @@ export class ReadersReports {
       entry.title.length > 0 && graphemeCount(entry.title) <= 200 && (entry.reason === 'record' || entry.reason === 'ledger')),
     'READERS_REPORT_RECORD_INVALID', CORRUPT);
     // The frozen input is the contract: its digest must be the one the row names.
-    let digest: string;
-    try {
-      digest = readersReportContractDigest(readersReportContract(input));
-    } catch {
-      throw new ReadersReportError('READERS_REPORT_RECORD_INVALID', CORRUPT);
-    }
-    requireReport(digest === row.prompt_contract_sha256 || clarificationPromptContractDigest(digest) === row.prompt_contract_sha256,
+    const pin = text(row.prompt_contract_sha256);
+    const historicalOnly = !matchesTaskDigest(pin, () => readersReportContractDigest(readersReportContract(input)));
+    if (historicalOnly) {
+      requireReport(matchesTaskDigest(pin, () => readersReportContractDigest(readersReportContract081(input))) &&
+        settledTaskResult(this.#db, text(row.task_intent_id), READERS_REPORT_KIND, text(row.book_id), pin) !== null,
       'READERS_REPORT_RECORD_INVALID', CORRUPT);
+    }
     return {
+      ...(historicalOnly ? { historicalOnly: true } : {}),
       taskIntentId: text(row.task_intent_id),
       promptContractSha256: text(row.prompt_contract_sha256),
       bookId: text(row.book_id),
@@ -525,9 +526,17 @@ export interface ReadersReportStoreHost {
  * in flight, which only that instance holds (Issue #672); any other is made afresh from the Book database and reads exactly
  * what the one let go would have. It takes the launch the baseline ledger was bound to.
  */
-export function readersReportLedger(host: ReadersReportStoreHost, input: ReadersReportContractInput, materials?: TaskMaterialBoundary, frozenPromptDigest?: string): BaselineAnalysisStore {
+export function readersReportLedger(host: ReadersReportStoreHost, input: ReadersReportContractInput, materials?: TaskMaterialBoundary, frozenPromptDigest?: string, historical = false): BaselineAnalysisStore {
   host.assertAvailable();
-  const base = host.analysisCall(() => readersReportKindDefinition(input));
+  const base = host.analysisCall(() => readersReportKindDefinition(input, historical));
+  if (historical) {
+    const ledger = new BaselineAnalysisStore(host.authority, host.boundedAuthority, host.control.baselineAnalysisRoute, {
+      ...base, historicalOnly: true,
+      ...(materials === undefined ? {} : { materialReferences: { sources: materials.references, basePromptContractDigest: base.promptContractDigest } }),
+    });
+    ledger.bindLaunch(host.baselineAnalysis.launch);
+    return ledger;
+  }
   const readings = materials === undefined || materials.references.length === 0 ? [] : host.taskMaterialReadings(materials, '评估');
   const definition = materials === undefined ? base : host.analysisCall(() => taskMaterialKindDefinition(base, materials, readings, frozenPromptDigest));
   const make = (): BaselineAnalysisStore => {
@@ -557,7 +566,7 @@ export function readersReportTaskOf(host: ReadersReportStoreHost, taskIntentId: 
     requireStore(planContract === null, 'READERS_REPORT_RECORD_INVALID', '审稿意见任务的计划与它的记录不一致。');
     return null;
   }
-  return { task, ledger: readersReportLedger(host, task.input, frozen?.boundary, frozen?.promptDigest) };
+  return { task, ledger: readersReportLedger(host, task.input, frozen?.boundary, frozen?.promptDigest, task.historicalOnly) };
 }
 
 /** The Book's latest 审稿意见 Task with its ledger and projection; `null` before the first, or for one no record names. */
@@ -749,7 +758,7 @@ export function readersReportWorkspace(host: ReadersReportStoreHost, bookId: str
         const found = readersReportTaskOf(host, revision.taskIntentId);
         if (found === null || found.task.template !== template) continue;
         const inspected = host.analysisCall(() => found.ledger.inspect(bookId, undefined, revision.revisionId)) as ReadersReportProjection;
-        if (inspected.inspectedRevision?.revision.readersReport.sections !== null) {
+        if (!found.task.historicalOnly && inspected.inspectedRevision?.revision.readersReport.sections != null) {
           drafted = { revisionId: revision.revisionId, recordOrdinal: host.evaluationRecordOrdinal(found.task.recordId), createdAt: revision.createdAt };
         }
         break;
@@ -792,6 +801,7 @@ export function createReadersReportDraft(host: ReadersReportStoreHost, bookId: s
   const found = readersReportTaskOf(host, revision.taskIntentId);
   requireStore(found !== null, 'READERS_REPORT_RECORD_INVALID', '这一次起草没有记下它依据的评估版本。');
   const inspected = host.analysisCall(() => found.ledger.inspect(bookId, undefined, revisionId)) as ReadersReportProjection;
+  requireStore(!found.task.historicalOnly, 'ANALYSIS_HISTORY_READ_ONLY', HISTORY_ONLY);
   const sections = inspected.inspectedRevision?.revision.readersReport.sections ?? null;
   requireStore(sections !== null, 'READERS_REPORT_NOT_DRAFTED', '这一次起草没有写出审稿意见，不能打开草稿。');
   const template = found.task.template;

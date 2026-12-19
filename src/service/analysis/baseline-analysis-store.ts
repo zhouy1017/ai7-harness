@@ -898,6 +898,7 @@ export class BaselineAnalysisStore {
       kind: this.#definition.kind,
       contractVersion: this.#definition.contractVersion,
       state,
+      ...(this.#originalDefinition.historicalOnly ? { historicalMarker: '旧版成品仅供查阅，请按当前模板重新核对计划。' } : {}),
       // A Run in Connectivity Wait, or cancelled while it waited, never ran: it reads as its Run state does, never as
       // 已中断, which OFF-012 keeps for a Run that can resume (Issue #502). One cancelled after it began reads 已取消,
       // and one stopping at the editor's word 正在取消 (Issue #422).
@@ -2025,6 +2026,7 @@ export class BaselineAnalysisStore {
   }
 
   prepare(input: BaselineAnalysisPrepareInput): BaselineAnalysisPreparationResult {
+    if (input.phase === 'start') this.#requireExecutable();
     if (input.phase === 'cancel-all') {
       for (const workId of Array.from(this.#work.keys())) this.prepare({ phase: 'cancel', workId });
       return { done: true, workId: null, completed: 0, total: 0, projection: null };
@@ -2347,6 +2349,7 @@ export class BaselineAnalysisStore {
     origin: AnalysisAuthorizationOrigin = STANDARD_DIRECT,
     launchSnapshotId?: string, skillChoices?: EditorSkillChoices,
   ): { projection: AnalysisProjection; dispatchRunRecordId: string | null } {
+    this.#requireExecutable();
     requireAnalysis(launchSnapshotId === undefined || UUID_PATTERN.test(launchSnapshotId), 'ANALYSIS_RECORD_INVALID', '任务启动快照引用无效。');
     if (this.#definition.structuredOnly !== true && this.#route?.fixtureIdentity === STOCK_TYPOS_LEAF_FIXTURE) requireAnalysis(start === 'now' && origin.kind === 'standard-direct',
       'ANALYSIS_CHILD_PROFILE_REFUSED', '单元子代理只适用于直接授权的前台审阅。');
@@ -3130,11 +3133,17 @@ export class BaselineAnalysisStore {
     }
   }
 
+  #requireExecutable(): void {
+    requireAnalysis(!this.#originalDefinition.historicalOnly, 'ANALYSIS_HISTORY_READ_ONLY', '旧版成品仅供查阅，请按当前模板重新核对计划。');
+  }
+
   /**
    * The frozen plan of one Run. For an update Task the reuse plan is re-derived from the same inputs
    * and must digest to the recorded plan component; any drift refuses execution before a model call.
    */
+
   loadExecutionPlan(runRecordId: string): ExecutionPlanFacts {
+    this.#requireExecutable();
     return executionPlan.loadExecutionPlan(this.#ledgerHost, runRecordId);
   }
 

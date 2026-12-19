@@ -7,7 +7,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as templates from '../../src/service/evaluation/readers-report-contract.js';
 import { parseDocx, type ParsedDocxBlock } from '../../src/service/docx.js';
 import { BaselineAnalysisExecutionOwner } from '../../src/service/analysis/execution.js';
 import { runReportUsageReconciles } from '../../src/service/analysis/run-report.js';
@@ -186,6 +187,22 @@ function contractInput(version: number): ReadersReportContractInput {
 }
 
 describe('审稿意见 over the real store on exact sample1', () => {
+  it('reads a completed 081 contract after a report template changes and blocks automatic reuse', async () => {
+    await withBook(async book => {
+      await runInitialEvaluationToEnd(book.store, book.owner, book.bookId, launchPolicy);
+      finalizeAsJ11(book.store, book.bookId);
+      const ref = await draftReport(book, 'author');
+      const original = book.store.inspectReadersReport(book.bookId)!.resultSetRevision!;
+      const current = vi.spyOn(templates, 'readersReportContract').mockImplementation(input =>
+        ({ ...templates.readersReportContract081(input), systemPrompt: 'synthetic next edition' }));
+      try {
+        expect(book.store.inspectReadersReport(book.bookId)!.resultSetRevision).toEqual(original);
+        expect(book.store.inspectTaskPlan({ bookId: book.bookId, kind: 'readers-report', ref }).relaunch).toBeNull();
+        expect(() => book.store.createReadersReportDraft(book.bookId, original.revisionId)).toThrow(/仅供查阅/u);
+      } finally { current.mockRestore(); }
+    });
+  });
+
   it('repeats an earlier report as that report template and includes evaluation completions in notifications (#1328)', async () => {
     await withBook(async (book) => {
       await runInitialEvaluationToEnd(book.store, book.owner, book.bookId, launchPolicy);

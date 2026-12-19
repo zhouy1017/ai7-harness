@@ -220,7 +220,9 @@ export interface InitialEvaluationPromptContract {
   readonly synthesisNoObservation: typeof SYNTHESIS_NO_OBSERVATION;
 }
 
-export function initialEvaluationContract(input: InitialEvaluationProfileInput): InitialEvaluationPromptContract {
+// Keep this grammar fixed for 0.8.1 records. New templates replace only the current export.
+export const initialEvaluationContract = initialEvaluationContract081;
+export function initialEvaluationContract081(input: InitialEvaluationProfileInput): InitialEvaluationPromptContract {
   const profile = frozenProfile(input);
   return {
     schema: INITIAL_EVALUATION_PROMPT_CONTRACT_SCHEMA,

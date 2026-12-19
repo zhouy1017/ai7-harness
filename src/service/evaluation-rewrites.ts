@@ -5,7 +5,7 @@ import { launchedTaskModelLabels } from './editorial-mark-source.js';
 import { launchedTaskPlan, type TaskLaunchContext, type TaskPlanCreator } from './task-plan-creation.js';
 import { procedureBasePromptDigest } from './procedures/execution.js';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
-import { clarificationPromptContractDigest } from './provider/clarification-contract.js';
+import { HISTORY_ONLY, matchesTaskDigest, settledTaskResult } from './historical-task-contracts.js';
 import {
   EVALUATION_REWRITE_KIND,
   MAX_EVALUATION_EVIDENCE_NOTES,
@@ -27,7 +27,7 @@ import { EVALUATION_ADJUSTMENT_REASON_WORDS, evaluationItemAdjusted } from '../s
 import { UUID_PATTERN, canonicalRecord, isRecord, parseStoredJson, sha256Hex } from './analysis/canonical.js';
 import { disclosedNote, producedUnverified } from './evaluation/unverified-disclosure.js';
 import {
-  evaluationRewriteContract,
+  evaluationRewriteContract, evaluationRewriteContract081,
   evaluationRewriteContractDigest,
   type EvaluationRewriteContractInput,
 } from './evaluation/evaluation-rewrite-contract.js';
@@ -312,6 +312,7 @@ export function rewriteProposalItems(
 
 /** One rewrite Task as its row holds it, verified. */
 export interface StoredEvaluationRewriteTask {
+  readonly historicalOnly?: true;
   readonly taskIntentId: string;
   readonly promptContractSha256: string;
   readonly bookId: string;
@@ -356,15 +357,15 @@ export class EvaluationRewrites {
     'EVALUATION_REWRITE_RECORD_INVALID', CORRUPT);
     const input = stored.input as unknown as EvaluationRewriteContractInput;
     // The frozen input is the contract: its digest must be the one the row names.
-    let digest: string;
-    try {
-      digest = evaluationRewriteContractDigest(evaluationRewriteContract(input));
-    } catch {
-      throw new EvaluationRewriteError('EVALUATION_REWRITE_RECORD_INVALID', CORRUPT);
-    }
-    requireRewrite(digest === row.prompt_contract_sha256 || clarificationPromptContractDigest(digest) === row.prompt_contract_sha256,
+    const pin = text(row.prompt_contract_sha256);
+    const historicalOnly = !matchesTaskDigest(pin, () => evaluationRewriteContractDigest(evaluationRewriteContract(input)));
+    if (historicalOnly) {
+      requireRewrite(matchesTaskDigest(pin, () => evaluationRewriteContractDigest(evaluationRewriteContract081(input))) &&
+        settledTaskResult(this.#db, text(row.task_intent_id), EVALUATION_REWRITE_KIND, text(row.book_id), pin) !== null,
       'EVALUATION_REWRITE_RECORD_INVALID', CORRUPT);
+    }
     return {
+      ...(historicalOnly ? { historicalOnly: true } : {}),
       taskIntentId: text(row.task_intent_id),
       promptContractSha256: text(row.prompt_contract_sha256),
       bookId: text(row.book_id),
@@ -586,8 +587,13 @@ export interface EvaluationRewriteStoreHost {
  * The rewrite ledger of one frozen contract — one version's words at one saved entry — made when first asked for and kept
  * while it prepares, as 审稿意见's is. It takes the launch the baseline ledger was bound to.
  */
-export function evaluationRewriteLedger(host: EvaluationRewriteStoreHost, input: EvaluationRewriteContractInput): BaselineAnalysisStore {
-  const definition = host.analysisCall(() => evaluationRewriteKindDefinition(input));
+export function evaluationRewriteLedger(host: EvaluationRewriteStoreHost, input: EvaluationRewriteContractInput, historical = false): BaselineAnalysisStore {
+  const definition = host.analysisCall(() => evaluationRewriteKindDefinition(input, historical));
+  if (historical) {
+    const ledger = new BaselineAnalysisStore(host.authority, host.boundedAuthority, host.control.baselineAnalysisRoute, { ...definition, historicalOnly: true });
+    ledger.bindLaunch(host.baselineAnalysis.launch);
+    return ledger;
+  }
   return host.evaluationRewriteLedgers.obtain(definition.promptContractDigest, () => {
     const ledger = new BaselineAnalysisStore(host.authority, host.boundedAuthority, host.control.baselineAnalysisRoute, definition);
     ledger.bindLaunch(host.baselineAnalysis.launch);
@@ -627,14 +633,12 @@ export function acceptedEvaluationRewrite(host: EvaluationRewriteStoreHost, anal
 export function evaluationRewriteTaskOf(host: EvaluationRewriteStoreHost, taskIntentId: string): { task: StoredEvaluationRewriteTask; ledger: BaselineAnalysisStore } | null {
   let task = host.evaluationRewriteCall(() => host.evaluationRewrites.task(taskIntentId));
   if (task === null) return null;
-  let ledger = evaluationRewriteLedger(host, task.input);
   const planContract = host.evaluationRewriteCall(() => host.evaluationRewrites.planContract(taskIntentId));
   if (planContract !== null && planContract !== task.promptContractSha256) {
     task = host.evaluationRewriteCall(() => host.evaluationRewrites.task(taskIntentId, planContract));
     requireStore(task !== null, 'EVALUATION_REWRITE_RECORD_INVALID', '评语重写任务的计划与它的记录不一致。');
-    ledger = evaluationRewriteLedger(host, task.input);
   }
-  return { task, ledger };
+  return { task, ledger: evaluationRewriteLedger(host, task.input, task.historicalOnly) };
 }
 
 /** The Book's latest rewrite Task with its ledger and projection; `null` before the first, or for one no record names. */
@@ -804,7 +808,7 @@ export function evaluationRewriteWorkspace(host: EvaluationRewriteStoreHost, boo
           revisionId: newest.revision.revisionId,
           createdAt: newest.revision.createdAt,
           entryOrdinal: newest.task.entryOrdinal,
-          current: newest.task.entryOrdinal === version.entryOrdinal && newest.task.entrySha256 === version.entrySha256 && version.state !== 'finalized',
+          current: !newest.task.historicalOnly && newest.task.entryOrdinal === version.entryOrdinal && newest.task.entrySha256 === version.entrySha256 && version.state !== 'finalized',
           reading: newest.reading,
           // Each beside the version's own, with at most a frame's share of its notes and how many in all (Issue #689).
           items: rewriteProposalItems(words.items, newest.observations, version.content, newest.unverified),
@@ -859,6 +863,7 @@ export function decideEvaluationRewrite(host: EvaluationRewriteStoreHost, bookId
   const found = evaluationRewriteTaskOf(host, revision.taskIntentId);
   requireStore(found !== null, 'EVALUATION_REWRITE_RECORD_INVALID', '这一次重写没有记下它依据的评估版本。');
   const inspected = host.analysisCall(() => found.ledger.inspect(bookId, undefined, revisionId)) as EvaluationRewriteProjection;
+  requireStore(!found.task.historicalOnly, 'ANALYSIS_HISTORY_READ_ONLY', HISTORY_ONLY);
   const words = inspected.inspectedRevision?.revision.rewrite.words ?? null;
   const recordId = found.task.recordId;
   host.evaluationRewriteCall(() => host.transaction(host.authority, () => {

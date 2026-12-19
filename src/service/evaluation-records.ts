@@ -179,7 +179,7 @@ const LINE_CONTROL_CHARACTER = /[\p{Cc}\p{Zl}\p{Zp}]/u;
  * default scored items, Editorial Dimensions 1, 2, 3, 4 and 6, dividing the 100 evenly; the bands with their anchor wording;
  * the two risk items; and the four conclusions. A house's own profile arrives with 知识库 › 评估方案's editing.
  */
-export const BUILTIN_EVALUATION_PROFILE: Profile = {
+export const EVALUATION_PROFILE_V1: Profile = {
   profileId: 'ai7-builtin/evaluation-profile',
   title: '审稿评估方案',
   version: '1',
@@ -210,6 +210,9 @@ export const BUILTIN_EVALUATION_PROFILE: Profile = {
     { conclusion: 'reject', label: '不推荐' },
   ],
 };
+
+// New defaults must not change the vocabulary against which a saved v1 snapshot is checked.
+export const BUILTIN_EVALUATION_PROFILE: Profile = structuredClone(EVALUATION_PROFILE_V1);
 
 export function evaluationProfileDigest(profile: Profile): string {
   return sha256Hex(canonicalJson({ schema: profile.readiness === undefined ? PROFILE_SCHEMA : 'ai7.evaluation-profile/2', profile }));
@@ -752,6 +755,7 @@ export interface InitialEvaluationFacts {
   /** The manuscript revision the 初评 read, and whether that is the Book's working text now. */
   readonly manuscriptRevisionId: string;
   readonly current: boolean;
+  readonly historyReason?: string;
   /** The profile the 初评's contract was frozen under. */
   readonly profileSha256: string;
   readonly profile?: EvaluationProfileProjection;
@@ -1307,6 +1311,7 @@ export class EvaluationRecords {
   #startableInitial(bookId: string, profileSha256: string, manuscriptRevisionId: string): { facts: InitialEvaluationFacts } | { reason: string } {
     const latest = this.#initial.latest(bookId);
     if (latest === null) return { reason: '这本书还没有完成的 AI7 初评。' };
+    if (latest.historyReason !== undefined) return { reason: latest.historyReason };
     if (!latest.draft.complete) return { reason: '最近一次 AI7 初评没有给出全部评分项的分数；请重新初评。' };
     if (!latest.current || latest.manuscriptRevisionId !== manuscriptRevisionId) return { reason: '稿件在最近一次 AI7 初评之后改过；请重新初评，再从初评开始。' };
     if (latest.profileSha256 !== profileSha256) return { reason: '评估方案在最近一次 AI7 初评之后变了；请重新初评。' };

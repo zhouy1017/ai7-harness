@@ -278,6 +278,8 @@ export interface AnalysisKindDefinition {
   /** A changed-only update also takes up what the last Run left unfinished, though nothing changed since (Issue #1938). */
   readonly retriesUnfinished?: true;
   readonly editorialMemorySourceKind?: string;
+  /** A verified old result may be projected, never prepared or dispatched. */
+  readonly historicalOnly?: true;
   /** The owning review ledger reconstructs a previous run's frozen material and preference wrappers. */
   readonly historicalDefinitionForDigest?: (digest: string) => AnalysisKindDefinition | null;
   /** A structured final member inherits its parent Run's frozen ceiling. */
