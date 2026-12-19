@@ -44,7 +44,7 @@ export function capturedMapAnswer(entries: ReadonlyMap<string, ModelFixtureEntry
  */
 export function capturedOrdinaryExecution(store: EditorialStore, codeRoot: string, dataRoot: string, requestGovernor: ModelRequestGovernor,
   answer: CapturedOrdinaryAnswer,
-  controls: Pick<ExecutionOwnerDependencies, 'capacity' | 'unitHold' | 'stageHold' | 'materialGuard' | 'influenceGuard' | 'seriesScopeGuard'> & { transportHold?: (request: AnalysisRequestIdentity, message: string, signal: AbortSignal) => Promise<void> } = {}, route: ModelServiceRouteId = 'opencode-go') {
+  controls: Pick<ExecutionOwnerDependencies, 'capacity' | 'unitHold' | 'stageHold' | 'materialGuard' | 'influenceGuard' | 'seriesScopeGuard'> & Partial<Pick<ExecutionOwnerDependencies, 'secretResolver'>> & { transportHold?: (request: AnalysisRequestIdentity, message: string, signal: AbortSignal) => Promise<void> } = {}, route: ModelServiceRouteId = 'opencode-go') {
   const { transportHold, ...executionControls } = controls;
   const abortedRequests: AnalysisRequestIdentity[] = [];
   const allowed = ORDINARY_PRODUCTION_ALLOWED_BINDINGS.find((binding) => binding.route === route)!;
