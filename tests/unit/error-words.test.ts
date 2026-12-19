@@ -65,7 +65,7 @@ describe('the one error helper (#1519)', () => {
   });
 
   it.each([
-    ['a bridge error object', { code: 'SERVICE_STOPPED', message: '本地业务服务已停止。' }, '本地业务服务已停止。'],
+    ['a bridge error object', { code: 'SERVICE_STOPPED', message: '本地业务服务已停止。' }, '与本机的连接已中断。请先复制未保存的内容，再重新打开 AI7。若刚才保存或发送过，请先核对记录，避免重复操作。'],
     ['a thrown renderer Error', new Error('read failed'), '任务总览暂时无法读取。'],
   ])('the task page reading fails with %s', async (_name, failure, shown) => {
     const restore = installMiniDom();

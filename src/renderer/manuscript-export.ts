@@ -1,3 +1,5 @@
+import { rendererErrorCode } from './error-words.js';
+import { operationUnconfirmed } from './operation-errors.js';
 import { reportResult } from './notifications.js';
 import {
   DEFAULT_MANUSCRIPT_EXPORT_OPTIONS,
@@ -150,6 +152,11 @@ export function mountManuscriptExport(options: MountManuscriptExportOptions): Ma
       details.append(el('summary', undefined, '查看导出详情'), renderExportFidelity(reviewed)); section.append(details);
       section.append(el('p', 'export-format-line', reviewed.formatLine));
     }
+    if (phase === 'failed') {
+      const close = actionButton('close', 'quiet', reset);
+      close.textContent = '关闭';
+      section.append(close);
+    }
     if (phase === 'cancelled' && activeTarget !== null) {
       const target = activeTarget;
       const retry = el('button', 'secondary', '重新选择保存位置'); retry.type = 'button'; retry.dataset['exportAction'] = 'retry';
@@ -193,10 +200,17 @@ export function mountManuscriptExport(options: MountManuscriptExportOptions): Ma
       options.onChanged();
     } catch (error) {
       if (destroyed) return;
-      problem = options.errorMessage(error, EXPORT_STATUS_LINES.approveFailed); phase = 'ready'; options.setStatus(problem, 'error');
+      const code = rendererErrorCode(error);
+      problem = options.errorMessage(error, EXPORT_STATUS_LINES.approveFailed);
+      if (phase === 'writing' && (code === null || operationUnconfirmed(code))) {
+        problem += '请先检查所选保存位置，避免重复导出或覆盖文件。';
+      }
+      phase = 'failed';
+      options.setStatus(problem, 'error');
     } finally {
       busy = false; render();
       if (receipt !== null) root.querySelector<HTMLElement>('[data-export-action="reveal"], [data-export-action="close"]')?.focus();
+      else if (phase === 'failed') root.querySelector<HTMLElement>('[data-export-action="close"]')?.focus();
       else if (phase === 'cancelled') root.querySelector<HTMLElement>('[data-export-action="retry"]')?.focus();
       else if (phase === 'idle') opener?.focus();
     }

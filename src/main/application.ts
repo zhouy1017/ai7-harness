@@ -74,6 +74,7 @@ import {
 import { CrashRecords, crashHook, installCrashHooks } from './crash-records.js';
 import { DIAGNOSTICS_CHANNELS, writeDiagnosticsBundle } from './diagnostics.js';
 import { journeyClose, journeyStartupRelay, ServiceCallError, ServiceClient } from './service-client.js';
+import { serviceStartupMessage } from './service-startup-message.js';
 import {
   DATA_VERSION_STARTUP_CLOSE,
   storageStartupAction,
@@ -3951,7 +3952,9 @@ export async function runApplication(): Promise<void> {
     } catch {
       // The product process exits nonzero after best-effort exact-child teardown.
     }
-    const refusal = error instanceof ServiceCallError ? storageStartupAction(error.code, error.message) : null;
+    const refusal = error instanceof ServiceCallError
+      ? storageStartupAction(error.code, error.message) ?? serviceStartupMessage(startupLocation, error.code)
+      : null;
     if (refusal?.kind === 'close') await dialog.showMessageBox({
       type: 'error', title: refusal.title, message: refusal.message, buttons: [DATA_VERSION_STARTUP_CLOSE],
     }).catch(() => undefined);

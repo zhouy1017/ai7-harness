@@ -128,6 +128,25 @@ it('offers a reply file before the first delivery and keeps cancellation separat
   expect(made.text()).toContain('已取消另存');
 });
 
+it('takes an empty author preview back to the hidden choices without selecting, saving or sending anything', async () => {
+  const status = { revisionLabel: '初稿', current: true, ledgerRevision: 1, gaps: [], pending: [] };
+  const draft: DeliveryDraft = { key: { bookId, revisionId: 'revision-1', runId: 'run-1', view: 'outline', audience: 'author' },
+    version: 1, ledgerRevision: 1, status, exports: [], comparison: [], canUndo: false,
+    points: [{ id: 'point', selected: false, members: [], paragraphs: [{ field: 'topic', generated: '合成讨论点', handEdit: null }] }] };
+  const changeDeliveryDraft = vi.fn(), chooseAuthorOutlineExport = vi.fn();
+  await open({ inspectReturnedReview: async () => ({ ...records, returns: [] }), inspectDelivery: async () => status,
+    readDeliveryDraft: async () => draft, changeDeliveryDraft, chooseAuthorOutlineExport,
+    previewAuthorOutline: vi.fn().mockRejectedValue({ code: 'DELIVERY_EMPTY', message: '请至少选入一个有对外措辞的讨论点。' }) });
+  for (const name of ['整理交付', '初审提纲', '作者', '仅看已选', '预览作者提纲', '去选问题']) {
+    const button = made.root.querySelectorAll('button').find(el => el.textContent === name);
+    expect(button, name).toBeDefined();
+    button!.click(); await settled();
+  }
+  expect(made.root.querySelector('textarea')!.value).toBe('合成讨论点');
+  expect(changeDeliveryDraft).not.toHaveBeenCalled();
+  expect(chooseAuthorOutlineExport).not.toHaveBeenCalled();
+});
+
 it('holds the Book and the newer hand edit when input arrives while saving before reply preview', async () => {
   const saving = Promise.withResolvers<DeliveryDraft>();
   const previewReplyOutline = vi.fn();
@@ -340,6 +359,25 @@ it('takes only a review of the latest revision as this round and stops when the 
   await press('[data-returned="inspect"]');
   expect(inspectContinuation).toHaveBeenLastCalledWith({ ...key, reviewRunId: 'third' });
   expect(made.has('[data-returned="plan"]')).toBe(true);
+});
+
+it.each(['SERVICE_TIMEOUT', 'SERVICE_RESPONSE_INVALID'])('retires the return preview when the launch outcome is unknown (%s)', async code => {
+  const launchContinuation = vi.fn().mockRejectedValue({ code, message: 'C:/synthetic/detail' });
+  const confirmed = { ...standing, returns: records.returns.map(row => ({ ...row, lineageConfirmed: true })) };
+  await open({ inspectReturnedReview: async () => confirmed, inspectContinuation: async () => initial, launchContinuation,
+    previewContinuation: async () => ({ plan: { scope: '本书全稿', units: 1, steps: [], reference: [], send: '合成接收方', usage: '一章',
+      adaptations: [], startReceipt: 'checked' }, checks: [{ checkId: 'scan', label: '扫描', reason: '需重查', recomputed: [1], reused: [] }] }) });
+  await press('[data-lead-action]');
+  await press('[data-returned="inspect"]');
+  await press('[data-returned="plan"]');
+  await press('[data-returned="launch"]');
+  expect(made.text()).toContain('先查看审阅任务');
+  expect(made.text()).not.toContain('synthetic');
+  expect(made.has('[data-returned="launch"]')).toBe(false);
+  expect(made.has('[data-returned="plan"]')).toBe(false);
+  await press('[data-returned="retry"]');
+  expect(launchContinuation).toHaveBeenCalledOnce();
+  expect(made.host.started).not.toHaveBeenCalled();
 });
 
 it('retires a refused launch receipt before allowing a new attempt', async () => {

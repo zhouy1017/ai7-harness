@@ -2,7 +2,7 @@ import type { ReturnedConfirmation, ReturnedLinkPreview, ReturnedReviewView } fr
 import type { WorkbenchStore } from './workbench/store.js';
 import { button, field, node, note, problem, row, safeProblem, section, toggle, type Action, type ReturnPane } from './returned-workspace-controls.js';
 import { exchanges } from './returned-workspace-exchanges.js';
-import { rechecks } from './returned-workspace-checks.js';
+import { ContinuationUnconfirmed, rechecks } from './returned-workspace-checks.js';
 
 type Host = Pick<ReturnPane, 'focusTitle' | 'draftChanged'> & { settleParts(): Promise<boolean> };
 
@@ -47,7 +47,7 @@ export function mountReturnedWorkspace(root: HTMLElement, store: WorkbenchStore,
         const code = store.host.errorCode(error);
         if (code === 'REVIEW_PREVIEW_CHANGED' || code === 'RETURN_OUTLINE_STALE') {
           render();
-        } else if (code && /STALE|MISMATCH|CONFLICT|CHANGED|NOT_ALLOWED|UNCONFIRMED/u.test(code)) {
+        } else if (error instanceof ContinuationUnconfirmed || (code && /STALE|MISMATCH|CONFLICT|CHANGED|NOT_ALLOWED|UNCONFIRMED/u.test(code))) {
           preview = undefined;
           invalidate();
           render();

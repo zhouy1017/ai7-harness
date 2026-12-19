@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { journeyStartupRelay, ServiceClient, type ServiceStartupStep } from '../../src/main/service-client.js';
+import { serviceStartupMessage } from '../../src/main/service-startup-message.js';
 import { SERVICE_PROTOCOL_VERSION, type ServiceReadiness } from '../../src/shared/protocol.js';
 import { DATA_VERSION_MARKER_UNREADABLE, DATA_VERSION_MARKER_UNWRITABLE, FOREIGN_DATABASE, UPGRADE_BACKUP_EXISTS, UPGRADE_BACKUP_FAILED, UPGRADE_BACKUP_UNSUPPORTED, newerDataVersionMessage, olderDataVersionMessage } from '../../src/shared/data-version-labels.js';
 import { DATA_VERSION_TRANSITION_REQUIRED, NEWER_LIBRARY, UNREADABLE_LIBRARY } from '../../src/shared/data-version-labels.js';
@@ -92,6 +93,18 @@ describe('the service startup trace (Issue #675)', () => {
     peer.stderr.end();
     expect(await started).toMatchObject({ code: 'SERVICE_STOPPED' });
     expect(steps).toEqual(['store', 'stopped']);
+  });
+
+  it('offers fixed exit guidance only for recognized readiness failures, never a storage action', () => {
+    for (const [code, next] of [['SERVICE_READINESS_INVALID', '安装'], ['SERVICE_TIMEOUT', '完全退出'], ['SERVICE_STOPPED', '保留原书库']] as const) {
+      const refusal = serviceStartupMessage('service-ready', code);
+      expect(refusal).toMatchObject({ kind: 'close', message: expect.stringContaining(next) });
+      expect(refusal?.message).not.toMatch(/就绪|校验|业务服务|升级|重发|损坏|[\\/_]/u);
+      expect(serviceStartupMessage('arguments', code)).toBeNull();
+    }
+    for (const code of ['DATA_VERSION_OLDER', 'SCHEMA_INVALID', 'C:/synthetic/detail', 'SERVICE_UNKNOWN']) {
+      expect(serviceStartupMessage('service-ready', code)).toBeNull();
+    }
   });
 
   it('is relayed by main only under an E2E Journey, one fixed line per step', () => {

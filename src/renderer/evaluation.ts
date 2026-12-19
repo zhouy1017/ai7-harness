@@ -1629,13 +1629,32 @@ export function mountEvaluation(options: MountEvaluationOptions): { load(): Prom
     async load(): Promise<void> {
       root.dataset['evaluation'] = 'loading';
       try {
-        workspace = await api.inspectEvaluation({ recordId: null });
+        const mounted = root.isConnected;
+        const latest = await api.inspectEvaluation({ recordId: null });
+        if (mounted && !root.isConnected) return;
+        if (latest.bookId !== options.bookId) throw new Error('评估与当前图书不符，请回到书库核对图书。');
+        workspace = latest;
         pickedOver = null;
         root.dataset['evaluation'] = 'ready';
         paint(null);
       } catch (error) {
+        workspace = null;
         root.dataset['evaluation'] = 'failed';
-        root.replaceChildren(el('p', 'attention-note', errorMessage(error, EVALUATION_STATUS.unavailable)));
+        // The first read may have targeted an older version. A fresh read must never repeat a launch action.
+        const read = action('查看本书最新评估', 'secondary', 'read-latest', () => {
+          if (!read.isConnected || read.disabled) return;
+          read.disabled = true;
+          setStatus(EVALUATION_STATUS.loading, 'busy');
+          void surface.load().then(() => {
+            if (root.isConnected) {
+              setStatus(EVALUATION_STATUS.opened);
+              pageHeading.focus();
+            }
+          }, () => { if (root.isConnected) setStatus(''); });
+        });
+        const problem = el('p', 'attention-note', errorMessage(error, EVALUATION_STATUS.unavailable));
+        problem.setAttribute('role', 'alert');
+        root.replaceChildren(pageHeading, problem, read);
         throw error;
       }
     },

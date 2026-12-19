@@ -4,6 +4,7 @@ import type { ReturnedPremiseItem, ReturnedPremises } from '../shared/protocol/r
 import { reviewChoices } from './workbench/adapters.js';
 import { DECISION_LABELS } from './workbench/words.js';
 import { serviceWords } from './service-wording.js';
+import { operationUnconfirmed } from './operation-errors.js';
 import { button, locate, node, note, problem, row, section, type ReturnPane } from './returned-workspace-controls.js';
 import { outlineChanges } from './returned-workspace-outline.js';
 
@@ -74,6 +75,12 @@ function planCard(pane: ReturnPane, preview: ContinuationPreview, start: () => v
 
 /** `reviews` runs newest first through every revision of this return. Only a review of the latest one is this round; the rest are history. */
 const roundOf = ({ link, key }: ReturnPane) => link.reviews.find(review => review.revisionId === key.revisionId);
+
+export class ContinuationUnconfirmed extends Error {
+  constructor(cause: unknown) {
+    super('补检结果尚未核实。请先查看审阅任务，未确认前不会自动重发。', { cause });
+  }
+}
 
 /** Eligibility and coverage belong to the continuation. Local similarity or a reply never enables a write. */
 export function rechecks() {
@@ -148,8 +155,8 @@ export function rechecks() {
     preview = undefined;
     const launched = await api.launchContinuation({ ...shown.input, previewed, clientCommandId }).catch((error: unknown) => {
       const code = store.host.errorCode(error);
-      if (code && !['SERVICE_INTERRUPTED', 'SERVICE_UNAVAILABLE', 'SERVICE_TIMEOUT'].includes(code)) throw error;
-      throw new Error('补检结果尚未核实。请先查看审阅任务，未确认前不会自动重发。');
+      if (code && !operationUnconfirmed(code)) throw error;
+      throw new ContinuationUnconfirmed(error);
     });
     if (!pane.current()) return;
     store.acceptContinuation(launched);
