@@ -2429,7 +2429,7 @@ export class BaselineAnalysisExecutionOwner {
             // A search or page the model asked for is a send of its own: none leaves once the Run's connection may not be used.
             binding: bindingFacts, scope: { currentBindingDigest: () => connectionStopped() ? null : currentBindingDigest, acceptedOutputDigests, ceilingState },
             ...(retrieval === null ? {} : { retrieval }),
-            fetch: live.nativeFetch, admitHost: admitTicketHost, broker: broker, cache, snapshots, purpose: testItemPurpose, evidenceSearchRoundTripOnly: bootstrap,
+            runSignal: active.requestAbort.signal, fetch: live.nativeFetch, admitHost: admitTicketHost, broker, cache, snapshots, purpose: testItemPurpose, evidenceSearchRoundTripOnly: bootstrap,
             onUsage: (usage) => accumulated.push(usage), ...(fallback === undefined ? {} : { searchFallback: fallback }),
           });
           if (usesNativeWeb(facts.webAccess)) nativeWeb = new NativeWebRun({
@@ -3013,7 +3013,9 @@ export class BaselineAnalysisExecutionOwner {
         } else if (turn.terminal === 'failed') {
           const failure = turn.signals.find((signal) => signal.kind === 'failed');
           const breakerEnd = context.platformSession?.unitEnd(turn);
-          const reason = breakerEnd !== undefined && breakerEnd !== null ? breakerEnd.disclosure : failure?.kind === 'failed' ? `${failure.failure.reason}（${failure.failure.code}）` : '适配器失败。';
+          const reason = breakerEnd !== undefined && breakerEnd !== null
+            ? context.platformSession?.repeatedLookup ? '同一检索请求已连续重复三次，本段联网核查未完成。' : breakerEnd.disclosure
+            : failure?.kind === 'failed' ? `${failure.failure.reason}（${failure.failure.code}）` : '适配器失败。';
           // 模型服务账户限额 (Issue #51, S16b; MODEL-018): a Run that keeps its progress stops here with the unit unsettled —
           // no gap, no retry, no fallback, no second model — and 续行 reads it again once the limit clears.
           if (failure?.kind === 'failed' && failure.failure.failureClass === 'provider-account-limit' && active.resumableOnInterrupt &&

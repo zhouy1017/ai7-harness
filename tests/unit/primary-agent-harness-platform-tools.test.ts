@@ -404,8 +404,9 @@ describe('registered raw-wire failures before the DSH body', () => {
     try {
       session.startUnit();
       const outcome = await handle.submitUnit(UNIT);
-      expect(model.requests).toHaveLength(129);
-      expect(observations).toHaveBeenCalledTimes(129);
+      // One lookup, then three identical requests. A new call id or whitespace is not progress.
+      expect(model.requests).toHaveLength(4);
+      expect(observations).toHaveBeenCalledTimes(4);
       expect(fetch).toHaveBeenCalledTimes(1);
       expect(decisions.at(-1)).toBe('refuse:circuit-breaker-tripped');
       expect(session.unitEnd(outcome)?.retry).toBe('never');
@@ -841,6 +842,64 @@ describe('the platform tools inside the composition', () => {
       expect.objectContaining({ callId: 'call_0', tool: 'websearch', sourceUrl: 'https://search.parallel.ai/mcp' }),
     ]);
   });
+
+  it('ends a search that repeats after a failed lookup, without resending or carrying the stop into the next unit', async () => {
+    const binding = bindingOf((await ruleOf('v7'))!, 'b'.repeat(64));
+    let sent = 0;
+    const session = new PlatformToolSession({
+      binding, scope: { currentBindingDigest: () => binding.bindingDigest, acceptedOutputDigests: new Set(), ceilingState: () => 'within' },
+      fetch: async () => { sent++; throw new Error('offline'); }, purpose: 'factual-review', admitHost: () => () => undefined,
+    });
+    const signal = new AbortController().signal;
+    let id = 0;
+    const ask = (query: string) => session.execute({ callId: 's' + ++id, tool: 'websearch', arguments: { query }, signal,
+      dispatch: { token: Symbol(), active: () => true } });
+    session.startUnit();
+    expect((await ask('甲')).text).toContain('不重试');
+    await ask(' 甲 ');
+    await ask('甲');
+    await ask('乙');
+    await ask('甲');
+    await ask('甲');
+    expect(session.breakerState).toBe('intact');
+    expect((await ask('甲')).text).toContain('重复');
+    expect(session.breakerState).toBe('tripped');
+    expect(session.unitDisclosure).toBe('联网核查未完成');
+    expect(sent).toBe(2);
+    session.startUnit();
+    await ask('甲');
+    expect(session.breakerState).toBe('intact');
+    expect(sent).toBe(2); // The previous failure is remembered across reading ranges.
+    await ask('丙');
+    expect(sent).toBe(3);
+  });
+
+  it('withdraws an in-flight search on Run cancellation and ignores even an uncooperative late answer', async () => {
+    const binding = bindingOf((await ruleOf('v7'))!, 'b'.repeat(64));
+    const run = new AbortController();
+    const started = Promise.withResolvers<AbortSignal>();
+    const held = Promise.withResolvers<Response>();
+    const session = new PlatformToolSession({
+      binding, scope: { currentBindingDigest: () => binding.bindingDigest, acceptedOutputDigests: new Set(), ceilingState: () => 'within' },
+      runSignal: run.signal, purpose: 'factual-review', admitHost: () => () => undefined,
+      fetch: async (_url, init) => { started.resolve(init.signal); return held.promise; },
+    });
+    session.startUnit();
+    const result = session.execute({ callId: 'waiting', tool: 'websearch', arguments: { query: '甲' },
+      signal: new AbortController().signal, dispatch: { token: Symbol(), active: () => true } });
+    const wire = await started.promise;
+    run.abort();
+    try {
+      expect(wire.aborted).toBe(true);
+      expect((await result).sourceUrl).toBeNull();
+    } finally {
+      held.resolve(new Response(JSON.stringify({ result: { content: [{ type: 'text', text: SEARCH_TEXT }] } }),
+        { status: 200, headers: { 'content-type': 'application/json' } }));
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    expect(session.provenance).toHaveLength(0);
+    expect(session.usage.requests).toBe(1);
+  }, 3000);
 
   it('returns a duplicate call within one unit to the model as a refusal, sending nothing more', async () => {
     const rule = (await ruleOf('v7'))!;

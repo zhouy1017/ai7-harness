@@ -130,6 +130,7 @@ export class PlatformToolSession implements PlatformToolOwner {
   readonly #binding: EgressBindingFacts;
   readonly #base: Pick<EgressAttemptScope, 'currentBindingDigest' | 'acceptedOutputDigests' | 'ceilingState'>;
   readonly #fetch: PlatformToolFetch;
+  readonly #runSignal: AbortSignal | undefined;
   readonly #admitHost: TicketHostAdmission;
   readonly #cache: ProviderResultCache | null;
   readonly #snapshots: ResearchSnapshotCache | null;
@@ -194,6 +195,7 @@ export class PlatformToolSession implements PlatformToolOwner {
     readonly binding: EgressBindingFacts;
     readonly scope: Pick<EgressAttemptScope, 'currentBindingDigest' | 'acceptedOutputDigests' | 'ceilingState'>;
     readonly fetch?: PlatformToolFetch;
+    readonly runSignal?: AbortSignal;
     /** Per-ticket host admission: the network denial's `admitTicketHost`, keyed by each fetch ticket's id. */
     readonly admitHost?: TicketHostAdmission;
     readonly retrieval?: RetrievalIndex;
@@ -223,7 +225,19 @@ export class PlatformToolSession implements PlatformToolOwner {
     if (this.#claimAccounting !== null && deps.binding.factualClaimScope?.stage !== 'web-verification') throw new Error('FACTUAL_SEARCH_SCOPE_REQUIRED');
     this.#oneQueryPerUnit = this.#claimAccounting === null && rule !== null && 'backends' in rule.websearch;
     this.#base = deps.scope;
-    this.#fetch = deps.fetch ?? (() => { throw new Error('LOCAL_TOOL_HAS_NO_TRANSPORT'); });
+    this.#runSignal = deps.runSignal;
+    const fetch = deps.fetch ?? (() => { throw new Error('LOCAL_TOOL_HAS_NO_TRANSPORT'); });
+    // Cancel even if a transport takes time to acknowledge abort. Its late answer
+    // cannot reach the snapshot cache, provenance or the next model turn.
+    this.#fetch = async (url, init) => {
+      const { signal } = init;
+      signal.throwIfAborted();
+      const stopped = Promise.withResolvers<never>();
+      const abort = (): void => stopped.reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+      try { return await Promise.race([stopped.promise, fetch(url, init)]); }
+      finally { signal.removeEventListener('abort', abort); }
+    };
     this.#admitHost = deps.admitHost ?? (() => { throw new Error('LOCAL_TOOL_HAS_NO_HOST'); });
     this.#cache = deps.cache ?? null;
     this.#snapshots = deps.snapshots ?? null;
@@ -264,6 +278,8 @@ export class PlatformToolSession implements PlatformToolOwner {
    * refuses the unit's next model call (`circuit-breaker-tripped`), so its turn ends `failed` with the distinct
    * `AI7_PLATFORM_TOOL_BREAKER_TRIPPED`, and the execution owner settles the unit through `unitEnd` instead of retrying.
    */
+  get repeatedLookup(): boolean { return this.#breaker.stoppedForRepetition; }
+
   get unitDisclosure(): '联网核查已完成' | '联网核查未完成' | null {
     if (this.#breaker.state === 'tripped' || this.#unitNativeSearch === 'failed') return '联网核查未完成';
     if (this.#unitNativeSearch === 'answered') return '联网核查已完成';
@@ -448,7 +464,11 @@ export class PlatformToolSession implements PlatformToolOwner {
     if (isLocalToolName(call.tool)) return this.#executeLocal(call);
     if (this.#inFlight) return this.#refuseCounted(call, '平台工具必须顺序调用。');
     this.#inFlight = true;
-    try { return await this.#execute(call); }
+    try {
+      const signal = this.#runSignal ? AbortSignal.any([call.signal, this.#runSignal]) : call.signal;
+      if (signal.aborted) return refusal('已停止本次检索。');
+      return await this.#execute({ ...call, signal });
+    }
     finally { this.#inFlight = false; }
   }
 
@@ -529,7 +549,7 @@ export class PlatformToolSession implements PlatformToolOwner {
 
   /**
    * A refused call is still one of the unit's tool round trips (ADR 0080 §7.4): it counts toward the breaker, so a model that
-   * keeps asking — a different query after the unit's one, a malformed or repeated call — ends at 128 with 联网核查未完成
+   * keeps asking — a different query after the unit's one, a malformed call — ends at 128 with 联网核查未完成
    * instead of looping; the refusal itself never trips the breaker earlier.
    */
   #countSearchFailure(failure: SearchFailureClass): void {
@@ -555,7 +575,9 @@ export class PlatformToolSession implements PlatformToolOwner {
         const id = backend?.backendId ?? this.#searchOrigin;
         this.usage.searchCalls[id] = (this.usage.searchCalls[id] ?? 0) + 1;
       } else this.usage.fetchCount += 1;
+      this.#runSignal?.throwIfAborted();
       const result = await call.send(authorized);
+      this.#runSignal?.throwIfAborted();
       if (item.kind === 'search-call' && result.status === 403 && backend !== undefined && searchFailureClass({ status: result.status,
         backendId: backend.backendId, body: new TextDecoder().decode(result.bytes) }) === 'quota') failureClass = 'quota';
       if (item.kind === 'fetch') this.usage.fetchBytes += result.bytes.byteLength;
@@ -597,6 +619,7 @@ export class PlatformToolSession implements PlatformToolOwner {
     let cause: SearchFallbackFailureClass | null = null;
     let superseded: SearchFailureClass | null = null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
+      call.signal.throwIfAborted();
       const target = attempt === 2 ? fallback.target : primary;
       if (ticket === null) {
         if (this.#claimAccounting !== null && !this.#claimAccounting.reserveTool(`${call.callId}#${attempt === 1 ? 'resend' : 'fallback'}`)) break;
@@ -676,7 +699,8 @@ export class PlatformToolSession implements PlatformToolOwner {
     }
     const verdict = this.#observeWeb(this.#dispatchState(call, call.dispatch), toolArgumentsDigest(args));
     if (verdict === 'duplicate') return refusal('同一工具调用已在本单元内执行过；不再重复。请使用已有结果。');
-    if (verdict === 'tripped') return refusal('联网核查未完成：本单元的工具往返已达到熔断上限。');
+    if (verdict === 'tripped') return refusal(this.repeatedLookup
+      ? '同一检索请求已连续重复三次，本段联网核查未完成。' : '联网核查未完成：本单元的工具往返已达到熔断上限。');
     if (args.tool === 'webfetch') {
       if (this.#sourceExcluded(args.url) || this.#claimAccounting?.sourceExcluded(args.url)) return refusal('该来源已被编辑排除；历史记录仍保留。');
       const fetched = this.#fetchedPages.get(args.url);
@@ -707,6 +731,7 @@ export class PlatformToolSession implements PlatformToolOwner {
             authorize: () => authorizeSearchCall({ ticket: decision.ticket, book: this.#book!, arguments: args }),
             send: (authorized) => sendSearchCall(authorized, this.#fetch, call.signal, this.#broker === undefined ? undefined : { broker: this.#broker, admitHost: this.#admitHost, modelRole: 'Main Editorial Role', model: this.#binding.model }),
           });
+        call.signal.throwIfAborted();
         if (settled.replayed && this.#fallback === null) this.#book.revoke(decision.ticket);
         if (settled.snapshot === null) {
           this.#countSearchFailure(settled.failureClass ?? searchFailureClass({ status: settled.status }));
@@ -739,6 +764,7 @@ export class PlatformToolSession implements PlatformToolOwner {
       return result;
     } catch (error) {
       const code = error !== null && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : 'PLATFORM_TOOL_FAILED';
+      if (call.signal.aborted) return refusal('已停止本次检索。');
       if (args.tool === 'websearch') this.#countSearchFailure(searchFailureClass({ code }));
       return refusal(`工具调用失败（${code}）；不重试。`);
     }
