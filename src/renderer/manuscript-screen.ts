@@ -904,6 +904,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   const rightColumn = createRightColumn(globalThis.localStorage?.getItem(commentsKey) === 'true');
   const applyCommentsState = (): void => {
     const open = rightColumn.commentsVisible();
+    if (commentsPane.hidden === open) columnMeasure?.beforeColumnChange();
     commentsPane.hidden = !open;
     const active = rightColumn.state().commentsReplacedBy;
     navigator.hidden = active !== 'navigation';
@@ -3100,8 +3101,10 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   // 审阅's 回到原文 arrives at a finding's mark: its card opens as a click on it would.
   if (openMarkId !== undefined) void editorialMarks.openMark(openMarkId);
 
+  // A just-closed floating card owns two frames for paging only. The reader can open
+  // the pane in those same frames. Actual scroll changes already supersede the line.
   columnMeasure = mountColumnMeasure(workspace, editorWindow, () =>
-    !!(edgeNavigation || editor?.isComposing() || editor?.isOwnScroll() || editorialMarks?.ownsScroll()));
+    !!(edgeNavigation || editor?.isComposing() || editor?.isOwnScroll()));
   if (workbench !== undefined) {
     let ledger = workbench.store.get().ledger;
     workbench.store.subscribe(() => { const next = workbench?.store.get().ledger ?? null; if (next !== ledger) { ledger = next; editorialMarks?.refreshComments(); } });

@@ -42,6 +42,11 @@ export function trackReadingLine(editor: HTMLElement, prose: HTMLElement, placed
     if (frame !== undefined) cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => { frame = undefined; line = sample(); });
   };
+  const cancelSample = () => {
+    clearTimeout(timer);
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = undefined;
+  };
   const reset = () => { line = undefined; remember(); };
   const settle = () => {
     if (!line || line.scroll !== editor.scrollTop) reset();
@@ -85,9 +90,14 @@ export function trackReadingLine(editor: HTMLElement, prose: HTMLElement, placed
   remember();
   return {
     reset,
+    // Closing a floating card and opening a column can happen before scrollend or
+    // the pending pointerup frame. Sample the still-visible text before hiding it.
+    beforeColumnChange() {
+      cancelSample();
+      if (!busy()) line = sample();
+    },
     destroy() {
-      clearTimeout(timer);
-      if (frame !== undefined) cancelAnimationFrame(frame);
+      cancelSample();
       resize.disconnect();
       for (const [name, listener] of Object.entries(listeners)) editor.removeEventListener(name, listener);
     },

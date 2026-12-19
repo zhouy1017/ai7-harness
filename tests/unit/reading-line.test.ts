@@ -56,6 +56,18 @@ it('holds the same character through wrapping, a decoration redraw and a round t
   p.tracking.destroy();
 });
 
+it('keeps the newly visible text when a floating card closes and the pane reopens in the same frame', () => {
+  const p = page();
+  p.editor.scrollTop = 1080;
+  p.dispatch('pointerup');
+  p.tracking.beforeColumnChange();
+  p.paint();
+  p.move(339);
+  expect(p.range.getBoundingClientRect().top).toBe(59);
+  expect(p.editor.scrollTop).toBe(1280);
+  p.tracking.destroy();
+});
+
 it('gives manual movement, pending jumps, a new page and the start of the manuscript priority', () => {
   const p = page();
   p.editor.scrollTop = 970;

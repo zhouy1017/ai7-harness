@@ -118,6 +118,7 @@ export function mountColumnMeasure(workspace: HTMLElement, editor: HTMLElement, 
   update();
   return {
     resetReadingLine: () => line?.reset(),
+    beforeColumnChange: () => line?.beforeColumnChange(),
     ownsScroll: () => placed !== undefined && editor.scrollTop === placed.top,
     destroy() { line?.destroy(); resize.disconnect(); mutation.disconnect(); window.removeEventListener('resize', update); delete root.dataset['rightColumn']; },
   };

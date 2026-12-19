@@ -1040,7 +1040,7 @@ describe('a derivative document on 稿件 (Issues #1403–#1405)', () => {
 
 vi.mock('../../src/renderer/right-column.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/renderer/right-column.js')>(),
-  mountColumnMeasure: () => ({ destroy: vi.fn(), resetReadingLine: vi.fn(), ownsScroll: () => columnScroll.owned }),
+  mountColumnMeasure: () => ({ destroy: vi.fn(), resetReadingLine: vi.fn(), beforeColumnChange: vi.fn(), ownsScroll: () => columnScroll.owned }),
 }));
 /** Whether the column measure says the pane's offset is the one it just put the reading block back at. */
 const columnScroll = vi.hoisted(() => ({ owned: false }));
