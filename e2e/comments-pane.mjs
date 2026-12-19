@@ -714,6 +714,9 @@ export async function commentsReplyAndResolve(renderer, check, waitFor, at, call
 
 
 export async function commentsBookMemory(renderer, check, waitFor) {
+  // Restoring the native viewport can resize the navigation after the width has already changed.
+  // Wait for that motion before the first pointer move. Keep the ordinary sidebar click and its guards.
+  await settledPoint(renderer, waitFor, controlCentre('#app-sidebar'), 'comments-library-sidebar-settled');
   await sidebarNavigate(renderer, SIDEBAR.destination('library'), 'comments-book-library');
   await waitFor(renderer, `document.querySelector('.recent-work-item')`, 'comments-books-ready');
   check(await renderer.evaluate(`(() => { const other=Array.from(document.querySelectorAll('.recent-work-item button')).find(button=>button.textContent.includes('无关工作乙')); if(!other)return false; other.click(); return true; })()`), 'comments-other-book-open');
