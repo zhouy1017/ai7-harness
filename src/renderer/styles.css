@@ -211,7 +211,8 @@ button:focus-visible, input:focus-visible {
    or when the editor collapses it, the sidebar shows SVG icons and Book initials, and
    the name stays the row's accessible name. */
 :root { --sidebar-full-width: 14rem; --sidebar-width: var(--sidebar-full-width); --sidebar-icons-width: 56px; }
-:root[data-sidebar="icons"] { --sidebar-width: var(--sidebar-icons-width); }
+:root[data-sidebar="icons"], :root[data-sidebar-overlay] { --sidebar-width: var(--sidebar-icons-width); }
+:root[data-sidebar-overlay] .app-sidebar { top: 48px; width: min(var(--sidebar-full-width), 95vw); z-index: 55; box-shadow: 8px 12px 24px var(--shadow); }
 body { padding-left: var(--sidebar-width); }
 .app-sidebar { position: fixed; z-index: 25; top: 0; bottom: 0; left: 0; display: flex; flex-direction: column; gap: .4rem; width: var(--sidebar-width); padding: .5rem .55rem; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; border-right: 1px solid var(--boundary); background: var(--shell); color: var(--text); }
 .app-sidebar ul { margin: 0; padding: 0; list-style: none; }
@@ -291,6 +292,7 @@ body { padding-left: var(--sidebar-width); }
 .context-header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.2rem; padding: .75rem clamp(1rem, 3vw, 2.5rem); border-bottom: 1px solid var(--boundary); background: var(--shell); }
 .sidebar-toggle { flex: 0 0 auto; min-width: 40px; min-height: 40px; border: 1px solid var(--boundary-strong); border-radius: 8px; background: var(--action-secondary); color: var(--action-text); font-size: 1.05rem; cursor: pointer; }
 .sidebar-toggle:disabled { cursor: default; opacity: .55; }
+.context-header .sidebar-toggle { white-space: nowrap; font-size: .875rem; }
 .context-identity { flex: 1 1 14rem; min-width: 0; }
 .context-position { margin: 0; color: var(--text-subdued); font-size: .78rem; font-weight: 700; letter-spacing: .08em; }
 .context-title { margin: .05rem 0 0; font-size: 1.3rem; font-weight: 700; overflow-wrap: anywhere; }
@@ -2847,8 +2849,7 @@ input, select, textarea { color: var(--text); background-color: var(--surface); 
 
 /* 专注模式 (ED-004, ED-058): the sidebar, the supporting surfaces and the task entries go; the manuscript, the context header
    with its persistence status and any danger, and the restore control stay. Hiding changes nothing a surface holds. */
-:root[data-focus-mode="on"] .app-sidebar,
-:root[data-focus-mode="on"] #sidebar-toggle,
+:root[data-focus-mode="on"]:not([data-sidebar-overlay]) .app-sidebar,
 :root[data-focus-mode="on"] .manuscript-navigator,
 :root[data-focus-mode="on"] .editor-workspace > .region-separator,
 :root[data-focus-mode="on"] .edge-entries,

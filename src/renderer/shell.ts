@@ -307,12 +307,17 @@ const SIDEBAR_SHOWN_BOOKS = 3;
 
 export function mountShell(options: MountShellOptions): ShellSurface {
   const { sidebar, preferences } = options;
-  options.toggle.replaceChildren(svgIcon('i-menu'));
+  const toggleText = el('span');
+  options.toggle.replaceChildren(svgIcon('i-menu'), toggleText);
   let book: ShellBookEntry | null = null;
   let active: ShellActive = { kind: 'none' };
   let state = '';
   let interrupted = false;
+  let overlayOpener: HTMLElement | null = null;
+  const root = document.documentElement;
   const narrowQuery = window.matchMedia(`(max-width: ${SIDEBAR_ICONS_ONLY_BELOW_PX - 0.02}px)`);
+  const temporary = (): boolean => narrowQuery.matches || root.dataset['focusMode'] === 'on'
+    || root.dataset['rightColumn'] === 'icons' || root.dataset['rightColumn'] === 'overlay';
 
   sidebar.setAttribute('aria-label', SHELL_LABELS.navigation);
   // Keep every child mounted so commands, badge subscriptions and focus keep the same destination.
@@ -571,20 +576,23 @@ export function mountShell(options: MountShellOptions): ShellSurface {
   };
 
   const applyMode = (): void => {
-    const narrow = narrowQuery.matches;
-    // The manuscript screen's measure observer states the automatic icon form on `:root` (never a preference):
-    // a right-hand column is open and needs the full width, so the sidebar shows icons for as long as it stays open.
-    const column = document.documentElement.dataset['rightColumn'];
-    const autoIcons = column === 'icons' || column === 'overlay';
-    const mode = sidebarMode(preferences.current['shell.sidebarCollapsed'], narrow, autoIcons);
-    const root = document.documentElement;
+    // An overlay borrows the existing navigation DOM without changing the manuscript's measure or the stored choice.
+    const automatic = temporary();
+    if (!automatic) overlayOpener = null;
+    const mode = overlayOpener ? 'full' : sidebarMode(preferences.current['shell.sidebarCollapsed'], automatic);
+    if (overlayOpener) root.dataset['sidebarOverlay'] = 'open';
+    else delete root.dataset['sidebarOverlay'];
     root.dataset['sidebar'] = mode;
     root.dataset['sidebarCollapsed'] = String(preferences.current['shell.sidebarCollapsed']);
-    // Under the automatic icon form a click could change nothing visible, so the toggle says why it waits; the preference stays as it was.
-    options.toggle.disabled = narrow || autoIcons;
+    options.toggle.disabled = interrupted;
     options.toggle.setAttribute('aria-expanded', String(mode === 'full'));
-    options.toggle.setAttribute('aria-label', narrow ? SHELL_LABELS.narrow : autoIcons ? SHELL_LABELS.column : mode === 'full' ? SHELL_LABELS.collapse : SHELL_LABELS.expand);
-    options.toggle.title = options.toggle.getAttribute('aria-label') ?? '';
+    toggleText.hidden = !automatic;
+    toggleText.textContent = overlayOpener ? SHELL_LABELS.closeNavigation : SHELL_LABELS.openNavigation;
+    const action = automatic ? toggleText.textContent : mode === 'full' ? SHELL_LABELS.collapse : SHELL_LABELS.expand;
+    options.toggle.setAttribute('aria-label', action);
+    options.toggle.dataset['shortcutBase'] = action;
+    const hint = shortcutHint('view.toggleSidebar');
+    options.toggle.title = hint ? `${action}（${hint}）` : action;
     // A collapsed row says its name on hover too; a full row shows it already.
     for (const link of sidebar.querySelectorAll<HTMLElement>('.sidebar-link')) {
       const name = link.getAttribute('aria-label') ?? link.querySelector('.nav-label, .global-attention-entry-label')?.textContent ?? '';
@@ -637,16 +645,47 @@ export function mountShell(options: MountShellOptions): ShellSurface {
     options.position.hidden = heading.position === '';
   };
 
+  const dismissOverlay = (restoreFocus: boolean): void => {
+    if (!overlayOpener) return;
+    const opener = overlayOpener;
+    overlayOpener = null;
+    applyMode();
+    if (restoreFocus) (opener.isConnected ? opener : options.toggle).focus({ preventScroll: true });
+  };
   options.toggle.addEventListener('click', () => {
+    if (interrupted || options.composing() || options.toggle.closest('[inert]') || document.querySelector('dialog[open]:modal')) return;
+    if (overlayOpener) return dismissOverlay(true);
+    if (temporary()) {
+      const focused = document.activeElement;
+      overlayOpener = focused instanceof HTMLElement && focused !== document.body && !sidebar.contains(focused) ? focused : options.toggle;
+      applyMode();
+      (sidebar.querySelector<HTMLElement>('[data-nav-group][aria-current="true"]') ??
+        (book ? bookGroup : destinations).querySelector<HTMLElement>('[data-nav-group]'))?.focus();
+      return;
+    }
     void preferences.setCollapsed(!preferences.current['shell.sidebarCollapsed']).catch((error: unknown) => {
       options.setStatus(options.errorMessage(error, SHELL_LABELS.preferenceWriteFailed), 'error');
     });
   });
+  sidebar.addEventListener('keydown', (event) => {
+    if (!overlayOpener || bookMenuOpen || event.key !== 'Escape' || event.defaultPrevented || event.isComposing ||
+        event.keyCode === 229 || options.composing() || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dismissOverlay(true);
+  });
+  const dismissOutside = (event: Event): void => {
+    if (overlayOpener && event.target instanceof Node && !sidebar.contains(event.target) && !options.toggle.contains(event.target)) {
+      dismissOverlay(false);
+    }
+  };
+  document.addEventListener('pointerdown', dismissOutside);
+  document.addEventListener('focusin', dismissOutside);
   narrowQuery.addEventListener('change', applyMode);
   // The automatic icon form changes with the manuscript screen's measure state, never with a preference write.
   const rightColumnObserver = typeof MutationObserver === 'undefined' ? undefined
     : new MutationObserver(() => applyMode());
-  rightColumnObserver?.observe(document.documentElement, { attributes: true, attributeFilter: ['data-right-column'] });
+  rightColumnObserver?.observe(root, { attributes: true, attributeFilter: ['data-right-column', 'data-focus-mode'] });
   preferences.subscribe((values) => paintBooks(values));
   paintBooks(preferences.current);
   paintActive();
@@ -659,6 +698,7 @@ export function mountShell(options: MountShellOptions): ShellSurface {
 
   return {
     follow: (nextState, place) => {
+      if (state !== nextState || (place && place.bookId !== book?.bookId)) dismissOverlay(false);
       state = nextState;
       if (place !== null && place.bookId !== book?.bookId) expand(null);
       if (place !== null) book = { bookId: place.bookId, title: place.title };
@@ -677,6 +717,8 @@ export function mountShell(options: MountShellOptions): ShellSurface {
     currentBook: () => book,
     interrupt: () => {
       interrupted = true;
+      dismissOverlay(false);
+      options.toggle.disabled = true;
       for (const link of allLinks()) disable(link);
     },
     setContextActions: (...nodes) => options.actions.replaceChildren(...nodes),

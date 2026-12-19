@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountShell, ShellPreferences } from '../../src/renderer/shell.js';
 import type { GlobalAttentionReading } from '../../src/renderer/global-attention.js';
 import { commandUsable } from '../../src/renderer/command-usable.js';
-import { BOOK_SECTION_COMMANDS } from '../../src/renderer/commands.js';
+import { BOOK_SECTION_COMMANDS, createCommandDispatcher } from '../../src/renderer/commands.js';
 import { SHELL_LABELS } from '../../src/renderer/shell-labels.js';
 import { ICON_IDS } from '../../src/renderer/components/icon-sprite.js';
 import { preferenceDefaults, PREFERENCES_NOTICES, type PreferenceValues, type PreferencesRendererApi } from '../../src/shared/preferences.js';
@@ -12,6 +12,7 @@ import { installMiniDom, miniDocument, MiniElement } from '../support/mini-dom.j
 let restore: () => void;
 beforeEach(() => {
   restore = installMiniDom();
+  vi.stubGlobal('Node', MiniElement);
   vi.stubGlobal('document', {
     ...miniDocument,
     createElement: miniDocument.createElement,
@@ -47,6 +48,7 @@ function mounted(notice: string | null = null) {
   const openDestination = vi.fn();
   miniDocument.body.append(sidebar as unknown as MiniElement);
   const toggle = document.createElement('button');
+  miniDocument.body.append(toggle as unknown as MiniElement);
   const surface = mountShell({
     sidebar, preferenceNotice, actions, preferences, title: document.createElement('h1'), position, pinLimit: 6,
     attentionEntry, toggle, composing, attentionReader: { subscribe(listener) { publish = listener; return () => {}; } },
@@ -337,7 +339,35 @@ describe('sidebar book entries', () => {
   });
 });
 
-it('automatically shows icons without saving collapse and holds the toggle, saying why, until the column closes', async () => {
+it.each(['icons', 'overlay'])('opens navigation over a %s column on first paint and restores keyboard focus and the preference', async (column) => {
+  const root = document.documentElement;
+  root.dataset['rightColumn'] = column;
+  const { toggle, sidebar, preferences, composing } = mounted();
+  await preferences.setCollapsed(true);
+  const caller = new MiniElement('input');
+  miniDocument.body.append(caller);
+  caller.focus();
+  const dispatcher = createCommandDispatcher({ platform: 'win32', bindings: () => ({}), composing, announce: vi.fn() });
+  dispatcher.register({ 'view.toggleSidebar': () => toggle.click() });
+  const chord = () => dispatcher.handle({ key: '\\', code: 'Backslash', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, preventDefault: vi.fn() });
+  expect(toggle.disabled).toBe(false);
+  expect(toggle.textContent).toContain('展开导航 ›');
+  chord();
+  expect(root.dataset['sidebarOverlay']).toBe('open');
+  expect(root.dataset['sidebar']).toBe('full');
+  expect(sidebar.contains(document.activeElement)).toBe(true);
+  const escape = (isComposing = false) => miniDocument.activeElement!.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true, isComposing });
+  expect(escape(true)).toBe(true);
+  expect(escape()).toBe(false);
+  expect(document.activeElement).toBe(caller);
+  expect(root.dataset['rightColumn']).toBe(column);
+  expect(root.dataset['sidebar']).toBe('icons');
+  expect(root.dataset['sidebarOverlay']).toBeUndefined();
+  await preferences.load();
+  expect(preferences.current['shell.sidebarCollapsed']).toBe(true);
+});
+
+it('borrows width after resize, dismisses on outside focus and restores persistent controls on widening', async () => {
   let notify = () => {};
   vi.stubGlobal('MutationObserver', class { constructor(callback: () => void) { notify = callback; } observe() {} });
   const { toggle, preferences } = mounted();
@@ -345,16 +375,43 @@ it('automatically shows icons without saving collapse and holds the toggle, sayi
   document.documentElement.dataset['rightColumn'] = 'icons'; notify();
   expect(document.documentElement.dataset['sidebar']).toBe('icons');
   expect(preferences.current['shell.sidebarCollapsed']).toBe(false);
-  expect([toggle.disabled, toggle.title]).toEqual([true, SHELL_LABELS.column]);
+  expect(toggle.disabled).toBe(false);
   toggle.click();
+  expect(document.documentElement.dataset['sidebarOverlay']).toBe('open');
   expect(preferences.current['shell.sidebarCollapsed']).toBe(false);
-  // The overlay form needs the width as much: the same automatic icons, the same held toggle.
   document.documentElement.dataset['rightColumn'] = 'overlay'; notify();
-  expect([document.documentElement.dataset['sidebar'], toggle.disabled, toggle.title]).toEqual(['icons', true, SHELL_LABELS.column]);
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  miniDocument.body.dispatchEvent({ type: 'focusin' });
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
   document.documentElement.dataset['rightColumn'] = 'none'; notify();
-  expect([document.documentElement.dataset['sidebar'], toggle.disabled, toggle.title]).toEqual(['full', false, SHELL_LABELS.collapse]);
+  expect([document.documentElement.dataset['sidebar'], toggle.disabled, toggle.getAttribute('aria-label')]).toEqual(['full', false, SHELL_LABELS.collapse]);
   toggle.click();
   await vi.waitFor(() => expect(preferences.current['shell.sidebarCollapsed']).toBe(true));
   expect(document.documentElement.dataset['sidebar']).toBe('icons');
   delete document.documentElement.dataset['rightColumn'];
+});
+
+it('keeps focus mode, composition, modal and interruption guards when toggling navigation', () => {
+  const root = document.documentElement;
+  root.dataset['focusMode'] = 'on';
+  const { toggle, surface, composing } = mounted();
+  composing.mockReturnValue(true);
+  toggle.click();
+  expect(root.dataset['sidebarOverlay']).toBeUndefined();
+  composing.mockReturnValue(false);
+  const modal = new MiniElement('dialog');
+  modal.setAttribute('open', '');
+  miniDocument.body.append(modal);
+  toggle.click();
+  expect(root.dataset['sidebarOverlay']).toBeUndefined();
+  modal.remove();
+  toggle.click();
+  expect(root.dataset['sidebarOverlay']).toBe('open');
+  toggle.click();
+  expect(root.dataset['focusMode']).toBe('on');
+  expect(document.activeElement).toBe(toggle);
+  surface.interrupt();
+  toggle.click();
+  expect(toggle.disabled).toBe(true);
+  expect(root.dataset['sidebarOverlay']).toBeUndefined();
 });
