@@ -1128,7 +1128,7 @@ async function main() {
       await writeFile(markerPath, JSON.stringify({ ...mismatched, schemaRevision: 115 }));
       await launch(undefined,undefined,unreadable);
       await exitProduct(() => pressUpgradeDialog(executable,unreadable,'书库升级','关闭',
-        '升级前的书库会安全保留。|如果备份已完成|请先用 0.7.3 打开。',true));
+        '无法核对这份旧书库的格式。|请保留原件，检查是否复制完整，或换用其他备份。',true));
       requireJourney(await marker(unreadable) === 1,'upgrade-failure-keeps-library');
 
       const root = resolve(runRoot,'upgrade-library');
