@@ -20,7 +20,7 @@ export const STARTUP_LOCATION_LABELS = Object.freeze({
 export const FIRST_RUN_CARD_LABELS = Object.freeze({
   title: '开始使用 AI7',
   modelStep: '① 连接模型服务',
-  modelNote: 'AI 审阅需要',
+  modelNote: 'AI 审阅需要连接模型服务。也可以先导入稿件。',
   modelOpen: '设置模型服务',
   importStep: '② 导入稿件',
   startStep: '③ 开始审阅',

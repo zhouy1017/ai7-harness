@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLibraryScreen } from '../../src/renderer/library-screen.js';
+import { mountDatabaseImport } from '../../src/renderer/database-import.js';
 import { navigation } from '../../src/renderer/navigation-generation.js';
 import { localDayTimeLabel } from '../../src/shared/report-wording.js';
 import type { BookSummaryProjection, ImportCommitProjection, ManuscriptImportCommitProjection, PriorWorkItemProjection } from '../../src/shared/protocol.js';
@@ -34,6 +35,7 @@ async function mount(items: BookSummaryProjection[], recent: PriorWorkItemProjec
     inspectTaskOverview: async () => ({ groups: [] }), listBooks: vi.fn(async () => ({ items, nextCursor: null })), ...apiOverrides };
   const open = vi.fn(), recover = vi.fn(), status = vi.fn();
   const options = { element, button, api, screen, panel: () => element('section'), setStatus: status,
+    leaveThen: (openPage: () => Promise<void>) => openPage(),
     rendererErrorMessage: (_error: unknown, fallback: string) => fallback, renderBookCreationForm: vi.fn(),
     bookCardOpen: (title: string, state: string, action: () => void) => button(`${title} · ${state}`, 'book-card-open', action),
     bookCardAction: (words: string) => element('span', 'book-card-action', words), bookIdentityDisclosure: () => element('details'),
@@ -46,6 +48,39 @@ async function mount(items: BookSummaryProjection[], recent: PriorWorkItemProjec
   const ids = () => screen.querySelectorAll('article button[data-book-id]').map(node => node.dataset['bookId']);
   return { screen, input, type, ids, api, open, recover, status, options };
 }
+
+it('offers recovery after skipping guidance and opens only the preview picker, including cancellation and wrong files', async () => {
+  const stage = vi.fn(), prepare = vi.fn();
+  const { screen, options, status } = await mount([], [], { selectAndStageManuscript: stage });
+  const choose = vi.fn().mockResolvedValueOnce({ outcome: 'cancelled' }).mockRejectedValueOnce(new Error('wrong folder'));
+  const details = document.createElement('details');
+  details.dataset['storageOperation'] = 'import';
+  const root = document.createElement('section');
+  details.append(root);
+  options.renderDataAndStorage = async () => {
+    options.screen.replaceChildren(details);
+    mountDatabaseImport({ root, setStatus: status, errorMessage: options.rendererErrorMessage, instant: value => value,
+      api: { chooseDatabaseImportFile: choose, prepareDatabaseMerge: prepare, prepareDatabaseReplacement: prepare,
+        cancelDatabaseReplacement: vi.fn(), rollBackDatabaseReplacement: vi.fn(), quitApplication: vi.fn(),
+        inspectDatabaseReplacements: vi.fn().mockResolvedValue({ total: 0, replacements: [], pending: null, rollBackOf: null }) } });
+  };
+  expect(screen.querySelector('[data-onboarding-card]')).toBeNull();
+  screen.querySelectorAll('button').find(item => item.textContent === '找回旧书')!.click();
+  await flush();
+  const picker = screen.querySelector('[data-database-import-action="choose"]')!;
+  expect(details.open).toBe(true);
+  expect(miniDocument.activeElement).toBe(picker);
+  expect(choose).not.toHaveBeenCalled();
+  picker.click(); await flush();
+  expect(picker.disabled).toBe(false);
+  picker.click(); await flush();
+  expect(choose).toHaveBeenCalledTimes(2);
+  expect(status).toHaveBeenLastCalledWith(expect.any(String), 'error');
+  expect(picker.disabled).toBe(false);
+  expect(prepare).not.toHaveBeenCalled();
+  expect(options.renderBookCreationForm).not.toHaveBeenCalled();
+  expect(stage).not.toHaveBeenCalled();
+});
 
 describe('import completion beside the manuscript', () => {
   const identity = { bookId: 'a', manuscriptId: 'manuscript', branchId: 'branch', revisionId: 'revision' };
