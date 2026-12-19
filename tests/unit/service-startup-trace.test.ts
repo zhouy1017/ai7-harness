@@ -107,6 +107,14 @@ describe('the service startup trace (Issue #675)', () => {
     }
   });
 
+  it('does not wait for an operator on an unattended source journey after refusing startup', () => {
+    const message = serviceStartupMessage('service-ready', 'SERVICE_STOPPED');
+    expect(message?.kind).toBe('close');
+    expect(serviceStartupMessage('service-ready', 'SERVICE_STOPPED', { isPackaged: false, journey: 'J-01' })).toBeNull();
+    expect(serviceStartupMessage('service-ready', 'SERVICE_STOPPED', { isPackaged: false, journey: undefined })).toEqual(message);
+    expect(serviceStartupMessage('service-ready', 'SERVICE_STOPPED', { isPackaged: true, journey: 'J-01' })).toEqual(message);
+  });
+
   it('is relayed by main only under an E2E Journey, one fixed line per step', () => {
     const written: string[] = [];
     expect(journeyStartupRelay({}, (line) => written.push(line))).toBeUndefined();

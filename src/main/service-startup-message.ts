@@ -1,6 +1,8 @@
 /** A failed ready call does not establish a library version or a safe upgrade. Never show the child process's output. */
-export function serviceStartupMessage(phase: string, code: string) {
+export function serviceStartupMessage(phase: string, code: string, runtime?: { isPackaged: boolean; journey: string | undefined }) {
   if (phase !== 'service-ready') return null;
+  // An unattended source journey already receives the fixed startup trace. No operator can dismiss a native dialog.
+  if (runtime && !runtime.isPackaged && runtime.journey) return null;
   const close = (message: string) => ({ kind: 'close' as const, title: 'AI7 未能启动', message });
   switch (code) {
     case 'SERVICE_LAUNCH_INVALID':

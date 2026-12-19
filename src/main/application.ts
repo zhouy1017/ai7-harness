@@ -3953,7 +3953,9 @@ export async function runApplication(): Promise<void> {
       // The product process exits nonzero after best-effort exact-child teardown.
     }
     const refusal = error instanceof ServiceCallError
-      ? storageStartupAction(error.code, error.message) ?? serviceStartupMessage(startupLocation, error.code)
+      ? storageStartupAction(error.code, error.message) ?? serviceStartupMessage(startupLocation, error.code, {
+        isPackaged: app.isPackaged, journey: process.env.AI7_E2E_JOURNEY,
+      })
       : null;
     if (refusal?.kind === 'close') await dialog.showMessageBox({
       type: 'error', title: refusal.title, message: refusal.message, buttons: [DATA_VERSION_STARTUP_CLOSE],
