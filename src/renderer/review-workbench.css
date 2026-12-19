@@ -11,8 +11,8 @@
 .editor-workspace:has(> .workbench-tabs:not([hidden])) > :is(.manuscript-comments-pane, .manuscript-navigator, .manuscript-workbench) { grid-row: 2; }
 .workbench-tabs { grid-column: 2; grid-row: 1; display: flex; align-items: stretch; min-width: 0; border-left: 1px solid var(--boundary); border-bottom: 1px solid var(--boundary); background: var(--surface-subdued); }
 .workbench-tabs[hidden], .manuscript-workbench[hidden] { display: none; }
-.workbench-tablist { display: flex; flex: 1; min-width: 0; padding-left: 4px; }
-.workbench-tab { flex: 0 1 auto; min-width: 0; padding: 0 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--text-subdued); font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer; }
+.workbench-tablist { display: flex; flex: 1; min-width: 0; padding-left: 4px; overflow-x: auto; }
+.workbench-tab { flex: none; padding: 0 10px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--text-subdued); font: inherit; font-size: .875rem; white-space: nowrap; cursor: pointer; }
 .workbench-tab[aria-selected="true"] { border-bottom-color: var(--action-primary); color: var(--text); font-weight: 700; }
 .workbench-tab:hover { color: var(--text); }
 .workbench-tab:focus-visible { outline: 2px solid var(--focus); outline-offset: -4px; border-radius: 8px; }
@@ -28,12 +28,12 @@
 :root[data-focus-mode="on"] :is(.workbench-lead, .workbench-tabs, .manuscript-workbench) { display: none !important; }
 :root[data-focus-mode="on"] .editor-workspace > .manuscript-surface { grid-row: 1; }
 
-.workbench-body, .workbench-part { padding: 16px; }
+.manuscript-workbench :is(.workbench-body, .workbench-part) { padding: 16px; min-width: 0; overflow-wrap: anywhere; }
 .workbench-body[hidden], .workbench-part[hidden] { display: none; }
 .workbench-part:focus { outline: none; }
 .workbench-surface { display: grid; gap: 16px; }
 .workbench-surface > *, .workbench-section > * { min-width: 0; }
-.workbench-title { margin: 0; font-family: var(--font-serif); font-size: 17px; font-weight: 700; line-height: 1.5; }
+.workbench-title { margin: 0; font-family: var(--font-serif); font-size: 1.0625rem; font-weight: 700; line-height: 1.5; }
 .workbench-title:focus { outline: none; }
 .workbench-title:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; border-radius: 4px; }
 .workbench-surface h4 { margin: 0 0 4px; font-size: 14px; font-weight: 700; }
@@ -82,14 +82,14 @@
 .workbench-gaps li { display: grid; justify-items: start; gap: 4px; padding: 8px 12px; border: 1px dashed var(--boundary-strong); border-radius: 8px; }
 
 .workbench-judgments { display: grid; gap: 8px; }
-.workbench-judgment { display: grid; gap: 4px; padding: 12px; border: 1px solid var(--boundary); border-radius: 12px; background: var(--manuscript); transition: border-color var(--motion-fast) var(--motion-ease); }
-.workbench-judgment[data-expanded="true"] { border-color: var(--boundary-strong); }
+.workbench-judgment { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 8px 12px; border: 1px solid var(--boundary); border-radius: 8px; background: var(--manuscript); transition: border-color var(--motion-fast) var(--motion-ease); }
+.workbench-judgment[data-expanded="true"] { border-color: var(--selection-boundary); }
 .workbench-judgment:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .workbench-judgment > header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--text-subdued); font-size: 12px; }
 .workbench-judgment > header > .btn { margin-left: auto; min-height: 28px; }
 .workbench-severity { font-weight: 700; }
 .workbench-decided { color: var(--text); font-weight: 700; }
-.workbench-claim { font-size: 15px; }
+.workbench-judgment .workbench-claim { font-size: .9375rem; color: var(--text); }
 .workbench-judgment[data-expanded="false"] > .workbench-claim { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .workbench-judgment-body { display: grid; gap: 12px; padding-top: 8px; border-top: 1px solid var(--boundary); }
 .workbench-anchor { display: grid; justify-items: start; gap: 4px; }
@@ -104,5 +104,6 @@
   .workbench-lead { padding-inline: 8px; }
 }
 @media (forced-colors: active) {
+  .workbench-judgment[data-expanded="true"] { border-color: Highlight; }
   .workbench-tab[aria-selected="true"], .manuscript-workbench .btn[aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
 }
