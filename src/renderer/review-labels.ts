@@ -465,6 +465,8 @@ function reviewCategoryProgressWords(category: Pick<ReviewRunCategoryProjection,
     case 'running':
       return '正在审阅这一类';
     case 'settled': {
+      if (category.findingsCount === 0 && category.detail === null) return category.excludedCount === 0
+        ? '本次没有新发现' : `本次没有新发现；另有 ${category.excludedCount} 条无法在稿件上定位`;
       const findings = category.excludedCount === 0
         ? `${category.findingsCount} 条发现，已标在稿件上`
         : `${category.findingsCount} 条发现，已标在稿件上；另有 ${category.excludedCount} 条无法在稿件上定位，没有列为发现`;

@@ -5305,10 +5305,12 @@ export class ReviewRunStore {
           : last?.state === 'refused' ? 'refused' : last?.state === 'cancelled' ? 'interrupted'
             : driving ? 'running' : authorization === null ? 'prepared' : last?.state === 'interrupted' ? 'interrupted' : 'waiting';
         // This is a view of the local artifact, never a model-event row or an analysis-result identity.
+        const localCount = last?.state === 'materialized' && last.result !== null
+          ? exactLocalCandidateIds(snapshot.localPlan!, last.result.candidates).size : undefined;
         const materialized: CategoryEvent | null = last?.state !== 'materialized' ? null : { sequence: last.sequence, state: 'materialized', detail: last.detail,
           runRecordId: null, resultSetRevisionId: null, record: { localPlanDigest: last.planDigest,
-            excludedCount: last.result === null ? 0 : last.result.excluded.length + last.result.candidates.length - exactLocalCandidateIds(snapshot.localPlan!, last.result.candidates).size } };
-        return { category, events: [], state, stateLabel: last?.state === 'cancelled' ? REVIEW_RUN_CANCELLED_LABEL : reviewRunCategoryStateLabel(state, false),
+            excludedCount: last.result === null ? 0 : last.result.excluded.length + last.result.candidates.length - (localCount ?? 0) } };
+        return { category, events: [], state, stateLabel: last?.state === 'cancelled' ? REVIEW_RUN_CANCELLED_LABEL : reviewRunCategoryStateLabel(state, false, localCount === 0),
           detail: last?.detail ?? null, pending: last === undefined || ['started', 'completed', 'interrupted'].includes(last.state), materialized };
       }
       const events = this.#events(snapshot.reviewRunId, category.categoryId);
@@ -5371,7 +5373,7 @@ export class ReviewRunStore {
         state,
         ...(deliverables === undefined ? {} : { deliverables }),
         // A category the exclusion stopped, or the editor then cancelled, reads the stop's own words (SER-024).
-        stateLabel: reviewRunCategoryStopLabel(last?.record.code) ?? idle ?? (open ? REVIEW_DELIVERABLES_OPEN_LABEL : reviewRunCategoryStateLabel(state, waitingForPlace)),
+        stateLabel: reviewRunCategoryStopLabel(last?.record.code) ?? idle ?? (open ? REVIEW_DELIVERABLES_OPEN_LABEL : reviewRunCategoryStateLabel(state, waitingForPlace, materialized?.record.findingCount === 0)),
         ...(idle === RUN_WAITING_IDLE_LABEL ? { idleQueued: true as const } : {}),
         detail: completionDetail ?? (waitingForPlace ? REVIEW_CATEGORY_PLACE_WAIT_DETAIL : derived ?? (last === null || last.state === 'dispatched' ? null : `${last.detail}${found}`)),
         ...(unplaced === 0 ? {} : { unplaced }),

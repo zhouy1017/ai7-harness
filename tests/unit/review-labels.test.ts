@@ -240,6 +240,7 @@ describe('the words of the 审阅 destination', () => {
     expect(reviewCategoryProgressLine(running, Date.parse(startedAt) + 125_000).startsWith('本步骤用时已超过通常水平。正在逐个阅读范围审阅')).toBe(true);
     expect(reviewCategoryProgressLine(category({ state: 'settled', stateLabel: '已完成 · 发现可处理', findingsCount: 12, excludedCount: 2 }), now))
       .toBe('12 条发现，已标在稿件上；另有 2 条无法在稿件上定位，没有列为发现');
+    expect(reviewCategoryProgressLine(category({ state: 'settled', findingsCount: 0, detail: null, excludedCount: 0 }), now)).toBe('本次没有新发现');
     expect(reviewCategoryProgressLine(category({ state: 'settled', stateLabel: '已完成 · 发现可处理', findingsCount: 4 }), now)).toBe('4 条发现，已标在稿件上');
     expect(reviewCategoryProgressLine(category({ state: 'waiting' }), now)).toBe('排在前面的类别完成后开始');
     expect(reviewCategoryProgressLine(category({ state: 'refused', stateLabel: '未能开始', detail: '先完成基线分析，才有前后不一致的线索。' }), now))
