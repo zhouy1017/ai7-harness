@@ -78,7 +78,7 @@ export function validReviewExecution(input: Record<string, unknown>): boolean {
   return Object.entries(execution).every(([key, rule]) => rule(input[key]));
 }
 
-const run = { bookId: uuid, reviewRunId: uuid };
+const reviewRunIdentity = { bookId: uuid, reviewRunId: uuid };
 const prepare = {
   bookId: uuid,
   categoryIds: (value: unknown) => Array.isArray(value) && validReviewCategoryIds(value, 1),
@@ -106,23 +106,23 @@ const frames: { [Op in ReviewOperation]: { [Key in keyof ReviewOperationMap[Op][
     ...prepare, ...execution, clientCommandId: uuid,
     reviewModelTiers: optional(validReviewModelTiers), relaunchOf: optional(validTaskRelaunchSource),
   },
-  quickStartReviewRun: { ...run, planEnvelopeDigest: digest, ruleVersionId: uuid },
+  quickStartReviewRun: { ...reviewRunIdentity, planEnvelopeDigest: digest, ruleVersionId: uuid },
   authorizeReviewRun: {
-    ...run,
+    ...reviewRunIdentity,
     planDigests: value => Array.isArray(value) &&
       value.every(entry => isRecord(entry) && hasExactKeys(entry, ['categoryId', 'planEnvelopeDigest']) && digest(entry.planEnvelopeDigest)) &&
       validReviewCategoryIds(value.map(entry => entry.categoryId), 0),
   },
-  continueReviewRun: run,
-  cancelReviewRun: run,
-  generateReviewReport: run,
+  continueReviewRun: reviewRunIdentity,
+  cancelReviewRun: reviewRunIdentity,
+  generateReviewReport: reviewRunIdentity,
   generateReviewSynthesis: {
-    ...run, ...choice, clientCommandId: uuid,
+    ...reviewRunIdentity, ...choice, clientCommandId: uuid,
     // The shared task input includes relaunchOf. Summary generation never admitted a task relaunch.
     relaunchOf: value => value === undefined,
   },
   recordReviewFindingDisposition: {
-    ...run, reason: validReviewFindingReason, disposition: value => value === 'ignored',
+    ...reviewRunIdentity, reason: validReviewFindingReason, disposition: value => value === 'ignored',
     findingId: value => typeof value === 'string' && value.length <= 28 && REVIEW_FINDING_ID_PATTERN.test(value),
   },
   inspectReviewFindingOfMark: { bookId: uuid, markId: uuid },
